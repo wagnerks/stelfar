@@ -23,6 +23,7 @@
 #include "renderModule/renderPasses/ParticlePass.h"
 #include "renderModule/renderPasses/PointLightPass.h"
 #include "renderModule/renderPasses/SceneDepthPass.h"
+#include "renderModule/renderPasses/SkyCoverPass.h"
 #include "renderModule/renderPasses/SkyPass.h"
 #include "renderModule/renderPasses/SSAOPass.h"
 #include "renderModule/renderPasses/SSRPass.h"
@@ -46,6 +47,11 @@ namespace SFE::Render {
 		// While the scene has a sky (a SkyComponent), as the sky's passes ask it in render (Atmosphere::skyParams).
 		bool underSky(const RenderData&) {
 			return Atmosphere::sceneSky(false).has_value();
+		}
+
+		// While what stands over a point takes some of its sky (the Params number "Sky cover"/"strength").
+		bool skyCovered(const RenderData&) {
+			return RenderPasses::SkyCoverPass::strength() > 0.f;
 		}
 
 		// While the scene's glass list has an instance: glass goes with the last of it, not with its group, which stays
@@ -72,6 +78,7 @@ namespace SFE::Render {
 		PassList list;
 		list.append(PassEntry::of<AnimationComputePass>("AnimationCompute"));
 		list.append(PassEntry::of<CascadedShadowPass>("CascadedShadow"));
+		list.append(PassEntry::feature<SkyCoverPass>("SkyCover", skyCovered, { SkyCoverPass::kMap, SkyCoverPass::kEye }));
 		list.append(PassEntry::of<PointLightPass>("PointLight"));
 		list.append(PassEntry::of<GeometryPass>("Geometry"));
 		list.append(PassEntry::feature<ParticlePass>("Particles", particlesLetGo, { FrameId::ParticleBuffer }));

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "assetsModule/TextureHandler.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "assetsModule/modelModule/Vertex.h"
 #include "core/Clocks.h"
@@ -14,6 +15,7 @@
 #include "renderModule/DebugView.h"
 #include "renderModule/TextRenderer.h"
 #include "renderModule/Utils.h"
+#include "renderModule/renderPasses/SkyCoverPass.h"
 #include "componentsModule/ShelterComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
@@ -33,8 +35,9 @@ namespace {
 
 	// A number to tune (Params), read here only: static, it is bound once and for good.
 	const bool kEyeAdaptsBound = [] {
-		SFE::Params::bind("Shelter", "eye adapts", ShelterComponent::eyeAdapts, { .help = "How much of a shelter's dark "
-			"the eye makes up, in stops: 1 all of it, as auto exposure does out in the open." });
+		SFE::Params::bind("Shelter", "eye adapts", ShelterComponent::eyeAdapts, { .help = "How much of a shelter's dark, "
+			"and of what stands over the eye (SkyCoverPass), the eye makes up, in stops: 1 all of it, as auto exposure does "
+			"out in the open." });
 		return true;
 	}();
 }
@@ -347,10 +350,18 @@ void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render:
 	const uint32_t next = 1 - mAdaptedCurrent;
 	const auto& previous = mAdaptedValid ? mAdapted[mAdaptedCurrent].texture : mLuminance.back().texture;
 	const auto adaptSet = sets[mLuminance.size()];
+	// What the eye leaves of the exposure for what stands over it, white (all of it) without the sky cover.
+	auto eyeCover = renderDataHandle.frame.texture(SkyCoverPass::kEye);
+	if (!eyeCover) {
+		if (const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png")) {
+			eyeCover = white->texture;
+		}
+	}
 	run(mAdaptPipeline, adaptSet, mAdapted[next], {
 		{ .set = adaptSet, .binding = 0, .images{ { mLuminance.back().texture, mSampler } } },
 		{ .set = adaptSet, .binding = 1, .images{ { previous, mSampler } } },
 		{ .set = adaptSet, .binding = 2, .images{ { position ? position : src, mSampler } } },
+		{ .set = adaptSet, .binding = 3, .images{ { eyeCover, mSampler } } },
 	});
 	mAdaptedCurrent = next;
 	mAdaptedValid = true;

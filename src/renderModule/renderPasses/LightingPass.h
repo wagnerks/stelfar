@@ -92,6 +92,10 @@ namespace SFE::Render::RenderPasses {
 				Math::Vec4 box{};      // x width, y the ridge's height, z length, w the eaves' height
 				Math::Vec4 sky{};      // x the share of the sky's light that comes in
 			} shelters[kMostShelters];
+			// What stands over the scene (SkyCoverPass): world to its map, and x the share of the sky it takes, 0 without
+			// the map, y the lift.
+			Math::Mat4 skyCoverMatrix{ 1.f };
+			Math::Vec4 skyCover{};
 		};
 
 		CascadedShadowBlock cascadedShadowData;
@@ -132,6 +136,8 @@ namespace SFE::Render::RenderPasses {
 
 		TextureHandle mDummyPointShadow;
 		SamplerHandle mDummyPointShadowSampler;
+		// Bound for the map of what stands over the scene while there is none (its strength 0, never read).
+		TextureHandle mDummySkyCover;
 
 		TextureHandle mPresentTex[2];
 		SamplerHandle mPresentSampler{};
@@ -171,6 +177,7 @@ namespace SFE::Render::RenderPasses {
 			BoundImage clouds{};
 			BoundImage csm{};
 			BoundImage csmDepth{};
+			BoundImage skyCover{};
 			BoundImage iblIrr{};
 			BoundImage iblPref{};
 			BoundImage iblLut{};

@@ -24,6 +24,7 @@
 #include "logsModule/logger.h"
 #include "debugModule/Benchmark.h"
 #include "ecss/Registry.h"
+#include "renderModule/renderPasses/SkyCoverPass.h"
 #include "renderModule/renderPasses/SunShadowPass.h"
 
 using namespace SFE::Render::RenderPasses;
@@ -32,8 +33,8 @@ using namespace SFE::Render::RenderPasses;
 int& SFE::Render::debugView() {
 	static int& view = SFE::Params::value(kDebugViewGroup, kDebugViewName, 0, { .help = "What the lighting draws instead of the "
 		"lit picture (deferred_shading.fs's debugTerm): 0 the picture, 1 shadow, 2 ambient, 3 direct light, 4 albedo, "
-		"5 normals, 6 AO, 7 irradiance, 8 reflection, 9 BRDF, 10-14 the shadow's cascades, 15 the material's AO.",
-		.min = 0.f, .max = 15.f, .transient = true });
+		"5 normals, 6 AO, 7 irradiance, 8 reflection, 9 BRDF, 10-14 the shadow's cascades, 15 the material's AO, 16 the share "
+		"of the sky's light left by what stands over it (SkyCoverPass).", .min = 0.f, .max = 16.f, .transient = true });
 	return view;
 }
 
@@ -64,6 +65,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	texLayoutDesc.bindings.emplace_back(13, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(14, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(21, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
+	texLayoutDesc.bindings.emplace_back(22, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(23, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 
 	mTexSetLayout = rhi->createDescriptorSetLayout(texLayoutDesc);
@@ -120,6 +122,9 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/deferred_shading.fs");
 	// deferred_shading.fs's PushConstants: the shelters right after shelterSoft.
 	static_assert(offsetof(DrawData, shelters) == 112);
+	// And what stands over the scene right after the four of them.
+	static_assert(offsetof(DrawData, skyCoverMatrix) == 496);
+	static_assert(offsetof(DrawData, skyCover) == 560);
 	// What the application's lighting hook (sfe_user_lighting.glsl) reads of its own is in the user frame set, set 3.
 	UserFrameSet::instance().extend(pipelineDesc);
 	pipeline = rhi->createGraphicsPipeline(pipelineDesc);
@@ -141,11 +146,16 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 		dummySamp.addressW = AddressMode::ClampToEdge;
 		dummySamp.compareOp = CompareOp::LessEqual;
 		mDummyPointShadowSampler = rhi->createSampler(dummySamp);
+		dummyShadow.depth = 1;
+		dummyShadow.dimension = TextureDimension::Tex2D;
+		mDummySkyCover = rhi->createTexture(dummyShadow);
 		for (auto& slot : mSlots) {
 			rhi->updateDescriptorSets({
 				{ slot.texSet, 7, {}, {{ mDummyPointShadow, mDummyPointShadowSampler }} },
+				{ slot.texSet, 22, {}, {{ mDummySkyCover, mDummyPointShadowSampler }} },
 			});
 			slot.pointShadow = { mDummyPointShadow, mDummyPointShadowSampler };
+			slot.skyCover = { mDummySkyCover, mDummyPointShadowSampler };
 		}
 	}
 
@@ -362,6 +372,14 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	}
 	drawData.shelterCount = static_cast<float>(shelters);
 	drawData.shelterSoft = ShelterComponent::kSoft;
+	// What stands over the scene, once its map is drawn; found by type, as it goes when its strength is 0.
+	drawData.skyCover = {};
+	for (const auto& pass : ECSHandler::getSystem<SystemsModule::RenderSystem>()->renderPasses()) {
+		if (const auto* cover = dynamic_cast<const SkyCoverPass*>(pass.get()); cover && cover->drawn()) {
+			drawData.skyCoverMatrix = cover->matrix();
+			drawData.skyCover = { SkyCoverPass::strength(), cover->lift(), 0.f, 0.f };
+		}
+	}
 
 	// Every block every frame: a dynamic binding needs this frame's offset even when its data did not change.
 	static const std::vector<Math::Mat4> noMatrices;
@@ -479,6 +497,12 @@ void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, R
 	if (csm) {
 		addImage(8, frame.texture(FrameId::ShadowCsm), frame.sampler(FrameId::ShadowCsm), slotSets.csm);
 		addImage(6, frame.texture(FrameId::ShadowCsmDepth), frame.sampler(FrameId::ShadowCsmDepth), slotSets.csmDepth);
+	}
+	if (drawData.skyCover.x > 0.f && frame.texture(SkyCoverPass::kMap)) {
+		addImage(22, frame.texture(SkyCoverPass::kMap), frame.sampler(SkyCoverPass::kMap), slotSets.skyCover);
+	}
+	else {
+		addImage(22, mDummySkyCover, mDummyPointShadowSampler, slotSets.skyCover);
 	}
 
 	addBuffer(15, blocks.drawData.buffer, slotSets.pc, sizeof(DrawData));

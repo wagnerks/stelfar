@@ -41,7 +41,7 @@ namespace SFE::EngineTests {
 		}
 
 		// The engine's passes in draw order, as the renderer drew them before the list was its own (the old table).
-		const Names kTodays = { "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "Particles",
+		const Names kTodays = { "AnimationCompute", "CascadedShadow", "SkyCover", "PointLight", "Geometry", "Particles",
 			"ParticleLiquid", "SceneDepth", "SSAO", "SunShadow", "Lighting", "Sky", "SSS", "ContactGI", "SSR", "Water", "Mist",
 			"Glass", "Volumetric", "Underwater", "TAA", "ParticleClearLiquid", "ParticleSprites", "DoF", "Final", "GUI", "Debug",
 			"ImGui" };

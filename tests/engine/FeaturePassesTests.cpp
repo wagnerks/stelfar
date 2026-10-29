@@ -16,6 +16,7 @@
 #include "componentsModule/Hierarchy.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "renderModule/Particles.h"
+#include "renderModule/renderPasses/SkyCoverPass.h"
 #include "rhi/NullRHI.h"
 #include "systemsModule/TasksManager.h"
 #include "systemsModule/systems/OcTreeSystem.h"
@@ -139,6 +140,9 @@ namespace SFE::EngineTests {
 		for (const char* name : { "Water", "Underwater", "Glass", "Sky", "Mist", "ParticleSprites", "ParticleClearLiquid" }) {
 			EXPECT_FALSE(renderSystem.passOn(name)) << name << " exists with nothing to draw";
 		}
+		// The engine's own sky cover takes none of the sky: no map is drawn.
+		EXPECT_EQ(Render::RenderPasses::SkyCoverPass::strength(), 0.f);
+		EXPECT_FALSE(renderSystem.passOn("SkyCover"));
 		const auto& graphics = renderSystem.getRenderData().graphics;
 		const std::pair<const char*, bool> settings[] = { { "SSAO", graphics.ssao }, { "SSS", graphics.sss },
 			{ "ContactGI", graphics.contactGi }, { "SSR", graphics.ssr }, { "Volumetric", graphics.volumetric },
@@ -305,7 +309,7 @@ namespace SFE::EngineTests {
 			renderSystem.removeRenderPass(added.back());
 			added.pop_back();
 		}
-		EXPECT_EQ(features, 16u) << "the engine's features are not the sixteen of the list";
+		EXPECT_EQ(features, 17u) << "the engine's features are not the seventeen of the list";
 	}
 
 	// Particles let go make the particles' pass on the frame that takes them, and the motes' with a sky; a drop makes the

@@ -23,6 +23,9 @@ layout(SFE_SET(0, 21)) uniform sampler2D cloudLayer;
 // The sun's shadow over what is drawn, 0 lit and 1 in shadow (SunShadowPass, sun_shadow.fs): looked up there with its
 // disk turned a sixteenth each over a 4x4 block and averaged back over the block, so it leaves no grain.
 layout(SFE_SET(0, 10)) uniform sampler2D sunShadowMask;
+// The depth of the topmost of what casts a shadow, seen from straight above (SkyCoverPass), compared: 1 where nothing
+// stands above the depth asked.
+layout(SFE_SET(0, 22)) uniform sampler2DShadow skyCoverMap;
 
 // A ShelterComponent, as LightingPass::DrawData::Shelter has it.
 struct Shelter {
@@ -60,6 +63,10 @@ layout(SFE_SET(1, 15), std140) uniform PushConstants {
     float shelterSoft; // ShelterComponent::kSoft, metres
     // The ShelterComponents, the first four.
     Shelter shelters[4];
+    // What stands over the scene (SkyCoverPass): world to its map, and x the share of the sky it takes (0: no map), y
+    // the lift (sfe_sky_cover.glsl).
+    mat4 skyCoverMatrix;
+    vec4 skyCover;
 } pc;
 
 // The share of the sky's light that reaches `at` under the shelters (ShelterComponent::inside, over pc.shelterSoft, its
@@ -77,6 +84,9 @@ float skyOpen(vec3 at) {
     }
     return open;
 }
+
+#define SFE_SKY_COVER_MATRIX pc.skyCoverMatrix
+#include "sfe_sky_cover_map.glsl"
 
 
 struct PointLight {
@@ -368,10 +378,22 @@ void main() {
     // canvas from outside is under the open sky, the same canvas from inside under the roof.
     const float skyIn = skyOpen(FragPos + Normal * 0.25);
     ambient *= skyIn;
+    // And what stands over it takes its share: a wood's crowns from its floor and its trunks, a crown's outer leaves from
+    // its inner ones (SkyCoverPass, sfe_sky_cover.glsl). Asked a little off the surface, so a leaf is not its own cover;
+    // all the sky again towards the map's edge.
+    float skyLeft = 1.0;
+    if (pc.skyCover.x > 0.0) {
+        const vec3 from = FragPos + Normal * 0.1;
+        const vec2 onMap = (pc.skyCoverMatrix * vec4(FragPos, 1.0)).xy;
+        const float edge = smoothstep(0.7, 0.95, max(abs(onMap.x), abs(onMap.y)));
+        const float open = sfeSkyCoverOpen(from.x, from.y, from.z, Normal.x, Normal.y, Normal.z, pc.skyCover.y);
+        skyLeft = mix(1.0, open, pc.skyCover.x * (1.0 - edge));
+        ambient *= skyLeft;
+    }
 
     // Backend-parity debugging: isolate one term so it can be captured and diffed on its own.
     // 1 shadow factor, 2 ambient/IBL, 3 direct light, 4 albedo, 5 normal, 6 AO (SSAO x material), 7 irradiance,
-    // 8 prefiltered reflection, 9 brdf LUT, 15 the material's occlusion map alone.
+    // 8 prefiltered reflection, 9 brdf LUT, 15 the material's occlusion map alone, 16 the sky left by what stands over it.
     if (pc.debugTerm > 0.5) {
         int term = int(pc.debugTerm + 0.5);
         vec3 dbg = vec3(0.0);
@@ -385,6 +407,7 @@ void main() {
         else if (term == 8) dbg = prefilteredColor;
         else if (term == 9) dbg = vec3(brdf, 0.0);
         else if (term == 15) dbg = vec3(materialAO);
+        else if (term == 16) dbg = vec3(skyLeft);
         else if (term == 14) {
             // R = hardware comparison sampler result, G = manual compare on the same texel,
             // B = stored depth. If R and G disagree the comparison sampler is the problem.
