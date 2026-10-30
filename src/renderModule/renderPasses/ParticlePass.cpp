@@ -161,7 +161,7 @@ void ParticlePass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 			caught.reserve(fresh);
 			for (uint32_t k = count - fresh; k != count; ++k) {
 				const float* entry = entries + 8 * (k % kMaxCaught);
-				caught.push_back({ static_cast<uint32_t>(entry[4]), { entry[0], entry[1], entry[2] }, entry[3] });
+				caught.push_back({ static_cast<uint32_t>(entry[4]), { entry[0], entry[1], entry[2] }, entry[3], { entry[5], entry[6], entry[7] } });
 			}
 			Particles::tell(caught);
 		}

@@ -6,8 +6,9 @@
 // its normals, so anything drawn is ground to them, and nothing out of the picture is. A chip that comes to rest on
 // something flat enough stays there, still, while it lives; a drop that sticks (mud) stays where it strikes, as steep
 // as what it strikes is; either lies there while what it lies on is there, falling on once it is gone. A drop that
-// sticks striking a catcher's shape (a vehicle, Particles::shape) is caught there, out of the picture or in it: gone,
-// and told back (SfeCaught).
+// sticks striking a catcher's shape (a vehicle, Particles::shape) is caught there, out of the picture or in it, as much
+// of it as sticks (its colour's a), told back (SfeCaught); the rest of it splashes off the face it struck, a smaller
+// drop, keeping of its speed into it what it keeps of any (bounce) and sliding along it, to strike on or fall.
 layout(local_size_x = 64) in;
 
 layout(SFE_SET(0, 1), std430) buffer SfeParticles {
@@ -37,7 +38,7 @@ layout(SFE_SET(0, 4), std140) uniform SfeCatchers {
     SfeCatcher catchers[8]; // Particles::kCatchers
 };
 // The drops caught, counting up for good, the newest kMaxCaught of them round the ring: two each, xyz where in the
-// catcher's frame it struck and w its litres, then x which catcher.
+// catcher's frame it struck and w its litres, then x which catcher and yzw its colour.
 layout(SFE_SET(0, 8), std430) buffer SfeCaught {
     uint caughtCount;
     uint caughtPad0;
@@ -81,29 +82,42 @@ float sfeShownBeyond(vec3 point, vec3 eye, out bool seen) {
     return shown == vec3(0.0) ? 1e9 : distance(shown, eye) - distance(point, eye);
 }
 
-// Whether going from `from` to `to` strikes catcher `c`'s shape, and where in its frame first: tried every half a
-// cell along the way, so a fast drop does not go through a thin wall.
-bool sfeStrikes(uint c, vec3 from, vec3 to, out vec3 struck) {
+// Whether going from `from` to `to` strikes catcher `c`'s shape, and where in its frame it last was out of it (the point
+// tried before the one in it; `from` if it was in it already), and the face it came in through (its normal, in the
+// world: out of the cell it struck toward the one it came from; against the way it went if it was in the shape
+// already): tried every half a cell along the way, so a fast drop does not go through a thin wall.
+bool sfeStrikes(uint c, vec3 from, vec3 to, out vec3 struck, out vec3 face) {
     SfeCatcher k = catchers[c];
     vec3 a = (k.toLocal * vec4(from, 1.0)).xyz;
     vec3 b = (k.toLocal * vec4(to, 1.0)).xyz;
     vec3 high = k.low.xyz + vec3(k.cells.xyz) * k.low.w;
     struck = b;
+    face = vec3(0.0, 1.0, 0.0);
     if (k.low.w <= 0.0 || any(lessThan(max(a, b), k.low.xyz)) || any(greaterThan(min(a, b), high))) {
         return false;
     }
     int steps = clamp(int(ceil(length(b - a) / (0.5 * k.low.w))), 1, 16);
+    ivec3 was = ivec3(floor((a - k.low.xyz) / k.low.w));
+    vec3 before = a;
     for (int s = 1; s <= steps; ++s) {
         vec3 p = mix(a, b, float(s) / float(steps));
         ivec3 cell = ivec3(floor((p - k.low.xyz) / k.low.w));
         if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, ivec3(k.cells.xyz)))) {
+            was = cell;
+            before = p;
             continue;
         }
         uint index = (uint(cell.y) * k.cells.z + uint(cell.z)) * k.cells.x + uint(cell.x);
         if ((shapes[k.cells.w + index / 32u] & (1u << (index % 32u))) != 0u) {
-            struck = p;
+            struck = before;
+            vec3 back = vec3(was - cell);
+            vec3 local = dot(back, back) > 0.0 ? normalize(back) : normalize(a - b + vec3(0.0, 1e-6, 0.0));
+            // Its frame is turned and moved, not stretched: back into the world by its turn's transpose.
+            face = normalize(transpose(mat3(k.toLocal)) * local);
             return true;
         }
+        was = cell;
+        before = p;
     }
     return false;
 }
@@ -150,15 +164,34 @@ void main() {
     vec3 at = p.posAge.xyz + v * pc.dt;
     if (sfeParticleIs(p, kSfeParticleDrop) && p.colour.a > 0.0) {
         for (uint c = 0u; c < pc.catchers; ++c) {
-            vec3 struck;
-            if (sfeStrikes(c, p.posAge.xyz, at, struck)) {
+            vec3 struck, face;
+            if (sfeStrikes(c, p.posAge.xyz, at, struck, face)) {
                 uint ring = uint(caught.length()) / 2u;
                 uint slot = atomicAdd(caughtCount, 1u) % ring;
                 float d = sfeParticleSize(p);
+                float sticks = min(p.colour.a, 1.0);
                 // Its ball's volume in litres, pi / 6 d^3 a thousand times, as much of it as sticks.
-                caught[2u * slot] = vec4(struck, p.colour.a * 523.6 * d * d * d);
-                caught[2u * slot + 1u] = vec4(float(c), 0.0, 0.0, 0.0);
-                p.velLife.w = 0.0;
+                caught[2u * slot] = vec4(struck, sticks * 523.6 * d * d * d);
+                caught[2u * slot + 1u] = vec4(float(c), p.colour.rgb);
+                // The rest splashes off: as big as holds it, from just off the face it struck, what went into it turned
+                // back as much as it keeps of that, what went along it sliding on; too little left, gone.
+                float rest = 1.0 - sticks;
+                if (rest < 0.05 || d * pow(rest, 1.0 / 3.0) < 0.004) {
+                    p.velLife.w = 0.0;
+                    particles[i] = p;
+                    return;
+                }
+                float shrink = pow(rest, 1.0 / 3.0);
+                p.shape.x *= shrink;
+                p.shape.y *= shrink;
+                // From where it last was out of it, half a cell further off the face it struck.
+                vec3 world = (inverse(catchers[c].toLocal) * vec4(struck, 1.0)).xyz;
+                float into = dot(v, face);
+                if (into < 0.0) {
+                    v = (v - into * face) * kSlide - into * p.motion.z * face;
+                }
+                p.posAge.xyz = world + face * (0.5 * catchers[c].low.w);
+                p.velLife.xyz = v;
                 particles[i] = p;
                 return;
             }

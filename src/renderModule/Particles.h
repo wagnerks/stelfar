@@ -83,12 +83,14 @@ namespace SFE::Render::Particles {
 	void shape(uint32_t id, Shape shape);
 	// Any thread: where catcher `id` is now, `toLocal` taking the world into its frame; the next steps catch there.
 	void place(uint32_t id, const Math::Mat4& toLocal);
-	// A drop caught: by which catcher, where in its frame it struck, and how much it was, litres (its ball's volume
-	// times how much of it sticks).
+	// A drop caught: by which catcher, where in its frame it struck from (the last of its way out of the shape, so the
+	// side of a thin wall it came at is known), how much it was, litres (its ball's volume times how much of it sticks),
+	// and its colour (linear).
 	struct Caught {
 		uint32_t catcher = 0;
 		Math::Vec3 at{ 0.f, 0.f, 0.f };
 		float litres = 0.f;
+		Math::Vec3 colour{ 0.f, 0.f, 0.f };
 	};
 	// Any thread: what was caught since last asked, some frames late (as the GPU gets to it).
 	std::vector<Caught> caught();
