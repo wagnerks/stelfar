@@ -59,7 +59,7 @@ void main()
 
     gMaterial = vec4(0.0);
     gNormal.xyz = vec3(0.0, 1.0, 0.0);
-    gNormal.a = gl_FragCoord.z / gl_FragCoord.w;
+    gNormal.a = (1.0 - gl_FragCoord.z) / gl_FragCoord.w;
 
     gViewPosition = ViewPos;
     gAlbedoSpec.a = 0.28;

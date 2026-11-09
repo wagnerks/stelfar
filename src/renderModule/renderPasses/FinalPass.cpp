@@ -381,6 +381,9 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 
 	mPostParams.bloomStrength = gfx.bloom ? gfx.bloomStrength : 0.f;
 	mPostParams.exposure = gfx.exposure;
+	if (const auto sky = Render::Atmosphere::sceneSky()) {
+		mPostParams.exposure *= 1.f - sky->gloom;
+	}
 	mPostParams.ca = gfx.chromaticAberration;
 	mPostParams.sharpness = gfx.sharpness;
 	mPostParams.autoExposure = gfx.autoExposure ? 1.f : 0.f;

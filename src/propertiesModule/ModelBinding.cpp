@@ -8,6 +8,7 @@
 #include "assetsModule/modelModule/ModelRelease.h"
 #include "componentsModule/ArmatureComponent.h"
 #include "componentsModule/MaterialComponent.h"
+#include "renderModule/Decals.h"
 #include "componentsModule/MeshComponent.h"
 #include "componentsModule/ModelComponent.h"
 #include "core/ECSHandler.h"
@@ -140,6 +141,12 @@ namespace SFE::PropertiesModule::ModelBinding {
 		else {
 			meshComp->meshGraph.root().value = SFE::MeshVaoRegistry::instance()->get(&modelComp->getModel().meshes[0]->mesh);
 			meshComp->meshMaterials.push_back(SFE::ComponentsModule::fromAssetMaterial(modelComp->getModel().meshes[0]->material));
+		}
+		// The decals the file beside the model lays on it (Render::Decals), on all of its meshes.
+		if (const uint32_t decals = SFE::Render::Decals::instance().setOfModel(modelComp->mPath)) {
+			for (auto& material : meshComp->meshMaterials) {
+				material.decalSet = decals;
+			}
 		}
 		SFE::SystemsModule::TasksManager::instance()->notify({ entity, SFE::SystemsModule::TaskType::MESH_UPDATED });
 		if (srcMat) {

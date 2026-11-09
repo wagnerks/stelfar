@@ -1,6 +1,7 @@
 ﻿#include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/ModelBinding.h"
 #include "propertiesModule/SceneEvents.h"
+#include "propertiesModule/SceneFilter.h"
 #include "core/FileSystem.h"
 
 #include <algorithm>
@@ -88,6 +89,17 @@ namespace SFE::PropertiesModule {
 				}
 			}
 			return world;
+		}
+
+		std::function<void(Json::Value&)>& sceneFilter() {
+			static std::function<void(Json::Value&)> filter;
+			return filter;
+		}
+
+		void filterScene(Json::Value& scene) {
+			if (sceneFilter() && scene.isObject()) {
+				sceneFilter()(scene);
+			}
 		}
 
 		// The scene loadScene read last: from where, made into what, and as it now runs -- the file as it was read, with
@@ -342,6 +354,10 @@ namespace SFE::PropertiesModule {
 		}
 	}
 
+	void setSceneFilter(std::function<void(Json::Value&)> filter) {
+		sceneFilter() = std::move(filter);
+	}
+
 	ecss::EntityId PropertiesSystem::loadScene(std::string_view path) {
 		if (!FileSystem::isFileExists(path)) {
 			return {};
@@ -352,6 +368,7 @@ namespace SFE::PropertiesModule {
 		{
 			LoadTrace::Step step("scene file");
 			read = FileSystem::readJson(path);
+			filterScene(read);
 		}
 		{
 			LoadTrace::Step step("entities and components");
@@ -415,10 +432,11 @@ namespace SFE::PropertiesModule {
 		if (!FileSystem::isFileExists(scene.path)) {
 			return "no file at " + scene.path;
 		}
-		const auto fresh = FileSystem::readJson(scene.path);
+		auto fresh = FileSystem::readJson(scene.path);
 		if (!fresh.isObject()) {
 			return scene.path + " does not read";
 		}
+		filterScene(fresh);
 
 		Reload reload;
 		auto kept = reloadNode(scene.root, scene.read, fresh, reload);

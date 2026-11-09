@@ -40,7 +40,9 @@
 #include "rhi/RhiLog.h"
 #include "rhi/RhiFactory.h"
 #include "renderModule/TextRenderer.h"
+#include "renderModule/Decals.h"
 #include "renderModule/FrameCapture.h"
+#include "renderModule/VideoRecorder.h"
 #include "renderModule/DebugView.h"
 #include "renderModule/RenderResources.h"
 #include "debugModule/LongFrameSampler.h"
@@ -230,6 +232,30 @@ namespace SFE {
 					+ " drawn at " + std::to_string(settings.scale)
 					+ (settings.frameInfo ? ", frame info shown" : ", frame info hidden");
 			});
+		// A video of what is drawn, for a check to be seen moving (Render::VideoRecorder): the frames as screenshot reads
+		// them, at the game's real speed, H.264 in an MP4.
+		bridge->addCommand("record",
+			"A video of what is drawn, H.264 in an MP4 (Render::VideoRecorder): {\"path\": \"video.mp4\", \"seconds\": 5, \"fps\": 30, "
+			"\"scale\": 0.5, \"kbps\": 4000} starts one (the path under the content root unless absolute; scale of the drawn "
+			"picture's size); {\"stop\": true} ends it early, keeping what it has; {} says how far it is or how the last one ended "
+			"(\"written: <path>, ...\" once it is whole).",
+			[](const Json::Value& args) -> std::string {
+				auto& recorder = Render::VideoRecorder::instance();
+				if (!args.isObject() || args.empty()) {
+					return recorder.status();
+				}
+				if (args.get("stop", false).asBool()) {
+					return recorder.stop();
+				}
+				Render::VideoRecorder::Options options;
+				options.path = args.get("path", options.path).asString();
+				options.seconds = args.get("seconds", options.seconds).asFloat();
+				options.fps = args.get("fps", options.fps).asFloat();
+				options.scale = args.get("scale", options.scale).asFloat();
+				options.kbps = args.get("kbps", options.kbps).asUInt();
+				return recorder.start(options);
+			});
+		bridge->addCommand("decal", Render::Decals::commandHelp(), [](const Json::Value& args) { return Render::Decals::instance().command(args); });
 		bridge->addCommand("screenshot", "The last frame as a PNG: {\"path\": ...}, under the content root unless absolute.",
 			[](const Json::Value& args) {
 				const auto path = args.isObject() ? args.get("path", "screenshot.png").asString() : std::string("screenshot.png");
@@ -593,6 +619,8 @@ namespace SFE {
 			SFE_PROFILE_ZONE("Bridge commands");
 			RuntimeBridge::RuntimeBridge::instance()->runQueued();
 		}
+		// The frame before, finished on the GPU, taken into a video being made, as long as it was drawn over.
+		Render::VideoRecorder::instance().frame(mDeltaTime);
 		updateDelta();
 
 		mCore.update(mDeltaTime);

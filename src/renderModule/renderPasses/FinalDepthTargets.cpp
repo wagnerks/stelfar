@@ -23,7 +23,7 @@ namespace SFE::Render::RenderPasses {
 		desc.hasDepthStencil = true;
 		desc.depthAttachment.loadOp = AttachmentLoadOp::Load;
 		desc.depthAttachment.storeOp = AttachmentStoreOp::Store;
-		desc.depthAttachment.format = TextureFormat::DEPTH_COMPONENT24;
+		desc.depthAttachment.format = TextureFormat::DEPTH_COMPONENT32;
 		return Engine::instance()->rhi()->createRenderPass(desc);
 	}
 }

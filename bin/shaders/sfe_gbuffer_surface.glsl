@@ -5,6 +5,7 @@
 // its mere presence stops the depth test from rejecting hidden fragments before they are shaded.
 #include "sfe.glsl"
 #include "sfe_material.glsl"
+#include "sfe_decals.glsl"
 layout(location = 0) in vec3 FragPos;
 layout(location = 1) in vec2 TexCoords;
 layout(location = 2) in mat3 TBN;
@@ -143,7 +144,7 @@ void main() {
         diff.rgb = sfeMaskedAlbedo(texture_diffuse1, uvDiff, diffuseSample);
     }
 
-    gNormal.a = gl_FragCoord.z / gl_FragCoord.w;
+    gNormal.a = (1.0 - gl_FragCoord.z) / gl_FragCoord.w;
 
     vec3 nSample = texture(normalMap, uvNrm).rgb;
     vec3 Nw;
@@ -198,6 +199,7 @@ void main() {
     }
     // The application's own look over the surface (sfe_user_surface.glsl): the colour, the normal, the roughness and
     // the metalness as the maps give them, changed before anything below is worked out from them.
+    sfeDecals(uint(pc.decalSet + 0.5), vRest, FragPos, linAlb, Nw, roughness, metallic);
     sfeUserSurface(linAlb, Nw, roughness, metallic);
 #ifdef SFE_GBUFFER_CUTOUT
     // A piece of a cut-out material dissolving (SfeMaterial::dissolve, the pieces whose vPiece is under it): a texel the

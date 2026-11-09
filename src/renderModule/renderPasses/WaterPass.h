@@ -34,6 +34,11 @@ namespace SFE::Render::RenderPasses {
 		FinalDepthTargets mTargets;
 		Held<RenderPassHandle> mSurfacePass;
 		Held<PipelineHandle> mSurfacePipeline;
+		// The surface's triangles (WaterSurface), and what they were made from.
+		Held<BufferHandle> mVertices;
+		uint32_t mVertexCount = 0;
+		uint64_t mVerticesVersion = ~uint64_t{ 0 };
+		float mVerticesSquare = 0.f;
 		Held<DescriptorSetLayoutHandle> mSurfaceLayout;
 		std::vector<Held<DescriptorSetHandle>> mSurfaceSets; // one per frame slot
 		std::vector<Held<ShaderModuleHandle>> mShaders;

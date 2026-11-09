@@ -35,7 +35,7 @@ void main() {
             uvec2 s = p * 2u + uvec2(x, y);
             float d;
             if (step.fromTexture == 1u) {
-                d = texelFetch(depthTexture, ivec2(s), 0).r;
+                d = 1.0 - texelFetch(depthTexture, ivec2(s), 0).r; // the scene's, reversed (SFE_SCENE_CLIP)
             }
             else if (step.fromTexture == 2u) {
                 d = texelFetch(depthArray, ivec3(s, step.layer), 0).r;

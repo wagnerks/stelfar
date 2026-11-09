@@ -44,6 +44,7 @@ void main() {
 
     vec3 world = p.posAge.xyz + (right * aPos.x + up * aPos.y) * size * 0.5;
     gl_Position = matrices.PV * vec4(world, 1.0);
+    SFE_SCENE_CLIP(gl_Position);
     // Where it was last frame, for the motion: back along its way by the frame's time.
     float frame = max(matrices.wind.w - matrices.windBefore.w, 0.0);
     vClip = matrices.PVNoJitter * vec4(world, 1.0);

@@ -76,7 +76,6 @@ namespace SFE::EngineTests {
 			{ "windBefore", offsetof(RenderMatrices, windBefore) },
 			{ "invProjection", offsetof(RenderMatrices, invProjection) },
 			{ "invView", offsetof(RenderMatrices, invView) },
-			{ "style", offsetof(RenderMatrices, style) },
 			{ "patchDeepest", offsetof(RenderMatrices, patchDeepest) },
 			{ "patchGrid", offsetof(RenderMatrices, patchGrid) },
 			{ "patchSquare", offsetof(RenderMatrices, patchSquare) },
@@ -88,11 +87,10 @@ namespace SFE::EngineTests {
 			EXPECT_EQ(shader[i].name, expected[i].name) << "member " << i;
 			EXPECT_EQ(shader[i].offset, expected[i].offset) << expected[i].name;
 		}
-		// As the frame's writes have them: the style, then the ground drawn dense in the last three lanes.
-		EXPECT_EQ(offsetof(RenderMatrices, style), 480u);
-		EXPECT_EQ(offsetof(RenderMatrices, patchDeepest), 496u);
-		EXPECT_EQ(offsetof(RenderMatrices, patchGrid), 512u);
-		EXPECT_EQ(offsetof(RenderMatrices, patchSquare), 528u);
-		EXPECT_EQ(sizeof(RenderMatrices), 544u);
+		// As the frame's writes have them: the ground drawn dense in the last three lanes.
+		EXPECT_EQ(offsetof(RenderMatrices, patchDeepest), 480u);
+		EXPECT_EQ(offsetof(RenderMatrices, patchGrid), 496u);
+		EXPECT_EQ(offsetof(RenderMatrices, patchSquare), 512u);
+		EXPECT_EQ(sizeof(RenderMatrices), 528u);
 	}
 }

@@ -20,4 +20,5 @@ layout(std140, binding = 5) uniform SharedMatrices {
 void main()
 {
     gl_Position = matrices.PV * model[entToGpuIdx[gl_InstanceID]] * vec4(aPos, 1.0);
+    SFE_SCENE_CLIP(gl_Position);
 }

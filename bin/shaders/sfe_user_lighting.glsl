@@ -20,7 +20,7 @@ void sfeUserLitAlbedo(vec3 FragPos, bool ground, float metallic, inout vec3 albe
 // The colour of the pixel once lit and fogged, with whatever is in the air between the eye (pc.viewPos) and FragPos
 // over it: V is the unit vector from FragPos towards the eye, Depth how far FragPos is along the view. Called after
 // sfeUserLitAlbedo of the same pixel (so what that keeps in a variable at file scope is there to read), and not in a
-// debug view. The stylise's fuller colours and the outlines go over what it returns.
+// debug view. The outlines go over what it returns.
 vec3 sfeUserAir(vec3 color, vec3 FragPos, vec3 V, float Depth) {
     return color;
 }

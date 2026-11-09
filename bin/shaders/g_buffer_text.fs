@@ -44,7 +44,7 @@ void main() {
         discard;
     }
 
-    gNormal.a = gl_FragCoord.z / gl_FragCoord.w;
+    gNormal.a = (1.0 - gl_FragCoord.z) / gl_FragCoord.w;
     vec3 geomN = normalize(TBN[2]);
     gNormal.xyz = geomN;
     gAlbedoSpec.rgb = pc.tint;

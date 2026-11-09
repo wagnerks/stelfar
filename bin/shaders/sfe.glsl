@@ -92,7 +92,7 @@ vec2 sfeBlockNoise(vec2 fragCoord) {
 // first thing, but the ground (g_buffer_terrain.fs).
 const float SFE_NEAR_FADE = 0.2;
 bool sfeNearFaded(vec4 fragCoord) {
-    float past = fragCoord.z / max(1.0 - fragCoord.z, 1e-6);
+    float past = (1.0 - fragCoord.z) / max(fragCoord.z, 1e-6);
     return past < SFE_NEAR_FADE * sfeInterleavedGradientNoise(fragCoord.xy, 0u);
 }
 
@@ -140,6 +140,15 @@ bool sfeIsGround(float clearcoat) {
     return abs(clearcoat - kSfeGround) < 0.5 / 255.0;
 }
 
+// The scene's depth buffer is reversed, in 32 bits of float: 1 on the near plane, 0 on the far one, the nearer the larger.
+// A float is finest near 0, which is where the hyperbola puts everything far off, so two surfaces a millimetre apart
+// stay apart a long way out: kept the usual way, 24 bits with a near plane of 5 cm could not tell apart what lay 4 mm from
+// each other at 60 m, and it flickered. It is worked out from w, which is exact, rather than from the z of the projection,
+// which has lost those digits already: a vertex shader drawing into the scene's depth says this after setting its
+// position. `matrices` stays as it was, for everyone who works anything else out with it, and SceneDepthPass hands them
+// the depth the usual way round.
+#define SFE_SCENE_CLIP(position) (position).z = -0.5 * matrices.projection[3][2] - 0.5 * (-matrices.projection[2][2] - 1.0) * (position).w
+
 // The world position of what the scene shows at `uv`, from SceneDepthPass's copy of the depth buffer and the
 // camera's inverse matrices (the jittered ones the G-buffer was drawn with); zero where nothing was drawn. The
 // G-buffer used to keep positions in an RGBA32F target of their own, written for every fragment of every
@@ -153,10 +162,31 @@ vec3 sfeScenePosition(sampler2D sceneDepth, vec2 uv, mat4 invProjection, mat4 in
     return (invView * vec4(viewPos.xyz / viewPos.w, 1.0)).xyz;
 }
 
+// sfeScenePosition for one that reads the depth buffer itself, drawing before SceneDepthPass has made its copy.
+vec3 sfeDepthBufferPosition(sampler2D depthBuffer, vec2 uv, mat4 invProjection, mat4 invView) {
+    float depth = 1.0 - textureLod(depthBuffer, uv, 0.0).r;
+    if (depth >= 1.0) {
+        return vec3(0.0);
+    }
+    vec4 viewPos = invProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    return (invView * vec4(viewPos.xyz / viewPos.w, 1.0)).xyz;
+}
+
 // sfeScenePosition in view space, for a caller that only wants view space: one matrix product instead of the round
 // trip through world space. `sky` is set where nothing was drawn, and the position is then the origin's.
 vec3 sfeSceneViewPosition(sampler2D sceneDepth, vec2 uv, mat4 invProjection, out bool sky) {
     float depth = textureLod(sceneDepth, uv, 0.0).r;
+    sky = depth >= 1.0;
+    if (sky) {
+        return vec3(0.0);
+    }
+    vec4 viewPos = invProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    return viewPos.xyz / viewPos.w;
+}
+
+// And for one that reads the depth buffer itself.
+vec3 sfeDepthBufferViewPosition(sampler2D depthBuffer, vec2 uv, mat4 invProjection, out bool sky) {
+    float depth = 1.0 - textureLod(depthBuffer, uv, 0.0).r;
     sky = depth >= 1.0;
     if (sky) {
         return vec3(0.0);
@@ -268,7 +298,6 @@ vec4 sfeGBufferEmissive(vec3 emissive, sampler2D map, vec2 uv) {
     vec4 windBefore; /* the same, last frame */ \
     mat4 invProjection; /* of the jittered projection */ \
     mat4 invView; \
-    vec4 style;      /* x the drawn look, GraphicsSettings::stylise */ \
     vec4 patchDeepest; /* x TerrainPatch::deepest: metres the application lowers the ground drawn dense at most */ \
     vec4 patchGrid;    /* TerrainPatch::grid: xy the mesh's first vertex's world x and z, z their spacing, w its base height */ \
     vec4 patchSquare;  /* TerrainPatch::square: xy its least x and z, z its side, w its spacing; a zero side, none */

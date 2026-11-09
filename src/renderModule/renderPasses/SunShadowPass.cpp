@@ -13,8 +13,8 @@
 using namespace SFE::Render::RenderPasses;
 
 // 8 a pixel is 128 a block, against the 12 the scene's cascades ask for at each pixel alone; the blur's tolerance is
-// the AO's (ssao_blur.fs).
-SunShadowPass::Settings SunShadowPass::settings{ 8.f, 0.01f };
+// the AO's (ssao_blur.fs); no contact shadow; the least radius the cascades' filter had.
+SunShadowPass::Settings SunShadowPass::settings{ 8.f, 0.01f, 0.f, 0.05f, 1.5f };
 
 namespace SFE::Render::RenderPasses {
 namespace {
@@ -24,6 +24,15 @@ namespace {
 			"each pixel; a 4x4 block of pixels has sixteen times as many.", .min = 4.f, .max = 16.f });
 		Params::bind("Shadows", "blur tolerance", SunShadowPass::settings.tolerance, { .help = "Metres off the centre's "
 			"plane, a metre from the eye, past which a texel counts for little in the blur." });
+		Params::bind("Shadows", "contact length", SunShadowPass::settings.contactLength, { .help = "Metres the contact "
+			"shadow walks toward the sun through what is drawn, for what stands off a surface by less than the cascades "
+			"can tell (sun_shadow.fs); 0 none.", .min = 0.f, .max = 1.f });
+		Params::bind("Shadows", "contact thickness", SunShadowPass::settings.contactThickness, { .help = "Metres what the "
+			"contact shadow's walk meets is taken to be thick behind what is drawn of it; behind more it passes behind "
+			"it.", .min = 0.005f, .max = 0.5f });
+		Params::bind("Shadows", "least texels", SunShadowPass::settings.leastTexels, { .help = "The least radius of the "
+			"cascades' filter, texels: smaller is sharper, until the map's texels show as stairs along a shadow's edge.",
+			.min = 0.5f, .max = 6.f });
 		return true;
 	}();
 
@@ -65,7 +74,8 @@ void SunShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	samplerDesc.magFilter = FilterMode::Nearest;
 	mSampler = rhi->createSampler(samplerDesc);
 
-	// sun_shadow.fs: the depth, the normals, the material, the camera; the cascades' depth, their block and matrices.
+	// sun_shadow.fs: the depth, the normals, the material, the camera; the cascades' depth, their block and matrices;
+	// its own block.
 	DescriptorSetLayoutDesc maskDesc;
 	maskDesc.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	maskDesc.bindings.emplace_back(1, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
@@ -74,6 +84,7 @@ void SunShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	maskDesc.bindings.emplace_back(4, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	maskDesc.bindings.emplace_back(5, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	maskDesc.bindings.emplace_back(6, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
+	maskDesc.bindings.emplace_back(7, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	mMaskSetLayout = rhi->createDescriptorSetLayout(maskDesc);
 
 	// sun_shadow_blur.fs: the shadow, the depth, the material, the camera, its block.
@@ -162,7 +173,9 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	}
 	const auto shadows = rhi->allocTransient(block);
 	const auto matrices = Utils::allocMatrices(csm->lightSpaceMatrices, CsmFrame::kMaxCascades);
-	const auto blurParams = rhi->allocTransient(BlurParams{ .tolerance = (std::max)(settings.tolerance, 1e-4f) });
+	const auto params = rhi->allocTransient(PassParams{ .tolerance = (std::max)(settings.tolerance, 1e-4f),
+		.contactLength = (std::max)(settings.contactLength, 0.f), .contactThickness = (std::max)(settings.contactThickness, 1e-3f),
+		.leastTexels = (std::max)(settings.leastTexels, 0.25f) });
 	if (slot.shadows.id != shadows.buffer.id) {
 		slot.shadows = shadows.buffer;
 		writes.push_back({ .set = slot.maskSet, .binding = 5, .buffers{ { shadows.buffer, 0, sizeof(block) } } });
@@ -171,9 +184,10 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 		slot.matrices = matrices.buffer;
 		writes.push_back({ .set = slot.maskSet, .binding = 6, .buffers{ { matrices.buffer, 0, sizeof(Math::Mat4) * CsmFrame::kMaxCascades } } });
 	}
-	if (slot.blurParams.id != blurParams.buffer.id) {
-		slot.blurParams = blurParams.buffer;
-		writes.push_back({ .set = slot.blurSet, .binding = 4, .buffers{ { blurParams.buffer, 0, sizeof(BlurParams) } } });
+	if (slot.params.id != params.buffer.id) {
+		slot.params = params.buffer;
+		writes.push_back({ .set = slot.maskSet, .binding = 7, .buffers{ { params.buffer, 0, sizeof(PassParams) } } });
+		writes.push_back({ .set = slot.blurSet, .binding = 4, .buffers{ { params.buffer, 0, sizeof(PassParams) } } });
 	}
 	if (!writes.empty()) {
 		rhi->updateDescriptorSets(writes);
@@ -184,15 +198,15 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	maskBegin.framebuffer = mMaskFbo;
 	rhi->cmdBeginRenderPass(cmd, maskBegin);
 	rhi->cmdBindPipeline(cmd, mMaskPipeline);
-	// The dynamic offsets in binding order: 5, 6.
-	const uint32_t maskOffsets[] = { shadows.offset, matrices.offset };
-	rhi->cmdBindDescriptorSets(cmd, mMaskPipeline, 0, &slot.maskSet, 1, maskOffsets, 2);
+	// The dynamic offsets in binding order: 5, 6, 7.
+	const uint32_t maskOffsets[] = { shadows.offset, matrices.offset, params.offset };
+	rhi->cmdBindDescriptorSets(cmd, mMaskPipeline, 0, &slot.maskSet, 1, maskOffsets, 3);
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
 	rhi->cmdBeginRenderPass(cmd, begin);
 	rhi->cmdBindPipeline(cmd, mBlurPipeline);
-	rhi->cmdBindDescriptorSets(cmd, mBlurPipeline, 0, &slot.blurSet, 1, &blurParams.offset, 1);
+	rhi->cmdBindDescriptorSets(cmd, mBlurPipeline, 0, &slot.blurSet, 1, &params.offset, 1);
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 }

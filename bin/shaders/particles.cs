@@ -78,7 +78,7 @@ float sfeShownBeyond(vec3 point, vec3 eye, out bool seen) {
     if (!seen) {
         return 0.0;
     }
-    vec3 shown = sfeScenePosition(sceneDepth, uv, matrices.invProjection, matrices.invView);
+    vec3 shown = sfeDepthBufferPosition(sceneDepth, uv, matrices.invProjection, matrices.invView);
     return shown == vec3(0.0) ? 1e9 : distance(shown, eye) - distance(point, eye);
 }
 
@@ -137,7 +137,7 @@ void main() {
             vec4 clip = matrices.PV * vec4(p.lying.xyz, 1.0);
             vec2 uv = clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5;
             if (clip.w > 0.05 && all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {
-                vec3 shown = sfeScenePosition(sceneDepth, uv, matrices.invProjection, matrices.invView);
+                vec3 shown = sfeDepthBufferPosition(sceneDepth, uv, matrices.invProjection, matrices.invView);
                 if (shown != vec3(0.0) && distance(shown, p.lying.xyz) < kShownNear && sfeIsGround(textureLod(gMaterial, uv, 0.0).z)) {
                     p.colour.rgb = textureLod(gAlbedo, uv, 0.0).rgb * -p.lying.w;
                 }
@@ -219,7 +219,7 @@ void main() {
     if (clip.w > 0.05 && dot(v, v) > 0.0) {
         vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
         if (all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {
-            vec3 surface = sfeScenePosition(sceneDepth, uv, matrices.invProjection, matrices.invView);
+            vec3 surface = sfeDepthBufferPosition(sceneDepth, uv, matrices.invProjection, matrices.invView);
             float radius = sfeParticleSize(p) * 0.5;
             float behind = distance(at, eye) - distance(surface, eye);
             // A leaf or a blade of grass is too thin to stop it: it goes on through, down into the grass.

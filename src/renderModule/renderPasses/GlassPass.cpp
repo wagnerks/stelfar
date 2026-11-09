@@ -81,7 +81,7 @@ void GlassPass::init(SystemsModule::RenderData& renderDataHandle) {
 	pipelineDesc.frontFace = FrontFace::CounterClockWise;
 	pipelineDesc.depthStencilState.depthTest = true;
 	pipelineDesc.depthStencilState.depthWrite = false;
-	pipelineDesc.depthStencilState.depthCompareOp = CompareOp::LessEqual;
+	pipelineDesc.depthStencilState.depthCompareOp = CompareOp::GreaterEqual;
 	pipelineDesc.blend.enabled = true;
 	pipelineDesc.blend.srcColor = BlendFactor::One;
 	pipelineDesc.blend.dstColor = BlendFactor::OneMinusSrcAlpha;

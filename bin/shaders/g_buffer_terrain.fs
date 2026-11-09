@@ -140,7 +140,7 @@ void main() {
     N = normalize(T * detailNormal.x - B * detailNormal.y + N * detailNormal.z);
 
     gNormal.xyz = N;
-    gNormal.a = gl_FragCoord.z / gl_FragCoord.w;
+    gNormal.a = (1.0 - gl_FragCoord.z) / gl_FragCoord.w;
     gAlbedoSpec.rgb = albedo;
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(N, roughness, 1.0), 0.04, 1.0);
     // Dry ground: the specular factor 0.08, the ground's class (kSfeGround), and no occlusion of its own in the

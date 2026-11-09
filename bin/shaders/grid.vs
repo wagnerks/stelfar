@@ -48,4 +48,5 @@ void main() {
     vClip = matrices.PVNoJitter * worldPos;
     vPrevClip = matrices.prevPVNoJitter * worldPos;
     gl_Position = matrices.PV * worldPos;
+    SFE_SCENE_CLIP(gl_Position);
 }

@@ -29,6 +29,7 @@ struct SfeMaterial {
     float emissiveR;        // the light it gives off, times its emissive texture; floats, as a vec3 would move it
     float emissiveG;
     float emissiveB;
+    float decalSet;         // which decals lie on it (sfe_decals.glsl), 0 for none; see MaterialComponent::decalSet
     vec4 user[2];           // the application's own, eight a material (MaterialComponent::user); never read here
 };
 

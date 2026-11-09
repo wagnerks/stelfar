@@ -1,4 +1,5 @@
 ﻿#include "rhi/VulkanRHI.h"
+#include "rhi/VulkanNoticed.h"
 
 #include <algorithm>
 #include <array>
@@ -102,7 +103,7 @@ namespace SFE::Render {
 			return;
 		}
 		if (m_currentFrame < m_inFlightFences.size() && m_inFlightFences[m_currentFrame] != VK_NULL_HANDLE) {
-			vkWaitForFences(m_device, 1, &m_inFlightFences[m_currentFrame], VK_TRUE, UINT64_MAX);
+			noticedWaitForFences(m_device, 1, &m_inFlightFences[m_currentFrame], VK_TRUE, UINT64_MAX);
 		}
 		recycleSceneList(m_inflightSceneCmd[m_currentFrame]);
 		m_inflightSceneCmd[m_currentFrame] = {};
@@ -325,17 +326,17 @@ namespace SFE::Render {
 			vkResetFences(m_device, 1, &fence);
 			{
 				std::lock_guard lock(m_queueMutex);
-				const VkResult submitResult = vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, fence);
+				const VkResult submitResult = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, fence);
 				if (submitResult != VK_SUCCESS) {
 					RhiLog::fatal("VulkanRHI: upload submit failed (%d)", static_cast<int>(submitResult));
 				}
 			}
-			vkWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX);
+			noticedWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX);
 		}
 		else {
 			{
 				std::lock_guard lock(m_queueMutex);
-				vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+				noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
 			}
 			vkQueueWaitIdle(m_graphicsQueue);
 		}
@@ -1745,7 +1746,7 @@ namespace SFE::Render {
 		submitInfo.pCommandBuffers = &list->cmd;
 		{
 			std::lock_guard lock(m_queueMutex);
-			const VkResult submitResult = vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, m_sceneFence);
+			const VkResult submitResult = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, m_sceneFence);
 			if (submitResult != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: scene submit failed (%d)", static_cast<int>(submitResult));
 			}

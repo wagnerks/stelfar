@@ -95,25 +95,13 @@ void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	auto shadow = FileSystem::readJson("cascadedShadows.json");
 
 	PropertiesModule::PropertiesSystem::deserializeProperty<CascadeShadowComponent>(mShadowSource, shadow["Properties"]);
-	// The drawn look keeps the authored map: a quarter or a half of it a side, to save filling texels, blurred every
-	// shadow near the eye and stood it off its caster by the offsets a texel that size needs. Read once: the maps are
-	// made here and never resized.
-	mStylised = renderDataHandle.graphics.stylise > 0.5f;
-	if (mStylised) {
-		// And half the distance. The last cascade is fitted to the slice from 120 m out, so every tree of a forest
-		// stands in it; drawing it to 200 m instead of 400 is most of what this pass costs in a wood, and past that
-		// the air has taken the contrast out of the trees anyway.
-		if (!cmp->shadowCascadeLevels.empty()) {
-			cmp->shadowCascadeLevels.back() *= 0.5f;
-		}
-	}
 	//cmp->resolution = Math::Vec2{ 256.f, 256.f };
 	//cmp->shadowCascadeLevels = { cameraProjection.getNear(), 50.f, 150.f, /*500.f, 5000.f*/ };
 	//cmp->updateCascades(cameraProjection);
 	// An outdoor scene places the sun itself, and the air it shines through colours it.
 	if (const auto sky = Render::Atmosphere::sceneSky()) {
 		placeSun(*transform, sky->sunRotation());
-		worldLight->setLightColor(Render::Atmosphere::sunTransmittance(sky->toSun()));
+		worldLight->setLightColor(Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->sunThrough);
 	} else {
 		placeSun(*transform, { -32.f, 28.f, 8.f });
 	}
@@ -128,7 +116,7 @@ void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 			placeSun(*sun, sky->sunRotation());
 		}
 		if (auto light = ECSHandler::registry().pinComponent<LightSourceComponent>(mShadowSource)) {
-			light->setLightColor(Render::Atmosphere::sunTransmittance(sky->toSun()));
+			light->setLightColor(Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->sunThrough);
 		}
 	});
 
@@ -348,7 +336,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			}
 		}
 		if (auto light = ECSHandler::registry().pinComponent<LightSourceComponent>(mShadowSource)) {
-			const auto sun = Render::Atmosphere::sunTransmittance(sky->toSun());
+			const auto sun = Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->sunThrough;
 			// Moonlight is sunlight bounced off a grey rock: a thousandth of it, and blue to the eye at that level.
 			const Math::Vec3 moon{ 0.55f * 0.02f, 0.65f * 0.02f, 1.0f * 0.02f };
 			light->setLightColor(night > 0.5f ? moon * night : sun);
@@ -616,6 +604,10 @@ void CascadedShadowPass::updateRenderData(SystemsModule::RenderData& renderDataH
 	mData.shadows = mShadowSource;
 	mData.shadowCascades = shadowsComp->cascades;
 	mData.shadowsIntensity = shadowsComp->shadowIntensity;
+	// Under cloud the shadows go with the sun that casts them.
+	if (const auto sky = Render::Atmosphere::sceneSky()) {
+		mData.shadowsIntensity *= 0.2f + 0.8f * sky->sunThrough;
+	}
 
 	renderDataHandle.frame.setData(FrameId::Csm, &mData);
 	renderDataHandle.frame.set(FrameId::ShadowCsm, { .texture = lightDepthMa, .sampler = lightSampler });

@@ -155,6 +155,7 @@ namespace SFE::Render::MaterialRules {
 		mix(static_cast<uint64_t>(material.emissive.z * 4096.f));
 		mix(static_cast<uint64_t>(material.sway));
 		mix(static_cast<uint64_t>(material.dissolve * 4096.f));
+		mix(material.decalSet);
 		mix(material.ground ? 1ull : 0ull);
 		for (const auto& lane : material.user) {
 			for (size_t i = 0; i < 4; ++i) {

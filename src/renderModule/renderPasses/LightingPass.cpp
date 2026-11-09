@@ -210,7 +210,7 @@ std::array<float, 8> LightingPass::skyLightKey(const SystemsModule::RenderData& 
 	if (!sky) {
 		return {};
 	}
-	return { sky->sunElevation, sky->sunAzimuth, sky->cloudCoverage, renderDataHandle.graphics.sunIntensity, 1.f,
+	return { sky->sunElevation, sky->sunAzimuth, sky->cloudCoverage, renderDataHandle.graphics.sunIntensity, sky->sunThrough,
 		sky->groundAlbedo.x, sky->groundAlbedo.y, sky->groundAlbedo.z };
 }
 
@@ -359,7 +359,6 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	{
 		Atmosphere::SkyParams sky;
 		drawData.cloudCoverage = Atmosphere::skyParams(renderDataHandle, sky) ? sky.toSun[3] : 0.f;
-		drawData.stylise = renderDataHandle.graphics.stylise;
 	}
 	int shelters = 0;
 	for (const auto& [id, shelter, transform] : ECSHandler::registry().view<const ShelterComponent, const TransformComponent>()) {

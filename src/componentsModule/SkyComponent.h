@@ -15,6 +15,10 @@ namespace SFE::ComponentsModule {
 		float sunAzimuth = 35.f;
 		// 0 a clear sky, 1 overcast.
 		float cloudCoverage = 0.45f;
+		// How much of the sun gets through the clouds, 1 all of it; and how dull the day is seen through them, what the eye
+		// does not adapt to, 0 not at all.
+		float sunThrough = 1.f;
+		float gloom = 0.f;
 		// Mist lying on the water: its density at the water line per metre, and the metres up over which it thins to
 		// 1/e of that. 0 for none.
 		float mist = 0.f;

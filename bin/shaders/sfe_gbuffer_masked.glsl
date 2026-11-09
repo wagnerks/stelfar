@@ -83,7 +83,7 @@ void main() {
     diff.rgb = sfeMaskedAlbedo(texture_diffuse1, uvDiff, diff);
 
 #ifndef SFE_GBUFFER_PREPASS
-    gNormal.a = gl_FragCoord.z / gl_FragCoord.w;
+    gNormal.a = (1.0 - gl_FragCoord.z) / gl_FragCoord.w;
 
     vec3 geomN = normalize(TBN[2]);
     float sss = 0.0;
@@ -118,7 +118,7 @@ void main() {
     specF = min(specF, 0.18);
 
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(geomN, roughness, 1.0), 0.04, 1.0);
-    gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(pc.clearcoat, 0.0, 1.0), clamp(pc.clearcoatRough, 0.04, 1.0));
+    gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(pc.clearcoat, 0.0, 1.0), pc.clearcoat < 0.01 ? kSfeTranslucentFoliage : clamp(pc.clearcoatRough, 0.04, 1.0));
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - texture(texture_occlusion, uvAo).r);
     gEmissive = sfeGBufferEmissive(vec3(pc.emissiveR, pc.emissiveG, pc.emissiveB), texture_emissive, uvOf(128u));
 #endif

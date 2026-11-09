@@ -9,6 +9,12 @@ layout(SFE_SET(0, 2)) uniform sampler2D gMaterial;
 layout(SFE_SET(0, 3), std140) uniform SharedMatrices {
     SFE_SHARED_MATRICES
 } matrices;
+layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
+    float tolerance;        // the blur's (sun_shadow_blur.fs)
+    float contactLength;    // metres the contact shadow looks toward the sun
+    float contactThickness; // metres what it meets is taken to be thick behind what is drawn of it
+    float leastTexels;      // the cascades' filter's least radius, texels
+} params;
 
 // The sun's shadow (sfe_sun_shadow.glsl) over what is drawn, for the lighting to read (SunShadowPass). Its disk is turned
 // by the pixel's place in a 4x4 block, a sixteenth each, the same every frame, and sun_shadow_blur.fs averages exactly
@@ -18,7 +24,60 @@ layout(SFE_SET(0, 3), std140) uniform SharedMatrices {
 #define SFE_SUN_SHADOW_BLOCK SFE_SET(0, 5)
 #define SFE_SUN_SHADOW_MATRICES SFE_SET(0, 6)
 #define SFE_SUN_SHADOW_TURN sfeBlockNoise(gl_FragCoord.xy)
+#define SFE_SUN_SHADOW_LEAST_TEXELS params.leastTexels
 #include "sfe_sun_shadow.glsl"
+
+// What stands between this point and the sun closer than the cascades can tell: a handle off a door, a screw's head, a
+// lip, a lever over a dash. The cascades lose it where it stands off its surface by less than they can draw (their
+// texels and what they are looked up off the surface along its normal, sampleCascade, a centimetre or two near the eye)
+// and its shadow went, or stood off it. Walked toward the sun over params.contactLength through what is drawn (the
+// depth), the steps set off by the pixel's place in its 4x4 block as the cascades' disk is turned (the blur puts the
+// sixteen back together): in shadow where the walk passes behind something drawn, by less than params.contactThickness
+// (behind more it passes behind it, not through it). A leaf or a blade of grass is a card drawn from both sides with no
+// thickness to pass through, and its own light through it (Shadows/leaf light): it neither casts it nor takes it. Fades
+// out over the walk's last third, where the cascades take over.
+float contactShadow(vec3 worldPos, vec3 normal, float step) {
+    const int STEPS = 16;
+    vec3 sunward = -normalize(cascadedShadow.direction_intensity.xyz);
+    float facing = dot(normal, sunward);
+    if (facing <= 0.0 || params.contactLength <= 0.0) {
+        return 0.0;
+    }
+    vec3 at = (matrices.view * vec4(worldPos, 1.0)).xyz;
+    vec3 toward = mat3(matrices.view) * sunward;
+    // A pixel's width where this point is, metres: the walk starts that far off the surface, and what it meets must be
+    // that much nearer than it to count, the depth's rounding spared.
+    float pixel = 2.0 * -at.z / (matrices.projection[1][1] * float(textureSize(sceneDepth, 0).y));
+    vec4 end = matrices.projection * vec4(at + toward * params.contactLength, 1.0);
+    vec4 start = matrices.projection * vec4(at, 1.0);
+    if (start.w <= 1e-4 || end.w <= 1e-4 ||
+        length((end.xy / end.w - start.xy / start.w) * 0.5 * vec2(textureSize(sceneDepth, 0))) < 2.0) {
+        return 0.0; // the walk is under two pixels long on screen
+    }
+    at += (mat3(matrices.view) * normal) * pixel;
+    float shadow = 0.0;
+    for (int i = 0; i < STEPS; ++i) {
+        float t = (float(i) + step) / float(STEPS);
+        vec3 ray = at + toward * (t * params.contactLength);
+        vec4 clip = matrices.projection * vec4(ray, 1.0);
+        if (clip.w <= 1e-4) {
+            break;
+        }
+        vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+        if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) {
+            break;
+        }
+        bool sky;
+        vec3 drawn = sfeSceneViewPosition(sceneDepth, uv, matrices.invProjection, sky);
+        float behind = drawn.z - ray.z; // how far the walk is behind what is drawn there
+        if (sky || behind <= pixel || behind >= params.contactThickness ||
+            sfeIsFoliage(textureLod(gMaterial, uv, 0.0))) {
+            continue;
+        }
+        shadow = max(shadow, 1.0 - smoothstep(0.67, 1.0, t));
+    }
+    return shadow;
+}
 
 void main() {
     const vec3 nSample = texture(gNormal, TexCoords).rgb;
@@ -33,5 +92,10 @@ void main() {
     // Everywhere, turned from the sun or not: a normal map's bumps turn single pixels of the ground away from a low sun,
     // and the blur takes them in with the rest.
     const vec4 material = texture(gMaterial, TexCoords);
-    FragColor = ShadowCascadedCalculation(FragPos, Normal, sfeIsFoliage(material), sfeScatters(nSample, material.r));
+    const bool foliage = sfeIsFoliage(material);
+    float shadow = ShadowCascadedCalculation(FragPos, Normal, foliage, sfeScatters(nSample, material.r));
+    if (!foliage && shadow < 1.0) {
+        shadow = max(shadow, contactShadow(FragPos, Normal, SFE_SUN_SHADOW_TURN.x));
+    }
+    FragColor = shadow;
 }

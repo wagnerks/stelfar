@@ -10,7 +10,7 @@
     vec4 toSun;        /* xyz towards the sun, w cloud coverage */ \
     vec4 sunColor;     /* rgb sun radiance reaching the ground, w seconds for the cloud drift */ \
     vec4 cameraPos;    /* xyz, w sky brightness per unit of sun */ \
-    vec4 wind;         /* xz the direction the wind blows along, y its strength, w how cartoon the look is */
+    vec4 wind;         /* xz the direction the wind blows along, y its strength, w how painted the sky is (Graphics/painted sky) */
 
 // The sky's radiance towards `dir` for this frame's sun, per unit of sky brightness, from the texture
 // Atmosphere::skyTexture bakes: marching the atmosphere for every pixel cost a pass as much as all its other work.
@@ -21,10 +21,9 @@ vec3 sfeSkyRadiance(sampler2D skyLut, vec3 dir) {
 }
 
 // How far the wind has carried the cloud layer, in metres: the layer moves the way the wind blows (the pattern is read
-// at the point minus this). Faster up there than on the ground, and faster than real clouds, whose drift a mile up is
-// too slow to see in a few seconds.
+// at the point minus this). A few metres a second, as real clouds a mile up go: slow enough that they drift.
 vec2 sfeCloudDrift(vec4 wind, float seconds) {
-    return -wind.xz * (20.0 + 60.0 * wind.y) * seconds;
+    return -wind.xz * (2.5 + 8.0 * wind.y) * seconds;
 }
 
 // The cloud layer's texture (scripts/cloud_texture.py): r where the clouds are, g the lumps they are piled from, b a
@@ -84,9 +83,133 @@ float sfeStars(vec3 dir, vec3 toSun) {
     return star * star * bright * bright;
 }
 
+// How many steps the ray takes through the painted clouds. A water's reflection asks for fewer before it includes this.
+#ifndef SFE_CLOUD_STEPS
+#define SFE_CLOUD_STEPS 28
+#endif
+
+// The painted sky's heaped clouds, a volume: from how high to how high, how much the ray may cross, and how thick they are.
+const float kSfePuffBase = 1100.0;
+const float kSfePuffThickness = 1300.0;
+const float kSfePuffPath = 16000.0;
+const float kSfePuffTile = 13000.0;
+// How much a point deep in a mass of cloud counts for, on a sky not nearly covered.
+const float kSfePuffMost = -0.05;
+// How much of the volume's own shading is left in the painted bands, 0 flat bands, 1 none; where the outline goes from nothing to whole.
+const float kSfePuffVolume = 0.35;
+const float kSfePuffOutlineFrom = 0.14;
+const float kSfePuffOutlineTo = 0.5;
+const float kSfePuffThick = 0.009;
+// How dark what lies between a point and the light makes it.
+const float kSfePuffShade = 0.0016;
+// Metres the billows' solid covers, at its two sizes, and how much they eat into a cloud.
+const float kSfeBillowTile = 3400.0;
+const float kSfeBillowFine = 640.0;
+const float kSfeBillowBite = 0.74;
+// How much slower the billows go than the mass of a cloud: it turns over slowly as it goes.
+const float kSfeBillowLag = 0.82;
+
+// The billows' solid, in the alpha of the layer's texture (scripts/cloud_texture.py): slices of 126 x 126 texels with a texel
+// of the far side round each, 16 to a row over 8 rows, wrapping every way. `at` in tiles, its z the slices'.
+float sfeBillow(sampler2D clouds, vec3 at) {
+    vec3 w = fract(at);
+    float z = w.z * 128.0;
+    float k = floor(z);
+    float next = mod(k + 1.0, 128.0);
+    vec2 inside = (w.xy * 126.0 + 1.0) / 128.0;
+    vec2 a = (vec2(mod(k, 16.0), floor(k / 16.0)) + inside) / 16.0;
+    vec2 b = (vec2(mod(next, 16.0), floor(next / 16.0)) + inside) / 16.0;
+    return mix(textureLod(clouds, a, 0.0).a, textureLod(clouds, b, 0.0).a, z - k);
+}
+
+// How much cloud there is at `p`, `t` metres from the eye, 0..1: a mass from the layer's coarse field, flat under and domed
+// over, its surface eaten into by billows at two sizes. `fine` 0 leaves out the smallest, which a ray towards the light has no
+// need of; `bulge` how far out on a billow it is.
+float sfePuffAt(sampler2D clouds, vec3 p, float coverage, vec2 drift, float t, float fine, out float bulge) {
+    bulge = 0.5;
+    float h = (p.y - kSfePuffBase) / kSfePuffThickness;
+    if (h <= 0.0 || h >= 1.0) {
+        return 0.0;
+    }
+    vec3 coarse = textureLod(clouds, (p.xz + drift) / kSfePuffTile, clamp(log2(t / 9000.0), 0.0, 3.0)).rgb;
+    // How deep inside a mass of cloud counts is capped until the sky is nearly covered: past that the lumps open it up, so a big
+    // mass is a crowd of heaps with sky between them and not one slab.
+    float most = mix(kSfePuffMost, 1.0, smoothstep(0.45, 0.9, coverage));
+    float mass = min(coarse.r - (1.0 - clamp(coverage, 0.0, 1.0)), most) + (coarse.g - 0.42) * 0.95 - 0.02;
+    if (mass < -0.16) {
+        return 0.0;
+    }
+    float broad = textureLod(clouds, (p.xz + drift) / kSfePuffTile, 6.5).r - (1.0 - clamp(coverage, 0.0, 1.0)) + 0.06; float top = smoothstep(-0.08, 0.2, mass) * mix(0.45, 1.0, smoothstep(-0.05, 0.3, broad));
+    float profile = smoothstep(0.0, 0.2, top - h) * smoothstep(0.0, 0.12, h);
+    if (profile <= 0.0) {
+        return 0.0;
+    }
+    vec3 q = vec3(p.x + drift.x * kSfeBillowLag, p.z + drift.y * kSfeBillowLag, p.y);
+    float billow = sfeBillow(clouds, q / kSfeBillowTile);
+    if (fine > 0.5) {
+        billow = billow * 0.58 + sfeBillow(clouds, q.yxz / kSfeBillowFine + 0.37) * 0.42;
+    }
+    // Far off a billow is smaller than a pixel.
+    billow = mix(billow, 0.55, smoothstep(14000.0, 26000.0, t));
+    bulge = billow;
+    return smoothstep(0.0, 0.14, profile - (1.0 - billow) * kSfeBillowBite);
+}
+
+// The heaped clouds along `dir`, seen from the ground: rgb the colour of what the ray met, a how much of what is behind it hides.
+vec4 sfePuffs(sampler2D clouds, vec3 dir, vec3 toLight, float coverage, vec2 drift, vec3 lit, vec3 shade, vec3 lightColour, float skyGrey) {
+    float enter = kSfePuffBase / dir.y;
+    float leave = min((kSfePuffBase + kSfePuffThickness) / dir.y, enter + kSfePuffPath);
+    float ds = (leave - enter) / float(SFE_CLOUD_STEPS);
+    // A step's place shaken from pixel to pixel: the bands the even steps would draw become a fine grain the frames smooth.
+    float shake = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float towards = pow(max(dot(dir, toLight), 0.0), 4.0);
+    float tones = 0.0;
+    float thins = 0.0;
+    float through = 1.0;
+    for (int i = 0; i < SFE_CLOUD_STEPS; ++i) {
+        float t = enter + (float(i) + shake) * ds;
+        vec3 p = dir * t;
+        float bulge; float unused; float d = sfePuffAt(clouds, p, coverage, drift, t, 1.0, bulge);
+        if (d <= 0.002) {
+            continue;
+        }
+        // What lies towards the light, two steps of it.
+        float towardsLight = sfePuffAt(clouds, p + toLight * 140.0, coverage, drift, t, 0.0, unused) * 280.0
+            + sfePuffAt(clouds, p + toLight * 480.0, coverage, drift, t, 0.0, unused) * 520.0;
+        float reached = exp(-(towardsLight + d * 90.0) * kSfePuffShade);
+        float h = clamp((p.y - kSfePuffBase) / kSfePuffThickness, 0.0, 1.0);
+        // Cotton: bright where the light gets to it, the undersides the sky's own colour, never black.
+        float tone = smoothstep(0.05, 0.85, reached * mix(0.62, 1.0, smoothstep(0.0, 0.6, h)) + (bulge - 0.52) * 1.5);
+        float a = 1.0 - exp(-d * kSfePuffThick * ds);
+        tones += through * a * tone;
+        thins += through * a * (1.0 - d);
+        through *= 1.0 - a;
+        if (through < 0.02) {
+            break;
+        }
+    }
+    float hides = 1.0 - through;
+    if (hides <= 0.001) {
+        return vec4(0.0);
+    }
+    // Painted: flat bands of tone with a soft step between them and some of the volume left in them, under a clean outline.
+    float tone = tones / hides;
+    float bands = mix(smoothstep(0.34, 0.42, tone) * 0.55 + smoothstep(0.66, 0.74, tone) * 0.45, tone, kSfePuffVolume);
+    // The thin of a cloud towards the sun has light coming through it.
+    vec3 colour = mix(shade, lit, bands) + (lightColour * 0.3 + vec3(skyGrey) * 0.7) * towards * (thins / hides) * 0.8;
+    return vec4(colour, smoothstep(kSfePuffOutlineFrom, kSfePuffOutlineTo, hides));
+}
+
+// A flat thin layer of cloud high above the heaps, from the layer's texture stretched along `way`: how much of the sky it veils.
+float sfeCloudVeil(sampler2D clouds, vec3 dir, float height, vec2 way, float stretch, float tile, vec2 drift, float from, float to) {
+    vec2 at = dir.xz * (height / dir.y) + drift;
+    vec2 q = vec2(dot(at, way) / stretch, dot(at, vec2(-way.y, way.x)));
+    vec3 c = textureLod(clouds, q / tile, 2.5).rgb;
+    return smoothstep(from, to, c.r * 0.85 + c.g * 0.15);
+}
+
 // The sky painted, for the cartoon look: two colours and a clean sweep between them where the real one scatters, a
-// sun and a moon drawn large enough to read, and clouds as round heaps in two flat tones with a bright rim where the
-// light catches their edge. Cheaper than the real one: two reads of the cloud layer, both coarse.
+// sun and a moon drawn large enough to read, and clouds in layers, soft heaps a ray goes through (sfePuffs) under thin veils.
 vec3 sfeCartoonSky(sampler2D skyLut, sampler2D clouds, vec3 dir, vec3 toSun, vec3 sunColor, float brightness, float coverage, vec2 drift, bool withSunDisk) {
     dir = normalize(dir);
     vec3 around = normalize(vec3(dir.x, 0.0, dir.z) + vec3(1e-4, 0.0, 0.0));
@@ -127,37 +250,28 @@ vec3 sfeCartoonSky(sampler2D skyLut, sampler2D clouds, vec3 dir, vec3 toSun, vec
     }
 
     if (dir.y > 0.01 && coverage > 0.001) {
-        vec2 xz = dir.xz * (kSfeCloudHeight / dir.y);
-        // The coarse lumps only: a cartoon cloud is a few big round heaps, not a froth of small ones.
-        float field = sfeCloudField(clouds, xz, coverage, drift, 0.0);
-        // A clean edge: the body is there or it is not, over a narrow soft rim.
-        float body = smoothstep(0.0, 0.05, field);
-        if (body > 0.001) {
-            // What lights it: the sun by day, the moon by night.
-            vec3 toLight = night > 0.5 ? -toSun : toSun;
-            vec3 lightColour = night > 0.5 ? horizon * 3.5 + vec3(0.06, 0.07, 0.1) * brightness * 0.02 : sunColor;
-            vec2 towardLight = normalize(toLight.xz + vec2(1e-4));
-            float ahead = sfeCloudField(clouds, xz + towardLight * 700.0, coverage, drift, 0.0);
-            // Two tones with a soft step between: lit along its edges and on the side towards the light, and a
-            // darker belly deep inside, away from it -- a heap seen from below, not a ring drawn round a shape.
-            float facing = clamp(0.5 + (field - ahead) * 2.0, 0.0, 1.0);
-            float deep = smoothstep(0.08, 0.4, field);
-            float tone = smoothstep(0.4, 0.6, facing * 0.7 + (1.0 - deep) * 0.6);
-            vec3 skyTone = mix(zenith, horizon, 0.55);
-            float skyGrey = dot(skyTone, vec3(0.2126, 0.7152, 0.0722));
-            // The belly the sky's own colour, a touch towards violet, as painted shade is.
-            vec3 shade = skyTone * 1.2 + vec3(0.04, 0.0, 0.1) * skyGrey;
-            // The lit side a warm white a little brighter than the sky round it, not the sun's full glare: a
-            // painted cloud sits in its sky rather than burning out of it.
-            vec3 lit = vec3(1.0, 0.97, 0.92) * skyGrey * 2.1 + lightColour * 0.12;
-            vec3 cloud = mix(shade, lit, tone);
-            // The rim: a thin bright band round the edge, strongest towards the light.
-            float edge = 1.0 - smoothstep(0.03, 0.14, field);
-            float towards = pow(max(dot(dir, toLight), 0.0), 3.0);
-            cloud += (lightColour * 0.2 + vec3(skyGrey)) * edge * (0.1 + 0.8 * towards);
-            float fade = smoothstep(0.015, 0.2, dir.y);
-            sky = mix(sky, cloud, body * fade);
-        }
+        // What lights them: the sun by day, the moon by night.
+        vec3 toLight = night > 0.5 ? -toSun : toSun;
+        vec3 lightColour = night > 0.5 ? horizon * 3.5 + vec3(0.06, 0.07, 0.1) * brightness * 0.02 : sunColor;
+        vec3 skyTone = mix(zenith, horizon, 0.55);
+        float skyGrey = dot(skyTone, vec3(0.2126, 0.7152, 0.0722));
+        // The shaded side the sky's own colour, a touch towards violet, as painted shade is.
+        vec3 shade = skyTone * 1.2 + vec3(0.04, 0.0, 0.1) * skyGrey;
+        // The lit side a warm white a little brighter than the sky round it, not the sun's full glare: a
+        // painted cloud sits in its sky rather than burning out of it.
+        vec3 lit = vec3(1.0, 0.97, 0.92) * skyGrey * 2.1 + lightColour * 0.12;
+        // Layers, far to near, each at its own height and going its own way: wisps of ice high up, a thin sheet below them, and
+        // the heaps. Their going past one another is what shows there is depth up there.
+        float veils = mix(0.45, 0.8, clamp(coverage, 0.0, 1.0));
+        float high = sfeCloudVeil(clouds, dir, 7200.0, vec2(0.8, 0.6), 4.0, 9000.0, drift * 0.55, 0.66, 0.95) * veils * 0.45;
+        sky = mix(sky, mix(lit, vec3(skyGrey) * 1.6, 0.35), high * smoothstep(0.02, 0.2, dir.y));
+        float middle = sfeCloudVeil(clouds, dir, 3600.0, vec2(0.97, -0.24), 1.7, 16000.0, vec2(drift.y, -drift.x) * 0.3 + drift * 0.45, 0.68, 0.95) * veils * 0.4;
+        sky = mix(sky, mix(shade, lit, 0.72), middle * smoothstep(0.02, 0.16, dir.y));
+        vec4 puffs = sfePuffs(clouds, dir, toLight, coverage, drift, lit, shade, lightColour, skyGrey);
+        // Far off they thin into the haze along the horizon, and are gone before they come to it.
+        float far = smoothstep(0.012, 0.11, dir.y);
+        vec3 cloud = mix(mix(horizon, puffs.rgb, 0.45), puffs.rgb, smoothstep(0.04, 0.3, dir.y));
+        sky = mix(sky, cloud, puffs.a * far);
     }
     return sky;
 }

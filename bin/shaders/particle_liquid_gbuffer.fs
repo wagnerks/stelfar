@@ -31,8 +31,8 @@ void main() {
     }
     vec3 at = sfeLiquidViewAt(TexCoords, there.x / held, matrices.invProjection);
     vec4 clip = matrices.projection * vec4(at, 1.0);
-    float depth = clip.z / clip.w * 0.5 + 0.5;
-    gl_FragDepth = depth;
+    SFE_SCENE_CLIP(clip);
+    gl_FragDepth = clip.z / clip.w;
     vec4 turned = texture(facing, TexCoords);
     vec3 faceView = dot(turned.xyz, turned.xyz) > 1e-8 ? normalize(turned.xyz) : vec3(0.0, 0.0, 1.0);
     gMaterial = sfeGBufferMaterial(0.0, 0.5, 0.0, 0.04);

@@ -63,6 +63,7 @@ void main() {
         return;
     }
     gl_Position = clip;
+    SFE_SCENE_CLIP(gl_Position);
     vScreen = clip;
 
     float spent = sfeParticleSpent(p);

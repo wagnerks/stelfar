@@ -51,7 +51,7 @@ void main() {
     vec3 at = from + way * along;
     float face = -(ray * along).z;
     bool sky;
-    vec3 behind = sfeSceneViewPosition(sceneDepth, ndc * 0.5 + 0.5, matrices.invProjection, sky);
+    vec3 behind = sfeDepthBufferViewPosition(sceneDepth, ndc * 0.5 + 0.5, matrices.invProjection, sky);
     if (!sky && face - vShape.z > -behind.z) {
         discard;
     }

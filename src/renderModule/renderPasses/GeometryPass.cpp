@@ -83,7 +83,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	pipelineDesc.fillMode = PolygonFillMode::Fill;
 	pipelineDesc.depthStencilState.depthTest = true;
 	pipelineDesc.depthStencilState.depthWrite = true;
-	pipelineDesc.depthStencilState.depthCompareOp = CompareOp::Less;
+	pipelineDesc.depthStencilState.depthCompareOp = CompareOp::Greater;
 	pipelineDesc.blend.enabled = false;
 	pipelineDesc.renderPass = geometryPass;
 	if (frameLayout) {
@@ -193,7 +193,7 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		target(slot.velocityBuffer, TextureFormat::RGBA16F, color);
 		// The light the surfaces give off themselves (MaterialComponent::emissive), added once they are lit.
 		target(slot.emissiveBuffer, TextureFormat::RGBA16F, color);
-		target(slot.depthsBuffer, TextureFormat::DEPTH_COMPONENT24, TextureUsage::DepthStencilAttachment | TextureUsage::Sampled);
+		target(slot.depthsBuffer, TextureFormat::DEPTH_COMPONENT32, TextureUsage::DepthStencilAttachment | TextureUsage::Sampled);
 		FramebufferDesc mainFboDesc;
 		mainFboDesc.width = screen.renderW;
 		mainFboDesc.height = screen.renderH;

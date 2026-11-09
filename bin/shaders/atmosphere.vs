@@ -7,6 +7,6 @@ layout(location = 0) out vec2 vNdc;
 
 void main() {
     vNdc = aPos;
-    // On the far plane: the depth test lets it through only where nothing was drawn.
-    gl_Position = vec4(aPos, 1.0, 1.0);
+    // On the far plane (0, the scene's depth being reversed): the depth test lets it through only where nothing was drawn.
+    gl_Position = vec4(aPos, 0.0, 1.0);
 }

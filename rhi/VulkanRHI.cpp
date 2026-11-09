@@ -1,6 +1,7 @@
 ﻿#include <cstdlib>
 #include <string_view>
 #include "rhi/VulkanRHI.h"
+#include "rhi/VulkanNoticed.h"
 
 #include <algorithm>
 #include <array>
@@ -1157,7 +1158,7 @@ namespace SFE::Render {
 		}
 
 		uint32_t imageIndex = 0;
-		const VkResult acquireResult = vkAcquireNextImageKHR(
+		const VkResult acquireResult = noticedAcquireNextImage(
 			m_device, m_swapchain, UINT64_MAX,
 			m_imageAvailableSemaphores[m_currentFrame], VK_NULL_HANDLE, &imageIndex);
 		if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -1170,7 +1171,7 @@ namespace SFE::Render {
 		}
 		if (imageIndex < m_imagesInFlight.size() && m_imagesInFlight[imageIndex] != VK_NULL_HANDLE
 			&& m_imagesInFlight[imageIndex] != m_inFlightFences[m_currentFrame]) {
-			vkWaitForFences(m_device, 1, &m_imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX);
+			noticedWaitForFences(m_device, 1, &m_imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX);
 		}
 		m_acquiredImageIndex = imageIndex;
 		if (imageIndex < m_swapchainLayouts.size()) {
@@ -1215,11 +1216,11 @@ namespace SFE::Render {
 		VkResult presentResult = VK_SUCCESS;
 		{
 			std::lock_guard lock(m_queueMutex);
-			const VkResult submitResult = vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, m_inFlightFences[m_currentFrame]);
+			const VkResult submitResult = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, m_inFlightFences[m_currentFrame]);
 			if (submitResult != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: vkQueueSubmit failed (%d)", static_cast<int>(submitResult));
 			}
-			presentResult = vkQueuePresentKHR(m_presentQueue, &presentInfo);
+			presentResult = noticedQueuePresent(m_presentQueue, &presentInfo);
 		}
 		if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR) {
 			m_framebufferResized = true;
@@ -1238,7 +1239,7 @@ namespace SFE::Render {
 		if (!m_hasPendingScene || m_sceneFence == VK_NULL_HANDLE) {
 			return;
 		}
-		vkWaitForFences(m_device, 1, &m_sceneFence, VK_TRUE, UINT64_MAX);
+		noticedWaitForFences(m_device, 1, &m_sceneFence, VK_TRUE, UINT64_MAX);
 		if (auto* sceneList = getLive(m_commandLists, m_pendingSceneCmd.id)) {
 			if (sceneList->cmd != VK_NULL_HANDLE && sceneList->cmd != m_sceneCmds[0] && sceneList->cmd != m_sceneCmds[1]) {
 				vkFreeCommandBuffers(m_device, m_sceneCommandPool, 1, &sceneList->cmd);
@@ -1264,12 +1265,12 @@ namespace SFE::Render {
 			recreateSwapchain();
 		}
 
-		vkWaitForFences(m_device, 1, &m_inFlightFences[m_currentFrame], VK_TRUE, UINT64_MAX);
+		noticedWaitForFences(m_device, 1, &m_inFlightFences[m_currentFrame], VK_TRUE, UINT64_MAX);
 
 		finishPendingScene();
 
 		uint32_t imageIndex = 0;
-		const VkResult acquireResult = vkAcquireNextImageKHR(
+		const VkResult acquireResult = noticedAcquireNextImage(
 			m_device, m_swapchain, UINT64_MAX,
 			m_imageAvailableSemaphores[m_currentFrame], VK_NULL_HANDLE, &imageIndex);
 
@@ -1283,7 +1284,7 @@ namespace SFE::Render {
 
 		if (imageIndex < m_imagesInFlight.size() && m_imagesInFlight[imageIndex] != VK_NULL_HANDLE
 			&& m_imagesInFlight[imageIndex] != m_inFlightFences[m_currentFrame]) {
-			vkWaitForFences(m_device, 1, &m_imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX);
+			noticedWaitForFences(m_device, 1, &m_imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX);
 		}
 
 		vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
@@ -1349,11 +1350,11 @@ namespace SFE::Render {
 		VkResult presentResult = VK_SUCCESS;
 		{
 			std::lock_guard lock(m_queueMutex);
-			const VkResult submitResult = vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, m_inFlightFences[m_currentFrame]);
+			const VkResult submitResult = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, m_inFlightFences[m_currentFrame]);
 			if (submitResult != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: vkQueueSubmit failed (%d)", static_cast<int>(submitResult));
 			}
-			presentResult = vkQueuePresentKHR(m_presentQueue, &presentInfo);
+			presentResult = noticedQueuePresent(m_presentQueue, &presentInfo);
 		}
 		if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR) {
 			m_framebufferResized = true;

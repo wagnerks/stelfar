@@ -43,4 +43,5 @@ void main() {
     Normal = aNormal;
 
     gl_Position = matrices.PV * worldPos;
+    SFE_SCENE_CLIP(gl_Position);
 }

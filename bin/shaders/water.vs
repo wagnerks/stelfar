@@ -2,10 +2,11 @@
 #include "sfe.glsl"
 #include "sfe_sky.glsl"
 #include "sfe_water.glsl"
-layout(location = 0) in vec2 aPos;
-layout(location = 1) in vec2 aTexCoords;
+layout(location = 0) in vec3 aWorld;
+layout(location = 1) in vec2 aFlow;
 
 layout(location = 0) out vec3 vWorld;
+layout(location = 1) out vec2 vFlow;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
     SFE_SHARED_MATRICES
@@ -16,7 +17,8 @@ layout(SFE_SET(0, 15), std140) uniform WaterBlock {
 } water;
 
 void main() {
-    // The unit quad laid flat at the water level.
-    vWorld = vec3(water.surface.x + aPos.x * water.surface.w, water.surface.y, water.surface.z + aPos.y * water.surface.w);
+    vWorld = aWorld;
+    vFlow = aFlow;
     gl_Position = matrices.PV * vec4(vWorld, 1.0);
+    SFE_SCENE_CLIP(gl_Position);
 }

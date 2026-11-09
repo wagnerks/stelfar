@@ -11,6 +11,7 @@
 #include "core/Clocks.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
+#include "core/Params.h"
 #include "mathModule/MatrixOperations.h"
 #include "systemsModule/systems/RenderSystem.h"
 
@@ -57,6 +58,14 @@ namespace SFE::Render::Atmosphere {
 		}
 
 		constexpr D3 kOrigin{ 0.0, kPlanetRadius + 2.0, 0.0 };
+
+		float& paintedSky() {
+			static float& value = Params::value("Graphics", "painted sky", 0.f, { .help = "The sky painted instead of "
+				"scattered (sfeCartoonSky: two colours and a clean sweep between them, a few round heaps of cloud), and so "
+				"what the water reflects of it: at 0.5 and over.",
+				.min = 0.f, .max = 1.f });
+			return value;
+		}
 	}
 
 	Math::Vec3 radiance(const Math::Vec3& viewDir, const Math::Vec3& sun) {
@@ -151,7 +160,7 @@ namespace SFE::Render::Atmosphere {
 			return false;
 		}
 		const auto toSun = sky->toSun();
-		const auto sun = sunTransmittance(toSun) * renderData.graphics.sunIntensity;
+		const auto sun = sunTransmittance(toSun) * renderData.graphics.sunIntensity * sky->sunThrough;
 		out.invViewProj = Math::inverse(renderData.current.PV); // unjittered on the CPU side
 		out.toSun[0] = toSun.x;
 		out.toSun[1] = toSun.y;
@@ -169,7 +178,7 @@ namespace SFE::Render::Atmosphere {
 		out.wind[0] = renderData.current.wind.x;
 		out.wind[1] = renderData.current.wind.y;
 		out.wind[2] = renderData.current.wind.z;
-		out.wind[3] = renderData.graphics.stylise;
+		out.wind[3] = paintedSky();
 		return true;
 	}
 

@@ -96,6 +96,7 @@ void main() {
         return;
     }
     gl_Position = clip;
+    SFE_SCENE_CLIP(gl_Position);
     vScreen = clip;
     // Where its middle was the last frame: back along its way by the frame's time.
     float frame = max(matrices.wind.w - matrices.windBefore.w, 0.0);

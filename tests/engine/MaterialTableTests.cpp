@@ -144,6 +144,7 @@ namespace SFE::EngineTests {
 			{ "emissiveR", offsetof(GpuMaterial, emissive) },
 			{ "emissiveG", offsetof(GpuMaterial, emissive) + 4 },
 			{ "emissiveB", offsetof(GpuMaterial, emissive) + 8 },
+			{ "decalSet", offsetof(GpuMaterial, decalSet) },
 			{ "user", offsetof(GpuMaterial, user) },
 		};
 		ASSERT_EQ(shader.members.size(), mirror.size()) << "SfeMaterial and GpuMaterial do not have as many members";

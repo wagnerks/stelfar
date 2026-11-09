@@ -31,7 +31,7 @@ namespace SFE::EngineTests {
 		set.dof = true;
 		set.exposure = 0.75f;
 		set.warmth = -0.3f;
-		set.stylise = 0.5f;
+		set.timeGrade = 0.5f;
 		set.timeOfDay = 13.25f;
 		set.sssRadius = 0.004f;
 		set.lodPixels = 3.5f;
@@ -43,15 +43,15 @@ namespace SFE::EngineTests {
 		EXPECT_TRUE(back.dof);
 		EXPECT_EQ(back.exposure, 0.75f);
 		EXPECT_EQ(back.warmth, -0.3f);
-		EXPECT_EQ(back.stylise, 0.5f);
+		EXPECT_EQ(back.timeGrade, 0.5f);
 		EXPECT_EQ(back.timeOfDay, 13.25f);
 		EXPECT_EQ(back.sssRadius, 0.004f);
 		EXPECT_EQ(back.lodPixels, 3.5f);
 
 		const auto root = parsed(json);
 		ASSERT_TRUE(root.isObject());
-		EXPECT_EQ(root.size(), 50u);
-		for (const char* gone : { "grassDensity", "grassDistance", "lodDetail", "airLife", "airLifeAmount" }) {
+		EXPECT_EQ(root.size(), 49u);
+		for (const char* gone : { "grassDensity", "grassDistance", "lodDetail", "airLife", "airLifeAmount", "stylise" }) {
 			EXPECT_FALSE(root.isMember(gone)) << gone << " is written, though GraphicsSettings has it no longer";
 		}
 

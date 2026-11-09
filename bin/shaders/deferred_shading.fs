@@ -56,8 +56,7 @@ layout(SFE_SET(1, 15), std140) uniform PushConstants {
     float rimStrength;
     float taaFrame;  // -1 without TAA
     float cloudCoverage;
-    // How far the picture is pushed towards a painted one: what is far off in the sky's own tone, the colours fuller.
-    float stylise;
+    float padFree;
     float ssaoSun; // the share of the AO the sun's light takes
     float shelterCount;
     float shelterSoft; // ShelterComponent::kSoft, metres
@@ -390,6 +389,9 @@ void main() {
         skyLeft = mix(1.0, open, pc.skyCover.x * (1.0 - edge));
         ambient *= skyLeft;
     }
+    // A metal does not gather light, it shows what is round it: in the shade or under a wood's crowns the world it
+    // mirrors is still lit, so neither takes its reflection. Only a roof does (skyIn).
+    ambient += specular * metallic * skyIn * (1.0 - mix(pc.shadowAmbient, 1.0, sunVisible) * skyLeft);
 
     // Backend-parity debugging: isolate one term so it can be captured and diffed on its own.
     // 1 shadow factor, 2 ambient/IBL, 3 direct light, 4 albedo, 5 normal, 6 AO (SSAO x material), 7 irradiance,
@@ -492,22 +494,9 @@ void main() {
     vec3 fogColor = pc.ambientColor * 0.15 + vec3(0.08, 0.10, 0.14);
     float distFog = smoothstep(pc.fogStart, pc.drawDistance, Depth);
     float fogFactor = clamp(distFog * 0.45, 0.0, 0.35);
-    if (pc.stylise > 0.0) {
-        // Depth carries the palette: a drawing of a lake has everything past the near bank in one flat tone of the
-        // sky's colour, and only what is close keeps its own. The haze does this already, far more gently. The tone
-        // is the sky's own low towards the horizon this way, so at night it is the night's blue and not a grey.
-        vec3 horizon = normalize(vec3(-V.x, 0.08, -V.z));
-        fogColor = mix(fogColor, texture(irradianceMap, horizon).rgb * pc.iblStrength * 1.6, pc.stylise);
-        fogFactor = max(fogFactor, smoothstep(40.0, 320.0, Depth) * 0.58 * pc.stylise);
-    }
     vec3 color = mix(lighting, fogColor, fogFactor);
     // The application's air between the eye and here, over the fogged colour (sfeUserAir).
     color = sfeUserAir(color, FragPos, V, Depth);
-    if (pc.stylise > 0.0) {
-        // A cartoon's colours are fuller than the world's.
-        float grey = dot(color, vec3(0.2126, 0.7152, 0.0722));
-        color = max(mix(vec3(grey), color, 1.0 + 0.15 * pc.stylise), vec3(0.0));
-    }
     if (dot(nSample, nSample) < 0.01) {
         FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;

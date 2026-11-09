@@ -721,6 +721,36 @@ namespace SFE::SystemsModule {
 			}
 			return energy;
 		}
+
+		// Of the loudest of a piece: what is under kSilence of it (30 dB) is silence, and a stretch that never gets to
+		// kFaint of it (20 dB) is no more than the noise a recording may open on.
+		constexpr float kSilence = 0.03f;
+		constexpr float kFaint = 0.1f;
+
+		// Where the sound of windows [begin, end) starts: at the first stretch, unbroken by a silence of `gapWindows`,
+		// that gets anywhere near the loudest of them. The loudness a recording is cut by cannot tell: a click is under
+		// 2% of its windows, so the loud level misses it and silence passes for sound.
+		int soundStart(const std::vector<float>& energy, const int begin, const int end, const int gapWindows) {
+			const float top = *std::max_element(energy.begin() + begin, energy.begin() + end);
+			int first = -1;
+			int silent = gapWindows;
+			for (int w = begin; w < end; ++w) {
+				if (energy[w] < top * kSilence) {
+					if (++silent >= gapWindows) {
+						first = -1;
+					}
+					continue;
+				}
+				if (first < 0) {
+					first = w;
+				}
+				silent = 0;
+				if (energy[w] >= top * kFaint) {
+					return first;
+				}
+			}
+			return begin;
+		}
 	}
 
 	std::vector<std::pair<float, float>> AudioSystem::findCalls(std::string_view path, const float gap, const float maxLength) {
@@ -733,6 +763,7 @@ namespace SFE::SystemsModule {
 		const float sound = quiet + (loud - quiet) * 0.12f;
 		const float strong = quiet + (loud - quiet) * 0.35f;
 		const int gapWindows = (std::max)(1, static_cast<int>(gap / kLoudnessWindow));
+		const int reach = static_cast<int>(maxLength / kLoudnessWindow) + 1;
 		const int n = static_cast<int>(energy.size());
 		for (int w = 0; w < n;) {
 			if (energy[w] < sound) {
@@ -752,12 +783,19 @@ namespace SFE::SystemsModule {
 					break;
 				}
 			}
-			// From just before it rose to a short tail after it last sounded.
-			const float start = (std::max)(0.f, static_cast<float>(begin - 2) * kLoudnessWindow);
+			// From just before its sound starts (judged by what will be played of it, at most `maxLength`) to a short tail
+			// after it last sounded.
+			const int first = soundStart(energy, begin, (std::min)(last + 1, begin + reach), gapWindows);
+			const float start = (std::max)(0.f, static_cast<float>(first - 2) * kLoudnessWindow);
 			const float end = static_cast<float>(last + 1) * kLoudnessWindow + (std::min)(gap * 0.5f, 0.15f);
 			if (peak >= strong && static_cast<float>(last - begin + 1) * kLoudnessWindow >= 0.06f) {
 				calls.emplace_back(start, (std::min)(end - start, maxLength));
 			}
+		}
+		// Nothing in it stands out as a call (one short click, one sound loud all through): it is one sound, from where
+		// it starts; a piece past the recording's end stops at the end.
+		if (calls.empty() && n > 0) {
+			calls.emplace_back((std::max)(0.f, static_cast<float>(soundStart(energy, 0, n, gapWindows) - 2) * kLoudnessWindow), maxLength);
 		}
 		return calls;
 	}

@@ -19,6 +19,7 @@
 #include "renderModule/RenderResources.h"
 #include "renderModule/TerrainPatch.h"
 #include "renderModule/UserFrameSet.h"
+#include "renderModule/Decals.h"
 
 #include "CameraSystem.h"
 #include "OcTreeSystem.h"
@@ -257,9 +258,6 @@ namespace SFE::SystemsModule {
 				"their depth alone before they are shaded, so each pixel of them is shaded once (GeometryPass): 1 on, 0 "
 				"off." });
 
-			Params::bind(kGraphics, "stylise", gfx.stylise, { .help = "How far the picture is pushed from what the light "
-				"really does towards a painted one: 0 leaves it, 1 puts the sun's light in steps, takes the highlights off "
-				"and flattens the colour.", .min = 0.f, .max = 1.f });
 			Params::bind(kGraphics, "time of day grade", gfx.timeGrade, { .help = "How much the time of day grades the "
 				"picture (warm low sun, blue night).", .min = 0.f, .max = 2.f });
 			Params::bind(kGraphics, "sun rays", gfx.sunRays, { .help = "Shafts of light from the sun through the gaps in "
@@ -329,6 +327,7 @@ namespace SFE::SystemsModule {
 		}
 		// The channels an application hands the engine's shaders (its frame data, each entity's words, the ground drawn
 		// dense), made before any pass is: a pass lays out the user frame set in its init.
+		Render::Decals::instance().declareFrame();
 		Render::UserFrameSet::instance().create(*rhi, mGpuFrames);
 		Render::EntityUser::instance().create(*rhi);
 		Render::createTerrainPatch(*rhi);
@@ -476,7 +475,6 @@ namespace SFE::SystemsModule {
 
 		gpuMatrices.invProjection = Math::inverse(gpuMatrices.projection);
 		gpuMatrices.invView = Math::inverse(gpuMatrices.view);
-		gpuMatrices.style = { mRenderData.graphics.stylise, 0.f, 0.f, 0.f };
 		Engine::instance()->rhi()->updateBuffer(cameraMatricesUBO, 0, sizeof(RenderMatrices), &gpuMatrices);
 
 
@@ -552,7 +550,7 @@ namespace SFE::SystemsModule {
 		const Math::Vec4 lanes[] = { { patch.deepest, 0.f, 0.f, 0.f }, patch.grid, patch.square };
 		static_assert(offsetof(RenderMatrices, patchGrid) == offsetof(RenderMatrices, patchDeepest) + sizeof(Math::Vec4)
 			&& offsetof(RenderMatrices, patchSquare) == offsetof(RenderMatrices, patchDeepest) + 2 * sizeof(Math::Vec4)
-			&& sizeof(RenderMatrices) == 544, "the last three lanes of SFE_SHARED_MATRICES (sfe.glsl), 544 bytes in all");
+			&& sizeof(RenderMatrices) == 528, "the last three lanes of SFE_SHARED_MATRICES (sfe.glsl), 528 bytes in all");
 		rhi->updateBuffer(cameraMatricesUBO, offsetof(RenderMatrices, patchDeepest), sizeof(lanes), lanes);
 		// Rewritten only when the producer publishes other heights.
 		const auto heights = Render::terrainPatchHeights();
@@ -1194,6 +1192,7 @@ namespace SFE::SystemsModule {
 		const auto tChannels = Clock::now();
 		updateTerrainPatch();
 		updateEntityWords();
+		Render::Decals::instance().prepare(*Engine::instance()->rhi());
 		Render::UserFrameSet::instance().write();
 		const auto tBegin = Clock::now();
 		profile("Frame channels", tChannels, tBegin);
@@ -1330,6 +1329,7 @@ namespace SFE::SystemsModule {
 	RenderSystem::~RenderSystem() {
 		// What the channels made, while the RHI is still there; the device is idle (Engine::~Engine waits first). The
 		// passes go after, with the members: one that published into them unpublishes, which only records.
+		Render::Decals::instance().destroy(*Engine::instance()->rhi());
 		Render::UserFrameSet::instance().destroy();
 		Render::EntityUser::instance().destroy();
 		Render::destroyTerrainPatch();

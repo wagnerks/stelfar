@@ -7,13 +7,16 @@
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
+#include "core/Params.h"
 #include "ecss/Registry.h"
 #include "logsModule/logger.h"
 
 namespace SFE::SystemsModule {
 	namespace {
-		// How fast the free flight goes, metres a second, and how far a pixel of the mouse turns it, degrees.
-		constexpr float kMovementSpeed = 100.f;
+		// How fast the free flight goes, metres a second (a number of the game's to set: a scene seen from afar wants
+		// it fast, a thing looked at close slow), and how far a pixel of the mouse turns it, degrees.
+		float& kMovementSpeed = Params::value("Camera", "free flight speed", 100.f,
+			{ .help = "How fast the free camera flies, metres a second.", .min = 0.1f, .max = 200.f });
 		constexpr float kMouseSensitivity = 0.1f;
 	}
 

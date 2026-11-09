@@ -33,7 +33,7 @@ void SkyPass::init(SystemsModule::RenderData& renderDataHandle) {
 	desc.cullMode = CullMode::None;
 	desc.depthStencilState.depthTest = true;
 	desc.depthStencilState.depthWrite = false;
-	desc.depthStencilState.depthCompareOp = CompareOp::LessEqual;
+	desc.depthStencilState.depthCompareOp = CompareOp::GreaterEqual;
 	desc.renderPass = mRenderPass;
 	desc.descriptorSetLayouts = { mLayout };
 	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/atmosphere.vs"));

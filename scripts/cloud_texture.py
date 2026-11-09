@@ -10,7 +10,7 @@ much of the sky is covered at runtime:
     R  where the clouds are: octaves of value noise, flattened so the value is the share of sky it covers
     G  the lumps they are piled from: three scales of worley, 0..1
     B  a finer curl over the lumps, for the edges
-    A  1, unused
+    A  the billows' solid: 128 slices of a wrapping volume of round lumps, side by side (billow_solid)
 
 Seamless: every noise is built on a lattice that wraps, so the layer tiles over the sky. One tile is kSideMetres
 across, which the shader's kSfeCloudTile must match.
@@ -76,6 +76,48 @@ def bumps(size, cells, rng):
     return np.clip(worley(size, cells, rng), 0.0, 1.0) ** 0.65
 
 
+def worley_solid(side, slices, cells, rng):
+    """One minus the distance to the nearest of a wrapping 3D grid of jittered points, `side` x `side` x `slices` texels."""
+    points = rng.random((cells, cells, cells, 3))
+    t = np.arange(side) / side * cells
+    cell = np.floor(t).astype(int)
+    f = t - cell
+    out = np.zeros((slices, side, side), np.float32)
+    for z in range(slices):
+        tz = z / slices * cells
+        cz = int(np.floor(tz))
+        fz = tz - cz
+        nearest = np.full((side, side), 8.0, np.float32)
+        for dz in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    at = points[(cell[:, None] + dy) % cells, (cell[None, :] + dx) % cells, (cz + dz) % cells]
+                    d = (at[..., 0] + dy - f[:, None]) ** 2 + (at[..., 1] + dx - f[None, :]) ** 2 + (at[..., 2] + dz - fz) ** 2
+                    nearest = np.minimum(nearest, d)
+        out[z] = 1.0 - np.clip(np.sqrt(nearest) * 1.25, 0.0, 1.0)
+    return out
+
+
+# The billows' solid: slices of SOLID_SIDE texels with a texel of the far side round each, SOLID_ROW to a row.
+SOLID_SIDE = 126
+SOLID_SLICES = 128
+SOLID_ROW = 16
+
+
+def billow_solid(rng):
+    """The alpha: a wrapping volume of round lumps on lumps, the cauliflower a heaped cloud is, laid out as sfeBillow reads it."""
+    solid = worley_solid(SOLID_SIDE, SOLID_SLICES, 4, rng) * 0.625 + worley_solid(SOLID_SIDE, SOLID_SLICES, 9, rng) * 0.25 + worley_solid(SOLID_SIDE, SOLID_SLICES, 18, rng) * 0.125
+    lo, hi = np.percentile(solid, [1, 99])
+    solid = np.clip((solid - lo) / (hi - lo), 0.0, 1.0)
+    alpha = np.ones((SIZE, SIZE), np.float32)
+    tile = SOLID_SIDE + 2
+    for k in range(SOLID_SLICES):
+        column, row = k % SOLID_ROW, k // SOLID_ROW
+        y = row * tile
+        alpha[y:y + tile, column * tile:(column + 1) * tile] = np.pad(solid[k], 1, mode='wrap')
+    return alpha
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     rng = np.random.default_rng(20260917)
@@ -94,7 +136,7 @@ def main():
 
     # Left as they come out, not stretched to the full range: the shader's threshold for how much of the sky is
     # covered is written against these values, and stretching them would drown the sky in cloud.
-    rgba = np.stack([np.clip(where, 0.0, 1.0), np.clip(lumps, 0.0, 1.0), np.clip(curl, 0.0, 1.0), np.ones_like(where)], axis=-1)
+    rgba = np.stack([np.clip(where, 0.0, 1.0), np.clip(lumps, 0.0, 1.0), np.clip(curl, 0.0, 1.0), billow_solid(rng)], axis=-1)
     image = Image.fromarray((rgba * 255.0 + 0.5).astype(np.uint8), 'RGBA')
     image.save(os.path.join(OUT, 'clouds.png'))
     print(f'clouds.png: {SIZE}x{SIZE}, one tile {SIDE_METRES:.0f} m')

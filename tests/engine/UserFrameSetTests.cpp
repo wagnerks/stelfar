@@ -13,6 +13,7 @@
 #include "EngineTestFixture.h"
 #include "core/FileSystem.h"
 #include "renderModule/TerrainPatch.h"
+#include "renderModule/Decals.h"
 #include "renderModule/UserFrameSet.h"
 
 namespace SFE::EngineTests {
@@ -500,11 +501,20 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(lines[0].rfind("a.fs:3: SFE_SET(0, 40)", 0), 0u) << lines[0];
 	}
 
-	// The engine's own shaders keep the rule, and leave set 3 to the application altogether.
+	// The engine's own shaders keep the rule, and leave set 3 to the application but for the bindings the engine declares
+	// itself for its decals (Decals.h), which every pipeline that compiles a surface already lays out and binds.
 	TEST(ShaderBindingRule, EngineShadersKeepTheUserSetToItself) {
 		const auto folder = FileSystem::root() / "shaders";
 		ASSERT_TRUE(std::filesystem::is_directory(folder)) << folder.string();
-		const std::regex inSetThree(R"(SFE_SET\s*\(\s*3\s*,|\bset\s*=\s*3\b)");
+		const std::regex inSetThree(R"(SFE_SET\s*\(\s*3\s*,\s*(\d+)|\bset\s*=\s*3\b)");
+		const auto takesTheApplications = [&](const std::string& text) {
+			for (std::sregex_iterator m(text.begin(), text.end(), inSetThree), end; m != end; ++m) {
+				if (!(*m)[1].matched || std::stoul((*m)[1].str()) < Render::Decals::kRecordsBinding) {
+					return true;
+				}
+			}
+			return false;
+		};
 		size_t read = 0;
 		std::string breaks;
 		std::string setThree;
@@ -522,7 +532,7 @@ namespace SFE::EngineTests {
 			for (const auto& line : UserFrameSet::ruleBreaks(entry.path().filename().string(), text)) {
 				breaks += line + "\n";
 			}
-			if (std::regex_search(text, inSetThree)) {
+			if (takesTheApplications(text)) {
 				setThree += entry.path().filename().string() + "\n";
 			}
 		}

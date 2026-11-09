@@ -25,7 +25,7 @@ namespace SFE::Render {
 		float triplanarRotated = 0.f; // bit 1 the first layer's u and v swapped, bit 2 the second's
 		float dissolve = 0.f; // 108: MaterialComponent::dissolve
 		float emissive[3]{}; // 112: the light it gives off, times its EMISSIVE texture
-		float _pad0 = 0.f; // 124: std430 starts user[] on 16 bytes
+		float decalSet = 0.f; // 124: MaterialComponent::decalSet; std430 starts user[] on the next 16 bytes
 		float user[8]{}; // 128: MaterialComponent::user, two vec4
 	};
 	static_assert(sizeof(GpuMaterial) == 160, "must match the std430 SfeMaterial (sfe_material_table.glsl)");

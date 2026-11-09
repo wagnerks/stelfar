@@ -88,6 +88,8 @@ namespace SFE::ComponentsModule {
 		// How much of its cut-out surface is gone, 0 none to 1 all: each triangle (a leaf) goes at its own point on the way
 		// (sfePieceKey), and what of a gone piece stays, and in what colour, is the application's (sfe_user_dissolve.glsl).
 		float dissolve = 0.f;
+		// Which set of decals lies on it (Render::Decals), 0 for none: read in the surface's rest position.
+		uint32_t decalSet = 0;
 		// Where the texture coordinates fall inside `uv` (u min, v min, u max, v max), the surface takes the
 		// TRIPLANAR_ALBEDO and TRIPLANAR_NORMALS textures instead (the second: TRIPLANAR2_*), projected along the
 		// model's axes, a repeat every `metres`: bark on a trunk, or stone and moss on a rock, whose coordinates only

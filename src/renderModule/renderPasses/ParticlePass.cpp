@@ -121,7 +121,7 @@ void ParticlePass::init(SystemsModule::RenderData&) {
 	mGBufferPass = own(rhi->createRenderPass(gBufferPassDesc(true)));
 	auto chips = quadPipeline();
 	chips.depthStencilState.depthWrite = true;
-	chips.depthStencilState.depthCompareOp = CompareOp::Less;
+	chips.depthStencilState.depthCompareOp = CompareOp::Greater;
 	chips.blend.enabled = false;
 	chips.renderPass = mGBufferPass;
 	chips.descriptorSetLayouts = { mChipLayout };
@@ -285,7 +285,7 @@ void ParticleSpritePass::init(SystemsModule::RenderData&) {
 	mQuad = own(makeQuad());
 	auto desc = quadPipeline();
 	desc.depthStencilState.depthWrite = false;
-	desc.depthStencilState.depthCompareOp = CompareOp::LessEqual;
+	desc.depthStencilState.depthCompareOp = CompareOp::GreaterEqual;
 	// Premultiplied: a mote hides what is behind it as much as it covers; a spark only adds its light.
 	desc.blend.enabled = true;
 	desc.blend.srcColor = BlendFactor::One;
@@ -432,7 +432,7 @@ void ParticleLiquidPass::init(SystemsModule::RenderData& renderDataHandle) {
 	auto opaque = screenPipeline(mGBufferPass, mOpaqueLayout, "shaders/particle_liquid_gbuffer.fs", mShaders);
 	opaque.depthStencilState.depthTest = true;
 	opaque.depthStencilState.depthWrite = true;
-	opaque.depthStencilState.depthCompareOp = CompareOp::Less;
+	opaque.depthStencilState.depthCompareOp = CompareOp::Greater;
 	mOpaque = own(rhi->createGraphicsPipeline(opaque));
 }
 

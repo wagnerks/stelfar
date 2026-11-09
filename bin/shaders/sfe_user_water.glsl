@@ -19,8 +19,13 @@ float sfeUserWater(vec2 xz, inout SfeWaterPlace place) {
     return 0.0;
 }
 
+// What an application adds to the surface's slope at `xz` (rings of rain, say).
+vec2 sfeUserWaterSlope(vec2 xz, float seconds) {
+    return vec2(0.0);
+}
+
 // What lies on the surface, seen from above it (water.fs only), laid over `color` (the water lit, refracted and
-// reflected) before the engine adds the stylised light path, the sun's glitter, the surf and the water line. It is
+// reflected) before the engine adds the sun's glitter, the surf and the water line. It is
 // given sfeUserWater's `user`; `drifted`, this point in a frame the surface current carries along; the depth of water
 // under it in metres; the way to the sun; the sun's light at the point, dimmed where it lies in shadow; the sky's
 // light from straight up; and the clock in seconds. It returns how much of the sun's glitter it hides, 0 none to 1

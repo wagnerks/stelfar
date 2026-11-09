@@ -41,6 +41,7 @@ namespace SFE::Render {
 				m.triplanarRotated += src.triplanar[i].rotated ? static_cast<float>(1u << i) : 0.f;
 			}
 			m.dissolve = src.dissolve;
+			m.decalSet = static_cast<float>(src.decalSet);
 			m.emissive[0] = src.emissive.x;
 			m.emissive[1] = src.emissive.y;
 			m.emissive[2] = src.emissive.z;

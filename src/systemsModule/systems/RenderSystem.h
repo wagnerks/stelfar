@@ -53,8 +53,6 @@ namespace SFE::SystemsModule {
 		// Of the matrices above, as the GPU gets them: screen passes put world positions back together from depth.
 		Math::Mat4 invProjection = {};
 		Math::Mat4 invView = {};
-		// x GraphicsSettings::stylise: a shader drawing in that look can leave out what it would not show.
-		Math::Vec4 style = {};
 		// The ground drawn dense near the camera (TerrainPatch) as its producer published it in prepare: x how deep it is
 		// lowered at most, its mesh's grid and its square; its heights are binding 35 of the frame set. Written after every
 		// pass's prepare (updateTerrainPatch). Mirrors SFE_SHARED_MATRICES (sfe.glsl) member for member.
@@ -162,10 +160,6 @@ namespace SFE::SystemsModule {
 		// The foliage's cut-out leaves drawn for their depth alone before they are shaded, so each pixel of them is shaded
 		// once (GeometryPass): 1 on, 0 off.
 		float foliagePrepass = 1.f;
-
-		// How far the picture is pushed from what the light really does towards a painted one: 0 leaves it, as it is by
-		// default, 1 puts the sun's light in steps, takes the highlights off and flattens the colour.
-		float stylise = 0.f;
 
 		// How much the time of day grades the picture (warm low sun, blue night), 0 none.
 		float timeGrade = 0.f;

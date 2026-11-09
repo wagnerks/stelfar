@@ -1,11 +1,13 @@
 #version 450 core
 #include "sfe.glsl"
+#define SFE_CLOUD_STEPS 8
 #include "sfe_sky.glsl"
 #include "sfe_water.glsl"
 // A lake surface. Under it: the lit image, bent by the waves and dimmed by the water the light crosses on its way
 // up from the bottom. On it: what the reflected rays run into on screen, or the sky, by Fresnel; the sun's glitter;
 // and foam where it is shallow enough to touch the shore.
 layout(location = 0) in vec3 vWorld;
+layout(location = 1) in vec2 vFlow; // where the surface runs (WaterSurface), metres a second
 layout(location = 0) out vec4 FragColor;
 
 layout(SFE_SET(0, 15), std140) uniform WaterBlock {
@@ -127,6 +129,12 @@ vec2 waveSlope(vec2 p, float seconds, float footprint, vec2 stepX, vec2 stepY, v
     return slope;
 }
 
+// The fine ripple map at `at` in two layers of different sizes, sliding over each other by `drift`.
+vec2 rippleAt(vec2 at, vec2 drift) {
+    return (texture(rippleMap, (at + drift) / kRippleTile).xy - 0.5) * 2.0
+         + (texture(rippleMap, (at * 0.63 - drift * 0.8 + 13.7) / kRippleTile).xy - 0.5) * 1.4;
+}
+
 #include "sfe_reflection.glsl"
 
 // What an application makes of its water (sfe_user_water.glsl; the engine's defaults leave it as it is).
@@ -135,7 +143,7 @@ vec2 waveSlope(vec2 p, float seconds, float footprint, vec2 stepX, vec2 stepY, v
 void main() {
     // No discard: the quad is the water square exactly, and without one the depth test rejects what stands in front of
     // the water before this runs.
-    float level = water.surface.y;
+    float level = vWorld.y;
     float seconds = water.sunColor.w;
     vec3 toSun = water.toSun.xyz;
     vec3 sun = water.sunColor.rgb;
@@ -179,15 +187,18 @@ void main() {
         // the mip chain averages them into a sheen rather than aliasing them into streaks. Two layers of it at
         // different sizes, sliding over each other with the wind, so the tile does not read as a pattern.
         vec2 drift = water.wind.xz * (0.4 + 0.9 * water.wind.y) * seconds;
-        vec2 fine = (texture(rippleMap, (vWorld.xz + drift) / kRippleTile).xy - 0.5) * 2.0
-                  + (texture(rippleMap, (vWorld.xz * 0.63 - drift * 0.8 + 13.7) / kRippleTile).xy - 0.5) * 1.4;
+        // Where the water runs its ripples go with it: two copies each carried along for a few seconds and brought back
+        // while the other shows, so the map is not drawn out without end where the flow differs from place to place.
+        const float kFlowCycle = 3.0;
+        float phaseA = fract(seconds / kFlowCycle);
+        float phaseB = fract(seconds / kFlowCycle + 0.5);
+        vec2 fine = mix(rippleAt(vWorld.xz - vFlow * phaseA * kFlowCycle, drift),
+                        rippleAt(vWorld.xz - vFlow * phaseB * kFlowCycle + vec2(5.3, 2.9), drift), abs(2.0 * phaseA - 1.0));
         slope += fine * spread * 0.8;
+        slope += sfeUserWaterSlope(vWorld.xz, seconds);
         // What is drawn is no longer only guessed at: the rest still spreads the glitter and the reflections.
         spread *= 0.55;
     }
-    // Painted water is nearly still: the waves are there, but only enough to break a reflection, not to speckle it.
-    float cartoon = water.wind.w;
-    slope *= mix(1.0, 0.22, cartoon);
     vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
     vec3 skyLight = sfeSkyRadiance(skyLut, vec3(0.0, 1.0, 0.0)) * brightness * PI;
     // The sun where nothing stands between it and the water, as on the ground: the water a flat plane, its steps across
@@ -262,41 +273,16 @@ void main() {
 
     float cosTheta = max(dot(N, V), 0.0);
     float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 5.0);
-    // A painted lake is one blue that takes some sky, not a mirror that turns clear underfoot: the mix stays much the
-    // same wherever you look, which is what makes it read as a flat sheet of water.
-    fresnel = mix(fresnel, mix(0.35, 0.85, fresnel), cartoon);
     // As much of the mirror as the place keeps.
     fresnel *= place.mirror;
     vec3 color = mix(refracted, reflected, fresnel);
 
     // This point in a frame the surface current carries along: what is laid out by it drifts with the water, as what
     // floats on it does.
-    vec2 drifted = vWorld.xz - water.current.xy * seconds;
+    vec2 drifted = vWorld.xz - (water.current.xy + vFlow) * seconds;
     // What an application lays on the surface (sfe_user_water.glsl), drawn over the water's colour; `film` is how much
     // of the sun's glitter it hides.
     float film = sfeUserWaterFilm(user, drifted, depthBelow, toSun, sunHere, skyLight, seconds, color);
-
-    if (cartoon > 0.5) {
-        // The light's path drawn as a handful of flat streaks lying across the water, the way a picture shows a moon
-        // path: a noise cut hard into ovals, stretched along the line to the light and drifting with the wind.
-        vec3 toLight = toSun.y > 0.02 ? toSun : -toSun;
-        vec3 lightColour = toSun.y > 0.02 ? sunHere : vec3(0.7, 0.78, 1.0) * brightness * 0.03;
-        vec2 along = normalize(toLight.xz + vec2(1e-4));
-        vec2 across = vec2(-along.y, along.x);
-        vec2 p = vWorld.xz - along * seconds * 0.35;
-        // Stretched across the path, short along it.
-        // Sized on screen rather than in the world: a painter draws the same little ovals near and far, so the
-        // pattern is read finer the further off the water is.
-        float scale = 0.45 * (0.5 + eyeDistance * 0.075);
-        vec2 stretched = vec2(dot(p, along) * 0.35, dot(p, across) * 1.6) * scale;
-        float n = sfeFbm(stretched, 3);
-        float streak = smoothstep(0.55, 0.62, n) * (1.0 - smoothstep(0.62, 0.72, n) * 0.35);
-        // Only where the light would glance off the water towards the eye, and thinning into the distance.
-        vec3 H = normalize(V + toLight);
-        float lobe = pow(max(dot(N, H), 0.0), 8.0);
-        float path = smoothstep(0.55, 0.95, lobe) * 0.6 + pow(max(dot(reflect(-V, vec3(0.0, 1.0, 0.0)), toLight), 0.0), 60.0);
-        color += lightColour * streak * clamp(path, 0.0, 1.5) * 0.32 * (1.0 - smoothstep(90.0, 260.0, eyeDistance));
-    }
 
     // The sun's glitter: a sharp lobe on the waves, softened in the distance where many facets share a pixel.
     vec3 H = normalize(V + toSun);
@@ -307,7 +293,7 @@ void main() {
     float d = nh * nh * (a2 - 1.0) + 1.0;
     float ggx = a2 / (PI * d * d);
     float sunFresnel = 0.02 + 0.98 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
-    color += sunHere * ggx * sunFresnel * max(dot(N, toSun), 0.0) * 0.07 / max(cosTheta, 0.1) * (1.0 - cartoon) * (1.0 - film);
+    color += sunHere * ggx * sunFresnel * max(dot(N, toSun), 0.0) * 0.07 / max(cosTheta, 0.1) * (1.0 - film);
 
     // Surf where the waves run up the shore: a strip of froth at the water's edge and lines of foam rolling in onto
     // it, reaching further out the harder the wind blows, and furthest onto the shore it blows at. Its colour is

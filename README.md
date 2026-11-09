@@ -119,6 +119,10 @@ is described in its header.
   hook or reads it.
 - **Entity words** (`renderModule/EntityUser.h`): eight 32-bit words an entity keeps for the application's shaders
   (`sfe_words.glsl`: `vWords`, `vWordsMore`); word 7 is the writer's kind.
+- **Decals** (`renderModule/Decals.h`): pictures laid on a surface and worked into its colour, normal and roughness where
+  the surface works those out (`sfe_decals.glsl`). A model's are in the file beside it, `<model>.decals.json`, in its rest
+  position, so they ride on the parts they lie on; the world's, for a ground shader to read with `sfeDecals(kSfeWorldDecals, ...)`,
+  in the file beside the scene or through the `decal` bridge command. They take bindings 61-63 of the user frame set.
 - **Ground patch** (`renderModule/TerrainPatch.h`): the ground drawn dense near the camera, its heights given by a
   producer, the depth it is pressed in by `sfeUserGroundOffset`.
 - **Material data** (`componentsModule/MaterialComponent.h`, `assetsModule/modelModule/Material.h`): two user `vec4` a
@@ -168,3 +172,7 @@ is described in its header.
 
 Deliberately not offered, since no second application asks for them: replacing an engine system with a subclass,
 rooting systems after the engine's, a `start()` of each system, a table of physics layers an application extends.
+
+## When the graphics device is lost
+
+A driver reset takes the device away: the Vulkan backend then says so (`rhi/GraphicsLost.h`), and from there on nothing drawn reaches the screen while the rest of the engine runs on. The engine decides nothing about it: whoever runs it asks `Render::isGraphicsLost()` after `update` and does what suits it. The game saves and starts itself anew (`src/runtime/main.cpp`); the bridge command `graphicsLost` tries that.

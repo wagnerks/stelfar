@@ -86,8 +86,11 @@ float litAt(int layer, vec2 uv, float depth, float texels) {
 }
 
 // The filter's least radius, texels: an edge sharper than the map can draw it showed the map's texels as stairs along
-// it -- under a chin, over a shoulder.
-const float kLeastTexels = 1.5;
+// it -- under a chin, over a shoulder. The includer may say it as SFE_SUN_SHADOW_LEAST_TEXELS (sun_shadow.fs, from
+// SunShadowPass's settings: 1.5 left the stairs as teeth along a handle's shadow on a door).
+#ifndef SFE_SUN_SHADOW_LEAST_TEXELS
+#define SFE_SUN_SHADOW_LEAST_TEXELS 1.5
+#endif
 
 // `leastUv`: the filter's least radius (sampleCascade).
 float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float leastUv) {
@@ -174,7 +177,7 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     vec3 sunward = -normalize(cascadedShadow.direction_intensity.xyz);
     float facing = -dot(Normal, sunward);
     float turned = sqrt(max(1.0 - facing * facing, 0.0));
-    float least = max(kLeastTexels * worldTexel, scatter * cascadedShadow.data[layer].cascadeExtra.w);
+    float least = max(float(SFE_SUN_SHADOW_LEAST_TEXELS) * worldTexel, scatter * cascadedShadow.data[layer].cascadeExtra.w);
     float reach = min(least + worldTexel, kTurnedReachMost);
     float off = 0.25 * worldTexel + reach * turned;
     vec3 at = worldPos + Normal * off;

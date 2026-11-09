@@ -1121,7 +1121,12 @@ void main() {
 		viewportState.viewportCount = 1;
 		viewportState.scissorCount = 1;
 		VkPipelineViewportDepthClipControlCreateInfoEXT clipControl{};
-		if (m_negativeOneToOneDepth) {
+		// A pipeline drawing into a reversed depth (the nearer the larger, its tests Greater, GreaterEqual or, after a pre-pass of
+		// one, Equal) has its clip depth 0..1 as it is: remapped from -1..1 what makes it worth reversing would be lost.
+		const CompareOp depthOp = desc.depthStencilState.depthCompareOp;
+		const bool reversedDepth = desc.depthStencilState.depthTest
+			&& (depthOp == CompareOp::Greater || depthOp == CompareOp::GreaterEqual || depthOp == CompareOp::Equal);
+		if (m_negativeOneToOneDepth && !reversedDepth) {
 			clipControl.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT;
 			clipControl.negativeOneToOne = VK_TRUE;
 			viewportState.pNext = &clipControl;

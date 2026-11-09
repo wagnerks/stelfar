@@ -9,6 +9,7 @@
 #include "assetsModule/modelModule/Vertex.h"
 #include "componentsModule/TransformComponent.h"
 #include "componentsModule/WaterComponent.h"
+#include "renderModule/WaterSurface.h"
 #include "core/ECSHandler.h"
 #include "assetsModule/TextureHandler.h"
 #include "core/Engine.h"
@@ -58,6 +59,10 @@ namespace {
 			params.surface[1] = pos.y;
 			params.surface[2] = pos.z;
 			params.surface[3] = water->size * 0.5f;
+			// Of a surface of varying height, what is over the eye: all the pass under it needs to know.
+			if (SFE::Render::WaterSurface::has()) {
+				params.surface[1] = SFE::Render::WaterSurface::levelAt(params.sky.cameraPos[0], params.sky.cameraPos[2]);
+			}
 			params.look[0] = (std::max)(water->clarity, 0.1f);
 			const auto& screen = SFE::Engine::instance()->getWindow()->getScreenData();
 			params.look[1] = 1.f / static_cast<float>((std::max)(1, screen.renderW));
@@ -126,14 +131,14 @@ void WaterPass::init(SystemsModule::RenderData& renderDataHandle) {
 	}
 
 	GraphicsPipelineDesc desc;
-	desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-	desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, position)), false);
-	desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, texCoords)), false);
+	desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(WaterSurface::Vertex)), VertexInputRate::PerVertex);
+	desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float3, static_cast<uint32_t>(offsetof(WaterSurface::Vertex, x)), false);
+	desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(WaterSurface::Vertex, flowX)), false);
 	desc.topology = PrimitiveTopology::Triangles;
 	desc.cullMode = CullMode::None;
 	desc.depthStencilState.depthTest = true;
 	desc.depthStencilState.depthWrite = false;
-	desc.depthStencilState.depthCompareOp = CompareOp::LessEqual;
+	desc.depthStencilState.depthCompareOp = CompareOp::GreaterEqual;
 	desc.renderPass = mSurfacePass;
 	desc.descriptorSetLayouts = { mSurfaceLayout };
 	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/water.vs"));
@@ -211,7 +216,35 @@ void WaterPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	rhi->cmdBindDescriptorSets(cmd, mSurfacePipeline, 0, &set, 1, offsets, 3);
 	// The application's frame data, after the pass's own set (UserFrameSet::bind).
 	UserFrameSet::instance().bind(cmd, mSurfacePipeline);
-	Utils::renderQuad(cmd);
+	{
+		// The surface as triangles: the application's, or the level square of the scene's water.
+		const float squareKey = params.surface[0] * 3.f + params.surface[1] * 5.f + params.surface[2] * 7.f + params.surface[3] * 11.f;
+		const bool square = !WaterSurface::has();
+		if (!mVertices || mVerticesVersion != WaterSurface::version() || (square && mVerticesSquare != squareKey)) {
+			std::vector<WaterSurface::Vertex> built;
+			if (square) {
+				const float x0 = params.surface[0] - params.surface[3];
+				const float x1 = params.surface[0] + params.surface[3];
+				const float z0 = params.surface[2] - params.surface[3];
+				const float z1 = params.surface[2] + params.surface[3];
+				const float y = params.surface[1];
+				built = { { x0, y, z1, 0.f, 0.f }, { x0, y, z0, 0.f, 0.f }, { x1, y, z1, 0.f, 0.f },
+					{ x1, y, z0, 0.f, 0.f }, { x1, y, z1, 0.f, 0.f }, { x0, y, z0, 0.f, 0.f } };
+			}
+			const auto& triangles = square ? built : WaterSurface::triangles();
+			BufferDesc vertexDesc;
+			vertexDesc.size = (std::max)(triangles.size() * sizeof(WaterSurface::Vertex), size_t{ 16 });
+			vertexDesc.usage = BufferUsage::Vertex;
+			vertexDesc.cpuAccess = CpuAccess::None;
+			vertexDesc.debugName = "water surface";
+			mVertices = own(rhi->createBuffer(vertexDesc, triangles.data()));
+			mVertexCount = static_cast<uint32_t>(triangles.size());
+			mVerticesVersion = WaterSurface::version();
+			mVerticesSquare = squareKey;
+		}
+		rhi->cmdBindVertexBuffer(cmd, 0, mVertices, 0);
+		rhi->cmdDraw(cmd, mVertexCount);
+	}
 	rhi->cmdEndRenderPass(cmd);
 }
 
