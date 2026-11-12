@@ -35,6 +35,11 @@ namespace SFE::Render::Atmosphere {
 	SkyTexture skyTexture();
 	// The cloud layer baked by scripts/cloud_texture.py, repeating; empty until it has loaded.
 	SkyTexture cloudTexture();
+	// The painted clouds' pictures (scripts/cloud_sprites.py), an atlas; empty until it has loaded.
+	SkyTexture cloudSprites();
+	// The ceiling a deck of cloud closes into, seen from under (scripts/cloud_sprites.py deck), repeating; empty until
+	// it has loaded.
+	SkyTexture cloudDeck();
 
 	// Mirrors SFE_SKY_PARAMS in sfe_sky.glsl. std140.
 	struct SkyParams {
@@ -43,6 +48,9 @@ namespace SFE::Render::Atmosphere {
 		float sunColor[4]{};
 		float cameraPos[4]{};
 		float wind[4]{}; // xz the direction the wind blows along, y its strength
+		// The painted sky's look (sfeCartoonSky), from the Params group "Painted sky" (Atmosphere.cpp, paint), laid out
+		// as SFE_SKY_PARAMS says.
+		float paint[23][4]{};
 	};
 	// False when the scene has no sky.
 	bool skyParams(const SystemsModule::RenderData& renderData, SkyParams& out);

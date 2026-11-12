@@ -19,6 +19,8 @@ namespace SFE::ComponentsModule {
 		// does not adapt to, 0 not at all.
 		float sunThrough = 1.f;
 		float gloom = 0.f;
+		// How stormy it is: 0 none, 1 a thunderstorm, its clouds the towering heads of one.
+		float storm = 0.f;
 		// Mist lying on the water: its density at the water line per metre, and the metres up over which it thins to
 		// 1/e of that. 0 for none.
 		float mist = 0.f;

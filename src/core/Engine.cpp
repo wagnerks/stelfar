@@ -609,9 +609,21 @@ namespace SFE {
 		}
 		// Then everything that arrived since the last frame, all of it before any system reads it: nothing polled in a
 		// frame is left for the next. The window's input first, then the commands, a script's press among them.
-		if (getMainWindow()) {
+		if (auto* window = getMainWindow()) {
 			SFE_PROFILE_ZONE("Input");
-			glfwPollEvents();
+			// Minimized, nothing goes to the screen (the renderer ends its frames unpresented) and nothing waits for it: the
+			// frames would race on as fast as they go. Each waits for the window's events instead, as long as a frame is to
+			// take then; the world, the network and the commands go on all the while.
+			static float& kMinimizedFrame = Params::value("Window", "minimized frame", 1.f / 60.f,
+				{ .help = "How long a frame takes while the window is minimized, seconds: it waits that long for the window's "
+						  "events, nothing being drawn on the screen meanwhile (0: frames as fast as they go).",
+				  .min = 0.f, .max = 0.25f });
+			if (kMinimizedFrame > 0.f && glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
+				glfwWaitEventsTimeout(kMinimizedFrame);
+			}
+			else {
+				glfwPollEvents();
+			}
 		}
 		// The commands asked for since the last frame, now that it has begun and nothing of it is recorded yet: what they
 		// upload goes with the frame's own uploads.

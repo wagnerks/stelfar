@@ -3,6 +3,7 @@
 #include "systemsModule/SystemBase.h"
 #include "core/FileSystem.h"
 #include "core/Pacing.h"
+#include "core/WorldStop.h"
 #include "debugModule/Benchmark.h"
 #include "debugModule/Profiler.h"
 #include "logsModule/logger.h"
@@ -124,7 +125,7 @@ namespace ecss {
 					owed = std::exchange(worker.owed, 0);
 				}
 				const float step = 1.f / worker.system->getTicks();
-				for (int i = 0; i < owed; ++i) {
+				for (int i = 0; i < owed && !SFE::WorldStop::stopped(); ++i) {
 					SFE_PROFILE_ZONE(typeid(*worker.system).name());
 					worker.system->update(step);
 				}
@@ -294,7 +295,14 @@ namespace ecss {
 			}
 		}
 
+		// The world stopped (WorldStop.h): nothing of it is stepped, and only what is not of it runs.
+		const bool stopped = SFE::WorldStop::stopped();
+		const auto runs = [stopped](const System* system) { return !stopped || SFE::WorldStop::keepsRunning(system); };
+
 		for (auto& ticked : mSteppedTickSystems) {
+			if (stopped) {
+				break;
+			}
 			const float step = 1.f / ticked.system->getTicks();
 			ticked.accumulated += dt;
 			while (ticked.accumulated >= step) {
@@ -305,6 +313,9 @@ namespace ecss {
 		}
 
 		for (const auto system : mMainThreadSystems) {
+			if (!runs(system)) {
+				continue;
+			}
 			SFE_PROFILE_ZONE(typeid(*system).name());
 			system->update(dt);
 		}
@@ -313,7 +324,9 @@ namespace ecss {
 		// In the order the systems were made: a slot of mSystemsMap goes by type id, which the first getSystem of a type
 		// claims, however long before the system is made.
 		for (const auto system : mMade) {
-			system->debugUpdate(dt);
+			if (runs(system)) {
+				system->debugUpdate(dt);
+			}
 		}
 	}
 }

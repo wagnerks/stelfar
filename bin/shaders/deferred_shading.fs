@@ -235,6 +235,68 @@ float upsampledAO(vec2 uv) {
 // every declaration above, so its functions may read them.
 #include "sfe_user_lighting.glsl"
 
+// A surface's own small relief's shade, read off what the screen holds round the pixel, so that every surface with a normal
+// map has it, not only one whose height map is read (the ground's stones also cast theirs by it, gVelocity's a): from here a
+// few steps towards the sun over the surface the depth gives (its plane without the normal maps), its height summed from the
+// slopes its drawn normals have against that plane, and how far any of it stands over the ray from here. A step that lands on
+// another surface (the depth far from where the walk is) ends it; too short a walk on the screen is not made.
+const int kSfeReliefSteps = 8;
+const float kSfeReliefReach = 0.12;      // metres towards the sun at most
+const float kSfeReliefSoft = 0.0025;      // metres over the ray at which the shade is whole
+const float kSfeReliefLeastPixels = 4.0; // the walk's length on the screen under which it is not made
+
+float sfeReliefShade(vec3 P, vec3 L) {
+    vec2 size = vec2(textureSize(sceneDepth, 0));
+    vec3 px = sfeScenePosition(sceneDepth, TexCoords + vec2(1.0 / size.x, 0.0), matrices.invProjection, matrices.invView) - P;
+    vec3 py = sfeScenePosition(sceneDepth, TexCoords + vec2(0.0, 1.0 / size.y), matrices.invProjection, matrices.invView) - P;
+    vec3 G = cross(px, py);
+    if (dot(G, G) < 1e-12) {
+        return 0.0;
+    }
+    G = normalize(G);
+    if (dot(G, matrices.invView[3].xyz - P) < 0.0) {
+        G = -G;
+    }
+    float lift = dot(L, G);
+    vec3 T = L - G * lift;
+    float along = length(T);
+    if (lift <= 0.02 || along < 0.05) {
+        return 0.0;
+    }
+    T /= along;
+    float rise = lift / along;
+    vec4 a = matrices.PV * vec4(P, 1.0);
+    vec4 b = matrices.PV * vec4(P + T * kSfeReliefReach, 1.0);
+    float pixels = length((b.xy / b.w - a.xy / a.w) * 0.5 * size);
+    float shown = smoothstep(kSfeReliefLeastPixels, 2.0 * kSfeReliefLeastPixels, pixels);
+    if (shown <= 0.0) {
+        return 0.0;
+    }
+    float stride = kSfeReliefReach / float(kSfeReliefSteps);
+    float height = 0.0;
+    float most = -1.0;
+    for (int s = 1; s <= kSfeReliefSteps; ++s) {
+        vec3 Q = P + T * (stride * float(s));
+        vec4 c = matrices.PV * vec4(Q, 1.0);
+        vec2 uv = c.xy / c.w * 0.5 + 0.5;
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+            break;
+        }
+        vec3 there = sfeScenePosition(sceneDepth, uv, matrices.invProjection, matrices.invView);
+        if (abs(dot(there - Q, G)) > 0.03 + stride) {
+            break;
+        }
+        vec3 n = texture(gNormal, uv).xyz;
+        float facing = dot(n, G) / max(length(n), 1e-4);
+        if (facing < 0.25) {
+            break;
+        }
+        height -= dot(normalize(n), T) / facing * stride;
+        most = max(most, height - rise * stride * float(s));
+    }
+    return smoothstep(0.0, kSfeReliefSoft, most) * shown;
+}
+
 void main() {
     const vec3 FragPos = sfeScenePosition(sceneDepth, TexCoords, matrices.invProjection, matrices.invView);
     const vec4 normalSample = texture(gNormal, TexCoords);
@@ -338,7 +400,13 @@ void main() {
 
     Lo += flash;
 
-    const float shadowFactor = 1.0 - pc.shadowIntensity * shadow;
+    // A surface's own relief shades it too, as a cast shadow does: what its height map says where it worked that out (a
+    // ground's stones: gVelocity's a over 1, sfeGBufferVelocity's `selfShade`), else what its normals round it say
+    // (sfeReliefShade). Not both: off steep stones' normals the walk lands a step past their rims and drew a second shade,
+    // apart from them, beside the height's. Not a leaf's: light goes through it.
+    const float givenShade = texture(gVelocity, TexCoords).a;
+    const float reliefShade = translucency > 0.0 ? 0.0 : givenShade >= 1.0 ? givenShade - 1.0 : sfeReliefShade(FragPos, Lsun);
+    const float shadowFactor = 1.0 - pc.shadowIntensity * max(shadow, reliefShade);
     Lo *= shadowFactor;
     // Painted: a crease or the ground under a tent is darker in the sun too, by a share of the AO. The lamps keep theirs.
     Lo *= mix(1.0, mix(1.0, AmbientOcclusion, pc.ssaoAmount), pc.ssaoSun);

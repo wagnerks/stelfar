@@ -1,6 +1,7 @@
 #include "Terrain.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <execution>
 #include <numeric>
@@ -16,7 +17,9 @@
 
 namespace AssetsModule {
 	float heightfieldHeight(const std::vector<float>& heights, const int samples, const float size, const float x, const float z, float* slopeX, float* slopeZ) {
-		if (samples < 2 || heights.size() < static_cast<size_t>(samples) * static_cast<size_t>(samples)) {
+		// Asked where no point is (a coordinate not a number: something gone wrong upstream), it answers as with no heights
+		// rather than reading past them.
+		if (samples < 2 || heights.size() < static_cast<size_t>(samples) * static_cast<size_t>(samples) || !std::isfinite(x) || !std::isfinite(z)) {
 			if (slopeX) {
 				*slopeX = 0.f;
 			}

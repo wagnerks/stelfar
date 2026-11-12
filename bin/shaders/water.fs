@@ -21,6 +21,10 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 } matrices;
 layout(SFE_SET(0, 20)) uniform sampler2D skyLut;
 layout(SFE_SET(0, 21)) uniform sampler2D cloudLayer;
+// The painted clouds' pictures (scripts/cloud_sprites.py).
+layout(SFE_SET(0, 23)) uniform sampler2D cloudSprites;
+// The ceiling a deck of cloud closes into (scripts/cloud_sprites.py deck).
+layout(SFE_SET(0, 24)) uniform sampler2D cloudDeck;
 // The fine ripple (scripts/water_ripple_texture.py): rg the slope, over a tile this many metres across.
 layout(SFE_SET(0, 22)) uniform sampler2D rippleMap;
 const float kRippleTile = 4.0;
@@ -221,7 +225,7 @@ void main() {
     if (water.cameraPos.y < level) {
         vec3 T = refract(-V, -N, 1.33);
         vec3 through = textureLod(sceneDepth, uv, 0.0).r >= 1.0
-            ? sfeSky(skyLut, cloudLayer, T, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), true, water.wind.w)
+            ? sfeSky(skyLut, cloudLayer, cloudSprites, cloudDeck, T, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), seconds, true, water.wind.w, water.paint)
             : texture(sceneColor, uv + T.xz * 0.02).rgb;
         float mirror = dot(T, T) < 1e-6 ? 1.0 : 0.02 + 0.98 * pow(1.0 - max(T.y, 0.0), 5.0);
         FragColor = vec4(mix(through, waterBody * 1.5, mirror), 1.0);
@@ -265,10 +269,10 @@ void main() {
         float onScreen = sfeReflectionOnScreen(hitUv);
         vec3 hitColor = texture(sceneColor, hitUv).rgb;
         reflected = onScreen >= 1.0 ? hitColor
-            : mix(sfeSky(skyLut, cloudLayer, R, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), false, water.wind.w), hitColor, onScreen);
+            : mix(sfeSky(skyLut, cloudLayer, cloudSprites, cloudDeck, R, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), seconds, false, water.wind.w, water.paint), hitColor, onScreen);
     }
     else {
-        reflected = sfeSky(skyLut, cloudLayer, R, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), false, water.wind.w);
+        reflected = sfeSky(skyLut, cloudLayer, cloudSprites, cloudDeck, R, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), seconds, false, water.wind.w, water.paint);
     }
 
     float cosTheta = max(dot(N, V), 0.0);

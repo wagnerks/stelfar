@@ -368,9 +368,14 @@ namespace SFE::Render
 		bool prepareInlinePresent();
 		void submitInlinePresent(VkCommandBuffer cmd);
 		void cleanupSwapchain();
-		void recreateSwapchain();
+		// The swapchain made again at the window's size; false, and nothing done, while the window has none (minimized):
+		// there is nothing to present into, and it is made again the first frame the window has a size.
+		bool recreateSwapchain();
 		void recordClearCommandBuffer(uint32_t imageIndex);
 		void drawFrame();
+		// A frame ended with nothing presented (the window minimized): its work done on the GPU, the next frame's slot
+		// taken, so what waitForInFlightFrame frees and resets each frame is freed and reset as ever.
+		void endUnpresented();
 
 		bool m_inited = false;
 		bool m_framebufferResized = false;

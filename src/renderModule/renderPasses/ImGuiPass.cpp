@@ -102,26 +102,28 @@ namespace SFE::Render::RenderPasses {
 		ImGui_ImplGlfw_NewFrame();
 		Debug::freezeImGuiForCapture();
 		ImGui::NewFrame();
-		ImGui::SetNextWindowSize(ImVec2(380.f, 560.f), ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowSizeConstraints(ImVec2(280.f, 200.f), ImVec2(FLT_MAX, FLT_MAX));
-		if (ImGui::Begin("Graphics")) {
-			SystemsModule::drawGraphicsSettings(renderDataHandle.graphics);
-		}
-		ImGui::End();
-		// Every number the engine and the application are tuned by (Params), one listing for both.
-		ImGui::SetNextWindowSize(ImVec2(340.f, 170.f), ImGuiCond_FirstUseEver);
-		if (ImGui::Begin("Tweaks")) {
-			Params::panel();
-		}
-		ImGui::End();
-		// Whatever windows the application added (DebugPanels), in the order added: the engine has none of its own past the
-		// graphics settings and the numbers.
-		for (const auto& panel : DebugPanels::list()) {
-			ImGui::SetNextWindowSize(ImVec2(panel.size.x, panel.size.y), ImGuiCond_FirstUseEver);
-			if (ImGui::Begin(panel.title.c_str())) {
-				panel.draw();
+		if (DebugPanels::shown()) {
+			ImGui::SetNextWindowSize(ImVec2(380.f, 560.f), ImGuiCond_FirstUseEver);
+			ImGui::SetNextWindowSizeConstraints(ImVec2(280.f, 200.f), ImVec2(FLT_MAX, FLT_MAX));
+			if (ImGui::Begin("Graphics")) {
+				SystemsModule::drawGraphicsSettings(renderDataHandle.graphics);
 			}
 			ImGui::End();
+			// Every number the engine and the application are tuned by (Params), one listing for both.
+			ImGui::SetNextWindowSize(ImVec2(340.f, 170.f), ImGuiCond_FirstUseEver);
+			if (ImGui::Begin("Tweaks")) {
+				Params::panel();
+			}
+			ImGui::End();
+			// Whatever windows the application added (DebugPanels), in the order added: the engine has none of its own past
+			// the graphics settings and the numbers.
+			for (const auto& panel : DebugPanels::list()) {
+				ImGui::SetNextWindowSize(ImVec2(panel.size.x, panel.size.y), ImGuiCond_FirstUseEver);
+				if (ImGui::Begin(panel.title.c_str())) {
+					panel.draw();
+				}
+				ImGui::End();
+			}
 		}
 		Debug::Profiler::drawWindow();
 		ImGui::Render();

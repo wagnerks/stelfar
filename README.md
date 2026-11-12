@@ -163,12 +163,18 @@ is described in its header.
   `meshLods`, `press`, `profile`, `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`,
   `setTransform` and `tweak`, registered in `start()` after the application's (`addCommand`). A name registered twice
   is logged as a warning, and the later one stands.
-- **Debug UI** (`debugModule/DebugPanels.h`): the application's windows.
+- **Debug UI** (`debugModule/DebugPanels.h`): the application's windows, and whether the debug UI is up at all
+  (`setShown`).
 - **Scene components** (`propertiesModule/ComponentSerializer.h`, `ComponentRegistry::add<T>()`): a component a scene
   file may carry, read and saved.
 - **LOD** (`renderModule/LodRule.h`): the rule of which level of a mesh's chain is drawn, the text of
   `shaders/sfe_lod.glsl` compiled as C++, for a pass that picks the levels of its own instances on the CPU.
 - **Command line** (`runtime/RunOptions.h`): the engine's flags read, the application's own left in order.
+- **A stop for the world** (`core/WorldStop.h`): an application's pause. Asked on the main thread, it comes on as the next
+  frame begins: the simulation's clock and the animation clock stand and go on from there, the tick systems are not
+  ticked, the main-thread systems run only if they `keepRunning` (the engine's own say so), and the sound stands.
+- **Input focus** (`core/InputFocus.h`): all the input to one observer while a menu is up, what the others held told let
+  go; or one key claimed by the observer that shares it out.
 
 Deliberately not offered, since no second application asks for them: replacing an engine system with a subclass,
 rooting systems after the engine's, a `start()` of each system, a table of physics layers an application extends.

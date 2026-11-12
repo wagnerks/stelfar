@@ -38,6 +38,12 @@ namespace SFE {
 		// comes out so changes on at most this share of its pixels at full detail.
 		constexpr int kSideViewPixels = 96;
 		constexpr float kSideBackShare = 0.01f;
+		// A mesh of loose pieces -- a tree's needle sprays, a bush's leaves: cards of a few triangles each, every card's
+		// edge a border of the surface -- is one the simplifier cannot collapse: each card is already as simple as it
+		// goes. Its levels drop whole pieces instead (droppingPieces), fewer than this many pieces being no such mesh.
+		constexpr size_t kMinPieces = 16;
+		// ... and a level keeps at least this many of them.
+		constexpr size_t kKeptPieces = 4;
 
 		float dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 		void cross3(const float* a, const float* b, float* out) {
@@ -237,6 +243,107 @@ namespace SFE {
 		mesh.vertices = std::move(vertices);
 	}
 
+	namespace {
+		// The levels past `source` (the last the simplifier reached, `total` its error) of a mesh of loose pieces: each
+		// drops the smallest of the pieces left, as many as take it to kRatio of the triangles of the one above, and its
+		// error is the biggest piece it has dropped as a share of the mesh's extent (its longest side) -- the share of it a
+		// level may stray by, by which one is drawn (sfe_lod.glsl), so a piece goes once it is too small on screen to be
+		// missed. A piece is the triangles joined by corners at one place, whatever they carry (a box's faces split at its
+		// sharp edges, each its own normals, are one box); its size its own longest side.
+		void dropPieces(Mesh<Vertex3D>& mesh, const std::vector<unsigned int>& source, float total, size_t levels) {
+			std::vector<unsigned int> at(source.size());
+			meshopt_generateShadowIndexBuffer(at.data(), source.data(), source.size(), &mesh.vertices[0].position[0],
+				mesh.vertices.size(), sizeof(float) * 3, sizeof(Vertex3D));
+			std::vector<unsigned int> root(mesh.vertices.size());
+			for (unsigned int i = 0; i < root.size(); ++i) {
+				root[i] = i;
+			}
+			const auto find = [&](unsigned int v) {
+				while (root[v] != v) {
+					root[v] = root[root[v]];
+					v = root[v];
+				}
+				return v;
+			};
+			for (size_t t = 0; t + 2 < at.size(); t += 3) {
+				const unsigned int a = find(at[t]);
+				root[find(at[t + 1])] = a;
+				root[find(at[t + 2])] = a;
+			}
+			struct Piece {
+				float lo[3]{ std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
+				float hi[3]{ std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest() };
+				size_t indices = 0;
+				float size = 0.f;
+			};
+			std::vector<int> pieceOf(mesh.vertices.size(), -1);
+			std::vector<Piece> pieces;
+			std::vector<int> triangleOf(source.size() / 3);
+			float lo[3]{ std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
+			float hi[3]{ std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest() };
+			for (size_t t = 0; t + 2 < source.size(); t += 3) {
+				const unsigned int r = find(at[t]);
+				if (pieceOf[r] < 0) {
+					pieceOf[r] = static_cast<int>(pieces.size());
+					pieces.emplace_back();
+				}
+				auto& piece = pieces[pieceOf[r]];
+				triangleOf[t / 3] = pieceOf[r];
+				piece.indices += 3;
+				for (size_t k = 0; k < 3; ++k) {
+					const auto& p = mesh.vertices[source[t + k]].position;
+					for (int a = 0; a < 3; ++a) {
+						piece.lo[a] = (std::min)(piece.lo[a], p[a]);
+						piece.hi[a] = (std::max)(piece.hi[a], p[a]);
+						lo[a] = (std::min)(lo[a], p[a]);
+						hi[a] = (std::max)(hi[a], p[a]);
+					}
+				}
+			}
+			if (pieces.size() < kMinPieces) {
+				return;
+			}
+			const float extent = (std::max)({ hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-6f });
+			std::vector<size_t> order(pieces.size());
+			for (size_t i = 0; i < pieces.size(); ++i) {
+				auto& piece = pieces[i];
+				piece.size = (std::max)({ piece.hi[0] - piece.lo[0], piece.hi[1] - piece.lo[1], piece.hi[2] - piece.lo[2] });
+				order[i] = i;
+			}
+			std::stable_sort(order.begin(), order.end(), [&](const size_t a, const size_t b) { return pieces[a].size < pieces[b].size; });
+			std::vector<char> dropped(pieces.size(), 0);
+			size_t next = 0;
+			size_t left = source.size();
+			for (size_t level = 0; level < levels; ++level) {
+				const size_t target = static_cast<size_t>(static_cast<float>(left) * kRatio);
+				float biggest = 0.f;
+				while (left > target && pieces.size() - next > kKeptPieces) {
+					const auto& piece = pieces[order[next]];
+					dropped[order[next]] = 1;
+					left -= piece.indices;
+					biggest = (std::max)(biggest, piece.size);
+					++next;
+				}
+				if (left < kMinIndices || biggest == 0.f) {
+					break;
+				}
+				std::vector<unsigned int> kept;
+				kept.reserve(left);
+				for (size_t t = 0; t + 2 < source.size(); t += 3) {
+					if (!dropped[triangleOf[t / 3]]) {
+						kept.insert(kept.end(), { source[t], source[t + 1], source[t + 2] });
+					}
+				}
+				total = (std::max)(total, biggest / extent);
+				mesh.lodIndices.push_back(std::move(kept));
+				mesh.lodErrors.push_back(total);
+				if (pieces.size() - next <= kKeptPieces) {
+					break;
+				}
+			}
+		}
+	}
+
 	void buildMeshLods(Mesh<Vertex3D>& mesh, const MeshLodOptions& options) {
 		mesh.lodIndices.clear();
 		mesh.lodErrors.clear();
@@ -259,8 +366,10 @@ namespace SFE {
 				&mesh.vertices[0].texCoords[0], sizeof(Vertex3D), kAttributeWeights, kAttributeCount, nullptr,
 				target, options.errorPerLevel * static_cast<float>(1u << level), options.lockBorder ? meshopt_SimplifyLockBorder : 0, &error);
 			// It stops early on a mesh it cannot collapse further without breaking the surface. Whatever it
-			// did reach is the last level: another one would be the same triangles under a different id.
+			// did reach is the last level: another one would be the same triangles under a different id. A mesh of
+			// loose pieces goes on by dropping them.
 			if (count == 0 || static_cast<float>(count) > static_cast<float>(source.size()) * kKeepBelow) {
+				dropPieces(mesh, source, total, kMaxLevels - level);
 				break;
 			}
 			simplified.resize(count);

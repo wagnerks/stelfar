@@ -4,6 +4,7 @@
 
 #include "core/ECSHandler.h"
 #include "core/LoadTrace.h"
+#include "core/WorldStop.h"
 #include "logsModule/logger.h"
 #include "networkModule/NetworkSettings.h"
 #include "networkModule/NetworkSystem.h"
@@ -77,21 +78,26 @@ namespace SFE::Modules {
 		// systems listen to it as they are made.
 		if (systems.getSystem<Network::NetworkSystem>()) {
 			systems.addRootSystems<Network::NetworkSystem>();
+			WorldStop::keepRunning(systems.getSystem<Network::NetworkSystem>());
 		}
 		// Then, at the frame's end and in this order: the physics worlds' shapes are handed to the debug pass (when F3 has
 		// them shown), the free camera flies (when nothing else holds it), what is heard follows the camera, and the frame
 		// is drawn from where it ended up. An application roots its own ahead of these (addRootSystemsBefore).
 		if (systems.getSystem<SystemsModule::PhysicsDrawSystem>()) {
 			systems.addRootSystems<SystemsModule::PhysicsDrawSystem>();
+			WorldStop::keepRunning(systems.getSystem<SystemsModule::PhysicsDrawSystem>());
 		}
 		if (systems.getSystem<SystemsModule::FreeCameraController>()) {
 			systems.addRootSystems<SystemsModule::FreeCameraController>();
+			WorldStop::keepRunning(systems.getSystem<SystemsModule::FreeCameraController>());
 		}
 		if (systems.getSystem<SystemsModule::AudioSystem>()) {
 			systems.addRootSystems<SystemsModule::AudioSystem>();
+			WorldStop::keepRunning(systems.getSystem<SystemsModule::AudioSystem>());
 		}
 		if (systems.getSystem<SystemsModule::RenderSystem>()) {
 			systems.addRootSystems<SystemsModule::RenderSystem>();
+			WorldStop::keepRunning(systems.getSystem<SystemsModule::RenderSystem>());
 		}
 	}
 }

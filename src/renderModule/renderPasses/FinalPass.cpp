@@ -9,6 +9,7 @@
 #include "core/Clocks.h"
 #include "core/Engine.h"
 #include "core/Params.h"
+#include "debugModule/DebugPanels.h"
 #include "debugModule/ProcessMemory.h"
 #include "rhi/GraphicsBackend.h"
 #include "renderModule/Atmosphere.h"
@@ -535,7 +536,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		Utils::renderQuad(cmd);
 		// Unless the player turned the frame's timings off (Window::display).
 		const auto* display = Engine::instance()->getWindow()->display();
-		if (mOverlayFont && !SFE::Clocks::stillPicture() && (!display || display->frameInfo)) {
+		if (mOverlayFont && !SFE::Clocks::stillPicture() && SFE::DebugPanels::shown() && (!display || display->frameInfo)) {
 			drawOverlay(cmd, screen.renderW, screen.renderH);
 		}
 		rhi->cmdEndRenderPass(cmd);

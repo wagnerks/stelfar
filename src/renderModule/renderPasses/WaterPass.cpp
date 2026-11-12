@@ -124,6 +124,8 @@ void WaterPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layoutDesc.bindings.emplace_back(20, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(21, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(22, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+	layoutDesc.bindings.emplace_back(23, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+	layoutDesc.bindings.emplace_back(24, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	mSurfaceLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 	mSurfaceSets.resize((std::max)(1u, rhi->framesInFlight()));
 	for (auto& set : mSurfaceSets) {
@@ -172,6 +174,8 @@ void WaterPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	const auto block = rhi->allocTransient(params);
 	const auto skyLut = Render::Atmosphere::skyTexture();
 	const auto clouds = Render::Atmosphere::cloudTexture();
+	const auto sprites = Render::Atmosphere::cloudSprites();
+	const auto deck = Render::Atmosphere::cloudDeck();
 	// The fine ripple map; without it the water keeps the sum of waves alone, which is what it had before.
 	const auto* ripple = AssetsModule::TextureHandler::instance()->loadTexture("textures/water/ripple.png");
 	// The sun's shadow on it (sfe_sun_shadow.glsl): the lighting pass's block and the cascades' matrices. Without a
@@ -200,6 +204,8 @@ void WaterPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		{ .set = set, .binding = 20, .images{ { skyLut.texture, skyLut.sampler } } },
 		{ .set = set, .binding = 21, .images{ { clouds.texture ? clouds.texture : skyLut.texture, clouds.sampler ? clouds.sampler : skyLut.sampler } } },
 		{ .set = set, .binding = 22, .images{ { ripple ? ripple->texture : skyLut.texture, ripple ? mRipple : skyLut.sampler } } },
+		{ .set = set, .binding = 23, .images{ { sprites.texture ? sprites.texture : skyLut.texture, sprites.sampler ? sprites.sampler : skyLut.sampler } } },
+		{ .set = set, .binding = 24, .images{ { deck.texture ? deck.texture : skyLut.texture, deck.sampler ? deck.sampler : skyLut.sampler } } },
 	});
 	// The lit scene under and around the water, for the refraction and for what the reflected rays run into.
 	rhi->cmdBlit(cmd, finalFbo, mSceneCopyFbo, BlitMask::Color, BlitFilter::Nearest);

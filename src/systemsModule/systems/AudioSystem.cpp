@@ -16,6 +16,7 @@
 #include "core/ECSHandler.h"
 #include "core/FileSystem.h"
 #include "core/Params.h"
+#include "core/WorldStop.h"
 #include "logsModule/Logger.h"
 #include "mathModule/VectorOperations.h"
 #include "rhi/GraphicsBackend.h"
@@ -532,6 +533,22 @@ namespace SFE::SystemsModule {
 	void AudioSystem::update(float dt) {
 		if (!mEngine) {
 			return;
+		}
+		// The world stopped (WorldStop.h): the device with it, every sound where it is, to go on from there.
+		if (ma_engine_get_device(mEngine.get())) {
+			static bool stoppedHere = false;
+			if (const bool stopped = WorldStop::stopped(); stopped != stoppedHere) {
+				stoppedHere = stopped;
+				if (stopped) {
+					ma_engine_stop(mEngine.get());
+				}
+				else {
+					ma_engine_start(mEngine.get());
+				}
+			}
+			if (stoppedHere) {
+				return;
+			}
 		}
 		++mFrame;
 		updateListener();

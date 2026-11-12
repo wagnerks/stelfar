@@ -162,6 +162,60 @@ namespace SFE::MeshLodTests {
 		EXPECT_LT(atTheEye, atTen);
 	}
 
+	// A mesh of loose cards (a tree's needle sprays) the simplifier cannot collapse within its error gets levels that drop
+	// whole cards, the smallest first: each level fewer triangles than the one above, the cards it keeps the biggest, and
+	// its error at least the biggest card it has dropped against the mesh's longest side. A card is its corners at one
+	// place: its two triangles, each with a normal of its own, as an exporter leaves a card bent along its middle, go
+	// together.
+	TEST(MeshLod, LooseCardsAreDroppedSmallestFirst) {
+		Builder b;
+		constexpr int kCards = 64;
+		const auto side = [](const int i) { return 0.05f + 0.01f * static_cast<float>(i); };
+		for (int i = 0; i < kCards; ++i) {
+			const float x = static_cast<float>(i);
+			const float s = side(i);
+			unsigned c[6] = { b.add(x, 0.f, 0.f), b.add(x + s, 0.f, 0.f), b.add(x + s, s, 0.f), b.add(x, 0.f, 0.f), b.add(x + s, s, 0.f), b.add(x, s, 0.f) };
+			for (int k = 0; k < 6; ++k) {
+				b.mesh.vertices[c[k]].normal = k < 3 ? Math::Vec3{ 0.f, 0.f, 1.f } : Math::Vec3{ 0.f, 0.6f, 0.8f };
+			}
+			b.triangle(c[0], c[1], c[2]);
+			b.triangle(c[3], c[4], c[5]);
+		}
+		weldMesh(b.mesh);
+		buildMeshLods(b.mesh, { .errorPerLevel = 0.001f });
+		ASSERT_GE(b.mesh.lodIndices.size(), 2u) << "no levels for loose cards";
+		ASSERT_EQ(b.mesh.lodIndices.size(), b.mesh.lodErrors.size());
+		const float extent = static_cast<float>(kCards - 1) + side(kCards - 1);
+		size_t above = b.mesh.indices.size();
+		for (size_t k = 0; k < b.mesh.lodIndices.size(); ++k) {
+			const auto& level = b.mesh.lodIndices[k];
+			EXPECT_LT(level.size(), above) << "level " << k;
+			above = level.size();
+			std::vector<int> triangles(kCards, 0);
+			for (size_t t = 0; t + 2 < level.size(); t += 3) {
+				++triangles[static_cast<int>(b.mesh.vertices[level[t]].position[0] + 1e-3f)];
+			}
+			int smallestKept = kCards;
+			int biggestDropped = -1;
+			for (int i = 0; i < kCards; ++i) {
+				EXPECT_TRUE(triangles[i] == 0 || triangles[i] == 2) << "card " << i << " split at level " << k;
+				if (triangles[i] > 0) {
+					smallestKept = (std::min)(smallestKept, i);
+				}
+				else {
+					biggestDropped = i;
+				}
+			}
+			EXPECT_LT(biggestDropped, smallestKept) << "a card kept smaller than one dropped, level " << k;
+			if (biggestDropped >= 0) {
+				EXPECT_GE(b.mesh.lodErrors[k] + 1e-6f, side(biggestDropped) / extent) << "level " << k;
+			}
+			if (k > 0) {
+				EXPECT_GE(b.mesh.lodErrors[k], b.mesh.lodErrors[k - 1]) << "level " << k;
+			}
+		}
+	}
+
 	// The scene's cull takes the rule instead of a copy of its own, with GpuMesh's errors as they are.
 	TEST(LodRule, TheCullShaderTakesTheRule) {
 		std::string cull;

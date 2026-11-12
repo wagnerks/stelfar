@@ -339,7 +339,8 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			const auto sun = Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->sunThrough;
 			// Moonlight is sunlight bounced off a grey rock: a thousandth of it, and blue to the eye at that level.
 			const Math::Vec3 moon{ 0.55f * 0.02f, 0.65f * 0.02f, 1.0f * 0.02f };
-			light->setLightColor(night > 0.5f ? moon * night : sun);
+			// Through the same clouds as the sun's: under a deck it lays no shadows and draws no shafts in the air.
+			light->setLightColor(night > 0.5f ? moon * (night * sky->sunThrough) : sun);
 		}
 	}
 

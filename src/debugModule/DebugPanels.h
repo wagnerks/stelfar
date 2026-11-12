@@ -16,4 +16,8 @@ namespace SFE::DebugPanels {
 	};
 	void add(std::string title, std::function<void()> draw, Math::Vec2 size = { 340.f, 170.f });
 	const std::vector<Panel>& list();
+	// Whether the debug UI is up: its windows, the engine's and the application's, and the frame's timings in the corner.
+	// Up unless the application says otherwise. Main thread.
+	void setShown(bool shown);
+	bool shown();
 }

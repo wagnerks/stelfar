@@ -1073,14 +1073,16 @@ namespace SFE::Render {
 		}
 	}
 
-	void VulkanRHI::recreateSwapchain() {
+	bool VulkanRHI::recreateSwapchain() {
 		int width = 0;
 		int height = 0;
-		auto* glfwWindow = hostSurface().window;
-		glfwGetFramebufferSize(glfwWindow, &width, &height);
-		while (width == 0 || height == 0) {
-			glfwGetFramebufferSize(glfwWindow, &width, &height);
-			glfwWaitEvents();
+		glfwGetFramebufferSize(hostSurface().window, &width, &height);
+		// Minimized, the window has no size: it waited here for one, and with it the whole frame -- the world, the network,
+		// the commands -- until the window came back, Windows calling it hung. The frame goes on without a picture on the
+		// screen instead (the engine paces it meanwhile), and the swapchain is made again once the window has a size.
+		if (width == 0 || height == 0) {
+			m_framebufferResized = true;
+			return false;
 		}
 
 		vkDeviceWaitIdle(m_device);
@@ -1094,6 +1096,13 @@ namespace SFE::Render {
 		createBlitPipeline();
 		ensureBackbufferHandle();
 		m_framebufferResized = false;
+		return true;
+	}
+
+	void VulkanRHI::endUnpresented() {
+		finishPendingScene();
+		m_currentFrame = (m_currentFrame + 1) % kMaxFramesInFlight;
+		m_frameWaited = false;
 	}
 
 	void VulkanRHI::recordClearCommandBuffer(const uint32_t imageIndex) {
@@ -1147,8 +1156,10 @@ namespace SFE::Render {
 		if (!m_inited || m_swapchain == VK_NULL_HANDLE) {
 			return false;
 		}
-		if (m_framebufferResized || swapchainOutOfDate()) {
-			recreateSwapchain();
+		if ((m_framebufferResized || swapchainOutOfDate()) && !recreateSwapchain()) {
+			// Nothing to present into: the frame's lists go as when it presents to no screen, and present ends it.
+			waitForInFlightFrame();
+			return false;
 		}
 
 		waitForInFlightFrame();
@@ -1261,11 +1272,11 @@ namespace SFE::Render {
 	}
 
 	void VulkanRHI::drawFrame() {
-		if (m_framebufferResized || swapchainOutOfDate()) {
-			recreateSwapchain();
-		}
-
 		noticedWaitForFences(m_device, 1, &m_inFlightFences[m_currentFrame], VK_TRUE, UINT64_MAX);
+		if ((m_framebufferResized || swapchainOutOfDate()) && !recreateSwapchain()) {
+			endUnpresented();
+			return;
+		}
 
 		finishPendingScene();
 
@@ -1274,8 +1285,10 @@ namespace SFE::Render {
 			m_device, m_swapchain, UINT64_MAX,
 			m_imageAvailableSemaphores[m_currentFrame], VK_NULL_HANDLE, &imageIndex);
 
+		// No image to present into: the swapchain made again for the next frame, this one ended without one.
 		if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR) {
 			recreateSwapchain();
+			endUnpresented();
 			return;
 		}
 		if (acquireResult != VK_SUCCESS && acquireResult != VK_SUBOPTIMAL_KHR) {

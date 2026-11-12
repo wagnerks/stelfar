@@ -273,6 +273,12 @@ vec2 sfeVelocity(vec4 clipNow, vec4 clipBefore) {
 vec4 sfeGBufferVelocity(vec4 clipNow, vec4 clipBefore, float occlusion) {
     return vec4(sfeVelocity(clipNow, clipBefore), clamp(occlusion, 0.0, 1.0), 0.0);
 }
+// The same, with how much of the sun the surface's own relief shuts out at this pixel, worked out from its height map (a
+// ground's stones), which the lighting takes as a shadow in place of the one it reads off the normals (a over 1); below 0
+// where the surface worked none out, and the lighting reads it off the normals there as for any other surface (a 0).
+vec4 sfeGBufferVelocity(vec4 clipNow, vec4 clipBefore, float occlusion, float selfShade) {
+    return vec4(sfeVelocity(clipNow, clipBefore), clamp(occlusion, 0.0, 1.0), selfShade < 0.0 ? 0.0 : 1.0 + clamp(selfShade, 0.0, 1.0));
+}
 
 // The emissive target: rgb the light a surface gives off itself, its material's `emissive` times its emissive texture
 // (sRGB, as the albedo's), added once the surface is lit (deferred_shading.fs); a unused. None for a material without.

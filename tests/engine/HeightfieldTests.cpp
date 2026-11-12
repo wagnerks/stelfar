@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <random>
 #include <string>
@@ -220,5 +221,17 @@ namespace SFE::EngineTests {
 			ASSERT_TRUE(found) << "no triangle of the mesh under " << x << ", " << z;
 			EXPECT_NEAR(AssetsModule::heightfieldHeight(*field.heights, kSamples, kSize, x, z), drawn, 1e-4f) << x << ", " << z;
 		}
+	}
+
+	TEST(Heightfield, AskedWhereNoPointIsItAnswersAsWithNoHeights) {
+		// A coordinate that is not a number (something gone wrong upstream: a beard's strand once) reads no heights at all,
+		// never past them.
+		const std::vector<float> heights(16, 2.f);
+		float slopeX = 1.f, slopeZ = 1.f;
+		EXPECT_EQ(AssetsModule::heightfieldHeight(heights, 4, 10.f, std::nanf(""), 0.f, &slopeX, &slopeZ), 0.f);
+		EXPECT_EQ(slopeX, 0.f);
+		EXPECT_EQ(slopeZ, 0.f);
+		EXPECT_EQ(AssetsModule::heightfieldHeight(heights, 4, 10.f, 0.f, std::numeric_limits<float>::infinity()), 0.f);
+		EXPECT_FLOAT_EQ(AssetsModule::heightfieldHeight(heights, 4, 10.f, 1.f, 1.f), 2.f);
 	}
 }

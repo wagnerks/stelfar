@@ -18,4 +18,16 @@ namespace SFE::DebugPanels {
 	const std::vector<Panel>& list() {
 		return panels();
 	}
+
+	namespace {
+		bool gShown = true;
+	}
+
+	void setShown(const bool shown) {
+		gShown = shown;
+	}
+
+	bool shown() {
+		return gShown;
+	}
 }

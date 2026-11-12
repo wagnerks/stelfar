@@ -19,6 +19,8 @@ void SkyPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layoutDesc.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(20, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(21, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+	layoutDesc.bindings.emplace_back(23, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+	layoutDesc.bindings.emplace_back(24, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 	mSets.resize((std::max)(1u, rhi->framesInFlight()));
 	for (auto& set : mSets) {
@@ -57,10 +59,14 @@ void SkyPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 	const DescriptorSetHandle set = mSets[rhi->frameInFlight() % mSets.size()];
 	const auto skyLut = Atmosphere::skyTexture();
 	const auto clouds = Atmosphere::cloudTexture();
+	const auto sprites = Atmosphere::cloudSprites();
+	const auto deck = Atmosphere::cloudDeck();
 	rhi->updateDescriptorSets({
 		{ .set = set, .binding = 15, .buffers{ { block.buffer, 0, sizeof(params) } } },
 		{ .set = set, .binding = 20, .images{ { skyLut.texture, skyLut.sampler } } },
 		{ .set = set, .binding = 21, .images{ { clouds.texture ? clouds.texture : skyLut.texture, clouds.sampler ? clouds.sampler : skyLut.sampler } } },
+		{ .set = set, .binding = 23, .images{ { sprites.texture ? sprites.texture : skyLut.texture, sprites.sampler ? sprites.sampler : skyLut.sampler } } },
+		{ .set = set, .binding = 24, .images{ { deck.texture ? deck.texture : skyLut.texture, deck.sampler ? deck.sampler : skyLut.sampler } } },
 	});
 
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();

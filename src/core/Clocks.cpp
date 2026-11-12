@@ -1,8 +1,11 @@
 #include "Clocks.h"
 
+#include <algorithm>
 #include <atomic>
+#include <vector>
 
 #include "core/Engine.h"
+#include "core/WorldStop.h"
 #include "multithreading/ThreadPool.h"
 
 namespace SFE::Clocks {
@@ -15,11 +18,21 @@ namespace SFE::Clocks {
 		std::atomic<bool> gRestartDue{ false };
 		bool gRestarting = false;
 		float gStep = 0.f;
+
+		// The stop of the world (WorldStop.h): asked, and what stands this frame; on the frames' own clock when it came on,
+		// and all the time it has stood so far, which the simulation's clock leaves out.
+		std::atomic<bool> gStopAsked{ false };
+		std::atomic<bool> gStopped{ false };
+		std::atomic<double> gStoppedAt{ 0.0 };
+		std::atomic<double> gStoppedFor{ 0.0 };
+		std::vector<const ecss::System*> gKeepRunning;
 	}
 
 	double simulation() {
 		const double stepped = gStepped.load(std::memory_order_relaxed);
-		return stepped >= 0.0 ? stepped : Engine::clockSeconds();
+		const double now = gStopped.load(std::memory_order_relaxed) ? gStoppedAt.load(std::memory_order_relaxed)
+			: stepped >= 0.0 ? stepped : Engine::clockSeconds();
+		return now - gStoppedFor.load(std::memory_order_relaxed);
 	}
 
 	bool stepped() {
@@ -68,11 +81,57 @@ namespace SFE::Clocks {
 	}
 
 	double beginFrame(double steppedTime, double advance) {
+		const bool stop = gStopAsked.load();
+		if (stop != gStopped.load()) {
+			const double now = steppedTime >= 0.0 ? steppedTime : Engine::clockSeconds();
+			if (stop) {
+				gStoppedAt.store(now);
+			}
+			else {
+				gStoppedFor.store(gStoppedFor.load() + now - gStoppedAt.load());
+			}
+			gStopped.store(stop);
+		}
 		gStepped.store(steppedTime, std::memory_order_relaxed);
 		gRestarting = gRestartDue.exchange(false);
-		gRunning += advance;
+		if (!stop) {
+			gRunning += advance;
+		}
 		const bool still = held();
-		gStep = still ? 0.f : static_cast<float>(advance);
+		gStep = still || stop ? 0.f : static_cast<float>(advance);
 		return still ? gHeldAt.load() : gRunning;
+	}
+
+	void askWorldStop(const bool stopped) {
+		gStopAsked.store(stopped);
+	}
+
+	bool worldStopped() {
+		return gStopped.load(std::memory_order_relaxed);
+	}
+
+	std::vector<const ecss::System*>& worldStopExceptions() {
+		return gKeepRunning;
+	}
+}
+
+namespace SFE::WorldStop {
+	void ask(const bool stopped) {
+		Clocks::askWorldStop(stopped);
+	}
+
+	bool stopped() {
+		return Clocks::worldStopped();
+	}
+
+	void keepRunning(const ecss::System* system) {
+		if (!keepsRunning(system)) {
+			Clocks::worldStopExceptions().push_back(system);
+		}
+	}
+
+	bool keepsRunning(const ecss::System* system) {
+		const auto& kept = Clocks::worldStopExceptions();
+		return std::find(kept.begin(), kept.end(), system) != kept.end();
 	}
 }
