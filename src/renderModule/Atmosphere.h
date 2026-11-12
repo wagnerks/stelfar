@@ -35,11 +35,13 @@ namespace SFE::Render::Atmosphere {
 	SkyTexture skyTexture();
 	// The cloud layer baked by scripts/cloud_texture.py, repeating; empty until it has loaded.
 	SkyTexture cloudTexture();
-	// The painted clouds' pictures (scripts/cloud_sprites.py), an atlas; empty until it has loaded.
-	SkyTexture cloudSprites();
-	// The ceiling a deck of cloud closes into, seen from under (scripts/cloud_sprites.py deck), repeating; empty until
-	// it has loaded.
-	SkyTexture cloudDeck();
+	// What the sky's clouds are carved from (scripts/cloud_noise.py, sfe_clouds.glsl), each wrapping on every axis, empty
+	// until it has loaded: a 128^3 volume of their heaps' shapes (r Perlin-Worley, gba Worley at three sizes), a 32^3
+	// one of the billows that wear a heap's edge away (rgb Worley), and a 512^2 map of where over the land they are (r)
+	// and of what kind (g, low and flat to tall).
+	SkyTexture cloudShape();
+	SkyTexture cloudDetail();
+	SkyTexture cloudWeather();
 
 	// Mirrors SFE_SKY_PARAMS in sfe_sky.glsl. std140.
 	struct SkyParams {
@@ -50,7 +52,10 @@ namespace SFE::Render::Atmosphere {
 		float wind[4]{}; // xz the direction the wind blows along, y its strength
 		// The painted sky's look (sfeCartoonSky), from the Params group "Painted sky" (Atmosphere.cpp, paint), laid out
 		// as SFE_SKY_PARAMS says.
-		float paint[23][4]{};
+		float paint[13][4]{};
+		// The clouds' layer, shape, light and march (sfe_clouds.glsl), from the Params group "Clouds" (Atmosphere.cpp,
+		// clouds), laid out as SFE_SKY_PARAMS says.
+		float clouds[9][4]{};
 	};
 	// False when the scene has no sky.
 	bool skyParams(const SystemsModule::RenderData& renderData, SkyParams& out);

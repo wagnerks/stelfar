@@ -160,7 +160,7 @@ that add no data.
 
 From `engine/tests/FINDINGS.md`, not required for the split but part of "a complete interface":
 
-- [ ] `TextureDimension::Tex3D` on Vulkan, or remove it from the interface
+- [x] `TextureDimension::Tex3D` on Vulkan (one mip level; 2026-11-12)
 - [ ] Stencil load/store on Vulkan (`VulkanRHIPipelines.cpp:905-906`)
 - [ ] `cmdBlit` honouring attachment layer/mip on Vulkan; `SamplerDesc` border colour
 - [ ] `RenderPassBeginInfo` with zero size, and clear region vs render area: one meaning on both

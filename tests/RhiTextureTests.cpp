@@ -1054,11 +1054,7 @@ namespace SFE::Render::Tests {
 		desc.usage = TextureUsage::Sampled | TextureUsage::TransferSrc | TextureUsage::TransferDst;
 		const auto volume = rhi().createTexture(desc, source.data());
 		if (!volume) {
-			GTEST_SKIP() << "this backend has no 3D textures: VulkanRHI::createTexture rejects the "
-							"dimension before it reaches createImage (VulkanRHIResources.cpp:713-716), "
-							"and createImage has no path that could serve one anyway — it hardcodes "
-							"imageType = VK_IMAGE_TYPE_2D (VulkanRHIResources.cpp:638) and picks its "
-							"view type from Cube/Array/2D only (:624-632)";
+			GTEST_SKIP() << "this backend has no 3D textures";
 		}
 
 		// Pinned, not assumed: this is why the probe below exists. `layer` is an array-layer index on

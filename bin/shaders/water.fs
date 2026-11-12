@@ -1,7 +1,7 @@
 #version 450 core
 #include "sfe.glsl"
-#define SFE_CLOUD_STEPS 8
 #include "sfe_sky.glsl"
+#include "sfe_clouds.glsl"
 #include "sfe_water.glsl"
 // A lake surface. Under it: the lit image, bent by the waves and dimmed by the water the light crosses on its way
 // up from the bottom. On it: what the reflected rays run into on screen, or the sky, by Fresnel; the sun's glitter;
@@ -21,10 +21,9 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 } matrices;
 layout(SFE_SET(0, 20)) uniform sampler2D skyLut;
 layout(SFE_SET(0, 21)) uniform sampler2D cloudLayer;
-// The painted clouds' pictures (scripts/cloud_sprites.py).
-layout(SFE_SET(0, 23)) uniform sampler2D cloudSprites;
-// The ceiling a deck of cloud closes into (scripts/cloud_sprites.py deck).
-layout(SFE_SET(0, 24)) uniform sampler2D cloudDeck;
+// The clouds' shapes and where they are (sfe_clouds.glsl), for what of them the water shows (sfeCloudsSeen).
+layout(SFE_SET(0, 23)) uniform sampler3D cloudShape;
+layout(SFE_SET(0, 24)) uniform sampler2D cloudWeather;
 // The fine ripple (scripts/water_ripple_texture.py): rg the slope, over a tile this many metres across.
 layout(SFE_SET(0, 22)) uniform sampler2D rippleMap;
 const float kRippleTile = 4.0;
@@ -225,7 +224,7 @@ void main() {
     if (water.cameraPos.y < level) {
         vec3 T = refract(-V, -N, 1.33);
         vec3 through = textureLod(sceneDepth, uv, 0.0).r >= 1.0
-            ? sfeSky(skyLut, cloudLayer, cloudSprites, cloudDeck, T, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), seconds, true, water.wind.w, water.paint)
+            ? sfeSky(skyLut, cloudLayer, sfeCloudsSeen(cloudShape, cloudWeather, skyLut, water.cameraPos.xyz, T, toSun, sun, brightness, water.toSun.w, water.paint[12].w, sfeCloudDrift(water.wind, seconds), water.paint, water.clouds), T, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), seconds, true, water.wind.w, water.paint)
             : texture(sceneColor, uv + T.xz * 0.02).rgb;
         float mirror = dot(T, T) < 1e-6 ? 1.0 : 0.02 + 0.98 * pow(1.0 - max(T.y, 0.0), 5.0);
         FragColor = vec4(mix(through, waterBody * 1.5, mirror), 1.0);
@@ -269,10 +268,10 @@ void main() {
         float onScreen = sfeReflectionOnScreen(hitUv);
         vec3 hitColor = texture(sceneColor, hitUv).rgb;
         reflected = onScreen >= 1.0 ? hitColor
-            : mix(sfeSky(skyLut, cloudLayer, cloudSprites, cloudDeck, R, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), seconds, false, water.wind.w, water.paint), hitColor, onScreen);
+            : mix(sfeSky(skyLut, cloudLayer, sfeCloudsSeen(cloudShape, cloudWeather, skyLut, water.cameraPos.xyz, R, toSun, sun, brightness, water.toSun.w, water.paint[12].w, sfeCloudDrift(water.wind, seconds), water.paint, water.clouds), R, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), seconds, false, water.wind.w, water.paint), hitColor, onScreen);
     }
     else {
-        reflected = sfeSky(skyLut, cloudLayer, cloudSprites, cloudDeck, R, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), seconds, false, water.wind.w, water.paint);
+        reflected = sfeSky(skyLut, cloudLayer, sfeCloudsSeen(cloudShape, cloudWeather, skyLut, water.cameraPos.xyz, R, toSun, sun, brightness, water.toSun.w, water.paint[12].w, sfeCloudDrift(water.wind, seconds), water.paint, water.clouds), R, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), seconds, false, water.wind.w, water.paint);
     }
 
     float cosTheta = max(dot(N, V), 0.0);

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <execution>
+#include <fstream>
 #include <numeric>
 #include <vector>
 
@@ -11,6 +13,7 @@
 #include "core/Clocks.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
+#include "core/FileSystem.h"
 #include "core/Params.h"
 #include "mathModule/MatrixOperations.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -71,7 +74,7 @@ namespace SFE::Render::Atmosphere {
 	namespace {
 		// The painted sky's look, each number a Params number of the group "Painted sky", into SkyParams::paint as
 		// SFE_SKY_PARAMS lays it out. Their defaults are the look sfeCartoonSky had before they were numbers.
-		void paint(float out[23][4]) {
+		void paint(float out[13][4]) {
 			struct Number {
 				int vec;
 				int slot;
@@ -110,69 +113,28 @@ namespace SFE::Render::Atmosphere {
 				{ 6, 1, "cloud g", 0.97f, 0.f, 2.f, "The white of a cloud's lit side, green." },
 				{ 6, 2, "cloud b", 0.92f, 0.f, 2.f, "The white of a cloud's lit side, blue." },
 				{ 6, 3, "shade violet", 1.f, 0.f, 4.f, "How far towards violet a cloud's shaded side goes, against what it was made as." },
-				{ 7, 0, "billow bite", 0.74f, 0.f, 1.f, "How deep the billows eat into a heap of cloud: 0 a smooth round heap, 1 a cauliflower." },
-				{ 7, 1, "billow size", 3400.f, 500.f, 20000.f, "Metres the billows' solid covers, the coarser of its two sizes." },
-				{ 7, 2, "fine billows", 0.42f, 0.f, 1.f, "How much the finer billows, a fifth of the size, count for near the eye." },
-				{ 7, 3, "shading", 0.35f, 0.f, 1.f, "How much of a heap's own shading is left in its painted bands: 0 flat bands, 1 none." },
-				{ 8, 0, "outline from", 0.14f, 0.f, 1.f, "How hidden the sky behind a heap must be for its outline to begin." },
-				{ 8, 1, "outline to", 0.5f, 0.f, 1.f, "How hidden the sky behind a heap must be for its outline to be whole." },
-				{ 8, 2, "veil edge", 0.66f, 0.f, 1.f, "The layer's value at which a veil of cloud begins." },
-				{ 8, 3, "veil soft", 0.29f, 0.01f, 1.f, "How far past its beginning a veil is whole: small for a crisp edge." },
-				{ 9, 0, "veil grey", 0.35f, 0.f, 1.f, "How far the high veil goes from a cloud's lit white towards the sky's grey." },
-				{ 9, 1, "veil lit", 0.72f, 0.f, 1.f, "How far the lower veil goes from a cloud's shade towards its lit white." },
-				{ 9, 2, "heap tile", 13000.f, 2000.f, 60000.f, "Metres the heaps' layer repeats over: the heaps the larger, and further apart, the more." },
-				{ 9, 3, "heap height", 1300.f, 200.f, 4000.f, "Metres from a heap's flat base to the top of the highest." },
-				{ 10, 0, "deck from", 0.6f, 0.f, 1.f, "The cloud cover at which the heaps begin to run together into one grey deck over the sky." },
-				{ 10, 1, "deck to", 0.9f, 0.f, 1.f, "The cloud cover at which the deck covers the whole sky." },
-				{ 10, 2, "deck bright", 0.95f, 0.f, 2.f, "How bright the deck is against the grey of the sky it covers." },
-				{ 10, 3, "storm dark", 0.6f, 0.f, 1.f, "How bright the deck is still, of that, at full cover: a storm's." },
-				{ 11, 0, "heaps from", 1.f, 0.f, 1.f, "How high up the sky (its sine) the heaps begin to thin out: higher only the veils, as a painter leaves the heaps along the horizon. 1 none thin out." },
-				{ 11, 1, "heaps gone", 1.f, 0.f, 1.f, "How high up the sky (its sine) the heaps are gone." },
-				{ 11, 2, "veil stretch", 1.f, 0.2f, 6.f, "How long the veils' streaks are drawn out along their way, against what they were made as." },
-				{ 11, 3, "deck lumps", 0.15f, 0.f, 0.5f, "How much lighter and darker the deck's broad soft areas are." },
-				{ 12, 0, "star size", 0.07f, 0.01f, 0.5f, "Degrees across a star's dot." },
-				{ 12, 1, "star glow", 0.f, 0.f, 2.f, "How bright the faint glow round the brighter stars is." },
-				{ 12, 2, "twinkle", 0.f, 0.f, 1.f, "How much of its light a star loses at the bottom of its twinkle." },
-				{ 12, 3, "twinkle pace", 1.f, 0.f, 8.f, "About how many times a second a star twinkles; each its own pace about it." },
-				{ 13, 0, "shooting stars", 0.f, 0.f, 30.f, "How many shooting stars cross the night sky a minute, on the whole." },
-				{ 13, 1, "shooting star span", 12.f, 1.f, 60.f, "Degrees a shooting star crosses." },
-				{ 13, 2, "comets", 0.f, 0.f, 120.f, "How many comets cross the night sky an hour, on the whole." },
-				{ 13, 3, "comet span", 30.f, 1.f, 120.f, "Degrees a comet crosses." },
-				{ 14, 0, "shape stretch", 1.f, 0.2f, 6.f, "How many times longer along the wind than across the drawn clouds are: rows of them." },
-				{ 14, 1, "wisps", 0.f, 0.f, 1.f, "How much of a wispy tail a drawn cloud trails where it thins." },
-				{ 14, 2, "wisp stretch", 2.f, 0.2f, 8.f, "How many times further along the wind the wisps are drawn out than the clouds." },
-				{ 14, 3, "shape warp", 0.f, 0.f, 2.f, "How far the drawn clouds' shapes are bent, so their rows are not straight." },
-				{ 15, 0, "lit rim", 0.25f, 0.f, 2.f, "How far in from the side towards the top of the sky a drawn cloud is lit, of a billow's size." },
-				{ 15, 1, "underside", 0.3f, 0.f, 1.f, "How much darker than its shade a drawn cloud's underside is." },
-				{ 15, 2, "layer height", 2200.f, 300.f, 9000.f, "Metres up the drawn clouds' layer is." },
-				{ 15, 3, "drawn clouds", 0.f, 0.f, 1.f, "1 the clouds drawn as one layer of flat shapes, as the painted references are; 0 heaps a ray marches through." },
-				{ 16, 0, "bump flat", 0.35f, 0.05f, 1.f, "How far below its middle a drawn cloud's bump reaches, of how far above: a flat underside." },
-				{ 16, 1, "bump lift", 0.12f, 0.f, 1.f, "How far past the mass's edge a drawn cloud's bumps still grow: domes standing out of it." },
-				{ 16, 2, "bump spread", 0.45f, 0.f, 0.9f, "How much bigger or smaller than the next a drawn cloud's bump is." },
-				{ 16, 3, "small bumps", 0.35f, 0.1f, 0.9f, "The size of the small bumps on a drawn cloud's edge, of the big ones' (billow size)." },
-				{ 17, 0, "layers", 1.f, 1.f, 3.f, "How many layers of drawn clouds there are, one over the other." },
-				{ 17, 1, "layer step", 1.7f, 1.f, 4.f, "How many times higher each further layer of drawn clouds is than the one before." },
-				{ 17, 2, "back opacity", 0.5f, 0.f, 1.f, "How solid the farthest layer of drawn clouds is, the nearest whole." },
-				{ 17, 3, "back blue", 0.45f, 0.f, 1.f, "How far the farthest layer of drawn clouds goes to the sky's own colour behind it." },
-				{ 18, 0, "front soft", 1.6f, 0.5f, 20.f, "Pixels the nearest drawn clouds' edge goes soft over." },
-				{ 18, 1, "back soft", 6.f, 0.5f, 40.f, "Pixels the farthest drawn clouds' edge goes soft over." },
-				{ 18, 2, "see through", 0.25f, 0.f, 1.f, "How much of the sky shows through a drawn cloud where it thins towards its edge." },
-				{ 18, 3, "back cover", 0.25f, 0.f, 0.5f, "How much less of the sky each further layer of drawn clouds covers." },
-				{ 19, 0, "painted clouds", 0.f, 0.f, 1.f, "1 the clouds painted pictures (scripts/cloud_sprites.py) standing on their layers, over drawn or heaped ones." },
-				{ 19, 1, "cloud size", 5000.f, 500.f, 30000.f, "Metres across a painted cloud's picture, give or take a third." },
-				{ 19, 2, "cloud spacing", 7000.f, 500.f, 40000.f, "Metres of its layer each painted cloud has to itself at most." },
-				{ 19, 3, "cloud amount", 1.f, 0.f, 3.f, "How many of the cells of their layer have a painted cloud, against twice the cover." },
-				{ 20, 0, "near height", 1800.f, 200.f, 9000.f, "Metres up the near painted clouds stand." },
-				{ 20, 1, "far height", 3600.f, 200.f, 15000.f, "Metres up the far painted clouds stand." },
-				{ 20, 2, "far size", 1.4f, 0.3f, 4.f, "How many times bigger and further apart the far painted clouds are than the near." },
-				{ 20, 3, "far amount", 0.8f, 0.f, 3.f, "How many far painted clouds there are against the near ones." },
-				{ 21, 0, "deck shade", 1.f, 0.f, 2.f, "How bright a cloud's shaded side is under the deck, against the deck's grey: below 1 dark clouds under a lighter sky." },
-				{ 21, 1, "deck lit", 1.f, 0.f, 2.f, "How bright a cloud's lit side is under the deck, against the deck's grey." },
-				{ 21, 2, "deck slate", 0.f, 0.f, 1.f, "How far a cloud's shaded side under the deck goes from grey towards a cold slate blue." },
-				{ 22, 0, "cover growth", 1.f, 1.f, 6.f, "How many times bigger the painted clouds grow as they close into the deck: what covers the sky is they, run together." },
-				{ 22, 2, "deck height", 2600.f, 300.f, 9000.f, "Metres up the ceiling of the deck is, seen from under as it closes: under the far painted clouds, over the near ones." },
-				{ 22, 3, "deck tile", 12000.f, 2000.f, 60000.f, "Metres the deck's painted ceiling repeats over: its masses the bigger the more." },
-				{ 22, 1, "grey behind", 1.f, 0.f, 1.f, "How far the sky behind the clouds goes to the deck's grey under a full deck, the sun and the stars hidden with it: seen only where the clouds still part." },
+				{ 7, 0, "veil edge", 0.66f, 0.f, 1.f, "The layer's value at which a veil of cloud begins." },
+				{ 7, 1, "veil soft", 0.29f, 0.01f, 1.f, "How far past its beginning a veil is whole: small for a crisp edge." },
+				{ 7, 2, "veil grey", 0.35f, 0.f, 1.f, "How far the high veil goes from a cloud's lit white towards the sky's grey." },
+				{ 7, 3, "veil lit", 0.72f, 0.f, 1.f, "How far the lower veil goes from a cloud's shade towards its lit white." },
+				{ 8, 0, "deck from", 0.6f, 0.f, 1.f, "The cloud cover at which the heaps begin to run together into one grey deck over the sky." },
+				{ 8, 1, "deck to", 0.9f, 0.f, 1.f, "The cloud cover at which the deck covers the whole sky." },
+				{ 8, 2, "deck bright", 0.95f, 0.f, 2.f, "How bright the deck is against the grey of the sky it covers." },
+				{ 8, 3, "storm dark", 0.6f, 0.f, 1.f, "How bright the deck is still, of that, at full cover: a storm's." },
+				{ 9, 0, "veil stretch", 1.f, 0.2f, 6.f, "How long the veils' streaks are drawn out along their way, against what they were made as." },
+				{ 9, 1, "deck lumps", 0.15f, 0.f, 0.5f, "How much lighter and darker the deck's broad soft areas are." },
+				{ 9, 2, "grey behind", 1.f, 0.f, 1.f, "How far the sky behind the clouds goes to the deck's grey under a full deck, the sun and the stars hidden with it: seen only where the clouds still part." },
+				{ 10, 0, "star size", 0.07f, 0.01f, 0.5f, "Degrees across a star's dot." },
+				{ 10, 1, "star glow", 0.f, 0.f, 2.f, "How bright the faint glow round the brighter stars is." },
+				{ 10, 2, "twinkle", 0.f, 0.f, 1.f, "How much of its light a star loses at the bottom of its twinkle." },
+				{ 10, 3, "twinkle pace", 1.f, 0.f, 8.f, "About how many times a second a star twinkles; each its own pace about it." },
+				{ 11, 0, "shooting stars", 0.f, 0.f, 30.f, "How many shooting stars cross the night sky a minute, on the whole." },
+				{ 11, 1, "shooting star span", 12.f, 1.f, 60.f, "Degrees a shooting star crosses." },
+				{ 11, 2, "comets", 0.f, 0.f, 120.f, "How many comets cross the night sky an hour, on the whole." },
+				{ 11, 3, "comet span", 30.f, 1.f, 120.f, "Degrees a comet crosses." },
+				{ 12, 0, "deck shade", 1.f, 0.f, 2.f, "How bright a cloud's shaded side is under the deck, against the deck's grey: below 1 dark clouds under a lighter sky." },
+				{ 12, 1, "deck lit", 1.f, 0.f, 2.f, "How bright a cloud's lit side is under the deck, against the deck's grey." },
+				{ 12, 2, "deck slate", 0.f, 0.f, 1.f, "How far a cloud's shaded side under the deck goes from grey towards a cold slate blue." },
 			};
 			static std::vector<float*> values;
 			if (values.empty()) {
@@ -183,6 +145,101 @@ namespace SFE::Render::Atmosphere {
 			for (size_t i = 0; i < std::size(kNumbers); ++i) {
 				out[kNumbers[i].vec][kNumbers[i].slot] = *values[i];
 			}
+		}
+
+		// The clouds' layer, shape, light and march (sfe_clouds.glsl), each number a Params number of the group "Clouds",
+		// into SkyParams::clouds as SFE_SKY_PARAMS lays it out.
+		void clouds(float out[9][4]) {
+			struct Number {
+				int vec;
+				int slot;
+				const char* name;
+				float value;
+				float least;
+				float most;
+				const char* help;
+			};
+			static const Number kNumbers[] = {
+				{ 0, 0, "base", 1500.f, 100.f, 8000.f, "Metres up the clouds' flat bases are." },
+				{ 0, 1, "thickness", 2200.f, 100.f, 8000.f, "Metres from a base to the top of the tallest heap in fair weather." },
+				{ 0, 2, "storm thickness", 5000.f, 0.f, 12000.f, "Metres a storm's clouds tower higher than that." },
+				{ 0, 3, "weather tile", 40000.f, 2000.f, 200000.f, "Metres the map of where the clouds are repeats over: the groups of them the bigger the more." },
+				{ 1, 0, "shape tile", 6000.f, 500.f, 40000.f, "Metres the heaps' shapes repeat over: a heap the bigger the more." },
+				{ 1, 1, "detail tile", 900.f, 50.f, 8000.f, "Metres the billows that wear a heap's edge repeat over." },
+				{ 1, 2, "erosion", 0.35f, 0.f, 1.f, "How deep the billows wear into a heap's edge: 0 smooth, 1 frayed to nothing." },
+				{ 1, 3, "density", 0.06f, 0.001f, 0.5f, "How much light a metre of cloud takes away: high for crisp solid heaps, low for soft see-through ones." },
+				{ 2, 0, "cover gain", 0.75f, 0.f, 4.f, "How fast the clouds spread over the map as the weather's cover grows." },
+				{ 2, 1, "cover sharpness", 3.f, 0.1f, 8.f, "How sharply a column of the map goes from clear to cloud: high for separate heaps, low for a spread of thin ones." },
+				{ 2, 2, "overcast kind", 0.35f, 0.f, 1.f, "The kind the clouds go to as they run together into an overcast: 0 a flat low sheet, 1 heaps." },
+				{ 2, 3, "distance", 40000.f, 2000.f, 200000.f, "Metres along a ray the clouds are looked for: past that the sky is clear." },
+				{ 3, 0, "band from", 0.32f, 0.f, 1.f, "The light at which a cloud's shade steps up to its middle tone." },
+				{ 3, 1, "band to", 0.62f, 0.f, 1.f, "The light at which its middle tone steps up to its lit white." },
+				{ 3, 2, "smooth share", 0.35f, 0.f, 1.f, "How much of its smooth shading is left over the bands: 0 flat bands, 1 no bands." },
+				{ 3, 3, "silver", 0.6f, 0.f, 4.f, "How bright the thin edge of a cloud glows looking towards the sun." },
+				{ 4, 0, "ambient top", 0.75f, 0.f, 2.f, "How much light the sky gives a cloud at its top." },
+				{ 4, 1, "ambient base", 0.3f, 0.f, 2.f, "How much light the sky gives a cloud at its base." },
+				{ 4, 2, "sun light", 0.9f, 0.f, 4.f, "How much light the sun gives a cloud where nothing stands between them." },
+				{ 4, 3, "haze", 35000.f, 1000.f, 500000.f, "Metres over which a far cloud fades into the sky behind it: two thirds faded at that distance." },
+				{ 5, 0, "steps", 64.f, 8.f, 256.f, "Samples along a ray through the clouds." },
+				{ 5, 1, "light reach", 1200.f, 50.f, 8000.f, "Metres towards the sun a cloud's sample looks for what shades it." },
+				{ 5, 2, "blend", 0.3f, 0.02f, 1.f, "How much of a pixel each new march gives, the rest kept from the frames before: low for smooth, high for quick to follow." },
+				{ 5, 3, "drift", 1.f, 0.f, 8.f, "How fast the wind carries the clouds, against the drift the sky had." },
+				{ 6, 0, "storm dark", 0.5f, 0.f, 1.f, "How much darker a storm's clouds are towards their bases." },
+				{ 6, 1, "kind bias", 0.f, -1.f, 1.f, "Added to the kind the map gives: up for taller heaps, down for flatter." },
+				{ 6, 2, "solid", 0.12f, 0.01f, 1.f, "How thick a cloud is where it is whole: low for a crisp painted edge, high for one that thins out over its breadth." },
+				{ 6, 3, "fair most", 0.65f, 0.f, 1.f, "The most of a column of the map fair weather covers: below 1 the heaps' own shapes part them." },
+				{ 7, 0, "deck most", 0.97f, 0.f, 1.f, "The most of a column a deck covers: below 1 it thins in places." },
+				{ 7, 1, "cover curve", 0.6f, 0.1f, 2.f, "How the threshold the map is cut at follows the weather's cover: below 1 a few heaps even in clear weather." },
+				{ 7, 2, "light depth", 6.f, 0.f, 40.f, "How much of the sun's light a cloud takes when all the way to it, as far as it is looked for, is cloud: the shading from lit sides to shaded ones." },
+				{ 7, 3, "sun tint", 0.7f, 0.f, 1.f, "How far what the sun lights takes its colour: warm at sunset." },
+				{ 8, 0, "tall least", 0.45f, 0.f, 1.f, "The least a cloud grows of the tallest of its kind: clouds side by side not all of one height, a deck thicker in places." },
+				{ 8, 1, "tall tile", 0.37f, 0.05f, 4.f, "The tile of that pattern against the weather map's." },
+			};
+			static std::vector<float*> values;
+			if (values.empty()) {
+				for (const auto& n : kNumbers) {
+					values.push_back(&Params::value("Clouds", n.name, n.value, { .help = n.help, .min = n.least, .max = n.most }));
+				}
+			}
+			for (size_t i = 0; i < std::size(kNumbers); ++i) {
+				out[kNumbers[i].vec][kNumbers[i].slot] = *values[i];
+			}
+		}
+
+		// A volume (scripts/cloud_noise.py: 'SFV1', width, height and depth as uint32, then RGBA8 texels, x fastest, then
+		// y, then z), sampled linearly and wrapping on every axis. One texel of nothing if the file is not there or not
+		// one: a shader's volume is still bound to a volume.
+		SkyTexture loadVolume(const char* path) {
+			SkyTexture volume;
+			std::ifstream in(FileSystem::resolve(path), std::ios::binary);
+			char magic[4]{};
+			uint32_t size[3]{};
+			std::vector<uint8_t> texels;
+			if (in.read(magic, 4) && std::memcmp(magic, "SFV1", 4) == 0 && in.read(reinterpret_cast<char*>(size), sizeof(size))) {
+				texels.resize(static_cast<size_t>(size[0]) * size[1] * size[2] * 4u);
+				if (!in.read(reinterpret_cast<char*>(texels.data()), static_cast<std::streamsize>(texels.size()))) {
+					texels.clear();
+				}
+			}
+			if (texels.empty()) {
+				size[0] = size[1] = size[2] = 1u;
+				texels.assign(4u, 0u);
+			}
+			auto* rhi = Engine::instance()->rhi();
+			TextureDesc desc;
+			desc.width = size[0];
+			desc.height = size[1];
+			desc.depth = size[2];
+			desc.dimension = TextureDimension::Tex3D;
+			desc.format = TextureFormat::RGBA8;
+			desc.usage = TextureUsage::Sampled;
+			volume.texture = rhi->createTexture(desc, texels.data());
+			SamplerDesc sampler;
+			sampler.addressU = AddressMode::Repeat;
+			sampler.addressV = AddressMode::Repeat;
+			sampler.addressW = AddressMode::Repeat;
+			volume.sampler = rhi->createSampler(sampler);
+			return volume;
 		}
 	}
 
@@ -298,7 +355,8 @@ namespace SFE::Render::Atmosphere {
 		out.wind[2] = renderData.current.wind.z;
 		out.wind[3] = paintedSky();
 		paint(out.paint);
-		out.paint[21][3] = sky->storm;
+		out.paint[12][3] = sky->storm;
+		clouds(out.clouds);
 		return true;
 	}
 
@@ -313,26 +371,30 @@ namespace SFE::Render::Atmosphere {
 		return clouds;
 	}
 
-	SkyTexture cloudSprites() {
-		static SkyTexture sprites;
-		if (!sprites.texture) {
-			if (const auto* texture = AssetsModule::TextureHandler::instance()->loadTexture("textures/sky/cloud_sprites.png")) {
-				sprites.texture = texture->texture;
-				sprites.sampler = texture->sampler;
-			}
-		}
-		return sprites;
+	SkyTexture cloudShape() {
+		static const SkyTexture shape = loadVolume("textures/sky/cloud_shape.vol");
+		return shape;
 	}
 
-	SkyTexture cloudDeck() {
-		static SkyTexture deck;
-		if (!deck.texture) {
-			if (const auto* texture = AssetsModule::TextureHandler::instance()->loadTexture("textures/sky/cloud_deck.png")) {
-				deck.texture = texture->texture;
-				deck.sampler = texture->sampler;
+	SkyTexture cloudDetail() {
+		static const SkyTexture detail = loadVolume("textures/sky/cloud_detail.vol");
+		return detail;
+	}
+
+	SkyTexture cloudWeather() {
+		static SkyTexture weather;
+		if (!weather.sampler) {
+			SamplerDesc desc;
+			desc.addressU = AddressMode::Repeat;
+			desc.addressV = AddressMode::Repeat;
+			weather.sampler = Engine::instance()->rhi()->createSampler(desc);
+		}
+		if (!weather.texture) {
+			if (const auto* texture = AssetsModule::TextureHandler::instance()->loadTexture("textures/sky/cloud_weather.png")) {
+				weather.texture = texture->texture;
 			}
 		}
-		return deck;
+		return weather;
 	}
 
 	SkyTexture skyTexture() {

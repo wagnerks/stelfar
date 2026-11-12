@@ -174,8 +174,9 @@ void WaterPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	const auto block = rhi->allocTransient(params);
 	const auto skyLut = Render::Atmosphere::skyTexture();
 	const auto clouds = Render::Atmosphere::cloudTexture();
-	const auto sprites = Render::Atmosphere::cloudSprites();
-	const auto deck = Render::Atmosphere::cloudDeck();
+	// The clouds the water reflects, marched coarsely (sfeCloudsSeen): their shapes and where they are.
+	const auto cloudShape = Render::Atmosphere::cloudShape();
+	const auto cloudWeather = Render::Atmosphere::cloudWeather();
 	// The fine ripple map; without it the water keeps the sum of waves alone, which is what it had before.
 	const auto* ripple = AssetsModule::TextureHandler::instance()->loadTexture("textures/water/ripple.png");
 	// The sun's shadow on it (sfe_sun_shadow.glsl): the lighting pass's block and the cascades' matrices. Without a
@@ -204,8 +205,8 @@ void WaterPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		{ .set = set, .binding = 20, .images{ { skyLut.texture, skyLut.sampler } } },
 		{ .set = set, .binding = 21, .images{ { clouds.texture ? clouds.texture : skyLut.texture, clouds.sampler ? clouds.sampler : skyLut.sampler } } },
 		{ .set = set, .binding = 22, .images{ { ripple ? ripple->texture : skyLut.texture, ripple ? mRipple : skyLut.sampler } } },
-		{ .set = set, .binding = 23, .images{ { sprites.texture ? sprites.texture : skyLut.texture, sprites.sampler ? sprites.sampler : skyLut.sampler } } },
-		{ .set = set, .binding = 24, .images{ { deck.texture ? deck.texture : skyLut.texture, deck.sampler ? deck.sampler : skyLut.sampler } } },
+		{ .set = set, .binding = 23, .images{ { cloudShape.texture, cloudShape.sampler } } },
+		{ .set = set, .binding = 24, .images{ { cloudWeather.texture ? cloudWeather.texture : skyLut.texture, cloudWeather.sampler } } },
 	});
 	// The lit scene under and around the water, for the refraction and for what the reflected rays run into.
 	rhi->cmdBlit(cmd, finalFbo, mSceneCopyFbo, BlitMask::Color, BlitFilter::Nearest);

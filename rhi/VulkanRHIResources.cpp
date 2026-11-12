@@ -893,12 +893,21 @@ namespace SFE::Render {
 			arrayLayers = (std::max)(1u, static_cast<uint32_t>(desc.depth));
 			viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
 		}
+		const bool volume = desc.dimension == TextureDimension::Tex3D;
+		if (volume) {
+			viewType = VK_IMAGE_VIEW_TYPE_3D;
+			// One level: the mip chain is built by 2D blits (generateMipmaps), which would leave a volume's depth whole.
+			if (mipLevels > 1) {
+				RhiLog::warning("VulkanRHI: a Tex3D texture has one mip level, not the %u asked for", mipLevels);
+				mipLevels = 1;
+			}
+		}
 
 		VkImageCreateInfo imageInfo{};
 		imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 		imageInfo.flags = flags;
-		imageInfo.imageType = VK_IMAGE_TYPE_2D;
-		imageInfo.extent = { (std::max)(1u, desc.width), (std::max)(1u, desc.height), 1 };
+		imageInfo.imageType = volume ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+		imageInfo.extent = { (std::max)(1u, desc.width), (std::max)(1u, desc.height), volume ? (std::max)(1u, desc.depth) : 1u };
 		imageInfo.mipLevels = mipLevels;
 		imageInfo.arrayLayers = arrayLayers;
 		imageInfo.format = out.format;
@@ -941,7 +950,25 @@ namespace SFE::Render {
 		createImageObjects(out, desc, mipLevels, arrayLayers);
 
 		out.layout = VK_IMAGE_LAYOUT_UNDEFINED;
-		if (data && desc.dimension == TextureDimension::Tex2D && desc.sampleCount <= 1) {
+		if (data && desc.dimension == TextureDimension::Tex3D) {
+			// A volume: its slices one after another, front to back, all copied in one region.
+			const uint32_t depth = (std::max)(1u, desc.depth);
+			const size_t imageSize = imageBytes(desc.format, desc.width, desc.height) * depth;
+			VmaAllocation stagingMemory = VK_NULL_HANDLE;
+			const VkBuffer staging = createStagingBuffer(imageSize, stagingMemory, data);
+			executeImmediate([&](VkCommandBuffer cmd) {
+				transitionImageLayout(cmd, out.image, out.format, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, mipLevels);
+				VkBufferImageCopy region{};
+				region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+				region.imageSubresource.layerCount = 1;
+				region.imageExtent = { desc.width, desc.height, depth };
+				vkCmdCopyBufferToImage(cmd, staging, out.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+				transitionImageLayout(cmd, out.image, out.format, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1, mipLevels);
+			});
+			out.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			destroyStagingBuffer(staging, stagingMemory);
+		}
+		else if (data && desc.dimension == TextureDimension::Tex2D && desc.sampleCount <= 1) {
 			const size_t imageSize = imageBytes(desc.format, desc.width, desc.height);
 			VmaAllocation stagingMemory = VK_NULL_HANDLE;
 			const VkBuffer staging = createStagingBuffer(imageSize, stagingMemory, data);
@@ -1031,11 +1058,6 @@ namespace SFE::Render {
 	}
 
 	TextureHandle VulkanRHI::createTexture(const TextureDesc& desc, const void* data) {
-		if (desc.dimension == TextureDimension::Tex3D) {
-			RhiLog::error("VulkanRHI: Tex3D textures not supported yet");
-			return {};
-		}
-
 		const TextureDesc fixed = vulkanTextureDesc(desc, data != nullptr);
 		VkTextureResource resource{};
 		resource.live = true;
