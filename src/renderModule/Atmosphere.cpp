@@ -149,7 +149,7 @@ namespace SFE::Render::Atmosphere {
 
 		// The clouds' layer, shape, light and march (sfe_clouds.glsl), each number a Params number of the group "Clouds",
 		// into SkyParams::clouds as SFE_SKY_PARAMS lays it out.
-		void clouds(float out[9][4]) {
+		void clouds(float out[10][4]) {
 			struct Number {
 				int vec;
 				int slot;
@@ -161,32 +161,32 @@ namespace SFE::Render::Atmosphere {
 			};
 			static const Number kNumbers[] = {
 				{ 0, 0, "base", 1500.f, 100.f, 8000.f, "Metres up the clouds' flat bases are." },
-				{ 0, 1, "thickness", 2200.f, 100.f, 8000.f, "Metres from a base to the top of the tallest heap in fair weather." },
+				{ 0, 1, "thickness", 1400.f, 100.f, 8000.f, "Metres from a base to the top of the tallest heap in fair weather." },
 				{ 0, 2, "storm thickness", 5000.f, 0.f, 12000.f, "Metres a storm's clouds tower higher than that." },
 				{ 0, 3, "weather tile", 40000.f, 2000.f, 200000.f, "Metres the map of where the clouds are repeats over: the groups of them the bigger the more." },
-				{ 1, 0, "shape tile", 6000.f, 500.f, 40000.f, "Metres the heaps' shapes repeat over: a heap the bigger the more." },
-				{ 1, 1, "detail tile", 900.f, 50.f, 8000.f, "Metres the billows that wear a heap's edge repeat over." },
-				{ 1, 2, "erosion", 0.35f, 0.f, 1.f, "How deep the billows wear into a heap's edge: 0 smooth, 1 frayed to nothing." },
+				{ 1, 0, "shape tile", 6500.f, 500.f, 40000.f, "Metres the heaps' shapes repeat over: a heap the bigger the more." },
+				{ 1, 1, "detail tile", 550.f, 50.f, 8000.f, "Metres the billows that wear a heap's edge repeat over." },
+				{ 1, 2, "erosion", 0.45f, 0.f, 1.f, "How deep the billows wear into a heap's edge: 0 smooth, 1 frayed to nothing." },
 				{ 1, 3, "density", 0.06f, 0.001f, 0.5f, "How much light a metre of cloud takes away: high for crisp solid heaps, low for soft see-through ones." },
 				{ 2, 0, "cover gain", 0.75f, 0.f, 4.f, "How fast the clouds spread over the map as the weather's cover grows." },
 				{ 2, 1, "cover sharpness", 3.f, 0.1f, 8.f, "How sharply a column of the map goes from clear to cloud: high for separate heaps, low for a spread of thin ones." },
 				{ 2, 2, "overcast kind", 0.35f, 0.f, 1.f, "The kind the clouds go to as they run together into an overcast: 0 a flat low sheet, 1 heaps." },
 				{ 2, 3, "distance", 40000.f, 2000.f, 200000.f, "Metres along a ray the clouds are looked for: past that the sky is clear." },
-				{ 3, 0, "band from", 0.32f, 0.f, 1.f, "The light at which a cloud's shade steps up to its middle tone." },
-				{ 3, 1, "band to", 0.62f, 0.f, 1.f, "The light at which its middle tone steps up to its lit white." },
-				{ 3, 2, "smooth share", 0.35f, 0.f, 1.f, "How much of its smooth shading is left over the bands: 0 flat bands, 1 no bands." },
+				{ 3, 0, "band from", 0.42f, 0.f, 1.f, "The light at which a cloud's shade steps up to its middle tone." },
+				{ 3, 1, "band to", 0.7f, 0.f, 1.f, "The light at which its middle tone steps up to its lit white." },
+				{ 3, 2, "smooth share", 0.2f, 0.f, 1.f, "How much of its smooth shading is left over the bands: 0 flat bands, 1 no bands." },
 				{ 3, 3, "silver", 0.6f, 0.f, 4.f, "How bright the thin edge of a cloud glows looking towards the sun." },
-				{ 4, 0, "ambient top", 0.75f, 0.f, 2.f, "How much light the sky gives a cloud at its top." },
-				{ 4, 1, "ambient base", 0.3f, 0.f, 2.f, "How much light the sky gives a cloud at its base." },
-				{ 4, 2, "sun light", 0.9f, 0.f, 4.f, "How much light the sun gives a cloud where nothing stands between them." },
+				{ 4, 0, "ambient top", 0.9f, 0.f, 2.f, "How much light the sky gives a cloud at its top." },
+				{ 4, 1, "ambient base", 0.05f, 0.f, 2.f, "How much light the sky gives a cloud at its base." },
+				{ 4, 2, "sun light", 0.45f, 0.f, 4.f, "How much light the sun gives a cloud where nothing stands between them." },
 				{ 4, 3, "haze", 35000.f, 1000.f, 500000.f, "Metres over which a far cloud fades into the sky behind it: two thirds faded at that distance." },
 				{ 5, 0, "steps", 64.f, 8.f, 256.f, "Samples along a ray through the clouds." },
 				{ 5, 1, "light reach", 1200.f, 50.f, 8000.f, "Metres towards the sun a cloud's sample looks for what shades it." },
-				{ 5, 2, "blend", 0.3f, 0.02f, 1.f, "How much of a pixel each new march gives, the rest kept from the frames before: low for smooth, high for quick to follow." },
+				{ 5, 2, "blend", 1.f, 0.02f, 1.f, "How much of a pixel each new march gives, the rest kept from the frames before: 1 none kept, the picture's own smoothing over frames (TAA) doing that with its guard against what has moved; lower only without it." },
 				{ 5, 3, "drift", 1.f, 0.f, 8.f, "How fast the wind carries the clouds, against the drift the sky had." },
 				{ 6, 0, "storm dark", 0.5f, 0.f, 1.f, "How much darker a storm's clouds are towards their bases." },
-				{ 6, 1, "kind bias", 0.f, -1.f, 1.f, "Added to the kind the map gives: up for taller heaps, down for flatter." },
-				{ 6, 2, "solid", 0.12f, 0.01f, 1.f, "How thick a cloud is where it is whole: low for a crisp painted edge, high for one that thins out over its breadth." },
+				{ 6, 1, "kind bias", -0.1f, -1.f, 1.f, "Added to the kind the map gives: up for taller heaps, down for flatter." },
+				{ 6, 2, "solid", 0.07f, 0.01f, 1.f, "How thick a cloud is where it is whole: low for a crisp painted edge, high for one that thins out over its breadth." },
 				{ 6, 3, "fair most", 0.65f, 0.f, 1.f, "The most of a column of the map fair weather covers: below 1 the heaps' own shapes part them." },
 				{ 7, 0, "deck most", 0.97f, 0.f, 1.f, "The most of a column a deck covers: below 1 it thins in places." },
 				{ 7, 1, "cover curve", 0.6f, 0.1f, 2.f, "How the threshold the map is cut at follows the weather's cover: below 1 a few heaps even in clear weather." },
@@ -194,6 +194,11 @@ namespace SFE::Render::Atmosphere {
 				{ 7, 3, "sun tint", 0.7f, 0.f, 1.f, "How far what the sun lights takes its colour: warm at sunset." },
 				{ 8, 0, "tall least", 0.45f, 0.f, 1.f, "The least a cloud grows of the tallest of its kind: clouds side by side not all of one height, a deck thicker in places." },
 				{ 8, 1, "tall tile", 0.37f, 0.05f, 4.f, "The tile of that pattern against the weather map's." },
+				{ 8, 2, "stretch", 3.f, 1.f, 8.f, "How many times longer along the wind than across the clouds are drawn out: rows and streaks of them, as painted skies have." },
+				{ 8, 3, "base soft", 2.f, 1.f, 8.f, "How many times softer a cloud's base is than its top: crisp over, melting into the sky under." },
+				{ 9, 0, "shade bright", 0.5f, 0.f, 1.f, "How bright a fair cloud's shade is against its lit side, in the sky's own blue (mixed from the white and a dark blue it only went grey); under a deck the deck's own." },
+				{ 9, 1, "deck thickness", 1800.f, 0.f, 8000.f, "Metres the layer grows thicker as the clouds run together into a deck: thicker and thinner in places, darker and lighter." },
+				{ 9, 2, "over depth", 4.f, 0.f, 20.f, "How dark the sky's light is under a whole layer's height of cloud: a heap's base under its body, a deck darker where it is thick." },
 			};
 			static std::vector<float*> values;
 			if (values.empty()) {

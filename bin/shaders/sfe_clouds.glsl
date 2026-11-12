@@ -21,18 +21,27 @@ struct SfeCloudLayer {
     float storm;  // how stormy
     float deck;   // how far they have run together into one deck (sfeSkyColours)
     vec2 drift;   // metres the wind has carried them
+    vec2 way;     // the way the wind blows, along which they are drawn out
 };
 
-SfeCloudLayer sfeCloudLayer(vec3 eye, float cover, float storm, float deck, vec2 drift, vec4 c[9]) {
+SfeCloudLayer sfeCloudLayer(vec3 eye, float cover, float storm, float deck, vec2 drift, vec4 c[10]) {
     SfeCloudLayer l;
     l.eye = eye;
     l.base = c[0].x;
-    l.height = c[0].y + storm * c[0].z;
+    // Thicker as they run together into a deck, thicker still in a storm.
+    l.height = c[0].y + deck * c[9].y + storm * c[0].z;
     l.cover = cover;
     l.storm = storm;
     l.deck = deck;
     l.drift = drift * c[5].w;
+    l.way = normalize(-drift + vec2(1e-3, 0.0));
     return l;
+}
+
+// Where `xz` is in the clouds' own pattern: carried by the wind and drawn out along it.
+vec2 sfeCloudPlace(vec2 xz, SfeCloudLayer l, float stretch) {
+    vec2 at = xz + l.drift;
+    return vec2(dot(at, l.way) / stretch, dot(at, vec2(-l.way.y, l.way.x)));
 }
 
 float sfeRemap01(float x, float from, float to) {
@@ -98,8 +107,9 @@ vec2 sfeCloudSpan(SfeCloudLayer l, vec3 dir, float reach) {
 // How much of the column of the layer over `xz` is cloud (x), of what kind (y: 0 a flat low sheet, 1 a tall heap) and
 // how tall it grows there against the tallest of its kind (z): clouds side by side not all of one height, a deck
 // thicker and darker in places.
-vec3 sfeCloudColumn(sampler2D weather, vec2 xz, SfeCloudLayer l, vec4 c[9]) {
-    vec4 w = textureLod(weather, (xz + l.drift) / c[0].w, 0.0);
+vec3 sfeCloudColumn(sampler2D weather, vec2 xz, SfeCloudLayer l, vec4 c[10]) {
+    vec2 place = sfeCloudPlace(xz, l, c[8].z);
+    vec4 w = textureLod(weather, place / c[0].w, 0.0);
     float pattern = mix(w.r, w.b, 0.3);
     // The map's columns past a threshold that falls as the weather's cover grows; in fair weather none of them whole,
     // so the heaps' own shapes part them; running together into a deck, every one whole.
@@ -110,35 +120,36 @@ vec3 sfeCloudColumn(sampler2D weather, vec2 xz, SfeCloudLayer l, vec4 c[9]) {
     kind = mix(kind, c[2].z, l.deck * (1.0 - l.storm));
     // A storm's towers stand where the map is thickest, over a deck between them.
     kind = mix(kind, 1.0, l.storm * smoothstep(0.35, 0.75, pattern));
-    vec4 v = textureLod(weather, (xz + l.drift) / (c[0].w * c[8].y), 0.0);
+    vec4 v = textureLod(weather, place / (c[0].w * c[8].y), 0.0);
     return vec3(cover, kind, mix(c[8].x, 1.0, v.b));
 }
 
 // How thick the cloud is at `p`, `height` metres up, in a column `column` (sfeCloudColumn): 0 none, 1 its thickest;
 // `up` how far up its own height it is there (0 its base, 1 its top). `fine` with the billows that wear its edge.
-float sfeCloudAt(sampler3D shape, sampler3D detail, vec3 p, float height, vec3 column, bool fine, SfeCloudLayer l, vec4 c[9], out float up) {
+float sfeCloudAt(sampler3D shape, sampler3D detail, vec3 p, float height, vec3 column, bool fine, SfeCloudLayer l, vec4 c[10], out float up) {
     float tall = l.height * mix(0.3, 1.0, column.y) * column.z;
     up = (height - l.base) / max(tall, 1.0);
     if (up <= 0.0 || up >= 1.0 || column.x <= 0.0) {
         return 0.0;
     }
     // A flat base and a round top: the tall kinds full most of the way up, the flat ones only low down.
-    float profile = smoothstep(0.0, 0.07, up) * (1.0 - smoothstep(mix(0.2, 0.65, column.y), 1.0, up));
-    vec3 at = vec3(p.x + l.drift.x, p.z + l.drift.y, height) / c[1].x;
+    float profile = smoothstep(0.0, 0.15, up) * (1.0 - smoothstep(mix(0.2, 0.65, column.y), 1.0, up));
+    vec3 at = vec3(sfeCloudPlace(p.xz, l, sqrt(c[8].z)), height) / c[1].x;
     vec4 n = textureLod(shape, at, 0.0);
     // Perlin-Worley dilated by the Worley lumps: heaps piled of round lumps.
     float lumps = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
     float heap = sfeRemap01(n.r, lumps - 1.0, 1.0);
     float d = sfeRemap01(heap * profile, 1.0 - column.x, 1.0) * column.x;
     if (fine && d > 0.0) {
-        vec3 e = textureLod(detail, vec3(p.x + l.drift.x * 1.4, p.z + l.drift.y * 1.4, height) / c[1].y, 0.0).rgb;
+        vec3 e = textureLod(detail, vec3(sfeCloudPlace(p.xz + l.drift * 0.4, l, 1.0), height) / c[1].y, 0.0).rgb;
         float wear = dot(e, vec3(0.625, 0.25, 0.125));
         // Wisps under a heap, billows over it.
         wear = mix(1.0 - wear, wear, clamp(up * 6.0, 0.0, 1.0));
         d = sfeRemap01(d, wear * c[1].z, 1.0);
     }
-    // Solid a little way in from its edge, as a painted one is, not thinning out over its whole breadth.
-    return sfeRemap01(d, 0.0, c[6].z);
+    // Solid a little way in from its edge, as a painted one is, not thinning out over its whole breadth: crisp over, soft
+    // under, where a painted one melts into the sky.
+    return sfeRemap01(d, 0.0, c[6].z * mix(c[8].w, 1.0, smoothstep(0.0, 0.45, up)));
 }
 
 // Henyey-Greenstein, 1 for light scattered evenly.
@@ -147,17 +158,24 @@ float sfeCloudPhase(float cosine, float g) {
     return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * cosine, 1e-4), 1.5);
 }
 
-// The light at a sample in the painted tones: the sun's through what stands between them, the sky's by how high up
-// its heap it is, in bands.
-vec3 sfeCloudPaint(float sun, float up, float cosine, SfeCloudTones t, vec4 c[9]) {
-    float light = sun * c[4].z * mix(1.0, sfeCloudPhase(cosine, 0.3), 0.4) + mix(c[4].y, c[4].x, up);
+// The light at a sample in the painted tones: the sun's through what stands between them, the sky's through the cloud
+// over it (`sky`, 1 none over it), in bands.
+vec3 sfeCloudPaint(float sun, float sky, float cosine, float deck, SfeCloudTones t, vec4 c[10]) {
+    float light = sun * c[4].z * mix(1.0, sfeCloudPhase(cosine, 0.3), 0.4) + mix(c[4].y, c[4].x, sky);
     float tone = clamp(light, 0.0, 1.0);
     float bands = smoothstep(c[3].x - 0.04, c[3].x + 0.04, tone) * 0.55 + smoothstep(c[3].y - 0.04, c[3].y + 0.04, tone) * 0.45;
     // What the sun reaches takes its colour: warm at sunset.
     float sunGrey = dot(t.lightColour, vec3(0.2126, 0.7152, 0.0722));
     vec3 warm = sunGrey > 1e-4 ? t.lightColour / sunGrey : vec3(1.0);
     vec3 lit = t.lit * mix(vec3(1.0), warm, c[7].w * clamp(sun, 0.0, 1.0));
-    vec3 colour = mix(t.shade, lit, mix(bands, tone, c[3].z));
+    // Its shade the sky's own blue, as bright against the lit side as a painter keeps it: mixed from the white and a dark
+    // blue it only went grey.
+    float litGrey = dot(lit, vec3(0.2126, 0.7152, 0.0722));
+    float shadeGrey = dot(t.shade, vec3(0.2126, 0.7152, 0.0722));
+    // Under a deck, where no sun lights them, their shade as dark as the deck's is.
+    vec3 shade = mix(t.shade / max(shadeGrey, 1e-5) * litGrey * c[9].x, t.shade, deck);
+    // In bands where the sun lights them; smooth under a deck, where no sun draws an edge between light and shade.
+    vec3 colour = mix(shade, lit, mix(bands, tone, mix(c[3].z, 1.0, deck)));
     // Its thin edge towards the sun glows.
     return colour + t.lightColour * sun * pow(max(cosine, 0.0), 8.0) * c[3].w * 0.15;
 }
@@ -167,7 +185,7 @@ vec3 sfeCloudPaint(float sun, float up, float cosine, SfeCloudTones t, vec4 c[9]
 // worked out towards the sun and the billows read; without, the light from how high up a heap a sample is (the water's
 // reflection: sfeCloudsSeen).
 vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 dir, float jitter, int steps, bool full,
-                   SfeCloudLayer l, SfeCloudTones t, vec3 skyColour, vec4 c[9]) {
+                   SfeCloudLayer l, SfeCloudTones t, vec3 skyColour, vec4 c[10]) {
     vec2 span = sfeCloudSpan(l, dir, c[2].w);
     if (span.y <= span.x) {
         return vec4(0.0);
@@ -178,6 +196,9 @@ vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 di
     // Towards the light: a few samples further and further apart, the nearer two with the billows.
     const float kLightAt[6] = float[](0.02, 0.06, 0.13, 0.25, 0.45, 0.8);
     const float kLightSpan[6] = float[](0.04, 0.05, 0.09, 0.15, 0.25, 0.42);
+    // And up, for the sky's light: three samples over the layer's height.
+    const float kOverAt[3] = float[](0.06, 0.25, 0.6);
+    const float kOverSpan[3] = float[](0.12, 0.28, 0.6);
     float through = 1.0;
     vec3 colour = vec3(0.0);
     for (int i = 0; i < steps; ++i) {
@@ -194,6 +215,7 @@ vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 di
             continue;
         }
         float sun;
+        float sky;
         if (full) {
             // As far as the same share of the layer: a storm's towers are looked through further.
             float reach = c[5].y * l.height / max(c[0].y, 1.0);
@@ -208,11 +230,22 @@ vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 di
             float od = depth / reach * c[7].z;
             // Beer's law, with the light scattered more than once in the cloud kept a while longer.
             sun = max(exp(-od), exp(-od * 0.25) * 0.7);
+            // And the sky's from over it, through the cloud there: a heap's top in it, its base under all of it, a deck
+            // lighter where it is thin and darker where it is thick.
+            float over = 0.0;
+            for (int j = 0; j < 3; ++j) {
+                float r = kOverAt[j] * l.height;
+                vec3 q = p + vec3(0.0, r, 0.0);
+                float qUp;
+                over += sfeCloudAt(shape, detail, q, height + r, sfeCloudColumn(weather, q.xz, l, c), false, l, c, qUp) * kOverSpan[j] * l.height;
+            }
+            sky = exp(-over / l.height * c[9].z);
         }
         else {
             sun = up * up;
+            sky = up;
         }
-        vec3 col = sfeCloudPaint(sun, up, cosine, t, c);
+        vec3 col = sfeCloudPaint(sun, sky, cosine, l.deck, t, c);
         // A storm's bases dark.
         col *= 1.0 - c[6].x * l.storm * (1.0 - up);
         // A far one fades into the sky behind it.
@@ -234,7 +267,7 @@ vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 di
 
 // The clouds as a reflection sees them: coarse, a few steps, the light from how high up a heap a sample is.
 vec4 sfeCloudsSeen(sampler3D shape, sampler2D weather, sampler2D skyLut, vec3 eye, vec3 dir, vec3 toSun, vec3 sunColor,
-                   float brightness, float coverage, float storm, vec2 drift, vec4 paint[13], vec4 c[9]) {
+                   float brightness, float coverage, float storm, vec2 drift, vec4 paint[13], vec4 c[10]) {
     if (dir.y < -0.01) {
         return vec4(0.0);
     }

@@ -55,7 +55,7 @@ namespace SFE::Render::Atmosphere {
 		float paint[13][4]{};
 		// The clouds' layer, shape, light and march (sfe_clouds.glsl), from the Params group "Clouds" (Atmosphere.cpp,
 		// clouds), laid out as SFE_SKY_PARAMS says.
-		float clouds[9][4]{};
+		float clouds[10][4]{};
 	};
 	// False when the scene has no sky.
 	bool skyParams(const SystemsModule::RenderData& renderData, SkyParams& out);

@@ -128,7 +128,8 @@ void SkyPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 		const auto& eye = renderDataHandle.mCameraPos;
 		const float moved = std::hypot(eye.x - mEyeBefore[0], eye.y - mEyeBefore[1], eye.z - mEyeBefore[2]);
 		CloudFrame frame;
-		frame.viewProjBefore = renderDataHandle.current.prevPVNoJitter;
+		// Last frame's camera, as this one's is (RenderData::prevPV; RenderMatrices::prevPVNoJitter is only the GPU's copy's).
+		frame.viewProjBefore = renderDataHandle.prevPV;
 		frame.frame[0] = static_cast<float>(mFrame % 4096u);
 		frame.frame[1] = mFrame == 0 || moved > kCloudsJump ? 1.f : 0.f;
 		frame.frame[2] = static_cast<float>(screen.renderW);
