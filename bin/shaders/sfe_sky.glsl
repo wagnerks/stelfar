@@ -263,7 +263,7 @@ float sfePuffAt(sampler2D clouds, vec3 p, float coverage, vec2 drift, float t, f
 const int kSfeSpriteFirst[7] = int[](0, 6, 14, 34, 40, 48, 56);
 const int kSfeSpriteCount[7] = int[](6, 8, 20, 6, 8, 8, 8);
 // How much of its cell's width each cloud takes.
-const float kSfeSpriteWidth[64] = float[](0.969, 0.969, 0.969, 0.969, 0.969, 0.969, 0.959, 0.969, 0.969, 0.963, 0.969, 0.969, 0.969, 0.969, 0.182, 0.146, 0.193, 0.195, 0.416, 0.158, 0.213, 0.535, 0.172, 0.098, 0.223, 0.150, 0.164, 0.373, 0.201, 0.158, 0.227, 0.168, 0.143, 0.238, 0.906, 0.969, 0.969, 0.951, 0.965, 0.969, 0.955, 0.969, 0.969, 0.969, 0.969, 0.969, 0.969, 0.969, 0.963, 0.889, 0.969, 0.969, 0.969, 0.969, 0.969, 0.936, 0.846, 0.969, 0.969, 0.969, 0.969, 0.969, 0.969, 0.969);
+const float kSfeSpriteWidth[64] = float[](0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.182, 0.146, 0.193, 0.195, 0.416, 0.158, 0.213, 0.535, 0.172, 0.098, 0.223, 0.150, 0.164, 0.373, 0.201, 0.158, 0.227, 0.168, 0.143, 0.238, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.803, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.846, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875, 0.875);
 // cloud_sprites.py: end
 const int kSfeSpriteHits = 4;
 // One piece of a card: the cloud `pick` of the atlas, `width` metres across, its base at `at` on the card (metres across and
@@ -279,10 +279,20 @@ vec2 sfeSpritePiece(sampler2D sprites, vec2 uv, int pick, float width, vec2 at, 
         local.x = 1.0 - local.x;
     }
     // A pixel spans about a thousandth of its distance: the texels of the cell it covers.
-    float lod = log2(max(0.001 * dist / (cell / 512.0), 1.0));
+    // No coarser than the level a cloud's margin in its cell (scripts/cloud_sprites.py MARGIN, 32 texels: a texel of level 4
+    // is 16, its filter's reach as many) still keeps it from its cell's edge: past that, it was cut off there in a straight line.
+    float lod = min(log2(max(0.001 * dist / (cell / 512.0), 1.0)), 4.0);
     vec2 cellAt = vec2(float(pick % 8), float(pick / 8));
     vec4 texel = textureLod(sprites, (cellAt + vec2(local.x, 1.0 - local.y)) / 8.0, lod);
-    return vec2(texel.r, texel.a);
+    // Its tone premultiplied by its alpha in the atlas, so its smaller levels blend it with only as much of the empty round
+    // it as it covers.
+    return vec2(texel.r / max(texel.a, 1e-3), texel.a);
+}
+
+// A piece (its tone and how much it covers) laid over what is laid so far, premultiplied (its tone times how much it
+// covers, and how much): the same, premultiplied.
+vec2 sfeSpriteOver(vec2 piece, vec2 under) {
+    return vec2(piece.x * piece.y + under.x * (1.0 - piece.y), piece.y + under.y * (1.0 - piece.y));
 }
 
 int sfeSpritePick(int kind, float r) {
@@ -307,6 +317,9 @@ vec2 sfeSpriteLayer(sampler2D sprites, vec3 dir, float height, float size, float
         return vec2(0.0);
     }
     float far = min(min(near * (1.0 + reach / height), near + 12.0 * spacing), 60000.0);
+    // No further than the cells looked through can hold, all round it: a box of them cut short on one side cut off every
+    // card past it in a straight line across the sky.
+    far = min(far, near + max(14.0 * spacing - 2.0 * reach - spacing, spacing));
     vec2 a = h * near + drift;
     vec2 b = h * far + drift;
     ivec2 lo = ivec2(floor((min(a, b) - reach) / spacing));
@@ -373,6 +386,9 @@ vec2 sfeSpriteLayer(sampler2D sprites, vec3 dir, float height, float size, float
             }
             int mainPick = sfeSpritePick(mainKind, float((g >> 8) & 0xffu) / 256.0);
             int companions = dark ? 0 : 1 + int(((g >> 16) & 0xffu) % 3u);
+            // Laid one over another premultiplied (x the tone times how much it covers, y how much): the tone of what is laid
+            // so far mixed from nothing darkened every piece's edge, where it hardly covers, to the darkest shade, a dark
+            // line drawn round every cloud.
             vec2 front = vec2(0.0);
             vec2 back = vec2(0.0);
             for (int j = 0; j < 3; ++j) {
@@ -389,14 +405,14 @@ vec2 sfeSpriteLayer(sampler2D sprites, vec3 dir, float height, float size, float
                 vec2 place = vec2((q0 - 0.5) * 1.5 * width, (q1 - 0.3) * 0.18 * width);
                 vec2 piece = sfeSpritePiece(sprites, uv, pick, w, place, (q >> 24 & 1u) != 0u, s, false);
                 if ((q >> 25 & 1u) != 0u) {
-                    front = vec2(mix(front.x, piece.x, piece.y), front.y + piece.y * (1.0 - front.y));
+                    front = sfeSpriteOver(piece, front);
                 } else {
-                    back = vec2(mix(back.x, piece.x, piece.y), back.y + piece.y * (1.0 - back.y));
+                    back = sfeSpriteOver(piece, back);
                 }
             }
             vec2 main = sfeSpritePiece(sprites, uv, mainPick, width, vec2(0.0), (g >> 24 & 1u) != 0u, s, mainKind == 4);
-            vec2 hit = vec2(mix(back.x, main.x, main.y), back.y + main.y * (1.0 - back.y));
-            hit = vec2(mix(hit.x, front.x, front.y), hit.y + front.y * (1.0 - hit.y));
+            vec2 hit = sfeSpriteOver(main, back);
+            hit = vec2(front.x + hit.x * (1.0 - front.y), front.y + hit.y * (1.0 - front.y));
             if (hit.y < 0.02) {
                 continue;
             }
@@ -417,9 +433,10 @@ vec2 sfeSpriteLayer(sampler2D sprites, vec3 dir, float height, float size, float
     }
     vec2 laid = vec2(0.0);
     for (int i = found - 1; i >= 0; --i) {
-        laid = vec2(mix(laid.x, hits[i].x, hits[i].y), laid.y + hits[i].y * (1.0 - laid.y));
+        laid = vec2(hits[i].x + laid.x * (1.0 - hits[i].y), hits[i].y + laid.y * (1.0 - hits[i].y));
     }
-    return laid;
+    // Its tone out of the premultiplied sum.
+    return vec2(laid.x / max(laid.y, 1e-4), laid.y);
 }
 
 // The ceiling a deck of cloud closes into, seen from under (scripts/cloud_sprites.py deck: r its tone, g how early each
