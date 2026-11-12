@@ -52,8 +52,9 @@ void main() {
         dir = toSurface / max(rayLength, 1e-4);
     }
     else {
+        // From the eye: the sky's inverse matrix is the camera's turn and projection alone (Atmosphere::skyParams).
         vec4 far = fog.invViewProj * vec4(vNdc, 0.5, 1.0);
-        dir = normalize(far.xyz / far.w - camera);
+        dir = normalize(far.xyz / far.w);
         rayLength = kSkyDistance;
     }
     float level = fog.mist.w;

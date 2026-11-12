@@ -9,8 +9,9 @@
 namespace SFE::Render::RenderPasses {
 	// The atmosphere behind everything, for a scene with a SkyComponent: drawn on the far plane after lighting, so
 	// only the pixels no surface covered take it. Its clouds first, marched through their layer (sfe_clouds.glsl) into
-	// a target of their own: a quarter of the sky's pixels a frame, in turn, the rest carried over from the frames
-	// before, turned with the camera (clouds.fs).
+	// a target of their own a few times smaller than the picture (Params "Clouds" / "scale down"), every pixel of it
+	// every frame, the sky reading them from there (sky_clouds.fs, atmosphere.fs): the reads close enough together along
+	// a ray for a cloud's edge to come out smooth cost too much for every pixel of the picture.
 	class SkyPass : public RenderPass {
 	public:
 		void init(SystemsModule::RenderData& renderDataHandle) override;
@@ -25,16 +26,15 @@ namespace SFE::Render::RenderPasses {
 		std::vector<Held<DescriptorSetHandle>> mSets; // one per frame slot
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 
-		// The clouds: written into one target while the other, last frame's, is read, in turn.
+		// The clouds' target, how many times smaller than the picture it was made, and what reads it.
 		Held<RenderPassHandle> mCloudPass;
 		Held<PipelineHandle> mCloudPipeline;
 		Held<DescriptorSetLayoutHandle> mCloudLayout;
 		std::vector<Held<DescriptorSetHandle>> mCloudSets; // one per frame slot
-		Held<TextureHandle> mClouds[2];
-		Held<FramebufferHandle> mCloudFbos[2];
+		Held<TextureHandle> mClouds;
+		Held<FramebufferHandle> mCloudFbo;
+		int mCloudsDivisor = 0;
+		Held<SamplerHandle> mLinear;
 		Held<SamplerHandle> mNearest;
-		uint32_t mFrame = 0;
-		// Where the eye was last frame: one gone further than the clouds could follow starts them over.
-		float mEyeBefore[3]{};
 	};
 }

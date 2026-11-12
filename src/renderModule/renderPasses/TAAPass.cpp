@@ -1,5 +1,7 @@
 #include "TAAPass.h"
 
+#include "mathModule/MatrixOperations.h"
+
 #include "assetsModule/modelModule/Vertex.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/Clocks.h"
@@ -89,6 +91,17 @@ void TAAPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 	// instead of at this frame's jitter offset, which would feed the jitter back into it.
 	mParams.prevPV = renderDataHandle.prevPV;
 	mParams.curPV = renderDataHandle.current.PV;
+	// The sky's: by the camera's turn alone, both frames' projections by their turns with no place in them. Inverted
+	// with the eye's place in it, a thousand metres from the world's middle, the floats' rounding moved the sky's history
+	// another way by up to half a pixel each frame the eye moved: the clouds trembled as one walked.
+	{
+		auto turned = renderDataHandle.current.view;
+		turned[3][0] = turned[3][1] = turned[3][2] = 0.f;
+		const Math::Mat4 turnNow = renderDataHandle.current.projection * turned;
+		mParams.skyBefore = (mHasTurn ? mTurnBefore : turnNow) * Math::inverse(turnNow);
+		mTurnBefore = turnNow;
+		mHasTurn = true;
+	}
 	mParams.blend = renderDataHandle.graphics.taaBlend;
 	mParams.reset = mHasHistory ? 0 : 1;
 	{

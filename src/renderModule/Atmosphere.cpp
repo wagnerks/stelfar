@@ -180,9 +180,9 @@ namespace SFE::Render::Atmosphere {
 				{ 4, 1, "ambient base", 0.05f, 0.f, 2.f, "How much light the sky gives a cloud at its base." },
 				{ 4, 2, "sun light", 0.45f, 0.f, 4.f, "How much light the sun gives a cloud where nothing stands between them." },
 				{ 4, 3, "haze", 35000.f, 1000.f, 500000.f, "Metres over which a far cloud fades into the sky behind it: two thirds faded at that distance." },
-				{ 5, 0, "steps", 64.f, 8.f, 256.f, "Samples along a ray through the clouds." },
+				{ 5, 0, "layers", 64.f, 8.f, 256.f, "Level sheets the clouds are read on through their layer, base to top, at the least: finer ones between them where a ray crosses them low (slab long)." },
+				{ 5, 2, "slab long", 90.f, 2.f, 1000.f, "Metres apart along a ray its reads are, at most, on finer sheets between the layers where it crosses them low: further apart, a cloud's edge comes out in a comb of fine lines, the clouds low over the horizon in flat streaks; closer, the dearer." },
 				{ 5, 1, "light reach", 1200.f, 50.f, 8000.f, "Metres towards the sun a cloud's sample looks for what shades it." },
-				{ 5, 2, "blend", 1.f, 0.02f, 1.f, "How much of a pixel each new march gives, the rest kept from the frames before: 1 none kept, the picture's own smoothing over frames (TAA) doing that with its guard against what has moved; lower only without it." },
 				{ 5, 3, "drift", 1.f, 0.f, 8.f, "How fast the wind carries the clouds, against the drift the sky had." },
 				{ 6, 0, "storm dark", 0.5f, 0.f, 1.f, "How much darker a storm's clouds are towards their bases." },
 				{ 6, 1, "kind bias", -0.1f, -1.f, 1.f, "Added to the kind the map gives: up for taller heaps, down for flatter." },
@@ -198,6 +198,7 @@ namespace SFE::Render::Atmosphere {
 				{ 8, 3, "base soft", 2.f, 1.f, 8.f, "How many times softer a cloud's base is than its top: crisp over, melting into the sky under." },
 				{ 9, 0, "shade bright", 0.5f, 0.f, 1.f, "How bright a fair cloud's shade is against its lit side, in the sky's own blue (mixed from the white and a dark blue it only went grey); under a deck the deck's own." },
 				{ 9, 1, "deck thickness", 1800.f, 0.f, 8000.f, "Metres the layer grows thicker as the clouds run together into a deck: thicker and thinner in places, darker and lighter." },
+				{ 9, 3, "slab reads", 8.f, 1.f, 128.f, "The most finer sheets in a layer's slab, however low a ray crosses it: by twos, 2, 4, 8..." },
 				{ 9, 2, "over depth", 4.f, 0.f, 20.f, "How dark the sky's light is under a whole layer's height of cloud: a heap's base under its body, a deck darker where it is thick." },
 			};
 			static std::vector<float*> values;
@@ -341,7 +342,15 @@ namespace SFE::Render::Atmosphere {
 		}
 		const auto toSun = sky->toSun();
 		const auto sun = sunTransmittance(toSun) * renderData.graphics.sunIntensity * sky->sunThrough;
-		out.invViewProj = Math::inverse(renderData.current.PV); // unjittered on the CPU side
+		// Unjittered on the CPU side, and of the camera's turn and projection alone: what it gives back is a point from the
+		// eye. With the eye's place in it too, a thousand metres from the world's middle, the floats' rounding of its
+		// inverse turned the sky's direction another way by up to half a pixel each frame the eye moved: the sky trembled
+		// as one walked.
+		{
+			auto turned = renderData.current.view;
+			turned[3][0] = turned[3][1] = turned[3][2] = 0.f;
+			out.invViewProj = Math::inverse(renderData.current.projection * turned);
+		}
 		out.toSun[0] = toSun.x;
 		out.toSun[1] = toSun.y;
 		out.toSun[2] = toSun.z;

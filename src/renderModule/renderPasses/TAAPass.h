@@ -19,9 +19,15 @@ namespace SFE::Render::RenderPasses {
 			float resY = 1.f;
 			float blend = 0.92f;
 			int reset = 1;
+			// From a point on this frame's far plane to where its direction was on last frame's screen, by the camera's turn
+			// and projection alone: the sky's history.
+			Math::Mat4 skyBefore{ 1.f };
 		};
 
 		Params mParams;
+		// Last frame's projection by the camera's turn alone, its place left out.
+		Math::Mat4 mTurnBefore{ 1.f };
+		bool mHasTurn = false;
 		Held<TextureHandle> mHistory[2];
 		Held<FramebufferHandle> mFbo[2];
 		int mWrite = 0;

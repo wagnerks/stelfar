@@ -15,6 +15,7 @@ layout(SFE_SET(0, 15), std140) uniform PushConstants {
     vec2 resolution;
     float blend;
     int reset;
+    mat4 skyBefore; // from this frame's far plane to last frame's screen, by the camera's turn alone (TAAPass.cpp)
 } params;
 
 // The clamp works in YCoCg because the interesting axis is brightness: a neighbourhood box in RGB is a
@@ -90,11 +91,22 @@ void main() {
     // The G-buffer's motion vector: it follows the surface itself, so a skinned character's history comes from
     // where that pixel of it was, not from the background it moved over -- which is what smeared a trail behind
     // every animated model. Both clip positions behind it are unjittered, so a still surface gives exactly zero.
-    // Where nothing was drawn (the sky) the velocity is zero and the camera difference on the world position
-    // still applies.
+    // Where nothing was drawn (the sky) there is no motion vector: it is far enough that only the camera's turn moves it
+    // on the screen, so its history is where its point on the far plane was on last frame's screen. Taken from the
+    // same place on the screen, a turning or swaying camera laid last frame's sky over this one's, the clamp below
+    // cutting it back unevenly: the clouds' crisp edges shook.
     vec2 prevUV = TexCoords;
     if (texture(sceneDepth, TexCoords).r < 1.0) {
         prevUV = TexCoords - texture(velocity, TexCoords).xy;
+    }
+    else {
+        // The far plane is z 1 in these matrices' space (depth * 2 - 1, as sfeScenePosition has it): at z 0 it was a point
+        // a step before the eye, and walking dragged the sky's history across the screen and the trees' leaves with it.
+        // By the camera's turn alone (skyBefore): inverted here with the eye's place in it, the rounding shook it as one walked.
+        vec4 was = params.skyBefore * vec4(TexCoords * 2.0 - 1.0, 1.0, 1.0);
+        if (was.w > 1e-6) {
+            prevUV = was.xy / was.w * 0.5 + 0.5;
+        }
     }
 
     if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0) {
