@@ -11,6 +11,7 @@
 #include "componentsModule/ModelComponent.h"
 #include "core/Clocks.h"
 #include "core/Engine.h"
+#include "core/Params.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -56,6 +57,15 @@ namespace {
 	// Texels a metre a cascade has at least for a caster's detail to read in its shadow -- a leaf card's cut-out outline,
 	// the finer of its levels of detail: a centimetre a texel, the cascades about the eye and hands.
 	constexpr float kFineTexelsPerMetre = 100.f;
+	// Texels a metre a cascade has at least for a leaf card to be cut out by its own outline in it; in one coarser it is
+	// drawn solid, its coverage only. Held to the fine cascades (a centimetre a texel), the one past the circle round the
+	// body drew a tree's cards there as the rectangles they are, a card thirty centimetres across twenty texels of it.
+	float& cutoutTexelsPerMetre() {
+		static float& texels = SFE::Params::value("Shadows", "cut-out texels", 20.f, { .help = "Texels a metre a shadow "
+			"cascade has at least for a leaf card to be cut out by its outline in it; past it the card is drawn solid, a "
+			"rectangle (cheaper, for far cascades where a card is a texel or two).", .min = 0.f, .max = 100.f });
+		return texels;
+	}
 
 	// The sun turned, and its matrix made at once: the cascades are fitted to it in the same frame, and left to
 	// TransformSystem's worker the fit would read whichever matrix the worker had got to by then. What places an entity
@@ -539,8 +549,8 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 
 			// In a coarse cascade a leaf card's cut-out outline hardly reads in the shadow, only its coverage: drawn solid
 			// there, without the texture fetch the cut-out takes (cut out to 50 m the floor of a forest looked much the same,
-			// and the pass took 9 ms instead of 4).
-			const bool solidCutouts = !fine;
+			// and the pass took 9 ms instead of 4) -- but only where a card is a texel or so (cutoutTexelsPerMetre).
+			const bool solidCutouts = texelsPerMetre < cutoutTexelsPerMetre();
 			PipelineHandle bound{};
 			// Solid casters first, so their depth is there to reject the cut-out ones behind them.
 			for (const bool cutoutPass : { false, true })
