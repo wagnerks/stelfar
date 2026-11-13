@@ -370,7 +370,8 @@ void main() {
     // Everywhere, turned from the sun or not: what wraps on past where the sun leaves a surface (the light under the
     // skin, the sheen) is shadowed there as on the side facing it. Read only where the surface faced the sun, the
     // shadow ended at that edge and the wrapped light came on there at once: a hard, ragged line down a face.
-    const float shadow = texelFetch(sunShadowMask, ivec2(TexCoords * vec2(textureSize(sunShadowMask, 0))), 0).r;
+    // The application's say past where the cascades reach (sfeUserSunShadow).
+    const float shadow = sfeUserSunShadow(FragPos, Normal, texelFetch(sunShadowMask, ivec2(TexCoords * vec2(textureSize(sunShadowMask, 0))), 0).r);
 
     // A point light (a fire, a lantern) is its own: its shadow darkens only its light, never the sun's or the sky's,
     // and the sun's shadow leaves it alone. It dies away before its radius rather than ending there in a ring.

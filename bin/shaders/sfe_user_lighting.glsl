@@ -17,6 +17,15 @@
 void sfeUserLitAlbedo(vec3 FragPos, bool ground, float metallic, inout vec3 albedo) {
 }
 
+// The sun's shadow over the surface at the world position FragPos (Normal its normal) as the lighting takes it, 0 lit and
+// 1 in shadow: `cascades` is theirs (SunShadowPass's mask), which fades out past the last of them. Called once a
+// pixel, after sfeUserLitAlbedo and before the sun's light is shaded: the direct light and how far the ambient dims with
+// it (sfeSunReaching) both take what it hands back. An application can carry a shadow of its own on where the cascades
+// do not reach (a coarse one of the land and of what stands on it, far off).
+float sfeUserSunShadow(vec3 FragPos, vec3 Normal, float cascades) {
+    return cascades;
+}
+
 // The colour of the pixel once lit and fogged, with whatever is in the air between the eye (pc.viewPos) and FragPos
 // over it: V is the unit vector from FragPos towards the eye, Depth how far FragPos is along the view. Called after
 // sfeUserLitAlbedo of the same pixel (so what that keeps in a variable at file scope is there to read), and not in a
