@@ -19,6 +19,10 @@
 #include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/PhysicsSystem.h"
 
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+
 namespace SFE::EngineTests {
 	namespace {
 		// Where the cube stands: far from anything another test puts in the world.
@@ -368,5 +372,49 @@ namespace SFE::EngineTests {
 			}
 		}
 		EXPECT_GT(hits, 0) << "no ray met anything: the heights above prove nothing";
+	}
+
+	// A world full to its last body leaves a static collider out and keeps no body it did not make: told of the collider
+	// again while it is full, and again once there is room, it is in the world then. A body never made, its id kept, was
+	// taken for one the next time, its shape asked for and read through nothing.
+	TEST(Physics, AFullWorldLeavesAStaticColliderOutAndTakesItWhenThereIsRoom) {
+		SystemsModule::PhysicsSystem made;
+		auto& bodies = made.world().GetBodyInterface();
+		const JPH::ShapeRefC small = new JPH::BoxShape(JPH::Vec3::sReplicate(0.1f));
+		std::vector<JPH::BodyID> filler;
+		for (;;) {
+			JPH::BodyCreationSettings settings(small, JPH::RVec3(-9000.f, 0.f, -9000.f), JPH::Quat::sIdentity(), JPH::EMotionType::Static,
+				SystemsModule::PhysicsSystem::kStatic);
+			auto* body = bodies.CreateBody(settings);
+			if (!body) {
+				break;
+			}
+			filler.push_back(body->GetID());
+		}
+		ASSERT_FALSE(filler.empty());
+		constexpr float kBoxAt = 7000.f;
+		const auto box = [&] {
+			return std::vector<JPH::ShapeRefC>{ new JPH::BoxShape(JPH::Vec3(2.f, 2.f, 2.f)) };
+		};
+		const auto there = [&] { return made.castRay({ kBoxAt, 500.f, kBoxAt }, { 0.f, -1000.f, 0.f }).has_value(); };
+		// Shapes stand where they are: the box moved there by a compound of one.
+		const auto placed = [&] {
+			JPH::StaticCompoundShapeSettings compound;
+			compound.AddShape(JPH::Vec3(kBoxAt, 0.f, kBoxAt), JPH::Quat::sIdentity(), box().front());
+			return std::vector<JPH::ShapeRefC>{ compound.Create().Get() };
+		};
+		const ecss::EntityId entity = 900001;
+		made.replaceStatic(entity, placed());
+		made.update(kFrameTime);
+		EXPECT_FALSE(there()) << "in a full world";
+		made.replaceStatic(entity, placed());
+		made.update(kFrameTime);
+		EXPECT_FALSE(there());
+		bodies.DestroyBody(filler.back());
+		filler.pop_back();
+		made.replaceStatic(entity, placed());
+		made.update(kFrameTime);
+		EXPECT_TRUE(there()) << "not in once there was room";
+		bodies.DestroyBodies(filler.data(), static_cast<int>(filler.size()));
 	}
 }

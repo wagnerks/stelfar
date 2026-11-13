@@ -11,6 +11,7 @@
 
 #include "rhi/SpirvCompiler.h"
 #include "rhi/SpirvReflect.h"
+#include "assetsModule/shaderModule/ShaderBase.h"
 
 namespace SFE::EngineTests {
 	using namespace SFE::Render;
@@ -377,5 +378,31 @@ void main() { color = texture(map, vec2(0.5)); }
 		auto known = kNoneKnown;
 		known[0] = 100;
 		EXPECT_TRUE(bound.missing(layouts.a, used, known, has).empty());
+	}
+
+	// Every shader the engine has for Vulkan (#version 450; what is older is left from the OpenGL renderer) compiles as the
+	// Vulkan backend compiles it, its includes in: one that does not, its pipeline is never made, and its pass draws
+	// nothing (the liquid drops' g-buffer, a name left behind when its depth went to gl_FragDepth).
+	TEST(Shaders, EveryEngineShaderCompiles) {
+		// The tests run in the engine's bin, where its shaders are.
+		const auto dir = std::filesystem::current_path() / "shaders";
+		ASSERT_TRUE(std::filesystem::is_directory(dir)) << dir;
+		int compiledCount = 0;
+		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+			const auto ext = entry.path().extension().string();
+			const ShaderStage stage = ext == ".vs" ? ShaderStage::Vertex : ext == ".fs" ? ShaderStage::Fragment : ext == ".cs" ? ShaderStage::Compute
+				: ShaderStage{};
+			if (stage == ShaderStage{}) {
+				continue;
+			}
+			const auto name = "shaders/" + entry.path().filename().string();
+			const auto source = ShaderModule::ShaderBase::loadShaderCode(name);
+			if (source.find("#version 450") == std::string::npos) {
+				continue;
+			}
+			EXPECT_FALSE(compileSpirv(stage, name, source, std::filesystem::path{}).empty()) << name << " did not compile";
+			++compiledCount;
+		}
+		EXPECT_GT(compiledCount, 100);
 	}
 }

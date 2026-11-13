@@ -1,6 +1,7 @@
 #include "PhysicsSystem.h"
 
 #include <algorithm>
+#include <atomic>
 #include <execution>
 #include <mutex>
 #include <numeric>
@@ -397,6 +398,25 @@ namespace SFE::SystemsModule {
 		mFineGiven.push_back({ x, z, 0, nullptr, {}, u, v, width, height, std::move(heights) });
 	}
 
+	namespace {
+		// A body added to `bodies` as `settings` say, or none where the world is full: said once a time it fills, so a
+		// collider left out is known. A body that was never made (an invalid id kept) was taken for one later, its shape
+		// asked for and read through nothing.
+		JPH::BodyID addOrSay(JPH::BodyInterface& bodies, const JPH::PhysicsSystem& world, const JPH::BodyCreationSettings& settings, const char* what) {
+			const auto id = bodies.CreateAndAddBody(settings, JPH::EActivation::DontActivate);
+			static std::atomic<bool> said{ false };
+			if (id.IsInvalid()) {
+				if (!said.exchange(true)) {
+					LogsModule::Logger::LOG_ERROR("physics: the world is full (%u bodies): %s left out", world.GetNumBodies(), what);
+				}
+			}
+			else {
+				said.store(false);
+			}
+			return id;
+		}
+	}
+
 	void PhysicsSystem::noteTerrain(const ecss::EntityId entity, const std::vector<JPH::ShapeRefC>& shapes, const std::vector<JPH::BodyID>& made) {
 		if (entity == mTerrainEntity) {
 			// Built anew, or gone: its finer ground lay on what stood there before.
@@ -449,7 +469,12 @@ namespace SFE::SystemsModule {
 				const auto [found, fresh] = mFine.try_emplace(place);
 				if (fresh) {
 					JPH::BodyCreationSettings body(ground.field, JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Static, kStatic);
-					found->second = bodies.CreateAndAddBody(body, JPH::EActivation::DontActivate);
+					found->second = addOrSay(bodies, *mWorld, body, "a finer piece of the ground");
+					// None made, the coarse ground stays whole under it, and it is asked for again with the next given.
+					if (found->second.IsInvalid()) {
+						mFine.erase(found);
+						continue;
+					}
 					TerrainCollider::cut(*field, grid, ground.x, ground.z, ground.cells, *mTempAllocator);
 					cut = true;
 				}
@@ -512,9 +537,11 @@ namespace SFE::SystemsModule {
 			for (const auto& shape : shapes) {
 				changed.Encapsulate(shape->GetLocalBounds());
 				JPH::BodyCreationSettings body(shape, JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Static, kStatic);
-				made.push_back(bodies.CreateAndAddBody(body, JPH::EActivation::DontActivate));
+				if (const auto id = addOrSay(bodies, *mWorld, body, "a static collider"); !id.IsInvalid()) {
+					made.push_back(id);
+				}
 			}
-			noteTerrain(entity, shapes, made);
+			noteTerrain(entity, made.size() == shapes.size() ? shapes : std::vector<JPH::ShapeRefC>{}, made);
 			if (made.empty()) {
 				mStatic.erase(entity);
 			}
@@ -610,7 +637,9 @@ namespace SFE::SystemsModule {
 		for (const auto& shape : shapes) {
 			if (shape) {
 				JPH::BodyCreationSettings body(shape, JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Static, kStatic);
-				mCapsuleBodies.push_back(bodies.CreateAndAddBody(body, JPH::EActivation::DontActivate));
+				if (const auto id = addOrSay(bodies, *mWorld, body, "a static capsule"); !id.IsInvalid()) {
+					mCapsuleBodies.push_back(id);
+				}
 			}
 		}
 	}

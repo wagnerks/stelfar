@@ -33,6 +33,8 @@ void main() {
     vec4 clip = matrices.projection * vec4(at, 1.0);
     SFE_SCENE_CLIP(clip);
     gl_FragDepth = clip.z / clip.w;
+    // As every other g-buffer's normal holds it (particle_chip.fs): its depth from the far end, by the clip's w.
+    float depth = 1.0 - gl_FragDepth;
     vec4 turned = texture(facing, TexCoords);
     vec3 faceView = dot(turned.xyz, turned.xyz) > 1e-8 ? normalize(turned.xyz) : vec3(0.0, 0.0, 1.0);
     gMaterial = sfeGBufferMaterial(0.0, 0.5, 0.0, 0.04);
