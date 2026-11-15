@@ -14,6 +14,7 @@
 #include "core/Engine.h"
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/MaterialRules.h"
+#include "renderModule/TerrainPatch.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::Render {
@@ -47,6 +48,10 @@ namespace SFE::Render {
 		float groundLodDistance = 0.f;
 		// The pixels on screen a coarser level may change (GraphicsSettings::lodPixels), and as many texels in a shadow map.
 		float lodPixels = 2.f;
+		// The square the ground is drawn dense over near the camera (TerrainPatch::square: xy its least x and z, z its side; 0
+		// none): a ground chunk reaching into it is drawn at its full detail.
+		float groundPad[2]{};
+		float groundSquare[4]{};
 	};
 
 	namespace {
@@ -949,7 +954,7 @@ namespace SFE::Render {
 	}
 
 	uint32_t GpuScene::prepareView(View& view, const uint32_t instances, const uint32_t commands, const CullParams& params) {
-		static_assert(sizeof(CullParams) == 456);
+		static_assert(sizeof(CullParams) == 480); // gpu_cull.cs's CullView, std430: groundSquare at 464
 		auto* rhi = Engine::instance()->rhi();
 		if (!view.visible || view.visibleCapacity < instances) {
 			retire(view.visible);
@@ -1046,6 +1051,10 @@ namespace SFE::Render {
 					params.groundFirst = group.firstBatch;
 					params.groundEnd = group.firstBatch + group.batchCount;
 					params.groundLodDistance = renderSystem->getRenderData().graphics.terrainLodDistance;
+					const auto& square = terrainPatch().square;
+					params.groundSquare[0] = square.x;
+					params.groundSquare[1] = square.y;
+					params.groundSquare[2] = square.z;
 					break;
 				}
 			}

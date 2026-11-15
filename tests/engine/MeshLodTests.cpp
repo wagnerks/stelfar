@@ -216,6 +216,21 @@ namespace SFE::MeshLodTests {
 		}
 	}
 
+	// A ground chunk reaching into the square the ground is drawn dense over (TerrainPatch) is drawn at its full detail
+	// whatever its levels lose: the dense ground hides the mesh by putting the mesh's own vertices inside the square under
+	// it. Flat ground lost nothing to its coarsest level and was drawn so under the camera, its large triangles half under
+	// and half over the square's edge.
+	TEST(LodRule, AGroundChunkUnderTheDenseGroundIsDrawnWhole) {
+		std::string cull;
+		ASSERT_TRUE(FileSystem::readFile("shaders/gpu_cull.cs", cull));
+		const auto square = cull.find("view.groundSquare.z > 0.0");
+		ASSERT_NE(square, std::string::npos) << "gpu_cull.cs no longer knows the dense ground's square";
+		const auto whole = cull.find("level = 0u;", square);
+		EXPECT_NE(whole, std::string::npos);
+		EXPECT_LT(cull.find("draw = draw && level == mesh.lodIndex;"), std::string::npos);
+		EXPECT_GT(cull.find("draw = draw && level == mesh.lodIndex;"), whole) << "the level is picked after it is drawn";
+	}
+
 	// The scene's cull takes the rule instead of a copy of its own, with GpuMesh's errors as they are.
 	TEST(LodRule, TheCullShaderTakesTheRule) {
 		std::string cull;

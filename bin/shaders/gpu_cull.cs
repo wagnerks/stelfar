@@ -81,6 +81,11 @@ layout(SFE_SET(0, 31), std430) readonly buffer CullView {
     float groundLodDistance;
     // The pixels on screen a coarser level may change, and as many texels in a shadow map.
     float lodPixels;
+    float groundPad0;
+    float groundPad1;
+    // The square the ground is drawn dense over near the camera (TerrainPatch::square: xy its least x and z, z its side;
+    // 0 none).
+    vec4 groundSquare;
 } view;
 
 // Per instance slot: 1 when it passed the occlusion test last frame. A slot that changed owner can hold
@@ -221,6 +226,17 @@ void main() {
             // or two high, shaded mostly for nothing: past the distance it keeps about half of them.
             if (b >= view.groundFirst && b < view.groundEnd && distance > view.groundLodDistance) {
                 level = min(level + 1u, mesh.lodCount - 1u);
+            }
+            // A ground chunk reaching into the square the ground is drawn dense over is drawn whole: that ground hides
+            // the mesh by putting its vertices inside the square under it, which takes the mesh's own vertices. A coarser
+            // level's large triangles -- flat ground's, whose levels lose nothing -- half under and half over stood up
+            // out of it and fell away past it.
+            if (b >= view.groundFirst && b < view.groundEnd && view.groundSquare.z > 0.0) {
+                vec2 least = view.groundSquare.xy - extents.xz;
+                vec2 most = view.groundSquare.xy + view.groundSquare.zz + extents.xz;
+                if (all(greaterThanEqual(center.xz, least)) && all(lessThanEqual(center.xz, most))) {
+                    level = 0u;
+                }
             }
             draw = draw && level == mesh.lodIndex;
         }
