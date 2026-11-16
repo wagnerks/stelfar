@@ -44,7 +44,7 @@ void main() {
         SfeCloudTones tones = sfeCloudTones(colours, sky.toSun.xyz, sky.sunColor.rgb, sky.cameraPos.w, sky.paint);
         SfeCloudLayer layer = sfeCloudLayer(sky.cameraPos.xyz, coverage, sky.paint[12].w, colours.deck, sfeCloudDrift(sky.wind, sky.sunColor.w), sky.clouds);
         vec3 skyColour = mix(colours.horizon, colours.zenith, pow(smoothstep(-0.02, sky.paint[5].w, dir.y), 0.8));
-        clouds = sfeCloudMarch(cloudShape, cloudDetail, cloudWeather, dir, int(sky.clouds[5].x + 0.5), true, layer, tones, skyColour, sky.clouds);
+        clouds = sfeCloudMarch(cloudShape, cloudDetail, cloudWeather, dir, int(sky.clouds[5].x + 0.5), sky.clouds[9].w, true, layer, tones, skyColour, sky.clouds);
     }
     FragColor = clouds;
 }

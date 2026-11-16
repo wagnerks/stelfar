@@ -347,13 +347,15 @@ vec4 sfeCloudEnd(SfeCloudSum s, float end, vec4 c[10]) {
 // frame, they shook as the eye moved and were grainy wherever the picture's smoothing over frames gathered too little.
 //
 // `layers` sheets at the least; a ray seen low crosses each one's slab a long way and is read on finer sheets between
-// them, 2, 4, 8... of them a slab, as many as `slab long` metres apart along it need (`slab reads` at most), and as a
+// them, 2, 4, 8... of them a slab, as many as `slab long` metres apart along it need (`finest` at most: the sky's
+// `slab reads`; a reflection's 1, none: its ripples break the clouds up anyway, and read with the sky's, water seen
+// low over it cost more than the sky itself), and as a
 // texture's levels are, between two of them by how far it is from one to the next: the finer ones are the coarser ones
 // and those halfway between, so a ray's reads stand where its neighbour's do and none moves from one row of pixels to
 // the next. Read on as many of them as each ray alone needed, the reads all moved wherever one more fitted, a comb of
 // fine lines along the clouds' edges, row after row. `full` the light worked out towards the sun and the billows read;
 // without, the light from how high up a heap a sample is (the water's reflection: sfeCloudsSeen).
-vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 dir, int layers, bool full,
+vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 dir, int layers, float finest, bool full,
                    SfeCloudLayer l, SfeCloudTones t, vec3 skyColour, vec4 c[10]) {
     vec2 span = sfeCloudSpan(l, dir, c[2].w);
     if (span.y <= span.x) {
@@ -370,7 +372,7 @@ vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 di
     float level = (kSfeEarthRadius + h) / (kSfeEarthRadius + meet);
     float sine = sqrt(max(1.0 - level * level * (1.0 - mu * mu), 0.0));
     float slab = spacing / max(sine, 1e-4);
-    int most = max(int(log2(max(c[9].w, 1.0)) + 1e-3), 0);
+    int most = max(int(log2(max(finest, 1.0)) + 1e-3), 0);
     float fit = clamp(log2(max(slab / max(c[5].z, 1.0), 1.0)), 0.0, float(most));
     int coarse = min(int(fit), most);
     // How far the ray is from the coarser to the finer; right on one of them, that one alone.
@@ -412,7 +414,8 @@ vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 di
     return toFine < 1.0 ? mix(sfeCloudEnd(coarseSum, span.y, c), seenFine, toFine) : seenFine;
 }
 
-// The clouds as a reflection sees them: coarse, a few sheets, the light from how high up a heap a sample is.
+// The clouds as a reflection sees them: coarse, a few sheets and none finer between them, the light from how high up a
+// heap a sample is.
 vec4 sfeCloudsSeen(sampler3D shape, sampler2D weather, sampler2D skyLut, vec3 eye, vec3 dir, vec3 toSun, vec3 sunColor,
                    float brightness, float coverage, float storm, vec2 drift, vec4 paint[13], vec4 c[10]) {
     if (dir.y < -0.01) {
@@ -422,7 +425,7 @@ vec4 sfeCloudsSeen(sampler3D shape, sampler2D weather, sampler2D skyLut, vec3 ey
     SfeCloudTones tones = sfeCloudTones(colours, toSun, sunColor, brightness, paint);
     SfeCloudLayer layer = sfeCloudLayer(eye, coverage, storm, colours.deck, drift, c);
     vec3 skyColour = mix(colours.horizon, colours.zenith, pow(smoothstep(-0.02, paint[5].w, dir.y), 0.8));
-    return sfeCloudMarch(shape, shape, weather, dir, 12, false, layer, tones, skyColour, c);
+    return sfeCloudMarch(shape, shape, weather, dir, 12, 1.0, false, layer, tones, skyColour, c);
 }
 
 #endif
