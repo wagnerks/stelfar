@@ -39,12 +39,14 @@ void main() {
     // Towards the pixel: the point the sky's inverse matrix gives is from the eye (Atmosphere::skyParams).
     vec4 far = sky.invViewProj * vec4(vNdc, 0.5, 1.0);
     vec3 dir = normalize(far.xyz / far.w);
+    // How wide a texel of the clouds' target is seen, radians: what a read as far off as the ray meets the layer covers.
+    float pixel = max(length(dFdx(dir)), length(dFdy(dir)));
     if (open && coverage > 0.001 && dir.y > -0.02) {
         SfeSkyColours colours = sfeSkyColours(skyLut, dir, sky.toSun.xyz, sky.cameraPos.w, coverage, sky.paint);
         SfeCloudTones tones = sfeCloudTones(colours, sky.toSun.xyz, sky.sunColor.rgb, sky.cameraPos.w, sky.paint);
         SfeCloudLayer layer = sfeCloudLayer(sky.cameraPos.xyz, coverage, sky.paint[12].w, colours.deck, sfeCloudDrift(sky.wind, sky.sunColor.w), sky.clouds);
         vec3 skyColour = mix(colours.horizon, colours.zenith, pow(smoothstep(-0.02, sky.paint[5].w, dir.y), 0.8));
-        clouds = sfeCloudMarch(cloudShape, cloudDetail, cloudWeather, dir, int(sky.clouds[5].x + 0.5), sky.clouds[9].w, true, layer, tones, skyColour, sky.clouds);
+        clouds = sfeCloudMarch(cloudShape, cloudDetail, cloudWeather, dir, int(sky.clouds[5].x + 0.5), sky.clouds[9].w, pixel, true, layer, tones, skyColour, sky.clouds);
     }
     FragColor = clouds;
 }
