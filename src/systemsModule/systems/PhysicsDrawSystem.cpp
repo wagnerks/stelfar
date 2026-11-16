@@ -5,17 +5,26 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/Geometry/AABox.h>
 #include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
+#include <Jolt/Physics/Collision/TransformedShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
+#include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
+#include "core/Params.h"
 #include "renderModule/Utils.h"
+#include "systemsModule/systems/CameraSystem.h"
 #include "systemsModule/systems/PhysicsSystem.h"
 
 namespace SFE::SystemsModule {
 	namespace {
 		// Jolt hands triangles over in batches, and asks for at least this many at a time.
 		constexpr int kBatch = 64;
+
+		// How far round the camera, either way, the worlds are drawn: a terrain's field is kilometres of triangles.
+		static float& kReach = Params::value("Physics draw", "reach", 20.f,
+			{ .help = "How far round the camera, metres either way, F3 draws what the physics worlds hold.", .min = 5.f, .max = 1000.f });
 
 		Math::Vec3 point(const JPH::Float3& from) {
 			return { from.x, from.y, from.z };
@@ -30,42 +39,54 @@ namespace SFE::SystemsModule {
 		};
 	}
 
+	void PhysicsDrawSystem::edges(const JPH::Body& body, const JPH::AABox& within, const std::function<void(const Math::Vec3&, const Math::Vec3&)>& edge) {
+		if (!body.GetShape() || !within.IsValid()) {
+			return;
+		}
+		// The shapes it is made of, where each stands; their triangles come back already standing there.
+		JPH::AllHitCollisionCollector<JPH::TransformedShapeCollector> leaves;
+		body.GetTransformedShape().CollectTransformedShapes(within, leaves);
+		JPH::Float3 corners[kBatch * 3];
+		for (const auto& leaf : leaves.mHits) {
+			JPH::Shape::GetTrianglesContext walk;
+			leaf.GetTrianglesStart(walk, within, JPH::RVec3::sZero());
+			for (int got; (got = leaf.GetTrianglesNext(walk, kBatch, corners)) > 0;) {
+				for (int i = 0; i < got; ++i) {
+					const auto a = point(corners[i * 3 + 0]);
+					const auto b = point(corners[i * 3 + 1]);
+					const auto c = point(corners[i * 3 + 2]);
+					edge(a, b);
+					edge(b, c);
+					edge(c, a);
+				}
+			}
+		}
+	}
+
 	void PhysicsDrawSystem::drawWorld(PhysicsSystem* physics, const Math::Vec4& colour) const {
 		if (!physics) {
 			return;
+		}
+		// Round the camera, where there is one.
+		JPH::AABox reach = JPH::AABox::sBiggest();
+		if (auto* cameras = ECSHandler::getSystem<CameraSystem>()) {
+			if (auto at = ECSHandler::registry().pinComponent<const ComponentsModule::TransformComponent>(cameras->getCurrentCamera())) {
+				const auto pos = at->getPos(true);
+				reach = JPH::AABox::sFromTwoPoints(JPH::Vec3(pos.x - kReach, pos.y - kReach, pos.z - kReach), JPH::Vec3(pos.x + kReach, pos.y + kReach, pos.z + kReach));
+			}
 		}
 		auto& world = physics->world();
 		JPH::BodyIDVector ids;
 		world.GetBodies(ids);
 		const auto& locks = world.GetBodyLockInterfaceNoLock();
-		JPH::Float3 corners[kBatch * 3];
 		for (const auto id : ids) {
 			JPH::BodyLockRead hold(locks, id);
 			if (!hold.Succeeded()) {
 				continue;
 			}
 			const JPH::Body& body = hold.GetBody();
-			const JPH::Shape* shape = body.GetShape();
-			if (!shape) {
-				continue;
-			}
-			// The triangles come back already standing where the body stands.
-			JPH::Shape::GetTrianglesContext walk;
-			shape->GetTrianglesStart(walk, JPH::AABox::sBiggest(), body.GetCenterOfMassPosition(),
-				body.GetRotation(), JPH::Vec3::sReplicate(1.f));
-			for (;;) {
-				const int got = shape->GetTrianglesNext(walk, kBatch, corners);
-				if (got <= 0) {
-					break;
-				}
-				for (int i = 0; i < got; ++i) {
-					const auto a = point(corners[i * 3 + 0]);
-					const auto b = point(corners[i * 3 + 1]);
-					const auto c = point(corners[i * 3 + 2]);
-					Render::Utils::renderLine(a, b, colour, 1.f);
-					Render::Utils::renderLine(b, c, colour, 1.f);
-					Render::Utils::renderLine(c, a, colour, 1.f);
-				}
+			if (const JPH::AABox bounds = body.GetWorldSpaceBounds(); bounds.Overlaps(reach)) {
+				edges(body, bounds.Intersect(reach), [&colour](const Math::Vec3& a, const Math::Vec3& b) { Render::Utils::renderLine(a, b, colour, 1.f); });
 			}
 		}
 	}
