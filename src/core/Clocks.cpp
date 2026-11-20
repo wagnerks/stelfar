@@ -11,6 +11,17 @@
 namespace SFE::Clocks {
 	namespace {
 		std::atomic<double> gStepped{ -1.0 };
+		// In real time, the moment of the simulation's clock this frame shows (drawn; none before the first frame): on
+		// by each frame's even step (the engine's, the mean of the last few: frames reach the CPU in bursts though the
+		// screen shows them evenly), drawn kTrack of the way to the simulation's clock every frame so it never runs off,
+		// never further from it than kStray, never back. Read off the simulation's clock as each frame came, what was drawn
+		// between the steps physics stamped with it was drawn a few milliseconds early or late against the even frames:
+		// running, the body went on 65 mm one frame and 87 the next, each frame 20 ms, a judder.
+		std::atomic<double> gDrawn{ -1.0 };
+		constexpr double kTrack = 0.2;
+		// Less than the moments drawn are behind the simulation's clock (kShownDelay, 2.25 steps of 60 a second) less
+		// the step or so the newest is behind it, so the moment drawn is always between two steps.
+		constexpr double kStray = 0.012;
 		// Where the animation clock would be without holds: it goes on underneath one.
 		double gRunning = 0.0;
 		std::atomic<bool> gHeld{ false };
@@ -33,6 +44,11 @@ namespace SFE::Clocks {
 		const double now = gStopped.load(std::memory_order_relaxed) ? gStoppedAt.load(std::memory_order_relaxed)
 			: stepped >= 0.0 ? stepped : Engine::clockSeconds();
 		return now - gStoppedFor.load(std::memory_order_relaxed);
+	}
+
+	double drawn() {
+		const double at = gDrawn.load(std::memory_order_relaxed);
+		return stepped() || at < 0.0 ? simulation() : at;
 	}
 
 	bool stepped() {
@@ -93,6 +109,14 @@ namespace SFE::Clocks {
 			gStopped.store(stop);
 		}
 		gStepped.store(steppedTime, std::memory_order_relaxed);
+		if (steppedTime < 0.0) {
+			// Standing still with the world while it is stopped (the simulation's clock does).
+			const double at = simulation();
+			const double was = gDrawn.load(std::memory_order_relaxed);
+			double next = was < 0.0 || stop ? at : was + advance;
+			next += (at - next) * kTrack;
+			gDrawn.store((std::max)(was, std::clamp(next, at - kStray, at + kStray)), std::memory_order_relaxed);
+		}
 		gRestarting = gRestartDue.exchange(false);
 		if (!stop) {
 			gRunning += advance;

@@ -9,8 +9,13 @@ namespace SFE::Clocks {
 	//
 	// The simulation's: the time the world is at. When frames step the world (a fixed step, or a capture) it is the sum
 	// of their steps, so frame N is the same world on every run; when the world runs in real time, the wall clock.
-	// Physics stamps its steps with it, and what it moves is drawn at a moment of it. It is never held.
+	// Physics stamps its steps with it, and what it moves is drawn at a moment of it (drawn). It is never held.
 	double simulation();
+	// The moment of the simulation's clock this frame shows, what moves by it drawn a little before it (between two of
+	// physics' steps): when frames step the world, the simulation's clock; in real time, on from the last frame's by the
+	// frame's even step, kept within a few milliseconds of the simulation's clock and never going back. Read off the
+	// simulation's clock as each frame came, it was early or late by the frames' bursts, and what was drawn juddered.
+	double drawn();
 	// Whether frames step the world this frame (a fixed step, or a capture). Then how long work takes never decides what
 	// a frame does: a Budget never runs out, and work in flight is waited for where its result is looked for (ready).
 	bool stepped();

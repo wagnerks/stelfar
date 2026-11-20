@@ -170,6 +170,10 @@ is described in its header.
 - **LOD** (`renderModule/LodRule.h`): the rule of which level of a mesh's chain is drawn, the text of
   `shaders/sfe_lod.glsl` compiled as C++, for a pass that picks the levels of its own instances on the CPU.
 - **Command line** (`runtime/RunOptions.h`): the engine's flags read, the application's own left in order.
+- **The moment a frame shows** (`core/Clocks.h`, `Clocks::drawn`): what physics moves, drawn between the steps it
+  stamped with the simulation's clock, is drawn at this moment (less a delay of the application's): on by the frame's even
+  step, kept within a few milliseconds of the simulation's clock. Taken off the simulation's clock as each frame came,
+  it went early or late by the frames' bursts, and what was drawn juddered.
 - **A stop for the world** (`core/WorldStop.h`): an application's pause. Asked on the main thread, it comes on as the next
   frame begins: the simulation's clock and the animation clock stand and go on from there, the tick systems are not
   ticked, the main-thread systems run only if they `keepRunning` (the engine's own say so), and the sound stands.
