@@ -37,12 +37,24 @@ float sfeGroundHeight(ivec2 at) {
     return texelFetch(groundHeights, clamp(at, ivec2(0), textureSize(groundHeights, 0) - 1), 0).r;
 }
 
+// The ground's slope at a sample along one axis from the heights a cell before and after it, as Terrain.cpp's
+// vertexSlope: the mean of its two sides' where the ground bends, the steeper side's where it breaks (a wall, a kerb),
+// over kBreakFrom to kBreakWhole of slope turned a metre across the sample.
+float sfeGroundVertexSlope(float before, float here, float after, float spacing) {
+    const float kBreakFrom = 2.0;
+    const float kBreakWhole = 4.0;
+    float down = (here - before) / spacing;
+    float up = (after - here) / spacing;
+    float steeper = abs(down) > abs(up) ? down : abs(up) > abs(down) ? up : 0.5 * (down + up);
+    return mix(0.5 * (down + up), steeper, smoothstep(kBreakFrom, kBreakWhole, abs(up - down) / spacing));
+}
+
 // A vertex of the terrain's mesh as Terrain.cpp makes it: its height, its normal and tangent from its neighbours'.
 void sfeGroundMeshVertex(ivec2 at, out float height, out vec3 normal, out vec3 tangent) {
     float spacing = matrices.patchGrid.z;
     height = sfeGroundHeight(at);
-    float dx = (sfeGroundHeight(at + ivec2(1, 0)) - sfeGroundHeight(at - ivec2(1, 0))) / (2.0 * spacing);
-    float dz = (sfeGroundHeight(at + ivec2(0, 1)) - sfeGroundHeight(at - ivec2(0, 1))) / (2.0 * spacing);
+    float dx = sfeGroundVertexSlope(sfeGroundHeight(at - ivec2(1, 0)), height, sfeGroundHeight(at + ivec2(1, 0)), spacing);
+    float dz = sfeGroundVertexSlope(sfeGroundHeight(at - ivec2(0, 1)), height, sfeGroundHeight(at + ivec2(0, 1)), spacing);
     normal = normalize(vec3(-dx, 1.0, -dz));
     tangent = normalize(vec3(1.0, dx, 0.0));
 }

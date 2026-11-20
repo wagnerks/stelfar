@@ -192,6 +192,84 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(AssetsModule::heightfieldModel({ 1, kSize, field.heights, kKey }, groundMaterial(), "builtin:heightfield tests:none"), nullptr);
 	}
 
+	// The normal the mesh gives its vertex at sample i/j of `field`, from whichever chunk holds it.
+	Math::Vec3 vertexNormal(AssetsModule::Model* model, const ComponentsModule::HeightfieldComponent& field, const int i, const int j) {
+		const float step = field.size / static_cast<float>(field.samples - 1);
+		const float half = field.size * 0.5f;
+		for (const auto* chunk : (*model->getLODs())[0].meshes) {
+			for (const auto& v : chunk->mesh.vertices) {
+				if (std::lround((v.position.x + half) / step) == i && std::lround((v.position.z + half) / step) == j) {
+					return v.normal;
+				}
+			}
+		}
+		ADD_FAILURE() << "no vertex at " << i << ", " << j;
+		return {};
+	}
+
+	// A pad's wall one cell wide, as the test range has them: 2 m up over 25 cm. Both its rows of vertices are shaded as
+	// the wall is, slope 8; central differences gave them 4, half turned to the sky. The rows beside them are flat.
+	TEST(Heightfield, AWallsVerticesHaveTheWallsSlope) {
+		const ScratchRoot root;
+		constexpr int kN = 41;
+		constexpr float kStep = 0.25f;
+		auto heights = std::make_shared<std::vector<float>>(static_cast<size_t>(kN) * kN, 0.3f);
+		for (int j = 0; j < kN; ++j) {
+			for (int i = 21; i < kN; ++i) {
+				(*heights)[static_cast<size_t>(j) * kN + i] = 2.3f;
+			}
+		}
+		const ComponentsModule::HeightfieldComponent field{ kN, kStep * (kN - 1), heights, 0x200 };
+		auto* model = AssetsModule::heightfieldModel(field, groundMaterial(), "builtin:heightfield tests:wall");
+		ASSERT_NE(model, nullptr);
+		const auto wall = Math::normalize(Math::Vec3{ -8.f, 1.f, 0.f });
+		for (const int j : { 5, 20, 35 }) {
+			for (const int i : { 20, 21 }) {
+				const auto n = vertexNormal(model, field, i, j);
+				EXPECT_NEAR(n.x, wall.x, 1e-4f) << "row " << i << " of the wall, at " << j;
+				EXPECT_NEAR(n.y, wall.y, 1e-4f) << "row " << i << " of the wall, at " << j;
+				EXPECT_NEAR(n.z, 0.f, 1e-4f);
+			}
+			for (const int i : { 18, 23 }) {
+				EXPECT_NEAR(vertexNormal(model, field, i, j).y, 1.f, 1e-6f) << "the flat two rows off the wall, " << i;
+			}
+		}
+	}
+
+	// Ground that bends, however steep -- a bowl 2 m a cell, its slope turning by 0.1 a metre, up to 4 at its rim -- keeps
+	// its vertices' normals from the heights a cell either side, its smooth shading as it was.
+	TEST(Heightfield, BendingGroundKeepsItsSmoothNormals) {
+		const ScratchRoot root;
+		constexpr int kN = 41;
+		constexpr float kSizeBowl = 80.f;
+		const float step = kSizeBowl / (kN - 1);
+		auto heights = std::make_shared<std::vector<float>>(static_cast<size_t>(kN) * kN);
+		const auto at = [&](const int i, const int j) {
+			const float x = -kSizeBowl * 0.5f + static_cast<float>(i) * step;
+			const float z = -kSizeBowl * 0.5f + static_cast<float>(j) * step;
+			return 0.05f * x * x + 0.02f * z * z;
+		};
+		for (int j = 0; j < kN; ++j) {
+			for (int i = 0; i < kN; ++i) {
+				(*heights)[static_cast<size_t>(j) * kN + i] = at(i, j);
+			}
+		}
+		const ComponentsModule::HeightfieldComponent field{ kN, kSizeBowl, heights, 0x300 };
+		auto* model = AssetsModule::heightfieldModel(field, groundMaterial(), "builtin:heightfield tests:bowl");
+		ASSERT_NE(model, nullptr);
+		for (const int j : { 1, 13, 20, 39 }) {
+			for (const int i : { 1, 7, 20, 33, 39 }) {
+				const float dx = (at(i + 1, j) - at(i - 1, j)) / (2.f * step);
+				const float dz = (at(i, j + 1) - at(i, j - 1)) / (2.f * step);
+				const auto expected = Math::normalize(Math::Vec3{ -dx, 1.f, -dz });
+				const auto n = vertexNormal(model, field, i, j);
+				EXPECT_NEAR(n.x, expected.x, 1e-5f) << i << ", " << j;
+				EXPECT_NEAR(n.y, expected.y, 1e-5f) << i << ", " << j;
+				EXPECT_NEAR(n.z, expected.z, 1e-5f) << i << ", " << j;
+			}
+		}
+	}
+
 	// What it answers between samples is the height of the triangle its mesh draws there: the mesh splits each cell
 	// along the diagonal the query does, which the colliders (TerrainCollider) and what stands on the ground go by.
 	TEST(Heightfield, TheMeshIsTheHeightItAnswers) {

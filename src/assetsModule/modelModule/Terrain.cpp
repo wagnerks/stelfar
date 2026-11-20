@@ -16,6 +16,29 @@
 #include "logsModule/logger.h"
 
 namespace AssetsModule {
+	namespace {
+		// The ground's slope at a sample along one axis, from the heights a cell before and after it, for its vertex's
+		// normal. Where the ground bends, the mean of its two sides' slopes (central differences). Where it breaks -- a
+		// pad's wall, a kerb, a ditch's side, its slope turning by over kBreakFrom a metre across the sample -- the
+		// steeper side's, all of it by kBreakWhole: central differences smeared a step over the rows either side of it,
+		// so a wall one cell wide had half its slope at both its rows of vertices and was shaded half turned to the sky,
+		// lit where it is turned from the sun. The cells either side of a wall then turn from flat to the wall's slope
+		// within a cell, and the terrain's shader shades those by their own triangles (g_buffer_terrain.fs). The forest
+		// map's ground nowhere breaks by over 1.4 a metre, the test range's walls by 4 to 32. A sample with both sides
+		// as steep (a ridge one cell wide) keeps the mean. g_buffer_ground.vs makes the same vertices.
+		constexpr float kBreakFrom = 2.f;
+		constexpr float kBreakWhole = 4.f;
+
+		float vertexSlope(const float before, const float here, const float after, const float step) {
+			const float down = (here - before) / step;
+			const float up = (after - here) / step;
+			const float mean = 0.5f * (down + up);
+			const float steeper = std::fabs(down) > std::fabs(up) ? down : std::fabs(up) > std::fabs(down) ? up : mean;
+			const float t = std::clamp((std::fabs(up - down) / step - kBreakFrom) / (kBreakWhole - kBreakFrom), 0.f, 1.f);
+			return mean + (steeper - mean) * t * t * (3.f - 2.f * t);
+		}
+	}
+
 	float heightfieldHeight(const std::vector<float>& heights, const int samples, const float size, const float x, const float z, float* slopeX, float* slopeZ) {
 		// Asked where no point is (a coordinate not a number: something gone wrong upstream), it answers as with no heights
 		// rather than reading past them.
@@ -104,8 +127,8 @@ namespace AssetsModule {
 						const float y = heightOf(i, j);
 						SFE::Vertex3D v{};
 						v.position = { x, y, z };
-						const float dx = (heightOf(i + 1, j) - heightOf(i - 1, j)) / (2.f * step);
-						const float dz = (heightOf(i, j + 1) - heightOf(i, j - 1)) / (2.f * step);
+						const float dx = vertexSlope(heightOf(i - 1, j), y, heightOf(i + 1, j), step);
+						const float dz = vertexSlope(heightOf(i, j - 1), y, heightOf(i, j + 1), step);
 						v.normal = SFE::Math::normalize(SFE::Math::Vec3{ -dx, 1.f, -dz });
 						v.tangent = SFE::Math::normalize(SFE::Math::Vec3{ 1.f, dx, 0.f });
 						v.biTangent = SFE::Math::cross(v.normal, v.tangent);

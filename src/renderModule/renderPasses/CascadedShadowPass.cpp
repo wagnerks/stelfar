@@ -54,6 +54,11 @@ namespace {
 	// How far the camera goes from where a cascade was drawn, as a share of its half width, before it is drawn anew
 	// whatever the refresh rate: a teleport, a fall. Walking never goes that far between two of its frames.
 	constexpr float kGoneShare = 0.25f;
+	// The refresh rate's share of each far cascade from the first on (chooseDrawn): each costs about as much to draw as a
+	// near one, and what moves past 12 m moves little on the screen.
+	constexpr float kShare[] = { 0.5f, 1.f / 3.f };
+	// Far cascades' draws saved up for one frame at most (chooseDrawn).
+	constexpr float kMostBanked = 2.f;
 	// Texels a metre a cascade has at least for a caster's detail to read in its shadow -- a leaf card's cut-out outline,
 	// the finer of its levels of detail: a centimetre a texel, the cascades about the eye and hands.
 	constexpr float kFineTexelsPerMetre = 100.f;
@@ -321,6 +326,54 @@ void CascadedShadowPass::initRender() {
 
 }
 
+size_t CascadedShadowPass::nearCascades(const std::vector<float>& levels) {
+	size_t near = 0;
+	while (near + 1 < levels.size() && levels[near] < kNearReach) {
+		++near;
+	}
+	return near;
+}
+
+std::vector<bool> CascadedShadowPass::chooseDrawn(const std::vector<Timing>& cascades, const size_t firstFar,
+	const float rate, const float step, float& budget) {
+	constexpr float kMust = std::numeric_limits<float>::max();
+	std::vector<std::pair<float, size_t>> due; // how overdue each is, and which
+	float shares = 0.f;
+	for (size_t layer = 0; layer < cascades.size(); ++layer) {
+		const bool everyFrame = layer < firstFar;
+		const float share = everyFrame ? 1.f : kShare[(std::min)(layer - firstFar, std::size(kShare) - 1)];
+		shares += everyFrame ? 0.f : share;
+		if (everyFrame || cascades[layer].must) {
+			due.emplace_back(kMust, layer);
+		}
+		else if (rate <= 0.f || cascades[layer].age * rate * share >= 1.f) {
+			due.emplace_back(cascades[layer].age * rate * share, layer);
+		}
+	}
+	size_t perFrame = cascades.size();
+	if (rate > 0.f) {
+		const float earned = shares * rate * step;
+		budget = (std::min)(budget + earned, (std::max)(earned, kMostBanked));
+		perFrame = static_cast<size_t>((std::max)(budget, 0.f));
+	}
+	std::stable_sort(due.begin(), due.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+	// The budget is the far ones' turns alone. Counted by place in the list, the near ones -- first in it, drawn every
+	// frame -- took the turns: with four of them and two turns at most, no far cascade came by its rate, only once the
+	// camera had gone a quarter of its width (36 m for one 96 m out, 150 m for one 400 m out). A player standing still
+	// kept the far shadows of where the sun had been, and of what had moved since; the further the cascade the older.
+	std::vector<bool> drawn(cascades.size(), false);
+	size_t turns = 0;
+	float drawnNow = 0.f;
+	for (const auto& [overdue, layer] : due) {
+		drawn[layer] = overdue == kMust || turns++ < perFrame;
+		drawnNow += drawn[layer] && layer >= firstFar ? 1.f : 0.f;
+	}
+	// One drawn at once over the budget is paid back over the next frames, no more than one cascade's worth; the near
+	// ones are outside the budget.
+	budget = (std::max)(budget - drawnNow, -1.f);
+	return drawn;
+}
+
 void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
 	if (!mInited) {
 		return;
@@ -367,72 +420,43 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	if (!lightMatrices.empty()) {
 		mData.lightSpaceMatrices = lightMatrices;
 	}
-	// The near ones (reaching no further than kNearReach) are drawn every frame: a controlled character's own shadow
-	// and the leaves swaying over the ground about it, kept a frame or two, trailed the running feet and stepped while
-	// the leaves moved smoothly. However many there are: one fitted round the hands alone, for their own shadows, is
-	// near as well.
+	// The near ones (holding any of the first kNearReach metres, nearCascades) are drawn every frame: a controlled
+	// character's own shadow and the leaves swaying over the ground about it, kept a frame or two, trailed the running
+	// feet and stepped while the leaves moved smoothly. However many there are: one fitted round the hands alone, for
+	// their own shadows, is near as well.
 	// A far one is drawn no more often than graphics.shadowRefreshRate times a second (0: every frame), and what moves in
 	// it moves in its shadow that much later; kShare of that, from the first far one on, a half and a third: each costs
-	// about as much to draw as a near one, and what moves past 12 m moves little on the screen. While the camera and the
-	// sun stay put a far cascade's volume does not move (it is fitted to a circle round its slice and snapped to texels,
-	// so turning on the spot keeps it too), and then its map is kept for up to kStaticRefreshFrames: past 60 m nothing
-	// sways enough to see. One that skips keeps the matrix it was last drawn with, so lighting reads its map where it was
-	// drawn. Those due are drawn the most overdue first, and no more of them a frame than keep them all to their rates at
-	// the rate the frames come, the fractions carried on rather than rounded up: the cost spread over the frames, no more
-	// than kMostBanked saved up for one. One the camera has gone kGoneShare of its half width from is drawn at once,
-	// whatever the rate.
-	constexpr float kShare[] = { 0.5f, 1.f / 3.f };
-	const auto& levels = shadowsComp->shadowCascadeLevels;
-	size_t firstFar = 0;
-	while (firstFar + 1 < levels.size() && levels[firstFar + 1] <= kNearReach) {
-		++firstFar;
-	}
-	constexpr float kMostBanked = 2.f;
+	// about as much to draw as a near one, and what moves past 12 m moves little on the screen. At that rate whether its
+	// volume moved or not: kept while it stood still (camera and sun put, the circle round its slice snapped to texels),
+	// a standing player's far cascades came anew every 30 frames only, and what moved in them -- trees swaying 24 m off,
+	// a car, the grass about the view -- left its old shadow standing that long. One that skips keeps the matrix it was
+	// last drawn with, so lighting reads its map where it was drawn. Those due are drawn the most overdue first, and no
+	// more of them a frame than keep them all to their rates at the rate the frames come, the fractions carried on
+	// rather than rounded up: the cost spread over the frames, no more than kMostBanked saved up for one. One the camera
+	// has gone kGoneShare of its half width from is drawn at once, whatever the rate.
+	const size_t firstFar = nearCascades(shadowsComp->shadowCascadeLevels);
 	mCascades.resize(lightFbos.size());
-	std::vector<bool> skip(mCascades.size(), false);
 	const size_t count = (std::min)({ mCascades.size(), mData.lightSpaceMatrices.size(), mData.shadowCascades.size() });
-	const float rate = renderDataHandle.graphics.shadowRefreshRate;
-	const float step = Engine::instance()->getDeltaTime();
-	constexpr float kMust = std::numeric_limits<float>::max();
-	std::vector<std::pair<float, size_t>> due; // how overdue each is, and which
-	float shares = 0.f;
+	std::vector<Timing> timing(count);
 	for (size_t layer = 0; layer < count; ++layer) {
 		auto& cascade = mCascades[layer];
 		// The pictures start again (a hold of the animation clock): every cascade drawn anew, at the held time.
 		if (SFE::Clocks::restarting()) {
 			cascade.drawn = false;
 		}
-		const bool unmoved = cascade.lightSpace == mData.lightSpaceMatrices[layer] && cascade.framesSinceDrawn < kStaticRefreshFrames;
-		const bool everyFrame = layer < firstFar;
-		const float share = everyFrame ? 1.f : kShare[(std::min)(layer - firstFar, std::size(kShare) - 1)];
-		shares += everyFrame ? 0.f : share;
-		++cascade.framesSinceDrawn;
-		cascade.age += step;
-		skip[layer] = true;
+		cascade.age += Engine::instance()->getDeltaTime();
 		const auto& kept = cascade.lightSpace;
 		const float halfWidth = 1.f / (std::max)(Math::length(Math::Vec3{ kept[0][0], kept[1][0], kept[2][0] }), 1e-6f);
-		if (everyFrame || !cascade.drawn || Math::length(renderDataHandle.mCameraPos - cascade.drawnFrom) > halfWidth * kGoneShare) {
-			due.emplace_back(kMust, layer);
-		}
-		else if (!(layer >= firstFar && unmoved) && (rate <= 0.f || cascade.age * rate * share >= 1.f)) {
-			due.emplace_back(cascade.age * rate * share, layer);
-		}
+		timing[layer].must = !cascade.drawn || Math::length(renderDataHandle.mCameraPos - cascade.drawnFrom) > halfWidth * kGoneShare;
+		timing[layer].age = cascade.age;
 	}
-	size_t perFrame = count;
-	if (rate > 0.f) {
-		const float earned = shares * rate * step;
-		mDrawBudget = (std::min)(mDrawBudget + earned, (std::max)(earned, kMostBanked));
-		perFrame = static_cast<size_t>((std::max)(mDrawBudget, 0.f));
+	const auto drawn = chooseDrawn(timing, firstFar, renderDataHandle.graphics.shadowRefreshRate,
+		Engine::instance()->getDeltaTime(), mDrawBudget);
+	// Past `count` there is no matrix to keep from before: those are not skipped.
+	std::vector<bool> skip(mCascades.size(), false);
+	for (size_t layer = 0; layer < count; ++layer) {
+		skip[layer] = !drawn[layer];
 	}
-	std::stable_sort(due.begin(), due.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-	float drawnNow = 0.f;
-	for (size_t i = 0; i < due.size(); ++i) {
-		skip[due[i].second] = i >= perFrame && due[i].first != kMust;
-		drawnNow += skip[due[i].second] || due[i].second < firstFar ? 0.f : 1.f;
-	}
-	// One drawn at once over the budget is paid back over the next frames, no more than one cascade's worth; the near
-	// ones are outside the budget.
-	mDrawBudget = (std::max)(mDrawBudget - drawnNow, -1.f);
 	for (size_t layer = 0; layer < count; ++layer) {
 		auto& cascade = mCascades[layer];
 		if (skip[layer]) {
@@ -443,7 +467,6 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			cascade.lightSpace = mData.lightSpaceMatrices[layer];
 			cascade.settings = mData.shadowCascades[layer];
 			cascade.drawn = true;
-			cascade.framesSinceDrawn = 0;
 			cascade.age = 0.f;
 			cascade.drawnFrom = renderDataHandle.mCameraPos;
 		}

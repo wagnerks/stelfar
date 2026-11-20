@@ -26,6 +26,26 @@ namespace SFE::Render::RenderPasses {
 		void initRender();
 
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
+
+		// The first this many metres are near: every cascade that holds any of them is drawn every frame (nearCascades).
+		// Those past them are the far ones: drawn less often (GraphicsSettings::shadowRefreshRate), and their casters not
+		// culled to what the camera sees.
+		static constexpr float kNearReach = 12.f;
+		// How many of the cascades are near, by `levels` (their slices' bounds from the near plane out, one more than the
+		// cascades): those whose slice begins nearer than kNearReach. One that straddles it is near too: counted by where
+		// it ends, the one from 6 to 24 m was far, and the leaves' shadows 6 to 12 m off stepped at its rate.
+		static size_t nearCascades(const std::vector<float>& levels);
+		// What the choice of a frame's cascades (chooseDrawn) knows of one.
+		struct Timing {
+			bool must = false; // drawn this frame whatever the rate: never drawn yet, or the camera has gone from where it was
+			float age = 0.f;   // seconds since it was drawn, this frame's included
+		};
+		// Which of `cascades` are drawn this frame, a flag each. The first `firstFar` (the near ones) and those that must
+		// be, every frame; a far one once its age times `rate` (a second's, 0: every frame) times its share (a half, a
+		// third) reaches 1, the most overdue first, as many a frame as `budget` holds: what `rate` earns the far ones over
+		// `step` (the frame's seconds), carried on from frame to frame.
+		static std::vector<bool> chooseDrawn(const std::vector<Timing>& cascades, size_t firstFar, float rate, float step,
+			float& budget);
 	private:
 		Math::Vec3 mSunRotation{ 1e9f, 0.f, 0.f }; // the sun last placed, degrees
 		void updateRenderData(SystemsModule::RenderData& renderDataHandle);
@@ -55,20 +75,13 @@ namespace SFE::Render::RenderPasses {
 			uint32_t matricesId = UINT32_MAX; // transient buffer binding 11 was last written with
 			// What the map was last drawn with; a cascade that skips a frame is lit with these.
 			bool drawn = false;
-			uint32_t framesSinceDrawn = 0;
 			float age = 0.f;      // seconds since it was drawn
 			Math::Vec3 drawnFrom; // where the camera was then
 			Math::Mat4 lightSpace;
 			ComponentsModule::ShadowCascade settings;
 		};
-		// Cascades that reach further than this, metres, are the far ones: drawn less often, kept while their volume stays
-		// put, and their casters not culled to what the camera sees.
-		static constexpr float kNearReach = 12.f;
 		// Metres up-sun past a cascade's near plane that its casters are still drawn from.
 		static constexpr float kCasterReachTowardsSun = 400.f;
-		// Frames a far cascade whose volume has not moved keeps its map at most, so what moved inside it (a fallen
-		// log spawned, a tree swapped for its picture) still shows up.
-		static constexpr uint32_t kStaticRefreshFrames = 30;
 		// Cascades that may yet be drawn, carried on from frame to frame (shadowRefreshRate).
 		float mDrawBudget = 0.f;
 		Render::DescriptorSetLayoutHandle mBufferLayout;

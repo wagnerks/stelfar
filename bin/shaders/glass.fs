@@ -79,10 +79,15 @@ void main() {
     if (sfeNearFaded(gl_FragCoord)) {
         discard;
     }
-    vec3 Ns = cross(dFdx(FragPos), dFdy(FragPos));
+    // A face is told from none by how much of its sides' lengths the cross keeps, not by its own size: half a metre
+    // from the eye (a windscreen from the seat) a pixel's sides are a third of a millimetre, their cross far under
+    // any fixed bound, and the face's normal was dropped there.
+    vec3 sideX = dFdx(FragPos);
+    vec3 sideY = dFdy(FragPos);
+    vec3 Ns = cross(sideX, sideY);
     vec3 Nv = TBN[2];
     vec3 N = (dot(Nv, Nv) > 1e-4) ? normalize(Nv) : vec3(0.0);
-    if (dot(Ns, Ns) > 1e-12) {
+    if (dot(Ns, Ns) > 1e-6 * dot(sideX, sideX) * dot(sideY, sideY)) {
         Ns = normalize(Ns);
         if (dot(N, N) < 0.5) {
             N = Ns;

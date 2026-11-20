@@ -1,0 +1,118 @@
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+#include <vector>
+
+#include "renderModule/renderPasses/CascadedShadowPass.h"
+
+// Which of the sun's cascades are near, drawn every frame (CascadedShadowPass::nearCascades): every one that holds any of
+// the first kNearReach metres, so what moves there (the leaves' shadows about the eye, a character's own) never steps at
+// a far cascade's rate; those wholly past it are far. And which a frame draws (chooseDrawn): the far ones at their rate.
+namespace SFE::CascadedShadowPassTests {
+	using Render::RenderPasses::CascadedShadowPass;
+	constexpr float kReach = CascadedShadowPass::kNearReach;
+
+	TEST(CascadedShadowPass, OneEndingAtTheReachIsNear) {
+		EXPECT_EQ(CascadedShadowPass::nearCascades({ 0.1f, 0.6f, 1.5f, 4.f, kReach, 40.f, 400.f }), 4u);
+	}
+
+	TEST(CascadedShadowPass, OneStraddlingTheReachIsNear) {
+		EXPECT_EQ(CascadedShadowPass::nearCascades({ 0.1f, 0.6f, 1.5f, 0.5f * kReach, 2.f * kReach, 96.f, 400.f }), 4u);
+	}
+
+	TEST(CascadedShadowPass, OnesBeginningAtOrPastTheReachAreFar) {
+		EXPECT_EQ(CascadedShadowPass::nearCascades({ 0.1f, kReach, 3.f * kReach, 400.f }), 1u);
+		EXPECT_EQ(CascadedShadowPass::nearCascades({ 0.1f, 2.f * kReach, 400.f }), 1u);
+	}
+
+	TEST(CascadedShadowPass, AllNearWithinTheReach) {
+		EXPECT_EQ(CascadedShadowPass::nearCascades({ 0.1f, 1.f, 0.5f * kReach }), 2u);
+	}
+
+	TEST(CascadedShadowPass, NoLevelsNoCascades) {
+		EXPECT_EQ(CascadedShadowPass::nearCascades({}), 0u);
+		EXPECT_EQ(CascadedShadowPass::nearCascades({ 0.1f }), 0u);
+	}
+
+	// Which cascades a frame draws (CascadedShadowPass::chooseDrawn), frame after frame: each one's age goes on by the
+	// frame's step and back to nothing when it is drawn. How many times each was drawn over `frames`.
+	std::vector<int> drawsOver(int frames, size_t cascades, size_t firstFar, float rate, float step,
+		std::vector<int>* mostAFrame = nullptr) {
+		std::vector<CascadedShadowPass::Timing> timing(cascades);
+		std::vector<int> draws(cascades, 0);
+		float budget = 0.f;
+		for (int frame = 0; frame < frames; ++frame) {
+			for (auto& one : timing) {
+				one.age += step;
+			}
+			const auto drawn = CascadedShadowPass::chooseDrawn(timing, firstFar, rate, step, budget);
+			int far = 0;
+			for (size_t layer = 0; layer < cascades; ++layer) {
+				if (drawn[layer]) {
+					++draws[layer];
+					timing[layer].age = 0.f;
+					far += layer >= firstFar ? 1 : 0;
+				}
+			}
+			if (mostAFrame) {
+				mostAFrame->push_back(far);
+			}
+		}
+		return draws;
+	}
+
+	// The game's six: four near, two far at a half and a third of 30 a second, a minute at 60 frames a second with the
+	// camera standing still. The near ones took the far ones' turns, and those came only when the camera had gone a
+	// quarter of their width: never, standing.
+	TEST(CascadedShadowPass, StandingStillTheFarOnesComeAtTheirRate) {
+		const auto draws = drawsOver(3600, 6, 4, 30.f, 1.f / 60.f);
+		for (size_t layer = 0; layer < 4; ++layer) {
+			EXPECT_EQ(draws[layer], 3600) << "near cascade " << layer;
+		}
+		EXPECT_NEAR(draws[4], 15 * 60, 60) << "the first far one, half the rate";
+		EXPECT_NEAR(draws[5], 10 * 60, 60) << "the second, a third";
+	}
+
+	// However the frames come, slow or fast, the far ones keep to their rates, as near as whole frames come to them: one
+	// due every 1/15 s at 20 frames a second is drawn every second frame.
+	TEST(CascadedShadowPass, TheFarOnesRateHoldsAtAnyFrameRate) {
+		for (const float fps : { 20.f, 30.f, 144.f }) {
+			const int frames = static_cast<int>(fps * 60.f);
+			const auto draws = drawsOver(frames, 6, 4, 30.f, 1.f / fps);
+			for (const auto& [layer, perSecond] : { std::pair{ size_t{ 4 }, 15.f }, std::pair{ size_t{ 5 }, 10.f } }) {
+				const float expected = fps / std::ceil(fps / perSecond - 1e-3f) * 60.f;
+				EXPECT_NEAR(draws[layer], expected, 0.05f * expected) << "far cascade " << layer << ", " << fps << " frames a second";
+			}
+		}
+	}
+
+	// Their cost spread over the frames: at 60 frames a second and 25 far draws a second, no more than the two turns a
+	// frame may save up for one, and two in a frame only now and then, where both come due together.
+	TEST(CascadedShadowPass, TheFarOnesAreSpreadOverTheFrames) {
+		std::vector<int> farAFrame;
+		drawsOver(600, 6, 4, 30.f, 1.f / 60.f, &farAFrame);
+		EXPECT_LE(*std::max_element(farAFrame.begin(), farAFrame.end()), 2);
+		EXPECT_LT(std::count(farAFrame.begin(), farAFrame.end(), 2), 600 / 10);
+	}
+
+	// One that must be drawn (never drawn yet, the camera gone from where it was) is drawn at once, turns or none.
+	TEST(CascadedShadowPass, OneThatMustBeIsDrawnAtOnce) {
+		std::vector<CascadedShadowPass::Timing> timing(6);
+		timing[5].must = true;
+		float budget = 0.f;
+		const auto drawn = CascadedShadowPass::chooseDrawn(timing, 4, 30.f, 1.f / 60.f, budget);
+		EXPECT_TRUE(drawn[5]);
+		EXPECT_FALSE(drawn[4]);
+		EXPECT_LT(budget, 0.f) << "paid back over the next frames";
+	}
+
+	// No rate: every cascade every frame.
+	TEST(CascadedShadowPass, NoRateDrawsEveryFrame) {
+		const auto draws = drawsOver(100, 6, 4, 0.f, 1.f / 60.f);
+		for (const int count : draws) {
+			EXPECT_EQ(count, 100);
+		}
+	}
+}

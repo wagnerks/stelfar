@@ -249,8 +249,10 @@ float sfeReliefShade(vec3 P, vec3 L) {
     vec2 size = vec2(textureSize(sceneDepth, 0));
     vec3 px = sfeScenePosition(sceneDepth, TexCoords + vec2(1.0 / size.x, 0.0), matrices.invProjection, matrices.invView) - P;
     vec3 py = sfeScenePosition(sceneDepth, TexCoords + vec2(0.0, 1.0 / size.y), matrices.invProjection, matrices.invView) - P;
+    // No face where the two neighbours lie along one line with this point, told by the share of their lengths the cross
+    // keeps: a fixed bound took every face within a metre or so of the eye, where a pixel spans a millimetre, for none.
     vec3 G = cross(px, py);
-    if (dot(G, G) < 1e-12) {
+    if (dot(G, G) <= 1e-6 * dot(px, px) * dot(py, py)) {
         return 0.0;
     }
     G = normalize(G);
