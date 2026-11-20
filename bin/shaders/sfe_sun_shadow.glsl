@@ -175,6 +175,13 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     float uvTexel = max(cascadedShadow.data[layer].cascade.x, 1.0 / 4096.0);
     float depthRange = max(cascadedShadow.data[layer].cascadeExtra.x, 1e-4);
     vec3 sunward = -normalize(cascadedShadow.direction_intensity.xyz);
+    // A card is lit on whichever of its sides the sun is on, and its one normal may face either way (a leaf seen from
+    // behind; a crown whose cards face every way). Looked up off the side away from the sun, the lookup went in past
+    // the card's own place in the map and the card shadowed itself: half the leaves of such a crown, the crown dark in
+    // full sun and lit by the sky alone, flat. So a card is looked up off its sunward side.
+    if (card && dot(Normal, sunward) < 0.0) {
+        Normal = -Normal;
+    }
     float facing = -dot(Normal, sunward);
     float turned = sqrt(max(1.0 - facing * facing, 0.0));
     float least = max(float(SFE_SUN_SHADOW_LEAST_TEXELS) * worldTexel, scatter * cascadedShadow.data[layer].cascadeExtra.w);
