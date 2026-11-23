@@ -240,7 +240,13 @@ float upsampledAO(vec2 uv) {
 // few steps towards the sun over the surface the depth gives (its plane without the normal maps), its height summed from the
 // slopes its drawn normals have against that plane, and how far any of it stands over the ray from here. A step that lands on
 // another surface (the depth far from where the walk is) ends it; too short a walk on the screen is not made.
-const int kSfeReliefSteps = 8;
+// A step no longer on the screen than kSfeReliefStepPixels, and the walk shortened where kSfeReliefMostSteps of them do not
+// reach as far: the slope is read at one pixel and stands for the step's whole stride, so a stone's rim a pixel or two wide
+// read by steps 1.5 cm apart stood up as a wall 1.5 cm high, and every step that met a rim threw a sliver of shade of its
+// own -- a comb behind each stone, its teeth a stride apart.
+const int kSfeReliefSteps = 8;           // the fewest
+const int kSfeReliefMostSteps = 32;
+const float kSfeReliefStepPixels = 2.0;
 const float kSfeReliefReach = 0.12;      // metres towards the sun at most
 const float kSfeReliefSoft = 0.0025;      // metres over the ray at which the shade is whole
 const float kSfeReliefLeastPixels = 4.0; // the walk's length on the screen under which it is not made
@@ -274,10 +280,12 @@ float sfeReliefShade(vec3 P, vec3 L) {
     if (shown <= 0.0) {
         return 0.0;
     }
-    float stride = kSfeReliefReach / float(kSfeReliefSteps);
+    int steps = int(clamp(ceil(pixels / kSfeReliefStepPixels), float(kSfeReliefSteps), float(kSfeReliefMostSteps)));
+    float reach = kSfeReliefReach * min(1.0, float(steps) * kSfeReliefStepPixels / pixels);
+    float stride = reach / float(steps);
     float height = 0.0;
     float most = -1.0;
-    for (int s = 1; s <= kSfeReliefSteps; ++s) {
+    for (int s = 1; s <= steps; ++s) {
         vec3 Q = P + T * (stride * float(s));
         vec4 c = matrices.PV * vec4(Q, 1.0);
         vec2 uv = c.xy / c.w * 0.5 + 0.5;

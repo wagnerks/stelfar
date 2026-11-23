@@ -8,6 +8,7 @@
 // and foam where it is shallow enough to touch the shore.
 layout(location = 0) in vec3 vWorld;
 layout(location = 1) in vec2 vFlow; // where the surface runs (WaterSurface), metres a second
+layout(location = 2) in float vFetch; // metres of open water the wind runs over to here (WaterSurface::Vertex)
 layout(location = 0) out vec4 FragColor;
 
 layout(SFE_SET(0, 15), std140) uniform WaterBlock {
@@ -198,6 +199,15 @@ void main() {
         vec2 fine = mix(rippleAt(vWorld.xz - vFlow * phaseA * kFlowCycle, drift),
                         rippleAt(vWorld.xz - vFlow * phaseB * kFlowCycle + vec2(5.3, 2.9), drift), abs(2.0 * phaseA - 1.0));
         slope += fine * spread * 0.8;
+        // Water running fast over a shallow bed (a river's riffle) breaks over what lies under it into a jumble of small
+        // steep waves, whatever the wind: ripples of its own, smaller than the wind's, the stronger the faster it runs and
+        // the shallower it is, carried along it as the rest.
+        float broken = smoothstep(0.45, 1.1, length(vFlow)) * (1.0 - smoothstep(0.4, 1.4, depthBelow));
+        if (broken > 0.0) {
+            vec2 chop = mix(rippleAt(vWorld.xz * 2.3 - vFlow * phaseA * kFlowCycle * 2.3, vec2(0.0)),
+                            rippleAt(vWorld.xz * 2.3 - vFlow * phaseB * kFlowCycle * 2.3 + vec2(3.1, 7.7), vec2(0.0)), abs(2.0 * phaseA - 1.0));
+            slope += chop * 0.3 * broken;
+        }
         slope += sfeUserWaterSlope(vWorld.xz, seconds);
         // What is drawn is no longer only guessed at: the rest still spreads the glitter and the reflections.
         spread *= 0.55;
@@ -300,10 +310,12 @@ void main() {
 
     // Surf where the waves run up the shore: a strip of froth at the water's edge and lines of foam rolling in onto
     // it, reaching further out the harder the wind blows, and furthest onto the shore it blows at. Its colour is
-    // the place's.
+    // the place's. Only as far as the water is wide enough for the wind to raise waves that break (`surf` of its
+    // fetch): a pond's or a creek's shallows lie clear.
     float onshore = dot(toShore, toShore) > 0.5 ? max(dot(normalize(water.wind.xz + vec2(1e-4)), toShore), 0.0) : 0.0;
     float reach = 0.2 + (0.4 + 0.8 * onshore) * water.wind.y;
-    if (depthBelow < reach) {
+    float surf = smoothstep(water.surf.x, water.surf.y, vFetch);
+    if (depthBelow < reach && surf > 0.0) {
         // Cut hard, as foam lies on water in threads and holes rather than a haze: that, not its brightness, is what
         // tells it from the sky the shallows mirror.
         float froth = sfeFbm(drifted * 2.5, 3);
@@ -318,7 +330,30 @@ void main() {
         float foam = max(edge * mix(1.0, lace, 0.5), band);
         // A heap of bubbles takes the light in from any side, so a low sun lights it more than a flat film.
         vec3 foamLight = (sunHere * (0.5 + 0.5 * max(toSun.y, 0.0)) + skyLight) / PI;
-        color = mix(color, place.foamColour * foamLight, foam * 0.95);
+        color = mix(color, place.foamColour * foamLight, foam * 0.95 * surf);
+    }
+    // Where it breaks over a riffle, flecks of foam on it carried off down it: two copies each carried along for a few
+    // seconds and brought back while the other shows, as the ripples are (carried for good, `drifted`, the foam was torn
+    // into streaks wherever the flow differs from place to place).
+    {
+        float broken = smoothstep(0.45, 1.1, length(vFlow)) * (1.0 - smoothstep(0.4, 1.4, depthBelow));
+        if (broken > 0.0) {
+            const float kFoamCycle = 4.0;
+            float phaseA = fract(seconds / kFoamCycle);
+            float phaseB = fract(seconds / kFoamCycle + 0.5);
+            // Thin threads of it (where a noise crosses its middle) and small flecks, in patches.
+            vec2 atA = vWorld.xz - vFlow * phaseA * kFoamCycle;
+            vec2 atB = vWorld.xz - vFlow * phaseB * kFoamCycle + vec2(7.3, 2.1);
+            float threadA = 1.0 - smoothstep(0.012, 0.04, abs(sfeFbm(atA * 2.2, 3) - 0.5));
+            float threadB = 1.0 - smoothstep(0.012, 0.04, abs(sfeFbm(atB * 2.2, 3) - 0.5));
+            float fleckA = smoothstep(0.74, 0.78, sfeFbm(atA * 6.0, 2));
+            float fleckB = smoothstep(0.74, 0.78, sfeFbm(atB * 6.0, 2));
+            float shown = abs(2.0 * phaseA - 1.0);
+            float foam = mix(max(threadA * 0.8, fleckA), max(threadB * 0.8, fleckB), shown);
+            foam *= smoothstep(0.35, 0.6, sfeFbm(vWorld.xz * 0.35 + 11.0, 2)) * broken;
+            vec3 foamLight = (sunHere * (0.5 + 0.5 * max(toSun.y, 0.0)) + skyLight) / PI;
+            color = mix(color, place.foamColour * foamLight, foam * 0.65);
+        }
     }
 
     // The water line itself: fade into the wet ground over the last few centimetres instead of a hard edge.

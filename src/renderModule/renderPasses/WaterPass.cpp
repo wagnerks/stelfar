@@ -11,6 +11,7 @@
 #include "componentsModule/WaterComponent.h"
 #include "renderModule/WaterSurface.h"
 #include "core/ECSHandler.h"
+#include "core/Params.h"
 #include "assetsModule/TextureHandler.h"
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
@@ -30,7 +31,23 @@ namespace {
 		float look[4]{};    // x clarity, yz 1 / render size, w 1 when the water looks for reflections on screen
 		SFE::Math::Vec4 current{}; // xy the surface current (WaterComponent::current) on world x/z, metres a second; z the
 		                           // sky's share left in the sun's shade (GraphicsSettings::shadowAmbient)
+		float surf[4]{};           // x the fetch (WaterSurface::Vertex) under which the waves raise no surf, y over which
+		                           // they raise all of it, metres
 	};
+
+	// How wide a water the waves need to break on its shore in surf, by the fetch the wind runs over: on a pond a few metres
+	// across they are ripples and its shallows lie clear; the surf was drawn by the depth alone, and a pond's shelf a few
+	// centimetres under the water was white all over.
+	float& surfFrom() {
+		static float& metres = SFE::Params::value("Water", "surf from", 30.f, { .help = "Metres of open water the wind "
+			"runs over (the fetch) under which its waves raise no surf on the shore.", .min = 0.f, .max = 300.f });
+		return metres;
+	}
+	float& surfFull() {
+		static float& metres = SFE::Params::value("Water", "surf full", 80.f, { .help = "Metres of fetch over which the "
+			"waves raise all the surf the wind gives.", .min = 0.f, .max = 600.f });
+		return metres;
+	}
 
 	// The water the water's passes draw, given to `use`: the scene's first water surface with a place, in a scene with a
 	// sky. False with no sky or no water. What makes the passes (waterUnderSky) and what they draw (waterParams).
@@ -75,6 +92,8 @@ namespace {
 				params.current = { current.x, current.y, 0.f, 0.f };
 			}
 			params.current.z = renderData.graphics.shadowAmbient;
+			params.surf[0] = surfFrom();
+			params.surf[1] = (std::max)(surfFull(), surfFrom() + 1.f);
 		});
 	}
 
@@ -136,6 +155,7 @@ void WaterPass::init(SystemsModule::RenderData& renderDataHandle) {
 	desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(WaterSurface::Vertex)), VertexInputRate::PerVertex);
 	desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float3, static_cast<uint32_t>(offsetof(WaterSurface::Vertex, x)), false);
 	desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(WaterSurface::Vertex, flowX)), false);
+	desc.layout.attributes.emplace_back(2, 0, VertexFormat::Float, static_cast<uint32_t>(offsetof(WaterSurface::Vertex, fetch)), false);
 	desc.topology = PrimitiveTopology::Triangles;
 	desc.cullMode = CullMode::None;
 	desc.depthStencilState.depthTest = true;
@@ -235,8 +255,10 @@ void WaterPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 				const float z0 = params.surface[2] - params.surface[3];
 				const float z1 = params.surface[2] + params.surface[3];
 				const float y = params.surface[1];
-				built = { { x0, y, z1, 0.f, 0.f }, { x0, y, z0, 0.f, 0.f }, { x1, y, z1, 0.f, 0.f },
-					{ x1, y, z0, 0.f, 0.f }, { x1, y, z1, 0.f, 0.f }, { x0, y, z0, 0.f, 0.f } };
+				// The square's fetch its own side.
+				const float fetch = 2.f * params.surface[3];
+				built = { { x0, y, z1, 0.f, 0.f, fetch }, { x0, y, z0, 0.f, 0.f, fetch }, { x1, y, z1, 0.f, 0.f, fetch },
+					{ x1, y, z0, 0.f, 0.f, fetch }, { x1, y, z1, 0.f, 0.f, fetch }, { x0, y, z0, 0.f, 0.f, fetch } };
 			}
 			const auto& triangles = square ? built : WaterSurface::triangles();
 			BufferDesc vertexDesc;
