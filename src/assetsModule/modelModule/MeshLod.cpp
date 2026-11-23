@@ -1,9 +1,11 @@
 #include "MeshLod.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 #include <meshoptimizer.h>
 
@@ -24,6 +26,11 @@ namespace SFE {
 		// reads as a grey smear on a model at middle distance.
 		constexpr size_t kAttributeCount = 5;
 		constexpr float kAttributeWeights[kAttributeCount] = { 0.5f, 0.5f, 0.25f, 0.25f, 0.25f };
+		// A skinned mesh's vertices carry, besides those, what moves them (skinnedAttributes): each bone on one of this many
+		// axes, as long as the part of the mesh it moves is wide over how long its edges are.
+		constexpr size_t kSkinWays = 12;
+		constexpr size_t kSkinnedCount = kAttributeCount + kSkinWays;
+		constexpr float kSkinnedWeights[kSkinnedCount] = { 0.5f, 0.5f, 0.25f, 0.25f, 0.25f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f };
 		// The steps a vertex's attributes are compared on when welding: a tenth of a millimetre, about a quarter of a
 		// degree of a unit vector, a ten-thousandth of a texture, a 256th of a weight or a colour.
 		constexpr float kWeldPosition = 1e-4f;
@@ -344,12 +351,164 @@ namespace SFE {
 		}
 	}
 
+	namespace {
+		// A skinned mesh's attributes for the simplifier, none for a rigid one: each vertex's texture place and normal, as a
+		// rigid one's, then what moves it. A vertex merged away goes where the bones of those left round it take it: where
+		// those are its own bones nothing changes, so vertices one bone moves merge as a rigid mesh's do; where they are
+		// other bones, it strays as far as those parts move apart, about as far as they are wide (a canvas's points, each a
+		// patch of its own, flat at rest, merged into one plane, its lining showing through when they rose). So each bone
+		// is an axis of kSkinWays, no two bones that meet at an edge on one (colourOf), as long as the part of the mesh it
+		// moves is wide over how long its edges are, and a vertex is its bones' axes by its weights. The simplifier counts an
+		// attribute's change of 1 along an edge as a move of that edge's length, so a merge across two bones costs about as
+		// much as their parts are wide; along a blend from one bone to the next only the blend's bend costs, as a texture's.
+		std::vector<float> skinnedAttributes(const Mesh<Vertex3D>& mesh) {
+			int most = -1;
+			for (const auto& v : mesh.vertices) {
+				for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
+					if (v.boneIDs[i] >= 0 && v.weights[i] > 0.f) {
+						most = (std::max)(most, v.boneIDs[i]);
+					}
+				}
+			}
+			if (most < 0) {
+				return {};
+			}
+			const auto moves = [](const Vertex3D& v, const int i) { return v.boneIDs[i] >= 0 && v.weights[i] > 0.f; };
+			const size_t bones = static_cast<size_t>(most) + 1;
+
+			// Each vertex a patch of the surface as wide as its edges are long: a bone that moves one vertex alone moves the
+			// surface round it, not a point of no width. And which bones meet at an edge.
+			std::vector<double> edges(mesh.vertices.size(), 0.0);
+			std::vector<int> ends(mesh.vertices.size(), 0);
+			std::vector<std::vector<int>> meets(bones);
+			for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+				for (size_t k = 0; k < 3; ++k) {
+					const auto& a = mesh.vertices[mesh.indices[t + k]];
+					const auto& b = mesh.vertices[mesh.indices[t + (k + 1) % 3]];
+					double square = 0.0;
+					for (int c = 0; c < 3; ++c) {
+						const double off = a.position[c] - b.position[c];
+						square += off * off;
+					}
+					const double length = std::sqrt(square);
+					edges[mesh.indices[t + k]] += length;
+					edges[mesh.indices[t + (k + 1) % 3]] += length;
+					++ends[mesh.indices[t + k]];
+					++ends[mesh.indices[t + (k + 1) % 3]];
+					for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
+						for (int j = 0; j < MAX_BONE_INFLUENCE; ++j) {
+							if (moves(a, i) && moves(b, j) && a.boneIDs[i] != b.boneIDs[j]) {
+								meets[static_cast<size_t>(a.boneIDs[i])].push_back(b.boneIDs[j]);
+								meets[static_cast<size_t>(b.boneIDs[j])].push_back(a.boneIDs[i]);
+							}
+						}
+					}
+				}
+			}
+
+			// How wide each bone's part is (the root of the mean square, by its weights, of its vertices' distances from
+			// their middle and of the patch each is) and how long its edges are (their patches' mean).
+			struct Part {
+				double weight = 0.0;
+				double at[3]{ 0.0, 0.0, 0.0 };
+				double spread = 0.0;
+				double patch = 0.0;
+			};
+			std::vector<Part> parts(bones);
+			for (const auto& v : mesh.vertices) {
+				for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
+					if (moves(v, i)) {
+						auto& part = parts[static_cast<size_t>(v.boneIDs[i])];
+						part.weight += v.weights[i];
+						for (int a = 0; a < 3; ++a) {
+							part.at[a] += static_cast<double>(v.weights[i]) * v.position[a];
+						}
+					}
+				}
+			}
+			for (auto& part : parts) {
+				for (auto& a : part.at) {
+					a = part.weight > 0.0 ? a / part.weight : 0.0;
+				}
+			}
+			for (size_t k = 0; k < mesh.vertices.size(); ++k) {
+				const auto& v = mesh.vertices[k];
+				const double patch = ends[k] > 0 ? edges[k] / ends[k] : 0.0;
+				for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
+					if (moves(v, i)) {
+						auto& part = parts[static_cast<size_t>(v.boneIDs[i])];
+						double square = patch * patch;
+						for (int a = 0; a < 3; ++a) {
+							const double off = v.position[a] - part.at[a];
+							square += off * off;
+						}
+						part.spread += static_cast<double>(v.weights[i]) * square;
+						part.patch += static_cast<double>(v.weights[i]) * patch;
+					}
+				}
+			}
+
+			// Each bone's axis: the first not taken by a bone it meets that has one already, or, all taken, the one the
+			// fewest of them have.
+			std::vector<int> colourOf(bones, -1);
+			for (size_t b = 0; b < bones; ++b) {
+				if (parts[b].weight <= 0.0) {
+					continue;
+				}
+				std::array<int, kSkinWays> taken{};
+				for (const int other : meets[b]) {
+					if (colourOf[static_cast<size_t>(other)] >= 0) {
+						++taken[static_cast<size_t>(colourOf[static_cast<size_t>(other)])];
+					}
+				}
+				const auto free = std::find(taken.begin(), taken.end(), 0);
+				colourOf[b] = static_cast<int>((free != taken.end() ? free : std::min_element(taken.begin(), taken.end())) - taken.begin());
+			}
+			std::vector<float> scale(bones, 0.f);
+			for (size_t b = 0; b < bones; ++b) {
+				const auto& part = parts[b];
+				if (part.weight > 0.0 && part.patch > 0.0) {
+					scale[b] = static_cast<float>(std::sqrt(part.spread / part.weight) / (part.patch / part.weight));
+				}
+			}
+
+			std::vector<float> attributes(mesh.vertices.size() * kSkinnedCount, 0.f);
+			for (size_t k = 0; k < mesh.vertices.size(); ++k) {
+				const auto& v = mesh.vertices[k];
+				float* out = &attributes[k * kSkinnedCount];
+				out[0] = v.texCoords[0];
+				out[1] = v.texCoords[1];
+				for (int a = 0; a < 3; ++a) {
+					out[2 + a] = v.normal[a];
+				}
+				float total = 0.f;
+				for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
+					if (moves(v, i)) {
+						total += v.weights[i];
+					}
+				}
+				for (int i = 0; i < MAX_BONE_INFLUENCE && total > 0.f; ++i) {
+					if (moves(v, i)) {
+						const auto b = static_cast<size_t>(v.boneIDs[i]);
+						out[kAttributeCount + static_cast<size_t>(colourOf[b])] += v.weights[i] / total * scale[b];
+					}
+				}
+			}
+			return attributes;
+		}
+	}
+
 	void buildMeshLods(Mesh<Vertex3D>& mesh, const MeshLodOptions& options) {
 		mesh.lodIndices.clear();
 		mesh.lodErrors.clear();
 		if (mesh.indices.size() < kMinIndices * 2 || mesh.vertices.empty()) {
 			return;
 		}
+		const auto skin = skinnedAttributes(mesh);
+		const float* attributes = skin.empty() ? &mesh.vertices[0].texCoords[0] : skin.data();
+		const size_t attributeStride = skin.empty() ? sizeof(Vertex3D) : kSkinnedCount * sizeof(float);
+		const float* attributeWeights = skin.empty() ? kAttributeWeights : kSkinnedWeights;
+		const size_t attributeCount = skin.empty() ? kAttributeCount : kSkinnedCount;
 
 		std::vector<unsigned int> source = mesh.indices;
 		// Each level is simplified from the one before, so its error from the full mesh is at most the sum of the steps'.
@@ -363,7 +522,7 @@ namespace SFE {
 			float error = 0.f;
 			const size_t count = meshopt_simplifyWithAttributes(simplified.data(), source.data(), source.size(),
 				&mesh.vertices[0].position[0], mesh.vertices.size(), sizeof(Vertex3D),
-				&mesh.vertices[0].texCoords[0], sizeof(Vertex3D), kAttributeWeights, kAttributeCount, nullptr,
+				attributes, attributeStride, attributeWeights, attributeCount, nullptr,
 				target, options.errorPerLevel * static_cast<float>(1u << level), options.lockBorder ? meshopt_SimplifyLockBorder : 0, &error);
 			// It stops early on a mesh it cannot collapse further without breaking the surface. Whatever it
 			// did reach is the last level: another one would be the same triangles under a different id. A mesh of

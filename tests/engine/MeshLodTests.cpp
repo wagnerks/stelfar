@@ -216,6 +216,59 @@ namespace SFE::MeshLodTests {
 		}
 	}
 
+	// A skinned sheet's levels merge none of its vertices that bones of their own move apart: a sheet 9 x 9 vertices a tenth
+	// apart, flat at rest, its middle 7 x 7 each on a bone of its own (a canvas's points), its rim on one bone. Flat, a rigid
+	// sheet's middle merges away for nothing, and so did this one's, a plane where its points rose and fell. Every level whose
+	// error is under the spacing (a share of its extent) keeps every middle vertex; the same sheet all on one bone still
+	// simplifies as a rigid one does.
+	TEST(MeshLod, ASkinnedSheetKeepsWhatBonesOfTheirOwnMoveApart) {
+		constexpr int kSide = 9;
+		constexpr float kStep = 0.1f;
+		const auto sheet = [](const bool ownBones) {
+			Builder b;
+			unsigned at[kSide][kSide];
+			for (int i = 0; i < kSide; ++i) {
+				for (int j = 0; j < kSide; ++j) {
+					at[i][j] = b.add(static_cast<float>(i) * kStep, 0.f, static_cast<float>(j) * kStep);
+					auto& v = b.mesh.vertices[at[i][j]];
+					const bool rim = i == 0 || j == 0 || i == kSide - 1 || j == kSide - 1;
+					v.normal = Math::Vec3{ 0.f, 1.f, 0.f };
+					v.boneIDs[0] = ownBones && !rim ? 1 + i * kSide + j : 0;
+					v.weights[0] = 1.f;
+				}
+			}
+			for (int i = 0; i + 1 < kSide; ++i) {
+				for (int j = 0; j + 1 < kSide; ++j) {
+					b.quad(at[i][j], at[i][j + 1], at[i + 1][j + 1], at[i + 1][j]);
+				}
+			}
+			weldMesh(b.mesh);
+			buildMeshLods(b.mesh);
+			return b.mesh;
+		};
+		const auto rigid = sheet(false);
+		ASSERT_FALSE(rigid.lodIndices.empty()) << "a flat sheet on one bone simplifies";
+		EXPECT_LT(rigid.lodErrors[0], 1e-3f);
+		EXPECT_LE(rigid.lodIndices[0].size(), rigid.indices.size() / 2);
+
+		const auto cloth = sheet(true);
+		const float spacing = kStep / (kStep * static_cast<float>(kSide - 1));
+		for (size_t k = 0; k < cloth.lodIndices.size(); ++k) {
+			if (cloth.lodErrors[k] >= spacing) {
+				continue;
+			}
+			std::vector<char> used(cloth.vertices.size(), 0);
+			for (const auto index : cloth.lodIndices[k]) {
+				used[index] = 1;
+			}
+			for (size_t v = 0; v < cloth.vertices.size(); ++v) {
+				if (cloth.vertices[v].boneIDs[0] > 0) {
+					EXPECT_TRUE(used[v]) << "a middle vertex merged away at level " << k << " with error " << cloth.lodErrors[k];
+				}
+			}
+		}
+	}
+
 	// A ground chunk reaching into the square the ground is drawn dense over (TerrainPatch) is drawn at its full detail
 	// whatever its levels lose: the dense ground hides the mesh by putting the mesh's own vertices inside the square under
 	// it. Flat ground lost nothing to its coarsest level and was drawn so under the camera, its large triangles half under

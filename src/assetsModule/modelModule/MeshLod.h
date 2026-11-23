@@ -20,8 +20,9 @@ namespace SFE {
 	};
 
 	// Fills mesh.lodIndices with coarser index sets over the mesh's own vertices. Index only: a vertex is
-	// either kept with everything it carries -- bone weights included -- or no longer referenced, so a
-	// skinned mesh simplifies without touching the skinning. Weld first.
+	// either kept with everything it carries -- bone weights included -- or no longer referenced. A vertex
+	// merged away goes where the bones of those left round it take it, so a skinned mesh's error counts what
+	// moves its vertices too: merging across bones costs about as much as their parts are wide. Weld first.
 	void buildMeshLods(Mesh<Vertex3D>& mesh, const MeshLodOptions& options = {});
 
 	// Sets mesh.oneSided: whether its back side is never seen. A closed surface facing out is not, in any pose. Nor is
