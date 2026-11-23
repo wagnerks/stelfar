@@ -52,6 +52,69 @@ vec3 sfeWindSwayTree(vec3 worldPos, vec3 root, vec4 wind, float boughs) {
     return vec3(push.x, bob - lift, push.y) + flutter;
 }
 
+#ifdef SFE_WIND_LIMBS
+// A plant whose limbs its model names (renderModule/Limbs.h): a shader that defines SFE_WIND_LIMBS before this reads
+// them, its pipeline binding them at 38 of set 0 and the vertex's colour (Vertex3D::color) at location 8.
+#include "sfe_limbs.glsl"
+
+// Every model's limbs back to back, four vec4 each: its pivot and its holder's place here (0 for none); its axis, pivot
+// to tip, and its lean at kSfeLimbWindRef; its beat, a sprig's flutter, its phase and its flutter's beat; x the power
+// its sag goes as along it (sfeLimbShare), the rest spare. The first holds
+// what they are all moved by (Params group Wind): x their lean, y their pace, z the leaves' flutter, w their swing; then
+// the metres a second of a full wind.
+struct SfeLimb {
+    vec4 pivot;
+    vec4 axis;
+    vec4 beat;
+    vec4 shape;
+};
+layout(SFE_SET(0, 38), std430) readonly buffer SfeLimbs {
+    SfeLimb sfeLimbs[];
+};
+
+// Limbs walked from a vertex's own to the ground at the most (the tree converter's LIMB_DEPTH).
+const int kSfeLimbDepth = 8;
+
+// Whether a vertex hangs on a limb: Limbs::attach puts its limb's place here in its colour's red and 2 in its alpha, out
+// of any colour's reach.
+bool sfeOnLimb(vec4 colour) {
+    return colour.a > 1.5 && colour.r >= 1.0;
+}
+
+// `p`, a point of the model (its own axes and metres, at rest), and its normal `n`, as the wind turns them about the
+// vertex's limb and then each of its holders down to the ground: a leaf flutters on its own, swings with its twig, the
+// twig with its branch and all of it with the trunk. `model` the entity's transform (a copy smaller than the model
+// swings as much and faster, by its length), `wind` the shared block's (see below); the gust is the one at its root.
+void sfeWindLimbs(inout vec3 p, inout vec3 n, vec4 colour, mat4 model, vec4 wind) {
+    SfeLimb numbers = sfeLimbs[0];
+    float speed = wind.y * numbers.axis.x / kSfeLimbWindRef;
+    vec3 blowing = transpose(mat3(model)) * vec3(wind.x, 0.0, wind.z);
+    float scale = length(blowing);
+    if (speed <= 0.0 || scale < 1e-6) {
+        return;
+    }
+    vec3 along = blowing / scale;
+    vec3 across = normalize(vec3(along.z, 0.0, -along.x) + vec3(1e-6, 0.0, 0.0));
+    float gust = sfeWindGust(model[3].xz, wind);
+    vec3 rest = p;
+    uint at = uint(colour.r + 0.5);
+    for (int depth = 0; depth < kSfeLimbDepth && at > 0u && at < uint(sfeLimbs.length()); ++depth) {
+        SfeLimb limb = sfeLimbs[at];
+        vec3 pivot = limb.pivot.xyz;
+        vec3 axis = limb.axis.xyz;
+        float reach = max(dot(axis, axis), 1e-8);
+        float share = sfeLimbShare(dot(rest - pivot, axis) / reach, limb.shape.x);
+        vec3 angles = sfeLimbAngles(limb.axis.w * numbers.pivot.x, limb.beat.x * numbers.pivot.y / scale,
+            limb.beat.y * numbers.pivot.z, limb.beat.w * numbers.pivot.y, limb.beat.z, speed, gust, numbers.pivot.w, wind.w,
+            limb.shape.x);
+        vec3 dir = axis * inversesqrt(reach);
+        p = pivot + sfeLimbTurn(p - pivot, dir, along, across, angles, share);
+        n = sfeLimbTurn(n, dir, along, across, angles, share);
+        at = uint(max(limb.pivot.w, 0.0) + 0.5);
+    }
+}
+#endif
+
 #ifndef SFE_WIND_TREES_ONLY
 // `root` is where the swaying thing stands (its entity's origin), `material` its entry in the material table.
 vec3 sfeWindSway(vec3 worldPos, vec3 root, uint material, vec4 wind) {

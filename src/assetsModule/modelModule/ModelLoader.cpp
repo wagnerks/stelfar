@@ -20,6 +20,7 @@
 #include "core/FileSystem.h"
 #include "core/LoadTrace.h"
 #include "multithreading/ThreadPool.h"
+#include "renderModule/Limbs.h"
 #include "mathModule/VectorOperations.h"
 
 #include <algorithm>
@@ -666,6 +667,15 @@ AssetsModule::Model* ModelLoader::reload(const std::string& path) {
 }
 
 AssetsModule::Model* ModelLoader::publish(const std::string& path, Loaded&& loaded) {
+	// A plant's limbs, if its model names them (beside it), before its vertices go to the device: each vertex pointed at
+	// its limb's place in the store they are all kept in. After the cache, which keeps each model's own numbering.
+	if (loaded.ok) {
+		std::vector<std::vector<SFE::Vertex3D>*> vertices;
+		for (auto* part : partsOf(loaded.meshes)) {
+			vertices.push_back(&part->mesh.vertices);
+		}
+		SFE::Render::Limbs::instance().attach(path, vertices);
+	}
 	// Its textures held before anyone can see it, and outside the lock (hold may wait for the device thread): one let
 	// go of since it was read (releaseModel) is read back first.
 	auto textures = loaded.ok && !tDistantTexels ? hold(partsOf(loaded.meshes)) : std::vector<Texture*>{};
@@ -1203,6 +1213,11 @@ void ModelLoader::readVerticesData(std::vector<SFE::Vertex3D>& vertices, unsigne
 		}
 		else {
 			vertex.texCoords1 = vertex.texCoords;
+		}
+		// Its colour, what a plant's model names its vertices' limbs by (renderModule/Limbs.h).
+		if (assimpMesh->mColors[0]) {
+			const auto& colour = assimpMesh->mColors[0][i];
+			vertex.color = { colour.r, colour.g, colour.b, colour.a };
 		}
 
 		if (assimpMesh->mNormals) {

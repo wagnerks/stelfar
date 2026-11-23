@@ -124,6 +124,15 @@ is described in its header.
   the surface works those out (`sfe_decals.glsl`). A model's are in the file beside it, `<model>.decals.json`, in its rest
   position, so they ride on the parts they lie on; the world's, for a ground shader to read with `sfeDecals(kSfeWorldDecals, ...)`,
   in the file beside the scene or through the `decal` bridge command. They take bindings 61-63 of the user frame set.
+- **Limbs** (`renderModule/Limbs.h`): what of a plant sways in the wind about where it hangs -- a trunk, its branches,
+  their twigs, each sprig of leaves -- each with its pivot, its axis, its holder, how far the wind of `kSfeLimbWindRef`
+  pushes it, its own beat, a sprig's flutter about its stalk, and where along it it bends (its sag as u^bend). A
+  model's are in the file beside it,
+  `<model>.limbs`, each vertex naming its limb in its colour (glTF `COLOR_0`, two base-256 digits); the store is binding
+  38 of set 0. A vertex shader that defines `SFE_WIND_LIMBS` before `sfe_wind.glsl` turns a vertex about its limb and
+  each holder down to the ground (`sfeWindLimbs`, by the rule in `sfe_limbs.glsl`, which `renderModule/LimbRule.h`
+  compiles as C++ for the tests): a leaf flutters on its own, swings with its twig, the twig with its branch. Params
+  group Wind: `limbs lean`, `limbs pace`, `leaves flutter`, `limbs swing`, `full wind`.
 - **Ground patch** (`renderModule/TerrainPatch.h`): the ground drawn dense near the camera, its heights given by a
   producer, the depth it is pressed in by `sfeUserGroundOffset`.
 - **Material data** (`componentsModule/MaterialComponent.h`, `assetsModule/modelModule/Material.h`): two user `vec4` a

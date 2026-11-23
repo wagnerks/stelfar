@@ -12,6 +12,7 @@
 #include "core/Clocks.h"
 #include "core/Engine.h"
 #include "core/Params.h"
+#include "renderModule/Limbs.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -271,6 +272,8 @@ void CascadedShadowPass::initRender() {
 	bufferLayoutDesc.bindings.emplace_back(7, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment);
 	// The wind, for casters that sway in it.
 	bufferLayoutDesc.bindings.emplace_back(5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Vertex);
+	// cascadeShadowMap_csm.vs reads a plant's limbs (Limbs).
+	bufferLayoutDesc.bindings.emplace_back(38, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex);
 	mBufferLayout = rhi->createDescriptorSetLayout(bufferLayoutDesc);
 
 	Render::DescriptorSetLayoutDesc textureLayoutDesc;
@@ -308,6 +311,7 @@ void CascadedShadowPass::initRender() {
 	vaoDesc.attributes.push_back({ 5,0, Render::VertexFormat::Int4, static_cast<std::uint32_t>(offsetof(Vertex3D, boneIDs)), false });
 	vaoDesc.attributes.push_back({ 6,0, Render::VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, weights)), false });
 	vaoDesc.attributes.push_back({ 7,0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords1)), true });
+	vaoDesc.attributes.push_back({ 8, 0, Render::VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, color)), false }); // a plant's vertex's limb (Limbs)
 
 	pipelineDesc.layout = vaoDesc;
 
@@ -549,6 +553,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 					{ .set = cascade.set, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
 				});
 			}
+			Limbs::instance().bind(*rhi, cascade.set);
 		}
 
 		RenderPassBeginInfo begin;

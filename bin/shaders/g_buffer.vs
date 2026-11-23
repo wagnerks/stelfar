@@ -3,6 +3,7 @@
 #include "sfe_skin.glsl"
 #include "sfe_scene.glsl"
 #include "sfe_material_table.glsl"
+#define SFE_WIND_LIMBS
 #include "sfe_wind.glsl"
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
@@ -12,6 +13,8 @@ layout(location = 4) in vec3 aBiTangents;
 layout(location = 5) in ivec4 aBoneIds;
 layout(location = 6) in vec4 aWeights;
 layout(location = 7) in vec2 aTexCoords1;
+// The limb a plant's vertex hangs on, where its model names its limbs (sfeOnLimb, Limbs::attach).
+layout(location = 8) in vec4 aColor;
 
 // invariant and `precise` on the skinning chain: otherwise the OpenGL driver and the SPIR-V path may
 // fuse multiply-adds differently, and the same skinned vertex lands a few ULPs apart per backend,
@@ -97,14 +100,24 @@ void main() {
     vWords = worded ? sfeEntityWords[2u * index] : uvec4(0u);
     vWordsMore = worded ? sfeEntityWords[2u * index + 1u] : uvec4(0u);
     vPiece = sfePieceKey(uint(SFE_MESH_VERTEX_ID), model[index][3].xyz);
-    worldPos.xyz += sfeWindSway(worldPos.xyz, model[index][3].xyz, instance.material, matrices.wind);
+    // A plant whose model names its limbs sways limb by limb in its own axes, its normal turned with it (a sprig turning
+    // in the wind catches the light and loses it); anything else by its material's sway.
+    bool limbed = sfeOnLimb(aColor);
+    vec3 normal = aNormal;
+    if (limbed) {
+        vec3 swayed = newPos.xyz;
+        sfeWindLimbs(swayed, normal, aColor, model[index], matrices.wind);
+        worldPos = model[index] * vec4(swayed, 1.0);
+    } else {
+        worldPos.xyz += sfeWindSway(worldPos.xyz, model[index][3].xyz, instance.material, matrices.wind);
+    }
     worldPos.xyz = sfeGroundUnderPatch(worldPos.xyz, instance.material);
 
     FragPos = worldPos.xyz;
     TexCoords = aTexCoords;
     TexCoords1 = aTexCoords1;
 
-    vec3 N = normalize(normalMatrix * aNormal);
+    vec3 N = normalize(normalMatrix * normal);
     vec3 T = normalMatrix * aTangents;
     vec3 Bsrc = normalMatrix * aBiTangents;
     T = T - N * dot(N, T);
@@ -127,7 +140,14 @@ void main() {
     prevPos /= prevPos.w;
     vClip = matrices.PVNoJitter * worldPos;
     vec4 prevWorld = prevModel[index] * prevPos;
-    prevWorld.xyz += sfeWindSway(prevWorld.xyz, prevModel[index][3].xyz, instance.material, matrices.windBefore);
+    if (limbed) {
+        vec3 was = prevPos.xyz;
+        vec3 wasNormal = aNormal;
+        sfeWindLimbs(was, wasNormal, aColor, prevModel[index], matrices.windBefore);
+        prevWorld = prevModel[index] * vec4(was, 1.0);
+    } else {
+        prevWorld.xyz += sfeWindSway(prevWorld.xyz, prevModel[index][3].xyz, instance.material, matrices.windBefore);
+    }
     prevWorld.xyz = sfeGroundUnderPatch(prevWorld.xyz, instance.material);
     vPrevClip = matrices.prevPVNoJitter * prevWorld;
 

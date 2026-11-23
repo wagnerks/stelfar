@@ -15,6 +15,7 @@
 #include "core/Params.h"
 #include "debugModule/Benchmark.h"
 #include "renderModule/FrameBlackboard.h"
+#include "renderModule/Limbs.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -142,6 +143,8 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	bufferLayoutDesc.bindings.emplace_back(3, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	bufferLayoutDesc.bindings.emplace_back(7, DescriptorType::StorageBuffer, ShaderStage::Vertex | ShaderStage::Fragment);
 	bufferLayoutDesc.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Vertex);
+	// cascadeShadowMap_csm.vs reads a plant's limbs (Limbs).
+	bufferLayoutDesc.bindings.emplace_back(38, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	mBufferLayout = own(rhi->createDescriptorSetLayout(bufferLayoutDesc));
 	DescriptorSetLayoutDesc textureLayoutDesc;
 	textureLayoutDesc.bindings.emplace_back(4, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
@@ -171,6 +174,7 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layout.attributes.push_back({ 5, 0, VertexFormat::Int4, static_cast<std::uint32_t>(offsetof(Vertex3D, boneIDs)), false });
 	layout.attributes.push_back({ 6, 0, VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, weights)), false });
 	layout.attributes.push_back({ 7, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords1)), true });
+	layout.attributes.push_back({ 8, 0, VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, color)), false }); // a plant's vertex's limb (Limbs)
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs"));
 	mOpaque = own(rhi->createGraphicsPipeline(pipelineDesc));
 	// The leaves cut out, never drawn solid: a crown's sky comes through its gaps.
@@ -277,6 +281,7 @@ void SkyCoverPass::drawMap(SystemsModule::RenderData& renderDataHandle, const Co
 				{ .set = mSet, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
 			});
 		}
+		Limbs::instance().bind(*rhi, mSet);
 	}
 
 	RenderPassBeginInfo begin;
