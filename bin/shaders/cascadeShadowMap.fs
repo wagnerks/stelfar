@@ -22,11 +22,17 @@ float ign(vec2 p) {
 void main() {
     SfeMaterial material = sfeMaterials[vMaterial];
     float cutoff = abs(material.shadowCutoff);
-    // Read only for what is cut out; the second set of coordinates read again only where it is not the first's copy.
+    // Read only for what is cut out; on the second set of coordinates too only where the g-buffer reads its cut-out there
+    // (sfe_gbuffer_masked.glsl: the colour on the first set, its normal or specular on the second). (Read there wherever
+    // the two sets differed, a leaf card whose second set is a point on its occlusion strip cast a shadow by whatever of
+    // its sheet lay at that one point: most of a tree's leaves none.)
     if (cutoff > 0.0) {
         vec4 t = textureLod(texture_diffuse1, TexCoords, 0.0);
         float a = material.shadowCutoff < 0.0 ? max(t.r, t.g) : t.a;
-        a = min(a, TexCoords1 == TexCoords ? t.a : textureLod(texture_diffuse1, TexCoords1, 0.0).a);
+        uint uvBits = uint(material.uvSel + 0.5);
+        if ((uvBits & 1u) == 0u && (uvBits & 6u) != 0u) {
+            a = min(a, textureLod(texture_diffuse1, TexCoords1, 0.0).a);
+        }
         // A texel of a dissolving piece that does not stay (sfe_user_dissolve.glsl) casts no shadow either.
         if (a < cutoff || (vPiece < material.dissolve && !sfeUserDissolveKeeps(pow(t.rgb, vec3(2.2)) * material.tint))) {
             discard;
