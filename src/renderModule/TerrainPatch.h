@@ -14,16 +14,21 @@ namespace SFE::Render {
 		Math::Vec4 square{};     // xy its least world x and z, on mesh vertices; z its side, whole mesh cells (0: none);
 		                         // w its vertices' spacing, the mesh's divided by a whole number
 		float deepest = 0.f;     // metres the application lowers the ground at most: the mesh goes max(1, 2 deepest) under
+		TextureHandle shifts{};  // RGBA32F, a texel a mesh vertex: how far it is moved, x, y and z, and w 1 where the cell
+		                         // it is the first corner of is split across (AssetsModule::heightfieldShiftTexels of the
+		                         // mesh's HeightfieldComponent); none, not moved
 	};
 
 	// The producer, in a pass's prepare(), main thread: this frame's patch, kept until published again.
 	void publishTerrainPatch(const TerrainPatch& patch);
 	const TerrainPatch& terrainPatch();
-	// RenderSystem only: create (a nearest sampler and one R32F texel of 0) in its constructor; destroy in its destructor
-	// frees those two alone and resets the published patch to {} -- never the published heights, which are the
-	// producer's: a texture it keeps for as long as it publishes it; heights() the published heights with the nearest
-	// sampler, or the texel of 0.
+	// RenderSystem only: create (a nearest sampler, one R32F texel of 0 and one RGBA32F texel of 0s) in its constructor;
+	// destroy in its destructor frees those three alone and resets the published patch to {} -- never the published
+	// heights or shifts, which are the producer's: textures it keeps for as long as it publishes them; heights() the
+	// published heights with the nearest sampler, or the texel of 0.
 	void createTerrainPatch(RenderHardwareInterface& rhi);
 	void destroyTerrainPatch();
 	std::pair<TextureHandle, SamplerHandle> terrainPatchHeights();
+	// The published shifts with the nearest sampler, or a texel of none (RGBA32F 0s).
+	std::pair<TextureHandle, SamplerHandle> terrainPatchShifts();
 }

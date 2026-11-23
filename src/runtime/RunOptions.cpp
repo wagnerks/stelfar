@@ -37,6 +37,21 @@ namespace SFE {
 		return std::getenv(name);
 	}
 
+	std::optional<SessionNumber> RunOptions::numberOf(const std::string_view text) {
+		const size_t slash = text.find('/');
+		const size_t equals = text.rfind('=');
+		if (slash == std::string_view::npos || slash == 0 || equals == std::string_view::npos || equals <= slash + 1 || equals + 1 >= text.size()) {
+			return std::nullopt;
+		}
+		const std::string value(text.substr(equals + 1));
+		char* end = nullptr;
+		const double number = std::strtod(value.c_str(), &end);
+		if (!end || *end != '\0') {
+			return std::nullopt;
+		}
+		return SessionNumber{ std::string(text.substr(0, slash)), std::string(text.substr(slash + 1, equals - slash - 1)), number };
+	}
+
 	RunOptions RunOptions::parse(const int argc, char** argv, const Render::GraphicsBackend backend) {
 		RunOptions o;
 		o.maxFps = backend == Render::GraphicsBackend::None ? kNothingDrawnFps : EngineConfig{}.maxFps;
@@ -94,6 +109,12 @@ namespace SFE {
 			}
 			else if (arg == "--scene" && valued(i)) {
 				o.scene = argv[++i];
+			}
+			// Any number held for this run, as "group/name=value" (a group may hold no '/', a name no '='): a run's
+			// numbers set apart without touching the numbers file -- the same ground with a heightfield's creases and
+			// without, say. One that does not read so is left for the application.
+			else if (arg == "--number" && valued(i) && numberOf(argv[i + 1])) {
+				o.numbers.push_back(*numberOf(argv[++i]));
 			}
 			// What the lighting draws (0 the picture; the views the debugTerm command lists), held for this run the same way.
 			else if (arg == "--debug-term" && valued(i)) {

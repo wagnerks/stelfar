@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/EngineConfig.h"
@@ -51,7 +52,7 @@ namespace SFE {
 		int maxFps = EngineConfig{}.maxFps;   // kNothingDrawnFps when the backend draws nothing
 		CaptureSchedule capture;              // its frame at least 1 when a path is given
 		std::string passDumpDir;              // --capture-passes dir: each pass of the captured frame, with a capture only
-		std::vector<SessionNumber> numbers;   // --no-taa, --debug-term n: in the order given
+		std::vector<SessionNumber> numbers;   // --no-taa, --debug-term n, --number g/n=v: in the order given
 		std::string contentDir;               // --content-dir dir
 		std::string scene;                    // --scene path; empty: the application's own
 		Network::Settings network;            // --host [port], --connect address[:port], --net-lag/-jitter/-loss, --players
@@ -68,6 +69,8 @@ namespace SFE {
 		// Every argument read, nothing else: no global or environment. `backend` is the one the run has, which sets the
 		// frame limit.
 		static RunOptions parse(int argc, char** argv, Render::GraphicsBackend backend);
+		// A number held for the run read from "group/name=value" (--number); none if it does not read so.
+		static std::optional<SessionNumber> numberOf(std::string_view text);
 		// The backend chosen first (Render::configureGraphicsBackend: STELFORGE_BACKEND, then --backend), then parse with
 		// it. `ok` false when a backend's name is not one.
 		static RunOptions fromCommandLine(int argc, char** argv);

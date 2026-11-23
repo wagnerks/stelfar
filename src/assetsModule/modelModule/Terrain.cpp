@@ -1,6 +1,7 @@
 #include "Terrain.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <execution>
@@ -105,6 +106,34 @@ namespace AssetsModule {
 		const auto heightOf = [&](int i, int j) {
 			return heights[static_cast<size_t>(std::clamp(j, 0, n - 1)) * n + std::clamp(i, 0, n - 1)];
 		};
+		// Each vertex moved off its place by the field's shifts, if it has them (HeightfieldComponent::shifts), and each
+		// cell split as its diagonals say.
+		const bool shifted = field.shifts && field.shifts->size() >= 3 * static_cast<size_t>(n) * static_cast<size_t>(n);
+		const bool split = field.diagonals && field.diagonals->size() >= static_cast<size_t>(n - 1) * static_cast<size_t>(n - 1);
+		const auto shiftOf = [&](int i, int j) {
+			if (!shifted) {
+				return SFE::Math::Vec3{ 0.f, 0.f, 0.f };
+			}
+			const size_t at = 3 * (static_cast<size_t>(std::clamp(j, 0, n - 1)) * n + std::clamp(i, 0, n - 1));
+			return SFE::Math::Vec3{ (*field.shifts)[at], (*field.shifts)[at + 1], (*field.shifts)[at + 2] };
+		};
+		const auto placeOf = [&](int i, int j) {
+			const auto shift = shiftOf(i, j);
+			return SFE::Math::Vec3{ -half + static_cast<float>(std::clamp(i, 0, n - 1)) * step + shift.x, heightOf(i, j) + shift.y,
+				-half + static_cast<float>(std::clamp(j, 0, n - 1)) * step + shift.z };
+		};
+		// Whether the ground round a sample is moved off the grid: its normal then from where its neighbours are drawn.
+		const auto movedNear = [&](int i, int j) {
+			for (int b = -1; b <= 1; ++b) {
+				for (int a = -1; a <= 1; ++a) {
+					const auto shift = shiftOf(i + a, j + b);
+					if (shift.x != 0.f || shift.y != 0.f || shift.z != 0.f) {
+						return true;
+					}
+				}
+			}
+			return false;
+		};
 
 		// Square chunks of kTerrainChunkCells cells, each a mesh of its own with its own levels of detail: the scene
 		// culls them one by one and picks each one's level by its own distance. One mesh for the whole terrain was
@@ -127,13 +156,23 @@ namespace AssetsModule {
 						const float y = heightOf(i, j);
 						SFE::Vertex3D v{};
 						v.position = { x, y, z };
-						const float dx = vertexSlope(heightOf(i - 1, j), y, heightOf(i + 1, j), step);
-						const float dz = vertexSlope(heightOf(i, j - 1), y, heightOf(i, j + 1), step);
-						v.normal = SFE::Math::normalize(SFE::Math::Vec3{ -dx, 1.f, -dz });
-						v.tangent = SFE::Math::normalize(SFE::Math::Vec3{ 1.f, dx, 0.f });
+						if (shifted && movedNear(i, j)) {
+							// Moved, or beside one moved: square to where the vertices a sample either side are drawn.
+							v.position = placeOf(i, j);
+							const auto alongX = placeOf(i + 1, j) - placeOf(i - 1, j);
+							const auto alongZ = placeOf(i, j + 1) - placeOf(i, j - 1);
+							v.normal = SFE::Math::normalize(SFE::Math::cross(alongZ, alongX));
+							v.tangent = SFE::Math::normalize(alongX);
+						}
+						else {
+							const float dx = vertexSlope(heightOf(i - 1, j), y, heightOf(i + 1, j), step);
+							const float dz = vertexSlope(heightOf(i, j - 1), y, heightOf(i, j + 1), step);
+							v.normal = SFE::Math::normalize(SFE::Math::Vec3{ -dx, 1.f, -dz });
+							v.tangent = SFE::Math::normalize(SFE::Math::Vec3{ 1.f, dx, 0.f });
+						}
 						v.biTangent = SFE::Math::cross(v.normal, v.tangent);
-						v.texCoords = { x, z };
-						v.texCoords1 = { y, 0.f };
+						v.texCoords = { v.position.x, v.position.z };
+						v.texCoords1 = { v.position.y, 0.f };
 						chunk.vertices.push_back(v);
 					}
 				}
@@ -143,8 +182,10 @@ namespace AssetsModule {
 						const unsigned b = a + 1;
 						const unsigned c = a + static_cast<unsigned>(side);
 						const unsigned d = c + 1;
-						// Counter-clockwise seen from above.
-						for (const unsigned idx : { a, c, b, b, c, d }) {
+						// Counter-clockwise seen from above; across from a to d where the field says so.
+						const bool across = split && (*field.diagonals)[static_cast<size_t>(j0 + j) * (n - 1) + (i0 + i)] != 0;
+						const std::array<unsigned, 6> order = across ? std::array<unsigned, 6>{ a, c, d, a, d, b } : std::array<unsigned, 6>{ a, c, b, b, c, d };
+						for (const unsigned idx : order) {
 							chunk.indices.push_back(idx);
 						}
 					}
@@ -153,8 +194,8 @@ namespace AssetsModule {
 		}
 		// The vertices are all distinct, so there is nothing to weld. Every chunk's levels together take a while, so
 		// they come from the cache when they can.
-		// "2": the levels' errors kept with them.
-		const auto lodFile = SFE::BinaryCache::path("terrain_chunk_lods2", field.key ^ static_cast<uint64_t>(chunkCells));
+		// "2": the levels' errors kept with them. "3": vertices moved onto creases, cells split along them.
+		const auto lodFile = SFE::BinaryCache::path("terrain_chunk_lods3", field.key ^ static_cast<uint64_t>(chunkCells));
 		bool cached = false;
 		if (SFE::BinaryCache::Reader reader(lodFile); reader) {
 			for (auto& chunk : chunkMeshes) {
@@ -217,5 +258,31 @@ namespace AssetsModule {
 			tree.addChild(std::move(chunk));
 		}
 		return assets->createAsset<Model>(assetPath, std::move(tree), Armature{}, std::vector<Animation>{});
+	}
+
+	std::vector<float> heightfieldShiftTexels(const SFE::ComponentsModule::HeightfieldComponent& field) {
+		const int n = field.samples;
+		const size_t count = n < 2 ? 0 : static_cast<size_t>(n) * static_cast<size_t>(n);
+		const bool shifted = field.shifts && field.shifts->size() >= 3 * count;
+		const bool split = field.diagonals && field.diagonals->size() >= static_cast<size_t>(n - 1) * static_cast<size_t>(n - 1);
+		std::vector<float> texels;
+		if (count == 0 || (!shifted && !split)) {
+			return texels;
+		}
+		texels.assign(4 * count, 0.f);
+		for (int j = 0; j < n; ++j) {
+			for (int i = 0; i < n; ++i) {
+				const size_t at = static_cast<size_t>(j) * n + i;
+				if (shifted) {
+					texels[4 * at] = (*field.shifts)[3 * at];
+					texels[4 * at + 1] = (*field.shifts)[3 * at + 1];
+					texels[4 * at + 2] = (*field.shifts)[3 * at + 2];
+				}
+				if (split && i < n - 1 && j < n - 1 && (*field.diagonals)[static_cast<size_t>(j) * (n - 1) + i] != 0) {
+					texels[4 * at + 3] = 1.f;
+				}
+			}
+		}
+		return texels;
 	}
 }

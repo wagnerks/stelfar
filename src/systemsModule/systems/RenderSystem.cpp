@@ -319,6 +319,8 @@ namespace SFE::SystemsModule {
 				{ 7, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment },
 				// The heights under the ground drawn dense near the camera (TerrainPatch): its producer's, or a texel of 0.
 				{ 35, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Vertex },
+				// And how far each of its vertices is moved sideways: its producer's, or a texel of none.
+				{ 36, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Vertex },
 				// Each entity's words (EntityUser): eight an entity, an application's for its shaders.
 				{ 37, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
 			};
@@ -545,7 +547,7 @@ namespace SFE::SystemsModule {
 	void RenderSystem::updateTerrainPatch() {
 		auto* rhi = Engine::instance()->rhi();
 		// The ground drawn dense near the camera (TerrainPatch): how deep the mesh under it goes, its grid and its square in
-		// the camera block's last three lanes, its heights at binding 35.
+		// the camera block's last three lanes, its heights at binding 35, its shifts at 36.
 		const auto& patch = Render::terrainPatch();
 		const Math::Vec4 lanes[] = { { patch.deepest, 0.f, 0.f, 0.f }, patch.grid, patch.square };
 		static_assert(offsetof(RenderMatrices, patchGrid) == offsetof(RenderMatrices, patchDeepest) + sizeof(Math::Vec4)
@@ -554,11 +556,14 @@ namespace SFE::SystemsModule {
 		rhi->updateBuffer(cameraMatricesUBO, offsetof(RenderMatrices, patchDeepest), sizeof(lanes), lanes);
 		// Rewritten only when the producer publishes other heights.
 		const auto heights = Render::terrainPatchHeights();
-		const std::pair ids{ heights.first.id, heights.second.id };
+		const auto shifts = Render::terrainPatchShifts();
+		// Both read with the one nearest sampler, made with the render system: the two textures say what was written.
+		const std::pair ids{ heights.first.id, shifts.first.id };
 		const auto [written, fresh] = mFrameSetPatchHeights.try_emplace(frameSet.id, ids);
 		if (fresh || written->second != ids) {
 			written->second = ids;
-			rhi->updateDescriptorSets({ { .set = frameSet, .binding = 35, .images{ { heights.first, heights.second } } } });
+			rhi->updateDescriptorSets({ { .set = frameSet, .binding = 35, .images{ { heights.first, heights.second } } },
+				{ .set = frameSet, .binding = 36, .images{ { shifts.first, shifts.second } } } });
 		}
 	}
 

@@ -202,6 +202,17 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(options.numbers[2].value, 5.0);
 	}
 
+	// Any number held for the run by its group, its name and its value; one that does not read so is the application's.
+	TEST(RunOptions, AnyNumberByGroupAndName) {
+		CommandLine line{ "--number", "Heightfield/crease from=100", "--number", "Graphics/taa", "--number", "Relief/river cut=1.5x" };
+		const auto options = line.parse();
+		ASSERT_EQ(options.numbers.size(), 1u);
+		EXPECT_EQ(options.numbers[0].group, "Heightfield");
+		EXPECT_EQ(options.numbers[0].name, "crease from");
+		EXPECT_EQ(options.numbers[0].value, 100.0);
+		EXPECT_EQ(restOf(options), (std::vector<std::string>{ "--number", "Graphics/taa", "--number", "Relief/river cut=1.5x" }));
+	}
+
 	TEST(RunOptions, NothingDrawnRunsAt60) {
 		CommandLine line{};
 		EXPECT_EQ(line.parse(GraphicsBackend::None).maxFps, RunOptions::kNothingDrawnFps);

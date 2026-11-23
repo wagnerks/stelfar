@@ -20,8 +20,9 @@ namespace AssetsModule {
 	inline constexpr const char* kTerrainFS = "shaders/g_buffer_terrain.fs";
 
 	// The height of a heightfield's mesh at x/z in its local space -- `heights` as HeightfieldComponent holds them,
-	// `samples` a side over `size` metres -- on the very triangle drawn there, so whatever is stood on it neither floats
-	// nor sinks: each cell split along the diagonal from its +x corner to its +z one. Its gradient comes back through
+	// `samples` a side over `size` metres -- on the grid's triangle there, each cell split along the diagonal from its +x
+	// corner to its +z one: the very triangle drawn there but where the field's shifts and diagonals move it onto a
+	// crease (by under half a cell, the height between the grid's and the crease's). Its gradient comes back through
 	// `slopeX` and `slopeZ` when asked for. 0 for fewer than 2 samples or fewer heights than samples squared.
 	float heightfieldHeight(const std::vector<float>& heights, int samples, float size, float x, float z,
 		float* slopeX = nullptr, float* slopeZ = nullptr);
@@ -30,8 +31,15 @@ namespace AssetsModule {
 	// kTerrainChunkCells cells, each a mesh with `material` and its own bounds and levels of detail (kept on disk by
 	// the field's key: cache/terrain_chunk_lods2_<key ^ kTerrainChunkCells>), listed from the middle out, the one round
 	// the middle first, so the ground nearer the camera is drawn first. Its texCoords
-	// carry the local x/z in metres, texCoords1.x the height: what kTerrainFS shades from. Null if the field has fewer
-	// than 2 samples or fewer heights than samples squared.
+	// carry the local x/z in metres, texCoords1.x the height: what kTerrainFS shades from. A field with shifts has its
+	// vertices drawn moved by them, their texCoords and heights where they are drawn, their normals square to where their
+	// neighbours are drawn; with diagonals, each cell split as they say. Null if the field has fewer than 2 samples or
+	// fewer heights than samples squared.
 	Model* heightfieldModel(const SFE::ComponentsModule::HeightfieldComponent& field, const SFE::Material& material,
 		const std::string& assetPath);
+
+	// The field's shifts and diagonals as a texture's RGBA32F texels, a texel a sample: x, y, z its shift, w 1 where the
+	// cell it is the first corner of is split across (HeightfieldComponent::diagonals); what TerrainPatch::shifts holds.
+	// Empty if it has neither.
+	std::vector<float> heightfieldShiftTexels(const SFE::ComponentsModule::HeightfieldComponent& field);
 }

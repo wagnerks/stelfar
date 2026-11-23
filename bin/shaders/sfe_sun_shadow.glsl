@@ -148,6 +148,9 @@ vec3 worldToShadowUv(int layer, vec3 worldPos) {
 
 // The most a surface edge-on to the sun is looked up off itself along its normal, metres (sampleCascade).
 const float kTurnedReachMost = 0.02;
+// The light (N.L) over which a side lit trades its push out along its normal for a side turned away's, towards the sun
+// (sampleCascade).
+const float kTerminatorBand = 0.1;
 
 // `card`: a blade or a leaf, drawn into the map from both sides.
 float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scatter) {
@@ -169,8 +172,12 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     // never narrower than that (cascadeExtra.w). A shadow's edge on it is as soft, and its texture as sharp as it was.
     // A side turned from the sun is what the map keeps (it draws the sides turned away), so compared with itself it came
     // out lit or shadowed by rounding, triangle by triangle: blotches in the light that wraps on past the sun's edge
-    // (deferred_shading.fs). Its push away from the sun along the normal is taken back, and it is looked up as far
-    // again towards the sun as it is turned away, clear of itself: shadowed only by what stands between it and the sun.
+    // (deferred_shading.fs). It is looked up towards the sun only, by the push a side lit is given and the filter's reach
+    // again, clear of itself: shadowed only by what stands between it and the sun. Not out along its normal as a side
+    // lit is: nearly edge-on to the sun that went sideways across the map, onto the texels where the same side stands
+    // nearer the sun by the cotangent of its angle to the light -- a pad's wall turned from the sun at midday shadowed
+    // itself there and not here as its triangles turned, in patches. A side lit trades its push out for this one over
+    // the last kTerminatorBand of its light, so the two meet at the sun's edge.
     float worldTexel = cascadedShadow.data[layer].cascade.y;
     float uvTexel = max(cascadedShadow.data[layer].cascade.x, 1.0 / 4096.0);
     float depthRange = max(cascadedShadow.data[layer].cascadeExtra.x, 1e-4);
@@ -187,8 +194,8 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     float least = max(float(SFE_SUN_SHADOW_LEAST_TEXELS) * worldTexel, scatter * cascadedShadow.data[layer].cascadeExtra.w);
     float reach = min(least + worldTexel, kTurnedReachMost);
     float off = 0.25 * worldTexel + reach * turned;
-    vec3 at = worldPos + Normal * off;
-    at += sunward * max(facing, 0.0) * (off + reach);
+    float away = smoothstep(-kTerminatorBand, 0.0, facing);
+    vec3 at = worldPos + mix(Normal * off, sunward * (off + reach), away);
     vec3 proj = worldToShadowUv(layer, at);
     float bias = (card ? 1.0 : 0.1) * cascadedShadow.data[layer].cascade.z * worldTexel / depthRange;
     return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel);

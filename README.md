@@ -35,7 +35,8 @@ order:
 
 0. The command line, if it takes the engine's: `RunOptions::fromCommandLine(argc, argv)` (`runtime/RunOptions.h`)
    chooses the graphics backend and reads the engine's flags -- `--fixed-dt`, `--capture[=]`, `--capture-frame[=]`,
-   `--capture-every`, `--capture-count`, `--capture-passes[=]`, `--no-taa`, `--debug-term[=]`, `--content-dir[=]`,
+   `--capture-every`, `--capture-count`, `--capture-passes[=]`, `--no-taa`, `--debug-term[=]`, `--number group/name=value`,
+   `--content-dir[=]`,
    `--scene`, `--camera`, `--camera-rot`, `--frames`, `--serve`, `--serve-port`, `--headless`, `--visible`, `--host`,
    `--connect`, `--net-lag`, `--net-jitter`, `--net-loss`, `--players`, `--backend[=]` -- leaving the application's
    own in `rest`, in order. `apply(engineRootFallback)` then sets the roots (step 1) and the numbers held for the run,
@@ -131,6 +132,18 @@ is described in its header.
   `MATERIAL_UPDATED`.
 - **Heightfield** (`componentsModule/HeightfieldComponent.h`): heights of any producer, which the physics collides with;
   its mesh `AssetsModule::heightfieldModel` and its height `heightfieldHeight` (`assetsModule/modelModule/Terrain.h`).
+  Its `shifts` move samples in the drawn mesh alone, x, y and z, and its `diagonals` say how each cell is split:
+  texCoords and the height the shader gets are where a vertex is drawn, normals come from the moved neighbours; the
+  ground patch takes both from `TerrainPatch::shifts` (RGBA32F, `heightfieldShiftTexels`, set 0 binding 36). Physics and
+  `heightfieldHeight` keep the grid. `heightfieldCreases` (`assetsModule/modelModule/HeightfieldCreases.h`) makes them
+  for any producer that hands it its height function: where the slope breaks along a line slantwise over the grid (a
+  bank's top, a road's edge, a wall's), the nearest vertices go onto the line (under half a cell, the function's height
+  there) and the cells along it are split along it, so the line is not drawn in steps a cell long; a crease's samples
+  are kept or put back together, as it brings its cells nearer the function or not; Params group Heightfield `crease
+  from`, `crease full`, `crease gain`; its version (`heightfieldCreasesVersion`) goes into the key whatever keeps them
+  is kept by. The patch draws each of its quads as four triangles round its middle, so a cell split either way is drawn
+  along its split. Moved by more than a cell, a fold falls differently in each row of the grid: what hangs out is a model
+  of its own. `g_buffer_ground.vs` hands on no entity's words (0s, `sfe_words.glsl`).
 - **Sky** (`componentsModule/SkyComponent.h`): the sun's path is the scene's data -- `latitude`, `declination`, `noon`
   and `ground_albedo`.
 - **Passes** (`renderModule/PassList.h`): the renderer draws the list it is given, `Render::defaultPasses()` with the

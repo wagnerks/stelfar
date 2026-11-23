@@ -541,8 +541,9 @@ namespace SFE::EngineTests {
 		EXPECT_TRUE(setThree.empty()) << "declare in set 3:\n" << setThree;
 	}
 
-	// The patch published is kept until the next, its heights read with the nearest sampler, the texel of 0 without
-	// them; destroyTerrainPatch frees the sampler and the texel alone, never the heights, which are their producer's.
+	// The patch published is kept until the next, its heights and shifts read with the nearest sampler, a texel of 0s
+	// without them; destroyTerrainPatch frees the sampler and those texels alone, never the heights or shifts, which are
+	// their producer's.
 	TEST(TerrainPatch, KeptUntilPublishedAgain) {
 		auto* engineRhi = Engine::instance()->rhi();
 		RecordingRhi rhi;
@@ -575,10 +576,14 @@ namespace SFE::EngineTests {
 		destroyTerrainPatch();
 		createTerrainPatch(rhi);
 		const auto own = terrainPatchHeights();
+		const auto ownShifts = terrainPatchShifts();
+		EXPECT_NE(ownShifts.first.id, own.first.id) << "the shifts' texel of none is a texel of its own";
+		patch.shifts = TextureHandle{ 777778 };
 		publishTerrainPatch(patch);
+		EXPECT_EQ(terrainPatchShifts().first.id, 777778u);
 		destroyTerrainPatch();
-		EXPECT_TRUE(rhi.live.empty()) << "the sampler and the texel freed";
-		EXPECT_EQ(rhi.destroyedTextures, (std::vector<uint32_t>{ own.first.id })) << "the heights are their producer's";
+		EXPECT_TRUE(rhi.live.empty()) << "the sampler and the texels freed";
+		EXPECT_EQ(rhi.destroyedTextures, (std::vector<uint32_t>{ own.first.id, ownShifts.first.id })) << "the heights and shifts are their producer's";
 		EXPECT_EQ(rhi.destroyedSamplers, (std::vector<uint32_t>{ own.second.id }));
 		EXPECT_FALSE(terrainPatch().heights);
 		EXPECT_EQ(terrainPatch().square.z, 0.f);

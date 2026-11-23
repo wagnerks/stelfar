@@ -17,17 +17,22 @@ using namespace SFE::Render;
 void Utils::drawGroundPatch(const CommandListHandle cmd, const Math::Vec4& patch) {
 	constexpr uint32_t kMostColumns = 2048;
 	auto* rhi = Engine::instance()->rhi();
+	// A column's vertices are 2 * column on the row's near side and the next up on its far side; a quad's middle is
+	// kMiddles + its column (g_buffer_ground.vs's kSfeGroundMiddles). Each quad is four triangles round its middle, wound
+	// as the terrain's own cells are, so that both its diagonals are edges: a mesh cell split either way is drawn along
+	// its split. (Split along one, b-c, a crease along a cell's other diagonal crossed every quad on it and was drawn in
+	// teeth a quad wide.)
+	constexpr uint32_t kMiddles = 2 * kMostColumns + 2;
 	static const BufferHandle indices = [rhi] {
-		// A column's vertices are 2 * column on the row's near side and the next up on its far side; each quad (a, c, b),
-		// (b, c, d), wound and split as the terrain's own cells are.
 		std::vector<uint32_t> row;
-		row.reserve(static_cast<size_t>(kMostColumns) * 6);
+		row.reserve(static_cast<size_t>(kMostColumns) * 12);
 		for (uint32_t column = 0; column < kMostColumns; ++column) {
 			const uint32_t a = 2 * column;
 			const uint32_t c = a + 1;
 			const uint32_t b = a + 2;
 			const uint32_t d = a + 3;
-			for (const uint32_t index : { a, c, b, b, c, d }) {
+			const uint32_t m = kMiddles + column;
+			for (const uint32_t index : { a, c, m, c, d, m, d, b, m, b, a, m }) {
 				row.push_back(index);
 			}
 		}
@@ -42,7 +47,7 @@ void Utils::drawGroundPatch(const CommandListHandle cmd, const Math::Vec4& patch
 		return;
 	}
 	rhi->cmdBindIndexBuffer(cmd, indices, IndexType::Uint32, 0);
-	rhi->cmdDrawIndexed(cmd, columns * 6, columns);
+	rhi->cmdDrawIndexed(cmd, columns * 12, columns);
 }
 
 // A LineStrip batch is never merged with an existing one: appending vertices to a strip joins the
