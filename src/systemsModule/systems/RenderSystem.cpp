@@ -15,6 +15,7 @@
 #include "core/Clocks.h"
 #include "renderModule/Atmosphere.h"
 #include "renderModule/EntityUser.h"
+#include "renderModule/Limbs.h"
 #include "renderModule/FrameCapture.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/TerrainPatch.h"
@@ -323,6 +324,8 @@ namespace SFE::SystemsModule {
 				{ 36, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Vertex },
 				// Each entity's words (EntityUser): eight an entity, an application's for its shaders.
 				{ 37, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
+				// Every plant's limbs (Limbs), what of it sways in the wind about where it hangs.
+				{ 38, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
 			};
 			frameSetLayout = rhi->createDescriptorSetLayout(frameLayout);
 			mRenderData.frameSetLayout = frameSetLayout;
@@ -332,6 +335,7 @@ namespace SFE::SystemsModule {
 		Render::Decals::instance().declareFrame();
 		Render::UserFrameSet::instance().create(*rhi, mGpuFrames);
 		Render::EntityUser::instance().create(*rhi);
+		Render::Limbs::instance().create(*rhi);
 		Render::createTerrainPatch(*rhi);
 
 		createSceneBuffers(maxDrawSize);
@@ -1197,6 +1201,10 @@ namespace SFE::SystemsModule {
 		const auto tChannels = Clock::now();
 		updateTerrainPatch();
 		updateEntityWords();
+		// The limbs the models loaded since name, and the numbers they are moved by; binding 38 written again as the
+		// buffer is replaced.
+		Render::Limbs::instance().upload();
+		Render::Limbs::instance().bind(*Engine::instance()->rhi(), frameSet);
 		Render::Decals::instance().prepare(*Engine::instance()->rhi());
 		Render::UserFrameSet::instance().write();
 		const auto tBegin = Clock::now();
@@ -1337,6 +1345,7 @@ namespace SFE::SystemsModule {
 		Render::Decals::instance().destroy(*Engine::instance()->rhi());
 		Render::UserFrameSet::instance().destroy();
 		Render::EntityUser::instance().destroy();
+		Render::Limbs::instance().destroy();
 		Render::destroyTerrainPatch();
 		// The settings go with this system; the registry keeps their values until another binds them.
 		Params::unbind(&mRenderData.graphics, &mRenderData.graphics + 1);

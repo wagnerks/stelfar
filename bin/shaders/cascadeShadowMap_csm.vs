@@ -3,6 +3,7 @@
 #include "sfe_skin.glsl"
 #include "sfe_scene.glsl"
 #include "sfe_material_table.glsl"
+#define SFE_WIND_LIMBS
 #include "sfe_wind.glsl"
 // Cascade casters only: the cascade matrix applied here, which is what let the cascade geometry shader go away.
 layout(location = 0) in vec3 aPos;
@@ -10,6 +11,7 @@ layout(location = 2) in vec2 aTexCoords;
 layout(location = 5) in ivec4 aBoneIds;
 layout(location = 6) in vec4 aWeights;
 layout(location = 7) in vec2 aTexCoords1;
+layout(location = 8) in vec4 aColor; // a plant's vertex's limb, see g_buffer.vs
 
 layout(location = 1) out vec2 TexCoords;
 layout(location = 2) out vec2 TexCoords1;
@@ -62,7 +64,14 @@ void main() {
     int layer = clamp(params.cascadeLayer, 0, 5);
     vec4 worldPos = model[index] * newPos;
     // Swayed like the surface itself, or the shadow of a tree would stand still under its moving crown.
-    worldPos.xyz += sfeWindSway(worldPos.xyz, model[index][3].xyz, instance.material, matrices.wind);
+    if (sfeOnLimb(aColor)) {
+        vec3 swayed = newPos.xyz;
+        vec3 normal = vec3(0.0, 1.0, 0.0);
+        sfeWindLimbs(swayed, normal, aColor, model[index], matrices.wind);
+        worldPos = model[index] * vec4(swayed, 1.0);
+    } else {
+        worldPos.xyz += sfeWindSway(worldPos.xyz, model[index][3].xyz, instance.material, matrices.wind);
+    }
     gl_Position = lightSpaceMatrices[layer] * worldPos;
     // Pancaked: a caster between the cascade and the sun, past its near plane, is pressed onto that plane instead of
     // clipped away. At a low sun a tree tens of metres up-sun throws its shadow across the whole cascade.
