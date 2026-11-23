@@ -187,4 +187,83 @@ namespace SFE::EngineTests {
 		ASSERT_TRUE(audio());
 		EXPECT_TRUE(audio()->findCalls("sounds/does_not_exist.wav", kGap, kLongest).empty());
 	}
+
+	// Copies of one loop started each from a place of its own in it: from where they are asked to, wrapped round its
+	// length; from its start by default.
+	TEST(AudioTest, AVoiceStartsWhereItIsAskedTo) {
+		ASSERT_TRUE(audio());
+		const auto wav = writeWav().string();
+		const uint32_t start = audio()->startVoice(wav, true, false);
+		const uint32_t quarter = audio()->startVoice(wav, true, false, 0.25f);
+		const uint32_t round = audio()->startVoice(wav, true, false, 1.75f);
+		ASSERT_NE(start, 0u);
+		ASSERT_NE(quarter, 0u);
+		ASSERT_NE(round, 0u);
+		EXPECT_NEAR(audio()->voiceAt(start), 0.f, 1e-3f);
+		EXPECT_NEAR(audio()->voiceAt(quarter), 0.25f, 1e-3f);
+		EXPECT_NEAR(audio()->voiceAt(round), 0.75f, 1e-3f);
+		for (const uint32_t voice : { start, quarter, round }) {
+			audio()->stopVoice(voice);
+		}
+		EXPECT_EQ(audio()->voiceAt(quarter), 0.f) << "a voice stopped is nowhere";
+	}
+
+	// A room the listener is in, turned a quarter about the vertical, 4 m long across the world's x: what sounds outside
+	// its box is heard through its walls, what sounds inside it and what is not in the world as it is; in the open air
+	// nothing is.
+	TEST(AudioTest, WhatSoundsOutsideARoomIsHeardThroughItsWalls) {
+		ASSERT_TRUE(audio());
+		SystemsModule::AudioSystem::Enclosure room;
+		room.frame[0] = Math::Vec4(0.f, 0.f, -1.f, 0.f);
+		room.frame[2] = Math::Vec4(1.f, 0.f, 0.f, 0.f);
+		room.frame[3] = Math::Vec4(10.f, 0.f, 0.f, 1.f);
+		room.size = { 2.f, 1.5f, 4.f };
+		room.walls = 0.6f;
+		const Math::Vec3 within{ 11.5f, 0.f, 0.f };
+		const Math::Vec3 beside{ 10.f, 0.f, 1.5f };
+		EXPECT_FALSE(SystemsModule::AudioSystem::outside(room, within));
+		EXPECT_TRUE(SystemsModule::AudioSystem::outside(room, beside));
+		EXPECT_FALSE(SystemsModule::AudioSystem::outside({}, beside)) << "the open air has no walls";
+
+		const auto wav = writeWav().string();
+		const uint32_t voice = audio()->startVoice(wav, true, false);
+		ASSERT_NE(voice, 0u);
+		SystemsModule::AudioSystem::VoiceParams params;
+		audio()->setEnclosure(room);
+		params.pos = beside;
+		audio()->setVoice(voice, params);
+		EXPECT_TRUE(audio()->behindWalls(voice));
+		params.pos = within;
+		audio()->setVoice(voice, params);
+		EXPECT_FALSE(audio()->behindWalls(voice));
+		params.pos = beside;
+		params.spatial = false;
+		audio()->setVoice(voice, params);
+		EXPECT_FALSE(audio()->behindWalls(voice)) << "music and the UI are not in the world";
+		params.spatial = true;
+		audio()->setVoice(voice, params);
+		EXPECT_TRUE(audio()->behindWalls(voice));
+		audio()->setEnclosure({});
+		audio()->setVoice(voice, params);
+		EXPECT_FALSE(audio()->behindWalls(voice)) << "out in the open again";
+		audio()->stopVoice(voice);
+	}
+
+	// The mass law: walls hold back nothing up to the frequency their weight sets, the lighter the higher -- a tent's
+	// canvas about 370 Hz, sheet steel about 32.
+	TEST(AudioTest, HeavierWallsHoldBackLowerSounds) {
+		EXPECT_NEAR(SystemsModule::AudioSystem::wallsCorner(0.6f), 373.1f, 1.f);
+		EXPECT_NEAR(SystemsModule::AudioSystem::wallsCorner(7.f), 32.0f, 0.2f);
+		EXPECT_GT(SystemsModule::AudioSystem::wallsCorner(0.6f), SystemsModule::AudioSystem::wallsCorner(7.f));
+		EXPECT_EQ(SystemsModule::AudioSystem::wallsCorner(0.f), 0.f);
+	}
+
+	// A room rings at the lowest note along each of its sides: the speed of sound over twice the side.
+	TEST(AudioTest, ARoomRingsAtItsSidesLowestNotes) {
+		const Math::Vec3 notes = SystemsModule::AudioSystem::modesOf({ 2.f, 1.6f, 1.3f });
+		EXPECT_NEAR(notes.x, 85.75f, 0.05f);
+		EXPECT_NEAR(notes.y, 107.19f, 0.05f);
+		EXPECT_NEAR(notes.z, 131.92f, 0.05f);
+		EXPECT_EQ(SystemsModule::AudioSystem::modesOf({ 0.f, 1.f, 1.f }).x, 0.f);
+	}
 }

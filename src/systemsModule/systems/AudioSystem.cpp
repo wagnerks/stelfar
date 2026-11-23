@@ -1,6 +1,7 @@
 #include "AudioSystem.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -35,6 +36,13 @@ namespace SFE::SystemsModule {
 			"verblib's scale of 0 to 1. Read when the sound starts.", .min = 0.f, .max = 1.f });
 		float& kDamping = Params::value("Audio", "reverb damping", 0.5f, { .help = "How much sooner the reverb's highs die, "
 			"on verblib's scale of 0 to 1. Read when the sound starts.", .min = 0.f, .max = 1.f });
+		// A room the listener is in rings at its own notes (AudioSystem::Enclosure): this much louder at each, so narrow.
+		// Soft walls (a tent) ring little and broad. Read whenever the room is set.
+		float& kRing = Params::value("Audio", "room ring", 5.f, { .help = "dB: how much louder a room the listener is in "
+			"(a vehicle's cabin) makes what comes in through its walls at each of its own lowest notes.", .min = 0.f, .max = 15.f });
+		float& kRingWidth = Params::value("Audio", "room ring q", 2.5f, { .help = "How narrow each of a room's own notes "
+			"is (the filter's Q): soft walls ring broad, hard ones narrow.", .min = 0.5f, .max = 10.f });
+		constexpr float kSpeedOfSound = 343.f;
 
 		void setPosition(ma_sound* sound, const Math::Vec3& pos) {
 			ma_sound_set_position(sound, pos.x, pos.y, pos.z);
@@ -277,6 +285,90 @@ namespace SFE::SystemsModule {
 		return nullptr;
 	}
 
+	// What comes into a room from outside it (AudioSystem::Enclosure), both channels: a low-pass of one pole, 6 dB an
+	// octave, at the corner the walls' weight sets (the mass law), then the room's three lowest notes, each a peak. Off
+	// the graph's way while the listener is in the open: nothing is sent through it then.
+	struct AudioSystem::Walls {
+		ma_lpf_node through{};
+		std::array<ma_peak_node, 3> notes{};
+		int made = 0; // how many of its nodes were made: 1 the low-pass, then each note
+		ma_uint32 channels = 2;
+		ma_uint32 sampleRate = 48000;
+		float corner = 0.f;
+		Math::Vec3 at{};
+		float ring = 0.f;
+		float width = 0.f;
+
+		static Walls* make(ma_engine* engine);
+		// As loud and as dull as walls of the corner `corner` Hz and a room ringing at `at`, each `ring` dB, `width` the Q.
+		void set(float corner, const Math::Vec3& at, float ring, float width);
+		ma_node* in() { return &through; }
+	};
+
+	AudioSystem::Walls* AudioSystem::Walls::make(ma_engine* engine) {
+		auto walls = std::make_unique<Walls>();
+		auto* graph = ma_engine_get_node_graph(engine);
+		walls->channels = ma_engine_get_channels(engine);
+		walls->sampleRate = ma_engine_get_sample_rate(engine);
+		walls->corner = 0.45f * static_cast<float>(walls->sampleRate);
+		const auto through = ma_lpf_node_config_init(walls->channels, walls->sampleRate, walls->corner, 1);
+		if (ma_lpf_node_init(graph, &through, nullptr, &walls->through) != MA_SUCCESS) {
+			return nullptr;
+		}
+		walls->made = 1;
+		ma_node* last = &walls->through;
+		for (size_t i = 0; i < walls->notes.size(); ++i) {
+			walls->at[i] = 100.f;
+			const auto note = ma_peak_node_config_init(walls->channels, walls->sampleRate, 0.0, 1.0, walls->at[i]);
+			if (ma_peak_node_init(graph, &note, nullptr, &walls->notes[i]) != MA_SUCCESS) {
+				// What was made off the graph again.
+				WallsDeleter{}(walls.release());
+				return nullptr;
+			}
+			walls->made = static_cast<int>(i) + 2;
+			ma_node_attach_output_bus(last, 0, &walls->notes[i], 0);
+			last = &walls->notes[i];
+		}
+		ma_node_attach_output_bus(last, 0, ma_engine_get_endpoint(engine), 0);
+		return walls.release();
+	}
+
+	void AudioSystem::Walls::set(const float to, const Math::Vec3& notesAt, const float ringBy, const float widthOf) {
+		const float top = 0.45f * static_cast<float>(sampleRate);
+		const float wanted = std::clamp(to, 20.f, top);
+		// Refiltered only for a change that can be heard.
+		if (std::abs(wanted - corner) > corner * 0.02f) {
+			corner = wanted;
+			const auto config = ma_lpf_config_init(ma_format_f32, channels, sampleRate, corner, 1);
+			ma_lpf_node_reinit(&config, &through);
+		}
+		const bool ringChanged = std::abs(ringBy - ring) > 0.05f || std::abs(widthOf - width) > 0.01f;
+		ring = ringBy;
+		width = widthOf;
+		for (size_t i = 0; i < notes.size(); ++i) {
+			// A note under hearing or over the top is not rung.
+			const bool heard = notesAt[i] >= 20.f && notesAt[i] <= top;
+			const float note = heard ? notesAt[i] : at[i];
+			if (!ringChanged && std::abs(note - at[i]) <= at[i] * 0.02f) {
+				continue;
+			}
+			at[i] = note;
+			const auto config = ma_peak2_config_init(ma_format_f32, channels, sampleRate, heard ? ring : 0.0, width, at[i]);
+			ma_peak_node_reinit(&config, &notes[i]);
+		}
+	}
+
+	void AudioSystem::WallsDeleter::operator()(Walls* walls) const {
+		// From where the sounds come in: nothing flows into a node once the one before it is off the graph.
+		if (walls->made > 0) {
+			ma_lpf_node_uninit(&walls->through, nullptr);
+		}
+		for (int i = 0; i < walls->made - 1; ++i) {
+			ma_peak_node_uninit(&walls->notes[static_cast<size_t>(i)], nullptr);
+		}
+		delete walls;
+	}
+
 	AudioSystem::AudioSystem() : mEngine(new ma_engine) {
 		// Numbers to tune (Params), read every frame.
 		Params::bind("Audio", "hrtf", settings.hrtf, { .help = "Sounds heard through the HRTF, from where each is: 1 on, 0 "
@@ -305,6 +397,7 @@ namespace SFE::SystemsModule {
 		config.periodSizeInFrames = kBlock;
 		const bool silent = Render::activeGraphicsBackend() == Render::GraphicsBackend::None;
 		if (!silent && ma_engine_init(&config, mEngine.get()) == MA_SUCCESS) {
+			mWalls.reset(Walls::make(mEngine.get()));
 			mSpatial = Spatial::start(mEngine.get());
 			return;
 		}
@@ -318,7 +411,9 @@ namespace SFE::SystemsModule {
 		if (ma_engine_init(&config, mEngine.get()) != MA_SUCCESS) {
 			LogsModule::Logger::LOG_ERROR("AudioSystem: miniaudio engine failed to start");
 			delete mEngine.release();
+			return;
 		}
+		mWalls.reset(Walls::make(mEngine.get()));
 	}
 
 	struct AudioSystem::Voice {
@@ -330,6 +425,7 @@ namespace SFE::SystemsModule {
 		ma_uint32 sampleRate = 48000;
 		// What it is heard through, if anything, and how setVoice last asked for it to be heard.
 		Ear* ear = nullptr;
+		bool walled = false; // heard through the walls now
 		bool spatial = true;
 		bool reverb = true;
 
@@ -358,9 +454,33 @@ namespace SFE::SystemsModule {
 		mVoices.clear();
 	}
 
-	uint32_t AudioSystem::startVoice(std::string_view path, bool loop, bool stream) {
+	uint32_t AudioSystem::startVoice(std::string_view path, bool loop, bool stream, const float at) {
 		auto sound = loadSound(path, stream);
-		return sound ? addVoice(std::move(sound), loop) : 0;
+		if (!sound) {
+			return 0;
+		}
+		// Wrapped into the recording: 1 is its start again, as a loop comes round to it.
+		if (const float into = at - std::floor(at); into > 0.f) {
+			ma_uint64 length = 0;
+			if (ma_sound_get_length_in_pcm_frames(sound.get(), &length) == MA_SUCCESS && length > 0) {
+				ma_sound_seek_to_pcm_frame(sound.get(), (std::min)(static_cast<ma_uint64>(static_cast<double>(into) * static_cast<double>(length)), length - 1));
+			}
+		}
+		return addVoice(std::move(sound), loop);
+	}
+
+	float AudioSystem::voiceAt(const uint32_t id) const {
+		const auto it = mVoices.find(id);
+		if (it == mVoices.end()) {
+			return 0.f;
+		}
+		ma_uint64 cursor = 0;
+		ma_uint64 length = 0;
+		auto* sound = it->second->sound.get();
+		if (ma_sound_get_length_in_pcm_frames(sound, &length) != MA_SUCCESS || length == 0 || ma_sound_get_cursor_in_pcm_frames(sound, &cursor) != MA_SUCCESS) {
+			return 0.f;
+		}
+		return static_cast<float>(static_cast<double>(cursor % length) / static_cast<double>(length));
 	}
 
 	uint32_t AudioSystem::startSlice(std::string_view path, const float start, const float length, const float pitch) {
@@ -413,7 +533,56 @@ namespace SFE::SystemsModule {
 		}
 		voice.spatial = params.spatial;
 		voice.reverb = params.reverb;
-		route(sound, voice.out(), voice.ear, voice.spatial, voice.reverb);
+		route(sound, voice.out(), voice.ear, voice.walled, voice.spatial, voice.reverb);
+	}
+
+	void AudioSystem::setEnclosure(const Enclosure& enclosure) {
+		mEnclosure = enclosure;
+		if (!mWalls) {
+			return;
+		}
+		const bool closed = enclosure.walls > 0.f;
+		if (closed) {
+			mWalls->set(wallsCorner(enclosure.walls), modesOf(enclosure.size), kRing, kRingWidth);
+		}
+		// The world's reverb is outside too.
+		if (mSpatial && mSpatial->reverbReady && closed != mReverbWalled) {
+			mReverbWalled = closed;
+			ma_node_attach_output_bus(mSpatial->reverb.get(), 0, closed ? mWalls->in() : static_cast<ma_node*>(ma_engine_get_endpoint(mEngine.get())), 0);
+		}
+	}
+
+	bool AudioSystem::behindWalls(const uint32_t id) const {
+		const auto it = mVoices.find(id);
+		return it != mVoices.end() && it->second->walled;
+	}
+
+	bool AudioSystem::outside(const Enclosure& enclosure, const Math::Vec3& at) {
+		if (enclosure.walls <= 0.f) {
+			return false;
+		}
+		const Math::Vec3 from = at - Math::Vec3(enclosure.frame[3]);
+		for (int axis = 0; axis < 3; ++axis) {
+			const Math::Vec3 way(enclosure.frame[axis]);
+			const float length = Math::length(way);
+			if (length > 1e-6f && std::abs(Math::dot(from, way) / length) > 0.5f * enclosure.size[static_cast<size_t>(axis)]) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	float AudioSystem::wallsCorner(const float walls) {
+		// The mass law: 20 log10(f m) - 47 dB lost, nothing at f m = 10^(47/20).
+		return walls > 0.f ? std::pow(10.f, 47.f / 20.f) / walls : 0.f;
+	}
+
+	Math::Vec3 AudioSystem::modesOf(const Math::Vec3& size) {
+		Math::Vec3 notes{};
+		for (size_t axis = 0; axis < 3; ++axis) {
+			notes[axis] = size[axis] > 0.f ? kSpeedOfSound / (2.f * size[axis]) : 0.f;
+		}
+		return notes;
 	}
 
 	bool AudioSystem::voiceEnded(const uint32_t id) const {
@@ -469,14 +638,23 @@ namespace SFE::SystemsModule {
 		}
 	}
 
-	void AudioSystem::route(ma_sound* sound, ma_node* out, Ear*& ear, const bool spatial, const bool reverb) {
+	void AudioSystem::route(ma_sound* sound, ma_node* out, Ear*& ear, bool& walled, const bool spatial, const bool reverb) {
+		const ma_vec3f pos = ma_sound_get_position(sound);
+		// Where it is heard from: through the walls of the room the listener is in, when it sounds outside it.
+		const bool behind = mWalls && spatial && outside(mEnclosure, Math::Vec3(pos.x, pos.y, pos.z));
+		ma_node* heard = behind ? mWalls->in() : static_cast<ma_node*>(ma_engine_get_endpoint(mEngine.get()));
 		if (!mSpatial || settings.hrtf <= 0.5f || !spatial) {
 			if (ear) {
 				// Back to the device, panned as before.
 				ma_sound_set_directional_attenuation_factor(sound, 1.f);
-				ma_node_attach_output_bus(out, 0, ma_engine_get_endpoint(mEngine.get()), 0);
+				ma_node_attach_output_bus(out, 0, heard, 0);
 				ear->release();
 				ear = nullptr;
+				walled = behind;
+			}
+			else if (behind != walled) {
+				ma_node_attach_output_bus(out, 0, heard, 0);
+				walled = behind;
 			}
 			return;
 		}
@@ -485,10 +663,13 @@ namespace SFE::SystemsModule {
 			ear = mSpatial->take();
 			// Every ear taken: panned by miniaudio until one is free, never dropped.
 			if (!ear) {
+				if (behind != walled) {
+					ma_node_attach_output_bus(out, 0, heard, 0);
+					walled = behind;
+				}
 				return;
 			}
 		}
-		const ma_vec3f pos = ma_sound_get_position(sound);
 		const ma_vec3f at = ma_engine_listener_get_position(mEngine.get(), 0);
 		const ma_vec3f ahead = ma_engine_listener_get_direction(mEngine.get(), 0);
 		const ma_vec3f up = ma_engine_listener_get_world_up(mEngine.get(), 0);
@@ -513,6 +694,11 @@ namespace SFE::SystemsModule {
 			ear->air[band] = air[band];
 		}
 		ear->send = reverb ? 1.f : 0.f;
+		// An ear another sound had may still be sent through the walls, or not.
+		if (taking || behind != walled) {
+			ma_node_attach_output_bus(&ear->base, 0, heard, 0);
+			walled = behind;
+		}
 		if (taking) {
 			// Aimed before it is heard. miniaudio still makes it quieter with distance, but no longer pans it.
 			ear->fresh = true;
@@ -606,7 +792,7 @@ namespace SFE::SystemsModule {
 				}
 			}
 			ma_sound_set_volume(sound, volume);
-			route(sound, sound, it->second.ear, source->mSpatial, true);
+			route(sound, sound, it->second.ear, it->second.walled, source->mSpatial, true);
 			// Started once it is set and sent where it is heard, not from the world's origin at full volume.
 			if (starting) {
 				ma_sound_start(sound);
@@ -626,12 +812,12 @@ namespace SFE::SystemsModule {
 				stop(shot.sound, shot.ear);
 			}
 			else {
-				route(shot.sound.get(), shot.sound.get(), shot.ear, true, true);
+				route(shot.sound.get(), shot.sound.get(), shot.ear, shot.walled, true, true);
 			}
 		}
 		std::erase_if(mOneShots, [](const OneShot& shot) { return !shot.sound; });
 		for (auto& [id, voice] : mVoices) {
-			route(voice->sound.get(), voice->out(), voice->ear, voice->spatial, voice->reverb);
+			route(voice->sound.get(), voice->out(), voice->ear, voice->walled, voice->spatial, voice->reverb);
 		}
 	}
 
@@ -667,7 +853,7 @@ namespace SFE::SystemsModule {
 	void AudioSystem::startOneShot(Sound sound) {
 		OneShot shot{ std::move(sound) };
 		// Sent where it is heard before it starts.
-		route(shot.sound.get(), shot.sound.get(), shot.ear, true, true);
+		route(shot.sound.get(), shot.sound.get(), shot.ear, shot.walled, true, true);
 		ma_sound_start(shot.sound.get());
 		mOneShots.push_back(std::move(shot));
 	}

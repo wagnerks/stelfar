@@ -69,7 +69,12 @@ namespace SFE::SystemsModule {
 			// Off: none of the reverb on it, for music and the UI.
 			bool reverb = true;
 		};
-		uint32_t startVoice(std::string_view path, bool loop, bool stream);
+		// `at`: how far into the recording it starts, 0..1 of its length -- copies of one loop heard from several places
+		// at once, each from a place of its own, so they are not heard as one. From the start where its length is not
+		// known.
+		uint32_t startVoice(std::string_view path, bool loop, bool stream, float at = 0.f);
+		// How far into its recording a voice plays now, 0..1 of its length; 0 for none, or one whose length is not known.
+		float voiceAt(uint32_t voice) const;
 		// A voice of a piece of a recording, as playSlice plays one, but moved like any voice -- with what makes it, a
 		// thing flying by: `length` seconds from `start` at `pitch` (give setVoice the same), then it ends.
 		uint32_t startSlice(std::string_view path, float start, float length, float pitch);
@@ -81,6 +86,28 @@ namespace SFE::SystemsModule {
 		void stopVoice(uint32_t voice);
 		void setMasterVolume(float volume);
 		float masterVolume() const { return mMasterVolume; }
+
+		// A room the listener is in -- a vehicle's cabin, a hut -- as a box: its middle and axes (`frame`), its size
+		// inside, metres, and `walls`, kg a square metre of the lightest of them, which most of the sound comes through
+		// (a tent's canvas 0.6, sheet steel 7). Every sound in the world outside the box is heard through the walls: its
+		// lows as they are, its highs held back the more the heavier the walls are (the mass law), and the room ringing
+		// at its own notes (its sides' lowest modes). A sound inside the box, and one not in the world (music, the UI), is
+		// heard as it is. `walls` 0: the open air.
+		struct Enclosure {
+			Math::Mat4 frame{ 1.f };
+			Math::Vec3 size{};
+			float walls = 0.f;
+		};
+		// The room the listener is in now, set each frame by whatever puts them there; a default one for the open air.
+		void setEnclosure(const Enclosure& enclosure);
+		// Whether a voice is heard through the walls of the room the listener is in, as it was last set.
+		bool behindWalls(uint32_t voice) const;
+		// The parts of it: whether `at` is outside the room's box (never in the open air); above what frequency walls of
+		// `walls` kg/m2 hold back sound, 6 dB an octave more each octave (the mass law's loss, 20 log10(f m) - 47 dB, is
+		// nothing there); a box's lowest notes along its three sides, the speed of sound over twice each, 0 for none.
+		static bool outside(const Enclosure& enclosure, const Math::Vec3& at);
+		static float wallsCorner(float walls);
+		static Math::Vec3 modesOf(const Math::Vec3& size);
 
 	private:
 		struct EngineDeleter { void operator()(ma_engine* engine) const; };
@@ -94,24 +121,31 @@ namespace SFE::SystemsModule {
 		struct Spatial;
 		struct SpatialDeleter { void operator()(Spatial* spatial) const; };
 
+		// The chain the sounds outside the room go through, the walls and the room's ringing: in AudioSystem.cpp.
+		struct Walls;
+		struct WallsDeleter { void operator()(Walls* walls) const; };
+
 		struct Source {
 			Sound sound;
 			std::string path;
 			bool stream = false;
 			uint64_t seenFrame = 0;
 			Ear* ear = nullptr;
+			bool walled = false; // heard through the walls now
 		};
 		struct OneShot {
 			Sound sound;
 			Ear* ear = nullptr;
+			bool walled = false;
 		};
 
 		// `residentOnly`: only the file's resident made (decoded on miniaudio's own thread), no sound to play.
 		Sound loadSound(std::string_view path, bool stream, bool residentOnly = false);
 		void updateListener();
 		// Sends a playing sound on through an ear or straight to the device, as the settings and the sound have it,
-		// and turns its ear towards it. `out` is the last node of the sound's own chain: the sound, or a voice's filter.
-		void route(ma_sound* sound, void* out, Ear*& ear, bool spatial, bool reverb);
+		// and turns its ear towards it; through the walls first when it sounds outside the room the listener is in
+		// (`walled` says where it goes now). `out` is the last node of the sound's own chain: the sound, or a voice's filter.
+		void route(ma_sound* sound, void* out, Ear*& ear, bool& walled, bool spatial, bool reverb);
 		// The sound before its ear: the sound feeds the ear, which the next sound may take once it is free.
 		void stop(Sound& sound, Ear*& ear);
 		void startOneShot(Sound sound);
@@ -125,6 +159,10 @@ namespace SFE::SystemsModule {
 		std::unique_ptr<ma_resource_manager, ResourcesDeleter> mResources;
 		// Declared before every sound so it is destroyed after them: each is uninitialised against it.
 		std::unique_ptr<ma_engine, EngineDeleter> mEngine;
+		// Destroyed after every sound and every ear and the reverb, which may feed it, and before the engine.
+		std::unique_ptr<Walls, WallsDeleter> mWalls;
+		Enclosure mEnclosure;
+		bool mReverbWalled = false;
 		// Destroyed after every sound, which may feed its ears, and before the engine its nodes belong to.
 		std::unique_ptr<Spatial, SpatialDeleter> mSpatial;
 		// One idle sound of every file played decoded. miniaudio shares a file's decoded data between its sounds but
