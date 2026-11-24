@@ -15,12 +15,14 @@
 #include "componentsModule/AudioSourceComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
+#include "core/Engine.h"
 #include "core/FileSystem.h"
 #include "core/Params.h"
 #include "core/WorldStop.h"
 #include "logsModule/Logger.h"
 #include "mathModule/VectorOperations.h"
 #include "rhi/GraphicsBackend.h"
+#include "windowsModule/Window.h"
 
 namespace SFE::SystemsModule {
 	namespace {
@@ -46,6 +48,15 @@ namespace SFE::SystemsModule {
 
 		void setPosition(ma_sound* sound, const Math::Vec3& pos) {
 			ma_sound_set_position(sound, pos.x, pos.y, pos.z);
+		}
+
+		// The volume the engine's output is heard at, `master` the master volume: none while the engine's window is
+		// hidden -- a test's, a capture's, an application served to tools unseen -- whose sounds go on as ever but reach
+		// no one; all of it while the window is shown, by itself or embedded in a host. Whether it is shown is the window
+		// system's own flag as it is now (on Windows IsWindowVisible, which any thread may ask).
+		float heardVolume(const float master) {
+			const auto* window = Engine::instance()->getWindow();
+			return window && window->isVisible() ? master : 0.f;
 		}
 	}
 
@@ -397,6 +408,7 @@ namespace SFE::SystemsModule {
 		config.periodSizeInFrames = kBlock;
 		const bool silent = Render::activeGraphicsBackend() == Render::GraphicsBackend::None;
 		if (!silent && ma_engine_init(&config, mEngine.get()) == MA_SUCCESS) {
+			ma_engine_set_volume(mEngine.get(), heardVolume(mMasterVolume));
 			mWalls.reset(Walls::make(mEngine.get()));
 			mSpatial = Spatial::start(mEngine.get());
 			return;
@@ -719,6 +731,10 @@ namespace SFE::SystemsModule {
 	void AudioSystem::update(float dt) {
 		if (!mEngine) {
 			return;
+		}
+		// Heard only while its window is shown (heardVolume).
+		if (const float heard = heardVolume(mMasterVolume); ma_engine_get_volume(mEngine.get()) != heard) {
+			ma_engine_set_volume(mEngine.get(), heard);
 		}
 		// The world stopped (WorldStop.h): the device with it, every sound where it is, to go on from there.
 		if (ma_engine_get_device(mEngine.get())) {
@@ -1052,7 +1068,7 @@ namespace SFE::SystemsModule {
 	void AudioSystem::setMasterVolume(float volume) {
 		mMasterVolume = volume;
 		if (mEngine) {
-			ma_engine_set_volume(mEngine.get(), volume);
+			ma_engine_set_volume(mEngine.get(), heardVolume(volume));
 		}
 	}
 }

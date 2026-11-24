@@ -16,7 +16,8 @@ chooses the engine's systems and passes, puts its own among them and brings its 
 - Assets: models through assimp, with a model cache and mesh LODs (meshoptimizer); textures compressed to BC7; scenes
   in JSON (`propertiesModule/`).
 - Physics on Jolt in two worlds (`PhysicsSystem`, and `LoosePhysicsSystem` ticked 60 times a second), audio on
-  miniaudio with Steam Audio, a network on enet.
+  miniaudio with Steam Audio, a network on enet. The audio is heard only while the window is shown: a program run with
+  its window hidden (a test, a capture, one served to tools) plays its sounds as ever, silent at the output.
 - The runtime bridge (`runtimeBridge/`), through which a running program takes commands, 13 of them the engine's own;
   the ImGui debug UI and its windows; `SFE::Params`, the registry of tunable numbers.
 
