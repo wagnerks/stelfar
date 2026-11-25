@@ -11,8 +11,8 @@ chooses the engine's systems and passes, puts its own among them and brings its 
 - A render hardware interface (`rhi/`) with three backends: Vulkan, OpenGL and None, which draws nothing (tests,
   bots). Shaders are GLSL; for Vulkan they are compiled to SPIR-V at run time and cached.
 - A GPU-driven deferred renderer (`renderModule/`, `RenderSystem`): culling and mesh LOD on the GPU, cascaded sun
-  shadows, sky light from a procedural sky, SSAO, SSR, water, mist, glass, particles, TAA and the rest of
-  `Render::defaultPasses()`.
+  shadows, sky light from a procedural sky, SSAO, SSR, water (its wind's waves the same for what floats on it:
+  `renderModule/WaterWaves.h`), mist, glass, particles, TAA and the rest of `Render::defaultPasses()`.
 - Assets: models through assimp, with a model cache and mesh LODs (meshoptimizer); textures compressed to BC7; scenes
   in JSON (`propertiesModule/`).
 - Physics on Jolt in two worlds (`PhysicsSystem`, and `LoosePhysicsSystem` ticked 60 times a second), audio on

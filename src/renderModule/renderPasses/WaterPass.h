@@ -1,8 +1,11 @@
 #pragma once
 
+#include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include "renderModule/Held.h"
+#include "renderModule/WaterSurface.h"
 #include "renderModule/renderPasses/FinalDepthTargets.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
@@ -34,11 +37,26 @@ namespace SFE::Render::RenderPasses {
 		FinalDepthTargets mTargets;
 		Held<RenderPassHandle> mSurfacePass;
 		Held<PipelineHandle> mSurfacePipeline;
-		// The surface's triangles (WaterSurface), and what they were made from.
+		// The surface's triangles (WaterSurface), and what they were made from: in tiles, each tile's a run of them.
 		Held<BufferHandle> mVertices;
 		uint32_t mVertexCount = 0;
 		uint64_t mVerticesVersion = ~uint64_t{ 0 };
 		float mVerticesSquare = 0.f;
+		struct Tile {
+			int x = 0, z = 0;
+			uint32_t first = 0, count = 0;
+		};
+		std::vector<Tile> mTiles;
+		std::vector<WaterSurface::Vertex> mTileVertices; // the buffer's, in its order: what the fine cut is cut from
+		// How far past its tile a triangle reaches (a triangle is in the tile its middle is in), and the step of the fine cut.
+		float mTileOver = 0.f;
+		float mFineStep = 0.f;
+		// The tiles near the eye cut finer, for the wind's waves to raise and lower (WaterWaves): kept while they are near.
+		struct Fine {
+			Held<BufferHandle> vertices;
+			uint32_t count = 0;
+		};
+		std::unordered_map<int64_t, Fine> mFine;
 		Held<DescriptorSetLayoutHandle> mSurfaceLayout;
 		std::vector<Held<DescriptorSetHandle>> mSurfaceSets; // one per frame slot
 		std::vector<Held<ShaderModuleHandle>> mShaders;

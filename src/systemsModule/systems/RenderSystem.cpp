@@ -21,6 +21,7 @@
 #include "renderModule/TerrainPatch.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Decals.h"
+#include "renderModule/WaterWaves.h"
 
 #include "CameraSystem.h"
 #include "OcTreeSystem.h"
@@ -444,6 +445,10 @@ namespace SFE::SystemsModule {
 			// Nothing moved from the last frame when the pictures start again: the clock was set, not run.
 			const bool fresh = windBefore.w == 0.f || Clocks::restarting();
 			mRenderData.current.windBefore = fresh ? mRenderData.current.wind : windBefore;
+			// The waves the scene's own wind raises (not the settings' look of it): what floats rides them too.
+			const auto own = Render::Atmosphere::sceneWind(false);
+			const auto ownWay = own ? own->blowing() : Math::Vec2{ 1.f, 0.f };
+			Render::WaterWaves::raise(ownWay.x, ownWay.y, own ? own->strength : 0.f);
 		}
 		mRenderData.cameraProjection = mRenderData.nextCameraProjection;
 

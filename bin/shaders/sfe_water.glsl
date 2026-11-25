@@ -2,13 +2,22 @@
 #define SFE_WATER_GLSL
 // Include after sfe_sky.glsl.
 
+// The wind's waves (WaterWaves.h): its bands, trains and fetch steps.
+#define SFE_WAVE_BANDS 10
+#define SFE_WAVE_TRAINS 96
+#define SFE_WAVE_FETCH_STEPS 10
+
 // Mirrors WaterParams in WaterPass.cpp. std140.
 #define SFE_WATER_PARAMS \
     SFE_SKY_PARAMS       \
     vec4 surface;        /* xz centre, y level, w half size */ \
     vec4 look;           /* x clarity in metres, yz 1 / render size */ \
     vec4 current;        /* xy the surface current on world x/z, metres a second: what floats drifts with it; z the sky's share left in the sun's shade */ \
-    vec4 surf;           /* x the fetch under which the waves raise no surf, y over which all of it, metres (WaterSurface::Vertex) */
+    vec4 surf;           /* x the fetch under which the waves raise no surf, y over which all of it, metres (WaterSurface::Vertex) */ \
+    vec4 waveBands[SFE_WAVE_BANDS];   /* x wavenumber, y angular frequency, z its first train, w its trains */ \
+    vec4 waveTrains[SFE_WAVE_TRAINS]; /* xy wavenumber on x and z, z phase, w share of its band */ \
+    vec4 waveHeights[SFE_WAVE_FETCH_STEPS * SFE_WAVE_BANDS / 4]; /* each band's amplitude at each fetch step, [step * bands + band] */ \
+    vec4 waveNear;       /* x trains in use, y metres from the eye the surface rises and falls in full to, z to none past, w the shortest wave it rises by */
 
 float sfeCausticLayer(vec2 p, float t) {
     vec2 warp = vec2(sfeValueNoise(p * 0.6 + vec2(t * 0.25, 0.0)), sfeValueNoise(p * 0.6 + vec2(3.7, -t * 0.21))) * 1.8;

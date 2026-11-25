@@ -14,11 +14,13 @@ namespace SFE::Render::WaterSurface {
 		float flowX, flowZ;
 		float fetch = 1e4f;
 	};
-	// `levelAt` is the height of the water over a point of the ground: what the pass under the water asks of the eye.
-	void set(std::vector<Vertex> triangles, std::function<float(float x, float z)> levelAt);
+	// `levelAt` is the height of the water over a point of the ground: what the pass under the water asks of the eye;
+	// `fetchAt` its fetch there (none told, open water), for the waves over the eye.
+	void set(std::vector<Vertex> triangles, std::function<float(float x, float z)> levelAt, std::function<float(float x, float z)> fetchAt = {});
 	void clear();
 	bool has();
 	const std::vector<Vertex>& triangles();
 	uint64_t version();
 	float levelAt(float x, float z);
+	float fetchAt(float x, float z);
 }

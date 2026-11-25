@@ -18,8 +18,19 @@ layout(SFE_SET(0, 15), std140) uniform WaterBlock {
     SFE_WATER_PARAMS
 } water;
 
+#include "sfe_waves.glsl"
+
 void main() {
     vWorld = aWorld;
+    // Raised and lowered by the wind's waves near the eye, where WaterPass draws the surface fine enough to carry them
+    // (to waveNear.z metres, its waves no shorter than waveNear.w); past that it lies at its level and its slope alone
+    // shows them.
+    if (water.waveNear.z > water.waveNear.y) {
+        float near = 1.0 - smoothstep(water.waveNear.y, water.waveNear.z, length(aWorld.xz - water.cameraPos.xz));
+        if (near > 0.0) {
+            vWorld.y += near * sfeWaveHeight(aWorld.xz, aFetch, water.sunColor.w, water.waveNear.w);
+        }
+    }
     vFlow = aFlow;
     vFetch = aFetch;
     gl_Position = matrices.PV * vec4(vWorld, 1.0);
