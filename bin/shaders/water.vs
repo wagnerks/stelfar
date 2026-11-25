@@ -28,7 +28,9 @@ void main() {
     if (water.waveNear.z > water.waveNear.y) {
         float near = 1.0 - smoothstep(water.waveNear.y, water.waveNear.z, length(aWorld.xz - water.cameraPos.xz));
         if (near > 0.0) {
-            vWorld.y += near * sfeWaveHeight(aWorld.xz, aFetch, water.sunColor.w, water.waveNear.w);
+            float unused = 0.0;
+            vWorld.y += near * (sfeWaveHeight(aWorld.xz, aFetch, water.sunColor.w, water.waveNear.w)
+                + sfeWakes(aWorld.xz, water.sunColor.w, water.waveNear.w, vec2(0.0), vec2(0.0), unused).x);
         }
     }
     vFlow = aFlow;

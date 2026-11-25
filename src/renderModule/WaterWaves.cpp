@@ -45,6 +45,214 @@ namespace SFE::Render::WaterWaves {
 		std::mutex gMutex;
 		Field gNow;
 		std::atomic<uint64_t> gRaised{ 0 };
+
+		// The wake's V: tan of its arms' angle off the track, 1 / sqrt(8) (19.47 degrees).
+		constexpr float kCusp = 0.35355339f;
+		// How high a wake starts at the hump, of what leaves it's displacement over its length squared: a small boat's, half a
+		// tonne on 5 m near the hump, 0.2-0.3 m from crest to trough 10 m out from its track.
+		constexpr float kWakeGain = 14.f;
+		// Slower than this nothing leaves a wake (its waves would be ripples a few centimetres long), metres a second.
+		constexpr float kSlowest = 0.3f;
+		// Moved farther than this between two tellings, it was put there, not gone there: its wake starts anew.
+		constexpr float kWakeJump = 10.f;
+		// The waves' clock wraps at an hour (clock()).
+		constexpr float kWrap = 3600.f;
+
+		float smooth(const float from, const float to, const float x) {
+			const float t = std::clamp((x - from) / (to - from), 0.f, 1.f);
+			return t * t * (3.f - 2.f * t);
+		}
+
+		float ageOf(const float seconds, const float time) {
+			const float age = seconds - time;
+			return age < 0.f ? age + kWrap : age;
+		}
+
+		// One of Kelvin's two systems of waves at a place: its phase there, its height of the place's envelope, and its
+		// wavenumber back along the track and out from it (radians a metre).
+		struct System {
+			float phase = 0.f;
+			float weight = 0.f;
+			float back = 0.f;
+			float out = 0.f;
+		};
+
+		// Both at a place `back` metres behind the source and `aside` out of its track, the source's waves' wavenumber
+		// k0 = g / U^2. A wave running at an angle th off the track stands still behind it if it runs as fast as the source
+		// goes its way, U cos th: its wavenumber k0 sec^2 th, its phase at the place k0 sec^2 th (back cos th - aside sin th);
+		// of all the ways those that reach the place are where that phase stands still with th, tan th of 2 r tan^2 th - tan th
+		// + r = 0, r = aside / back (none past r = 1 / sqrt(8): outside the V, where its phase is taken as at the arm's). Each
+		// is as high as 1 / sqrt of its phase's curvature there (stationary phase), on the track the transverse wave's 1.
+		std::array<System, 2> kelvin(const float back, const float aside, const float k0) {
+			std::array<System, 2> out{};
+			// The least curvature of a system's phase over its way taken: along the arms, where the two meet, it has none and
+			// the stationary phase's height would be without end. Airy's there is finite and falls as (k0 back)^(-1/3), slower
+			// than the rest's (k0 back)^(-1/2): the arms stand out the more the farther back.
+			const float airy = std::clamp(std::cbrt(1.f / (std::max)(k0 * back, 1e-3f)), 0.05f, 1.f);
+			const float ratio = (std::min)(aside / (std::max)(back, 1e-4f), kCusp);
+			const float root = std::sqrt((std::max)(1.f - 8.f * ratio * ratio, 0.f));
+			// The transverse (the smaller tan, near the track's way) and the diverging (slanting out).
+			const std::array<float, 2> tans{ 2.f * ratio / (1.f + root), (1.f + root) / (4.f * (std::max)(ratio, 1e-3f)) };
+			for (int s = 0; s < 2; ++s) {
+				const float t = tans[s];
+				const float sec2 = 1.f + t * t;
+				const float sec = std::sqrt(sec2);
+				const float k = k0 * sec2;
+				out[s].phase = k * (back - aside * t) / sec;
+				out[s].back = k / sec;
+				out[s].out = -k * t / sec;
+				const float bend = sec * (1.f + 2.f * t * t - ratio * t * (5.f + 6.f * t * t));
+				out[s].weight = 1.f / std::sqrt((std::max)(std::abs(bend), airy));
+			}
+			return out;
+		}
+
+		// A wave of `wavelength` metres kept of those no shorter than `shortest`: faded out over the half above it.
+		float keptOf(const float wavelength, const float shortest) {
+			return shortest > 0.f ? smooth(shortest, 1.5f * shortest, wavelength) : 1.f;
+		}
+	}
+
+	float wakeHeight(const float speed, const float length, const float displaced, const float gain) {
+		const float froude = speed / std::sqrt(kG * (std::max)(length, 0.1f));
+		const float hump = 0.45f;
+		const float made = froude < hump ? (froude / hump) * (froude / hump) : hump / froude;
+		return gain * kWakeGain * (std::max)(displaced, 0.f) / ((std::max)(length, 0.1f) * (std::max)(length, 0.1f)) * made;
+	}
+
+	void wakeOn(Wake& wake, const float x, const float z, const float seconds, const float speed, const float length, const float displaced,
+		const float gain) {
+		if (wake.count > 0) {
+			const float dx = x - wake.points[0].x, dz = z - wake.points[0].z;
+			if (dx * dx + dz * dz > kWakeJump * kWakeJump) {
+				wake.count = 0;
+			}
+		}
+		// A place kept every kWakeEvery: the one where it was told last kept as it was, the newest after now.
+		if (wake.count < 2 || ageOf(seconds, wake.points[1].time) >= kWakeEvery) {
+			for (int i = (std::min)(wake.count, kWakePoints); i > 0; --i) {
+				wake.points[i] = wake.points[i - 1];
+			}
+			wake.count = (std::min)(wake.count + 1, kWakePoints + 1);
+		}
+		wake.length = (std::max)(length, 0.1f);
+		wake.points[0] = { x, z, seconds, (std::max)(speed, 0.f), wakeHeight(speed, length, displaced, gain) };
+		while (wake.count > 1 && ageOf(seconds, wake.points[wake.count - 1].time) > kWakeSeconds) {
+			--wake.count;
+		}
+		// The square it all lies in: its track, out to either side as far as its V spreads behind where it was and the
+		// waves past the arms die out.
+		float farthest = 0.f;
+		wake.minX = wake.maxX = x;
+		wake.minZ = wake.maxZ = z;
+		for (int i = 0; i < wake.count; ++i) {
+			const auto& point = wake.points[i];
+			farthest = (std::max)(farthest, point.speed * ageOf(seconds, point.time));
+			wake.minX = (std::min)(wake.minX, point.x);
+			wake.maxX = (std::max)(wake.maxX, point.x);
+			wake.minZ = (std::min)(wake.minZ, point.z);
+			wake.maxZ = (std::max)(wake.maxZ, point.z);
+		}
+		const float margin = 0.45f * (farthest + wake.length) + wake.length;
+		wake.minX -= margin;
+		wake.minZ -= margin;
+		wake.maxX += margin;
+		wake.maxZ += margin;
+	}
+
+	At wakesAt(const Field& field, const float x, const float z, const float seconds, const uint32_t without, const float shortest) {
+		At out;
+		for (int w = 0; w < field.wakeCount; ++w) {
+			const auto& wake = field.wakes[w];
+			if (wake.id == 0 || wake.id == without || wake.count < 2 || x < wake.minX || x > wake.maxX || z < wake.minZ || z > wake.maxZ) {
+				continue;
+			}
+			// The place of its track nearest: on which piece of it, how far along that from its newer end.
+			float nearest = 1e30f;
+			int piece = 0;
+			float along = 0.f;
+			for (int i = 0; i + 1 < wake.count; ++i) {
+				const auto& a = wake.points[i];
+				const auto& b = wake.points[i + 1];
+				const float dx = b.x - a.x, dz = b.z - a.z;
+				const float long2 = dx * dx + dz * dz;
+				const float f = long2 > 1e-8f ? std::clamp(((x - a.x) * dx + (z - a.z) * dz) / long2, 0.f, 1.f) : 0.f;
+				const float px = a.x + dx * f - x, pz = a.z + dz * f - z;
+				const float d2 = px * px + pz * pz;
+				if (d2 < nearest) {
+					nearest = d2;
+					piece = i;
+					along = f;
+				}
+			}
+			const auto& a = wake.points[piece];
+			const auto& b = wake.points[piece + 1];
+			float backX = b.x - a.x, backZ = b.z - a.z;
+			const float pieceLong = std::sqrt(backX * backX + backZ * backZ);
+			if (pieceLong < 1e-4f) {
+				continue; // stood still there
+			}
+			backX /= pieceLong;
+			backZ /= pieceLong;
+			const float time = a.time - ageOf(a.time, b.time) * along; // a the newer
+			const float speed = a.speed + (b.speed - a.speed) * along;
+			const float height = a.height + (b.height - a.height) * along;
+			if (speed < kSlowest || height < 1e-5f) {
+				continue;
+			}
+			const float age = ageOf(seconds, time);
+			// From its track there: back along it and out to the side. Back along it past its ends only ahead of it (its newest
+			// place) and behind where it was first (its oldest): nearest a place between two pieces, where it turned, the place
+			// is all out to the side of it.
+			const float relX = x - (a.x + (b.x - a.x) * along), relZ = z - (a.z + (b.z - a.z) * along);
+			float past = relX * backX + relZ * backZ;
+			if (!(piece == 0 && along <= 0.f && past < 0.f) && !(piece + 2 == wake.count && along >= 1.f && past > 0.f)) {
+				past = 0.f;
+			}
+			float sideX = relX - backX * past, sideZ = relZ - backZ * past;
+			const float aside = std::sqrt(sideX * sideX + sideZ * sideZ);
+			if (aside > 1e-5f) {
+				sideX /= aside;
+				sideZ /= aside;
+			}
+			else {
+				sideX = -backZ;
+				sideZ = backX;
+			}
+			// Its waves stand still with it as it was going there: so far behind its bow as it has gone since at that speed
+			// (and the waves left go on as they ran when it stops).
+			const float back = speed * age + 0.5f * wake.length + past;
+			if (back <= 0.f) {
+				continue;
+			}
+			const float k0 = kG / (speed * speed);
+			const float wavelength = 2.f * kPi / k0;
+			float envelope = height * std::sqrt(wake.length / (wake.length + back)) * std::exp(-age / kWakeFade)
+				* (1.f - smooth(kWakeSeconds - 3.f, kWakeSeconds, age)) * smooth(0.f, 0.5f * wake.length, back) * smooth(kSlowest, 2.f * kSlowest, speed);
+			// Past its oldest place, nothing it left; past its arms, dying out over a width that grows with the way back.
+			if (piece + 2 == wake.count && along >= 1.f && past > 0.f) {
+				envelope *= std::exp(-(past * past) / 4.f);
+			}
+			if (const float outside = aside - kCusp * back; outside > 0.f) {
+				const float width = 0.2f * std::cbrt(wavelength * wavelength * back) + 0.1f;
+				envelope *= std::exp(-(outside * outside) / (width * width));
+			}
+			if (envelope < 1e-5f) {
+				continue;
+			}
+			for (const auto& system : kelvin(back, aside, k0)) {
+				const float k = std::sqrt(system.back * system.back + system.out * system.out);
+				const float h = 0.5f * envelope * system.weight * keptOf(2.f * kPi / (std::max)(k, 1e-6f), shortest);
+				if (h < 1e-6f) {
+					continue;
+				}
+				out.height += h * std::cos(system.phase);
+				const float s = -h * std::sin(system.phase);
+				out.slopeX += s * (system.back * backX + system.out * sideX);
+				out.slopeZ += s * (system.back * backZ + system.out * sideZ);
+			}
+		}
+		return out;
 	}
 
 	Field raised(const float alongX, const float alongZ, const float speed, const float gain) {
@@ -120,8 +328,8 @@ namespace SFE::Render::WaterWaves {
 		return (field.height[s0 * kBands + band] * (1.f - f) + field.height[s1 * kBands + band] * f) * under;
 	}
 
-	At at(const Field& field, const float x, const float z, const float fetch, const float seconds, const float shortest) {
-		At out;
+	At at(const Field& field, const float x, const float z, const float fetch, const float seconds, const float shortest, const uint32_t without) {
+		At out = field.wakeCount > 0 ? wakesAt(field, x, z, seconds, without, shortest) : At{};
 		float energy = 0.f;
 		float byK = 0.f;
 		for (int b = 0; b < kBands; ++b) {
@@ -157,7 +365,8 @@ namespace SFE::Render::WaterWaves {
 		return out;
 	}
 
-	void Patch::sample(const Field& field, const float x, const float z, const float size, const float step, const float fetch, const float seconds) {
+	void Patch::sample(const Field& field, const float x, const float z, const float size, const float step, const float fetch, const float seconds,
+		const uint32_t without) {
 		mStep = (std::max)(step, 0.01f);
 		mSide = (std::max)(2, static_cast<int>(std::ceil(size / mStep)) + 1);
 		mX0 = x - 0.5f * mStep * static_cast<float>(mSide - 1);
@@ -212,6 +421,25 @@ namespace SFE::Render::WaterWaves {
 		for (auto& point : mPoints) {
 			point.wavenumber = mWavenumber;
 		}
+		// The wakes over it, others' (each point on its own: their waves are no trains).
+		bool wakes = false;
+		const float half = 0.5f * mStep * static_cast<float>(mSide - 1);
+		for (int w = 0; w < field.wakeCount; ++w) {
+			const auto& wake = field.wakes[w];
+			wakes = wakes || (wake.id != 0 && wake.id != without && wake.count > 1 && x + half >= wake.minX && x - half <= wake.maxX
+				&& z + half >= wake.minZ && z - half <= wake.maxZ);
+		}
+		if (wakes) {
+			for (int j = 0; j < mSide; ++j) {
+				for (int i = 0; i < mSide; ++i) {
+					auto& point = mPoints[static_cast<size_t>(j) * mSide + i];
+					const auto wake = wakesAt(field, mX0 + mStep * static_cast<float>(i), mZ0 + mStep * static_cast<float>(j), seconds, without, shortest());
+					point.height += wake.height;
+					point.slopeX += wake.slopeX;
+					point.slopeZ += wake.slopeZ;
+				}
+			}
+		}
 	}
 
 	At Patch::at(const float x, const float z) const {
@@ -252,8 +480,47 @@ namespace SFE::Render::WaterWaves {
 		static float& gain = SFE::Params::value("Water", "wave height", 1.f, { .help = "The waves the wind raises, times "
 			"the heights measured on lakes and seas of their fetch (0 still water).", .min = 0.f, .max = 4.f });
 		auto field = raised(alongX, alongZ, windSpeed(strength), gain);
+		const float seconds = clock();
 		std::lock_guard lock(gMutex);
+		// The wakes as they were told, but those not told for as long as one lasts.
+		for (int w = 0; w < gNow.wakeCount; ++w) {
+			const auto& wake = gNow.wakes[w];
+			if (wake.count > 0 && ageOf(seconds, wake.points[0].time) <= kWakeSeconds) {
+				field.wakes[field.wakeCount++] = wake;
+			}
+		}
 		gNow = field;
+		gRaised.fetch_add(1, std::memory_order_release);
+	}
+
+	void wake(const uint32_t id, const float x, const float z, const float speed, const float length, const float displaced) {
+		static float& gain = SFE::Params::value("Water", "wake height", 1.f, { .help = "The waves what goes through the water "
+			"leaves behind it (a boat's Kelvin wake), times the code's height for its displacement and speed (0 none).", .min = 0.f, .max = 4.f });
+		if (id == 0) {
+			return;
+		}
+		const float seconds = clock();
+		std::lock_guard lock(gMutex);
+		Wake* slot = nullptr;
+		for (int w = 0; w < gNow.wakeCount && !slot; ++w) {
+			slot = gNow.wakes[w].id == id ? &gNow.wakes[w] : nullptr;
+		}
+		if (!slot && gNow.wakeCount < kWakes) {
+			slot = &gNow.wakes[gNow.wakeCount++];
+			*slot = Wake{};
+		}
+		if (!slot) {
+			// All taken: the one told longest ago gives way.
+			slot = &gNow.wakes[0];
+			for (int w = 1; w < gNow.wakeCount; ++w) {
+				if (ageOf(seconds, gNow.wakes[w].points[0].time) > ageOf(seconds, slot->points[0].time)) {
+					slot = &gNow.wakes[w];
+				}
+			}
+			*slot = Wake{};
+		}
+		slot->id = id;
+		wakeOn(*slot, x, z, seconds, speed, length, displaced, gain);
 		gRaised.fetch_add(1, std::memory_order_release);
 	}
 

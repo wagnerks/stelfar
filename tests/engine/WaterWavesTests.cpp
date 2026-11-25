@@ -168,4 +168,128 @@ namespace SFE::EngineTests {
 		EXPECT_LT(worst, 0.006f);
 		EXPECT_LT(flow, 0.05f);
 	}
+
+	namespace {
+		// Still water, no wind, and one boat 4 m long displacing half a tonne, told of each 60th of a second as it goes.
+		struct Going {
+			Waves::Field field = Waves::raised(0.f, 1.f, 0.f);
+			float x = 0.f, z = 0.f, seconds = 0.f;
+			float length = 4.f;
+
+			Going() {
+				field.wakeCount = 1;
+				field.wakes[0].id = 7;
+			}
+			void go(const float alongX, const float alongZ, const float speed, const float time) {
+				for (float t = 0.f; t < time; t += 1.f / 60.f) {
+					x += alongX * speed / 60.f;
+					z += alongZ * speed / 60.f;
+					seconds += 1.f / 60.f;
+					Waves::wakeOn(field.wakes[0], x, z, seconds, speed, length, 0.5f);
+				}
+			}
+			float heightAt(const float px, const float pz) const { return Waves::wakesAt(field, px, pz, seconds).height; }
+			// The highest the wake rises within half its transverse wavelength either way of `back` metres behind the boat
+			// going along +z, `aside` out of its track.
+			float highestAt(const float back, const float aside, const float speed) const {
+				const float half = 3.14159265f * speed * speed / kG;
+				float most = 0.f;
+				for (float b = back - half; b <= back + half; b += 0.05f) {
+					most = (std::max)(most, std::abs(heightAt(x + aside, z - b)));
+				}
+				return most;
+			}
+		};
+	}
+
+	// A boat going straight leaves Kelvin's wake: its waves along its track as long as they stand still with it going,
+	// 2 pi U^2 / g, and the highest out to either side along arms 19.5 degrees off its track.
+	TEST(WaterWaves, AWakeIsAVOfNineteenAndAHalfDegrees) {
+		Going boat;
+		const float speed = 4.f;
+		boat.go(0.f, 1.f, speed, 12.f);
+		// Crests along the track, from 8 m behind to 30.
+		std::vector<float> crests;
+		float before = boat.heightAt(boat.x, boat.z - 8.f), here = boat.heightAt(boat.x, boat.z - 8.02f);
+		for (float back = 8.04f; back < 30.f; back += 0.02f) {
+			const float next = boat.heightAt(boat.x, boat.z - back);
+			if (here > before && here > next && here > 0.f) {
+				crests.push_back(back - 0.02f);
+			}
+			before = here;
+			here = next;
+		}
+		ASSERT_GE(crests.size(), 2u);
+		const float wavelength = (crests.back() - crests.front()) / static_cast<float>(crests.size() - 1);
+		const float expected = 2.f * 3.14159265f * speed * speed / kG;
+		// Out to the side at 12 and 24 m behind: where it is highest.
+		const auto armAt = [&](const float back) {
+			float best = 0.f, at = 0.f;
+			for (float aside = 0.f; aside < 0.6f * back; aside += 0.05f) {
+				if (const float h = boat.highestAt(back, aside, speed); h > best) {
+					best = h;
+					at = aside;
+				}
+			}
+			return at;
+		};
+		const float near = armAt(12.f), far = armAt(24.f);
+		const float angle = std::atan((far - near) / 12.f) * 180.f / 3.14159265f;
+		std::printf("at 4 m/s its waves along its track %.2f m apart (%.2f m), its arms %.1f and %.1f m out at 12 and 24 m behind: %.1f degrees\n",
+			wavelength, expected, near, far, angle);
+		EXPECT_NEAR(wavelength, expected, 0.05f * expected);
+		EXPECT_NEAR(angle, 19.47f, 2.5f);
+		// Past its arms it is still.
+		EXPECT_LT(boat.highestAt(18.f, 0.75f * 18.f, speed), 0.1f * boat.highestAt(18.f, near + (far - near) * 0.5f, speed));
+	}
+
+	// It falls as it spreads behind; when the boat stops, what it left runs on, lower, and is gone once its places are.
+	TEST(WaterWaves, AWakeFallsBehindAndIsGoneInTime) {
+		Going boat;
+		boat.go(0.f, 1.f, 4.f, 20.f);
+		const float nearer = boat.highestAt(6.f, 0.f, 4.f), farther = boat.highestAt(30.f, 0.f, 4.f);
+		// The highest anywhere behind it, its arms too.
+		const auto highest = [&] {
+			float most = 0.f;
+			for (float back = 0.f; back < 100.f; back += 0.2f) {
+				for (float aside = 0.f; aside < 36.f; aside += 0.3f) {
+					most = (std::max)(most, std::abs(boat.heightAt(boat.x + aside, boat.z - back)));
+				}
+			}
+			return most;
+		};
+		const float going = highest();
+		boat.go(0.f, 1.f, 0.f, 10.f);
+		const float left = highest();
+		boat.go(0.f, 1.f, 0.f, Waves::kWakeSeconds);
+		const float gone = highest();
+		std::printf("behind it on its track %.0f mm at 6 m, %.0f mm at 30, %.0f mm at most; stopped 10 s, %.0f mm; %.0f s more, %.1f mm\n",
+			nearer * 1000.f, farther * 1000.f, going * 1000.f, left * 1000.f, Waves::kWakeSeconds, gone * 1000.f);
+		EXPECT_GT(nearer, 0.01f);
+		EXPECT_LT(farther, 0.5f * nearer);
+		EXPECT_LT(left, 0.6f * going);
+		EXPECT_GT(left, 0.f);
+		EXPECT_EQ(gone, 0.f);
+	}
+
+	// A boat turning leaves its wake along the way it went, not along where it is headed now; and the water rides others'
+	// wakes but not its own.
+	TEST(WaterWaves, AWakeFollowsTheTrackAndIsLeftOutForWhatLeftIt) {
+		Going boat;
+		boat.go(0.f, 1.f, 4.f, 6.f);
+		boat.go(1.f, 0.f, 4.f, 3.f);
+		// 20 m back along the way it came (12 m back along -x to the corner, then 8 m down -z), and 30 m straight behind
+		// where it heads now, where a wake laid along its heading would be.
+		float along = 0.f, straight = 0.f;
+		for (float d = -1.5f; d <= 1.5f; d += 0.05f) {
+			along = (std::max)(along, std::abs(boat.heightAt(boat.x - 12.f, boat.z - 8.f + d)));
+			straight = (std::max)(straight, std::abs(boat.heightAt(boat.x - 30.f + d, boat.z)));
+		}
+		std::printf("20 m along its track %.0f mm, 30 m behind where it heads %.2f mm\n", along * 1000.f, straight * 1000.f);
+		EXPECT_GT(along, 0.004f);
+		EXPECT_LT(straight, 0.1f * along);
+		const float px = boat.x - 12.f, pz = boat.z - 8.f;
+		EXPECT_NE(Waves::at(boat.field, px, pz, 500.f, boat.seconds).height, 0.f);
+		EXPECT_EQ(Waves::at(boat.field, px, pz, 500.f, boat.seconds, 0.f, 7).height, 0.f);
+	}
 }

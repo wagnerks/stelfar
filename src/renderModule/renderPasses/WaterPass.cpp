@@ -44,8 +44,16 @@ namespace {
 		float waveTrains[SFE::Render::WaterWaves::kTrains][4]{};
 		float waveHeights[SFE::Render::WaterWaves::kFetchSteps * SFE::Render::WaterWaves::kBands / 4][4]{};
 		float waveNear[4]{};
+		// The wakes (WaterWaves::Wake, sfe_waves.glsl sfeWakes): x the places of each one's track, y its length; the square
+		// it lies in; each place, the newest first: x, z, when, how fast; how high the wake starts at each.
+		float wakeHeads[SFE::Render::WaterWaves::kWakes][4]{};
+		float wakeBoxes[SFE::Render::WaterWaves::kWakes][4]{};
+		float wakePoints[SFE::Render::WaterWaves::kWakes * (SFE::Render::WaterWaves::kWakePoints + 1)][4]{};
+		float wakeHeights[SFE::Render::WaterWaves::kWakes * (SFE::Render::WaterWaves::kWakePoints + 1) / 4][4]{};
 	};
 	static_assert(SFE::Render::WaterWaves::kFetchSteps * SFE::Render::WaterWaves::kBands % 4 == 0, "the heights fill whole vec4s");
+	static_assert(SFE::Render::WaterWaves::kWakes * (SFE::Render::WaterWaves::kWakePoints + 1) % 4 == 0, "the wakes' heights fill whole vec4s");
+	static_assert(SFE::Render::WaterWaves::kWakes == 4 && SFE::Render::WaterWaves::kWakePoints + 1 == 49, "as sfe_water.glsl has them");
 
 	// The tiles the surface is drawn in, metres a side, and how many times finer the triangles of those near the eye are
 	// cut each way: four of the fine steps are the shortest wave the surface rises by (shorter ones only its slope shows).
@@ -172,6 +180,24 @@ namespace {
 				params.waveHeights[i / 4][i % 4] = waves.height[i];
 			}
 			params.waveNear[0] = static_cast<float>(waves.count);
+			for (int w = 0; w < waves.wakeCount; ++w) {
+				const auto& wake = waves.wakes[w];
+				params.wakeHeads[w][0] = static_cast<float>(wake.count);
+				params.wakeHeads[w][1] = wake.length;
+				params.wakeBoxes[w][0] = wake.minX;
+				params.wakeBoxes[w][1] = wake.minZ;
+				params.wakeBoxes[w][2] = wake.maxX;
+				params.wakeBoxes[w][3] = wake.maxZ;
+				for (int i = 0; i < wake.count; ++i) {
+					const int at = w * (SFE::Render::WaterWaves::kWakePoints + 1) + i;
+					const auto& point = wake.points[i];
+					params.wakePoints[at][0] = point.x;
+					params.wakePoints[at][1] = point.z;
+					params.wakePoints[at][2] = point.time;
+					params.wakePoints[at][3] = point.speed;
+					params.wakeHeights[at / 4][at % 4] = point.height;
+				}
+			}
 			params.look[0] = (std::max)(water->clarity, 0.1f);
 			const auto& screen = SFE::Engine::instance()->getWindow()->getScreenData();
 			params.look[1] = 1.f / static_cast<float>((std::max)(1, screen.renderW));

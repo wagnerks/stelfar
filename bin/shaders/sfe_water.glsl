@@ -6,6 +6,9 @@
 #define SFE_WAVE_BANDS 10
 #define SFE_WAVE_TRAINS 96
 #define SFE_WAVE_FETCH_STEPS 10
+// The wakes (WaterWaves::kWakes) and the places of each one's track (kWakePoints + 1).
+#define SFE_WAKES 4
+#define SFE_WAKE_POINTS 49
 
 // Mirrors WaterParams in WaterPass.cpp. std140.
 #define SFE_WATER_PARAMS \
@@ -17,7 +20,11 @@
     vec4 waveBands[SFE_WAVE_BANDS];   /* x wavenumber, y angular frequency, z its first train, w its trains */ \
     vec4 waveTrains[SFE_WAVE_TRAINS]; /* xy wavenumber on x and z, z phase, w share of its band */ \
     vec4 waveHeights[SFE_WAVE_FETCH_STEPS * SFE_WAVE_BANDS / 4]; /* each band's amplitude at each fetch step, [step * bands + band] */ \
-    vec4 waveNear;       /* x trains in use, y metres from the eye the surface rises and falls in full to, z to none past, w the shortest wave it rises by */
+    vec4 waveNear;       /* x trains in use, y metres from the eye the surface rises and falls in full to, z to none past, w the shortest wave it rises by */ \
+    vec4 wakeHeads[SFE_WAKES];  /* x places of its track, y its length (metres) */ \
+    vec4 wakeBoxes[SFE_WAKES];  /* the square it lies in: min x, min z, max x, max z */ \
+    vec4 wakePoints[SFE_WAKES * SFE_WAKE_POINTS]; /* each place of its track, the newest first: x, z, when, how fast it went */ \
+    vec4 wakeHeights[SFE_WAKES * SFE_WAKE_POINTS / 4]; /* how high its wake starts at each, [wake * points + place] */
 
 float sfeCausticLayer(vec2 p, float t) {
     vec2 warp = vec2(sfeValueNoise(p * 0.6 + vec2(t * 0.25, 0.0)), sfeValueNoise(p * 0.6 + vec2(3.7, -t * 0.21))) * 1.8;
