@@ -14,6 +14,7 @@ layout(location = 0) out vec4 FragColor;
 layout(SFE_SET(0, 15), std140) uniform WaterBlock {
     SFE_WATER_PARAMS
 } water;
+#include "sfe_waves.glsl"
 
 layout(SFE_SET(0, 6)) uniform sampler2D sceneColor;
 layout(SFE_SET(0, 7)) uniform sampler2D sceneDepth;
@@ -185,6 +186,12 @@ void main() {
 
     float variance;
     vec2 slope = waveSlope(vWorld.xz, seconds, footprint, dFdx(vWorld.xz), dFdy(vWorld.xz), water.wind, depthBelow, toShore, variance);
+    // The wind's waves, the ones the surface rises and falls by near the eye and what floats rides (sfe_waves.glsl),
+    // under the chop above.
+    slope += sfeWaveSlope(vWorld.xz, vFetch, seconds, dFdx(vWorld.xz), dFdy(vWorld.xz), variance);
+    // And the wakes of what goes through it (a boat's), as what floats rides them too.
+    vec4 wake = sfeWakes(vWorld.xz, seconds, 0.0, dFdx(vWorld.xz), dFdy(vWorld.xz), variance);
+    slope += wake.yz;
     float spread = sqrt(variance);
     {
         // The ripples the sum left out because they are smaller than a pixel: taken from the baked map instead, where
@@ -354,6 +361,17 @@ void main() {
             vec3 foamLight = (sunHere * (0.5 + 0.5 * max(toSun.y, 0.0)) + skyLight) / PI;
             color = mix(color, place.foamColour * foamLight, foam * 0.65);
         }
+    }
+
+    // Behind a boat going fast the water its stern and propeller churned: foam in thin threads and flecks as it lies on
+    // water, as the riffles' is, in patches, the flecks thicker where it is fresh, thinning out as it is left.
+    if (wake.w > 0.01) {
+        float thread = 1.0 - smoothstep(0.006, 0.02, abs(sfeFbm(vWorld.xz * 1.7 + vec2(3.1, 0.7), 3) - 0.5));
+        float fleck = smoothstep(0.76 - 0.08 * wake.w, 0.79 - 0.08 * wake.w, sfeFbm(vWorld.xz * 8.0, 2));
+        float patches = smoothstep(0.3, 0.6, sfeFbm(vWorld.xz * 0.6 + vec2(7.0, 2.0), 2));
+        float foam = max(thread * 0.8, fleck) * mix(0.4, 1.0, patches) * wake.w;
+        vec3 foamLight = (sunHere * (0.5 + 0.5 * max(toSun.y, 0.0)) + skyLight) / PI;
+        color = mix(color, place.foamColour * foamLight, clamp(0.6 * foam, 0.0, 0.6));
     }
 
     // The water line itself: fade into the wet ground over the last few centimetres instead of a hard edge.
