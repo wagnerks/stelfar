@@ -609,8 +609,9 @@ namespace SFE::SystemsModule {
 				for (const auto* capsule : cells[index]) {
 					const float radius = capsule->radius;
 					const float halfHeight = (std::max)(capsule->height * 0.5f - radius, 0.01f);
-					compound.AddShape(JPH::Vec3(capsule->base.x, capsule->base.y + halfHeight + radius, capsule->base.z), JPH::Quat::sIdentity(),
-						new JPH::CapsuleShape(halfHeight, radius));
+					JPH::Ref<JPH::CapsuleShape> shape = new JPH::CapsuleShape(halfHeight, radius);
+					shape->SetUserData(capsule->user);
+					compound.AddShape(JPH::Vec3(capsule->base.x, capsule->base.y + halfHeight + radius, capsule->base.z), JPH::Quat::sIdentity(), shape);
 				}
 				if (compound.mSubShapes.empty()) {
 					return;

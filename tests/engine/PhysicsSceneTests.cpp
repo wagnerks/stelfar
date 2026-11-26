@@ -20,6 +20,10 @@
 #include "systemsModule/systems/PhysicsSystem.h"
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 
@@ -281,6 +285,32 @@ namespace SFE::EngineTests {
 		made.update(kFrameTime);
 		EXPECT_TRUE(standsAt(made, at)) << "not in by the next step";
 		EXPECT_FALSE(standsAt(made, second)) << "the capsule before still stands";
+	}
+
+	// What the application calls a capsule is its shape's own user data, read through the compound it is batched into by
+	// the sub-shape met: what meets it (a contact, a ray, a shape filter) can tell which it is.
+	TEST(Physics, AStaticCapsuleCarriesWhatTheApplicationCallsIt) {
+		const Math::Vec3 at{ 6000.f, 0.f, 6000.f };
+		const Math::Vec3 beside{ 6002.f, 0.f, 6000.f };
+		SystemsModule::PhysicsSystem made;
+		made.addStaticCapsules([&](std::vector<SystemsModule::PhysicsSystem::StaticCapsule>& out) {
+			out.push_back({ at, 0.3f, 3.f, 41u });
+			out.push_back({ beside, 0.3f, 3.f });
+		});
+		const auto calledAt = [&](const Math::Vec3& place) -> int64_t {
+			const JPH::RRayCast ray{ JPH::RVec3(place.x, 10.0, place.z), JPH::Vec3(0.f, -20.f, 0.f) };
+			JPH::RayCastResult hit;
+			if (!made.world().GetNarrowPhaseQuery().CastRay(ray, hit)) {
+				return -1;
+			}
+			const JPH::BodyLockRead lock(made.world().GetBodyLockInterface(), hit.mBodyID);
+			if (!lock.Succeeded() || lock.GetBody().GetShape()->GetSubType() != JPH::EShapeSubType::StaticCompound) {
+				return -2;
+			}
+			return static_cast<int64_t>(lock.GetBody().GetShape()->GetSubShapeUserData(hit.mSubShapeID2));
+		};
+		EXPECT_EQ(calledAt(at), 41);
+		EXPECT_EQ(calledAt(beside), 0);
 	}
 
 	// A scene told of after a world is made is laid in as a world made once the scene is there lays it, body for body,

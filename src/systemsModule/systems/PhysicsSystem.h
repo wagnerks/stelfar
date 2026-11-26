@@ -46,11 +46,15 @@ namespace SFE::SystemsModule {
 		~PhysicsSystem() override;
 		void update(float dt) override;
 
-		/// @brief An upright capsule standing in the world: where its foot is, how thick and how tall.
+		/// @brief An upright capsule standing in the world: where its foot is, how thick and how tall, and what the application
+		/// calls it -- its capsule shape's own user data (JPH::Shape::GetUserData; GetSubShapeUserData of the compound it is
+		/// batched into, by the sub-shape met), for what meets it (a contact, a cast, a shape filter) to say which it is; 0
+		/// for none.
 		struct StaticCapsule {
 			Math::Vec3 base;
 			float radius = 0.f;
 			float height = 0.f;
+			uint32_t user = 0;
 		};
 		// Upright capsules an application brings -- the trunks of its trees, its boulders -- batched by where they stand
 		// into static compounds. By the rule of the scenes' colliders: what `source` reports is taken when it is given, and
