@@ -237,8 +237,13 @@ void main() {
 
     // Seen from under the water: out through the surface only inside the circle overhead the light bends into (about
     // 49 degrees from straight up), and past it the surface is a mirror of the dim water below. The water between the
-    // eye and here is the underwater pass's.
-    if (water.cameraPos.y < level) {
+    // eye and here is the underwater pass's. Seen so only where the eye is under the water, as that pass takes it: under
+    // the surface over the eye itself (`surface.y`, with the waves there) and inside the water's square. Not by this
+    // point's own level: a stream runs downhill, and up the slope ahead of an eye on its bank its surface lies higher
+    // than the eye and is still seen from above (drawn from below there, it came out as a black sheet).
+    bool eyeUnder = water.cameraPos.y < water.surface.y
+        && all(lessThan(abs(water.cameraPos.xz - water.surface.xz), vec2(water.surface.w)));
+    if (eyeUnder) {
         vec3 T = refract(-V, -N, 1.33);
         vec3 through = textureLod(sceneDepth, uv, 0.0).r >= 1.0
             ? sfeSky(skyLut, cloudLayer, sfeCloudsSeen(cloudShape, cloudWeather, skyLut, water.cameraPos.xyz, T, toSun, sun, brightness, water.toSun.w, water.paint[12].w, sfeCloudDrift(water.wind, seconds), water.paint, water.clouds), T, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), seconds, true, water.wind.w, water.paint)
