@@ -414,10 +414,11 @@ void main() {
         if (sss < 0.001) {
             sss = sfeMap(texture_subsurface, 32u).a;
         }
-        // The one place skin is guessed from colour; lighting and the SSS pass read the result from the normal's
-        // length. Nothing that sways in the wind (bits 32 and 64) is skin, however brown its bark, nor what wears fur.
-        if (sss < 0.05 && pc.clearcoat < 0.5 && (maps & 16u) != 0u && (maps & 96u) == 0u && !triplanar && pc.fur.x <= 0.0) {
-            sss = max(sss, sfeSkinSss(linAlb, 0.0));
+        // Skin scatters as much as the material says it is skin (MaterialComponent::skin), each texel by its warmth;
+        // nothing else does, however brown: earth, bark, wood, a hide. Lighting and the SSS pass read the result from the
+        // normal's length.
+        if (pc.skin > 0.0) {
+            sss = max(sss, pc.skin * sfeSkinSss(linAlb, 0.0));
         }
     }
 #ifdef SFE_GBUFFER_FUR

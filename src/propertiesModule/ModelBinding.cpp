@@ -74,6 +74,7 @@ namespace SFE::PropertiesModule::ModelBinding {
 			keep(given.thick, changed.thick, fresh.thick);
 			keep(given.edgeFade, changed.edgeFade, fresh.edgeFade);
 			keep(given.fillLight, changed.fillLight, fresh.fillLight);
+			keep(given.skin, changed.skin, fresh.skin);
 			if (std::memcmp(given.triplanar, changed.triplanar, sizeof(given.triplanar)) != 0) {
 				std::memcpy(fresh.triplanar, changed.triplanar, sizeof(fresh.triplanar));
 			}

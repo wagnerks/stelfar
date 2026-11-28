@@ -130,6 +130,11 @@ namespace SFE::ComponentsModule {
 		Math::Vec2 uvScale{ 1.f, 1.f };
 		// Its fur (SFE::Fur): none while its length is 0.
 		SFE::Fur fur;
+		// How much of it is skin, 0 none to 1: the light scatters under its texels as under skin, each texel as much as it
+		// is warm (sfeSkinSss: blood under the skin, where the eyes, the teeth and the brows drawn on the same texture are
+		// not), times this. Said by whoever knows it is skin: its node's glTF extras "skin", or the application. A brown
+		// surface is not skin by its colour: earth, bark, wood and a deer's hide stay as they are.
+		float skin = 0.f;
 		// Whether its fur is drawn: under the default vertex shader, whose shells the fur's are; not the ground.
 		bool furred() const {
 			return fur.length > 0.f && fur.shells >= 1.f && !ground && (vertexShader.empty() || vertexShader == DefaultGBufferVS);
@@ -161,6 +166,7 @@ namespace SFE::ComponentsModule {
 		out.fillLight = src.fillLight;
 		out.relief = src.relief;
 		out.fur = src.fur;
+		out.skin = src.skin;
 		out.uvScale = src.uvScale;
 		if (src.alphaCutout) {
 			out.fragmentShader = DefaultGBufferMaskedFS;

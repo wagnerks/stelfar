@@ -171,6 +171,12 @@ is described in its header.
   default vertex shader, not the ground. A model gives it in its node's glTF extras (`furLength`, `furShells`,
   `furDensity`, `furThickness`, `furDroop`, `furRootShade`, `furFar`, `furMap` the length map beside it); the
   Material preview's ball takes it too.
+- **Skin** (`MaterialComponent::skin`, 0..1): how much of a material is skin. The G-buffer scatters the light under it
+  (`sfe_gbuffer_surface.glsl`), each texel as much as it is warm (`sfeSkinSss`: red over green and blue; the eyes, the
+  teeth and the brows drawn on the same texture do not), times `skin`, in the normal's length that the lighting and the
+  SSS pass read. Nothing else scatters so, whatever its colour: it used to be guessed from the albedo, which took earth,
+  mud, bark and wood for skin, orange and waxy. A model gives it in its node's glTF extras (`skin`); an application sets
+  it on the materials it knows are skin. A `SUBSURFACE` map still gives its own amount, texel by texel.
 - **Heightfield** (`componentsModule/HeightfieldComponent.h`): heights of any producer, which the physics collides with;
   its mesh `AssetsModule::heightfieldModel` and its height `heightfieldHeight` (`assetsModule/modelModule/Terrain.h`).
   Its `shifts` move samples in the drawn mesh alone, x, y and z, and its `diagonals` say how each cell is split:

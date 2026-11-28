@@ -153,7 +153,8 @@ namespace SFE::EngineTests {
 			{ "relief", offsetof(GpuMaterial, relief) },
 			{ "relief2", offsetof(GpuMaterial, relief2) },
 			{ "uvScale", offsetof(GpuMaterial, uvScale) },
-			{ "reliefPad", offsetof(GpuMaterial, pad) },
+			{ "skin", offsetof(GpuMaterial, skin) },
+			{ "skinPad", offsetof(GpuMaterial, pad) },
 			{ "fur", offsetof(GpuMaterial, fur) },
 			{ "fur2", offsetof(GpuMaterial, fur2) },
 		};
@@ -389,8 +390,8 @@ namespace SFE::EngineTests {
 
 	// A model bound again keeps every field changed on its meshes' materials since, with none excepted: the application's
 	// lanes and the ground (a coat, a ghost's wrist, a soak line, a ground), the name, solidGlass (a ghost), castsShadow
-	// (an outline, a web, a flame), dissolve (a withered plant), thick, edgeFade and fillLight. A field nobody changed still
-	// is the model's.
+	// (an outline, a web, a flame), dissolve (a withered plant), thick, edgeFade, fillLight and skin (a character's). A field
+	// nobody changed still is the model's.
 	TEST(EngineTest, AReBindKeepsWhatWasChanged) {
 		auto& registry = ECSHandler::registry();
 		constexpr const char* kPath = "models/test_anim.fbx";
@@ -419,6 +420,7 @@ namespace SFE::EngineTests {
 				material.thick = !material.thick;
 				material.edgeFade = !material.edgeFade;
 				material.fillLight = !material.fillLight;
+				material.skin = 1.f - material.skin;
 			}
 		}
 		SystemsModule::TasksManager::instance()->notify({ entity, SystemsModule::MATERIAL_UPDATED });
@@ -441,6 +443,7 @@ namespace SFE::EngineTests {
 			EXPECT_EQ(material.thick, !given[i].thick) << "mesh " << i << ": thick was dropped";
 			EXPECT_EQ(material.edgeFade, !given[i].edgeFade) << "mesh " << i << ": edgeFade was dropped";
 			EXPECT_EQ(material.fillLight, !given[i].fillLight) << "mesh " << i << ": fillLight was dropped";
+			EXPECT_EQ(material.skin, 1.f - given[i].skin) << "mesh " << i << ": skin was dropped";
 			EXPECT_EQ(material.roughness, given[i].roughness) << "mesh " << i << ": an unchanged field left the model's";
 		}
 	}
@@ -565,6 +568,112 @@ namespace SFE::EngineTests {
 		EXPECT_TRUE(seen["bark"]);
 		EXPECT_FALSE(seen["lamp"]);
 		EXPECT_FALSE(seen["off"]);
+	}
+
+	// An entry carries how much of its material is skin (MaterialComponent::skin), 0 to 1, and only that: a brown material
+	// nobody said is skin is none, however warm its colour, and an entry of its own beside the same material as skin. Below
+	// none is none and over all is all, so a skin below none shares the plain material's entry.
+	TEST(MaterialTable, EntryCarriesTheSkinAndNothingElseIsSkin) {
+		Render::GpuMaterialTable table;
+		MaterialComponent earth;
+		earth.tint = Math::Vec3{ 0.30f, 0.15f, 0.06f };
+		auto face = earth;
+		face.skin = 1.f;
+		auto half = earth;
+		half.skin = 0.5f;
+		auto over = earth;
+		over.skin = 4.f;
+		auto under = earth;
+		under.skin = -1.f;
+		std::vector<uint32_t> held;
+		const auto acquire = [&](const MaterialComponent& material) {
+			held.push_back(table.acquire(material));
+			return held.back();
+		};
+		const auto earthIndex = acquire(earth);
+		const auto faceIndex = acquire(face);
+		const auto halfIndex = acquire(half);
+		const auto overIndex = acquire(over);
+		const auto underIndex = acquire(under);
+		EXPECT_EQ(table.entry(earthIndex).skin, 0.f) << "a brown material taken for skin";
+		EXPECT_EQ(table.entry(faceIndex).skin, 1.f);
+		EXPECT_EQ(table.entry(halfIndex).skin, 0.5f);
+		EXPECT_EQ(table.entry(overIndex).skin, 1.f) << "more than all of it skin";
+		EXPECT_EQ(table.entry(underIndex).skin, 0.f) << "less than none of it skin";
+		EXPECT_NE(earthIndex, faceIndex) << "skin not told apart";
+		EXPECT_NE(faceIndex, halfIndex) << "half skin not told apart";
+		EXPECT_EQ(overIndex, faceIndex) << "over all is all";
+		EXPECT_EQ(underIndex, earthIndex) << "below none is none";
+		EXPECT_EQ(table.entry(acquire(MaterialComponent{})).skin, 0.f) << "a plain material taken for skin";
+		for (const auto index : held) {
+			table.release(index);
+		}
+		EXPECT_EQ(table.liveEntries(), 0u);
+	}
+
+	// A node's glTF extras "skin" say how much of each of its materials is skin, held to 0..1. A node that does not say so
+	// has none, a brown one too, and one that says 0 none.
+	TEST(EngineTest, ANodesExtrasSayHowMuchOfItIsSkin) {
+		const auto file = std::filesystem::temp_directory_path() / "sfe_skin.gltf";
+		std::ofstream(file, std::ios::binary | std::ios::trunc) << R"({
+ "asset": {"version": "2.0"},
+ "buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+ "bufferViews": [{"buffer": 0, "byteLength": 36}],
+ "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+ "materials": [{"name": "face", "pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.5, 0.4, 1]}},
+               {"name": "earth", "pbrMetallicRoughness": {"baseColorFactor": [0.3, 0.15, 0.06, 1]}},
+               {"name": "half"}, {"name": "over"}, {"name": "off", "pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.5, 0.4, 1]}}],
+ "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 1}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 2}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 3}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 4}]}],
+ "nodes": [{"name": "head", "mesh": 0, "extras": {"skin": 1}}, {"name": "ground", "mesh": 1},
+           {"name": "lip", "mesh": 2, "extras": {"skin": 0.5}}, {"name": "much", "mesh": 3, "extras": {"skin": 3}},
+           {"name": "said no", "mesh": 4, "extras": {"skin": 0}}],
+ "scenes": [{"nodes": [0, 1, 2, 3, 4]}], "scene": 0
+})";
+		const auto* model = AssetsModule::ModelLoader::instance()->load(file.string());
+		ASSERT_NE(model, nullptr) << file.string() << " did not load";
+		std::map<std::string, float> seen; // a material's name: how much of its component is skin
+		for (const auto& node : model->getMeshTree()) {
+			if (!node.value.mesh.vertices.empty()) {
+				seen[node.value.material.name] = ComponentsModule::fromAssetMaterial(node.value.material).skin;
+			}
+		}
+		ASSERT_EQ(seen.size(), 5u);
+		EXPECT_EQ(seen["face"], 1.f);
+		EXPECT_EQ(seen["earth"], 0.f) << "a brown material without a word taken for skin";
+		EXPECT_FLOAT_EQ(seen["half"], 0.5f);
+		EXPECT_EQ(seen["over"], 1.f) << "more than all of it skin";
+		EXPECT_EQ(seen["off"], 0.f) << "a skin tone that said no taken for skin";
+	}
+
+	// No shader of the engine's takes a surface for skin by its colour: every call of sfeSkinSss, the scatter of a texel of
+	// skin by its warmth, is on a line that weighs it by the material's own skin (SfeMaterial::skin), and the G-buffer's
+	// surface has one.
+	TEST(MaterialTable, NoShaderTakesSkinByItsColour) {
+		const auto dir = FileSystem::resolve("shaders/sfe.glsl").parent_path();
+		ASSERT_TRUE(std::filesystem::is_directory(dir)) << dir.string();
+		size_t weighed = 0;
+		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+			const auto ext = entry.path().extension().string();
+			if (!entry.is_regular_file() || (ext != ".glsl" && ext != ".fs" && ext != ".vs" && ext != ".tesc" && ext != ".tese")) {
+				continue;
+			}
+			std::ifstream in(entry.path(), std::ios::binary);
+			std::string line;
+			for (int number = 1; std::getline(in, line); ++number) {
+				const auto code = line.substr(0, line.find("//"));
+				if (code.find("sfeSkinSss(") == std::string::npos || code.find("float sfeSkinSss(") != std::string::npos) {
+					continue;
+				}
+				EXPECT_NE(code.find("pc.skin"), std::string::npos)
+					<< entry.path().filename().string() << ":" << number << " takes skin by its colour: " << line;
+				weighed += entry.path().filename() == "sfe_gbuffer_surface.glsl" ? 1 : 0;
+			}
+		}
+		EXPECT_GE(weighed, 1u) << "the G-buffer's surface scatters under no skin at all";
 	}
 
 	// A glTF material is thick exactly when it is a cut-out with a thickness under it (KHR_materials_volume): a cut-out

@@ -890,6 +890,10 @@ void ModelLoader::processNode(aiNode* node, const aiScene* scene, const std::str
 		const Extras extras{ meshes.value.extras };
 		readRelief(extras, directory, dst->material);
 		readFur(extras, directory, dst->material);
+		// How much of each of its materials is skin (Material::skin), 0 to 1: the node's extras "skin", glTF having no word
+		// for it either. None without it: nothing is taken for skin by its colour.
+		extras.number("skin", dst->material.skin);
+		dst->material.skin = std::clamp(dst->material.skin, 0.f, 1.f);
 	}
 
 	for (unsigned int i = 0; i < node->mNumChildren; i++) {

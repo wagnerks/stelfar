@@ -150,6 +150,8 @@ namespace SFE {
 		Relief relief;
 		// Its fur (its node's glTF extras "fur...": ModelLoader).
 		Fur fur;
+		// How much of it is skin, 0 none to 1 (its node's glTF extras "skin"). See MaterialComponent::skin.
+		float skin = 0.f;
 		// The first set's texture coordinates times this: a tiling texture repeated so many times over the mesh.
 		Math::Vec2 uvScale{ 1.f, 1.f };
 	};

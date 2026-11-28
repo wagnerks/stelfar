@@ -35,7 +35,8 @@ struct SfeMaterial {
     vec4 relief2;           // x the channel (0 HEIGHT red, 1 DIFFUSE alpha, 2 NORMALS alpha), y flags (1 parallax,
                             // 2 depth offset, 4 displaced, 8 inverted), z the tessellation's edge in pixels, w metres it reaches
     vec2 uvScale;           // the first set's texture coordinates times this (MaterialComponent::uvScale)
-    vec2 reliefPad;
+    float skin;             // how much of it is skin, 0..1 (MaterialComponent::skin): the scatter under it (sfeSkinSss)
+    float skinPad;
     vec4 fur;               // its fur (MaterialComponent::fur): x length in metres (0 none), y shells, z density, w thickness
     vec4 fur2;              // x droop, y root shade, z metres it is drawn to
 };

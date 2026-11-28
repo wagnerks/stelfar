@@ -63,6 +63,7 @@ namespace SFE::ModelCacheTests {
 		p.material.fur.shells = 20.f;
 		p.material.fur.droop = -0.25f;
 		p.material.fur.far = 12.f;
+		p.material.skin = vertices % 2 == 1 ? 0.25f * static_cast<float>(vertices % 4 + 1) : 0.f;
 		p.material.baseColor = { 0.2f, 0.4f, 0.6f };
 		p.extras["kind"] = name;
 		p.aabb = FrustumModule::AABB(Math::Vec3{ -1.f }, Math::Vec3{ 2.f });
@@ -174,6 +175,7 @@ namespace SFE::ModelCacheTests {
 			EXPECT_EQ(a.material.fur.shells, b.material.fur.shells) << a.nodeName;
 			EXPECT_EQ(a.material.fur.droop, b.material.fur.droop) << a.nodeName;
 			EXPECT_EQ(a.material.fur.far, b.material.fur.far) << a.nodeName;
+			EXPECT_EQ(a.material.skin, b.material.skin) << a.nodeName;
 			EXPECT_EQ(a.material.baseColor.z, b.material.baseColor.z) << a.nodeName;
 			EXPECT_EQ(a.extras, b.extras) << a.nodeName;
 			EXPECT_EQ(a.aabb.center.x, b.aabb.center.x) << a.nodeName;

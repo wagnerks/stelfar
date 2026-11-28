@@ -21,7 +21,7 @@ namespace AssetsModule::ModelCache {
 		// Bump when what a model file is read into changes: ModelLoader's reading of it, weldMesh, generateTangents,
 		// buildMeshLods, markOneSided, or what is written here. A field added to a type written here changes its size, which the
 		// file's name takes in too, so that one is caught without.
-		constexpr int kVersion = 10; // 5: Material::thick; 6: a thick cut-out's thickness texture; 7: Material::edgeFade; 8: Material::fillLight; 9: Material::relief and uvScale; 10: Material::fur
+		constexpr int kVersion = 11; // 5: Material::thick; 6: a thick cut-out's thickness texture; 7: Material::edgeFade; 8: Material::fillLight; 9: Material::relief and uvScale; 10: Material::fur; 11: Material::skin
 
 		std::string fileOf(const std::string& path) {
 			const auto key = std::format("model v{} meshopt {} sizes {} {} {} {} {} {} {} | {}", kVersion, MESHOPTIMIZER_VERSION,
@@ -187,6 +187,7 @@ namespace AssetsModule::ModelCache {
 			io(a, m.relief);
 			io(a, m.uvScale);
 			io(a, m.fur);
+			io(a, m.skin);
 		}
 
 		// The vertices through meshoptimizer's codec: lossless, a few times smaller, and decoded at gigabytes a second.

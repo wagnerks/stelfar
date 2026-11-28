@@ -285,6 +285,9 @@ float sfeScatters(vec3 gNormalSample, float metallic) {
         : clamp((1.0 - length(gNormalSample)) * 2.0, 0.0, 1.0) * (1.0 - metallic);
 }
 
+// How much a texel of skin (a material whose SfeMaterial::skin says it is) scatters the light under it, 0 to 1, by its
+// linear albedo: as much as it is warm, red over green and blue, where blood shows through; none where it is dark or
+// grey, the eyes, the teeth, the brows drawn on the same texture. Only ever for skin: a brown surface is as warm.
 float sfeSkinSss(vec3 albedo, float metallic) {
     float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
     float warm = clamp((albedo.r - albedo.g) * 3.5, 0.0, 1.0);

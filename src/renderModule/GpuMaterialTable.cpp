@@ -72,6 +72,8 @@ namespace SFE::Render {
 			}
 			m.uvScale[0] = src.uvScale.x;
 			m.uvScale[1] = src.uvScale.y;
+			// How much of it is skin: the G-buffer's scatter under it, and none for anything not said to be skin.
+			m.skin = std::clamp(src.skin, 0.f, 1.f);
 			// Its fur, all of it 0 where it is not drawn: the shaders look at the length first.
 			if (src.furred()) {
 				const auto& fur = src.fur;

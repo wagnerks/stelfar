@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <functional>
 #include <string>
 
@@ -86,11 +87,8 @@ namespace SFE::Render::MaterialRules {
 		if (alphaFromMaps) {
 			mask += 8.f;
 		}
-		// The albedo comes from a texture, so a skin tone in it may be taken for skin. A flat material colour never
-		// is: an orange mannequin is not a person.
-		if (diffuseTexture(materials)) {
-			mask += 16.f;
-		}
+		// Bit 16 is free: it said the albedo came from a texture, for the G-buffer to guess skin by its colour. Skin is the
+		// material's own word now (MaterialComponent::skin).
 		return mask;
 	}
 
@@ -160,6 +158,7 @@ namespace SFE::Render::MaterialRules {
 		mix(material.thick ? 1ull : 0ull);
 		mix(material.edgeFade ? 1ull : 0ull);
 		mix(material.fillLight ? 1ull : 0ull);
+		mix(static_cast<uint64_t>(std::clamp(material.skin, 0.f, 1.f) * 4096.f));
 		for (const auto& lane : material.user) {
 			for (size_t i = 0; i < 4; ++i) {
 				mix(static_cast<uint64_t>(static_cast<int64_t>(lane[i] * 4096.f)));
