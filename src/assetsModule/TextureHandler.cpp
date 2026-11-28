@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
@@ -23,6 +24,7 @@
 #include <unordered_set>
 
 #include "AssetsManager.h"
+#include "PackedMaps.h"
 #include "assetsModule/modelModule/ModelRelease.h"
 #include "core/BinaryCache.h"
 #include "core/FileSystem.h"
@@ -131,16 +133,10 @@ namespace {
 		return in ? bytes : std::string{};
 	}
 
-	DecodedImage decodePixels(const std::string& file, const bool flip) {
-		DecodedImage image;
-		int channels = 0;
-		// stb's flag for this thread only: loads run on several at once.
-		stbi_set_flip_vertically_on_load_thread(flip);
-		image.data.reset(stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(file.data()), static_cast<int>(file.size()),
-			&image.width, &image.height, &channels, 4));
-		if (!image.data) {
-			return image;
-		}
+	// What the loaders learn from an image's pixels: whether it has alpha, a cut-out's above all, and how bright what is
+	// not black in it is.
+	void learn(DecodedImage& image) {
+		image.hasAlpha = false;
 		const int n = image.width * image.height;
 		double fgSum = 0.0;
 		int fgCount = 0;
@@ -161,6 +157,18 @@ namespace {
 		}
 		image.hasCutoutAlpha = partialAlpha > static_cast<int>(n * 0.015);
 		image.fgMean = fgCount > 0 ? static_cast<float>(fgSum / static_cast<double>(fgCount)) : 0.f;
+	}
+
+	DecodedImage decodePixels(const std::string& file, const bool flip) {
+		DecodedImage image;
+		int channels = 0;
+		// stb's flag for this thread only: loads run on several at once.
+		stbi_set_flip_vertically_on_load_thread(flip);
+		image.data.reset(stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(file.data()), static_cast<int>(file.size()),
+			&image.width, &image.height, &channels, 4));
+		if (image.data) {
+			learn(image);
+		}
 		return image;
 	}
 
@@ -720,6 +728,74 @@ Texture* AssetsModule::distantTexture(const std::string& path, const int most) {
 	texture->fgMean = image.fgMean;
 	texture->format = image.format;
 	// No width: not one read from a file as it is, so neither releaseTexture nor reloadChanged takes it.
+	putOnDevice(*texture, desc, std::move(image));
+	return texture;
+}
+
+bool AssetsModule::unpackChannels(unsigned char* rgba, const size_t texels, const std::string_view channels) {
+	constexpr std::string_view kNames = "rgba";
+	if (!rgba || channels.empty() || channels.size() > 4) {
+		return false;
+	}
+	std::array<size_t, 4> from{};
+	for (size_t i = 0; i < channels.size(); ++i) {
+		from[i] = kNames.find(channels[i]);
+		if (from[i] == std::string_view::npos) {
+			return false;
+		}
+	}
+	const auto unit = [](const unsigned char v) { return static_cast<float>(v) / 255.f * 2.f - 1.f; };
+	for (size_t t = 0; t < texels; ++t) {
+		unsigned char* px = rgba + t * 4;
+		const std::array<unsigned char, 4> was{ px[0], px[1], px[2], px[3] };
+		switch (channels.size()) {
+		case 1:
+			px[0] = px[1] = px[2] = was[from[0]];
+			px[3] = 255;
+			break;
+		case 2: {
+			const float x = unit(was[from[0]]);
+			const float y = unit(was[from[1]]);
+			const float z = std::sqrt((std::max)(0.f, 1.f - x * x - y * y));
+			px[0] = was[from[0]];
+			px[1] = was[from[1]];
+			px[2] = static_cast<unsigned char>(std::lround((z * 0.5f + 0.5f) * 255.f));
+			px[3] = 255;
+			break;
+		}
+		default:
+			for (size_t c = 0; c < 4; ++c) {
+				px[c] = c < channels.size() ? was[from[c]] : 255;
+			}
+			break;
+		}
+	}
+	return true;
+}
+
+Texture* AssetsModule::unpackedTexture(const std::string& path, const std::string_view channels) {
+	std::error_code error;
+	const auto written = std::filesystem::last_write_time(SFE::FileSystem::resolve(path), error).time_since_epoch().count();
+	const auto name = std::format("{}#{}@{}", path, channels, written);
+	if (auto* texture = AssetsManager::instance()->getAsset<Texture>(name)) {
+		return texture;
+	}
+	auto image = decodeImage(path, false);
+	if (!image.data || !unpackChannels(image.data.get(), static_cast<size_t>(image.width) * image.height, channels)) {
+		SFE::LogsModule::Logger::LOG_ERROR("unpackedTexture: %s does not read, or %.*s are not a map's channels", path.c_str(),
+			static_cast<int>(channels.size()), channels.data());
+		return &TextureHandler::instance()->mDefaultTex;
+	}
+	learn(image);
+	const auto desc = fileTextureDesc(image);
+	prepare(image, desc);
+	auto* texture = AssetsManager::instance()->createAsset<Texture>(name);
+	texture->hasAlpha = image.hasAlpha;
+	texture->hasCutoutAlpha = image.hasCutoutAlpha;
+	texture->fgMean = image.fgMean;
+	texture->format = image.format;
+	// No width: not the file as it is, so neither releaseTexture nor reloadChanged takes it; the file's time in its name
+	// reads it again.
 	putOnDevice(*texture, desc, std::move(image));
 	return texture;
 }

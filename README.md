@@ -157,6 +157,9 @@ is described in its header.
   A model's normal map is read as OpenGL's (green up the picture, against the image's +v), as glTF has it.
   The `materialPreview` bridge command and the debug UI's Material preview window put a ball in front of the camera to
   look a material over on: its maps by file, every number of its relief and its tiling (`debugModule/MaterialPreview.h`).
+  A map packed with others in one file is taken from the file's channels it is in (`{"file", "channels"}`, the
+  window's narrow field beside the file): one a grey map, two a normal's x and y with its z made again, three rgb, four
+  rgba (`AssetsModule::unpackedTexture`, `assetsModule/PackedMaps.h`).
   An application's own shader may include `sfe_relief.glsl` for the same parallax, shadow and tessellation's cut
   (`sfeReliefEdgeLevel`, `sfeReliefMeshLod`). The tessellation's domain is OpenGL's on both backends (lower left), so a
   shader's `ccw` keeps its patch's winding.
