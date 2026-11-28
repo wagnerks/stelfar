@@ -57,7 +57,7 @@ void main() {
         float piece = sfeReliefPieceMetres(m.relief2.z, distance, matrices.projection[1][1], matrices.screen.y);
         float lod = sfeReliefMeshLod(tcWorld[0], tcWorld[1], tcWorld[2], tcTexCoords[0], tcTexCoords[1], tcTexCoords[2], b,
             vec2(textureSize(reliefHeights, 0)) * m.uvScale, piece);
-        int component = (m.relief2.x < 0.5 ? 0 : 3) | ((uint(m.relief2.y + 0.5) & 8u) != 0u ? 4 : 0);
+        int component = sfeChannelIndex(m.channels, kSfeHeightChannel) | ((uint(m.relief2.y + 0.5) & 8u) != 0u ? 4 : 0);
         float height = sfeReliefValue(component, textureLod(reliefHeights, TexCoords * m.uvScale, lod));
         place += (normal / normalLength) * ((height - m.relief.y) * m.relief.x * carried);
     }

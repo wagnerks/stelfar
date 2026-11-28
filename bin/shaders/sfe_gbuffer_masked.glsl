@@ -76,7 +76,8 @@ void main() {
     float diffLod = textureQueryLod(texture_diffuse1, uvDiff).y;
     float mask = texture(texture_diffuse1, uvDiff).a;
     if ((maps & 8u) != 0u && mask > 0.99) {
-        mask = max(texture(texture_specular1, uvSpec).r, texture(texture_roughness, uvRough).g);
+        mask = max(sfeChannel(pc.channels, texture(texture_specular1, uvSpec), kSfeSpecularChannel),
+                   sfeChannel(pc.channels, texture(texture_roughness, uvRough), kSfeRoughnessChannel));
     }
     uint uvBits = uint(pc.uvSel + 0.5);
     if ((uvBits & 1u) == 0u && (uvBits & 6u) != 0u) {
@@ -131,16 +132,16 @@ void main() {
 
     float roughness = pc.matRoughness;
     if ((maps & 1u) != 0u) {
-        roughness = texture(texture_roughness, uvRough).g;
+        roughness = sfeChannel(pc.channels, texture(texture_roughness, uvRough), kSfeRoughnessChannel);
     } else if ((maps & 4u) != 0u) {
-        roughness = 1.0 - texture(texture_specular1, uvSpec).r;
+        roughness = 1.0 - sfeChannel(pc.channels, texture(texture_specular1, uvSpec), kSfeSpecularChannel);
     }
     roughness = max(roughness, 0.78);
     float metallic = 0.0;
 
     float specF = pc.specFactor;
     if ((maps & 1u) != 0u && (maps & 4u) != 0u) {
-        specF *= texture(texture_specular1, uvSpec).r;
+        specF *= sfeChannel(pc.channels, texture(texture_specular1, uvSpec), kSfeSpecularChannel);
     }
     specF = min(specF, 0.18);
 
@@ -148,7 +149,7 @@ void main() {
     // Leaves let the sun through, a body of needles (bit 256) a little less, and none where it is thick (sfeBodyThrough).
     const float through = (maps & 256u) == 0u ? kSfeTranslucentFoliage : sfeBodyThrough(texture(texture_subsurface, uvSss).g);
     gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(pc.clearcoat, 0.0, 1.0), pc.clearcoat < 0.01 ? through : clamp(pc.clearcoatRough, 0.04, 1.0));
-    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - texture(texture_occlusion, uvAo).r);
+    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, texture(texture_occlusion, uvAo), kSfeOcclusionChannel));
     // A body's inside (bit 256 seen from behind) lies in its own shade: none of the light its outside gives off.
     const bool inside = (maps & 256u) != 0u && !gl_FrontFacing;
     gEmissive = sfeGBufferEmissive(inside ? vec3(0.0) : vec3(pc.emissiveR, pc.emissiveG, pc.emissiveB), texture_emissive, uvOf(128u));

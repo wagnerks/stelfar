@@ -113,6 +113,39 @@ namespace SFE::Render::MaterialRules {
 		return sel;
 	}
 
+	// Which channel of its texture each of the material's maps is read from (SfeMaterial::channels, sfe_material_table.glsl),
+	// two bits each, r 0 to a 3, the slot's own where its MaterialData names none (SFE::MapChannels): bits 0-1 and 2-3 a
+	// normal map's x and y, read so with its z made again where bit 4 is set, as its rgb otherwise; then roughness from bit
+	// 5 (green its own), metalness 7 (blue), specular 9, occlusion 11, height 13 and fur's length 15 (red). Whole in a float.
+	inline float gBufferChannels(const ComponentsModule::Materials& materials) {
+		uint32_t bits = (1u << 5) | (2u << 7);
+		for (uint8_t i = 0; i < materials.materialsCount; ++i) {
+			const auto& slot = materials.material[i];
+			const auto& channels = slot.channels;
+			const auto at = [&](const uint32_t shift) {
+				bits = (bits & ~(3u << shift)) | ((channels.from[0] & 3u) << shift);
+			};
+			if (channels.count == 0) {
+				continue;
+			}
+			switch (slot.slot) {
+			case SFE::NORMALS:
+				if (channels.count == 2) {
+					bits = (bits & ~31u) | (channels.from[0] & 3u) | ((channels.from[1] & 3u) << 2) | 16u;
+				}
+				break;
+			case SFE::ROUGHNESS: at(5); break;
+			case SFE::METALLIC: at(7); break;
+			case SFE::SPECULAR: at(9); break;
+			case SFE::OCCLUSION: at(11); break;
+			case SFE::HEIGHT: at(13); break;
+			case SFE::FUR: at(15); break;
+			default: break;
+			}
+		}
+		return static_cast<float>(bits);
+	}
+
 	// Which textures a draw binds, independent of the scalar parameters.
 	inline uint64_t textureKey(const ComponentsModule::Materials& materials) {
 		uint64_t h = 1469598103934665603ull;
@@ -179,7 +212,7 @@ namespace SFE::Render::MaterialRules {
 			mix(static_cast<uint64_t>(relief.shade * 4096.f));
 			mix(static_cast<uint64_t>(relief.edgePixels * 64.f));
 			mix(static_cast<uint64_t>(relief.far * 64.f));
-			mix((static_cast<uint64_t>(relief.channel) << 8) | (relief.parallax ? 1u : 0u) | (relief.depthOffset ? 2u : 0u)
+			mix((relief.parallax ? 1u : 0u) | (relief.depthOffset ? 2u : 0u)
 				| (relief.displace ? 4u : 0u) | (relief.invert ? 16u : 0u));
 		}
 		mix(static_cast<uint64_t>(static_cast<int64_t>(material.uvScale.x * 4096.f)));
@@ -199,6 +232,7 @@ namespace SFE::Render::MaterialRules {
 			const auto& slot = material.materials.material[i];
 			mix((static_cast<uint64_t>(slot.slot) << 32) | slot.texture.id);
 			mix(static_cast<uint64_t>(slot.uvSet));
+			mix((static_cast<uint64_t>(slot.channels.count) << 8) | (static_cast<uint64_t>(slot.channels.from[0]) << 4) | slot.channels.from[1]);
 		}
 		if (material.vertexShader != ComponentsModule::DefaultGBufferVS) {
 			mix(std::hash<std::string>{}(material.vertexShader));

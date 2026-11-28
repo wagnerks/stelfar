@@ -16,8 +16,6 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
     SFE_SHARED_MATRICES
 } matrices;
 
-layout(SFE_SET(1, 1)) uniform sampler2D texture_diffuse1;
-layout(SFE_SET(1, 2)) uniform sampler2D normalMap;
 layout(SFE_SET(1, 17)) uniform sampler2D texture_height;
 
 layout(location = 0) in vec3 tcFragPos[];
@@ -49,20 +47,11 @@ layout(location = 14) out vec3 vRest;
 layout(location = 15) out vec3 vRestNormal;
 layout(location = 16) flat out uvec4 vWordsMore;
 
-// The relief's height map as its channel says (SfeMaterial::relief2.x), the other way up where flag 8 says: at a
-// level; and its size.
-float sfeHeightAt(float channel, bool invert, vec2 uv, float lod) {
-    int flip = invert ? 4 : 0;
-    if (channel < 0.5) {
-        return sfeReliefValue(0 | flip, textureLod(texture_height, uv, lod));
-    }
-    if (channel < 1.5) {
-        return sfeReliefValue(3 | flip, textureLod(texture_diffuse1, uv, lod));
-    }
-    return sfeReliefValue(3 | flip, textureLod(normalMap, uv, lod));
-}
-vec2 sfeHeightSize(float channel) {
-    return vec2(channel < 0.5 ? textureSize(texture_height, 0) : channel < 1.5 ? textureSize(texture_diffuse1, 0) : textureSize(normalMap, 0));
+// The relief's height map in the channel the material reads it from (kSfeHeightChannel), the other way up where flag 8
+// says: at a level.
+float sfeHeightAt(SfeMaterial m, vec2 uv, float lod) {
+    int component = sfeChannelIndex(m.channels, kSfeHeightChannel) | ((uint(m.relief2.y + 0.5) & 8u) != 0u ? 4 : 0);
+    return sfeReliefValue(component, textureLod(texture_height, uv, lod));
 }
 
 void main() {
@@ -89,12 +78,11 @@ void main() {
     float carried = sfeReliefDisplaced(distance, m.relief2.w);
     float normalLength = length(TBN[2]);
     if (m.relief.x > 0.0 && carried > 0.0 && normalLength > 1e-6) {
-        float channel = m.relief2.x;
         float piece = sfeReliefPieceMetres(m.relief2.z, distance, matrices.projection[1][1], matrices.screen.y);
         float lod = sfeReliefMeshLod(tcFragPos[0], tcFragPos[1], tcFragPos[2], tcTexCoords[0], tcTexCoords[1], tcTexCoords[2], b,
-            sfeHeightSize(channel) * m.uvScale, piece);
+            vec2(textureSize(texture_height, 0)) * m.uvScale, piece);
         vec2 uv = TexCoords * m.uvScale;
-        float height = sfeHeightAt(channel, (uint(m.relief2.y + 0.5) & 8u) != 0u, uv, lod);
+        float height = sfeHeightAt(m, uv, lod);
         offset = (TBN[2] / normalLength) * ((height - m.relief.y) * m.relief.x * carried);
     }
 

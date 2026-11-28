@@ -29,13 +29,14 @@ namespace SFE::Render {
 		float user[8]{}; // 128: MaterialComponent::user, two vec4
 		// 160: MaterialComponent::relief -- depth (metres, 0 for none), mid, steps, shade.
 		float relief[4]{};
-		// 176: the relief's channel (SFE::Relief::Channel), flags (1 parallax, 2 depth offset, 4 displaced, 8 inverted), edge
-		// pixels, far.
+		// 176: one unused (where the relief's channel was: its map's is in `channels`), flags (1 parallax, 2 depth offset,
+		// 4 displaced, 8 inverted), edge pixels, far.
 		float relief2[4]{};
-		// 192: MaterialComponent::uvScale, then MaterialComponent::skin (0..1) and one unused to the next 16 bytes.
+		// 192: MaterialComponent::uvScale, then MaterialComponent::skin (0..1), and which channel of its texture each map is
+		// read from (MaterialRules::gBufferChannels).
 		float uvScale[2]{ 1.f, 1.f };
 		float skin = 0.f;
-		float pad = 0.f;
+		float channels = 0.f;
 		// 208: MaterialComponent::fur -- length (metres, 0 for none), shells, density, thickness.
 		float fur[4]{};
 		// 224: the fur's droop, root shade, far, and one unused.

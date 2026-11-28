@@ -141,8 +141,8 @@ is described in its header.
   `Cutout`, `Ground`). A system that changes an entity's material or mesh says so with `TasksManager`'s
   `MATERIAL_UPDATED`.
 - **Relief** (`SFE::Relief` in `assetsModule/modelModule/Material.h`, `MaterialComponent::relief` and `uvScale`): a
-  surface's heights (the `HEIGHT` slot's red, binding 17 of the material set, or the albedo's or the normal map's
-  alpha) drawn `depth` metres deep about `mid`. Parallax occlusion in the G-buffer surface (`sfe_relief.glsl`: the eye's
+  surface's heights (the `HEIGHT` slot's, binding 17 of the material set, in its red or the channel it names: a ground's
+  albedo with its height in alpha is that picture in `HEIGHT` too, read from `a`) drawn `depth` metres deep about `mid`. Parallax occlusion in the G-buffer surface (`sfe_relief.glsl`: the eye's
   ray marched through the heights in up to `steps` steps, the frame taken from the pixel's derivatives of the model's
   own metres, so any mesh's coordinates do), its own shadow towards the sun at `shade` into the velocity target's
   self-shade lane, and with `depthOffset` the depth written where the ray met the heights (`g_buffer_relief.fs`,
@@ -153,16 +153,23 @@ is described in its header.
   the caster group's `reliefTexture`); the point lights draw it as it is. Only under the default vertex shader, not the
   ground. `invert` reads the heights the other way up (a depth map). A model gives it in its node's glTF extras
   (`reliefDepth`, `reliefMid`, `reliefSteps`, `reliefShade`, `reliefParallax`, `reliefDepthOffset`, `reliefDisplace`,
-  `reliefEdgePixels`, `reliefFar`, `reliefChannel`, `reliefInvert`, `reliefMap` the height map beside it, `uvScale`).
+  `reliefEdgePixels`, `reliefFar`, `reliefInvert`, `reliefMap` the height map beside it, `uvScale`).
   A model's normal map is read as OpenGL's (green up the picture, against the image's +v), as glTF has it.
   The `materialPreview` bridge command and the debug UI's Material preview window put a ball in front of the camera to
-  look a material over on: its maps by file, every number of its relief and its tiling (`debugModule/MaterialPreview.h`).
-  A map packed with others in one file is taken from the file's channels it is in (`{"file", "channels"}`, the
-  window's narrow field beside the file): one a grey map, two a normal's x and y with its z made again, three rgb, four
-  rgba (`AssetsModule::unpackedTexture`, `assetsModule/PackedMaps.h`).
+  look a material over on: its maps by file, each with the channels it is read from (`{"file", "channels"}`, the
+  window's narrow field beside the file), every number of its relief and its tiling (`debugModule/MaterialPreview.h`).
   An application's own shader may include `sfe_relief.glsl` for the same parallax, shadow and tessellation's cut
   (`sfeReliefEdgeLevel`, `sfeReliefMeshLod`). The tessellation's domain is OpenGL's on both backends (lower left), so a
   shader's `ccw` keeps its patch's winding.
+- **Packed maps** (`SFE::MapChannels` in `Material.h`, `MaterialData::channels`): which of its texture's channels a slot
+  reads, so one picture packed with several maps fills several slots as it is, no copy made -- a ground's normal's x and
+  y, roughness and occlusion in one. One channel for a map of one value (roughness, metalness, specular, occlusion,
+  height, fur's length), two for a normal map's x and y, its z made again as the unit vector's out of the surface; none,
+  the slot's own way (a normal map's rgb, roughness green, metalness blue, the rest red, as glTF packs them). The
+  material table carries them (`SfeMaterial::channels`, `MaterialRules::gBufferChannels`) and the G-buffer reads each map
+  so (`sfeChannel`, `sfeNormalTexel` in `sfe_material_table.glsl`; an application's surface hook reading a slot itself
+  reads it so too). A model gives them in its node's glTF extras as letters of rgba: `normalChannels`,
+  `roughnessChannels`, `metallicChannels`, `specularChannels`, `occlusionChannels`, `reliefChannels`, `furChannels`.
 - **Fur** (`SFE::Fur` in `assetsModule/modelModule/Material.h`, `MaterialComponent::fur`): strands over a surface,
   `length` metres at most, drawn as `shells` shells after it (`GeometryPass`: its group's `DrawGroup::furShells`, the
   same instances again, each pushed its shell): `g_buffer_fur.vs` (`g_buffer.vs`'s own code, `sfe_gbuffer_vertex.glsl`,

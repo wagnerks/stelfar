@@ -31,6 +31,7 @@ namespace SFE::Render {
 			m.mapMask += src.fillLight ? 1024.f : 0.f;
 			m.alphaCutoff = src.alphaDither ? 1.78f : cutoff;
 			m.uvSel = MaterialRules::gBufferUvSel(src.materials);
+			m.channels = MaterialRules::gBufferChannels(src.materials);
 			m.specFactor = src.specFactor;
 			m.clearcoat = src.clearcoat;
 			m.clearcoatRough = src.clearcoatRough;
@@ -64,7 +65,6 @@ namespace SFE::Render {
 				m.relief[1] = relief.mid;
 				m.relief[2] = (std::max)(1.f, relief.steps);
 				m.relief[3] = std::clamp(relief.shade, 0.f, 1.f);
-				m.relief2[0] = static_cast<float>(relief.channel);
 				m.relief2[1] = (relief.parallax ? 1.f : 0.f) + (relief.depthOffset ? 2.f : 0.f) + (src.tessellated() ? 4.f : 0.f)
 					+ (relief.invert ? 8.f : 0.f);
 				m.relief2[2] = (std::max)(1.f, relief.edgePixels);

@@ -536,10 +536,8 @@ namespace SFE::Render {
 				// are read from goes with it.
 				group.tessellated = material.tessellated() && &caster == &mesh;
 				if (group.tessellated) {
-					const auto slot = material.relief.channel == SFE::Relief::kDiffuseAlpha ? SFE::DIFFUSE
-						: material.relief.channel == SFE::Relief::kNormalAlpha ? SFE::NORMALS : SFE::HEIGHT;
 					for (uint8_t i = 0; i < material.materials.materialsCount; ++i) {
-						if (material.materials.material[i].slot == slot) {
+						if (material.materials.material[i].slot == SFE::HEIGHT) {
 							group.reliefTexture = material.materials.material[i].texture;
 						}
 					}

@@ -150,34 +150,20 @@ void sfeSurfaceRelief() {
     }
     float mid = pc.relief.y;
     float steps = pc.relief.z;
-    // The channel's component, and 4 more where the map is read the other way up (flag 8).
-    int flip = (flags & 8u) != 0u ? 4 : 0;
+    // The height map's channel (kSfeHeightChannel), and 4 more where it is read the other way up (flag 8).
+    int component = sfeChannelIndex(pc.channels, kSfeHeightChannel) | ((flags & 8u) != 0u ? 4 : 0);
     SfeReliefHit hit;
     hit.uv = sfeUv0;
     hit.along = 0.0;
-    if (pc.relief2.x < 0.5) {
-        hit.height = sfeReliefAt(texture_height, 0 | flip, sfeUv0, sfeUv0Dx, sfeUv0Dy);
-        if (share > 0.0) {
-            hit = sfeReliefParallax(texture_height, 0 | flip, sfeUv0, sfeUv0Dx, sfeUv0Dy, frame, toEye, depth * share, mid, steps);
-        }
-    } else if (pc.relief2.x < 1.5) {
-        hit.height = sfeReliefAt(texture_diffuse1, 3 | flip, sfeUv0, sfeUv0Dx, sfeUv0Dy);
-        if (share > 0.0) {
-            hit = sfeReliefParallax(texture_diffuse1, 3 | flip, sfeUv0, sfeUv0Dx, sfeUv0Dy, frame, toEye, depth * share, mid, steps);
-        }
-    } else {
-        hit.height = sfeReliefAt(normalMap, 3 | flip, sfeUv0, sfeUv0Dx, sfeUv0Dy);
-        if (share > 0.0) {
-            hit = sfeReliefParallax(normalMap, 3 | flip, sfeUv0, sfeUv0Dx, sfeUv0Dy, frame, toEye, depth * share, mid, steps);
-        }
+    hit.height = sfeReliefAt(texture_height, component, sfeUv0, sfeUv0Dx, sfeUv0Dy);
+    if (share > 0.0) {
+        hit = sfeReliefParallax(texture_height, component, sfeUv0, sfeUv0Dx, sfeUv0Dy, frame, toEye, depth * share, mid, steps);
     }
     sfeUv0 = hit.uv;
     sfeReliefAlong = hit.along;
     // Its own shadow towards the sun, over the whole depth whether the mesh or the parallax carries it.
     if (pc.relief.w > 0.0 && matrices.sun.w > 0.5) {
-        float shut = pc.relief2.x < 0.5 ? sfeReliefShadow(texture_height, 0 | flip, hit, sfeUv0Dx, sfeUv0Dy, frame, matrices.sun.xyz, depth, steps)
-            : pc.relief2.x < 1.5 ? sfeReliefShadow(texture_diffuse1, 3 | flip, hit, sfeUv0Dx, sfeUv0Dy, frame, matrices.sun.xyz, depth, steps)
-            : sfeReliefShadow(normalMap, 3 | flip, hit, sfeUv0Dx, sfeUv0Dy, frame, matrices.sun.xyz, depth, steps);
+        float shut = sfeReliefShadow(texture_height, component, hit, sfeUv0Dx, sfeUv0Dy, frame, matrices.sun.xyz, depth, steps);
         sfeReliefShade = shut * pc.relief.w;
     }
 }
@@ -229,7 +215,7 @@ SfeFurStrand sfeFurStrand(float h) {
             vec3 r = sfeFurHash(c);
             vec2 centre = c + 0.15 + 0.7 * r.xy;
             // Its own length, a share of the fur's there: shorter ones among the long ones.
-            float own = textureLod(texture_fur, centre / density, 0.0).r * mix(0.55, 1.0, r.z);
+            float own = sfeChannel(pc.channels, textureLod(texture_fur, centre / density, 0.0), kSfeFurChannel) * mix(0.55, 1.0, r.z);
             if (h > own) {
                 continue;
             }
@@ -295,7 +281,8 @@ void main() {
     vec4 diffuseSample = sfeMap(texture_diffuse1, 1u);
     float mask = diffuseSample.a;
     if ((maps & 8u) != 0u && mask > 0.99) {
-        mask = max(sfeMap(texture_specular1, 4u).r, sfeMap(texture_roughness, 8u).g);
+        mask = max(sfeChannel(pc.channels, sfeMap(texture_specular1, 4u), kSfeSpecularChannel),
+                   sfeChannel(pc.channels, sfeMap(texture_roughness, 8u), kSfeRoughnessChannel));
     }
     uint uvBits = uint(pc.uvSel + 0.5);
     if ((uvBits & 1u) == 0u && (uvBits & 6u) != 0u) {
@@ -329,7 +316,7 @@ void main() {
     gNormal.a = reliefClip.w > 1e-6 ? (1.0 - gl_FragDepth) * reliefClip.w : gNormal.a;
 #endif
 
-    vec3 nSample = sfeMap(normalMap, 2u).rgb;
+    vec3 nSample = sfeNormalTexel(pc.channels, sfeMap(normalMap, 2u));
     vec3 Nw;
     // 1 where the map says nothing: then only the geometry spreads the normal inside the pixel.
     float normalLen = 1.0;
@@ -376,13 +363,13 @@ void main() {
     vec3 linAlb = pow(diff.rgb, vec3(2.2)) * pc.tint;
     float roughness = pc.matRoughness;
     if ((maps & 1u) != 0u) {
-        roughness = sfeMap(texture_roughness, 8u).g;
+        roughness = sfeChannel(pc.channels, sfeMap(texture_roughness, 8u), kSfeRoughnessChannel);
     } else if ((maps & 4u) != 0u) {
-        roughness = 1.0 - sfeMap(texture_specular1, 4u).r;
+        roughness = 1.0 - sfeChannel(pc.channels, sfeMap(texture_specular1, 4u), kSfeSpecularChannel);
     }
     float metallic = pc.matMetallic;
     if ((maps & 2u) != 0u) {
-        metallic = sfeMap(texture_metallic, 16u).b;
+        metallic = sfeChannel(pc.channels, sfeMap(texture_metallic, 16u), kSfeMetallicChannel);
     }
     // The application's own look over the surface (sfe_user_surface.glsl): the colour, the normal, the roughness and
     // the metalness as the maps give them, changed before anything below is worked out from them.
@@ -448,7 +435,7 @@ void main() {
 
     float specF = pc.specFactor;
     if ((maps & 1u) != 0u && (maps & 4u) != 0u) {
-        specF *= sfeMap(texture_specular1, 4u).r;
+        specF *= sfeChannel(pc.channels, sfeMap(texture_specular1, 4u), kSfeSpecularChannel);
     }
     if (cutout) {
         specF = min(specF, 0.18);
@@ -474,9 +461,9 @@ void main() {
 #ifdef SFE_GBUFFER_FUR
     // Low among the strands the sky's light is shut out as well, over what the occlusion map shuts out.
     float furOpen = 1.0 - 0.5 * (1.0 - vFurHeight) * pc.fur2.y;
-    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeMap(texture_occlusion, 64u).r * furOpen, sfeReliefShade);
+    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, sfeMap(texture_occlusion, 64u), kSfeOcclusionChannel) * furOpen, sfeReliefShade);
 #else
-    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeMap(texture_occlusion, 64u).r, sfeReliefShade);
+    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, sfeMap(texture_occlusion, 64u), kSfeOcclusionChannel), sfeReliefShade);
 #endif
     // A body's inside (a cut-out of bit 256 seen from behind) lies in its own shade: none of the light its outside gives off.
     const bool inside = cutout && (maps & 256u) != 0u && !gl_FrontFacing;

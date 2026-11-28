@@ -48,6 +48,7 @@ namespace SFE::ModelCacheTests {
 		p.material[DIFFUSE].path = "textures/" + name + ".png";
 		p.material[NORMALS].path = "textures/" + name + "_normal.png";
 		p.material[NORMALS].uvSet = 1;
+		p.material[NORMALS].channels = { 2, { 3, 1 } };
 		p.material.alphaCutout = true;
 		p.material.roughness = 0.7f;
 		p.material.thick = vertices % 2 == 0;
@@ -55,7 +56,6 @@ namespace SFE::ModelCacheTests {
 		p.material.fillLight = vertices % 5 == 0;
 		p.material.relief.depth = vertices % 2 == 0 ? 0.02f * static_cast<float>(vertices % 7 + 1) : 0.f;
 		p.material.relief.mid = 0.25f;
-		p.material.relief.channel = SFE::Relief::kDiffuseAlpha;
 		p.material.relief.displace = vertices % 4 == 0;
 		p.material.relief.edgePixels = 6.f;
 		p.material.uvScale = { 2.f, 0.5f };
@@ -158,6 +158,7 @@ namespace SFE::ModelCacheTests {
 				ASSERT_TRUE(b.material.materialTextures.contains(type)) << a.nodeName;
 				EXPECT_EQ(texture.path, b.material.materialTextures.at(type).path) << a.nodeName;
 				EXPECT_EQ(texture.uvSet, b.material.materialTextures.at(type).uvSet) << a.nodeName;
+				EXPECT_EQ(texture.channels.letters(), b.material.materialTextures.at(type).channels.letters()) << a.nodeName;
 			}
 			EXPECT_EQ(a.material.alphaCutout, b.material.alphaCutout) << a.nodeName;
 			EXPECT_EQ(a.material.roughness, b.material.roughness) << a.nodeName;
@@ -166,7 +167,6 @@ namespace SFE::ModelCacheTests {
 			EXPECT_EQ(a.material.fillLight, b.material.fillLight) << a.nodeName;
 			EXPECT_EQ(a.material.relief.depth, b.material.relief.depth) << a.nodeName;
 			EXPECT_EQ(a.material.relief.mid, b.material.relief.mid) << a.nodeName;
-			EXPECT_EQ(a.material.relief.channel, b.material.relief.channel) << a.nodeName;
 			EXPECT_EQ(a.material.relief.displace, b.material.relief.displace) << a.nodeName;
 			EXPECT_EQ(a.material.relief.edgePixels, b.material.relief.edgePixels) << a.nodeName;
 			EXPECT_EQ(a.material.uvScale.x, b.material.uvScale.x) << a.nodeName;

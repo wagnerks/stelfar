@@ -37,6 +37,8 @@ namespace SFE::ComponentsModule {
 		int slot = 0;
 		Render::TextureHandle texture;
 		int uvSet = 0;
+		// Which of the texture's channels the slot reads: the same picture may fill several slots, each from its own.
+		SFE::MapChannels channels;
 	};
 
 	struct Materials {
@@ -179,7 +181,7 @@ namespace SFE::ComponentsModule {
 			if (!tex.texture) {
 				continue;
 			}
-			out.materials.addMaterial({ tex.uniformSlot, tex.texture, tex.uvSet });
+			out.materials.addMaterial({ tex.uniformSlot, tex.texture, tex.uvSet, tex.channels });
 		}
 		return out;
 	}

@@ -156,7 +156,7 @@ namespace SFE::PropertiesModule::ModelBinding {
 		if (srcMat) {
 			materialComp->materials.clearMaterials();
 			for (auto& mat : srcMat->materialTextures) {
-				materialComp->materials.addMaterial({ mat.second.uniformSlot, mat.second.texture });
+				materialComp->materials.addMaterial({ mat.second.uniformSlot, mat.second.texture, mat.second.uvSet, mat.second.channels });
 			}
 		}
 		SFE::SystemsModule::TasksManager::instance()->notify({ entity, SFE::SystemsModule::TaskType::MATERIAL_UPDATED });

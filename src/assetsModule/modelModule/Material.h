@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include "mathModule/Forward.h"
 #include "rhi/RenderHardwareInterface.h"
@@ -32,10 +33,49 @@ namespace SFE {
 		USER1,
 		USER2,
 		USER3,
-		// The surface's heights for its relief (Material::relief), in red.
+		// The surface's heights for its relief (Material::relief), in red unless its channels say (MapChannels).
 		HEIGHT,
-		// How long its fur is over it (Material::fur), in red: the material binding layout runs DIFFUSE..FUR.
+		// How long its fur is over it (Material::fur), in red unless its channels say: the material binding layout runs
+		// DIFFUSE..FUR.
 		FUR
+	};
+
+	// Which of its texture's channels a slot reads, for a map packed with others in one picture -- a ground's colour and
+	// height in one, its normal's x and y, roughness and occlusion in another, the same picture in several slots: r 0,
+	// g 1, b 2, a 3. None named, the slot's own way: a normal map's rgb, roughness green, metalness blue, specular,
+	// occlusion, height and fur's length red. One for a map of one value; two for a normal map's x and y, its z made
+	// again as a unit vector's out of the surface. The shaders read them (SfeMaterial::channels).
+	struct MapChannels {
+		uint8_t count = 0;
+		uint8_t from[2]{};
+		bool operator==(const MapChannels&) const = default;
+
+		// From letters of rgba in the map's own order ("g", "rg"; "" the slot's own way); false, and `out` as it was, for
+		// anything else.
+		static bool read(std::string_view letters, MapChannels& out) {
+			constexpr std::string_view kNames = "rgba";
+			if (letters.size() > 2) {
+				return false;
+			}
+			MapChannels made;
+			for (const char letter : letters) {
+				const auto at = kNames.find(letter);
+				if (at == std::string_view::npos) {
+					return false;
+				}
+				made.from[made.count++] = static_cast<uint8_t>(at);
+			}
+			out = made;
+			return true;
+		}
+		// The letters it was read from.
+		std::string letters() const {
+			std::string out;
+			for (uint8_t i = 0; i < count; ++i) {
+				out += "rgba"[from[i] & 3];
+			}
+			return out;
+		}
 	};
 
 	// A surface's relief from a height map: how far the surface goes in and out of its mesh, drawn by parallax occlusion
@@ -45,12 +85,9 @@ namespace SFE {
 	struct Relief {
 		// Metres from the map's lowest to its highest.
 		float depth = 0.f;
-		// The map's value that lies on the mesh: lower goes in, higher stands out.
+		// The map's value that lies on the mesh: lower goes in, higher stands out. The map is the HEIGHT slot's, in the
+		// channel it names (MapChannels): a ground's albedo with its height in alpha is that picture in HEIGHT too, "a".
 		float mid = 0.5f;
-		// Where the height is read: kHeightMap the HEIGHT map's red, kDiffuseAlpha the DIFFUSE map's alpha (a ground's
-		// albedo and height packed in one), kNormalAlpha the NORMALS map's alpha.
-		enum Channel : uint8_t { kHeightMap = 0, kDiffuseAlpha = 1, kNormalAlpha = 2 };
-		uint8_t channel = kHeightMap;
 		// The map read the other way up, 1 - h: a depth map, whose white is the lowest. Its normal map is the surface's as it is.
 		bool invert = false;
 		// Parallax occlusion in the fragment shader.
@@ -98,6 +135,8 @@ namespace SFE {
 		int uvSet = 0;
 		// The file it was read from; empty for one made in memory.
 		std::string path;
+		// Which of its channels the slot reads.
+		MapChannels channels;
 	};
 
 	struct Material {

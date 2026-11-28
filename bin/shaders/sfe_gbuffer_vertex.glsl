@@ -164,7 +164,7 @@ void main() {
             return;
         }
         vFurHeight = float(sfeFurShell.shell) / shown;
-        float furLength = furM.fur.x * textureLod(texture_fur, aTexCoords * furM.uvScale, 0.0).r;
+        float furLength = furM.fur.x * sfeChannel(furM.channels, textureLod(texture_fur, aTexCoords * furM.uvScale, 0.0), kSfeFurChannel);
         vec3 down = vec3(0.0, -1.0, 0.0);
         vec3 hang = down - N * min(dot(down, N), 0.0);
         furOffset = furLength * (N * vFurHeight + hang * (furM.fur2.x * vFurHeight * vFurHeight));

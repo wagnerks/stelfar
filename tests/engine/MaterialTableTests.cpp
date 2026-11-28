@@ -154,7 +154,7 @@ namespace SFE::EngineTests {
 			{ "relief2", offsetof(GpuMaterial, relief2) },
 			{ "uvScale", offsetof(GpuMaterial, uvScale) },
 			{ "skin", offsetof(GpuMaterial, skin) },
-			{ "skinPad", offsetof(GpuMaterial, pad) },
+			{ "channels", offsetof(GpuMaterial, channels) },
 			{ "fur", offsetof(GpuMaterial, fur) },
 			{ "fur2", offsetof(GpuMaterial, fur2) },
 		};
@@ -273,15 +273,15 @@ namespace SFE::EngineTests {
 	}
 
 	// Every pass drawing materials lays out their set alike: a combined image sampler for each slot DIFFUSE..FUR in the
-	// fragment stage, the maps a relief's heights are read from (HEIGHT, DIFFUSE's alpha, NORMALS' alpha) in the
-	// tessellation's too, and the fur's length in the vertex stage's (its shells raised by it). The writes for a material
+	// fragment stage, the relief's height map (HEIGHT, whatever picture fills it) in the tessellation's too, and the fur's
+	// length in the vertex stage's (its shells raised by it). The writes for a material
 	// without textures are exactly those bindings, each once: a write to a binding the layout lacks is a Vulkan error.
 	TEST(MaterialTextures, LayoutHoldsEverySlotAndTheWritesNoMore) {
 		const auto layout = Render::materialTextureLayout();
 		std::set<uint32_t> slots;
 		for (const auto& binding : layout.bindings) {
 			EXPECT_EQ(binding.type, Render::DescriptorType::CombinedImageSampler) << "binding " << binding.binding;
-			const bool heights = binding.binding == SFE::HEIGHT || binding.binding == SFE::DIFFUSE || binding.binding == SFE::NORMALS;
+			const bool heights = binding.binding == SFE::HEIGHT;
 			const auto stages = heights ? Render::ShaderStage::Fragment | Render::ShaderStage::TessEval
 				: binding.binding == SFE::FUR ? Render::ShaderStage::Fragment | Render::ShaderStage::Vertex : Render::ShaderStage::Fragment;
 			EXPECT_EQ(binding.stageMask, stages) << "binding " << binding.binding;
@@ -748,7 +748,7 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(seen["even"], "");
 		EXPECT_EQ(seen["leaf"], "");
 	}
-	// A relief reaches the shaders as it was set: its depth, mid, steps and shade, its channel, its switches as flags (1
+	// A relief reaches the shaders as it was set: its depth, mid, steps and shade, its switches as flags (1
 	// parallax, 2 depth offset, 4 displaced), its edge and its reach, and the tiling; a material without depth carries
 	// none of it, whatever else its relief says, and is tiled once. Displaced only where the default vertex shader draws
 	// it and it is not the ground: the tessellation is made for that shader's outputs alone.
@@ -759,7 +759,6 @@ namespace SFE::EngineTests {
 		relief.relief.mid = 0.3f;
 		relief.relief.steps = 40.f;
 		relief.relief.shade = 0.5f;
-		relief.relief.channel = SFE::Relief::kNormalAlpha;
 		relief.relief.parallax = true;
 		relief.relief.depthOffset = true;
 		relief.relief.displace = true;
@@ -772,7 +771,7 @@ namespace SFE::EngineTests {
 		EXPECT_FLOAT_EQ(entry.relief[1], 0.3f);
 		EXPECT_FLOAT_EQ(entry.relief[2], 40.f);
 		EXPECT_FLOAT_EQ(entry.relief[3], 0.5f);
-		EXPECT_FLOAT_EQ(entry.relief2[0], 2.f);
+		EXPECT_FLOAT_EQ(entry.relief2[0], 0.f) << "unused: the height map's channel is in channels";
 		EXPECT_FLOAT_EQ(entry.relief2[1], 7.f);
 		EXPECT_FLOAT_EQ(entry.relief2[2], 6.f);
 		EXPECT_FLOAT_EQ(entry.relief2[3], 25.f);
@@ -803,6 +802,140 @@ namespace SFE::EngineTests {
 			table.release(held);
 		}
 		EXPECT_EQ(table.liveEntries(), 0u);
+	}
+
+	// Which channel of its texture each map is read from reaches the shaders (SfeMaterial::channels, two bits a map): the
+	// slot's own where none is named -- roughness green, metalness blue, the rest red, a normal map's rgb -- and the ones
+	// named where they are: a ground's normal's x and y in red and green with its roughness in blue and its occlusion in
+	// alpha, its height in its albedo's alpha, the same picture in several slots. Materials that differ in their channels
+	// alone are told apart.
+	TEST(MaterialTable, EntryCarriesEachMapsChannel) {
+		Render::GpuMaterialTable table;
+		const auto bits = [&](const uint32_t index) { return static_cast<uint32_t>(table.entry(index).channels); };
+		const auto plainIndex = table.acquire(MaterialComponent{});
+		EXPECT_EQ(bits(plainIndex), (1u << 5) | (2u << 7)) << "roughness green, metalness blue, the rest red, a normal's rgb";
+
+		const Render::TextureHandle albedo{ 7 };
+		const Render::TextureHandle packed{ 8 };
+		MaterialComponent ground;
+		const auto add = [&](const int slot, const Render::TextureHandle texture, const std::string_view letters) {
+			ComponentsModule::MaterialData data{ slot, texture, 0 };
+			ASSERT_TRUE(SFE::MapChannels::read(letters, data.channels)) << letters;
+			ground.materials.addMaterial(data);
+		};
+		add(SFE::DIFFUSE, albedo, "");
+		add(SFE::HEIGHT, albedo, "a");
+		add(SFE::NORMALS, packed, "rg");
+		add(SFE::ROUGHNESS, packed, "b");
+		add(SFE::OCCLUSION, packed, "a");
+		const auto groundIndex = table.acquire(ground);
+		EXPECT_EQ(bits(groundIndex), 0u | (1u << 2) | 16u | (2u << 5) | (2u << 7) | (3u << 11) | (3u << 13))
+			<< "the normal's x red and y green, roughness blue, metalness its own, occlusion and height alpha";
+
+		auto asTheyAre = ground;
+		for (uint8_t i = 0; i < asTheyAre.materials.materialsCount; ++i) {
+			asTheyAre.materials.material[i].channels = {};
+		}
+		const auto asTheyAreIndex = table.acquire(asTheyAre);
+		EXPECT_NE(asTheyAreIndex, groundIndex) << "the same pictures read another way share an entry";
+		EXPECT_EQ(bits(asTheyAreIndex), bits(plainIndex));
+		auto oneOfTheNormal = ground;
+		for (uint8_t i = 0; i < oneOfTheNormal.materials.materialsCount; ++i) {
+			if (oneOfTheNormal.materials.material[i].slot == SFE::NORMALS) {
+				SFE::MapChannels::read("g", oneOfTheNormal.materials.material[i].channels);
+			}
+		}
+		EXPECT_EQ(bits(table.acquire(oneOfTheNormal)) & 31u, 0u) << "a normal of one channel read as its rgb";
+	}
+
+	// Letters of rgba read as a map's channels, one or two of them; none the slot's own way; anything else leaves them as
+	// they were.
+	TEST(MaterialTable, MapChannelsAreReadFromLetters) {
+		SFE::MapChannels channels;
+		ASSERT_TRUE(SFE::MapChannels::read("ag", channels));
+		EXPECT_EQ(channels.count, 2);
+		EXPECT_EQ(channels.from[0], 3);
+		EXPECT_EQ(channels.from[1], 1);
+		EXPECT_EQ(channels.letters(), "ag");
+		for (const char* wrong : { "rgb", "x", "R", "r g", "rgba" }) {
+			EXPECT_FALSE(SFE::MapChannels::read(wrong, channels)) << wrong;
+			EXPECT_EQ(channels.letters(), "ag") << wrong;
+		}
+		ASSERT_TRUE(SFE::MapChannels::read("", channels));
+		EXPECT_TRUE(channels == SFE::MapChannels{});
+	}
+
+	// A node's glTF extras say which channels of their pictures its maps are read from: the normal's x and y, its height
+	// from the alpha of the picture it is laid with; one for a map it has not is left out.
+	TEST(EngineTest, ANodesExtrasSayWhichChannelsItsMapsAreReadFrom) {
+		const auto dir = std::filesystem::temp_directory_path();
+		std::filesystem::copy_file(FileSystem::resolve("white.png"), dir / "sfe_packed_map.png", std::filesystem::copy_options::overwrite_existing);
+		const auto file = dir / "sfe_packed_map.gltf";
+		std::ofstream(file, std::ios::binary | std::ios::trunc) << R"({
+ "asset": {"version": "2.0"},
+ "buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+ "bufferViews": [{"buffer": 0, "byteLength": 36}],
+ "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+ "images": [{"uri": "sfe_packed_map.png"}], "textures": [{"source": 0}],
+ "materials": [{"name": "packed", "normalTexture": {"index": 0}}, {"name": "plain", "normalTexture": {"index": 0}}],
+ "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 1}]}],
+ "nodes": [{"name": "packed", "mesh": 0, "extras": {"reliefDepth": "0.02", "reliefMap": "sfe_packed_map.png",
+            "reliefChannels": "a", "normalChannels": "rg", "occlusionChannels": "a"}},
+           {"name": "plain", "mesh": 1}],
+ "scenes": [{"nodes": [0, 1]}], "scene": 0
+})";
+		const auto* model = AssetsModule::ModelLoader::instance()->load(file.string());
+		ASSERT_NE(model, nullptr) << file.string() << " did not load";
+		std::map<std::string, SFE::Material> seen;
+		for (const auto& node : model->getMeshTree()) {
+			if (!node.value.mesh.vertices.empty()) {
+				seen[node.value.material.name] = node.value.material;
+			}
+		}
+		ASSERT_EQ(seen.size(), 2u);
+		auto& packed = seen["packed"];
+		ASSERT_NE(packed.tryGetTexture(SFE::NORMALS), nullptr);
+		ASSERT_NE(packed.tryGetTexture(SFE::HEIGHT), nullptr);
+		EXPECT_EQ(packed.tryGetTexture(SFE::NORMALS)->channels.letters(), "rg");
+		EXPECT_EQ(packed.tryGetTexture(SFE::HEIGHT)->channels.letters(), "a");
+		EXPECT_EQ(packed.tryGetTexture(SFE::OCCLUSION), nullptr) << "a map it has not made by its channels";
+		ASSERT_NE(seen["plain"].tryGetTexture(SFE::NORMALS), nullptr);
+		EXPECT_EQ(seen["plain"].tryGetTexture(SFE::NORMALS)->channels.letters(), "");
+		const auto component = ComponentsModule::fromAssetMaterial(packed);
+		bool normal = false;
+		for (uint8_t i = 0; i < component.materials.materialsCount; ++i) {
+			if (component.materials.material[i].slot == SFE::NORMALS) {
+				normal = true;
+				EXPECT_EQ(component.materials.material[i].channels.letters(), "rg") << "the component's slot";
+			}
+		}
+		EXPECT_TRUE(normal);
+	}
+
+	// Every map of one value the engine's shaders read is read from the channel its material names (sfeChannel): no line
+	// takes a slot's red or green by itself.
+	TEST(MaterialTable, NoShaderReadsAMapsChannelByItself) {
+		const auto dir = FileSystem::resolve("shaders/sfe_material_table.glsl").parent_path();
+		ASSERT_TRUE(std::filesystem::is_directory(dir)) << dir.string();
+		const std::regex slot(R"(\b(texture_roughness|texture_metallic|texture_specular1|texture_occlusion|texture_fur)\b)");
+		size_t reads = 0;
+		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+			const auto ext = entry.path().extension().string();
+			if (!entry.is_regular_file() || (ext != ".glsl" && ext != ".fs" && ext != ".vs" && ext != ".tesc" && ext != ".tese")) {
+				continue;
+			}
+			std::ifstream in(entry.path(), std::ios::binary);
+			std::string line;
+			for (int number = 1; std::getline(in, line); ++number) {
+				if (!std::regex_search(line, slot) || line.find("uniform sampler2D") != std::string::npos) {
+					continue;
+				}
+				++reads;
+				EXPECT_NE(line.find("sfeChannel"), std::string::npos) << entry.path().filename().string() << ":" << number << ": " << line;
+			}
+		}
+		EXPECT_GT(reads, 8u) << "the G-buffer's maps not found";
 	}
 
 	// Two materials share an entry exactly when their reliefs draw alike: another depth, mid, switch or tiling makes

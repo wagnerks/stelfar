@@ -12,7 +12,6 @@
 
 #include "imgui.h"
 #include "assetsModule/AssetsManager.h"
-#include "assetsModule/PackedMaps.h"
 #include "assetsModule/TextureHandler.h"
 #include "assetsModule/modelModule/MeshUtils.h"
 #include "assetsModule/modelModule/Model.h"
@@ -50,8 +49,8 @@ namespace SFE::Debug::MaterialPreview {
 			ecss::EntityId entity = ecss::INVALID_ID;
 			bool shown = false;
 			std::array<std::string, kMaps.size()> maps;
-			// Which of its file's channels each map is in (AssetsModule::unpackChannels); none for the file as it is.
-			std::array<std::string, kMaps.size()> channels;
+			// Which of its file's channels each map is read from (SFE::MapChannels); none for the slot's own way.
+			std::array<SFE::MapChannels, kMaps.size()> channels;
 			SFE::Relief relief = [] {
 				SFE::Relief r;
 				r.depth = 0.03f;
@@ -165,14 +164,12 @@ namespace SFE::Debug::MaterialPreview {
 						if (s.maps[i].empty()) {
 							continue;
 						}
-						auto* texture = s.channels[i].empty() ? AssetsModule::TextureHandler::loadTexture(s.maps[i])
-							: AssetsModule::unpackedTexture(s.maps[i], s.channels[i]);
+						auto* texture = AssetsModule::TextureHandler::loadTexture(s.maps[i]);
 						if (!texture || !texture->isValid()) {
-							said += s.channels[i].empty() ? std::format("{} {} not read; ", kMaps[i].name, s.maps[i])
-								: std::format("{} {} not read, or {} not of rgba; ", kMaps[i].name, s.maps[i], s.channels[i]);
+							said += std::format("{} {} not read; ", kMaps[i].name, s.maps[i]);
 							continue;
 						}
-						material.materials.addMaterial({ kMaps[i].slot, texture->texture, 0 });
+						material.materials.addMaterial({ kMaps[i].slot, texture->texture, 0, s.channels[i] });
 					}
 					material.relief = s.relief;
 					material.fur = s.fur;
@@ -192,13 +189,13 @@ namespace SFE::Debug::MaterialPreview {
 			std::string maps;
 			for (size_t i = 0; i < kMaps.size(); ++i) {
 				if (!s.maps[i].empty()) {
-					maps += std::format(" {} {}{}", kMaps[i].name, s.maps[i], s.channels[i].empty() ? "" : " (" + s.channels[i] + ")");
+					maps += std::format(" {} {}{}", kMaps[i].name, s.maps[i], s.channels[i].count ? " (" + s.channels[i].letters() + ")" : "");
 				}
 			}
 			return std::format("{} at {:.2f} {:.2f} {:.2f}, radius {:.2f} m; depth {:.3f} m mid {:.2f} steps {:.0f} shade {:.2f}{}{}{}{}, "
-				"edge {:.0f} px far {:.0f} m, channel {}, tiled {:.2f} x {:.2f}; {};{}", s.shown ? "shown" : "hidden", s.at.x, s.at.y, s.at.z,
+				"edge {:.0f} px far {:.0f} m, tiled {:.2f} x {:.2f}; {};{}", s.shown ? "shown" : "hidden", s.at.x, s.at.y, s.at.z,
 				s.radius, r.depth, r.mid, r.steps, r.shade, r.parallax ? ", parallax" : "", r.depthOffset ? ", depth offset" : "",
-				r.displace ? ", displaced" : "", r.invert ? ", inverted" : "", r.edgePixels, r.far, static_cast<int>(r.channel), s.uvScale.x, s.uvScale.y,
+				r.displace ? ", displaced" : "", r.invert ? ", inverted" : "", r.edgePixels, r.far, s.uvScale.x, s.uvScale.y,
 				f.length > 0.f ? std::format("fur {:.3f} m, {:.0f} shells, {:.0f} strands a unit, thickness {:.2f}, droop {:.2f}, root shade {:.2f}, "
 					"to {:.0f} m", f.length, f.shells, f.density, f.thickness, f.droop, f.rootShade, f.far) : std::string("no fur"),
 				maps.empty() ? std::string(" no maps") : maps);
@@ -219,11 +216,12 @@ namespace SFE::Debug::MaterialPreview {
 	const char* commandHelp() {
 		return "The material preview ball (Material preview window): {\"show\": true or false, \"distance\": metres in front of "
 			"the camera or \"at\": [x, y, z], \"radius\", \"yaw\" (degrees), \"albedo\", \"normal\", \"height\", \"roughness\", "
-			"\"occlusion\" (files under the content root, \"\" for none; or {\"file\", \"channels\"}: the map packed in those of "
-			"the file's channels, letters of rgba -- one a grey map, two a normal's x and y with its z made again, three rgb, "
-			"four rgba), \"roughnessValue\" (with no map), \"uvScale\": [u, v], "
-			"\"relief\": {\"depth\" (metres), \"mid\", \"steps\", \"shade\", \"edgePixels\", \"far\", \"channel\" (0 the height "
-			"map, 1 the albedo's alpha, 2 the normal's), \"parallax\", \"depthOffset\", \"displace\", \"invert\" (white the lowest)}, "
+			"\"occlusion\" (files under the content root, \"\" for none; or {\"file\", \"channels\"}: read from those of the "
+			"file's channels, letters of rgba -- one for a map of one value, two for a normal's x and y with its z made again, "
+			"\"\" the slot's own way; the same file may fill several), \"roughnessValue\" (with no map), \"uvScale\": [u, v], "
+			"\"relief\": {\"depth\" (metres), \"mid\", \"steps\", \"shade\", \"edgePixels\", \"far\", \"parallax\", "
+			"\"depthOffset\", \"displace\", \"invert\" (white the lowest)} with its heights the height map's (a height in an albedo's "
+			"alpha: that file as the height map too, \"a\"), "
 			"\"fur\": the fur's length map (a file) or its numbers {\"length\" (metres, 0 none), \"shells\", \"density\" (strands a "
 			"unit of the coordinates), \"thickness\", \"droop\", \"rootShade\", \"far\"} with its map's \"file\" and \"channels\" "
 			"among them, whichever are given; then what it is.";
@@ -231,6 +229,7 @@ namespace SFE::Debug::MaterialPreview {
 
 	std::string command(const Json::Value& args) {
 		auto& s = state();
+		std::string said;
 		if (args.isObject()) {
 			readFlag(args, "show", s.shown);
 			if (args.isMember("at") && args["at"].isArray() && args["at"].size() == 3) {
@@ -252,14 +251,15 @@ namespace SFE::Debug::MaterialPreview {
 				const auto& map = args[kMaps[i].name];
 				if (map.isString()) {
 					s.maps[i] = map.asString();
-					s.channels[i].clear();
+					s.channels[i] = {};
 				}
 				else if (map.isObject()) {
 					if (map.isMember("file") && map["file"].isString()) {
 						s.maps[i] = map["file"].asString();
 					}
-					if (map.isMember("channels") && map["channels"].isString()) {
-						s.channels[i] = map["channels"].asString();
+					if (map.isMember("channels") && map["channels"].isString()
+						&& !SFE::MapChannels::read(map["channels"].asString(), s.channels[i])) {
+						said += std::format("{} channels {} are not one or two of rgba; ", kMaps[i].name, map["channels"].asString());
 					}
 				}
 			}
@@ -284,9 +284,6 @@ namespace SFE::Debug::MaterialPreview {
 				readNumber(r, "shade", s.relief.shade);
 				readNumber(r, "edgePixels", s.relief.edgePixels);
 				readNumber(r, "far", s.relief.far);
-				if (r.isMember("channel") && r["channel"].isNumeric()) {
-					s.relief.channel = static_cast<uint8_t>(std::clamp(r["channel"].asInt(), 0, 2));
-				}
 				readFlag(r, "parallax", s.relief.parallax);
 				readFlag(r, "depthOffset", s.relief.depthOffset);
 				readFlag(r, "displace", s.relief.displace);
@@ -294,10 +291,9 @@ namespace SFE::Debug::MaterialPreview {
 			}
 		}
 		if (!s.shown && s.entity == ecss::INVALID_ID) {
-			return describe();
+			return said + describe();
 		}
-		const auto said = apply();
-		return said + describe();
+		return said + apply() + describe();
 	}
 
 	void panel() {
@@ -315,8 +311,8 @@ namespace SFE::Debug::MaterialPreview {
 			change["distance"] = 1.6f;
 			changed = true;
 		}
-		// The maps by file, under the content root, each with the file's channels it is in (empty: the file as it is):
-		// taken when Enter is pressed in either.
+		// The maps by file, under the content root, each with the file's channels it is read from (empty: the slot's own
+		// way): taken when Enter is pressed in either.
 		static std::array<std::array<char, 260>, kMaps.size()> typed{};
 		static std::array<std::array<char, 8>, kMaps.size()> typedChannels{};
 		static bool filled = false;
@@ -324,7 +320,7 @@ namespace SFE::Debug::MaterialPreview {
 			filled = true;
 			for (size_t i = 0; i < kMaps.size(); ++i) {
 				std::snprintf(typed[i].data(), typed[i].size(), "%s", s.maps[i].c_str());
-				std::snprintf(typedChannels[i].data(), typedChannels[i].size(), "%s", s.channels[i].c_str());
+				std::snprintf(typedChannels[i].data(), typedChannels[i].size(), "%s", s.channels[i].letters().c_str());
 			}
 		}
 		const float channelsWidth = ImGui::CalcTextSize("rgba").x + ImGui::GetStyle().FramePadding.x * 4.f;
@@ -337,8 +333,8 @@ namespace SFE::Debug::MaterialPreview {
 			entered |= ImGui::InputTextWithHint(i + 1 == kMaps.size() ? "fur length" : kMaps[i].name, "rgba", typedChannels[i].data(),
 				typedChannels[i].size(), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsNoBlank);
 			if (ImGui::IsItemHovered()) {
-				ImGui::SetTooltip("The file's channels the map is in: one a grey map, two a normal's x and y, three rgb, four rgba; "
-					"empty for the file as it is.");
+				ImGui::SetTooltip("The file's channels the map is read from, letters of rgba: one for a map of one value, two for a "
+					"normal's x and y; empty for the slot's own way. A height in the albedo's alpha: the albedo's file here too, a.");
 			}
 			ImGui::PopID();
 			if (entered) {
@@ -361,10 +357,6 @@ namespace SFE::Debug::MaterialPreview {
 		};
 		number("depth, m", "depth", r.depth, 0.f, 0.25f, "%.3f");
 		number("mid", "mid", r.mid, 0.f, 1.f, "%.2f");
-		int channel = r.channel;
-		if (ImGui::Combo("heights from", &channel, "height map\0albedo alpha\0normal alpha\0")) {
-			relief["channel"] = channel;
-		}
 		flag("parallax", "parallax", r.parallax);
 		ImGui::SameLine();
 		flag("depth offset", "depthOffset", r.depthOffset);

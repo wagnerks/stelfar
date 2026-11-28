@@ -409,8 +409,8 @@ namespace {
 
 	// A part's relief and tiling from its node's extras (SFE::Relief, Material::uvScale), each a number written as text:
 	// "reliefDepth" metres (none without it), "reliefMid", "reliefSteps", "reliefShade", "reliefEdgePixels", "reliefFar",
-	// the switches "reliefParallax", "reliefDepthOffset", "reliefDisplace", "reliefInvert" (0 or 1, true or false), "reliefChannel" (height,
-	// diffuse alpha or normal alpha), "reliefMap" the height map's file beside the model, and "uvScale" ("u v", or one for
+	// the switches "reliefParallax", "reliefDepthOffset", "reliefDisplace", "reliefInvert" (0 or 1, true or false), "reliefMap"
+	// the height map's file beside the model (its channel "reliefChannels", readChannels), and "uvScale" ("u v", or one for
 	// both).
 	void readRelief(const Extras& extras, const std::string& directory, SFE::Material& material) {
 		if (const auto* scale = extras.text("uvScale")) {
@@ -436,10 +436,6 @@ namespace {
 		extras.flag("reliefDepthOffset", relief.depthOffset);
 		extras.flag("reliefDisplace", relief.displace);
 		extras.flag("reliefInvert", relief.invert);
-		if (const auto* channel = extras.text("reliefChannel")) {
-			relief.channel = *channel == "diffuse" || *channel == "1" ? SFE::Relief::kDiffuseAlpha
-				: *channel == "normal" || *channel == "2" ? SFE::Relief::kNormalAlpha : SFE::Relief::kHeightMap;
-		}
 		extras.map("reliefMap", directory, SFE::HEIGHT, material);
 	}
 
@@ -460,6 +456,27 @@ namespace {
 		extras.number("furRootShade", fur.rootShade);
 		extras.number("furFar", fur.far);
 		extras.map("furMap", directory, SFE::FUR, material);
+	}
+
+	// Which channels of their pictures a part's maps are read from (SFE::MapChannels), from its node's extras as letters of
+	// rgba: "normalChannels" ("rg": a normal's x and y, its z made again), "roughnessChannels", "metallicChannels",
+	// "specularChannels", "occlusionChannels", "reliefChannels" (the relief map's: "a" where its height is an albedo's alpha,
+	// that file named in "reliefMap" too), "furChannels". One for a map the part has not, or not letters of rgba, is said
+	// and left out.
+	void readChannels(const Extras& extras, SFE::Material& material) {
+		constexpr std::pair<const char*, SFE::MaterialType> kKeys[] = { { "normalChannels", SFE::NORMALS },
+			{ "roughnessChannels", SFE::ROUGHNESS }, { "metallicChannels", SFE::METALLIC }, { "specularChannels", SFE::SPECULAR },
+			{ "occlusionChannels", SFE::OCCLUSION }, { "reliefChannels", SFE::HEIGHT }, { "furChannels", SFE::FUR } };
+		for (const auto& [key, slot] : kKeys) {
+			const auto* letters = extras.text(key);
+			if (!letters) {
+				continue;
+			}
+			auto* texture = material.tryGetTexture(slot);
+			if (!texture || !SFE::MapChannels::read(*letters, texture->channels)) {
+				SFE::LogsModule::Logger::LOG_WARNING("ModelLoader: %s \"%s\": no such map, or not letters of rgba", key, letters->c_str());
+			}
+		}
 	}
 
 	// Every texture file the parts' materials name, to decode ahead, side by side: publish's hold reads them.
@@ -890,6 +907,7 @@ void ModelLoader::processNode(aiNode* node, const aiScene* scene, const std::str
 		const Extras extras{ meshes.value.extras };
 		readRelief(extras, directory, dst->material);
 		readFur(extras, directory, dst->material);
+		readChannels(extras, dst->material);
 		// How much of each of its materials is skin (Material::skin), 0 to 1: the node's extras "skin", glTF having no word
 		// for it either. None without it: nothing is taken for skin by its colour.
 		extras.number("skin", dst->material.skin);

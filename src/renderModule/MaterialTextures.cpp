@@ -18,9 +18,9 @@ namespace SFE::Render {
 	DescriptorSetLayoutDesc materialTextureLayout() {
 		DescriptorSetLayoutDesc desc;
 		for (uint32_t binding = SFE::DIFFUSE; binding <= SFE::FUR; ++binding) {
-			// The maps a relief's height is read from (SFE::Relief::Channel) the tessellation's too, moving the mesh by it;
-			// the fur's length the vertex shader's, raising its shells by it (g_buffer_fur.vs).
-			const bool heights = binding == SFE::HEIGHT || binding == SFE::DIFFUSE || binding == SFE::NORMALS;
+			// The relief's height map the tessellation's too, moving the mesh by it; the fur's length the vertex shader's,
+			// raising its shells by it (g_buffer_fur.vs).
+			const bool heights = binding == SFE::HEIGHT;
 			desc.bindings.emplace_back(binding, DescriptorType::CombinedImageSampler,
 				heights ? ShaderStage::Fragment | ShaderStage::TessEval
 				: binding == SFE::FUR ? ShaderStage::Fragment | ShaderStage::Vertex : ShaderStage::Fragment);
