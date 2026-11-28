@@ -452,7 +452,21 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		glare.set = mBloomSet;
 		glare.binding = 16;
 		glare.buffers.push_back({ gGlareSeen, 0, sizeof(uint32_t) });
-		rhi->updateDescriptorSets({ w, params, glare });
+		// The scene's depth, for the sun's rays to be gathered from the sky alone (bloom_extract.fs); without it all of it
+		// is taken for the sky, as it was before.
+		WriteDescriptor depth{};
+		depth.set = mBloomSet;
+		depth.binding = 1;
+		if (const auto scene = renderDataHandle.frame.texture(FrameId::SceneDepth)) {
+			depth.images.push_back({ scene, renderDataHandle.frame.sampler(FrameId::SceneDepth) });
+		}
+		else if (const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png")) {
+			depth.images.push_back({ white->texture, mSampler });
+		}
+		else {
+			depth.images.push_back({ src, mSampler });
+		}
+		rhi->updateDescriptorSets({ w, params, glare, depth });
 
 		RenderPassBeginInfo beginInfo;
 		beginInfo.framebuffer = mBloomFbo;

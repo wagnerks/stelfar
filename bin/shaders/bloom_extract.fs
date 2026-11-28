@@ -5,6 +5,8 @@ layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
 
 layout(SFE_SET(0, 0)) uniform sampler2D inputTexture;
+// SceneDepthPass's copy of the depth, the usual way round: 1 where nothing was drawn, the sky (white without one).
+layout(SFE_SET(0, 1)) uniform sampler2D sceneDepth;
 
 // The frame a glare source (kGlare) was last seen in, counted as params.extra.w counts this one's (modulo kGlareFrames).
 layout(SFE_SET(0, 16), std430) buffer GlareSeen {
@@ -44,8 +46,12 @@ void main() {
         float total = 0.0;
         for (int i = 0; i < kSteps; ++i) {
             at += toSun;
-            // Only what is brighter than the scene around it: the sky in a gap, not the lit ground.
-            gathered += max(texture(inputTexture, at).rgb - 1.6, vec3(0.0)) * weight;
+            // Only the sky, and only what is brighter than the scene around it: the sky in a gap, not the lit ground. A
+            // surface, however bright, throws no shaft: gathered from too, a glint mirroring the sun (a bald crown's), a
+            // pixel or two far brighter than the sky, drew a row of dashes down the screen away from the sun, each pixel
+            // whose few steps happened to fall on it lit and those between not.
+            float sky = textureLod(sceneDepth, at, 0.0).r >= 1.0 ? 1.0 : 0.0;
+            gathered += max(texture(inputTexture, at).rgb - 1.6, vec3(0.0)) * sky * weight;
             total += weight;
             weight *= 0.94;
         }
