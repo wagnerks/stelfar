@@ -1,6 +1,9 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <regex>
 #include <set>
 #include <string>
@@ -9,6 +12,7 @@
 
 #include "EngineTestFixture.h"
 #include "assetsModule/modelModule/Material.h"
+#include "assetsModule/modelModule/ModelLoader.h"
 #include "componentsModule/MaterialComponent.h"
 #include "componentsModule/MeshComponent.h"
 #include "componentsModule/TransformComponent.h"
@@ -146,6 +150,12 @@ namespace SFE::EngineTests {
 			{ "emissiveB", offsetof(GpuMaterial, emissive) + 8 },
 			{ "decalSet", offsetof(GpuMaterial, decalSet) },
 			{ "user", offsetof(GpuMaterial, user) },
+			{ "relief", offsetof(GpuMaterial, relief) },
+			{ "relief2", offsetof(GpuMaterial, relief2) },
+			{ "uvScale", offsetof(GpuMaterial, uvScale) },
+			{ "reliefPad", offsetof(GpuMaterial, pad) },
+			{ "fur", offsetof(GpuMaterial, fur) },
+			{ "fur2", offsetof(GpuMaterial, fur2) },
 		};
 		ASSERT_EQ(shader.members.size(), mirror.size()) << "SfeMaterial and GpuMaterial do not have as many members";
 		for (size_t i = 0; i < mirror.size(); ++i) {
@@ -153,7 +163,7 @@ namespace SFE::EngineTests {
 			EXPECT_EQ(shader.members[i].second, mirror[i].second) << mirror[i].first;
 		}
 		EXPECT_EQ(shader.size, sizeof(GpuMaterial));
-		EXPECT_EQ(sizeof(GpuMaterial), 160u);
+		EXPECT_EQ(sizeof(GpuMaterial), 240u);
 		EXPECT_EQ(offsetof(GpuMaterial, dissolve), 108u);
 		EXPECT_EQ(offsetof(GpuMaterial, user), 128u);
 	}
@@ -261,20 +271,24 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(drawClass(swapped), DrawClass::Solid);
 	}
 
-	// Every pass drawing materials lays out their set alike: a combined image sampler for each slot DIFFUSE..USER3 in the
-	// fragment stage. The writes for a material without textures are exactly those bindings, each once: a write to a
-	// binding the layout lacks is a Vulkan error.
+	// Every pass drawing materials lays out their set alike: a combined image sampler for each slot DIFFUSE..FUR in the
+	// fragment stage, the maps a relief's heights are read from (HEIGHT, DIFFUSE's alpha, NORMALS' alpha) in the
+	// tessellation's too, and the fur's length in the vertex stage's (its shells raised by it). The writes for a material
+	// without textures are exactly those bindings, each once: a write to a binding the layout lacks is a Vulkan error.
 	TEST(MaterialTextures, LayoutHoldsEverySlotAndTheWritesNoMore) {
 		const auto layout = Render::materialTextureLayout();
 		std::set<uint32_t> slots;
 		for (const auto& binding : layout.bindings) {
 			EXPECT_EQ(binding.type, Render::DescriptorType::CombinedImageSampler) << "binding " << binding.binding;
-			EXPECT_EQ(binding.stageMask, Render::ShaderStage::Fragment) << "binding " << binding.binding;
+			const bool heights = binding.binding == SFE::HEIGHT || binding.binding == SFE::DIFFUSE || binding.binding == SFE::NORMALS;
+			const auto stages = heights ? Render::ShaderStage::Fragment | Render::ShaderStage::TessEval
+				: binding.binding == SFE::FUR ? Render::ShaderStage::Fragment | Render::ShaderStage::Vertex : Render::ShaderStage::Fragment;
+			EXPECT_EQ(binding.stageMask, stages) << "binding " << binding.binding;
 			EXPECT_EQ(binding.count, 1u) << "binding " << binding.binding;
 			slots.insert(binding.binding);
 		}
 		std::set<uint32_t> expected;
-		for (uint32_t slot = SFE::DIFFUSE; slot <= SFE::USER3; ++slot) {
+		for (uint32_t slot = SFE::DIFFUSE; slot <= SFE::FUR; ++slot) {
 			expected.insert(slot);
 		}
 		EXPECT_EQ(slots, expected);
@@ -375,7 +389,8 @@ namespace SFE::EngineTests {
 
 	// A model bound again keeps every field changed on its meshes' materials since, with none excepted: the application's
 	// lanes and the ground (a coat, a ghost's wrist, a soak line, a ground), the name, solidGlass (a ghost), castsShadow
-	// (an outline, a web, a flame) and dissolve (a withered plant). A field nobody changed still is the model's.
+	// (an outline, a web, a flame), dissolve (a withered plant), thick, edgeFade and fillLight. A field nobody changed still
+	// is the model's.
 	TEST(EngineTest, AReBindKeepsWhatWasChanged) {
 		auto& registry = ECSHandler::registry();
 		constexpr const char* kPath = "models/test_anim.fbx";
@@ -401,6 +416,9 @@ namespace SFE::EngineTests {
 				material.solidGlass = !material.solidGlass;
 				material.castsShadow = !material.castsShadow;
 				material.dissolve = 0.5f;
+				material.thick = !material.thick;
+				material.edgeFade = !material.edgeFade;
+				material.fillLight = !material.fillLight;
 			}
 		}
 		SystemsModule::TasksManager::instance()->notify({ entity, SystemsModule::MATERIAL_UPDATED });
@@ -420,7 +438,444 @@ namespace SFE::EngineTests {
 			EXPECT_EQ(material.solidGlass, !given[i].solidGlass) << "mesh " << i << ": solidGlass was dropped";
 			EXPECT_EQ(material.castsShadow, !given[i].castsShadow) << "mesh " << i << ": castsShadow was dropped";
 			EXPECT_EQ(material.dissolve, 0.5f) << "mesh " << i << ": dissolve was dropped";
+			EXPECT_EQ(material.thick, !given[i].thick) << "mesh " << i << ": thick was dropped";
+			EXPECT_EQ(material.edgeFade, !given[i].edgeFade) << "mesh " << i << ": edgeFade was dropped";
+			EXPECT_EQ(material.fillLight, !given[i].fillLight) << "mesh " << i << ": fillLight was dropped";
 			EXPECT_EQ(material.roughness, given[i].roughness) << "mesh " << i << ": an unchanged field left the model's";
 		}
+	}
+
+	// A cut-out bounding a body (MaterialComponent::thick) carries bit 256 of the map mask, which turns its back faces'
+	// normals round and lets no sun through, and is an entry of its own beside the same material as a thin leaf.
+	TEST(MaterialTable, AThickCutOutHasItsBitAndAnEntryOfItsOwn) {
+		Render::GpuMaterialTable table;
+		MaterialComponent leaf;
+		leaf.alphaCutoff = 0.5f;
+		auto needles = leaf;
+		needles.thick = true;
+		const auto leafIndex = table.acquire(leaf);
+		const auto needlesIndex = table.acquire(needles);
+		EXPECT_NE(leafIndex, needlesIndex);
+		EXPECT_NE(static_cast<uint32_t>(table.entry(needlesIndex).mapMask + 0.5f) & 256u, 0u);
+		EXPECT_EQ(static_cast<uint32_t>(table.entry(leafIndex).mapMask + 0.5f) & 256u, 0u);
+		table.release(leafIndex);
+		table.release(needlesIndex);
+		EXPECT_EQ(table.liveEntries(), 0u);
+	}
+
+	// Crossed cards that fade turned edge-on (MaterialComponent::edgeFade) carry bit 512 of the map mask, which
+	// sfe_gbuffer_masked.glsl dissolves them by, and are an entry of their own beside the same cut-out that does not.
+	TEST(MaterialTable, AnEdgeFadeCutOutHasItsBitAndAnEntryOfItsOwn) {
+		Render::GpuMaterialTable table;
+		MaterialComponent leaf;
+		leaf.alphaCutoff = 0.5f;
+		auto cards = leaf;
+		cards.edgeFade = true;
+		const auto leafIndex = table.acquire(leaf);
+		const auto cardsIndex = table.acquire(cards);
+		EXPECT_NE(leafIndex, cardsIndex);
+		EXPECT_NE(static_cast<uint32_t>(table.entry(cardsIndex).mapMask + 0.5f) & 512u, 0u);
+		EXPECT_EQ(static_cast<uint32_t>(table.entry(leafIndex).mapMask + 0.5f) & 512u, 0u);
+		table.release(leafIndex);
+		table.release(cardsIndex);
+		EXPECT_EQ(table.liveEntries(), 0u);
+	}
+
+	// A node's glTF extras "edgeFade" make its cut-outs fade edge-on: not its opaque parts, and not a node that does not
+	// say so or says 0.
+	TEST(EngineTest, ANodesExtrasMakeItsCutOutsFadeEdgeOn) {
+		const auto file = std::filesystem::temp_directory_path() / "sfe_edge_fade.gltf";
+		std::ofstream(file, std::ios::binary | std::ios::trunc) << R"({
+ "asset": {"version": "2.0"},
+ "buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+ "bufferViews": [{"buffer": 0, "byteLength": 36}],
+ "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+ "materials": [{"name": "cards", "alphaMode": "MASK"}, {"name": "bark"}, {"name": "leaf", "alphaMode": "MASK"},
+               {"name": "off", "alphaMode": "MASK"}],
+ "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}, {"attributes": {"POSITION": 0}, "material": 1}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 2}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 3}]}],
+ "nodes": [{"name": "crown", "mesh": 0, "extras": {"edgeFade": 1}}, {"name": "bush", "mesh": 1},
+           {"name": "said no", "mesh": 2, "extras": {"edgeFade": 0}}],
+ "scenes": [{"nodes": [0, 1, 2]}], "scene": 0
+})";
+		const auto* model = AssetsModule::ModelLoader::instance()->load(file.string());
+		ASSERT_NE(model, nullptr) << file.string() << " did not load";
+		std::map<std::string, bool> seen; // a material's name: whether it fades edge-on
+		for (const auto& node : model->getMeshTree()) {
+			if (!node.value.mesh.vertices.empty()) {
+				seen[node.value.material.name] = node.value.material.edgeFade;
+			}
+		}
+		ASSERT_EQ(seen.size(), 4u);
+		EXPECT_TRUE(seen["cards"]);
+		EXPECT_FALSE(seen["bark"]);
+		EXPECT_FALSE(seen["leaf"]);
+		EXPECT_FALSE(seen["off"]);
+	}
+
+	// A material whose own light is a fill of its shade (MaterialComponent::fillLight) carries bit 1024 of the map mask,
+	// which the surfaces hand on in the emissive target's alpha for the lighting to dim that light with the sky's, and is an
+	// entry of its own beside the same material whose light glows.
+	TEST(MaterialTable, AFillLightHasItsBitAndAnEntryOfItsOwn) {
+		Render::GpuMaterialTable table;
+		MaterialComponent lamp;
+		lamp.emissive = Math::Vec3{ 0.2f, 0.3f, 0.4f };
+		auto leaf = lamp;
+		leaf.fillLight = true;
+		const auto lampIndex = table.acquire(lamp);
+		const auto leafIndex = table.acquire(leaf);
+		EXPECT_NE(lampIndex, leafIndex);
+		EXPECT_NE(static_cast<uint32_t>(table.entry(leafIndex).mapMask + 0.5f) & 1024u, 0u);
+		EXPECT_EQ(static_cast<uint32_t>(table.entry(lampIndex).mapMask + 0.5f) & 1024u, 0u);
+		table.release(lampIndex);
+		table.release(leafIndex);
+		EXPECT_EQ(table.liveEntries(), 0u);
+	}
+
+	// A node's glTF extras "fillLight" make the own light of each of its materials a fill of its shade, cut-out or not (a
+	// crown's leaves and its bark): not a node that does not say so or says 0.
+	TEST(EngineTest, ANodesExtrasMakeItsOwnLightAFill) {
+		const auto file = std::filesystem::temp_directory_path() / "sfe_fill_light.gltf";
+		std::ofstream(file, std::ios::binary | std::ios::trunc) << R"({
+ "asset": {"version": "2.0"},
+ "buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+ "bufferViews": [{"buffer": 0, "byteLength": 36}],
+ "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+ "materials": [{"name": "leaves", "alphaMode": "MASK", "emissiveFactor": [0.1, 0.1, 0.1]},
+               {"name": "bark", "emissiveFactor": [0.1, 0.1, 0.1]}, {"name": "lamp", "emissiveFactor": [1, 1, 1]},
+               {"name": "off", "emissiveFactor": [0.1, 0.1, 0.1]}],
+ "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}, {"attributes": {"POSITION": 0}, "material": 1}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 2}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 3}]}],
+ "nodes": [{"name": "crown", "mesh": 0, "extras": {"fillLight": 1}}, {"name": "lantern", "mesh": 1},
+           {"name": "said no", "mesh": 2, "extras": {"fillLight": 0}}],
+ "scenes": [{"nodes": [0, 1, 2]}], "scene": 0
+})";
+		const auto* model = AssetsModule::ModelLoader::instance()->load(file.string());
+		ASSERT_NE(model, nullptr) << file.string() << " did not load";
+		std::map<std::string, bool> seen; // a material's name: whether its own light is a fill
+		for (const auto& node : model->getMeshTree()) {
+			if (!node.value.mesh.vertices.empty()) {
+				seen[node.value.material.name] = node.value.material.fillLight;
+			}
+		}
+		ASSERT_EQ(seen.size(), 4u);
+		EXPECT_TRUE(seen["leaves"]);
+		EXPECT_TRUE(seen["bark"]);
+		EXPECT_FALSE(seen["lamp"]);
+		EXPECT_FALSE(seen["off"]);
+	}
+
+	// A glTF material is thick exactly when it is a cut-out with a thickness under it (KHR_materials_volume): a cut-out
+	// without one is a thin leaf, and an opaque material with one no cut-out at all.
+	TEST(EngineTest, AGltfCutOutWithAThicknessLoadsThick) {
+		const auto file = std::filesystem::temp_directory_path() / "sfe_thick_cutout.gltf";
+		// Three meshes of one triangle each over the same three points, a material each.
+		std::ofstream(file, std::ios::binary | std::ios::trunc) << R"({
+ "asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_volume"],
+ "buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+ "bufferViews": [{"buffer": 0, "byteLength": 36}],
+ "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+ "materials": [
+  {"name": "needles", "alphaMode": "MASK", "extensions": {"KHR_materials_volume": {"thicknessFactor": 0.5}}},
+  {"name": "leaf", "alphaMode": "MASK"},
+  {"name": "stone", "extensions": {"KHR_materials_volume": {"thicknessFactor": 0.5}}}],
+ "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 1}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 2}]}],
+ "nodes": [{"name": "needles", "mesh": 0}, {"name": "leaf", "mesh": 1}, {"name": "stone", "mesh": 2}],
+ "scenes": [{"nodes": [0, 1, 2]}], "scene": 0
+})";
+		const auto* model = AssetsModule::ModelLoader::instance()->load(file.string());
+		ASSERT_NE(model, nullptr) << file.string() << " did not load";
+		std::map<std::string, std::pair<bool, bool>> seen; // a material's name: whether it is cut out, whether thick
+		for (const auto& node : model->getMeshTree()) {
+			if (!node.value.mesh.vertices.empty()) {
+				seen[node.value.material.name] = { node.value.material.alphaCutout, node.value.material.thick };
+			}
+		}
+		ASSERT_EQ(seen.size(), 3u);
+		EXPECT_EQ(seen["needles"], std::make_pair(true, true));
+		EXPECT_EQ(seen["leaf"], std::make_pair(true, false));
+		EXPECT_EQ(seen["stone"], std::make_pair(false, false));
+	}
+
+	// A thick cut-out's thickness texture (KHR_materials_volume) is read into the subsurface's place, where the G-buffer
+	// takes how thick the body is at each texel and lets no sun through where it is as thick as it gets (sfeBodyThrough);
+	// one with no texture has none there, and a thin leaf none.
+	TEST(EngineTest, AThickCutOutsThicknessTextureIsReadIntoTheSubsurfacePlace) {
+		const auto dir = std::filesystem::temp_directory_path();
+		std::filesystem::copy_file(FileSystem::resolve("white.png"), dir / "sfe_thick_map.png", std::filesystem::copy_options::overwrite_existing);
+		const auto file = dir / "sfe_thick_map.gltf";
+		std::ofstream(file, std::ios::binary | std::ios::trunc) << R"({
+ "asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_volume"],
+ "buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+ "bufferViews": [{"buffer": 0, "byteLength": 36}],
+ "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+ "images": [{"uri": "sfe_thick_map.png"}], "textures": [{"source": 0}],
+ "materials": [
+  {"name": "mapped", "alphaMode": "MASK", "extensions": {"KHR_materials_volume": {"thicknessFactor": 0.3, "thicknessTexture": {"index": 0}}}},
+  {"name": "even", "alphaMode": "MASK", "extensions": {"KHR_materials_volume": {"thicknessFactor": 0.3}}},
+  {"name": "leaf", "alphaMode": "MASK"}],
+ "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 1}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 2}]}],
+ "nodes": [{"name": "mapped", "mesh": 0}, {"name": "even", "mesh": 1}, {"name": "leaf", "mesh": 2}],
+ "scenes": [{"nodes": [0, 1, 2]}], "scene": 0
+})";
+		const auto* model = AssetsModule::ModelLoader::instance()->load(file.string());
+		ASSERT_NE(model, nullptr) << file.string() << " did not load";
+		std::map<std::string, std::string> seen; // a material's name: the file in its subsurface's place, if any
+		for (const auto& node : model->getMeshTree()) {
+			if (!node.value.mesh.vertices.empty()) {
+				auto material = node.value.material;
+				const auto* map = material.tryGetTexture(SUBSURFACE);
+				seen[material.name] = map ? std::filesystem::path(map->path).filename().string() : "";
+			}
+		}
+		ASSERT_EQ(seen.size(), 3u);
+		EXPECT_EQ(seen["mapped"], "sfe_thick_map.png");
+		EXPECT_EQ(seen["even"], "");
+		EXPECT_EQ(seen["leaf"], "");
+	}
+	// A relief reaches the shaders as it was set: its depth, mid, steps and shade, its channel, its switches as flags (1
+	// parallax, 2 depth offset, 4 displaced), its edge and its reach, and the tiling; a material without depth carries
+	// none of it, whatever else its relief says, and is tiled once. Displaced only where the default vertex shader draws
+	// it and it is not the ground: the tessellation is made for that shader's outputs alone.
+	TEST(MaterialTable, EntryCarriesTheRelief) {
+		Render::GpuMaterialTable table;
+		MaterialComponent relief;
+		relief.relief.depth = 0.04f;
+		relief.relief.mid = 0.3f;
+		relief.relief.steps = 40.f;
+		relief.relief.shade = 0.5f;
+		relief.relief.channel = SFE::Relief::kNormalAlpha;
+		relief.relief.parallax = true;
+		relief.relief.depthOffset = true;
+		relief.relief.displace = true;
+		relief.relief.edgePixels = 6.f;
+		relief.relief.far = 25.f;
+		relief.uvScale = { 3.f, 1.5f };
+		const auto index = table.acquire(relief);
+		const auto entry = table.entry(index);
+		EXPECT_FLOAT_EQ(entry.relief[0], 0.04f);
+		EXPECT_FLOAT_EQ(entry.relief[1], 0.3f);
+		EXPECT_FLOAT_EQ(entry.relief[2], 40.f);
+		EXPECT_FLOAT_EQ(entry.relief[3], 0.5f);
+		EXPECT_FLOAT_EQ(entry.relief2[0], 2.f);
+		EXPECT_FLOAT_EQ(entry.relief2[1], 7.f);
+		EXPECT_FLOAT_EQ(entry.relief2[2], 6.f);
+		EXPECT_FLOAT_EQ(entry.relief2[3], 25.f);
+		EXPECT_FLOAT_EQ(entry.uvScale[0], 3.f);
+		EXPECT_FLOAT_EQ(entry.uvScale[1], 1.5f);
+
+		auto ownShader = relief;
+		ownShader.vertexShader = "shaders/own.vs";
+		const auto ownIndex = table.acquire(ownShader);
+		EXPECT_FLOAT_EQ(table.entry(ownIndex).relief2[1], 3.f) << "displaced under a vertex shader of its own";
+		auto ground = relief;
+		ground.ground = true;
+		const auto groundIndex = table.acquire(ground);
+		EXPECT_FLOAT_EQ(table.entry(groundIndex).relief2[1], 3.f) << "the ground displaced";
+
+		MaterialComponent flat;
+		flat.relief.displace = true;
+		flat.relief.shade = 1.f;
+		const auto flatIndex = table.acquire(flat);
+		const auto none = table.entry(flatIndex);
+		for (size_t i = 0; i < 4; ++i) {
+			EXPECT_EQ(none.relief[i], 0.f) << "relief " << i;
+			EXPECT_EQ(none.relief2[i], 0.f) << "relief2 " << i;
+		}
+		EXPECT_EQ(none.uvScale[0], 1.f);
+		EXPECT_EQ(none.uvScale[1], 1.f);
+		for (const auto held : { index, ownIndex, groundIndex, flatIndex }) {
+			table.release(held);
+		}
+		EXPECT_EQ(table.liveEntries(), 0u);
+	}
+
+	// Two materials share an entry exactly when their reliefs draw alike: another depth, mid, switch or tiling makes
+	// another; with no depth, what the rest of the relief says draws nothing and they share one.
+	TEST(MaterialTable, ReliefTellsMaterialsApart) {
+		Render::GpuMaterialTable table;
+		std::vector<uint32_t> held;
+		const auto acquire = [&](const MaterialComponent& material) {
+			held.push_back(table.acquire(material));
+			return held.back();
+		};
+		MaterialComponent base;
+		base.relief.depth = 0.02f;
+		const auto first = acquire(base);
+		EXPECT_EQ(acquire(base), first);
+		auto deeper = base;
+		deeper.relief.depth = 0.021f;
+		EXPECT_NE(acquire(deeper), first) << "a millimetre deeper";
+		auto mid = base;
+		mid.relief.mid = 0.6f;
+		EXPECT_NE(acquire(mid), first) << "another mid";
+		auto displaced = base;
+		displaced.relief.displace = true;
+		EXPECT_NE(acquire(displaced), first) << "displaced";
+		auto tiled = base;
+		tiled.uvScale = { 2.f, 1.f };
+		EXPECT_NE(acquire(tiled), first) << "tiled twice";
+		auto inverted = base;
+		inverted.relief.invert = true;
+		EXPECT_NE(acquire(inverted), first) << "read the other way up";
+		EXPECT_FLOAT_EQ(table.entry(held.back()).relief2[1], 9.f) << "its parallax and its heights the other way up";
+
+		MaterialComponent flat;
+		const auto flatIndex = acquire(flat);
+		auto flatOther = flat;
+		flatOther.relief.mid = 0.9f;
+		flatOther.relief.displace = true;
+		EXPECT_EQ(acquire(flatOther), flatIndex) << "a relief of no depth told apart";
+		for (const auto index : held) {
+			table.release(index);
+		}
+		EXPECT_EQ(table.liveEntries(), 0u);
+	}
+
+	// An entry carries a furred material's fur (SFE::Fur): its length, shells (whole, 1..64), density, thickness, droop,
+	// root shade and reach. Without length, under a vertex shader of its own or on the ground it carries none: the
+	// shells are drawn by the default vertex shader's own copy alone.
+	TEST(MaterialTable, EntryCarriesTheFur) {
+		Render::GpuMaterialTable table;
+		MaterialComponent furred;
+		furred.fur.length = 0.03f;
+		furred.fur.shells = 12.6f;
+		furred.fur.density = 900.f;
+		furred.fur.thickness = 0.7f;
+		furred.fur.droop = -0.4f;
+		furred.fur.rootShade = 0.6f;
+		furred.fur.far = 30.f;
+		const auto index = table.acquire(furred);
+		const auto entry = table.entry(index);
+		EXPECT_FLOAT_EQ(entry.fur[0], 0.03f);
+		EXPECT_FLOAT_EQ(entry.fur[1], 12.f);
+		EXPECT_FLOAT_EQ(entry.fur[2], 900.f);
+		EXPECT_FLOAT_EQ(entry.fur[3], 0.7f);
+		EXPECT_FLOAT_EQ(entry.fur2[0], -0.4f);
+		EXPECT_FLOAT_EQ(entry.fur2[1], 0.6f);
+		EXPECT_FLOAT_EQ(entry.fur2[2], 30.f);
+
+		auto many = furred;
+		many.fur.shells = 500.f;
+		const auto manyIndex = table.acquire(many);
+		EXPECT_FLOAT_EQ(table.entry(manyIndex).fur[1], 64.f) << "more shells than are drawn";
+		auto ownShader = furred;
+		ownShader.vertexShader = "shaders/own.vs";
+		auto ground = furred;
+		ground.ground = true;
+		MaterialComponent bare;
+		bare.fur.shells = 30.f;
+		bare.fur.droop = 1.f;
+		std::vector<uint32_t> held{ index, manyIndex };
+		for (const auto* none : { &ownShader, &ground, &bare }) {
+			held.push_back(table.acquire(*none));
+			const auto noFur = table.entry(held.back());
+			for (size_t i = 0; i < 4; ++i) {
+				EXPECT_EQ(noFur.fur[i], 0.f) << "fur " << i;
+				EXPECT_EQ(noFur.fur2[i], 0.f) << "fur2 " << i;
+			}
+		}
+		EXPECT_EQ(held[4], table.acquire(MaterialComponent{})) << "fur of no length told apart";
+		held.push_back(held[4]);
+		auto longer = furred;
+		longer.fur.length = 0.031f;
+		held.push_back(table.acquire(longer));
+		EXPECT_NE(held.back(), index) << "a millimetre longer";
+		auto thinner = furred;
+		thinner.fur.thickness = 0.5f;
+		held.push_back(table.acquire(thinner));
+		EXPECT_NE(held.back(), index) << "thinner strands";
+		for (const auto heldIndex : held) {
+			table.release(heldIndex);
+		}
+		EXPECT_EQ(table.liveEntries(), 0u);
+	}
+
+	// A furred material is a draw group of its own, its shells' count in it (GeometryPass draws them over it): two
+	// entities alike but for their fur are drawn in two groups, the furred one's with its shells.
+	TEST(EngineTest, FurDrawsInAGroupOfItsOwnWithItsShells) {
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		ASSERT_NE(renderSystem, nullptr);
+		const auto& scene = renderSystem->scene();
+
+		constexpr uint32_t kMesh = (1u << 21) + 31;
+		MaterialComponent material;
+		const auto plain = spawn(kMesh, material);
+		material.fur.length = 0.02f;
+		material.fur.shells = 10.f;
+		const auto furred = spawn(kMesh, material);
+		const Finally takeOut([plain, furred] {
+			ECSHandler::destroyEntity(plain);
+			ECSHandler::destroyEntity(furred);
+			step();
+		});
+		ASSERT_EQ(stepUntil(kMesh, 2), 2u) << "the two were not drawn in two groups";
+
+		bool furredGroup = false;
+		bool plainGroup = false;
+		for (const auto& group : scene.groups(GpuScene::List::GBuffer)) {
+			if (group.batchCount != 0 && group.vertexShader == ComponentsModule::DefaultGBufferVS) {
+				(group.furShells == 10u ? furredGroup : plainGroup) |= group.furShells == 10u || group.furShells == 0u;
+			}
+		}
+		EXPECT_TRUE(furredGroup) << "no group with its ten shells";
+		EXPECT_TRUE(plainGroup) << "no group without fur";
+		EXPECT_TRUE(scene.validate());
+	}
+
+	// A displaced relief is a draw group of its own, tessellated: two entities alike but for it are drawn in two groups,
+	// only the displaced one's tessellated; and a relief that writes its depth is drawn by the relief's own shaders.
+	TEST(EngineTest, ADisplacedReliefDrawsTessellatedInAGroupOfItsOwn) {
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		ASSERT_NE(renderSystem, nullptr);
+		const auto& scene = renderSystem->scene();
+
+		constexpr uint32_t kMesh = (1u << 21) + 29;
+		MaterialComponent material;
+		const auto plain = spawn(kMesh, material);
+		material.relief.depth = 0.05f;
+		material.relief.displace = true;
+		material.relief.depthOffset = true;
+		const auto displaced = spawn(kMesh, material);
+		const Finally takeOut([plain, displaced] {
+			ECSHandler::destroyEntity(plain);
+			ECSHandler::destroyEntity(displaced);
+			step();
+		});
+		ASSERT_EQ(stepUntil(kMesh, 2), 2u) << "the two were not drawn in two groups";
+
+		bool tessellated = false;
+		bool flat = false;
+		for (const auto& group : scene.groups(GpuScene::List::GBuffer)) {
+			if (group.batchCount == 0 || group.vertexShader != ComponentsModule::DefaultGBufferVS) {
+				continue;
+			}
+			if (group.tessellated) {
+				tessellated = true;
+				EXPECT_EQ(group.fragmentShader, ComponentsModule::DefaultGBufferReliefSolidFS);
+			}
+			else if (group.fragmentShader == ComponentsModule::DefaultGBufferSolidFS) {
+				flat = true;
+			}
+		}
+		EXPECT_TRUE(tessellated) << "no tessellated group";
+		EXPECT_TRUE(flat) << "no plain group";
+		// And it casts the shadow of its relief: a caster group of its own, tessellated too.
+		bool tessellatedCaster = false;
+		bool flatCaster = false;
+		for (const auto& group : scene.groups(GpuScene::List::Shadow)) {
+			if (group.batchCount != 0) {
+				(group.tessellated ? tessellatedCaster : flatCaster) = true;
+			}
+		}
+		EXPECT_TRUE(tessellatedCaster) << "no tessellated caster group";
+		EXPECT_TRUE(flatCaster) << "no plain caster group";
+		EXPECT_TRUE(scene.validate());
 	}
 }

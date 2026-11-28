@@ -79,6 +79,8 @@ namespace SFE::EngineTests {
 			{ "patchDeepest", offsetof(RenderMatrices, patchDeepest) },
 			{ "patchGrid", offsetof(RenderMatrices, patchGrid) },
 			{ "patchSquare", offsetof(RenderMatrices, patchSquare) },
+			{ "screen", offsetof(RenderMatrices, screen) },
+			{ "sun", offsetof(RenderMatrices, sun) },
 			{ "(end)", sizeof(RenderMatrices) },
 		};
 		const auto shader = sharedMatrices(glsl);
@@ -87,10 +89,12 @@ namespace SFE::EngineTests {
 			EXPECT_EQ(shader[i].name, expected[i].name) << "member " << i;
 			EXPECT_EQ(shader[i].offset, expected[i].offset) << expected[i].name;
 		}
-		// As the frame's writes have them: the ground drawn dense in the last three lanes.
+		// As the frame's writes have them: the ground drawn dense, the picture's size and the sun in the last five lanes.
 		EXPECT_EQ(offsetof(RenderMatrices, patchDeepest), 480u);
 		EXPECT_EQ(offsetof(RenderMatrices, patchGrid), 496u);
 		EXPECT_EQ(offsetof(RenderMatrices, patchSquare), 512u);
-		EXPECT_EQ(sizeof(RenderMatrices), 528u);
+		EXPECT_EQ(offsetof(RenderMatrices, screen), 528u);
+		EXPECT_EQ(offsetof(RenderMatrices, sun), 544u);
+		EXPECT_EQ(sizeof(RenderMatrices), 560u);
 	}
 }

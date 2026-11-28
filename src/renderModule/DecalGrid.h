@@ -25,6 +25,9 @@ namespace SFE::Render {
 		float metallic = -1.f;              // the same
 		float relief = 0.f;                 // how far the picture's alpha tilts the normal: over 0 stands up, under 0 is cut in
 		float sharp = 0.f;                  // 1 takes the alpha to a clean edge however close it is seen
+		// How much of the surface's own relief (its normal map) it covers, 0 none to 1 all: a layer laid over it, such as a
+		// rough patch of other bark over a smooth bark's grooves, which would otherwise show through it as lines.
+		float cover = 0.f;
 	};
 
 	// As std430 lays out SfeDecal (sfe_decals.glsl).
@@ -32,7 +35,7 @@ namespace SFE::Render {
 		float rows[3][4]; // the set's space to the box's, -1..1 across it
 		float tint[4];    // a: strength
 		float params[4];  // picture, roughness, metallic, relief
-		float more[4];    // sharp
+		float more[4];    // sharp, cover
 	};
 	static_assert(sizeof(GpuDecal) == 96, "must match the std430 SfeDecal (sfe_decals.glsl)");
 
@@ -81,6 +84,7 @@ namespace SFE::Render {
 		g.params[2] = d.metallic;
 		g.params[3] = d.relief;
 		g.more[0] = d.sharp;
+		g.more[1] = d.cover;
 		return g;
 	}
 

@@ -42,6 +42,7 @@ namespace SFE::Render {
 			d.metallic = e.get("metal", d.metallic).asFloat();
 			d.relief = e.get("relief", d.relief).asFloat();
 			d.sharp = e.get("sharp", d.sharp).asFloat();
+			d.cover = e.get("cover", d.cover).asFloat();
 			return d;
 		}
 
@@ -374,7 +375,7 @@ namespace SFE::Render {
 	const char* Decals::commandHelp() {
 		return "A decal laid on the ground in the world (Render::Decals): {\"picture\": \"decals/x.png\", \"at\": [x, y, z], \"normal\": [0, 1, 0], "
 			"\"up\": [0, 0, 1], \"size\": [wide, high], \"depth\": metres, \"tint\": [r, g, b], \"strength\": s, \"rough\": r, \"metal\": m, "
-			"\"relief\": h, \"sharp\": s}; {\"clear\": true} takes them all off; {} says how many there are.";
+			"\"relief\": h, \"sharp\": s, \"cover\": c}; {\"clear\": true} takes them all off; {} says how many there are.";
 	}
 
 	std::string Decals::command(const Json::Value& args) {

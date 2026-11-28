@@ -33,6 +33,7 @@
 #include <vector>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <map>
@@ -369,6 +370,96 @@ namespace {
 			tSources->push_back(ModelCache::source(path));
 		}
 		return SFE::FileSystem::isFileExists(path);
+	}
+
+	// A node's extras as the parts' materials read them, each a value written as text.
+	struct Extras {
+		const std::map<std::string, std::string>& values;
+		const std::string* text(const char* key) const {
+			const auto it = values.find(key);
+			return it != values.end() ? &it->second : nullptr;
+		}
+		void number(const char* key, float& out) const {
+			if (const auto* value = text(key)) {
+				out = static_cast<float>(std::strtod(value->c_str(), nullptr));
+			}
+		}
+		void flag(const char* key, bool& out) const {
+			if (const auto* value = text(key)) {
+				out = *value == "true" || (*value != "false" && std::strtod(value->c_str(), nullptr) != 0.0);
+			}
+		}
+		// The map the extra `key` names, a file beside the model, into `slot` where the material has none there.
+		void map(const char* key, const std::string& directory, const SFE::MaterialType slot, SFE::Material& material) const {
+			const auto* file = text(key);
+			if (!file || material.tryGetTexture(slot)) {
+				return;
+			}
+			const auto path = directory + "/" + *file;
+			auto* tex = fileThere(path) ? TextureHandler::loadTexture(path, false, TextureStorage::Compressed) : nullptr;
+			if (tex && tex->isValid()) {
+				material[slot] = SFE::MaterialTexture{ tex->texture, slot, slot };
+				material[slot].path = tex->assetPath;
+			}
+			else {
+				SFE::LogsModule::Logger::LOG_WARNING("ModelLoader: %s %s not read", key, path.c_str());
+			}
+		}
+	};
+
+	// A part's relief and tiling from its node's extras (SFE::Relief, Material::uvScale), each a number written as text:
+	// "reliefDepth" metres (none without it), "reliefMid", "reliefSteps", "reliefShade", "reliefEdgePixels", "reliefFar",
+	// the switches "reliefParallax", "reliefDepthOffset", "reliefDisplace", "reliefInvert" (0 or 1, true or false), "reliefChannel" (height,
+	// diffuse alpha or normal alpha), "reliefMap" the height map's file beside the model, and "uvScale" ("u v", or one for
+	// both).
+	void readRelief(const Extras& extras, const std::string& directory, SFE::Material& material) {
+		if (const auto* scale = extras.text("uvScale")) {
+			char* end = nullptr;
+			const float u = static_cast<float>(std::strtod(scale->c_str(), &end));
+			const float v = end && *end ? static_cast<float>(std::strtod(end, nullptr)) : u;
+			if (u != 0.f && v != 0.f) {
+				material.uvScale = { u, v };
+			}
+		}
+		auto& relief = material.relief;
+		extras.number("reliefDepth", relief.depth);
+		if (relief.depth <= 0.f) {
+			relief.depth = 0.f;
+			return;
+		}
+		extras.number("reliefMid", relief.mid);
+		extras.number("reliefSteps", relief.steps);
+		extras.number("reliefShade", relief.shade);
+		extras.number("reliefEdgePixels", relief.edgePixels);
+		extras.number("reliefFar", relief.far);
+		extras.flag("reliefParallax", relief.parallax);
+		extras.flag("reliefDepthOffset", relief.depthOffset);
+		extras.flag("reliefDisplace", relief.displace);
+		extras.flag("reliefInvert", relief.invert);
+		if (const auto* channel = extras.text("reliefChannel")) {
+			relief.channel = *channel == "diffuse" || *channel == "1" ? SFE::Relief::kDiffuseAlpha
+				: *channel == "normal" || *channel == "2" ? SFE::Relief::kNormalAlpha : SFE::Relief::kHeightMap;
+		}
+		extras.map("reliefMap", directory, SFE::HEIGHT, material);
+	}
+
+	// A part's fur from its node's extras (SFE::Fur), each a number written as text: "furLength" metres (none without
+	// it), "furShells", "furDensity", "furThickness", "furDroop", "furRootShade", "furFar", and "furMap" its length map's
+	// file beside the model.
+	void readFur(const Extras& extras, const std::string& directory, SFE::Material& material) {
+		auto& fur = material.fur;
+		extras.number("furLength", fur.length);
+		if (fur.length <= 0.f) {
+			fur.length = 0.f;
+			return;
+		}
+		extras.number("furShells", fur.shells);
+		extras.number("furDensity", fur.density);
+		extras.number("furThickness", fur.thickness);
+		extras.number("furDroop", fur.droop);
+		extras.number("furRootShade", fur.rootShade);
+		extras.number("furFar", fur.far);
+		extras.map("furMap", directory, SFE::FUR, material);
 	}
 
 	// Every texture file the parts' materials name, to decode ahead, side by side: publish's hold reads them.
@@ -785,6 +876,20 @@ void ModelLoader::processNode(aiNode* node, const aiScene* scene, const std::str
 			dst = &meshes.children.front().value;
 		}
 		processMesh(scene->mMeshes[node->mMeshes[i]], scene, directory, atlasStem, *dst, armature);
+		// Its cut-outs crossed cards that fade turned edge-on to the eye (Material::edgeFade): the node's extras say so,
+		// as glTF has no word for it and a material's own extras do not come through.
+		if (const auto fade = meshes.value.extras.find("edgeFade"); fade != meshes.value.extras.end()) {
+			dst->material.edgeFade = dst->material.alphaCutout && (fade->second == "true" || std::strtod(fade->second.c_str(), nullptr) != 0.0);
+		}
+		// Its own light a fill of its shade (Material::fillLight), for each of its materials: the node's extras say so too.
+		if (const auto fill = meshes.value.extras.find("fillLight"); fill != meshes.value.extras.end()) {
+			dst->material.fillLight = fill->second == "true" || std::strtod(fill->second.c_str(), nullptr) != 0.0;
+		}
+		// Its relief and tiling (Material::relief, uvScale), and its fur (Material::fur): the node's extras too, glTF
+		// having no height map and no fur.
+		const Extras extras{ meshes.value.extras };
+		readRelief(extras, directory, dst->material);
+		readFur(extras, directory, dst->material);
 	}
 
 	for (unsigned int i = 0; i < node->mNumChildren; i++) {
@@ -1150,6 +1255,30 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 			material.opacity = 1.f;
 			if (material.alphaCutoff <= 0.f) {
 				material.alphaCutoff = 0.5f;
+			}
+		}
+		// A cut-out with a thickness under it (KHR_materials_volume) bounds a body: the outside of a tuft of needles, not
+		// a thin leaf (Material::thick). glTF calls a surface of no thickness thin-walled.
+		float thickness = 0.f;
+		if (material.alphaCutout && assimpMaterial->Get(AI_MATKEY_VOLUME_THICKNESS_FACTOR, thickness) == AI_SUCCESS) {
+			material.thick = thickness > 0.f;
+		}
+		// And how thick that body is at each texel: its thickness texture's green, a share of the factor. Where it is as
+		// thick as the factor no sun comes through (a twig drawn among the needles), where it is not thick at all as much
+		// as through any body (sfeBodyThrough). In the subsurface's place, which a cut-out never reads for its own; none
+		// there reads as no thickness anywhere.
+		aiString thicknessFile;
+		unsigned int thicknessUv = 0;
+		if (material.thick && assimpMaterial->GetTexture(AI_MATKEY_VOLUME_THICKNESS_TEXTURE, &thicknessFile, nullptr, &thicknessUv) == AI_SUCCESS
+			&& thicknessFile.length > 0 && thicknessFile.C_Str()[0] != '*') {
+			auto* const fallback = &TextureHandler::instance()->mDefaultTex;
+			for (const auto& candidate : textureFileCandidates(thicknessFile.C_Str(), directory)) {
+				auto* const tex = fileThere(candidate) ? TextureHandler::loadTexture(candidate, false, TextureStorage::Compressed) : nullptr;
+				if (tex && tex != fallback && tex->isValid()) {
+					material[SFE::SUBSURFACE] = SFE::MaterialTexture{ tex->texture, SFE::SUBSURFACE, SFE::SUBSURFACE, static_cast<int>(thicknessUv) };
+					material[SFE::SUBSURFACE].path = tex->assetPath;
+					break;
+				}
 			}
 		}
 	} else {

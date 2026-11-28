@@ -85,6 +85,29 @@ float litAt(int layer, vec2 uv, float depth, float texels) {
     return mix(mix(lit.w, lit.z, f.x), mix(lit.x, lit.y, f.x), f.y);
 }
 
+// The same four texels for a leaf in foliage: lit by what is left of the sun past the metres the map keeps of what
+// stands before it towards the sun, exp(-metres / through). A crown is clumps of cards crossed every way, each card in
+// the map (holed by the leaf light, sfeLeafHole), so a leaf deep in its clump lies under the clump's own sunward cards.
+// Shadowed or not by them, the cards cut sharp-edged shadows across each other: half a leaf lit and half not, a clump's
+// core black, the crossing showing. As a body the sun fades from a clump's sunward side into it, and lit from behind a
+// clump glows at its rim, where there is least of it between the leaf and the sun; what stands a metre and more over it
+// shadows it as before.
+float throughAt(int layer, vec2 uv, float depth, float texels, float depthRange, float through) {
+    vec2 t = uv * texels - 0.5;
+    vec2 base = floor(t);
+    vec2 f = t - base;
+    vec4 stored = textureGather(shadowMapDepth, vec3((base + 1.0) / texels, float(layer))); // (0,1) (1,1) (1,0) (0,0)
+    vec4 lit = exp(-max(vec4(depth) - stored, vec4(0.0)) * depthRange / through);
+    return mix(mix(lit.w, lit.z, f.x), mix(lit.x, lit.y, f.x), f.y);
+}
+
+// Metres of foliage over which the sun dies in it, for a leaf card (sampleCascade, throughAt); 0, a leaf is shadowed or
+// not as anything else is. The includer may say it as SFE_SUN_SHADOW_FOLIAGE_THROUGH (sun_shadow.fs, from SunShadowPass's
+// settings); the water's own lookup (water.fs) has no leaves.
+#ifndef SFE_SUN_SHADOW_FOLIAGE_THROUGH
+#define SFE_SUN_SHADOW_FOLIAGE_THROUGH 0.0
+#endif
+
 // The filter's least radius, texels: an edge sharper than the map can draw it showed the map's texels as stairs along
 // it -- under a chin, over a shoulder. The includer may say it as SFE_SUN_SHADOW_LEAST_TEXELS (sun_shadow.fs, from
 // SunShadowPass's settings: 1.5 left the stairs as teeth along a handle's shadow on a door).
@@ -92,8 +115,9 @@ float litAt(int layer, vec2 uv, float depth, float texels) {
 #define SFE_SUN_SHADOW_LEAST_TEXELS 1.5
 #endif
 
-// `leastUv`: the filter's least radius (sampleCascade).
-float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float leastUv) {
+// `leastUv`: the filter's least radius (sampleCascade). `through`: a leaf's metres of foliage (throughAt), 0 for anything
+// else.
+float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float leastUv, float through) {
     if (projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0 ||
         projCoords.z < 0.0 || projCoords.z > 1.0) {
         return 0.0;
@@ -128,7 +152,8 @@ float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float least
         if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
             continue;
         }
-        float lit = litAt(layer, uv, projCoords.z, 1.0 / uvTexel);
+        float lit = through > 0.0 ? throughAt(layer, uv, projCoords.z, 1.0 / uvTexel, depthRange, through)
+                                  : litAt(layer, uv, projCoords.z, 1.0 / uvTexel);
         shadow += 1.0 - lit;
         used += 1;
     }
@@ -198,7 +223,7 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     vec3 at = worldPos + mix(Normal * off, sunward * (off + reach), away);
     vec3 proj = worldToShadowUv(layer, at);
     float bias = (card ? 1.0 : 0.1) * cascadedShadow.data[layer].cascade.z * worldTexel / depthRange;
-    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel);
+    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, card ? float(SFE_SUN_SHADOW_FOLIAGE_THROUGH) : 0.0);
 }
 
 bool shadowUvOk(vec3 proj) {

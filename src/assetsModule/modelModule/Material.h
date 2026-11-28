@@ -31,7 +31,64 @@ namespace SFE {
 		USER0,
 		USER1,
 		USER2,
-		USER3
+		USER3,
+		// The surface's heights for its relief (Material::relief), in red.
+		HEIGHT,
+		// How long its fur is over it (Material::fur), in red: the material binding layout runs DIFFUSE..FUR.
+		FUR
+	};
+
+	// A surface's relief from a height map: how far the surface goes in and out of its mesh, drawn by parallax occlusion
+	// (each pixel's texture coordinates moved to where the eye's ray meets the heights) and, where `displace`, by the mesh
+	// itself cut finer by tessellation and moved along its normal, so its outline is the relief's too. None while `depth`
+	// is 0. The heights lie on the texture coordinates of the first set.
+	struct Relief {
+		// Metres from the map's lowest to its highest.
+		float depth = 0.f;
+		// The map's value that lies on the mesh: lower goes in, higher stands out.
+		float mid = 0.5f;
+		// Where the height is read: kHeightMap the HEIGHT map's red, kDiffuseAlpha the DIFFUSE map's alpha (a ground's
+		// albedo and height packed in one), kNormalAlpha the NORMALS map's alpha.
+		enum Channel : uint8_t { kHeightMap = 0, kDiffuseAlpha = 1, kNormalAlpha = 2 };
+		uint8_t channel = kHeightMap;
+		// The map read the other way up, 1 - h: a depth map, whose white is the lowest. Its normal map is the surface's as it is.
+		bool invert = false;
+		// Parallax occlusion in the fragment shader.
+		bool parallax = true;
+		// Its search's most steps along the ray, taken seen edge-on; seen square on it takes a quarter of them.
+		float steps = 24.f;
+		// 0..1: how dark what the relief hides from the sun is drawn (its own shadow, traced towards the sun).
+		float shade = 0.f;
+		// The depth where the ray met the heights written for the pixel: what stands in the surface goes into it as into
+		// the relief, not into the flat mesh. Costs the early depth test.
+		bool depthOffset = false;
+		// The mesh tessellated and moved by the heights.
+		bool displace = false;
+		// The tessellation's triangle edges, pixels on screen.
+		float edgePixels = 8.f;
+		// Metres from the eye past which the displacement gives way to parallax, over its last quarter.
+		float far = 30.f;
+	};
+
+	// A surface's fur: shells over it, each a layer of strands cut out at its height above the surface, drawn by the
+	// G-buffer after the surface itself (g_buffer_fur.vs, .fs), out to `far` metres from the eye and fewer of them over
+	// its last half. None while `length` is 0. The FUR map's red says how long it is over the surface, on the first set's
+	// coordinates (white all of `length`, black none: eyes, a nose, hooves); white without one.
+	struct Fur {
+		// Metres its strands stand at the longest.
+		float length = 0.f;
+		// Layers it is drawn in, up to 64: the more, the smoother its strands are seen from the side.
+		float shells = 16.f;
+		// Strands across a unit of the first set's coordinates: about one a texel of a map of that size.
+		float density = 600.f;
+		// A strand's width at its root, a share of the room each has (1: they touch); it tapers to nothing at its tip.
+		float thickness = 0.8f;
+		// How far its tips hang down with their weight, a share of its length.
+		float droop = 0.3f;
+		// How dark it is at its roots, 0 as at its tips to 1 black: the light that gets in among the strands.
+		float rootShade = 0.5f;
+		// Metres from the eye it is drawn to.
+		float far = 20.f;
 	};
 
 	struct MaterialTexture {
@@ -80,5 +137,20 @@ namespace SFE {
 		// glTF emissiveFactor times its emissive strength: the light the surface gives off, in the lighting's units, times
 		// the emissive texture where there is one. None by default.
 		Math::Vec3 emissive{ 0.f, 0.f, 0.f };
+		// A cut-out surface that bounds a body (glTF KHR_materials_volume with a thickness), not a thin leaf: a tuft of
+		// needles drawn as its outside. See MaterialComponent::thick.
+		bool thick = false;
+		// A cut-out of crossed cards that fades as a card turns edge-on to the eye (its node's glTF extras "edgeFade").
+		// See MaterialComponent::edgeFade.
+		bool edgeFade = false;
+		// Its own light (`emissive`) a fill of its shade, as a painter's, rather than a glow: dimmed with the sky's light (its
+		// node's glTF extras "fillLight"). See MaterialComponent::fillLight.
+		bool fillLight = false;
+		// Its relief from a height map (its node's glTF extras "relief...": ModelLoader).
+		Relief relief;
+		// Its fur (its node's glTF extras "fur...": ModelLoader).
+		Fur fur;
+		// The first set's texture coordinates times this: a tiling texture repeated so many times over the mesh.
+		Math::Vec2 uvScale{ 1.f, 1.f };
 	};
 }

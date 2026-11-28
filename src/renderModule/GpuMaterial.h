@@ -27,7 +27,21 @@ namespace SFE::Render {
 		float emissive[3]{}; // 112: the light it gives off, times its EMISSIVE texture
 		float decalSet = 0.f; // 124: MaterialComponent::decalSet; std430 starts user[] on the next 16 bytes
 		float user[8]{}; // 128: MaterialComponent::user, two vec4
+		// 160: MaterialComponent::relief -- depth (metres, 0 for none), mid, steps, shade.
+		float relief[4]{};
+		// 176: the relief's channel (SFE::Relief::Channel), flags (1 parallax, 2 depth offset, 4 displaced, 8 inverted), edge
+		// pixels, far.
+		float relief2[4]{};
+		// 192: MaterialComponent::uvScale, then two unused to the next 16 bytes.
+		float uvScale[2]{ 1.f, 1.f };
+		float pad[2]{};
+		// 208: MaterialComponent::fur -- length (metres, 0 for none), shells, density, thickness.
+		float fur[4]{};
+		// 224: the fur's droop, root shade, far, and one unused.
+		float fur2[4]{};
 	};
-	static_assert(sizeof(GpuMaterial) == 160, "must match the std430 SfeMaterial (sfe_material_table.glsl)");
+	static_assert(sizeof(GpuMaterial) == 240, "must match the std430 SfeMaterial (sfe_material_table.glsl)");
 	static_assert(offsetof(GpuMaterial, user) == 128, "user[] is vec4-aligned in std430");
+	static_assert(offsetof(GpuMaterial, relief) == 160 && offsetof(GpuMaterial, uvScale) == 192, "relief and relief2 are vec4s");
+	static_assert(offsetof(GpuMaterial, fur) == 208 && offsetof(GpuMaterial, fur2) == 224, "fur and fur2 are vec4s");
 }

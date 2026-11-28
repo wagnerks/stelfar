@@ -38,8 +38,11 @@ namespace SFE::Render {
 			uint64_t textureKey = 0;
 			bool oneSided = false;     // its meshes' back faces culled (Mesh::oneSided)
 			ComponentsModule::DrawClass drawClass = ComponentsModule::DrawClass::Solid; // the turn it is drawn in (MaterialRules::drawClass)
+			bool tessellated = false;  // its mesh cut finer and moved by its relief (MaterialComponent::tessellated); a caster's too
+			uint32_t furShells = 0;    // its fur's shells, drawn over it after it (MaterialComponent::furred); 0 none
 			// Shadow
 			TextureHandle maskTexture; // empty: no mask, bind the default
+			TextureHandle reliefTexture; // a tessellated caster's heights, the map its relief's channel names; empty: grey
 			bool cutout = false;       // needs the fragment shader: alpha cutout, mask or dithered opacity
 			bool transparent = false;  // drawn as the glass shadow proxy; point lights skip it
 			// Glass

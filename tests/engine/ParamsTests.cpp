@@ -387,6 +387,8 @@ namespace SFE::EngineTests {
 			// And the rest the game bound, kept where they were.
 			{ "Shadows", "samples", &SunShadowPass::settings.samples, 8.f },
 			{ "Shadows", "blur tolerance", &SunShadowPass::settings.tolerance, 0.01f },
+			// Leaves shadowed or not, as before it was a number: the game's file lights its foliage as a body.
+			{ "Shadows", "foliage through", &SunShadowPass::settings.foliageThrough, 0.f },
 			{ "Shelter", "eye adapts", &ShelterComponent::eyeAdapts, 0.5f },
 			{ "Audio", "hrtf", &audio->settings.hrtf, audioCode.hrtf },
 			{ "Audio", "reverb wet", &audio->settings.reverb, audioCode.reverb },

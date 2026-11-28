@@ -11,13 +11,22 @@
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::ComponentsModule {
-	constexpr int MaxMaterialTexturesCount = 16;
-	static_assert(MaxMaterialTexturesCount >= SFE::USER3, "a slot each, DIFFUSE..USER3");
+	constexpr int MaxMaterialTexturesCount = 18;
+	static_assert(MaxMaterialTexturesCount >= SFE::FUR, "a slot each, DIFFUSE..FUR");
 	inline constexpr const char* DefaultGBufferVS = "shaders/g_buffer.vs";
 	inline constexpr const char* DefaultGBufferFS = "shaders/g_buffer.fs";
 	inline constexpr const char* DefaultGBufferMaskedFS = "shaders/g_buffer_masked.fs";
 	// DefaultGBufferFS without its cut-out path, for a material with nothing to discard; GpuScene picks it.
 	inline constexpr const char* DefaultGBufferSolidFS = "shaders/g_buffer_solid.fs";
+	// The two of them writing the depth where the eye's ray met the relief (SFE::Relief::depthOffset); GpuScene picks them.
+	inline constexpr const char* DefaultGBufferReliefFS = "shaders/g_buffer_relief.fs";
+	inline constexpr const char* DefaultGBufferReliefSolidFS = "shaders/g_buffer_relief_solid.fs";
+	// The tessellation of a displaced relief (SFE::Relief::displace) over DefaultGBufferVS: GeometryPass draws its groups so.
+	inline constexpr const char* DefaultGBufferReliefTCS = "shaders/g_buffer_relief.tesc";
+	inline constexpr const char* DefaultGBufferReliefTES = "shaders/g_buffer_relief.tese";
+	// A furred surface's shells (SFE::Fur) over DefaultGBufferVS's: GeometryPass draws them after its group.
+	inline constexpr const char* DefaultGBufferFurVS = "shaders/g_buffer_fur.vs";
+	inline constexpr const char* DefaultGBufferFurFS = "shaders/g_buffer_fur.fs";
 	// A transparent material's, unless it names one of its own (GlassPass).
 	inline constexpr const char* DefaultGlassFS = "shaders/glass.fs";
 	// How a material is drawn into the G-buffer (MaterialRules::drawClass): Solid, Cutout where its shader discards by its
@@ -71,6 +80,19 @@ namespace SFE::ComponentsModule {
 		// The light it gives off by itself (a lamp's glass, a lit screen), times its EMISSIVE texture: added to the lit
 		// colour, never shadowed. None by default.
 		Math::Vec3 emissive{ 0.f, 0.f, 0.f };
+		// A cut-out surface that bounds a body rather than a thin leaf (a tuft of needles drawn as its outside): its back
+		// faces are the inside of that body, lit with their normals turned round, so the underside of a bough is in its own
+		// shade; and no sun comes through it. A thin leaf's two sides share one normal and glow lit from behind.
+		bool thick = false;
+		// A cut-out of cards crossed about a clump (a drawn crown's): each card fades, dithered, as it turns edge-on to the
+		// eye, where its picture would be squashed into a dark streak across the clump; one of three crossed square to
+		// each other always faces the eye enough to stay (sfe_gbuffer_masked.glsl). Its shadow stays whole.
+		bool edgeFade = false;
+		// Its own light is a fill that keeps its shade from black, as a painter lights a shade, rather than a glow: it dims
+		// as the sky's light does under a roof and under what stands over it, a wood's crowns (deferred_shading.fs), where a
+		// lamp's glass keeps all of its light. Given as a glow, a drawn crown's fill glowed pale under a wood's canopy, the
+		// sky's light gone there and the fill alone lighting its shade.
+		bool fillLight = false;
 		Sway sway = Sway::None;
 		// Not drawn at all: a part of a model switched off, such as a hairstyle nobody wears.
 		bool hidden = false;
@@ -102,6 +124,20 @@ namespace SFE::ComponentsModule {
 		};
 		static constexpr size_t kTriplanarLayers = 2;
 		Triplanar triplanar[kTriplanarLayers];
+		// Its relief from a height map, parallax and displacement (SFE::Relief): none while its depth is 0.
+		SFE::Relief relief;
+		// The first set's texture coordinates times this: a tiling texture repeated so many times over the mesh.
+		Math::Vec2 uvScale{ 1.f, 1.f };
+		// Its fur (SFE::Fur): none while its length is 0.
+		SFE::Fur fur;
+		// Whether its fur is drawn: under the default vertex shader, whose shells the fur's are; not the ground.
+		bool furred() const {
+			return fur.length > 0.f && fur.shells >= 1.f && !ground && (vertexShader.empty() || vertexShader == DefaultGBufferVS);
+		}
+		// Whether it is drawn tessellated, its mesh moved by its relief: the default vertex shader's, not the ground.
+		bool tessellated() const {
+			return relief.depth > 0.f && relief.displace && !ground && vertexShader == DefaultGBufferVS;
+		}
 	};
 
 	inline MaterialComponent fromAssetMaterial(const SFE::Material& src) {
@@ -120,6 +156,12 @@ namespace SFE::ComponentsModule {
 		out.clearcoatRough = src.clearcoatRough;
 		out.tint = src.baseColor;
 		out.emissive = src.emissive;
+		out.thick = src.thick;
+		out.edgeFade = src.edgeFade;
+		out.fillLight = src.fillLight;
+		out.relief = src.relief;
+		out.fur = src.fur;
+		out.uvScale = src.uvScale;
 		if (src.alphaCutout) {
 			out.fragmentShader = DefaultGBufferMaskedFS;
 		}

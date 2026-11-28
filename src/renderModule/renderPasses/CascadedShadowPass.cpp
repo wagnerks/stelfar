@@ -60,6 +60,10 @@ namespace {
 	constexpr float kShare[] = { 0.5f, 1.f / 3.f };
 	// Far cascades' draws saved up for one frame at most (chooseDrawn).
 	constexpr float kMostBanked = 2.f;
+	// The stages a displaced relief's casters' push block is declared for: the cascade's layer read where its matrix is
+	// applied, the evaluation, and the leaves' light in the fragment.
+	const auto kReliefPushStages = SFE::Render::ShaderStage::Vertex | SFE::Render::ShaderStage::TessEval
+		| SFE::Render::ShaderStage::Fragment;
 	// Texels a metre a cascade has at least for a caster's detail to read in its shadow -- a leaf card's cut-out outline,
 	// the finer of its levels of detail: a centimetre a texel, the cascades about the eye and hands.
 	constexpr float kFineTexelsPerMetre = 100.f;
@@ -263,15 +267,17 @@ void CascadedShadowPass::initRender() {
 		lightFbos.push_back(rhi->createFramebuffer(fb));
 	}
 
-	// Set 0: buffers, one per cascade. Set 1: the caster's mask texture, shared.
+	// Set 0: buffers, one per cascade. Set 1: the caster's mask texture, shared. A displaced relief's casters read the
+	// cascade's matrix, the materials and the camera in their tessellation (cascadeShadowMap_relief.*).
+	const auto kTessellation = Render::ShaderStage::TessControl | Render::ShaderStage::TessEval;
 	Render::DescriptorSetLayoutDesc bufferLayoutDesc;
-	bufferLayoutDesc.bindings.emplace_back(11, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Vertex);
+	bufferLayoutDesc.bindings.emplace_back(11, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Vertex | Render::ShaderStage::TessEval);
 	bufferLayoutDesc.bindings.emplace_back(1, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex);
 	bufferLayoutDesc.bindings.emplace_back(2, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex);
 	bufferLayoutDesc.bindings.emplace_back(3, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex);
-	bufferLayoutDesc.bindings.emplace_back(7, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment);
-	// The wind, for casters that sway in it.
-	bufferLayoutDesc.bindings.emplace_back(5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Vertex);
+	bufferLayoutDesc.bindings.emplace_back(7, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment | kTessellation);
+	// The wind, for casters that sway in it; the camera, for a relief's tessellation.
+	bufferLayoutDesc.bindings.emplace_back(5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Vertex | kTessellation);
 	// cascadeShadowMap_csm.vs reads a plant's limbs (Limbs).
 	bufferLayoutDesc.bindings.emplace_back(38, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex);
 	mBufferLayout = rhi->createDescriptorSetLayout(bufferLayoutDesc);
@@ -328,6 +334,54 @@ void CascadedShadowPass::initRender() {
 	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap.fs");
 	pipelineCutout = rhi->createGraphicsPipeline(pipelineDesc);
 
+	// A displaced relief's casters (GpuScene::DrawGroup::tessellated): the three again, each triangle cut and moved by its
+	// heights as the surface's own is, then put into the cascade (cascadeShadowMap_relief.*). Set 1 holds its heights
+	// at 6 beside the mask. Without them (no tessellation on the device), drawn as any caster, the relief's mid.
+	Render::DescriptorSetLayoutDesc reliefTextureLayoutDesc;
+	reliefTextureLayoutDesc.bindings.emplace_back(4, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
+	reliefTextureLayoutDesc.bindings.emplace_back(6, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::TessEval);
+	mReliefTextureLayout = rhi->createDescriptorSetLayout(reliefTextureLayoutDesc);
+	const auto reliefVertex = rhi->loadShader(ShaderStage::Vertex, "shaders/cascadeShadowMap_relief.vs");
+	const auto reliefControl = rhi->loadShader(ShaderStage::TessControl, "shaders/cascadeShadowMap_relief.tesc");
+	const auto reliefEvaluation = rhi->loadShader(ShaderStage::TessEval, "shaders/cascadeShadowMap_relief.tese");
+	if (reliefVertex && reliefControl && reliefEvaluation) {
+		pipelineDesc.descriptorSetLayouts[1] = mReliefTextureLayout;
+		pipelineDesc.shaders.vertex = reliefVertex;
+		pipelineDesc.shaders.tessControl = reliefControl;
+		pipelineDesc.shaders.tessEval = reliefEvaluation;
+		pipelineDesc.patchControlPoints = 3;
+		// The cascade's layer is the evaluation's now, where the cascade's matrix is applied.
+		pipelineDesc.pushConstantStages = kReliefPushStages;
+		pipelineCutoutRelief = rhi->createGraphicsPipeline(pipelineDesc);
+		pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_solid.fs");
+		pipelineCutoutSolidRelief = rhi->createGraphicsPipeline(pipelineDesc);
+		pipelineDesc.cullMode = CullMode::Front;
+		pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs");
+		pipelineOpaqueRelief = rhi->createGraphicsPipeline(pipelineDesc);
+	}
+	else {
+		LogsModule::Logger::LOG_WARNING("CascadedShadowPass: a displaced relief's shadow shaders missing; its casters are drawn untessellated");
+	}
+}
+
+SFE::Render::DescriptorSetHandle CascadedShadowPass::reliefSet(TextureHandle mask, TextureHandle heights) {
+	auto* rhi = Engine::instance()->rhi();
+	if (mask && rhi->getNativeTextureId(mask) == 0) {
+		mask = {};
+	}
+	if (heights && rhi->getNativeTextureId(heights) == 0) {
+		heights = {};
+	}
+	auto& set = mReliefSets[(static_cast<uint64_t>(mask.id) << 32) | heights.id];
+	if (!set) {
+		const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png");
+		set = rhi->allocateDescriptorSet(mReliefTextureLayout);
+		rhi->updateDescriptorSets({
+			{ .set = set, .binding = 4, .images{ { mask ? mask : white->texture, white->sampler } } },
+			{ .set = set, .binding = 6, .images{ { heights ? heights : defaultHeightTexture(), white->sampler } } },
+		});
+	}
+	return set;
 }
 
 size_t CascadedShadowPass::nearCascades(const std::vector<float>& levels) {
@@ -586,18 +640,24 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				if (group.batchCount == 0 || (group.cutout && !solidCutouts) != cutoutPass) {
 					continue;
 				}
-				const auto pipeline = !group.cutout ? pipelineOpaque : solidCutouts ? pipelineCutoutSolid : pipelineCutout;
+				// A displaced relief's on its own pipelines, when the device has them.
+				const bool relief = group.tessellated && pipelineOpaqueRelief;
+				const auto pipeline = relief
+					? (!group.cutout ? pipelineOpaqueRelief : solidCutouts ? pipelineCutoutSolidRelief : pipelineCutoutRelief)
+					: (!group.cutout ? pipelineOpaque : solidCutouts ? pipelineCutoutSolid : pipelineCutout);
 				if (pipeline.id != bound.id) {
 					bound = pipeline;
 					rhi->cmdBindPipeline(cmd, pipeline);
 					// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
 					rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
 					rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
-					rhi->cmdPushConstants(cmd, pipeline, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
+					rhi->cmdPushConstants(cmd, pipeline, relief ? kReliefPushStages : ShaderStage::Vertex | ShaderStage::Fragment,
+						&push, sizeof(push));
 					rhi->cmdSetDepthBias(cmd, 0.f, renderDataHandle.graphics.shadowSlopeBias,
 						renderDataHandle.graphics.shadowSlopeBiasMost / (std::max)(shadowsComp->cascades[layer].depthRange, 1e-4f));
 				}
-				const DescriptorSetHandle sets[] = { cascade.set, mMaskSets.get(mTextureLayout, 4, group.maskTexture) };
+				const DescriptorSetHandle sets[] = { cascade.set, relief ? reliefSet(group.maskTexture, group.reliefTexture)
+					: mMaskSets.get(mTextureLayout, 4, group.maskTexture) };
 				rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2, &matrices.offset, 1);
 				// The application's frame data, after the pass's own sets (UserFrameSet::bind).
 				UserFrameSet::instance().bind(cmd, pipeline);

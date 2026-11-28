@@ -311,14 +311,17 @@ namespace SFE::SystemsModule {
 		{
 			Render::DescriptorSetLayoutDesc frameLayout;
 			frameLayout.bindings = {
-				{ 5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment | Render::ShaderStage::Geometry },
+				// The tessellation's too: a displaced relief's (DefaultGBufferReliefTCS/TES) reads the matrices and its material.
+				{ 5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment | Render::ShaderStage::Geometry
+					| Render::ShaderStage::TessControl | Render::ShaderStage::TessEval },
 				{ 1, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
 				{ 2, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Compute },
 				{ 3, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment },
 				{ 8, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
 				{ 9, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Compute },
 				// Vertex too: the G-buffer vertex shader reads how a material sways in the wind.
-				{ 7, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment },
+				{ 7, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment
+					| Render::ShaderStage::TessControl | Render::ShaderStage::TessEval },
 				// The heights under the ground drawn dense near the camera (TerrainPatch): its producer's, or a texel of 0.
 				{ 35, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Vertex },
 				// And how far each of its vertices is moved sideways: its producer's, or a texel of none.
@@ -558,10 +561,22 @@ namespace SFE::SystemsModule {
 		// The ground drawn dense near the camera (TerrainPatch): how deep the mesh under it goes, its grid and its square in
 		// the camera block's last three lanes, its heights at binding 35, its shifts at 36.
 		const auto& patch = Render::terrainPatch();
-		const Math::Vec4 lanes[] = { { patch.deepest, 0.f, 0.f, 0.f }, patch.grid, patch.square };
+		// And after them the picture's size and the sun, as the passes' prepare left them: a relief's tessellation cuts its
+		// triangles by pixels, and its parallax traces its own shadow towards the sun.
+		const auto& window = Engine::instance()->getWindow()->getScreenData();
+		const float width = static_cast<float>((std::max)(1, window.renderW));
+		const float height = static_cast<float>((std::max)(1, window.renderH));
+		Math::Vec4 sun{ 0.f, 1.f, 0.f, 0.f };
+		if (const auto* csm = mRenderData.frame.data<Render::CsmFrame>(Render::FrameId::Csm); csm && csm->lightDirection.length() > 1e-4f) {
+			const auto towards = -Math::normalize(csm->lightDirection);
+			sun = { towards.x, towards.y, towards.z, 1.f };
+		}
+		const Math::Vec4 lanes[] = { { patch.deepest, 0.f, 0.f, 0.f }, patch.grid, patch.square, { width, height, 1.f / width, 1.f / height }, sun };
 		static_assert(offsetof(RenderMatrices, patchGrid) == offsetof(RenderMatrices, patchDeepest) + sizeof(Math::Vec4)
 			&& offsetof(RenderMatrices, patchSquare) == offsetof(RenderMatrices, patchDeepest) + 2 * sizeof(Math::Vec4)
-			&& sizeof(RenderMatrices) == 528, "the last three lanes of SFE_SHARED_MATRICES (sfe.glsl), 528 bytes in all");
+			&& offsetof(RenderMatrices, screen) == offsetof(RenderMatrices, patchDeepest) + 3 * sizeof(Math::Vec4)
+			&& offsetof(RenderMatrices, sun) == offsetof(RenderMatrices, patchDeepest) + 4 * sizeof(Math::Vec4)
+			&& sizeof(RenderMatrices) == 560, "the last five lanes of SFE_SHARED_MATRICES (sfe.glsl), 560 bytes in all");
 		rhi->updateBuffer(cameraMatricesUBO, offsetof(RenderMatrices, patchDeepest), sizeof(lanes), lanes);
 		// Rewritten only when the producer publishes other heights.
 		const auto heights = Render::terrainPatchHeights();

@@ -157,6 +157,9 @@ namespace SFE::Render::MaterialRules {
 		mix(static_cast<uint64_t>(material.dissolve * 4096.f));
 		mix(material.decalSet);
 		mix(material.ground ? 1ull : 0ull);
+		mix(material.thick ? 1ull : 0ull);
+		mix(material.edgeFade ? 1ull : 0ull);
+		mix(material.fillLight ? 1ull : 0ull);
 		for (const auto& lane : material.user) {
 			for (size_t i = 0; i < 4; ++i) {
 				mix(static_cast<uint64_t>(static_cast<int64_t>(lane[i] * 4096.f)));
@@ -168,6 +171,29 @@ namespace SFE::Render::MaterialRules {
 			}
 			mix(static_cast<uint64_t>(layer.metres * 4096.f));
 			mix(layer.rotated ? 1ull : 0ull);
+		}
+		const auto& relief = material.relief;
+		mix(static_cast<uint64_t>(relief.depth * 65536.f));
+		if (relief.depth > 0.f) {
+			mix(static_cast<uint64_t>(relief.mid * 4096.f));
+			mix(static_cast<uint64_t>(relief.steps * 16.f));
+			mix(static_cast<uint64_t>(relief.shade * 4096.f));
+			mix(static_cast<uint64_t>(relief.edgePixels * 64.f));
+			mix(static_cast<uint64_t>(relief.far * 64.f));
+			mix((static_cast<uint64_t>(relief.channel) << 8) | (relief.parallax ? 1u : 0u) | (relief.depthOffset ? 2u : 0u)
+				| (relief.displace ? 4u : 0u) | (relief.invert ? 16u : 0u));
+		}
+		mix(static_cast<uint64_t>(static_cast<int64_t>(material.uvScale.x * 4096.f)));
+		mix(static_cast<uint64_t>(static_cast<int64_t>(material.uvScale.y * 4096.f)));
+		const auto& fur = material.fur;
+		mix(static_cast<uint64_t>(fur.length * 65536.f));
+		if (fur.length > 0.f) {
+			mix(static_cast<uint64_t>(fur.shells * 16.f));
+			mix(static_cast<uint64_t>(fur.density * 16.f));
+			mix(static_cast<uint64_t>(fur.thickness * 4096.f));
+			mix(static_cast<uint64_t>(static_cast<int64_t>(fur.droop * 4096.f)));
+			mix(static_cast<uint64_t>(fur.rootShade * 4096.f));
+			mix(static_cast<uint64_t>(fur.far * 64.f));
 		}
 		mix(material.materials.materialsCount);
 		for (uint8_t i = 0; i < material.materials.materialsCount; ++i) {

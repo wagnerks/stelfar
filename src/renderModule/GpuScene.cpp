@@ -532,7 +532,20 @@ namespace SFE::Render {
 					: material.alphaFromMaps ? MaterialRules::maskTexture(material.materials) : MaterialRules::diffuseTexture(material.materials);
 				group.cutout = cutout;
 				group.transparent = transparent;
-				const auto key = std::to_string(group.maskTexture.id) + (cutout ? "|c" : "|o") + (transparent ? "t" : "s");
+				// A displaced relief casts the shadow of its relief, cut and moved as the surface is: the one map its heights
+				// are read from goes with it.
+				group.tessellated = material.tessellated() && &caster == &mesh;
+				if (group.tessellated) {
+					const auto slot = material.relief.channel == SFE::Relief::kDiffuseAlpha ? SFE::DIFFUSE
+						: material.relief.channel == SFE::Relief::kNormalAlpha ? SFE::NORMALS : SFE::HEIGHT;
+					for (uint8_t i = 0; i < material.materials.materialsCount; ++i) {
+						if (material.materials.material[i].slot == slot) {
+							group.reliefTexture = material.materials.material[i].texture;
+						}
+					}
+				}
+				const auto key = std::to_string(group.maskTexture.id) + (cutout ? "|c" : "|o") + (transparent ? "t" : "s")
+					+ (group.tessellated ? "|tess" + std::to_string(group.reliefTexture.id) : "");
 				const auto index = groupFor(List::Shadow, key, std::move(group));
 				for (uint32_t level = 0; level < (std::max)(1u, caster.lodCount); ++level) {
 					const uint32_t levelMesh = caster.meshId + level;
@@ -561,14 +574,24 @@ namespace SFE::Render {
 			// Whether the G-buffer shader discards: GpuMaterialTable gives it a cutoff exactly then.
 			group.cutout = material.alphaDither || MaterialRules::cutoutCutoff(material.alphaCutoff, material.alphaFromMaps, material.fragmentShader) > 0.f;
 			group.drawClass = MaterialRules::drawClass(material);
+			// A relief that writes its depth where the eye's ray met it (SFE::Relief::depthOffset) has shaders of its own, as
+			// the depth written costs the early test the rest keep.
+			const bool reliefDepth = material.relief.depth > 0.f && material.relief.parallax && material.relief.depthOffset;
 			if (!group.cutout && group.fragmentShader == ComponentsModule::DefaultGBufferFS) {
-				group.fragmentShader = ComponentsModule::DefaultGBufferSolidFS;
+				group.fragmentShader = reliefDepth ? ComponentsModule::DefaultGBufferReliefSolidFS : ComponentsModule::DefaultGBufferSolidFS;
+			}
+			else if (reliefDepth && group.fragmentShader == ComponentsModule::DefaultGBufferFS) {
+				group.fragmentShader = ComponentsModule::DefaultGBufferReliefFS;
 			}
 			group.textures = material.materials;
 			group.textureKey = MaterialRules::textureKey(material.materials);
 			group.oneSided = mesh.oneSided;
+			group.tessellated = material.tessellated();
+			// Furred: its shells drawn after it, as many for the whole group (GeometryPass).
+			group.furShells = material.furred() ? static_cast<uint32_t>(std::clamp(material.fur.shells, 1.f, 64.f)) : 0u;
 			const auto key = group.vertexShader + '|' + group.fragmentShader + '|' + std::to_string(group.textureKey)
-				+ (group.oneSided ? "|one" : "|two") + (group.drawClass == ComponentsModule::DrawClass::Ground ? "|ground" : "");
+				+ (group.oneSided ? "|one" : "|two") + (group.drawClass == ComponentsModule::DrawClass::Ground ? "|ground" : "")
+				+ (group.tessellated ? "|tess" : "") + (group.furShells ? "|fur" + std::to_string(group.furShells) : "");
 			const auto index = groupFor(List::GBuffer, key, std::move(group));
 			// Once under every level of the chain. The levels are consecutive mesh ids, they share the draw
 			// group, and the culling keeps the one whose level matches the size on screen, so this costs a

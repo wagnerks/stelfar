@@ -59,6 +59,10 @@ namespace SFE::SystemsModule {
 		Math::Vec4 patchDeepest = {};
 		Math::Vec4 patchGrid = {};
 		Math::Vec4 patchSquare = {};
+		// The picture drawn: width and height in pixels, then one over each. Written with the three above.
+		Math::Vec4 screen = {};
+		// The way towards the sun, of unit length, w 1 (0 with no sun this frame: then straight up). Written with them.
+		Math::Vec4 sun = {};
 	};
 
 	struct GraphicsSettings {

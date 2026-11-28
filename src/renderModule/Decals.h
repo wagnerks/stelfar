@@ -48,7 +48,7 @@ namespace SFE::Render {
 
 		// A file's decals: {"pictures": [paths], "decals": [{"p": index in pictures, "at": [x, y, z], "normal": [x, y, z],
 		// "up": [x, y, z], "size": [wide, high], "depth": metres, "tint": [r, g, b], "strength": s, "rough": r, "metal": m,
-		// "relief": h, "sharp": s}]}. One whose picture is not listed is left out, and logged.
+		// "relief": h, "sharp": s, "cover": c}]}. One whose picture is not listed is left out, and logged.
 		std::vector<Decal> parse(const Json::Value& root);
 
 		// Once a frame, before the frame set is written: new pictures and changed sets sent to the GPU, and published.

@@ -18,7 +18,8 @@ void main() {
     float cutoff = abs(material.shadowCutoff);
     // Read only for what is cut out; the second set of coordinates read again only where it is not the first's copy.
     if (cutoff > 0.0) {
-        vec4 t = textureLod(texture_diffuse1, TexCoords, 0.0);
+        // The first set tiled as the surface tiles it (SfeMaterial::uvScale).
+        vec4 t = textureLod(texture_diffuse1, TexCoords * material.uvScale, 0.0);
         float a = material.shadowCutoff < 0.0 ? max(t.r, t.g) : t.a;
         a = min(a, TexCoords1 == TexCoords ? t.a : textureLod(texture_diffuse1, TexCoords1, 0.0).a);
         // A texel of a dissolving piece that does not stay (sfe_user_dissolve.glsl) casts no shadow either.

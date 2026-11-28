@@ -330,7 +330,7 @@ void main() {
     float clearcoat = pbr.z;
     const bool glint = abs(clearcoat - kSfeGlint) < 0.5 / 255.0;
     const bool ground = sfeIsGround(clearcoat);
-    if (glint || ground) {
+    if (glint || ground || sfeIsFur(pbr)) {
         clearcoat = 0.0;
     }
     // Leaves and blades let the sun through (see sfeGBufferMaterial).
@@ -369,12 +369,13 @@ void main() {
         flash = cookTorrance(Normal, V, Lsun, vec3(0.0), vec3(1.0), 0.3, 0.0, sunColour * PI, 1.0);
     }
 
-    // Leaves and blades let the sun through: lit from behind they glow, most where the eye looks towards the sun
-    // through them. In shadow like the rest of the direct light.
+    // Leaves and blades let the sun through: lit from behind they glow in the colour of the light through them
+    // (sfeThroughColour), most where the eye looks towards the sun through them. In shadow like the rest of the direct
+    // light.
     if (translucency > 0.0) {
         const float behind = max(dot(-Normal, Lsun), 0.0);
         const float intoSun = pow(max(dot(-V, Lsun), 0.0), 6.0);
-        Lo += albedo * sunColour * translucency * (behind * 0.55 + intoSun * 1.1);
+        Lo += sfeThroughColour(albedo) * sunColour * translucency * (behind * kSfeThroughBehind + intoSun * kSfeThroughIntoSun);
     }
 
     // Everywhere, turned from the sun or not: what wraps on past where the sun leaves a surface (the light under the
@@ -566,8 +567,14 @@ void main() {
         lighting += vec3(luma) * sheenLight * (wrapL * 0.12 + rim * 0.04) * pc.sheenStrength * fabric * sunVisible;
     }
 
-    // What glows (a lamp's glass) gives off its own light over what falls on it, in no shadow.
-    lighting += texture(gEmissive, TexCoords).rgb;
+    // What glows (a lamp's glass) gives off its own light over what falls on it, in no shadow. A fill of a surface's shade
+    // (alpha 1, MaterialComponent::fillLight) is a painter's light in the shade rather than a glow: there only, giving way
+    // where the sun reaches, and dimmed as the sky's light is, under a roof and under what stands over it. So a drawn
+    // crown's shade is as cool as a painter makes it without bluing its sunlit tops (one fill over both made them pale
+    // and kept the shade olive under a wood's crowns), and under a wood's crowns it does not glow.
+    const vec4 ownLight = texture(gEmissive, TexCoords);
+    const float inShade = clamp((1.0 - sunVisible) / max(pc.shadowIntensity, 1e-3), 0.0, 1.0);
+    lighting += ownLight.rgb * mix(1.0, skyIn * skyLeft * inShade, ownLight.a);
 
     const float outlines = texture(gOutlines, TexCoords).b;
     vec3 fogColor = pc.ambientColor * 0.15 + vec3(0.08, 0.10, 0.14);
