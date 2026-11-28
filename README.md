@@ -154,7 +154,7 @@ is described in its header.
   ground. `invert` reads the heights the other way up (a depth map). A model gives it in its node's glTF extras
   (`reliefDepth`, `reliefMid`, `reliefSteps`, `reliefShade`, `reliefParallax`, `reliefDepthOffset`, `reliefDisplace`,
   `reliefEdgePixels`, `reliefFar`, `reliefChannel`, `reliefInvert`, `reliefMap` the height map beside it, `uvScale`).
-  A normal map is read as DirectX's (green down, the image's +v), whatever a model's maker wrote.
+  A model's normal map is read as OpenGL's (green up the picture, against the image's +v), as glTF has it.
   The `materialPreview` bridge command and the debug UI's Material preview window put a ball in front of the camera to
   look a material over on: its maps by file, every number of its relief and its tiling (`debugModule/MaterialPreview.h`).
   An application's own shader may include `sfe_relief.glsl` for the same parallax, shadow and tessellation's cut

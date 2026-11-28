@@ -98,6 +98,10 @@ void sfeTriplanar(sampler2D albedo, sampler2D normals, float repeat, bool rotate
     vec3 tX = texture(normals, uvX).xyz * 2.0 - 1.0;
     vec3 tY = texture(normals, uvY).xyz * 2.0 - 1.0;
     vec3 tZ = texture(normals, uvZ).xyz * 2.0 - 1.0;
+    // OpenGL's green, up the picture, as a model's normal map: against each projection's v.
+    tX.y = -tX.y;
+    tY.y = -tY.y;
+    tZ.y = -tZ.y;
     if (rotated) {
         tX.xy = tX.yx;
         tY.xy = tY.yx;
@@ -333,6 +337,10 @@ void main() {
         Nw = normalize(TBN[2]);
     } else {
         vec3 nts = nSample * 2.0 - 1.0;
+        // A model's normal map is OpenGL's, as glTF has it and as Blender, the packs and the image models write it: its
+        // green up the picture. The coordinates run from the top left and the bitangent (MikkTSpace's) along +v, down
+        // the picture, so the green is against it.
+        nts.y = -nts.y;
         // Before normalising: the mip handed back an average of several texels, and how much shorter that
         // average is says how much the normals under this pixel disagree.
         normalLen = min(1.0, length(nts));
