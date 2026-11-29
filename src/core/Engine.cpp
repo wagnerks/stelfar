@@ -21,6 +21,7 @@
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "logsModule/logger.h"
 #include "debugModule/MaterialPreview.h"
+#include "hotPatchModule/HotPatch.h"
 #include "runtimeBridge/RuntimeBridge.h"
 #include "core/ECSHandler.h"
 #include "componentsModule/CameraComponent.h"
@@ -100,6 +101,7 @@ namespace SFE {
 		mRHI = Render::createRhi(activeGraphicsBackend()).release();
 		mRHI->setHost(&mRhiHost);
 		LogsModule::Logger::LOG_INFO("Engine backend: %s", graphicsBackendName(activeGraphicsBackend()));
+		HotPatch::configure({ config.hotPatchBuild });
 	}
 
 	const EngineConfig& Engine::config() const {
@@ -258,6 +260,7 @@ namespace SFE {
 			});
 		bridge->addCommand("decal", Render::Decals::commandHelp(), [](const Json::Value& args) { return Render::Decals::instance().command(args); });
 		bridge->addCommand("materialPreview", Debug::MaterialPreview::commandHelp(), [](const Json::Value& args) { return Debug::MaterialPreview::command(args); });
+		bridge->addCommand("hotPatch", HotPatch::commandHelp(), [](const Json::Value& args) { return HotPatch::command(args); });
 		bridge->addCommand("screenshot", "The last frame as a PNG: {\"path\": ...}, under the content root unless absolute.",
 			[](const Json::Value& args) {
 				const auto path = args.isObject() ? args.get("path", "screenshot.png").asString() : std::string("screenshot.png");
@@ -633,6 +636,11 @@ namespace SFE {
 			SFE_PROFILE_ZONE("Bridge commands");
 			RuntimeBridge::RuntimeBridge::instance()->runQueued();
 		}
+		// New code for the running program, put in here, before any system of the frame runs (HotPatch.h).
+		{
+			SFE_PROFILE_ZONE("Hot patch");
+			HotPatch::frame(getMainWindow());
+		}
 		// The frame before, finished on the GPU, taken into a video being made, as long as it was drawn over.
 		Render::VideoRecorder::instance().frame(mDeltaTime);
 		updateDelta();
@@ -744,6 +752,7 @@ namespace SFE {
 
 	Engine::~Engine() {
 		Debug::LongFrameSampler::stop();
+		HotPatch::shutdown();
 		if (mRHI) {
 			if (mWindow && mWindow->getWindow() && activeGraphicsBackend() == GraphicsBackend::OpenGL) {
 				glfwMakeContextCurrent(mWindow->getWindow());

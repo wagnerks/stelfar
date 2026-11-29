@@ -22,5 +22,9 @@ namespace SFE {
 		// The application's numbers file under the content root (SFE::Params::setFile): read before any system is made,
 		// written by the Tweaks window's save. Empty: none -- every number stays as the code has it.
 		std::string numbersFile;
+		// The command, run by cmd.exe, that rebuilds the object files this program is made of -- its libraries', not the
+		// program, in use while it runs -- for the running code to be patched from them (hotPatchModule/HotPatch.h, the
+		// bridge command hotPatch). Empty: patched only from object files something else rebuilt.
+		std::string hotPatchBuild;
 	};
 }

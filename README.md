@@ -18,8 +18,10 @@ chooses the engine's systems and passes, puts its own among them and brings its 
 - Physics on Jolt in two worlds (`PhysicsSystem`, and `LoosePhysicsSystem` ticked 60 times a second), audio on
   miniaudio with Steam Audio, a network on enet. The audio is heard only while the window is shown: a program run with
   its window hidden (a test, a capture, one served to tools) plays its sounds as ever, silent at the output.
-- The runtime bridge (`runtimeBridge/`), through which a running program takes commands, 17 of them the engine's own;
+- The runtime bridge (`runtimeBridge/`), through which a running program takes commands, 18 of them the engine's own;
   the ImGui debug UI and its windows; `SFE::Params`, the registry of tunable numbers.
+- Code patched while it runs (`hotPatchModule/`, Windows and MSVC): the application's libraries rebuilt, the running
+  program links them into itself and goes on with the new code, its world and its statics as they were.
 
 ## Build and link
 
@@ -252,6 +254,37 @@ is described in its header.
 
 Deliberately not offered, since no second application asks for them: replacing an engine system with a subclass,
 rooting systems after the engine's, a `start()` of each system, a table of physics layers an application extends.
+
+## Code patched while it runs
+
+`hotPatchModule/` puts rebuilt code into the running program, at the start of a frame, with no restart: an edit to a
+`.cpp` of the application or of the engine is tried in the world as it is. It reworks blink's linker
+(github.com/crosire/blink, `hotPatchModule/LICENSE-blink.md`) to work inside the program itself.
+
+- **What it needs.** MSVC x64 on Windows; the program linked with `/MAP` beside its executable (`<exe>.map`) and its PDB,
+  incremental or not; and `EngineConfig::hotPatchBuild`, the command that rebuilds the application's libraries -- not
+  its executable, which is in use (the game: `cmake --build ... --target LitterallyGame`, `src/runtime/main.cpp`).
+- **How it is asked.** The bridge command `hotPatch`: `{"build": true}` builds and patches, `{"scan": true}` patches in
+  what something else rebuilt, `{"watch": true}` patches whenever object files are rewritten, `{}` says where it is and
+  what the last request came to (`{"find": "part of a name"}`: the functions given new code with that in their names).
+  In the program itself: Ctrl+Alt+F11, or the debug window "Hot patch".
+- **What it does.** The object files newer than the program (by the PDB's list of them) are read and linked into memory
+  within 2 GB of the program: each of their functions compared with the program's of its name (the bytes, and where
+  each relocation leads), those the same left as they are, the rest given their new code -- the old one made to jump to
+  it, and the older patches' too. A static the program has (writable data, a function's local static and its guard) is
+  the program's, so its value goes on; a new one is the patch's own, its initialiser run once; a constant (read-only
+  data) is the patch's own copy, so a changed one is seen. Exceptions are thrown and caught across old and new code. The
+  jumps are written with every other thread held and none at the start of a function to change (else it tries again
+  the next frame).
+- **What it cannot do (a restart).** A type whose layout changed (members added, taken out or moved, a virtual function
+  added): the objects already made keep the old one. A new `thread_local`. A new source file (the PDB does not have it).
+  A function of under 5 bytes with no padding before it stays as it was, said in a warning.
+- **Measured on the game**: opening the program the first time about 1 s (its 200 MB map read); linking 25-110 ms;
+  putting it in 100-150 ms, the frame held for that. The build itself is the most of it: 10-25 s for one of the game's
+  bigger files.
+
+`engine_tests` patches itself (`tests/engine/HotPatchTests.cpp`): `tests/engine/hotPatch/Subject.cpp` built in as
+version 1 and on its own as 2, 3 and 4, put in while another thread calls it.
 
 ## When the graphics device is lost
 

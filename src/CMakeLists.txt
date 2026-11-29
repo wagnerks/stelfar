@@ -304,7 +304,19 @@ if(SFE_BUILD_ENGINE_TESTS)
 	)
 	if(MSVC)
 		set_target_properties(engine_tests PROPERTIES LINK_FLAGS "/SUBSYSTEM:CONSOLE")
+		# The hot patcher reads where each symbol went from the map beside the program (hotPatchModule/LinkerMap.h).
+		target_link_options(engine_tests PRIVATE "/MAP:$<TARGET_FILE_DIR:engine_tests>/engine_tests.map")
 	endif()
+	# What the hot patch test patches (tests/engine/hotPatch/Subject.cpp): in the tests as its version 1, and as 2, 3 and
+	# 4, object files of their own built with them, which the test links into itself as it runs (HotPatchTests.cpp).
+	target_sources(engine_tests PRIVATE "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
+	foreach(_version 2 3 4)
+		add_library(engine_tests_hot_patch_v${_version} OBJECT EXCLUDE_FROM_ALL "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
+		target_compile_definitions(engine_tests_hot_patch_v${_version} PRIVATE SFE_HOT_PATCH_VERSION=${_version})
+		set_target_properties(engine_tests_hot_patch_v${_version} PROPERTIES FOLDER Engine CXX_STANDARD 23)
+		add_dependencies(engine_tests engine_tests_hot_patch_v${_version})
+	endforeach()
+	target_compile_definitions(engine_tests PRIVATE SFE_HOT_PATCH_OBJECTS="${CMAKE_CURRENT_BINARY_DIR}" SFE_HOT_PATCH_CONFIG="$<CONFIG>")
 	# Links the whole engine, so it needs the native DLLs next to it like the apps.
 	sfe_stage_app(engine_tests)
 	add_test(NAME engine_tests COMMAND engine_tests WORKING_DIRECTORY "${ENGINE_PATH}/bin")
