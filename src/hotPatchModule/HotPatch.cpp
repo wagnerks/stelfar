@@ -486,6 +486,16 @@ namespace SFE::HotPatch {
 		}
 
 		std::unique_lock lock(s.mutex);
+		if (s.busyFrames == 0) {
+			// Told before it goes in: a crash it brings has in its report's last lines what came with it.
+			const auto& changed = s.readyReport.changed;
+			std::string first;
+			for (size_t k = 0; k < changed.size() && k < 12; ++k) {
+				first += (k ? ", " : "") + changed[k];
+			}
+			LogsModule::Logger::LOG_INFO("Hot patch: putting in new code of %zu functions%s: %s%s", changed.size(),
+				changed.size() >= 100 ? " or more" : "", first.c_str(), changed.size() > 12 ? ", ..." : "");
+		}
 		const Patcher::Applied applied = s.patcher.apply(*s.ready, s.readyReport);
 		if (applied == Patcher::Applied::Busy && ++s.busyFrames < 600) {
 			return; // another thread was starting one of its functions: the next frame

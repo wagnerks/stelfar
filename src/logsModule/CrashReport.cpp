@@ -102,6 +102,26 @@ namespace SFE::LogsModule {
 			put("\n");
 		}
 
+		std::atomic<CrashReport::CodeNamer> gNamer{ nullptr };
+
+		// Code no module holds (a hot patch's) unwinds by the data given for it to RtlAddFunctionTable, which dbghelp's
+		// own routines do not look in: the walk lost its way at the first such frame, the rest of the stack garbage.
+		PVOID CALLBACK tableOf(HANDLE process, DWORD64 address) {
+			if (PVOID entry = SymFunctionTableAccess64(process, address)) {
+				return entry;
+			}
+			DWORD64 base = 0;
+			return RtlLookupFunctionEntry(address, &base, nullptr);
+		}
+
+		DWORD64 CALLBACK baseOf(HANDLE process, DWORD64 address) {
+			if (const DWORD64 base = SymGetModuleBase64(process, address)) {
+				return base;
+			}
+			DWORD64 base = 0;
+			return RtlLookupFunctionEntry(address, &base, nullptr) ? base : 0;
+		}
+
 		void putStack(CONTEXT context, HANDLE thread) {
 			const HANDLE process = GetCurrentProcess();
 			SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES | SYMOPT_FAIL_CRITICAL_ERRORS | SYMOPT_NO_PROMPTS);
@@ -115,12 +135,19 @@ namespace SFE::LogsModule {
 			frame.AddrStack = { context.Rsp, 0, AddrModeFlat };
 			const DWORD64 top = context.Rip;
 			for (int depth = 0; depth < kFramesMost && StackWalkEx(IMAGE_FILE_MACHINE_AMD64, process, thread, &frame, &context,
-				nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr, SYM_STKWALK_DEFAULT); ++depth) {
+				nullptr, tableOf, baseOf, nullptr, SYM_STKWALK_DEFAULT); ++depth) {
 				// A caller's address is where its call returns to, maybe a line on already: a byte back is the call.
 				const DWORD64 at = frame.AddrPC.Offset == top ? top : frame.AddrPC.Offset - 1;
 				IMAGEHLP_MODULE64 module{};
 				module.SizeOfStruct = sizeof(module);
-				const char* in = SymGetModuleInfo64(process, at, &module) ? module.ModuleName : "?";
+				const bool inModule = SymGetModuleInfo64(process, at, &module) != FALSE;
+				const char* in = inModule ? module.ModuleName : "?";
+				const char* name = nullptr;
+				uintptr_t start = 0;
+				if (const auto namer = gNamer.load(); !inModule && namer && namer(at, &name, &start)) {
+					put("  hot patch!%s+0x%llX\n", name, static_cast<unsigned long long>(at - start));
+					continue;
+				}
 				alignas(SYMBOL_INFO) char space[sizeof(SYMBOL_INFO) + 1024];
 				auto* symbol = reinterpret_cast<SYMBOL_INFO*>(space);
 				symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
@@ -216,6 +243,14 @@ namespace SFE::LogsModule {
 		}
 	}
 #endif
+
+	void CrashReport::nameCode(CodeNamer namer) {
+#ifdef _WIN32
+		gNamer.store(namer);
+#else
+		(void)namer;
+#endif
+	}
 
 	void CrashReport::install() {
 #ifdef _WIN32

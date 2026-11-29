@@ -3,9 +3,11 @@
 #include "hotPatchModule/LinkerMap.h"
 #include "hotPatchModule/ObjectFile.h"
 #include "hotPatchModule/ProgramDatabase.h"
+#include "logsModule/CrashReport.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -120,7 +122,80 @@ namespace SFE::HotPatch {
 			return value >= INT32_MIN && value <= INT32_MAX;
 		}
 
+		// The compiler's guards of a function's statics: `?$TSS<n>@<scope>` (a static made once, its threads waiting on
+		// it) and `?$S<n>@<scope>` (the bits of a function's thread_locals made on each thread). It numbers them by its own
+		// count over the function or the file, so a static added before another renumbers that one's guard (the lighting
+		// pass's one static's $TSS3 came out $TSS4 when a static went in before it, which took $TSS1): a guard goes with
+		// what it guards, never by its number.
+		enum class Guard { None, Once, Bits };
+		bool numbered(std::string_view name, std::string_view prefix) {
+			if (!startsWith(name, prefix)) {
+				return false;
+			}
+			size_t i = prefix.size();
+			while (i < name.size() && std::isdigit(static_cast<unsigned char>(name[i]))) {
+				++i;
+			}
+			return i > prefix.size() && i < name.size() && name[i] == '@';
+		}
+		Guard guardKind(std::string_view name) {
+			return numbered(name, "?$TSS") ? Guard::Once : numbered(name, "?$S") ? Guard::Bits : Guard::None;
+		}
+		// A guard's name without its number: its scope, which its function's other guards of that scope share.
+		std::string_view guardScope(std::string_view name) {
+			const size_t at = name.find('@');
+			return at == std::string_view::npos ? std::string_view{} : name.substr(at);
+		}
+		// A static of a function (`?calls@?1??hotPatchLocal@@YAHXZ@4V...`): not a guard, a string or the compiler's own.
+		bool isLocalStatic(std::string_view name) {
+			if (name.size() < 4 || name[0] != '?' || name[1] == '?' || name[1] == '$') {
+				return false;
+			}
+			const size_t at = name.find("@?");
+			if (at == std::string_view::npos) {
+				return false;
+			}
+			size_t i = at + 2;
+			while (i < name.size() && std::isdigit(static_cast<unsigned char>(name[i]))) {
+				++i;
+			}
+			return i > at + 2 && name.substr(i, 2) == "??";
+		}
+		// What names a static of a function in its making: the static, or the destructor its making leaves to atexit
+		// (`??__Fcalls@?1??hotPatchLocal@@YAHXZ@YAXXZ`: an object made empty, already the zeros its storage starts as, is
+		// not written to in its making at all).
+		bool namesLocalStatic(std::string_view name) {
+			return isLocalStatic(name) || (startsWith(name, "??__F") && isLocalStatic(std::string("?") + std::string(name.substr(5))));
+		}
+
 		uintptr_t gProgramBase = 0;
+
+		// The patches' functions, for a crash report's stack (LogsModule::CrashReport::nameCode): each patch's own list,
+		// made with it, put up as it goes in and never changed or freed after, the newest first; read with no lock.
+		struct NamedCode {
+			uintptr_t begin = 0;
+			uintptr_t end = 0;
+			const char* name = nullptr;
+		};
+		struct NamedPatch {
+			const NamedPatch* older = nullptr;
+			std::vector<NamedCode> code; // by where it begins
+			std::deque<std::string> names;
+		};
+		std::atomic<const NamedPatch*> gNamed{ nullptr };
+
+		bool nameOf(uintptr_t address, const char** name, uintptr_t* start) {
+			for (const NamedPatch* p = gNamed.load(std::memory_order_acquire); p; p = p->older) {
+				const auto it = std::upper_bound(p->code.begin(), p->code.end(), address,
+					[](uintptr_t a, const NamedCode& c) { return a < c.begin; });
+				if (it != p->code.begin() && address < std::prev(it)->end) {
+					*name = std::prev(it)->name;
+					*start = std::prev(it)->begin;
+					return true;
+				}
+			}
+			return false;
+		}
 
 		// _CxxThrowException, for a patch's code: the same, but for the image base its throw information is read against.
 		// The runtime asks which module holds the throw information, and no module holds a patch's memory; its offsets are
@@ -173,6 +248,7 @@ namespace SFE::HotPatch {
 		std::vector<uintptr_t> initialisers;
 		// The names the defines key by, which the program's tables take over (a deque: none moves as more come).
 		std::unique_ptr<std::deque<std::string>> names = std::make_unique<std::deque<std::string>>();
+		std::unique_ptr<NamedPatch> named = std::make_unique<NamedPatch>(); // its functions, for a crash report
 	};
 
 	void PatchDeleter::operator()(Patch* patch) const {
@@ -260,6 +336,7 @@ namespace SFE::HotPatch {
 		st = State{};
 		st.base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
 		gProgramBase = reinterpret_cast<uintptr_t>(st.base);
+		LogsModule::CrashReport::nameCode(&nameOf);
 		const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(st.base);
 		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(st.base + dos->e_lfanew);
 		if (nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64) {
@@ -404,10 +481,17 @@ namespace SFE::HotPatch {
 		st.globals.emplace("__ImageBase", Symbol{ reinterpret_cast<uintptr_t>(st.base), false });
 		st.map.dropEntries();
 
-		// Functions the map may not have named still begin where the unwind data says.
+		// Functions the map may not have named still begin where the unwind data says: where a range of it begins that
+		// is not chained to another (UNW_FLAG_CHAININFO, or its unwind data a range of another: a part of a function the
+		// compiler split, which goes on from its first).
 		const auto& exceptions = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
 		const auto* functions = reinterpret_cast<const RUNTIME_FUNCTION*>(st.base + exceptions.VirtualAddress);
 		for (DWORD i = 0; i < exceptions.Size / sizeof(RUNTIME_FUNCTION); ++i) {
+			constexpr uint8_t kChainInfo = 0x4;
+			const DWORD unwind = functions[i].UnwindData;
+			if ((unwind & 1) || ((st.base[unwind] >> 3) & kChainInfo)) {
+				continue;
+			}
 			st.starts.push_back(reinterpret_cast<uintptr_t>(st.base) + functions[i].BeginAddress);
 		}
 		std::sort(st.starts.begin(), st.starts.end());
@@ -595,8 +679,249 @@ namespace SFE::HotPatch {
 			return static_cast<uint32_t>(padded ? spanOf(files[f].sections[s]) : files[f].sections[s].size);
 		};
 
+		// Each guard of statics made once (Guard::Once), with the static it guards: the last of the function's statics its
+		// code refers to after the guard's _Init_thread_header call and before its footer (what is made; others of the
+		// function its making reads come before it), or that static's destructor given to atexit; and where that call is,
+		// for the function it is in.
+		struct Guarded {
+			int64_t object = -1; // the static's symbol, or its destructor's
+			size_t section = 0;
+			uint32_t at = 0; // the header call's offset in its section
+		};
+		std::vector<std::unordered_map<uint32_t, Guarded>> guarded(n);
+		for (size_t f = 0; f < n; ++f) {
+			const auto& file = files[f];
+			for (size_t s = 0; s < file.sections.size(); ++s) {
+				if (!isCode(file.sections[s]) || offsets[f][s] == kNotKept) {
+					continue;
+				}
+				auto relocations = file.sections[s].relocations;
+				std::sort(relocations.begin(), relocations.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
+				int64_t last = -1, open = -1;
+				for (const auto& r : relocations) {
+					if (r.symbol >= file.symbols.size()) {
+						continue;
+					}
+					const std::string_view name = file.symbols[r.symbol].name;
+					if (guardKind(name) == Guard::Once) {
+						last = r.symbol;
+					}
+					else if (name == "_Init_thread_header") {
+						open = last;
+						if (open >= 0) {
+							guarded[f].try_emplace(static_cast<uint32_t>(open), Guarded{ -1, s, r.offset });
+						}
+					}
+					else if (name == "_Init_thread_footer" || name == "_Init_thread_abort") {
+						open = -1;
+					}
+					else if (open >= 0 && namesLocalStatic(name)) {
+						guarded[f][static_cast<uint32_t>(open)].object = r.symbol;
+					}
+				}
+			}
+		}
+		const auto tableAddress = [&](const Table& table, std::string_view name) -> uintptr_t {
+			const auto it = table.find(name);
+			return it != table.end() && !it->second.ambiguous ? it->second.address : 0;
+		};
+		// The program's function a patch's code at `at` of section `s` is in: the one of the name of the function there.
+		const auto programFunction = [&](size_t f, size_t s, uint32_t at) -> uintptr_t {
+			const auto& file = files[f];
+			int64_t best = -1;
+			for (uint32_t i = 0; i < file.symbols.size(); ++i) {
+				const auto& sym = file.symbols[i];
+				if (!sym.aux && sym.section == static_cast<int32_t>(s + 1) && sym.isFunction() && tabled(sym.name)
+					&& sym.value <= at && (best < 0 || sym.value > file.symbols[best].value)) {
+					best = i;
+				}
+			}
+			if (best < 0) {
+				return 0;
+			}
+			const auto& sym = file.symbols[best];
+			return tableAddress(sym.storageClass == kClassExternal ? st.globals : st.statics[moduleOf[f]], sym.name);
+		};
+		// Where a function of the program runs now: its newest patch's code, else its own.
+		const auto newest = [&](uintptr_t function) {
+			for (const auto& [to, froms] : st.older) {
+				if (std::find(froms.begin(), froms.end(), function) != froms.end()) {
+					return to;
+				}
+			}
+			return function;
+		};
+		// The makings of statics made once in the code a function runs now: each guard, and where its making is, from its
+		// _Init_thread_header call (told the guard by a lea rcx before it) to its footer.
+		const uintptr_t header = tableAddress(st.globals, "_Init_thread_header");
+		const uintptr_t footer = tableAddress(st.globals, "_Init_thread_footer");
+		struct Making {
+			uintptr_t guard = 0;
+			uintptr_t from = 0, to = 0;
+		};
+		const auto makings = [&](uintptr_t function) {
+			std::vector<Making> found;
+			// The whole function, up to the next one: its unwind data's first range may be only a part of it, the rest
+			// chained after it (the test subject's vector is made in such a part).
+			const State::Range* range = header && footer ? st.codeRangeOf(function) : nullptr;
+			if (!range) {
+				return found;
+			}
+			uintptr_t stop = range->end;
+			if (const auto room = st.patchRoom.find(function); room != st.patchRoom.end()) {
+				stop = function + room->second;
+			}
+			else if (const auto next = std::upper_bound(st.starts.begin(), st.starts.end(), function); next != st.starts.end() && *next < stop) {
+				stop = *next;
+			}
+			const uintptr_t begin = function;
+			const size_t size = stop - begin;
+			const auto* code = reinterpret_cast<const uint8_t*>(begin);
+			// Where a call at `i` goes, through a patch's thunk (jmp [slot]) or a jump.
+			const auto callee = [&](size_t i) -> uintptr_t {
+				int32_t rel;
+				std::memcpy(&rel, code + i + 1, 4);
+				uintptr_t to = begin + i + 5 + static_cast<intptr_t>(rel);
+				if (to != header && to != footer && st.codeRangeOf(to) && st.codeRangeOf(to + 6)) {
+					const auto* at = reinterpret_cast<const uint8_t*>(to);
+					if (at[0] == 0xE9) {
+						std::memcpy(&rel, at + 1, 4);
+						to = to + 5 + static_cast<intptr_t>(rel);
+					}
+					else if (at[0] == 0xFF && at[1] == 0x25) {
+						std::memcpy(&rel, at + 2, 4);
+						std::memcpy(&to, reinterpret_cast<const void*>(to + 6 + static_cast<intptr_t>(rel)), 8);
+					}
+				}
+				return to;
+			};
+			for (size_t i = 0; i + 5 <= size; ++i) {
+				if (code[i] != 0xE8) {
+					continue;
+				}
+				const uintptr_t to = callee(i);
+				if (to == header) {
+					found.push_back({ 0, begin + i + 5, begin + size });
+					for (size_t back = 7; back <= 24 && back <= i; ++back) {
+						const uint8_t* lea = code + i - back;
+						if (lea[0] == 0x48 && lea[1] == 0x8D && lea[2] == 0x0D) {
+							int32_t d;
+							std::memcpy(&d, lea + 3, 4);
+							found.back().guard = begin + (i - back) + 7 + static_cast<intptr_t>(d);
+							break;
+						}
+					}
+					if (!found.back().guard) {
+						found.pop_back();
+					}
+				}
+				else if (to == footer && !found.empty() && found.back().to == begin + size) {
+					found.back().to = begin + i;
+				}
+			}
+			return found;
+		};
+		// Whether a making refers to `object`: a RIP-relative operand in it, its instruction ending 0, 1, 2 or 4 bytes after.
+		const auto refersTo = [](const Making& making, uintptr_t object) {
+			for (uintptr_t at = making.from; at + 4 <= making.to; ++at) {
+				int32_t d;
+				std::memcpy(&d, reinterpret_cast<const void*>(at), 4);
+				for (const uintptr_t after : { 0, 1, 2, 4 }) {
+					if (at + 4 + after + static_cast<intptr_t>(d) == object) {
+						return true;
+					}
+				}
+			}
+			return false;
+		};
+		// Each guard of the patch's statics made once, as the program has it: the guard of the static it guards in the
+		// code its function runs now, when the program has that static; one of its own (0) for a new static. A guard
+		// whose making refers to no static of the function (one no code reads, made for what its making does, whose
+		// storage the compiler left out) takes the one guard of the program's left over, one to one; else its own.
+		// Guards not in here (their function not in the program on its own: inlined everywhere) go by their names.
+		std::vector<std::unordered_map<uint32_t, uintptr_t>> guardFrom(n);
+		for (size_t f = 0; f < n; ++f) {
+			const auto& file = files[f];
+			std::unordered_map<uintptr_t, std::vector<uint32_t>> byFunction;
+			for (const auto& [i, g] : guarded[f]) {
+				if (const uintptr_t function = programFunction(f, g.section, g.at)) {
+					byFunction[function].push_back(i);
+				}
+			}
+			for (auto& [function, guards] : byFunction) {
+				std::sort(guards.begin(), guards.end());
+				const std::vector<Making> made = makings(newest(function));
+				std::vector<uint8_t> claimed(made.size(), 0);
+				std::vector<uint32_t> unpaired;
+				for (const uint32_t i : guards) {
+					const Guarded& g = guarded[f].at(i);
+					if (g.object < 0) {
+						unpaired.push_back(i);
+						continue;
+					}
+					const auto& object = file.symbols[g.object];
+					const uintptr_t kept = tableAddress(object.storageClass == kClassExternal ? st.globals : st.statics[moduleOf[f]], object.name);
+					// A destructor is called by a patch's code where that patch has it: its new code, or its own copy of code
+					// that came out the same; every such place of it, the program's own among them.
+					std::vector<uintptr_t> places;
+					if (kept) {
+						places.push_back(kept);
+						const uintptr_t now = newest(kept);
+						places.push_back(now);
+						if (const auto older = st.older.find(now); older != st.older.end()) {
+							places.insert(places.end(), older->second.begin(), older->second.end());
+						}
+					}
+					uintptr_t from = 0;
+					for (size_t k = 0; kept && k < made.size(); ++k) {
+						if (!claimed[k] && std::any_of(places.begin(), places.end(), [&](uintptr_t at) { return refersTo(made[k], at); })) {
+							from = made[k].guard;
+							claimed[k] = 1;
+							break;
+						}
+					}
+					if (kept && !from) {
+						report.warnings.push_back(plainName(object.name) + ": made again (the program's code makes it with no guard)");
+					}
+					guardFrom[f][i] = from;
+				}
+				std::vector<uintptr_t> left;
+				for (size_t k = 0; k < made.size(); ++k) {
+					if (!claimed[k]) {
+						left.push_back(made[k].guard);
+					}
+				}
+				for (const uint32_t i : unpaired) {
+					guardFrom[f][i] = unpaired.size() == 1 && left.size() == 1 ? left[0] : 0;
+				}
+			}
+		}
+		// A guard of the patch: the program's, as above; the bits of a function's thread_locals (Guard::Bits), that
+		// function's in the program (a thread_local the program does not have is not patched at all, so they are the same
+		// thread_locals), never another's of its number: none there, they are new. `byName`: the program's guard of its
+		// name, taken only where what a guard made once guards is not known.
+		const auto programGuardOf = [&](size_t f, uint32_t i, uintptr_t byName) -> uintptr_t {
+			const auto& sym = files[f].symbols[i];
+			if (guardKind(sym.name) == Guard::Bits) {
+				const Table& table = sym.storageClass == kClassExternal ? st.globals : st.statics[moduleOf[f]];
+				uintptr_t found = 0;
+				for (const auto& [other, symbol] : table) {
+					if (symbol.address && !symbol.ambiguous && guardKind(other) == Guard::Bits && guardScope(other) == guardScope(sym.name)) {
+						if (found && found != symbol.address) {
+							return 0;
+						}
+						found = symbol.address;
+					}
+				}
+				return found;
+			}
+			const auto it = guardFrom[f].find(i);
+			return it != guardFrom[f].end() ? it->second : byName;
+		};
+
 		// Definitions: each symbol's address. A function is new code, the program's one of its name made to jump to
-		// it; a writable static the program has is the program's; anything else is the patch's own.
+		// it; a writable static the program has is the program's (a guard of statics the program's guard of what it
+		// guards); anything else is the patch's own.
 		std::vector<std::vector<uintptr_t>> address(n);
 		std::vector<std::vector<uint8_t>> known(n), fromProgram(n), dropped(n);
 		std::unordered_map<std::string_view, uintptr_t> batch;
@@ -689,11 +1014,14 @@ namespace SFE::HotPatch {
 				if (isCode(section) && sym.isFunction()) {
 					const uint32_t end = functionEnd(f, s, sym.value, true);
 					patch->rooms.emplace_back(here, end - sym.value);
+					patch->named->code.push_back({ here, here + (end - sym.value), patch->named->names.emplace_back(plainName(sym.name)).c_str() });
 					functions.push_back({ f, s, i, here, hasOld ? old->second.address : 0, external ? -1 : module });
 				}
 				else if (isWritable(section) || startsWith(section.name, ".tls")) {
-					if (hasOld) {
-						address[f][i] = old->second.address;
+					const uintptr_t from = guardKind(sym.name) != Guard::None ? programGuardOf(f, i, hasOld ? old->second.address : 0)
+						: hasOld ? old->second.address : 0;
+					if (from) {
+						address[f][i] = from;
 						fromProgram[f][i] = 1;
 						++report.kept;
 					}
@@ -1259,6 +1587,7 @@ namespace SFE::HotPatch {
 			patch->initialisers.push_back(i.address);
 		}
 
+		std::sort(patch->named->code.begin(), patch->named->code.end(), [](const NamedCode& a, const NamedCode& b) { return a.begin < b.begin; });
 		FlushInstructionCache(GetCurrentProcess(), patch->memory, patch->size);
 		report.prepareMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 		return patch;
@@ -1398,6 +1727,8 @@ namespace SFE::HotPatch {
 		}
 		st.code.push_back({ reinterpret_cast<uintptr_t>(patch.memory), reinterpret_cast<uintptr_t>(patch.memory) + patch.size });
 		patch.applied = true;
+		patch.named->older = gNamed.load(std::memory_order_relaxed);
+		gNamed.store(patch.named.release(), std::memory_order_release);
 		report.redirected = static_cast<int>(patch.redirects.size());
 
 		for (uintptr_t init : patch.initialisers) {

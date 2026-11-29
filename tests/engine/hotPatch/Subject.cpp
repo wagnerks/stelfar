@@ -43,9 +43,16 @@ int hotPatchCount() {
 #endif
 }
 
-// A function-local static object, constructed once: its calls go on growing across patches.
+// A function-local static object, constructed once: its calls go on growing across patches. Version 2 makes another
+// before it, which renumbers the compiler's guard of the vector (by its own count over the function): the vector is
+// still made once, the new one made too.
+int gHotPatchLocalsMade = 0;
 int hotPatchLocal() {
-	static std::vector<int> calls;
+#if V >= 2
+	static const int first = (++gHotPatchLocalsMade, V);
+	static_cast<void>(first);
+#endif
+	static std::vector<int> calls = (++gHotPatchLocalsMade, std::vector<int>{});
 	calls.push_back(V);
 	return static_cast<int>(calls.size()) * 100 + calls.back();
 }
@@ -150,4 +157,20 @@ int hotPatchVirtual(const HotPatchBase& object) {
 // A lambda kept in a std::function before a patch.
 std::function<int()> hotPatchLambda() {
 	return [] { return V * 5; };
+}
+
+#if V == 1
+// A function's thread_local version 2 takes out: the bits that say a function's thread_locals are made are numbered over
+// the file, so those after it are numbered one less from then on ($S2 comes out $S1, this one's in the program).
+int hotPatchGone() {
+	thread_local int made = hotPatchTestSide(1);
+	return ++made;
+}
+#endif
+
+// A function's thread_local made on each thread, after one version 2 takes out: this thread's text goes on, not made
+// again, with its bits numbered anew.
+const std::string& hotPatchThreadText() {
+	thread_local const std::string text = std::string("made by version ") + std::to_string(V);
+	return text;
 }

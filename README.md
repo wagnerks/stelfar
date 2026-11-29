@@ -273,9 +273,15 @@ rooting systems after the engine's, a `start()` of each system, a table of physi
   each relocation leads), those the same left as they are, the rest given their new code -- the old one made to jump to
   it, and the older patches' too. A static the program has (writable data, a function's local static and its guard) is
   the program's, so its value goes on; a new one is the patch's own, its initialiser run once; a constant (read-only
-  data) is the patch's own copy, so a changed one is seen. Exceptions are thrown and caught across old and new code. The
-  jumps are written with every other thread held and none at the start of a function to change (else it tries again
-  the next frame).
+  data) is the patch's own copy, so a changed one is seen. A guard of a function's statics goes with the static it
+  guards, found in the code the program makes that static with, not by its name: the compiler numbers them by its own
+  count, so a static added before another renumbers that one's guard, and by name the new static came out made already
+  and the old one made again over itself. Exceptions are thrown and caught across old and new code. The jumps are
+  written with every other thread held and none at the start of a function to change (else it tries again the next
+  frame).
+- **When it crashes.** A patch is logged before it goes in, with the functions it gives new code to, so a crash report's
+  last lines say what came with it; the report's stack names a patch's functions (`hot patch!<function>+0x..`) and walks
+  on through them by their unwind data (`LogsModule::CrashReport::nameCode`).
 - **What it cannot do (a restart).** A type whose layout changed (members added, taken out or moved, a virtual function
   added): the objects already made keep the old one. A new `thread_local`. A new source file (the PDB does not have it).
   A function of under 5 bytes with no padding before it stays as it was, said in a warning.

@@ -37,7 +37,9 @@ struct HotPatchBase;
 HotPatchBase* hotPatchMake();
 int hotPatchVirtual(const HotPatchBase& object);
 std::function<int()> hotPatchLambda();
+const std::string& hotPatchThreadText();
 extern int gHotPatchTouched;
+extern int gHotPatchLocalsMade;
 
 namespace {
 	using SFE::HotPatch::Patcher;
@@ -138,6 +140,8 @@ TEST(HotPatch, PutsNewCodeInAndKeepsWhatTheOldHeld) {
 	EXPECT_EQ(hotPatchCount(), 3);
 	EXPECT_EQ(hotPatchLocal(), 101);
 	EXPECT_EQ(hotPatchLocal(), 201);
+	EXPECT_EQ(gHotPatchLocalsMade, 1);
+	EXPECT_EQ(hotPatchThreadText(), "made by version 1");
 	const auto pointer = hotPatchPointer();
 	EXPECT_EQ(pointer(), 7);
 	hotPatchNothing();
@@ -171,6 +175,8 @@ TEST(HotPatch, PutsNewCodeInAndKeepsWhatTheOldHeld) {
 		EXPECT_EQ(hotPatchAnswer(), 2);
 		EXPECT_EQ(hotPatchCount(), 13) << "the counter is to go on from 3";
 		EXPECT_EQ(hotPatchLocal(), 302) << "the vector is to be the same one, made once";
+		EXPECT_EQ(gHotPatchLocalsMade, 2) << "the static added before the vector made, the vector not made again" << lines(report);
+		EXPECT_EQ(hotPatchThreadText(), "made by version 1") << "a thread_local of a function goes on, its guard renumbered";
 		EXPECT_EQ(pointer(), 14) << "a pointer taken before goes to the new code";
 		hotPatchNothing();
 		EXPECT_EQ(gHotPatchTouched, 2) << "a one-byte function patched";
@@ -217,6 +223,8 @@ TEST(HotPatch, PutsNewCodeInAndKeepsWhatTheOldHeld) {
 		EXPECT_EQ(hotPatchAnswer(), 3);
 		EXPECT_EQ(hotPatchCount(), 23);
 		EXPECT_EQ(hotPatchLocal(), 403);
+		EXPECT_EQ(gHotPatchLocalsMade, 2) << "neither static made again" << lines(second);
+		EXPECT_EQ(hotPatchThreadText(), "made by version 1");
 		EXPECT_EQ(pointer(), 21);
 		EXPECT_EQ(hotPatchThreadLocal(), 3003);
 		EXPECT_STREQ(hotPatchAdded(), "added2") << "the first patch's static is the second's";
