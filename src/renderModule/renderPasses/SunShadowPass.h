@@ -16,13 +16,15 @@ namespace SFE::Render::RenderPasses {
 		// Tuned by eye: the samples of the filter's disk at each pixel (4..16; a block has sixteen times as many); metres
 		// off the centre's plane, a metre from the eye, past which a texel counts for little in the blur; the contact
 		// shadow's walk toward the sun, metres, and how thick what it meets is taken to be (sun_shadow.fs); the filter's
-		// least radius, texels (sfe_sun_shadow.glsl).
+		// least radius, texels; metres of foliage over which the sun dies in it, 0 a leaf shadowed or not as anything else
+		// (sfe_sun_shadow.glsl).
 		struct Settings {
 			float samples;
 			float tolerance;
 			float contactLength;
 			float contactThickness;
 			float leastTexels;
+			float foliageThrough;
 		};
 		static Settings settings;
 
@@ -31,12 +33,14 @@ namespace SFE::Render::RenderPasses {
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 
 	private:
-		// sun_shadow.fs's block, and sun_shadow_blur.fs's (the tolerance alone).
+		// sun_shadow.fs's block, and sun_shadow_blur.fs's (the tolerance alone); std140, padded to whole vec4s.
 		struct PassParams {
 			float tolerance = 0.f;
 			float contactLength = 0.f;
 			float contactThickness = 0.f;
 			float leastTexels = 0.f;
+			float foliageThrough = 0.f;
+			float pad[3]{};
 		};
 		// One set of each per frame slot: the G-buffer they read alternates with the slot (SSAOPass). Each keeps what it
 		// was last written with.

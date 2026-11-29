@@ -17,15 +17,25 @@ namespace SFE::Render {
 
 	DescriptorSetLayoutDesc materialTextureLayout() {
 		DescriptorSetLayoutDesc desc;
-		for (uint32_t binding = SFE::DIFFUSE; binding <= SFE::USER3; ++binding) {
-			desc.bindings.emplace_back(binding, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+		for (uint32_t binding = SFE::DIFFUSE; binding <= SFE::FUR; ++binding) {
+			// The relief's height map the tessellation's too, moving the mesh by it; the fur's length the vertex shader's,
+			// raising its shells by it (g_buffer_fur.vs).
+			const bool heights = binding == SFE::HEIGHT;
+			desc.bindings.emplace_back(binding, DescriptorType::CombinedImageSampler,
+				heights ? ShaderStage::Fragment | ShaderStage::TessEval
+				: binding == SFE::FUR ? ShaderStage::Fragment | ShaderStage::Vertex : ShaderStage::Fragment);
 		}
 		return desc;
 	}
 
+	TextureHandle defaultHeightTexture() {
+		static const TextureHandle gray = solidTexture(128, 128, 128);
+		return gray;
+	}
+
 	std::vector<WriteDescriptor> materialTextureWrites(const DescriptorSetHandle set, const ComponentsModule::Materials& materials) {
 		static const TextureHandle black = solidTexture(0, 0, 0);
-		static const TextureHandle gray = solidTexture(128, 128, 128);
+		const TextureHandle gray = defaultHeightTexture();
 		// Clear, alpha too: the G-buffer reads a subsurface amount from the alpha when red is empty, and an opaque
 		// default made every material without a map scatter light like skin.
 		static const TextureHandle clear = solidTexture(0, 0, 0, 0);
@@ -51,6 +61,10 @@ namespace SFE::Render {
 			{ .set = set, .binding = SFE::USER1, .images{ { clear, sampler } } },
 			{ .set = set, .binding = SFE::USER2, .images{ { clear, sampler } } },
 			{ .set = set, .binding = SFE::USER3, .images{ { clear, sampler } } },
+			// Level with the mesh everywhere: a relief's mid, 0.5, whatever its own.
+			{ .set = set, .binding = SFE::HEIGHT, .images{ { gray, sampler } } },
+			// Its fur's whole length everywhere.
+			{ .set = set, .binding = SFE::FUR, .images{ { white->texture, white->sampler } } },
 		};
 		for (uint8_t i = 0; i < materials.materialsCount; ++i) {
 			const auto& slot = materials.material[i];

@@ -14,6 +14,7 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
     float contactLength;    // metres the contact shadow looks toward the sun
     float contactThickness; // metres what it meets is taken to be thick behind what is drawn of it
     float leastTexels;      // the cascades' filter's least radius, texels
+    float foliageThrough;   // metres of foliage over which the sun dies in it, 0 a leaf shadowed or not
 } params;
 
 // The sun's shadow (sfe_sun_shadow.glsl) over what is drawn, for the lighting to read (SunShadowPass). Its disk is turned
@@ -25,6 +26,7 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 #define SFE_SUN_SHADOW_MATRICES SFE_SET(0, 6)
 #define SFE_SUN_SHADOW_TURN sfeBlockNoise(gl_FragCoord.xy)
 #define SFE_SUN_SHADOW_LEAST_TEXELS params.leastTexels
+#define SFE_SUN_SHADOW_FOLIAGE_THROUGH params.foliageThrough
 #include "sfe_sun_shadow.glsl"
 
 // What stands between this point and the sun closer than the cascades can tell: a handle off a door, a screw's head, a
@@ -34,7 +36,8 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 // depth), the steps set off by the pixel's place in its 4x4 block as the cascades' disk is turned (the blur puts the
 // sixteen back together): in shadow where the walk passes behind something drawn, by less than params.contactThickness
 // (behind more it passes behind it, not through it). A leaf or a blade of grass is a card drawn from both sides with no
-// thickness to pass through, and its own light through it (Shadows/leaf light): it neither casts it nor takes it. Fades
+// thickness to pass through, and its own light through it (Shadows/leaf light): it neither casts it nor takes it; nor
+// do fur's strands cast it (kSfeFur), their own shade among them is their own. Fades
 // out over the walk's last third, where the cascades take over.
 float contactShadow(vec3 worldPos, vec3 normal, float step) {
     const int STEPS = 16;
@@ -70,8 +73,8 @@ float contactShadow(vec3 worldPos, vec3 normal, float step) {
         bool sky;
         vec3 drawn = sfeSceneViewPosition(sceneDepth, uv, matrices.invProjection, sky);
         float behind = drawn.z - ray.z; // how far the walk is behind what is drawn there
-        if (sky || behind <= pixel || behind >= params.contactThickness ||
-            sfeIsFoliage(textureLod(gMaterial, uv, 0.0))) {
+        vec4 met = textureLod(gMaterial, uv, 0.0);
+        if (sky || behind <= pixel || behind >= params.contactThickness || sfeIsFoliage(met) || sfeIsFur(met)) {
             continue;
         }
         shadow = max(shadow, 1.0 - smoothstep(0.67, 1.0, t));

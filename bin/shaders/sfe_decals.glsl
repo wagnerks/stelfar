@@ -7,7 +7,7 @@ struct SfeDecal {
     vec4 rows[3];  // the set's space to the box's, -1..1 across it
     vec4 tint;     // linear, a: strength
     vec4 params;   // picture, roughness (under 0 leaves the surface's), metallic (the same), relief
-    vec4 more;     // sharp
+    vec4 more;     // sharp, cover
 };
 layout(SFE_SET(3, 61), std430) readonly buffer SfeDecalRecords {
     SfeDecal sfeDecalRecords[];
@@ -19,9 +19,14 @@ layout(SFE_SET(3, 63)) uniform sampler2DArray sfeDecalPictures;
 
 const uint kSfeWorldDecals = 1u;  // the world's set (Decals::kWorld)
 
+// How much of this pixel the decals cover, 0 none to 1 all, once sfeDecals has run: what of the surface's own light lies
+// under them (sfe_gbuffer_surface.glsl).
+float sfeDecalCovered = 0.0;
+
 // `p` is the point in the set's space (a model's rest position, or the world position), `world` the same point in the
-// world. The set's decals over the surface, the later ones on top.
-void sfeDecals(uint set, vec3 p, vec3 world, inout vec3 albedo, inout vec3 N, inout float roughness, inout float metallic) {
+// world. The set's decals over the surface, the later ones on top. `flatN` is the surface's normal without its own relief
+// (its normal map): a decal's `cover` turns N that far towards it under the picture.
+void sfeDecals(uint set, vec3 p, vec3 world, vec3 flatN, inout vec3 albedo, inout vec3 N, inout float roughness, inout float metallic) {
     if (set == 0u || set > sfeDecalGrid[0]) {
         return;
     }
@@ -76,12 +81,17 @@ void sfeDecals(uint set, vec3 p, vec3 world, inout vec3 albedo, inout vec3 N, in
         if (a <= 0.003) {
             continue;
         }
+        sfeDecalCovered += a * (1.0 - sfeDecalCovered);
         albedo = mix(albedo, pow(picture.rgb, vec3(2.2)) * tint.rgb, a);
         if (params.y >= 0.0) {
             roughness = mix(roughness, params.y, a);
         }
         if (params.z >= 0.0) {
             metallic = mix(metallic, params.z, a);
+        }
+        float cover = sfeDecalRecords[record].more.y;
+        if (cover > 0.0) {
+            N = normalize(mix(N, flatN, clamp(a * cover, 0.0, 1.0)));
         }
         if (params.w != 0.0) {
             // How its alpha climbs across the surface, along the picture's two ways as they lie in the world.
@@ -96,6 +106,11 @@ void sfeDecals(uint set, vec3 p, vec3 world, inout vec3 albedo, inout vec3 N, in
             N = normalize(N - (T * du + B * dv) * params.w * keep / sqrt(scale));
         }
     }
+}
+
+// A surface whose own relief no decal covers: N is its normal as it is.
+void sfeDecals(uint set, vec3 p, vec3 world, inout vec3 albedo, inout vec3 N, inout float roughness, inout float metallic) {
+    sfeDecals(set, p, world, N, albedo, N, roughness, metallic);
 }
 
 #endif

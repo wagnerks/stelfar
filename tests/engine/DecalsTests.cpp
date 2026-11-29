@@ -152,6 +152,7 @@ namespace SFE::DecalsTests {
 		e["rough"] = 0.9f;
 		e["relief"] = -0.5f;
 		e["sharp"] = 1.f;
+		e["cover"] = 0.8f;
 		root["decals"].append(e);
 		Json::Value bad;
 		bad["p"] = 7;
@@ -168,6 +169,14 @@ namespace SFE::DecalsTests {
 		EXPECT_FLOAT_EQ(parsed[0].metallic, -1.f); // not said: the surface's stays
 		EXPECT_FLOAT_EQ(parsed[0].relief, -0.5f);
 		EXPECT_FLOAT_EQ(parsed[0].sharp, 1.f);
+		EXPECT_FLOAT_EQ(parsed[0].cover, 0.8f);
+		// And sent to the shaders beside `sharp` (SfeDecal::more).
+		const auto g = Render::gpuDecal(parsed[0]);
+		EXPECT_FLOAT_EQ(g.more[0], 1.f);
+		EXPECT_FLOAT_EQ(g.more[1], 0.8f);
+		Json::Value plain = root;
+		plain["decals"][0].removeMember("cover");
+		EXPECT_FLOAT_EQ(decals.parse(plain)[0].cover, 0.f); // not said: the surface's relief stays
 	}
 
 	TEST(Decals, ThePictureOfAPathIsOneLayer) {

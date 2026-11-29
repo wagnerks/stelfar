@@ -9,7 +9,7 @@ layout(SFE_SET(0, 2)) uniform sampler2D gMaterial;
 
 layout(SFE_SET(0, 3), std140) uniform SSAOParams {
     float power;      // the visibility raised to it
-    float foliageFloor; // the least a leaf or a blade keeps
+    float foliageFloor; // the least a leaf or a blade keeps, and fur (kSfeFur)
     float radius;    // metres round a point searched for what covers it
     float thickness; // metres what stands in front of a point is taken to go back from its face
     float frameIndex;
@@ -46,6 +46,11 @@ vec3 viewAt(vec2 uv, out bool sky) {
 // A leaf or a blade of grass.
 float foliageAt(vec2 uv) {
     return sfeIsFoliage(textureLod(gMaterial, uv, 0.0)) ? 1.0 : 0.0;
+}
+
+// Fur's strands or the skin among them (kSfeFur).
+bool furAt(vec2 uv) {
+    return sfeIsFur(textureLod(gMaterial, uv, 0.0));
 }
 
 // The cosine (from the eye) of the direction to a sample `delta` away, drawn down to `low` (the surface's own plane)
@@ -166,6 +171,7 @@ void main() {
         visibility += lenN * 0.25 * (arcPlus + arcMinus);
     }
     visibility = clamp(visibility / float(SLICES), 0.0, 1.0);
-    // Leaves and blades are never more than a little grey: they are thin, light comes through them.
-    FragColor = max(pow(visibility, params.power), params.foliageFloor * foliageAt(uv));
+    // Leaves and blades are never more than a little grey: they are thin, light comes through them. Nor is fur: its
+    // strands shut the light out of each other as its own shade has it (kSfeFur).
+    FragColor = max(pow(visibility, params.power), params.foliageFloor * max(foliageAt(uv), furAt(uv) ? 1.0 : 0.0));
 }

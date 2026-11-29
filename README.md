@@ -18,7 +18,7 @@ chooses the engine's systems and passes, puts its own among them and brings its 
 - Physics on Jolt in two worlds (`PhysicsSystem`, and `LoosePhysicsSystem` ticked 60 times a second), audio on
   miniaudio with Steam Audio, a network on enet. The audio is heard only while the window is shown: a program run with
   its window hidden (a test, a capture, one served to tools) plays its sounds as ever, silent at the output.
-- The runtime bridge (`runtimeBridge/`), through which a running program takes commands, 13 of them the engine's own;
+- The runtime bridge (`runtimeBridge/`), through which a running program takes commands, 17 of them the engine's own;
   the ImGui debug UI and its windows; `SFE::Params`, the registry of tunable numbers.
 
 ## Build and link
@@ -140,6 +140,53 @@ is described in its header.
   material (`user`), four texture slots `USER0`-`USER3`, `dissolve`, and the draw class (`DrawClass`: `Solid`,
   `Cutout`, `Ground`). A system that changes an entity's material or mesh says so with `TasksManager`'s
   `MATERIAL_UPDATED`.
+- **Relief** (`SFE::Relief` in `assetsModule/modelModule/Material.h`, `MaterialComponent::relief` and `uvScale`): a
+  surface's heights (the `HEIGHT` slot's, binding 17 of the material set, in its red or the channel it names: a ground's
+  albedo with its height in alpha is that picture in `HEIGHT` too, read from `a`) drawn `depth` metres deep about `mid`. Parallax occlusion in the G-buffer surface (`sfe_relief.glsl`: the eye's
+  ray marched through the heights in up to `steps` steps, the frame taken from the pixel's derivatives of the model's
+  own metres, so any mesh's coordinates do), its own shadow towards the sun at `shade` into the velocity target's
+  self-shade lane, and with `depthOffset` the depth written where the ray met the heights (`g_buffer_relief.fs`,
+  `g_buffer_relief_solid.fs`). With `displace` the mesh itself is cut by tessellation to triangles of `edgePixels` on
+  screen and moved by the heights (`g_buffer_relief.tesc`, `.tese`, between `g_buffer.vs` and the surface; its own group,
+  `DrawGroup::tessellated`), so its outline is the relief's; past `far` metres the parallax carries it alone. It casts
+  the shadow of its relief: the sun's cascades cut and move it alike, by the camera's view (`cascadeShadowMap_relief.*`,
+  the caster group's `reliefTexture`); the point lights draw it as it is. Only under the default vertex shader, not the
+  ground. `invert` reads the heights the other way up (a depth map). A model gives it in its node's glTF extras
+  (`reliefDepth`, `reliefMid`, `reliefSteps`, `reliefShade`, `reliefParallax`, `reliefDepthOffset`, `reliefDisplace`,
+  `reliefEdgePixels`, `reliefFar`, `reliefInvert`, `reliefMap` the height map beside it, `uvScale`).
+  A model's normal map is read as OpenGL's (green up the picture, against the image's +v), as glTF has it.
+  The `materialPreview` bridge command and the debug UI's Material preview window put a ball in front of the camera to
+  look a material over on: its maps by file, each with the channels it is read from (`{"file", "channels"}`, the
+  window's narrow field beside the file), every number of its relief and its tiling (`debugModule/MaterialPreview.h`).
+  An application's own shader may include `sfe_relief.glsl` for the same parallax, shadow and tessellation's cut
+  (`sfeReliefEdgeLevel`, `sfeReliefMeshLod`). The tessellation's domain is OpenGL's on both backends (lower left), so a
+  shader's `ccw` keeps its patch's winding.
+- **Packed maps** (`SFE::MapChannels` in `Material.h`, `MaterialData::channels`): which of its texture's channels a slot
+  reads, so one picture packed with several maps fills several slots as it is, no copy made -- a ground's normal's x and
+  y, roughness and occlusion in one. One channel for a map of one value (roughness, metalness, specular, occlusion,
+  height, fur's length), two for a normal map's x and y, its z made again as the unit vector's out of the surface; none,
+  the slot's own way (a normal map's rgb, roughness green, metalness blue, the rest red, as glTF packs them). The
+  material table carries them (`SfeMaterial::channels`, `MaterialRules::gBufferChannels`) and the G-buffer reads each map
+  so (`sfeChannel`, `sfeNormalTexel` in `sfe_material_table.glsl`; an application's surface hook reading a slot itself
+  reads it so too). A model gives them in its node's glTF extras as letters of rgba: `normalChannels`,
+  `roughnessChannels`, `metallicChannels`, `specularChannels`, `occlusionChannels`, `reliefChannels`, `furChannels`.
+- **Fur** (`SFE::Fur` in `assetsModule/modelModule/Material.h`, `MaterialComponent::fur`): strands over a surface,
+  `length` metres at most, drawn as `shells` shells after it (`GeometryPass`: its group's `DrawGroup::furShells`, the
+  same instances again, each pushed its shell): `g_buffer_fur.vs` (`g_buffer.vs`'s own code, `sfe_gbuffer_vertex.glsl`,
+  with `SFE_GBUFFER_FUR`) raises a shell along the normal and lets it hang down by `droop`, fewer shells further off
+  and none past `far` metres; `g_buffer_fur.fs` cuts `density` strands a unit of the first texture coordinates out of
+  it, each `thickness` of its cell at its root tapering to its tip, never thinner than a pixel, coloured as the
+  albedo under its root and darker down to it by `rootShade`. The `FUR` slot (binding 18, white by default) is how
+  long the fur is there, a share of `length` in its red: black where none grows (eyes, nose, hooves). Only under the
+  default vertex shader, not the ground. A model gives it in its node's glTF extras (`furLength`, `furShells`,
+  `furDensity`, `furThickness`, `furDroop`, `furRootShade`, `furFar`, `furMap` the length map beside it); the
+  Material preview's ball takes it too.
+- **Skin** (`MaterialComponent::skin`, 0..1): how much of a material is skin. The G-buffer scatters the light under it
+  (`sfe_gbuffer_surface.glsl`), each texel as much as it is warm (`sfeSkinSss`: red over green and blue; the eyes, the
+  teeth and the brows drawn on the same texture do not), times `skin`, in the normal's length that the lighting and the
+  SSS pass read. Nothing else scatters so, whatever its colour: it used to be guessed from the albedo, which took earth,
+  mud, bark and wood for skin, orange and waxy. A model gives it in its node's glTF extras (`skin`); an application sets
+  it on the materials it knows are skin. A `SUBSURFACE` map still gives its own amount, texel by texel.
 - **Heightfield** (`componentsModule/HeightfieldComponent.h`): heights of any producer, which the physics collides with;
   its mesh `AssetsModule::heightfieldModel` and its height `heightfieldHeight` (`assetsModule/modelModule/Terrain.h`).
   Its `shifts` move samples in the drawn mesh alone, x, y and z, and its `diagonals` say how each cell is split:

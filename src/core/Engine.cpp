@@ -20,6 +20,7 @@
 #include "Params.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "logsModule/logger.h"
+#include "debugModule/MaterialPreview.h"
 #include "runtimeBridge/RuntimeBridge.h"
 #include "core/ECSHandler.h"
 #include "componentsModule/CameraComponent.h"
@@ -256,6 +257,7 @@ namespace SFE {
 				return recorder.start(options);
 			});
 		bridge->addCommand("decal", Render::Decals::commandHelp(), [](const Json::Value& args) { return Render::Decals::instance().command(args); });
+		bridge->addCommand("materialPreview", Debug::MaterialPreview::commandHelp(), [](const Json::Value& args) { return Debug::MaterialPreview::command(args); });
 		bridge->addCommand("screenshot", "The last frame as a PNG: {\"path\": ...}, under the content root unless absolute.",
 			[](const Json::Value& args) {
 				const auto path = args.isObject() ? args.get("path", "screenshot.png").asString() : std::string("screenshot.png");

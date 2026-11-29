@@ -24,6 +24,7 @@
 #include "containersModule/Vector.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
+#include "core/Params.h"
 #include "multithreading/ThreadPool.h"
 #include "debugModule/Benchmark.h"
 #include "ecss/Registry.h"
@@ -449,7 +450,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 
 		const auto pipeline = getGBufferPipeline(group.vertexShader,
 			!laid ? group.fragmentShader : turn == Turn::Prepass ? kMaskedDepthFS : kMaskedEarlyFS, fillMode,
-			group.oneSided || group.drawClass == ComponentsModule::DrawClass::Ground);
+			group.oneSided || group.drawClass == ComponentsModule::DrawClass::Ground, group.tessellated);
 		if (pipeline.id != bound.id) {
 			bound = pipeline;
 			rhi->cmdBindPipeline(cmd, pipeline);
@@ -461,7 +462,49 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		// The application's frame data, after the pass's own sets (UserFrameSet::bind).
 		UserFrameSet::instance().bind(cmd, pipeline);
 		scene.draw(cmd, view, group, secondPhase);
+
+		// Its fur's shells over it, the innermost first, each its instances again raised to its height (g_buffer_fur.vs),
+		// its strands cut out of it (g_buffer_fur.fs). The pre-pass's turn only lays depth.
+		static bool& furDrawn = SFE::Params::value("Fur", "drawn", true, { .help = "Whether furred materials' shells "
+			"(SFE::Fur) are drawn over them: off, the surfaces alone, as to compare or to spare the GPU." });
+		if (group.furShells > 0 && turn != Turn::Prepass && furDrawn) {
+			if (const auto fur = furPipeline(fillMode)) {
+				bound = fur;
+				rhi->cmdBindPipeline(cmd, fur);
+				rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
+				rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
+				rhi->cmdBindDescriptorSets(cmd, fur, 0, sets, 2);
+				UserFrameSet::instance().bind(cmd, fur);
+				for (uint32_t shell = 1; shell <= group.furShells; ++shell) {
+					const struct { uint32_t shell; uint32_t shells; uint32_t pad[2]; } push{ shell, group.furShells, {} };
+					rhi->cmdPushConstants(cmd, fur, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
+					scene.draw(cmd, view, group, secondPhase);
+				}
+			}
+		}
 	}
+}
+
+SFE::Render::PipelineHandle GeometryPass::furPipeline(const Render::PolygonFillMode fillMode) {
+	const size_t index = fillMode == PolygonFillMode::Line ? 1 : 0;
+	if (!mFurTried[index]) {
+		mFurTried[index] = true;
+		auto* rhi = Engine::instance()->rhi();
+		auto desc = mGBufferPipelineDesc;
+		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, ComponentsModule::DefaultGBufferFurVS);
+		desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, ComponentsModule::DefaultGBufferFurFS);
+		if (!desc.shaders.vertex || !desc.shaders.fragment) {
+			LogsModule::Logger::LOG_WARNING("GBuffer fur shaders missing: %s / %s", ComponentsModule::DefaultGBufferFurVS,
+				ComponentsModule::DefaultGBufferFurFS);
+			return {};
+		}
+		desc.fillMode = fillMode;
+		desc.cullMode = CullMode::Back;
+		desc.pushConstantSize = 16u;
+		desc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
+		mFurPipelines[index] = rhi->createGraphicsPipeline(desc);
+	}
+	return mFurPipelines[index];
 }
 
 SFE::Render::PipelineHandle GeometryPass::groundPatchPipeline(const Render::PolygonFillMode fillMode, const std::string& fragmentShader) {
@@ -484,10 +527,11 @@ SFE::Render::PipelineHandle GeometryPass::groundPatchPipeline(const Render::Poly
 }
 
 SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& vertexShader, const std::string& fragmentShader,
-	const Render::PolygonFillMode fillMode, const bool cullBack) {
+	const Render::PolygonFillMode fillMode, const bool cullBack, const bool tessellated) {
 	const std::string vs = vertexShader.empty() ? ComponentsModule::DefaultGBufferVS : vertexShader;
 	const std::string fs = fragmentShader.empty() ? ComponentsModule::DefaultGBufferFS : fragmentShader;
-	const auto key = vs + "|" + fs + (fillMode == PolygonFillMode::Line ? "|line" : "|fill") + (cullBack ? "|back" : "");
+	const auto key = vs + "|" + fs + (fillMode == PolygonFillMode::Line ? "|line" : "|fill") + (cullBack ? "|back" : "")
+		+ (tessellated ? "|tess" : "");
 	if (const auto it = mGBufferPipelines.find(key); it != mGBufferPipelines.end()) {
 		return it->second;
 	}
@@ -506,6 +550,21 @@ SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& 
 	desc.shaders.vertex = vert;
 	desc.shaders.fragment = frag;
 	desc.fillMode = fillMode;
+	// A displaced relief: each triangle a patch, cut by its size on screen and moved by its heights. Without the
+	// device's tessellation (or its shaders), drawn as it is, its parallax alone.
+	if (tessellated) {
+		const auto control = rhi->loadShader(ShaderStage::TessControl, ComponentsModule::DefaultGBufferReliefTCS);
+		const auto evaluation = rhi->loadShader(ShaderStage::TessEval, ComponentsModule::DefaultGBufferReliefTES);
+		if (control && evaluation) {
+			desc.shaders.tessControl = control;
+			desc.shaders.tessEval = evaluation;
+			desc.patchControlPoints = 3;
+		}
+		else {
+			LogsModule::Logger::LOG_WARNING("GBuffer tessellation missing: %s / %s", ComponentsModule::DefaultGBufferReliefTCS,
+				ComponentsModule::DefaultGBufferReliefTES);
+		}
+	}
 	// The ground is a height field seen from above: wherever one of its back faces is in view, a front face of it is
 	// nearer. Left out, they are not rasterised, nor shaded for nothing where they come first.
 	// So is a mesh whose back side is never seen (Mesh::oneSided), and then where a coarser level's thin walls cross,

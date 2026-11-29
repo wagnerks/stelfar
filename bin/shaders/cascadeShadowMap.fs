@@ -27,7 +27,8 @@ void main() {
     // the two sets differed, a leaf card whose second set is a point on its occlusion strip cast a shadow by whatever of
     // its sheet lay at that one point: most of a tree's leaves none.)
     if (cutoff > 0.0) {
-        vec4 t = textureLod(texture_diffuse1, TexCoords, 0.0);
+        // The first set tiled as the surface tiles it (SfeMaterial::uvScale).
+        vec4 t = textureLod(texture_diffuse1, TexCoords * material.uvScale, 0.0);
         float a = material.shadowCutoff < 0.0 ? max(t.r, t.g) : t.a;
         uint uvBits = uint(material.uvSel + 0.5);
         if ((uvBits & 1u) == 0u && (uvBits & 6u) != 0u) {

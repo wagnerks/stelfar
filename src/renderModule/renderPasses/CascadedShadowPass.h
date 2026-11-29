@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "assetsModule/modelModule/Mesh.h"
@@ -63,6 +64,12 @@ namespace SFE::Render::RenderPasses {
 		PipelineHandle pipelineOpaque;
 		PipelineHandle pipelineCutout;
 		PipelineHandle pipelineCutoutSolid; // a cut-out caster drawn solid in the far cascades
+		// The three again for a displaced relief (GpuScene::DrawGroup::tessellated): cut and moved by its heights as the
+		// surface is (cascadeShadowMap_relief.*), so it casts the shadow of its relief. Empty where the device has no
+		// tessellation: drawn as any caster.
+		PipelineHandle pipelineOpaqueRelief;
+		PipelineHandle pipelineCutoutRelief;
+		PipelineHandle pipelineCutoutSolidRelief;
 		RenderPassHandle renderPass;
 		RenderPassHandle loadRenderPass; // the second occlusion phase draws over the first one's depth
 
@@ -86,6 +93,10 @@ namespace SFE::Render::RenderPasses {
 		float mDrawBudget = 0.f;
 		Render::DescriptorSetLayoutHandle mBufferLayout;
 		Render::DescriptorSetLayoutHandle mTextureLayout;
+		// Set 1 of the relief's pipelines: the mask at 4 and the heights at 6, a set each pair, made once.
+		Render::DescriptorSetLayoutHandle mReliefTextureLayout;
+		std::unordered_map<uint64_t, DescriptorSetHandle> mReliefSets;
+		DescriptorSetHandle reliefSet(TextureHandle mask, TextureHandle heights);
 		std::vector<Cascade> mCascades;
 		SingleTextureSets mMaskSets;
 		bool mProxyRegistered = false;

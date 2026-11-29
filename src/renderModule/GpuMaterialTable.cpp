@@ -1,6 +1,7 @@
 #include "GpuMaterialTable.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
@@ -22,8 +23,15 @@ namespace SFE::Render {
 			m.mapMask += src.sway == ComponentsModule::Sway::Tree ? 32.f : src.sway == ComponentsModule::Sway::Plant ? 64.f : 0.f;
 			// Bit 128 the ground, whose mesh is put out of sight where it is drawn dense (sfeGroundUnderPatch).
 			m.mapMask += src.ground ? 128.f : 0.f;
+			// Bit 256 a cut-out bounding a body (MaterialComponent::thick): its back faces lit as its inside, no sun through.
+			m.mapMask += src.thick ? 256.f : 0.f;
+			// Bit 512 crossed cards that fade turned edge-on to the eye (MaterialComponent::edgeFade).
+			m.mapMask += src.edgeFade ? 512.f : 0.f;
+			// Bit 1024 its own light a fill of its shade, dimmed with the sky's (MaterialComponent::fillLight).
+			m.mapMask += src.fillLight ? 1024.f : 0.f;
 			m.alphaCutoff = src.alphaDither ? 1.78f : cutoff;
 			m.uvSel = MaterialRules::gBufferUvSel(src.materials);
+			m.channels = MaterialRules::gBufferChannels(src.materials);
 			m.specFactor = src.specFactor;
 			m.clearcoat = src.clearcoat;
 			m.clearcoatRough = src.clearcoatRough;
@@ -49,6 +57,33 @@ namespace SFE::Render {
 				for (size_t i = 0; i < 4; ++i) {
 					m.user[4 * lane + i] = src.user[lane][i];
 				}
+			}
+			// Its relief, all of it 0 while it has no depth: the shaders look at the depth first.
+			const auto& relief = src.relief;
+			if (relief.depth > 0.f) {
+				m.relief[0] = relief.depth;
+				m.relief[1] = relief.mid;
+				m.relief[2] = (std::max)(1.f, relief.steps);
+				m.relief[3] = std::clamp(relief.shade, 0.f, 1.f);
+				m.relief2[1] = (relief.parallax ? 1.f : 0.f) + (relief.depthOffset ? 2.f : 0.f) + (src.tessellated() ? 4.f : 0.f)
+					+ (relief.invert ? 8.f : 0.f);
+				m.relief2[2] = (std::max)(1.f, relief.edgePixels);
+				m.relief2[3] = (std::max)(0.f, relief.far);
+			}
+			m.uvScale[0] = src.uvScale.x;
+			m.uvScale[1] = src.uvScale.y;
+			// How much of it is skin: the G-buffer's scatter under it, and none for anything not said to be skin.
+			m.skin = std::clamp(src.skin, 0.f, 1.f);
+			// Its fur, all of it 0 where it is not drawn: the shaders look at the length first.
+			if (src.furred()) {
+				const auto& fur = src.fur;
+				m.fur[0] = fur.length;
+				m.fur[1] = std::clamp(std::floor(fur.shells), 1.f, 64.f);
+				m.fur[2] = (std::max)(1.f, fur.density);
+				m.fur[3] = std::clamp(fur.thickness, 0.05f, 1.f);
+				m.fur2[0] = fur.droop;
+				m.fur2[1] = std::clamp(fur.rootShade, 0.f, 1.f);
+				m.fur2[2] = (std::max)(0.f, fur.far);
 			}
 			return m;
 		}

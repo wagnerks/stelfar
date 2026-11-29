@@ -13,8 +13,8 @@
 using namespace SFE::Render::RenderPasses;
 
 // 8 a pixel is 128 a block, against the 12 the scene's cascades ask for at each pixel alone; the blur's tolerance is
-// the AO's (ssao_blur.fs); no contact shadow; the least radius the cascades' filter had.
-SunShadowPass::Settings SunShadowPass::settings{ 8.f, 0.01f, 0.f, 0.05f, 1.5f };
+// the AO's (ssao_blur.fs); no contact shadow; the least radius the cascades' filter had; leaves shadowed or not.
+SunShadowPass::Settings SunShadowPass::settings{ 8.f, 0.01f, 0.f, 0.05f, 1.5f, 0.f };
 
 namespace SFE::Render::RenderPasses {
 namespace {
@@ -33,6 +33,10 @@ namespace {
 		Params::bind("Shadows", "least texels", SunShadowPass::settings.leastTexels, { .help = "The least radius of the "
 			"cascades' filter, texels: smaller is sharper, until the map's texels show as stairs along a shadow's edge.",
 			.min = 0.5f, .max = 6.f });
+		Params::bind("Shadows", "foliage through", SunShadowPass::settings.foliageThrough, { .help = "Metres of foliage "
+			"over which the sun dies in it: a leaf takes exp(-d / this) of the sun, d the metres the shadow map keeps of "
+			"what stands before it towards the sun, so a clump of crossed cards is lit as a body, not cut by its own cards' "
+			"shadows (sfe_sun_shadow.glsl); 0, a leaf is shadowed or not as anything else is.", .min = 0.f, .max = 2.f });
 		return true;
 	}();
 
@@ -175,7 +179,7 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	const auto matrices = Utils::allocMatrices(csm->lightSpaceMatrices, CsmFrame::kMaxCascades);
 	const auto params = rhi->allocTransient(PassParams{ .tolerance = (std::max)(settings.tolerance, 1e-4f),
 		.contactLength = (std::max)(settings.contactLength, 0.f), .contactThickness = (std::max)(settings.contactThickness, 1e-3f),
-		.leastTexels = (std::max)(settings.leastTexels, 0.25f) });
+		.leastTexels = (std::max)(settings.leastTexels, 0.25f), .foliageThrough = (std::max)(settings.foliageThrough, 0.f) });
 	if (slot.shadows.id != shadows.buffer.id) {
 		slot.shadows = shadows.buffer;
 		writes.push_back({ .set = slot.maskSet, .binding = 5, .buffers{ { shadows.buffer, 0, sizeof(block) } } });

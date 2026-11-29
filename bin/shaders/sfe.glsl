@@ -41,9 +41,10 @@ float sfeHash12(vec2 p) {
 // light (`across`, metres) draws under `leafLight`. The same cell for every leaf along a ray, so the share holds however
 // many leaves deep the crown is (each leaf holed by itself let leafLight to the power of the leaves through); fixed in
 // the world, so it does not crawl as the view moves the cascades. Bits 32 and 64 of the map mask: a tree's or a plant's
-// sway.
+// sway; none in bit 256's, a body of needles (MaterialComponent::thick), which lets no sun through.
 bool sfeLeafHole(float mapMask, vec2 across, float leafLight) {
-    return (uint(mapMask + 0.5) & 96u) != 0u && sfeHash12(floor(across / 0.02)) < leafLight;
+    const uint mask = uint(mapMask + 0.5);
+    return (mask & 96u) != 0u && (mask & 256u) == 0u && sfeHash12(floor(across / 0.02)) < leafLight;
 }
 
 // 0..1 for a vertex of a model standing at `origin`, passed on flat so each triangle takes its first (or, on OpenGL,
@@ -126,6 +127,32 @@ vec4 sfeGBufferMaterial(float metallic, float specFactor, float clearcoat, float
     return clamp(vec4(metallic, specFactor, clearcoat, clearcoatRough), 0.0, 1.0);
 }
 const float kSfeTranslucentFoliage = 0.7;
+// A body of needles (a cut-out of bit 256, MaterialComponent::thick) lets the sun through as its tufts and rim do, a
+// little less than a leaf. Not foliage to sfeIsFoliage. (At 0.45, a third of a leaf's, a spruce's boughs against the sun
+// stood as flat dark green as in the shade.)
+const float kSfeTranslucentBody = 0.66;
+// What a body of needles writes where it is `thick` (0..1) of its thickness (its thickness texture, in the subsurface's
+// place, ModelLoader): as much as kSfeTranslucentBody where it is not thick at all, none -- 0.04, what every surface that
+// lets nothing through writes -- where it is as thick as it gets (a twig drawn among its needles: lit from behind, a dark
+// line through a glowing bough).
+float sfeBodyThrough(float thick) {
+    return mix(kSfeTranslucentBody, 0.04, clamp(thick, 0.0, 1.0));
+}
+// The light a leaf lets through is its colour once more over and yellower than the light it gives back: lit from behind,
+// a green leaf glows a clear yellow-green. Its colour kSfeThroughSaturate times as far from its grey, tinted
+// kSfeThroughTint, as bright as the leaf.
+const float kSfeThroughSaturate = 1.6;
+const vec3 kSfeThroughTint = vec3(1.35, 1.0, 0.45);
+// How much of the sun it lets through: lit square from behind, and more where the eye looks at the sun through it.
+// (0.55 and 1.1: a leaf against the sun glowed no brighter than one lit from the front.)
+const float kSfeThroughBehind = 0.9;
+const float kSfeThroughIntoSun = 1.6;
+vec3 sfeThroughColour(vec3 albedo) {
+    const vec3 lum = vec3(0.2126, 0.7152, 0.0722);
+    const float grey = dot(albedo, lum);
+    const vec3 c = max(vec3(grey) + (albedo - vec3(grey)) * kSfeThroughSaturate, vec3(0.0)) * kSfeThroughTint;
+    return c * (grey / max(dot(c, lum), 1e-5));
+}
 // A leaf or a blade of grass, by the G-buffer's material: no coat, and the translucent foliage's mark.
 bool sfeIsFoliage(vec4 material) {
     return material.z < 0.5 / 255.0 && abs(material.w - kSfeTranslucentFoliage) < 1.5 / 255.0;
@@ -138,6 +165,15 @@ const float kSfeGlint = 1.0 / 255.0;
 const float kSfeGround = 3.0 / 255.0;
 bool sfeIsGround(float clearcoat) {
     return abs(clearcoat - kSfeGround) < 0.5 / 255.0;
+}
+// And this, fur (SFE::Fur): its strands and the skin among them, shaded as they are. Thin as a leaf: its strands one in
+// front of another neither shut the sky's light out of each other in the ambient occlusion (ssao.fs: no darker than a
+// leaf, foliageFloor) nor cast the contact shadow (sun_shadow.fs). Its own shade down among its strands is its own
+// (sfe_gbuffer_surface.glsl, SFE_GBUFFER_FUR): a fur's shells, each a pixel deeper than the last, stood to the ambient
+// occlusion as a deep, close-packed grille, and a wolf's coat went dark brown.
+const float kSfeFur = 5.0 / 255.0;
+bool sfeIsFur(vec4 material) {
+    return abs(material.z - kSfeFur) < 0.5 / 255.0;
 }
 
 // The scene's depth buffer is reversed, in 32 bits of float: 1 on the near plane, 0 on the far one, the nearer the larger.
@@ -249,6 +285,9 @@ float sfeScatters(vec3 gNormalSample, float metallic) {
         : clamp((1.0 - length(gNormalSample)) * 2.0, 0.0, 1.0) * (1.0 - metallic);
 }
 
+// How much a texel of skin (a material whose SfeMaterial::skin says it is) scatters the light under it, 0 to 1, by its
+// linear albedo: as much as it is warm, red over green and blue, where blood shows through; none where it is dark or
+// grey, the eyes, the teeth, the brows drawn on the same texture. Only ever for skin: a brown surface is as warm.
 float sfeSkinSss(vec3 albedo, float metallic) {
     float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
     float warm = clamp((albedo.r - albedo.g) * 3.5, 0.0, 1.0);
@@ -281,7 +320,9 @@ vec4 sfeGBufferVelocity(vec4 clipNow, vec4 clipBefore, float occlusion, float se
 }
 
 // The emissive target: rgb the light a surface gives off itself, its material's `emissive` times its emissive texture
-// (sRGB, as the albedo's), added once the surface is lit (deferred_shading.fs); a unused. None for a material without.
+// (sRGB, as the albedo's), added once the surface is lit (deferred_shading.fs); a 1 where that light is a fill of the
+// surface's shade, there only and dimmed with the sky's (its material's bit 1024, set by the surface), 0 where it glows.
+// None for a material without.
 vec4 sfeGBufferEmissive(vec3 emissive, sampler2D map, vec2 uv) {
     if (max(emissive.r, max(emissive.g, emissive.b)) <= 0.0) {
         return vec4(0.0);
@@ -306,4 +347,6 @@ vec4 sfeGBufferEmissive(vec3 emissive, sampler2D map, vec2 uv) {
     mat4 invView; \
     vec4 patchDeepest; /* x TerrainPatch::deepest: metres the application lowers the ground drawn dense at most */ \
     vec4 patchGrid;    /* TerrainPatch::grid: xy the mesh's first vertex's world x and z, z their spacing, w its base height */ \
-    vec4 patchSquare;  /* TerrainPatch::square: xy its least x and z, z its side, w its spacing; a zero side, none */
+    vec4 patchSquare;  /* TerrainPatch::square: xy its least x and z, z its side, w its spacing; a zero side, none */ \
+    vec4 screen;       /* the picture: width, height in pixels, 1 / width, 1 / height */ \
+    vec4 sun;          /* xyz the way towards the sun, w 1; w 0 with no sun */

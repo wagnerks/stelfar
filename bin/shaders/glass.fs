@@ -112,7 +112,7 @@ void main() {
     // opacity drives colored absorption inside the volume, not surface alpha.
     float density = clamp(material.opacity, 0.02, 1.0);
     float path = spherePathFactor(N, V);
-    vec3 albedo = pow(max(texture(albedoMaps[uint(material.albedoSlot)], TexCoords).rgb, vec3(0.0)), vec3(2.2));
+    vec3 albedo = pow(max(texture(albedoMaps[uint(material.albedoSlot)], TexCoords * material.uvScale).rgb, vec3(0.0)), vec3(2.2));
     vec3 tint = max(material.tint * max(albedo, vec3(0.02)), vec3(0.02));
     vec3 absorb = (vec3(1.0) - tint) * density * 5.0 + vec3(0.015);
 

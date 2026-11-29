@@ -36,13 +36,27 @@ layout(SFE_SET(1, 6)) uniform sampler2D texture_subsurface;
 layout(SFE_SET(1, 11)) uniform sampler2D texture_occlusion;
 layout(SFE_SET(1, 12)) uniform sampler2D texture_emissive;
 
+// The camera, for which way a card faces it (bit 512 below).
+layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
+    SFE_SHARED_MATRICES
+} matrices;
+
 #define pc sfeMaterials[vMaterial]
 
+// The first set tiled by the material's uvScale, as the surface's (sfe_gbuffer_surface.glsl); the second as it is.
 vec2 uvOf(uint bit) {
-    return ((uint(pc.uvSel + 0.5) & bit) != 0u) ? TexCoords1 : TexCoords;
+    return ((uint(pc.uvSel + 0.5) & bit) != 0u) ? TexCoords1 : TexCoords * pc.uvScale;
 }
 
+// Crossed cards that fade turned edge-on (bit 512, MaterialComponent::edgeFade): a card is gone where it faces the eye
+// less than kSfeEdgeGone (the cosine between its face and the way to the eye), whole from kSfeEdgeWhole, dithered between.
+// Of three cards square to each other one always faces the eye at 0.577 or more.
+const float kSfeEdgeGone = 0.12;
+const float kSfeEdgeWhole = 0.4;
+
 void main() {
+    // The card's own face, before anything is discarded: derivatives are the quad's.
+    const vec3 faceAxis = cross(dFdx(FragPos), dFdy(FragPos));
     if (sfeNearFaded(gl_FragCoord)) {
         discard;
     }
@@ -62,7 +76,8 @@ void main() {
     float diffLod = textureQueryLod(texture_diffuse1, uvDiff).y;
     float mask = texture(texture_diffuse1, uvDiff).a;
     if ((maps & 8u) != 0u && mask > 0.99) {
-        mask = max(texture(texture_specular1, uvSpec).r, texture(texture_roughness, uvRough).g);
+        mask = max(sfeChannel(pc.channels, texture(texture_specular1, uvSpec), kSfeSpecularChannel),
+                   sfeChannel(pc.channels, texture(texture_roughness, uvRough), kSfeRoughnessChannel));
     }
     uint uvBits = uint(pc.uvSel + 0.5);
     if ((uvBits & 1u) == 0u && (uvBits & 6u) != 0u) {
@@ -79,6 +94,14 @@ void main() {
     } else if (mask < cutoff * (1.0 - cutoutFade)) {
         discard;
     }
+    if ((maps & 512u) != 0u) {
+        const vec3 eye = -transpose(mat3(matrices.view)) * matrices.view[3].xyz;
+        const float facing = abs(dot(normalize(faceAxis), normalize(eye - FragPos)));
+        const float stays = smoothstep(kSfeEdgeGone, kSfeEdgeWhole, facing);
+        if (stays < 1.0 && stays <= sfeCutoutDither(texture_diffuse1, uvDiff, diffLod)) {
+            discard;
+        }
+    }
     vec4 diff = texture(texture_diffuse1, uvDiff);
     diff.rgb = sfeMaskedAlbedo(texture_diffuse1, uvDiff, diff);
 
@@ -86,6 +109,11 @@ void main() {
     gNormal.a = (1.0 - gl_FragCoord.z) / gl_FragCoord.w;
 
     vec3 geomN = normalize(TBN[2]);
+    // A cut-out bounding a body (bit 256, MaterialComponent::thick) seen from behind is that body's inside: its normal
+    // turned round, so a bough's underside lies in its own shade where a thin leaf's is lit as its top.
+    if ((maps & 256u) != 0u && !gl_FrontFacing) {
+        geomN = -geomN;
+    }
     float sss = 0.0;
     gNormal.xyz = geomN;
 #endif
@@ -104,23 +132,29 @@ void main() {
 
     float roughness = pc.matRoughness;
     if ((maps & 1u) != 0u) {
-        roughness = texture(texture_roughness, uvRough).g;
+        roughness = sfeChannel(pc.channels, texture(texture_roughness, uvRough), kSfeRoughnessChannel);
     } else if ((maps & 4u) != 0u) {
-        roughness = 1.0 - texture(texture_specular1, uvSpec).r;
+        roughness = 1.0 - sfeChannel(pc.channels, texture(texture_specular1, uvSpec), kSfeSpecularChannel);
     }
     roughness = max(roughness, 0.78);
     float metallic = 0.0;
 
     float specF = pc.specFactor;
     if ((maps & 1u) != 0u && (maps & 4u) != 0u) {
-        specF *= texture(texture_specular1, uvSpec).r;
+        specF *= sfeChannel(pc.channels, texture(texture_specular1, uvSpec), kSfeSpecularChannel);
     }
     specF = min(specF, 0.18);
 
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(geomN, roughness, 1.0), 0.04, 1.0);
-    gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(pc.clearcoat, 0.0, 1.0), pc.clearcoat < 0.01 ? kSfeTranslucentFoliage : clamp(pc.clearcoatRough, 0.04, 1.0));
-    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - texture(texture_occlusion, uvAo).r);
-    gEmissive = sfeGBufferEmissive(vec3(pc.emissiveR, pc.emissiveG, pc.emissiveB), texture_emissive, uvOf(128u));
+    // Leaves let the sun through, a body of needles (bit 256) a little less, and none where it is thick (sfeBodyThrough).
+    const float through = (maps & 256u) == 0u ? kSfeTranslucentFoliage : sfeBodyThrough(texture(texture_subsurface, uvSss).g);
+    gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(pc.clearcoat, 0.0, 1.0), pc.clearcoat < 0.01 ? through : clamp(pc.clearcoatRough, 0.04, 1.0));
+    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, texture(texture_occlusion, uvAo), kSfeOcclusionChannel));
+    // A body's inside (bit 256 seen from behind) lies in its own shade: none of the light its outside gives off.
+    const bool inside = (maps & 256u) != 0u && !gl_FrontFacing;
+    gEmissive = sfeGBufferEmissive(inside ? vec3(0.0) : vec3(pc.emissiveR, pc.emissiveG, pc.emissiveB), texture_emissive, uvOf(128u));
+    // Bit 1024: that light is a fill of its shade, dimmed with the sky's (MaterialComponent::fillLight).
+    gEmissive.a = (maps & 1024u) != 0u ? 1.0 : 0.0;
 #endif
 }
 

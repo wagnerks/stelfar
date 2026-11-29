@@ -1,5 +1,6 @@
 #include "ImGuiPass.h"
 #include "debugModule/DebugPanels.h"
+#include "debugModule/MaterialPreview.h"
 
 #include "backends/imgui_impl_glfw.h"
 #include "core/Clocks.h"
@@ -115,8 +116,15 @@ namespace SFE::Render::RenderPasses {
 				Params::panel();
 			}
 			ImGui::End();
+			// A ball to look a material over on, its maps, relief and tiling set here (Debug::MaterialPreview); folded at first.
+			ImGui::SetNextWindowSize(ImVec2(380.f, 420.f), ImGuiCond_FirstUseEver);
+			ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
+			if (ImGui::Begin("Material preview")) {
+				Debug::MaterialPreview::panel();
+			}
+			ImGui::End();
 			// Whatever windows the application added (DebugPanels), in the order added: the engine has none of its own past
-			// the graphics settings and the numbers.
+			// the graphics settings, the numbers and the material preview.
 			for (const auto& panel : DebugPanels::list()) {
 				ImGui::SetNextWindowSize(ImVec2(panel.size.x, panel.size.y), ImGuiCond_FirstUseEver);
 				if (ImGui::Begin(panel.title.c_str())) {

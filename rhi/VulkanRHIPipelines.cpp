@@ -1115,6 +1115,13 @@ void main() {
 		VkPipelineTessellationStateCreateInfo tessellation{};
 		tessellation.sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO;
 		tessellation.patchControlPoints = (std::max)(1u, desc.patchControlPoints);
+		// The domain's origin at the lower left, as OpenGL has it: a shader's `ccw` then makes triangles wound as their
+		// patch is on both backends. At Vulkan's own upper left they came out wound the other way, and what culls by the
+		// winding (a shadow caster's front faces) culled the wrong side of a tessellated mesh.
+		VkPipelineTessellationDomainOriginStateCreateInfo domainOrigin{};
+		domainOrigin.sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO;
+		domainOrigin.domainOrigin = VK_TESSELLATION_DOMAIN_ORIGIN_LOWER_LEFT;
+		tessellation.pNext = &domainOrigin;
 
 		VkPipelineViewportStateCreateInfo viewportState{};
 		viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
