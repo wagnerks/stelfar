@@ -56,7 +56,7 @@ layout(SFE_SET(1, 15), std140) uniform PushConstants {
     float rimStrength;
     float taaFrame;  // -1 without TAA
     float cloudCoverage;
-    float padFree;
+    float fillSky; // the sky's light overhead a fill of a shade is given for (MaterialComponent::fillLight), 0 as given
     float ssaoSun; // the share of the AO the sun's light takes
     float shelterCount;
     float shelterSoft; // ShelterComponent::kSoft, metres
@@ -568,13 +568,18 @@ void main() {
     }
 
     // What glows (a lamp's glass) gives off its own light over what falls on it, in no shadow. A fill of a surface's shade
-    // (alpha 1, MaterialComponent::fillLight) is a painter's light in the shade rather than a glow: there only, giving way
-    // where the sun reaches, and dimmed as the sky's light is, under a roof and under what stands over it. So a drawn
-    // crown's shade is as cool as a painter makes it without bluing its sunlit tops (one fill over both made them pale
-    // and kept the shade olive under a wood's crowns), and under a wood's crowns it does not glow.
+    // (alpha 1, MaterialComponent::fillLight) is a painter's light in the shade rather than a glow: the sky's light lifted
+    // there, so it goes as the sky's light goes. There only, giving way where the sun reaches; dimmed under a roof, under
+    // what stands over it and in a crease (the AO); and as bright as the sky overhead is now against the sky it is given
+    // for (pc.fillSky). So a drawn crown's shade is as cool as a painter makes it without bluing its sunlit tops (one fill
+    // over both made them pale and kept the shade olive under a wood's crowns), and neither under a wood's crowns nor at
+    // dusk or night does it glow: given whatever the sky, a crown's shade stayed pale green at midnight, the brightest
+    // thing in a dark wood.
     const vec4 ownLight = texture(gEmissive, TexCoords);
     const float inShade = clamp((1.0 - sunVisible) / max(pc.shadowIntensity, 1e-3), 0.0, 1.0);
-    lighting += ownLight.rgb * mix(1.0, skyIn * skyLeft * inShade, ownLight.a);
+    const float skyNow = dot(texture(irradianceMap, vec3(0.0, 1.0, 0.0)).rgb * pc.iblStrength, vec3(0.2126, 0.7152, 0.0722));
+    const float skyShare = pc.fillSky > 0.0 ? skyNow / pc.fillSky : 1.0;
+    lighting += ownLight.rgb * mix(1.0, skyIn * skyLeft * inShade * ao * skyShare, ownLight.a);
 
     const float outlines = texture(gOutlines, TexCoords).b;
     vec3 fogColor = pc.ambientColor * 0.15 + vec3(0.08, 0.10, 0.14);

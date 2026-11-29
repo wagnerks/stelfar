@@ -78,8 +78,9 @@ namespace SFE::Render::RenderPasses {
 			float taaFrame = -1.f;
 			// The scene sky's cloud coverage, for the shadows the clouds cast on the ground.
 			float cloudCoverage = 0.f;
-			// Free: the layout kept.
-			float padFree = 0.f;
+			// The sky's light overhead a fill of a surface's shade is given for (MaterialComponent::fillLight): the fill
+			// goes as the sky's light now against it (deferred_shading.fs). 0: as given, whatever the sky.
+			float fillSky = 0.f;
 			// GraphicsSettings::ssaoSun.
 			float ssaoSun = 0.f;
 			float shelterCount = 0.f;

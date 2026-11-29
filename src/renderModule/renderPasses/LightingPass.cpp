@@ -352,6 +352,13 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	drawData.shadowAmbient = renderDataHandle.graphics.shadowAmbient;
 	drawData.padLook0 = renderDataHandle.graphics.sssWrap;
 	drawData.padLook1 = renderDataHandle.graphics.sssStrength;
+	// A fill of a surface's shade is the sky's light lifted there (MaterialComponent::fillLight): as bright as the sky
+	// overhead is now against the sky it is given for, as the rest of the shade goes, so at night it is near none.
+	static float& fillSky = Params::value("Light", "fill's sky", 0.f, { .help = "The sky's light overhead (the luminance of "
+		"the irradiance straight up, times Light / sky) under which a fill of a surface's shade (a drawn crown's: "
+		"MaterialComponent::fillLight) is as bright as its material gives it: under a dimmer sky it is dimmer by as much, at "
+		"night near none. 0: as given, whatever the sky.", .min = 0.f, .max = 4.f });
+	drawData.fillSky = fillSky;
 	drawData.debugTerm = static_cast<float>(Render::debugView());
 	drawData.sheenStrength = renderDataHandle.graphics.sheen ? renderDataHandle.graphics.sheenStrength : 0.f;
 	drawData.rimStrength = renderDataHandle.graphics.rimStrength;
