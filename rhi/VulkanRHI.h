@@ -82,6 +82,7 @@ namespace SFE::Render
 		// What each binding was last written with, as RHI handle ids (which carry a generation) plus buffer
 		// offset and range: a write repeating it is skipped, so a set bound by the frame in flight is not copied.
 		std::vector<std::pair<uint32_t, std::vector<uint64_t>>> written;
+		uint64_t writtenMask = 0; // the bindings below 64 in `written`, a bit each: the draw check's (BoundSets::readable)
 		DescriptorSetLayoutHandle layoutHandle{};
 		uint32_t generation = 0;
 		bool live = false;
@@ -130,6 +131,9 @@ namespace SFE::Render
 		uint32_t setCount = 0;
 		std::vector<uint32_t> compat; // LayoutCompat ids, one a set
 		std::vector<SpirvResource> used; // its stages' used resources, one per (set, binding)
+		// The same a bit a binding at each set index (BoundSets::usedMasks); usedMasked when that is all of them.
+		std::array<uint64_t, BoundSets::kMaxSets> usedMask{};
+		bool usedMasked = false;
 		std::array<uint32_t, BoundSets::kMaxSets> complete{}; // per set index the set id last found complete (kNone)
 		// Said once each, until the pipeline is made again: a bind past its sets, and a draw that cannot read what it uses.
 		bool warnedSets = false;

@@ -66,6 +66,25 @@ namespace SFE::Render {
 		// known[S] is taken as written (the caller's memory of a set it found complete). Empty when it can read them all.
 		std::vector<std::string> missing(const std::vector<uint32_t>& compat, const std::vector<SpirvResource>& used,
 			const std::array<uint32_t, kMaxSets>& known, const std::function<bool(uint32_t set, uint32_t binding)>& written) const;
+		// What `used` reads at each set index, a bit a binding (a set at kMaxSets or past it left out, as missing() leaves
+		// it out). False when one it reads is at binding 64 or past: only missing() checks that one.
+		static bool usedMasks(const std::vector<SpirvResource>& used, std::array<uint64_t, kMaxSets>& masks);
+		// missing() found nothing, told by masks with nothing made on the way, cheap enough for every draw: each set index
+		// `used` (usedMasks) reads, within the layout's, has a set bound compatibly whose written bindings (`writtenOf(set
+		// id)`, a bit each) hold every one it reads.
+		template <class WrittenOf>
+		bool readable(const std::vector<uint32_t>& compat, const std::array<uint64_t, kMaxSets>& used, WrittenOf&& writtenOf) const {
+			for (uint32_t set = 0; set < kMaxSets && set < compat.size(); ++set) {
+				if (used[set] == 0) {
+					continue;
+				}
+				const auto& bound = mBound[set];
+				if (bound.set == kNone || bound.compat != compat[set] || (used[set] & ~static_cast<uint64_t>(writtenOf(bound.set))) != 0) {
+					return false;
+				}
+			}
+			return true;
+		}
 		uint32_t setAt(uint32_t index) const; // kNone for none
 	private:
 		struct Bound { uint32_t set = kNone; uint32_t compat = kNone; };

@@ -477,8 +477,10 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 	static bool& wordless = SFE::Params::value("Geometry", "wordless", true, { .help = "Whether the entities no words reach "
 		"(EntityUser: none of their own, and the engine's vertex shader) are drawn by their G-buffer shaders' variant without "
 		"them (SFE_NO_WORDS, GpuScene::fragmentVariant): off, every one by the variant that reads words, as to compare." });
+	const auto& groups = scene.groups(GpuScene::List::GBuffer);
 	for (const auto turn : { Turn::Solid, Turn::Prepass, Turn::Cutout, Turn::Ground })
-	for (const auto& group : scene.groups(GpuScene::List::GBuffer)) {
+	for (size_t index = 0; index < groups.size(); ++index) {
+		const auto& group = groups[index];
 		const bool laid = prepass && group.cutout && group.vertexShader == ComponentsModule::DefaultGBufferVS
 			&& group.fragmentShader == ComponentsModule::DefaultGBufferMaskedFS;
 		const auto its = group.drawClass == ComponentsModule::DrawClass::Ground ? Turn::Ground
@@ -504,7 +506,8 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		patched = patched || drawPatch;
 		// A material whose shader is drawn in rounds (roundsOf), once a round: the patch's rounds all before the mesh's,
 		// which is put out of sight under it.
-		const uint32_t rounds = laid ? 1u : roundsOf(group.fragmentShader);
+		const auto& resolved = resolve(index, group, fillMode, wordless, laid);
+		const uint32_t rounds = resolved.rounds;
 		const auto& patch = terrainPatch();
 		for (uint32_t step = 0; drawPatch && patch.square.z > 0.f && step < rounds; ++step) {
 			// Its vertex shaders hand on no words (g_buffer_ground.vs, .tese).
@@ -517,10 +520,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 			}
 		}
 		for (uint32_t step = 0; step < rounds; ++step) {
-			const auto pipeline = getGBufferPipeline(GpuScene::vertexVariant(group.vertexShader, group.skinned),
-				!laid ? roundShader(GpuScene::fragmentVariant(group.fragmentShader, group.worded || !wordless), step, rounds)
-					: turn == Turn::Prepass ? kMaskedDepthFS : kMaskedEarlyFS, fillMode,
-				group.oneSided || group.drawClass == ComponentsModule::DrawClass::Ground, group.tessellated);
+			const auto pipeline = resolved.pipelines[laid ? (turn == Turn::Prepass ? 0 : 1) : step];
 			if (pipeline.id != bound.id) {
 				bound = pipeline;
 				rhi->cmdBindPipeline(cmd, pipeline);
@@ -605,6 +605,40 @@ SFE::Render::PipelineHandle GeometryPass::groundPatchPipeline(const Render::Poly
 		pipeline = rhi->createGraphicsPipeline(desc);
 	}
 	return pipeline;
+}
+
+const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const GpuScene::DrawGroup& group,
+	const Render::PolygonFillMode fillMode, const bool wordless, const bool laid) {
+	if (mResolved.size() <= index) {
+		mResolved.resize(index + 1);
+	}
+	auto& resolved = mResolved[index];
+	const bool cullBack = group.oneSided || group.drawClass == ComponentsModule::DrawClass::Ground;
+	const uint32_t switches = (fillMode == PolygonFillMode::Line ? 1u : 0u) | (wordless ? 2u : 0u) | (laid ? 4u : 0u)
+		| (group.skinned ? 8u : 0u) | (group.worded ? 16u : 0u) | (cullBack ? 32u : 0u) | (group.tessellated ? 64u : 0u);
+	const uint32_t reloads = SFE::ShaderModule::shaderReloads();
+	if (resolved.switches == switches && resolved.reloads == reloads && resolved.vertexShader == group.vertexShader
+		&& resolved.fragmentShader == group.fragmentShader) {
+		return resolved;
+	}
+	resolved.vertexShader = group.vertexShader;
+	resolved.fragmentShader = group.fragmentShader;
+	resolved.switches = switches;
+	resolved.reloads = reloads;
+	resolved.pipelines.clear();
+	const auto vertex = GpuScene::vertexVariant(group.vertexShader, group.skinned);
+	if (laid) {
+		resolved.rounds = 1;
+		resolved.pipelines.push_back(getGBufferPipeline(vertex, kMaskedDepthFS, fillMode, cullBack, group.tessellated));
+		resolved.pipelines.push_back(getGBufferPipeline(vertex, kMaskedEarlyFS, fillMode, cullBack, group.tessellated));
+		return resolved;
+	}
+	resolved.rounds = roundsOf(group.fragmentShader);
+	const auto fragment = GpuScene::fragmentVariant(group.fragmentShader, group.worded || !wordless);
+	for (uint32_t step = 0; step < resolved.rounds; ++step) {
+		resolved.pipelines.push_back(getGBufferPipeline(vertex, roundShader(fragment, step, resolved.rounds), fillMode, cullBack, group.tessellated));
+	}
+	return resolved;
 }
 
 SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& vertexShader, const std::string& fragmentShader,

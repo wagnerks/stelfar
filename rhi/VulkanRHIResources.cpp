@@ -1591,6 +1591,9 @@ namespace SFE::Render {
 			}
 			else {
 				setObj->written.emplace_back(write.binding, std::move(contents));
+				if (write.binding < 64) {
+					setObj->writtenMask |= uint64_t{ 1 } << write.binding;
+				}
 			}
 		}
 

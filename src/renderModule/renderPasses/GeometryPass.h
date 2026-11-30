@@ -69,6 +69,20 @@ namespace SFE::Render::RenderPasses {
 		// (DefaultGBufferReliefTCS and TES between the two).
 		Render::PipelineHandle getGBufferPipeline(const std::string& vertexShader, const std::string& fragmentShader,
 			Render::PolygonFillMode fillMode = Render::PolygonFillMode::Fill, bool cullBack = false, bool tessellated = false);
+		// A G-buffer group's pipelines, by its place in the scene's list (GpuScene keeps a group where it was first put):
+		// its shaders' variant names put together and looked up once, not at every draw of every frame. Resolved again when
+		// what they come of changes: the group at that place, the fill mode, the wordless switch, whether it is laid by the
+		// foliage pre-pass, the shaders reloaded (roundsOf).
+		struct Resolved {
+			std::string vertexShader; // the group's own, as it was resolved
+			std::string fragmentShader;
+			uint32_t switches = UINT32_MAX;
+			uint32_t reloads = UINT32_MAX;
+			uint32_t rounds = 1;
+			// One a round; a group the pre-pass lays, its depth's and then its surface's (the early test's).
+			std::vector<Render::PipelineHandle> pipelines;
+		};
+		const Resolved& resolve(size_t index, const GpuScene::DrawGroup& group, Render::PolygonFillMode fillMode, bool wordless, bool laid);
 		// The ground drawn dense near the camera (TerrainPatch): g_buffer_ground.vs with the first Ground group's fragment
 		// shader, no vertex input. None if its shaders are missing.
 		Render::PipelineHandle groundPatchPipeline(Render::PolygonFillMode fillMode, const std::string& fragmentShader);
@@ -100,6 +114,7 @@ namespace SFE::Render::RenderPasses {
 
 		GraphicsPipelineDesc mGBufferPipelineDesc;
 		std::unordered_map<std::string, PipelineHandle> mGBufferPipelines;
+		std::vector<Resolved> mResolved; // by the group's place in GpuScene::List::GBuffer
 		std::unordered_map<std::string, PipelineHandle> mGroundPatchPipelines; // by fragment shader and fill mode
 		PipelineHandle mFurPipelines[4]{}; // by fill mode, fill and line, without the skin and with it (GpuScene::vertexVariant)
 		bool mFurTried[4]{};

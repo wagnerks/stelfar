@@ -380,6 +380,52 @@ void main() { color = texture(map, vec2(0.5)); }
 		EXPECT_TRUE(bound.missing(layouts.a, used, known, has).empty());
 	}
 
+	// The masks answer as missing() does, bound set by bound set: readable exactly when missing() names nothing. A binding
+	// at 64 or past is not masked, and an unused one, or one in a set past the layout's, is not asked for.
+	TEST(BoundSets, MasksAnswerAsMissing) {
+		Layouts layouts;
+		const std::vector<SpirvResource> used{ resource(0, 5, SpirvResourceKind::UniformBuffer), resource(1, 1, SpirvResourceKind::Texture),
+			resource(1, 63, SpirvResourceKind::Texture), resource(3, 40, SpirvResourceKind::Texture), resource(1, 9, SpirvResourceKind::Texture, 1, false),
+			resource(6, 2, SpirvResourceKind::Texture) };
+		std::array<uint64_t, BoundSets::kMaxSets> masks{};
+		ASSERT_TRUE(BoundSets::usedMasks(used, masks));
+		EXPECT_EQ(masks[0], uint64_t{ 1 } << 5);
+		EXPECT_EQ(masks[1], (uint64_t{ 1 } << 1) | (uint64_t{ 1 } << 63));
+		EXPECT_EQ(masks[3], uint64_t{ 1 } << 40);
+		std::array<uint64_t, BoundSets::kMaxSets> wide{};
+		EXPECT_FALSE(BoundSets::usedMasks({ resource(0, 64, SpirvResourceKind::Texture) }, wide));
+
+		// Each set's written bindings, by its id, as a set of pairs and as masks.
+		std::set<std::pair<uint32_t, uint32_t>> written{ { 100, 5 }, { 101, 1 }, { 101, 63 }, { 103, 40 } };
+		const auto has = [&](const uint32_t set, const uint32_t binding) { return written.contains({ set, binding }); };
+		const auto maskOf = [&](const uint32_t set) {
+			uint64_t mask = 0;
+			for (const auto& [id, binding] : written) {
+				mask |= id == set && binding < 64 ? uint64_t{ 1 } << binding : 0;
+			}
+			return mask;
+		};
+		const auto agree = [&](const BoundSets& bound, const std::vector<uint32_t>& compat, const bool expected) {
+			EXPECT_EQ(bound.missing(compat, used, kNoneKnown, has).empty(), expected);
+			EXPECT_EQ(bound.readable(compat, masks, maskOf), expected);
+		};
+		const uint32_t own[] = { 100, 101 };
+		const uint32_t user[] = { 103 };
+		BoundSets bound;
+		agree(bound, layouts.p, false); // nothing bound
+		bound.bind(layouts.p, 0, own, 2);
+		agree(bound, layouts.p, false); // set 3 unbound
+		bound.bind(layouts.p, 3, user, 1);
+		agree(bound, layouts.p, true);
+		agree(bound, layouts.a, true); // set 3 past A's layout: the layout check's
+		written.erase({ 101, 63 });
+		agree(bound, layouts.p, false); // set 1 binding 63 never written
+		written.insert({ 101, 63 });
+		const uint32_t theirs[] = { 300, 301 };
+		bound.bind(layouts.q, 0, theirs, 2);
+		agree(bound, layouts.p, false); // the lower sets another layout's
+	}
+
 	// Every shader the engine has for Vulkan (#version 450; what is older is left from the OpenGL renderer) compiles as the
 	// Vulkan backend compiles it, its includes in: one that does not, its pipeline is never made, and its pass draws
 	// nothing (the liquid drops' g-buffer, a name left behind when its depth went to gl_FragDepth).

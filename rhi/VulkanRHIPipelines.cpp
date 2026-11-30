@@ -731,6 +731,14 @@ void main() {
 			return;
 		}
 		const auto& bound = list.bound[compute ? 1 : 0];
+		// By masks first, nothing made on the way: a scene's draws each bind a material's set of their own, and missing()
+		// below, sorting and searching for each, cost the main thread as much as recording the draws themselves.
+		if (gp->usedMasked && bound.readable(gp->compat, gp->usedMask, [this](const uint32_t setId) {
+			const auto* set = getLive(m_descriptorSets, setId);
+			return set ? set->writtenMask : uint64_t{ 0 };
+		})) {
+			return;
+		}
 		const auto lines = bound.missing(gp->compat, gp->used, gp->complete, [this](const uint32_t setId, const uint32_t binding) {
 			// A detached copy keeps what was written (detachBoundSet), so the handle's list is the set's.
 			const auto* set = getLive(m_descriptorSets, setId);
@@ -1318,6 +1326,7 @@ void main() {
 		out.setCount = static_cast<uint32_t>(setLayouts.size());
 		out.compat = std::move(compat);
 		out.used = std::move(used);
+		out.usedMasked = BoundSets::usedMasks(out.used, out.usedMask);
 		out.complete.fill(BoundSets::kNone);
 		out.live = true;
 		pipelineInfo.flags |= VulkanVkUtil::pipelineStatisticsFlags();
@@ -1396,6 +1405,7 @@ void main() {
 		out.setCount = static_cast<uint32_t>(setLayouts.size());
 		out.compat = std::move(compat);
 		out.used = std::move(used);
+		out.usedMasked = BoundSets::usedMasks(out.used, out.usedMask);
 		out.complete.fill(BoundSets::kNone);
 		out.live = true;
 		pipelineInfo.flags |= VulkanVkUtil::pipelineStatisticsFlags();
@@ -1476,6 +1486,8 @@ void main() {
 			pipeline.setCount = rebuilt.setCount;
 			pipeline.compat = std::move(rebuilt.compat);
 			pipeline.used = std::move(rebuilt.used);
+			pipeline.usedMask = rebuilt.usedMask;
+			pipeline.usedMasked = rebuilt.usedMasked;
 			pipeline.complete.fill(BoundSets::kNone);
 			pipeline.warnedSets = false;
 			pipeline.warnedDraw = false;

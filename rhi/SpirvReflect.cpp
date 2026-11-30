@@ -432,6 +432,22 @@ namespace SFE::Render {
 		return lines;
 	}
 
+	bool BoundSets::usedMasks(const std::vector<SpirvResource>& used, std::array<uint64_t, kMaxSets>& masks) {
+		masks.fill(0);
+		bool all = true;
+		for (const auto& resource : used) {
+			if (!resource.used || resource.set >= kMaxSets) {
+				continue;
+			}
+			if (resource.binding >= 64) {
+				all = false;
+				continue;
+			}
+			masks[resource.set] |= uint64_t{ 1 } << resource.binding;
+		}
+		return all;
+	}
+
 	uint32_t BoundSets::setAt(const uint32_t index) const {
 		return index < kMaxSets ? mBound[index].set : kNone;
 	}
