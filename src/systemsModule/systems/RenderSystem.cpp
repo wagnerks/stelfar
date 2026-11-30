@@ -511,6 +511,11 @@ namespace SFE::SystemsModule {
 			}
 			{
 				SFE_PROFILE_ZONE("Render scene");
+				// An entity whose words came or went is drawn by the other variant of its shaders now
+				// (GpuScene::fragmentVariant).
+				for (const auto entity : Render::EntityUser::instance().takeKindChanges()) {
+					mScene.markEntity(entity);
+				}
 				mScene.update(mMaterials);
 			}
 			SFE_PROFILE_ZONE("Render added");

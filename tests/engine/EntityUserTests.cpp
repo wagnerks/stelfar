@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -50,6 +51,26 @@ namespace SFE::EngineTests {
 		Bare entity;
 		store.set(entity.id, wordsOf(0, 11));
 		EXPECT_EQ(store.get(entity.id), EntityUser::Words{});
+	}
+
+	// Words coming to an entity and going from it are told once each, for the scene to draw it by the other variant of its
+	// shaders (GpuScene::fragmentVariant); words that change but stay, and a clear of another kind, are not.
+	TEST(EntityUserWords, ComingAndGoingAreTold) {
+		auto& store = EntityUser::instance();
+		Bare entity;
+		store.takeKindChanges();
+		const auto told = [&] {
+			const auto ids = store.takeKindChanges();
+			return std::count(ids.begin(), ids.end(), entity.id);
+		};
+		store.set(entity.id, wordsOf(5, 11));
+		EXPECT_EQ(told(), 1);
+		store.set(entity.id, wordsOf(5, 12));
+		store.set(entity.id, wordsOf(6, 12));
+		store.clear(entity.id, 7);
+		EXPECT_EQ(told(), 0);
+		store.clear(entity.id);
+		EXPECT_EQ(told(), 1);
 	}
 
 	// A writer clears its own words only; a clear of no kind clears whatever is there.

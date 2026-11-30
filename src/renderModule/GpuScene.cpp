@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 
@@ -12,6 +13,7 @@
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
+#include "renderModule/EntityUser.h"
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/MaterialRules.h"
 #include "renderModule/TerrainPatch.h"
@@ -511,6 +513,9 @@ namespace SFE::Render {
 		const auto matComp = registry.pinComponent<const MaterialComponent>(entity);
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		const uint32_t boneOffset = renderSystem ? renderSystem->boneRange(entity).offset : 0;
+		// Its words (EntityUser), for the G-buffer's shaders: the scene reads it again when they come or go
+		// (RenderSystem, EntityUser::takeKindChanges).
+		const bool hasWords = EntityUser::instance().get(entity)[EntityUser::kKind] != 0;
 		auto& refs = mEntityRefs[entity];
 
 		meshComp->forEachDrawMesh(matComp.get(), [&](const RenderMeshData& mesh, const MaterialComponent* mat) {
@@ -589,13 +594,16 @@ namespace SFE::Render {
 			group.textureKey = MaterialRules::textureKey(material.materials);
 			group.oneSided = mesh.oneSided;
 			group.skinned = mesh.skinned;
+			// A vertex shader of the material's own may hand on words of its own making (an application's instanced
+			// pieces); the engine's hands on the entity's.
+			group.worded = hasWords || group.vertexShader != ComponentsModule::DefaultGBufferVS;
 			group.tessellated = material.tessellated();
 			// Furred: its shells drawn after it, as many for the whole group (GeometryPass).
 			group.furShells = material.furred() ? static_cast<uint32_t>(std::clamp(material.fur.shells, 1.f, 64.f)) : 0u;
 			const auto key = group.vertexShader + '|' + group.fragmentShader + '|' + std::to_string(group.textureKey)
 				+ (group.oneSided ? "|one" : "|two") + (group.drawClass == ComponentsModule::DrawClass::Ground ? "|ground" : "")
 				+ (group.tessellated ? "|tess" : "") + (group.furShells ? "|fur" + std::to_string(group.furShells) : "")
-				+ (group.skinned ? "|skin" : "");
+				+ (group.skinned ? "|skin" : "") + (group.worded ? "|words" : "");
 			const auto index = groupFor(List::GBuffer, key, std::move(group));
 			// Once under every level of the chain. The levels are consecutive mesh ids, they share the draw
 			// group, and the culling keeps the one whose level matches the size on screen, so this costs a
@@ -638,12 +646,19 @@ namespace SFE::Render {
 		mEntityRefs.erase(it);
 	}
 
-	std::string GpuScene::vertexVariant(const std::string& shader, const bool skinned) {
-		if (skinned) {
-			return shader;
-		}
+	namespace {
 		// A variant of a variant (ShaderBase::loadShaderCode): one more define after the ones it names.
-		return shader + (shader.find('?') == std::string::npos ? "?SFE_RIGID" : "&SFE_RIGID");
+		std::string withDefine(const std::string& shader, const std::string_view define) {
+			return shader + (shader.find('?') == std::string::npos ? '?' : '&') + std::string(define);
+		}
+	}
+
+	std::string GpuScene::vertexVariant(const std::string& shader, const bool skinned) {
+		return skinned ? shader : withDefine(shader, "SFE_RIGID");
+	}
+
+	std::string GpuScene::fragmentVariant(const std::string& shader, const bool worded) {
+		return worded || shader.empty() ? shader : withDefine(shader, "SFE_NO_WORDS");
 	}
 
 	uint32_t GpuScene::groupFor(const List list, const std::string& key, DrawGroup&& prototype) {

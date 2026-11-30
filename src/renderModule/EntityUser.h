@@ -27,6 +27,10 @@ namespace SFE::Render {
 		// The entity's words to 0 if it holds `kind`; whatever it holds with 0.
 		void clear(ecss::EntityId entity, uint32_t kind = 0);
 		Words get(ecss::EntityId entity) const; // all 0 for none
+		// The entities whose words came or went (their kind from 0 or to it) since the last call: drawn by the other
+		// variant of their G-buffer shaders from then on (GpuScene::fragmentVariant), RenderSystem reads them into the
+		// scene again before its update.
+		std::vector<ecss::EntityId> takeKindChanges();
 
 		// RenderSystem: create in its constructor (a device-local buffer, CpuAccess::None, of max(4096, a power of two past
 		// the largest id written) entities x 32 bytes, holding the words written so far); upload after the passes'
@@ -51,6 +55,7 @@ namespace SFE::Render {
 		mutable std::mutex mMutex;
 		std::vector<Words> mWords;    // by entity id
 		std::vector<uint32_t> mDirty; // ids written since the last upload
+		std::vector<ecss::EntityId> mKindChanged; // since the last takeKindChanges
 		RenderHardwareInterface* mRhi = nullptr;
 		BufferHandle mBuffer{};
 		size_t mCapacity = 0;

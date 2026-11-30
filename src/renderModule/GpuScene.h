@@ -43,6 +43,10 @@ namespace SFE::Render {
 			// Its meshes hang from bones (RenderMeshData::skinned): drawn by the vertex shaders' skinning variant, the
 			// rest by the one without it (vertexVariant). Glass and outlines always: one group whatever their meshes.
 			bool skinned = false;
+			// Words reach its fragment shader (sfe_words.glsl): its entities hold some (EntityUser), or its vertex shader
+			// is the material's own, which may make its own; the rest drawn by the variant that reads none
+			// (fragmentVariant). Any group but the G-buffer's as it is.
+			bool worded = true;
 			// Shadow
 			TextureHandle maskTexture; // empty: no mask, bind the default
 			TextureHandle reliefTexture; // a tessellated caster's heights, the map its relief's channel names; empty: grey
@@ -169,6 +173,9 @@ namespace SFE::Render {
 		// The variant of a vertex shader that draws a group's meshes: as it is for meshes hanging from bones, SFE_RIGID
 		// for the rest (sfe_skin.glsl), which leaves the skin's code out, and with it the registers it holds.
 		static std::string vertexVariant(const std::string& shader, bool skinned);
+		// The variant of a fragment shader that draws a group's entities: as it is where words reach it
+		// (DrawGroup::worded), SFE_NO_WORDS for the rest (sfe_words.glsl), which leaves out what reads them.
+		static std::string fragmentVariant(const std::string& shader, bool worded);
 
 		const std::vector<DrawGroup>& groups(List list) const { return mLists[static_cast<size_t>(list)].groups; }
 		// The instances the list holds now. Its groups outlast their last instance until the list is built again.

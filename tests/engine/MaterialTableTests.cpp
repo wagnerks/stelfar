@@ -21,6 +21,7 @@
 #include "propertiesModule/ModelBinding.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "renderModule/GpuMaterial.h"
+#include "renderModule/EntityUser.h"
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/GpuScene.h"
 #include "renderModule/MaterialRules.h"
@@ -1115,6 +1116,68 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(GpuScene::vertexVariant("shaders/g_buffer.vs", true), "shaders/g_buffer.vs");
 		EXPECT_EQ(GpuScene::vertexVariant("shaders/g_buffer.vs", false), "shaders/g_buffer.vs?SFE_RIGID");
 		EXPECT_EQ(GpuScene::vertexVariant("shaders/x.vs?SFE_ROUND=1", false), "shaders/x.vs?SFE_ROUND=1&SFE_RIGID");
+		EXPECT_TRUE(scene.validate());
+	}
+
+	// An entity's words reach its G-buffer shader only where it holds some (EntityUser) or its vertex shader is the
+	// material's own, which may make its own; every other entity is drawn by the variant that reads none. Two entities
+	// alike but for words are drawn in two groups, one whose words go joins the other's, and one whose material names a
+	// vertex shader of its own is drawn as one with words.
+	TEST(EngineTest, EntitiesWithoutWordsDrawByTheVariantWithoutThem) {
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		ASSERT_NE(renderSystem, nullptr);
+		const auto& scene = renderSystem->scene();
+		auto& words = Render::EntityUser::instance();
+
+		constexpr uint32_t kMesh = (1u << 21) + 41;
+		MaterialComponent material;
+		const auto plain = spawn(kMesh, material);
+		const auto worded = spawn(kMesh, material);
+		Render::EntityUser::Words its{};
+		its[0] = 7;
+		its[Render::EntityUser::kKind] = 9;
+		words.set(worded, its);
+		ecss::EntityId own = ecss::INVALID_ID;
+		const Finally takeOut([plain, worded, &own] {
+			ECSHandler::destroyEntity(plain);
+			ECSHandler::destroyEntity(worded);
+			if (own != ecss::INVALID_ID) {
+				ECSHandler::destroyEntity(own);
+			}
+			step();
+		});
+		ASSERT_EQ(stepUntil(kMesh, 2), 2u) << "the two were not drawn in two groups";
+		bool wordedGroup = false;
+		bool plainGroup = false;
+		for (const auto& group : scene.groups(GpuScene::List::GBuffer)) {
+			if (group.batchCount != 0 && group.vertexShader == ComponentsModule::DefaultGBufferVS
+				&& group.fragmentShader == ComponentsModule::DefaultGBufferSolidFS) {
+				(group.worded ? wordedGroup : plainGroup) = true;
+			}
+		}
+		EXPECT_TRUE(wordedGroup) << "no group that reads words";
+		EXPECT_TRUE(plainGroup) << "no group without them";
+
+		words.clear(worded);
+		for (int frame = 0; frame < 300 && scene.batchesOfMesh(GpuScene::List::GBuffer, kMesh) != 1; ++frame) {
+			step();
+		}
+		EXPECT_EQ(scene.batchesOfMesh(GpuScene::List::GBuffer, kMesh), 1u) << "its words gone, it was not drawn with the other";
+
+		material.vertexShader = "shaders/own.vs";
+		own = spawn(kMesh, material);
+		ASSERT_EQ(stepUntil(kMesh, 2), 2u) << "the one with a vertex shader of its own never reached the scene";
+		for (const auto& group : scene.groups(GpuScene::List::GBuffer)) {
+			if (group.batchCount != 0 && group.vertexShader == "shaders/own.vs") {
+				EXPECT_TRUE(group.worded) << "a material's own vertex shader drawn as if it handed on no words";
+			}
+		}
+
+		// The variant's name: the shader as it is with words, SFE_NO_WORDS put after whatever variant it names without.
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", true), "shaders/x.fs");
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", false), "shaders/x.fs?SFE_NO_WORDS");
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs?SFE_ROUND=1", false), "shaders/x.fs?SFE_ROUND=1&SFE_NO_WORDS");
+		EXPECT_EQ(GpuScene::fragmentVariant("", false), "");
 		EXPECT_TRUE(scene.validate());
 	}
 

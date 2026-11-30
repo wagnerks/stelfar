@@ -66,6 +66,9 @@ namespace SFE::Render {
 			LogsModule::Logger::LOG_ERROR("EntityUser: entity %u's words of kind %u replaced by kind %u's: the later writer wins", entity,
 				held[kKind], words[kKind]);
 		}
+		if (held[kKind] == 0) {
+			mKindChanged.push_back(entity);
+		}
 		held = words;
 		mDirty.push_back(entity);
 	}
@@ -81,11 +84,17 @@ namespace SFE::Render {
 		}
 		held = {};
 		mDirty.push_back(entity);
+		mKindChanged.push_back(entity);
 	}
 
 	EntityUser::Words EntityUser::get(const ecss::EntityId entity) const {
 		std::lock_guard lock(mMutex);
 		return entity < mWords.size() ? mWords[entity] : Words{};
+	}
+
+	std::vector<ecss::EntityId> EntityUser::takeKindChanges() {
+		std::lock_guard lock(mMutex);
+		return std::exchange(mKindChanged, {});
 	}
 
 	void EntityUser::create(RenderHardwareInterface& rhi) {
@@ -134,6 +143,7 @@ namespace SFE::Render {
 		mCapacity = 0;
 		mWords.clear();
 		mDirty.clear();
+		mKindChanged.clear();
 	}
 
 	BufferHandle EntityUser::buffer() const {

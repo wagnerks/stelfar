@@ -140,6 +140,13 @@ is described in its header.
   hook or reads it.
 - **Entity words** (`renderModule/EntityUser.h`): eight 32-bit words an entity keeps for the application's shaders
   (`sfe_words.glsl`: `vWords`, `vWordsMore`); word 7 is the writer's kind.
+  An entity none reach (no words of its own, and the engine's G-buffer vertex shader, which hands on no others; a
+  material's own vertex shader may make its own) is drawn in groups of its own (`DrawGroup::worded`) by its fragment
+  shader's `SFE_NO_WORDS` variant (`GpuScene::fragmentVariant`), in which they are constant 0s, so the compiler leaves
+  out whatever reads them: an application's code for the kinds it writes otherwise holds its registers for every
+  surface, the game's solid surface 96 of them for 80 and 305 KB of code for 28 (the G-buffer 0.3 ms the cheaper in a
+  forest). The scene reads an entity again when its words come or go (`EntityUser::takeKindChanges`); Params
+  `Geometry` / `wordless` off draws every one by the variant that reads them, to compare.
 - **Decals** (`renderModule/Decals.h`): pictures laid on a surface and worked into its colour, normal and roughness where
   the surface works those out (`sfe_decals.glsl`). A model's are in the file beside it, `<model>.decals.json`, in its rest
   position, so they ride on the parts they lie on; the world's, for a ground shader to read with `sfeDecals(kSfeWorldDecals, ...)`,

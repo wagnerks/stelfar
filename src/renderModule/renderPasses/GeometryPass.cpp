@@ -85,16 +85,22 @@ namespace {
 		return rounds;
 	}
 
-	constexpr std::string_view kRoundVariant = "?SFE_ROUND=";
+	constexpr std::string_view kRoundVariant = "SFE_ROUND=";
 
+	// After whatever variant the name gives already (GpuScene::fragmentVariant's).
 	std::string roundShader(const std::string& fragmentShader, const uint32_t round, const uint32_t rounds) {
-		return rounds > 1 ? fragmentShader + std::string(kRoundVariant) + std::to_string(round) : fragmentShader;
+		if (rounds <= 1) {
+			return fragmentShader;
+		}
+		return fragmentShader + (fragmentShader.find('?') == std::string::npos ? '?' : '&') + std::string(kRoundVariant)
+			+ std::to_string(round);
 	}
 
 	// A round after the first (roundShader's name for it): drawn without writing depth.
 	bool laterRound(const std::string& fragmentShader) {
 		const auto at = fragmentShader.rfind(kRoundVariant);
-		return at != std::string::npos && fragmentShader.compare(at + kRoundVariant.size(), std::string::npos, "0") != 0;
+		return at != std::string::npos && at > 0 && (fragmentShader[at - 1] == '?' || fragmentShader[at - 1] == '&')
+			&& std::atoi(fragmentShader.c_str() + at + kRoundVariant.size()) != 0;
 	}
 }
 
@@ -466,6 +472,9 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 	const bool prepass = renderSystem->getRenderData().graphics.foliagePrepass > 0.5f && fillMode == PolygonFillMode::Fill;
 	enum class Turn { Solid, Prepass, Cutout, Ground };
 	bool patched = false;
+	static bool& wordless = SFE::Params::value("Geometry", "wordless", true, { .help = "Whether the entities no words reach "
+		"(EntityUser: none of their own, and the engine's vertex shader) are drawn by their G-buffer shaders' variant without "
+		"them (SFE_NO_WORDS, GpuScene::fragmentVariant): off, every one by the variant that reads words, as to compare." });
 	for (const auto turn : { Turn::Solid, Turn::Prepass, Turn::Cutout, Turn::Ground })
 	for (const auto& group : scene.groups(GpuScene::List::GBuffer)) {
 		const bool laid = prepass && group.cutout && group.vertexShader == ComponentsModule::DefaultGBufferVS
@@ -496,7 +505,8 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		const uint32_t rounds = laid ? 1u : roundsOf(group.fragmentShader);
 		const auto& patch = terrainPatch();
 		for (uint32_t step = 0; drawPatch && patch.square.z > 0.f && step < rounds; ++step) {
-			if (const auto ground = groundPatchPipeline(fillMode, roundShader(group.fragmentShader, step, rounds))) {
+			// Its vertex shaders hand on no words (g_buffer_ground.vs, .tese).
+			if (const auto ground = groundPatchPipeline(fillMode, roundShader(GpuScene::fragmentVariant(group.fragmentShader, !wordless), step, rounds))) {
 				bound = ground;
 				rhi->cmdBindPipeline(cmd, ground);
 				rhi->cmdBindDescriptorSets(cmd, ground, 0, sets, 2);
@@ -506,7 +516,8 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		}
 		for (uint32_t step = 0; step < rounds; ++step) {
 			const auto pipeline = getGBufferPipeline(GpuScene::vertexVariant(group.vertexShader, group.skinned),
-				!laid ? roundShader(group.fragmentShader, step, rounds) : turn == Turn::Prepass ? kMaskedDepthFS : kMaskedEarlyFS, fillMode,
+				!laid ? roundShader(GpuScene::fragmentVariant(group.fragmentShader, group.worded || !wordless), step, rounds)
+					: turn == Turn::Prepass ? kMaskedDepthFS : kMaskedEarlyFS, fillMode,
 				group.oneSided || group.drawClass == ComponentsModule::DrawClass::Ground, group.tessellated);
 			if (pipeline.id != bound.id) {
 				bound = pipeline;
