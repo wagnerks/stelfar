@@ -5,8 +5,9 @@
 // (SkyCoverPass): the sky is looked for along rays out of the point, each blocked where the map has a top above it.
 // One text for the lighting (deferred_shading.fs) and for C++ (renderModule/SkyCoverRule.h, whose tests hold it to what
 // a sky does), so it is written in what GLSL and C++ share -- scalars, uint, f-suffixed literals, no vectors, no
-// includes -- and every function is SFE_SKY_COVER_FN. The includer defines SFE_SKY_COVER_OPEN(x, y, z): the share, 0..1,
-// of the map round (x, z) whose top is no higher than y.
+// includes -- and every function is SFE_SKY_COVER_FN. An includer that walks the rays defines SFE_SKY_COVER_OPEN(x, y, z):
+// the share, 0..1, of the map round (x, z) whose top is no higher than y; one that only weighs rays walked elsewhere
+// (the lighting) needs none.
 #ifndef SFE_SKY_COVER_FN
 #define SFE_SKY_COVER_FN
 #endif
@@ -26,34 +27,64 @@ SFE_SKY_COVER_FN float sfeSkyCoverRise(uint tap) {
     return 1.0f + 1.4f * float(tap);
 }
 
+// The rays, numbered ring by ring from the zenith's, six to a ring.
+#define SFE_SKY_COVER_RAYS 18u
+
+// Ray `ray`'s angle round the zenith: 60 degrees between a ring's rays, each ring turned a third of that from the one inside it.
+SFE_SKY_COVER_FN float sfeSkyCoverAzimuth(uint ray) {
+    uint ring = ray / 6u;
+    return (float(ray - ring * 6u) + float(ring) / 3.0f) * 1.0471976f;
+}
+
+// What ray `ray` weighs for a surface facing (nx, ny, nz): how square the surface faces it against how square a level one
+// would, so a trunk's side towards a clearing sees the clearing's sky and its side towards a wood that wood; a surface
+// facing down weighs them alike. It reads no map: what the rays find may be worked out apart from the surface that weighs them.
+SFE_SKY_COVER_FN float sfeSkyCoverRayWeight(uint ray, float nx, float ny, float nz) {
+    float t = sfeSkyCoverRingTan(ray / 6u);
+    float cosZ = 1.0f / sqrt(1.0f + t * t);
+    float sinZ = t * cosZ;
+    float azimuth = sfeSkyCoverAzimuth(ray);
+    return max(nx * sinZ * cos(azimuth) + ny * cosZ + nz * sinZ * sin(azimuth), 0.0f) / cosZ + 0.05f;
+}
+
+#ifdef SFE_SKY_COVER_OPEN
+// How open ray `ray` out of (px, py, pz) is, nothing lower than `lift` metres over the point counted: as open as the least
+// open of its taps (the map knows a crown by its top alone, and a gap in it goes right through), asking no further once
+// one has shut it.
+SFE_SKY_COVER_FN float sfeSkyCoverRay(uint ray, float px, float py, float pz, float lift) {
+    float t = sfeSkyCoverRingTan(ray / 6u);
+    float azimuth = sfeSkyCoverAzimuth(ray);
+    float dx = cos(azimuth);
+    float dz = sin(azimuth);
+    float open = 1.0f;
+    for (uint tap = 0u; tap < 8u && open > 0.0f; ++tap) {
+        float h = lift * sfeSkyCoverRise(tap);
+        open = min(open, SFE_SKY_COVER_OPEN(px + dx * h * t, py + h, pz + dz * h * t));
+    }
+    return open;
+}
+
 // The share of the sky's light that reaches a surface at (px, py, pz) facing (nx, ny, nz) past what stands over it,
-// nothing lower than `lift` metres over it counted: 1 under the open sky, 0 under a roof with no gap. A ray is as open as
-// the least open of its taps (the map knows a crown by its top alone, and a gap in it goes right through), and asks no
-// further once one has shut it. Rays weigh by how square the surface faces them against how square a level one would, so
-// a trunk's side towards a clearing sees the clearing's sky and its side towards a wood that wood; a surface facing down
-// weighs them alike.
+// nothing lower than `lift` metres over it counted: 1 under the open sky, 0 under a roof with no gap. The rays, each as
+// open as sfeSkyCoverRay finds it, weighed by sfeSkyCoverRayWeight.
 SFE_SKY_COVER_FN float sfeSkyCoverOpen(float px, float py, float pz, float nx, float ny, float nz, float lift) {
     float open = 0.0f;
     float weights = 0.0f;
-    for (uint ring = 0u; ring < 3u; ++ring) {
-        float t = sfeSkyCoverRingTan(ring);
-        float cosZ = 1.0f / sqrt(1.0f + t * t);
-        float sinZ = t * cosZ;
-        for (uint a = 0u; a < 6u; ++a) {
-            // 60 degrees between a ring's rays, each ring turned a third of that from the one inside it.
-            float azimuth = (float(a) + float(ring) / 3.0f) * 1.0471976f;
-            float dx = cos(azimuth);
-            float dz = sin(azimuth);
-            float w = max(nx * sinZ * dx + ny * cosZ + nz * sinZ * dz, 0.0f) / cosZ + 0.05f;
-            float ray = 1.0f;
-            for (uint tap = 0u; tap < 8u && ray > 0.0f; ++tap) {
-                float h = lift * sfeSkyCoverRise(tap);
-                ray = min(ray, SFE_SKY_COVER_OPEN(px + dx * h * t, py + h, pz + dz * h * t));
-            }
-            open += w * ray;
-            weights += w;
-        }
+    for (uint ray = 0u; ray < SFE_SKY_COVER_RAYS; ++ray) {
+        float w = sfeSkyCoverRayWeight(ray, nx, ny, nz);
+        open += w * sfeSkyCoverRay(ray, px, py, pz, lift);
+        weights += w;
     }
     return open / weights;
+}
+#endif
+
+// A ray's openness kept in 6 bits, five rays to a 32-bit word (four words hold the 18), and read back: off by at most
+// 1/126 a ray, and the share they make by no more.
+SFE_SKY_COVER_FN uint sfeSkyCoverQuantum(float open) {
+    return uint(min(max(open, 0.0f), 1.0f) * 63.0f + 0.5f);
+}
+SFE_SKY_COVER_FN float sfeSkyCoverFromQuantum(uint quantum) {
+    return float(quantum & 63u) * (1.0f / 63.0f);
 }
 #endif

@@ -42,9 +42,9 @@ namespace SFE::EngineTests {
 
 		// The engine's passes in draw order, as the renderer drew them before the list was its own (the old table).
 		const Names kTodays = { "AnimationCompute", "CascadedShadow", "SkyCover", "PointLight", "Geometry", "Particles",
-			"ParticleLiquid", "SceneDepth", "SSAO", "SunShadow", "Lighting", "Sky", "SSS", "ContactGI", "SSR", "Water", "Mist",
-			"Glass", "Volumetric", "Underwater", "TAA", "ParticleClearLiquid", "ParticleSprites", "DoF", "Final", "GUI", "Debug",
-			"ImGui" };
+			"ParticleLiquid", "SceneDepth", "SSAO", "SunShadow", "SkyCoverRays", "Lighting", "Sky", "SSS", "ContactGI", "SSR",
+			"Water", "Mist", "Glass", "Volumetric", "Underwater", "TAA", "ParticleClearLiquid", "ParticleSprites", "DoF", "Final",
+			"GUI", "Debug", "ImGui" };
 	}
 
 	// An entry goes right after or right before its anchor, a run in its order (its first right after, its last right

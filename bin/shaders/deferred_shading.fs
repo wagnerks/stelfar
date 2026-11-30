@@ -23,9 +23,12 @@ layout(SFE_SET(0, 21)) uniform sampler2D cloudLayer;
 // The sun's shadow over what is drawn, 0 lit and 1 in shadow (SunShadowPass, sun_shadow.fs): looked up there with its
 // disk turned a sixteenth each over a 4x4 block and averaged back over the block, so it leaves no grain.
 layout(SFE_SET(0, 10)) uniform sampler2D sunShadowMask;
-// The depth of the topmost of what casts a shadow, seen from straight above (SkyCoverPass), compared: 1 where nothing
-// stands above the depth asked.
-layout(SFE_SET(0, 22)) uniform sampler2DShadow skyCoverMap;
+// The rays of what stands over the scene out of every second pixel each way (SkyCoverRaysPass, sky_cover_rays.fs): each
+// ray's openness in 6 bits, five rays to a word, for skyCoverLeft to weigh.
+layout(SFE_SET(0, 22)) uniform usampler2D skyCoverRays;
+// And the share the pixels that walked their own rays found (SkyCoverRaysPass's own walk, sky_cover_walk.fs), -1 at the
+// rest.
+layout(SFE_SET(0, 24)) uniform sampler2D skyCoverOwn;
 
 // A ShelterComponent, as LightingPass::DrawData::Shelter has it.
 struct Shelter {
@@ -84,8 +87,7 @@ float skyOpen(vec3 at) {
     return open;
 }
 
-#define SFE_SKY_COVER_MATRIX pc.skyCoverMatrix
-#include "sfe_sky_cover_map.glsl"
+#include "sfe_sky_cover.glsl"
 
 
 struct PointLight {
@@ -228,6 +230,45 @@ float upsampledAO(vec2 uv) {
         }
     }
     return wsum > 1e-4 ? sum / wsum : nearest;
+}
+
+#include "sfe_sky_cover_rays.glsl"
+
+// The share of the sky's light that what stands over this pixel's surface leaves it, facing `normal` (sfe_sky_cover.glsl),
+// from the rays SkyCoverRaysPass walked: out of the (up to) four pixels round it that it walks from, weighed as
+// sfe_sky_cover_rays.glsl weighs them, each ray by this pixel's own facing. So how a surface faces the sky is its own
+// pixel's, and only where its rays start is off, by no more than a few tens of centimetres. A pixel none of them starts
+// near enough to walked its own, and its share is there already.
+float skyCoverLeft(vec3 normal) {
+    const ivec2 pixel = ivec2(gl_FragCoord.xy);
+    const float own = texelFetch(skyCoverOwn, pixel, 0).r;
+    if (own >= 0.0) {
+        return own;
+    }
+    ivec2 texels[4];
+    float around[4];
+    sfeSkyCoverAround(pixel, texels, around);
+    const float aroundSum = around[0] + around[1] + around[2] + around[3];
+    if (aroundSum <= 0.0) {
+        // Never where the own walk did not run; all the sky rather than nothing.
+        return 1.0;
+    }
+    uvec4 words[4];
+    for (int k = 0; k < 4; ++k) {
+        words[k] = texelFetch(skyCoverRays, texels[k], 0);
+    }
+    float open = 0.0;
+    float weights = 0.0;
+    for (uint ray = 0u; ray < SFE_SKY_COVER_RAYS; ++ray) {
+        float found = 0.0;
+        for (int k = 0; k < 4; ++k) {
+            found += around[k] * sfeSkyCoverFromQuantum(words[k][ray / 5u] >> ((ray % 5u) * 6u));
+        }
+        const float w = sfeSkyCoverRayWeight(ray, normal.x, normal.y, normal.z);
+        open += w * found;
+        weights += w;
+    }
+    return open / (weights * aroundSum);
 }
 
 // What an application changes in the light of what is drawn: the albedo a surface is lit with, and the air between
@@ -458,14 +499,13 @@ void main() {
     const float skyIn = skyOpen(FragPos + Normal * 0.25);
     ambient *= skyIn;
     // And what stands over it takes its share: a wood's crowns from its floor and its trunks, a crown's outer leaves from
-    // its inner ones (SkyCoverPass, sfe_sky_cover.glsl). Asked a little off the surface, so a leaf is not its own cover;
-    // all the sky again towards the map's edge.
+    // its inner ones (SkyCoverPass, sfe_sky_cover.glsl; its rays walked by SkyCoverRaysPass, weighed here). All the sky
+    // again towards the map's edge.
     float skyLeft = 1.0;
-    if (pc.skyCover.x > 0.0) {
-        const vec3 from = FragPos + Normal * 0.1;
-        const vec2 onMap = (pc.skyCoverMatrix * vec4(FragPos, 1.0)).xy;
-        const float edge = smoothstep(0.7, 0.95, max(abs(onMap.x), abs(onMap.y)));
-        const float open = sfeSkyCoverOpen(from.x, from.y, from.z, Normal.x, Normal.y, Normal.z, pc.skyCover.y);
+    const vec2 onMap = (pc.skyCoverMatrix * vec4(FragPos, 1.0)).xy;
+    const float edge = smoothstep(0.7, 0.95, max(abs(onMap.x), abs(onMap.y)));
+    if (pc.skyCover.x > 0.0 && edge < 1.0) {
+        const float open = skyCoverLeft(Normal);
         skyLeft = mix(1.0, open, pc.skyCover.x * (1.0 - edge));
         ambient *= skyLeft;
     }

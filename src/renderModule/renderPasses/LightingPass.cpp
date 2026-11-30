@@ -25,6 +25,7 @@
 #include "debugModule/Benchmark.h"
 #include "ecss/Registry.h"
 #include "renderModule/renderPasses/SkyCoverPass.h"
+#include "renderModule/renderPasses/SkyCoverRaysPass.h"
 #include "renderModule/renderPasses/SunShadowPass.h"
 
 using namespace SFE::Render::RenderPasses;
@@ -67,6 +68,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	texLayoutDesc.bindings.emplace_back(21, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(22, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(23, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
+	texLayoutDesc.bindings.emplace_back(24, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 
 	mTexSetLayout = rhi->createDescriptorSetLayout(texLayoutDesc);
 
@@ -146,16 +148,32 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 		dummySamp.addressW = AddressMode::ClampToEdge;
 		dummySamp.compareOp = CompareOp::LessEqual;
 		mDummyPointShadowSampler = rhi->createSampler(dummySamp);
+		// The share of the sky's light the pixels that walked their own rays found (SkyCoverRaysPass::kOwn) while there is none.
 		dummyShadow.depth = 1;
 		dummyShadow.dimension = TextureDimension::Tex2D;
-		mDummySkyCover = rhi->createTexture(dummyShadow);
+		mDummySkyCoverMap = rhi->createTexture(dummyShadow);
+		// Its rays (SkyCoverRaysPass) while there are none, read with texelFetch.
+		TextureDesc noRays;
+		noRays.width = 1;
+		noRays.height = 1;
+		noRays.format = TextureFormat::RGBA32UI;
+		noRays.usage = TextureUsage::Sampled;
+		mDummySkyCover = rhi->createTexture(noRays);
+		SamplerDesc nearest;
+		nearest.minFilter = FilterMode::Nearest;
+		nearest.magFilter = FilterMode::Nearest;
+		nearest.addressU = AddressMode::ClampToEdge;
+		nearest.addressV = AddressMode::ClampToEdge;
+		mNearestSampler = rhi->createSampler(nearest);
 		for (auto& slot : mSlots) {
 			rhi->updateDescriptorSets({
 				{ slot.texSet, 7, {}, {{ mDummyPointShadow, mDummyPointShadowSampler }} },
-				{ slot.texSet, 22, {}, {{ mDummySkyCover, mDummyPointShadowSampler }} },
+				{ slot.texSet, 22, {}, {{ mDummySkyCover, mNearestSampler }} },
+				{ slot.texSet, 24, {}, {{ mDummySkyCoverMap, mNearestSampler }} },
 			});
 			slot.pointShadow = { mDummyPointShadow, mDummyPointShadowSampler };
-			slot.skyCover = { mDummySkyCover, mDummyPointShadowSampler };
+			slot.skyCover = { mDummySkyCover, mNearestSampler };
+			slot.skyCoverMap = { mDummySkyCoverMap, mNearestSampler };
 		}
 	}
 
@@ -378,10 +396,12 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	}
 	drawData.shelterCount = static_cast<float>(shelters);
 	drawData.shelterSoft = ShelterComponent::kSoft;
-	// What stands over the scene, once its map is drawn; found by type, as it goes when its strength is 0.
+	// What stands over the scene, once its map is drawn and its rays walked out of this frame's pixels
+	// (SkyCoverRaysPass); found by type, as it goes when its strength is 0.
 	drawData.skyCover = {};
 	for (const auto& pass : ECSHandler::getSystem<SystemsModule::RenderSystem>()->renderPasses()) {
-		if (const auto* cover = dynamic_cast<const SkyCoverPass*>(pass.get()); cover && cover->drawn()) {
+		if (const auto* cover = dynamic_cast<const SkyCoverPass*>(pass.get()); cover && cover->drawn()
+			&& frame.texture(SkyCoverRaysPass::kRays)) {
 			drawData.skyCoverMatrix = cover->matrix();
 			drawData.skyCover = { SkyCoverPass::strength(), cover->lift(), 0.f, 0.f };
 		}
@@ -504,11 +524,13 @@ void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, R
 		addImage(8, frame.texture(FrameId::ShadowCsm), frame.sampler(FrameId::ShadowCsm), slotSets.csm);
 		addImage(6, frame.texture(FrameId::ShadowCsmDepth), frame.sampler(FrameId::ShadowCsmDepth), slotSets.csmDepth);
 	}
-	if (drawData.skyCover.x > 0.f && frame.texture(SkyCoverPass::kMap)) {
-		addImage(22, frame.texture(SkyCoverPass::kMap), frame.sampler(SkyCoverPass::kMap), slotSets.skyCover);
+	if (drawData.skyCover.x > 0.f && frame.texture(SkyCoverRaysPass::kRays) && frame.texture(SkyCoverRaysPass::kOwn)) {
+		addImage(22, frame.texture(SkyCoverRaysPass::kRays), frame.sampler(SkyCoverRaysPass::kRays), slotSets.skyCover);
+		addImage(24, frame.texture(SkyCoverRaysPass::kOwn), frame.sampler(SkyCoverRaysPass::kOwn), slotSets.skyCoverMap);
 	}
 	else {
-		addImage(22, mDummySkyCover, mDummyPointShadowSampler, slotSets.skyCover);
+		addImage(22, mDummySkyCover, mNearestSampler, slotSets.skyCover);
+		addImage(24, mDummySkyCoverMap, mNearestSampler, slotSets.skyCoverMap);
 	}
 
 	addBuffer(15, blocks.drawData.buffer, slotSets.pc, sizeof(DrawData));

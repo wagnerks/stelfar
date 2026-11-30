@@ -309,7 +309,7 @@ namespace SFE::EngineTests {
 			renderSystem.removeRenderPass(added.back());
 			added.pop_back();
 		}
-		EXPECT_EQ(features, 17u) << "the engine's features are not the seventeen of the list";
+		EXPECT_EQ(features, 18u) << "the engine's features are not the eighteen of the list";
 	}
 
 	// Particles let go make the particles' pass on the frame that takes them, and the motes' with a sky; a drop makes the

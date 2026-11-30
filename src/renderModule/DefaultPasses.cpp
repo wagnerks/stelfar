@@ -24,6 +24,7 @@
 #include "renderModule/renderPasses/PointLightPass.h"
 #include "renderModule/renderPasses/SceneDepthPass.h"
 #include "renderModule/renderPasses/SkyCoverPass.h"
+#include "renderModule/renderPasses/SkyCoverRaysPass.h"
 #include "renderModule/renderPasses/SkyPass.h"
 #include "renderModule/renderPasses/SSAOPass.h"
 #include "renderModule/renderPasses/SSRPass.h"
@@ -86,6 +87,8 @@ namespace SFE::Render {
 		list.append(PassEntry::of<SceneDepthPass>("SceneDepth"));
 		list.append(PassEntry::feature<SSAOPass>("SSAO", whileOn(&GraphicsSettings::ssao), { FrameId::SsaoColor, FrameId::SsaoBlur }));
 		list.append(PassEntry::of<SunShadowPass>("SunShadow"));
+		list.append(PassEntry::feature<SkyCoverRaysPass>(
+			"SkyCoverRays", skyCovered, { SkyCoverRaysPass::kRays, SkyCoverRaysPass::kOwn }));
 		list.append(PassEntry::of<LightingPass>("Lighting"));
 		list.append(PassEntry::feature<SkyPass>("Sky", underSky));
 		list.append(PassEntry::feature<SSSPass>("SSS", whileOn(&GraphicsSettings::sss)));

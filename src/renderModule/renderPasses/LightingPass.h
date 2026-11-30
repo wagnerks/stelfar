@@ -137,8 +137,11 @@ namespace SFE::Render::RenderPasses {
 
 		TextureHandle mDummyPointShadow;
 		SamplerHandle mDummyPointShadowSampler;
-		// Bound for the map of what stands over the scene while there is none (its strength 0, never read).
+		// Bound for the rays of what stands over the scene and for the share its own walk found while there are none (its
+		// strength 0, never read), and the sampler they are bound with (texelFetch alone reads them).
 		TextureHandle mDummySkyCover;
+		TextureHandle mDummySkyCoverMap;
+		SamplerHandle mNearestSampler;
 
 		TextureHandle mPresentTex[2];
 		SamplerHandle mPresentSampler{};
@@ -179,6 +182,7 @@ namespace SFE::Render::RenderPasses {
 			BoundImage csm{};
 			BoundImage csmDepth{};
 			BoundImage skyCover{};
+			BoundImage skyCoverMap{};
 			BoundImage iblIrr{};
 			BoundImage iblPref{};
 			BoundImage iblLut{};

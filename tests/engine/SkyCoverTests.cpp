@@ -1,5 +1,6 @@
 #include <cmath>
 #include <functional>
+#include <initializer_list>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -14,6 +15,10 @@
 // side of the sky it faces -- and to the map it reads (SkyCoverPass::mapMatrix).
 namespace SFE::SkyCoverTests {
 	using Render::SkyCoverRule::sfeSkyCoverOpen;
+	using Render::SkyCoverRule::sfeSkyCoverFromQuantum;
+	using Render::SkyCoverRule::sfeSkyCoverQuantum;
+	using Render::SkyCoverRule::sfeSkyCoverRay;
+	using Render::SkyCoverRule::sfeSkyCoverRayWeight;
 
 	constexpr float kLift = 3.f;
 	// What a ring of the rule's rays weighs on a level surface: the nearest the rule can come to a sky's share.
@@ -96,7 +101,7 @@ namespace SFE::SkyCoverTests {
 		EXPECT_LT(sfeSkyCoverOpen(0.f, 1.f, 0.f, 1.f, 0.f, 0.f, kLift), 0.1f);
 	}
 
-	// The map's matrix as the lighting reads it (deferred_shading.fs's skyCoverTap: xy * 0.5 + 0.5 across, z * 0.5 + 0.5
+	// The map's matrix as the walks read it (sfe_sky_cover_map.glsl's sfeSkyCoverTap: xy * 0.5 + 0.5 across, z * 0.5 + 0.5
 	// deep): its square round the centre, the higher of two points the nearer, so a lookup compared LessEqual is 1 for a
 	// point at or over the top there.
 	TEST(SkyCover, TheMapLooksStraightDown) {
@@ -115,16 +120,76 @@ namespace SFE::SkyCoverTests {
 		EXPECT_FLOAT_EQ(at(3.f, 20.f, 5.f).w, 1.f);
 	}
 
-	// The lighting and the eye's exposure take the rule, through the one reading of the map, instead of a copy of their own.
-	TEST(SkyCover, TheLightingAndTheEyeTakeTheRule) {
+	// Facings to weigh rays by: level, a trunk's two sides, a leaf tilted, one facing down, one askew.
+	constexpr float kFacings[][3] = { { 0.f, 1.f, 0.f }, { 1.f, 0.f, 0.f }, { -1.f, 0.f, 0.f }, { 0.3f, 0.9f, 0.f }, { 0.f, -1.f, 0.f },
+		{ 0.6f, 0.2f, -0.77f } };
+
+	// The rays walked out of a point first and weighed by a surface's facing after, as the lighting weighs those
+	// SkyCoverRaysPass walked (deferred_shading.fs's skyCoverLeft): for any facing, the share sfeSkyCoverOpen gives a
+	// surface facing so there.
+	TEST(SkyCover, RaysWalkedApartAndWeighedAfterGiveTheShare) {
+		const World world([](float x, float z) { return x > 0.f ? 20.f : (z > 6.f ? 12.f : 0.f); }, 0.2f);
+		float rays[SFE_SKY_COVER_RAYS];
+		for (uint32_t ray = 0; ray < SFE_SKY_COVER_RAYS; ++ray) {
+			rays[ray] = sfeSkyCoverRay(ray, 0.f, 1.f, 0.f, kLift);
+		}
+		for (const auto& n : kFacings) {
+			float open = 0.f;
+			float weights = 0.f;
+			for (uint32_t ray = 0; ray < SFE_SKY_COVER_RAYS; ++ray) {
+				const float w = sfeSkyCoverRayWeight(ray, n[0], n[1], n[2]);
+				open += w * rays[ray];
+				weights += w;
+			}
+			EXPECT_NEAR(open / weights, sfeSkyCoverOpen(0.f, 1.f, 0.f, n[0], n[1], n[2], kLift), 1e-6f) << n[0] << " " << n[1] << " " << n[2];
+		}
+	}
+
+	// Each ray kept in 6 bits, as SkyCoverRaysPass keeps them (sfeSkyCoverQuantum): the share they make moves by no more than
+	// half a step of them, far under what a picture's 8 bits show, and none at all under the open sky or a roof.
+	TEST(SkyCover, SixBitsARayMoveTheShareByLessThanHalfAStep) {
+		const World world([](float x, float z) { return x + 0.3f * z > 0.f ? 18.f : 2.f; }, 0.37f);
+		for (const float y : { 0.f, 1.f, 7.f, 13.f }) {
+			for (const auto& n : kFacings) {
+				float exact = 0.f;
+				float kept = 0.f;
+				float weights = 0.f;
+				for (uint32_t ray = 0; ray < SFE_SKY_COVER_RAYS; ++ray) {
+					const float open = sfeSkyCoverRay(ray, -2.f, y, 1.f, kLift);
+					const float w = sfeSkyCoverRayWeight(ray, n[0], n[1], n[2]);
+					exact += w * open;
+					kept += w * sfeSkyCoverFromQuantum(sfeSkyCoverQuantum(open));
+					weights += w;
+				}
+				EXPECT_NEAR(kept / weights, exact / weights, 0.5f / 63.f + 1e-6f) << "at " << y << " m";
+			}
+		}
+		EXPECT_EQ(sfeSkyCoverQuantum(0.f), 0u);
+		EXPECT_EQ(sfeSkyCoverQuantum(1.f), 63u);
+		EXPECT_EQ(sfeSkyCoverQuantum(1.5f), 63u);
+		EXPECT_FLOAT_EQ(sfeSkyCoverFromQuantum(0u), 0.f);
+		EXPECT_FLOAT_EQ(sfeSkyCoverFromQuantum(63u), 1.f);
+	}
+
+	// The eye's exposure, the rays' walk and the own walk of the pixels the rays were not walked near take the rule through
+	// the one reading of the map; the lighting weighs the rays by the rule's weights, and it and the own walk's marking pick
+	// the rays round a pixel by the one rule (sfe_sky_cover_rays.glsl), instead of any of them keeping a copy of its own.
+	TEST(SkyCover, TheLightingTheRaysAndTheEyeTakeTheRule) {
 		std::string map;
 		ASSERT_TRUE(FileSystem::readFile("shaders/sfe_sky_cover_map.glsl", map));
 		EXPECT_NE(map.find("#include \"sfe_sky_cover.glsl\""), std::string::npos);
-		for (const char* path : { "shaders/deferred_shading.fs", "shaders/sky_cover_eye.fs" }) {
+		const auto has = [](const char* path, std::initializer_list<const char*> texts) {
 			std::string shader;
 			ASSERT_TRUE(FileSystem::readFile(path, shader)) << path;
-			EXPECT_NE(shader.find("#include \"sfe_sky_cover_map.glsl\""), std::string::npos) << path;
-			EXPECT_NE(shader.find("sfeSkyCoverOpen("), std::string::npos) << path;
-		}
+			for (const char* text : texts) {
+				EXPECT_NE(shader.find(text), std::string::npos) << path << " has no " << text;
+			}
+		};
+		has("shaders/sky_cover_eye.fs", { "#include \"sfe_sky_cover_map.glsl\"", "sfeSkyCoverOpen(" });
+		has("shaders/sky_cover_walk.fs", { "#include \"sfe_sky_cover_map.glsl\"", "sfeSkyCoverOpen(" });
+		has("shaders/sky_cover_rays.fs", { "#include \"sfe_sky_cover_map.glsl\"", "sfeSkyCoverRay(" });
+		has("shaders/sky_cover_mark.fs", { "#include \"sfe_sky_cover_rays.glsl\"", "sfeSkyCoverAround(" });
+		has("shaders/deferred_shading.fs", { "#include \"sfe_sky_cover.glsl\"", "#include \"sfe_sky_cover_rays.glsl\"",
+			"sfeSkyCoverAround(", "sfeSkyCoverRayWeight(", "sfeSkyCoverFromQuantum(" });
 	}
 }

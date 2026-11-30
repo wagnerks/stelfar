@@ -26,6 +26,7 @@ namespace SFE::Render::VulkanVkUtil {
 		case TextureFormat::R32F: return VK_FORMAT_R32_SFLOAT;
 		case TextureFormat::RG32F: return VK_FORMAT_R32G32_SFLOAT;
 		case TextureFormat::RGBA32F: return VK_FORMAT_R32G32B32A32_SFLOAT;
+		case TextureFormat::RGBA32UI: return VK_FORMAT_R32G32B32A32_UINT;
 		case TextureFormat::DEPTH_COMPONENT16: return VK_FORMAT_D16_UNORM;
 		case TextureFormat::DEPTH_COMPONENT24: return VK_FORMAT_D32_SFLOAT;
 		case TextureFormat::DEPTH_COMPONENT32: return VK_FORMAT_D32_SFLOAT;
