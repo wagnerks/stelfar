@@ -4,9 +4,12 @@
 #include <algorithm>
 #include <array>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
+#include <vector>
 
 #include "rhi/VulkanRHIVkUtil.h"
 #include "rhi/RhiLog.h"
@@ -14,6 +17,88 @@
 using namespace SFE::Render::VulkanVkUtil;
 
 namespace SFE::Render {
+	namespace {
+		// SFE_PASS_COUNTS=<file>: what each pass gave the GPU to do, by a pipeline statistics query from the mark before it to
+		// its own, written to the file every kFrames frames as a mean a frame. Begun and ended only where no render pass is
+		// open (a query begun outside one must end outside one): a pass whose mark falls inside one is counted with the
+		// next, named "a + b".
+		struct PassCounts {
+			static constexpr uint32_t kQueries = 128; // a frame slot's
+			static constexpr uint32_t kFrames = 120;
+			static constexpr uint32_t kCounts = 7;
+			static constexpr VkQueryPipelineStatisticFlags kFlags = VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT
+				| VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT | VK_QUERY_PIPELINE_STATISTIC_CLIPPING_INVOCATIONS_BIT
+				| VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT | VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT
+				| VK_QUERY_PIPELINE_STATISTIC_TESSELLATION_EVALUATION_SHADER_INVOCATIONS_BIT
+				| VK_QUERY_PIPELINE_STATISTIC_COMPUTE_SHADER_INVOCATIONS_BIT;
+			// In the flags' bit order, as the results come.
+			static constexpr const char* kNames[kCounts] = { "primitives in", "vertices shaded", "primitives clipped",
+				"primitives out", "fragments shaded", "tessellated vertices", "compute runs" };
+			const char* path = std::getenv("SFE_PASS_COUNTS");
+			VkQueryPool pool = VK_NULL_HANDLE;
+			uint32_t begun[2]{};
+			bool open[2]{};
+			std::string counting[2]; // the passes the open query has counted
+			std::vector<std::string> ended[2];
+			std::vector<std::pair<std::string, std::array<double, kCounts>>> sums; // in the frame's order
+			uint32_t frames = 0;
+
+			void begin(const VkCommandBuffer cmd, const uint32_t slot) {
+				if (begun[slot] >= kQueries) {
+					return;
+				}
+				vkCmdBeginQuery(cmd, pool, slot * kQueries + begun[slot], 0);
+				++begun[slot];
+				open[slot] = true;
+			}
+			void end(const VkCommandBuffer cmd, const uint32_t slot) {
+				vkCmdEndQuery(cmd, pool, slot * kQueries + begun[slot] - 1);
+				ended[slot].push_back(std::move(counting[slot]));
+				counting[slot].clear();
+				open[slot] = false;
+			}
+			void mark(const VkCommandBuffer cmd, const uint32_t slot, const char* label, const bool endsPass, const bool first,
+				const bool inPass) {
+				if (pool == VK_NULL_HANDLE || inPass) {
+					if (pool != VK_NULL_HANDLE && endsPass && label) {
+						counting[slot] += counting[slot].empty() ? label : std::string(" + ") + label;
+					}
+					return;
+				}
+				if (first && !open[slot]) {
+					begin(cmd, slot);
+					return;
+				}
+				if (!endsPass || !label || !open[slot]) {
+					return;
+				}
+				counting[slot] += counting[slot].empty() ? label : std::string(" + ") + label;
+				end(cmd, slot);
+				begin(cmd, slot);
+			}
+			void write() const {
+				std::FILE* file = std::fopen(path, "w");
+				if (!file) {
+					return;
+				}
+				std::fprintf(file, "pass");
+				for (const char* name : kNames) {
+					std::fprintf(file, "\t%s", name);
+				}
+				std::fprintf(file, "\n");
+				for (const auto& [name, sum] : sums) {
+					std::fprintf(file, "%s", name.c_str());
+					for (const double value : sum) {
+						std::fprintf(file, "\t%.0f", value / frames);
+					}
+					std::fprintf(file, "\n");
+				}
+				std::fclose(file);
+			}
+		};
+		PassCounts gPassCounts;
+	}
+
 	uint32_t VulkanRHI::findMemoryType(const uint32_t typeFilter, const VkMemoryPropertyFlags properties) const {
 		VkPhysicalDeviceMemoryProperties memProperties{};
 		vkGetPhysicalDeviceMemoryProperties(m_physicalDevice, &memProperties);
@@ -108,6 +193,7 @@ namespace SFE::Render {
 		recycleSceneList(m_inflightSceneCmd[m_currentFrame]);
 		m_inflightSceneCmd[m_currentFrame] = {};
 		collectGpuTimestamp();
+		collectPassCounts();
 		for (const auto& [pool, set] : m_retiredSets[m_currentFrame]) {
 			vkFreeDescriptorSets(m_device, pool, 1, &set);
 		}
@@ -147,6 +233,7 @@ namespace SFE::Render {
 		}
 		m_uploadRingUsed = 0;
 		m_uploadOps.clear();
+		m_lateUploadOps.clear();
 		m_textureUploadOps.clear();
 		m_uploadsFlushed = false;
 		m_frameWaited = true;
@@ -162,67 +249,100 @@ namespace SFE::Render {
 		if (!buffer || !buffer->buffer) {
 			return;
 		}
-		if (m_uploadsFlushed) {
-			static bool reported = false;
-			if (!reported) {
-				reported = true;
-				RhiLog::error("VulkanRHI: updateBuffer on '%s' after the frame's uploads were flushed: submitted and waited on "
-					"the spot. Write device-local buffers before the frame's first command list.",
-					buffer->desc.debugName ? buffer->desc.debugName : "unnamed");
-			}
-			VmaAllocation stagingMemory = VK_NULL_HANDLE;
-			const VkBuffer staging = createStagingBuffer(size, stagingMemory, data);
-			const VkBuffer dst = buffer->buffer;
-			executeImmediate([&](VkCommandBuffer cmd) {
-				VkBufferCopy copyRegion{};
-				copyRegion.srcOffset = 0;
-				copyRegion.dstOffset = offset;
-				copyRegion.size = size;
-				vkCmdCopyBuffer(cmd, staging, dst, 1, &copyRegion);
-			});
-			destroyStagingBuffer(staging, stagingMemory);
-			return;
-		}
+		// The bytes wait for their copy in the frame's upload ring, or in a staging buffer of their own when it is full, freed
+		// once the frame that copies them has ended. Written before the frame's list began, the copy goes at its start
+		// (flushBufferUploads); after, in a command buffer of the slot's own submitted just before the list
+		// (recordLateUploads), the same order on the GPU. Neither waits: both used to be a copy submitted on the spot and
+		// waited for, and with it all the GPU had been given -- the frame before's whole work, the CPU idle meanwhile (a
+		// pass writing its casters' list for each shadow cascade as it drew them, 5 ms of a frame).
 		const VkDeviceSize aligned = (static_cast<VkDeviceSize>(size) + 3u) & ~VkDeviceSize{ 3 };
-		if (!m_uploadRingMapped[m_currentFrame] || m_uploadRingUsed + aligned > kUploadRingSize) {
-			VmaAllocation stagingMemory = VK_NULL_HANDLE;
-			const VkBuffer staging = createStagingBuffer(size, stagingMemory, data);
-			const VkBuffer dst = buffer->buffer;
-			executeImmediate([&](VkCommandBuffer cmd) {
-				VkBufferCopy copyRegion{};
-				copyRegion.srcOffset = 0;
-				copyRegion.dstOffset = offset;
-				copyRegion.size = size;
-				vkCmdCopyBuffer(cmd, staging, dst, 1, &copyRegion);
-			});
-			destroyStagingBuffer(staging, stagingMemory);
-			return;
+		PendingBufferUpload op{ bufferId, static_cast<VkDeviceSize>(offset), 0, static_cast<VkDeviceSize>(size) };
+		if (m_uploadRingMapped[m_currentFrame] && m_uploadRingUsed + aligned <= kUploadRingSize) {
+			std::memcpy(static_cast<uint8_t*>(m_uploadRingMapped[m_currentFrame]) + m_uploadRingUsed, data, size);
+			op.srcOffset = m_uploadRingUsed;
+			m_uploadRingUsed += aligned;
 		}
-		std::memcpy(static_cast<uint8_t*>(m_uploadRingMapped[m_currentFrame]) + m_uploadRingUsed, data, size);
-		m_uploadOps.push_back({
-			bufferId,
-			static_cast<VkDeviceSize>(offset),
-			m_uploadRingUsed,
-			static_cast<VkDeviceSize>(size)
-		});
-		m_uploadRingUsed += aligned;
+		else {
+			VmaAllocation stagingMemory = VK_NULL_HANDLE;
+			op.source = createStagingBuffer(size, stagingMemory, data);
+			// Freed at this slot's next wait, the copy ended by then.
+			m_retiredBuffers.push_back({ op.source, stagingMemory, kMaxFramesInFlight });
+		}
+		(m_uploadsFlushed ? m_lateUploadOps : m_uploadOps).push_back(op);
+	}
+
+	VkCommandBuffer VulkanRHI::recordLateUploads() {
+		if (m_lateUploadOps.empty()) {
+			return VK_NULL_HANDLE;
+		}
+		VkCommandBuffer& cmd = m_lateUploadCmds[m_currentFrame];
+		if (cmd == VK_NULL_HANDLE) {
+			VkCommandBufferAllocateInfo allocInfo{};
+			allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+			allocInfo.commandPool = m_sceneCommandPool;
+			allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+			allocInfo.commandBufferCount = 1;
+			if (vkAllocateCommandBuffers(m_device, &allocInfo, &cmd) != VK_SUCCESS) {
+				RhiLog::fatal("VulkanRHI: failed to allocate the late uploads' command buffer");
+				return VK_NULL_HANDLE;
+			}
+		}
+		// The slot's previous use has ended: its fence was waited for at this frame's start.
+		vkResetCommandBuffer(cmd, 0);
+		VkCommandBufferBeginInfo beginInfo{};
+		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+		beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+		vkBeginCommandBuffer(cmd, &beginInfo);
+		if (m_uploadRingAlloc[m_currentFrame] != VK_NULL_HANDLE && m_uploadRingUsed > 0) {
+			vmaFlushAllocation(m_allocator, m_uploadRingAlloc[m_currentFrame], 0, m_uploadRingUsed);
+		}
+		for (const auto& op : m_lateUploadOps) {
+			const auto* dst = getLive(m_buffers, op.dstId);
+			if (!dst || !dst->buffer || op.size == 0) {
+				continue;
+			}
+			const VkBufferCopy region{ op.srcOffset, op.dstOffset, op.size };
+			vkCmdCopyBuffer(cmd, op.source ? op.source : m_uploadRing[m_currentFrame], dst->buffer, 1, &region);
+		}
+		// Before whatever of the list after it reads them, at any stage: a buffer of the frame's may be read as vertices,
+		// indices, indirect draws or by any shader.
+		VkMemoryBarrier barrier{};
+		barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+		barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, nullptr,
+			0, nullptr);
+		vkEndCommandBuffer(cmd);
+		m_lateUploadOps.clear();
+		return cmd;
 	}
 
 	// A texture written on the device thread before the frame's first command list goes the way a device-local buffer
 	// does: into this frame's upload ring, copied at the start of that list. The other way, a submit waited for on the
 	// spot, waits for all the GPU was given before it: the frames in flight, and the loading threads' texture copies.
-	// Textures take the ring up to half, so the frame's buffers still find room; false when it cannot go this way.
+	// Textures take the ring up to half, so the frame's buffers still find room; past that, a staging buffer of its own,
+	// freed once the frame has ended (a 1024 x 1024 map rewritten every frame waited out the GPU's frame before). False
+	// after the list began: its layouts are kept in the order they are recorded, and this copy would go before them.
 	bool VulkanRHI::queueTextureUpload(const uint32_t textureId, const uint32_t x, const uint32_t y, const uint32_t w,
 		const uint32_t h, const uint32_t mip, const uint32_t layer, const void* data, const size_t size) {
 		waitForInFlightFrame();
-		// Where a copy may start: on a whole texel of any format (RGBA32F's 16 bytes).
-		const VkDeviceSize offset = (m_uploadRingUsed + 15u) & ~VkDeviceSize{ 15 };
-		if (m_uploadsFlushed || !m_uploadRingMapped[m_currentFrame] || offset + size > kUploadRingSize / 2) {
+		if (m_uploadsFlushed) {
 			return false;
 		}
-		std::memcpy(static_cast<uint8_t*>(m_uploadRingMapped[m_currentFrame]) + offset, data, size);
-		m_textureUploadOps.push_back({ textureId, offset, x, y, w, h, mip, layer });
-		m_uploadRingUsed = (offset + size + 3u) & ~VkDeviceSize{ 3 };
+		// Where a copy may start: on a whole texel of any format (RGBA32F's 16 bytes).
+		const VkDeviceSize offset = (m_uploadRingUsed + 15u) & ~VkDeviceSize{ 15 };
+		PendingTextureUpload op{ textureId, offset, x, y, w, h, mip, layer };
+		if (m_uploadRingMapped[m_currentFrame] && offset + size <= kUploadRingSize / 2) {
+			std::memcpy(static_cast<uint8_t*>(m_uploadRingMapped[m_currentFrame]) + offset, data, size);
+			m_uploadRingUsed = (offset + size + 3u) & ~VkDeviceSize{ 3 };
+		}
+		else {
+			VmaAllocation stagingMemory = VK_NULL_HANDLE;
+			op.srcOffset = 0;
+			op.source = createStagingBuffer(size, stagingMemory, data);
+			m_retiredBuffers.push_back({ op.source, stagingMemory, kMaxFramesInFlight });
+		}
+		m_textureUploadOps.push_back(op);
 		return true;
 	}
 
@@ -256,7 +376,8 @@ namespace SFE::Render {
 			region.imageSubresource.layerCount = 1;
 			region.imageOffset = { static_cast<int32_t>(op.x), static_cast<int32_t>(op.y), 0 };
 			region.imageExtent = { op.w, op.h, 1 };
-			vkCmdCopyBufferToImage(cmd, m_uploadRing[m_currentFrame], texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+			vkCmdCopyBufferToImage(cmd, op.source ? op.source : m_uploadRing[m_currentFrame], texture->image,
+				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 		}
 		transitionTextures(cmd, written, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 		m_textureUploadOps.clear();
@@ -282,7 +403,7 @@ namespace SFE::Render {
 			copyRegion.srcOffset = op.srcOffset;
 			copyRegion.dstOffset = op.dstOffset;
 			copyRegion.size = op.size;
-			vkCmdCopyBuffer(cmd, m_uploadRing[m_currentFrame], dst->buffer, 1, &copyRegion);
+			vkCmdCopyBuffer(cmd, op.source ? op.source : m_uploadRing[m_currentFrame], dst->buffer, 1, &copyRegion);
 		}
 		recordTextureUploads(cmd);
 		VkMemoryBarrier barrier{};
@@ -1711,6 +1832,12 @@ namespace SFE::Render {
 					}
 					m_inlinePresent = true;
 				}
+				if (gPassCounts.open[m_currentFrame]) {
+					if (gPassCounts.counting[m_currentFrame].empty()) {
+						gPassCounts.counting[m_currentFrame] = "after the last pass";
+					}
+					gPassCounts.end(list->cmd, m_currentFrame);
+				}
 				if (m_timestampPool != VK_NULL_HANDLE) {
 					// A query already written this frame must be reset before it is written again; the
 					// earlier list has finished, because beginCommandList waits for it.
@@ -1758,20 +1885,25 @@ namespace SFE::Render {
 			return;
 		}
 
+		// What was written into device-local buffers after the list began is copied just before it, in the same submit.
+		const VkCommandBuffer late = recordLateUploads();
+		const VkCommandBuffer cmds[2] = { late, list->cmd };
+		const uint32_t first = late ? 0u : 1u;
 		if (m_inlinePresent) {
 			m_inflightSceneCmd[m_currentFrame] = handle;
-			submitInlinePresent(list->cmd);
+			submitInlinePresent(cmds + first, 2u - first);
 			list->submitted = true;
 			return;
 		}
 
+		// No fence of its own: present() submits after it with the slot's (m_hasPendingScene).
 		VkSubmitInfo submitInfo{};
 		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-		submitInfo.commandBufferCount = 1;
-		submitInfo.pCommandBuffers = &list->cmd;
+		submitInfo.commandBufferCount = 2u - first;
+		submitInfo.pCommandBuffers = cmds + first;
 		{
 			std::lock_guard lock(m_queueMutex);
-			const VkResult submitResult = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, m_sceneFence);
+			const VkResult submitResult = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
 			if (submitResult != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: scene submit failed (%d)", static_cast<int>(submitResult));
 			}
@@ -1823,9 +1955,71 @@ namespace SFE::Render {
 		vkCmdCopyBuffer(list->cmd, source->buffer, destination->buffer, 1, &region);
 	}
 
+	void VulkanRHI::collectPassCounts() {
+		auto& counts = gPassCounts;
+		if (!counts.path || !m_pipelineStatistics || !m_hostQueryReset) {
+			return;
+		}
+		static_assert(kMaxFramesInFlight == 2, "PassCounts keeps two frame slots");
+		if (counts.pool == VK_NULL_HANDLE) {
+			VkQueryPoolCreateInfo info{};
+			info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+			info.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;
+			info.queryCount = kMaxFramesInFlight * PassCounts::kQueries;
+			info.pipelineStatistics = PassCounts::kFlags;
+			if (vkCreateQueryPool(m_device, &info, nullptr, &counts.pool) != VK_SUCCESS) {
+				counts.path = nullptr;
+				return;
+			}
+			vkResetQueryPool(m_device, counts.pool, 0, info.queryCount);
+			return;
+		}
+		const uint32_t slot = m_currentFrame;
+		const auto& ended = counts.ended[slot];
+		if (!ended.empty()) {
+			std::vector<uint64_t> values(ended.size() * PassCounts::kCounts);
+			if (vkGetQueryPoolResults(m_device, counts.pool, slot * PassCounts::kQueries, static_cast<uint32_t>(ended.size()),
+				values.size() * sizeof(uint64_t), values.data(), PassCounts::kCounts * sizeof(uint64_t), VK_QUERY_RESULT_64_BIT)
+				== VK_SUCCESS) {
+				for (size_t q = 0; q < ended.size(); ++q) {
+					auto it = std::find_if(counts.sums.begin(), counts.sums.end(), [&](const auto& sum) { return sum.first == ended[q]; });
+					if (it == counts.sums.end()) {
+						counts.sums.push_back({ ended[q], {} });
+						it = counts.sums.end() - 1;
+					}
+					for (uint32_t c = 0; c < PassCounts::kCounts; ++c) {
+						it->second[c] += static_cast<double>(values[q * PassCounts::kCounts + c]);
+					}
+				}
+				if (++counts.frames >= PassCounts::kFrames) {
+					counts.write();
+					counts.sums.clear();
+					counts.frames = 0;
+				}
+			}
+		}
+		if (counts.begun[slot] > 0) {
+			vkResetQueryPool(m_device, counts.pool, slot * PassCounts::kQueries, counts.begun[slot]);
+		}
+		counts.begun[slot] = 0;
+		counts.open[slot] = false;
+		counts.counting[slot].clear();
+		counts.ended[slot].clear();
+	}
+
+	void VulkanRHI::destroyPassCounts() {
+		if (gPassCounts.pool != VK_NULL_HANDLE) {
+			vkDestroyQueryPool(m_device, gPassCounts.pool, nullptr);
+			gPassCounts.pool = VK_NULL_HANDLE;
+		}
+	}
+
 	void VulkanRHI::writeGpuMark(const CommandListHandle cmd, const char* label, const bool endsPass) {
 		auto* list = getLive(m_commandLists, cmd.id);
 		auto& count = m_markCount[m_currentFrame];
+		if (list && list->cmd != VK_NULL_HANDLE && list->recording) {
+			gPassCounts.mark(list->cmd, m_currentFrame, label, endsPass, count == 0, static_cast<bool>(list->activeFramebuffer));
+		}
 		if (!list || m_markPool == VK_NULL_HANDLE || count >= (endsPass ? kMaxGpuMarks : kGpuShaderMarks)) {
 			return;
 		}

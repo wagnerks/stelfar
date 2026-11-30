@@ -391,9 +391,6 @@ void main() {
 
 		VkFenceCreateInfo fenceInfo{};
 		fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-		if (vkCreateFence(m_device, &fenceInfo, nullptr, &m_sceneFence) != VK_SUCCESS) {
-			RhiLog::fatal("VulkanRHI: failed to create scene fence");
-		}
 		if (vkCreateFence(m_device, &fenceInfo, nullptr, &m_uploadFence) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: failed to create upload fence");
 		}

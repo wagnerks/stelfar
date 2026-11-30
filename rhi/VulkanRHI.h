@@ -37,6 +37,7 @@ namespace SFE::Render
 		VkDeviceSize dstOffset = 0;
 		VkDeviceSize srcOffset = 0;
 		VkDeviceSize size = 0;
+		VkBuffer source = VK_NULL_HANDLE; // a staging buffer of its own (retired with the frame); none: the frame's upload ring
 	};
 
 	// A texture's region written through the frame's upload ring, as a device-local buffer's is (queueTextureUpload).
@@ -49,6 +50,7 @@ namespace SFE::Render
 		uint32_t h = 0;
 		uint32_t mip = 0;
 		uint32_t layer = 0;
+		VkBuffer source = VK_NULL_HANDLE; // a staging buffer of its own (retired with the frame); none: the frame's upload ring
 	};
 
 	struct VkTextureResource {
@@ -341,6 +343,9 @@ namespace SFE::Render
 		void createTimestampQueries();
 		void destroyTimestampQueries();
 		void collectGpuTimestamp();
+		// SFE_PASS_COUNTS=<file>: a pipeline statistics query a pass (VulkanRHIResources.cpp), read as its slot comes round.
+		void collectPassCounts();
+		void destroyPassCounts();
 		void queueBufferUpload(uint32_t bufferId, size_t offset, size_t size, const void* data);
 		bool queueTextureUpload(uint32_t textureId, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t mip, uint32_t layer,
 			const void* data, size_t size);
@@ -370,7 +375,7 @@ namespace SFE::Render
 		void recordPresentBlit(VkCommandBuffer cmd, uint32_t imageIndex);
 		void recycleSceneList(CommandListHandle handle);
 		bool prepareInlinePresent();
-		void submitInlinePresent(VkCommandBuffer cmd);
+		void submitInlinePresent(const VkCommandBuffer* cmds, uint32_t count);
 		void cleanupSwapchain();
 		// The swapchain made again at the window's size; false, and nothing done, while the window has none (minimized):
 		// there is nothing to present into, and it is made again the first frame the window has a size.
@@ -388,6 +393,7 @@ namespace SFE::Render
 		bool m_fillModeNonSolid = false;
 		bool m_depthBiasClamp = false;
 		bool m_hostQueryReset = false;
+		bool m_pipelineStatistics = false; // the device counts a pipeline's work (pipelineStatisticsQuery)
 		bool m_negativeOneToOneDepth = false;
 		uint32_t m_currentFrame = 0;
 
@@ -424,7 +430,6 @@ namespace SFE::Render
 		LayoutCompat m_layoutCompat;
 		VkPipelineCache m_pipelineCache = VK_NULL_HANDLE;
 		std::vector<VkCommandBuffer> m_commandBuffers;
-		VkFence m_sceneFence = VK_NULL_HANDLE;
 		VkFence m_uploadFence = VK_NULL_HANDLE;
 
 		VkPipeline m_blitPipeline = VK_NULL_HANDLE;
@@ -435,6 +440,8 @@ namespace SFE::Render
 		VkSampler m_blitDefaultSampler = VK_NULL_HANDLE;
 		TextureHandle m_presentBlitTexture{};
 		SamplerHandle m_presentBlitSampler{};
+		// The frame's list submitted with no fence of its own, when it presents on no screen: present() hands it to its slot
+		// (m_inflightSceneCmd), whose fence the present's own submit ends after it; a second list in the frame waits for it.
 		bool m_hasPendingScene = false;
 		CommandListHandle m_pendingSceneCmd{};
 		CommandListHandle m_inflightSceneCmd[2]{};
@@ -520,6 +527,11 @@ namespace SFE::Render
 		VkDeviceSize m_uploadRingUsed = 0;
 		bool m_uploadsFlushed = false;
 		std::vector<PendingBufferUpload> m_uploadOps;
+		// Device-local buffers written after the frame's list began: copied by a command buffer of the slot's own, submitted
+		// just before the list in the same submit (recordLateUploads; none: VK_NULL_HANDLE).
+		std::vector<PendingBufferUpload> m_lateUploadOps;
+		VkCommandBuffer m_lateUploadCmds[kMaxFramesInFlight]{};
+		VkCommandBuffer recordLateUploads();
 		std::vector<PendingTextureUpload> m_textureUploadOps;
 
 		std::vector<VkSemaphore> m_imageAvailableSemaphores;
@@ -541,6 +553,8 @@ namespace SFE::Render
 		CommandListHandle m_openCommandList{};
 		VkRecordedCommandList* listInPass(CommandListHandle cmd, const char* command);
 		void finishPendingScene();
+		// The frame's pending list given to its slot, to be let go when the slot's fence has ended.
+		void handPendingScene();
 		bool swapchainOutOfDate() const;
 		std::vector<uint32_t> compileShader(ShaderStage stage, const std::string& name, const std::string& source);
 		// A pipeline's device objects from its desc, stored nowhere: what create and reloadShaders both make.

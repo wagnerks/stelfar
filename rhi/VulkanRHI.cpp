@@ -405,11 +405,8 @@ namespace SFE::Render {
 		destroyPipelineCache();
 		destroyUploadRings();
 		destroyTimestampQueries();
+		destroyPassCounts();
 
-		if (m_sceneFence != VK_NULL_HANDLE) {
-			vkDestroyFence(m_device, m_sceneFence, nullptr);
-			m_sceneFence = VK_NULL_HANDLE;
-		}
 		if (m_uploadFence != VK_NULL_HANDLE) {
 			vkDestroyFence(m_device, m_uploadFence, nullptr);
 			m_uploadFence = VK_NULL_HANDLE;
@@ -420,6 +417,8 @@ namespace SFE::Render {
 		}
 		m_sceneCmds[0] = VK_NULL_HANDLE;
 		m_sceneCmds[1] = VK_NULL_HANDLE;
+		m_lateUploadCmds[0] = VK_NULL_HANDLE;
+		m_lateUploadCmds[1] = VK_NULL_HANDLE;
 
 		destroyDescriptorPool();
 		// Freed with their pools.
@@ -635,6 +634,10 @@ namespace SFE::Render {
 		}
 		if (supportedFeatures.multiDrawIndirect) {
 			deviceFeatures.multiDrawIndirect = VK_TRUE;
+		}
+		if (supportedFeatures.pipelineStatisticsQuery) {
+			deviceFeatures.pipelineStatisticsQuery = VK_TRUE;
+			m_pipelineStatistics = true;
 		}
 		// A non-zero firstInstance inside an indirect record needs this; the direct vkCmdDraw path
 		// does not. Without it the drivers that honour it anyway do so as undefined behaviour, and
@@ -1136,7 +1139,16 @@ namespace SFE::Render {
 	}
 
 	void VulkanRHI::endUnpresented() {
-		finishPendingScene();
+		// Nothing goes after the frame's list to end the slot's fence: a submit of the fence alone, which ends when all
+		// submitted before it has (the slot's fence was waited for at the frame's start, so it is free to reset).
+		if (m_hasPendingScene) {
+			vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
+			{
+				std::lock_guard lock(m_queueMutex);
+				noticedQueueSubmit(m_graphicsQueue, 0, nullptr, m_inFlightFences[m_currentFrame]);
+			}
+			handPendingScene();
+		}
 		m_currentFrame = (m_currentFrame + 1) % kMaxFramesInFlight;
 		m_frameWaited = false;
 	}
@@ -1228,7 +1240,7 @@ namespace SFE::Render {
 		return true;
 	}
 
-	void VulkanRHI::submitInlinePresent(const VkCommandBuffer cmd) {
+	void VulkanRHI::submitInlinePresent(const VkCommandBuffer* cmds, const uint32_t count) {
 		vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
 		if (m_acquiredImageIndex < m_imagesInFlight.size()) {
 			m_imagesInFlight[m_acquiredImageIndex] = m_inFlightFences[m_currentFrame];
@@ -1247,8 +1259,8 @@ namespace SFE::Render {
 		submitInfo.waitSemaphoreCount = 1;
 		submitInfo.pWaitSemaphores = waitSemaphores;
 		submitInfo.pWaitDstStageMask = waitStages;
-		submitInfo.commandBufferCount = 1;
-		submitInfo.pCommandBuffers = &cmd;
+		submitInfo.commandBufferCount = count;
+		submitInfo.pCommandBuffers = cmds;
 		submitInfo.signalSemaphoreCount = 1;
 		submitInfo.pSignalSemaphores = signalSemaphores;
 
@@ -1282,19 +1294,27 @@ namespace SFE::Render {
 		m_frameWaited = false;
 	}
 
+	// A second list in one frame (the passes dumped one by one) records into the command buffer the first went in: that one
+	// must have ended. The frame's one list never waits here: present() hands it on.
 	void VulkanRHI::finishPendingScene() {
-		if (!m_hasPendingScene || m_sceneFence == VK_NULL_HANDLE) {
+		if (!m_hasPendingScene) {
 			return;
 		}
-		noticedWaitForFences(m_device, 1, &m_sceneFence, VK_TRUE, UINT64_MAX);
-		if (auto* sceneList = getLive(m_commandLists, m_pendingSceneCmd.id)) {
-			if (sceneList->cmd != VK_NULL_HANDLE && sceneList->cmd != m_sceneCmds[0] && sceneList->cmd != m_sceneCmds[1]) {
-				vkFreeCommandBuffers(m_device, m_sceneCommandPool, 1, &sceneList->cmd);
-			}
-			sceneList->cmd = VK_NULL_HANDLE;
-			recycleResource(m_commandLists, m_freeCommandLists, m_pendingSceneCmd.id);
+		{
+			std::lock_guard lock(m_queueMutex);
+			noticed(vkQueueWaitIdle(m_graphicsQueue));
 		}
-		vkResetFences(m_device, 1, &m_sceneFence);
+		recycleSceneList(m_pendingSceneCmd);
+		m_hasPendingScene = false;
+		m_pendingSceneCmd = {};
+	}
+
+	void VulkanRHI::handPendingScene() {
+		if (!m_hasPendingScene) {
+			return;
+		}
+		recycleSceneList(m_inflightSceneCmd[m_currentFrame]);
+		m_inflightSceneCmd[m_currentFrame] = m_pendingSceneCmd;
 		m_hasPendingScene = false;
 		m_pendingSceneCmd = {};
 	}
@@ -1314,8 +1334,9 @@ namespace SFE::Render {
 			return;
 		}
 
-		finishPendingScene();
-
+		// The frame's list is not waited for here: the blit's submit below, on the same queue after it, ends the slot's
+		// fence only once it has ended too. It was: the CPU then began the next frame only after the GPU had drawn this one,
+		// the frame shown on no screen (a hidden window, a streamed picture) as long as the two together.
 		uint32_t imageIndex = 0;
 		const VkResult acquireResult = noticedAcquireNextImage(
 			m_device, m_swapchain, UINT64_MAX,
@@ -1405,6 +1426,7 @@ namespace SFE::Render {
 			}
 			presentResult = noticedQueuePresent(m_presentQueue, &presentInfo);
 		}
+		handPendingScene();
 		if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR) {
 			m_framebufferResized = true;
 		}
