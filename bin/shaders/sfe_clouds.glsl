@@ -325,20 +325,79 @@ void sfeCloudAdd(inout SfeCloudSum s, float along, float e, vec3 col, sampler3D 
     s.col = col;
 }
 
-// And from its last read to `end`, metres along the ray where it leaves the clouds, the cloud thinning to none; what it
-// saw, rgb as much as it hides (premultiplied), a how much.
-vec4 sfeCloudEnd(SfeCloudSum s, float end, vec4 c[10]) {
+// And from its last read to `end`, metres along the ray where it leaves the clouds, the cloud thinning to none.
+void sfeCloudEnd(inout SfeCloudSum s, float end, vec4 c[10]) {
     float d = clamp(s.e, 0.0, 1.0);
     if (s.through >= 0.01 && d > 0.0) {
         float a = 1.0 - exp(-0.5 * d * c[1].w * clamp(end - s.along, 0.0, c[2].w));
         s.colour += s.through * a * s.col;
         s.through *= 1.0 - a;
     }
-    float hides = 1.0 - s.through;
-    if (s.through < 0.01) {
-        return vec4(s.colour / hides, 1.0);
+}
+
+// What a march saw (rgb its colour, a the share that gets through): rgb as much as it hides (premultiplied), a how much;
+// all but hidden, all of it.
+vec4 sfeCloudSeen(vec4 sum) {
+    float hides = 1.0 - sum.a;
+    if (sum.a < 0.01) {
+        return vec4(sum.rgb / hides, 1.0);
     }
-    return vec4(s.colour, hides);
+    return vec4(sum.rgb, hides);
+}
+
+// What two runs of a march saw (rgb their colour, a the share that gets through), the nearer over the farther: the run
+// they make together.
+vec4 sfeCloudOver(vec4 near, vec4 far) {
+    return vec4(near.rgb + near.a * far.rgb, near.a * far.a);
+}
+
+// A run of a march's reads (sfeCloudMarchRun): what it saw on the finer sheets and on the coarser (rgb its colour, a the
+// share that gets through), and how far the ray is from the coarser to the finer.
+struct SfeCloudRun {
+    vec4 fine;
+    vec4 coarse;
+    float toFine;
+};
+
+// What a whole march saw, its runs laid over each other near to far (sfeCloudOver): rgb as much as it hides
+// (premultiplied), a how much.
+vec4 sfeCloudRunSeen(SfeCloudRun run) {
+    vec4 fine = sfeCloudSeen(run.fine);
+    return run.toFine < 1.0 ? mix(sfeCloudSeen(run.coarse), fine, run.toFine) : fine;
+}
+
+// How many of a march's reads lie on the ray: the first that does not (a sheet met past `end`, or one never met) ends
+// the march, and the sheets are met one after another, so those before it all do.
+int sfeCloudReads(float h, float mu, float base, float sub, int first, int count, bool rising, float end) {
+    int lo = 0;
+    int hi = count;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        int m = rising ? first + mid : first - mid;
+        float along = sfeShellCross(h, mu, base + sub * float(m));
+        if (along < 0.0 || along > end) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    return lo;
+}
+
+// Where the `part`-th of `parts` runs of a march's `reads` starts: an even share, one on where the read before it would
+// be on a finer sheet only, so that the coarser sum (every other sheet, `first` + n even) takes up from it as well.
+int sfeCloudRunStart(int part, int parts, int reads, int first) {
+    if (part <= 0) {
+        return 0;
+    }
+    if (part >= parts) {
+        return reads;
+    }
+    int start = part * reads / parts;
+    if (((first + start - 1) & 1) != 0) {
+        start += 1;
+    }
+    return min(start, reads);
 }
 
 // The clouds along `dir`: rgb their colour as much as they hide what is behind (premultiplied), a how much they hide.
@@ -360,11 +419,17 @@ vec4 sfeCloudEnd(SfeCloudSum s, float end, vec4 c[10]) {
 // the next. Read on as many of them as each ray alone needed, the reads all moved wherever one more fitted, a comb of
 // fine lines along the clouds' edges, row after row. `full` the light worked out towards the sun and the billows read;
 // without, the light from how high up a heap a sample is (the water's reflection: sfeCloudsSeen).
-vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 dir, int layers, float finest, float pixel, bool full,
-                   SfeCloudLayer l, SfeCloudTones t, vec3 skyColour, vec4 c[10]) {
+//
+// The march's reads in `parts` runs one after another along the ray, this the `part`-th of them: each starts from the
+// read before it (taken, not added), as the whole march would, so the runs laid over each other near to far
+// (sfeCloudOver) are the whole march, but for what a run reads behind clouds the runs before it already hide: a march
+// shared by several lanes, each with a shorter way to go. One run of one is the whole march (sfeCloudMarch).
+SfeCloudRun sfeCloudMarchRun(sampler3D shape, sampler3D detail, sampler2D weather, vec3 dir, int layers, float finest, float pixel,
+                             bool full, SfeCloudLayer l, SfeCloudTones t, vec3 skyColour, vec4 c[10], int part, int parts) {
+    SfeCloudRun run = SfeCloudRun(vec4(0.0, 0.0, 0.0, 1.0), vec4(0.0, 0.0, 0.0, 1.0), 1.0);
     vec2 span = sfeCloudSpan(l, dir, c[2].w);
     if (span.y <= span.x) {
-        return vec4(0.0);
+        return run;
     }
     float h = l.eye.y;
     float mu = dir.y;
@@ -394,9 +459,13 @@ vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 di
     int first = rising ? clamp(int(ceil(at)), 0, total + 1) : clamp(int(floor(at)), -1, total);
     int count = rising ? total + 1 - first : first + 1;
     float cosine = dot(dir, t.toLight);
+    // This run's reads: the whole march's shared out by how many lie on the ray.
+    int onRay = parts > 1 ? sfeCloudReads(h, mu, l.base, sub, first, count, rising, span.y) : count;
+    int from = sfeCloudRunStart(part, parts, onRay, first);
+    int to = sfeCloudRunStart(part + 1, parts, onRay, first);
     SfeCloudSum fineSum = SfeCloudSum(1.0, vec3(0.0), span.x, -1.0, vec3(0.0));
     SfeCloudSum coarseSum = fineSum;
-    for (int n = 0; n < count; ++n) {
+    for (int n = from > 0 ? from - 1 : 0; n < to; ++n) {
         int m = rising ? first + n : first - n;
         float height = l.base + sub * float(m);
         float along = sfeShellCross(h, mu, height);
@@ -408,6 +477,12 @@ vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 di
         float up = 0.0;
         float e = column.x > 0.0 ? sfeCloudSigned(shape, detail, p, height, column, full, apart, l, c, up) : -1.0;
         vec3 col = e > 0.0 ? sfeCloudLight(shape, detail, weather, p, height, column, up, along, full, cosine, l, t, skyColour, c) : vec3(0.0);
+        if (n < from) {
+            // The read before the run: where both sums take up from (on a coarser sheet: sfeCloudRunStart).
+            fineSum = SfeCloudSum(1.0, vec3(0.0), along, e, col);
+            coarseSum = fineSum;
+            continue;
+        }
         sfeCloudAdd(fineSum, along, e, col, shape, detail, weather, dir, full, apart, l, c);
         if (toFine < 1.0 && (m & 1) == 0) {
             sfeCloudAdd(coarseSum, along, e, col, shape, detail, weather, dir, full, apart, l, c);
@@ -416,8 +491,21 @@ vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 di
             break;
         }
     }
-    vec4 seenFine = sfeCloudEnd(fineSum, span.y, c);
-    return toFine < 1.0 ? mix(sfeCloudEnd(coarseSum, span.y, c), seenFine, toFine) : seenFine;
+    if (part == parts - 1) {
+        sfeCloudEnd(fineSum, span.y, c);
+        sfeCloudEnd(coarseSum, span.y, c);
+    }
+    run.fine = vec4(fineSum.colour, fineSum.through);
+    run.coarse = vec4(coarseSum.colour, coarseSum.through);
+    run.toFine = toFine;
+    return run;
+}
+
+// The clouds along `dir`, the whole march (sfeCloudMarchRun): rgb their colour as much as they hide (premultiplied), a
+// how much they hide.
+vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 dir, int layers, float finest, float pixel, bool full,
+                   SfeCloudLayer l, SfeCloudTones t, vec3 skyColour, vec4 c[10]) {
+    return sfeCloudRunSeen(sfeCloudMarchRun(shape, detail, weather, dir, layers, finest, pixel, full, l, t, skyColour, c, 0, 1));
 }
 
 // The clouds as a reflection sees them: coarse, a few sheets and none finer between them, the light from how high up a

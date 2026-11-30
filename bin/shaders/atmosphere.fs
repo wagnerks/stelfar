@@ -19,9 +19,10 @@ void main() {
     vec4 far = sky.invViewProj * vec4(vNdc, 0.5, 1.0);
     vec3 dir = normalize(far.xyz / far.w);
     // The clouds read on their layer's level sheets (sfeCloudMarch): fixed in the world, they stand still as the eye
-    // moves. Marched a quarter of the pixels a frame and the rest carried over, they swam as the camera turned; along
-    // the ray, a step begun somewhere new each frame, they were grainy and shook as one walked.
-    vec4 clouds = sky.toSun.w > 0.001 ? texture(cloudsMarched, vNdc * 0.5 + 0.5) : vec4(0.0);
+    // moves. Along the ray, a step begun somewhere new each frame and mixed over frames, they were grainy, shook as one
+    // walked and swam as the camera turned; carried over now (sky_clouds.fs), each texel is a whole march at most three
+    // frames old. A texel the sky shows in none of the pixels round it is marked (alpha -1) and weighs nothing here.
+    vec4 clouds = sky.toSun.w > 0.001 ? max(texture(cloudsMarched, vNdc * 0.5 + 0.5), vec4(0.0)) : vec4(0.0);
     vec3 color = sfeSky(skyLut, cloudLayer, clouds, dir, sky.toSun.xyz, sky.sunColor.rgb, sky.cameraPos.w, sky.toSun.w, sfeCloudDrift(sky.wind, sky.sunColor.w), sky.sunColor.w, true, sky.wind.w, sky.paint);
     FragColor = vec4(color, 1.0);
 }
