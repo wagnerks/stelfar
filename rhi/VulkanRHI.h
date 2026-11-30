@@ -109,6 +109,17 @@ namespace SFE::Render
 		uint32_t boundPipeline = BoundSets::kNone;
 		// Set once the bound pipeline's draw check has run; a pipeline or a set bound since clears it.
 		bool drawChecked = false;
+		// A render pass begun with `parts` (beginParts): the list's own command buffer while it is open, `cmd` being a
+		// secondary one its own commands go into between the parts; the secondaries run at the pass's end, in order; the
+		// parts' lists, let go then; and what each secondary inherits and starts from.
+		VkCommandBuffer primary = VK_NULL_HANDLE;
+		std::vector<VkCommandBuffer> pieces;
+		std::vector<CommandListHandle> parts;
+		VkRenderPass partPass = VK_NULL_HANDLE;
+		VkFramebuffer partFramebuffer = VK_NULL_HANDLE;
+		VkViewport partViewport{};
+		VkRect2D partScissor{};
+		bool part = false; // a part's list (beginParts)
 	};
 
 	struct VkShaderModuleResource {
@@ -215,6 +226,8 @@ namespace SFE::Render
 		void endCommandList(CommandListHandle cmd) override;
 		void cmdBeginRenderPass(CommandListHandle cmd, const RenderPassBeginInfo& beginInfo) override;
 		void cmdEndRenderPass(CommandListHandle cmd) override;
+		bool beginParts(CommandListHandle cmd, uint32_t count, CommandListHandle* parts) override;
+		void endPart(CommandListHandle part) override;
 		void cmdBindPipeline(CommandListHandle cmd, PipelineHandle pipeline) override;
 		void cmdBindVertexBuffer(CommandListHandle cmd, uint32_t slot, BufferHandle handle, uint32_t offset = 0) override;
 		void cmdBindIndexBuffer(CommandListHandle cmd, BufferHandle handle, IndexType type, uint32_t offset = 0) override;
@@ -329,6 +342,8 @@ namespace SFE::Render
 		// At the first draw or dispatch after a pipeline or a set was bound: what the bound pipeline uses that the list
 		// has not bound compatibly, or bound unwritten (BoundSets::missing), said once a pipeline.
 		void checkDraw(VkRecordedCommandList& list, bool compute);
+		// What it writes on a pipeline, from the threads parts are recorded on.
+		std::mutex m_drawCheckMutex;
 		uint32_t inferFramebufferLayers(const FramebufferDesc& desc) const;
 		bool realizeFramebuffer(VkFramebufferResource& fb, VkRenderPass vkPass);
 		RenderPassHandle synthesizeGraphicsRenderPass(const GraphicsPipelineDesc& desc);
@@ -455,6 +470,22 @@ namespace SFE::Render
 		std::vector<VkImageLayout> m_swapchainLayouts;
 
 		static constexpr int kMaxFramesInFlight = 2;
+		// The secondary command buffers of the render passes recorded in parts (beginParts), by frame slot: the first pool
+		// for the lists' own commands between their parts, the rest each a part's while it is open (Vulkan's pools are for
+		// one thread at a time), given back as its pass ends; all reset once the slot's frame has ended.
+		struct PartPool {
+			VkCommandPool pool = VK_NULL_HANDLE;
+			std::vector<VkCommandBuffer> buffers;
+			uint32_t used = 0;
+			bool taken = false;
+		};
+		std::vector<PartPool> m_partPools[kMaxFramesInFlight];
+		// A secondary of the slot's pool `pool` (made when there is none), begun in the render pass `list` records in parts.
+		VkCommandBuffer beginPartBuffer(size_t pool, const VkRecordedCommandList& list);
+		// A free pool of the slot's past the first, taken; made when all are.
+		size_t takePartPool();
+		void resetPartPools();
+		void destroyPartPools();
 		static constexpr uint32_t kTimestampsPerFrame = 2;
 		static constexpr VkDeviceSize kUploadRingSize = 8 * 1024 * 1024;
 		VkQueryPool m_timestampPool = VK_NULL_HANDLE;

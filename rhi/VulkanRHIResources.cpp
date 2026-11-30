@@ -192,6 +192,7 @@ namespace SFE::Render {
 		}
 		recycleSceneList(m_inflightSceneCmd[m_currentFrame]);
 		m_inflightSceneCmd[m_currentFrame] = {};
+		resetPartPools();
 		collectGpuTimestamp();
 		collectPassCounts();
 		for (const auto& [pool, set] : m_retiredSets[m_currentFrame]) {
@@ -1531,7 +1532,17 @@ namespace SFE::Render {
 	bool VulkanRHI::boundInUnfinishedList(const VkDescriptorSet set) const {
 		const auto binds = [&](const CommandListHandle handle) {
 			const auto* list = getLive(m_commandLists, handle.id);
-			return list && std::find(list->boundSets.begin(), list->boundSets.end(), set) != list->boundSets.end();
+			if (!list) {
+				return false;
+			}
+			if (std::find(list->boundSets.begin(), list->boundSets.end(), set) != list->boundSets.end()) {
+				return true;
+			}
+			// And the parts of a render pass it has open (beginParts).
+			return std::any_of(list->parts.begin(), list->parts.end(), [&](const CommandListHandle part) {
+				const auto* each = getLive(m_commandLists, part.id);
+				return each && std::find(each->boundSets.begin(), each->boundSets.end(), set) != each->boundSets.end();
+			});
 		};
 		if ((m_openCommandList && binds(m_openCommandList)) || (m_hasPendingScene && binds(m_pendingSceneCmd))) {
 			return true;

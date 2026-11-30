@@ -450,6 +450,8 @@ namespace SFE::Render
 		const RhiVec4* overrideClearColors = nullptr; // size >= colorAttachmentCount
 		const float* overrideClearDepth = nullptr;
 		const uint8_t* overrideClearStencil = nullptr;
+		// Its draws may be recorded in parts, each on a thread of its own (beginParts).
+		bool parts = false;
 	};
 
 	struct DepthStencilStateDesc {
@@ -722,6 +724,20 @@ namespace SFE::Render
 
 		virtual void cmdBeginRenderPass(CommandListHandle cmd, const RenderPassBeginInfo& beginInfo) = 0;
 		virtual void cmdEndRenderPass(CommandListHandle cmd) = 0;
+		// `count` lists, into `parts`, for parts of the draws of the render pass last begun on `cmd` (begun with `parts`):
+		// each recorded on a thread of its own, all at once, from nothing bound but the pass's viewport and scissor, and
+		// ended by endPart on that thread before the pass ends. Their draws run where this is called, in the parts' order,
+		// after what `cmd` recorded before it and before what `cmd` records after. A part binds, pushes constants, sets
+		// dynamic state and draws, nothing else; and while any is open nothing is made, written, uploaded or freed, on any
+		// thread. False where they cannot be recorded at once -- lists recorded only in order, or a pass not begun with
+		// `parts` -- each part then `cmd` itself, to be recorded there one after another, on this thread.
+		virtual bool beginParts(CommandListHandle cmd, uint32_t count, CommandListHandle* parts) {
+			for (uint32_t part = 0; part < count; ++part) {
+				parts[part] = cmd;
+			}
+			return false;
+		}
+		virtual void endPart(CommandListHandle part) { (void)part; }
 
 		virtual void cmdBindPipeline(CommandListHandle cmd, PipelineHandle pipeline) = 0;
 

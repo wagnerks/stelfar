@@ -131,7 +131,6 @@ namespace SFE::Render::RenderPasses {
 
 		auto* rhi = Engine::instance()->rhi();
 		auto fb = renderDataHandle.frame.framebuffer(FrameId::Final);
-		auto* dbg = SystemsModule::RenderDebugInfo::instance();
 		if (!fb || (Utils::renderTriangles.empty() && Utils::renderVertices.empty())) {
 			Utils::renderTriangles.clear();
 			Utils::renderVertices.clear();
@@ -163,7 +162,6 @@ namespace SFE::Render::RenderPasses {
 				std::memcpy(vbo.data, triangles.data(), triangles.size() * triStride);
 				rhi->cmdBindVertexBuffer(cmd, 0, vbo.buffer, vbo.offset);
 				rhi->cmdDraw(cmd, static_cast<uint32_t>(triangles.size() * 3));
-				++dbg->drawCalls;
 			}
 			Utils::renderTriangles.clear();
 		}
@@ -185,7 +183,6 @@ namespace SFE::Render::RenderPasses {
 				std::memcpy(vbo.data, vertices.data(), vertices.size() * vertStride);
 				rhi->cmdBindVertexBuffer(cmd, 0, vbo.buffer, vbo.offset);
 				rhi->cmdDraw(cmd, static_cast<uint32_t>(vertices.size()));
-				++dbg->drawCalls;
 			}
 			Utils::renderVertices.clear();
 		}

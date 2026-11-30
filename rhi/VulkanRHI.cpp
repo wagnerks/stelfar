@@ -415,6 +415,7 @@ namespace SFE::Render {
 			vkDestroyCommandPool(m_device, m_sceneCommandPool, nullptr);
 			m_sceneCommandPool = VK_NULL_HANDLE;
 		}
+		destroyPartPools();
 		m_sceneCmds[0] = VK_NULL_HANDLE;
 		m_sceneCmds[1] = VK_NULL_HANDLE;
 		m_lateUploadCmds[0] = VK_NULL_HANDLE;

@@ -13,6 +13,7 @@
 #include "core/Engine.h"
 #include "core/Params.h"
 #include "renderModule/Limbs.h"
+#include "renderModule/RenderParts.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -660,6 +661,8 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		begin.y = 0;
 		begin.width = static_cast<int>(shadowsComp->resolution.x);
 		begin.height = static_cast<int>(shadowsComp->resolution.y);
+		// Its casters recorded in parts at once (drawCasters).
+		begin.parts = visible;
 		rhi->cmdBeginRenderPass(cmd, begin);
 
 		const auto drawCasters = [&]() {
@@ -675,11 +678,17 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			// there, without the texture fetch the cut-out takes (cut out to 50 m the floor of a forest looked much the same,
 			// and the pass took 9 ms instead of 4) -- but only where a card is a texel or so (cutoutTexelsPerMetre).
 			const bool solidCutouts = texelsPerMetre < cutoutTexelsPerMetre();
-			PipelineHandle bound{};
-			// The mask's set bound last with the pipeline bound now (set 1); the cascade's (0) and the application's
-			// (UserFrameSet) go with each pipeline bound, and stay for its groups, whose layouts are the same.
-			DescriptorSetHandle boundMask{};
-			// Solid casters first, so their depth is there to reject the cut-out ones behind them.
+			// Each group drawn, in order -- solid casters first, so their depth is there to reject the cut-out ones behind
+			// them -- with its pipeline and its mask's set, made here the first time: so the draws can be recorded in parts
+			// at once (recordParts), each making nothing.
+			struct Step {
+				const GpuScene::DrawGroup* group;
+				PipelineHandle pipeline;
+				DescriptorSetHandle mask;
+				bool relief;
+			};
+			static std::vector<Step> steps;
+			steps.clear();
 			for (const bool cutoutPass : { false, true })
 			for (const auto& group : groups) {
 				if (group.batchCount == 0 || (group.cutout && !solidCutouts) != cutoutPass) {
@@ -691,29 +700,44 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				const auto pipeline = relief
 					? (!group.cutout ? pipelineOpaqueRelief : solidCutouts ? pipelineCutoutSolidRelief : pipelineCutoutRelief)[skinned]
 					: (!group.cutout ? pipelineOpaque : solidCutouts ? pipelineCutoutSolid : pipelineCutout)[skinned];
-				const DescriptorSetHandle sets[] = { cascade.set, relief ? reliefSet(group.maskTexture, group.reliefTexture)
-					: mMaskSets.get(mTextureLayout, 4, group.maskTexture) };
-				if (pipeline.id != bound.id) {
-					bound = pipeline;
-					rhi->cmdBindPipeline(cmd, pipeline);
-					// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
-					rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
-					rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
-					rhi->cmdPushConstants(cmd, pipeline, relief ? kReliefPushStages : ShaderStage::Vertex | ShaderStage::Fragment,
-						&push, sizeof(push));
-					rhi->cmdSetDepthBias(cmd, 0.f, renderDataHandle.graphics.shadowSlopeBias,
-						renderDataHandle.graphics.shadowSlopeBiasMost / (std::max)(shadowsComp->cascades[layer].depthRange, 1e-4f));
-					rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2, &matrices.offset, 1);
-					// The application's frame data, after the pass's own sets (UserFrameSet::bind).
-					UserFrameSet::instance().bind(cmd, pipeline);
-					boundMask = sets[1];
-				}
-				else if (sets[1].id != boundMask.id) {
-					rhi->cmdBindDescriptorSets(cmd, pipeline, 1, &sets[1], 1);
-					boundMask = sets[1];
-				}
-				scene.draw(cmd, cascade.view, group);
+				steps.push_back({ &group, pipeline, relief ? reliefSet(group.maskTexture, group.reliefTexture)
+					: mMaskSets.get(mTextureLayout, 4, group.maskTexture), relief });
 			}
+			static int& partDraws = SFE::Params::value("Shadows", "partDraws", 300, { .help = "Draws worth a part of their own as a "
+				"cascade's casters are recorded in parts at once (recordParts); fewer, and handing them out costs more than it "
+				"gains.", .min = 16.f, .max = 4000.f });
+			const uint32_t parts = partsFor(steps.size(), static_cast<size_t>((std::max)(partDraws, 1)));
+			const float depthBiasMost = renderDataHandle.graphics.shadowSlopeBiasMost / (std::max)(shadowsComp->cascades[layer].depthRange, 1e-4f);
+			recordParts(cmd, parts, [&](const uint32_t part, const CommandListHandle list) {
+				// The mask's set bound last with the pipeline bound now (set 1); the cascade's (0) and the application's
+				// (UserFrameSet) go with each pipeline bound, and stay for its groups, whose layouts are the same.
+				PipelineHandle bound{};
+				DescriptorSetHandle boundMask{};
+				const size_t to = steps.size() * (part + 1) / parts;
+				for (size_t k = steps.size() * part / parts; k < to; ++k) {
+					const auto& [group, pipeline, mask, relief] = steps[k];
+					const DescriptorSetHandle sets[] = { cascade.set, mask };
+					if (pipeline.id != bound.id) {
+						bound = pipeline;
+						rhi->cmdBindPipeline(list, pipeline);
+						// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
+						rhi->cmdBindVertexBuffer(list, 0, meshes->vertexBuffer(), 0);
+						rhi->cmdBindIndexBuffer(list, meshes->indexBuffer(), IndexType::Uint32, 0);
+						rhi->cmdPushConstants(list, pipeline, relief ? kReliefPushStages : ShaderStage::Vertex | ShaderStage::Fragment,
+							&push, sizeof(push));
+						rhi->cmdSetDepthBias(list, 0.f, renderDataHandle.graphics.shadowSlopeBias, depthBiasMost);
+						rhi->cmdBindDescriptorSets(list, pipeline, 0, sets, 2, &matrices.offset, 1);
+						// The application's frame data, after the pass's own sets (UserFrameSet::bind).
+						UserFrameSet::instance().bind(list, pipeline);
+						boundMask = mask;
+					}
+					else if (mask.id != boundMask.id) {
+						rhi->cmdBindDescriptorSets(list, pipeline, 1, &sets[1], 1);
+						boundMask = mask;
+					}
+					scene.draw(list, cascade.view, *group);
+				}
+			});
 		};
 
 		if (visible) {

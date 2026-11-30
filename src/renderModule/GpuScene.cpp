@@ -1388,7 +1388,6 @@ namespace SFE::Render {
 			return;
 		}
 		Engine::instance()->rhi()->cmdDrawIndexedIndirect(cmd, view.commands, 0, count, kCommandStride);
-		SystemsModule::RenderDebugInfo::instance()->drawCalls++;
 	}
 
 	void GpuScene::draw(const CommandListHandle cmd, const View& view, const DrawGroup& group, const bool secondPhase) const {
@@ -1405,6 +1404,5 @@ namespace SFE::Render {
 		else {
 			Engine::instance()->rhi()->cmdDrawIndexedIndirect(cmd, view.commands, first * kCommandStride, group.batchCount, kCommandStride);
 		}
-		SystemsModule::RenderDebugInfo::instance()->drawCalls++;
 	}
 }

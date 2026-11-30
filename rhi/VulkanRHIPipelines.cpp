@@ -736,6 +736,8 @@ void main() {
 		})) {
 			return;
 		}
+		// The pipeline's `complete` and `warnedDraw` are written: parts of a pass are checked on their own threads.
+		std::lock_guard lock(m_drawCheckMutex);
 		const auto lines = bound.missing(gp->compat, gp->used, gp->complete, [this](const uint32_t setId, const uint32_t binding) {
 			// A detached copy keeps what was written (detachBoundSet), so the handle's list is the set's.
 			const auto* set = getLive(m_descriptorSets, setId);
@@ -1566,7 +1568,7 @@ void main() {
 		};
 		rpBegin.clearValueCount = clearCount;
 		rpBegin.pClearValues = clearCount ? clearValues.data() : nullptr;
-		vkCmdBeginRenderPass(list->cmd, &rpBegin, VK_SUBPASS_CONTENTS_INLINE);
+		vkCmdBeginRenderPass(list->cmd, &rpBegin, beginInfo.parts ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
 
 		VkViewport viewport{};
 		viewport.x = static_cast<float>(beginInfo.x);
@@ -1579,8 +1581,145 @@ void main() {
 			{ beginInfo.x, beginInfo.y },
 			{ static_cast<uint32_t>((std::max)(1, beginInfo.width)), static_cast<uint32_t>((std::max)(1, beginInfo.height)) }
 		};
+		if (beginInfo.parts) {
+			// Its own commands into a secondary from here, the parts' between (beginParts), all run at its end.
+			list->primary = list->cmd;
+			list->partPass = pass->renderPass;
+			list->partFramebuffer = fb->framebuffer;
+			list->partViewport = viewport;
+			list->partScissor = scissor;
+			list->cmd = beginPartBuffer(0, *list);
+			return;
+		}
 		vkCmdSetViewport(list->cmd, 0, 1, &viewport);
 		vkCmdSetScissor(list->cmd, 0, 1, &scissor);
+	}
+
+	VkCommandBuffer VulkanRHI::beginPartBuffer(const size_t poolIndex, const VkRecordedCommandList& list) {
+		auto& pools = m_partPools[m_currentFrame];
+		if (pools.size() <= poolIndex) {
+			pools.resize(poolIndex + 1);
+		}
+		auto& pool = pools[poolIndex];
+		if (pool.pool == VK_NULL_HANDLE) {
+			VkCommandPoolCreateInfo poolInfo{};
+			poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+			poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+			poolInfo.queueFamilyIndex = m_graphicsQueueFamily;
+			if (vkCreateCommandPool(m_device, &poolInfo, nullptr, &pool.pool) != VK_SUCCESS) {
+				RhiLog::fatal("VulkanRHI: failed to create a pool for the parts of a render pass");
+				return VK_NULL_HANDLE;
+			}
+		}
+		if (pool.used == pool.buffers.size()) {
+			VkCommandBufferAllocateInfo allocInfo{};
+			allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+			allocInfo.commandPool = pool.pool;
+			allocInfo.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+			allocInfo.commandBufferCount = 1;
+			VkCommandBuffer made = VK_NULL_HANDLE;
+			if (vkAllocateCommandBuffers(m_device, &allocInfo, &made) != VK_SUCCESS) {
+				RhiLog::fatal("VulkanRHI: failed to allocate a part of a render pass");
+				return VK_NULL_HANDLE;
+			}
+			pool.buffers.push_back(made);
+		}
+		const VkCommandBuffer buffer = pool.buffers[pool.used++];
+		VkCommandBufferInheritanceInfo inheritance{};
+		inheritance.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO;
+		inheritance.renderPass = list.partPass;
+		inheritance.subpass = 0;
+		inheritance.framebuffer = list.partFramebuffer;
+		VkCommandBufferBeginInfo beginInfo{};
+		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+		beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+		beginInfo.pInheritanceInfo = &inheritance;
+		vkBeginCommandBuffer(buffer, &beginInfo);
+		// A secondary inherits no dynamic state.
+		vkCmdSetViewport(buffer, 0, 1, &list.partViewport);
+		vkCmdSetScissor(buffer, 0, 1, &list.partScissor);
+		return buffer;
+	}
+
+	size_t VulkanRHI::takePartPool() {
+		auto& pools = m_partPools[m_currentFrame];
+		for (size_t i = 1; i < pools.size(); ++i) {
+			if (!pools[i].taken) {
+				pools[i].taken = true;
+				return i;
+			}
+		}
+		pools.resize((std::max)(pools.size(), size_t{ 1 }) + 1);
+		pools.back().taken = true;
+		return pools.size() - 1;
+	}
+
+	bool VulkanRHI::beginParts(const CommandListHandle cmd, const uint32_t count, CommandListHandle* parts) {
+		auto* list = getLive(m_commandLists, cmd.id);
+		if (!list || list->primary == VK_NULL_HANDLE || count == 0) {
+			if (list && list->activeFramebuffer && count > 1) {
+				RhiLog::error("VulkanRHI: beginParts in a render pass not begun with parts: recorded one after another");
+			}
+			return RenderHardwareInterface::beginParts(cmd, count, parts);
+		}
+		// What the list recorded so far, then the parts, then what it records after.
+		vkEndCommandBuffer(list->cmd);
+		list->pieces.push_back(list->cmd);
+		std::vector<VkCommandBuffer> buffers(count);
+		for (uint32_t i = 0; i < count; ++i) {
+			buffers[i] = beginPartBuffer(takePartPool(), *list);
+		}
+		const auto framebuffer = list->activeFramebuffer;
+		const int width = list->passWidth;
+		const int height = list->passHeight;
+		// Every part's list made before any is recorded: making one may move the others.
+		for (uint32_t i = 0; i < count; ++i) {
+			VkRecordedCommandList made{};
+			made.cmd = buffers[i];
+			made.type = CommandListType::Graphics;
+			made.recording = true;
+			made.live = true;
+			made.part = true;
+			made.activeFramebuffer = framebuffer;
+			made.passWidth = width;
+			made.passHeight = height;
+			parts[i].id = storeResource(m_commandLists, m_freeCommandLists, std::move(made));
+		}
+		list = getLive(m_commandLists, cmd.id);
+		list->pieces.insert(list->pieces.end(), buffers.begin(), buffers.end());
+		list->parts.insert(list->parts.end(), parts, parts + count);
+		list->cmd = beginPartBuffer(0, *list);
+		return true;
+	}
+
+	void VulkanRHI::endPart(const CommandListHandle part) {
+		auto* list = getLive(m_commandLists, part.id);
+		if (!list || !list->part || !list->recording) {
+			return;
+		}
+		vkEndCommandBuffer(list->cmd);
+		list->recording = false;
+	}
+
+	void VulkanRHI::resetPartPools() {
+		for (auto& pool : m_partPools[m_currentFrame]) {
+			if (pool.pool != VK_NULL_HANDLE) {
+				vkResetCommandPool(m_device, pool.pool, 0);
+			}
+			pool.used = 0;
+			pool.taken = false;
+		}
+	}
+
+	void VulkanRHI::destroyPartPools() {
+		for (auto& pools : m_partPools) {
+			for (auto& pool : pools) {
+				if (pool.pool != VK_NULL_HANDLE) {
+					vkDestroyCommandPool(m_device, pool.pool, nullptr);
+				}
+			}
+			pools.clear();
+		}
 	}
 
 	void VulkanRHI::cmdSetDepthBias(const CommandListHandle cmd, const float constant, const float slope, const float clamp) {
@@ -1628,6 +1767,32 @@ void main() {
 		auto* list = getLive(m_commandLists, cmd.id);
 		if (!list || !list->recording || !list->activeFramebuffer) {
 			return;
+		}
+		if (list->primary != VK_NULL_HANDLE) {
+			// Recorded in parts: the list's own commands and the parts', in their order, into its own buffer.
+			vkEndCommandBuffer(list->cmd);
+			list->pieces.push_back(list->cmd);
+			for (const auto handle : list->parts) {
+				auto* part = getLive(m_commandLists, handle.id);
+				if (!part) {
+					continue;
+				}
+				if (part->recording) {
+					RhiLog::error("VulkanRHI: a part of a render pass not ended before the pass; ended now");
+					vkEndCommandBuffer(part->cmd);
+				}
+				// Its sets count as bound by the list (boundInUnfinishedList).
+				list->boundSets.insert(list->boundSets.end(), part->boundSets.begin(), part->boundSets.end());
+				recycleResource(m_commandLists, m_freeCommandLists, handle.id);
+			}
+			list->cmd = list->primary;
+			list->primary = VK_NULL_HANDLE;
+			vkCmdExecuteCommands(list->cmd, static_cast<uint32_t>(list->pieces.size()), list->pieces.data());
+			list->pieces.clear();
+			list->parts.clear();
+			for (auto& pool : m_partPools[m_currentFrame]) {
+				pool.taken = false;
+			}
 		}
 		vkCmdEndRenderPass(list->cmd);
 

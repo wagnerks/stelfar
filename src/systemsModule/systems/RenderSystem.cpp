@@ -1241,7 +1241,6 @@ namespace SFE::SystemsModule {
 		auto* info = RenderDebugInfo::instance();
 		info->objectsRendered = 0;
 		info->verticesRendered = 0;
-		info->drawCalls = 0;
 		info->passCount = 0;
 
 		const auto tFrame = Clock::now();

@@ -16,6 +16,7 @@
 #include "renderModule/Atmosphere.h"
 #include "renderModule/GBuffer.h"
 #include "renderModule/MaterialTextures.h"
+#include "renderModule/RenderParts.h"
 #include "renderModule/TerrainPatch.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
@@ -307,6 +308,8 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	geometryPassBegin.framebuffer = slot.gFramebuffer;
 	geometryPassBegin.width = Engine::instance()->getWindow()->getScreenData().renderW;
 	geometryPassBegin.height = Engine::instance()->getWindow()->getScreenData().renderH;
+	// Their draws recorded in parts at once (drawGBuffer).
+	geometryPassBegin.parts = true;
 
 	// Culling is a compute dispatch, so it is recorded before the render pass opens.
 	auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
@@ -462,7 +465,6 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 	}
 
 	const auto* meshes = SFE::MeshVaoRegistry::instance();
-	PipelineHandle bound{};
 	auto& scene = renderSystem->scene();
 	// Solid surfaces first, cut-out ones (leaves, grass cards) after: a discarding shader turns early depth testing off,
 	// so a leaf hidden behind a trunk is only rejected before shading if the trunk's depth is already there. The ground
@@ -542,14 +544,29 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		});
 		sorted = listed;
 	}
-	// The material's textures bound last with the pipeline bound now (set 1); the pass's frame set (0) and the
-	// application's (UserFrameSet) go with each pipeline bound, and stay for its groups, whose layouts are the same.
-	DescriptorSetHandle boundTextures{};
+	// What each group of each turn draws, in order, worked out here: its material's textures' set (made the first time),
+	// whether the ground's patch goes with it and on which pipelines, its fur's (each made the first time it is asked
+	// for). So its draws can be recorded in parts at once (recordParts), each making nothing.
+	static bool& furDrawn = SFE::Params::value("Fur", "drawn", true, { .help = "Whether furred materials' shells "
+		"(SFE::Fur) are drawn over them: off, the surfaces alone, as to compare or to spare the GPU." });
+	struct Step {
+		const Listed* entry;
+		Turn turn;
+		DescriptorSetHandle textures;
+		PipelineHandle fur;
+		bool patch;
+	};
+	static std::vector<Step> steps;
+	static std::vector<size_t> weights; // the draws up to each step, and after the last
+	static std::vector<PipelineHandle> patchPipelines;
+	steps.clear();
+	weights.assign(1, 0);
+	patchPipelines.clear();
+	const auto& patch = terrainPatch();
 	for (const auto turn : { Turn::Solid, Turn::Prepass, Turn::Cutout, Turn::Ground })
 	for (const auto& entry : turns[static_cast<size_t>(turn)]) {
 		const size_t index = entry.listed & ~kLaid;
 		const auto& group = groups[index];
-		const bool laid = (entry.listed & kLaid) != 0;
 		auto& slot = mResolved[index];
 		if (slot.textureKey != group.textureKey || !slot.textures) {
 			auto& made = mTextureSets[group.textureKey];
@@ -560,68 +577,88 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 			slot.textureKey = group.textureKey;
 			slot.textures = made;
 		}
-		const DescriptorSetHandle textures = slot.textures;
-		const DescriptorSetHandle sets[] = { frameSet, textures };
 		// The ground drawn dense near the camera (TerrainPatch, as its producer published it), with the terrain's textures,
 		// once: the terrain's own mesh is put out of sight under it (sfe_ground_patch.glsl), and drawn after it is rejected
 		// there before it is shaded. With the first phase, so the second's occlusion test has it.
 		const bool drawPatch = turn == Turn::Ground && !secondPhase && !patched;
 		patched = patched || drawPatch;
 		// A material whose shader is drawn in rounds (roundsOf), once a round: the patch's rounds all before the mesh's,
-		// which is put out of sight under it.
-		const auto& resolved = *entry.resolved;
-		const uint32_t rounds = resolved.rounds;
-		const auto& patch = terrainPatch();
+		// which is put out of sight under it. Its vertex shaders hand on no words (g_buffer_ground.vs, .tese).
+		const uint32_t rounds = entry.resolved->rounds;
 		for (uint32_t step = 0; drawPatch && patch.square.z > 0.f && step < rounds; ++step) {
-			// Its vertex shaders hand on no words (g_buffer_ground.vs, .tese).
-			if (const auto ground = groundPatchPipeline(fillMode, roundShader(GpuScene::fragmentVariant(group.fragmentShader, !wordless), step, rounds))) {
-				bound = ground;
-				rhi->cmdBindPipeline(cmd, ground);
-				rhi->cmdBindDescriptorSets(cmd, ground, 0, sets, 2);
-				UserFrameSet::instance().bind(cmd, ground);
-				Utils::drawGroundPatch(cmd, patch.square);
-			}
+			patchPipelines.push_back(groundPatchPipeline(fillMode, roundShader(GpuScene::fragmentVariant(group.fragmentShader, !wordless), step, rounds)));
 		}
-		for (uint32_t step = 0; step < rounds; ++step) {
-			const auto pipeline = resolved.pipelines[laid ? (turn == Turn::Prepass ? 0 : 1) : step];
-			if (pipeline.id != bound.id) {
-				bound = pipeline;
-				rhi->cmdBindPipeline(cmd, pipeline);
-				// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
-				rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
-				rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
-				rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2);
-				// The application's frame data, after the pass's own sets (UserFrameSet::bind).
-				UserFrameSet::instance().bind(cmd, pipeline);
-				boundTextures = textures;
+		// Its fur's shells over it (below); the pre-pass's turn only lays depth.
+		const auto fur = group.furShells > 0 && turn != Turn::Prepass && furDrawn ? furPipeline(fillMode, group.skinned) : PipelineHandle{};
+		steps.push_back({ &entry, turn, slot.textures, fur, drawPatch });
+		weights.push_back(weights.back() + rounds + (drawPatch ? patchPipelines.size() : 0) + (fur ? group.furShells : 0));
+	}
+	static int& partDraws = SFE::Params::value("Geometry", "partDraws", 300, { .help = "Draws worth a part of their own as the "
+		"G-buffer's are recorded in parts at once (recordParts); fewer, and handing them out costs more than it gains.",
+		.min = 16.f, .max = 4000.f });
+	const uint32_t parts = partsFor(weights.back(), static_cast<size_t>((std::max)(partDraws, 1)));
+	// Each part the steps of its share of the draws, from nothing bound. The material's textures bound last with the
+	// pipeline bound now (set 1); the pass's frame set (0) and the application's (UserFrameSet) go with each pipeline
+	// bound, and stay for its groups, whose layouts are the same.
+	recordParts(cmd, parts, [&](const uint32_t part, const CommandListHandle list) {
+		const size_t fromWeight = weights.back() * part / parts;
+		const size_t toWeight = weights.back() * (part + 1) / parts;
+		const size_t from = static_cast<size_t>(std::lower_bound(weights.begin(), weights.end() - 1, fromWeight) - weights.begin());
+		const size_t to = part + 1 == parts ? steps.size()
+			: static_cast<size_t>(std::lower_bound(weights.begin(), weights.end() - 1, toWeight) - weights.begin());
+		PipelineHandle bound{};
+		DescriptorSetHandle boundTextures{};
+		for (size_t k = from; k < to; ++k) {
+			const auto& [entry, turn, textures, fur, drawPatch] = steps[k];
+			const auto& group = groups[entry->listed & ~kLaid];
+			const bool laid = (entry->listed & kLaid) != 0;
+			const DescriptorSetHandle sets[] = { frameSet, textures };
+			const auto& resolved = *entry->resolved;
+			for (size_t round = 0; drawPatch && round < patchPipelines.size(); ++round) {
+				if (const auto ground = patchPipelines[round]) {
+					bound = ground;
+					rhi->cmdBindPipeline(list, ground);
+					rhi->cmdBindDescriptorSets(list, ground, 0, sets, 2);
+					UserFrameSet::instance().bind(list, ground);
+					Utils::drawGroundPatch(list, patch.square);
+				}
 			}
-			else if (textures.id != boundTextures.id) {
-				rhi->cmdBindDescriptorSets(cmd, pipeline, 1, &textures, 1);
-				boundTextures = textures;
+			for (uint32_t step = 0; step < resolved.rounds; ++step) {
+				const auto pipeline = resolved.pipelines[laid ? (turn == Turn::Prepass ? 0 : 1) : step];
+				if (pipeline.id != bound.id) {
+					bound = pipeline;
+					rhi->cmdBindPipeline(list, pipeline);
+					// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
+					rhi->cmdBindVertexBuffer(list, 0, meshes->vertexBuffer(), 0);
+					rhi->cmdBindIndexBuffer(list, meshes->indexBuffer(), IndexType::Uint32, 0);
+					rhi->cmdBindDescriptorSets(list, pipeline, 0, sets, 2);
+					// The application's frame data, after the pass's own sets (UserFrameSet::bind).
+					UserFrameSet::instance().bind(list, pipeline);
+					boundTextures = textures;
+				}
+				else if (textures.id != boundTextures.id) {
+					rhi->cmdBindDescriptorSets(list, pipeline, 1, &textures, 1);
+					boundTextures = textures;
+				}
+				scene.draw(list, view, group, secondPhase);
 			}
-			scene.draw(cmd, view, group, secondPhase);
-		}
-
-		// Its fur's shells over it, the innermost first, each its instances again raised to its height (g_buffer_fur.vs),
-		// its strands cut out of it (g_buffer_fur.fs). The pre-pass's turn only lays depth.
-		static bool& furDrawn = SFE::Params::value("Fur", "drawn", true, { .help = "Whether furred materials' shells "
-			"(SFE::Fur) are drawn over them: off, the surfaces alone, as to compare or to spare the GPU." });
-		if (group.furShells > 0 && turn != Turn::Prepass && furDrawn) {
-			if (const auto fur = furPipeline(fillMode, group.skinned)) {
+			// Its fur's shells over it, the innermost first, each its instances again raised to its height
+			// (g_buffer_fur.vs), its strands cut out of it (g_buffer_fur.fs).
+			if (fur) {
 				bound = fur;
-				rhi->cmdBindPipeline(cmd, fur);
-				rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
-				rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
-				rhi->cmdBindDescriptorSets(cmd, fur, 0, sets, 2);
-				UserFrameSet::instance().bind(cmd, fur);
+				rhi->cmdBindPipeline(list, fur);
+				rhi->cmdBindVertexBuffer(list, 0, meshes->vertexBuffer(), 0);
+				rhi->cmdBindIndexBuffer(list, meshes->indexBuffer(), IndexType::Uint32, 0);
+				rhi->cmdBindDescriptorSets(list, fur, 0, sets, 2);
+				UserFrameSet::instance().bind(list, fur);
 				for (uint32_t shell = 1; shell <= group.furShells; ++shell) {
 					const struct { uint32_t shell; uint32_t shells; uint32_t pad[2]; } push{ shell, group.furShells, {} };
-					rhi->cmdPushConstants(cmd, fur, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
-					scene.draw(cmd, view, group, secondPhase);
+					rhi->cmdPushConstants(list, fur, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
+					scene.draw(list, view, group, secondPhase);
 				}
 			}
 		}
-	}
+	});
 }
 
 SFE::Render::PipelineHandle GeometryPass::furPipeline(const Render::PolygonFillMode fillMode, const bool skinned) {

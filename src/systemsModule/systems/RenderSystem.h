@@ -234,7 +234,6 @@ namespace SFE::SystemsModule {
 
 		size_t objectsRendered = 0;
 		size_t verticesRendered = 0;
-		size_t drawCalls = 0;
 		size_t cullConsidered = 0;
 		size_t cullVisible = 0;
 		size_t cullShadow = 0;
