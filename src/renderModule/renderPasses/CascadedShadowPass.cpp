@@ -603,6 +603,20 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		}
 	}
 	const bool culled = scene.cullShadowCasters(cmd, culls, mData.lightDirection);
+	// The cascades drawn this frame, as each caster's pass is given them one by one below, for its own cull of all of
+	// them at once before the first render pass.
+	{
+		std::vector<ShadowCascade> drawnCascades;
+		for (size_t layer = 0; layer < lightFbos.size(); ++layer) {
+			if (lightFbos[layer] && !skip[layer] && layer < mData.lightSpaceMatrices.size()) {
+				drawnCascades.push_back({ renderDataHandle, cmd, mData.lightSpaceMatrices[layer], volumes[layer], mData.lightDirection,
+					texels[layer], static_cast<uint32_t>(layer) });
+			}
+		}
+		for (auto* caster : casters) {
+			caster->cullShadowCasters(drawnCascades, cmd);
+		}
+	}
 
 	// Every layer, not just the ones with casters. A cascade that renders no pass keeps last frame's depth
 	// and, on Vulkan, never reaches SHADER_READ_ONLY, so sampling it is undefined.

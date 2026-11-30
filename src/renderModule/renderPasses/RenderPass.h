@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "mathModule/Forward.h"
 #include "rhi/RenderHardwareInterface.h"
@@ -64,6 +65,10 @@ namespace SFE::Render {
 		virtual ~ShadowCasterPass() = default;
 		/// @brief Once before the cascades are drawn: uploads and bakes the casting needs.
 		virtual void prepareShadows(SystemsModule::RenderData& data, CommandListHandle cmd) {}
+		/// @brief Once the cascades drawn this frame are known, before the first of them is, outside a render pass
+		/// (`cmd`): the place to cull its casters for all of them at once on the GPU. `cascades` are those drawn this
+		/// frame, as drawShadowCasters will be given them; none on a frame that keeps every map as it was.
+		virtual void cullShadowCasters(const std::vector<ShadowCascade>& cascades, CommandListHandle cmd) {}
 		/// @brief Draw into one cascade, inside its render pass.
 		virtual void drawShadowCasters(const ShadowCascade& cascade) = 0;
 	};
