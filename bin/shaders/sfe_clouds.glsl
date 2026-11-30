@@ -202,9 +202,10 @@ float sfeShellCross(float h, float mu, float r) {
     return h < r ? sfeShellExit(h, mu, r) : sfeShellEnter(h, mu, r);
 }
 
-// The light a sample of cloud at `p` gives the eye, in the painted tones: `height` metres up, `up` how far up its own
-// height, `along` metres from the eye. `full` the light worked out towards the sun; without, from how high up it is.
-vec3 sfeCloudLight(sampler3D shape, sampler3D detail, sampler2D weather, vec3 p, float height, float up, float along,
+// The light a sample of cloud at `p` gives the eye, in the painted tones: `height` metres up, in `column` (sfeCloudColumn
+// over p.xz), `up` how far up its own height, `along` metres from the eye. `full` the light worked out towards the sun;
+// without, from how high up it is.
+vec3 sfeCloudLight(sampler3D shape, sampler3D detail, sampler2D weather, vec3 p, float height, vec3 column, float up, float along,
                    bool full, float cosine, SfeCloudLayer l, SfeCloudTones t, vec3 skyColour, vec4 c[10]) {
     // Towards the light: a few samples further and further apart, the nearer two with the billows.
     const float kLightAt[6] = float[](0.02, 0.06, 0.13, 0.25, 0.45, 0.8);
@@ -228,13 +229,14 @@ vec3 sfeCloudLight(sampler3D shape, sampler3D detail, sampler2D weather, vec3 p,
         // Beer's law, with the light scattered more than once in the cloud kept a while longer.
         sun = max(exp(-od), exp(-od * 0.25) * 0.7);
         // And the sky's from over it, through the cloud there: a heap's top in it, its base under all of it, a deck
-        // lighter where it is thin and darker where it is thick.
+        // lighter where it is thin and darker where it is thick. Straight up, in the sample's own column: the map not
+        // read again for it.
         float over = 0.0;
         for (int j = 0; j < 3; ++j) {
             float rr = kOverAt[j] * l.height;
             vec3 q = p + vec3(0.0, rr, 0.0);
             float qUp;
-            over += sfeCloudAt(shape, detail, q, height + rr, sfeCloudColumn(weather, q.xz, l, c), false, kOverSpan[j] * l.height, l, c, qUp) * kOverSpan[j] * l.height;
+            over += sfeCloudAt(shape, detail, q, height + rr, column, false, kOverSpan[j] * l.height, l, c, qUp) * kOverSpan[j] * l.height;
         }
         sky = exp(-over / l.height * c[9].z);
     }
@@ -405,7 +407,7 @@ vec4 sfeCloudMarch(sampler3D shape, sampler3D detail, sampler2D weather, vec3 di
         vec3 column = sfeCloudColumn(weather, p.xz, l, c);
         float up = 0.0;
         float e = column.x > 0.0 ? sfeCloudSigned(shape, detail, p, height, column, full, apart, l, c, up) : -1.0;
-        vec3 col = e > 0.0 ? sfeCloudLight(shape, detail, weather, p, height, up, along, full, cosine, l, t, skyColour, c) : vec3(0.0);
+        vec3 col = e > 0.0 ? sfeCloudLight(shape, detail, weather, p, height, column, up, along, full, cosine, l, t, skyColour, c) : vec3(0.0);
         sfeCloudAdd(fineSum, along, e, col, shape, detail, weather, dir, full, apart, l, c);
         if (toFine < 1.0 && (m & 1) == 0) {
             sfeCloudAdd(coarseSum, along, e, col, shape, detail, weather, dir, full, apart, l, c);
