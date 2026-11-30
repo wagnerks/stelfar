@@ -576,13 +576,17 @@ namespace SFE::SystemsModule {
 			const auto towards = -Math::normalize(csm->lightDirection);
 			sun = { towards.x, towards.y, towards.z, 1.f };
 		}
-		// The pixels a piece of the ground drawn dense comes out on the screen, as its tessellation cuts it
-		// (g_buffer_ground.tesc), in the first lane's y.
+		// How the ground drawn dense is cut by its tessellation (g_buffer_ground.tesc), in the first lane's y and z: the
+		// pixels a piece of it comes out on the screen at the least, and the pixels its shape may stray from its pieces.
 		static float& edgePixels = SFE::Params::value("Ground", "patchEdgePixels", 8.f, { .help = "How many pixels on the "
-			"screen a piece of the ground drawn dense near the camera (TerrainPatch) comes out, as its tessellation cuts the "
-			"mesh's triangles: fewer, finer far off and costlier, its shader run for pieces a pixel or two high; never finer "
-			"than the square's spacing.", .min = 1.f, .max = 64.f });
-		const Math::Vec4 lanes[] = { { patch.deepest, edgePixels, 0.f, 0.f }, patch.grid, patch.square, { width, height, 1.f / width, 1.f / height }, sun };
+			"screen a piece of the ground drawn dense near the camera (TerrainPatch) comes out at the least, as its "
+			"tessellation cuts the mesh's triangles: fewer, finer far off and costlier, its shader run for pieces a pixel or "
+			"two high; never finer than the square's spacing.", .min = 1.f, .max = 64.f });
+		static float& strayPixels = SFE::Params::value("Ground", "patchStrayPixels", 0.5f, { .help = "How many pixels on "
+			"the screen the shape the application gives the ground drawn dense (sfeUserGroundOffset: a rut, a print) may "
+			"stray from the pieces its tessellation cuts the mesh's triangles into: more, fewer pieces where it bends, "
+			"cheaper and coarser.", .min = 0.05f, .max = 16.f });
+		const Math::Vec4 lanes[] = { { patch.deepest, edgePixels, strayPixels, 0.f }, patch.grid, patch.square, { width, height, 1.f / width, 1.f / height }, sun };
 		static_assert(offsetof(RenderMatrices, patchGrid) == offsetof(RenderMatrices, patchDeepest) + sizeof(Math::Vec4)
 			&& offsetof(RenderMatrices, patchSquare) == offsetof(RenderMatrices, patchDeepest) + 2 * sizeof(Math::Vec4)
 			&& offsetof(RenderMatrices, screen) == offsetof(RenderMatrices, patchDeepest) + 3 * sizeof(Math::Vec4)

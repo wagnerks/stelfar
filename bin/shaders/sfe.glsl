@@ -345,7 +345,7 @@ vec4 sfeGBufferEmissive(vec3 emissive, sampler2D map, vec2 uv) {
     vec4 windBefore; /* the same, last frame */ \
     mat4 invProjection; /* of the jittered projection */ \
     mat4 invView; \
-    vec4 patchDeepest; /* x TerrainPatch::deepest: metres the application lowers the ground drawn dense at most; y the pixels a piece of it comes out (g_buffer_ground.tesc) */ \
+    vec4 patchDeepest; /* x TerrainPatch::deepest: metres the application lowers the ground drawn dense at most; y the pixels a piece of it comes out at the least, z the pixels its shape may stray from its pieces (g_buffer_ground.tesc) */ \
     vec4 patchGrid;    /* TerrainPatch::grid: xy the mesh's first vertex's world x and z, z their spacing, w its base height */ \
     vec4 patchSquare;  /* TerrainPatch::square: xy its least x and z, z its side, w its spacing; a zero side, none */ \
     vec4 screen;       /* the picture: width, height in pixels, 1 / width, 1 / height */ \

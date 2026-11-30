@@ -163,11 +163,14 @@ is described in its header.
 - **Ground patch** (`renderModule/TerrainPatch.h`): the ground drawn dense near the camera, its heights given by a
   producer, the depth it is pressed in by `sfeUserGroundOffset`, and where it is pressed at all by
   `sfeUserGroundPressed` (`sfe_user_ground.glsl`). It is the mesh's own triangles in the square, cut by the tessellation
-  (`g_buffer_ground.tesc`) only where something presses the ground about them, into pieces of Params `Ground`
-  `patchEdgePixels` on the screen (8), never finer than the square's spacing; elsewhere drawn as they are. A piece costs
-  the terrain's shader blocks of four pixels along each of its edges: cut to a 5 cm grid all over, the square took twice
-  as long as the mesh over the same pixels, and on ground nothing has touched it now costs what the mesh does (a
-  meadow's G-buffer 4.5 -> 3.5 ms). Without the device's tessellation, the mesh's triangles pressed in at their corners.
+  (`g_buffer_ground.tesc`) only where something presses the ground about them, into as many pieces as it takes for the
+  pressed shape to stray from them by no more than Params `Ground` `patchStrayPixels` on the screen (0.5): its bend read
+  along each edge, as finely as `g_buffer_ground.tese` reads it there. Never into pieces under `patchEdgePixels` (8)
+  nor finer than the square's spacing; elsewhere drawn as they are. A piece costs the terrain's shader blocks of four
+  pixels along each of its edges: cut to a 5 cm grid all over, the square took twice as long as the mesh over the same
+  pixels; on ground nothing has touched it now costs what the mesh does (a meadow's G-buffer 4.5 -> 3.5 ms), and on a
+  dirt road rutted all over, cut where its ruts bend rather than wherever pressed, 2.5 -> 1.8 ms (the mesh 1.2).
+  Without the device's tessellation, the mesh's triangles pressed in at their corners.
 - **Material data** (`componentsModule/MaterialComponent.h`, `assetsModule/modelModule/Material.h`): two user `vec4` a
   material (`user`), four texture slots `USER0`-`USER3`, `dissolve`, and the draw class (`DrawClass`: `Solid`,
   `Cutout`, `Ground`). A system that changes an entity's material or mesh says so with `TasksManager`'s
