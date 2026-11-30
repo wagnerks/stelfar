@@ -827,24 +827,51 @@ namespace SFE::Render {
 
 	bool GpuScene::cullShadowCasters(const CommandListHandle cmd, View& view, const FrustumModule::Frustum& volume,
 		const FrustumModule::Frustum* camera, const Math::Vec3& lightTravel, const float texelsPerMetre) {
-		auto params = frustumParams(volume);
-		if (camera) {
-			for (const auto* plane : { &camera->leftFace, &camera->rightFace, &camera->topFace, &camera->bottomFace, &camera->nearFace, &camera->farFace }) {
-				// Travelling with the light never takes a point further inside this plane: a caster wholly outside it
-				// casts nowhere inside. A metre of margin for the jitter and the cascade's own padding.
-				if (Math::dot(plane->normal, lightTravel) <= 0.f && params.shapeCount < kMaxSpheres) {
-					auto widened = *plane;
-					widened.distance += 1.f;
-					setPlane(params.shapes + params.shapeCount * 4, widened);
-					++params.shapeCount;
+		return cullShadowCasters(cmd, { ShadowCasters{ &view, volume, camera, texelsPerMetre } }, lightTravel);
+	}
+
+	bool GpuScene::cullShadowCasters(const CommandListHandle cmd, const std::vector<ShadowCasters>& cascades, const Math::Vec3& lightTravel) {
+		if (cascades.empty()) {
+			return false;
+		}
+		std::vector<int> slots(cascades.size());
+		for (size_t i = 0; i < cascades.size(); ++i) {
+			const auto& cascade = cascades[i];
+			auto params = frustumParams(cascade.volume);
+			if (cascade.camera) {
+				const auto& camera = *cascade.camera;
+				for (const auto* plane : { &camera.leftFace, &camera.rightFace, &camera.topFace, &camera.bottomFace, &camera.nearFace, &camera.farFace }) {
+					// Travelling with the light never takes a point further inside this plane: a caster wholly outside it
+					// casts nowhere inside. A metre of margin for the jitter and the cascade's own padding.
+					if (Math::dot(plane->normal, lightTravel) <= 0.f && params.shapeCount < kMaxSpheres) {
+						auto widened = *plane;
+						widened.distance += 1.f;
+						setPlane(params.shapes + params.shapeCount * 4, widened);
+						++params.shapeCount;
+					}
 				}
 			}
+			params.texelsPerMetre = cascade.texelsPerMetre;
+			// Half a texel across: a caster that small rarely covers a texel centre at all, so the map is the same
+			// without it.
+			params.minTexels = 0.5f;
+			slots[i] = dispatchCull(cmd, List::Shadow, *cascade.view, params);
+			if (slots[i] < 0) {
+				return false;
+			}
 		}
-		params.texelsPerMetre = texelsPerMetre;
-		// Half a texel across: a caster that small rarely covers a texel centre at all, so the map is the same
-		// without it.
-		params.minTexels = 0.5f;
-		return cull(cmd, List::Shadow, view, params);
+		auto* rhi = Engine::instance()->rhi();
+		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
+		for (size_t i = 0; i < cascades.size(); ++i) {
+			pack(cmd, mLists[static_cast<size_t>(List::Shadow)], *cascades[i].view, static_cast<uint32_t>(slots[i]), false);
+		}
+		rhi->cmdPipelineBarrier(cmd, {
+			PipelineStage::Compute,
+			PipelineStage::DrawIndirect | PipelineStage::VertexShader,
+			AccessMask::ShaderWrite,
+			AccessMask::IndirectCommandRead | AccessMask::ShaderRead,
+		});
+		return true;
 	}
 
 	bool GpuScene::cullVisibleLastFrame(const CommandListHandle cmd, const List list, View& view, const FrustumModule::Frustum& frustum) {

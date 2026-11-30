@@ -135,6 +135,16 @@ namespace SFE::Render {
 		// smaller than a texel are left out, and levels of detail finer than a texel are not drawn.
 		bool cullShadowCasters(CommandListHandle cmd, View& view, const FrustumModule::Frustum& volume, const FrustumModule::Frustum* camera,
 			const Math::Vec3& lightTravel, float texelsPerMetre);
+		// Several cascades' casters at once, each as cullShadowCasters: the culls side by side, then the packs, a barrier
+		// between and one after (as cullFrusta), where a cascade at a time waited twice on the GPU emptying -- 0.09 ms
+		// each, nearly all of the cost of a cascade with nothing in it.
+		struct ShadowCasters {
+			View* view = nullptr;
+			FrustumModule::Frustum volume;
+			const FrustumModule::Frustum* camera = nullptr;
+			float texelsPerMetre = 0.f;
+		};
+		bool cullShadowCasters(CommandListHandle cmd, const std::vector<ShadowCasters>& cascades, const Math::Vec3& lightTravel);
 
 		// Occlusion culling in two phases, for a view that renders its own depth. Phase one keeps what passed the
 		// occlusion test last frame; draw it with draw(..., false). Then build the depth pyramid from that depth,

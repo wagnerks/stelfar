@@ -554,17 +554,19 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	// which keeps early-Z for the bulk of the scene.
 	const auto& groups = scene.groups(GpuScene::List::Shadow);
 
-	// Every layer, not just the ones with casters. A cascade that renders no pass keeps last frame's depth
-	// and, on Vulkan, never reaches SHADER_READ_ONLY, so sampling it is undefined.
+	// Each layer's volume and resolution first, and the casters of every one drawn this frame culled together
+	// (GpuScene::cullShadowCasters of several): culled a layer at a time, each waited twice on the GPU emptying.
+	std::vector<FrustumModule::Frustum> volumes(lightFbos.size());
+	std::vector<float> texels(lightFbos.size(), 0.f);
+	std::vector<GpuScene::ShadowCasters> culls;
 	for (size_t layer = 0; layer < lightFbos.size(); ++layer) {
 		if (!lightFbos[layer]) {
 			continue;
 		}
-		auto& cascade = mCascades[layer];
-
 		// The cascade's own volume, widened a little so casters just outside it still reach in: casters are culled by
 		// their bounds, so a margin is only for those that move past their bounds between the cull and the draw.
-		auto frustum = layer < shadowsComp->cascades.size() ? shadowsComp->cascades[layer].frustum : FrustumModule::Frustum{};
+		auto& frustum = volumes[layer];
+		frustum = layer < shadowsComp->cascades.size() ? shadowsComp->cascades[layer].frustum : FrustumModule::Frustum{};
 		for (auto* plane : { &frustum.leftFace, &frustum.rightFace, &frustum.topFace, &frustum.bottomFace, &frustum.nearFace, &frustum.farFace }) {
 			plane->distance += 2.f;
 		}
@@ -572,7 +574,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		// have to be drawn, and at a low sun they stand far up-sun of what they shade.
 		frustum.nearFace.distance += kCasterReachTowardsSun;
 		// Texels a metre covers: the light's projection is orthographic, so its x row's length in NDC per metre.
-		float texelsPerMetre = 0.f;
+		float& texelsPerMetre = texels[layer];
 		if (layer < mData.lightSpaceMatrices.size()) {
 			const auto& lightSpace = mData.lightSpaceMatrices[layer];
 			texelsPerMetre = Math::length(Math::Vec3{ lightSpace[0][0], lightSpace[1][0], lightSpace[2][0] }) * shadowsComp->resolution.x * 0.5f;
@@ -582,10 +584,23 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		// a kept map may be read after the camera has turned, so those draw everything in their volume.
 		// In a coarse one a caster's own shading is too far off to show the coarser silhouette.
 		const bool fine = texelsPerMetre >= kFineTexelsPerMetre;
-		cascade.view.lodBias = fine ? 0u : 1u;
-		const bool visible = !skip[layer] && layer < shadowsComp->cascades.size()
-			&& scene.cullShadowCasters(cmd, cascade.view, frustum, layer < firstFar ? &renderDataHandle.mCamFrustum : nullptr,
-				mData.lightDirection, texelsPerMetre);
+		mCascades[layer].view.lodBias = fine ? 0u : 1u;
+		if (!skip[layer] && layer < shadowsComp->cascades.size()) {
+			culls.push_back({ &mCascades[layer].view, frustum, layer < firstFar ? &renderDataHandle.mCamFrustum : nullptr, texelsPerMetre });
+		}
+	}
+	const bool culled = scene.cullShadowCasters(cmd, culls, mData.lightDirection);
+
+	// Every layer, not just the ones with casters. A cascade that renders no pass keeps last frame's depth
+	// and, on Vulkan, never reaches SHADER_READ_ONLY, so sampling it is undefined.
+	for (size_t layer = 0; layer < lightFbos.size(); ++layer) {
+		if (!lightFbos[layer]) {
+			continue;
+		}
+		auto& cascade = mCascades[layer];
+		const auto& frustum = volumes[layer];
+		const float texelsPerMetre = texels[layer];
+		const bool visible = culled && !skip[layer] && layer < shadowsComp->cascades.size();
 
 		if (visible) {
 			if (!cascade.set) {

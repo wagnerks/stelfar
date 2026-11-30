@@ -19,9 +19,16 @@ void main() {
     // Read only for what is cut out; the second set of coordinates read again only where it is not the first's copy.
     if (cutoff > 0.0) {
         // The first set tiled as the surface tiles it (SfeMaterial::uvScale).
-        vec4 t = textureLod(texture_diffuse1, TexCoords * material.uvScale, 0.0);
+        // At the level of detail that fits a texel of the map, as the grass's shadow reads its atlas: a cut-out's levels
+        // keep its coverage (TextureHandler::buildMipChain), and anything finer is more than a texel of the map can
+        // show. Read at the finest, a coarse cascade's canopy fetched texels scattered over the whole of each leaf's sheet.
+        vec4 t = texture(texture_diffuse1, TexCoords * material.uvScale);
         float a = material.shadowCutoff < 0.0 ? max(t.r, t.g) : t.a;
-        a = min(a, TexCoords1 == TexCoords ? t.a : textureLod(texture_diffuse1, TexCoords1, 0.0).a);
+        // The second set's derivatives taken outside the choice, which a pixel of a quad may make otherwise than the one
+        // beside it.
+        const vec2 acrossX = dFdx(TexCoords1);
+        const vec2 acrossY = dFdy(TexCoords1);
+        a = min(a, TexCoords1 == TexCoords ? t.a : textureGrad(texture_diffuse1, TexCoords1, acrossX, acrossY).a);
         // A texel of a dissolving piece that does not stay (sfe_user_dissolve.glsl) casts no shadow either.
         if (a < cutoff || (vPiece < material.dissolve && !sfeUserDissolveKeeps(pow(t.rgb, vec3(2.2)) * material.tint))) {
             discard;
