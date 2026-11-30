@@ -81,6 +81,10 @@ namespace SFE::Render::RenderPasses {
 			uint32_t rounds = 1;
 			// One a round; a group the pre-pass lays, its depth's and then its surface's (the early test's).
 			std::vector<Render::PipelineHandle> pipelines;
+			// The set of the material's textures (mTextureSets) it was last drawn with, and their key: looked up again only
+			// when its textures change, not in the map at every draw.
+			uint64_t textureKey = UINT64_MAX;
+			DescriptorSetHandle textures{};
 		};
 		const Resolved& resolve(size_t index, const GpuScene::DrawGroup& group, Render::PolygonFillMode fillMode, bool wordless, bool laid);
 		// The ground drawn dense near the camera (TerrainPatch): g_buffer_ground.vs with the first Ground group's fragment

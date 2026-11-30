@@ -520,11 +520,27 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 	// Each turn's groups by their pipeline, then their textures: a pipeline bound once for all its groups, where in the
 	// list's order the groups of a few pipelines took turns, and one was bound again nearly every group. The ground's
 	// as they are: its patch goes with the first.
+	// A turn listed as the last time it was sorted (most frames, and the second phase after the first) takes that order
+	// again: compared in one walk, not sorted anew.
+	static std::array<std::vector<Listed>, 4> lastListed;
+	static std::array<std::vector<Listed>, 4> lastSorted;
+	static const Resolved* lastResolved = nullptr;
+	const bool sameResolved = lastResolved == mResolved.data();
+	lastResolved = mResolved.data();
+	const auto same = [](const Listed& a, const Listed& b) { return a.pipeline == b.pipeline && a.listed == b.listed && a.textures == b.textures; };
 	for (const auto turn : { Turn::Solid, Turn::Prepass, Turn::Cutout }) {
 		auto& listed = turns[static_cast<size_t>(turn)];
+		auto& last = lastListed[static_cast<size_t>(turn)];
+		auto& sorted = lastSorted[static_cast<size_t>(turn)];
+		if (sameResolved && listed.size() == last.size() && std::equal(listed.begin(), listed.end(), last.begin(), same)) {
+			listed = sorted;
+			continue;
+		}
+		last = listed;
 		std::stable_sort(listed.begin(), listed.end(), [](const Listed& a, const Listed& b) {
 			return a.pipeline != b.pipeline ? a.pipeline < b.pipeline : a.textures < b.textures;
 		});
+		sorted = listed;
 	}
 	// The material's textures bound last with the pipeline bound now (set 1); the pass's frame set (0) and the
 	// application's (UserFrameSet) go with each pipeline bound, and stay for its groups, whose layouts are the same.
@@ -534,11 +550,17 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		const size_t index = entry.listed & ~kLaid;
 		const auto& group = groups[index];
 		const bool laid = (entry.listed & kLaid) != 0;
-		auto& textures = mTextureSets[group.textureKey];
-		if (!textures) {
-			textures = rhi->allocateDescriptorSet(gBuffetLayout);
-			rhi->updateDescriptorSets(materialTextureWrites(textures, group.textures));
+		auto& slot = mResolved[index];
+		if (slot.textureKey != group.textureKey || !slot.textures) {
+			auto& made = mTextureSets[group.textureKey];
+			if (!made) {
+				made = rhi->allocateDescriptorSet(gBuffetLayout);
+				rhi->updateDescriptorSets(materialTextureWrites(made, group.textures));
+			}
+			slot.textureKey = group.textureKey;
+			slot.textures = made;
 		}
+		const DescriptorSetHandle textures = slot.textures;
 		const DescriptorSetHandle sets[] = { frameSet, textures };
 		// The ground drawn dense near the camera (TerrainPatch, as its producer published it), with the terrain's textures,
 		// once: the terrain's own mesh is put out of sight under it (sfe_ground_patch.glsl), and drawn after it is rejected
