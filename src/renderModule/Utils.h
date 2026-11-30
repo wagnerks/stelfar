@@ -12,8 +12,8 @@
 namespace SFE::Render {
 	class Utils {
 	public:
-		// Draws the ground drawn dense over `patch` (TerrainPatch::square) with the pipeline bound, its vertex shader
-		// g_buffer_ground.vs's sfeGroundPatchVertex: a row of quads an instance, from its own index buffer.
+		// Draws the ground drawn dense over `patch` (TerrainPatch::square) with the pipeline bound: the mesh's two triangles
+		// in each of its cells, six vertices a cell made from their index (g_buffer_ground.vs), cut by the tessellation.
 		static void drawGroundPatch(CommandListHandle cmd, const Math::Vec4& patch);
 
 		struct LineData {

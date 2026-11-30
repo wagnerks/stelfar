@@ -243,7 +243,10 @@ namespace SFE::Render {
 
 		mLayoutDesc.bindings.clear();
 		for (const auto& binding : mDeclared) {
-			mLayoutDesc.bindings.push_back({ binding.binding, typeOf(binding.kind), ShaderStage::Vertex | ShaderStage::Fragment | ShaderStage::Geometry });
+			// Every stage that draws: the ground drawn dense presses the application's marks in where its tessellation
+			// makes its vertices (g_buffer_ground.tese).
+			mLayoutDesc.bindings.push_back({ binding.binding, typeOf(binding.kind), ShaderStage::Vertex | ShaderStage::TessControl
+				| ShaderStage::TessEval | ShaderStage::Geometry | ShaderStage::Fragment });
 		}
 		mLayout = rhi.createDescriptorSetLayout(mLayoutDesc);
 		mEmptyLayout = rhi.createDescriptorSetLayout(DescriptorSetLayoutDesc{});

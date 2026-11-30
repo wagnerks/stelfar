@@ -580,6 +580,15 @@ SFE::Render::PipelineHandle GeometryPass::groundPatchPipeline(const Render::Poly
 		desc.fillMode = fillMode;
 		desc.cullMode = CullMode::Back;
 		desc.depthStencilState.depthWrite = !laterRound(fragmentShader);
+		// Its triangles cut by their size on the screen and pressed in where they are cut; without the device's
+		// tessellation (or its shaders), the mesh's triangles pressed in at their corners.
+		const auto control = rhi->loadShader(ShaderStage::TessControl, "shaders/g_buffer_ground.tesc");
+		const auto evaluation = rhi->loadShader(ShaderStage::TessEval, "shaders/g_buffer_ground.tese");
+		if (control && evaluation) {
+			desc.shaders.tessControl = control;
+			desc.shaders.tessEval = evaluation;
+			desc.patchControlPoints = 3;
+		}
 		pipeline = rhi->createGraphicsPipeline(desc);
 	}
 	return pipeline;

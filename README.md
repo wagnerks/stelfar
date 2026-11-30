@@ -154,7 +154,13 @@ is described in its header.
   compiles as C++ for the tests): a leaf flutters on its own, swings with its twig, the twig with its branch. Params
   group Wind: `limbs lean`, `limbs pace`, `leaves flutter`, `limbs swing`, `full wind`.
 - **Ground patch** (`renderModule/TerrainPatch.h`): the ground drawn dense near the camera, its heights given by a
-  producer, the depth it is pressed in by `sfeUserGroundOffset`.
+  producer, the depth it is pressed in by `sfeUserGroundOffset`, and where it is pressed at all by
+  `sfeUserGroundPressed` (`sfe_user_ground.glsl`). It is the mesh's own triangles in the square, cut by the tessellation
+  (`g_buffer_ground.tesc`) only where something presses the ground about them, into pieces of Params `Ground`
+  `patchEdgePixels` on the screen (8), never finer than the square's spacing; elsewhere drawn as they are. A piece costs
+  the terrain's shader blocks of four pixels along each of its edges: cut to a 5 cm grid all over, the square took twice
+  as long as the mesh over the same pixels, and on ground nothing has touched it now costs what the mesh does (a
+  meadow's G-buffer 4.5 -> 3.5 ms). Without the device's tessellation, the mesh's triangles pressed in at their corners.
 - **Material data** (`componentsModule/MaterialComponent.h`, `assetsModule/modelModule/Material.h`): two user `vec4` a
   material (`user`), four texture slots `USER0`-`USER3`, `dissolve`, and the draw class (`DrawClass`: `Solid`,
   `Cutout`, `Ground`). A system that changes an entity's material or mesh says so with `TasksManager`'s
@@ -217,8 +223,8 @@ is described in its header.
   there) and the cells along it are split along it, so the line is not drawn in steps a cell long; a crease's samples
   are kept or put back together, as it brings its cells nearer the function or not; Params group Heightfield `crease
   from`, `crease full`, `crease gain`; its version (`heightfieldCreasesVersion`) goes into the key whatever keeps them
-  is kept by. The patch draws each of its quads as four triangles round its middle, so a cell split either way is drawn
-  along its split. Moved by more than a cell, a fold falls differently in each row of the grid: what hangs out is a model
+  is kept by. The patch cuts the mesh's own triangles, split as each cell is, so a crease along either diagonal stays an
+  edge. Moved by more than a cell, a fold falls differently in each row of the grid: what hangs out is a model
   of its own. `g_buffer_ground.vs` hands on no entity's words (0s, `sfe_words.glsl`).
 - **Sky** (`componentsModule/SkyComponent.h`): the sun's path is the scene's data -- `latitude`, `declination`, `noon`
   and `ground_albedo`.

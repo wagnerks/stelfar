@@ -1,11 +1,12 @@
 #ifndef SFE_GROUND_PATCH_GLSL
 #define SFE_GROUND_PATCH_GLSL
-// The ground drawn dense near the camera (TerrainPatch.h): a square of the terrain's mesh cut finer, on the very
-// triangles the mesh has there (g_buffer_ground.vs builds its vertices), raised or lowered as the application has it
-// (sfeUserGroundOffset, sfe_user_ground.glsl's, which g_buffer_ground.vs alone includes), eased out to the mesh at its
-// edge (sfeGroundPatchTake), where the mesh itself is put out of sight under it (sfeGroundUnderPatch). Included after
-// the SharedMatrices block, named `matrices`, whose square, grid and deepest (TerrainPatch) it reads; it binds nothing
-// itself, and includes nothing of the application's.
+// The ground drawn dense near the camera (TerrainPatch.h): a square of the terrain's mesh, its very triangles
+// (g_buffer_ground.vs builds their corners) cut finer where the application raises or lowers the ground about them
+// (g_buffer_ground.tesc, sfeUserGroundPressed) and raised or lowered as it has it (g_buffer_ground.tese,
+// sfeUserGroundOffset: sfe_user_ground.glsl's, which g_buffer_ground.vs, .tesc and .tese alone include), eased out to the
+// mesh at its edge (sfeGroundPatchTake), where the mesh itself is put out of sight under it (sfeGroundUnderPatch).
+// Included after the SharedMatrices block, named `matrices`, whose square, grid and deepest (TerrainPatch) it reads; it
+// binds nothing itself, and includes nothing of the application's.
 
 // How much of the application's offset (sfeUserGroundOffset) the ground drawn dense near the camera
 // (g_buffer_ground.vs) takes at `xz`: all of it but for its outer cell of the terrain's mesh, over which it eases out to

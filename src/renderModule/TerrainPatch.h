@@ -12,7 +12,8 @@ namespace SFE::Render {
 		TextureHandle heights{}; // R32F, a texel a mesh vertex, rows along z (its producer's)
 		Math::Vec4 grid{};       // xy the world x and z of the mesh's first vertex, z its vertices' spacing, w its base height
 		Math::Vec4 square{};     // xy its least world x and z, on mesh vertices; z its side, whole mesh cells (0: none);
-		                         // w its vertices' spacing, the mesh's divided by a whole number
+		                         // w the finest its triangles are cut to (g_buffer_ground.tesc), the mesh's spacing
+		                         // divided by a whole number
 		float deepest = 0.f;     // metres the application lowers the ground at most: the mesh goes max(1, 2 deepest) under
 		TextureHandle shifts{};  // RGBA32F, a texel a mesh vertex: how far it is moved, x, y and z, and w 1 where the cell
 		                         // it is the first corner of is split across (AssetsModule::heightfieldShiftTexels of the

@@ -9,45 +9,23 @@
 #include "assetsModule/modelModule/Vertex.h"
 #include "core/Engine.h"
 #include "mathModule/Quaternion.h"
+#include "renderModule/TerrainPatch.h"
 #include "systemsModule/SystemManager.h"
 #include "windowsModule/Window.h"
 
 using namespace SFE::Render;
 
 void Utils::drawGroundPatch(const CommandListHandle cmd, const Math::Vec4& patch) {
-	constexpr uint32_t kMostColumns = 2048;
-	auto* rhi = Engine::instance()->rhi();
-	// A column's vertices are 2 * column on the row's near side and the next up on its far side; a quad's middle is
-	// kMiddles + its column (g_buffer_ground.vs's kSfeGroundMiddles). Each quad is four triangles round its middle, wound
-	// as the terrain's own cells are, so that both its diagonals are edges: a mesh cell split either way is drawn along
-	// its split. (Split along one, b-c, a crease along a cell's other diagonal crossed every quad on it and was drawn in
-	// teeth a quad wide.)
-	constexpr uint32_t kMiddles = 2 * kMostColumns + 2;
-	static const BufferHandle indices = [rhi] {
-		std::vector<uint32_t> row;
-		row.reserve(static_cast<size_t>(kMostColumns) * 12);
-		for (uint32_t column = 0; column < kMostColumns; ++column) {
-			const uint32_t a = 2 * column;
-			const uint32_t c = a + 1;
-			const uint32_t b = a + 2;
-			const uint32_t d = a + 3;
-			const uint32_t m = kMiddles + column;
-			for (const uint32_t index : { a, c, m, c, d, m, d, b, m, b, a, m }) {
-				row.push_back(index);
-			}
-		}
-		BufferDesc desc;
-		desc.size = row.size() * sizeof(uint32_t);
-		desc.usage = BufferUsage::Index;
-		desc.cpuAccess = CpuAccess::None;
-		return rhi->createBuffer(desc, row.data());
-	}();
-	const auto columns = (std::min)(static_cast<uint32_t>(std::lround(patch.z / (std::max)(patch.w, 1e-3f))), kMostColumns);
-	if (columns == 0) {
+	// The mesh's two triangles in each of the square's cells, row by row, their corners made from their index
+	// (g_buffer_ground.vs): six vertices a cell, split as the mesh splits it, so a crease along either diagonal is an edge.
+	// The tessellation cuts them by their size on the screen (g_buffer_ground.tesc).
+	constexpr uint32_t kMostCells = 1024;
+	const float spacing = Render::terrainPatch().grid.z;
+	const auto cells = spacing > 1e-4f ? (std::min)(static_cast<uint32_t>(std::lround(patch.z / spacing)), kMostCells) : 0u;
+	if (cells == 0) {
 		return;
 	}
-	rhi->cmdBindIndexBuffer(cmd, indices, IndexType::Uint32, 0);
-	rhi->cmdDrawIndexed(cmd, columns * 12, columns);
+	Engine::instance()->rhi()->cmdDraw(cmd, cells * cells * 6);
 }
 
 // A LineStrip batch is never merged with an existing one: appending vertices to a strip joins the

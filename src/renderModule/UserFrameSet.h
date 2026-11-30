@@ -41,8 +41,8 @@ namespace SFE::Render {
 		bool declare(const Binding& binding);
 		const std::vector<Binding>& declared() const; // in binding order
 
-		// RenderSystem's constructor, before any pass is made: the layout (every declared binding, stages Vertex |
-		// Fragment | Geometry), an empty layout for the indices below kSet, one sampler (linear, clamp) and one fallback
+		// RenderSystem's constructor, before any pass is made: the layout (every declared binding, every stage that
+		// draws: Vertex, TessControl, TessEval, Geometry, Fragment), an empty layout for the indices below kSet, one sampler (linear, clamp) and one fallback
 		// per (texture kind, fill), one zero buffer per StorageBuffer binding, and per frame slot a set and a block
 		// buffer (Uniform, CpuAccess::Write); every binding of every slot's set written with its fallback (a block binding
 		// with its slot's buffer). Main thread.

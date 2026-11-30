@@ -218,7 +218,8 @@ namespace SFE::EngineTests {
 		for (size_t i = 0; i < bindings.size(); ++i) {
 			EXPECT_EQ(bindings[i].binding, 40u + i);
 			EXPECT_EQ(bindings[i].type, types[i]) << "binding " << bindings[i].binding;
-			EXPECT_EQ(bindings[i].stageMask, ShaderStage::Vertex | ShaderStage::Fragment | ShaderStage::Geometry) << "binding " << bindings[i].binding;
+			EXPECT_EQ(bindings[i].stageMask, ShaderStage::Vertex | ShaderStage::TessControl | ShaderStage::TessEval
+				| ShaderStage::Geometry | ShaderStage::Fragment) << "binding " << bindings[i].binding;
 			EXPECT_EQ(bindings[i].count, 1u);
 		}
 		// The RHI was asked for that layout and for one of nothing.
