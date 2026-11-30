@@ -54,6 +54,12 @@ namespace SFE::Render {
 		// none): a ground chunk reaching into it is drawn at its full detail.
 		float groundPad[2]{};
 		float groundSquare[4]{};
+		// Not 0: the pixels the visible instances cover on a screen of screenWidth x screenHeight by viewProj, into the view's
+		// screen box (cullFrustum with a ScreenBox).
+		uint32_t screenMeasured = 0;
+		uint32_t screenWidth = 0;
+		uint32_t screenHeight = 0;
+		uint32_t screenPad = 0;
 	};
 
 	namespace {
@@ -127,7 +133,7 @@ namespace SFE::Render {
 				rhi->destroyBuffer(buffer);
 			}
 		}
-		for (const auto* list : { &params, &packParams }) {
+		for (const auto* list : { &params, &packParams, &screenBoxes }) {
 			for (const auto buffer : *list) {
 				if (buffer) {
 					rhi->destroyBuffer(buffer);
@@ -158,6 +164,7 @@ namespace SFE::Render {
 			{ 31, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 32, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 33, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 39, DescriptorType::StorageBuffer, ShaderStage::Compute },
 		};
 		mCullLayout = rhi->createDescriptorSetLayout(layout);
 		ComputePipelineDesc desc;
@@ -855,6 +862,15 @@ namespace SFE::Render {
 		return cull(cmd, list, view, params);
 	}
 
+	bool GpuScene::cullFrustum(const CommandListHandle cmd, const List list, View& view, const FrustumModule::Frustum& frustum, const ScreenBox& screen) {
+		auto params = frustumParams(frustum);
+		std::memcpy(params.viewProj, &screen.viewProj, sizeof(params.viewProj));
+		params.screenMeasured = 1;
+		params.screenWidth = screen.width;
+		params.screenHeight = screen.height;
+		return cull(cmd, list, view, params);
+	}
+
 	bool GpuScene::cullShadowCasters(const CommandListHandle cmd, View& view, const FrustumModule::Frustum& volume,
 		const FrustumModule::Frustum* camera, const Math::Vec3& lightTravel, const float texelsPerMetre) {
 		return cullShadowCasters(cmd, { ShadowCasters{ &view, volume, camera, texelsPerMetre } }, lightTravel);
@@ -1032,7 +1048,7 @@ namespace SFE::Render {
 	}
 
 	uint32_t GpuScene::prepareView(View& view, const uint32_t instances, const uint32_t commands, const CullParams& params) {
-		static_assert(sizeof(CullParams) == 480); // gpu_cull.cs's CullView, std430: groundSquare at 464
+		static_assert(sizeof(CullParams) == 496); // gpu_cull.cs's CullView, std430: groundSquare at 464, screenMeasured at 480
 		auto* rhi = Engine::instance()->rhi();
 		if (!view.visible || view.visibleCapacity < instances) {
 			retire(view.visible);
@@ -1144,9 +1160,23 @@ namespace SFE::Render {
 		}
 		const auto lastVisible = occlusion ? view.lastVisible : mEmptyBuffer;
 		const auto pyramid = params.occlusion == 2 ? view.pyramid : mEmptyBuffer;
+		// Started each cull with least past most, and the screen's size after the box for whoever reads it.
+		view.screenBox = {};
+		if (params.screenMeasured != 0) {
+			if (view.screenBoxes.size() < view.params.size()) {
+				view.screenBoxes.resize(view.params.size());
+			}
+			if (!view.screenBoxes[slot]) {
+				view.screenBoxes[slot] = createBuffer(8 * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::Write, nullptr, "GpuScene screen box");
+			}
+			const uint32_t start[8] = { UINT32_MAX, UINT32_MAX, 0u, 0u, params.screenWidth, params.screenHeight, 0u, 0u };
+			rhi->updateBuffer(view.screenBoxes[slot], 0, sizeof(start), start);
+			view.screenBox = view.screenBoxes[slot];
+		}
+		const auto screenBox = view.screenBox ? view.screenBox : mEmptyBuffer;
 
 		// Rewritten only when a buffer was replaced: a write to a set that is already bound costs a copy.
-		const std::array<uint32_t, 10> ids = { transforms.id, mMeshes.id, data.instances.id, data.batches.id, view.visible.id, view.commands.id, view.params[slot].id, lastVisible.id, pyramid.id, bones.id };
+		const std::array<uint32_t, 11> ids = { transforms.id, mMeshes.id, data.instances.id, data.batches.id, view.visible.id, view.commands.id, view.params[slot].id, lastVisible.id, pyramid.id, bones.id, screenBox.id };
 		if (ids != view.boundIds[slot]) {
 			view.boundIds[slot] = ids;
 			const auto set = view.sets[slot];
@@ -1161,6 +1191,7 @@ namespace SFE::Render {
 				{ .set = set, .binding = 31, .buffers{ { view.params[slot] } } },
 				{ .set = set, .binding = 32, .buffers{ { lastVisible } } },
 				{ .set = set, .binding = 33, .buffers{ { pyramid } } },
+				{ .set = set, .binding = 39, .buffers{ { screenBox } } },
 			});
 		}
 
@@ -1260,7 +1291,7 @@ namespace SFE::Render {
 			view.sets[slot] = rhi->allocateDescriptorSet(mGlassLayout);
 		}
 
-		const std::array<uint32_t, 10> ids = { transforms.id, mMeshes.id, data.instances.id, view.keys.id, view.visible.id, view.commands.id, view.params[slot].id, 1, 0, 0 };
+		const std::array<uint32_t, 11> ids = { transforms.id, mMeshes.id, data.instances.id, view.keys.id, view.visible.id, view.commands.id, view.params[slot].id, 1, 0, 0, 0 };
 		if (ids != view.boundIds[slot]) {
 			view.boundIds[slot] = ids;
 			const auto set = view.sets[slot];

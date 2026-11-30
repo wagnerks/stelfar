@@ -44,9 +44,8 @@ namespace SFE::Render::RenderPasses {
 		// One per frame slot: what they bind alternates with the slot.
 		struct OutlineTextures {
 			Render::DescriptorSetHandle set{};
-			TextureHandle lights{};
-			TextureHandle normal{};
 			TextureHandle mask{};
+			BufferHandle box{}; // the outlined instances' pixels (GpuScene::ScreenBox)
 		};
 		std::vector<OutlineTextures>      mTexSetsOutlines;
 		std::vector<Render::DescriptorSetHandle> mOutlineFrameSets;

@@ -74,7 +74,7 @@ namespace SFE::Render {
 			// Two per slot: with occlusion each phase writes its own before either runs.
 			std::vector<BufferHandle> params;
 			std::vector<DescriptorSetHandle> sets;
-			std::vector<std::array<uint32_t, 10>> boundIds;
+			std::vector<std::array<uint32_t, 11>> boundIds;
 
 			// Occlusion (cullVisibleLastFrame / cullOccluded)
 			BufferHandle lastVisible; // per instance slot, kept across frames
@@ -97,6 +97,11 @@ namespace SFE::Render {
 			std::vector<BufferHandle> packParams;
 			std::vector<DescriptorSetHandle> packSets;
 			std::vector<std::array<uint32_t, 3>> packBoundIds;
+
+			// The pixels the last cull's visible instances cover (cullFrustum with a ScreenBox), per frame slot as the
+			// parameters, and the last one's: least x and y, most x and y as uints, then the screen's width and height.
+			std::vector<BufferHandle> screenBoxes;
+			BufferHandle screenBox;
 		};
 		// The output of culling one list for one view, drawn from the same frame's command list. Its buffers and sets,
 		// which the culls make as they need them, go with it: a pass's views go with the pass. Moved, not copied.
@@ -130,6 +135,17 @@ namespace SFE::Render {
 
 		// Record the culling dispatch into `view`. Outside a render pass. False when there is nothing to draw.
 		bool cullFrustum(CommandListHandle cmd, List list, View& view, const FrustumModule::Frustum& frustum);
+		// A screen the visible instances are measured on: their bounds' corners by viewProj, the pixels they cover on a
+		// screen texture of width x height (its uv, ndc * 0.5 + 0.5, times the size).
+		struct ScreenBox {
+			Math::Mat4 viewProj;
+			uint32_t width = 0;
+			uint32_t height = 0;
+		};
+		// As cullFrustum, and the pixels the visible instances cover on `screen` written into view.screenBox for what is
+		// drawn after it to read: a pass over them alone (g_outline.vs) rather than the whole screen. None in view leaves
+		// its least past its most; an instance reaching behind the eye covers the screen.
+		bool cullFrustum(CommandListHandle cmd, List list, View& view, const FrustumModule::Frustum& frustum, const ScreenBox& screen);
 		// Several views each against its own frustum, as cullFrustum each, at once: the culls run side by side, then the
 		// packs, a barrier between and one after, where a view at a time waits twice on the GPU emptying.
 		bool cullFrusta(CommandListHandle cmd, List list, const std::vector<View*>& views, const std::vector<FrustumModule::Frustum>& frusta);

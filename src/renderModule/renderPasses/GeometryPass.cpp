@@ -202,10 +202,10 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	}
 	gBufferOutlinePipeline = rhi->createGraphicsPipeline(gBufferOutlinePDesc);
 
+	// The glow round the mask (g_outline.fs), drawn over the pixels the outlined instances cover alone (g_outline.vs).
 	Render::DescriptorSetLayoutDesc texLayoutDesc;
-	texLayoutDesc.bindings.emplace_back(25, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
-	texLayoutDesc.bindings.emplace_back(26, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(27, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
+	texLayoutDesc.bindings.emplace_back(39, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex);
 	mTexSetLayoutOutlines = rhi->createDescriptorSetLayout(texLayoutDesc);
 	mTexSetsOutlines.resize(mGpuFrames);
 	for (auto& set : mTexSetsOutlines) {
@@ -270,8 +270,6 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	Utils::screenTarget(outlinesBuffer, outlineResultFbo, outlineRenderPass, TextureFormat::RGBA8);
 	// The outline sets bind them again the next frame.
 	for (auto& textures : mTexSetsOutlines) {
-		textures.lights = {};
-		textures.normal = {};
 		textures.mask = {};
 	}
 	publish(renderDataHandle);
@@ -314,7 +312,9 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	const auto materials = renderSystem->materials().upload();
 	auto& scene = renderSystem->scene();
 	const bool sceneVisible = scene.cullVisibleLastFrame(cmd, GpuScene::List::GBuffer, mCameraView, renderDataHandle.mCamFrustum);
-	const bool outlineVisible = scene.cullFrustum(cmd, GpuScene::List::Outline, mOutlineView, renderDataHandle.mCamFrustum);
+	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	const GpuScene::ScreenBox outlineScreen{ renderDataHandle.current.PV, static_cast<uint32_t>(screen.renderW), static_cast<uint32_t>(screen.renderH) };
+	const bool outlineVisible = scene.cullFrustum(cmd, GpuScene::List::Outline, mOutlineView, renderDataHandle.mCamFrustum, outlineScreen);
 
 	rhi->cmdBeginRenderPass(cmd, geometryPassBegin);
 	const auto fillMode = wireframe ? PolygonFillMode::Line : PolygonFillMode::Fill;
@@ -386,7 +386,7 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		}
 		rhi->cmdEndRenderPass(cmd);
 
-		if (outlineResultFbo) {
+		if (outlineResultFbo && mOutlineView.screenBox) {
 			RenderPassBeginInfo beginOutlines;
 			beginOutlines.renderPass = outlineRenderPass;
 			beginOutlines.framebuffer = outlineResultFbo;
@@ -408,9 +408,11 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 					.images{ {tex, mSampler} }
 				});
 			};
-			bindIfChanged(25, lightsBuffer, outlineTextures.lights);
-			bindIfChanged(26, slot.normalBuffer, outlineTextures.normal);
 			bindIfChanged(27, outlinesMask, outlineTextures.mask);
+			if (mOutlineView.screenBox.id != outlineTextures.box.id) {
+				outlineTextures.box = mOutlineView.screenBox;
+				writes.push_back({ .set = outlineTextures.set, .binding = 39, .buffers{ { mOutlineView.screenBox } } });
+			}
 			if (!writes.empty()) {
 				rhi->updateDescriptorSets(writes);
 			}

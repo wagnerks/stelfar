@@ -86,7 +86,19 @@ layout(SFE_SET(0, 31), std430) readonly buffer CullView {
     // The square the ground is drawn dense over near the camera (TerrainPatch::square: xy its least x and z, z its side;
     // 0 none).
     vec4 groundSquare;
+    // Not 0: the pixels each visible instance's bounds cover on a screen of screenWidth x screenHeight by viewProj grown into
+    // screenBox (GpuScene::ScreenBox).
+    uint screenMeasured;
+    uint screenWidth;
+    uint screenHeight;
+    uint screenPad;
 } view;
+
+// Least x and y, most x and y of the pixels the visible instances cover, in the screen's pixels from its uv's origin (uv =
+// ndc * 0.5 + 0.5, times the size); the application starts it with least past most.
+layout(SFE_SET(0, 39), std430) buffer ScreenBox {
+    uint screenBox[4];
+};
 
 // Per instance slot: 1 when it passed the occlusion test last frame. A slot that changed owner can hold
 // anything, which only decides the phase it is drawn in.
@@ -176,6 +188,30 @@ bool occluded(vec3 center, vec3 extents) {
     return depth > farthest;
 }
 
+// The box's pixels grown into screenBox; a box reaching behind the eye covers the whole screen.
+void coverScreen(vec3 center, vec3 extents) {
+    vec2 lo = vec2(1.0);
+    vec2 hi = vec2(-1.0);
+    for (int c = 0; c < 8; ++c) {
+        vec3 corner = center + extents * vec3((c & 1) != 0 ? 1.0 : -1.0, (c & 2) != 0 ? 1.0 : -1.0, (c & 4) != 0 ? 1.0 : -1.0);
+        vec4 clip = view.viewProj * vec4(corner, 1.0);
+        if (clip.w <= 1e-4) {
+            lo = vec2(-1.0);
+            hi = vec2(1.0);
+            break;
+        }
+        lo = min(lo, clip.xy / clip.w);
+        hi = max(hi, clip.xy / clip.w);
+    }
+    vec2 size = vec2(view.screenWidth, view.screenHeight);
+    uvec2 least = uvec2(floor((clamp(lo, -1.0, 1.0) * 0.5 + 0.5) * size));
+    uvec2 most = uvec2(ceil((clamp(hi, -1.0, 1.0) * 0.5 + 0.5) * size));
+    atomicMin(screenBox[0], least.x);
+    atomicMin(screenBox[1], least.y);
+    atomicMax(screenBox[2], most.x);
+    atomicMax(screenBox[3], most.y);
+}
+
 void main() {
     uint b = gl_GlobalInvocationID.x;
     if (b >= view.batchCount) {
@@ -250,6 +286,9 @@ void main() {
             lastVisible[slot] = seen ? 1u : 0u;
         }
         if (draw) {
+            if (view.screenMeasured != 0u) {
+                coverScreen(center, extents);
+            }
             uint target = view.occlusion == 2u ? batch.firstInstance + batch.instanceCount - 1u - count : batch.firstInstance + count;
             visible[target] = VisibleInstance(instance.entity, instance.material, instance.boneOffset, 0u);
             ++count;
