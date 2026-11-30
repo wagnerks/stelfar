@@ -305,7 +305,18 @@ void CascadedShadowPass::initRender() {
 	pipelineDesc.pushConstantSize = 16u;
 	// The vertex shader applies the cascade matrix now, so it needs the push block too.
 	pipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
-	pipelineDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/cascadeShadowMap_csm.vs");
+	// Every pipeline below made twice, for the casters that hang from no bone and for those that do: the skin's code left
+	// out of the first (GpuScene::vertexVariant).
+	const ShaderModuleHandle vertex[2] = {
+		rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/cascadeShadowMap_csm.vs", false)),
+		rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/cascadeShadowMap_csm.vs", true)),
+	};
+	const auto make = [&](PipelineHandle (&pair)[2], const ShaderModuleHandle (&vertices)[2]) {
+		for (size_t skinned = 0; skinned < 2; ++skinned) {
+			pipelineDesc.shaders.vertex = vertices[skinned];
+			pair[skinned] = rhi->createGraphicsPipeline(pipelineDesc);
+		}
+	};
 	
 	Render::VertexLayoutDesc vaoDesc;
 	vaoDesc.bindings.push_back({ 0,sizeof(Vertex3D), Render::VertexInputRate::PerVertex });
@@ -322,17 +333,17 @@ void CascadedShadowPass::initRender() {
 	pipelineDesc.layout = vaoDesc;
 
 	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs");
-	pipelineOpaque = rhi->createGraphicsPipeline(pipelineDesc);
+	make(pipelineOpaque, vertex);
 
 	// Cut-out casters are cards more often than not -- leaves, grass -- one polygon thick: culling either side leaves
 	// half of them out of the shadow, depending on which way each faces the sun.
 	pipelineDesc.cullMode = CullMode::None;
 	// Its own shader for the holes a tree's or a plant's leaves let the sun through (leafLight), the same as the cut-out's.
 	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_solid.fs");
-	pipelineCutoutSolid = rhi->createGraphicsPipeline(pipelineDesc);
+	make(pipelineCutoutSolid, vertex);
 
 	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap.fs");
-	pipelineCutout = rhi->createGraphicsPipeline(pipelineDesc);
+	make(pipelineCutout, vertex);
 
 	// A displaced relief's casters (GpuScene::DrawGroup::tessellated): the three again, each triangle cut and moved by its
 	// heights as the surface's own is, then put into the cascade (cascadeShadowMap_relief.*). Set 1 holds its heights
@@ -341,23 +352,25 @@ void CascadedShadowPass::initRender() {
 	reliefTextureLayoutDesc.bindings.emplace_back(4, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	reliefTextureLayoutDesc.bindings.emplace_back(6, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::TessEval);
 	mReliefTextureLayout = rhi->createDescriptorSetLayout(reliefTextureLayoutDesc);
-	const auto reliefVertex = rhi->loadShader(ShaderStage::Vertex, "shaders/cascadeShadowMap_relief.vs");
+	const ShaderModuleHandle reliefVertex[2] = {
+		rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/cascadeShadowMap_relief.vs", false)),
+		rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/cascadeShadowMap_relief.vs", true)),
+	};
 	const auto reliefControl = rhi->loadShader(ShaderStage::TessControl, "shaders/cascadeShadowMap_relief.tesc");
 	const auto reliefEvaluation = rhi->loadShader(ShaderStage::TessEval, "shaders/cascadeShadowMap_relief.tese");
-	if (reliefVertex && reliefControl && reliefEvaluation) {
+	if (reliefVertex[0] && reliefVertex[1] && reliefControl && reliefEvaluation) {
 		pipelineDesc.descriptorSetLayouts[1] = mReliefTextureLayout;
-		pipelineDesc.shaders.vertex = reliefVertex;
 		pipelineDesc.shaders.tessControl = reliefControl;
 		pipelineDesc.shaders.tessEval = reliefEvaluation;
 		pipelineDesc.patchControlPoints = 3;
 		// The cascade's layer is the evaluation's now, where the cascade's matrix is applied.
 		pipelineDesc.pushConstantStages = kReliefPushStages;
-		pipelineCutoutRelief = rhi->createGraphicsPipeline(pipelineDesc);
+		make(pipelineCutoutRelief, reliefVertex);
 		pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_solid.fs");
-		pipelineCutoutSolidRelief = rhi->createGraphicsPipeline(pipelineDesc);
+		make(pipelineCutoutSolidRelief, reliefVertex);
 		pipelineDesc.cullMode = CullMode::Front;
 		pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs");
-		pipelineOpaqueRelief = rhi->createGraphicsPipeline(pipelineDesc);
+		make(pipelineOpaqueRelief, reliefVertex);
 	}
 	else {
 		LogsModule::Logger::LOG_WARNING("CascadedShadowPass: a displaced relief's shadow shaders missing; its casters are drawn untessellated");
@@ -656,10 +669,11 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 					continue;
 				}
 				// A displaced relief's on its own pipelines, when the device has them.
-				const bool relief = group.tessellated && pipelineOpaqueRelief;
+				const size_t skinned = group.skinned ? 1 : 0;
+				const bool relief = group.tessellated && pipelineOpaqueRelief[skinned];
 				const auto pipeline = relief
-					? (!group.cutout ? pipelineOpaqueRelief : solidCutouts ? pipelineCutoutSolidRelief : pipelineCutoutRelief)
-					: (!group.cutout ? pipelineOpaque : solidCutouts ? pipelineCutoutSolid : pipelineCutout);
+					? (!group.cutout ? pipelineOpaqueRelief : solidCutouts ? pipelineCutoutSolidRelief : pipelineCutoutRelief)[skinned]
+					: (!group.cutout ? pipelineOpaque : solidCutouts ? pipelineCutoutSolid : pipelineCutout)[skinned];
 				if (pipeline.id != bound.id) {
 					bound = pipeline;
 					rhi->cmdBindPipeline(cmd, pipeline);
@@ -699,7 +713,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		info->shadowMeshes = groups.size();
 		info->shadowFbosTotal = static_cast<uint32_t>(lightFbos.size());
 		info->shadowFbos = static_cast<uint32_t>(lightFbos.size());
-		info->shadowPipeline = pipelineOpaque.id;
+		info->shadowPipeline = pipelineOpaque[0].id;
 		info->shadowIntensity = mData.shadowsIntensity;
 	}
 }

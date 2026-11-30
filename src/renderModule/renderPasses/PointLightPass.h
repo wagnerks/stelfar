@@ -24,9 +24,10 @@ namespace SFE::Render::RenderPasses {
 		TextureHandle mLightDepthMaps;
 		SamplerHandle mLightDepthMapsSampler;
 		RenderPassHandle renderPass;
-		PipelineHandle pipeline;
+		// Each a pair: for the casters that hang from no bone and for those that do (GpuScene::vertexVariant).
+		PipelineHandle pipeline[2];
 		// Opaque casters, depth only: a discard anywhere in a fragment shader takes its pipeline off the early depth test.
-		PipelineHandle pipelineOpaque;
+		PipelineHandle pipelineOpaque[2];
 		Render::DescriptorSetLayoutHandle mBufferLayout{};
 		Render::DescriptorSetLayoutHandle mTextureLayout{};
 		SingleTextureSets mMaskSets;

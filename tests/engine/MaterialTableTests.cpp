@@ -96,11 +96,13 @@ namespace SFE::EngineTests {
 
 		// An entity of the world drawn with `mesh` (an id past anything the world loads; nothing is drawn on this backend,
 		// so a mesh only has to look uploaded) and `material`.
-		ecss::EntityId spawn(const uint32_t mesh, const MaterialComponent& material) {
+		ecss::EntityId spawn(const uint32_t mesh, const MaterialComponent& material, const bool skinned = false) {
 			auto& registry = ECSHandler::registry();
 			const auto id = registry.takeEntity();
 			registry.addComponent<TransformComponent>(id, id);
-			registry.addComponent<MeshComponent>(id)->meshGraph.root().value = { mesh, 0, 0, 3, 3 };
+			auto& drawn = registry.addComponent<MeshComponent>(id)->meshGraph.root().value;
+			drawn = { mesh, 0, 0, 3, 3 };
+			drawn.skinned = skinned;
 			*registry.addComponent<MaterialComponent>(id) = material;
 			SystemsModule::TasksManager::instance()->notify({ id, SystemsModule::MESH_UPDATED });
 			return id;
@@ -1068,6 +1070,51 @@ namespace SFE::EngineTests {
 		}
 		EXPECT_TRUE(furredGroup) << "no group with its ten shells";
 		EXPECT_TRUE(plainGroup) << "no group without fur";
+		EXPECT_TRUE(scene.validate());
+	}
+
+	// A mesh hanging from bones is a draw group of its own, drawn by its shaders' skinning variant, and every other by the
+	// variant without the skin's code: two entities alike but for that are drawn in two groups and cast in two.
+	TEST(EngineTest, MeshesHangingFromBonesDrawApartWithTheSkin) {
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		ASSERT_NE(renderSystem, nullptr);
+		const auto& scene = renderSystem->scene();
+
+		constexpr uint32_t kMesh = (1u << 21) + 37;
+		const MaterialComponent material;
+		const auto rigid = spawn(kMesh, material);
+		const auto skinned = spawn(kMesh, material, true);
+		const Finally takeOut([rigid, skinned] {
+			ECSHandler::destroyEntity(rigid);
+			ECSHandler::destroyEntity(skinned);
+			step();
+		});
+		ASSERT_EQ(stepUntil(kMesh, 2), 2u) << "the two were not drawn in two groups";
+
+		bool skinnedGroup = false;
+		bool rigidGroup = false;
+		for (const auto& group : scene.groups(GpuScene::List::GBuffer)) {
+			if (group.batchCount != 0 && group.vertexShader == ComponentsModule::DefaultGBufferVS
+				&& group.fragmentShader == ComponentsModule::DefaultGBufferSolidFS) {
+				(group.skinned ? skinnedGroup : rigidGroup) = true;
+			}
+		}
+		EXPECT_TRUE(skinnedGroup) << "no group with the skin";
+		EXPECT_TRUE(rigidGroup) << "no group without it";
+		bool skinnedCaster = false;
+		bool rigidCaster = false;
+		for (const auto& group : scene.groups(GpuScene::List::Shadow)) {
+			if (group.batchCount != 0) {
+				(group.skinned ? skinnedCaster : rigidCaster) = true;
+			}
+		}
+		EXPECT_TRUE(skinnedCaster) << "no caster group with the skin";
+		EXPECT_TRUE(rigidCaster) << "no caster group without it";
+
+		// The variant's name: the shader as it is with the skin, SFE_RIGID put after whatever variant it names without.
+		EXPECT_EQ(GpuScene::vertexVariant("shaders/g_buffer.vs", true), "shaders/g_buffer.vs");
+		EXPECT_EQ(GpuScene::vertexVariant("shaders/g_buffer.vs", false), "shaders/g_buffer.vs?SFE_RIGID");
+		EXPECT_EQ(GpuScene::vertexVariant("shaders/x.vs?SFE_ROUND=1", false), "shaders/x.vs?SFE_ROUND=1&SFE_RIGID");
 		EXPECT_TRUE(scene.validate());
 	}
 

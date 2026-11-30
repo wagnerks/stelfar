@@ -161,6 +161,8 @@ namespace SFE {
 		data.indexCount = static_cast<uint32_t>(mesh->indices.size());
 		data.lodCount = 1u + static_cast<uint32_t>(mesh->lodIndices.size());
 		data.oneSided = mesh->oneSided;
+		// The loader fills a vertex's bones from the first slot on (a rigid part under a bone takes the first alone).
+		data.skinned = std::any_of(mesh->vertices.begin(), mesh->vertices.end(), [](const Vertex3D& v) { return v.boneIDs[0] >= 0; });
 		mVertexUsed = static_cast<uint32_t>(vertexEnd);
 		mIndexUsed = static_cast<uint32_t>(indexEnd);
 		if (uploadNow) {

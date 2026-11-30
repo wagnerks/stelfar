@@ -128,6 +128,13 @@ is described in its header.
   `layout(early_fragment_tests) in;`: a shader that writes its own depth is otherwise tested only after it is shaded. So
   each round has only the registers its own pixels need, no pixel is left out, and each keeps the first round's depth.
   (A round that discards does not get the early test: with it the depth is written before the discard.)
+  A mesh none of whose vertices hangs from a bone (`RenderMeshData::skinned`) is drawn in groups of its own by its
+  vertex shaders' `SFE_RIGID` variant (`GpuScene::vertexVariant`), in which `sfe_skin.glsl`'s `kSfeBoneInfluences` is 0:
+  a shader that skins bounds its loops over a vertex's bones by it, so the compiler leaves the skin out whole. Kept, it
+  holds its registers even where every vertex skips it: the G-buffer's vertex shader took 150 for 94, and 43 KB of code
+  for 25, for the rigid meshes, nearly all of a scene (the G-buffer 0.2-0.3 ms the cheaper on a meadow and on a bog, up
+  to that in a forest). To weigh a vertex shader's skin, don't cut it out of the skinned meshes too: posed no more, the body seen from
+  its own eyes stands over the camera and hides most of the view, which looks like milliseconds saved.
 - **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
   hook or reads it.

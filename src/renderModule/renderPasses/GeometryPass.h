@@ -75,7 +75,7 @@ namespace SFE::Render::RenderPasses {
 		Render::PipelineHandle groundPatchPipeline(Render::PolygonFillMode fillMode, const std::string& fragmentShader);
 		// A furred group's shells (SFE::Fur, g_buffer_fur.vs and .fs): the shell a draw is pushed to it, its back faces
 		// culled. Empty without its shaders: the fur is not drawn.
-		Render::PipelineHandle furPipeline(Render::PolygonFillMode fillMode);
+		Render::PipelineHandle furPipeline(Render::PolygonFillMode fillMode, bool skinned);
 		void initGrid(Render::DescriptorSetLayoutHandle frameLayout);
 		void drawGrid(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd);
 
@@ -102,8 +102,8 @@ namespace SFE::Render::RenderPasses {
 		GraphicsPipelineDesc mGBufferPipelineDesc;
 		std::unordered_map<std::string, PipelineHandle> mGBufferPipelines;
 		std::unordered_map<std::string, PipelineHandle> mGroundPatchPipelines; // by fragment shader and fill mode
-		PipelineHandle mFurPipelines[2]{}; // by fill mode: fill, line
-		bool mFurTried[2]{};
+		PipelineHandle mFurPipelines[4]{}; // by fill mode, fill and line, without the skin and with it (GpuScene::vertexVariant)
+		bool mFurTried[4]{};
 
 		PipelineHandle mGridPipeline;
 		BufferHandle mGridVBO;

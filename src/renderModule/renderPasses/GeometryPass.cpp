@@ -505,7 +505,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 			}
 		}
 		for (uint32_t step = 0; step < rounds; ++step) {
-			const auto pipeline = getGBufferPipeline(group.vertexShader,
+			const auto pipeline = getGBufferPipeline(GpuScene::vertexVariant(group.vertexShader, group.skinned),
 				!laid ? roundShader(group.fragmentShader, step, rounds) : turn == Turn::Prepass ? kMaskedDepthFS : kMaskedEarlyFS, fillMode,
 				group.oneSided || group.drawClass == ComponentsModule::DrawClass::Ground, group.tessellated);
 			if (pipeline.id != bound.id) {
@@ -526,7 +526,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		static bool& furDrawn = SFE::Params::value("Fur", "drawn", true, { .help = "Whether furred materials' shells "
 			"(SFE::Fur) are drawn over them: off, the surfaces alone, as to compare or to spare the GPU." });
 		if (group.furShells > 0 && turn != Turn::Prepass && furDrawn) {
-			if (const auto fur = furPipeline(fillMode)) {
+			if (const auto fur = furPipeline(fillMode, group.skinned)) {
 				bound = fur;
 				rhi->cmdBindPipeline(cmd, fur);
 				rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
@@ -543,13 +543,13 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 	}
 }
 
-SFE::Render::PipelineHandle GeometryPass::furPipeline(const Render::PolygonFillMode fillMode) {
-	const size_t index = fillMode == PolygonFillMode::Line ? 1 : 0;
+SFE::Render::PipelineHandle GeometryPass::furPipeline(const Render::PolygonFillMode fillMode, const bool skinned) {
+	const size_t index = (fillMode == PolygonFillMode::Line ? 1 : 0) + (skinned ? 2 : 0);
 	if (!mFurTried[index]) {
 		mFurTried[index] = true;
 		auto* rhi = Engine::instance()->rhi();
 		auto desc = mGBufferPipelineDesc;
-		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, ComponentsModule::DefaultGBufferFurVS);
+		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant(ComponentsModule::DefaultGBufferFurVS, skinned));
 		desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, ComponentsModule::DefaultGBufferFurFS);
 		if (!desc.shaders.vertex || !desc.shaders.fragment) {
 			LogsModule::Logger::LOG_WARNING("GBuffer fur shaders missing: %s / %s", ComponentsModule::DefaultGBufferFurVS,

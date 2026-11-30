@@ -22,5 +22,8 @@ namespace SFE {
 		uint32_t lodCount = 1;
 		// Mesh::oneSided: drawn with its back faces culled.
 		bool oneSided = false;
+		// A vertex of it hangs from a bone (Vertex3D::boneIDs): drawn by its shaders' skinning variant, every other mesh
+		// by the one without the skin's code (GpuScene::vertexVariant).
+		bool skinned = false;
 	};
 }

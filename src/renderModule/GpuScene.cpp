@@ -532,6 +532,7 @@ namespace SFE::Render {
 					: material.alphaFromMaps ? MaterialRules::maskTexture(material.materials) : MaterialRules::diffuseTexture(material.materials);
 				group.cutout = cutout;
 				group.transparent = transparent;
+				group.skinned = caster.skinned;
 				// A displaced relief casts the shadow of its relief, cut and moved as the surface is: the one map its heights
 				// are read from goes with it.
 				group.tessellated = material.tessellated() && &caster == &mesh;
@@ -543,7 +544,7 @@ namespace SFE::Render {
 					}
 				}
 				const auto key = std::to_string(group.maskTexture.id) + (cutout ? "|c" : "|o") + (transparent ? "t" : "s")
-					+ (group.tessellated ? "|tess" + std::to_string(group.reliefTexture.id) : "");
+					+ (group.tessellated ? "|tess" + std::to_string(group.reliefTexture.id) : "") + (group.skinned ? "|skin" : "");
 				const auto index = groupFor(List::Shadow, key, std::move(group));
 				for (uint32_t level = 0; level < (std::max)(1u, caster.lodCount); ++level) {
 					const uint32_t levelMesh = caster.meshId + level;
@@ -561,6 +562,9 @@ namespace SFE::Render {
 				group.vertexShader = material.vertexShader.empty() ? std::string(ComponentsModule::DefaultGBufferVS) : material.vertexShader;
 				group.fragmentShader = glassShader;
 				group.solid = material.solidGlass;
+				// Sorted together whatever their meshes, so drawn by the skin's variant, which draws the rigid ones as well:
+				// glass is little of a scene.
+				group.skinned = true;
 				const auto key = group.vertexShader + '|' + glassShader;
 				const auto index = groupFor(List::Glass, material.solidGlass ? key + "|solid" : key, std::move(group));
 				addInstance(refs, entity, List::Glass, index, 0, { entity, mesh.meshId, materialIndex(), boneOffset });
@@ -584,12 +588,14 @@ namespace SFE::Render {
 			group.textures = material.materials;
 			group.textureKey = MaterialRules::textureKey(material.materials);
 			group.oneSided = mesh.oneSided;
+			group.skinned = mesh.skinned;
 			group.tessellated = material.tessellated();
 			// Furred: its shells drawn after it, as many for the whole group (GeometryPass).
 			group.furShells = material.furred() ? static_cast<uint32_t>(std::clamp(material.fur.shells, 1.f, 64.f)) : 0u;
 			const auto key = group.vertexShader + '|' + group.fragmentShader + '|' + std::to_string(group.textureKey)
 				+ (group.oneSided ? "|one" : "|two") + (group.drawClass == ComponentsModule::DrawClass::Ground ? "|ground" : "")
-				+ (group.tessellated ? "|tess" : "") + (group.furShells ? "|fur" + std::to_string(group.furShells) : "");
+				+ (group.tessellated ? "|tess" : "") + (group.furShells ? "|fur" + std::to_string(group.furShells) : "")
+				+ (group.skinned ? "|skin" : "");
 			const auto index = groupFor(List::GBuffer, key, std::move(group));
 			// Once under every level of the chain. The levels are consecutive mesh ids, they share the draw
 			// group, and the culling keeps the one whose level matches the size on screen, so this costs a
@@ -602,7 +608,8 @@ namespace SFE::Render {
 
 		// Outlined entities draw every submesh again into the outline list, with no material of their own.
 		if (registry.hasComponent<OutlineComponent>(entity)) {
-			const auto group = groupFor(List::Outline, "outline", DrawGroup{});
+			// The skin's variant (g_buffer_outlines.vs as it is): what is outlined is a few things.
+			const auto group = groupFor(List::Outline, "outline", DrawGroup{ .skinned = true });
 			for (const auto& node : meshComp->meshGraph) {
 				if (node.value && node.value.indexCount != 0) {
 					addInstance(refs, entity, List::Outline, group, node.value.meshId, { entity, node.value.meshId, materials.acquire(kNoMaterial), boneOffset });
@@ -629,6 +636,14 @@ namespace SFE::Render {
 			removeInstance(refs[i]);
 		}
 		mEntityRefs.erase(it);
+	}
+
+	std::string GpuScene::vertexVariant(const std::string& shader, const bool skinned) {
+		if (skinned) {
+			return shader;
+		}
+		// A variant of a variant (ShaderBase::loadShaderCode): one more define after the ones it names.
+		return shader + (shader.find('?') == std::string::npos ? "?SFE_RIGID" : "&SFE_RIGID");
 	}
 
 	uint32_t GpuScene::groupFor(const List list, const std::string& key, DrawGroup&& prototype) {

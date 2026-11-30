@@ -212,7 +212,12 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData&) {
 	UserFrameSet::instance().extend(pipelineDesc);
 	pipelineDesc.pushConstantSize = sizeof(PointShadowPush);
 	pipelineDesc.pushConstantStages = ShaderStage::Vertex;
-	pipelineDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/pointLightMap.vs");
+	// Each pipeline made twice, for the casters that hang from no bone and for those that do: the skin's code left out of
+	// the first (GpuScene::vertexVariant).
+	const ShaderModuleHandle vertex[2] = {
+		rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/pointLightMap.vs", false)),
+		rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/pointLightMap.vs", true)),
+	};
 	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/pointLightMap.fs");
 
 	Render::VertexLayoutDesc vaoDesc;
@@ -226,9 +231,15 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData&) {
 	vaoDesc.attributes.push_back({ 6, 0, Render::VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, weights)), false });
 	vaoDesc.attributes.push_back({ 7, 0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, texCoords1)), true });
 	pipelineDesc.layout = vaoDesc;
-	pipeline = rhi->createGraphicsPipeline(pipelineDesc);
+	const auto make = [&](PipelineHandle (&pair)[2]) {
+		for (size_t skinned = 0; skinned < 2; ++skinned) {
+			pipelineDesc.shaders.vertex = vertex[skinned];
+			pair[skinned] = rhi->createGraphicsPipeline(pipelineDesc);
+		}
+	};
+	make(pipeline);
 	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs");
-	pipelineOpaque = rhi->createGraphicsPipeline(pipelineDesc);
+	make(pipelineOpaque);
 }
 
 void PointLightPass::publish(SystemsModule::RenderData& renderDataHandle) {
@@ -316,7 +327,7 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 				if (group.transparent || group.batchCount == 0 || group.cutout != cutoutPass) {
 					continue;
 				}
-				const auto drawn = group.cutout ? pipeline : pipelineOpaque;
+				const auto drawn = (group.cutout ? pipeline : pipelineOpaque)[group.skinned ? 1 : 0];
 				if (drawn.id != bound.id) {
 					bound = drawn;
 					rhi->cmdBindPipeline(cmd, drawn);

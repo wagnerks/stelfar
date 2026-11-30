@@ -163,7 +163,18 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	UserFrameSet::instance().extend(pipelineDesc);
 	pipelineDesc.pushConstantSize = sizeof(CasterPush);
 	pipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
-	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/cascadeShadowMap_csm.vs"));
+	// Each pipeline made twice, for the casters that hang from no bone and for those that do: the skin's code left out of
+	// the first (GpuScene::vertexVariant).
+	const ShaderModuleHandle vertex[2] = {
+		keep(mShaders, rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/cascadeShadowMap_csm.vs", false))),
+		keep(mShaders, rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/cascadeShadowMap_csm.vs", true))),
+	};
+	const auto make = [&](Held<PipelineHandle> (&pair)[2]) {
+		for (size_t skinned = 0; skinned < 2; ++skinned) {
+			pipelineDesc.shaders.vertex = vertex[skinned];
+			pair[skinned] = own(rhi->createGraphicsPipeline(pipelineDesc));
+		}
+	};
 	VertexLayoutDesc& layout = pipelineDesc.layout;
 	layout.bindings.push_back({ 0, sizeof(Vertex3D), VertexInputRate::PerVertex });
 	layout.attributes.push_back({ 0, 0, VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, position)), true });
@@ -176,10 +187,10 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layout.attributes.push_back({ 7, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords1)), true });
 	layout.attributes.push_back({ 8, 0, VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, color)), false }); // a plant's vertex's limb (Limbs)
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs"));
-	mOpaque = own(rhi->createGraphicsPipeline(pipelineDesc));
+	make(mOpaque);
 	// The leaves cut out, never drawn solid: a crown's sky comes through its gaps.
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap.fs"));
-	mCutout = own(rhi->createGraphicsPipeline(pipelineDesc));
+	make(mCutout);
 
 	// The eye's texel.
 	TextureDesc eye;
@@ -313,7 +324,7 @@ void SkyCoverPass::drawMap(SystemsModule::RenderData& renderDataHandle, const Co
 				if (group.batchCount == 0 || group.cutout != cutoutPass) {
 					continue;
 				}
-				const PipelineHandle pipeline = group.cutout ? mCutout : mOpaque;
+				const PipelineHandle pipeline = (group.cutout ? mCutout : mOpaque)[group.skinned ? 1 : 0];
 				if (pipeline.id != bound.id) {
 					bound = pipeline;
 					rhi->cmdBindPipeline(cmd, pipeline);

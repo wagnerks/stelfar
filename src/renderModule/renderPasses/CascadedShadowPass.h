@@ -61,15 +61,16 @@ namespace SFE::Render::RenderPasses {
 
 		// Opaque casters render depth only; anything with a cutout or dithered opacity needs a
 		// fragment shader with discard, which costs early-Z, so it gets its own pipeline.
-		PipelineHandle pipelineOpaque;
-		PipelineHandle pipelineCutout;
-		PipelineHandle pipelineCutoutSolid; // a cut-out caster drawn solid in the far cascades
+		// Each a pair: for the casters that hang from no bone and for those that do (GpuScene::vertexVariant).
+		PipelineHandle pipelineOpaque[2];
+		PipelineHandle pipelineCutout[2];
+		PipelineHandle pipelineCutoutSolid[2]; // a cut-out caster drawn solid in the far cascades
 		// The three again for a displaced relief (GpuScene::DrawGroup::tessellated): cut and moved by its heights as the
 		// surface is (cascadeShadowMap_relief.*), so it casts the shadow of its relief. Empty where the device has no
 		// tessellation: drawn as any caster.
-		PipelineHandle pipelineOpaqueRelief;
-		PipelineHandle pipelineCutoutRelief;
-		PipelineHandle pipelineCutoutSolidRelief;
+		PipelineHandle pipelineOpaqueRelief[2];
+		PipelineHandle pipelineCutoutRelief[2];
+		PipelineHandle pipelineCutoutSolidRelief[2];
 		RenderPassHandle renderPass;
 		RenderPassHandle loadRenderPass; // the second occlusion phase draws over the first one's depth
 

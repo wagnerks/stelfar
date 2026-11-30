@@ -23,8 +23,6 @@ layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
     mat4 model[];
 };
 
-const int MAX_BONE_INFLUENCE = 4;
-
 // Every armature's bones back to back; an instance's start at its boneOffset.
 layout(SFE_SET(0, 2), std430) readonly buffer bonesMatrices {
     mat4 bones[];
@@ -49,7 +47,7 @@ void main() {
     vMaterial = instance.material;
 
     SfeSkin skin = sfeSkinNone();
-    for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
+    for (int i = 0; i < kSfeBoneInfluences; ++i) {
         int boneIdx = aBoneIds[i];
         if (boneIdx < 0) {
             continue;

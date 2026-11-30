@@ -40,6 +40,9 @@ namespace SFE::Render {
 			ComponentsModule::DrawClass drawClass = ComponentsModule::DrawClass::Solid; // the turn it is drawn in (MaterialRules::drawClass)
 			bool tessellated = false;  // its mesh cut finer and moved by its relief (MaterialComponent::tessellated); a caster's too
 			uint32_t furShells = 0;    // its fur's shells, drawn over it after it (MaterialComponent::furred); 0 none
+			// Its meshes hang from bones (RenderMeshData::skinned): drawn by the vertex shaders' skinning variant, the
+			// rest by the one without it (vertexVariant). Glass and outlines always: one group whatever their meshes.
+			bool skinned = false;
 			// Shadow
 			TextureHandle maskTexture; // empty: no mask, bind the default
 			TextureHandle reliefTexture; // a tessellated caster's heights, the map its relief's channel names; empty: grey
@@ -162,6 +165,10 @@ namespace SFE::Render {
 		bool sortGlass(CommandListHandle cmd, View& view, uint32_t group, const FrustumModule::Frustum& frustum, const Math::Vec3& cameraPos,
 			const Math::Vec3& viewDir);
 		void drawSorted(CommandListHandle cmd, const View& view, uint32_t group) const;
+
+		// The variant of a vertex shader that draws a group's meshes: as it is for meshes hanging from bones, SFE_RIGID
+		// for the rest (sfe_skin.glsl), which leaves the skin's code out, and with it the registers it holds.
+		static std::string vertexVariant(const std::string& shader, bool skinned);
 
 		const std::vector<DrawGroup>& groups(List list) const { return mLists[static_cast<size_t>(list)].groups; }
 		// The instances the list holds now. Its groups outlast their last instance until the list is built again.

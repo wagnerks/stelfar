@@ -28,6 +28,17 @@ struct SfeSkin {
 // How uneven a bone's scale may get before its vertices are blended linearly outright: a twentieth off even.
 const float kSfeSkinLinearFrom = 20.0;
 
+// How many bones a vertex hangs from, the bound of every loop over them: four, or none in the variant drawn for the
+// meshes none of whose vertices hangs from one (SFE_RIGID: RenderMeshData::skinned, GpuScene::vertexVariant). There
+// the compiler leaves the skin out whole, as it has to be: kept, even where every vertex skips it, it holds its
+// registers -- the G-buffer's vertex shader 150 of them for 94 and 43 KB of code for 25, for the rigid meshes, nearly
+// all of a scene (the G-buffer 0.2-0.3 ms the cheaper on a meadow and on a bog, up to that in a forest).
+#ifdef SFE_RIGID
+const int kSfeBoneInfluences = 0;
+#else
+const int kSfeBoneInfluences = 4;
+#endif
+
 SfeSkin sfeSkinNone() {
     return SfeSkin(vec4(0.0), vec4(0.0), vec4(0.0), mat3(0.0), 0.0, mat4(0.0), 0.0);
 }
