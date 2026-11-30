@@ -76,8 +76,8 @@ void DoFPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 	mParams.focusRange = renderDataHandle.graphics.dofRange;
 	mParams.maxBlur = renderDataHandle.graphics.dofBlur;
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	mParams.resX = screen.renderW > 0 ? static_cast<float>(screen.renderW) : 1.f;
-	mParams.resY = screen.renderH > 0 ? static_cast<float>(screen.renderH) : 1.f;
+	mParams.resX = screen.postW > 0 ? static_cast<float>(screen.postW) : 1.f;
+	mParams.resY = screen.postH > 0 ? static_cast<float>(screen.postH) : 1.f;
 	const auto params = rhi->allocTransient(mParams);
 
 	std::vector<SFE::Render::WriteDescriptor> writes;
@@ -114,8 +114,8 @@ void DoFPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 	SFE::Render::RenderPassBeginInfo beginInfo;
 	beginInfo.framebuffer = mFbo;
 	beginInfo.renderPass = mRenderPass;
-	beginInfo.width = screen.renderW;
-	beginInfo.height = screen.renderH;
+	beginInfo.width = screen.postW;
+	beginInfo.height = screen.postH;
 	rhi->cmdBeginRenderPass(cmd, beginInfo);
 	rhi->cmdBindPipeline(cmd, mPipeline);
 	rhi->cmdBindDescriptorSets(cmd, mPipeline, 0, &mSet, 1, &params.offset, 1);
@@ -126,5 +126,6 @@ void DoFPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 }
 
 void DoFPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	SFE::Render::screenTarget(*renderDataHandle.resources, name() + ".color", mColor, mFbo, mRenderPass);
+	SFE::Render::screenTarget(*renderDataHandle.resources, name() + ".color", mColor, mFbo, mRenderPass,
+		SFE::Render::TextureFormat::RGBA16F, 1, true);
 }

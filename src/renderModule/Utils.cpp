@@ -97,7 +97,7 @@ void Utils::renderQuad(CommandListHandle cmd) {
 }
 
 void Utils::screenTarget(TextureHandle& texture, FramebufferHandle& framebuffer, const RenderPassHandle renderPass,
-	const TextureFormat format, const int divisor) {
+	const TextureFormat format, const int divisor, const bool post) {
 	auto* rhi = Engine::instance()->rhi();
 	if (framebuffer) {
 		rhi->destroyFramebuffer(framebuffer);
@@ -106,8 +106,8 @@ void Utils::screenTarget(TextureHandle& texture, FramebufferHandle& framebuffer,
 		rhi->destroyTexture(texture);
 	}
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	const auto w = static_cast<uint32_t>((std::max)(1, screen.renderW / divisor));
-	const auto h = static_cast<uint32_t>((std::max)(1, screen.renderH / divisor));
+	const auto w = static_cast<uint32_t>((std::max)(1, (post ? screen.postW : screen.renderW) / divisor));
+	const auto h = static_cast<uint32_t>((std::max)(1, (post ? screen.postH : screen.renderH) / divisor));
 	TextureDesc desc;
 	desc.width = w;
 	desc.height = h;

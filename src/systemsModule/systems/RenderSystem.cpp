@@ -304,6 +304,7 @@ namespace SFE::SystemsModule {
 		auto* rhi = Engine::instance()->rhi();
 		mGpuFrames = (std::max)(1u, rhi->framesInFlight());
 		mCameraUbo.resize(mGpuFrames);
+		mCameraUboPost.resize(mGpuFrames);
 		mFrameSet.resize(mGpuFrames);
 		constexpr size_t maxDrawSize = 4096;
 		mGpuCapacity = maxDrawSize;
@@ -379,7 +380,10 @@ namespace SFE::SystemsModule {
 	}
 
 	namespace {
+		// The jitter's phases at the render's own size: as many more as the resolve's output has pixels to a render's
+		// (TAAPass draws it up), so every output pixel has a sample land near it within one round (8 at 1:1, 32 at 2:1).
 		constexpr int kTaaJitterPhases = 8;
+		constexpr int kTaaJitterPhasesMost = 64;
 
 		// Radical inverse of `index` in `base`, in [0, 1).
 		float halton(int index, int base) {
@@ -405,6 +409,11 @@ namespace SFE::SystemsModule {
 		}
 		// The frame slot was waited for in Engine::update, before the frame's time was taken.
 		bindGpuFrame();
+		// The temporal resolve turned on or off with the render at another size than the window: the passes from it on draw
+		// at the other size now.
+		if (settlePostSize()) {
+			resize();
+		}
 		auto frameLock = tryLockWorldRead();
 
 		// This frame's camera, read before it becomes current: taken after, it was the previous frame's camera drawing
@@ -475,7 +484,11 @@ namespace SFE::SystemsModule {
 		if (mRenderData.graphics.taa) {
 			const auto& screen = Engine::instance()->getWindow()->getScreenData();
 			if (screen.renderW > 0 && screen.renderH > 0) {
-				const int phase = mRenderData.taaFrame % kTaaJitterPhases + 1;
+				const float up = static_cast<float>(screen.postW) * static_cast<float>(screen.postH)
+					/ (static_cast<float>(screen.renderW) * static_cast<float>(screen.renderH));
+				const int phases = std::clamp(static_cast<int>(std::lround(kTaaJitterPhases * (std::max)(1.f, up))),
+					kTaaJitterPhases, kTaaJitterPhasesMost);
+				const int phase = mRenderData.taaFrame % phases + 1;
 				mRenderData.taaJitterX = halton(phase, 2) - 0.5f;
 				mRenderData.taaJitterY = halton(phase, 3) - 0.5f;
 
@@ -559,6 +572,7 @@ namespace SFE::SystemsModule {
 		mRenderData.prevTransformsSSBO = prevTransforms;
 		mRenderData.prevBonesSSBO = prevBones;
 		mRenderData.cameraMatricesUBO = cameraMatricesUBO;
+		mRenderData.cameraMatricesPostUBO = mCameraUboPost[slot];
 	}
 
 	void RenderSystem::updateTerrainPatch() {
@@ -586,13 +600,19 @@ namespace SFE::SystemsModule {
 			"the screen the shape the application gives the ground drawn dense (sfeUserGroundOffset: a rut, a print) may "
 			"stray from the pieces its tessellation cuts the mesh's triangles into: more, fewer pieces where it bends, "
 			"cheaper and coarser.", .min = 0.05f, .max = 16.f });
-		const Math::Vec4 lanes[] = { { patch.deepest, edgePixels, strayPixels, 0.f }, patch.grid, patch.square, { width, height, 1.f / width, 1.f / height }, sun };
+		// The first lane's w: the levels of detail the surfaces' textures are read finer by where the temporal resolve draws
+		// the render up (log2 of the render's width over the picture's, -1 at half): each read as the picture's own pixel
+		// would, the detail the resolve gathers over the frames there to gather (sfe_gbuffer_surface.glsl, the ground's).
+		const float textureBias = window.postW > window.renderW
+			? std::log2(static_cast<float>(window.renderW) / static_cast<float>(window.postW)) : 0.f;
+		const Math::Vec4 lanes[] = { { patch.deepest, edgePixels, strayPixels, textureBias }, patch.grid, patch.square, { width, height, 1.f / width, 1.f / height }, sun };
 		static_assert(offsetof(RenderMatrices, patchGrid) == offsetof(RenderMatrices, patchDeepest) + sizeof(Math::Vec4)
 			&& offsetof(RenderMatrices, patchSquare) == offsetof(RenderMatrices, patchDeepest) + 2 * sizeof(Math::Vec4)
 			&& offsetof(RenderMatrices, screen) == offsetof(RenderMatrices, patchDeepest) + 3 * sizeof(Math::Vec4)
 			&& offsetof(RenderMatrices, sun) == offsetof(RenderMatrices, patchDeepest) + 4 * sizeof(Math::Vec4)
 			&& sizeof(RenderMatrices) == 560, "the last five lanes of SFE_SHARED_MATRICES (sfe.glsl), 560 bytes in all");
 		rhi->updateBuffer(cameraMatricesUBO, offsetof(RenderMatrices, patchDeepest), sizeof(lanes), lanes);
+		updatePostCamera(lanes);
 		// Rewritten only when the producer publishes other heights.
 		const auto heights = Render::terrainPatchHeights();
 		const auto shifts = Render::terrainPatchShifts();
@@ -627,6 +647,8 @@ namespace SFE::SystemsModule {
 		uboDesc.cpuAccess = Render::CpuAccess::Write;
 		uboDesc.debugName = "CameraMatricesUBO";
 		mCameraUbo[slot] = rhi->createBuffer(uboDesc);
+		uboDesc.debugName = "CameraMatricesPostUBO";
+		mCameraUboPost[slot] = rhi->createBuffer(uboDesc);
 
 		mFrameSet[slot] = rhi->allocateDescriptorSet(frameSetLayout);
 		rhi->updateDescriptorSets({
@@ -1151,7 +1173,41 @@ namespace SFE::SystemsModule {
 		return true;
 	}
 
+	bool RenderSystem::settlePostSize() {
+		auto& screen = Engine::instance()->getWindow()->getScreenData();
+		const bool up = mRenderData.graphics.taa && (screen.renderW != screen.width || screen.renderH != screen.height);
+		const int w = up ? screen.width : screen.renderW;
+		const int h = up ? screen.height : screen.renderH;
+		if (w == screen.postW && h == screen.postH) {
+			return false;
+		}
+		screen.postW = w;
+		screen.postH = h;
+		return true;
+	}
+
+	void RenderSystem::updatePostCamera(const Math::Vec4 (&lanes)[5]) {
+		const auto& screen = Engine::instance()->getWindow()->getScreenData();
+		if (!mRenderData.cameraMatricesPostUBO || (screen.postW == screen.renderW && screen.postH == screen.renderH)) {
+			return;
+		}
+		RenderMatrices post = mRenderData.current;
+		post.PVNoJitter = mRenderData.current.PV;
+		post.prevPVNoJitter = mRenderData.prevPV;
+		post.invProjection = Math::inverse(post.projection);
+		post.invView = Math::inverse(post.view);
+		post.patchDeepest = lanes[0];
+		post.patchGrid = lanes[1];
+		post.patchSquare = lanes[2];
+		const float w = static_cast<float>((std::max)(1, screen.postW));
+		const float h = static_cast<float>((std::max)(1, screen.postH));
+		post.screen = { w, h, 1.f / w, 1.f / h };
+		post.sun = lanes[4];
+		Engine::instance()->rhi()->updateBuffer(mRenderData.cameraMatricesPostUBO, 0, sizeof(RenderMatrices), &post);
+	}
+
 	void RenderSystem::resize() {
+		settlePostSize();
 		Engine::instance()->rhi()->waitIdle();
 		for (auto& pass : mRenderPasses) {
 			if (pass) {

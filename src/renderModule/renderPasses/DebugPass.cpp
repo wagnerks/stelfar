@@ -141,8 +141,8 @@ namespace SFE::Render::RenderPasses {
 		RenderPassBeginInfo rpBeginInfo;
 		rpBeginInfo.renderPass = debugRenderPass;
 		rpBeginInfo.framebuffer = fb;
-		rpBeginInfo.width = Engine::instance()->getWindow()->getScreenData().renderW;
-		rpBeginInfo.height = Engine::instance()->getWindow()->getScreenData().renderH;
+		rpBeginInfo.width = Engine::instance()->getWindow()->getScreenData().postW;
+		rpBeginInfo.height = Engine::instance()->getWindow()->getScreenData().postH;
 		rhi->cmdBeginRenderPass(cmd, rpBeginInfo);
 
 		if (!Utils::renderTriangles.empty() && trianglesPipeline) {

@@ -16,6 +16,7 @@ layout(SFE_SET(0, 15), std140) uniform PushConstants {
     float blend;
     int reset;
     mat4 skyBefore; // from this frame's far plane to last frame's screen, by the camera's turn alone (TAAPass.cpp)
+    vec4 jitter;    // xy: this frame's jitter in the render's pixels (a point at uv u drawn at u + jitter / its size)
 } params;
 
 // The clamp works in YCoCg because the interesting axis is brightness: a neighbourhood box in RGB is a
@@ -80,7 +81,101 @@ vec3 sampleHistory(vec2 uv, vec2 texSize) {
     return max(result / max(weight, 1e-5), vec3(0.0));
 }
 
+#ifdef SFE_TAA_UP
+// The g-buffer's own depth (reversed: the further, the smaller), for the depth at the picture's size.
+layout(SFE_SET(0, 4)) uniform sampler2D gbufferDepth;
+
+// Where the resolve draws the render up to a larger picture (TAAPass, ViewportData::postW): each render pixel a sample of
+// the scene at its own place, by this frame's jitter. A pixel of the picture gathers the 3 x 3 render pixels round where it
+// is drawn in the render, each by how near its sample lies, and the history at the picture's size carries the rest. This
+// frame counts for as much of a pixel as its nearest sample lies near it: over the jitter's round (RenderSystem: 8 phases
+// for each render pixel's worth of picture pixels) one lands near every pixel of the picture.
+void resolveUp() {
+    vec2 renderSize = vec2(textureSize(sceneHdr, 0));
+    vec2 outSize = vec2(textureSize(historyColor, 0));
+    vec2 u = TexCoords;
+    // In the render's pixels, where the point seen at u was drawn, its centres at whole numbers.
+    vec2 at = u * renderSize + params.jitter.xy - 0.5;
+    ivec2 base = ivec2(floor(at + 0.5));
+    ivec2 most = ivec2(renderSize) - 1;
+    ivec2 centre = clamp(base, ivec2(0), most);
+    // What is drawn over the picture after this is tested against the scene where the render drew it.
+    gl_FragDepth = texelFetch(gbufferDepth, centre, 0).r;
+
+    vec3 sum = vec3(0.0);
+    float weights = 0.0;
+    vec3 m1 = vec3(0.0);
+    vec3 m2 = vec3(0.0);
+    float nearest = 1e9;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 t = base + ivec2(x, y);
+            vec3 c = texelFetch(sceneHdr, clamp(t, ivec2(0), most), 0).rgb;
+            // How far its sample lies from u, in render pixels.
+            vec2 d = vec2(t) - at;
+            float dd = dot(d, d);
+            nearest = min(nearest, dd);
+            // A render pixel or so wide (Blackman-Harris's width, as a Gaussian), each by its inverse brightness, so one
+            // bright sample does not spread over its neighbours.
+            float w = exp(-2.29 * dd) / (1.0 + sfeLuma(c));
+            sum += c * w;
+            weights += w;
+            vec3 c3 = rgbToYCoCg(c);
+            m1 += c3;
+            m2 += c3 * c3;
+        }
+    }
+    vec3 current = sum / max(weights, 1e-6);
+    if (params.reset != 0) {
+        FragColor = vec4(current, 1.0);
+        return;
+    }
+
+    // As at the render's own size (main, below): the surface's own motion, the sky by the camera's turn.
+    vec2 prevUV = u;
+    if (texelFetch(sceneDepth, centre, 0).r < 1.0) {
+        prevUV = u - texelFetch(velocity, centre, 0).xy;
+    }
+    else {
+        vec4 was = params.skyBefore * vec4(u * 2.0 - 1.0, 1.0, 1.0);
+        if (was.w > 1e-6) {
+            prevUV = was.xy / was.w * 0.5 + 0.5;
+        }
+    }
+    if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0) {
+        FragColor = vec4(current, 1.0);
+        return;
+    }
+
+    const float kInvTaps = 1.0 / 9.0;
+    vec3 mu = m1 * kInvTaps;
+    vec3 sigma = sqrt(max(m2 * kInvTaps - mu * mu, vec3(0.0)));
+    const float kGamma = 1.25;
+    vec3 history = rgbToYCoCg(sampleHistory(prevUV, outSize));
+    history = clipToBox(history, mu - kGamma * sigma, mu + kGamma * sigma);
+    history = yCoCgToRgb(history);
+
+    // The nearest sample's distance in the picture's pixels: at its centre this frame takes as much as all of its render
+    // pixel's picture pixels' share (the history blend's rest times how many there are to one), far off next to nothing.
+    vec2 scale = outSize / renderSize;
+    float apart = nearest * scale.x * scale.y;
+    float restW = 1.0 - params.blend;
+    // No more of this frame for motion, as at the render's own size: drawn up, this frame alone is a coarser picture, and
+    // a moving camera then showed the render's pixels as steps along every edge. The clip above keeps the history honest.
+    float currentW = min(restW * scale.x * scale.y * exp(-2.29 * apart), 1.0);
+
+    float currentWeight = currentW / (1.0 + sfeLuma(current));
+    float historyWeight = (1.0 - currentW) / (1.0 + sfeLuma(history));
+    vec3 color = (current * currentWeight + history * historyWeight) / max(currentWeight + historyWeight, 1e-5);
+    FragColor = vec4(color, 1.0);
+}
+#endif
+
 void main() {
+#ifdef SFE_TAA_UP
+    resolveUp();
+    return;
+#endif
     vec2 texel = 1.0 / vec2(textureSize(sceneHdr, 0));
     vec3 current = texture(sceneHdr, TexCoords).rgb;
     if (params.reset != 0) {

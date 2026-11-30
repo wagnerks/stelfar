@@ -515,7 +515,7 @@ namespace SFE::RuntimeBridge {
 		meta["height"] = h;
 		int renderW = w;
 		if (auto* window = Engine::instance()->getWindow()) {
-			renderW = (std::max)(1, window->getScreenData().renderW);
+			renderW = (std::max)(1, window->getScreenData().postW);
 		}
 		meta["scale"] = static_cast<double>(w) / static_cast<double>(renderW);
 		Json::StreamWriterBuilder builder;

@@ -17,8 +17,8 @@ namespace SFE::Render {
 			const auto& screen = Engine::instance()->getWindow()->getScreenData();
 			const int divisor = (std::max)(1, desc.divisor);
 			TextureDesc texture;
-			texture.width = static_cast<uint32_t>((std::max)(1, screen.renderW / divisor));
-			texture.height = static_cast<uint32_t>((std::max)(1, screen.renderH / divisor));
+			texture.width = static_cast<uint32_t>((std::max)(1, (desc.post ? screen.postW : screen.renderW) / divisor));
+			texture.height = static_cast<uint32_t>((std::max)(1, (desc.post ? screen.postH : screen.renderH) / divisor));
 			texture.format = desc.format;
 			texture.usage = desc.usage;
 			return texture;
@@ -90,7 +90,8 @@ namespace SFE::Render {
 			target = { held.mSlot, desc, made.width, made.height };
 			return held;
 		}
-		if (target.desc.format != desc.format || target.desc.divisor != desc.divisor || target.desc.usage != desc.usage) {
+		if (target.desc.format != desc.format || target.desc.divisor != desc.divisor || target.desc.usage != desc.usage
+			|| target.desc.post != desc.post) {
 			LogsModule::Logger::LOG_ERROR("Render::Resources: the target \"%s\" asked for as another than it is held as", name.c_str());
 			return held;
 		}
@@ -114,6 +115,16 @@ namespace SFE::Render {
 		FramebufferDesc desc;
 		desc.width = static_cast<uint32_t>((std::max)(1, screen.renderW));
 		desc.height = static_cast<uint32_t>((std::max)(1, screen.renderH));
+		// The colour's own size where it is a target of these: after the temporal resolve, the picture and the depth it is
+		// tested against are the resolved picture's size (TAAPass), larger than the render's where it draws it up.
+		for (const auto& [name, target] : mTargets) {
+			const auto slot = target.slot.lock();
+			if (slot && slot->id == color.id) {
+				desc.width = target.width;
+				desc.height = target.height;
+				break;
+			}
+		}
 		desc.renderPass = renderPass;
 		desc.colorAttachments = { { color } };
 		desc.depthStencilAttachment = { .texture = depth };
@@ -160,16 +171,18 @@ namespace SFE::Render {
 	}
 
 	void screenTarget(Resources& resources, const std::string& name, Held<TextureHandle>& texture, Held<FramebufferHandle>& framebuffer,
-		const RenderPassHandle renderPass, const TextureFormat format, const int divisor) {
+		const RenderPassHandle renderPass, const TextureFormat format, const int divisor, const bool post) {
 		framebuffer.reset();
-		texture = resources.target(name, { format, divisor });
+		TargetDesc desc{ format, divisor };
+		desc.post = post;
+		texture = resources.target(name, desc);
 		if (!texture) {
 			return;
 		}
 		const auto& screen = Engine::instance()->getWindow()->getScreenData();
 		FramebufferDesc fb;
-		fb.width = static_cast<uint32_t>((std::max)(1, screen.renderW / (std::max)(1, divisor)));
-		fb.height = static_cast<uint32_t>((std::max)(1, screen.renderH / (std::max)(1, divisor)));
+		fb.width = static_cast<uint32_t>((std::max)(1, (post ? screen.postW : screen.renderW) / (std::max)(1, divisor)));
+		fb.height = static_cast<uint32_t>((std::max)(1, (post ? screen.postH : screen.renderH) / (std::max)(1, divisor)));
 		fb.renderPass = renderPass;
 		fb.colorAttachments = { { texture.get() } };
 		framebuffer = own(Engine::instance()->rhi()->createFramebuffer(fb));

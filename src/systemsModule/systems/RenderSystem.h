@@ -195,6 +195,11 @@ namespace SFE::SystemsModule {
 		Render::BufferHandle prevTransformsSSBO;
 		Render::BufferHandle prevBonesSSBO;
 		Render::BufferHandle cameraMatricesUBO;
+		// The camera block for the passes from the temporal resolve on where it draws the picture up to a larger size: the
+		// matrices without this frame's jitter, the screen lane the resolved picture's size (ViewportData::postW, postH).
+		// TAAPass puts it in cameraMatricesUBO's place for the passes after it; RenderSystem puts the jittered one back
+		// each frame.
+		Render::BufferHandle cameraMatricesPostUBO;
 		Render::DescriptorSetLayoutHandle frameSetLayout;
 
 		RenderMode mRenderType = RenderMode::DEFAULT;
@@ -205,6 +210,7 @@ namespace SFE::SystemsModule {
 		Math::Vec4 shadowFocus = {};
 
 		int taaFrame = 0;
+		// This frame's jitter, in the render's pixels: a point drawn where it would be at uv u is at u + jitter / render size.
 		float taaJitterX = 0.f;
 		float taaJitterY = 0.f;
 
@@ -322,6 +328,10 @@ namespace SFE::SystemsModule {
 		// The picture drawn at a new size (ViewportData::renderW, renderH): once the device is idle, every pass made makes
 		// its targets of the screen's size again (RenderPass::resize). Main thread, between frames.
 		void resize();
+		// The resolved picture's size (ViewportData::postW, postH) as the frame has it now: the window's where the temporal
+		// resolve is on and the render is drawn at another size (Graphics "scale"), the render's otherwise. True when it
+		// changed (the passes' targets then to be made again).
+		bool settlePostSize();
 		// Every entry of the list, made or not, in draw order.
 		std::vector<std::string> renderPassNames() const { return mPassNames; }
 		// Whether the named pass exists now (PassEntry::on): made, and not let go of since.
@@ -443,6 +453,8 @@ namespace SFE::SystemsModule {
 		// The ground drawn dense (TerrainPatch) as published in prepare: its lanes into this frame's camera block, its
 		// heights at binding 35.
 		void updateTerrainPatch();
+		// This frame's camera block without the jitter, the screen lane the resolved picture's (cameraMatricesPostUBO).
+		void updatePostCamera(const Math::Vec4 (&lanes)[5]);
 		// Each entity's words (EntityUser) written since the last frame up, and binding 37 the store's buffer.
 		void updateEntityWords();
 		void createGpuFrameResources(uint32_t slot);
@@ -470,6 +482,7 @@ namespace SFE::SystemsModule {
 		// One per frame the RHI keeps in flight.
 		uint32_t mGpuFrames = 1;
 		std::vector<Render::BufferHandle> mCameraUbo;
+		std::vector<Render::BufferHandle> mCameraUboPost;
 		std::vector<Render::DescriptorSetHandle> mFrameSet;
 		std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> mFrameSetPatchHeights; // frame set id -> the patch's heights written to it
 		std::unordered_map<uint32_t, uint32_t> mFrameSetWords; // frame set id -> the entity words' buffer written to it

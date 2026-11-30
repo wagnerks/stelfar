@@ -11,11 +11,14 @@
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::Render {
-	// What a screen target is: its format, the picture's size over `divisor`, and how it is used.
+	// What a screen target is: its format, the picture's size over `divisor`, and how it is used. The picture's size is the
+	// render's (ViewportData::renderW, renderH), or with `post` the resolved picture's (postW, postH): a target of the temporal
+	// resolve's or of a pass after it.
 	struct TargetDesc {
 		TextureFormat format = TextureFormat::RGBA16F;
 		int divisor = 1;
 		TextureUsage usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
+		bool post = false;
 	};
 
 	// The screen targets the passes hold, by name, and the framebuffers built over the frame's targets: a name is one
@@ -31,7 +34,8 @@ namespace SFE::Render {
 		// usage), refused and said: none.
 		Held<TextureHandle> target(const std::string& name, const TargetDesc& desc);
 
-		// A framebuffer over `color` with `depth` for `renderPass`, the picture's size: one for each three of them, kept
+		// A framebuffer over `color` with `depth` for `renderPass`, `color`'s size where it is one of these targets (the
+		// render's otherwise): one for each three of them, kept
 		// until the frame's targets change (targetsChanged). What FinalDepthTargets gives the passes drawing into the lit
 		// picture, kept here so that none of them outlives a target let go of, whether or not its pass draws again.
 		FramebufferHandle framebuffer(TextureHandle color, TextureHandle depth, RenderPassHandle renderPass);
@@ -69,12 +73,14 @@ namespace SFE::Render {
 	};
 
 	// The picture's copy: the one name meant to be shared, by every pass that reads what is behind what it draws (the
-	// water, the glass, the drops' clear liquid), each blitting the picture into it before it reads it.
+	// water, the glass, the drops' clear liquid while the picture is the render's size), each blitting the picture into it
+	// before it reads it.
 	inline constexpr const char* kSceneCopy = "scene.copy";
 
 	// A screen pass's target from `resources` under `name` and a framebuffer over it for `renderPass` (none for a copy's
 	// target, which is blitted into): what Utils::screenTarget makes, held and shared by name. The pass's resize calls it
 	// again: the target is made again only if no other holder has done so at the new size, the framebuffer always.
+	// `post`: at the resolved picture's size (TargetDesc::post).
 	void screenTarget(Resources& resources, const std::string& name, Held<TextureHandle>& texture, Held<FramebufferHandle>& framebuffer,
-		RenderPassHandle renderPass, TextureFormat format = TextureFormat::RGBA16F, int divisor = 1);
+		RenderPassHandle renderPass, TextureFormat format = TextureFormat::RGBA16F, int divisor = 1, bool post = false);
 }

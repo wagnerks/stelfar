@@ -122,8 +122,8 @@ namespace SFE::Render::RenderPasses {
 		RenderPassBeginInfo rpBeginInfo;
 		rpBeginInfo.renderPass = mRenderPass;
 		rpBeginInfo.framebuffer = fb;
-		rpBeginInfo.width = screen.renderW;
-		rpBeginInfo.height = screen.renderH;
+		rpBeginInfo.width = screen.postW;
+		rpBeginInfo.height = screen.postH;
 		rhi->cmdBeginRenderPass(cmd, rpBeginInfo);
 
 		if (!colors.empty() && vbo) {

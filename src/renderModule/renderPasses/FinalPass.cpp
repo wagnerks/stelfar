@@ -166,10 +166,11 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void FinalPass::resize(SystemsModule::RenderData&) {
-	Utils::screenTarget(mBloomTex, mBloomFbo, mBloomPass, TextureFormat::RGBA16F, 4);
+	// After the temporal resolve: at the resolved picture's size (ViewportData::postW, postH).
+	Utils::screenTarget(mBloomTex, mBloomFbo, mBloomPass, TextureFormat::RGBA16F, 4, true);
 	// Half floats: the tonemapped colour is in 0..1, and 8 bits would round the neighbours the sharpening compares.
-	Utils::screenTarget(mToneTex, mToneFbo, mBloomPass);
-	Utils::screenTarget(mDisplayTex, mDisplayFbo, mDisplayPass, TextureFormat::RGBA8);
+	Utils::screenTarget(mToneTex, mToneFbo, mBloomPass, TextureFormat::RGBA16F, 1, true);
+	Utils::screenTarget(mDisplayTex, mDisplayFbo, mDisplayPass, TextureFormat::RGBA8, 1, true);
 	// What the screen shows until the next frame is drawn.
 	Engine::instance()->rhi()->setPresentBlitSource(mDisplayTex, mSampler);
 }
@@ -392,7 +393,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	mPostParams.warmth = gfx.warmth;
 	mPostParams.saturation = gfx.saturation;
 	mPostParams.contrast = gfx.contrast;
-	mPostParams.aspect = static_cast<float>((std::max)(1, screen.renderW)) / static_cast<float>((std::max)(1, screen.renderH));
+	mPostParams.aspect = static_cast<float>((std::max)(1, screen.postW)) / static_cast<float>((std::max)(1, screen.postH));
 	mPostParams.adaptSpeed = gfx.adaptationSpeed;
 	// By the frame's step, so the same frames adapt alike. A still picture adapts at once, so the same frame comes out the
 	// same whatever ran before it.
@@ -471,8 +472,8 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		RenderPassBeginInfo beginInfo;
 		beginInfo.framebuffer = mBloomFbo;
 		beginInfo.renderPass = mBloomPass;
-		beginInfo.width = std::max(1, screen.renderW / 4);
-		beginInfo.height = std::max(1, screen.renderH / 4);
+		beginInfo.width = std::max(1, screen.postW / 4);
+		beginInfo.height = std::max(1, screen.postH / 4);
 		rhi->cmdBeginRenderPass(cmd, beginInfo);
 		rhi->cmdBindPipeline(cmd, mBloomPipeline);
 		rhi->cmdBindDescriptorSets(cmd, mBloomPipeline, 0, &mBloomSet, 1, &post.offset, 1);
@@ -491,8 +492,8 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		RenderPassBeginInfo beginInfo;
 		beginInfo.framebuffer = mToneFbo;
 		beginInfo.renderPass = mBloomPass;
-		beginInfo.width = screen.renderW;
-		beginInfo.height = screen.renderH;
+		beginInfo.width = screen.postW;
+		beginInfo.height = screen.postH;
 		rhi->cmdBeginRenderPass(cmd, beginInfo);
 		rhi->cmdBindPipeline(cmd, mTonePipeline);
 		rhi->cmdBindDescriptorSets(cmd, mTonePipeline, 0, &toneSet, 1, &post.offset, 1);
@@ -542,8 +543,8 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		RenderPassBeginInfo beginInfo;
 		beginInfo.framebuffer = mDisplayFbo;
 		beginInfo.renderPass = mDisplayPass;
-		beginInfo.width = screen.renderW;
-		beginInfo.height = screen.renderH;
+		beginInfo.width = screen.postW;
+		beginInfo.height = screen.postH;
 		rhi->cmdBeginRenderPass(cmd, beginInfo);
 		rhi->cmdBindPipeline(cmd, mPostPipeline);
 		rhi->cmdBindDescriptorSets(cmd, mPostPipeline, 0, &mPostSet, 1, &post.offset, 1);
@@ -551,7 +552,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		// Unless the player turned the frame's timings off (Window::display).
 		const auto* display = Engine::instance()->getWindow()->display();
 		if (mOverlayFont && !SFE::Clocks::stillPicture() && SFE::DebugPanels::shown() && (!display || display->frameInfo)) {
-			drawOverlay(cmd, screen.renderW, screen.renderH);
+			drawOverlay(cmd, screen.postW, screen.postH);
 		}
 		rhi->cmdEndRenderPass(cmd);
 	}

@@ -74,14 +74,14 @@ void main() {
     // depend on which single texel the jitter happened to land on. The level is the hardware's, so the
     // anisotropic filter still applies and the two backends pick it the same way.
     float diffLod = textureQueryLod(texture_diffuse1, uvDiff).y;
-    float mask = texture(texture_diffuse1, uvDiff).a;
+    float mask = texture(texture_diffuse1, uvDiff, matrices.patchDeepest.w).a;
     if ((maps & 8u) != 0u && mask > 0.99) {
-        mask = max(sfeChannel(pc.channels, texture(texture_specular1, uvSpec), kSfeSpecularChannel),
-                   sfeChannel(pc.channels, texture(texture_roughness, uvRough), kSfeRoughnessChannel));
+        mask = max(sfeChannel(pc.channels, texture(texture_specular1, uvSpec, matrices.patchDeepest.w), kSfeSpecularChannel),
+                   sfeChannel(pc.channels, texture(texture_roughness, uvRough, matrices.patchDeepest.w), kSfeRoughnessChannel));
     }
     uint uvBits = uint(pc.uvSel + 0.5);
     if ((uvBits & 1u) == 0u && (uvBits & 6u) != 0u) {
-        mask = min(mask, texture(texture_diffuse1, TexCoords1).a);
+        mask = min(mask, texture(texture_diffuse1, TexCoords1, matrices.patchDeepest.w).a);
     }
     float cutoutFade = sfeCutoutFade(texture_diffuse1, diffLod);
     if (cutoff > 1.0) {
@@ -102,7 +102,7 @@ void main() {
             discard;
         }
     }
-    vec4 diff = texture(texture_diffuse1, uvDiff);
+    vec4 diff = texture(texture_diffuse1, uvDiff, matrices.patchDeepest.w);
     diff.rgb = sfeMaskedAlbedo(texture_diffuse1, uvDiff, diff);
 
 #ifndef SFE_GBUFFER_PREPASS
@@ -132,24 +132,24 @@ void main() {
 
     float roughness = pc.matRoughness;
     if ((maps & 1u) != 0u) {
-        roughness = sfeChannel(pc.channels, texture(texture_roughness, uvRough), kSfeRoughnessChannel);
+        roughness = sfeChannel(pc.channels, texture(texture_roughness, uvRough, matrices.patchDeepest.w), kSfeRoughnessChannel);
     } else if ((maps & 4u) != 0u) {
-        roughness = 1.0 - sfeChannel(pc.channels, texture(texture_specular1, uvSpec), kSfeSpecularChannel);
+        roughness = 1.0 - sfeChannel(pc.channels, texture(texture_specular1, uvSpec, matrices.patchDeepest.w), kSfeSpecularChannel);
     }
     roughness = max(roughness, 0.78);
     float metallic = 0.0;
 
     float specF = pc.specFactor;
     if ((maps & 1u) != 0u && (maps & 4u) != 0u) {
-        specF *= sfeChannel(pc.channels, texture(texture_specular1, uvSpec), kSfeSpecularChannel);
+        specF *= sfeChannel(pc.channels, texture(texture_specular1, uvSpec, matrices.patchDeepest.w), kSfeSpecularChannel);
     }
     specF = min(specF, 0.18);
 
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(geomN, roughness, 1.0), 0.04, 1.0);
     // Leaves let the sun through, a body of needles (bit 256) a little less, and none where it is thick (sfeBodyThrough).
-    const float through = (maps & 256u) == 0u ? kSfeTranslucentFoliage : sfeBodyThrough(texture(texture_subsurface, uvSss).g);
+    const float through = (maps & 256u) == 0u ? kSfeTranslucentFoliage : sfeBodyThrough(texture(texture_subsurface, uvSss, matrices.patchDeepest.w).g);
     gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(pc.clearcoat, 0.0, 1.0), pc.clearcoat < 0.01 ? through : clamp(pc.clearcoatRough, 0.04, 1.0));
-    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, texture(texture_occlusion, uvAo), kSfeOcclusionChannel));
+    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, texture(texture_occlusion, uvAo, matrices.patchDeepest.w), kSfeOcclusionChannel));
     // A body's inside (bit 256 seen from behind) lies in its own shade: none of the light its outside gives off.
     const bool inside = (maps & 256u) != 0u && !gl_FrontFacing;
     gEmissive = sfeGBufferEmissive(inside ? vec3(0.0) : vec3(pc.emissiveR, pc.emissiveG, pc.emissiveB), texture_emissive, uvOf(128u));

@@ -787,8 +787,9 @@ namespace SFE {
 		surface.visible = window->isVisible();
 		surface.width = screen.width;
 		surface.height = screen.height;
-		surface.renderWidth = screen.renderW;
-		surface.renderHeight = screen.renderH;
+		// The picture shown: the resolved one, the window's size where the temporal resolve draws the render up to it.
+		surface.renderWidth = screen.postW;
+		surface.renderHeight = screen.postH;
 		surface.backbufferWidth = screen.backbufferW;
 		surface.backbufferHeight = screen.backbufferH;
 		return surface;

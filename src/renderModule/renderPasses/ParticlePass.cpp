@@ -313,8 +313,8 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		return;
 	}
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	params.view[0] = static_cast<float>((std::max)(1, screen.renderW));
-	params.view[1] = static_cast<float>((std::max)(1, screen.renderH));
+	params.view[0] = static_cast<float>((std::max)(1, screen.postW));
+	params.view[1] = static_cast<float>((std::max)(1, screen.postH));
 	params.view[2] = static_cast<float>(csm->shadowCascades.size());
 	params.view[3] = renderDataHandle.graphics.sunIntensity;
 
@@ -334,8 +334,8 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	RenderPassBeginInfo begin;
 	begin.renderPass = mRenderPass;
 	begin.framebuffer = fbo;
-	begin.width = screen.renderW;
-	begin.height = screen.renderH;
+	begin.width = screen.postW;
+	begin.height = screen.postH;
 	rhi->cmdBeginRenderPass(cmd, begin);
 	rhi->cmdBindPipeline(cmd, mPipeline);
 	rhi->cmdBindVertexBuffer(cmd, 0, mQuad);
@@ -529,7 +529,12 @@ void ParticleClearLiquidPass::init(SystemsModule::RenderData& renderDataHandle) 
 }
 
 void ParticleClearLiquidPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	screenTarget(*renderDataHandle.resources, kSceneCopy, mCopy, mCopyFbo, {});
+	// After the temporal resolve: where it draws the picture up, a copy of its own at that size (the shared one is the
+	// render's, for the water and the glass before it).
+	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	const bool up = screen.postW != screen.renderW || screen.postH != screen.renderH;
+	screenTarget(*renderDataHandle.resources, up ? name() + ".copy" : std::string(kSceneCopy), mCopy, mCopyFbo, {},
+		TextureFormat::RGBA16F, 1, up);
 }
 
 void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
@@ -596,8 +601,8 @@ void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle
 	RenderPassBeginInfo surface;
 	surface.renderPass = mSurfacePass;
 	surface.framebuffer = fbo;
-	surface.width = screen.renderW;
-	surface.height = screen.renderH;
+	surface.width = screen.postW;
+	surface.height = screen.postH;
 	rhi->cmdBeginRenderPass(cmd, surface);
 	rhi->cmdBindPipeline(cmd, mSurface);
 	const uint32_t offsets[] = { matrices.offset, block.offset };

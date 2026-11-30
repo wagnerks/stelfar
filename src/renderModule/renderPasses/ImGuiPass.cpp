@@ -142,7 +142,7 @@ namespace SFE::Render::RenderPasses {
 		if (!Clocks::stillPicture()) {
 			const auto fb = renderDataHandle.frame.framebuffer(FrameId::Final);
 			const auto& screen = Engine::instance()->getWindow()->getScreenData();
-			mRenderer.render(cmd, ImGui::GetDrawData(), fb, screen.renderW, screen.renderH);
+			mRenderer.render(cmd, ImGui::GetDrawData(), fb, screen.postW, screen.postH);
 		}
 
 		if (mPrevious) {

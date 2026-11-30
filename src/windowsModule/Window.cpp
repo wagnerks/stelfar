@@ -95,6 +95,8 @@ namespace SFE::Render {
 		data.height = h;
 		data.renderW = w;
 		data.renderH = h;
+		data.postW = w;
+		data.postH = h;
 		data.backbufferW = w;
 		data.backbufferH = h;
 	}
@@ -126,6 +128,8 @@ namespace SFE::Render {
 		// Internal render resolution stays at requested size (matches editor shared-context window).
 		data.renderW = w;
 		data.renderH = h;
+		data.postW = w;
+		data.postH = h;
 		data.width = w;
 		data.height = h;
 		glfwDefaultWindowHints();
@@ -262,6 +266,10 @@ namespace SFE::Render {
 	}
 
 	namespace {
+		// Above one the picture is drawn bigger than the window and shrunk onto it: supersampling, and a way to measure
+		// a frame at a size no monitor here has (a 1920 x 1080 window at 2 is drawn at 3840 x 2160).
+		constexpr float kMostRenderScale = 2.f;
+
 		std::string displayFile() {
 			return (std::filesystem::current_path() / "display.json").string();
 		}
@@ -282,7 +290,7 @@ namespace SFE::Render {
 			settings.height = json["height"].asInt();
 		}
 		if (json["scale"].isNumeric()) {
-			settings.scale = std::clamp(json["scale"].asFloat(), kLeastRenderScale, 1.f);
+			settings.scale = std::clamp(json["scale"].asFloat(), kLeastRenderScale, kMostRenderScale);
 		}
 		if (json["frameInfo"].isBool()) {
 			settings.frameInfo = json["frameInfo"].asBool();

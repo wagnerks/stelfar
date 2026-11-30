@@ -13,6 +13,11 @@
 
 using namespace SFE::Render::RenderPasses;
 
+bool TAAPass::drawsUp() {
+	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	return screen.postW != screen.renderW || screen.postH != screen.renderH;
+}
+
 void TAAPass::init(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
 
@@ -31,13 +36,19 @@ void TAAPass::init(SystemsModule::RenderData& renderDataHandle) {
 	rpDesc.colorAttachments[0].storeOp = SFE::Render::AttachmentStoreOp::Store;
 	rpDesc.colorAttachments[0].format = SFE::Render::TextureFormat::RGBA16F;
 	mRenderPass = own(rhi->createRenderPass(rpDesc));
-	resize(renderDataHandle);
+	// Drawing up, the depth at the picture's size beside it.
+	rpDesc.hasDepthStencil = true;
+	rpDesc.depthAttachment.loadOp = SFE::Render::AttachmentLoadOp::DontCare;
+	rpDesc.depthAttachment.storeOp = SFE::Render::AttachmentStoreOp::Store;
+	rpDesc.depthAttachment.format = SFE::Render::TextureFormat::DEPTH_COMPONENT32;
+	mUpRenderPass = own(rhi->createRenderPass(rpDesc));
 
 	SFE::Render::DescriptorSetLayoutDesc layoutDesc;
 	layoutDesc.bindings.emplace_back(0, SFE::Render::DescriptorType::CombinedImageSampler, SFE::Render::ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(1, SFE::Render::DescriptorType::CombinedImageSampler, SFE::Render::ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(2, SFE::Render::DescriptorType::CombinedImageSampler, SFE::Render::ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(3, SFE::Render::DescriptorType::CombinedImageSampler, SFE::Render::ShaderStage::Fragment);
+	layoutDesc.bindings.emplace_back(4, SFE::Render::DescriptorType::CombinedImageSampler, SFE::Render::ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(15, SFE::Render::DescriptorType::UniformBufferDynamic, SFE::Render::ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 	// One set per frame slot: what it binds alternates with the slot, and writing a set the previous
@@ -59,11 +70,45 @@ void TAAPass::init(SystemsModule::RenderData& renderDataHandle) {
 	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Vertex, "shaders/deferred_shading.vs"));
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Fragment, "shaders/taa.fs"));
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
+	// Drawing up: every pixel of the picture gets the depth of the render's pixel it is drawn from.
+	pipelineDesc.renderPass = mUpRenderPass;
+	pipelineDesc.depthStencilState.depthTest = true;
+	pipelineDesc.depthStencilState.depthWrite = true;
+	pipelineDesc.depthStencilState.depthCompareOp = SFE::Render::CompareOp::Always;
+	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Fragment, "shaders/taa.fs?SFE_TAA_UP"));
+	mUpPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
+	resize(renderDataHandle);
 }
 
 void TAAPass::resize(SystemsModule::RenderData& renderDataHandle) {
+	// At the resolved picture's size: the render's, or the window's where the resolve draws it up.
 	for (int i = 0; i < 2; ++i) {
-		SFE::Render::screenTarget(*renderDataHandle.resources, name() + (i == 0 ? ".history0" : ".history1"), mHistory[i], mFbo[i], mRenderPass);
+		SFE::Render::screenTarget(*renderDataHandle.resources, name() + (i == 0 ? ".history0" : ".history1"), mHistory[i], mFbo[i],
+			mRenderPass, SFE::Render::TextureFormat::RGBA16F, 1, true);
+	}
+	for (auto& fbo : mUpFbo) {
+		fbo.reset();
+	}
+	mDepth.reset();
+	if (drawsUp() && mUpRenderPass) {
+		SFE::Render::TargetDesc depthDesc;
+		depthDesc.format = SFE::Render::TextureFormat::DEPTH_COMPONENT32;
+		depthDesc.usage = SFE::Render::TextureUsage::DepthStencilAttachment | SFE::Render::TextureUsage::Sampled;
+		depthDesc.post = true;
+		mDepth = renderDataHandle.resources->target(name() + ".depth", depthDesc);
+		const auto& screen = Engine::instance()->getWindow()->getScreenData();
+		for (int i = 0; i < 2; ++i) {
+			if (!mDepth || !mHistory[i]) {
+				break;
+			}
+			SFE::Render::FramebufferDesc fb;
+			fb.width = static_cast<uint32_t>((std::max)(1, screen.postW));
+			fb.height = static_cast<uint32_t>((std::max)(1, screen.postH));
+			fb.renderPass = mUpRenderPass;
+			fb.colorAttachments = { { mHistory[i].get() } };
+			fb.depthStencilAttachment = { .texture = mDepth.get() };
+			mUpFbo[i] = own(Engine::instance()->rhi()->createFramebuffer(fb));
+		}
 	}
 	// What it held was a picture of another size.
 	mHasHistory = false;
@@ -82,7 +127,9 @@ void TAAPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 	if (SFE::Clocks::restarting()) {
 		mHasHistory = false;
 	}
-	if (!src || !pos || !velocity || !mPipeline) {
+	const bool up = drawsUp() && mUpPipeline && mDepth && mUpFbo[mWrite];
+	const auto gbufferDepth = frame.texture(SFE::Render::FrameId::GBufferDepth);
+	if (!src || !pos || !velocity || !mPipeline || (up && !gbufferDepth)) {
 		return;
 	}
 
@@ -104,6 +151,8 @@ void TAAPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 	}
 	mParams.blend = renderDataHandle.graphics.taaBlend;
 	mParams.reset = mHasHistory ? 0 : 1;
+	mParams.jitterX = renderDataHandle.taaJitterX;
+	mParams.jitterY = renderDataHandle.taaJitterY;
 	{
 		const auto& screen = Engine::instance()->getWindow()->getScreenData();
 		mParams.resX = screen.renderW > 0 ? static_cast<float>(screen.renderW) : 1.f;
@@ -149,6 +198,14 @@ void TAAPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 	{
 		SFE::Render::WriteDescriptor w{};
 		w.set = mSet;
+		w.binding = 4;
+		// The g-buffer's own depth, for the depth at the picture's size drawing up; bound all the same otherwise.
+		w.images.push_back({ gbufferDepth ? gbufferDepth : pos, mNearest });
+		writes.push_back(std::move(w));
+	}
+	{
+		SFE::Render::WriteDescriptor w{};
+		w.set = mSet;
 		w.binding = 15;
 		w.buffers.push_back({ params.buffer, 0, sizeof(Params) });
 		writes.push_back(std::move(w));
@@ -157,17 +214,26 @@ void TAAPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	SFE::Render::RenderPassBeginInfo beginInfo;
-	beginInfo.framebuffer = mFbo[mWrite];
-	beginInfo.renderPass = mRenderPass;
-	beginInfo.width = screen.renderW;
-	beginInfo.height = screen.renderH;
+	beginInfo.framebuffer = up ? mUpFbo[mWrite] : mFbo[mWrite];
+	beginInfo.renderPass = up ? mUpRenderPass : mRenderPass;
+	beginInfo.width = screen.postW;
+	beginInfo.height = screen.postH;
+	const auto pipeline = up ? mUpPipeline.get() : mPipeline.get();
 	rhi->cmdBeginRenderPass(cmd, beginInfo);
-	rhi->cmdBindPipeline(cmd, mPipeline);
-	rhi->cmdBindDescriptorSets(cmd, mPipeline, 0, &mSet, 1, &params.offset, 1);
+	rhi->cmdBindPipeline(cmd, pipeline);
+	rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &mSet, 1, &params.offset, 1);
 	SFE::Render::Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
 	frame.set(SFE::Render::FrameId::Final, { .texture = mHistory[mWrite], .sampler = mLinear, .framebuffer = mFbo[mWrite] });
+	if (up) {
+		// From here on the picture is the larger one: what is drawn over it is tested against its depth, and placed by the
+		// camera without the jitter (the resolve took it out), the screen lane its size.
+		frame.set(SFE::Render::FrameId::GBufferDepth, { .texture = mDepth, .sampler = mNearest });
+		if (renderDataHandle.cameraMatricesPostUBO) {
+			renderDataHandle.cameraMatricesUBO = renderDataHandle.cameraMatricesPostUBO;
+		}
+	}
 	mWrite = hist;
 	mHasHistory = true;
 }

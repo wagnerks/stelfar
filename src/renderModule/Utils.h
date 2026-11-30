@@ -75,9 +75,10 @@ namespace SFE::Render {
 
 		// A texture the size the picture is drawn at (ViewportData::renderW, renderH, over `divisor`) and a framebuffer
 		// over it for renderPass (none for a copy's target): what a screen pass draws into. What the handles held
-		// before is let go first, so RenderPass::resize makes them again with the same call.
+		// before is let go first, so RenderPass::resize makes them again with the same call. `post`: the resolved
+		// picture's size instead (postW, postH), for a pass after the temporal resolve.
 		static void screenTarget(TextureHandle& texture, FramebufferHandle& framebuffer, RenderPassHandle renderPass,
-			TextureFormat format = TextureFormat::RGBA16F, int divisor = 1);
+			TextureFormat format = TextureFormat::RGBA16F, int divisor = 1, bool post = false);
 
 		// A std140 `mat4 x[count]` block for this frame: the matrices, then the last one repeated (zeros if none),
 		// so the bound range always covers the whole declared array.

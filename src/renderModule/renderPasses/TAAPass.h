@@ -22,7 +22,15 @@ namespace SFE::Render::RenderPasses {
 			// From a point on this frame's far plane to where its direction was on last frame's screen, by the camera's turn
 			// and projection alone: the sky's history.
 			Math::Mat4 skyBefore{ 1.f };
+			// This frame's jitter in the render's pixels (RenderData::taaJitterX, Y), and 0, 0: where the resolve draws the
+			// render up to a larger picture, each of its pixels is where that jitter put it (taa.fs, SFE_TAA_UP).
+			float jitterX = 0.f;
+			float jitterY = 0.f;
+			float pad0 = 0.f;
+			float pad1 = 0.f;
 		};
+		// Whether the resolve draws the render up to a larger picture now (ViewportData::postW, postH against renderW, renderH).
+		static bool drawsUp();
 
 		Params mParams;
 		// Last frame's projection by the camera's turn alone, its place left out.
@@ -37,6 +45,12 @@ namespace SFE::Render::RenderPasses {
 		Held<SamplerHandle> mNearest;
 		Held<PipelineHandle> mPipeline;
 		Held<RenderPassHandle> mRenderPass;
+		// Drawing up: the picture and the depth at its size, the g-buffer's depth read where each of its pixels is drawn in
+		// the render, so the passes after it test what they draw against the scene at the picture's size (FinalDepthTargets).
+		Held<PipelineHandle> mUpPipeline;
+		Held<RenderPassHandle> mUpRenderPass;
+		Held<TextureHandle> mDepth;
+		Held<FramebufferHandle> mUpFbo[2];
 		Held<DescriptorSetLayoutHandle> mLayout;
 		std::vector<Held<DescriptorSetHandle>> mSets; // one per frame slot
 		std::vector<Held<ShaderModuleHandle>> mShaders;
