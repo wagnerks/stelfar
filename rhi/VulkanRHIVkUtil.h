@@ -5,6 +5,14 @@
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::Render::VulkanVkUtil {
+	// The driver's own numbers for each pipeline it makes (VK_KHR_pipeline_executable_properties: a shader's registers,
+	// what it spilled to memory, its instructions), for finding why a heavy shader is slow. On when SFE_PIPELINE_STATS names
+	// a file and the device has them (VulkanRHI::createLogicalDevice starts them); each pipeline made then asks for them
+	// (pipelineStatisticsFlags) and appends a line a stage to that file (pipelineStatisticsWrite). Off, nothing is asked.
+	void pipelineStatisticsStart(VkDevice device, const char* file);
+	VkPipelineCreateFlags pipelineStatisticsFlags();
+	void pipelineStatisticsWrite(VkDevice device, VkPipeline pipeline, const char* name);
+
 	inline VkFormat toVkFormat(TextureFormat format) {
 		switch (format) {
 		case TextureFormat::R8: return VK_FORMAT_R8_UNORM;

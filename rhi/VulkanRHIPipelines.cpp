@@ -11,6 +11,69 @@
 #include "rhi/RhiReadback.h"
 #include "rhi/SpirvCompiler.h"
 
+namespace SFE::Render::VulkanVkUtil {
+	namespace {
+		PFN_vkGetPipelineExecutablePropertiesKHR getExecutables = nullptr;
+		PFN_vkGetPipelineExecutableStatisticsKHR getStatistics = nullptr;
+		std::string statisticsFile;
+
+		std::string statisticText(const VkPipelineExecutableStatisticKHR& s) {
+			switch (s.format) {
+			case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR: return s.value.b32 ? "yes" : "no";
+			case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR: return std::to_string(s.value.i64);
+			case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR: return std::to_string(s.value.u64);
+			case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR: return std::to_string(s.value.f64);
+			default: return "?";
+			}
+		}
+	}
+
+	void pipelineStatisticsStart(VkDevice device, const char* file) {
+		getExecutables = file ? reinterpret_cast<PFN_vkGetPipelineExecutablePropertiesKHR>(vkGetDeviceProcAddr(device, "vkGetPipelineExecutablePropertiesKHR")) : nullptr;
+		getStatistics = file ? reinterpret_cast<PFN_vkGetPipelineExecutableStatisticsKHR>(vkGetDeviceProcAddr(device, "vkGetPipelineExecutableStatisticsKHR")) : nullptr;
+		if (!getExecutables || !getStatistics) {
+			getExecutables = nullptr;
+			getStatistics = nullptr;
+			return;
+		}
+		statisticsFile = file;
+		RhiLog::warning("VulkanRHI: every pipeline's statistics (registers, spills) appended to %s", file);
+	}
+
+	VkPipelineCreateFlags pipelineStatisticsFlags() {
+		return getStatistics ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0;
+	}
+
+	void pipelineStatisticsWrite(VkDevice device, VkPipeline pipeline, const char* name) {
+		if (!getStatistics || pipeline == VK_NULL_HANDLE) {
+			return;
+		}
+		VkPipelineInfoKHR info{ VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR };
+		info.pipeline = pipeline;
+		uint32_t count = 0;
+		if (getExecutables(device, &info, &count, nullptr) != VK_SUCCESS || count == 0) {
+			return;
+		}
+		std::vector<VkPipelineExecutablePropertiesKHR> executables(count, { VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR });
+		getExecutables(device, &info, &count, executables.data());
+		std::ofstream out(statisticsFile, std::ios::app);
+		for (uint32_t i = 0; i < count; ++i) {
+			VkPipelineExecutableInfoKHR which{ VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR };
+			which.pipeline = pipeline;
+			which.executableIndex = i;
+			uint32_t n = 0;
+			getStatistics(device, &which, &n, nullptr);
+			std::vector<VkPipelineExecutableStatisticKHR> stats(n, { VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR });
+			getStatistics(device, &which, &n, stats.data());
+			out << (name ? name : "?") << "\t" << executables[i].name;
+			for (const auto& s : stats) {
+				out << "\t" << s.name << "=" << statisticText(s);
+			}
+			out << "\n";
+		}
+	}
+}
+
 using namespace SFE::Render::VulkanVkUtil;
 
 namespace SFE::Render {
@@ -1257,6 +1320,7 @@ void main() {
 		out.used = std::move(used);
 		out.complete.fill(BoundSets::kNone);
 		out.live = true;
+		pipelineInfo.flags |= VulkanVkUtil::pipelineStatisticsFlags();
 		if (vkCreateGraphicsPipelines(m_device, m_pipelineCache, 1, &pipelineInfo, nullptr, &out.pipeline) != VK_SUCCESS) {
 			vkDestroyPipelineLayout(m_device, pipelineLayout, nullptr);
 			if (ownedRp) {
@@ -1265,6 +1329,7 @@ void main() {
 			RhiLog::fatal("VulkanRHI: vkCreateGraphicsPipelines failed for %s", vert->desc.name.c_str());
 			return false;
 		}
+		VulkanVkUtil::pipelineStatisticsWrite(m_device, out.pipeline, out.label);
 		return true;
 	}
 
@@ -1333,11 +1398,13 @@ void main() {
 		out.used = std::move(used);
 		out.complete.fill(BoundSets::kNone);
 		out.live = true;
+		pipelineInfo.flags |= VulkanVkUtil::pipelineStatisticsFlags();
 		if (vkCreateComputePipelines(m_device, m_pipelineCache, 1, &pipelineInfo, nullptr, &out.pipeline) != VK_SUCCESS) {
 			vkDestroyPipelineLayout(m_device, pipelineLayout, nullptr);
 			RhiLog::fatal("VulkanRHI: vkCreateComputePipelines failed");
 			return false;
 		}
+		VulkanVkUtil::pipelineStatisticsWrite(m_device, out.pipeline, out.label);
 		return true;
 	}
 

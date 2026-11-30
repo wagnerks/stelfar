@@ -19,6 +19,7 @@
 
 #include "rhi/RhiLog.h"
 #include "rhi/SpirvCompiler.h"
+#include "rhi/VulkanRHIVkUtil.h"
 
 namespace SFE::Render {
 	namespace {
@@ -678,17 +679,47 @@ namespace SFE::Render {
 		// The textures read from files are BC7 and BC4 (TextureHandler).
 		deviceFeatures.textureCompressionBC = VK_TRUE;
 
-		const char* deviceExtensions[] = {
+		std::vector<const char*> deviceExtensions = {
 			VK_KHR_SWAPCHAIN_EXTENSION_NAME,
 			VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME
 		};
+		// The driver's numbers for each pipeline (VulkanVkUtil::pipelineStatisticsStart): only when SFE_PIPELINE_STATS names a
+		// file to write them to, and the device has them.
+		const char* statisticsFile = std::getenv("SFE_PIPELINE_STATS");
+		VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR executableInfo{
+			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR
+		};
+		if (statisticsFile && *statisticsFile) {
+			uint32_t count = 0;
+			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, nullptr);
+			std::vector<VkExtensionProperties> available(count);
+			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, available.data());
+			const bool has = std::any_of(available.begin(), available.end(), [](const VkExtensionProperties& e) {
+				return std::strcmp(e.extensionName, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME) == 0;
+			});
+			if (has) {
+				VkPhysicalDeviceFeatures2 query{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+				query.pNext = &executableInfo;
+				vkGetPhysicalDeviceFeatures2(m_physicalDevice, &query);
+			}
+			if (executableInfo.pipelineExecutableInfo == VK_TRUE) {
+				deviceExtensions.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+			}
+			else {
+				RhiLog::warning("VulkanRHI: SFE_PIPELINE_STATS is set, but the device gives no pipeline statistics");
+				statisticsFile = nullptr;
+			}
+		}
+		else {
+			statisticsFile = nullptr;
+		}
 		VkDeviceCreateInfo createInfo{};
 		createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 		createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
 		createInfo.pQueueCreateInfos = queueCreateInfos.data();
 		createInfo.pEnabledFeatures = &deviceFeatures;
-		createInfo.enabledExtensionCount = 2;
-		createInfo.ppEnabledExtensionNames = deviceExtensions;
+		createInfo.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
+		createInfo.ppEnabledExtensionNames = deviceExtensions.data();
 
 		depthClipControl.depthClipControl = VK_TRUE;
 		depthClipControl.pNext = nullptr;
@@ -707,10 +738,15 @@ namespace SFE::Render {
 		enabled11.shaderDrawParameters = VK_TRUE;
 		enabled11.pNext = &enabled12;
 		createInfo.pNext = &enabled11;
+		if (statisticsFile) {
+			executableInfo.pNext = nullptr;
+			depthClipControl.pNext = &executableInfo;
+		}
 
 		if (vkCreateDevice(m_physicalDevice, &createInfo, nullptr, &m_device) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vkCreateDevice failed");
 		}
+		VulkanVkUtil::pipelineStatisticsStart(m_device, statisticsFile);
 
 		vkGetDeviceQueue(m_device, indices.graphics, 0, &m_graphicsQueue);
 		vkGetDeviceQueue(m_device, indices.present, 0, &m_presentQueue);
