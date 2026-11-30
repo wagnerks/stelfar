@@ -1,6 +1,7 @@
 ﻿#include "GeometryPass.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <mutex>
 #include <string_view>
@@ -478,21 +479,61 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		"(EntityUser: none of their own, and the engine's vertex shader) are drawn by their G-buffer shaders' variant without "
 		"them (SFE_NO_WORDS, GpuScene::fragmentVariant): off, every one by the variant that reads words, as to compare." });
 	const auto& groups = scene.groups(GpuScene::List::GBuffer);
-	for (const auto turn : { Turn::Solid, Turn::Prepass, Turn::Cutout, Turn::Ground })
+	// The groups with anything to draw, by turn (kLaid marks one the pre-pass lays): the list walked once, not once a
+	// turn. It holds every group the scene has made, most of them with nothing in a view (the litter's many materials).
+	constexpr uint32_t kLaid = 1u << 31;
+	struct Listed {
+		uint32_t pipeline;  // the one it is drawn with in its turn (the first round's): what the turn is sorted by
+		uint32_t listed;    // its index, and kLaid
+		uint64_t textures;  // DrawGroup::textureKey, sorted by after the pipeline
+		const Resolved* resolved;
+	};
+	static std::array<std::vector<Listed>, 4> turns;
+	for (auto& listed : turns) {
+		listed.clear();
+	}
+	// resolve() keeps its answers by group index: made as long as the list first, so what the walk keeps of them stays put.
+	if (mResolved.size() < groups.size()) {
+		mResolved.resize(groups.size());
+	}
 	for (size_t index = 0; index < groups.size(); ++index) {
 		const auto& group = groups[index];
+		// Textures let go of (the model's, AssetsModule::releaseModel): nothing of the group is left to draw, and its
+		// set, written with them, is not bound.
+		if (group.batchCount == 0 || !texturesLive(group.textures)) {
+			continue;
+		}
 		const bool laid = prepass && group.cutout && group.vertexShader == ComponentsModule::DefaultGBufferVS
 			&& group.fragmentShader == ComponentsModule::DefaultGBufferMaskedFS;
 		const auto its = group.drawClass == ComponentsModule::DrawClass::Ground ? Turn::Ground
 			: group.drawClass == ComponentsModule::DrawClass::Cutout ? Turn::Cutout : Turn::Solid;
-		if (group.batchCount == 0 || (its != turn && !(laid && turn == Turn::Prepass))) {
+		const auto& resolved = resolve(index, group, fillMode, wordless, laid);
+		if (resolved.pipelines.empty()) {
 			continue;
 		}
-		// Textures let go of (the model's, AssetsModule::releaseModel): nothing of the group is left to draw, and its
-		// set, written with them, is not bound.
-		if (!texturesLive(group.textures)) {
-			continue;
+		const uint32_t listed = static_cast<uint32_t>(index) | (laid ? kLaid : 0u);
+		if (laid) {
+			turns[static_cast<size_t>(Turn::Prepass)].push_back({ resolved.pipelines[0].id, listed, group.textureKey, &resolved });
 		}
+		turns[static_cast<size_t>(its)].push_back({ resolved.pipelines[laid ? 1 : 0].id, listed, group.textureKey, &resolved });
+	}
+	// Each turn's groups by their pipeline, then their textures: a pipeline bound once for all its groups, where in the
+	// list's order the groups of a few pipelines took turns, and one was bound again nearly every group. The ground's
+	// as they are: its patch goes with the first.
+	for (const auto turn : { Turn::Solid, Turn::Prepass, Turn::Cutout }) {
+		auto& listed = turns[static_cast<size_t>(turn)];
+		std::stable_sort(listed.begin(), listed.end(), [](const Listed& a, const Listed& b) {
+			return a.pipeline != b.pipeline ? a.pipeline < b.pipeline : a.textures < b.textures;
+		});
+	}
+	// The material's textures bound last with the pipeline bound now (set 1); the pass's frame set (0) and the
+	// application's (UserFrameSet) go with each pipeline bound, and stay for its groups, whose layouts are the same.
+	DescriptorSetHandle boundTextures{};
+	for (const auto turn : { Turn::Solid, Turn::Prepass, Turn::Cutout, Turn::Ground })
+	for (const auto& entry : turns[static_cast<size_t>(turn)]) {
+		const size_t index = entry.listed & ~kLaid;
+		const auto& group = groups[index];
+		const bool laid = (entry.listed & kLaid) != 0;
 		auto& textures = mTextureSets[group.textureKey];
 		if (!textures) {
 			textures = rhi->allocateDescriptorSet(gBuffetLayout);
@@ -506,7 +547,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		patched = patched || drawPatch;
 		// A material whose shader is drawn in rounds (roundsOf), once a round: the patch's rounds all before the mesh's,
 		// which is put out of sight under it.
-		const auto& resolved = resolve(index, group, fillMode, wordless, laid);
+		const auto& resolved = *entry.resolved;
 		const uint32_t rounds = resolved.rounds;
 		const auto& patch = terrainPatch();
 		for (uint32_t step = 0; drawPatch && patch.square.z > 0.f && step < rounds; ++step) {
@@ -527,10 +568,15 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 				// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
 				rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
 				rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
+				rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2);
+				// The application's frame data, after the pass's own sets (UserFrameSet::bind).
+				UserFrameSet::instance().bind(cmd, pipeline);
+				boundTextures = textures;
 			}
-			rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2);
-			// The application's frame data, after the pass's own sets (UserFrameSet::bind).
-			UserFrameSet::instance().bind(cmd, pipeline);
+			else if (textures.id != boundTextures.id) {
+				rhi->cmdBindDescriptorSets(cmd, pipeline, 1, &textures, 1);
+				boundTextures = textures;
+			}
 			scene.draw(cmd, view, group, secondPhase);
 		}
 

@@ -662,6 +662,9 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			// and the pass took 9 ms instead of 4) -- but only where a card is a texel or so (cutoutTexelsPerMetre).
 			const bool solidCutouts = texelsPerMetre < cutoutTexelsPerMetre();
 			PipelineHandle bound{};
+			// The mask's set bound last with the pipeline bound now (set 1); the cascade's (0) and the application's
+			// (UserFrameSet) go with each pipeline bound, and stay for its groups, whose layouts are the same.
+			DescriptorSetHandle boundMask{};
 			// Solid casters first, so their depth is there to reject the cut-out ones behind them.
 			for (const bool cutoutPass : { false, true })
 			for (const auto& group : groups) {
@@ -674,6 +677,8 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				const auto pipeline = relief
 					? (!group.cutout ? pipelineOpaqueRelief : solidCutouts ? pipelineCutoutSolidRelief : pipelineCutoutRelief)[skinned]
 					: (!group.cutout ? pipelineOpaque : solidCutouts ? pipelineCutoutSolid : pipelineCutout)[skinned];
+				const DescriptorSetHandle sets[] = { cascade.set, relief ? reliefSet(group.maskTexture, group.reliefTexture)
+					: mMaskSets.get(mTextureLayout, 4, group.maskTexture) };
 				if (pipeline.id != bound.id) {
 					bound = pipeline;
 					rhi->cmdBindPipeline(cmd, pipeline);
@@ -684,12 +689,15 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 						&push, sizeof(push));
 					rhi->cmdSetDepthBias(cmd, 0.f, renderDataHandle.graphics.shadowSlopeBias,
 						renderDataHandle.graphics.shadowSlopeBiasMost / (std::max)(shadowsComp->cascades[layer].depthRange, 1e-4f));
+					rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2, &matrices.offset, 1);
+					// The application's frame data, after the pass's own sets (UserFrameSet::bind).
+					UserFrameSet::instance().bind(cmd, pipeline);
+					boundMask = sets[1];
 				}
-				const DescriptorSetHandle sets[] = { cascade.set, relief ? reliefSet(group.maskTexture, group.reliefTexture)
-					: mMaskSets.get(mTextureLayout, 4, group.maskTexture) };
-				rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2, &matrices.offset, 1);
-				// The application's frame data, after the pass's own sets (UserFrameSet::bind).
-				UserFrameSet::instance().bind(cmd, pipeline);
+				else if (sets[1].id != boundMask.id) {
+					rhi->cmdBindDescriptorSets(cmd, pipeline, 1, &sets[1], 1);
+					boundMask = sets[1];
+				}
 				scene.draw(cmd, cascade.view, group);
 			}
 		};
