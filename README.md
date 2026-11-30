@@ -118,6 +118,16 @@ is described in its header.
   lighting (`sfeUserLitAlbedo`, `sfeUserSunShadow`, `sfeUserAir`); water (`sfeUserWater`, `sfeUserWaterFilm`); mist (`sfeUserMist`);
   ground (`sfeUserGroundOffset`). A G-buffer shader of the application's own that defines `SFE_GBUFFER_DEPTH` or
   `SFE_GBUFFER_STYLE` before it includes `sfe_gbuffer_surface.glsl` gives the surface a depth or a look of its own.
+- **Shader variants and rounds**: a shader's path may name a variant of its file, `shaders/x.fs?NAME=VALUE&FLAG`, each
+  item a `#define` put in after the file's `#version` (a name alone is 1); each variant is a program of its own, compiled,
+  cached and reloaded by that name. A material's G-buffer shader that has a line `#define SFE_ROUNDS n` is drawn n times
+  where it is drawn (GeometryPass), each with `SFE_ROUND` 0 to n-1, all of the group's draws in one round before the next.
+  The first round draws every pixel and its depth; the later ones are drawn with the depth test and no depth write, so a
+  later round shades only where the depth laid is behind its own surface. The first marks the pixels it leaves to them
+  by putting their depth a hair further (a step or two of the float), and the later ones declare
+  `layout(early_fragment_tests) in;`: a shader that writes its own depth is otherwise tested only after it is shaded. So
+  each round has only the registers its own pixels need, no pixel is left out, and each keeps the first round's depth.
+  (A round that discards does not get the early test: with it the depth is written before the discard.)
 - **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
   hook or reads it.

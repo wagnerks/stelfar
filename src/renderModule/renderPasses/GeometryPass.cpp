@@ -1,9 +1,14 @@
 ﻿#include "GeometryPass.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <mutex>
+#include <string_view>
+#include <unordered_map>
 #include "imgui.h"
 #include "componentsModule/ModelComponent.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
+#include "assetsModule/shaderModule/ShaderReloads.h"
 #include "assetsModule/TextureHandler.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/ModelLoader.h"
@@ -41,6 +46,56 @@ namespace {
 	// where that depth is its own. All three are sfe_gbuffer_masked.glsl, so they cut alike.
 	constexpr const char* kMaskedDepthFS = "shaders/g_buffer_masked_depth.fs";
 	constexpr const char* kMaskedEarlyFS = "shaders/g_buffer_masked_early.fs";
+
+	// How many rounds a G-buffer fragment shader is drawn in: its own `#define SFE_ROUNDS n` (1 without one), read from
+	// its text once a run and again after the shaders are reloaded. Such a material is drawn once a round, in order, its
+	// shader compiled for each with SFE_ROUND the round's number (the path's variant, "x.fs?SFE_ROUND=1",
+	// ShaderBase::loadShaderCode). The first round draws all its pixels and their depth, with less where it can (fewer
+	// registers: more pixels shaded at once). Each later round is drawn with the depth test and no depth write, so it
+	// shades only where the depth laid is behind its own surface: the first marks a pixel for them by putting its depth
+	// a hair further, and they test before they shade (early_fragment_tests; a shader that writes its depth is otherwise
+	// tested only after, and would be shaded all over again). So every pixel is drawn whatever the rounds tell apart, and
+	// keeps the depth the first round gave it. (A round that discarded instead would cost the early test its depth write.)
+	uint32_t roundsOf(const std::string& fragmentShader) {
+		static std::mutex mutex;
+		static std::unordered_map<std::string, uint32_t> known;
+		static uint32_t readAt = 0;
+		std::lock_guard lock(mutex);
+		// Read again once the shaders are: a file that takes up rounds or gives them up is drawn so from then on.
+		if (const auto reloads = SFE::ShaderModule::shaderReloads(); reloads != readAt) {
+			readAt = reloads;
+			known.clear();
+		}
+		if (const auto it = known.find(fragmentShader); it != known.end()) {
+			return it->second;
+		}
+		uint32_t rounds = 1;
+		const auto code = fragmentShader.empty() ? std::string() : SFE::ShaderModule::ShaderBase::loadShaderCode(fragmentShader);
+		constexpr std::string_view kWord = "#define SFE_ROUNDS";
+		for (size_t at = code.find(kWord); at != std::string::npos; at = code.find(kWord, at + 1)) {
+			const auto lineStart = code.rfind('\n', at);
+			const auto before = code.find_first_not_of(" \t", lineStart == std::string::npos ? 0 : lineStart + 1);
+			if (before != at) {
+				continue;
+			}
+			rounds = static_cast<uint32_t>((std::max)(1, std::atoi(code.c_str() + at + kWord.size())));
+			break;
+		}
+		known.emplace(fragmentShader, rounds);
+		return rounds;
+	}
+
+	constexpr std::string_view kRoundVariant = "?SFE_ROUND=";
+
+	std::string roundShader(const std::string& fragmentShader, const uint32_t round, const uint32_t rounds) {
+		return rounds > 1 ? fragmentShader + std::string(kRoundVariant) + std::to_string(round) : fragmentShader;
+	}
+
+	// A round after the first (roundShader's name for it): drawn without writing depth.
+	bool laterRound(const std::string& fragmentShader) {
+		const auto at = fragmentShader.rfind(kRoundVariant);
+		return at != std::string::npos && fragmentShader.compare(at + kRoundVariant.size(), std::string::npos, "0") != 0;
+	}
 }
 
 void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
@@ -434,34 +489,37 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		// The ground drawn dense near the camera (TerrainPatch, as its producer published it), with the terrain's textures,
 		// once: the terrain's own mesh is put out of sight under it (sfe_ground_patch.glsl), and drawn after it is rejected
 		// there before it is shaded. With the first phase, so the second's occlusion test has it.
-		if (turn == Turn::Ground && !secondPhase && !patched) {
-			patched = true;
-			const auto& patch = terrainPatch();
-			if (patch.square.z > 0.f) {
-				if (const auto ground = groundPatchPipeline(fillMode, group.fragmentShader)) {
-					bound = ground;
-					rhi->cmdBindPipeline(cmd, ground);
-					rhi->cmdBindDescriptorSets(cmd, ground, 0, sets, 2);
-					UserFrameSet::instance().bind(cmd, ground);
-					Utils::drawGroundPatch(cmd, patch.square);
-				}
+		const bool drawPatch = turn == Turn::Ground && !secondPhase && !patched;
+		patched = patched || drawPatch;
+		// A material whose shader is drawn in rounds (roundsOf), once a round: the patch's rounds all before the mesh's,
+		// which is put out of sight under it.
+		const uint32_t rounds = laid ? 1u : roundsOf(group.fragmentShader);
+		const auto& patch = terrainPatch();
+		for (uint32_t step = 0; drawPatch && patch.square.z > 0.f && step < rounds; ++step) {
+			if (const auto ground = groundPatchPipeline(fillMode, roundShader(group.fragmentShader, step, rounds))) {
+				bound = ground;
+				rhi->cmdBindPipeline(cmd, ground);
+				rhi->cmdBindDescriptorSets(cmd, ground, 0, sets, 2);
+				UserFrameSet::instance().bind(cmd, ground);
+				Utils::drawGroundPatch(cmd, patch.square);
 			}
 		}
-
-		const auto pipeline = getGBufferPipeline(group.vertexShader,
-			!laid ? group.fragmentShader : turn == Turn::Prepass ? kMaskedDepthFS : kMaskedEarlyFS, fillMode,
-			group.oneSided || group.drawClass == ComponentsModule::DrawClass::Ground, group.tessellated);
-		if (pipeline.id != bound.id) {
-			bound = pipeline;
-			rhi->cmdBindPipeline(cmd, pipeline);
-			// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
-			rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
-			rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
+		for (uint32_t step = 0; step < rounds; ++step) {
+			const auto pipeline = getGBufferPipeline(group.vertexShader,
+				!laid ? roundShader(group.fragmentShader, step, rounds) : turn == Turn::Prepass ? kMaskedDepthFS : kMaskedEarlyFS, fillMode,
+				group.oneSided || group.drawClass == ComponentsModule::DrawClass::Ground, group.tessellated);
+			if (pipeline.id != bound.id) {
+				bound = pipeline;
+				rhi->cmdBindPipeline(cmd, pipeline);
+				// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
+				rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
+				rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
+			}
+			rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2);
+			// The application's frame data, after the pass's own sets (UserFrameSet::bind).
+			UserFrameSet::instance().bind(cmd, pipeline);
+			scene.draw(cmd, view, group, secondPhase);
 		}
-		rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2);
-		// The application's frame data, after the pass's own sets (UserFrameSet::bind).
-		UserFrameSet::instance().bind(cmd, pipeline);
-		scene.draw(cmd, view, group, secondPhase);
 
 		// Its fur's shells over it, the innermost first, each its instances again raised to its height (g_buffer_fur.vs),
 		// its strands cut out of it (g_buffer_fur.fs). The pre-pass's turn only lays depth.
@@ -521,6 +579,7 @@ SFE::Render::PipelineHandle GeometryPass::groundPatchPipeline(const Render::Poly
 		desc.layout = {};
 		desc.fillMode = fillMode;
 		desc.cullMode = CullMode::Back;
+		desc.depthStencilState.depthWrite = !laterRound(fragmentShader);
 		pipeline = rhi->createGraphicsPipeline(desc);
 	}
 	return pipeline;
@@ -581,6 +640,10 @@ SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& 
 	else if (fs == kMaskedEarlyFS) {
 		desc.depthStencilState.depthWrite = false;
 		desc.depthStencilState.depthCompareOp = CompareOp::Equal;
+	}
+	// A material's later round (roundsOf) shades over the depth its first round laid, and leaves it so.
+	else if (laterRound(fs)) {
+		desc.depthStencilState.depthWrite = false;
 	}
 	const auto pipeline = rhi->createGraphicsPipeline(desc);
 	mGBufferPipelines.emplace(key, pipeline);

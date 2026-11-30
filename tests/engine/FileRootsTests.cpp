@@ -114,6 +114,29 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(expanded("looks/odd.fs"), "shared\nodd\n");
 	}
 
+	// A path's variant, after '?', is its file with a #define for each NAME=VALUE (a NAME alone 1) right after the #version
+	// line, its includes in as ever; the RHI's host reads it so too, and the file without a variant has none of them.
+	TEST(ShaderInclude, AVariantDefinesItsNamesAfterTheVersion) {
+		const TempRoots roots;
+		put(roots.content() / "shaders/turned.fs", "// about it\n  #version 450 core\n#include \"sfe_hook.glsl\"\nbody\n");
+		put(roots.content() / "shaders/sfe_hook.glsl", "hook\n");
+		const std::string defined = "// about it\n  #version 450 core\n#define SFE_ROUND 1\n#define PLAIN 1\nhook\nbody\n";
+		EXPECT_EQ(expanded("shaders/turned.fs?SFE_ROUND=1&PLAIN"), defined);
+		const auto* host = Engine::instance()->rhi()->host();
+		ASSERT_TRUE(host);
+		EXPECT_EQ(host->loadShaderSource("shaders/turned.fs?SFE_ROUND=1&PLAIN"), defined);
+		EXPECT_EQ(expanded("shaders/turned.fs"), "// about it\n  #version 450 core\nhook\nbody\n");
+	}
+
+	// A file with no #version gets its variant's defines at its top, one whose #version is its last line after it.
+	TEST(ShaderInclude, AVariantOfAFileWithoutAVersionLineDefinesAtTheTop) {
+		const TempRoots roots;
+		put(roots.content() / "shaders/part.glsl", "a\nb\n");
+		EXPECT_EQ(expanded("shaders/part.glsl?X=2"), "#define X 2\na\nb\n");
+		put(roots.content() / "shaders/bare.fs", "#version 450");
+		EXPECT_EQ(expanded("shaders/bare.fs?X"), "#version 450\n#define X 1\n");
+	}
+
 	// A write lands under the application's root even where only the engine has the path, its folder made; the engine's
 	// file stays as it was, and the next read finds the application's copy in front of it.
 	TEST(FileSystem, AWriteLandsUnderTheRootWhereOnlyTheEngineHasThePath) {

@@ -96,7 +96,14 @@ namespace SFE::Render {
 		std::filesystem::path spv;
 		std::filesystem::path key;
 		if (!cacheDir.empty()) {
-			const auto base = std::filesystem::path(name).filename().string();
+			// A variant's name ("x.fs?SFE_ROUND=1", ShaderBase::loadShaderCode) made a file name: '?' and the rest may not be
+			// in one on Windows.
+			auto base = std::filesystem::path(name).filename().string();
+			for (auto& c : base) {
+				if (c == '?' || c == '&' || c == '=' || c == ':' || c == '*' || c == '"' || c == '<' || c == '>' || c == '|') {
+					c = '_';
+				}
+			}
 			spv = cacheDir / (base + ".spv");
 			key = cacheDir / (base + ".spv.hash");
 			if (readText(key) == hash) {

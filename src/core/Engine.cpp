@@ -19,6 +19,7 @@
 #include "Pacing.h"
 #include "Params.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
+#include "assetsModule/shaderModule/ShaderReloads.h"
 #include "logsModule/logger.h"
 #include "debugModule/MaterialPreview.h"
 #include "hotPatchModule/HotPatch.h"
@@ -320,6 +321,7 @@ namespace SFE {
 			"old one, and the log says why.",
 			[this](const Json::Value&) {
 				const size_t made = mRHI ? mRHI->reloadShaders() : 0;
+				ShaderModule::countShaderReload();
 				return std::to_string(made) + " shaders compiled again";
 			});
 		bridge->addCommand("reloadModels",

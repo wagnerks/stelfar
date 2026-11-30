@@ -405,4 +405,29 @@ void main() { color = texture(map, vec2(0.5)); }
 		}
 		EXPECT_GT(compiledCount, 100);
 	}
+
+	// Two variants of one file (ShaderBase::loadShaderCode's "x.fs?NAME=VALUE") are cached apart, each under a name a file
+	// may have, and each read back as it was compiled.
+	TEST(SpirvCache, VariantsOfOneFileAreCachedApart) {
+		const auto dir = std::filesystem::temp_directory_path() / "sfe_spirv_variants";
+		std::error_code ec;
+		std::filesystem::remove_all(dir, ec);
+		const auto source = [](const int step) {
+			return "#version 450 core\n#define SFE_ROUND " + std::to_string(step) + "\nlayout(location = 0) out vec4 colour;\n"
+				"void main() { colour = vec4(SFE_ROUND == 0 ? 0.25 : 0.75); }\n";
+		};
+		const auto first = compileSpirv(ShaderStage::Fragment, "shaders/turned.fs?SFE_ROUND=0", source(0), dir);
+		const auto second = compileSpirv(ShaderStage::Fragment, "shaders/turned.fs?SFE_ROUND=1", source(1), dir);
+		ASSERT_FALSE(first.empty());
+		ASSERT_FALSE(second.empty());
+		EXPECT_NE(first, second);
+		EXPECT_TRUE(std::filesystem::exists(dir / "turned.fs_SFE_ROUND_0.spv"));
+		EXPECT_TRUE(std::filesystem::exists(dir / "turned.fs_SFE_ROUND_1.spv"));
+		bool compiledAgain = false;
+		const auto again = compileSpirv(ShaderStage::Fragment, "shaders/turned.fs?SFE_ROUND=0", source(0), dir,
+			[&compiledAgain] { compiledAgain = true; });
+		EXPECT_FALSE(compiledAgain);
+		EXPECT_EQ(again, first);
+		std::filesystem::remove_all(dir, ec);
+	}
 }
