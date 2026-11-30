@@ -16,6 +16,7 @@
 #include "core/FileSystem.h"
 #include "core/Params.h"
 #include "mathModule/MatrixOperations.h"
+#include "multithreading/ThreadPool.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::Render::Atmosphere {
@@ -411,9 +412,33 @@ namespace SFE::Render::Atmosphere {
 		return weather;
 	}
 
+	namespace {
+		constexpr uint32_t kSkyWidth = 128;
+		constexpr uint32_t kSkyHeight = 32;
+
+		// The sky's colour seen every way round and up, for the sun `toSun`, a row on each core.
+		void bakeSky(const Math::Vec3& toSun, std::vector<float>& texels) {
+			texels.resize(static_cast<size_t>(kSkyWidth) * kSkyHeight * 4);
+			std::vector<uint32_t> rows(kSkyHeight);
+			std::iota(rows.begin(), rows.end(), 0u);
+			std::for_each(std::execution::par, rows.begin(), rows.end(), [&](const uint32_t row) {
+				const float v = (static_cast<float>(row) + 0.5f) / kSkyHeight;
+				const float height = v * v;
+				const float across = std::sqrt((std::max)(1.f - height * height, 0.f));
+				for (uint32_t column = 0; column < kSkyWidth; ++column) {
+					const float azimuth = ((static_cast<float>(column) + 0.5f) / kSkyWidth - 0.5f) * 6.2831853f;
+					const auto color = radiance({ std::cos(azimuth) * across, height, std::sin(azimuth) * across }, toSun);
+					const size_t at = (static_cast<size_t>(row) * kSkyWidth + column) * 4;
+					texels[at] = color.x;
+					texels[at + 1] = color.y;
+					texels[at + 2] = color.z;
+					texels[at + 3] = 1.f;
+				}
+			});
+		}
+	}
+
 	SkyTexture skyTexture() {
-		constexpr uint32_t kWidth = 128;
-		constexpr uint32_t kHeight = 32;
 		static SkyTexture sky;
 		// Three written in turn, each by then read by no frame still in flight: made anew each time (and the old freed),
 		// or written over while frames still read it, it held the driver up for seconds at a time.
@@ -423,6 +448,13 @@ namespace SFE::Render::Atmosphere {
 		// When it was last baked, on the simulation's clock: a sun on the move is baked again at most every 0.1 s of the
 		// world's time, so a frame stepped shows the same sky on every run.
 		static double bakedAt = 0.0;
+		// A bake on the workers, for the sun `bakingFor` at `bakingAt`: taken in once done (Clocks::ready: waited for when
+		// frames step the world). Baked on the main thread, a sun on the move held it up a couple of milliseconds every
+		// tenth of a second.
+		static std::shared_future<void> baking;
+		static std::vector<float> baked;
+		static Math::Vec3 bakingFor;
+		static double bakingAt = 0.0;
 
 		auto* rhi = Engine::instance()->rhi();
 		const double now = Clocks::simulation();
@@ -431,45 +463,44 @@ namespace SFE::Render::Atmosphere {
 			desc.addressU = AddressMode::Repeat;
 			sky.sampler = rhi->createSampler(desc);
 		}
+		const auto upload = [&](const std::vector<float>& texels) {
+			written = (written + 1) % ring.size();
+			if (ring[written]) {
+				rhi->updateTexture(ring[written], 0, 0, kSkyWidth, kSkyHeight, TextureFormat::RGBA32F, texels.data());
+			}
+			else {
+				TextureDesc desc;
+				desc.width = kSkyWidth;
+				desc.height = kSkyHeight;
+				desc.format = TextureFormat::RGBA32F;
+				ring[written] = rhi->createTexture(desc, texels.data());
+			}
+			sky.texture = ring[written];
+		};
+		if (baking.valid() && Clocks::ready(baking)) {
+			baking = {};
+			upload(baked);
+			bakedFor = bakingFor;
+			bakedAt = bakingAt;
+		}
 
 		const auto scene = sceneSky();
 		const Math::Vec3 toSun = scene ? scene->toSun() : Math::Vec3{ 0.f, 1.f, 0.f };
 		const bool moved = toSun.x != bakedFor.x || toSun.y != bakedFor.y || toSun.z != bakedFor.z;
-		if (sky.texture && (!moved || (now >= bakedAt && now - bakedAt < 0.1))) {
+		if (sky.texture && (!moved || baking.valid() || (now >= bakedAt && now - bakedAt < 0.1))) {
 			return sky;
 		}
-
-		std::vector<float> texels(static_cast<size_t>(kWidth) * kHeight * 4);
-		std::vector<uint32_t> rows(kHeight);
-		std::iota(rows.begin(), rows.end(), 0u);
-		std::for_each(std::execution::par, rows.begin(), rows.end(), [&](const uint32_t row) {
-			const float v = (static_cast<float>(row) + 0.5f) / kHeight;
-			const float height = v * v;
-			const float across = std::sqrt((std::max)(1.f - height * height, 0.f));
-			for (uint32_t column = 0; column < kWidth; ++column) {
-				const float azimuth = ((static_cast<float>(column) + 0.5f) / kWidth - 0.5f) * 6.2831853f;
-				const auto color = radiance({ std::cos(azimuth) * across, height, std::sin(azimuth) * across }, toSun);
-				const size_t at = (static_cast<size_t>(row) * kWidth + column) * 4;
-				texels[at] = color.x;
-				texels[at + 1] = color.y;
-				texels[at + 2] = color.z;
-				texels[at + 3] = 1.f;
-			}
-		});
-		written = (written + 1) % ring.size();
-		if (ring[written]) {
-			rhi->updateTexture(ring[written], 0, 0, kWidth, kHeight, TextureFormat::RGBA32F, texels.data());
+		// The first one there and then: there is none to show meanwhile.
+		if (!sky.texture) {
+			bakeSky(toSun, baked);
+			upload(baked);
+			bakedFor = toSun;
+			bakedAt = now;
+			return sky;
 		}
-		else {
-			TextureDesc desc;
-			desc.width = kWidth;
-			desc.height = kHeight;
-			desc.format = TextureFormat::RGBA32F;
-			ring[written] = rhi->createTexture(desc, texels.data());
-		}
-		sky.texture = ring[written];
-		bakedFor = toSun;
-		bakedAt = now;
+		bakingFor = toSun;
+		bakingAt = now;
+		baking = ThreadPool::instance()->addTask([toSun] { bakeSky(toSun, baked); }, "Sky bake");
 		return sky;
 	}
 }
