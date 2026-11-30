@@ -123,6 +123,10 @@ namespace SFE::Render {
 		// Any thread. The entity's instances are read again from its components on the next update, or dropped
 		// when it no longer has any.
 		void markEntity(ecss::EntityId entity);
+		// Any thread. The entity's armature has a new pose or a new set of bones: read again only where the bone offset
+		// its instances carry is no longer the one its range has (RenderSystem::boneRange; bones it had none of when it
+		// was added), not at every pose -- every animated entity tells of one every frame.
+		void markBones(ecss::EntityId entity);
 		// Transparent casters draw this mesh into the cascades instead of their own.
 		void setGlassShadowProxy(const RenderMeshData& mesh) { mGlassShadowProxy = mesh; markDirty(); }
 		// Main thread, under the world read lock, before the frame is recorded.
@@ -338,6 +342,7 @@ namespace SFE::Render {
 		bool mTrackUploads = false;
 		std::mutex mPendingMutex;
 		std::vector<ecss::EntityId> mPending;
+		std::vector<ecss::EntityId> mPendingBones; // markBones', under mPendingMutex
 		std::vector<ecss::EntityId> mOutlined;
 		RenderMeshData mGlassShadowProxy;
 

@@ -981,8 +981,8 @@ namespace SFE::SystemsModule {
 		else if (task.type == ARMATURE_UPDATED) {
 			markGpuDirty(mGpuDirtyBones, task.entity);
 			markGpuDirty(mDirtyAnimations, task.entity);
-			// Its instances carry the bone offset, which the armature decides.
-			mScene.markEntity(task.entity);
+			// Its instances carry the bone offset, which the armature decides: read again where that has changed.
+			mScene.markBones(task.entity);
 		}
 		else if (task.type == ANIMATION_UPDATED) {
 			markGpuDirty(mDirtyAnimations, task.entity);

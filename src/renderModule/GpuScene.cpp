@@ -232,9 +232,31 @@ namespace SFE::Render {
 	void GpuScene::update(GpuMaterialTable& materials) {
 		mMaterials = &materials;
 		std::vector<ecss::EntityId> pending;
+		std::vector<ecss::EntityId> bones;
 		{
 			std::lock_guard lock(mPendingMutex);
 			pending.swap(mPending);
+			bones.swap(mPendingBones);
+		}
+		// Of those told of a pose, only the ones whose instances carry another bone offset than their range's now: the
+		// rest would be taken out and put back as they were (~90 animated entities a frame, ~0.85 ms).
+		if (!bones.empty()) {
+			std::sort(bones.begin(), bones.end());
+			bones.erase(std::unique(bones.begin(), bones.end()), bones.end());
+			auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+			for (const auto entity : bones) {
+				const auto it = mEntityRefs.find(entity);
+				if (it == mEntityRefs.end() || it->second.empty() || !renderSystem) {
+					pending.push_back(entity);
+					continue;
+				}
+				const auto& ref = it->second.front();
+				const auto& data = mLists[static_cast<size_t>(ref.list)];
+				const auto& batch = data.batchMirror[data.groups[ref.group].firstBatch + ref.batch];
+				if (data.instanceMirror[batch.firstInstance + ref.slot].boneOffset != renderSystem->boneRange(entity).offset) {
+					pending.push_back(entity);
+				}
+			}
 		}
 
 		// OutlineComponent is added and removed straight on the registry, with no event, so the outlined set is
@@ -371,6 +393,11 @@ namespace SFE::Render {
 	void GpuScene::markEntity(const ecss::EntityId entity) {
 		std::lock_guard lock(mPendingMutex);
 		mPending.push_back(entity);
+	}
+
+	void GpuScene::markBones(const ecss::EntityId entity) {
+		std::lock_guard lock(mPendingMutex);
+		mPendingBones.push_back(entity);
 	}
 
 	void GpuScene::rebuildAll(GpuMaterialTable& materials) {
