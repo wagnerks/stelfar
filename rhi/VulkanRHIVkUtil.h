@@ -129,6 +129,7 @@ namespace SFE::Render::VulkanVkUtil {
 		case DescriptorType::CombinedImageSampler: return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 		case DescriptorType::UniformBufferDynamic: return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 		case DescriptorType::StorageBufferDynamic: return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
+		case DescriptorType::StorageImage: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 		default: return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 		}
 	}
@@ -225,11 +226,14 @@ namespace SFE::Render::VulkanVkUtil {
 		}
 	}
 
-	// An attachment is sampled-capable whatever it asks: every pass leaves its attachments ready to be read
-	// (createRenderPass: SHADER_READ_ONLY_OPTIMAL), a layout only such an image may take.
+	// An attachment, a rate image and a storage image are sampled-capable whatever they ask: every pass and dispatch
+	// leaves what it wrote ready to be read (createRenderPass, cmdDispatch: SHADER_READ_ONLY_OPTIMAL), a layout only such
+	// an image may take.
 	inline VkImageUsageFlags toVkImageUsage(TextureUsage usage) {
 		VkImageUsageFlags flags = 0;
-		if (usage & (TextureUsage::Sampled | TextureUsage::ColorAttachment | TextureUsage::DepthStencilAttachment)) flags |= VK_IMAGE_USAGE_SAMPLED_BIT;
+		if (usage & (TextureUsage::Sampled | TextureUsage::ColorAttachment | TextureUsage::DepthStencilAttachment
+			| TextureUsage::ShadingRate | TextureUsage::Storage)) flags |= VK_IMAGE_USAGE_SAMPLED_BIT;
+		if (usage & TextureUsage::Storage) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
 		if (usage & TextureUsage::ColorAttachment) flags |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 		if (usage & TextureUsage::DepthStencilAttachment) flags |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
 		if (usage & TextureUsage::TransferSrc) flags |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;

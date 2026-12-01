@@ -1,7 +1,7 @@
 #version 450 core
 #include "sfe.glsl"
 // One level of the depth pyramid: every texel is the farthest depth under it in the level below (the depth
-// texture for level 0). Levels are stored one after another in a buffer, since the RHI has no storage images.
+// texture for level 0). Levels are stored one after another in a buffer (made so before the RHI had storage images).
 layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(SFE_SET(0, 1)) uniform sampler2D depthTexture;

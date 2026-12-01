@@ -689,6 +689,11 @@ namespace SFE::Render {
 			RhiLog::fatal("VulkanRHI: drawIndirectCount, shaderOutputLayer, shaderDrawParameters, multiDrawIndirect, drawIndirectFirstInstance, shaderSampledImageArrayDynamicIndexing and textureCompressionBC are required");
 		}
 		deviceFeatures.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
+		// Compute shaders writing textures (TextureUsage::Storage) in the formats past the few every device has (r8ui,
+		// rg16f...), and reading and writing them without the format named where a shader leaves it out.
+		deviceFeatures.shaderStorageImageExtendedFormats = supportedFeatures.shaderStorageImageExtendedFormats;
+		deviceFeatures.shaderStorageImageWriteWithoutFormat = supportedFeatures.shaderStorageImageWriteWithoutFormat;
+		deviceFeatures.shaderStorageImageReadWithoutFormat = supportedFeatures.shaderStorageImageReadWithoutFormat;
 		// The textures read from files are BC7 and BC4 (TextureHandler).
 		deviceFeatures.textureCompressionBC = VK_TRUE;
 

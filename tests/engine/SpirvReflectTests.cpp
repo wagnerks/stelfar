@@ -180,6 +180,47 @@ void main() { color = texture(map, vec2(0.5)); }
 		EXPECT_FALSE(reflectSpirv(code.data(), at + 1).ok) << "cut short";
 	}
 
+	// A compute shader's image it writes texel by texel is a storage image, one it samples a texture; a layout gives the
+	// one by StorageImage alone.
+	TEST(SpirvReflect, AnImageWrittenIsAStorageImage) {
+		const auto code = compiled(ShaderStage::Compute, R"(#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D picture;
+layout(set = 0, binding = 1, r8ui) uniform writeonly uimage2D rates;
+layout(set = 0, binding = 2, rgba16f) uniform image2D both;
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    imageStore(rates, at, uvec4(uint(texelFetch(picture, at, 0).r * 4.0)));
+    imageStore(both, at, imageLoad(both, at) * 0.5);
+}
+)");
+		const auto reflection = reflectSpirv(code);
+		ASSERT_TRUE(reflection.ok);
+		const auto* picture = resourceAt(reflection, 0, 0);
+		const auto* rates = resourceAt(reflection, 0, 1);
+		const auto* both = resourceAt(reflection, 0, 2);
+		ASSERT_TRUE(picture && rates && both);
+		EXPECT_EQ(picture->kind, SpirvResourceKind::Texture);
+		EXPECT_EQ(rates->kind, SpirvResourceKind::StorageImage);
+		EXPECT_EQ(both->kind, SpirvResourceKind::StorageImage);
+
+		const std::vector<SpirvStage> stages{ { ShaderStage::Compute, "a.cs", &reflection.resources } };
+		const auto giving = layoutOf({
+			{ 0, DescriptorType::CombinedImageSampler, ShaderStage::Compute },
+			{ 1, DescriptorType::StorageImage, ShaderStage::Compute },
+			{ 2, DescriptorType::StorageImage, ShaderStage::Compute },
+		});
+		EXPECT_TRUE(layoutMismatches(stages, { &giving }).empty());
+		const auto sampling = layoutOf({
+			{ 0, DescriptorType::CombinedImageSampler, ShaderStage::Compute },
+			{ 1, DescriptorType::CombinedImageSampler, ShaderStage::Compute },
+			{ 2, DescriptorType::StorageImage, ShaderStage::Compute },
+		});
+		EXPECT_EQ(layoutMismatches(stages, { &sampling }), (std::vector<std::string>{
+			"a.cs: set 0 binding 1 (storage image) is a texture in its layout",
+		}));
+	}
+
 	// Each fault of a layout named once, an unused binding never; a layout that gives everything, nothing.
 	TEST(LayoutCheck, NamesWhatTheLayoutLacks) {
 		const std::vector<SpirvResource> fragment{

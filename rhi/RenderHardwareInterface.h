@@ -137,6 +137,9 @@ namespace SFE::Render
 		// A pass's rate image (FramebufferDesc::shadingRate): R8UI, a texel a block of shadingRateTexel() pixels, each the
 		// size of the fragments shaded there as (log2 width << 2) | log2 height -- 0 one pixel a fragment, 5 two by two.
 		ShadingRate = 1 << 5,
+		// Written by compute shaders, a level at a time (DescriptorType::StorageImage). Between dispatches it is as any
+		// other: sampled, an attachment, a rate image.
+		Storage = 1 << 6,
 	};
 
 	inline TextureUsage operator|(TextureUsage a, TextureUsage b) { return static_cast<TextureUsage>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b)); }
@@ -284,7 +287,11 @@ namespace SFE::Render
 
 	// The *Dynamic buffer types take their offset at cmdBindDescriptorSets instead of at the write, so a set
 	// written once can point at a new allocTransient range every frame. Their write must give the range.
-	enum class DescriptorType : uint8_t { UniformBuffer, StorageBuffer,	CombinedImageSampler, UniformBufferDynamic, StorageBufferDynamic, };
+	// StorageImage: one level of a texture made with TextureUsage::Storage (DescriptorImageInfo's texture and mipLevel, no
+	// sampler), read and written by a compute shader (imageLoad, imageStore). A dispatch with one bound waits for what read
+	// that level before it, and whatever reads it after waits for the dispatch: no barrier is the caller's.
+	enum class DescriptorType : uint8_t { UniformBuffer, StorageBuffer,	CombinedImageSampler, UniformBufferDynamic, StorageBufferDynamic,
+		StorageImage, };
 
 	inline bool isDynamicDescriptor(DescriptorType type) {
 		return type == DescriptorType::UniformBufferDynamic || type == DescriptorType::StorageBufferDynamic;
@@ -551,6 +558,7 @@ namespace SFE::Render
 	struct DescriptorImageInfo {
 		TextureHandle  texture;
 		SamplerHandle  sampler;
+		uint32_t       mipLevel = 0; // the level a storage image is (StorageImage); a sampled one reads them all
 	};
 
 	// No type here: the set's layout fixes one DescriptorType per binding, and a binding number appears

@@ -1482,6 +1482,203 @@ namespace SFE::Render::Tests {
 		rhi().destroySampler(sampler);
 	}
 
+	// A compute shader writes one level of a texture (TextureUsage::Storage, DescriptorType::StorageImage), and draws in
+	// the same list after the dispatch sample what it wrote, with no barrier of the caller's: the dispatch waits for what
+	// read the level before it, and what reads it after waits for the dispatch. Only that level: the others keep the colour
+	// they were made with. Then the level above it, in a list of its own, the same, the first one's writes kept.
+	TEST_P(RhiBackendTest, ComputeShaderWritesTheLevelItIsGivenAndADrawAfterSamplesIt) {
+		constexpr uint32_t kBase = 8;
+		constexpr uint32_t kLevels = 4;
+		const Rgba kFill{ 10, 20, 30, 255 };
+		// rhi_test_image_store.cs's colour of a texel.
+		const auto storedAt = [](const uint32_t x, const uint32_t y) {
+			return Rgba{ static_cast<uint8_t>(x * 30 + 5), static_cast<uint8_t>(y * 30 + 5), 200, 255 };
+		};
+		std::vector<uint8_t> fill(static_cast<size_t>(kBase) * kBase * 4u);
+		for (size_t i = 0; i < fill.size(); i += 4) {
+			fill[i] = kFill.r;
+			fill[i + 1] = kFill.g;
+			fill[i + 2] = kFill.b;
+			fill[i + 3] = kFill.a;
+		}
+		TextureDesc desc;
+		desc.width = kBase;
+		desc.height = kBase;
+		desc.format = TextureFormat::RGBA8;
+		desc.dimension = TextureDimension::Tex2D;
+		desc.mipLevels = kLevels;
+		desc.usage = TextureUsage::Sampled | TextureUsage::Storage;
+		const auto texture = rhi().createTexture(desc, fill.data());
+		ASSERT_TRUE(texture);
+
+		SamplerDesc samplerDesc;
+		samplerDesc.minFilter = FilterMode::LinearMipmapLinear;
+		samplerDesc.magFilter = FilterMode::Linear;
+		const auto sampler = rhi().createSampler(samplerDesc);
+		const auto pass = makeLodPass(rhi(), { 1.f, 0.f, 1.f, 1.f });
+		DescriptorSetLayoutDesc sampleLayoutDesc;
+		sampleLayoutDesc.bindings.push_back({ 0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment });
+		sampleLayoutDesc.bindings.push_back({ 1, DescriptorType::UniformBuffer, ShaderStage::Fragment });
+		const auto sampleLayout = rhi().createDescriptorSetLayout(sampleLayoutDesc);
+		ASSERT_TRUE(sampler && pass && sampleLayout);
+		GraphicsPipelineDesc pipelineDesc;
+		pipelineDesc.renderPass = pass;
+		pipelineDesc.topology = PrimitiveTopology::Triangles;
+		pipelineDesc.cullMode = CullMode::None;
+		pipelineDesc.frontFace = FrontFace::CounterClockWise;
+		pipelineDesc.fillMode = PolygonFillMode::Fill;
+		pipelineDesc.depthStencilState = { false, false, CompareOp::Always };
+		pipelineDesc.blend = { false };
+		pipelineDesc.descriptorSetLayouts = { sampleLayout };
+		pipelineDesc.shaders.vertex = rhi().loadShader(ShaderStage::Vertex, "shaders/rhi_test_fullscreen.vs");
+		pipelineDesc.shaders.fragment = rhi().loadShader(ShaderStage::Fragment, "shaders/rhi_test_texture_mip_level.fs");
+		const auto sampling = rhi().createGraphicsPipeline(pipelineDesc);
+		ASSERT_TRUE(sampling) << "pipeline creation failed";
+
+		DescriptorSetLayoutDesc storageLayoutDesc;
+		storageLayoutDesc.bindings.push_back({ 0, DescriptorType::StorageImage, ShaderStage::Compute });
+		const auto storageLayout = rhi().createDescriptorSetLayout(storageLayoutDesc);
+		ASSERT_TRUE(storageLayout);
+		ComputePipelineDesc computeDesc;
+		computeDesc.compute = rhi().loadShader(ShaderStage::Compute, "shaders/rhi_test_image_store.cs");
+		computeDesc.descriptorSetLayouts = { storageLayout };
+		const auto storing = rhi().createComputePipeline(computeDesc);
+		ASSERT_TRUE(storing) << "compute pipeline creation failed";
+
+		// One list: `level` written, then every level drawn into a target of its own size; each level as read back.
+		const auto writeThenRead = [&](const uint32_t level) {
+			struct Read {
+				TextureHandle target;
+				FramebufferHandle fb;
+				BufferHandle params;
+				DescriptorSetHandle set;
+			};
+			std::vector<Read> reads(kLevels);
+			for (uint32_t lod = 0; lod < kLevels; ++lod) {
+				const uint32_t size = (std::max)(1u, kBase >> lod);
+				TextureDesc targetDesc;
+				targetDesc.width = size;
+				targetDesc.height = size;
+				targetDesc.format = TextureFormat::RGBA8;
+				targetDesc.dimension = TextureDimension::Tex2D;
+				targetDesc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::TransferSrc;
+				auto& read = reads[lod];
+				read.target = rhi().createTexture(targetDesc);
+				FramebufferDesc fbDesc;
+				fbDesc.width = size;
+				fbDesc.height = size;
+				fbDesc.layers = 1;
+				fbDesc.renderPass = pass;
+				FramebufferAttachmentDesc att;
+				att.texture = read.target;
+				att.layer = UINT32_MAX;
+				fbDesc.colorAttachments = { att };
+				read.fb = rhi().createFramebuffer(fbDesc);
+				BufferDesc paramsDesc;
+				paramsDesc.size = sizeof(Math::Vec4);
+				paramsDesc.usage = BufferUsage::Uniform;
+				paramsDesc.cpuAccess = CpuAccess::Write;
+				paramsDesc.debugName = "rhi_test_image_store_lod";
+				const Math::Vec4 params{ static_cast<float>(lod), 0.f, 0.f, 0.f };
+				read.params = rhi().createBuffer(paramsDesc, &params);
+				read.set = rhi().allocateDescriptorSet(sampleLayout);
+				WriteDescriptor image{};
+				image.set = read.set;
+				image.binding = 0;
+				image.images.push_back({ texture, sampler });
+				WriteDescriptor uniform{};
+				uniform.set = read.set;
+				uniform.binding = 1;
+				uniform.buffers.push_back({ read.params, 0, 0 });
+				rhi().updateDescriptorSets({ image, uniform });
+			}
+			const auto storageSet = rhi().allocateDescriptorSet(storageLayout);
+			WriteDescriptor storage{};
+			storage.set = storageSet;
+			storage.binding = 0;
+			storage.images.push_back({ .texture = texture, .mipLevel = level });
+			rhi().updateDescriptorSets({ storage });
+
+			rhi().beginFrame();
+			const auto cmd = rhi().beginCommandList(CommandListType::Graphics);
+			rhi().cmdBindPipeline(cmd, storing);
+			rhi().cmdBindDescriptorSets(cmd, storing, 0, &storageSet, 1);
+			const uint32_t written = (std::max)(1u, kBase >> level);
+			rhi().cmdDispatch(cmd, (written + 3) / 4, (written + 3) / 4, 1);
+			for (uint32_t lod = 0; lod < kLevels; ++lod) {
+				const uint32_t size = (std::max)(1u, kBase >> lod);
+				RenderPassBeginInfo begin;
+				begin.renderPass = pass;
+				begin.framebuffer = reads[lod].fb;
+				begin.width = size;
+				begin.height = size;
+				rhi().cmdBeginRenderPass(cmd, begin);
+				rhi().cmdBindPipeline(cmd, sampling);
+				rhi().cmdBindDescriptorSets(cmd, sampling, 0, &reads[lod].set, 1);
+				rhi().cmdDraw(cmd, 3, 1, 0, 0);
+				rhi().cmdEndRenderPass(cmd);
+			}
+			rhi().endCommandList(cmd);
+			rhi().submit(cmd);
+			rhi().present();
+			rhi().waitIdle();
+
+			std::vector<MipImage> levels(kLevels);
+			for (uint32_t lod = 0; lod < kLevels; ++lod) {
+				const uint32_t size = (std::max)(1u, kBase >> lod);
+				std::vector<uint8_t> pixels;
+				int rw = 0;
+				int rh = 0;
+				if (rhi().readbackTexture(reads[lod].target, pixels, rw, rh) && rw == int(size) && rh == int(size)
+					&& pixels.size() == static_cast<size_t>(size) * size * 4u) {
+					auto& out = levels[lod];
+					out.w = size;
+					out.h = size;
+					out.rgba.resize(pixels.size());
+					// Readback rows come back flipped: image row i is texture row h - 1 - i.
+					for (uint32_t row = 0; row < size; ++row) {
+						std::copy_n(pixels.begin() + static_cast<ptrdiff_t>((size - 1 - row) * size * 4u), size * 4u,
+							out.rgba.begin() + static_cast<ptrdiff_t>(row * size * 4u));
+					}
+				}
+				rhi().freeDescriptorSet(reads[lod].set);
+				rhi().destroyBuffer(reads[lod].params);
+				rhi().destroyFramebuffer(reads[lod].fb);
+				rhi().destroyTexture(reads[lod].target);
+			}
+			rhi().freeDescriptorSet(storageSet);
+			return levels;
+		};
+		// Each level as it should read: the stored colours where a list wrote it, the fill elsewhere.
+		const auto check = [&](const std::vector<MipImage>& levels, const std::vector<bool>& stored, const char* when) {
+			for (uint32_t lod = 0; lod < kLevels; ++lod) {
+				const auto& got = levels[lod];
+				const uint32_t size = (std::max)(1u, kBase >> lod);
+				ASSERT_EQ(got.rgba.size(), static_cast<size_t>(size) * size * 4u) << when << ": level " << lod << " not read back";
+				for (uint32_t y = 0; y < size; ++y) {
+					for (uint32_t x = 0; x < size; ++x) {
+						const auto* p = got.rgba.data() + (static_cast<size_t>(y) * size + x) * 4u;
+						const Rgba seen{ p[0], p[1], p[2], p[3] };
+						const Rgba want = stored[lod] ? storedAt(x, y) : kFill;
+						EXPECT_EQ(seen, want) << when << ": level " << lod << " texel " << x << "," << y << " reads "
+							<< int(seen.r) << "," << int(seen.g) << "," << int(seen.b) << "," << int(seen.a) << ", wants "
+							<< int(want.r) << "," << int(want.g) << "," << int(want.b) << "," << int(want.a);
+					}
+				}
+			}
+		};
+		check(writeThenRead(1), { false, true, false, false }, "level 1 written");
+		check(writeThenRead(0), { true, true, false, false }, "then level 0");
+
+		rhi().destroyGraphicsPipeline(storing);
+		rhi().destroyGraphicsPipeline(sampling);
+		rhi().destroyDescriptorSetLayout(storageLayout);
+		rhi().destroyDescriptorSetLayout(sampleLayout);
+		rhi().destroyRenderPass(pass);
+		rhi().destroySampler(sampler);
+		rhi().destroyTexture(texture);
+	}
+
 	// The other half of the contract updateTexture's mip parameter buys: a caller that builds the chain
 	// itself gets exactly its own bytes in every level, on both backends. TextureHandler does this so that
 	// OpenGL and Vulkan sample the same texels -- their own generated chains differ, which the test above

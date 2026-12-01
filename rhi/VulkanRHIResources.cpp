@@ -467,12 +467,13 @@ namespace SFE::Render {
 	}
 
 	void VulkanRHI::createDescriptorPool() {
-		const std::array<VkDescriptorPoolSize, 5> poolSizes{ {
+		const std::array<VkDescriptorPoolSize, 6> poolSizes{ {
 			{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048 },
 			{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048 },
 			{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2048 },
 			{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 512 },
 			{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 512 },
+			{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 256 },
 		} };
 
 		VkDescriptorPoolCreateInfo poolInfo{};
@@ -1039,6 +1040,16 @@ namespace SFE::Render {
 		// source always: mip generation blits from the level above, and readbackTexture copies or blits out
 		// of any texture -- without it a stage dump of a G-buffer target was a validation error.
 		imageInfo.usage = toVkImageUsage(desc.usage) | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+		// Written by compute shaders only where the device can in this format: otherwise an error, and the texture as the
+		// rest of its usage makes it (nothing then binds it to be written: updateDescriptorSets).
+		if (imageInfo.usage & VK_IMAGE_USAGE_STORAGE_BIT) {
+			VkFormatProperties formatProps{};
+			vkGetPhysicalDeviceFormatProperties(m_physicalDevice, out.format, &formatProps);
+			if (!(formatProps.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) || desc.sampleCount > 1) {
+				RhiLog::error("VulkanRHI: texture format %u cannot be written by compute shaders here", static_cast<uint32_t>(desc.format));
+				imageInfo.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
+			}
+		}
 		imageInfo.samples = toVkSampleCount(desc.sampleCount);
 		imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
@@ -1068,6 +1079,19 @@ namespace SFE::Render {
 			viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
 			if (vkCreateImageView(m_device, &viewInfo, nullptr, &out.sampledView) != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: vkCreateImageView failed for a depth texture's depth");
+			}
+		}
+		// A storage image's levels, each a view of its own: a storage descriptor is one level, its texels as they are.
+		if (imageInfo.usage & VK_IMAGE_USAGE_STORAGE_BIT) {
+			viewInfo.subresourceRange.aspectMask = aspectMaskForFormat(out.format);
+			viewInfo.subresourceRange.levelCount = 1;
+			viewInfo.components = {};
+			out.storageViews.assign(mipLevels, VK_NULL_HANDLE);
+			for (uint32_t level = 0; level < mipLevels; ++level) {
+				viewInfo.subresourceRange.baseMipLevel = level;
+				if (vkCreateImageView(m_device, &viewInfo, nullptr, &out.storageViews[level]) != VK_SUCCESS) {
+					RhiLog::fatal("VulkanRHI: vkCreateImageView failed for a storage image's level");
+				}
 			}
 		}
 	}
@@ -1154,6 +1178,12 @@ namespace SFE::Render {
 		if (texture.view != VK_NULL_HANDLE) {
 			vkDestroyImageView(m_device, texture.view, nullptr);
 		}
+		for (const auto view : texture.storageViews) {
+			if (view != VK_NULL_HANDLE) {
+				vkDestroyImageView(m_device, view, nullptr);
+			}
+		}
+		texture.storageViews.clear();
 		if (texture.sampledView != VK_NULL_HANDLE) {
 			vkDestroyImageView(m_device, texture.sampledView, nullptr);
 		}
@@ -1495,6 +1525,8 @@ namespace SFE::Render {
 		if (!makeVkLayout(desc.bindings, resource.layout)) {
 			return {};
 		}
+		resource.storageImages = std::any_of(desc.bindings.begin(), desc.bindings.end(),
+			[](const DescriptorSetLayoutBinding& b) { return b.type == DescriptorType::StorageImage; });
 
 		resource.live = true;
 		DescriptorSetLayoutHandle handle{};
@@ -1640,6 +1672,12 @@ namespace SFE::Render {
 					contents.push_back(image.sampler.id);
 				}
 			}
+			else if (type == DescriptorType::StorageImage) {
+				for (const auto& image : write.images) {
+					contents.push_back(image.texture.id);
+					contents.push_back(image.mipLevel);
+				}
+			}
 			else {
 				for (const auto& buf : write.buffers) {
 					contents.push_back(buf.buffer.id);
@@ -1686,6 +1724,33 @@ namespace SFE::Render {
 					info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 					info.imageView = tex->sampledView ? tex->sampledView : tex->view;
 					info.sampler = samp ? samp->sampler : VK_NULL_HANDLE;
+					imageInfos.push_back(info);
+				}
+				if (!ok) {
+					imageInfos.resize(first);
+					continue;
+				}
+				vkWrite.descriptorCount = static_cast<uint32_t>(imageInfos.size() - first);
+				spans.push_back({ first, true });
+			}
+			// A level of a storage image, in the layout a dispatch writes it in (cmdDispatch).
+			else if (type == DescriptorType::StorageImage) {
+				if (write.images.empty()) {
+					continue;
+				}
+				const size_t first = imageInfos.size();
+				bool ok = true;
+				for (const auto& image : write.images) {
+					const auto* tex = getLive(m_textures, image.texture.id);
+					if (!tex || image.mipLevel >= tex->storageViews.size()) {
+						RhiLog::error("updateDescriptorSets: binding %u: %s", write.binding, !tex ? "no texture"
+							: tex->storageViews.empty() ? "a texture made without TextureUsage::Storage" : "no such level");
+						ok = false;
+						break;
+					}
+					VkDescriptorImageInfo info{};
+					info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+					info.imageView = tex->storageViews[image.mipLevel];
 					imageInfos.push_back(info);
 				}
 				if (!ok) {

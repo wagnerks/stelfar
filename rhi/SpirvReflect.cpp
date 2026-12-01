@@ -54,6 +54,7 @@ namespace SFE::Render {
 			case SpirvResourceKind::Texture: return "texture";
 			case SpirvResourceKind::UniformBuffer: return "uniform buffer";
 			case SpirvResourceKind::StorageBuffer: return "storage buffer";
+			case SpirvResourceKind::StorageImage: return "storage image";
 			default: return "resource";
 			}
 		}
@@ -65,6 +66,7 @@ namespace SFE::Render {
 			case DescriptorType::CombinedImageSampler: return "texture";
 			case DescriptorType::UniformBufferDynamic: return "dynamic uniform buffer";
 			case DescriptorType::StorageBufferDynamic: return "dynamic storage buffer";
+			case DescriptorType::StorageImage: return "storage image";
 			default: return "descriptor";
 			}
 		}
@@ -87,6 +89,7 @@ namespace SFE::Render {
 			case SpirvResourceKind::Texture: return type == DescriptorType::CombinedImageSampler;
 			case SpirvResourceKind::UniformBuffer: return type == DescriptorType::UniformBuffer || type == DescriptorType::UniformBufferDynamic;
 			case SpirvResourceKind::StorageBuffer: return type == DescriptorType::StorageBuffer || type == DescriptorType::StorageBufferDynamic;
+			case SpirvResourceKind::StorageImage: return type == DescriptorType::StorageImage;
 			default: return true;
 			}
 		}
@@ -119,6 +122,7 @@ namespace SFE::Render {
 		std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> arrays;    // array type -> element, length constant
 		std::unordered_map<uint32_t, uint32_t> runtimeArrays;                  // runtime array type -> element
 		std::unordered_set<uint32_t> opaque;                                   // image, sampler and sampled image types
+		std::unordered_set<uint32_t> storageImages;                            // image types read and written, not sampled
 		std::unordered_map<uint32_t, uint32_t> constants;
 		std::vector<uint32_t> entryPoints;
 		std::unordered_map<uint32_t, FunctionUses> functions;
@@ -163,6 +167,10 @@ namespace SFE::Render {
 			case OpTypeSampledImage:
 				if (length >= 2) {
 					opaque.insert(w[1]);
+				}
+				// OpTypeImage's Sampled operand: 2, used without a sampler (a storage image).
+				if (op == OpTypeImage && length >= 9 && w[7] == 2) {
+					storageImages.insert(w[1]);
 				}
 				break;
 			case OpTypeArray:
@@ -283,7 +291,8 @@ namespace SFE::Render {
 			}
 
 			if (variable.storage == StorageUniformConstant) {
-				resource.kind = opaque.contains(type) ? SpirvResourceKind::Texture : SpirvResourceKind::Other;
+				resource.kind = storageImages.contains(type) ? SpirvResourceKind::StorageImage
+					: opaque.contains(type) ? SpirvResourceKind::Texture : SpirvResourceKind::Other;
 			}
 			else if (variable.storage == StorageUniform) {
 				resource.kind = blocks.contains(type) ? SpirvResourceKind::UniformBuffer

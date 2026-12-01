@@ -59,6 +59,8 @@ namespace SFE::Render
 		VkImageView view = VK_NULL_HANDLE;
 		// A depth and stencil texture's depth alone, as it is sampled (a sampled view has one aspect); `view` otherwise.
 		VkImageView sampledView = VK_NULL_HANDLE;
+		// A level each, as compute shaders write it (TextureUsage::Storage); none without.
+		std::vector<VkImageView> storageViews;
 		VkFormat format = VK_FORMAT_UNDEFINED;
 		VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
 		TextureDesc desc{};
@@ -76,6 +78,7 @@ namespace SFE::Render
 	struct VkDescriptorSetLayoutResource {
 		VkDescriptorSetLayout layout = VK_NULL_HANDLE;
 		DescriptorSetLayoutDesc desc{};
+		bool storageImages = false; // a binding of it is a StorageImage: a dispatch looks for the levels it writes
 		uint32_t generation = 0;
 		bool live = false;
 	};

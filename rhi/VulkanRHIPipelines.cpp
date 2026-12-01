@@ -2103,9 +2103,76 @@ void main() {
 	}
 
 	void VulkanRHI::cmdDispatch(const CommandListHandle cmd, const uint32_t groupCountX, const uint32_t groupCountY, const uint32_t groupCountZ) {
-		if (auto* list = getLive(m_commandLists, cmd.id)) {
-			checkDraw(*list, true);
-			vkCmdDispatch(list->cmd, groupCountX, groupCountY, groupCountZ);
+		auto* list = getLive(m_commandLists, cmd.id);
+		if (!list) {
+			return;
+		}
+		checkDraw(*list, true);
+		// The levels of textures the bound sets let it write (StorageImage): each rests ready to be read, as every pass
+		// leaves what it drew (SHADER_READ_ONLY_OPTIMAL). Taken to be written once what read it before is done, and
+		// given back after, so whatever reads it next (a shader, a pass's rate image, a copy) waits for the dispatch.
+		std::vector<VkImageMemoryBarrier> toWrite;
+		for (uint32_t index = 0; index < BoundSets::kMaxSets; ++index) {
+			const auto* set = getLive(m_descriptorSets, list->bound[1].setAt(index));
+			const auto* layout = set ? getLive(m_descriptorSetLayouts, set->layoutHandle.id) : nullptr;
+			if (!layout || !layout->storageImages) {
+				continue;
+			}
+			for (const auto& binding : layout->desc.bindings) {
+				if (binding.type != DescriptorType::StorageImage) {
+					continue;
+				}
+				const auto written = std::find_if(set->written.begin(), set->written.end(),
+					[&](const auto& entry) { return entry.first == binding.binding; });
+				if (written == set->written.end()) {
+					continue;
+				}
+				for (size_t i = 0; i + 1 < written->second.size(); i += 2) {
+					const auto* tex = getLive(m_textures, static_cast<uint32_t>(written->second[i]));
+					if (!tex) {
+						continue;
+					}
+					VkImageMemoryBarrier barrier{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+					barrier.srcAccessMask = 0;
+					barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+					barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+					barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+					barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+					barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+					barrier.image = tex->image;
+					barrier.subresourceRange.aspectMask = aspectMaskForFormat(tex->format);
+					barrier.subresourceRange.baseMipLevel = static_cast<uint32_t>(written->second[i + 1]);
+					barrier.subresourceRange.levelCount = 1;
+					barrier.subresourceRange.layerCount = VK_REMAINING_ARRAY_LAYERS;
+					// The same level twice (bound at two bindings) is taken once.
+					if (std::none_of(toWrite.begin(), toWrite.end(), [&](const VkImageMemoryBarrier& b) {
+						return b.image == barrier.image && b.subresourceRange.baseMipLevel == barrier.subresourceRange.baseMipLevel; })) {
+						toWrite.push_back(barrier);
+					}
+				}
+			}
+		}
+		VkPipelineStageFlags readers = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+			| VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+		VkAccessFlags reads = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+			| VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		if (m_shadingRateTexel > 0) {
+			readers |= VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
+			reads |= VK_ACCESS_FRAGMENT_SHADING_RATE_ATTACHMENT_READ_BIT_KHR;
+		}
+		if (!toWrite.empty()) {
+			vkCmdPipelineBarrier(list->cmd, readers, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
+				static_cast<uint32_t>(toWrite.size()), toWrite.data());
+		}
+		vkCmdDispatch(list->cmd, groupCountX, groupCountY, groupCountZ);
+		if (!toWrite.empty()) {
+			for (auto& barrier : toWrite) {
+				barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+				barrier.dstAccessMask = reads;
+				std::swap(barrier.oldLayout, barrier.newLayout);
+			}
+			vkCmdPipelineBarrier(list->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, readers, 0, 0, nullptr, 0, nullptr,
+				static_cast<uint32_t>(toWrite.size()), toWrite.data());
 		}
 	}
 	void VulkanRHI::cmdBlit(const CommandListHandle cmd, const FramebufferHandle src, const FramebufferHandle dst,

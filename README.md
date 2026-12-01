@@ -134,14 +134,24 @@ is described in its header.
   for 25, for the rigid meshes, nearly all of a scene (the G-buffer 0.2-0.3 ms the cheaper on a meadow and on a bog, up
   to that in a forest). To weigh a vertex shader's skin, don't cut it out of the skinned meshes too: posed no more, the body seen from
   its own eyes stands over the camera and hides most of the view, which looks like milliseconds saved.
-- **Coarse shading**: a G-buffer shader drawn in rounds that also has a line `#define SFE_COARSE_SHADING` has its rounds
-  shade a block of pixels at once where the frame before was plain enough there, the depth and the tests still each
-  pixel's. GeometryPass draws the rate image before the G-buffer (`updateShadingRate`, `shading_rate.fs`: a texel a block
+- **Coarse shading**: a G-buffer shader that has a line `#define SFE_COARSE_SHADING` shades a block of pixels at once
+  where the frame before was plain enough there, the depth and the tests still each pixel's: one drawn in rounds in its
+  rounds, one of one round (`g_buffer_solid.fs`) as it is. Not a shader that cuts pixels out (a `discard` in a block
+  takes the whole block) or writes its own depth. GeometryPass makes the rate image before the G-buffer
+  (`updateShadingRate`, `shading_rate.cs`, a work group a block: a texel a block
   of 16 x 16, judged from the last frame's picture where each pixel was, by the velocity): a block goes two wide or two
   high where its pixels side by side differ by less than `Render/coarseError` on the mean. `Render/coarseShading` off, or
   a device without VK_KHR_fragment_shading_rate (`SFE_NO_SHADING_RATE=1` leaves it off), shades every pixel alone. A
   pipeline asks for it by `GraphicsPipelineDesc::coarseShading`, in a pass with `RenderPassDesc::shadingRate` and a
   framebuffer with `FramebufferDesc::shadingRate`.
+- **Textures written by compute shaders**: a texture made with `TextureUsage::Storage` is bound to a compute shader by a
+  `DescriptorType::StorageImage` binding, a level at a time (`DescriptorImageInfo::mipLevel`, no sampler), and read and
+  written there by `imageLoad` and `imageStore` (`layout(SFE_SET(0, 2), r8ui) uniform writeonly uimage2D rates;`). The
+  dispatch waits for what read that level before it, and whatever reads it after (a shader, a pass's rate image, a copy)
+  waits for the dispatch: no barrier is the caller's. Between dispatches it is as any texture: sampled, an attachment.
+  On Vulkan the level is in the GENERAL layout for the dispatch alone, as every pass leaves its attachments ready to be
+  read; a format the device cannot write in is an error, and the texture is made without it. The RHI's own test of it:
+  `ComputeShaderWritesTheLevelItIsGivenAndADrawAfterSamplesIt` (`SFE_BUILD_RHI_TESTS`).
 - **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
   hook or reads it.

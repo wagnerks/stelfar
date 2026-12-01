@@ -11,7 +11,8 @@ namespace SFE::Render {
 	// What a SPIR-V module binds: every variable decorated with a descriptor set and a binding, and whether its entry
 	// point uses it -- names it in a function the entry point calls at any depth (Vulkan's "statically used"). A pure
 	// reader of the words: no Vulkan, no compiler.
-	enum class SpirvResourceKind : uint8_t { Texture, UniformBuffer, StorageBuffer, Other };
+	// StorageImage: an image a shader reads and writes texel by texel (imageLoad, imageStore), Texture one it samples.
+	enum class SpirvResourceKind : uint8_t { Texture, UniformBuffer, StorageBuffer, StorageImage, Other };
 	struct SpirvResource {
 		uint32_t set = 0;
 		uint32_t binding = 0;

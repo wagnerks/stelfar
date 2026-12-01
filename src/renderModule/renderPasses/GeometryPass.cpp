@@ -78,14 +78,16 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mGeometryLoadPass = rhi->createRenderPass(gBufferPassDesc(true));
 
 	if (rhi->shadingRateTexel() > 0) {
+		// Cleared to a pixel a fragment, while there is nothing to judge by (updateShadingRate).
 		RenderPassDesc rateDesc;
 		rateDesc.colorAttachmentCount = 1;
 		rateDesc.colorAttachments[0] = { AttachmentLoadOp::Clear, AttachmentStoreOp::Store, { 0.f, 0.f, 0.f, 0.f }, TextureFormat::R8UI };
 		mRatePass = rhi->createRenderPass(rateDesc);
 		DescriptorSetLayoutDesc rateLayout;
-		rateLayout.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
-		rateLayout.bindings.emplace_back(1, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
-		rateLayout.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
+		rateLayout.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
+		rateLayout.bindings.emplace_back(1, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
+		rateLayout.bindings.emplace_back(2, DescriptorType::StorageImage, ShaderStage::Compute);
+		rateLayout.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Compute);
 		mRateLayout = rhi->createDescriptorSetLayout(rateLayout);
 		for (uint32_t i = 0; i < mGpuFrames; ++i) {
 			mRateSets.push_back(rhi->allocateDescriptorSet(mRateLayout));
@@ -94,19 +96,11 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 		linear.minFilter = FilterMode::Linear;
 		linear.magFilter = FilterMode::Linear;
 		mRateSampler = rhi->createSampler(linear);
-		GraphicsPipelineDesc rateDescP;
-		rateDescP.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(SFE::Vertex2D)), VertexInputRate::PerVertex);
-		rateDescP.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, position)), false);
-		rateDescP.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, texCoords)), false);
-		rateDescP.cullMode = CullMode::None;
-		rateDescP.depthStencilState.depthTest = false;
-		rateDescP.depthStencilState.depthWrite = false;
-		rateDescP.renderPass = mRatePass;
+		ComputePipelineDesc rateDescP;
+		rateDescP.compute = rhi->loadShader(ShaderStage::Compute, "shaders/shading_rate.cs");
 		rateDescP.descriptorSetLayouts = { mRateLayout };
-		rateDescP.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs");
-		rateDescP.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/shading_rate.fs");
-		if (rateDescP.shaders.vertex && rateDescP.shaders.fragment) {
-			mRatePipeline = rhi->createGraphicsPipeline(rateDescP);
+		if (rateDescP.compute) {
+			mRatePipeline = rhi->createComputePipeline(rateDescP);
 		}
 	}
 
@@ -241,7 +235,7 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		rateDesc.width = mRateBlocks[0];
 		rateDesc.height = mRateBlocks[1];
 		rateDesc.format = TextureFormat::R8UI;
-		rateDesc.usage = color | TextureUsage::ShadingRate;
+		rateDesc.usage = color | TextureUsage::ShadingRate | TextureUsage::Storage;
 		mRateImage = rhi->createTexture(rateDesc);
 		FramebufferDesc rateFbo;
 		rateFbo.width = mRateBlocks[0];
@@ -895,7 +889,7 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 	}
 	static bool& coarse = SFE::Params::value("Render", "coarseShading", true, { .help = "Whether the G-buffer's materials that "
 		"may (SFE_COARSE_SHADING) shade a block of pixels at once where the frame before was plain enough there "
-		"(shading_rate.fs): off, every pixel shaded alone." });
+		"(shading_rate.cs): off, every pixel shaded alone." });
 	static float& error = SFE::Params::value("Render", "coarseError", 0.02f, { .help = "How much two pixels side by side "
 		"may differ on the mean over a block (of 0..1 of the picture's brightness, as shown) for one fragment to shade both: "
 		"the higher, the more of the picture shaded coarsely.", .min = 0.f, .max = 0.2f });
@@ -905,13 +899,13 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 	// Just made (a resize): what the frame before showed was of another size, and may be gone; a pixel a fragment.
 	const bool judge = coarse && mRatePipeline && !mRateFresh && picture && before.velocityBuffer;
 	mRateFresh = false;
-	RenderPassBeginInfo begin;
-	begin.renderPass = mRatePass;
-	begin.framebuffer = mRateFbo;
-	begin.width = static_cast<int>(mRateBlocks[0]);
-	begin.height = static_cast<int>(mRateBlocks[1]);
 	if (!judge) {
 		// Cleared to 0: a pixel a fragment.
+		RenderPassBeginInfo begin;
+		begin.renderPass = mRatePass;
+		begin.framebuffer = mRateFbo;
+		begin.width = static_cast<int>(mRateBlocks[0]);
+		begin.height = static_cast<int>(mRateBlocks[1]);
 		rhi->cmdBeginRenderPass(cmd, begin);
 		rhi->cmdEndRenderPass(cmd);
 		return;
@@ -923,7 +917,7 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 		static_cast<float>(rhi->shadingRateTexel()), error } };
 	const auto uniforms = rhi->allocTransient(params);
 	const auto set = mRateSets[rhi->frameInFlight() % mRateSets.size()];
-	std::vector<WriteDescriptor> writes(3);
+	std::vector<WriteDescriptor> writes(4);
 	writes[0].set = set;
 	writes[0].binding = 0;
 	writes[0].images.push_back({ picture, mRateSampler });
@@ -931,12 +925,14 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 	writes[1].binding = 1;
 	writes[1].images.push_back({ before.velocityBuffer, mSampler });
 	writes[2].set = set;
-	writes[2].binding = 15;
-	writes[2].buffers.push_back({ uniforms.buffer, 0, sizeof(params) });
+	writes[2].binding = 2;
+	writes[2].images.push_back({ .texture = mRateImage });
+	writes[3].set = set;
+	writes[3].binding = 15;
+	writes[3].buffers.push_back({ uniforms.buffer, 0, sizeof(params) });
 	rhi->updateDescriptorSets(writes);
-	rhi->cmdBeginRenderPass(cmd, begin);
+	// A work group a block (shading_rate.cs).
 	rhi->cmdBindPipeline(cmd, mRatePipeline);
 	rhi->cmdBindDescriptorSets(cmd, mRatePipeline, 0, &set, 1, &uniforms.offset, 1);
-	Utils::renderQuad(cmd);
-	rhi->cmdEndRenderPass(cmd);
+	rhi->cmdDispatch(cmd, mRateBlocks[0], mRateBlocks[1], 1);
 }

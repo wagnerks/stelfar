@@ -297,6 +297,9 @@ namespace SFE::Render
 		// A submitted list's storage, handed to the next one so recording does not grow it from empty every frame.
 		std::vector<GLCommand> m_spareCommands;
 		const GLCommandList* m_replayingList = nullptr; // for commands that refer to the list's own storage
+		// A storage image bound (DescriptorType::StorageImage) in the list being replayed: each dispatch's writes are made
+		// visible to whatever reads them after (execDispatch).
+		bool m_storageImagesBound = false;
 		std::vector<uint8_t> m_sparePushData;
 		void uploadTransient();
 		void resetTransient();

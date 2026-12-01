@@ -96,7 +96,7 @@ namespace SFE::Render::RenderPasses {
 		void initGrid(Render::DescriptorSetLayoutHandle frameLayout);
 		void drawGrid(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd);
 		// The rate each block of the G-buffer is shaded at by the pipelines that may shade coarsely (a material's
-		// SFE_COARSE_SHADING), from the frame before as it was shown (shading_rate.fs); a pixel a fragment all over while
+		// SFE_COARSE_SHADING), from the frame before as it was shown (shading_rate.cs); a pixel a fragment all over while
 		// that is not there to judge by. Nothing where the device has no rate images (RHI::shadingRateTexel).
 		void updateShadingRate(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd);
 		TextureHandle mRateImage{};

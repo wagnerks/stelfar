@@ -884,6 +884,12 @@ namespace SFE::Render
 			return;
 		}
 		glDispatchCompute(groupCountX, groupCountY, groupCountZ);
+		// A texture it wrote is read after it as Vulkan's backend has it read (cmdDispatch): sampled, through an image, as
+		// an attachment or by a copy, no barrier the caller's.
+		if (m_storageImagesBound) {
+			glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT
+				| GL_TEXTURE_UPDATE_BARRIER_BIT | GL_PIXEL_BUFFER_BARRIER_BIT);
+		}
 	}
 
 	RenderPassHandle OpenGLRHI::createRenderPass(const RenderPassDesc& desc)
@@ -1012,6 +1018,7 @@ namespace SFE::Render
 		list->recording = false;
 		uploadTransient();
 		m_replayingList = list;
+		m_storageImagesBound = false;
 		for (const auto& command : list->commands) {
 			executeCommand(command);
 		}
@@ -1508,6 +1515,7 @@ namespace SFE::Render
 				break;
 
 			case DescriptorType::CombinedImageSampler:
+			case DescriptorType::StorageImage:
 				slot->images = w.images;
 				break;
 			}
@@ -1631,6 +1639,22 @@ namespace SFE::Render
 
 						if (const auto* samp = getLive(samplers, img.sampler.id))
 							glBindSampler(unit, samp->id);
+					}
+				}
+				break;
+
+			// An image unit, a number apart from the texture units: binding + index, as GLSL numbers an image array's.
+			case DescriptorType::StorageImage:
+				for (uint32_t i = 0; i < b.images.size(); ++i)
+				{
+					const auto& img = b.images[i];
+					if (const auto* t = getLive(textures, img.texture.id))
+					{
+						const bool layered = t->desc.dimension == TextureDimension::Array || t->desc.dimension == TextureDimension::Cube
+							|| t->desc.dimension == TextureDimension::Tex3D;
+						glBindImageTexture(b.binding + i, t->id, static_cast<GLint>(img.mipLevel), layered ? GL_TRUE : GL_FALSE, 0,
+							GL_READ_WRITE, static_cast<GLenum>(ToGLInternalFormat(t->desc.format)));
+						m_storageImagesBound = true;
 					}
 				}
 				break;

@@ -59,6 +59,21 @@ namespace SFE::EngineTests {
 		EXPECT_FALSE(last.coarseShading);
 	}
 
+	TEST(MaterialRounds, AShaderOfOneRoundIsDrawnAsItIsAndShadesCoarselyWhereItSaysSo) {
+		GraphicsPipelineDesc coarse;
+		coarse.depthStencilState.depthCompareOp = CompareOp::Greater;
+		Rounds::state(coarse, "shaders/x.fs?SFE_NO_WORDS", { 1, true });
+		EXPECT_TRUE(coarse.coarseShading);
+		EXPECT_TRUE(coarse.colorWrite);
+		EXPECT_TRUE(coarse.depthStencilState.depthWrite);
+		EXPECT_EQ(coarse.depthStencilState.depthCompareOp, CompareOp::Greater);
+		EXPECT_FALSE(coarse.depthStencilState.stencil.enabled);
+
+		GraphicsPipelineDesc fine;
+		Rounds::state(fine, "shaders/x.fs", { 1, false });
+		EXPECT_FALSE(fine.coarseShading);
+	}
+
 	TEST(MaterialRounds, APipelineOfNoRoundIsLeftAsItIs) {
 		GraphicsPipelineDesc desc;
 		desc.depthStencilState.depthCompareOp = CompareOp::Greater;

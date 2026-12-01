@@ -97,6 +97,11 @@ namespace SFE::Render::Rounds {
 		}
 		const auto at = variantItem(fragmentShader, kRoundVariant, false);
 		if (at == std::string::npos) {
+			// One round: drawn as it is, its depth and tests each pixel's (the depth is the fixed function's), shaded a
+			// block at once where it says so.
+			if (declared.rounds <= 1) {
+				desc.coarseShading = declared.coarse;
+			}
 			return;
 		}
 		const auto round = static_cast<uint32_t>((std::max)(0, std::atoi(fragmentShader.c_str() + at + kRoundVariant.size())));
