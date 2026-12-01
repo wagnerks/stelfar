@@ -20,6 +20,7 @@ layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
 layout(SFE_SET(0, 15), std140) uniform SpriteBlock {
     SFE_SKY_PARAMS
     vec4 view; // xy the render size, z shadow cascades, w the sun's intensity setting
+    vec4 sunFrom; // x the first cascade the sun is looked up in (sfeSunVisible)
 } sprite;
 #include "sfe_sun_visible.glsl"
 
@@ -76,7 +77,7 @@ void main() {
     else {
         // Coming in quickly, then thinning out as it grows.
         float amount = p.colour.a * smoothstep(0.0, 0.12, spent) * (1.0 - spent) * (1.0 - spent);
-        float sun = sfeSunVisible(at, int(sprite.view.z + 0.5));
+        float sun = sfeSunVisible(at, int(sprite.sunFrom.x + 0.5), int(sprite.view.z + 0.5));
         vec3 sunLight = sprite.sunColor.rgb * sprite.view.w;
         vLight = p.colour.rgb * (sunLight * sun * 0.5 + sprite.sunColor.rgb * 0.05 * sprite.cameraPos.w) * amount;
         vCover = amount;

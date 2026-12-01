@@ -31,6 +31,7 @@ layout(SFE_SUN_SHADOW_BLOCK, std140) uniform cascadedShadowBlock {
     CascadData data[6];
     vec4 cascadeSplits;
     vec4 cascadeSplits2;
+    vec4 firstWhole; // x the first cascade that holds every caster towards the sun (CsmFrame::firstWhole, cascadeShadow)
 } cascadedShadow;
 
 layout(SFE_SUN_SHADOW_MATRICES, std140) uniform LightSpaceMatrices {
@@ -56,22 +57,24 @@ vec2 vogel_disk_sample(uint sample_index, int sample_count, float angle) {
 // does. Of what lies within `searchUv` of it only what is far enough over it for its penumbra to reach this far
 // sideways: round the foot of a trunk the trunk's top, a stride off across the map, made the shadow there as soft as
 // its tip's. Of SFE_SUN_SHADOW_BLOCKER_SAMPLES samples, 16 unless the includer says (sun_shadow.fs, whose blur puts a
-// 4x4 block's sixteen turns back together, 8).
+// 4x4 block's sixteen turns back together, 8). `gapFrom`: metres the point looked up from lies towards the sun of the
+// point the shadow is for (sampleBeyond), 0 where it is that point.
 #ifndef SFE_SUN_SHADOW_BLOCKER_SAMPLES
 #define SFE_SUN_SHADOW_BLOCKER_SAMPLES 16
 #endif
 float blockerGap(int layer, vec3 proj, float searchUv, float uvTexel, float worldTexel, float depthRange,
-                 float sunWidth, float angle, float ring) {
+                 float sunWidth, float angle, float ring, float gapFrom) {
     const int BLOCKER_SAMPLES = SFE_SUN_SHADOW_BLOCKER_SAMPLES;
     float sum = 0.0;
     int count = 0;
     for (int i = 0; i < BLOCKER_SAMPLES; ++i) {
         vec2 offset = vogel_disk_sample(uint(i), BLOCKER_SAMPLES, angle, ring) * searchUv;
         float depth = texture(shadowMapDepth, vec3(proj.xy + offset, float(layer))).r;
-        float gap = (proj.z - depth) * depthRange;
+        float over = (proj.z - depth) * depthRange;
+        float gap = over + gapFrom;
         // Metres aside, a texel and a half spared: what stands on the point itself always counts.
         float aside = length(offset) / uvTexel * worldTexel;
-        if (gap > 0.5 * worldTexel && aside <= 0.5 * gap * sunWidth + 1.5 * worldTexel) {
+        if (over > 0.5 * worldTexel && aside <= 0.5 * gap * sunWidth + 1.5 * worldTexel) {
             sum += gap;
             ++count;
         }
@@ -124,8 +127,8 @@ float throughAt(int layer, vec2 uv, float depth, float texels, float depthRange,
 #endif
 
 // `leastUv`: the filter's least radius (sampleCascade). `through`: a leaf's metres of foliage (throughAt), 0 for anything
-// else.
-float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float leastUv, float through) {
+// else. `gapFrom`: as blockerGap's.
+float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float leastUv, float through, float gapFrom) {
     if (projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0 ||
         projCoords.z < 0.0 || projCoords.z > 1.0) {
         return 0.0;
@@ -148,7 +151,7 @@ float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float least
     float sunWidth = cascadedShadow.data[layer].cascadeExtra.y;
     float widestUv = max(0.5 * cascadedShadow.data[layer].cascadeExtra.z / worldTexel * uvTexel, leastUv);
     float radius = leastUv;
-    float gap = blockerGap(layer, projCoords, widestUv, uvTexel, worldTexel, depthRange, sunWidth, angle, turn.y);
+    float gap = blockerGap(layer, projCoords, widestUv, uvTexel, worldTexel, depthRange, sunWidth, angle, turn.y, gapFrom);
     if (gap > 0.0) {
         radius = clamp(0.5 * gap * sunWidth / worldTexel * uvTexel, leastUv, widestUv);
     }
@@ -231,7 +234,7 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     vec3 at = worldPos + mix(Normal * off, sunward * (off + reach), away);
     vec3 proj = worldToShadowUv(layer, at);
     float bias = (card ? 1.0 : 0.1) * cascadedShadow.data[layer].cascade.z * worldTexel / depthRange;
-    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, card ? float(SFE_SUN_SHADOW_FOLIAGE_THROUGH) : 0.0);
+    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, card ? float(SFE_SUN_SHADOW_FOLIAGE_THROUGH) : 0.0, 0.0);
 }
 
 bool shadowUvOk(vec3 proj) {
@@ -265,6 +268,44 @@ int selectCascade(vec3 worldPos, int cc, out float edge) {
     return cc - 1;
 }
 
+// What stands towards the sun past the map of a cascade that holds only what is near it (CsmFrame::firstWhole), from
+// `from`, the point where that map begins on the way to the sun of the point the shadow is for, `toNear` metres up from
+// it: looked up in the first whole cascade, or the first after it whose square holds it. Everything there is far enough
+// over the point for its shadow to be as soft as a shadow gets, which that map draws whole (CascadedShadowPass::
+// firstWhole). A leaf is shadowed by it as anything else (no foliage through): what stands that far over it is no part
+// of its own clump.
+float sampleBeyond(vec3 from, float toNear, float scatter) {
+    int cc = int(cascadedShadow.color_and_misc.w + 0.5);
+    int layer = int(cascadedShadow.firstWhole.x + 0.5);
+    vec3 proj = worldToShadowUv(layer, from);
+    // The cascade picked first, the filter after it once: inside the loop it cost every pixel of the pass, those that
+    // never look past a near map as well, a fifth of the pass's time.
+    while (layer + 1 < cc && (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0)) {
+        ++layer;
+        proj = worldToShadowUv(layer, from);
+    }
+    float worldTexel = cascadedShadow.data[layer].cascade.y;
+    float uvTexel = max(cascadedShadow.data[layer].cascade.x, 1.0 / 4096.0);
+    float depthRange = max(cascadedShadow.data[layer].cascadeExtra.x, 1e-4);
+    float least = max(float(SFE_SUN_SHADOW_LEAST_TEXELS) * worldTexel, scatter * cascadedShadow.data[layer].cascadeExtra.w);
+    // What stands past its near plane is pressed onto it (cascadeShadowMap_csm.vs): a point past it compared there.
+    proj.z = clamp(proj.z, 1e-5, 1.0);
+    float bias = 0.1 * cascadedShadow.data[layer].cascade.z * worldTexel / depthRange;
+    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, 0.0, toNear);
+}
+
+// The sun's shadow by cascade `layer` (sampleCascade); by one that holds only what stands near it, and what stands
+// further towards the sun (sampleBeyond).
+float cascadeShadow(int layer, vec3 worldPos, vec3 Normal, bool card, float scatter) {
+    float shadow = sampleCascade(layer, worldPos, Normal, card, scatter);
+    if (float(layer) >= cascadedShadow.firstWhole.x - 0.5 || shadow >= 1.0) {
+        return shadow;
+    }
+    float toNear = clamp(worldToShadowUv(layer, worldPos).z, 0.0, 1.0) * max(cascadedShadow.data[layer].cascadeExtra.x, 1e-4);
+    vec3 sunward = -normalize(cascadedShadow.direction_intensity.xyz);
+    return max(shadow, sampleBeyond(worldPos + sunward * toNear, toNear, scatter));
+}
+
 // `card`: a blade or a leaf (sampleCascade). `scatter`: how much the surface scatters light under it, 0 to 1
 // (sfeScatters).
 float ShadowCascadedCalculation(vec3 fragPosWorldSpace, vec3 Normal, bool card, float scatter)
@@ -294,10 +335,10 @@ float ShadowCascadedCalculation(vec3 fragPosWorldSpace, vec3 Normal, bool card, 
     // a pixel reading the other map still.
 #ifdef SFE_SUN_SHADOW_HANDOVER
     if (fade) {
-        return sampleCascade(blend > float(SFE_SUN_SHADOW_HANDOVER) ? layer + 1 : layer, fragPosWorldSpace, Normal, card, scatter);
+        return cascadeShadow(blend > float(SFE_SUN_SHADOW_HANDOVER) ? layer + 1 : layer, fragPosWorldSpace, Normal, card, scatter);
     }
 #endif
-    float shadow = sampleCascade(layer, fragPosWorldSpace, Normal, card, scatter);
+    float shadow = cascadeShadow(layer, fragPosWorldSpace, Normal, card, scatter);
     if (layer + 1 >= cc) {
         // Nothing past the last cascade to hand over to. Left alone, the shadow stops wherever its square
         // map ends -- four straight lines across the ground, slanted with the light rather than the view.
@@ -305,7 +346,7 @@ float ShadowCascadedCalculation(vec3 fragPosWorldSpace, vec3 Normal, bool card, 
         return shadow * (1.0 - smoothstep(0.8, 1.0, edge));
     }
 
-    return fade ? mix(shadow, sampleCascade(layer + 1, fragPosWorldSpace, Normal, card, scatter), blend) : shadow;
+    return fade ? mix(shadow, cascadeShadow(layer + 1, fragPosWorldSpace, Normal, card, scatter), blend) : shadow;
 }
 
 #endif

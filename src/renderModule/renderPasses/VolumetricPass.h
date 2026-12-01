@@ -23,6 +23,7 @@ namespace SFE::Render::RenderPasses {
 			int cascadeCount = 4;
 			float maxDistance = 70.f;
 			float cloudCoverage = 0.f;
+			int firstCascade = 0; // the first the sun is looked up in: the first that holds every caster (CsmFrame::firstWhole)
 		};
 
 		Params mParams;

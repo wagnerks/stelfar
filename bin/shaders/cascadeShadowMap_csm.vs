@@ -39,6 +39,7 @@ layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
 SFE_PUSH_BLOCK PushConstants {
     int cascadeLayer;
     float leafLight; // cascadeShadowMap.fs
+    float nearOnly;  // 1: the cascade holds only what stands near it (CsmFrame::firstWhole)
 } params;
 
 void main() {
@@ -72,8 +73,12 @@ void main() {
     }
     gl_Position = lightSpaceMatrices[layer] * worldPos;
     // Pancaked: a caster between the cascade and the sun, past its near plane, is pressed onto that plane instead of
-    // clipped away. At a low sun a tree tens of metres up-sun throws its shadow across the whole cascade.
-    gl_Position.z = max(gl_Position.z, -gl_Position.w);
+    // clipped away. At a low sun a tree tens of metres up-sun throws its shadow across the whole cascade. Clipped there
+    // in a cascade that holds only what stands near it: the shadow of what stands further is looked up in the first that
+    // holds everything (sfe_sun_shadow.glsl), and the crowns overhead are not drawn into a map a millimetre a texel.
+    if (params.nearOnly < 0.5) {
+        gl_Position.z = max(gl_Position.z, -gl_Position.w);
+    }
     // Where it stands across the light, in metres: the same for every leaf along one ray, in every cascade.
     mat4 m = lightSpaceMatrices[layer];
     vAcross = vec2(dot(worldPos.xyz, normalize(vec3(m[0][0], m[1][0], m[2][0]))),

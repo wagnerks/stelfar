@@ -145,6 +145,7 @@ void VolumetricPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Re
 		mParams.colorY = csm->lightColor.y;
 		mParams.colorZ = csm->lightColor.z;
 		mParams.cascadeCount = static_cast<int>(csm->shadowCascades.size());
+		mParams.firstCascade = static_cast<int>(csm->firstWhole);
 	}
 	const auto params = rhi->allocTransient(mParams);
 	static const std::vector<SFE::Math::Mat4> noMatrices;

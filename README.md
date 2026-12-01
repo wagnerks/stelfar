@@ -170,6 +170,16 @@ is described in its header.
   thinner than a texel), and exactly a texel's value where all four are alike, so a shadow whole over a pixel stays 1.0
   and what the lighting leaves out under it stays out. At 4K, 2026-12-01: the sun's shadow 0.71-0.78 -> 0.22-0.24 ms,
   the haze 0.38 -> 0.17, the reflections 0.30 -> 0.21.
+- **Sun cascades that hold only what is near them** (`CascadedShadowPass::firstWhole`, `CsmFrame::firstWhole`): past a
+  cascade's near pad (`ShadowCascade::nearPad`, metres along the light from its map's near plane to its slice) every
+  shadow is as soft as a shadow gets (the sun's width has spread it to the widest penumbra), so a finer map than one
+  that draws that penumbra whole adds nothing to it. Each cascade before the first that does (its filter's least radius
+  no wider, drawn every frame) holds only what stands within its near pad: its casters are culled to its own volume and
+  clipped at its near plane, not pressed onto it (`cascadeShadowMap_csm.vs`, `_relief.tese`), and the lighting looks
+  the rest of the shadow up in the first whole cascade from where that map begins on the way to the sun
+  (`sampleBeyond`, sfe_sun_shadow.glsl); a lookup of the sun by one cascade alone (`sfeSunVisible`, the haze) begins
+  with it. The game's two finest maps (round the hands and the first 1.5 m, a millimetre or two a texel) drew the crowns
+  overhead, each leaf card hundreds of texels across, layer on layer. At 4K, 2026-12-01: the cascades in the forest 2.00 -> 1.57 ms, on the bog 2.55 -> 2.01, looking down at the feet there 1.93 -> 1.59 and 2.37 -> 1.86; the sun's shadow over what is drawn 0.01 more; the GPU frame in the forest 9.35 -> 8.9, on the bog 9.96 -> 9.5, the meadow and the valley as before.
 - **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
   hook or reads it, a compute one as well (`extend(ComputePipelineDesc&)`: a dispatch that works out from what the

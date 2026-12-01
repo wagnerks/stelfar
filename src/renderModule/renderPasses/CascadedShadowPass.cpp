@@ -43,6 +43,7 @@
 #include "ecss/Registry.h"
 #include "logsModule/logger.h"
 #include "renderModule/Atmosphere.h"
+#include "renderModule/renderPasses/SunShadowPass.h"
 #include "mathModule/Forward.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
@@ -406,6 +407,16 @@ size_t CascadedShadowPass::nearCascades(const std::vector<float>& levels) {
 	return near;
 }
 
+size_t CascadedShadowPass::firstWhole(const std::vector<ComponentsModule::ShadowCascade>& cascades, const size_t firstFar,
+	const float leastTexels, const float sunWidth, const float widest) {
+	size_t whole = 0;
+	while (whole + 1 < (std::min)(cascades.size(), firstFar) && cascades[whole].nearPad * sunWidth >= widest
+		&& leastTexels * cascades[whole + 1].worldPerTexel <= widest) {
+		++whole;
+	}
+	return whole;
+}
+
 std::vector<bool> CascadedShadowPass::chooseDrawn(const std::vector<Timing>& cascades, const size_t firstFar,
 	const float rate, const float step, float& budget) {
 	constexpr float kMust = std::numeric_limits<float>::max();
@@ -507,6 +518,10 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	// rather than rounded up: the cost spread over the frames, no more than kMostBanked saved up for one. One the camera
 	// has gone kGoneShare of its half width from is drawn at once, whatever the rate.
 	const size_t firstFar = nearCascades(shadowsComp->shadowCascadeLevels);
+	// Those that hold only what stands near them (firstWhole), by the sun's shadow's least filter (SunShadowPass), the
+	// widest penumbra and the sun's width.
+	mData.firstWhole = static_cast<uint32_t>(firstWhole(mData.shadowCascades, firstFar, SunShadowPass::settings.leastTexels,
+		renderDataHandle.graphics.shadowSunWidth, renderDataHandle.graphics.shadowPenumbraMost));
 	mCascades.resize(lightFbos.size());
 	const size_t count = (std::min)({ mCascades.size(), mData.lightSpaceMatrices.size(), mData.shadowCascades.size() });
 	std::vector<Timing> timing(count);
@@ -585,8 +600,11 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			plane->distance += 2.f;
 		}
 		// Towards the sun without a limit that matters: the casters shaders press onto the near plane (pancaking) still
-		// have to be drawn, and at a low sun they stand far up-sun of what they shade.
-		frustum.nearFace.distance += kCasterReachTowardsSun;
+		// have to be drawn, and at a low sun they stand far up-sun of what they shade. Not in one that holds only what
+		// stands near it (CsmFrame::firstWhole): no further than its near plane, which clips what stands past it.
+		if (layer >= mData.firstWhole) {
+			frustum.nearFace.distance += kCasterReachTowardsSun;
+		}
 		// Texels a metre covers: the light's projection is orthographic, so its x row's length in NDC per metre.
 		float& texelsPerMetre = texels[layer];
 		if (layer < mData.lightSpaceMatrices.size()) {
@@ -669,10 +687,12 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			struct ShadowPush {
 				int cascadeLayer = 0;
 				float leafLight = 0.f;
-				float pad[2]{};
+				float nearOnly = 0.f; // 1: the cascade holds only what stands near it, clipped at its near plane
+				float pad = 0.f;
 			} push;
 			push.cascadeLayer = static_cast<int>(layer);
 			push.leafLight = renderDataHandle.graphics.shadowLeafLight;
+			push.nearOnly = layer < mData.firstWhole ? 1.f : 0.f;
 
 			// In a coarse cascade a leaf card's cut-out outline hardly reads in the shadow, only its coverage: drawn solid
 			// there, without the texture fetch the cut-out takes (cut out to 50 m the floor of a forest looked much the same,

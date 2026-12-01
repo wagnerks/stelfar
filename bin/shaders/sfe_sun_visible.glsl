@@ -2,9 +2,11 @@
 #define SFE_SUN_VISIBLE_GLSL
 // How much of the sun reaches a point in the air, 0 to 1, by the shadow cascades: for what is drawn over the picture
 // after it is lit (ParticleSpritePass's motes, an application's own specks). The includer declares `shadowMap` (a
-// sampler2DArrayShadow) and `lightSpaceMatrices` (the cascades' matrices) first; `cascades` is how many there are.
-float sfeSunVisible(vec3 world, int cascades) {
-    for (int layer = 0; layer < cascades; ++layer) {
+// sampler2DArrayShadow) and `lightSpaceMatrices` (the cascades' matrices) first; `cascades` is how many there are, and
+// `first` the first that holds every caster towards the sun (CsmFrame::firstWhole): one before it holds only what stands
+// near it, and a point in it would see the sun through what stands further.
+float sfeSunVisible(vec3 world, int first, int cascades) {
+    for (int layer = max(first, 0); layer < cascades; ++layer) {
         vec4 ls = lightSpaceMatrices[layer] * vec4(world, 1.0);
         vec3 proj = ls.xyz / ls.w * 0.5 + 0.5;
         if (all(greaterThan(proj, vec3(0.0))) && all(lessThan(proj, vec3(1.0)))) {

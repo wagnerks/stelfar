@@ -27,6 +27,7 @@ layout(SFE_SET(0, 15), std140) uniform PushConstants {
     int cascadeCount;
     float maxDistance;
     float cloudCoverage;
+    int firstCascade; // the first that holds every caster towards the sun (CsmFrame::firstWhole): those before it, only what stands near them
 } params;
 
 const int STEPS = 16;
@@ -45,7 +46,7 @@ vec4 cascadeStep[6];
 
 float sunVisibility(float along) {
     int cc = params.cascadeCount < 1 ? 4 : params.cascadeCount;
-    int layer = 0;
+    int layer = clamp(params.firstCascade, 0, cc - 1);
     vec3 proj = vec3(0.0);
     for (; layer < cc; ++layer) {
         vec4 ls = cascadeStart[layer] + cascadeStep[layer] * along;

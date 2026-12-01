@@ -24,6 +24,7 @@ layout(SFE_SET(1, 6)) uniform sampler2D reliefHeights;
 SFE_PUSH_BLOCK PushConstants {
     int cascadeLayer;
     float leafLight; // cascadeShadowMap.fs
+    float nearOnly;  // cascadeShadowMap_csm.vs
 } params;
 
 layout(location = 0) in vec3 tcWorld[];
@@ -65,8 +66,11 @@ void main() {
     int layer = clamp(params.cascadeLayer, 0, 5);
     mat4 light = lightSpaceMatrices[layer];
     gl_Position = light * vec4(place, 1.0);
-    // Pancaked, as cascadeShadowMap_csm.vs does: a caster up-sun of the cascade's near plane pressed onto it.
-    gl_Position.z = max(gl_Position.z, -gl_Position.w);
+    // Pancaked, as cascadeShadowMap_csm.vs does: a caster up-sun of the cascade's near plane pressed onto it, but in a
+    // cascade that holds only what stands near it.
+    if (params.nearOnly < 0.5) {
+        gl_Position.z = max(gl_Position.z, -gl_Position.w);
+    }
     vAcross = vec2(dot(place, normalize(vec3(light[0][0], light[1][0], light[2][0]))),
                    dot(place, normalize(vec3(light[0][1], light[1][1], light[2][1]))));
 }
