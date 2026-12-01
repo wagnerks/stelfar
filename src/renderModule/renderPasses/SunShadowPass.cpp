@@ -6,6 +6,7 @@
 #include "core/Engine.h"
 #include "core/Params.h"
 #include "debugModule/Benchmark.h"
+#include "renderModule/LodRule.h"
 #include "renderModule/Utils.h"
 #include "renderModule/renderPasses/LightingPass.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -55,14 +56,14 @@ namespace {
 		return rhi->createGraphicsPipeline(desc);
 	}
 
-	// An R8 target cleared to lit.
-	RenderPassHandle litTarget() {
+	// A target of `format` cleared to lit (and, the blur's, to nothing drawn).
+	RenderPassHandle litTarget(const TextureFormat format) {
 		RenderPassDesc desc;
 		desc.colorAttachmentCount = 1;
 		desc.colorAttachments[0].loadOp = AttachmentLoadOp::Clear;
 		desc.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
 		desc.colorAttachments[0].clearColor = { 0.f, 0.f, 0.f, 0.f };
-		desc.colorAttachments[0].format = TextureFormat::R8;
+		desc.colorAttachments[0].format = format;
 		return Engine::instance()->rhi()->createRenderPass(desc);
 	}
 }
@@ -70,8 +71,8 @@ namespace {
 
 void SunShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
-	mMaskPass = litTarget();
-	mBlurPass = litTarget();
+	mMaskPass = litTarget(TextureFormat::R8);
+	mBlurPass = litTarget(TextureFormat::RG16F);
 
 	SamplerDesc samplerDesc;
 	samplerDesc.minFilter = FilterMode::Nearest;
@@ -103,7 +104,11 @@ void SunShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void SunShadowPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	Utils::screenTarget(mMask, mMaskFbo, mMaskPass, TextureFormat::R8);
+	// A texel for every pixel up to 2160 lines, every second each way from there (sfeFullSizePixels): as many as a
+	// screen 1080 lines high has. The lighting brings it back to each pixel by depth (deferred_shading.fs, upsampled).
+	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	const int pixels = static_cast<int>(LodRule::sfeFullSizePixels(static_cast<float>(screen.renderH)));
+	Utils::screenTarget(mMask, mMaskFbo, mMaskPass, TextureFormat::R8, pixels);
 	// Written by the blur's compute shader; a framebuffer only to be cleared to lit where there is no sun.
 	auto* rhi = Engine::instance()->rhi();
 	if (mBlurredFbo) {
@@ -112,11 +117,10 @@ void SunShadowPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	if (mBlurred) {
 		rhi->destroyTexture(mBlurred);
 	}
-	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	TextureDesc blurred;
-	blurred.width = static_cast<uint32_t>((std::max)(1, screen.renderW));
-	blurred.height = static_cast<uint32_t>((std::max)(1, screen.renderH));
-	blurred.format = TextureFormat::R8;
+	blurred.width = static_cast<uint32_t>((std::max)(1, screen.renderW / pixels));
+	blurred.height = static_cast<uint32_t>((std::max)(1, screen.renderH / pixels));
+	blurred.format = TextureFormat::RG16F;
 	blurred.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::Storage;
 	mBlurred = rhi->createTexture(blurred);
 	FramebufferDesc fb;
@@ -138,9 +142,10 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	auto* rhi = Engine::instance()->rhi();
 	auto& frame = renderDataHandle.frame;
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	const int pixels = static_cast<int>(LodRule::sfeFullSizePixels(static_cast<float>(screen.renderH)));
 	RenderPassBeginInfo begin;
-	begin.width = screen.renderW;
-	begin.height = screen.renderH;
+	begin.width = (std::max)(1, screen.renderW / pixels);
+	begin.height = (std::max)(1, screen.renderH / pixels);
 	begin.renderPass = mBlurPass;
 	begin.framebuffer = mBlurredFbo;
 
@@ -218,6 +223,6 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	const BlockBlur::Inputs inputs{ .source = { mMask, mSampler }, .depth = { depth, frame.sampler(FrameId::SceneDepth) },
 		.material = { material, frame.sampler(FrameId::GBufferMaterial) }, .camera = renderDataHandle.cameraMatricesUBO,
 		.target = mBlurred };
-	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = tolerance, .tolBase = 2.f * tolerance, .skyValue = 0.f, .scale = 1 },
-		static_cast<uint32_t>(screen.renderW), static_cast<uint32_t>(screen.renderH));
+	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = tolerance, .tolBase = 2.f * tolerance, .skyValue = 0.f, .scale = pixels },
+		static_cast<uint32_t>(begin.width), static_cast<uint32_t>(begin.height));
 }

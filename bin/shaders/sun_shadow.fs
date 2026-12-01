@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_lod.glsl"
 layout(location = 0) out float FragColor;
 layout(location = 0) in vec2 TexCoords;
 
@@ -94,6 +95,11 @@ float contactShadow(vec3 worldPos, vec3 normal, float step) {
 }
 
 void main() {
+    // A texel for every pixel up to 2160 lines, every second each way from there (sfeFullSizePixels: as many as a screen
+    // 1080 lines high has), for the pixel at `stride` times its place exactly, as the blur and the lighting take it.
+    const ivec2 full = textureSize(sceneDepth, 0);
+    const int stride = int(sfeFullSizePixels(float(full.y)));
+    const vec2 TexCoords = (vec2(min(ivec2(gl_FragCoord.xy) * stride, full - 1)) + 0.5) / vec2(full);
     const vec3 nSample = texture(gNormal, TexCoords).rgb;
     // Nothing drawn here (the sky): lit, as the blur takes it.
     if (dot(nSample, nSample) < 0.01) {

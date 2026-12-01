@@ -1,9 +1,11 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_lod.glsl"
 layout(location = 0) out vec4 FragColor;
 
 // The reflections marched at half size (ssr.fs): a texel the reflection times how much of it shows and, in alpha, that
-// share, for the full-size pixel at twice its place; nothing where nothing is reflected.
+// share, for the full-size pixel at `stride` times its place (sfeHalfSizePixels: two up to 2160 lines, four from there);
+// nothing where nothing is reflected.
 layout(SFE_SET(0, 0)) uniform sampler2D reflections;
 layout(SFE_SET(0, 1)) uniform sampler2D sceneDepth;
 layout(SFE_SET(0, 2)) uniform sampler2D gAlbedoSpec;
@@ -37,8 +39,9 @@ void main() {
     }
     const ivec2 size = textureSize(reflections, 0);
     const ivec2 full = textureSize(sceneDepth, 0);
-    const ivec2 base = pixel / 2;
-    const vec2 f = vec2(pixel - base * 2) * 0.5;
+    const int stride = int(sfeHalfSizePixels(float(full.y)));
+    const ivec2 base = pixel / stride;
+    const vec2 f = vec2(pixel - base * stride) / float(stride);
     // A twentieth of the distance and five centimetres apart is the same surface: the ground at a slant is less than a
     // hundredth further a pixel on.
     const float tolerance = 0.05 * z + 0.05;
@@ -53,7 +56,7 @@ void main() {
                 continue;
             }
             const ivec2 t = min(base + ivec2(i, j), size - 1);
-            const float zt = viewZ(min(t * 2, full - 1));
+            const float zt = viewZ(min(t * stride, full - 1));
             if (zt < 0.0) {
                 continue;
             }

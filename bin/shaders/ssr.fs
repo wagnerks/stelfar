@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_lod.glsl"
 layout(location = 0) out vec4 FragColor;
 
 layout(SFE_SET(0, 0)) uniform sampler2D sceneDepth;
@@ -21,7 +22,8 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 } matrices;
 
 // The reflections of what is drawn, marched at half size (SSRPass): a texel for the full-size pixel at twice its
-// place, written as the reflection times how much of it shows and, in alpha, that share, for ssr_apply.fs to lay
+// place up to 2160 lines, four times from there (sfeHalfSizePixels: as many as a screen 1080 lines high marches),
+// written as the reflection times how much of it shows and, in alpha, that share, for ssr_apply.fs to lay
 // over the picture (nothing where nothing is reflected). At full size, a pixel each, the march was most of the
 // pass on a meadow, and the picture was copied whole for the few pixels it changed.
 const int STEPS = 32;
@@ -64,7 +66,8 @@ bool closerThanSurface(float rayViewZ, float sampledViewZ, float thickness) {
 }
 
 void main() {
-    const vec2 TexCoords = (floor(gl_FragCoord.xy) * 2.0 + 0.5) / max(params.resolution, vec2(1.0));
+    const vec2 TexCoords = (floor(gl_FragCoord.xy) * float(sfeHalfSizePixels(params.resolution.y)) + 0.5)
+        / max(params.resolution, vec2(1.0));
     // Roughness first: in a forest almost nothing is glossy enough, and that is one texel against a march.
     vec4 albedoSample = texture(gAlbedoSpec, TexCoords);
     float roughness = clamp(albedoSample.a, 0.04, 1.0);

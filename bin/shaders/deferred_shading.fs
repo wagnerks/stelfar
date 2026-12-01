@@ -22,7 +22,8 @@ layout(SFE_SET(0, 13)) uniform samplerCube prefilterMap;
 layout(SFE_SET(0, 14)) uniform sampler2D brdfLUT;
 layout(SFE_SET(0, 21)) uniform sampler2D cloudLayer;
 // The sun's shadow over what is drawn, 0 lit and 1 in shadow (SunShadowPass, sun_shadow.fs): looked up there with its
-// disk turned a sixteenth each over a 4x4 block and averaged back over the block, so it leaves no grain.
+// disk turned a sixteenth each over a 4x4 block and averaged back over the block, so it leaves no grain; a texel for
+// every pixel up to 2160 lines, every second each way from there (sfeFullSizePixels), brought back by `upsampled`.
 layout(SFE_SET(0, 10)) uniform sampler2D sunShadowMask;
 // The rays of what stands over the scene out of every second pixel each way (SkyCoverRaysPass, sky_cover_rays.fs): each
 // ray's openness in 6 bits, five rays to a word, for skyCoverLeft to weigh.
@@ -195,47 +196,68 @@ vec2 calculateIllumination(vec3 lightDir, vec3 normal){
     return vec2(illumination, 1.0 - illuminationKoef);
 }
 
-// The AO, worked out a texel for every `stride`-th pixel each way (ssao.fs: every second up to 1080 lines, every fourth
-// at 4K), back at this pixel from the (up to) four texels round it, each by how near it is (bilinear) and as far as it
-// lies on this pixel's own surface: by plain bilinear weights a texel past an edge lent the ground behind a thing its
-// shade, or the thing the ground's light, in a rim round it.
-float upsampledAO(vec2 uv) {
-    vec2 texelFull = 1.0 / vec2(textureSize(sceneDepth, 0));
-    ivec2 aoMax = textureSize(ssao, 0) - 1;
-    int stride = int(sfeHalfSizePixels(float(textureSize(sceneDepth, 0).y)));
-    ivec2 f = ivec2(uv / texelFull);
+// What `source` worked out a texel for every `stride`-th pixel each way says at this pixel (the AO, ssao.fs: every second
+// up to 2160 lines, every fourth from there; the sun's shadow, sun_shadow.fs: every pixel, every second from there), this
+// pixel's surface `z` metres from the eye along the view, a leaf or not: from the (up to) four texels round it, each by
+// how near it is (bilinear) and as far as it lies on this pixel's own surface, by the distance and the leaf block_blur.cs
+// wrote with each: by plain bilinear weights a texel past an edge lent the ground behind a thing its shade, or the thing
+// the ground's light, in a rim round it. Where none of the four lies on it (a blade, a twig thinner than a texel), those of
+// the sixteen round that do; where none of those either, the one of the four nearest it in depth.
+// (Read from the full-size depth and material at each texel instead, the bog's lighting at 4K was 0.08 ms the longer.)
+float upsampled(sampler2D source, int stride, float z, bool leaf) {
+    ivec2 f = ivec2(gl_FragCoord.xy);
+    if (stride == 1) {
+        return texelFetch(source, f, 0).r;
+    }
+    ivec2 most = textureSize(source, 0) - 1;
     ivec2 i0 = f / stride;
     ivec2 rest = f - i0 * stride;
     vec2 along = vec2(rest) / float(stride);
     ivec2 odd = min(rest, ivec2(1));
-    bool sky;
-    float z = -sfeSceneViewPosition(sceneDepth, uv, matrices.invProjection, sky).z;
     float tolerance = 0.02 * z + 0.02;
-    // Nor a blade's from the ground under it, or the ground's from the blade (block_blur.cs).
-    bool leaf = sfeIsFoliage(textureLod(gMaterial, uv, 0.0));
     float sum = 0.0;
     float wsum = 0.0;
-    float nearest = 1.0;
+    // Each texel's value taken as how far it is off the first's: where all four are alike, that value exactly, so a
+    // shadow whole over a pixel is 1.0 there and what the lighting leaves out under it stays out (sfeReliefShade).
+    const float nearest0 = texelFetch(source, min(i0, most), 0).r;
+    float nearest = nearest0;
     float nearestDz = 1e30;
+    float matched = 0.0;
     for (int j = 0; j <= odd.y; ++j) {
         for (int i = 0; i <= odd.x; ++i) {
-            ivec2 t = min(i0 + ivec2(i, j), aoMax);
-            bool tSky;
-            float tz = -sfeSceneViewPosition(sceneDepth, (vec2(t * stride) + 0.5) * texelFull, matrices.invProjection, tSky).z;
-            float dz = tSky ? 1e30 : abs(tz - z);
-            float ao = texelFetch(ssao, t, 0).r;
-            bool tLeaf = sfeIsFoliage(texelFetch(gMaterial, t * stride, 0));
+            vec2 texel = texelFetch(source, min(i0 + ivec2(i, j), most), 0).rg;
+            float dz = texel.g == 0.0 ? 1e30 : abs(abs(texel.g) - z);
             float near = (i == 0 ? 1.0 - along.x : along.x) * (j == 0 ? 1.0 - along.y : along.y);
-            float w = near * exp(-(dz / tolerance) * (dz / tolerance)) * (tLeaf == leaf ? 1.0 : 0.02);
-            sum += ao * w;
+            // Nor a blade's from the ground under it, or the ground's from the blade (block_blur.cs).
+            float w = near * exp(-(dz / tolerance) * (dz / tolerance)) * ((texel.g < 0.0) == leaf ? 1.0 : 0.02);
+            sum += (texel.r - nearest0) * w;
             wsum += w;
+            matched += exp(-(dz / tolerance) * (dz / tolerance)) * ((texel.g < 0.0) == leaf ? 1.0 : 0.0);
             if (dz < nearestDz) {
                 nearestDz = dz;
-                nearest = ao;
+                nearest = texel.r;
             }
         }
     }
-    return wsum > 1e-5 ? sum / wsum : nearest;
+    if (matched < 0.1) {
+        // None of them lies on this pixel's surface (a blade, a twig thinner than a texel): those of the texels a step
+        // further round that do, alike, as a thing beside it like it is lit and shut in as it is.
+        float wideSum = 0.0;
+        float wideW = 0.0;
+        for (int j = -1; j <= 2; ++j) {
+            for (int i = -1; i <= 2; ++i) {
+                vec2 texel = texelFetch(source, clamp(i0 + ivec2(i, j), ivec2(0), most), 0).rg;
+                float off = texel.g == 0.0 || (texel.g < 0.0) != leaf ? 1e30 : abs(abs(texel.g) - z) / tolerance;
+                float w = exp(-off * off);
+                wideSum += (texel.r - nearest0) * w;
+                wideW += w;
+            }
+        }
+        if (wideW > 0.1) {
+            return nearest0 + wideSum / wideW;
+        }
+    }
+    return wsum > 1e-5 ? nearest0 + sum / wsum : nearest;
 }
 
 #include "sfe_sky_cover_rays.glsl"
@@ -391,7 +413,12 @@ void main() {
     // The application's say in the albedo, before anything below reads it (sfeUserLitAlbedo).
     sfeUserLitAlbedo(FragPos, ground, metallic, albedo);
     float ccRough = max(pbr.w, 0.04);
-    const float AmbientOcclusion = upsampledAO(TexCoords);
+    // How far this pixel's surface is from the eye along the view, and whether it is a leaf: what the AO and the sun's
+    // shadow are brought back to it by.
+    bool viewSky;
+    const float viewZ = -sfeSceneViewPosition(sceneDepth, TexCoords, matrices.invProjection, viewSky).z;
+    const bool leafHere = sfeIsFoliage(pbr);
+    const float AmbientOcclusion = upsampled(ssao, int(sfeHalfSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, leafHere);
     // The material's own occlusion map: it darkens the sky's light and the reflections, never the sun or the lamps.
     const float materialAO = 1.0 - texture(gVelocity, TexCoords).b;
 
@@ -435,7 +462,8 @@ void main() {
     // skin, the sheen) is shadowed there as on the side facing it. Read only where the surface faced the sun, the
     // shadow ended at that edge and the wrapped light came on there at once: a hard, ragged line down a face.
     // The application's say past where the cascades reach (sfeUserSunShadow).
-    const float shadow = sfeUserSunShadow(FragPos, Normal, texelFetch(sunShadowMask, ivec2(TexCoords * vec2(textureSize(sunShadowMask, 0))), 0).r);
+    const float shadow = sfeUserSunShadow(FragPos, Normal,
+        upsampled(sunShadowMask, int(sfeFullSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, leafHere));
 
     // A point light (a fire, a lantern) is its own: its shadow darkens only its light, never the sun's or the sky's,
     // and the sun's shadow leaves it alone. It dies away before its radius rather than ending there in a ring.

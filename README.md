@@ -158,7 +158,18 @@ is described in its header.
   read; a format the device cannot write in is an error, and the texture is made without it. The RHI's own test of it:
   `ComputeShaderWritesTheLevelItIsGivenAndADrawAfterSamplesIt` (`SFE_BUILD_RHI_TESTS`). The engine's own: the rate
   image (`shading_rate.cs`) and the blur after the AO and the sun's shadow (`Render::BlockBlur`, `block_blur.cs`: a
-  tile of texels and the two round it read once into shared memory, each texel's 25 taps taken from there).
+  tile of texels and the two round it read once into shared memory, each texel's 25 taps taken from there; written with
+  each, in green, how far its surface is from the eye, negative on a leaf, which the lighting brings it back to each
+  pixel by).
+- **Effects by a screen 1080 lines high** (`sfe_lod.glsl`, the same text in C++ as `LodRule`): what is worked out at
+  less than the picture's size has as many texels on a 4K frame as on a 1080 one -- the AO and the sky cover's rays
+  every second pixel each way, every fourth from 2160 lines (`sfeHalfSizePixels`); the reflections (SSR) the same; the
+  sun's shadow over what is drawn every pixel, every second from 2160 lines (`sfeFullSizePixels`); the haze's light a
+  ray every 4x4 pixels, 8x8 from 2160 lines. The lighting brings the AO and the shadow back to each pixel from the four
+  texels round it on its own surface (`upsampled`, deferred_shading.fs), from the sixteen round where none is (a blade
+  thinner than a texel), and exactly a texel's value where all four are alike, so a shadow whole over a pixel stays 1.0
+  and what the lighting leaves out under it stays out. At 4K, 2026-12-01: the sun's shadow 0.71-0.78 -> 0.22-0.24 ms,
+  the haze 0.38 -> 0.17, the reflections 0.30 -> 0.21.
 - **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
   hook or reads it, a compute one as well (`extend(ComputePipelineDesc&)`: a dispatch that works out from what the

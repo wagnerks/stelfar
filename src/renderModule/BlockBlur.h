@@ -9,7 +9,8 @@ namespace SFE::Render {
 	// The blur after a pass whose pattern each texel of a 4x4 block takes its own sixteenth of (sfeBlockNoise), by a
 	// compute shader (block_blur.cs): it averages exactly one block back together, weighing each tap by how far it lies
 	// off the centre's plane, and keeps leaves and the rest apart. Into a texture made with TextureUsage::Storage, of the
-	// input's size, R8. SSAOPass and SunShadowPass each hold one.
+	// input's size, RG16F: the value and how far its texel's surface is from the eye along the view, negative on a leaf, 0
+	// where nothing was drawn. SSAOPass and SunShadowPass each hold one.
 	class BlockBlur {
 	public:
 		// Mirrors block_blur.cs's push block.

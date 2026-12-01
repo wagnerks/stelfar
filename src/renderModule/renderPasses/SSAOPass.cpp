@@ -72,7 +72,7 @@ void SSAOPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	}
 	screenTarget(resources, name() + ".color", mData.mSsaoColorBuffer, mData.mSsaoFbo, main, TextureFormat::R8, pixels);
 	// Written by the blur's compute shader.
-	TargetDesc blurred{ TextureFormat::R8, pixels };
+	TargetDesc blurred{ TextureFormat::RG16F, pixels };
 	blurred.usage = TextureUsage::Sampled | TextureUsage::Storage;
 	mData.mSsaoColorBufferBlur = resources.target(name() + ".blur", blurred);
 	mSsaoW = (std::max)(1, screen.renderW / pixels);

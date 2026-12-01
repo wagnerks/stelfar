@@ -83,7 +83,7 @@ void main() {
     }
 
     float stepLen = rayLen / float(STEPS);
-    // Each texel of a 4x4 block starts its ray its own sixteenth of a step in (sfeBlockNoise), and volumetric_apply.fs
+    // Each texel of a 4x4 block starts its ray its own sixteenth of a step in (sfeBlockNoise), and volumetric_blur.fs
     // averages the block back together: sixteen times the steps, and nothing of the pattern left, still or moving.
     float t = sfeBlockNoise(gl_FragCoord.xy).x * stepLen;
     vec3 L = normalize(-params.lightDir);

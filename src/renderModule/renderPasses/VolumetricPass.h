@@ -28,6 +28,12 @@ namespace SFE::Render::RenderPasses {
 		Params mParams;
 		Held<TextureHandle> mMarchTex;
 		Held<FramebufferHandle> mMarchFbo;
+		// The march's blocks put back together (volumetric_blur.fs), for the apply to read.
+		Held<TextureHandle> mBlurTex;
+		Held<FramebufferHandle> mBlurFbo;
+		Held<PipelineHandle> mBlurPipeline;
+		Held<DescriptorSetLayoutHandle> mBlurLayout;
+		Held<DescriptorSetHandle> mBlurSet;
 		// The haze is laid over the picture where it is (volumetric_apply.fs, blended): read only at its own pixel, it was
 		// copied whole into a picture of the pass's own for that.
 		Held<RenderPassHandle> mOverPass;

@@ -22,6 +22,11 @@ SFE_LOD_FN uint sfeHalfSizePixels(float lines) {
     return 2u * max(1u, uint(lines / 1080.0f));
 }
 
+// And one worked out at full size (the sun's shadow over what is drawn): one up to 2160 lines, two from there.
+SFE_LOD_FN uint sfeFullSizePixels(float lines) {
+    return max(1u, uint(lines / 1080.0f));
+}
+
 // The share of the mesh's extent a coarser level may stray by: what it changes, its error times the mesh's extent on
 // screen (at most twice the radius of its world bounds), stays under lodPixels. pixelsPerUnit the pixels a unit of
 // radius covers a unit away, distance the eye's from the bounds' centre; each step of bias doubles the pixels. In a

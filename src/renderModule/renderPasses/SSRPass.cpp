@@ -2,6 +2,7 @@
 
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/Engine.h"
+#include "renderModule/LodRule.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "debugModule/Benchmark.h"
@@ -75,7 +76,13 @@ void SSRPass::init(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void SSRPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	screenTarget(*renderDataHandle.resources, name() + ".half", mHalf, mHalfFbo, mRenderPass, TextureFormat::RGBA16F, 2);
+	// A texel for every second pixel each way up to 2160 lines, every fourth from there (sfeHalfSizePixels): as many as a
+	// screen 1080 lines high marches. Let go of first, as the divisor it was asked over may have changed with the size.
+	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	mHalfFbo.reset();
+	mHalf.reset();
+	screenTarget(*renderDataHandle.resources, name() + ".half", mHalf, mHalfFbo, mRenderPass, TextureFormat::RGBA16F,
+		static_cast<int>(LodRule::sfeHalfSizePixels(static_cast<float>(screen.renderH))));
 }
 
 void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
@@ -161,8 +168,9 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 	RenderPassBeginInfo beginInfo;
 	beginInfo.framebuffer = mHalfFbo;
 	beginInfo.renderPass = mRenderPass;
-	beginInfo.width = (std::max)(1, w / 2);
-	beginInfo.height = (std::max)(1, h / 2);
+	const int stride = static_cast<int>(LodRule::sfeHalfSizePixels(static_cast<float>(h)));
+	beginInfo.width = (std::max)(1, w / stride);
+	beginInfo.height = (std::max)(1, h / stride);
 
 	rhi->cmdBeginRenderPass(cmd, beginInfo);
 	rhi->cmdBindPipeline(cmd, mPipeline);

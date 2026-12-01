@@ -7,6 +7,7 @@
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
 #include "renderModule/Atmosphere.h"
+#include "renderModule/LodRule.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -14,9 +15,15 @@
 using namespace SFE::Render::RenderPasses;
 
 namespace {
-	// The march takes one ray for every 4x4 pixels: the light in the haze is soft, and the apply brings it back to each
-	// pixel by depth (volumetric_apply.fs), so the edges of what stands in front of it stay clean.
+	// The march takes one ray for every 4x4 pixels of a screen 1080 lines high (8x8 at 4K, sfeFullSizePixels): the light
+	// in the haze is soft, and the apply brings it back to each pixel by depth (volumetric_apply.fs), so the edges of what
+	// stands in front of it stay clean.
 	constexpr int kMarchDivisor = 4;
+
+	int marchDivisor() {
+		const auto& screen = SFE::Engine::instance()->getWindow()->getScreenData();
+		return kMarchDivisor * static_cast<int>(SFE::Render::LodRule::sfeFullSizePixels(static_cast<float>(screen.renderH)));
+	}
 
 	// Its modules kept in `shaders`. `over`: blended over what is there, as the shader's light added and, in alpha, how
 	// much of what is behind gets through.
@@ -71,6 +78,11 @@ void VolumetricPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mMarchLayout = own(rhi->createDescriptorSetLayout(marchLayout));
 	mMarchSet = own(rhi->allocateDescriptorSet(mMarchLayout));
 
+	SFE::Render::DescriptorSetLayoutDesc blurLayout;
+	blurLayout.bindings.emplace_back(1, SFE::Render::DescriptorType::CombinedImageSampler, SFE::Render::ShaderStage::Fragment);
+	mBlurLayout = own(rhi->createDescriptorSetLayout(blurLayout));
+	mBlurSet = own(rhi->allocateDescriptorSet(mBlurLayout));
+
 	SFE::Render::DescriptorSetLayoutDesc applyLayout;
 	applyLayout.bindings.emplace_back(1, SFE::Render::DescriptorType::CombinedImageSampler, SFE::Render::ShaderStage::Fragment);
 	applyLayout.bindings.emplace_back(2, SFE::Render::DescriptorType::CombinedImageSampler, SFE::Render::ShaderStage::Fragment);
@@ -80,12 +92,20 @@ void VolumetricPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mApplySet = own(rhi->allocateDescriptorSet(mApplyLayout));
 
 	mMarchPipeline = own(makeFs(rhi, mRenderPass, mMarchLayout, "shaders/deferred_shading.vs", "shaders/volumetric.fs", mShaders));
+	mBlurPipeline = own(makeFs(rhi, mRenderPass, mBlurLayout, "shaders/deferred_shading.vs", "shaders/volumetric_blur.fs", mShaders));
 	mApplyPipeline = own(makeFs(rhi, mOverPass, mApplyLayout, "shaders/deferred_shading.vs", "shaders/volumetric_apply.fs", mShaders, true));
 }
 
 void VolumetricPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	auto& resources = *renderDataHandle.resources;
-	SFE::Render::screenTarget(resources, name() + ".march", mMarchTex, mMarchFbo, mRenderPass, SFE::Render::TextureFormat::RGBA16F, kMarchDivisor);
+	// Let go of first, as the divisor they were asked over may have changed with the size.
+	mMarchFbo.reset();
+	mMarchTex.reset();
+	mBlurFbo.reset();
+	mBlurTex.reset();
+	const int divisor = marchDivisor();
+	SFE::Render::screenTarget(resources, name() + ".march", mMarchTex, mMarchFbo, mRenderPass, SFE::Render::TextureFormat::RGBA16F, divisor);
+	SFE::Render::screenTarget(resources, name() + ".blur", mBlurTex, mBlurFbo, mRenderPass, SFE::Render::TextureFormat::RGBA16F, divisor);
 }
 
 void VolumetricPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::CommandListHandle cmd) {
@@ -96,7 +116,7 @@ void VolumetricPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Re
 	const auto over = mTargets.get(renderDataHandle, mOverPass);
 	const auto pos = frame.texture(SFE::Render::FrameId::SceneDepth);
 	const auto shadow = frame.texture(SFE::Render::FrameId::ShadowCsm);
-	if (!over || !pos || !mMarchPipeline || !mApplyPipeline) {
+	if (!over || !pos || !mMarchPipeline || !mBlurPipeline || !mApplyPipeline) {
 		return;
 	}
 
@@ -180,13 +200,23 @@ void VolumetricPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Re
 		SFE::Render::RenderPassBeginInfo beginInfo;
 		beginInfo.framebuffer = mMarchFbo;
 		beginInfo.renderPass = mRenderPass;
-		beginInfo.width = std::max(1, screen.renderW / kMarchDivisor);
-		beginInfo.height = std::max(1, screen.renderH / kMarchDivisor);
+		beginInfo.width = std::max(1, screen.renderW / marchDivisor());
+		beginInfo.height = std::max(1, screen.renderH / marchDivisor());
 		rhi->cmdBeginRenderPass(cmd, beginInfo);
 		rhi->cmdBindPipeline(cmd, mMarchPipeline);
 		const uint32_t offsets[] = { matrices.offset, params.offset }; // bindings 11, 15
 		const SFE::Render::DescriptorSetHandle marchSet = mMarchSet;
 		rhi->cmdBindDescriptorSets(cmd, mMarchPipeline, 0, &marchSet, 1, offsets, 2);
+		SFE::Render::Utils::renderQuad(cmd);
+		rhi->cmdEndRenderPass(cmd);
+
+		// Its blocks put back together, texel by texel.
+		rhi->updateDescriptorSets({ { .set = mBlurSet, .binding = 1, .images{ { mMarchTex, mNearest } } } });
+		beginInfo.framebuffer = mBlurFbo;
+		rhi->cmdBeginRenderPass(cmd, beginInfo);
+		rhi->cmdBindPipeline(cmd, mBlurPipeline);
+		const SFE::Render::DescriptorSetHandle blurSet = mBlurSet;
+		rhi->cmdBindDescriptorSets(cmd, mBlurPipeline, 0, &blurSet, 1, nullptr, 0);
 		SFE::Render::Utils::renderQuad(cmd);
 		rhi->cmdEndRenderPass(cmd);
 	}
@@ -198,7 +228,7 @@ void VolumetricPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Re
 			SFE::Render::WriteDescriptor w{};
 			w.set = mApplySet;
 			w.binding = 1;
-			w.images.push_back({ mMarchTex, mNearest });
+			w.images.push_back({ mBlurTex, mNearest });
 			applyWrites.push_back(std::move(w));
 		}
 		{
