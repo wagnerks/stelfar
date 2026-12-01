@@ -8,6 +8,13 @@
 #define SFE_LOD_FN
 #endif
 
+// The pixels one unit of radius covers one unit away on a screen 1080 lines high, whatever the frame's own: a level is
+// picked by how big the mesh looks, not by how many pixels the frame has (4K, a render scale), and lodPixels are pixels
+// of such a screen. projYY the projection's [1][1], 1 / tan(fovY / 2).
+SFE_LOD_FN float sfeLodPixelsPerUnit(float projYY) {
+    return 540.0f * projYY;
+}
+
 // The share of the mesh's extent a coarser level may stray by: what it changes, its error times the mesh's extent on
 // screen (at most twice the radius of its world bounds), stays under lodPixels. pixelsPerUnit the pixels a unit of
 // radius covers a unit away, distance the eye's from the bounds' centre; each step of bias doubles the pixels. In a

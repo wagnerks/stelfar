@@ -142,6 +142,14 @@ namespace SFE::MeshLodTests {
 		EXPECT_EQ(sfeLodLevel(kErrors, 1u, 1.f), 0u) << "a mesh with no coarser level";
 	}
 
+	// The pixels a unit covers a unit away are a screen's 1080 lines', whatever the frame's: a level is picked by how big a
+	// mesh looks, the same at 4K and at any render scale.
+	TEST(LodRule, PixelsAreThoseOfAScreen1080LinesHigh) {
+		using Render::LodRule::sfeLodPixelsPerUnit;
+		EXPECT_FLOAT_EQ(sfeLodPixelsPerUnit(1.f), 540.f) << "at 90 degrees up and down, half the lines a unit away";
+		EXPECT_FLOAT_EQ(sfeLodPixelsPerUnit(2.f), 2.f * sfeLodPixelsPerUnit(1.f)) << "a narrower view, more pixels";
+	}
+
 	TEST(LodRule, AllowedGrowsWithDistanceAndDoublesPerBias) {
 		using Render::LodRule::sfeLodAllowed;
 		constexpr float kPixels = 2.f;

@@ -251,9 +251,10 @@ namespace SFE::SystemsModule {
 			Params::bind("Shadows", "refresh rate", gfx.shadowRefreshRate, { .help = "How many times a second each cascade "
 				"of the sun's shadow is drawn anew at most, 0 every frame (CascadedShadowPass)." });
 
-			Params::bind("Render", "lod pixels", gfx.lodPixels, { .help = "The pixels on screen a coarser level of a model "
-				"may change from the full one for it to be drawn: smaller keeps the detail further.", .min = 0.25f,
-				.max = 8.f });
+			Params::bind("Render", "lod pixels", gfx.lodPixels, { .help = "The pixels a coarser level of a model may change "
+				"from the full one for it to be drawn, on a screen 1080 lines high whatever the frame's resolution and render "
+				"scale (sfeLodPixelsPerUnit): smaller keeps the detail further. The camera's; the shadows' is Shadows/lod "
+				"pixels.", .min = 0.25f, .max = 8.f });
 			Params::bind("Terrain", "coarser past", gfx.terrainLodDistance, { .help = "Metres from the eye to a chunk of "
 				"the ground past which it is drawn a level coarser (about half its triangles)." });
 			Params::bind("Foliage", "depth prepass", gfx.foliagePrepass, { .help = "The foliage's cut-out leaves drawn for "

@@ -14,19 +14,28 @@
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "renderModule/EntityUser.h"
+#include "core/Params.h"
 #include "renderModule/GpuMaterialTable.h"
+#include "renderModule/LodRule.h"
 #include "renderModule/MaterialRules.h"
 #include "renderModule/TerrainPatch.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::Render {
+	namespace {
+		// The pixels a coarser level may change in the shadow views (CullParams::lodPixels): a silhouette cast on the ground
+		// hides what the simplifier changed, and the cascades draw the scene several times more. Twice the camera's.
+		float& kShadowLodPixels = Params::value("Shadows", "lod pixels", 4.f, { .help = "The pixels a coarser level of a "
+			"model may change in the sun's shadow and the other shadow views, on a screen 1080 lines high as Render/lod "
+			"pixels (a far cascade doubles it): smaller keeps the shadows' detail further.", .min = 0.25f, .max = 16.f });
+	}
+
 	// Mirrors CullView in shaders/gpu_cull.cs; gpu_glass.cs reads the part up to the shapes.
 	struct GpuScene::CullParams {
 		uint32_t mode = 0; // 0: planes, 1: spheres
 		uint32_t shapeCount = 0;
 		uint32_t batchCount = 0;
-		// Each step doubles the error on screen a level may have. 1 for the shadow views: a silhouette cast on the
-		// floor hides what the simplifier changed, and the cascades draw the whole scene four more times.
+		// Each step doubles the error on screen a level may have: a far cascade's, the sky cover's view.
 		uint32_t lodBias = 0;
 		float shapes[GpuScene::kMaxSpheres * 4]{};
 		float viewProj[16]{};
@@ -48,7 +57,8 @@ namespace SFE::Render {
 		uint32_t groundFirst = 0;
 		uint32_t groundEnd = 0;
 		float groundLodDistance = 0.f;
-		// The pixels on screen a coarser level may change (GraphicsSettings::lodPixels), and as many texels in a shadow map.
+		// The pixels on screen a coarser level may change (sfeLodPixelsPerUnit's screen), and as many texels in a shadow map:
+		// the camera's (GraphicsSettings::lodPixels), the shadow views' their own (kShadowLodPixels).
 		float lodPixels = 2.f;
 		// The square the ground is drawn dense over near the camera (TerrainPatch::square: xy its least x and z, z its side; 0
 		// none): a ground chunk reaching into it is drawn at its full detail.
@@ -1057,20 +1067,18 @@ namespace SFE::Render {
 	}
 
 	// Where the levels are chosen from, and how many pixels of screen height a unit of radius covers a unit
-	// away. The player's camera and projection whatever the view being culled: a shadow cascade picking its
-	// levels from the light would put the coarsest mesh in the shadow directly under the camera.
+	// away (sfe_lod.glsl's screen, not the frame's). The player's camera and projection whatever the view being culled: a
+	// shadow cascade picking its levels from the light would put the coarsest mesh in the shadow directly under the camera.
 	void GpuScene::fillLodOrigin(CullParams& params) {
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		if (!renderSystem) {
 			return;
 		}
 		const auto& data = renderSystem->getRenderData();
-		const auto& screen = Engine::instance()->getWindow()->getScreenData();
 		params.lodOrigin[0] = data.mCameraPos.x;
 		params.lodOrigin[1] = data.mCameraPos.y;
 		params.lodOrigin[2] = data.mCameraPos.z;
-		// projection[1][1] is 1 / tan(fovY / 2).
-		params.lodOrigin[3] = static_cast<float>(screen.renderH) * 0.5f * data.current.projection[1][1];
+		params.lodOrigin[3] = LodRule::sfeLodPixelsPerUnit(data.current.projection[1][1]);
 		params.lodPixels = (std::max)(data.graphics.lodPixels, 0.01f);
 	}
 
@@ -1164,7 +1172,10 @@ namespace SFE::Render {
 			view.lastVisible = createBuffer(view.lastVisibleCapacity * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene last visible");
 		}
 		fillLodOrigin(params);
-		params.lodBias = view.lodBias + (list == List::Shadow ? 1u : 0u);
+		params.lodBias = view.lodBias;
+		if (list == List::Shadow) {
+			params.lodPixels = (std::max)(kShadowLodPixels, 0.01f);
+		}
 		// The G-buffer only: the shadow views draw the ground a level or two coarser already.
 		if (list == List::GBuffer) {
 			for (const auto& group : data.groups) {
