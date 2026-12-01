@@ -13,19 +13,65 @@ namespace SFE::Render::VulkanVkUtil {
 	VkPipelineCreateFlags pipelineStatisticsFlags();
 	void pipelineStatisticsWrite(VkDevice device, VkPipeline pipeline, const char* name);
 
+	// Each format by its own Vulkan one. The GL ones Vulkan has none of (R3_G3_B2, RGB4, RGB5, RGB10, RGB12, RGBA2, RGBA12) are
+	// VK_FORMAT_UNDEFINED, which a texture or a pass made of it names aloud (vkFormatOf). Taken silently for another, the
+	// texture was of the wrong size and kind, and a pass with it lost the device with nothing said (the rate image, R8UI,
+	// made as RGBA8).
 	inline VkFormat toVkFormat(TextureFormat format) {
 		switch (format) {
 		case TextureFormat::R8: return VK_FORMAT_R8_UNORM;
+		case TextureFormat::R8_SNORM: return VK_FORMAT_R8_SNORM;
+		case TextureFormat::R16: return VK_FORMAT_R16_UNORM;
+		case TextureFormat::R16_SNORM: return VK_FORMAT_R16_SNORM;
 		case TextureFormat::RG8: return VK_FORMAT_R8G8_UNORM;
+		case TextureFormat::RG8_SNORM: return VK_FORMAT_R8G8_SNORM;
+		case TextureFormat::RG16: return VK_FORMAT_R16G16_UNORM;
+		case TextureFormat::RG16_SNORM: return VK_FORMAT_R16G16_SNORM;
 		case TextureFormat::RGB8: return VK_FORMAT_R8G8B8_UNORM;
+		case TextureFormat::RGB8_SNORM: return VK_FORMAT_R8G8B8_SNORM;
+		case TextureFormat::RGB16_SNORM: return VK_FORMAT_R16G16B16_SNORM;
+		case TextureFormat::RGBA4: return VK_FORMAT_R4G4B4A4_UNORM_PACK16;
+		case TextureFormat::RGB5_A1: return VK_FORMAT_R5G5B5A1_UNORM_PACK16;
 		case TextureFormat::RGBA8: return VK_FORMAT_R8G8B8A8_UNORM;
+		case TextureFormat::RGBA8_SNORM: return VK_FORMAT_R8G8B8A8_SNORM;
+		case TextureFormat::RGB10_A2: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+		case TextureFormat::RGB10_A2UI: return VK_FORMAT_A2B10G10R10_UINT_PACK32;
+		case TextureFormat::RGBA16: return VK_FORMAT_R16G16B16A16_UNORM;
+		case TextureFormat::SRGB8: return VK_FORMAT_R8G8B8_SRGB;
 		case TextureFormat::SRGB8_ALPHA8: return VK_FORMAT_R8G8B8A8_SRGB;
 		case TextureFormat::R16F: return VK_FORMAT_R16_SFLOAT;
 		case TextureFormat::RG16F: return VK_FORMAT_R16G16_SFLOAT;
+		case TextureFormat::RGB16F: return VK_FORMAT_R16G16B16_SFLOAT;
 		case TextureFormat::RGBA16F: return VK_FORMAT_R16G16B16A16_SFLOAT;
 		case TextureFormat::R32F: return VK_FORMAT_R32_SFLOAT;
 		case TextureFormat::RG32F: return VK_FORMAT_R32G32_SFLOAT;
+		case TextureFormat::RGB32F: return VK_FORMAT_R32G32B32_SFLOAT;
 		case TextureFormat::RGBA32F: return VK_FORMAT_R32G32B32A32_SFLOAT;
+		case TextureFormat::R11F_G11F_B10F: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+		case TextureFormat::RGB9_E5: return VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
+		case TextureFormat::R8I: return VK_FORMAT_R8_SINT;
+		case TextureFormat::R8UI: return VK_FORMAT_R8_UINT;
+		case TextureFormat::R16I: return VK_FORMAT_R16_SINT;
+		case TextureFormat::R16UI: return VK_FORMAT_R16_UINT;
+		case TextureFormat::R32I: return VK_FORMAT_R32_SINT;
+		case TextureFormat::R32UI: return VK_FORMAT_R32_UINT;
+		case TextureFormat::RG8I: return VK_FORMAT_R8G8_SINT;
+		case TextureFormat::RG8UI: return VK_FORMAT_R8G8_UINT;
+		case TextureFormat::RG16I: return VK_FORMAT_R16G16_SINT;
+		case TextureFormat::RG16UI: return VK_FORMAT_R16G16_UINT;
+		case TextureFormat::RG32I: return VK_FORMAT_R32G32_SINT;
+		case TextureFormat::RG32UI: return VK_FORMAT_R32G32_UINT;
+		case TextureFormat::RGB8I: return VK_FORMAT_R8G8B8_SINT;
+		case TextureFormat::RGB8UI: return VK_FORMAT_R8G8B8_UINT;
+		case TextureFormat::RGB16I: return VK_FORMAT_R16G16B16_SINT;
+		case TextureFormat::RGB16UI: return VK_FORMAT_R16G16B16_UINT;
+		case TextureFormat::RGB32I: return VK_FORMAT_R32G32B32_SINT;
+		case TextureFormat::RGB32UI: return VK_FORMAT_R32G32B32_UINT;
+		case TextureFormat::RGBA8I: return VK_FORMAT_R8G8B8A8_SINT;
+		case TextureFormat::RGBA8UI: return VK_FORMAT_R8G8B8A8_UINT;
+		case TextureFormat::RGBA16I: return VK_FORMAT_R16G16B16A16_SINT;
+		case TextureFormat::RGBA16UI: return VK_FORMAT_R16G16B16A16_UINT;
+		case TextureFormat::RGBA32I: return VK_FORMAT_R32G32B32A32_SINT;
 		case TextureFormat::RGBA32UI: return VK_FORMAT_R32G32B32A32_UINT;
 		case TextureFormat::DEPTH_COMPONENT16: return VK_FORMAT_D16_UNORM;
 		case TextureFormat::DEPTH_COMPONENT24: return VK_FORMAT_D32_SFLOAT;
@@ -35,9 +81,11 @@ namespace SFE::Render::VulkanVkUtil {
 		case TextureFormat::DEPTH32F_STENCIL8: return VK_FORMAT_D32_SFLOAT_S8_UINT;
 		case TextureFormat::BC4_UNORM: return VK_FORMAT_BC4_UNORM_BLOCK;
 		case TextureFormat::BC7_UNORM: return VK_FORMAT_BC7_UNORM_BLOCK;
-		default: return VK_FORMAT_R8G8B8A8_UNORM;
+		default: return VK_FORMAT_UNDEFINED;
 		}
 	}
+	// A texture's or an attachment's: toVkFormat, and one Vulkan has none of named aloud, then made RGBA8.
+	VkFormat vkFormatOf(TextureFormat format);
 
 	inline VkImageAspectFlags aspectMaskForFormat(VkFormat format) {
 		switch (format) {
@@ -169,13 +217,24 @@ namespace SFE::Render::VulkanVkUtil {
 		}
 	}
 
+	inline VkStencilOp toVkStencilOp(StencilOp op) {
+		switch (op) {
+		case StencilOp::Zero: return VK_STENCIL_OP_ZERO;
+		case StencilOp::Replace: return VK_STENCIL_OP_REPLACE;
+		default: return VK_STENCIL_OP_KEEP;
+		}
+	}
+
+	// An attachment is sampled-capable whatever it asks: every pass leaves its attachments ready to be read
+	// (createRenderPass: SHADER_READ_ONLY_OPTIMAL), a layout only such an image may take.
 	inline VkImageUsageFlags toVkImageUsage(TextureUsage usage) {
 		VkImageUsageFlags flags = 0;
-		if (usage & TextureUsage::Sampled) flags |= VK_IMAGE_USAGE_SAMPLED_BIT;
+		if (usage & (TextureUsage::Sampled | TextureUsage::ColorAttachment | TextureUsage::DepthStencilAttachment)) flags |= VK_IMAGE_USAGE_SAMPLED_BIT;
 		if (usage & TextureUsage::ColorAttachment) flags |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 		if (usage & TextureUsage::DepthStencilAttachment) flags |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
 		if (usage & TextureUsage::TransferSrc) flags |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 		if (usage & TextureUsage::TransferDst) flags |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+		if (usage & TextureUsage::ShadingRate) flags |= VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
 		if (flags == 0) flags = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 		return flags;
 	}

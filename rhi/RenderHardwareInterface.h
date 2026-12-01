@@ -134,6 +134,9 @@ namespace SFE::Render
 		DepthStencilAttachment = 1 << 2,
 		TransferSrc = 1 << 3,
 		TransferDst = 1 << 4,
+		// A pass's rate image (FramebufferDesc::shadingRate): R8UI, a texel a block of shadingRateTexel() pixels, each the
+		// size of the fragments shaded there as (log2 width << 2) | log2 height -- 0 one pixel a fragment, 5 two by two.
+		ShadingRate = 1 << 5,
 	};
 
 	inline TextureUsage operator|(TextureUsage a, TextureUsage b) { return static_cast<TextureUsage>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b)); }
@@ -193,6 +196,9 @@ namespace SFE::Render
 		Always,
 		Never,
 	};
+
+	// What a pixel's stencil becomes: kept, zero, or the reference (its writeMask's bits of it).
+	enum class StencilOp : uint8_t { Keep, Zero, Replace };
 
 	enum class VertexInputRate : uint8_t { PerVertex, PerInstance };
 
@@ -389,6 +395,8 @@ namespace SFE::Render
 
 		std::vector<FramebufferAttachmentDesc> colorAttachments;
 		std::optional<FramebufferAttachmentDesc> depthStencilAttachment;
+		// The rate image of a pass that has one (RenderPassDesc::shadingRate), a texture made with TextureUsage::ShadingRate.
+		std::optional<FramebufferAttachmentDesc> shadingRate;
 	};
 
 	struct BufferDesc {
@@ -439,6 +447,9 @@ namespace SFE::Render
 		bool							hasDepthStencil = false;
 		RenderPassDepthAttachmentDesc	depthAttachment;
 		uint32_t						sampleCount = 1;
+		// Its pipelines that shade coarsely (GraphicsPipelineDesc::coarseShading) shade each block of pixels at the rate an
+		// image tells (FramebufferDesc::shadingRate). Only where the device has it (shadingRateTexel() > 0); else ignored.
+		bool							shadingRate = false;
 	};
 
 	struct RenderPassBeginInfo {
@@ -454,10 +465,25 @@ namespace SFE::Render
 		bool parts = false;
 	};
 
+	// The stencil's test and writes, the same for both faces: a pixel passes where (reference & compareMask) compareOp
+	// (its stencil & compareMask); its stencil's writeMask bits then become what the op for the outcome says.
+	struct StencilStateDesc {
+		bool      enabled = false;
+		CompareOp compareOp = CompareOp::Always;
+		StencilOp failOp = StencilOp::Keep;      // the stencil test failed
+		StencilOp depthFailOp = StencilOp::Keep; // it passed, the depth test failed
+		StencilOp passOp = StencilOp::Keep;      // both passed
+		uint8_t   reference = 0;
+		uint8_t   compareMask = 0xFF;
+		uint8_t   writeMask = 0xFF;
+	};
+
 	struct DepthStencilStateDesc {
 		bool      depthTest = true;
 		bool      depthWrite = true;
 		CompareOp depthCompareOp = CompareOp::Less;
+		// Only with a depth attachment that has a stencil (RenderPassDepthAttachmentDesc::hasStencil).
+		StencilStateDesc stencil;
 	};
 
 	struct BlendStateDesc {
@@ -500,6 +526,10 @@ namespace SFE::Render
 		bool					colorWrite = true;
 		// True: the depth it writes is pushed further off by cmdSetDepthBias, set after binding it (a shadow map's casters).
 		bool					depthBias = false;
+		// True: in a pass with a rate image (RenderPassDesc::shadingRate), each block shaded at the rate it gives there, a
+		// fragment then covering up to its size in pixels, its outputs theirs (its depth too, where it writes one); the
+		// tests still each pixel's. False, or in a pass without one: a fragment a pixel.
+		bool					coarseShading = false;
 
 		// For openGL backend it can be ignored.
 		// For Vulkan backend: which render pass and subpass this pipeline is compatible with.
@@ -813,6 +843,9 @@ namespace SFE::Render
 		virtual void cmdEndRegion(CommandListHandle) {}
 		// The GPU this backend picked, as the driver names it. Empty before the device exists.
 		virtual const char* deviceName() const { return ""; }
+		// How many pixels each way a texel of a pass's rate image covers (RenderPassDesc::shadingRate); 0 where the device
+		// shades every pixel alone, and rate images are then neither made nor read.
+		virtual uint32_t shadingRateTexel() const { return 0; }
 		// Exact readback of one colour texture -- full resolution, no rescale, converted to RGBA8
 		// with rows top-down on every backend, so two backends' dumps compare pixel for pixel.
 		// `layer` picks the slice of an array texture (shadow cascades); ignored for plain 2D.

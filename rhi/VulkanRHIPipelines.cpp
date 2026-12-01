@@ -40,6 +40,15 @@ namespace SFE::Render::VulkanVkUtil {
 		RhiLog::warning("VulkanRHI: every pipeline's statistics (registers, spills) appended to %s", file);
 	}
 
+	VkFormat vkFormatOf(const TextureFormat format) {
+		const auto out = toVkFormat(format);
+		if (out == VK_FORMAT_UNDEFINED) {
+			RhiLog::fatal("VulkanRHI: texture format %u has no Vulkan format: made RGBA8", static_cast<unsigned>(format));
+			return VK_FORMAT_R8G8B8A8_UNORM;
+		}
+		return out;
+	}
+
 	VkPipelineCreateFlags pipelineStatisticsFlags() {
 		return getStatistics ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0;
 	}
@@ -631,7 +640,7 @@ void main() {
 
 		VkDescriptorImageInfo imageInfo{};
 		imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		imageInfo.imageView = tex->view;
+		imageInfo.imageView = tex->sampledView ? tex->sampledView : tex->view;
 		imageInfo.sampler = sampler;
 
 		VkWriteDescriptorSet write{};
@@ -843,6 +852,14 @@ void main() {
 			}
 			attachments.push_back(viewFor(*resource.desc.depthStencilAttachment, *tex));
 		}
+		if (resource.desc.shadingRate.has_value() && m_shadingRateTexel > 0) {
+			const auto* tex = getLive(m_textures, resource.desc.shadingRate->texture.id);
+			if (!tex || !tex->view) {
+				RhiLog::fatal("VulkanRHI: invalid rate image");
+				return false;
+			}
+			attachments.push_back(tex->view);
+		}
 
 		VkFramebufferCreateInfo framebufferInfo{};
 		framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
@@ -945,7 +962,7 @@ void main() {
 		for (uint32_t i = 0; i < desc.colorAttachmentCount; ++i) {
 			const auto& src = desc.colorAttachments[i];
 			VkAttachmentDescription attachment{};
-			attachment.format = toVkFormat(src.format);
+			attachment.format = vkFormatOf(src.format);
 			attachment.samples = toVkSampleCount(desc.sampleCount);
 			attachment.loadOp = toVkLoadOp(src.loadOp);
 			attachment.storeOp = toVkStoreOp(src.storeOp);
@@ -967,12 +984,12 @@ void main() {
 		const VkAttachmentReference* depthRefPtr = nullptr;
 		if (desc.hasDepthStencil) {
 			VkAttachmentDescription depthAttachment{};
-			depthAttachment.format = toVkFormat(desc.depthAttachment.format);
+			depthAttachment.format = vkFormatOf(desc.depthAttachment.format);
 			depthAttachment.samples = toVkSampleCount(desc.sampleCount);
 			depthAttachment.loadOp = toVkLoadOp(desc.depthAttachment.loadOp);
 			depthAttachment.storeOp = toVkStoreOp(desc.depthAttachment.storeOp);
-			depthAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-			depthAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+			depthAttachment.stencilLoadOp = desc.depthAttachment.hasStencil ? depthAttachment.loadOp : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+			depthAttachment.stencilStoreOp = desc.depthAttachment.hasStencil ? depthAttachment.storeOp : VK_ATTACHMENT_STORE_OP_DONT_CARE;
 			depthAttachment.initialLayout = desc.depthAttachment.loadOp == AttachmentLoadOp::Load
 				? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
 				: VK_IMAGE_LAYOUT_UNDEFINED;
@@ -997,6 +1014,10 @@ void main() {
 		dependencies[0].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
 		dependencies[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
 			| VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+		// A rate image drawn anew (GeometryPass's) only once the passes that read it as rates are done with it.
+		if (m_shadingRateTexel > 0) {
+			dependencies[0].srcStageMask |= VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
+		}
 		dependencies[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
 			| VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
 		dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
@@ -1025,7 +1046,82 @@ void main() {
 		VkRenderPassResource resource{};
 		resource.desc = desc;
 		resource.live = true;
-		if (vkCreateRenderPass(m_device, &renderPassInfo, nullptr, &resource.renderPass) != VK_SUCCESS) {
+		if (desc.shadingRate && m_shadingRateTexel > 0) {
+			// With a rate image after the other attachments: the same pass in the structs that can say so.
+			std::vector<VkAttachmentDescription2> attachments2;
+			for (const auto& a : attachments) {
+				VkAttachmentDescription2 d{ VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2 };
+				d.flags = a.flags;
+				d.format = a.format;
+				d.samples = a.samples;
+				d.loadOp = a.loadOp;
+				d.storeOp = a.storeOp;
+				d.stencilLoadOp = a.stencilLoadOp;
+				d.stencilStoreOp = a.stencilStoreOp;
+				d.initialLayout = a.initialLayout;
+				d.finalLayout = a.finalLayout;
+				attachments2.push_back(d);
+			}
+			VkAttachmentDescription2 rateImage{ VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2 };
+			rateImage.format = VK_FORMAT_R8_UINT;
+			rateImage.samples = VK_SAMPLE_COUNT_1_BIT;
+			rateImage.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+			rateImage.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+			rateImage.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+			rateImage.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+			rateImage.initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			rateImage.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			attachments2.push_back(rateImage);
+			auto ref2 = [](const VkAttachmentReference& r) {
+				VkAttachmentReference2 out{ VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2 };
+				out.attachment = r.attachment;
+				out.layout = r.layout;
+				return out;
+			};
+			std::vector<VkAttachmentReference2> colorRefs2;
+			for (const auto& r : colorRefs) {
+				colorRefs2.push_back(ref2(r));
+			}
+			VkAttachmentReference2 depthRef2 = ref2(depthRef);
+			VkAttachmentReference2 rateRef{ VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2 };
+			rateRef.attachment = static_cast<uint32_t>(attachments2.size() - 1);
+			rateRef.layout = VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR;
+			VkFragmentShadingRateAttachmentInfoKHR rateInfo{ VK_STRUCTURE_TYPE_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR };
+			rateInfo.pFragmentShadingRateAttachment = &rateRef;
+			rateInfo.shadingRateAttachmentTexelSize = { m_shadingRateTexel, m_shadingRateTexel };
+			VkSubpassDescription2 subpass2{ VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2 };
+			subpass2.pNext = &rateInfo;
+			subpass2.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+			subpass2.colorAttachmentCount = static_cast<uint32_t>(colorRefs2.size());
+			subpass2.pColorAttachments = colorRefs2.empty() ? nullptr : colorRefs2.data();
+			subpass2.pDepthStencilAttachment = depthRefPtr ? &depthRef2 : nullptr;
+			std::array<VkSubpassDependency2, 2> dependencies2{};
+			for (size_t i = 0; i < dependencies.size(); ++i) {
+				auto& d = dependencies2[i];
+				d.sType = VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2;
+				d.srcSubpass = dependencies[i].srcSubpass;
+				d.dstSubpass = dependencies[i].dstSubpass;
+				d.srcStageMask = dependencies[i].srcStageMask;
+				d.dstStageMask = dependencies[i].dstStageMask;
+				d.srcAccessMask = dependencies[i].srcAccessMask;
+				d.dstAccessMask = dependencies[i].dstAccessMask;
+				d.dependencyFlags = dependencies[i].dependencyFlags;
+			}
+			// The rate image, drawn by a pass before, read as the rates.
+			dependencies2[0].dstStageMask |= VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
+			dependencies2[0].dstAccessMask |= VK_ACCESS_FRAGMENT_SHADING_RATE_ATTACHMENT_READ_BIT_KHR;
+			VkRenderPassCreateInfo2 info2{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2 };
+			info2.attachmentCount = static_cast<uint32_t>(attachments2.size());
+			info2.pAttachments = attachments2.data();
+			info2.subpassCount = 1;
+			info2.pSubpasses = &subpass2;
+			info2.dependencyCount = static_cast<uint32_t>(dependencies2.size());
+			info2.pDependencies = dependencies2.data();
+			if (vkCreateRenderPass2(m_device, &info2, nullptr, &resource.renderPass) != VK_SUCCESS) {
+				RhiLog::fatal("VulkanRHI: createRenderPass with a rate image failed");
+			}
+		}
+		else if (vkCreateRenderPass(m_device, &renderPassInfo, nullptr, &resource.renderPass) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: createRenderPass failed");
 		}
 
@@ -1225,6 +1321,17 @@ void main() {
 		depthStencil.depthTestEnable = toVkBool(desc.depthStencilState.depthTest);
 		depthStencil.depthWriteEnable = toVkBool(desc.depthStencilState.depthWrite);
 		depthStencil.depthCompareOp = toVkCompareOp(desc.depthStencilState.depthCompareOp);
+		if (const auto& stencil = desc.depthStencilState.stencil; stencil.enabled) {
+			depthStencil.stencilTestEnable = VK_TRUE;
+			depthStencil.front.failOp = toVkStencilOp(stencil.failOp);
+			depthStencil.front.passOp = toVkStencilOp(stencil.passOp);
+			depthStencil.front.depthFailOp = toVkStencilOp(stencil.depthFailOp);
+			depthStencil.front.compareOp = toVkCompareOp(stencil.compareOp);
+			depthStencil.front.compareMask = stencil.compareMask;
+			depthStencil.front.writeMask = stencil.writeMask;
+			depthStencil.front.reference = stencil.reference;
+			depthStencil.back = depthStencil.front;
+		}
 
 		VkPipelineColorBlendAttachmentState blendAttachment{};
 		blendAttachment.blendEnable = toVkBool(desc.blend.enabled);
@@ -1316,6 +1423,15 @@ void main() {
 		pipelineInfo.layout = pipelineLayout;
 		pipelineInfo.renderPass = renderPass->renderPass;
 		pipelineInfo.subpass = desc.subpassIndex;
+		// Coarsely shaded: each block at its rate image's rate (the attachment's, the second combiner), a pixel a
+		// fragment by the pipeline's own; in a pass without a rate image a pixel a fragment.
+		VkPipelineFragmentShadingRateStateCreateInfoKHR coarse{ VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR };
+		if (desc.coarseShading && m_shadingRateTexel > 0 && renderPass->desc.shadingRate) {
+			coarse.fragmentSize = { 1, 1 };
+			coarse.combinerOps[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
+			coarse.combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR;
+			pipelineInfo.pNext = &coarse;
+		}
 
 		out = {};
 		out.desc = local;
@@ -1539,6 +1655,11 @@ void main() {
 				if (pass->desc.hasDepthStencil && pass->desc.depthAttachment.loadOp == AttachmentLoadOp::Load) {
 					ensureTextureLayout(list->cmd, *tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 				}
+			}
+		}
+		if (fb->desc.shadingRate.has_value() && pass->desc.shadingRate && m_shadingRateTexel > 0) {
+			if (auto* tex = getLive(m_textures, fb->desc.shadingRate->texture.id)) {
+				ensureTextureLayout(list->cmd, *tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 			}
 		}
 		list->activeFramebuffer = beginInfo.framebuffer;

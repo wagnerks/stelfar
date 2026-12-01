@@ -1000,7 +1000,7 @@ namespace SFE::Render {
 
 	void VulkanRHI::createImageObjects(VkTextureResource& out, const TextureDesc& desc, uint32_t& mipLevels, uint32_t& arrayLayers) {
 		out.desc = desc;
-		out.format = toVkFormat(desc.format);
+		out.format = vkFormatOf(desc.format);
 
 		mipLevels = desc.sampleCount > 1 ? 1u : (std::max)(1u, desc.mipLevels);
 		arrayLayers = 1;
@@ -1063,6 +1063,12 @@ namespace SFE::Render {
 		}
 		if (vkCreateImageView(m_device, &viewInfo, nullptr, &out.view) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vkCreateImageView failed");
+		}
+		if (viewInfo.subresourceRange.aspectMask == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
+			viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+			if (vkCreateImageView(m_device, &viewInfo, nullptr, &out.sampledView) != VK_SUCCESS) {
+				RhiLog::fatal("VulkanRHI: vkCreateImageView failed for a depth texture's depth");
+			}
 		}
 	}
 
@@ -1147,6 +1153,9 @@ namespace SFE::Render {
 	void VulkanRHI::destroyTextureInternal(VkTextureResource& texture) {
 		if (texture.view != VK_NULL_HANDLE) {
 			vkDestroyImageView(m_device, texture.view, nullptr);
+		}
+		if (texture.sampledView != VK_NULL_HANDLE) {
+			vkDestroyImageView(m_device, texture.sampledView, nullptr);
 		}
 		if (texture.image != VK_NULL_HANDLE) {
 			vmaDestroyImage(m_allocator, texture.image, texture.allocation);
@@ -1675,7 +1684,7 @@ namespace SFE::Render {
 					const auto* samp = getLive(m_samplers, image.sampler.id);
 					VkDescriptorImageInfo info{};
 					info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-					info.imageView = tex->view;
+					info.imageView = tex->sampledView ? tex->sampledView : tex->view;
 					info.sampler = samp ? samp->sampler : VK_NULL_HANDLE;
 					imageInfos.push_back(info);
 				}

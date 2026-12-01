@@ -2,19 +2,17 @@
 
 #include <algorithm>
 #include <array>
-#include <cstdlib>
-#include <mutex>
 #include <string_view>
-#include <unordered_map>
 #include "imgui.h"
 #include "componentsModule/ModelComponent.h"
-#include "assetsModule/shaderModule/ShaderBase.h"
 #include "assetsModule/shaderModule/ShaderReloads.h"
 #include "assetsModule/TextureHandler.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/ModelLoader.h"
+#include "assetsModule/modelModule/Vertex.h"
 #include "renderModule/Atmosphere.h"
 #include "renderModule/GBuffer.h"
+#include "renderModule/MaterialRounds.h"
 #include "renderModule/MaterialTextures.h"
 #include "renderModule/RenderParts.h"
 #include "renderModule/TerrainPatch.h"
@@ -49,60 +47,10 @@ namespace {
 	constexpr const char* kMaskedDepthFS = "shaders/g_buffer_masked_depth.fs";
 	constexpr const char* kMaskedEarlyFS = "shaders/g_buffer_masked_early.fs";
 
-	// How many rounds a G-buffer fragment shader is drawn in: its own `#define SFE_ROUNDS n` (1 without one), read from
-	// its text once a run and again after the shaders are reloaded. Such a material is drawn once a round, in order, its
-	// shader compiled for each with SFE_ROUND the round's number (the path's variant, "x.fs?SFE_ROUND=1",
-	// ShaderBase::loadShaderCode). The first round draws all its pixels and their depth, with less where it can (fewer
-	// registers: more pixels shaded at once). Each later round is drawn with the depth test and no depth write, so it
-	// shades only where the depth laid is behind its own surface: the first marks a pixel for them by putting its depth
-	// a hair further, and they test before they shade (early_fragment_tests; a shader that writes its depth is otherwise
-	// tested only after, and would be shaded all over again). So every pixel is drawn whatever the rounds tell apart, and
-	// keeps the depth the first round gave it. (A round that discarded instead would cost the early test its depth write.)
-	uint32_t roundsOf(const std::string& fragmentShader) {
-		static std::mutex mutex;
-		static std::unordered_map<std::string, uint32_t> known;
-		static uint32_t readAt = 0;
-		std::lock_guard lock(mutex);
-		// Read again once the shaders are: a file that takes up rounds or gives them up is drawn so from then on.
-		if (const auto reloads = SFE::ShaderModule::shaderReloads(); reloads != readAt) {
-			readAt = reloads;
-			known.clear();
-		}
-		if (const auto it = known.find(fragmentShader); it != known.end()) {
-			return it->second;
-		}
-		uint32_t rounds = 1;
-		const auto code = fragmentShader.empty() ? std::string() : SFE::ShaderModule::ShaderBase::loadShaderCode(fragmentShader);
-		constexpr std::string_view kWord = "#define SFE_ROUNDS";
-		for (size_t at = code.find(kWord); at != std::string::npos; at = code.find(kWord, at + 1)) {
-			const auto lineStart = code.rfind('\n', at);
-			const auto before = code.find_first_not_of(" \t", lineStart == std::string::npos ? 0 : lineStart + 1);
-			if (before != at) {
-				continue;
-			}
-			rounds = static_cast<uint32_t>((std::max)(1, std::atoi(code.c_str() + at + kWord.size())));
-			break;
-		}
-		known.emplace(fragmentShader, rounds);
-		return rounds;
-	}
-
-	constexpr std::string_view kRoundVariant = "SFE_ROUND=";
-
-	// After whatever variant the name gives already (GpuScene::fragmentVariant's).
-	std::string roundShader(const std::string& fragmentShader, const uint32_t round, const uint32_t rounds) {
-		if (rounds <= 1) {
-			return fragmentShader;
-		}
-		return fragmentShader + (fragmentShader.find('?') == std::string::npos ? '?' : '&') + std::string(kRoundVariant)
-			+ std::to_string(round);
-	}
-
-	// A round after the first (roundShader's name for it): drawn without writing depth.
-	bool laterRound(const std::string& fragmentShader) {
-		const auto at = fragmentShader.rfind(kRoundVariant);
-		return at != std::string::npos && at > 0 && (fragmentShader[at - 1] == '?' || fragmentShader[at - 1] == '&')
-			&& std::atoi(fragmentShader.c_str() + at + kRoundVariant.size()) != 0;
+	// A material drawn in rounds (Render::Rounds): its own `#define SFE_ROUNDS n`, read from its text once a run and again
+	// after the shaders are reloaded. Each pipeline of it is set by the round its shader's variant says.
+	void roundState(SFE::Render::GraphicsPipelineDesc& desc, const std::string& fragmentShader) {
+		SFE::Render::Rounds::state(desc, fragmentShader, SFE::Render::Rounds::declaredBy(fragmentShader.substr(0, fragmentShader.find('?'))));
 	}
 }
 
@@ -128,6 +76,39 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	geometryPass = rhi->createRenderPass(gBufferPassDesc(false));
 	// The second occlusion phase draws over the first one's targets.
 	mGeometryLoadPass = rhi->createRenderPass(gBufferPassDesc(true));
+
+	if (rhi->shadingRateTexel() > 0) {
+		RenderPassDesc rateDesc;
+		rateDesc.colorAttachmentCount = 1;
+		rateDesc.colorAttachments[0] = { AttachmentLoadOp::Clear, AttachmentStoreOp::Store, { 0.f, 0.f, 0.f, 0.f }, TextureFormat::R8UI };
+		mRatePass = rhi->createRenderPass(rateDesc);
+		DescriptorSetLayoutDesc rateLayout;
+		rateLayout.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+		rateLayout.bindings.emplace_back(1, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+		rateLayout.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
+		mRateLayout = rhi->createDescriptorSetLayout(rateLayout);
+		for (uint32_t i = 0; i < mGpuFrames; ++i) {
+			mRateSets.push_back(rhi->allocateDescriptorSet(mRateLayout));
+		}
+		SamplerDesc linear;
+		linear.minFilter = FilterMode::Linear;
+		linear.magFilter = FilterMode::Linear;
+		mRateSampler = rhi->createSampler(linear);
+		GraphicsPipelineDesc rateDescP;
+		rateDescP.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(SFE::Vertex2D)), VertexInputRate::PerVertex);
+		rateDescP.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, position)), false);
+		rateDescP.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, texCoords)), false);
+		rateDescP.cullMode = CullMode::None;
+		rateDescP.depthStencilState.depthTest = false;
+		rateDescP.depthStencilState.depthWrite = false;
+		rateDescP.renderPass = mRatePass;
+		rateDescP.descriptorSetLayouts = { mRateLayout };
+		rateDescP.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs");
+		rateDescP.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/shading_rate.fs");
+		if (rateDescP.shaders.vertex && rateDescP.shaders.fragment) {
+			mRatePipeline = rhi->createGraphicsPipeline(rateDescP);
+		}
+	}
 
 	GraphicsPipelineDesc pipelineDesc;
 
@@ -246,6 +227,30 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		texture = rhi->createTexture(desc);
 	};
 	const auto color = TextureUsage::Sampled | TextureUsage::ColorAttachment;
+	if (mRatePass) {
+		if (mRateFbo) {
+			rhi->destroyFramebuffer(mRateFbo);
+		}
+		if (mRateImage) {
+			rhi->destroyTexture(mRateImage);
+		}
+		const uint32_t texel = rhi->shadingRateTexel();
+		mRateBlocks[0] = (static_cast<uint32_t>((std::max)(1, screen.renderW)) + texel - 1) / texel;
+		mRateBlocks[1] = (static_cast<uint32_t>((std::max)(1, screen.renderH)) + texel - 1) / texel;
+		TextureDesc rateDesc;
+		rateDesc.width = mRateBlocks[0];
+		rateDesc.height = mRateBlocks[1];
+		rateDesc.format = TextureFormat::R8UI;
+		rateDesc.usage = color | TextureUsage::ShadingRate;
+		mRateImage = rhi->createTexture(rateDesc);
+		FramebufferDesc rateFbo;
+		rateFbo.width = mRateBlocks[0];
+		rateFbo.height = mRateBlocks[1];
+		rateFbo.renderPass = mRatePass;
+		rateFbo.colorAttachments = { { mRateImage } };
+		mRateFbo = rhi->createFramebuffer(rateFbo);
+		mRateFresh = true;
+	}
 	for (auto& slot : mFrames) {
 		if (slot.gFramebuffer) {
 			rhi->destroyFramebuffer(slot.gFramebuffer);
@@ -258,13 +263,16 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		target(slot.velocityBuffer, TextureFormat::RGBA16F, color);
 		// The light the surfaces give off themselves (MaterialComponent::emissive), added once they are lit.
 		target(slot.emissiveBuffer, TextureFormat::RGBA16F, color);
-		target(slot.depthsBuffer, TextureFormat::DEPTH_COMPONENT32, TextureUsage::DepthStencilAttachment | TextureUsage::Sampled);
+		target(slot.depthsBuffer, kGBufferDepthFormat, TextureUsage::DepthStencilAttachment | TextureUsage::Sampled);
 		FramebufferDesc mainFboDesc;
 		mainFboDesc.width = screen.renderW;
 		mainFboDesc.height = screen.renderH;
 		mainFboDesc.renderPass = geometryPass;
 		mainFboDesc.colorAttachments = { {slot.materialBuffer}, {slot.normalBuffer}, {slot.albedoBuffer}, {slot.velocityBuffer}, {slot.emissiveBuffer} };
 		mainFboDesc.depthStencilAttachment = FramebufferAttachmentDesc{.texture = slot.depthsBuffer };
+		if (mRateImage) {
+			mainFboDesc.shadingRate = FramebufferAttachmentDesc{ .texture = mRateImage };
+		}
 		slot.gFramebuffer = rhi->createFramebuffer(mainFboDesc);
 	}
 	target(lightsBuffer, TextureFormat::RGBA8, color);
@@ -320,6 +328,7 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	const GpuScene::ScreenBox outlineScreen{ renderDataHandle.current.PV, static_cast<uint32_t>(screen.renderW), static_cast<uint32_t>(screen.renderH) };
 	const bool outlineVisible = scene.cullFrustum(cmd, GpuScene::List::Outline, mOutlineView, renderDataHandle.mCamFrustum, outlineScreen);
 
+	updateShadingRate(renderDataHandle, cmd);
 	rhi->cmdBeginRenderPass(cmd, geometryPassBegin);
 	const auto fillMode = wireframe ? PolygonFillMode::Line : PolygonFillMode::Fill;
 	if (sceneVisible) {
@@ -582,11 +591,13 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		// there before it is shaded. With the first phase, so the second's occlusion test has it.
 		const bool drawPatch = turn == Turn::Ground && !secondPhase && !patched;
 		patched = patched || drawPatch;
-		// A material whose shader is drawn in rounds (roundsOf), once a round: the patch's rounds all before the mesh's,
+		// A material whose shader is drawn in rounds (Render::Rounds), once a round: the patch's rounds all before the mesh's,
 		// which is put out of sight under it. Its vertex shaders hand on no words (g_buffer_ground.vs, .tese).
 		const uint32_t rounds = entry.resolved->rounds;
-		for (uint32_t step = 0; drawPatch && patch.square.z > 0.f && step < rounds; ++step) {
-			patchPipelines.push_back(groundPatchPipeline(fillMode, roundShader(GpuScene::fragmentVariant(group.fragmentShader, !wordless), step, rounds)));
+		if (drawPatch && patch.square.z > 0.f) {
+			for (const auto& shader : Rounds::shaders(GpuScene::fragmentVariant(group.fragmentShader, !wordless), Rounds::declaredBy(group.fragmentShader).rounds)) {
+				patchPipelines.push_back(groundPatchPipeline(fillMode, shader));
+			}
 		}
 		// Its fur's shells over it (below); the pre-pass's turn only lays depth.
 		const auto fur = group.furShells > 0 && turn != Turn::Prepass && furDrawn ? furPipeline(fillMode, group.skinned) : PipelineHandle{};
@@ -697,7 +708,7 @@ SFE::Render::PipelineHandle GeometryPass::groundPatchPipeline(const Render::Poly
 		desc.layout = {};
 		desc.fillMode = fillMode;
 		desc.cullMode = CullMode::Back;
-		desc.depthStencilState.depthWrite = !laterRound(fragmentShader);
+		roundState(desc, fragmentShader);
 		// Its triangles cut by their size on the screen and pressed in where they are cut; without the device's
 		// tessellation (or its shaders), the mesh's triangles pressed in at their corners.
 		const auto control = rhi->loadShader(ShaderStage::TessControl, "shaders/g_buffer_ground.tesc");
@@ -738,11 +749,11 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 		resolved.pipelines.push_back(getGBufferPipeline(vertex, kMaskedEarlyFS, fillMode, cullBack, group.tessellated));
 		return resolved;
 	}
-	resolved.rounds = roundsOf(group.fragmentShader);
 	const auto fragment = GpuScene::fragmentVariant(group.fragmentShader, group.worded || !wordless);
-	for (uint32_t step = 0; step < resolved.rounds; ++step) {
-		resolved.pipelines.push_back(getGBufferPipeline(vertex, roundShader(fragment, step, resolved.rounds), fillMode, cullBack, group.tessellated));
+	for (const auto& shader : Rounds::shaders(fragment, Rounds::declaredBy(group.fragmentShader).rounds)) {
+		resolved.pipelines.push_back(getGBufferPipeline(vertex, shader, fillMode, cullBack, group.tessellated));
 	}
+	resolved.rounds = static_cast<uint32_t>(resolved.pipelines.size());
 	return resolved;
 }
 
@@ -802,9 +813,9 @@ SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& 
 		desc.depthStencilState.depthWrite = false;
 		desc.depthStencilState.depthCompareOp = CompareOp::Equal;
 	}
-	// A material's later round (roundsOf) shades over the depth its first round laid, and leaves it so.
-	else if (laterRound(fs)) {
-		desc.depthStencilState.depthWrite = false;
+	// A material drawn in rounds (Render::Rounds).
+	else {
+		roundState(desc, fs);
 	}
 	const auto pipeline = rhi->createGraphicsPipeline(desc);
 	mGBufferPipelines.emplace(key, pipeline);
@@ -876,4 +887,56 @@ void GeometryPass::drawGrid(SystemsModule::RenderData& renderDataHandle, Render:
 	mGridDrawData.near = cameraComp->getProjection().getNear();
 	rhi->cmdPushConstants(cmd, mGridPipeline, mGridDrawData);
 	rhi->cmdDrawIndexed(cmd, 6);
+}
+
+void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
+	if (!mRateFbo) {
+		return;
+	}
+	static bool& coarse = SFE::Params::value("Render", "coarseShading", true, { .help = "Whether the G-buffer's materials that "
+		"may (SFE_COARSE_SHADING) shade a block of pixels at once where the frame before was plain enough there "
+		"(shading_rate.fs): off, every pixel shaded alone." });
+	static float& error = SFE::Params::value("Render", "coarseError", 0.02f, { .help = "How much two pixels side by side "
+		"may differ on the mean over a block (of 0..1 of the picture's brightness, as shown) for one fragment to shade both: "
+		"the higher, the more of the picture shaded coarsely.", .min = 0.f, .max = 0.2f });
+	auto* rhi = Engine::instance()->rhi();
+	const auto picture = renderDataHandle.frame.texture(FrameId::Final);
+	const auto& before = mFrames[(rhi->frameInFlight() + mGpuFrames - 1) % mGpuFrames];
+	// Just made (a resize): what the frame before showed was of another size, and may be gone; a pixel a fragment.
+	const bool judge = coarse && mRatePipeline && !mRateFresh && picture && before.velocityBuffer;
+	mRateFresh = false;
+	RenderPassBeginInfo begin;
+	begin.renderPass = mRatePass;
+	begin.framebuffer = mRateFbo;
+	begin.width = static_cast<int>(mRateBlocks[0]);
+	begin.height = static_cast<int>(mRateBlocks[1]);
+	if (!judge) {
+		// Cleared to 0: a pixel a fragment.
+		rhi->cmdBeginRenderPass(cmd, begin);
+		rhi->cmdEndRenderPass(cmd);
+		return;
+	}
+	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	const struct {
+		float render[4];
+	} params{ { static_cast<float>((std::max)(1, screen.renderW)), static_cast<float>((std::max)(1, screen.renderH)),
+		static_cast<float>(rhi->shadingRateTexel()), error } };
+	const auto uniforms = rhi->allocTransient(params);
+	const auto set = mRateSets[rhi->frameInFlight() % mRateSets.size()];
+	std::vector<WriteDescriptor> writes(3);
+	writes[0].set = set;
+	writes[0].binding = 0;
+	writes[0].images.push_back({ picture, mRateSampler });
+	writes[1].set = set;
+	writes[1].binding = 1;
+	writes[1].images.push_back({ before.velocityBuffer, mSampler });
+	writes[2].set = set;
+	writes[2].binding = 15;
+	writes[2].buffers.push_back({ uniforms.buffer, 0, sizeof(params) });
+	rhi->updateDescriptorSets(writes);
+	rhi->cmdBeginRenderPass(cmd, begin);
+	rhi->cmdBindPipeline(cmd, mRatePipeline);
+	rhi->cmdBindDescriptorSets(cmd, mRatePipeline, 0, &set, 1, &uniforms.offset, 1);
+	Utils::renderQuad(cmd);
+	rhi->cmdEndRenderPass(cmd);
 }

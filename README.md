@@ -120,14 +120,13 @@ is described in its header.
   `SFE_GBUFFER_STYLE` before it includes `sfe_gbuffer_surface.glsl` gives the surface a depth or a look of its own.
 - **Shader variants and rounds**: a shader's path may name a variant of its file, `shaders/x.fs?NAME=VALUE&FLAG`, each
   item a `#define` put in after the file's `#version` (a name alone is 1); each variant is a program of its own, compiled,
-  cached and reloaded by that name. A material's G-buffer shader that has a line `#define SFE_ROUNDS n` is drawn n times
-  where it is drawn (GeometryPass), each with `SFE_ROUND` 0 to n-1, all of the group's draws in one round before the next.
-  The first round draws every pixel and its depth; the later ones are drawn with the depth test and no depth write, so a
-  later round shades only where the depth laid is behind its own surface. The first marks the pixels it leaves to them
-  by putting their depth a hair further (a step or two of the float), and the later ones declare
-  `layout(early_fragment_tests) in;`: a shader that writes its own depth is otherwise tested only after it is shaded. So
-  each round has only the registers its own pixels need, no pixel is left out, and each keeps the first round's depth.
-  (A round that discards does not get the early test: with it the depth is written before the discard.)
+  cached and reloaded by that name. A material's G-buffer shader that has a line `#define SFE_ROUNDS n` is drawn in
+  rounds where it is drawn (GeometryPass, `Render::Rounds`), all of the group's draws in one round before the next: first
+  its depth alone (the variant `SFE_DEPTH_ROUND`: the shader writes its depth there and returns, no colour), each pixel
+  it lays marked in the stencil to be shaded; then each round, `SFE_ROUND` 0 to n-1, drawn where that depth is (the depth
+  test, no depth write) and the pixel is still marked. A round before the last marks what it shades done and leaves a
+  pixel to the next by `discard`, so it does not declare `layout(early_fragment_tests) in;` (the last may). So each round
+  has only the registers its own pixels need, no pixel is left out or shaded twice, and no round writes depth.
   A mesh none of whose vertices hangs from a bone (`RenderMeshData::skinned`) is drawn in groups of its own by its
   vertex shaders' `SFE_RIGID` variant (`GpuScene::vertexVariant`), in which `sfe_skin.glsl`'s `kSfeBoneInfluences` is 0:
   a shader that skins bounds its loops over a vertex's bones by it, so the compiler leaves the skin out whole. Kept, it
@@ -135,6 +134,14 @@ is described in its header.
   for 25, for the rigid meshes, nearly all of a scene (the G-buffer 0.2-0.3 ms the cheaper on a meadow and on a bog, up
   to that in a forest). To weigh a vertex shader's skin, don't cut it out of the skinned meshes too: posed no more, the body seen from
   its own eyes stands over the camera and hides most of the view, which looks like milliseconds saved.
+- **Coarse shading**: a G-buffer shader drawn in rounds that also has a line `#define SFE_COARSE_SHADING` has its rounds
+  shade a block of pixels at once where the frame before was plain enough there, the depth and the tests still each
+  pixel's. GeometryPass draws the rate image before the G-buffer (`updateShadingRate`, `shading_rate.fs`: a texel a block
+  of 16 x 16, judged from the last frame's picture where each pixel was, by the velocity): a block goes two wide or two
+  high where its pixels side by side differ by less than `Render/coarseError` on the mean. `Render/coarseShading` off, or
+  a device without VK_KHR_fragment_shading_rate (`SFE_NO_SHADING_RATE=1` leaves it off), shades every pixel alone. A
+  pipeline asks for it by `GraphicsPipelineDesc::coarseShading`, in a pass with `RenderPassDesc::shadingRate` and a
+  framebuffer with `FramebufferDesc::shadingRate`.
 - **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
   hook or reads it.

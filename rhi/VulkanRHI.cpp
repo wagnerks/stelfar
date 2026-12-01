@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -40,20 +41,28 @@ namespace SFE::Render {
 			std::vector<VkPresentModeKHR> presentModes;
 		};
 
+		// Each message once (by its id: a pipeline's or a draw's repeats it many times over), at most so many of them, the
+		// errors first among them: the performance notes do not take the places of the errors that come after.
 		VKAPI_ATTR VkBool32 VKAPI_CALL debugMessengerCallback(
 			VkDebugUtilsMessageSeverityFlagBitsEXT severity,
-			VkDebugUtilsMessageTypeFlagsEXT,
+			VkDebugUtilsMessageTypeFlagsEXT type,
 			const VkDebugUtilsMessengerCallbackDataEXT* data,
 			void*)
 		{
 			if (!data || !data->pMessage) {
 				return VK_FALSE;
 			}
-			static int logged = 0;
-			if (logged >= 24) {
+			static std::mutex mutex;
+			static std::set<int32_t> seen;
+			static int notes = 0;
+			std::lock_guard lock(mutex);
+			if (!seen.insert(data->messageIdNumber).second || seen.size() > 256) {
 				return VK_FALSE;
 			}
-			++logged;
+			const bool note = severity < VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT || (type & VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT);
+			if (note && ++notes > 24) {
+				return VK_FALSE;
+			}
 			if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
 				RhiLog::fatal("Vulkan validation: %s", data->pMessage);
 			}
@@ -717,6 +726,38 @@ namespace SFE::Render {
 		else {
 			statisticsFile = nullptr;
 		}
+		// Coarse shading (RenderPassDesc::shadingRate, GraphicsPipelineDesc::coarseShading): the pipeline's rate and the pass's
+		// rate image, both or neither; the image's texel 16 pixels a side where the device takes that, else its smallest.
+		// SFE_NO_SHADING_RATE=1 leaves it off: the passes then draw as on a device without it.
+		VkPhysicalDeviceFragmentShadingRateFeaturesKHR rateEnabled{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR };
+		{
+			uint32_t count = 0;
+			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, nullptr);
+			std::vector<VkExtensionProperties> available(count);
+			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, available.data());
+			const bool has = std::any_of(available.begin(), available.end(), [](const VkExtensionProperties& e) {
+				return std::strcmp(e.extensionName, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) == 0;
+			});
+			VkPhysicalDeviceFragmentShadingRateFeaturesKHR rate{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR };
+			VkPhysicalDeviceFragmentShadingRatePropertiesKHR props{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR };
+			if (has) {
+				VkPhysicalDeviceFeatures2 query{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+				query.pNext = &rate;
+				vkGetPhysicalDeviceFeatures2(m_physicalDevice, &query);
+				VkPhysicalDeviceProperties2 queryProps{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+				queryProps.pNext = &props;
+				vkGetPhysicalDeviceProperties2(m_physicalDevice, &queryProps);
+			}
+			const auto& least = props.minFragmentShadingRateAttachmentTexelSize;
+			const auto& most = props.maxFragmentShadingRateAttachmentTexelSize;
+			if (!std::getenv("SFE_NO_SHADING_RATE") && rate.pipelineFragmentShadingRate && rate.attachmentFragmentShadingRate && least.width == least.height
+				&& props.maxFragmentSize.width >= 2 && props.maxFragmentSize.height >= 2) {
+				deviceExtensions.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+				rateEnabled.pipelineFragmentShadingRate = VK_TRUE;
+				rateEnabled.attachmentFragmentShadingRate = VK_TRUE;
+				m_shadingRateTexel = least.width <= 16 && most.width >= 16 && most.height >= 16 ? 16u : least.width;
+			}
+		}
 		VkDeviceCreateInfo createInfo{};
 		createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 		createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
@@ -745,6 +786,10 @@ namespace SFE::Render {
 		if (statisticsFile) {
 			executableInfo.pNext = nullptr;
 			depthClipControl.pNext = &executableInfo;
+		}
+		if (rateEnabled.pipelineFragmentShadingRate) {
+			rateEnabled.pNext = const_cast<void*>(createInfo.pNext);
+			createInfo.pNext = &rateEnabled;
 		}
 
 		if (vkCreateDevice(m_physicalDevice, &createInfo, nullptr, &m_device) != VK_SUCCESS) {

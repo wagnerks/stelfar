@@ -627,6 +627,18 @@ namespace SFE::Render
 		glDepthFunc(gp.depthFuncGL);
 		glDepthMask(gp.depthWriteEnabled ? GL_TRUE : GL_FALSE);
 
+		// stencil
+		if (const auto& stencil = gp.desc.depthStencilState.stencil; stencil.enabled) {
+			auto op = [](const StencilOp o) -> GLenum { return o == StencilOp::Zero ? GL_ZERO : o == StencilOp::Replace ? GL_REPLACE : GL_KEEP; };
+			glEnable(GL_STENCIL_TEST);
+			glStencilFunc(ToGLCompareFunc(stencil.compareOp), stencil.reference, stencil.compareMask);
+			glStencilOp(op(stencil.failOp), op(stencil.depthFailOp), op(stencil.passOp));
+			glStencilMask(stencil.writeMask);
+		}
+		else {
+			glDisable(GL_STENCIL_TEST);
+		}
+
 		// blend
 		if (gp.blendEnabled) {
 			glEnable(GL_BLEND);
@@ -1338,6 +1350,8 @@ namespace SFE::Render
 			glDepthMask(GL_TRUE);
 
 			if (rp.desc.depthAttachment.hasStencil) {
+				// The clear writes the stencil's bits the mask lets through: all of them.
+				glStencilMask(0xFF);
 				glClearBufferfi(GL_DEPTH_STENCIL, 0, depth, static_cast<GLint>(stencil));
 			}
 			else {

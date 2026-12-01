@@ -95,6 +95,19 @@ namespace SFE::Render::RenderPasses {
 		Render::PipelineHandle furPipeline(Render::PolygonFillMode fillMode, bool skinned);
 		void initGrid(Render::DescriptorSetLayoutHandle frameLayout);
 		void drawGrid(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd);
+		// The rate each block of the G-buffer is shaded at by the pipelines that may shade coarsely (a material's
+		// SFE_COARSE_SHADING), from the frame before as it was shown (shading_rate.fs); a pixel a fragment all over while
+		// that is not there to judge by. Nothing where the device has no rate images (RHI::shadingRateTexel).
+		void updateShadingRate(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd);
+		TextureHandle mRateImage{};
+		FramebufferHandle mRateFbo{};
+		RenderPassHandle mRatePass{};
+		PipelineHandle mRatePipeline{};
+		DescriptorSetLayoutHandle mRateLayout{};
+		std::vector<DescriptorSetHandle> mRateSets; // one per frame slot
+		SamplerHandle mRateSampler{};
+		uint32_t mRateBlocks[2]{};
+		bool mRateFresh = false; // made anew (a resize): cleared, nothing judged into it yet
 
 
 		bool mInited = false;

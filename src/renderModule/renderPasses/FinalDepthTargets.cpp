@@ -1,6 +1,7 @@
 #include "FinalDepthTargets.h"
 
 #include "core/Engine.h"
+#include "renderModule/GBuffer.h"
 #include "renderModule/RenderResources.h"
 #include "systemsModule/systems/RenderSystem.h"
 
@@ -23,7 +24,7 @@ namespace SFE::Render::RenderPasses {
 		desc.hasDepthStencil = true;
 		desc.depthAttachment.loadOp = AttachmentLoadOp::Load;
 		desc.depthAttachment.storeOp = AttachmentStoreOp::Store;
-		desc.depthAttachment.format = TextureFormat::DEPTH_COMPONENT32;
+		desc.depthAttachment.format = kGBufferDepthFormat;
 		return Engine::instance()->rhi()->createRenderPass(desc);
 	}
 }

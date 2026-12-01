@@ -57,6 +57,8 @@ namespace SFE::Render
 		VkImage image = VK_NULL_HANDLE;
 		VmaAllocation allocation = VK_NULL_HANDLE;
 		VkImageView view = VK_NULL_HANDLE;
+		// A depth and stencil texture's depth alone, as it is sampled (a sampled view has one aspect); `view` otherwise.
+		VkImageView sampledView = VK_NULL_HANDLE;
 		VkFormat format = VK_FORMAT_UNDEFINED;
 		VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
 		TextureDesc desc{};
@@ -253,6 +255,7 @@ namespace SFE::Render
 		void cmdBeginRegion(CommandListHandle cmd, const char* name) override;
 		void cmdEndRegion(CommandListHandle cmd) override;
 		const char* deviceName() const override { return m_deviceName.c_str(); }
+		uint32_t shadingRateTexel() const override { return m_shadingRateTexel; }
 		void updateTexture(TextureHandle tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, TextureFormat fmt, const void* data, uint32_t mip, uint32_t layer) override;
 		void updateCubeFace(TextureHandle tex, uint32_t face, uint32_t mip, const void* data) override;
 		void updateCubeMip(TextureHandle tex, uint32_t mip, const void* packed6Faces, size_t faceBytes) override;
@@ -410,6 +413,8 @@ namespace SFE::Render
 		bool m_hostQueryReset = false;
 		bool m_pipelineStatistics = false; // the device counts a pipeline's work (pipelineStatisticsQuery)
 		bool m_negativeOneToOneDepth = false;
+		// VK_KHR_fragment_shading_rate's pipeline and attachment rates, a rate image's texel this many pixels a side; 0 without.
+		uint32_t m_shadingRateTexel = 0;
 		uint32_t m_currentFrame = 0;
 
 		VkInstance m_instance = VK_NULL_HANDLE;
