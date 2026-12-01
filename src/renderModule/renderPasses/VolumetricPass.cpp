@@ -18,11 +18,17 @@ namespace {
 	// pixel by depth (volumetric_apply.fs), so the edges of what stands in front of it stay clean.
 	constexpr int kMarchDivisor = 4;
 
-	// Its modules kept in `shaders`.
+	// Its modules kept in `shaders`. `over`: blended over what is there, as the shader's light added and, in alpha, how
+	// much of what is behind gets through.
 	SFE::Render::PipelineHandle makeFs(SFE::Render::RenderHardwareInterface* rhi, SFE::Render::RenderPassHandle renderPass,
 		SFE::Render::DescriptorSetLayoutHandle layout, const char* vsPath, const char* fsPath,
-		std::vector<SFE::Render::Held<SFE::Render::ShaderModuleHandle>>& shaders) {
+		std::vector<SFE::Render::Held<SFE::Render::ShaderModuleHandle>>& shaders, bool over = false) {
 		SFE::Render::GraphicsPipelineDesc pipelineDesc;
+		if (over) {
+			pipelineDesc.blend.enabled = true;
+			pipelineDesc.blend.srcColor = SFE::Render::BlendFactor::One;
+			pipelineDesc.blend.dstColor = SFE::Render::BlendFactor::SrcAlpha;
+		}
 		pipelineDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(SFE::Vertex2D)), SFE::Render::VertexInputRate::PerVertex);
 		pipelineDesc.layout.attributes.emplace_back(0, 0, SFE::Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, position)), false);
 		pipelineDesc.layout.attributes.emplace_back(1, 0, SFE::Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, texCoords)), false);
@@ -41,10 +47,6 @@ namespace {
 void VolumetricPass::init(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
 
-	SFE::Render::SamplerDesc lin;
-	lin.minFilter = SFE::Render::FilterMode::Linear;
-	lin.magFilter = SFE::Render::FilterMode::Linear;
-	mLinear = own(rhi->createSampler(lin));
 	SFE::Render::SamplerDesc nearS;
 	nearS.minFilter = SFE::Render::FilterMode::Nearest;
 	nearS.magFilter = SFE::Render::FilterMode::Nearest;
@@ -56,6 +58,7 @@ void VolumetricPass::init(SystemsModule::RenderData& renderDataHandle) {
 	rpDesc.colorAttachments[0].storeOp = SFE::Render::AttachmentStoreOp::Store;
 	rpDesc.colorAttachments[0].format = SFE::Render::TextureFormat::RGBA16F;
 	mRenderPass = own(rhi->createRenderPass(rpDesc));
+	mOverPass = own(createFinalDepthRenderPass());
 	resize(renderDataHandle);
 
 	SFE::Render::DescriptorSetLayoutDesc marchLayout;
@@ -69,7 +72,6 @@ void VolumetricPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mMarchSet = own(rhi->allocateDescriptorSet(mMarchLayout));
 
 	SFE::Render::DescriptorSetLayoutDesc applyLayout;
-	applyLayout.bindings.emplace_back(0, SFE::Render::DescriptorType::CombinedImageSampler, SFE::Render::ShaderStage::Fragment);
 	applyLayout.bindings.emplace_back(1, SFE::Render::DescriptorType::CombinedImageSampler, SFE::Render::ShaderStage::Fragment);
 	applyLayout.bindings.emplace_back(2, SFE::Render::DescriptorType::CombinedImageSampler, SFE::Render::ShaderStage::Fragment);
 	applyLayout.bindings.emplace_back(5, SFE::Render::DescriptorType::UniformBuffer, SFE::Render::ShaderStage::Fragment);
@@ -78,13 +80,12 @@ void VolumetricPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mApplySet = own(rhi->allocateDescriptorSet(mApplyLayout));
 
 	mMarchPipeline = own(makeFs(rhi, mRenderPass, mMarchLayout, "shaders/deferred_shading.vs", "shaders/volumetric.fs", mShaders));
-	mApplyPipeline = own(makeFs(rhi, mRenderPass, mApplyLayout, "shaders/deferred_shading.vs", "shaders/volumetric_apply.fs", mShaders));
+	mApplyPipeline = own(makeFs(rhi, mOverPass, mApplyLayout, "shaders/deferred_shading.vs", "shaders/volumetric_apply.fs", mShaders, true));
 }
 
 void VolumetricPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	auto& resources = *renderDataHandle.resources;
 	SFE::Render::screenTarget(resources, name() + ".march", mMarchTex, mMarchFbo, mRenderPass, SFE::Render::TextureFormat::RGBA16F, kMarchDivisor);
-	SFE::Render::screenTarget(resources, name() + ".color", mColor, mFbo, mRenderPass);
 }
 
 void VolumetricPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::CommandListHandle cmd) {
@@ -92,10 +93,10 @@ void VolumetricPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Re
 
 	auto* rhi = Engine::instance()->rhi();
 	auto& frame = renderDataHandle.frame;
-	const auto src = frame.texture(SFE::Render::FrameId::Final);
+	const auto over = mTargets.get(renderDataHandle, mOverPass);
 	const auto pos = frame.texture(SFE::Render::FrameId::SceneDepth);
 	const auto shadow = frame.texture(SFE::Render::FrameId::ShadowCsm);
-	if (!src || !pos || !mMarchPipeline || !mApplyPipeline) {
+	if (!over || !pos || !mMarchPipeline || !mApplyPipeline) {
 		return;
 	}
 
@@ -193,13 +194,6 @@ void VolumetricPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Re
 	{
 		std::vector<SFE::Render::WriteDescriptor> applyWrites;
 		{
-			SFE::Render::WriteDescriptor w{};
-			w.set = mApplySet;
-			w.binding = 0;
-			w.images.push_back({ src, mLinear });
-			applyWrites.push_back(std::move(w));
-		}
-		{
 			// Gathered texel by texel, and weighed by the depth of each: nothing blended by the sampler.
 			SFE::Render::WriteDescriptor w{};
 			w.set = mApplySet;
@@ -231,8 +225,8 @@ void VolumetricPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Re
 		rhi->updateDescriptorSets(applyWrites);
 
 		SFE::Render::RenderPassBeginInfo beginInfo;
-		beginInfo.framebuffer = mFbo;
-		beginInfo.renderPass = mRenderPass;
+		beginInfo.framebuffer = over;
+		beginInfo.renderPass = mOverPass;
 		beginInfo.width = screen.renderW;
 		beginInfo.height = screen.renderH;
 		rhi->cmdBeginRenderPass(cmd, beginInfo);
@@ -242,6 +236,4 @@ void VolumetricPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Re
 		SFE::Render::Utils::renderQuad(cmd);
 		rhi->cmdEndRenderPass(cmd);
 	}
-
-	frame.set(SFE::Render::FrameId::Final, { .texture = mColor, .sampler = mLinear, .framebuffer = mFbo });
 }

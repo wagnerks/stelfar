@@ -3,7 +3,6 @@
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
 
-layout(SFE_SET(0, 0)) uniform sampler2D sceneHdr;
 layout(SFE_SET(0, 1)) uniform sampler2D volumeLight;
 layout(SFE_SET(0, 2)) uniform sampler2D sceneDepth;
 
@@ -39,9 +38,11 @@ float blockWeight(int o, float f) {
 // starting its ray at its own sixteenth of a step (sfeBlockNoise), and brought back to each pixel by the block blur round
 // it: only from texels whose rays end about where this pixel's does. By the filter weights alone the haze far behind a
 // trunk lay over its edge in a bright rim, and the trunk's clear air over the haze beside it.
+// The 36 reads are each pixel's own. Shared by its two by two (each pixel nine, the four swapping them by the fine
+// derivatives, as sky_clouds_march.fs shares its march) the picture was the same and the apply five times as long at 4K,
+// 1.28 ms against 0.24, most likely as the weights, by where the pixel lies in its two by two, could no longer be worked
+// out ahead for each read.
 void main() {
-    vec3 scene = texture(sceneHdr, TexCoords).rgb;
-
     // This pixel's ray, as the march takes one: to what the pixel shows, no further than maxDistance, and that far into
     // the sky.
     vec3 surface = sfeScenePosition(sceneDepth, TexCoords, matrices.invProjection, matrices.invView);
@@ -75,5 +76,7 @@ void main() {
         }
     }
     vec2 v = wsum > 1e-4 ? sum / wsum : nearest;
-    FragColor = vec4(scene * v.y + params.lightColor * v.x, 1.0);
+    // Over the picture (VolumetricPass, blended): the light the haze adds and, in alpha, how much of what is behind it
+    // gets through.
+    FragColor = vec4(params.lightColor * v.x, v.y);
 }

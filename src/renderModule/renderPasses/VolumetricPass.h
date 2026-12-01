@@ -1,6 +1,7 @@
 #pragma once
 #include <vector>
 #include "renderModule/Held.h"
+#include "renderModule/renderPasses/FinalDepthTargets.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -27,9 +28,10 @@ namespace SFE::Render::RenderPasses {
 		Params mParams;
 		Held<TextureHandle> mMarchTex;
 		Held<FramebufferHandle> mMarchFbo;
-		Held<TextureHandle> mColor;
-		Held<FramebufferHandle> mFbo;
-		Held<SamplerHandle> mLinear;
+		// The haze is laid over the picture where it is (volumetric_apply.fs, blended): read only at its own pixel, it was
+		// copied whole into a picture of the pass's own for that.
+		Held<RenderPassHandle> mOverPass;
+		FinalDepthTargets mTargets;
 		Held<SamplerHandle> mNearest;
 		Held<PipelineHandle> mMarchPipeline;
 		Held<PipelineHandle> mApplyPipeline;
