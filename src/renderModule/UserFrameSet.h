@@ -42,7 +42,7 @@ namespace SFE::Render {
 		const std::vector<Binding>& declared() const; // in binding order
 
 		// RenderSystem's constructor, before any pass is made: the layout (every declared binding, every stage that
-		// draws: Vertex, TessControl, TessEval, Geometry, Fragment), an empty layout for the indices below kSet, one sampler (linear, clamp) and one fallback
+		// draws -- Vertex, TessControl, TessEval, Geometry, Fragment -- and Compute), an empty layout for the indices below kSet, one sampler (linear, clamp) and one fallback
 		// per (texture kind, fill), one zero buffer per StorageBuffer binding, and per frame slot a set and a block
 		// buffer (Uniform, CpuAccess::Write); every binding of every slot's set written with its fallback (a block binding
 		// with its slot's buffer). Main thread.
@@ -55,6 +55,9 @@ namespace SFE::Render {
 		// leaves free, the user layout at kSet. A desc that already has it there is left as it is; one with another
 		// layout at kSet or more, or a call before create(), is logged and left as it is.
 		void extend(GraphicsPipelineDesc& desc) const;
+		// The same for a compute pipeline: a dispatch that reads what the application publishes (a map it works out once
+		// from the application's own, for the draws after it to read), bound as a draw's is (bind).
+		void extend(ComputePipelineDesc& desc) const;
 		// After the pass has bound its own sets for a draw of a pipeline made from an extended desc (Vulkan keeps a
 		// higher set only while the lower ones are bound with a compatible layout, so after, not before): this frame
 		// slot's set at kSet, a call of its own (firstSet 3, count 1, no dynamic offsets). Nothing before create().
@@ -96,6 +99,9 @@ namespace SFE::Render {
 	private:
 		static constexpr size_t kBindings = kLastBinding - kFirstBinding + 1;
 		static constexpr uint32_t kNone = 0xFFFFFFFFu;
+
+		// extend()'s: a pipeline's set layouts given the user layout at kSet.
+		void extendLayouts(std::vector<DescriptorSetLayoutHandle>& layouts) const;
 
 		// What a binding holds, published or its fallback: a texture with its sampler, or a buffer's range.
 		struct Held {

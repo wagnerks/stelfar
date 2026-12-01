@@ -200,8 +200,9 @@ namespace SFE::EngineTests {
 		set.destroy();
 	}
 
-	// Every declared binding in the layout, in binding order, one descriptor each, given to every graphics stage.
-	TEST(UserFrameSet, LayoutGivesEveryBindingToEveryGraphicsStage) {
+	// Every declared binding in the layout, in binding order, one descriptor each, given to every graphics stage and to
+	// compute.
+	TEST(UserFrameSet, LayoutGivesEveryBindingToEveryStage) {
 		using Kind = UserFrameSet::Kind;
 		UserFrameSet set;
 		ASSERT_TRUE(set.declare(declared(43, Kind::UniformBlock, UserFrameSet::Fill::Zero, 176)));
@@ -219,7 +220,7 @@ namespace SFE::EngineTests {
 			EXPECT_EQ(bindings[i].binding, 40u + i);
 			EXPECT_EQ(bindings[i].type, types[i]) << "binding " << bindings[i].binding;
 			EXPECT_EQ(bindings[i].stageMask, ShaderStage::Vertex | ShaderStage::TessControl | ShaderStage::TessEval
-				| ShaderStage::Geometry | ShaderStage::Fragment) << "binding " << bindings[i].binding;
+				| ShaderStage::Geometry | ShaderStage::Fragment | ShaderStage::Compute) << "binding " << bindings[i].binding;
 			EXPECT_EQ(bindings[i].count, 1u);
 		}
 		// The RHI was asked for that layout and for one of nothing.
@@ -276,6 +277,16 @@ namespace SFE::EngineTests {
 		four.descriptorSetLayouts = { { 800 }, { 801 }, { 802 }, { 803 } };
 		set.extend(four);
 		EXPECT_EQ(idsOf(four), (std::vector<uint32_t>{ 800, 801, 802, 803 }));
+
+		// A compute pipeline's the same.
+		ComputePipelineDesc compute;
+		compute.descriptorSetLayouts = { { 900 } };
+		set.extend(compute);
+		std::vector<uint32_t> computeIds;
+		for (const auto layout : compute.descriptorSetLayouts) {
+			computeIds.push_back(layout.id);
+		}
+		EXPECT_EQ(computeIds, (std::vector<uint32_t>{ 900, pad, pad, user }));
 		set.destroy();
 	}
 
