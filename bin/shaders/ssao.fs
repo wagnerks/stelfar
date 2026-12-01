@@ -24,7 +24,7 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 // hemisphere over the surface those two horizons leave open. The radius is in metres and only projected to the
 // screen, so the same spot is shaded the same however far or at what angle it is seen; what is far off takes up few
 // pixels and is searched in as many steps as what is near. Each texel of a 4x4 block turns its slices and offsets its
-// steps by its own sixteenth (as XeGTAO's spatial noise), the same every frame, and ssao_blur.fs averages exactly one
+// steps by its own sixteenth (as XeGTAO's spatial noise), the same every frame, and block_blur.cs averages exactly one
 // of each back together: 32 directions a block, nothing left that changes from frame to frame to flicker (a pattern
 // turned each frame and left to TAA trembled, its clamp holding the frames apart).
 const int SLICES = 2;

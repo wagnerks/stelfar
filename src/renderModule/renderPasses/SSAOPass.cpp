@@ -22,14 +22,6 @@ void SSAOPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mainRPD.colorAttachments[0].format = TextureFormat::R8;
 	main = own(rhi->createRenderPass(mainRPD));
 
-	RenderPassDesc blurRPD;
-	blurRPD.colorAttachmentCount = 1;
-	blurRPD.colorAttachments[0].loadOp = AttachmentLoadOp::Clear;
-	blurRPD.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
-	blurRPD.colorAttachments[0].clearColor = {1.f, 1.f, 1.f, 1.f};
-	blurRPD.colorAttachments[0].format = TextureFormat::R8;
-	blur = own(rhi->createRenderPass(blurRPD));
-
 	SamplerDesc samplerDesc;
 	samplerDesc.minFilter = FilterMode::Linear;
 	samplerDesc.magFilter = FilterMode::Linear;
@@ -42,19 +34,11 @@ void SSAOPass::init(SystemsModule::RenderData& renderDataHandle) {
 	texLayoutDesc.bindings.emplace_back(3, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Fragment);
 	mainTexSetLayout = own(rhi->createDescriptorSetLayout(texLayoutDesc));
-
-	Render::DescriptorSetLayoutDesc texLayoutBlurDesc;
-	texLayoutBlurDesc.bindings.emplace_back(0, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
-	texLayoutBlurDesc.bindings.emplace_back(1, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
-	texLayoutBlurDesc.bindings.emplace_back(2, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Fragment);
-	texLayoutBlurDesc.bindings.emplace_back(3, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Fragment);
-	texLayoutBlurDesc.bindings.emplace_back(4, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
-	blurTexSetLayout = own(rhi->createDescriptorSetLayout(texLayoutBlurDesc));
 	mSlots.resize((std::max)(1u, rhi->framesInFlight()));
 	for (auto& slot : mSlots) {
 		slot.mainSet = own(rhi->allocateDescriptorSet(mainTexSetLayout));
-		slot.blurSet = own(rhi->allocateDescriptorSet(blurTexSetLayout));
 	}
+	mBlur.init(static_cast<uint32_t>(mSlots.size()));
 
 	GraphicsPipelineDesc mainPipelineDesc;
 	Render::VertexLayoutDesc& layout = mainPipelineDesc.layout;
@@ -69,22 +53,6 @@ void SSAOPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mainPipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/ssao.fs"));
 	mainPipeline = own(rhi->createGraphicsPipeline(mainPipelineDesc));
 
-	GraphicsPipelineDesc blurPipelineDesc;
-	blurPipelineDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), Render::VertexInputRate::PerVertex);
-	blurPipelineDesc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-	blurPipelineDesc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	blurPipelineDesc.topology = PrimitiveTopology::Triangles;
-	blurPipelineDesc.cullMode = CullMode::None;
-	blurPipelineDesc.renderPass = blur;
-	blurPipelineDesc.descriptorSetLayouts = { blurTexSetLayout };
-	blurPipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/ssao.vs"));
-	blurPipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/ssao_blur.fs"));
-	blurPipeline = own(rhi->createGraphicsPipeline(blurPipelineDesc));
-
-	blurParams.sigmaS = mData.sigmaS;
-	blurParams.sigmaL = mData.sigmaL;
-	blurParams.updateFac();
-
 
 	resize(renderDataHandle);
 }
@@ -92,11 +60,14 @@ void SSAOPass::init(SystemsModule::RenderData& renderDataHandle) {
 void SSAOPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	auto& resources = *renderDataHandle.resources;
 	screenTarget(resources, name() + ".color", mData.mSsaoColorBuffer, mData.mSsaoFbo, main, TextureFormat::R8, 2);
-	screenTarget(resources, name() + ".blur", mData.mSsaoColorBufferBlur, mData.mSsaoBlurFbo, blur, TextureFormat::R8, 2);
+	// Written by the blur's compute shader.
+	TargetDesc blurred{ TextureFormat::R8, 2 };
+	blurred.usage = TextureUsage::Sampled | TextureUsage::Storage;
+	mData.mSsaoColorBufferBlur = resources.target(name() + ".blur", blurred);
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	mSsaoW = (std::max)(1, screen.renderW / 2);
 	mSsaoH = (std::max)(1, screen.renderH / 2);
-	// The blur set reads the first target: written again along with the G-buffer's, new as well.
+	// The main set reads the G-buffer: written again along with it, new as well.
 	for (auto& slot : mSlots) {
 		slot.position = {};
 		slot.normal = {};
@@ -125,9 +96,6 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 			{ .set = slot.mainSet, .binding = 0, .images{ { gPos, gPosSamp } } },
 			{ .set = slot.mainSet, .binding = 1, .images{ { gNrm, gNrmSamp } } },
 			{ .set = slot.mainSet, .binding = 2, .images{ { gMat, gMatSamp } } },
-			{ .set = slot.blurSet, .binding = 0, .images{ { mData.mSsaoColorBuffer, mData.sampler } } },
-			{ .set = slot.blurSet, .binding = 1, .images{ { gPos, gPosSamp } } },
-			{ .set = slot.blurSet, .binding = 4, .images{ { gMat, gMatSamp } } },
 		});
 	}
 	// Without TAA there is nothing to average the rotation, so a moving pattern would only
@@ -139,21 +107,15 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	params.thickness = graphics.ssaoThickness;
 	params.frameIndex = renderDataHandle.graphics.taa ? static_cast<float>(renderDataHandle.taaFrame % 8) : 0.f;
 	const auto ssaoParams = rhi->allocTransient(params);
-	const auto ssaoBlurParams = rhi->allocTransient(blurParams);
 	if (ssaoParams.buffer.id != slot.mainParamsBufferId) {
 		slot.mainParamsBufferId = ssaoParams.buffer.id;
 		rhi->updateDescriptorSets({ { .set = slot.mainSet, .binding = 3, .buffers{ { ssaoParams.buffer, 0, sizeof(SSAOParams) } } } });
-	}
-	if (ssaoBlurParams.buffer.id != slot.blurParamsBufferId) {
-		slot.blurParamsBufferId = ssaoBlurParams.buffer.id;
-		rhi->updateDescriptorSets({ { .set = slot.blurSet, .binding = 2, .buffers{ { ssaoBlurParams.buffer, 0, sizeof(SSAOBlurParams) } } } });
 	}
 
 	if (renderDataHandle.cameraMatricesUBO && slot.camera.id != renderDataHandle.cameraMatricesUBO.id) {
 		slot.camera = renderDataHandle.cameraMatricesUBO;
 		rhi->updateDescriptorSets({
 			{ .set = slot.mainSet, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
-			{ .set = slot.blurSet, .binding = 3, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
 		});
 	}
 
@@ -172,12 +134,9 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
-	beginInfo.framebuffer = mData.mSsaoBlurFbo;
-	beginInfo.renderPass = blur;
-	rhi->cmdBeginRenderPass(cmd, beginInfo);
-	rhi->cmdBindPipeline(cmd, blurPipeline);
-	const DescriptorSetHandle blurSet = slot.blurSet;
-	rhi->cmdBindDescriptorSets(cmd, blurPipeline, 0, &blurSet, 1, &ssaoBlurParams.offset, 1);
-	Utils::renderQuad(cmd);
-	rhi->cmdEndRenderPass(cmd);
+	// A texel of the half-size AO stands for the full-size pixel at twice its place (ssao.fs); open sky is unoccluded.
+	const BlockBlur::Inputs inputs{ .source = { mData.mSsaoColorBuffer, mData.sampler }, .depth = { gPos, gPosSamp },
+		.material = { gMat, gMatSamp }, .camera = renderDataHandle.cameraMatricesUBO, .target = mData.mSsaoColorBufferBlur };
+	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = 0.01f, .tolBase = 0.02f, .skyValue = 1.f, .scale = 2 },
+		static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 }

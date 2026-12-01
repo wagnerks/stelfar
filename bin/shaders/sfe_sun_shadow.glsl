@@ -10,6 +10,10 @@
 #ifndef SFE_SUN_SHADOW_TURN
 #define SFE_SUN_SHADOW_TURN vec2(sfeInterleavedGradientNoise(gl_FragCoord.xy, 0u), 0.5)
 #endif
+// And, as SFE_SUN_SHADOW_HANDOVER, a value 0..1 at this pixel by which the ring where one cascade hands over to the next
+// is shared out: where the handover has gone past it, the next cascade alone is looked up here, else this one alone, so
+// a pattern of the two that a blur after puts back together (sun_shadow.fs, a sixteenth of a 4x4 block each). Not said,
+// both are looked up and mixed at every pixel of the ring (water.fs).
 
 struct CascadData{
     // x 1/resolution, y world size of one texel, z depth bias, w samples
@@ -281,7 +285,14 @@ float ShadowCascadedCalculation(vec3 fragPosWorldSpace, vec3 Normal, bool card, 
     bool fade = layer + 1 < cc && blend > 0.0 && shadowUvOk(worldToShadowUv(layer + 1, fragPosWorldSpace));
     // Both cascades looked up and mixed. One of the two picked a pixel by a noise turned each frame, for TAA to average,
     // left the ring flickering between a sharp shadow and a soft one; and it went where the view went, so a standing
-    // player's breath swept it over the ground.
+    // player's breath swept it over the ground. By a pattern that stands still and a blur that takes it out
+    // (SFE_SUN_SHADOW_HANDOVER), one of the two: half the lookups in the ring, though less of their time, the pixels round
+    // a pixel reading the other map still.
+#ifdef SFE_SUN_SHADOW_HANDOVER
+    if (fade) {
+        return sampleCascade(blend > float(SFE_SUN_SHADOW_HANDOVER) ? layer + 1 : layer, fragPosWorldSpace, Normal, card, scatter);
+    }
+#endif
     float shadow = sampleCascade(layer, fragPosWorldSpace, Normal, card, scatter);
     if (layer + 1 >= cc) {
         // Nothing past the last cascade to hand over to. Left alone, the shadow stops wherever its square

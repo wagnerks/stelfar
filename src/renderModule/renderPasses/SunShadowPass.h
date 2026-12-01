@@ -3,12 +3,13 @@
 #include <vector>
 
 #include "rhi/RenderHardwareInterface.h"
+#include "renderModule/BlockBlur.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
 	// The sun's shadow over what is drawn, for the lighting to read (deferred_shading.fs): looked up at every pixel with
 	// the filter's disk turned by the pixel's place in a 4x4 block (sun_shadow.fs), then averaged over exactly one block
-	// (sun_shadow_blur.fs), the same every frame. The water still looks its own up (water.fs).
+	// (BlockBlur, block_blur.cs), the same every frame. The water still looks its own up (water.fs).
 	class SunShadowPass : public RenderPass {
 	public:
 		// The blurred shadow on the frame blackboard: R8 at the size the picture is drawn at, 0 lit, 1 in shadow.
@@ -33,7 +34,7 @@ namespace SFE::Render::RenderPasses {
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 
 	private:
-		// sun_shadow.fs's block, and sun_shadow_blur.fs's (the tolerance alone); std140, padded to whole vec4s.
+		// sun_shadow.fs's block; std140, padded to whole vec4s. The tolerance is the blur's (BlockBlur).
 		struct PassParams {
 			float tolerance = 0.f;
 			float contactLength = 0.f;
@@ -46,7 +47,6 @@ namespace SFE::Render::RenderPasses {
 		// was last written with.
 		struct Slot {
 			DescriptorSetHandle maskSet;
-			DescriptorSetHandle blurSet;
 			TextureHandle depth;
 			TextureHandle normal;
 			TextureHandle material;
@@ -59,11 +59,11 @@ namespace SFE::Render::RenderPasses {
 		std::vector<Slot> mSlots;
 
 		DescriptorSetLayoutHandle mMaskSetLayout;
-		DescriptorSetLayoutHandle mBlurSetLayout;
 		RenderPassHandle mMaskPass;
+		// The blurred target cleared to lit, where there is no sun.
 		RenderPassHandle mBlurPass;
 		PipelineHandle mMaskPipeline;
-		PipelineHandle mBlurPipeline;
+		BlockBlur mBlur;
 
 		TextureHandle mMask;
 		FramebufferHandle mMaskFbo;

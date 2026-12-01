@@ -13,7 +13,7 @@
 using namespace SFE::Render::RenderPasses;
 
 // 8 a pixel is 128 a block, against the 12 the scene's cascades ask for at each pixel alone; the blur's tolerance is
-// the AO's (ssao_blur.fs); no contact shadow; the least radius the cascades' filter had; leaves shadowed or not.
+// the AO's (SSAOPass); no contact shadow; the least radius the cascades' filter had; leaves shadowed or not.
 SunShadowPass::Settings SunShadowPass::settings{ 8.f, 0.01f, 0.f, 0.05f, 1.5f, 0.f };
 
 namespace SFE::Render::RenderPasses {
@@ -91,31 +91,41 @@ void SunShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	maskDesc.bindings.emplace_back(7, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	mMaskSetLayout = rhi->createDescriptorSetLayout(maskDesc);
 
-	// sun_shadow_blur.fs: the shadow, the depth, the material, the camera, its block.
-	DescriptorSetLayoutDesc blurDesc;
-	blurDesc.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
-	blurDesc.bindings.emplace_back(1, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
-	blurDesc.bindings.emplace_back(2, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
-	blurDesc.bindings.emplace_back(3, DescriptorType::UniformBuffer, ShaderStage::Fragment);
-	blurDesc.bindings.emplace_back(4, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
-	mBlurSetLayout = rhi->createDescriptorSetLayout(blurDesc);
-
 	mSlots.resize((std::max)(1u, rhi->framesInFlight()));
 	for (auto& slot : mSlots) {
 		slot.maskSet = rhi->allocateDescriptorSet(mMaskSetLayout);
-		slot.blurSet = rhi->allocateDescriptorSet(mBlurSetLayout);
 	}
+	mBlur.init(static_cast<uint32_t>(mSlots.size()));
 
 	mMaskPipeline = fullScreenPipeline(mMaskPass, mMaskSetLayout, "shaders/sun_shadow.fs");
-	mBlurPipeline = fullScreenPipeline(mBlurPass, mBlurSetLayout, "shaders/sun_shadow_blur.fs");
 
 	resize(renderDataHandle);
 }
 
 void SunShadowPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	Utils::screenTarget(mMask, mMaskFbo, mMaskPass, TextureFormat::R8);
-	Utils::screenTarget(mBlurred, mBlurredFbo, mBlurPass, TextureFormat::R8);
-	// The blur set reads the first target: written again along with the G-buffer's, new as well.
+	// Written by the blur's compute shader; a framebuffer only to be cleared to lit where there is no sun.
+	auto* rhi = Engine::instance()->rhi();
+	if (mBlurredFbo) {
+		rhi->destroyFramebuffer(mBlurredFbo);
+	}
+	if (mBlurred) {
+		rhi->destroyTexture(mBlurred);
+	}
+	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	TextureDesc blurred;
+	blurred.width = static_cast<uint32_t>((std::max)(1, screen.renderW));
+	blurred.height = static_cast<uint32_t>((std::max)(1, screen.renderH));
+	blurred.format = TextureFormat::R8;
+	blurred.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::Storage;
+	mBlurred = rhi->createTexture(blurred);
+	FramebufferDesc fb;
+	fb.width = blurred.width;
+	fb.height = blurred.height;
+	fb.renderPass = mBlurPass;
+	fb.colorAttachments = { { mBlurred } };
+	mBlurredFbo = rhi->createFramebuffer(fb);
+	// The mask's set reads the G-buffer: written again along with it, new as well.
 	for (auto& slot : mSlots) {
 		slot.depth = {};
 	}
@@ -159,14 +169,10 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 		writes.push_back({ .set = slot.maskSet, .binding = 1, .images{ { normal, frame.sampler(FrameId::GBufferNormal) } } });
 		writes.push_back({ .set = slot.maskSet, .binding = 2, .images{ { material, materialSampler } } });
 		writes.push_back({ .set = slot.maskSet, .binding = 4, .images{ { csmDepth, frame.sampler(FrameId::ShadowCsmDepth) } } });
-		writes.push_back({ .set = slot.blurSet, .binding = 0, .images{ { mMask, mSampler } } });
-		writes.push_back({ .set = slot.blurSet, .binding = 1, .images{ { depth, depthSampler } } });
-		writes.push_back({ .set = slot.blurSet, .binding = 2, .images{ { material, materialSampler } } });
 	}
 	if (slot.camera.id != renderDataHandle.cameraMatricesUBO.id) {
 		slot.camera = renderDataHandle.cameraMatricesUBO;
 		writes.push_back({ .set = slot.maskSet, .binding = 3, .buffers{ { slot.camera } } });
-		writes.push_back({ .set = slot.blurSet, .binding = 3, .buffers{ { slot.camera } } });
 	}
 
 	// The lighting's own block (it fills it again for itself), but for the samples.
@@ -191,7 +197,6 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	if (slot.params.id != params.buffer.id) {
 		slot.params = params.buffer;
 		writes.push_back({ .set = slot.maskSet, .binding = 7, .buffers{ { params.buffer, 0, sizeof(PassParams) } } });
-		writes.push_back({ .set = slot.blurSet, .binding = 4, .buffers{ { params.buffer, 0, sizeof(PassParams) } } });
 	}
 	if (!writes.empty()) {
 		rhi->updateDescriptorSets(writes);
@@ -208,9 +213,11 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
-	rhi->cmdBeginRenderPass(cmd, begin);
-	rhi->cmdBindPipeline(cmd, mBlurPipeline);
-	rhi->cmdBindDescriptorSets(cmd, mBlurPipeline, 0, &slot.blurSet, 1, &params.offset, 1);
-	Utils::renderQuad(cmd);
-	rhi->cmdEndRenderPass(cmd);
+	// The mask's sixteen turns of the disk put back together, lit where nothing was drawn.
+	const float tolerance = (std::max)(settings.tolerance, 1e-4f);
+	const BlockBlur::Inputs inputs{ .source = { mMask, mSampler }, .depth = { depth, frame.sampler(FrameId::SceneDepth) },
+		.material = { material, frame.sampler(FrameId::GBufferMaterial) }, .camera = renderDataHandle.cameraMatricesUBO,
+		.target = mBlurred };
+	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = tolerance, .tolBase = 2.f * tolerance, .skyValue = 0.f, .scale = 1 },
+		static_cast<uint32_t>(screen.renderW), static_cast<uint32_t>(screen.renderH));
 }

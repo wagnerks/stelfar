@@ -151,7 +151,9 @@ is described in its header.
   waits for the dispatch: no barrier is the caller's. Between dispatches it is as any texture: sampled, an attachment.
   On Vulkan the level is in the GENERAL layout for the dispatch alone, as every pass leaves its attachments ready to be
   read; a format the device cannot write in is an error, and the texture is made without it. The RHI's own test of it:
-  `ComputeShaderWritesTheLevelItIsGivenAndADrawAfterSamplesIt` (`SFE_BUILD_RHI_TESTS`).
+  `ComputeShaderWritesTheLevelItIsGivenAndADrawAfterSamplesIt` (`SFE_BUILD_RHI_TESTS`). The engine's own: the rate
+  image (`shading_rate.cs`) and the blur after the AO and the sun's shadow (`Render::BlockBlur`, `block_blur.cs`: a
+  tile of texels and the two round it read once into shared memory, each texel's 25 taps taken from there).
 - **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
   hook or reads it.

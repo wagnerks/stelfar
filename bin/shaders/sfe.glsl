@@ -77,7 +77,7 @@ float sfeInterleavedGradientNoise(vec2 p, uint frame) {
 }
 
 // A pattern that stands still and still leaves no grain: each texel of a 4x4 block takes its own sixteenth, in an order
-// that spreads neighbours apart (Bayer), and a blur over exactly one block (sfe_block_blur.glsl) puts the sixteen back
+// that spreads neighbours apart (Bayer), and a blur over exactly one block (block_blur.cs) puts the sixteen back
 // together. x the sixteenth itself, (index + 0.5) / 16; y the golden ratio's sequence over the same, in another order.
 vec2 sfeBlockNoise(vec2 fragCoord) {
     const float BAYER[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);

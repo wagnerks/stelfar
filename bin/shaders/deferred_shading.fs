@@ -206,7 +206,7 @@ float upsampledAO(vec2 uv) {
     bool sky;
     float z = -sfeSceneViewPosition(sceneDepth, uv, matrices.invProjection, sky).z;
     float tolerance = 0.02 * z + 0.02;
-    // Nor a blade's from the ground under it, or the ground's from the blade (ssao_blur.fs).
+    // Nor a blade's from the ground under it, or the ground's from the blade (block_blur.cs).
     bool leaf = sfeIsFoliage(textureLod(gMaterial, uv, 0.0));
     float sum = 0.0;
     float wsum = 0.0;
@@ -456,9 +456,10 @@ void main() {
     // A surface's own relief shades it too, as a cast shadow does: what its height map says where it worked that out (a
     // ground's stones: gVelocity's a over 1, sfeGBufferVelocity's `selfShade`), else what its normals round it say
     // (sfeReliefShade). Not both: off steep stones' normals the walk lands a step past their rims and drew a second shade,
-    // apart from them, beside the height's. Not a leaf's: light goes through it.
+    // apart from them, beside the height's. Not a leaf's: light goes through it. Nor where the cast shadow is whole
+    // already, which it cannot deepen: under trees at 4K the walk there was a third of the lighting's time.
     const float givenShade = texture(gVelocity, TexCoords).a;
-    const float reliefShade = translucency > 0.0 ? 0.0 : givenShade >= 1.0 ? givenShade - 1.0 : sfeReliefShade(FragPos, Lsun);
+    const float reliefShade = translucency > 0.0 || shadow >= 1.0 ? 0.0 : givenShade >= 1.0 ? givenShade - 1.0 : sfeReliefShade(FragPos, Lsun);
     const float shadowFactor = 1.0 - pc.shadowIntensity * max(shadow, reliefShade);
     Lo *= shadowFactor;
     // Painted: a crease or the ground under a tent is darker in the sun too, by a share of the AO. The lamps keep theirs.

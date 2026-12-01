@@ -2,6 +2,7 @@
 
 #include <vector>
 
+#include "renderModule/BlockBlur.h"
 #include "renderModule/Held.h"
 #include "rhi/RenderHardwareInterface.h"
 #include "renderModule/renderPasses/RenderPass.h"
@@ -14,7 +15,6 @@ namespace SFE::Render::RenderPasses {
 
 			TextureHandle mNoiseTexture;
 			Held<FramebufferHandle> mSsaoFbo;
-			Held<FramebufferHandle> mSsaoBlurFbo;
 			Held<TextureHandle> mSsaoColorBuffer;
 			Held<TextureHandle> mSsaoColorBufferBlur;
 
@@ -28,9 +28,6 @@ namespace SFE::Render::RenderPasses {
 			float scale = 0.5f;
 			float sample_rad = 1.2f;
 			float max_distance = 0.01f;
-
-			float sigmaS = 1.0f;
-			float sigmaL = 1.2f;
 		};
 
 		void init(SystemsModule::RenderData& renderDataHandle) override;
@@ -50,29 +47,11 @@ namespace SFE::Render::RenderPasses {
 		};
 
 		SSAOParams params;
-
-		struct SSAOBlurParams
-		{
-			float sigmaS = 1.f;
-			float sigmaL = 1.f;
-			float facS = 1.f;
-			float facL = 1.f;
-
-			void updateFac()
-			{
-				facL = -1.f / (2.f * sigmaL * sigmaL);
-				facS = -1.f / (2.f * sigmaS * sigmaS);
-			}
-		};
-
-		SSAOBlurParams blurParams;
 		// One set per frame slot: the G-buffer it samples alternates with the slot, and writing a set the previous
 		// frame still binds costs a copy of it. Each keeps what it was last written with.
 		struct Slot {
 			Held<Render::DescriptorSetHandle> mainSet;
-			Held<Render::DescriptorSetHandle> blurSet;
 			uint32_t mainParamsBufferId = UINT32_MAX;
-			uint32_t blurParamsBufferId = UINT32_MAX;
 			Render::TextureHandle position;
 			Render::TextureHandle normal;
 			Render::TextureHandle material;
@@ -84,14 +63,12 @@ namespace SFE::Render::RenderPasses {
 		Data mData{};
 
 		Held<PipelineHandle> mainPipeline;
-		Held<PipelineHandle> blurPipeline;
 
 		Held<RenderPassHandle> main;
-		Held<RenderPassHandle> blur;
 
 		Held<Render::DescriptorSetLayoutHandle> mainTexSetLayout;
-
-		Held<Render::DescriptorSetLayoutHandle> blurTexSetLayout;
+		// The AO's 4x4 pattern averaged back together (block_blur.cs).
+		BlockBlur mBlur;
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 
 		int mSsaoW = 0;

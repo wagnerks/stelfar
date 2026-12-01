@@ -26,7 +26,7 @@ layout(SFE_SET(0, 15), std140) uniform PushConstants {
 } params;
 
 // The weight of a texel `o` texels past the lower of the two a pixel lies between, `f` of the way to the upper, along one
-// axis: sfe_block_blur.glsl's kernel (half weight on the outer ring, so each sixteenth of the 4x4 block counts once)
+// axis: block_blur.cs's kernel (half weight on the outer ring, so each sixteenth of the 4x4 block counts once)
 // round each of the two, blended as bilinear filtering blends them. Every sixteenth still counts once wherever the pixel
 // lies, so the block is averaged exactly and the upsampling is smooth.
 float blockWeight(int o, float f) {

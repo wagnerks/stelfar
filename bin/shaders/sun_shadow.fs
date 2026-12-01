@@ -10,7 +10,7 @@ layout(SFE_SET(0, 3), std140) uniform SharedMatrices {
     SFE_SHARED_MATRICES
 } matrices;
 layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
-    float tolerance;        // the blur's (sun_shadow_blur.fs)
+    float tolerance;        // the blur's (block_blur.cs, given it by SunShadowPass)
     float contactLength;    // metres the contact shadow looks toward the sun
     float contactThickness; // metres what it meets is taken to be thick behind what is drawn of it
     float leastTexels;      // the cascades' filter's least radius, texels
@@ -18,13 +18,16 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 } params;
 
 // The sun's shadow (sfe_sun_shadow.glsl) over what is drawn, for the lighting to read (SunShadowPass). Its disk is turned
-// by the pixel's place in a 4x4 block, a sixteenth each, the same every frame, and sun_shadow_blur.fs averages exactly
-// one block back together: sixteen turns to every pixel. A noise that stood still turned it before, and left a fine
-// weave over the ground under the trees that TAA cannot take out; turned each frame, the shadows shimmered.
+// by the pixel's place in a 4x4 block, a sixteenth each, the same every frame, and the blur after it (block_blur.cs)
+// averages exactly one block back together: sixteen turns to every pixel. A noise that stood still turned it before, and
+// left a fine weave over the ground under the trees that TAA cannot take out; turned each frame, the shadows shimmered.
+// So too the ring where one cascade hands over to the next: each pixel of the block looks up one of the two, by its
+// sixteenth, and the blur mixes them.
 #define SFE_SUN_SHADOW_DEPTH SFE_SET(0, 4)
 #define SFE_SUN_SHADOW_BLOCK SFE_SET(0, 5)
 #define SFE_SUN_SHADOW_MATRICES SFE_SET(0, 6)
 #define SFE_SUN_SHADOW_TURN sfeBlockNoise(gl_FragCoord.xy)
+#define SFE_SUN_SHADOW_HANDOVER sfeBlockNoise(gl_FragCoord.xy).x
 #define SFE_SUN_SHADOW_LEAST_TEXELS params.leastTexels
 #define SFE_SUN_SHADOW_FOLIAGE_THROUGH params.foliageThrough
 #include "sfe_sun_shadow.glsl"
@@ -73,8 +76,12 @@ float contactShadow(vec3 worldPos, vec3 normal, float step) {
         bool sky;
         vec3 drawn = sfeSceneViewPosition(sceneDepth, uv, matrices.invProjection, sky);
         float behind = drawn.z - ray.z; // how far the walk is behind what is drawn there
+        if (sky || behind <= pixel || behind >= params.contactThickness) {
+            continue;
+        }
+        // What it passed behind, only once it has: read at every step, the material cost more than the walk.
         vec4 met = textureLod(gMaterial, uv, 0.0);
-        if (sky || behind <= pixel || behind >= params.contactThickness || sfeIsFoliage(met) || sfeIsFur(met)) {
+        if (sfeIsFoliage(met) || sfeIsFur(met)) {
             continue;
         }
         shadow = max(shadow, 1.0 - smoothstep(0.67, 1.0, t));
