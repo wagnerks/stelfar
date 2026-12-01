@@ -1,6 +1,7 @@
 #version 450 core
 #include "sfe.glsl"
 #include "sfe_sky.glsl"
+#include "sfe_lod.glsl"
 
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
@@ -284,7 +285,9 @@ float skyCoverLeft(vec3 normal) {
 // A step no longer on the screen than kSfeReliefStepPixels, and the walk shortened where kSfeReliefMostSteps of them do not
 // reach as far: the slope is read at one pixel and stands for the step's whole stride, so a stone's rim a pixel or two wide
 // read by steps 1.5 cm apart stood up as a wall 1.5 cm high, and every step that met a rim threw a sliver of shade of its
-// own -- a comb behind each stone, its teeth a stride apart.
+// own -- a comb behind each stone, its teeth a stride apart. Pixels of a screen 1080 lines high, whatever the frame's own
+// (sfeLodPixelsPerUnit), as the levels of detail are picked: a surface's relief is its maps' texels, not the frame's
+// pixels, and at 4K the walk took twice the steps for the same shade.
 const int kSfeReliefSteps = 8;           // the fewest
 const int kSfeReliefMostSteps = 32;
 const float kSfeReliefStepPixels = 2.0;
@@ -316,7 +319,7 @@ float sfeReliefShade(vec3 P, vec3 L) {
     float rise = lift / along;
     vec4 a = matrices.PV * vec4(P, 1.0);
     vec4 b = matrices.PV * vec4(P + T * kSfeReliefReach, 1.0);
-    float pixels = length((b.xy / b.w - a.xy / a.w) * 0.5 * size);
+    float pixels = length((b.xy / b.w - a.xy / a.w) * vec2(size.x / size.y, 1.0)) * sfeLodPixelsPerUnit(1.0);
     float shown = smoothstep(kSfeReliefLeastPixels, 2.0 * kSfeReliefLeastPixels, pixels);
     if (shown <= 0.0) {
         return 0.0;
