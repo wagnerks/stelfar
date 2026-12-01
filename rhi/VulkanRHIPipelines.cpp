@@ -164,6 +164,16 @@ void main() {
 			return false;
 		}
 
+		// The slice `layer` picks: an array's layer, a cube's face, a volume's depth (its z: a 3D image has the one layer); a
+		// plain 2D texture has one slice, whatever `layer` says.
+		const auto dimension = source->desc.dimension;
+		const uint32_t slices = dimension == TextureDimension::Tex2D ? 1u
+			: dimension == TextureDimension::Cube ? 6u : (std::max)(1u, static_cast<uint32_t>(source->desc.depth));
+		const uint32_t slice = dimension == TextureDimension::Tex2D ? 0u : layer;
+		if (slice >= slices) {
+			return false;
+		}
+
 		const bool isDepth = (aspectMaskForFormat(toVkFormat(source->desc.format)) & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
 		const int floatChannels = floatFormatChannels(source->desc.format);
 
@@ -188,13 +198,17 @@ void main() {
 				return false;
 			}
 			executeImmediate([&](VkCommandBuffer cmd) {
-				blitTextureToTexture(cmd, *source, *scratch);
+				blitTextureToTexture(cmd, *source, *scratch, slice);
 			});
 			tex = getLive(m_textures, scratchHandle.id);
 			if (!tex) {
 				return false;
 			}
 		}
+		// The scratch holds the slice as a plain 2D image.
+		const bool volume = tex == source && dimension == TextureDimension::Tex3D;
+		const uint32_t copyLayer = tex == source && !volume ? slice : 0u;
+		const int32_t copyZ = volume ? static_cast<int32_t>(slice) : 0;
 
 		const VkDeviceSize texelBytes = floatChannels > 0 ? bytesPerPixel(source->desc.format) : 4u;
 		const VkDeviceSize byteSize = static_cast<VkDeviceSize>(width) * static_cast<VkDeviceSize>(height) * texelBytes;
@@ -224,9 +238,9 @@ void main() {
 			VkBufferImageCopy region{};
 			region.imageSubresource.aspectMask = isDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
 			region.imageSubresource.mipLevel = 0;
-			region.imageSubresource.baseArrayLayer = layer;
+			region.imageSubresource.baseArrayLayer = copyLayer;
 			region.imageSubresource.layerCount = 1;
-			region.imageOffset = { 0, 0, 0 };
+			region.imageOffset = { 0, 0, copyZ };
 			region.imageExtent = { static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1 };
 			vkCmdCopyImageToBuffer(cmd, tex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging, 1, &region);
 			ensureTextureLayout(cmd, *tex, restore != VK_IMAGE_LAYOUT_UNDEFINED ? restore : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -309,19 +323,22 @@ void main() {
 		waitForInFlightFrame();
 	}
 
-	void VulkanRHI::blitTextureToTexture(VkCommandBuffer cmd, VkTextureResource& src, VkTextureResource& dst) {
+	void VulkanRHI::blitTextureToTexture(VkCommandBuffer cmd, VkTextureResource& src, VkTextureResource& dst, const uint32_t srcSlice) {
 		ensureTextureLayout(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 		ensureTextureLayout(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+		// A volume's slice is a depth of its one layer, any other's a layer.
+		const bool volume = src.desc.dimension == TextureDimension::Tex3D;
+		const auto z = static_cast<int32_t>(volume ? srcSlice : 0u);
 		VkImageBlit blit{};
 		blit.srcSubresource.aspectMask = aspectMaskForFormat(src.format);
 		blit.srcSubresource.mipLevel = 0;
-		blit.srcSubresource.baseArrayLayer = 0;
+		blit.srcSubresource.baseArrayLayer = volume ? 0u : srcSlice;
 		blit.srcSubresource.layerCount = 1;
-		blit.srcOffsets[0] = { 0, 0, 0 };
+		blit.srcOffsets[0] = { 0, 0, z };
 		blit.srcOffsets[1] = {
 			static_cast<int32_t>((std::max)(1u, src.desc.width)),
 			static_cast<int32_t>((std::max)(1u, src.desc.height)),
-			1
+			z + 1
 		};
 		blit.dstSubresource.aspectMask = aspectMaskForFormat(dst.format);
 		blit.dstSubresource.mipLevel = 0;
@@ -1294,12 +1311,9 @@ void main() {
 		viewportState.viewportCount = 1;
 		viewportState.scissorCount = 1;
 		VkPipelineViewportDepthClipControlCreateInfoEXT clipControl{};
-		// A pipeline drawing into a reversed depth (the nearer the larger, its tests Greater, GreaterEqual or, after a pre-pass of
-		// one, Equal) has its clip depth 0..1 as it is: remapped from -1..1 what makes it worth reversing would be lost.
-		const CompareOp depthOp = desc.depthStencilState.depthCompareOp;
-		const bool reversedDepth = desc.depthStencilState.depthTest
-			&& (depthOp == CompareOp::Greater || depthOp == CompareOp::GreaterEqual || depthOp == CompareOp::Equal);
-		if (m_negativeOneToOneDepth && !reversedDepth) {
+		// Clip depth 0..1 as it is where its pass says so (RenderPassDepthAttachmentDesc::clipZeroToOne), else OpenGL's -1..1.
+		const bool clipZeroToOne = renderPass->desc.hasDepthStencil && renderPass->desc.depthAttachment.clipZeroToOne;
+		if (m_negativeOneToOneDepth && !clipZeroToOne) {
 			clipControl.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT;
 			clipControl.negativeOneToOne = VK_TRUE;
 			viewportState.pNext = &clipControl;

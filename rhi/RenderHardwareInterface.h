@@ -446,6 +446,11 @@ namespace SFE::Render
 		uint8_t           clearStencil = 0;
 		bool              hasStencil = false;
 		TextureFormat     format = TextureFormat::DEPTH_COMPONENT24;
+		// The depth its pipelines write is their clip z of 0..1 as it is, not OpenGL's -1..1 halved into 0..1: a depth
+		// kept reversed (1 near, 0 far) is worth keeping so for a float's fineness near 0, which the halving would lose.
+		// Every pipeline drawing in the pass alike, whatever its compare op; a pipeline takes it from the pass it is made for
+		// (GraphicsPipelineDesc::renderPass), so it draws in passes that say the same.
+		bool              clipZeroToOne = false;
 	};
 
 	struct RenderPassDesc {
@@ -856,7 +861,8 @@ namespace SFE::Render
 		virtual uint32_t shadingRateTexel() const { return 0; }
 		// Exact readback of one colour texture -- full resolution, no rescale, converted to RGBA8
 		// with rows top-down on every backend, so two backends' dumps compare pixel for pixel.
-		// `layer` picks the slice of an array texture (shadow cascades); ignored for plain 2D.
+		// `layer` picks the slice of an array texture (shadow cascades) or a volume's depth (Tex3D); ignored for plain 2D. A
+		// slice past the last is refused.
 		virtual bool readbackTexture(TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer = 0) { (void)tex; (void)rgba; (void)width; (void)height; (void)layer; return false; }
 		// The texture present() blits to the screen.
 		virtual TextureHandle presentSourceTexture() const { return {}; }

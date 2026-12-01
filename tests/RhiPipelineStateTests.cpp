@@ -45,7 +45,8 @@ namespace SFE::Render::Tests {
 		// Colour and depth in one pass, both cleared on begin. Depth clears to the far value so the
 		// first draw always lands whatever compare op it carries, and re-clears per case, which is
 		// what lets one pass object serve every row of the compare-op table.
-		RenderPassHandle makeColorDepthPass(RenderHardwareInterface& rhi, const Math::Vec4& clear, float clearDepth) {
+		RenderPassHandle makeColorDepthPass(RenderHardwareInterface& rhi, const Math::Vec4& clear, float clearDepth,
+			bool clipZeroToOne = false) {
 			RenderPassDesc desc;
 			desc.colorAttachmentCount = 1;
 			desc.colorAttachments[0].loadOp = AttachmentLoadOp::Clear;
@@ -57,6 +58,7 @@ namespace SFE::Render::Tests {
 			desc.depthAttachment.storeOp = AttachmentStoreOp::Store;
 			desc.depthAttachment.format = TextureFormat::DEPTH_COMPONENT32;
 			desc.depthAttachment.clearDepth = clearDepth;
+			desc.depthAttachment.clipZeroToOne = clipZeroToOne;
 			return rhi.createRenderPass(desc);
 		}
 
@@ -580,6 +582,62 @@ namespace SFE::Render::Tests {
 			EXPECT_EQ(pixelAt(pixels, kX, kY), kKept) << "the only draw in the pass did not land";
 			EXPECT_NEAR(depthAt(rhi(), depth, kX, kY), kClearStored, kTolerance)
 				<< "depthTest = false wrote depth over the cleared attachment";
+		}
+	}
+
+	// Which clip range a pipeline's depth comes from is its pass's to say (RenderPassDepthAttachmentDesc::clipZeroToOne),
+	// never its compare op's. A reversed depth -- 1 near, 0 far, tested Greater -- is kept in a pass that takes clip z of
+	// 0..1 as it is; but a Greater test in an ordinary pass is as much OpenGL's -1..1 as a Less one, and within one pass a
+	// pipeline that reads the clip range otherwise than the one before it is tested against a depth it did not write:
+	// DepthCompareOpKeepsAndRejectsTheSameFragmentsOnBothBackends failed so on Vulkan while its pipelines' clip range
+	// followed their compare ops. So every op, in a pass of each kind, stores the same z as every other op in that pass.
+	TEST_P(RhiBackendTest, AClipZeroToOnePassStoresClipDepthAsItIsWhateverThePipelinesCompareOp) {
+		const auto color = makeTarget(rhi());
+		ASSERT_TRUE(color);
+		const auto depth = makeDepthTarget(rhi());
+		ASSERT_TRUE(depth);
+
+		constexpr float kZ = 0.25f;
+		constexpr int kAsItIs = 16384;     // 0.25 of the range
+		constexpr int kHalved = 40959;     // (0.25 + 1) / 2 = 0.625 of it
+		constexpr int kTolerance = 512;
+		const Math::Vec4 kDraw{ 1.f, 0.f, 0.f, 1.f };
+		const Rgba kKept{ 255, 0, 0, 255 };
+		constexpr int kX = kSize / 2;
+		constexpr int kY = kSize / 2;
+
+		struct OpCase {
+			const char* name;
+			CompareOp op;
+			float clear; // what the op keeps a fragment at kZ against, in either range
+		};
+		static constexpr OpCase kCases[] = {
+			{ "Always",       CompareOp::Always,       0.f },
+			{ "Greater",      CompareOp::Greater,      0.f },
+			{ "GreaterEqual", CompareOp::GreaterEqual, 0.f },
+			{ "Less",         CompareOp::Less,         1.f },
+			{ "LessEqual",    CompareOp::LessEqual,    1.f },
+		};
+
+		for (const bool zeroToOne : { true, false }) {
+			for (const auto& testCase : kCases) {
+				const auto pass = makeColorDepthPass(rhi(), { 0.f, 0.f, 1.f, 1.f }, testCase.clear, zeroToOne);
+				ASSERT_TRUE(pass);
+				PipelineOptions options;
+				options.depthStencil = { true, true, testCase.op };
+				const auto pipeline = makePipeline(rhi(), pass, options);
+				ASSERT_TRUE(pipeline) << testCase.name << ": pipeline creation failed";
+				const auto pixels = drawSteps(rhi(), color, pass, { { pipeline, fullScreen(kDraw, kZ) } }, depth);
+				ASSERT_FALSE(pixels.empty()) << testCase.name << ": readback failed";
+				const char* range = zeroToOne ? "a clip-zero-to-one pass" : "an ordinary pass";
+				EXPECT_EQ(pixelAt(pixels, kX, kY), kKept) << testCase.name << " in " << range << " rejected a fragment it keeps";
+				const int stored = depthAt(rhi(), depth, kX, kY);
+				EXPECT_NEAR(stored, zeroToOne ? kAsItIs : kHalved, kTolerance)
+					<< testCase.name << " in " << range << " stored " << stored << " for clip z " << kZ << ": "
+					<< (zeroToOne ? "the pass takes clip z as it is" : "the pass halves OpenGL's -1..1 into 0..1");
+				rhi().destroyGraphicsPipeline(pipeline);
+				rhi().destroyRenderPass(pass);
+			}
 		}
 	}
 

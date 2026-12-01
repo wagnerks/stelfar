@@ -25,6 +25,7 @@ namespace SFE::Render::RenderPasses {
 		desc.depthAttachment.loadOp = AttachmentLoadOp::Load;
 		desc.depthAttachment.storeOp = AttachmentStoreOp::Store;
 		desc.depthAttachment.format = kGBufferDepthFormat;
+		desc.depthAttachment.clipZeroToOne = true;
 		return Engine::instance()->rhi()->createRenderPass(desc);
 	}
 }

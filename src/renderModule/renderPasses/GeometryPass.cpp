@@ -854,7 +854,8 @@ void GeometryPass::initGrid(const Render::DescriptorSetLayoutHandle frameLayout)
 	pipelineDesc.cullMode = CullMode::None;
 	pipelineDesc.frontFace = FrontFace::CounterClockWise;
 	pipelineDesc.fillMode = PolygonFillMode::Fill;
-	pipelineDesc.depthStencilState = { true, true, CompareOp::LessEqual };
+	// The scene's depth is reversed (GBuffer.h): the nearer the larger.
+	pipelineDesc.depthStencilState = { true, true, CompareOp::GreaterEqual };
 	pipelineDesc.blend = { false };
 	mGridPipeline = rhi->createGraphicsPipeline(pipelineDesc);
 }

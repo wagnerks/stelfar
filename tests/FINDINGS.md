@@ -244,7 +244,8 @@ becomes a contract the passes rely on by accident.
   `createTexture`'s initial data is the only way a volume's contents can ever be set.
 - `readbackTexture`'s `layer` does not reach a 3D texture's depth. `OpenGLRHI.cpp:990` rejects any
   dimension that is not `Tex2D` or `Array` before the layer path at `:1006`, which is gated on
-  `isArray` alone. Slices have to be read by sampling a `sampler3D` instead.
+  `isArray` alone. Slices have to be read by sampling a `sampler3D` instead. (Since fixed: `layer` is a volume's
+  depth on both backends, Vulkan's copy at that z of the image's one layer; see the divergences fixed below.)
 - `AttachmentStoreOp` never reaches the OpenGL backend. `createRenderPass` copies the whole
   `RenderPassDesc` into `GLRenderPass::desc` (`OpenGLRHI.cpp:839-850`) and the field is never read
   again; there is no `glInvalidateFramebuffer` anywhere in the backend, so `Store` and `DontCare` are
@@ -475,6 +476,16 @@ Latent (no current engine caller):
   subexpressions differ; one `precise` moved which quantities matched). `fract(sin(x) * 43758.5453)`
   differed on a quarter of the pixels. The G-buffer coverage dither used it; it now uses `sfeHash12`
   from `sfe.glsl`, integer-only and bit-exact. `sky.fs` still has the sin hash but is not loaded.
+- Vulkan took a pipeline's clip depth range from its compare op (`DepthCompareOpKeepsAndRejectsTheSameFragmentsOnBothBackends`,
+  `DepthWriteOffLeavesTheStoredDepthAloneOnBothBackends`, failing since the reversed scene depth, 7bab0ff): Greater,
+  GreaterEqual and Equal kept clip z 0..1 as it is, every other op halved OpenGL's -1..1, so in one pass a Greater
+  draw was tested against the depth an Always draw had laid in the other range. The pass says it now
+  (`RenderPassDepthAttachmentDesc::clipZeroToOne`, `AClipZeroToOnePassStoresClipDepthAsItIsWhateverThePipelinesCompareOp`),
+  OpenGL by `glClipControl` at the pass's start.
+- `readbackTexture`'s `layer` on a volume (`Texture3DSlicesReadBackByTheDepthIndexTheyWereUploadedAt`, failing since
+  Vulkan made 3D images, a42460f): Vulkan copied from array layer `layer` of a 3D image, which has one
+  (VUID-vkCmdCopyImageToBuffer-srcImage-07983), and OpenGL refused volumes. Both now read the slice at that depth and
+  refuse one past the last; the test reads every slice so instead of sampling a `sampler3D`.
 
 Ruled out by tests (identical on both backends): generated mips (power-of-two), edge rasterisation and
 shared-edge ownership, bilinear sampling at sub-texel positions, depth array layer render + readback.

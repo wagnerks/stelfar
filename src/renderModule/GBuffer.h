@@ -4,7 +4,7 @@
 
 namespace SFE::Render {
 	// The G-buffer's depth: 32 bits of float, reversed (0 far, SFE_SCENE_CLIP), with a stencil. Whatever takes it as its
-	// depth attachment declares it so (FinalDepthTargets).
+	// depth attachment declares it so (FinalDepthTargets), clip depth 0..1 as it is (clipZeroToOne).
 	constexpr TextureFormat kGBufferDepthFormat = TextureFormat::DEPTH32F_STENCIL8;
 
 	// The G-buffer's targets as GeometryPass makes them, in order: material (RGBA8), normal, albedo, velocity and
@@ -22,6 +22,7 @@ namespace SFE::Render {
 		desc.colorAttachments[4] = { op, AttachmentStoreOp::Store, { 0.f, 0.f, 0.f, 0.f }, TextureFormat::RGBA16F };
 		desc.hasDepthStencil = true;
 		desc.depthAttachment = { op, AttachmentStoreOp::Store, 0.f, 0, true, kGBufferDepthFormat };
+		desc.depthAttachment.clipZeroToOne = true;
 		desc.shadingRate = true;
 		return desc;
 	}

@@ -330,7 +330,8 @@ namespace SFE::Render
 		void transitionTextures(VkCommandBuffer cmd, const std::vector<VkTextureResource*>& textures, VkImageLayout newLayout);
 		void generateMipmaps(VkCommandBuffer cmd, VkTextureResource& texture);
 		void copyBufferToImage(VkCommandBuffer cmd, VkBuffer buffer, VkImage image, uint32_t width, uint32_t height, uint32_t layer = 0, uint32_t mip = 0);
-		void blitTextureToTexture(VkCommandBuffer cmd, VkTextureResource& src, VkTextureResource& dst);
+		// Level 0 of `src`'s slice (readbackTexture's `layer`) onto `dst`'s first.
+		void blitTextureToTexture(VkCommandBuffer cmd, VkTextureResource& src, VkTextureResource& dst, uint32_t srcSlice);
 		void blitToSwapchain(VkCommandBuffer cmd, VkTextureResource& src);
 		void ensureBackbufferHandle();
 		// Records `fn` into a one-off command buffer and waits for it on the graphics queue. The shared upload pool and

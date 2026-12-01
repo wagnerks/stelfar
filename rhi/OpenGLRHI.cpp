@@ -1087,9 +1087,18 @@ namespace SFE::Render
 		if (!tex) {
 			return false;
 		}
-		const bool isArray = tex->desc.dimension == TextureDimension::Array;
+		// `layer` an array's layer or a volume's depth, both attached a layer at a time; a plain 2D texture has the one.
+		const bool isArray = tex->desc.dimension == TextureDimension::Array || tex->desc.dimension == TextureDimension::Tex3D;
 		if (!isArray && tex->desc.dimension != TextureDimension::Tex2D) {
 			return false; // cube reads would need a face convention; no pass outputs one
+		}
+		if (isArray) {
+			// As many as createTexture made.
+			const uint32_t depth = static_cast<uint32_t>(tex->desc.depth);
+			const uint32_t slices = tex->desc.dimension == TextureDimension::Array && depth <= 1 ? tex->desc.arrayLayers : depth;
+			if (layer >= (std::max)(1u, slices)) {
+				return false;
+			}
 		}
 		width = static_cast<int>(tex->desc.width);
 		height = static_cast<int>(tex->desc.height);
@@ -1316,6 +1325,9 @@ namespace SFE::Render
 
 		glViewport(x, y, w, h);
 		glDepthRange(0.f, 1.f);
+		// Clip depth 0..1 as it is where the pass says so (RenderPassDepthAttachmentDesc::clipZeroToOne), as Vulkan's pipelines.
+		const bool clipZeroToOne = rp.desc.hasDepthStencil && rp.desc.depthAttachment.clipZeroToOne;
+		glClipControl(GL_LOWER_LEFT, clipZeroToOne ? GL_ZERO_TO_ONE : GL_NEGATIVE_ONE_TO_ONE);
 		m_currentPassHeight = h;
 		glDisable(GL_SCISSOR_TEST);
 		// The clears obey the colour mask, which a depth-only pipeline (GraphicsPipelineDesc::colorWrite) leaves off.

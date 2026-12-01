@@ -979,9 +979,8 @@ namespace SFE::Render::Tests {
 
 	namespace {
 
-		// 2x2 slices, so a slice is four texels of one colour and a sample anywhere inside it returns
-		// that colour whole. Four of them, because the failure this test exists to catch is an ordering
-		// one and two slices cannot tell a swap from a reversal.
+		// 2x2 slices, so a slice is four texels of one colour. Four of them, because the failure this test exists to
+		// catch is an ordering one and two slices cannot tell a swap from a reversal.
 		constexpr uint32_t kVolumeSize = 2;
 		constexpr uint32_t kVolumeDepth = 4;
 
@@ -993,49 +992,22 @@ namespace SFE::Render::Tests {
 			{   0,   0, 255, 255 },
 			{ 255, 255,   0, 255 },
 		};
-
-		// Texel centres along W for a depth of four: exact binary fractions, each at the centre of its
-		// own slice and half a slice away from either neighbour. So the answer is one slice and never a
-		// blend of two, whatever the filter does between slices.
-		constexpr float kSliceW[kVolumeDepth] = { 0.125f, 0.375f, 0.625f, 0.875f };
-
-		PipelineHandle makeVolumePipeline(RenderHardwareInterface& rhi, RenderPassHandle pass,
-			DescriptorSetLayoutHandle layout) {
-			GraphicsPipelineDesc desc;
-			desc.renderPass = pass;
-			desc.topology = PrimitiveTopology::Triangles;
-			desc.cullMode = CullMode::None;
-			desc.frontFace = FrontFace::CounterClockWise;
-			desc.fillMode = PolygonFillMode::Fill;
-			desc.depthStencilState = { false, false, CompareOp::Always };
-			desc.blend = { false };
-			desc.descriptorSetLayouts = { layout };
-			desc.pushConstantSize = sizeof(CubeProbePush);
-			desc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
-			desc.shaders.vertex = rhi.loadShader(ShaderStage::Vertex, "shaders/rhi_test_fullscreen.vs");
-			desc.shaders.fragment = rhi.loadShader(ShaderStage::Fragment, "shaders/rhi_test_texture_3d.fs");
-			return rhi.createGraphicsPipeline(desc);
-		}
 	}
 
-	// TextureDimension::Tex3D: that a volume can be created with initial data, and that a sample at a
-	// given depth returns the slice uploaded at that depth index. Slice *order* is the whole point —
-	// a backend that agreed about everything except which depth index is which slice would look
-	// correct in any single-slice check and render a volume inside out — which is why the four slices
-	// carry four colours rather than one gradient.
+	// TextureDimension::Tex3D: that a volume can be created with initial data, and that the slice read back at a
+	// depth index is the one uploaded at that index. Slice *order* is the whole point -- a backend that agreed about
+	// everything except which depth index is which slice would look correct in any single-slice check and render a
+	// volume inside out -- which is why the four slices carry four colours rather than one gradient.
 	//
-	// The slices are read through a sampler3D, not through readbackTexture, and that is not a
-	// preference: readbackTexture's `layer` does not reach a 3D texture's depth on either backend. It
-	// is a 2D path that attaches the texture to a read framebuffer, and OpenGL rejects any dimension
-	// that is not Tex2D or Array outright (OpenGLRHI.cpp:990) — glFramebufferTextureLayer is reached
-	// only for an Array. The EXPECT_FALSE below pins that refusal, so the route this test takes is a
-	// measured fact rather than a remark.
+	// Read by readbackTexture, whose `layer` is a volume's depth as it is an array's layer: on Vulkan the slice's z of
+	// the image's one layer (a 3D image has no other, VUID-vkCmdCopyImageToBuffer-srcImage-07983), on OpenGL the
+	// slice attached by glFramebufferTextureLayer. It took a sampler3D drawn over a target while `layer` reached no
+	// volume.
 	//
 	// The upload is createTexture's initial data and nothing else. updateTexture cannot write a
-	// volume: OpenGL sends it through glTexSubImage2D against whatever target the dimension maps to
-	// (OpenGLRHI.cpp:2296-2303), which is not a call GL_TEXTURE_3D accepts, and Vulkan's region is a
-	// fixed one-layer, depth-one extent (VulkanRHIResources.cpp:772-773). There is no z or depth
-	// parameter in the signature to carry one either.
+	// volume: OpenGL sends it through glTexSubImage2D against whatever target the dimension maps to,
+	// which is not a call GL_TEXTURE_3D accepts, and Vulkan's region is a fixed one-layer, depth-one
+	// extent. There is no z or depth parameter in the signature to carry one either.
 	TEST_P(RhiBackendTest, Texture3DSlicesReadBackByTheDepthIndexTheyWereUploadedAt) {
 		std::vector<uint8_t> source;
 		source.reserve(static_cast<size_t>(kVolumeSize) * kVolumeSize * kVolumeDepth * 4u);
@@ -1057,87 +1029,32 @@ namespace SFE::Render::Tests {
 			GTEST_SKIP() << "this backend has no 3D textures";
 		}
 
-		// Pinned, not assumed: this is why the probe below exists. `layer` is an array-layer index on
-		// both backends and there is no argument in the signature that names a depth.
-		std::vector<uint8_t> pixels;
-		int w = 0;
-		int h = 0;
-		EXPECT_FALSE(rhi().readbackTexture(volume, pixels, w, h, 1))
-			<< "readbackTexture answered for a Tex3D: if its `layer` now reaches a volume's depth, the "
-			   "shader probe this test uses instead is no longer the only route to a slice and the "
-			   "cheaper one should replace it";
-
-		SamplerDesc samplerDesc;
-		// Nearest, not Linear: the texture has one mip level, so nothing here needs the chain that
-		// only LinearMipmapLinear opens, and a filter that cannot blend keeps every expectation an
-		// exact byte even if a probe point were to drift off a texel centre.
-		samplerDesc.minFilter = FilterMode::Nearest;
-		samplerDesc.magFilter = FilterMode::Nearest;
-		samplerDesc.addressU = AddressMode::ClampToEdge;
-		samplerDesc.addressV = AddressMode::ClampToEdge;
-		samplerDesc.addressW = AddressMode::ClampToEdge;
-		const auto sampler = rhi().createSampler(samplerDesc);
-		ASSERT_TRUE(sampler);
-
-		const auto target = makeLodTarget(rhi());
-		ASSERT_TRUE(target);
-		// White is in no slice's colour, so "the draw never happened" cannot be mistaken for a slice.
-		const auto pass = makeLodPass(rhi(), { 1.f, 1.f, 1.f, 1.f });
-		ASSERT_TRUE(pass);
-
-		DescriptorSetLayoutDesc layoutDesc;
-		layoutDesc.bindings.push_back({ 0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment });
-		const auto layout = rhi().createDescriptorSetLayout(layoutDesc);
-		ASSERT_TRUE(layout);
-
-		const auto pipeline = makeVolumePipeline(rhi(), pass, layout);
-		ASSERT_TRUE(pipeline) << "pipeline creation failed";
-
-		const auto set = rhi().allocateDescriptorSet(layout);
-		ASSERT_TRUE(set);
-		WriteDescriptor image{};
-		image.set = set;
-		image.binding = 0;
-		image.images.push_back({ volume, sampler });
-		rhi().updateDescriptorSets({ image });
-
-		const auto probe = [&](uint32_t slice) -> Rgba {
-			// drawCubeProbe rather than a copy of it: it pushes four floats and draws a full-screen
-			// triangle through the pipeline it is handed, which is exactly what this probe needs, and
-			// the four floats here are the sample point instead of a direction and a lod.
-			const CubeProbePush push{ 0.5f, 0.5f, kSliceW[slice], 0.f };
-			const auto probePixels = drawCubeProbe(rhi(), target, pass, pipeline, set, push);
-			EXPECT_FALSE(probePixels.empty()) << "readback failed";
-			const Rgba first = pixelAt(probePixels, 0, 0);
-			// Every fragment samples the same point, so the target must be one colour throughout. That
-			// also makes the readback's row flip irrelevant here, which is why the probe is a single
-			// colour rather than a picture.
-			for (int y = 0; y < kSize; ++y) {
-				for (int x = 0; x < kSize; ++x) {
-					EXPECT_EQ(pixelAt(probePixels, x, y), first)
-						<< "pixel (" << x << ", " << y << ") differs from the rest although every "
-						   "fragment sampled the same point: the draw did not cover the target";
-				}
-			}
-			return first;
-		};
-
 		for (uint32_t slice = 0; slice < kVolumeDepth; ++slice) {
-			EXPECT_EQ(probe(slice), kSliceColors[slice])
-				<< "depth index " << slice << " did not return the colour uploaded at that index: the "
-				   "upload is one buffer of " << kVolumeDepth << " slices back to back, first slice "
-				   "first, so another slice's colour here means this backend orders a volume's depth "
-				   "differently from the other one — the returned colour names the slice this depth "
-				   "actually reached";
+			std::vector<uint8_t> pixels;
+			int w = 0;
+			int h = 0;
+			ASSERT_TRUE(rhi().readbackTexture(volume, pixels, w, h, slice)) << "depth index " << slice << " was not read back";
+			ASSERT_EQ(w, static_cast<int>(kVolumeSize));
+			ASSERT_EQ(h, static_cast<int>(kVolumeSize));
+			ASSERT_EQ(pixels.size(), static_cast<size_t>(kVolumeSize) * kVolumeSize * 4u);
+			for (uint32_t texel = 0; texel < kVolumeSize * kVolumeSize; ++texel) {
+				const Rgba got{ pixels[texel * 4u], pixels[texel * 4u + 1u], pixels[texel * 4u + 2u], pixels[texel * 4u + 3u] };
+				EXPECT_EQ(got, kSliceColors[slice])
+					<< "texel " << texel << " of depth index " << slice << " is not the colour uploaded at that index: the "
+					   "upload is one buffer of " << kVolumeDepth << " slices back to back, first slice first, so another "
+					   "slice's colour here means this backend orders a volume's depth differently from the other one -- the "
+					   "colour names the slice this depth actually reached";
+			}
 		}
 
-		rhi().freeDescriptorSet(set);
-		rhi().destroyGraphicsPipeline(pipeline);
-		rhi().destroyDescriptorSetLayout(layout);
-		rhi().destroySampler(sampler);
+		// Past the last slice there is nothing to read, and no slice is answered in its place.
+		std::vector<uint8_t> past;
+		int w = 0;
+		int h = 0;
+		EXPECT_FALSE(rhi().readbackTexture(volume, past, w, h, kVolumeDepth))
+			<< "readbackTexture answered for depth index " << kVolumeDepth << " of a volume " << kVolumeDepth << " deep";
+
 		rhi().destroyTexture(volume);
-		rhi().destroyRenderPass(pass);
-		rhi().destroyTexture(target);
 	}
 
 	// A linear sample whose footprint straddles a cube edge. Design value is the seamless answer:
