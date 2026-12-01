@@ -13,6 +13,7 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
     SFE_SHARED_MATRICES
 } matrices;
 
+#include "sfe_lod.glsl"
 #include "sfe_ground_patch.glsl"
 // The application's offset: included here and in g_buffer_ground.vs alone.
 #include "sfe_user_ground.glsl"
@@ -49,7 +50,7 @@ void main() {
         // The metres a piece spans here (g_buffer_ground.tesc's patchDeepest.y pixels at this distance), at the least the
         // square's spacing.
         float distance = length(ground - matrices.invView[3].xyz);
-        float piece = matrices.patchDeepest.y * distance / max(matrices.projection[1][1] * 0.5 * matrices.screen.y, 1.0);
+        float piece = matrices.patchDeepest.y * distance / max(sfeLodPixelsPerUnit(matrices.projection[1][1]), 1.0);
         offset = sfeUserGroundOffset(ground.xz, max(matrices.patchSquare.w, piece)) * take;
     }
     precise vec4 worldPos = vec4(ground + vec3(0.0, offset, 0.0), 1.0);

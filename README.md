@@ -186,7 +186,8 @@ is described in its header.
   (`g_buffer_ground.tesc`) only where something presses the ground about them, into as many pieces as it takes for the
   pressed shape to stray from them by no more than Params `Ground` `patchStrayPixels` on the screen (0.5): its bend read
   along each edge, as finely as `g_buffer_ground.tese` reads it there. Never into pieces under `patchEdgePixels` (8)
-  nor finer than the square's spacing; elsewhere drawn as they are. A piece costs the terrain's shader blocks of four
+  nor finer than the square's spacing; elsewhere drawn as they are. Pixels of a screen 1080 lines high whatever the
+  frame's own (`sfeLodPixelsPerUnit`, the levels of detail's rule), as a relief's `edgePixels` are. A piece costs the terrain's shader blocks of four
   pixels along each of its edges: cut to a 5 cm grid all over, the square took twice as long as the mesh over the same
   pixels; on ground nothing has touched it now costs what the mesh does (a meadow's G-buffer 4.5 -> 3.5 ms), and on a
   dirt road rutted all over, cut where its ruts bend rather than wherever pressed, 2.5 -> 1.8 ms (the mesh 1.2).
@@ -202,7 +203,8 @@ is described in its header.
   own metres, so any mesh's coordinates do), its own shadow towards the sun at `shade` into the velocity target's
   self-shade lane, and with `depthOffset` the depth written where the ray met the heights (`g_buffer_relief.fs`,
   `g_buffer_relief_solid.fs`). With `displace` the mesh itself is cut by tessellation to triangles of `edgePixels` on
-  screen and moved by the heights (`g_buffer_relief.tesc`, `.tese`, between `g_buffer.vs` and the surface; its own group,
+  a screen 1080 lines high, whatever the frame's own (`sfeReliefPieceMetres`: a 4K frame cut to its own pixels took four
+  times the pieces for the same look; a bog's hummocks 2.3 ms at 4K), and moved by the heights (`g_buffer_relief.tesc`, `.tese`, between `g_buffer.vs` and the surface; its own group,
   `DrawGroup::tessellated`), so its outline is the relief's; past `far` metres the parallax carries it alone. It casts
   the shadow of its relief: the sun's cascades cut and move it alike, by the camera's view (`cascadeShadowMap_relief.*`,
   the caster group's `reliefTexture`); the point lights draw it as it is. Only under the default vertex shader, not the

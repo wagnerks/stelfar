@@ -54,7 +54,7 @@ void main() {
     float carried = sfeReliefDisplaced(distance, m.relief2.w);
     float normalLength = length(normal);
     if (m.relief.x > 0.0 && carried > 0.0 && normalLength > 1e-6) {
-        float piece = sfeReliefPieceMetres(m.relief2.z, distance, matrices.projection[1][1], matrices.screen.y);
+        float piece = sfeReliefPieceMetres(m.relief2.z, distance, matrices.projection[1][1]);
         float lod = sfeReliefMeshLod(tcWorld[0], tcWorld[1], tcWorld[2], tcTexCoords[0], tcTexCoords[1], tcTexCoords[2], b,
             vec2(textureSize(reliefHeights, 0)) * m.uvScale, piece);
         int component = sfeChannelIndex(m.channels, kSfeHeightChannel) | ((uint(m.relief2.y + 0.5) & 8u) != 0u ? 4 : 0);

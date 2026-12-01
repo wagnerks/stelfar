@@ -4,6 +4,8 @@
 // (sfeUserGroundPressed), into as many pieces as it takes for the shape the application gives it to stray from them by
 // no more than patchDeepest.z pixels on the screen (RenderSystem's "Ground"/"patchStrayPixels"), and never into pieces
 // under patchDeepest.y pixels ("Ground"/"patchEdgePixels") nor finer than the square's spacing (TerrainPatch::square.w);
+// pixels of a screen 1080 lines high whatever the frame's own (sfeLodPixelsPerUnit, the levels of detail's rule), so a
+// 4K frame is cut as 1080p's is, not into four times the pieces for the same look;
 // its edges on the square's own edge not at all, where they meet the mesh. Elsewhere it is drawn as it is: a piece costs
 // the terrain's shader blocks of four pixels along each of its edges, whatever their share of them, and cut to a grid of
 // 5 cm all over (as the ground drawn dense was) it took twice as long as the mesh over the same pixels; cut by size
@@ -19,6 +21,7 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
     SFE_SHARED_MATRICES
 } matrices;
 
+#include "sfe_lod.glsl"
 #include "sfe_ground_patch.glsl"
 // Where the application raises or lowers the ground (sfeUserGroundPressed): included here and in g_buffer_ground.vs and
 // .tese alone.
@@ -59,13 +62,15 @@ float sfeGroundEdgeLevel(vec3 a, vec3 b, vec2 ga, vec2 gb) {
     if (min(ca.w, cb.w) < 0.05) {
         return most;
     }
-    float pixels = length((ca.xy / ca.w - cb.xy / cb.w) * 0.5 * matrices.screen.xy);
+    // Pixels of a screen 1080 lines high, as wide for its lines as the frame.
+    float pixels = length((ca.xy / ca.w - cb.xy / cb.w) * vec2(matrices.screen.x / max(matrices.screen.y, 1.0), 1.0))
+        * sfeLodPixelsPerUnit(1.0);
     return clamp(pixels / max(matrices.patchDeepest.y, 1.0), 1.0, most);
 }
 
-// The metres a pixel of the screen spans at `distance` from the eye.
+// The metres a pixel of a screen 1080 lines high spans at `distance` from the eye.
 float sfeGroundPixelMetres(float distance) {
-    return distance / max(matrices.projection[1][1] * 0.5 * matrices.screen.y, 1.0);
+    return distance / max(sfeLodPixelsPerUnit(matrices.projection[1][1]), 1.0);
 }
 
 // How many pieces the edge from a to b (on the mesh, at grid places ga and gb) needs for the application's offset along
