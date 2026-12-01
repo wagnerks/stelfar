@@ -12,9 +12,11 @@ namespace SFE::Render::RenderPasses {
 	// only the pixels no surface covered take it. Its clouds first, marched through their layer (sfe_clouds.glsl) into
 	// a target of their own a few times smaller than the picture (Params "Clouds" / "scale down"), the sky reading them
 	// from there (sky_clouds.fs, atmosphere.fs): the reads close enough together along a ray for a cloud's edge to come
-	// out smooth cost too much for every pixel of the picture. One texel of each two by two of it marched a frame, in
-	// turn, by the two by two's four pixels together, and the other three carried over from the frame before as the
-	// camera turned; those with nothing to carry over filled from the marched ones round them (sky_clouds_fill.fs).
+	// out smooth cost too much for every pixel of the picture. One texel of each block of it ("Clouds" / "march block"
+	// texels each way) marched a frame, in turn, all of a frame's marches side by side in a target of their own, a two by
+	// two's four pixels sharing each (sky_clouds_march.fs), and the other texels carried over from the frame before, from
+	// where the clouds seen there were then as the camera turned and moved; those with nothing to carry over filled from
+	// the marched ones round them (sky_clouds.fs).
 	class SkyPass : public RenderPass {
 	public:
 		void init(SystemsModule::RenderData& renderDataHandle) override;
@@ -29,22 +31,26 @@ namespace SFE::Render::RenderPasses {
 		std::vector<Held<DescriptorSetHandle>> mSets; // one per frame slot
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 
-		// The clouds' targets, this frame's and last frame's in turn (mNow the one last filled), the one they are drawn
-		// into before the fill, how many times smaller than the picture they were made and their size, even each way; and
-		// what draws and fills them.
+		// The clouds' targets, this frame's and last frame's in turn (mNow the one last filled), the frame's marches (a two
+		// by two a block), how many times smaller than the picture they were made, how many texels a block is each way,
+		// their size, even each way; and what marches them and lays them out.
 		Held<RenderPassHandle> mCloudPass;
+		Held<PipelineHandle> mMarchPipeline;
 		Held<PipelineHandle> mCloudPipeline;
-		Held<PipelineHandle> mFillPipeline;
+		Held<DescriptorSetLayoutHandle> mMarchLayout;
 		Held<DescriptorSetLayoutHandle> mCloudLayout;
+		std::vector<Held<DescriptorSetHandle>> mMarchSets; // one per frame slot
 		std::vector<Held<DescriptorSetHandle>> mCloudSets; // one per frame slot
-		std::vector<Held<DescriptorSetHandle>> mFillSets; // one per frame slot
 		std::array<Held<TextureHandle>, 2> mClouds;
 		std::array<Held<FramebufferHandle>, 2> mCloudFbos;
-		Held<TextureHandle> mDrawn;
-		Held<FramebufferHandle> mDrawnFbo;
+		Held<TextureHandle> mMarched;
+		Held<FramebufferHandle> mMarchedFbo;
 		int mCloudsDivisor = 0;
+		int mMarchBlock = 0;
 		uint32_t mCloudsWidth = 0;
 		uint32_t mCloudsHeight = 0;
+		uint32_t mMarchedWidth = 0;
+		uint32_t mMarchedHeight = 0;
 		// Which target was drawn last, the frames counted for whose texel is marched, whether the last one drawn holds
 		// clouds to carry over, and the camera's turn (Atmosphere::SkyParams::invViewProj's inverse) and eye then.
 		uint32_t mNow = 0;

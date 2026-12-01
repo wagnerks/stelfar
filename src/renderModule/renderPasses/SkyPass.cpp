@@ -1,6 +1,7 @@
 #include "SkyPass.h"
 
 #include <algorithm>
+#include <initializer_list>
 
 #include "assetsModule/modelModule/Vertex.h"
 #include "core/Engine.h"
@@ -14,17 +15,41 @@
 using namespace SFE::Render::RenderPasses;
 
 namespace {
-	// SkyBlock as sky_clouds.fs reads it: the sky's own, then what carrying the clouds over takes. std140.
+	// SkyBlock as sky_clouds.fs and sky_clouds_march.fs read it (sfe_sky_clouds.glsl): the sky's own, then what marching
+	// a block's texel and carrying the others over takes. std140.
 	struct CloudBlock {
 		SFE::Render::Atmosphere::SkyParams sky;
 		SFE::Math::Mat4 turnBefore;
 		int32_t carry[4]{};
 		int32_t target[4]{};
+		float moved[4]{};
 	};
-	static_assert(sizeof(CloudBlock) == sizeof(SFE::Render::Atmosphere::SkyParams) + 96);
+	static_assert(sizeof(CloudBlock) == sizeof(SFE::Render::Atmosphere::SkyParams) + 112);
 
-	// The texel of each two by two of the clouds' target marched, frame after frame: each next one across from the last.
-	constexpr int32_t kMarchOrder[4][2] = { { 0, 0 }, { 1, 1 }, { 1, 0 }, { 0, 1 } };
+	// How many texels each way a block of the clouds' target is, one of them marched a frame.
+	int& marchBlock() {
+		static int& block = SFE::Params::value("Clouds", "march block", 4, {
+			.help = "How many texels each way a block of the clouds' target is, one of them marched a frame in turn and the others carried "
+				"over: 2 a quarter of them a frame, 4 a sixteenth (each texel up to 15 frames old, the clouds' edges lagging a touch as "
+				"the eye moves fast), 1 every one.",
+			.min = 1.f, .max = 4.f });
+		return block;
+	}
+
+	// The texel of a block of the clouds' target marched `frame`: frame after frame each next one as far as can be from
+	// those just marched (an ordered dither's order), every one in turn, for a block 1 to 4 texels a side.
+	std::array<int32_t, 2> marchedTexel(const int block, const uint32_t frame) {
+		static constexpr int32_t kTwo[4][2] = { { 0, 0 }, { 1, 1 }, { 1, 0 }, { 0, 1 } };
+		static constexpr int32_t kThree[9][2] = { { 0, 0 }, { 1, 2 }, { 2, 1 }, { 2, 0 }, { 0, 2 }, { 1, 1 }, { 0, 1 }, { 1, 0 }, { 2, 2 } };
+		static constexpr int32_t kFour[16][2] = { { 0, 0 }, { 2, 2 }, { 2, 0 }, { 0, 2 }, { 1, 1 }, { 3, 3 }, { 3, 1 }, { 1, 3 },
+			{ 1, 0 }, { 3, 2 }, { 3, 0 }, { 1, 2 }, { 0, 1 }, { 2, 3 }, { 2, 1 }, { 0, 3 } };
+		switch (block) {
+		case 2: return { kTwo[frame % 4][0], kTwo[frame % 4][1] };
+		case 3: return { kThree[frame % 9][0], kThree[frame % 9][1] };
+		case 4: return { kFour[frame % 16][0], kFour[frame % 16][1] };
+		default: return { 0, 0 };
+		}
+	}
 	// Metres the eye may go in a frame with the clouds still carried over: past that (a teleport) nothing is carried.
 	constexpr float kCloudsJump = 20.f;
 
@@ -87,58 +112,67 @@ void SkyPass::init(SystemsModule::RenderData& renderDataHandle) {
 	cloudPass.colorAttachments[0].format = TextureFormat::RGBA16F;
 	mCloudPass = own(rhi->createRenderPass(cloudPass));
 
-	DescriptorSetLayoutDesc cloudLayout;
-	cloudLayout.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
-	for (const uint32_t binding : { 20u, 23u, 24u, 25u, 27u, 28u }) {
-		cloudLayout.bindings.emplace_back(binding, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
-	}
-	mCloudLayout = own(rhi->createDescriptorSetLayout(cloudLayout));
-	mCloudSets.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& set : mCloudSets) {
-		set = own(rhi->allocateDescriptorSet(mCloudLayout));
-	}
-	mFillSets.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& set : mFillSets) {
-		set = own(rhi->allocateDescriptorSet(mCloudLayout));
-	}
-	auto cloudDesc = screenPipeline(mCloudPass, mCloudLayout);
-	cloudDesc.depthStencilState.depthTest = false;
-	cloudDesc.depthStencilState.depthWrite = false;
-	cloudDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/atmosphere.vs"));
-	cloudDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/sky_clouds.fs"));
-	mCloudPipeline = own(rhi->createGraphicsPipeline(cloudDesc));
-	cloudDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/sky_clouds_fill.fs"));
-	mFillPipeline = own(rhi->createGraphicsPipeline(cloudDesc));
+	// The march: the sky's table, the clouds' noises and the scene's depth. Laying it out: the scene's depth, last frame's
+	// clouds and this frame's march.
+	const auto layout = [&](std::initializer_list<uint32_t> images, Held<DescriptorSetLayoutHandle>& held, std::vector<Held<DescriptorSetHandle>>& sets) {
+		DescriptorSetLayoutDesc desc;
+		desc.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
+		for (const uint32_t binding : images) {
+			desc.bindings.emplace_back(binding, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+		}
+		held = own(rhi->createDescriptorSetLayout(desc));
+		sets.resize((std::max)(1u, rhi->framesInFlight()));
+		for (auto& set : sets) {
+			set = own(rhi->allocateDescriptorSet(held));
+		}
+	};
+	layout({ 20u, 23u, 24u, 25u, 27u }, mMarchLayout, mMarchSets);
+	layout({ 27u, 28u, 29u }, mCloudLayout, mCloudSets);
+	const auto cloudPipeline = [&](DescriptorSetLayoutHandle setLayout, const char* fragment) {
+		auto desc = screenPipeline(mCloudPass, setLayout);
+		desc.depthStencilState.depthTest = false;
+		desc.depthStencilState.depthWrite = false;
+		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/atmosphere.vs"));
+		desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, fragment));
+		return own(rhi->createGraphicsPipeline(desc));
+	};
+	mMarchPipeline = cloudPipeline(mMarchLayout, "shaders/sky_clouds_march.fs");
+	mCloudPipeline = cloudPipeline(mCloudLayout, "shaders/sky_clouds.fs");
 
 	resize(renderDataHandle);
 }
 
 void SkyPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	mCloudsDivisor = std::clamp(cloudsDivisor(), 1, 8);
+	mMarchBlock = std::clamp(marchBlock(), 1, 4);
 	auto* rhi = Engine::instance()->rhi();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	// Even each way, so that the target is two by twos (sky_clouds.fs: the four pixels of a two by two share a march).
 	mCloudsWidth = static_cast<uint32_t>(((std::max)(1, screen.renderW / mCloudsDivisor) + 1) & ~1);
 	mCloudsHeight = static_cast<uint32_t>(((std::max)(1, screen.renderH / mCloudsDivisor) + 1) & ~1);
-	const auto target = [&](Held<TextureHandle>& texture, Held<FramebufferHandle>& framebuffer) {
+	// A two by two a block, its four pixels sharing the march (sky_clouds_march.fs); the blocks at the far edges partly
+	// past the target.
+	const uint32_t block = static_cast<uint32_t>(mMarchBlock);
+	mMarchedWidth = 2 * ((mCloudsWidth + block - 1) / block);
+	mMarchedHeight = 2 * ((mCloudsHeight + block - 1) / block);
+	const auto target = [&](Held<TextureHandle>& texture, Held<FramebufferHandle>& framebuffer, uint32_t width, uint32_t height) {
 		framebuffer.reset();
 		TextureDesc desc;
-		desc.width = mCloudsWidth;
-		desc.height = mCloudsHeight;
+		desc.width = width;
+		desc.height = height;
 		desc.format = TextureFormat::RGBA16F;
 		desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
 		texture = own(rhi->createTexture(desc));
 		FramebufferDesc fb;
-		fb.width = mCloudsWidth;
-		fb.height = mCloudsHeight;
+		fb.width = width;
+		fb.height = height;
 		fb.renderPass = mCloudPass;
 		fb.colorAttachments = { { texture.get() } };
 		framebuffer = own(rhi->createFramebuffer(fb));
 	};
 	for (size_t i = 0; i < mClouds.size(); ++i) {
-		target(mClouds[i], mCloudFbos[i]);
+		target(mClouds[i], mCloudFbos[i], mCloudsWidth, mCloudsHeight);
 	}
-	target(mDrawn, mDrawnFbo);
+	target(mMarched, mMarchedFbo, mMarchedWidth, mMarchedHeight);
 	// What the targets held is not this size's: nothing carried over.
 	mCarried = false;
 }
@@ -153,7 +187,7 @@ void SkyPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 	if (!fbo) {
 		return;
 	}
-	if (std::clamp(cloudsDivisor(), 1, 8) != mCloudsDivisor) {
+	if (std::clamp(cloudsDivisor(), 1, 8) != mCloudsDivisor || std::clamp(marchBlock(), 1, 4) != mMarchBlock) {
 		resize(renderDataHandle);
 	}
 
@@ -169,43 +203,50 @@ void SkyPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 	const auto shape = Atmosphere::cloudShape();
 	const auto detail = Atmosphere::cloudDetail();
 	const auto weather = Atmosphere::cloudWeather();
-	const bool marched = mCloudPipeline && mFillPipeline && mClouds[0] && mClouds[1] && mCloudFbos[0] && mCloudFbos[1] && mDrawnFbo
-		&& sceneDepth && shape.texture && detail.texture && weather.texture;
+	const bool marched = mMarchPipeline && mCloudPipeline && mClouds[0] && mClouds[1] && mCloudFbos[0] && mCloudFbos[1] && mMarched
+		&& mMarchedFbo && sceneDepth && shape.texture && detail.texture && weather.texture;
 	if (marched) {
-		// Drawn carrying over from last frame's target, and filled into the other one.
+		// Marched, then laid out on this frame's target carrying over from last frame's.
 		const uint32_t now = mNow ^ 1u;
 		const Math::Mat4 turn = Math::inverse(params.invViewProj);
 		const Math::Vec3 eye = renderDataHandle.mCameraPos;
 		const bool carried = mCarried && Math::distance(eye, mEyeBefore) < kCloudsJump;
-		const auto& marchedTexel = kMarchOrder[mFrame++ & 3u];
-		const CloudBlock cloudBlock{ params, mTurnBefore, { carried ? 1 : 0, 0, marchedTexel[0], marchedTexel[1] },
-			{ static_cast<int32_t>(mCloudsWidth), static_cast<int32_t>(mCloudsHeight), 0, 0 } };
+		const auto texel = marchedTexel(mMarchBlock, mFrame++);
+		const Math::Vec3 moved = carried ? eye - mEyeBefore : Math::Vec3{ 0.f };
+		const CloudBlock cloudBlock{ params, mTurnBefore, { carried ? 1 : 0, 0, texel[0], texel[1] },
+			{ static_cast<int32_t>(mCloudsWidth), static_cast<int32_t>(mCloudsHeight), mMarchBlock, 0 }, { moved.x, moved.y, moved.z, 0.f } };
 		const auto cloudData = rhi->allocTransient(cloudBlock);
 		const size_t slot = rhi->frameInFlight();
-		// The same bindings for both, but for the target read: last frame's to carry over from, then the one drawn.
-		const auto draw = [&](DescriptorSetHandle set, PipelineHandle pipeline, FramebufferHandle framebuffer, TextureHandle read) {
-			rhi->updateDescriptorSets({
-				{ .set = set, .binding = 15, .buffers{ { cloudData.buffer, 0, sizeof(CloudBlock) } } },
-				{ .set = set, .binding = 20, .images{ { skyLut.texture, skyLut.sampler } } },
-				{ .set = set, .binding = 23, .images{ { shape.texture, shape.sampler } } },
-				{ .set = set, .binding = 24, .images{ { detail.texture, detail.sampler } } },
-				{ .set = set, .binding = 25, .images{ { weather.texture, weather.sampler } } },
-				{ .set = set, .binding = 27, .images{ { sceneDepth, mNearest } } },
-				{ .set = set, .binding = 28, .images{ { read, mLinear } } },
-			});
+		const auto draw = [&](DescriptorSetHandle set, PipelineHandle pipeline, FramebufferHandle framebuffer, uint32_t width, uint32_t height) {
 			RenderPassBeginInfo cloudBegin;
 			cloudBegin.renderPass = mCloudPass;
 			cloudBegin.framebuffer = framebuffer;
-			cloudBegin.width = mCloudsWidth;
-			cloudBegin.height = mCloudsHeight;
+			cloudBegin.width = width;
+			cloudBegin.height = height;
 			rhi->cmdBeginRenderPass(cmd, cloudBegin);
 			rhi->cmdBindPipeline(cmd, pipeline);
 			rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &set, 1, &cloudData.offset, 1);
 			Utils::renderQuad(cmd);
 			rhi->cmdEndRenderPass(cmd);
 		};
-		draw(mCloudSets[slot % mCloudSets.size()], mCloudPipeline, mDrawnFbo, mClouds[mNow]);
-		draw(mFillSets[slot % mFillSets.size()], mFillPipeline, mCloudFbos[now], mDrawn);
+		const DescriptorSetHandle marchSet = mMarchSets[slot % mMarchSets.size()];
+		rhi->updateDescriptorSets({
+			{ .set = marchSet, .binding = 15, .buffers{ { cloudData.buffer, 0, sizeof(CloudBlock) } } },
+			{ .set = marchSet, .binding = 20, .images{ { skyLut.texture, skyLut.sampler } } },
+			{ .set = marchSet, .binding = 23, .images{ { shape.texture, shape.sampler } } },
+			{ .set = marchSet, .binding = 24, .images{ { detail.texture, detail.sampler } } },
+			{ .set = marchSet, .binding = 25, .images{ { weather.texture, weather.sampler } } },
+			{ .set = marchSet, .binding = 27, .images{ { sceneDepth, mNearest } } },
+		});
+		draw(marchSet, mMarchPipeline, mMarchedFbo, mMarchedWidth, mMarchedHeight);
+		const DescriptorSetHandle cloudSet = mCloudSets[slot % mCloudSets.size()];
+		rhi->updateDescriptorSets({
+			{ .set = cloudSet, .binding = 15, .buffers{ { cloudData.buffer, 0, sizeof(CloudBlock) } } },
+			{ .set = cloudSet, .binding = 27, .images{ { sceneDepth, mNearest } } },
+			{ .set = cloudSet, .binding = 28, .images{ { mClouds[mNow], mLinear } } },
+			{ .set = cloudSet, .binding = 29, .images{ { mMarched, mNearest } } },
+		});
+		draw(cloudSet, mCloudPipeline, mCloudFbos[now], mCloudsWidth, mCloudsHeight);
 		mNow = now;
 		mTurnBefore = turn;
 		mEyeBefore = eye;
