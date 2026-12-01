@@ -891,9 +891,10 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 	static bool& coarse = SFE::Params::value("Render", "coarseShading", true, { .help = "Whether the G-buffer's materials that "
 		"may (SFE_COARSE_SHADING) shade a block of pixels at once where the frame before was plain enough there "
 		"(shading_rate.cs): off, every pixel shaded alone." });
-	static float& error = SFE::Params::value("Render", "coarseError", 0.02f, { .help = "How much two pixels side by side "
+	static float& error = SFE::Params::value("Render", "coarseError", 0.05f, { .help = "How much two pixels side by side "
 		"may differ on the mean over a block (of 0..1 of the picture's brightness, as shown) for one fragment to shade both: "
-		"the higher, the more of the picture shaded coarsely.", .min = 0.f, .max = 0.2f });
+		"the higher, the more of the picture shaded coarsely. The picture's shadows and what is drawn over the G-buffer "
+		"count as well, though a coarse G-buffer blurs neither.", .min = 0.f, .max = 0.2f });
 	auto* rhi = Engine::instance()->rhi();
 	const auto picture = renderDataHandle.frame.texture(FrameId::Final);
 	const auto& before = mFrames[(rhi->frameInFlight() + mGpuFrames - 1) % mGpuFrames];
