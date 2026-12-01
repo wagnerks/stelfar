@@ -62,6 +62,11 @@ namespace SFE::Render::RenderPasses {
 		// carries the camera to draw from; the visible list and the materials are written into it here.
 		void drawGBuffer(CommandListHandle cmd, const GpuScene::View& view, DescriptorSetHandle frameSet, BufferHandle materials,
 			PolygonFillMode fillMode = PolygonFillMode::Fill, bool secondPhase = false);
+		// The ground drawn in rounds (Render::Rounds) as drawGBuffer left it this frame: its depth round laid there, each of
+		// its shading rounds drawn here over that depth into the G-buffer, so it is shaded only where nothing drawn into it
+		// since hides it -- what the passes between Geometry and GroundShade draw (an application's grass, litter). Nothing
+		// where drawGBuffer shaded it itself: "Geometry"/"groundLast" off, wireframe, no GroundShade in the list.
+		void shadeGround(SystemsModule::RenderData& renderDataHandle, CommandListHandle cmd);
 	private:
 		// The fill mode is part of the key: wireframe is a second pipeline, not a state change. The
 		// RHI has no dynamic polygon mode -- Vulkan bakes it into the PSO and cannot override it. So is whether back faces
@@ -136,6 +141,19 @@ namespace SFE::Render::RenderPasses {
 		PipelineHandle mFurPipelines[4]{}; // by fill mode, fill and line, without the skin and with it (GpuScene::vertexVariant)
 		bool mFurTried[4]{};
 
+		// The ground's shading rounds left to shadeGround this frame: each group by its place in the scene's list, with its
+		// textures' set and its phase; the ground patch's pipelines, a round each, and its square, where it went with one.
+		struct GroundLater {
+			uint32_t group = 0;
+			DescriptorSetHandle textures{};
+			bool patch = false;
+			bool secondPhase = false;
+		};
+		std::vector<GroundLater> mGroundLater;
+		std::vector<PipelineHandle> mGroundLaterPatch;
+		Math::Vec4 mGroundLaterSquare{};
+		bool mShadeGroundLater = false; // this frame's: drawGBuffer lays the ground's depth alone
+
 		PipelineHandle mGridPipeline;
 		BufferHandle mGridVBO;
 		BufferHandle mGridEBO;
@@ -145,5 +163,14 @@ namespace SFE::Render::RenderPasses {
 			float near = 0.f;
 		};
 		GridDrawData mGridDrawData;
+	};
+
+	// The ground GeometryPass drew in rounds, shaded after what is drawn into the G-buffer over it (GeometryPass::
+	// shadeGround): an entry of its own after Geometry, so the passes an application puts between the two (grass, litter
+	// on the ground) hide the ground before it is shaded, not after. Its shader, a blend of many layers, is the costliest
+	// a pixel, and under a meadow's grass most of the ground near the eye was shaded to be covered.
+	class GroundShadePass : public RenderPass {
+	public:
+		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 	};
 }

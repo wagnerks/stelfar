@@ -127,6 +127,11 @@ is described in its header.
   test, no depth write) and the pixel is still marked. A round before the last marks what it shades done and leaves a
   pixel to the next by `discard`, so it does not declare `layout(early_fragment_tests) in;` (the last may). So each round
   has only the registers its own pixels need, no pixel is left out or shaded twice, and no round writes depth.
+  The ground's rounds after its depth are drawn by the pass `GroundShade`, right after `Geometry` in the engine's list
+  (`GroundShadePass`, `GeometryPass::shadeGround`; Params `Geometry` `groundLast`): what an application puts between the
+  two and draws into the G-buffer (grass, litter on the ground) lays its depth over the ground's first, and the ground,
+  the costliest shader a pixel, is shaded only where they leave it in sight (at 4K a meadow's GPU frame 12.55 -> 12.15
+  ms, a valley's 12.36 -> 12.22, a bog's 12.13 -> 11.93).
   A mesh none of whose vertices hangs from a bone (`RenderMeshData::skinned`) is drawn in groups of its own by its
   vertex shaders' `SFE_RIGID` variant (`GpuScene::vertexVariant`), in which `sfe_skin.glsl`'s `kSfeBoneInfluences` is 0:
   a shader that skins bounds its loops over a vertex's bones by it, so the compiler leaves the skin out whole. Kept, it

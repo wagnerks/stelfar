@@ -84,6 +84,9 @@ namespace SFE::Render {
 		list.append(PassEntry::feature<SkyCoverPass>("SkyCover", skyCovered, { SkyCoverPass::kMap, SkyCoverPass::kEye }));
 		list.append(PassEntry::of<PointLightPass>("PointLight"));
 		list.append(PassEntry::of<GeometryPass>("Geometry"));
+		// The ground Geometry drew in rounds, shaded where what is drawn into the G-buffer after Geometry (an
+		// application's passes put right after it: grass, litter) leaves it in sight; before the particles, which read it.
+		list.append(PassEntry::of<GroundShadePass>("GroundShade"));
 		list.append(PassEntry::feature<ParticlePass>("Particles", particlesLetGo, { FrameId::ParticleBuffer }));
 		list.append(PassEntry::feature<ParticleLiquidPass>("ParticleLiquid", dropsLetGo, liquid, { FrameId::ParticleBuffer }));
 		list.append(PassEntry::of<SceneDepthPass>("SceneDepth"));

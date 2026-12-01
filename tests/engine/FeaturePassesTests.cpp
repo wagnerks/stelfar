@@ -154,7 +154,7 @@ namespace SFE::EngineTests {
 		EXPECT_FALSE(graphics.dof);
 		EXPECT_EQ(renderSystem.passOn("Particles"), Render::Particles::emitted() > 0);
 		EXPECT_EQ(renderSystem.passOn("ParticleLiquid"), Render::Particles::emitted(Render::Particles::Look::Drop) > 0);
-		for (const char* name : { "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "SceneDepth", "SunShadow",
+		for (const char* name : { "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "GroundShade", "SceneDepth", "SunShadow",
 			"Lighting", "Final", "GUI", "Debug", "ImGui" }) {
 			EXPECT_TRUE(renderSystem.passOn(name)) << name << " does not exist";
 		}
