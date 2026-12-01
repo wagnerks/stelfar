@@ -8,6 +8,7 @@
 #include "core/Params.h"
 #include "debugModule/Benchmark.h"
 #include "renderModule/Atmosphere.h"
+#include "renderModule/LodRule.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -53,10 +54,12 @@ namespace {
 	// Metres the eye may go in a frame with the clouds still carried over: past that (a teleport) nothing is carried.
 	constexpr float kCloudsJump = 20.f;
 
-	// How many times smaller than the picture the clouds' target is, each way.
+	// How many times smaller than the picture the clouds' target is, each way, on a screen no more than 1080 lines high (as
+	// the levels of detail are picked, LodRule): a frame taller is given the clouds of such a screen, their texels a share of
+	// the sky, not of its pixels. At 4K they were marched for four times the texels, to the same look.
 	int& cloudsDivisor() {
 		static int& divisor = SFE::Params::value("Clouds", "scale down", 2, {
-			.help = "How many times smaller than the picture, each way, the clouds are marched: 1 every pixel (four times dearer than 2), "
+			.help = "How many times smaller than the picture, each way, the clouds are marched, the picture taken no more than 1080 lines high: 1 every pixel (four times dearer than 2), "
 				"higher for a slower card, their edges softer.",
 			.min = 1.f, .max = 4.f });
 		return divisor;
@@ -147,8 +150,10 @@ void SkyPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	mMarchBlock = std::clamp(marchBlock(), 1, 4);
 	auto* rhi = Engine::instance()->rhi();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	mCloudsWidth = static_cast<uint32_t>(((std::max)(1, screen.renderW / mCloudsDivisor) + 1) & ~1);
-	mCloudsHeight = static_cast<uint32_t>(((std::max)(1, screen.renderH / mCloudsDivisor) + 1) & ~1);
+	const float lines = 2.f * Render::LodRule::sfeLodPixelsPerUnit(1.f);
+	const float shrink = static_cast<float>(mCloudsDivisor) * (std::max)(1.f, static_cast<float>(screen.renderH) / lines);
+	mCloudsWidth = static_cast<uint32_t>(((std::max)(1, static_cast<int>(static_cast<float>(screen.renderW) / shrink)) + 1) & ~1);
+	mCloudsHeight = static_cast<uint32_t>(((std::max)(1, static_cast<int>(static_cast<float>(screen.renderH) / shrink)) + 1) & ~1);
 	// A two by two a block, its four pixels sharing the march (sky_clouds_march.fs); the blocks at the far edges partly
 	// past the target.
 	const uint32_t block = static_cast<uint32_t>(mMarchBlock);
