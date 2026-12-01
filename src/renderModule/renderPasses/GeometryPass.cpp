@@ -603,7 +603,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		// which is put out of sight under it. Its vertex shaders hand on no words (g_buffer_ground.vs, .tese).
 		const uint32_t rounds = entry.resolved->rounds;
 		if (drawPatch && patch.square.z > 0.f) {
-			for (const auto& shader : Rounds::shaders(GpuScene::fragmentVariant(group.fragmentShader, !wordless), Rounds::declaredBy(group.fragmentShader).rounds)) {
+			for (const auto& shader : Rounds::shaders(GpuScene::fragmentVariant(group.fragmentShader, !wordless, false), Rounds::declaredBy(group.fragmentShader).rounds)) {
 				patchPipelines.push_back(groundPatchPipeline(fillMode, shader));
 			}
 		}
@@ -820,7 +820,8 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 	auto& resolved = mResolved[index];
 	const bool cullBack = group.oneSided || group.drawClass == ComponentsModule::DrawClass::Ground;
 	const uint32_t switches = (fillMode == PolygonFillMode::Line ? 1u : 0u) | (wordless ? 2u : 0u) | (laid ? 4u : 0u)
-		| (group.skinned ? 8u : 0u) | (group.worded ? 16u : 0u) | (cullBack ? 32u : 0u) | (group.tessellated ? 64u : 0u);
+		| (group.skinned ? 8u : 0u) | (group.worded ? 16u : 0u) | (cullBack ? 32u : 0u) | (group.tessellated ? 64u : 0u)
+		| (group.nearFade ? 128u : 0u);
 	const uint32_t reloads = SFE::ShaderModule::shaderReloads();
 	if (resolved.switches == switches && resolved.reloads == reloads && resolved.vertexShader == group.vertexShader
 		&& resolved.fragmentShader == group.fragmentShader) {
@@ -838,7 +839,7 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 		resolved.pipelines.push_back(getGBufferPipeline(vertex, kMaskedEarlyFS, fillMode, cullBack, group.tessellated));
 		return resolved;
 	}
-	const auto fragment = GpuScene::fragmentVariant(group.fragmentShader, group.worded || !wordless);
+	const auto fragment = GpuScene::fragmentVariant(group.fragmentShader, group.worded || !wordless, group.nearFade);
 	for (const auto& shader : Rounds::shaders(fragment, Rounds::declaredBy(group.fragmentShader).rounds)) {
 		resolved.pipelines.push_back(getGBufferPipeline(vertex, shader, fillMode, cullBack, group.tessellated));
 	}

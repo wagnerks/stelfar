@@ -172,6 +172,12 @@ is described in its header.
   surface, the game's solid surface 96 of them for 80 and 305 KB of code for 28 (the G-buffer 0.3 ms the cheaper in a
   forest). The scene reads an entity again when its words come or go (`EntityUser::takeKindChanges`); Params
   `Geometry` / `wordless` off draws every one by the variant that reads them, to compare.
+- **Near fade** (`sfe.glsl`, `sfeNearFaded`): a surface a few centimetres from the eye is dithered away so the camera
+  never sees into it. Its discard turns off early-Z for every pixel the shader draws, so only what comes near the camera
+  is drawn with it: GpuScene asks the octree each frame for the entities whose boxes lie within a few near planes of the
+  camera (`nearFadeEntities`, kept a little longer as the camera goes) and draws them in groups of their own
+  (`DrawGroup::nearFade`); the rest by the fragment shader's `SFE_NO_NEAR_FADE` variant, and an entity with no place in
+  the octree, which nothing can say is far, keeps it. A wood's solid surfaces drew a quarter faster.
 - **Decals** (`renderModule/Decals.h`): pictures laid on a surface and worked into its colour, normal and roughness where
   the surface works those out (`sfe_decals.glsl`). A model's are in the file beside it, `<model>.decals.json`, in its rest
   position, so they ride on the parts they lie on; the world's, for a ground shader to read with `sfeDecals(kSfeWorldDecals, ...)`,

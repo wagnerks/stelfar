@@ -1,6 +1,7 @@
 ﻿#include "GpuScene.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -9,6 +10,7 @@
 
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "componentsModule/MeshComponent.h"
+#include "componentsModule/OcTreeComponent.h"
 #include "componentsModule/OutlineComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
@@ -19,6 +21,7 @@
 #include "renderModule/LodRule.h"
 #include "renderModule/MaterialRules.h"
 #include "renderModule/TerrainPatch.h"
+#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::Render {
@@ -280,6 +283,16 @@ namespace SFE::Render {
 			std::set_symmetric_difference(outlined.begin(), outlined.end(), mOutlined.begin(), mOutlined.end(), std::back_inserter(pending));
 			mOutlined = std::move(outlined);
 		}
+		// So too the entities near the camera (nearFadeEntities, a handful): whoever came near or went is read again, into
+		// its groups with the near fade or without.
+		if (auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>()) {
+			const auto& data = renderSystem->getRenderData();
+			auto near = nearFadeEntities(data.mCameraPos, data.cameraProjection.getNear());
+			if (near != mNearFade) {
+				std::set_symmetric_difference(near.begin(), near.end(), mNearFade.begin(), mNearFade.end(), std::back_inserter(pending));
+				mNearFade = std::move(near);
+			}
+		}
 
 		mAdded.clear();
 		bool rebuilt = mDirty.exchange(false, std::memory_order_acq_rel);
@@ -451,6 +464,18 @@ namespace SFE::Render {
 		return count;
 	}
 
+	std::vector<uint32_t> GpuScene::groupsOf(const List list, const ecss::EntityId entity) const {
+		std::vector<uint32_t> groups;
+		if (const auto it = mEntityRefs.find(entity); it != mEntityRefs.end()) {
+			for (const auto& ref : it->second) {
+				if (ref.list == list && std::find(groups.begin(), groups.end(), ref.group) == groups.end()) {
+					groups.push_back(ref.group);
+				}
+			}
+		}
+		return groups;
+	}
+
 	uint32_t GpuScene::largestBatch(const List list) const {
 		const auto& data = mLists[static_cast<size_t>(list)];
 		uint32_t largest = 0;
@@ -560,6 +585,9 @@ namespace SFE::Render {
 		// Its words (EntityUser), for the G-buffer's shaders: the scene reads it again when they come or go
 		// (RenderSystem, EntityUser::takeKindChanges).
 		const bool hasWords = EntityUser::instance().get(entity)[EntityUser::kKind] != 0;
+		// Near the camera, or with no place in the octree to tell whether it is: its G-buffer groups keep the near fade.
+		const bool nearFade = !registry.hasComponent<OcTreeComponent>(entity)
+			|| std::binary_search(mNearFade.begin(), mNearFade.end(), entity);
 		auto& refs = mEntityRefs[entity];
 
 		meshComp->forEachDrawMesh(matComp.get(), [&](const RenderMeshData& mesh, const MaterialComponent* mat) {
@@ -641,13 +669,14 @@ namespace SFE::Render {
 			// A vertex shader of the material's own may hand on words of its own making (an application's instanced
 			// pieces); the engine's hands on the entity's.
 			group.worded = hasWords || group.vertexShader != ComponentsModule::DefaultGBufferVS;
+			group.nearFade = nearFade;
 			group.tessellated = material.tessellated();
 			// Furred: its shells drawn after it, as many for the whole group (GeometryPass).
 			group.furShells = material.furred() ? static_cast<uint32_t>(std::clamp(material.fur.shells, 1.f, 64.f)) : 0u;
 			const auto key = group.vertexShader + '|' + group.fragmentShader + '|' + std::to_string(group.textureKey)
 				+ (group.oneSided ? "|one" : "|two") + (group.drawClass == ComponentsModule::DrawClass::Ground ? "|ground" : "")
 				+ (group.tessellated ? "|tess" : "") + (group.furShells ? "|fur" + std::to_string(group.furShells) : "")
-				+ (group.skinned ? "|skin" : "") + (group.worded ? "|words" : "");
+				+ (group.skinned ? "|skin" : "") + (group.worded ? "|words" : "") + (group.nearFade ? "|near" : "");
 			const auto index = groupFor(List::GBuffer, key, std::move(group));
 			// Once under every level of the chain. The levels are consecutive mesh ids, they share the draw
 			// group, and the culling keeps the one whose level matches the size on screen, so this costs a
@@ -701,8 +730,51 @@ namespace SFE::Render {
 		return skinned ? shader : withDefine(shader, "SFE_RIGID");
 	}
 
-	std::string GpuScene::fragmentVariant(const std::string& shader, const bool worded) {
-		return worded || shader.empty() ? shader : withDefine(shader, "SFE_NO_WORDS");
+	std::string GpuScene::fragmentVariant(const std::string& shader, const bool worded, const bool nearFade) {
+		if (shader.empty()) {
+			return shader;
+		}
+		const auto words = worded ? shader : withDefine(shader, "SFE_NO_WORDS");
+		return nearFade ? words : withDefine(words, "SFE_NO_NEAR_FADE");
+	}
+
+	std::vector<ecss::EntityId> GpuScene::nearFadeEntities(const Math::Vec3& camera, const float cameraNear) const {
+		// The fade reaches SFE_NEAR_FADE (sfe.glsl) of the near distance past the near plane, along the view: within that
+		// of the eye times the frustum's corner (at most 120 degrees each way), and kNearFadeMargin more for bounds a frame
+		// behind and what moves.
+		constexpr float kNearFade = 0.2f;
+		constexpr float kCorner = 2.5f;
+		constexpr float kNearFadeMargin = 0.25f;
+		const float reach = (1.f + kNearFade) * cameraNear * kCorner + kNearFadeMargin;
+		const float keep = 2.f * reach;
+		std::vector<ecss::EntityId> near;
+		auto* octrees = ECSHandler::getSystem<SystemsModule::OcTreeSystem>();
+		if (!octrees) {
+			return near;
+		}
+		const auto apart = [&](const Math::Vec3& centre, const Math::Vec3& half) {
+			// How far the camera is outside the box, 0 inside.
+			const Math::Vec3 out{ (std::max)(std::abs(camera.x - centre.x) - half.x, 0.f), (std::max)(std::abs(camera.y - centre.y) - half.y, 0.f),
+				(std::max)(std::abs(camera.z - centre.z) - half.z, 0.f) };
+			return Math::length(out);
+		};
+		FrustumModule::AABB box;
+		box.center = camera;
+		box.extents = Math::Vec3{ keep };
+		octrees->forEachOctreeInAABB(box, [&](SystemsModule::OcTreeSystem::SysOcTree& tree) {
+			auto lock = tree.readLock();
+			tree.forEachObject([&](const auto& object) {
+				const float distance = apart(object.pos, object.size);
+				if (distance <= reach || (distance <= keep && std::binary_search(mNearFade.begin(), mNearFade.end(), object.data))) {
+					near.push_back(object.data);
+				}
+			}, [&](const Math::Vec3& nodePos, const float nodeSize, const auto&) {
+				return SystemsModule::OcTreeSystem::SysOcTree::isAABBInBoxAny(camera, Math::Vec3{ keep }, nodePos, nodeSize);
+			});
+		});
+		std::sort(near.begin(), near.end());
+		near.erase(std::unique(near.begin(), near.end()), near.end());
+		return near;
 	}
 
 	uint32_t GpuScene::groupFor(const List list, const std::string& key, DrawGroup&& prototype) {

@@ -47,6 +47,10 @@ namespace SFE::Render {
 			// is the material's own, which may make its own; the rest drawn by the variant that reads none
 			// (fragmentVariant). Any group but the G-buffer's as it is.
 			bool worded = true;
+			// Its entities' bounds come near enough the camera for the near fade (sfeNearFaded) to reach them, or they hold
+			// no place in the scene's octree to tell: drawn by the fragment shader as it is, its fade's discard in it; the
+			// rest by the variant without (fragmentVariant), which keeps the early depth test. G-buffer only.
+			bool nearFade = true;
 			// Shadow
 			TextureHandle maskTexture; // empty: no mask, bind the default
 			TextureHandle reliefTexture; // a tessellated caster's heights, the map its relief's channel names; empty: grey
@@ -194,8 +198,10 @@ namespace SFE::Render {
 		// for the rest (sfe_skin.glsl), which leaves the skin's code out, and with it the registers it holds.
 		static std::string vertexVariant(const std::string& shader, bool skinned);
 		// The variant of a fragment shader that draws a group's entities: as it is where words reach it
-		// (DrawGroup::worded), SFE_NO_WORDS for the rest (sfe_words.glsl), which leaves out what reads them.
-		static std::string fragmentVariant(const std::string& shader, bool worded);
+		// (DrawGroup::worded), SFE_NO_WORDS for the rest (sfe_words.glsl), which leaves out what reads them; and
+		// SFE_NO_NEAR_FADE where none of them comes near the camera (DrawGroup::nearFade), which leaves out the near
+		// fade's discard (sfe.glsl).
+		static std::string fragmentVariant(const std::string& shader, bool worded, bool nearFade);
 
 		const std::vector<DrawGroup>& groups(List list) const { return mLists[static_cast<size_t>(list)].groups; }
 		// The instances the list holds now. Its groups outlast their last instance until the list is built again.
@@ -213,6 +219,8 @@ namespace SFE::Render {
 		// For tests: keep a copy of every upload, so validate() also checks the GPU buffers hold the layout.
 		// For tests: batches holding instances of `mesh`, and the most instances in one batch.
 		size_t batchesOfMesh(List list, uint32_t mesh) const;
+		// For tests: the groups of `list` the entity's instances are in, each once.
+		std::vector<uint32_t> groupsOf(List list, ecss::EntityId entity) const;
 		uint32_t largestBatch(List list) const;
 		void trackUploads(bool track) {
 			mTrackUploads = track;
@@ -306,6 +314,9 @@ namespace SFE::Render {
 		void rebuildAll(GpuMaterialTable& materials);
 		void addEntity(ecss::EntityId entity, GpuMaterialTable& materials);
 		void removeEntity(ecss::EntityId entity);
+		// The entities whose bounds (the scene's octree's) come within reach of the near fade round `camera`, sorted:
+		// those already near while within twice the reach, so one at its edge is not moved between groups every frame.
+		std::vector<ecss::EntityId> nearFadeEntities(const Math::Vec3& camera, float cameraNear) const;
 		uint32_t groupFor(List list, const std::string& key, DrawGroup&& prototype);
 		void addInstance(std::vector<InstanceRef>& refs, ecss::EntityId entity, List list, uint32_t group, uint32_t batchKey, const InstanceRecord& record);
 		void removeInstance(const InstanceRef& ref);
@@ -344,6 +355,8 @@ namespace SFE::Render {
 		std::vector<ecss::EntityId> mPending;
 		std::vector<ecss::EntityId> mPendingBones; // markBones', under mPendingMutex
 		std::vector<ecss::EntityId> mOutlined;
+		// The entities near the camera, sorted: drawn by the near fade's groups (DrawGroup::nearFade, nearFadeEntities).
+		std::vector<ecss::EntityId> mNearFade;
 		RenderMeshData mGlassShadowProxy;
 
 		BufferHandle mMeshes;
