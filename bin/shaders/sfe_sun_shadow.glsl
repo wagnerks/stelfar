@@ -55,10 +55,14 @@ vec2 vogel_disk_sample(uint sample_index, int sample_count, float angle) {
 // The mean gap, metres along the light, between this point and what stands between it and the sun, -1 where nothing
 // does. Of what lies within `searchUv` of it only what is far enough over it for its penumbra to reach this far
 // sideways: round the foot of a trunk the trunk's top, a stride off across the map, made the shadow there as soft as
-// its tip's.
+// its tip's. Of SFE_SUN_SHADOW_BLOCKER_SAMPLES samples, 16 unless the includer says (sun_shadow.fs, whose blur puts a
+// 4x4 block's sixteen turns back together, 8).
+#ifndef SFE_SUN_SHADOW_BLOCKER_SAMPLES
+#define SFE_SUN_SHADOW_BLOCKER_SAMPLES 16
+#endif
 float blockerGap(int layer, vec3 proj, float searchUv, float uvTexel, float worldTexel, float depthRange,
                  float sunWidth, float angle, float ring) {
-    const int BLOCKER_SAMPLES = 16;
+    const int BLOCKER_SAMPLES = SFE_SUN_SHADOW_BLOCKER_SAMPLES;
     float sum = 0.0;
     int count = 0;
     for (int i = 0; i < BLOCKER_SAMPLES; ++i) {
