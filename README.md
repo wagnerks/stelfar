@@ -269,7 +269,7 @@ is described in its header.
   point gets is the share of 18 rays up out of it that leave the map of what stands over the scene, weighed by the
   point's facing. The rule is one, `bin/shaders/sfe_sky_cover.glsl`, C++ and GLSL alike (`SkyCoverRule.h`), and which
   walked rays a pixel weighs is one more, `sfe_sky_cover_rays.glsl`. The rays are walked for every second pixel each
-  way (`skyCover.rays`, RGBA32UI, 6 bits a ray) and the lighting weighs the up to four round each pixel that start
+  way, every fourth from 2160 lines (`sfeHalfSizePixels`: as many as on a screen 1080 lines high) (`skyCover.rays`, RGBA32UI, 6 bits a ray) and the lighting weighs the up to four round each pixel that start
   within a metre of it; a pixel with none walks its own (`skyCover.own`), marked first in a depth of the pass's own
   and then walked where the mark passes, so the few such pixels are shaded together and hold up none round them.
 - **Passes** (`renderModule/PassList.h`): the renderer draws the list it is given, `Render::defaultPasses()` with the

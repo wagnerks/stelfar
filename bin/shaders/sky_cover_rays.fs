@@ -1,7 +1,8 @@
 #version 450 core
 #include "sfe.glsl"
-// The rays of what stands over the scene (sfe_sky_cover.glsl) walked for every second pixel each way (SkyCoverRaysPass):
-// texel t for the pixel 2t, out of its surface as the lighting asks them (a little off it, along its normal), each ray's
+#include "sfe_lod.glsl"
+// The rays of what stands over the scene (sfe_sky_cover.glsl) walked for every second pixel each way, every fourth from
+// 2160 lines (SkyCoverRaysPass, sfeHalfSizePixels): texel t for the pixel `stride` t, out of its surface as the lighting asks them (a little off it, along its normal), each ray's
 // openness in 6 bits, five rays to a word. The lighting weighs them with each pixel's own normal, from the texels round it
 // on its surface, so a surface's facing is its own pixel's and only where its rays start is a pixel off: the walk, 18
 // rays of up to 8 taps of the map, is the dearest part of the light, and a quarter as many of them do.
@@ -25,7 +26,8 @@ SFE_PUSH_BLOCK PushConstants {
 #include "sfe_sky_cover_map.glsl"
 
 void main() {
-    const ivec2 pixel = min(ivec2(gl_FragCoord.xy) * 2, textureSize(sceneDepth, 0) - 1);
+    const ivec2 pixel = min(ivec2(gl_FragCoord.xy) * int(sfeHalfSizePixels(float(textureSize(sceneDepth, 0).y))),
+        textureSize(sceneDepth, 0) - 1);
     const vec3 nSample = texelFetch(gNormal, pixel, 0).rgb;
     if (dot(nSample, nSample) < 0.01) {
         // The sky: nothing to light, and the lighting weighs no texel of it.

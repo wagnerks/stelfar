@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_lod.glsl"
 layout(location = 0) out float FragColor;
 layout(location = 0) in vec2 TexCoords;
 
@@ -67,11 +68,13 @@ float horizonCos(vec3 delta, vec3 V, float low, vec3 lift) {
 }
 
 void main() {
-    // Every texel of this half-size target stands for the full-size pixel at twice its place: its depth, nothing
-    // blended, as the blur and the lighting's upsampling take it again.
+    // Every texel of this target stands for the full-size pixel at `stride` times its place (two each way on a frame up
+    // to 1080 lines high, four at 4K: sfeHalfSizePixels): its depth, nothing blended, as the blur and the lighting's
+    // upsampling take it again.
     vec2 fullSize = vec2(textureSize(sceneDepth, 0));
     vec2 texel = 1.0 / fullSize;
-    ivec2 full = ivec2(TexCoords * floor(fullSize * 0.5)) * 2;
+    int stride = int(sfeHalfSizePixels(fullSize.y));
+    ivec2 full = ivec2(TexCoords * floor(fullSize / float(stride))) * stride;
     vec2 uv = (vec2(full) + 0.5) * texel;
     bool sky;
     precise vec3 p = viewAt(uv, sky);

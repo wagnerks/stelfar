@@ -195,15 +195,19 @@ vec2 calculateIllumination(vec3 lightDir, vec3 normal){
     return vec2(illumination, 1.0 - illuminationKoef);
 }
 
-// The AO, worked out at half size a texel for every second pixel each way (ssao.fs), back at this pixel from those of
-// the (up to) four round it that lie on its own surface: by plain bilinear weights a texel past an edge lent the ground
-// behind a thing its shade, or the thing the ground's light, in a rim round it.
+// The AO, worked out a texel for every `stride`-th pixel each way (ssao.fs: every second up to 1080 lines, every fourth
+// at 4K), back at this pixel from the (up to) four texels round it, each by how near it is (bilinear) and as far as it
+// lies on this pixel's own surface: by plain bilinear weights a texel past an edge lent the ground behind a thing its
+// shade, or the thing the ground's light, in a rim round it.
 float upsampledAO(vec2 uv) {
     vec2 texelFull = 1.0 / vec2(textureSize(sceneDepth, 0));
     ivec2 aoMax = textureSize(ssao, 0) - 1;
+    int stride = int(sfeHalfSizePixels(float(textureSize(sceneDepth, 0).y)));
     ivec2 f = ivec2(uv / texelFull);
-    ivec2 i0 = f / 2;
-    ivec2 odd = f - i0 * 2;
+    ivec2 i0 = f / stride;
+    ivec2 rest = f - i0 * stride;
+    vec2 along = vec2(rest) / float(stride);
+    ivec2 odd = min(rest, ivec2(1));
     bool sky;
     float z = -sfeSceneViewPosition(sceneDepth, uv, matrices.invProjection, sky).z;
     float tolerance = 0.02 * z + 0.02;
@@ -217,11 +221,12 @@ float upsampledAO(vec2 uv) {
         for (int i = 0; i <= odd.x; ++i) {
             ivec2 t = min(i0 + ivec2(i, j), aoMax);
             bool tSky;
-            float tz = -sfeSceneViewPosition(sceneDepth, (vec2(t * 2) + 0.5) * texelFull, matrices.invProjection, tSky).z;
+            float tz = -sfeSceneViewPosition(sceneDepth, (vec2(t * stride) + 0.5) * texelFull, matrices.invProjection, tSky).z;
             float dz = tSky ? 1e30 : abs(tz - z);
             float ao = texelFetch(ssao, t, 0).r;
-            bool tLeaf = sfeIsFoliage(texelFetch(gMaterial, t * 2, 0));
-            float w = exp(-(dz / tolerance) * (dz / tolerance)) * (tLeaf == leaf ? 1.0 : 0.02);
+            bool tLeaf = sfeIsFoliage(texelFetch(gMaterial, t * stride, 0));
+            float near = (i == 0 ? 1.0 - along.x : along.x) * (j == 0 ? 1.0 - along.y : along.y);
+            float w = near * exp(-(dz / tolerance) * (dz / tolerance)) * (tLeaf == leaf ? 1.0 : 0.02);
             sum += ao * w;
             wsum += w;
             if (dz < nearestDz) {
@@ -230,7 +235,7 @@ float upsampledAO(vec2 uv) {
             }
         }
     }
-    return wsum > 1e-4 ? sum / wsum : nearest;
+    return wsum > 1e-5 ? sum / wsum : nearest;
 }
 
 #include "sfe_sky_cover_rays.glsl"
@@ -248,7 +253,11 @@ float skyCoverLeft(vec3 normal) {
     }
     ivec2 texels[4];
     float around[4];
-    sfeSkyCoverAround(pixel, texels, around);
+    float near[4];
+    sfeSkyCoverAround(pixel, texels, around, near);
+    for (int k = 0; k < 4; ++k) {
+        around[k] *= near[k];
+    }
     const float aroundSum = around[0] + around[1] + around[2] + around[3];
     if (aroundSum <= 0.0) {
         // Never where the own walk did not run; all the sky rather than nothing.

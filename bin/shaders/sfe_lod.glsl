@@ -15,6 +15,13 @@ SFE_LOD_FN float sfeLodPixelsPerUnit(float projYY) {
     return 540.0f * projYY;
 }
 
+// How many pixels of a frame `lines` high, each way, one texel of an effect worked out at half size stands for (SSAO):
+// two up to 2160 lines, four from there, and so on -- by the same screen 1080 lines high, such an effect has as many
+// texels on a 4K frame as on a 1080 one, and never fewer than there however many lines the frame has.
+SFE_LOD_FN uint sfeHalfSizePixels(float lines) {
+    return 2u * max(1u, uint(lines / 1080.0f));
+}
+
 // The share of the mesh's extent a coarser level may stray by: what it changes, its error times the mesh's extent on
 // screen (at most twice the radius of its world bounds), stays under lodPixels. pixelsPerUnit the pixels a unit of
 // radius covers a unit away, distance the eye's from the bounds' centre; each step of bias doubles the pixels. In a

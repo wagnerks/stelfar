@@ -4,6 +4,7 @@
 
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/Engine.h"
+#include "renderModule/LodRule.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "debugModule/Benchmark.h"
@@ -59,14 +60,23 @@ void SSAOPass::init(SystemsModule::RenderData& renderDataHandle) {
 
 void SSAOPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	auto& resources = *renderDataHandle.resources;
-	screenTarget(resources, name() + ".color", mData.mSsaoColorBuffer, mData.mSsaoFbo, main, TextureFormat::R8, 2);
+	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	// As many texels as a screen 1080 lines high gives it: a quarter of the frame's each way at 4K, a half at 1080.
+	const int pixels = static_cast<int>(LodRule::sfeHalfSizePixels(static_cast<float>(screen.renderH)));
+	if (pixels != mSsaoPixels) {
+		// Its targets asked for over another divisor: what it held let go of first, or they are refused.
+		mData.mSsaoFbo.reset();
+		mData.mSsaoColorBuffer.reset();
+		mData.mSsaoColorBufferBlur.reset();
+		mSsaoPixels = pixels;
+	}
+	screenTarget(resources, name() + ".color", mData.mSsaoColorBuffer, mData.mSsaoFbo, main, TextureFormat::R8, pixels);
 	// Written by the blur's compute shader.
-	TargetDesc blurred{ TextureFormat::R8, 2 };
+	TargetDesc blurred{ TextureFormat::R8, pixels };
 	blurred.usage = TextureUsage::Sampled | TextureUsage::Storage;
 	mData.mSsaoColorBufferBlur = resources.target(name() + ".blur", blurred);
-	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	mSsaoW = (std::max)(1, screen.renderW / 2);
-	mSsaoH = (std::max)(1, screen.renderH / 2);
+	mSsaoW = (std::max)(1, screen.renderW / pixels);
+	mSsaoH = (std::max)(1, screen.renderH / pixels);
 	// The main set reads the G-buffer: written again along with it, new as well.
 	for (auto& slot : mSlots) {
 		slot.position = {};
@@ -119,8 +129,8 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 		});
 	}
 
-	const int w = mSsaoW > 0 ? mSsaoW : (std::max)(1, Engine::instance()->getWindow()->getScreenData().renderW / 2);
-	const int h = mSsaoH > 0 ? mSsaoH : (std::max)(1, Engine::instance()->getWindow()->getScreenData().renderH / 2);
+	const int w = mSsaoW > 0 ? mSsaoW : (std::max)(1, Engine::instance()->getWindow()->getScreenData().renderW / mSsaoPixels);
+	const int h = mSsaoH > 0 ? mSsaoH : (std::max)(1, Engine::instance()->getWindow()->getScreenData().renderH / mSsaoPixels);
 
 	RenderPassBeginInfo beginInfo;
 	beginInfo.width = w;
@@ -134,9 +144,9 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
-	// A texel of the half-size AO stands for the full-size pixel at twice its place (ssao.fs); open sky is unoccluded.
+	// A texel of the AO stands for the full-size pixel at mSsaoPixels times its place (ssao.fs); open sky is unoccluded.
 	const BlockBlur::Inputs inputs{ .source = { mData.mSsaoColorBuffer, mData.sampler }, .depth = { gPos, gPosSamp },
 		.material = { gMat, gMatSamp }, .camera = renderDataHandle.cameraMatricesUBO, .target = mData.mSsaoColorBufferBlur };
-	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = 0.01f, .tolBase = 0.02f, .skyValue = 1.f, .scale = 2 },
+	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = 0.01f, .tolBase = 0.02f, .skyValue = 1.f, .scale = mSsaoPixels },
 		static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 }

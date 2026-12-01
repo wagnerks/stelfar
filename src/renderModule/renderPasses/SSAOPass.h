@@ -71,7 +71,9 @@ namespace SFE::Render::RenderPasses {
 		BlockBlur mBlur;
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 
+		// The AO's size, and the frame's pixels each way a texel of it stands for (sfeHalfSizePixels).
 		int mSsaoW = 0;
 		int mSsaoH = 0;
+		int mSsaoPixels = 2;
 	};
 }
