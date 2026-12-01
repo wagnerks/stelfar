@@ -47,6 +47,7 @@
 #include "renderModule/FrameCapture.h"
 #include "renderModule/VideoRecorder.h"
 #include "renderModule/DebugView.h"
+#include "renderModule/PixelCost.h"
 #include "renderModule/RenderResources.h"
 #include "debugModule/LongFrameSampler.h"
 #include "debugModule/Profiler.h"
@@ -315,6 +316,22 @@ namespace SFE {
 				writer["precision"] = 3;
 				writer["precisionType"] = "decimal";
 				return Json::writeString(writer, out);
+			});
+		bridge->addCommand("pixelCost",
+			"What each pixel's fragment shaders cost, as heat over the picture (Render::PixelCost; OpenGL only): {\"on\": true | "
+			"false, \"only\": a part of a shader's path (\"\" all), \"least\", \"most\": the cycles shown coldest and hottest}, "
+			"what is left out kept; {} says what it does. The shaders are read again where what is timed changes.",
+			[](const Json::Value& args) -> std::string {
+				auto wanted = Render::pixelCostWanted();
+				if (args.isObject() && !args.empty()) {
+					wanted.on = args.get("on", wanted.on).asBool();
+					wanted.only = args.get("only", wanted.only).asString();
+					wanted.least = (std::max)(1.f, args.get("least", wanted.least).asFloat());
+					wanted.most = (std::max)(wanted.least * 2.f, args.get("most", wanted.most).asFloat());
+					Render::askPixelCost(wanted);
+				}
+				return std::string(wanted.on ? "on" : "off") + (wanted.only.empty() ? ", every fragment shader" : ", shaders with \"" + wanted.only + "\" in their path")
+					+ ", " + std::to_string(static_cast<long long>(wanted.least)) + ".." + std::to_string(static_cast<long long>(wanted.most)) + " cycles";
 			});
 		bridge->addCommand("reloadShaders",
 			"Every shader read again from its file, and what changed compiled again. One that does not compile keeps the "

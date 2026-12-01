@@ -125,6 +125,10 @@ namespace SFE::Render
 		VkViewport partViewport{};
 		VkRect2D partScissor{};
 		bool part = false; // a part's list (beginParts)
+		// The layout the pixel cost view's set was last bound with in this render pass (bindPixelCost), and into which
+		// command buffer (a pass begun with parts goes on in another); none after a render pass begins or sets are bound.
+		VkPipelineLayout pixelCostLayout = VK_NULL_HANDLE;
+		VkCommandBuffer pixelCostCmd = VK_NULL_HANDLE;
 	};
 
 	struct VkShaderModuleResource {
@@ -156,6 +160,8 @@ namespace SFE::Render
 		// Said once each, until the pipeline is made again: a bind past its sets, and a draw that cannot read what it uses.
 		bool warnedSets = false;
 		bool warnedDraw = false;
+		// Its shaders declare the pixel cost view's set (kPixelCostSet): its layout has it, empty sets before it.
+		bool pixelCost = false;
 		uint32_t generation = 0;
 		bool live = false;
 	};
@@ -188,6 +194,8 @@ namespace SFE::Render
 
 		GraphicsBackend backend() const override { return GraphicsBackend::Vulkan; }
 		void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) override;
+		void setPixelCost(BufferHandle buffer, const std::vector<PixelCostRegion>& regions) override;
+		bool shaderClock() const override { return m_shaderClock; }
 		bool readbackTexture(TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer = 0) override;
 		TextureHandle presentSourceTexture() const override { return m_presentBlitTexture; }
 		void beginFrame() override;
@@ -419,6 +427,18 @@ namespace SFE::Render
 		bool m_negativeOneToOneDepth = false;
 		// VK_KHR_fragment_shading_rate's pipeline and attachment rates, a rate image's texel this many pixels a side; 0 without.
 		uint32_t m_shadingRateTexel = 0;
+		// VK_KHR_shader_clock's subgroup clock: the pixel cost view's.
+		bool m_shaderClock = false;
+		// The pixel cost view (setPixelCost): its buffer and regions; the set layout of kPixelCostSet, made as a pipeline
+		// first needs it (pixelCostLayout); a set of it per frame slot and the buffer each was last written with.
+		BufferHandle m_pixelCostBuffer{};
+		std::vector<PixelCostRegion> m_pixelCostRegions;
+		DescriptorSetLayoutHandle m_pixelCostLayout{};
+		std::vector<DescriptorSetHandle> m_pixelCostSets;
+		std::vector<uint32_t> m_pixelCostSetBuffer;
+		VkDescriptorSetLayout pixelCostLayout();
+		// Before a draw of a pipeline made with kPixelCostSet: the region of the list's render pass bound, if not already.
+		void bindPixelCost(VkRecordedCommandList& list);
 		uint32_t m_currentFrame = 0;
 
 		VkInstance m_instance = VK_NULL_HANDLE;

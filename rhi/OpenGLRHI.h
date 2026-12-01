@@ -300,6 +300,11 @@ namespace SFE::Render
 		// A storage image bound (DescriptorType::StorageImage) in the list being replayed: each dispatch's writes are made
 		// visible to whatever reads them after (execDispatch).
 		bool m_storageImagesBound = false;
+		// The pixel cost view's buffer and its regions (setPixelCost): a region bound as each render pass begins.
+		BufferHandle m_pixelCostBuffer{};
+		std::vector<PixelCostRegion> m_pixelCostRegions;
+		// GL_ARB_shader_clock, looked for as the context is made.
+		bool m_shaderClock = false;
 		std::vector<uint8_t> m_sparePushData;
 		void uploadTransient();
 		void resetTransient();
@@ -376,6 +381,8 @@ namespace SFE::Render
 		void present() override;
 		void runOnWorkerThread(const std::function<void()>& work) override;
 		void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) override;
+		void setPixelCost(BufferHandle buffer, const std::vector<PixelCostRegion>& regions) override;
+		bool shaderClock() const override { return m_shaderClock; }
 		double lastGpuMs() const override { return mLastGpuMs; }
 		void writeGpuMark(CommandListHandle cmd, const char* label, bool endsPass) override;
 		const char* deviceName() const override { return m_deviceName.c_str(); }

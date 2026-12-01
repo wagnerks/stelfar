@@ -764,6 +764,29 @@ namespace SFE::Render {
 				m_shadingRateTexel = least.width <= 16 && most.width >= 16 && most.height >= 16 ? 16u : least.width;
 			}
 		}
+		// The GPU's clock read in a shader (GL_ARB_shader_clock's clock2x32ARB): what the pixel cost view times by
+		// (Render::PixelCost). Enabled where the device has it; nothing reads it otherwise.
+		VkPhysicalDeviceShaderClockFeaturesKHR clockEnabled{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR };
+		{
+			uint32_t count = 0;
+			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, nullptr);
+			std::vector<VkExtensionProperties> available(count);
+			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, available.data());
+			const bool has = std::any_of(available.begin(), available.end(), [](const VkExtensionProperties& e) {
+				return std::strcmp(e.extensionName, VK_KHR_SHADER_CLOCK_EXTENSION_NAME) == 0;
+			});
+			VkPhysicalDeviceShaderClockFeaturesKHR clock{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR };
+			if (has) {
+				VkPhysicalDeviceFeatures2 query{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+				query.pNext = &clock;
+				vkGetPhysicalDeviceFeatures2(m_physicalDevice, &query);
+			}
+			if (clock.shaderSubgroupClock && deviceFeatures.fragmentStoresAndAtomics) {
+				deviceExtensions.push_back(VK_KHR_SHADER_CLOCK_EXTENSION_NAME);
+				clockEnabled.shaderSubgroupClock = VK_TRUE;
+				m_shaderClock = true;
+			}
+		}
 		VkDeviceCreateInfo createInfo{};
 		createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 		createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
@@ -796,6 +819,10 @@ namespace SFE::Render {
 		if (rateEnabled.pipelineFragmentShadingRate) {
 			rateEnabled.pNext = const_cast<void*>(createInfo.pNext);
 			createInfo.pNext = &rateEnabled;
+		}
+		if (clockEnabled.shaderSubgroupClock) {
+			clockEnabled.pNext = const_cast<void*>(createInfo.pNext);
+			createInfo.pNext = &clockEnabled;
 		}
 
 		if (vkCreateDevice(m_physicalDevice, &createInfo, nullptr, &m_device) != VK_SUCCESS) {

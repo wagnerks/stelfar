@@ -29,6 +29,8 @@
 #include "renderModule/renderPasses/SSAOPass.h"
 #include "renderModule/renderPasses/SSRPass.h"
 #include "renderModule/renderPasses/SSSPass.h"
+#include "renderModule/PixelCost.h"
+#include "renderModule/renderPasses/PixelCostPass.h"
 #include "renderModule/renderPasses/SunShadowPass.h"
 #include "renderModule/renderPasses/TAAPass.h"
 #include "renderModule/renderPasses/TextOverlayPass.h"
@@ -104,6 +106,9 @@ namespace SFE::Render {
 		list.append(PassEntry::feature<ParticleSpritePass>("ParticleSprites", underSky, {}, { FrameId::ParticleBuffer }));
 		list.append(PassEntry::feature<DoFPass>("DoF", whileOn(&GraphicsSettings::dof)));
 		list.append(PassEntry::of<FinalPass>("Final"));
+		// While the pixel cost view is on, and while an ask of it waits: what the pass takes up before the frame's commands,
+		// turning it off among them (Render::PixelCost).
+		list.append(PassEntry::feature<PixelCostPass>("PixelCost", [](const RenderData&) { return pixelCostBusy(); }));
 		list.append(PassEntry::of<GUIPass>("GUI"));
 		// Not on a frame that goes to an editor alone (published to it, nothing shown on the screen). The flag is the
 		// bridge's to set, so with no bridge there is no such frame.

@@ -17,4 +17,9 @@ namespace SFE::Render {
 	// happens. Returns an empty vector on failure: never the previous, stale binary.
 	std::vector<uint32_t> compileSpirv(ShaderStage stage, std::string_view name, const std::string& source,
 		const std::filesystem::path& cacheDir, const std::function<void()>& beforeCompile = {});
+
+	// `source` (include-expanded GLSL) through the preprocessor alone, as OpenGL's compiler takes it: the branches its
+	// #if lines leave in, no comments. For what reads a shader's text and must not see what is switched off or only
+	// mentioned. Empty if the preprocessor fails.
+	std::string preprocessGlsl(ShaderStage stage, std::string_view name, const std::string& source);
 }

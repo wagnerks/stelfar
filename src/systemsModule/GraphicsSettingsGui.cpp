@@ -6,9 +6,11 @@
 #include "core/Params.h"
 #include "renderModule/Atmosphere.h"
 #include "renderModule/DebugView.h"
+#include "renderModule/PixelCost.h"
 #include "systemsModule/systems/AudioSystem.h"
 #include "windowsModule/Window.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <json/reader.h>
 #include <json/value.h>
@@ -119,6 +121,22 @@ namespace SFE::SystemsModule {
 			int view = Render::debugView();
 			if (ImGui::Combo("view", &view, kViews, IM_ARRAYSIZE(kViews))) {
 				Render::debugView() = view;
+			}
+			// What each pixel's fragment shaders cost, as heat over the picture (Render::PixelCost).
+			auto cost = Render::pixelCostWanted();
+			bool asked = ImGui::Checkbox("pixel cost", &cost.on);
+			char only[128] = {};
+			std::snprintf(only, sizeof(only), "%s", cost.only.c_str());
+			// Taken on Enter: each change reads every shader again.
+			if (ImGui::InputText("only shaders with", only, sizeof(only), ImGuiInputTextFlags_EnterReturnsTrue)) {
+				cost.only = only;
+				asked = true;
+			}
+			asked |= ImGui::SliderFloat("coldest, cycles", &cost.least, 10.f, 1e6f, "%.0f", ImGuiSliderFlags_Logarithmic);
+			asked |= ImGui::SliderFloat("hottest, cycles", &cost.most, 1e3f, 1e8f, "%.0f", ImGuiSliderFlags_Logarithmic);
+			if (asked) {
+				cost.most = (std::max)(cost.most, cost.least * 2.f);
+				Render::askPixelCost(cost);
 			}
 		}
 

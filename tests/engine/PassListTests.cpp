@@ -44,7 +44,7 @@ namespace SFE::EngineTests {
 		const Names kTodays = { "AnimationCompute", "CascadedShadow", "SkyCover", "PointLight", "Geometry", "Particles",
 			"ParticleLiquid", "SceneDepth", "SSAO", "SunShadow", "SkyCoverRays", "Lighting", "Sky", "SSS", "ContactGI", "SSR",
 			"Water", "Mist", "Glass", "Volumetric", "Underwater", "TAA", "ParticleClearLiquid", "ParticleSprites", "DoF", "Final",
-			"GUI", "Debug", "ImGui" };
+			"PixelCost", "GUI", "Debug", "ImGui" };
 	}
 
 	// An entry goes right after or right before its anchor, a run in its order (its first right after, its last right

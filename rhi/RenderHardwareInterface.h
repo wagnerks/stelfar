@@ -554,6 +554,21 @@ namespace SFE::Render
 		uint32_t				patchControlPoints = 3;
 	};
 
+	// Where the pixel cost view's timed fragment shaders find their cycles' words (setPixelCost, Render::PixelCost): the
+	// set on Vulkan, past any a pass's pipeline has, and the storage buffer binding on OpenGL, past any shader's.
+	inline constexpr uint32_t kPixelCostSet = 7;
+	inline constexpr uint32_t kPixelCostBinding = 63;
+
+	// A region of the pixel cost view's buffer: what a render pass `width` x `height` adds to, `offset` bytes into the
+	// buffer (a multiple of 256), `size` long. Its first four words are its width and height, then the pixels' cycles a row
+	// at a time; written by the view, read by the shaders.
+	struct PixelCostRegion {
+		uint32_t width = 0;
+		uint32_t height = 0;
+		size_t offset = 0;
+		size_t size = 0;
+	};
+
 	struct DescriptorBufferInfo {
 		BufferHandle buffer;
 		size_t       offset = 0;
@@ -693,6 +708,15 @@ namespace SFE::Render
 		// The texture present() puts on the window. The only presentation state the RHI keeps: streaming
 		// or capturing a frame is the host's job, built on readbackTexture and cmdBlit.
 		virtual void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) { (void)texture; (void)sampler; }
+		// The pixel cost view's buffer (Render::PixelCost; BufferUsage::Storage) and its regions: from now on each render
+		// pass gives its timed fragment shaders the region of its size (within a texel), one of 0 x 0 if none is, as the
+		// storage buffer at kPixelCostSet, binding 0 on Vulkan (each pipeline whose shaders declare it made with that set
+		// past its own, bound before its draws as a dynamic storage buffer of the largest region's range: the buffer has
+		// room for it from each region's start) and kPixelCostBinding on OpenGL. An empty handle, none.
+		virtual void setPixelCost(BufferHandle buffer, const std::vector<PixelCostRegion>& regions) { (void)buffer; (void)regions; }
+		// Whether a shader can read the GPU's clock (GL_ARB_shader_clock; on Vulkan VK_KHR_shader_clock, enabled where the
+		// device has it): what the pixel cost view times by.
+		virtual bool shaderClock() const { return false; }
 		virtual void beginFrame() {}
 		virtual uint32_t frameInFlight() const { return 0; }
 		virtual uint32_t framesInFlight() const { return 1; }
