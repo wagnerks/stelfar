@@ -59,9 +59,10 @@ vec3 sfeWindSwayTree(vec3 worldPos, vec3 root, vec4 wind, float boughs) {
 
 // Every model's limbs back to back, four vec4 each: its pivot and its holder's place here (0 for none); its axis, pivot
 // to tip, and its lean at kSfeLimbWindRef; its beat, a sprig's flutter, its phase and its flutter's beat; x the power
-// its sag goes as along it (sfeLimbShare), the rest spare. The first holds
+// its sag goes as along it (sfeLimbShare), yzw the sums for how fast its holders turn its points (sfeLimbHeldSpeedMost,
+// Limbs::speedSums). The first holds
 // what they are all moved by (Params group Wind): x their lean, y their pace, z the leaves' flutter, w their swing; then
-// the metres a second of a full wind.
+// the metres a second of a full wind and the pixels of motion left unseen (sfeWindLimbsSpeed).
 struct SfeLimb {
     vec4 pivot;
     vec4 axis;
@@ -71,9 +72,6 @@ struct SfeLimb {
 layout(SFE_SET(0, 38), std430) readonly buffer SfeLimbs {
     SfeLimb sfeLimbs[];
 };
-
-// Limbs walked from a vertex's own to the ground at the most (the tree converter's LIMB_DEPTH).
-const int kSfeLimbDepth = 8;
 
 // Whether a vertex hangs on a limb: Limbs::attach puts its limb's place here in its colour's red and 2 in its alpha, out
 // of any colour's reach.
@@ -112,6 +110,30 @@ void sfeWindLimbs(inout vec3 p, inout vec3 n, vec4 colour, mat4 model, vec4 wind
         n = sfeLimbTurn(n, dir, along, across, angles, share);
         at = uint(max(limb.pivot.w, 0.0) + 0.5);
     }
+}
+
+// Metres a second the wind moves a vertex on a limb at the most (sfeOnLimb), in the world: `p` the point at rest as
+// sfeWindLimbs takes it, `colour` its, the entity's transform `model` and the shared block's `wind`. By its own limb's
+// turns at its share of them (sfeLimbOwnSpeedMost) and its holders' by the limb's sums (sfeLimbHeldSpeedMost). Where
+// that over the time from the frame before is under the pixels sfeLimbs[0].axis.y (Params Wind/unseen motion), a shader
+// may leave the wind out of the vertex's motion and not walk last frame's limbs again.
+float sfeWindLimbsSpeed(vec3 p, vec4 colour, mat4 model, vec4 wind) {
+    SfeLimb numbers = sfeLimbs[0];
+    float scale = length(transpose(mat3(model)) * vec3(wind.x, 0.0, wind.z));
+    uint at = uint(colour.r + 0.5);
+    if (scale < 1e-6 || at == 0u || at >= uint(sfeLimbs.length())) {
+        return 0.0;
+    }
+    SfeLimb own = sfeLimbs[at];
+    float speed = wind.y * numbers.axis.x / kSfeLimbWindRef;
+    vec3 fromPivot = p - own.pivot.xyz;
+    float reach = max(dot(own.axis.xyz, own.axis.xyz), 1e-8);
+    float share = sfeLimbShare(dot(fromPivot, own.axis.xyz) / reach, own.shape.x);
+    vec3 rates = sfeLimbTurnRates(own.axis.w * numbers.pivot.x, own.beat.x * numbers.pivot.y / scale, own.beat.y * numbers.pivot.z,
+        own.beat.w * numbers.pivot.y, speed, numbers.pivot.w);
+    return scale * (sfeLimbOwnSpeedMost(fromPivot, own.axis.xyz * inversesqrt(reach), share, rates)
+        + sfeLimbHeldSpeedMost(own.shape.y, own.shape.z, own.shape.w, numbers.pivot.x, numbers.pivot.y, numbers.pivot.z,
+            numbers.pivot.w, speed, 1.0 / scale));
 }
 #endif
 

@@ -4,6 +4,7 @@
 #include "sfe_skin.glsl"
 #include "sfe_scene.glsl"
 #include "sfe_material_table.glsl"
+#include "sfe_lod.glsl"
 #define SFE_WIND_LIMBS
 #include "sfe_wind.glsl"
 layout(location = 0) in vec3 aPos;
@@ -114,8 +115,8 @@ void main() {
     // in the wind catches the light and loses it); anything else by its material's sway.
     bool limbed = sfeOnLimb(aColor);
     vec3 normal = aNormal;
+    vec3 swayed = newPos.xyz;
     if (limbed) {
-        vec3 swayed = newPos.xyz;
         sfeWindLimbs(swayed, normal, aColor, model[index], matrices.wind);
         worldPos = model[index] * vec4(swayed, 1.0);
     } else {
@@ -177,9 +178,17 @@ void main() {
     vClip = matrices.PVNoJitter * worldPos;
     vec4 prevWorld = prevModel[index] * prevPos;
     if (limbed) {
-        vec3 was = prevPos.xyz;
-        vec3 wasNormal = aNormal;
-        sfeWindLimbs(was, wasNormal, aColor, prevModel[index], matrices.windBefore);
+        // Its limbs walked again as they were last frame only where the wind can have moved it since by pixels enough
+        // to be seen (sfeWindLimbsSpeed; on a screen 1080 lines high, sfeLodPixelsPerUnit); elsewhere where it was
+        // last frame swayed as now, its motion its pose's, its model's and the camera's alone.
+        vec3 was = prevPos.xyz + (swayed - newPos.xyz);
+        float since = abs(matrices.wind.w - matrices.windBefore.w);
+        float perMetre = sfeLodPixelsPerUnit(abs(matrices.projection[1][1])) / max(distance(FragPos, matrices.invView[3].xyz), 1e-3);
+        if (sfeWindLimbsSpeed(newPos.xyz, aColor, model[index], matrices.wind) * since * perMetre >= sfeLimbs[0].axis.y) {
+            was = prevPos.xyz;
+            vec3 wasNormal = aNormal;
+            sfeWindLimbs(was, wasNormal, aColor, prevModel[index], matrices.windBefore);
+        }
         prevWorld = prevModel[index] * vec4(was, 1.0);
     } else {
         prevWorld.xyz += sfeWindSway(prevWorld.xyz, prevModel[index][3].xyz, instance.material, matrices.windBefore);

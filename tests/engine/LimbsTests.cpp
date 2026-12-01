@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -230,5 +231,125 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(vertices[1].color.x, 1261.f) << "its two digits, 5 and 1";
 		EXPECT_EQ(vertices[2].color.w, 1.f) << "one past the model's limbs is left";
 		EXPECT_EQ(vertices[3].color.w, 0.5f) << "a colour naming none is left";
+	}
+
+	namespace {
+		Limbs::Record limbOf(const float holder, const vec3 pivot, const vec3 axis, const float lean, const float hz,
+			const float flutter = 0.f, const float flutterHz = 0.f, const float phase = 0.f, const float bend = 2.f) {
+			Limbs::Record record;
+			record.holder = holder;
+			record.pivot[0] = pivot.x;
+			record.pivot[1] = pivot.y;
+			record.pivot[2] = pivot.z;
+			record.axis[0] = axis.x;
+			record.axis[1] = axis.y;
+			record.axis[2] = axis.z;
+			record.lean = lean;
+			record.hz = hz;
+			record.flutter = flutter;
+			record.flutterHz = flutterHz;
+			record.phase = phase;
+			record.bend = bend;
+			return record;
+		}
+
+		Vertex3D at(const uint32_t limb, const vec3 position) {
+			Vertex3D vertex = naming(limb);
+			vertex.position = position;
+			return vertex;
+		}
+
+		// A point of `limb` (the file's records, holders as there) as sfe_wind.glsl's sfeWindLimbs moves it: the wind along
+		// +x at `speed` over kSfeLimbWindRef, the gust as sfeWindGust has it at the origin, every number of record 0 at 1
+		// but the swing.
+		vec3 swayed(const std::vector<Limbs::Record>& records, size_t limb, vec3 p, const float speed, const float swing,
+			const float seconds) {
+			const float gust = 0.6f + 0.4f * std::sin(-seconds * 1.1f) * std::sin(-seconds * 0.43f + 1.3f);
+			const vec3 rest = p;
+			for (int depth = 0; depth < kSfeLimbDepth; ++depth) {
+				const auto& one = records[limb];
+				const vec3 pivot{ one.pivot[0], one.pivot[1], one.pivot[2] };
+				const vec3 axis{ one.axis[0], one.axis[1], one.axis[2] };
+				const float reach = dot(axis, axis);
+				const float share = sfeLimbShare(dot(rest - pivot, axis) / reach, one.bend);
+				const vec3 angles = sfeLimbAngles(one.lean, one.hz, one.flutter, one.flutterHz, one.phase, speed, gust, swing, seconds,
+					one.bend);
+				p = pivot + sfeLimbTurn(p - pivot, axis * (1.f / std::sqrt(reach)), kAlong, kAcross, angles, share);
+				if (one.holder < 0.f) {
+					break;
+				}
+				limb = static_cast<size_t>(one.holder);
+			}
+			return p;
+		}
+	}
+
+	// How fast the limbs a limb hangs on turn its points at the most (Limbs::speedSums, sfeLimbHeldSpeedMost): its sums
+	// over them, of the most any of its vertices takes of each one's turn times how far it can be from that one's pivot.
+	TEST(Limbs, SumsEachLimbsHoldersByHowFarItsVerticesCanBe) {
+		std::vector<Limbs::Record> records{ limbOf(-1.f, { 0.f, 0.f, 0.f }, { 0.f, 4.f, 0.f }, 0.2f, 0.5f),
+			limbOf(0.f, { 0.f, 3.f, 0.f }, { 2.f, 0.f, 0.f }, 0.3f, 1.f, 0.4f, 3.f) };
+		std::vector<Vertex3D> vertices{ at(0u, { 0.f, 4.f, 0.f }), at(1u, { 2.f, 3.f, 0.f }), at(1u, { 1.f, 3.f, 0.f }) };
+		Limbs::speedSums(records, { &vertices });
+		for (const float sum : records[0].sums) {
+			EXPECT_EQ(sum, 0.f) << "the stem hangs on nothing: its own turns are its points' own (sfeLimbOwnSpeedMost)";
+		}
+		// The twig's tip 2 m from its pivot and that pivot 3 m up the stem: 5 m from the stem's foot at the most, at three
+		// quarters of the stem's height, so of its turn (a bend of 2, u^1).
+		EXPECT_FLOAT_EQ(records[1].sums[0], 0.75f * 5.f * 0.2f);
+		EXPECT_FLOAT_EQ(records[1].sums[1], 0.75f * 5.f * 0.2f * 0.5f);
+		EXPECT_FLOAT_EQ(records[1].sums[2], 0.f);
+	}
+
+	namespace {
+		// Metres a second a point of `limb` goes at the most, as sfe_wind.glsl's sfeWindLimbsSpeed has it: every number of
+		// record 0 at 1 but the swing, the model at its own size.
+		float mostOf(const std::vector<Limbs::Record>& records, const size_t limb, const vec3 p, const float speed, const float swing) {
+			const auto& own = records[limb];
+			const vec3 pivot{ own.pivot[0], own.pivot[1], own.pivot[2] };
+			const vec3 axis{ own.axis[0], own.axis[1], own.axis[2] };
+			const float reach = dot(axis, axis);
+			const vec3 fromPivot = p - pivot;
+			const float share = sfeLimbShare(dot(fromPivot, axis) / reach, own.bend);
+			const vec3 rates = sfeLimbTurnRates(own.lean, own.hz, own.flutter, own.flutterHz, speed, swing);
+			return sfeLimbOwnSpeedMost(fromPivot, axis * (1.f / std::sqrt(reach)), share, rates)
+				+ sfeLimbHeldSpeedMost(own.sums[0], own.sums[1], own.sums[2], 1.f, 1.f, 1.f, swing, speed, 1.f);
+		}
+	}
+
+	// No point of a tree goes faster than its most says, in any wind, at any time; the fastest of a limb's within twelve
+	// times of the most of its points (in a strong wind a limb bent over swings less, sfeLimbBent, which the most leaves
+	// out). A stem, a bough on it and a sprig of leaves on that, swayed half a minute frame by frame.
+	TEST(Limbs, NoPointGoesFasterThanItsMost) {
+		std::vector<Limbs::Record> records{ limbOf(-1.f, { 0.f, 0.f, 0.f }, { 0.f, 4.f, 0.f }, 0.15f, 0.4f),
+			limbOf(0.f, { 0.f, 3.f, 0.f }, { 1.5f, 0.5f, 0.3f }, 0.3f, 1.1f, 0.f, 0.f, 0.2f),
+			limbOf(1.f, { 1.5f, 3.5f, 0.3f }, { 0.2f, 0.1f, -0.1f }, 0.4f, 2.f, 0.5f, 4.f, 0.7f, 1.5f) };
+		std::vector<Vertex3D> vertices{ at(0u, { 0.f, 2.f, 0.f }), at(0u, { 0.f, 4.f, 0.f }), at(1u, { 0.8f, 3.3f, 0.15f }),
+			at(1u, { 1.5f, 3.5f, 0.3f }), at(2u, { 1.6f, 3.6f, 0.35f }), at(2u, { 1.7f, 3.5f, 0.1f }), at(2u, { 1.75f, 3.7f, 0.25f }) };
+		Limbs::speedSums(records, { &vertices });
+		constexpr float kStep = 1.f / 240.f;
+		for (const float speed : { 0.5f, 1.5f }) {
+			for (const float swing : { 0.f, 0.35f, 1.f }) {
+				std::vector<float> limbFastest(records.size(), 0.f);
+				std::vector<float> limbMost(records.size(), 0.f);
+				for (const auto& vertex : vertices) {
+					const size_t limb = static_cast<size_t>(vertex.color.x * 256.f);
+					const float most = mostOf(records, limb, vertex.position, speed, swing);
+					float fastest = 0.f;
+					vec3 was = swayed(records, limb, vertex.position, speed, swing, 0.f);
+					for (int step = 1; step <= 240 * 30; ++step) {
+						const vec3 now = swayed(records, limb, vertex.position, speed, swing, static_cast<float>(step) * kStep);
+						fastest = (std::max)(fastest, apart(now, was) / kStep);
+						was = now;
+					}
+					EXPECT_LE(fastest, most) << "limb " << limb << ", speed " << speed << ", swing " << swing;
+					limbFastest[limb] = (std::max)(limbFastest[limb], fastest);
+					limbMost[limb] = (std::max)(limbMost[limb], most);
+				}
+				for (size_t limb = 0; limb < records.size(); ++limb) {
+					EXPECT_GT(limbFastest[limb], limbMost[limb] / 12.f) << "limb " << limb << ", speed " << speed << ", swing " << swing;
+				}
+			}
+		}
 	}
 }

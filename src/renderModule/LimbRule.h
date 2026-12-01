@@ -13,6 +13,7 @@ namespace SFE::Render::LimbRule {
 	using vec3 = Math::Vec3;
 	using Math::cross;
 	using Math::dot;
+	using std::abs;
 	using std::clamp;
 	using std::cos;
 	using std::pow;

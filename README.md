@@ -211,7 +211,15 @@ is described in its header.
   38 of set 0. A vertex shader that defines `SFE_WIND_LIMBS` before `sfe_wind.glsl` turns a vertex about its limb and
   each holder down to the ground (`sfeWindLimbs`, by the rule in `sfe_limbs.glsl`, which `renderModule/LimbRule.h`
   compiles as C++ for the tests): a leaf flutters on its own, swings with its twig, the twig with its branch. Params
-  group Wind: `limbs lean`, `limbs pace`, `leaves flutter`, `limbs swing`, `full wind`.
+  group Wind: `limbs lean`, `limbs pace`, `leaves flutter`, `limbs swing`, `full wind`. How fast the wind moves a
+  vertex at the most (`sfeWindLimbsSpeed`): by its own limb's turns at its share of them, as far as it is from the
+  pivot and from the stalk, and by its holders' through three sums `Limbs::speedSums` gives each limb at loading (in the
+  record's last three floats), of how far its vertices can be from each holder's pivot at their share of its turn; never
+  under the walk's own speed (`LimbsTests`), on a birch and a pine a leaf's fastest 1.1-1.2 of it. `g_buffer`'s vertices
+  walk last frame's limbs again, for their motion, only where that over the frame comes to Wind/`unseen motion` pixels
+  of a screen 1080 lines high (an eighth); the rest move with their pose, their model and the camera alone. At 4K,
+  2026-12-01: the solid surfaces on the meadow 0.51 -> 0.44 ms, the G-buffer 2.00 -> 1.93; in the forest 2.57 -> 2.49,
+  on the bog 2.15 -> 2.13.
 - **Ground patch** (`renderModule/TerrainPatch.h`): the ground drawn dense near the camera, its heights given by a
   producer, the depth it is pressed in by `sfeUserGroundOffset`, and where it is pressed at all by
   `sfeUserGroundPressed` (`sfe_user_ground.glsl`). It is the mesh's own triangles in the square, cut by the tessellation
