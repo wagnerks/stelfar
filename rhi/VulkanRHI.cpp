@@ -655,7 +655,8 @@ namespace SFE::Render {
 		if (supportedFeatures.drawIndirectFirstInstance) {
 			deviceFeatures.drawIndirectFirstInstance = VK_TRUE;
 		}
-		// A fragment shader that writes a storage buffer: bloom_extract.fs telling the next frames it saw a glare.
+		// A fragment shader that writes a storage buffer or image: none of the engine's own does since bloom_extract went
+		// to a compute shader (bloom_extract.cs), an application's may.
 		if (supportedFeatures.fragmentStoresAndAtomics) {
 			deviceFeatures.fragmentStoresAndAtomics = VK_TRUE;
 		}
