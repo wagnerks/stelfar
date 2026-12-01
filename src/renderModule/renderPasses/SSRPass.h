@@ -1,6 +1,7 @@
 #pragma once
 #include <vector>
 #include "renderModule/Held.h"
+#include "renderModule/renderPasses/FinalDepthTargets.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -23,13 +24,19 @@ namespace SFE::Render::RenderPasses {
 		};
 
 		Params mParams;
-		Held<TextureHandle> mColor;
+		// The reflections marched at half size (ssr.fs), then laid over the picture where it is (ssr_apply.fs, blended).
+		Held<TextureHandle> mHalf;
 		Held<SamplerHandle> mSampler;
-		Held<FramebufferHandle> mFbo;
+		Held<FramebufferHandle> mHalfFbo;
 		Held<PipelineHandle> mPipeline;
 		Held<RenderPassHandle> mRenderPass;
 		Held<DescriptorSetLayoutHandle> mLayout;
 		std::vector<Held<DescriptorSetHandle>> mSets; // one per frame slot
+		Held<RenderPassHandle> mOverPass;
+		FinalDepthTargets mTargets;
+		Held<PipelineHandle> mApplyPipeline;
+		Held<DescriptorSetLayoutHandle> mApplyLayout;
+		std::vector<Held<DescriptorSetHandle>> mApplySets; // one per frame slot
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 	};
 }

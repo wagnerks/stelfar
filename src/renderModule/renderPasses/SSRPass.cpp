@@ -53,10 +53,29 @@ void SSRPass::init(SystemsModule::RenderData& renderDataHandle) {
 	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/ssr.fs"));
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
+
+	// Laid over the picture: the picture times one less the alpha, plus the colour (ssr_apply.fs).
+	DescriptorSetLayoutDesc applyLayout;
+	applyLayout.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+	applyLayout.bindings.emplace_back(1, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+	applyLayout.bindings.emplace_back(2, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+	applyLayout.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Fragment);
+	mApplyLayout = own(rhi->createDescriptorSetLayout(applyLayout));
+	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
+		mApplySets.push_back(own(rhi->allocateDescriptorSet(mApplyLayout)));
+	}
+	mOverPass = own(createFinalDepthRenderPass());
+	pipelineDesc.renderPass = mOverPass;
+	pipelineDesc.descriptorSetLayouts = { mApplyLayout };
+	pipelineDesc.blend.enabled = true;
+	pipelineDesc.blend.srcColor = BlendFactor::One;
+	pipelineDesc.blend.dstColor = BlendFactor::OneMinusSrcAlpha;
+	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/ssr_apply.fs"));
+	mApplyPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 }
 
 void SSRPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	screenTarget(*renderDataHandle.resources, name() + ".color", mColor, mFbo, mRenderPass);
+	screenTarget(*renderDataHandle.resources, name() + ".half", mHalf, mHalfFbo, mRenderPass, TextureFormat::RGBA16F, 2);
 }
 
 void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
@@ -69,7 +88,8 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 	if (!src) {
 		src = frame.texture(FrameId::Lit);
 	}
-	if (!src || !mPipeline || !mFbo) {
+	const auto over = mTargets.get(renderDataHandle, mOverPass);
+	if (!src || !mPipeline || !mHalfFbo || !mApplyPipeline || !over) {
 		return;
 	}
 
@@ -139,10 +159,10 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 	const int w = Engine::instance()->getWindow()->getScreenData().renderW;
 	const int h = Engine::instance()->getWindow()->getScreenData().renderH;
 	RenderPassBeginInfo beginInfo;
-	beginInfo.framebuffer = mFbo;
+	beginInfo.framebuffer = mHalfFbo;
 	beginInfo.renderPass = mRenderPass;
-	beginInfo.width = w;
-	beginInfo.height = h;
+	beginInfo.width = (std::max)(1, w / 2);
+	beginInfo.height = (std::max)(1, h / 2);
 
 	rhi->cmdBeginRenderPass(cmd, beginInfo);
 	rhi->cmdBindPipeline(cmd, mPipeline);
@@ -150,5 +170,24 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
-	frame.set(FrameId::Final, { .texture = mColor, .sampler = mSampler, .framebuffer = mFbo });
+	const DescriptorSetHandle applySet = mApplySets[rhi->frameInFlight() % mApplySets.size()];
+	std::vector<WriteDescriptor> applyWrites = {
+		{ .set = applySet, .binding = 0, .images{ { mHalf, mSampler } } },
+		{ .set = applySet, .binding = 1, .images{ { frame.texture(FrameId::SceneDepth), frame.sampler(FrameId::SceneDepth) } } },
+		{ .set = applySet, .binding = 2, .images{ { frame.texture(FrameId::GBufferAlbedo), frame.sampler(FrameId::GBufferAlbedo) } } },
+	};
+	if (renderDataHandle.cameraMatricesUBO) {
+		applyWrites.push_back({ .set = applySet, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } });
+	}
+	rhi->updateDescriptorSets(applyWrites);
+	RenderPassBeginInfo overInfo;
+	overInfo.framebuffer = over;
+	overInfo.renderPass = mOverPass;
+	overInfo.width = w;
+	overInfo.height = h;
+	rhi->cmdBeginRenderPass(cmd, overInfo);
+	rhi->cmdBindPipeline(cmd, mApplyPipeline);
+	rhi->cmdBindDescriptorSets(cmd, mApplyPipeline, 0, &applySet, 1, nullptr, 0);
+	Utils::renderQuad(cmd);
+	rhi->cmdEndRenderPass(cmd);
 }
