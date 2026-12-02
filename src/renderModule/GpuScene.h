@@ -68,7 +68,9 @@ namespace SFE::Render {
 			// Levels of detail coarser than the size on screen picks, for a view whose image is seen blurred or small.
 			uint32_t lodBias = 0;
 			BufferHandle visible;   // SfeInstance records, bound at 3 by the draw
-			BufferHandle commands;  // one DrawIndexedArgs per batch (glass: per sorted instance)
+			BufferHandle commands;  // one DrawIndexedArgs per batch, packed (gpu_pack.cs); glass: per sorted instance
+			BufferHandle culled;    // the cull's DrawIndexedArgs per batch, which the pack reads
+			size_t culledCapacity = 0;
 			BufferHandle keys;      // glass only: the sort keys
 			size_t visibleCapacity = 0;
 			size_t commandCapacity = 0;
@@ -92,15 +94,18 @@ namespace SFE::Render {
 			std::vector<DescriptorSetHandle> pyramidSets;
 			std::vector<std::array<uint32_t, 3>> pyramidBoundIds;
 
-			// The commands packed after the cull (gpu_pack.cs): a group's commands with instances at the start of its
-			// range, how many in `counts`, a group's (and phase's) each, which the draw takes its count from.
+			// The commands packed after the cull (gpu_pack_count.cs, gpu_pack.cs): a group's commands with instances at
+			// the start of its range, how many in `counts`, a group's (and phase's) each, which the draw takes its count
+			// from; `stretchSums` the live ones of each stretch of 256, both phases'.
 			List list = List::GBuffer;
 			BufferHandle counts;
 			uint32_t countCapacity = 0;
+			BufferHandle stretchSums;
+			uint32_t stretchCapacity = 0;
 			uint32_t packCapacity = 0; // groups the pack parameters have room for
 			std::vector<BufferHandle> packParams;
 			std::vector<DescriptorSetHandle> packSets;
-			std::vector<std::array<uint32_t, 3>> packBoundIds;
+			std::vector<std::array<uint32_t, 5>> packBoundIds;
 
 			// The pixels the last cull's visible instances cover (cullFrustum with a ScreenBox), per frame slot as the
 			// parameters, and the last one's: least x and y, most x and y as uints, then the screen's width and height.
@@ -332,8 +337,9 @@ namespace SFE::Render {
 		bool cull(CommandListHandle cmd, List list, View& view, CullParams& params);
 		// The cull's dispatch alone, without the pack after it: the slot of its params, or -1 when nothing is drawn.
 		int dispatchCull(CommandListHandle cmd, List list, View& view, CullParams& params);
-		// The cull's commands of one phase packed, a group's live ones first; `slot` the cull's. After a barrier on the cull.
-		void pack(CommandListHandle cmd, const ListData& data, View& view, uint32_t slot, bool secondPhase);
+		// The cull's commands of one phase packed, a group's live ones first, for each view with the slot of its cull:
+		// every view's stretches counted, a barrier, then every view's written. After a barrier on the culls.
+		void pack(CommandListHandle cmd, const ListData& data, const std::vector<std::pair<View*, uint32_t>>& views, bool secondPhase);
 		// Grows the view's output buffers to `instances` / `commands` entries and writes its parameters. Returns the
 		// index of this frame's (and phase's) params and set.
 		static void fillLodOrigin(CullParams& params);
@@ -366,6 +372,7 @@ namespace SFE::Render {
 		DescriptorSetLayoutHandle mCullLayout;
 		PipelineHandle mCullPipeline;
 		DescriptorSetLayoutHandle mPackLayout;
+		PipelineHandle mPackCountPipeline;
 		PipelineHandle mPackPipeline;
 		DescriptorSetLayoutHandle mHizLayout;
 		PipelineHandle mHizPipeline;

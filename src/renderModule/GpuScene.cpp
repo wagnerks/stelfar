@@ -142,7 +142,7 @@ namespace SFE::Render {
 		if (!rhi) {
 			return;
 		}
-		for (const auto buffer : { visible, commands, keys, lastVisible, pyramid, counts }) {
+		for (const auto buffer : { visible, commands, culled, keys, lastVisible, pyramid, counts, stretchSums }) {
 			if (buffer) {
 				rhi->destroyBuffer(buffer);
 			}
@@ -190,11 +190,15 @@ namespace SFE::Render {
 			{ 30, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 34, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 35, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 36, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 37, DescriptorType::StorageBuffer, ShaderStage::Compute },
 		};
 		mPackLayout = rhi->createDescriptorSetLayout(packLayout);
 		ComputePipelineDesc packDesc;
-		packDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/gpu_pack.cs");
 		packDesc.descriptorSetLayouts = { mPackLayout };
+		packDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/gpu_pack_count.cs");
+		mPackCountPipeline = rhi->createComputePipeline(packDesc);
+		packDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/gpu_pack.cs");
 		mPackPipeline = rhi->createComputePipeline(packDesc);
 		mEmptyBuffer =createBuffer(16, BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene empty");
 
@@ -1029,9 +1033,11 @@ namespace SFE::Render {
 		}
 		auto* rhi = Engine::instance()->rhi();
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
+		std::vector<std::pair<View*, uint32_t>> packed;
 		for (size_t i = 0; i < cascades.size(); ++i) {
-			pack(cmd, mLists[static_cast<size_t>(List::Shadow)], *cascades[i].view, static_cast<uint32_t>(slots[i]), false);
+			packed.emplace_back(cascades[i].view, static_cast<uint32_t>(slots[i]));
 		}
+		pack(cmd, mLists[static_cast<size_t>(List::Shadow)], packed, false);
 		rhi->cmdPipelineBarrier(cmd, {
 			PipelineStage::Compute,
 			PipelineStage::DrawIndirect | PipelineStage::VertexShader,
@@ -1209,9 +1215,11 @@ namespace SFE::Render {
 		}
 		auto* rhi = Engine::instance()->rhi();
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
+		std::vector<std::pair<View*, uint32_t>> packed;
 		for (size_t i = 0; i < count; ++i) {
-			pack(cmd, mLists[static_cast<size_t>(list)], *views[i], static_cast<uint32_t>(slots[i]), false);
+			packed.emplace_back(views[i], static_cast<uint32_t>(slots[i]));
 		}
+		pack(cmd, mLists[static_cast<size_t>(list)], packed, false);
 		rhi->cmdPipelineBarrier(cmd, {
 			PipelineStage::Compute,
 			PipelineStage::DrawIndirect | PipelineStage::VertexShader,
@@ -1228,7 +1236,7 @@ namespace SFE::Render {
 		}
 		auto* rhi = Engine::instance()->rhi();
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
-		pack(cmd, mLists[static_cast<size_t>(list)], view, static_cast<uint32_t>(slot), params.occlusion == 2);
+		pack(cmd, mLists[static_cast<size_t>(list)], { { &view, static_cast<uint32_t>(slot) } }, params.occlusion == 2);
 		rhi->cmdPipelineBarrier(cmd, {
 			PipelineStage::Compute,
 			PipelineStage::DrawIndirect | PipelineStage::VertexShader,
@@ -1276,7 +1284,13 @@ namespace SFE::Render {
 			}
 		}
 		view.secondPhaseOffset = data.batchCount;
-		const uint32_t slot = prepareView(view, data.instanceCount, occlusion ? data.batchCount * 2 : data.batchCount, params);
+		const uint32_t commands = occlusion ? data.batchCount * 2 : data.batchCount;
+		const uint32_t slot = prepareView(view, data.instanceCount, commands, params);
+		if (!view.culled || view.culledCapacity < commands) {
+			retire(view.culled);
+			view.culledCapacity = commands + commands / 2;
+			view.culled = createBuffer(view.culledCapacity * kCommandStride, BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene culled");
+		}
 		if (!view.sets[slot]) {
 			view.sets[slot] = rhi->allocateDescriptorSet(mCullLayout);
 		}
@@ -1298,7 +1312,7 @@ namespace SFE::Render {
 		const auto screenBox = view.screenBox ? view.screenBox : mEmptyBuffer;
 
 		// Rewritten only when a buffer was replaced: a write to a set that is already bound costs a copy.
-		const std::array<uint32_t, 11> ids = { transforms.id, mMeshes.id, data.instances.id, data.batches.id, view.visible.id, view.commands.id, view.params[slot].id, lastVisible.id, pyramid.id, bones.id, screenBox.id };
+		const std::array<uint32_t, 11> ids = { transforms.id, mMeshes.id, data.instances.id, data.batches.id, view.visible.id, view.culled.id, view.params[slot].id, lastVisible.id, pyramid.id, bones.id, screenBox.id };
 		if (ids != view.boundIds[slot]) {
 			view.boundIds[slot] = ids;
 			const auto set = view.sets[slot];
@@ -1309,7 +1323,7 @@ namespace SFE::Render {
 				{ .set = set, .binding = 27, .buffers{ { data.instances } } },
 				{ .set = set, .binding = 28, .buffers{ { data.batches } } },
 				{ .set = set, .binding = 29, .buffers{ { view.visible } } },
-				{ .set = set, .binding = 30, .buffers{ { view.commands } } },
+				{ .set = set, .binding = 30, .buffers{ { view.culled } } },
 				{ .set = set, .binding = 31, .buffers{ { view.params[slot] } } },
 				{ .set = set, .binding = 32, .buffers{ { lastVisible } } },
 				{ .set = set, .binding = 33, .buffers{ { pyramid } } },
@@ -1324,53 +1338,83 @@ namespace SFE::Render {
 		return static_cast<int>(slot);
 	}
 
-	void GpuScene::pack(const CommandListHandle cmd, const ListData& data, View& view, const uint32_t slot, const bool secondPhase) {
+	void GpuScene::pack(const CommandListHandle cmd, const ListData& data, const std::vector<std::pair<View*, uint32_t>>& views, const bool secondPhase) {
 		auto* rhi = Engine::instance()->rhi();
 		const auto groups = static_cast<uint32_t>(data.groups.size());
-		if (!view.counts || view.countCapacity < groups * 2) {
-			retire(view.counts);
-			view.countCapacity = groups * 2 + 32;
-			view.counts = createBuffer(view.countCapacity * sizeof(uint32_t), BufferUsage::Storage | BufferUsage::Indirect, CpuAccess::None, nullptr, "GpuScene counts");
+		if (groups == 0 || views.empty()) {
+			return;
 		}
-		if (view.packCapacity < groups) {
-			for (auto& params : view.packParams) {
-				retire(params);
-				params = {};
-			}
-			view.packCapacity = groups + 16;
-		}
-		if (view.packParams.size() < view.params.size()) {
-			view.packParams.resize(view.params.size());
-			view.packSets.resize(view.params.size());
-			view.packBoundIds.resize(view.params.size());
-		}
-		if (!view.packParams[slot]) {
-			view.packParams[slot] = createBuffer((4 + view.packCapacity * 2) * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::Write, nullptr, "GpuScene pack");
-		}
-		std::vector<uint32_t> words(4 + groups * 2);
-		words[0] = groups;
-		words[1] = secondPhase ? view.secondPhaseOffset : 0u;
-		words[2] = secondPhase ? groups : 0u;
+		// Each group's commands 256 to a stretch (sfe_gpu_pack.glsl), one stretch for a group with none so that its
+		// count is written.
+		constexpr uint32_t kStretch = 256;
+		constexpr uint32_t kHead = 8;
+		std::vector<uint32_t> words(kHead + groups * 4);
+		uint32_t stretches = 0;
 		for (uint32_t g = 0; g < groups; ++g) {
-			words[4 + g * 2] = data.groups[g].firstBatch;
-			words[5 + g * 2] = data.groups[g].batchCount;
+			words[kHead + g * 4] = data.groups[g].firstBatch;
+			words[kHead + g * 4 + 1] = data.groups[g].batchCount;
+			words[kHead + g * 4 + 2] = stretches;
+			stretches += (std::max)((data.groups[g].batchCount + kStretch - 1) / kStretch, 1u);
 		}
-		rhi->updateBuffer(view.packParams[slot], 0, words.size() * sizeof(uint32_t), words.data());
-		if (!view.packSets[slot]) {
-			view.packSets[slot] = rhi->allocateDescriptorSet(mPackLayout);
+		words[0] = groups;
+		words[3] = stretches;
+		for (const auto& [view, slot] : views) {
+			if (!view->counts || view->countCapacity < groups * 2) {
+				retire(view->counts);
+				view->countCapacity = groups * 2 + 32;
+				view->counts = createBuffer(view->countCapacity * sizeof(uint32_t), BufferUsage::Storage | BufferUsage::Indirect, CpuAccess::None, nullptr, "GpuScene counts");
+			}
+			if (!view->stretchSums || view->stretchCapacity < stretches * 2) {
+				retire(view->stretchSums);
+				view->stretchCapacity = stretches * 2 + 64;
+				view->stretchSums = createBuffer(view->stretchCapacity * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene stretch sums");
+			}
+			if (view->packCapacity < groups) {
+				for (auto& params : view->packParams) {
+					retire(params);
+					params = {};
+				}
+				view->packCapacity = groups + 16;
+			}
+			if (view->packParams.size() < view->params.size()) {
+				view->packParams.resize(view->params.size());
+				view->packSets.resize(view->params.size());
+				view->packBoundIds.resize(view->params.size());
+			}
+			if (!view->packParams[slot]) {
+				view->packParams[slot] = createBuffer((kHead + view->packCapacity * 4) * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::Write, nullptr, "GpuScene pack");
+			}
+			words[1] = secondPhase ? view->secondPhaseOffset : 0u;
+			words[2] = secondPhase ? groups : 0u;
+			words[4] = secondPhase ? stretches : 0u;
+			rhi->updateBuffer(view->packParams[slot], 0, words.size() * sizeof(uint32_t), words.data());
+			if (!view->packSets[slot]) {
+				view->packSets[slot] = rhi->allocateDescriptorSet(mPackLayout);
+			}
+			const std::array<uint32_t, 5> ids = { view->culled.id, view->counts.id, view->packParams[slot].id, view->commands.id, view->stretchSums.id };
+			if (ids != view->packBoundIds[slot]) {
+				view->packBoundIds[slot] = ids;
+				rhi->updateDescriptorSets({
+					{ .set = view->packSets[slot], .binding = 30, .buffers{ { view->culled } } },
+					{ .set = view->packSets[slot], .binding = 34, .buffers{ { view->counts } } },
+					{ .set = view->packSets[slot], .binding = 35, .buffers{ { view->packParams[slot] } } },
+					{ .set = view->packSets[slot], .binding = 36, .buffers{ { view->commands } } },
+					{ .set = view->packSets[slot], .binding = 37, .buffers{ { view->stretchSums } } },
+				});
+			}
 		}
-		const std::array<uint32_t, 3> ids = { view.commands.id, view.counts.id, view.packParams[slot].id };
-		if (ids != view.packBoundIds[slot]) {
-			view.packBoundIds[slot] = ids;
-			rhi->updateDescriptorSets({
-				{ .set = view.packSets[slot], .binding = 30, .buffers{ { view.commands } } },
-				{ .set = view.packSets[slot], .binding = 34, .buffers{ { view.counts } } },
-				{ .set = view.packSets[slot], .binding = 35, .buffers{ { view.packParams[slot] } } },
-			});
+		// Every view's stretches counted, then every view's written after what its group's stretches before keep.
+		rhi->cmdBindPipeline(cmd, mPackCountPipeline);
+		for (const auto& [view, slot] : views) {
+			rhi->cmdBindDescriptorSets(cmd, mPackCountPipeline, 0, &view->packSets[slot], 1);
+			rhi->cmdDispatch(cmd, stretches, 1, 1);
 		}
+		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead });
 		rhi->cmdBindPipeline(cmd, mPackPipeline);
-		rhi->cmdBindDescriptorSets(cmd, mPackPipeline, 0, &view.packSets[slot], 1);
-		rhi->cmdDispatch(cmd, groups, 1, 1);
+		for (const auto& [view, slot] : views) {
+			rhi->cmdBindDescriptorSets(cmd, mPackPipeline, 0, &view->packSets[slot], 1);
+			rhi->cmdDispatch(cmd, stretches, 1, 1);
+		}
 	}
 
 	bool GpuScene::sortGlass(const CommandListHandle cmd, View& view, const uint32_t group, const FrustumModule::Frustum& frustum,
