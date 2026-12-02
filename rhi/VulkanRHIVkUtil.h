@@ -267,6 +267,9 @@ namespace SFE::Render::VulkanVkUtil {
 		case VertexFormat::UInt2: return VK_FORMAT_R32G32_UINT;
 		case VertexFormat::UInt3: return VK_FORMAT_R32G32B32_UINT;
 		case VertexFormat::UInt4: return VK_FORMAT_R32G32B32A32_UINT;
+		case VertexFormat::Short4Norm: return VK_FORMAT_R16G16B16A16_SNORM;
+		case VertexFormat::UShort4Norm: return VK_FORMAT_R16G16B16A16_UNORM;
+		case VertexFormat::Short4: return VK_FORMAT_R16G16B16A16_SINT;
 		default: return VK_FORMAT_R32G32B32A32_SFLOAT;
 		}
 	}

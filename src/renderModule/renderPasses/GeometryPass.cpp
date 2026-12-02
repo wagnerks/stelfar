@@ -122,16 +122,8 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	GraphicsPipelineDesc pipelineDesc;
 
 	Render::VertexLayoutDesc& layout = pipelineDesc.layout;
-	layout.bindings.push_back({ 0,sizeof(Vertex3D), Render::VertexInputRate::PerVertex });
-	layout.attributes.push_back({ 0,0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, position)), true });
-	layout.attributes.push_back({ 1,0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, normal)),  true });
-	layout.attributes.push_back({ 2,0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords)), true });
-	layout.attributes.push_back({ 3,0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, tangent)), true });
-	layout.attributes.push_back({ 4,0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, biTangent)), true });
-	layout.attributes.push_back({ 5,0, Render::VertexFormat::Int4, static_cast<std::uint32_t>(offsetof(Vertex3D, boneIDs)), false }); //todo only for dynamic mesh
-	layout.attributes.push_back({ 6,0, Render::VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, weights)), false });
-	layout.attributes.push_back({ 7,0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords1)), true });
-	layout.attributes.push_back({ 8, 0, Render::VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, color)), false }); // a plant's vertex's limb (Limbs)
+	// A mesh of the registry, its vertices in streams (VertexStreams).
+	layout = SFE::VertexStreams::layout();
 	pipelineDesc.topology = PrimitiveTopology::Triangles;
 	pipelineDesc.cullMode = CullMode::None;
 	pipelineDesc.frontFace = FrontFace::CounterClockWise;
@@ -449,7 +441,7 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 				{ .set = outlineFrameSet, .binding = 3, .buffers{ { mOutlineView.visible } } },
 			});
 		}
-		rhi->cmdBindVertexBuffer(cmd, 0, MeshVaoRegistry::instance()->vertexBuffer(), 0);
+		MeshVaoRegistry::instance()->bindVertexBuffers(cmd);
 		rhi->cmdBindIndexBuffer(cmd, MeshVaoRegistry::instance()->indexBuffer(), IndexType::Uint32, 0);
 		rhi->cmdBindDescriptorSets(cmd, gBufferOutlinePipeline, 0, &outlineFrameSet, 1);
 		for (const auto& group : scene.groups(GpuScene::List::Outline)) {
@@ -710,7 +702,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 					bound = pipeline;
 					rhi->cmdBindPipeline(list, pipeline);
 					// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
-					rhi->cmdBindVertexBuffer(list, 0, meshes->vertexBuffer(), 0);
+					meshes->bindVertexBuffers(list);
 					rhi->cmdBindIndexBuffer(list, meshes->indexBuffer(), IndexType::Uint32, 0);
 					rhi->cmdBindDescriptorSets(list, pipeline, 0, sets, 2);
 					// The application's frame data, after the pass's own sets (UserFrameSet::bind).
@@ -728,7 +720,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 			if (fur) {
 				bound = fur;
 				rhi->cmdBindPipeline(list, fur);
-				rhi->cmdBindVertexBuffer(list, 0, meshes->vertexBuffer(), 0);
+				meshes->bindVertexBuffers(list);
 				rhi->cmdBindIndexBuffer(list, meshes->indexBuffer(), IndexType::Uint32, 0);
 				rhi->cmdBindDescriptorSets(list, fur, 0, sets, 2);
 				UserFrameSet::instance().bind(list, fur);
@@ -835,7 +827,7 @@ void GeometryPass::shadeGround(SystemsModule::RenderData& renderDataHandle, cons
 				if (pipeline.id != bound.id) {
 					bound = pipeline;
 					rhi->cmdBindPipeline(cmd, pipeline);
-					rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
+					meshes->bindVertexBuffers(cmd);
 					rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
 					rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2);
 					UserFrameSet::instance().bind(cmd, pipeline);

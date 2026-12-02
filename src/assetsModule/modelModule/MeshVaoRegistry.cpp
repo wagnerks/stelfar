@@ -78,7 +78,7 @@ namespace SFE {
 			if (pending.empty()) {
 				return;
 			}
-			if (vertexEnd <= UINT32_MAX && indexEnd <= UINT32_MAX && (!mVertexBuffer || vertexEnd > mVertexCapacity || indexEnd > mIndexCapacity)) {
+			if (vertexEnd <= UINT32_MAX && indexEnd <= UINT32_MAX && (!mStreams[0] || vertexEnd > mVertexCapacity || indexEnd > mIndexCapacity)) {
 				size_t vertexCapacity = mVertexCapacity ? mVertexCapacity : kInitialVertices;
 				size_t indexCapacity = mIndexCapacity ? mIndexCapacity : kInitialIndices;
 				while (vertexCapacity < vertexEnd) {
@@ -108,9 +108,7 @@ namespace SFE {
 				}
 			}
 			auto* rhi = Engine::instance()->rhi();
-			if (!vertices.empty()) {
-				rhi->updateBuffer(mVertexBuffer, static_cast<size_t>(firstVertex) * sizeof(Vertex3D), vertices.size() * sizeof(Vertex3D), vertices.data());
-			}
+			writeVertices(firstVertex, vertices.data(), vertices.size());
 			if (!indices.empty()) {
 				rhi->updateBuffer(mIndexBuffer, static_cast<size_t>(firstIndex) * sizeof(unsigned int), indices.size() * sizeof(unsigned int), indices.data());
 			}
@@ -142,7 +140,7 @@ namespace SFE {
 			LogsModule::Logger::LOG_ERROR("MeshVaoRegistry: shared buffers are full (%zu vertices, %zu indices), mesh not uploaded", vertexEnd, indexEnd);
 			return;
 		}
-		if (!mVertexBuffer || vertexEnd > mVertexCapacity || indexEnd > mIndexCapacity) {
+		if (!mStreams[0] || vertexEnd > mVertexCapacity || indexEnd > mIndexCapacity) {
 			size_t vertexCapacity = mVertexCapacity ? mVertexCapacity : kInitialVertices;
 			size_t indexCapacity = mIndexCapacity ? mIndexCapacity : kInitialIndices;
 			while (vertexCapacity < vertexEnd) {
@@ -230,15 +228,21 @@ namespace SFE {
 			// Frames already recorded may still draw from it; the RHI keeps it until they have finished.
 			rhi->destroyBuffer(buffer);
 		};
-		retire(mVertexBuffer);
+		for (const auto stream : mStreams) {
+			retire(stream);
+		}
 		retire(mIndexBuffer);
 
-		Render::BufferDesc vboDesc;
-		vboDesc.usage = Render::BufferUsage::Vertex;
-		vboDesc.cpuAccess = Render::CpuAccess::None;
-		vboDesc.size = vertexCapacity * sizeof(Vertex3D);
-		vboDesc.debugName = "MeshVaoRegistry shared VBO";
-		mVertexBuffer = rhi->createBuffer(vboDesc);
+		const size_t strides[VertexStreams::kCount] = { sizeof(VertexStreams::Place), sizeof(VertexStreams::Surface), sizeof(VertexStreams::Skin) };
+		const char* names[VertexStreams::kCount] = { "MeshVaoRegistry places", "MeshVaoRegistry surfaces", "MeshVaoRegistry skins" };
+		for (uint32_t stream = 0; stream < VertexStreams::kCount; ++stream) {
+			Render::BufferDesc vboDesc;
+			vboDesc.usage = Render::BufferUsage::Vertex;
+			vboDesc.cpuAccess = Render::CpuAccess::None;
+			vboDesc.size = vertexCapacity * strides[stream];
+			vboDesc.debugName = names[stream];
+			mStreams[stream] = rhi->createBuffer(vboDesc);
+		}
 
 		Render::BufferDesc eboDesc;
 		eboDesc.usage = Render::BufferUsage::Index;
@@ -277,12 +281,13 @@ namespace SFE {
 			}
 			if (vertices.empty() || data->firstVertex != vertexStart + vertices.size()
 				|| (vertices.size() + mesh->vertices.size()) * sizeof(Vertex3D) > kChunkBytes) {
-				copyUp(mVertexBuffer, vertices, vertexStart);
+				writeVertices(vertexStart, vertices.data(), vertices.size());
+				vertices.clear();
 				vertexStart = data->firstVertex;
 			}
 			vertices.insert(vertices.end(), mesh->vertices.begin(), mesh->vertices.end());
 		}
-		copyUp(mVertexBuffer, vertices, vertexStart);
+		writeVertices(vertexStart, vertices.data(), vertices.size());
 		// Each mesh's indices, and its levels of detail after them.
 		std::sort(placed.begin(), placed.end(), [](const auto& a, const auto& b) { return a.second->firstIndex < b.second->firstIndex; });
 		std::vector<unsigned int> indices;
@@ -310,10 +315,7 @@ namespace SFE {
 
 	void MeshVaoRegistry::upload(const Mesh<Vertex3D>* mesh, const RenderMeshData& data) const {
 		auto* rhi = Engine::instance()->rhi();
-		if (!mesh->vertices.empty()) {
-			rhi->updateBuffer(mVertexBuffer, static_cast<size_t>(data.firstVertex) * sizeof(Vertex3D),
-				mesh->vertices.size() * sizeof(Vertex3D), mesh->vertices.data());
-		}
+		writeVertices(data.firstVertex, mesh->vertices.data(), mesh->vertices.size());
 		if (!mesh->indices.empty()) {
 			rhi->updateBuffer(mIndexBuffer, static_cast<size_t>(data.firstIndex) * sizeof(unsigned int),
 				mesh->indices.size() * sizeof(unsigned int), mesh->indices.data());
@@ -323,6 +325,27 @@ namespace SFE {
 			rhi->updateBuffer(mIndexBuffer, offset * sizeof(unsigned int),
 				level.size() * sizeof(unsigned int), level.data());
 			offset += level.size();
+		}
+	}
+
+	void MeshVaoRegistry::writeVertices(const size_t first, const Vertex3D* vertices, const size_t count) const {
+		if (count == 0 || !mStreams[0]) {
+			return;
+		}
+		std::vector<VertexStreams::Place> places(count);
+		std::vector<VertexStreams::Surface> surfaces(count);
+		std::vector<VertexStreams::Skin> skins(count);
+		VertexStreams::pack(vertices, count, places.data(), surfaces.data(), skins.data());
+		auto* rhi = Engine::instance()->rhi();
+		rhi->updateBuffer(mStreams[VertexStreams::kPlace], first * sizeof(VertexStreams::Place), count * sizeof(VertexStreams::Place), places.data());
+		rhi->updateBuffer(mStreams[VertexStreams::kSurface], first * sizeof(VertexStreams::Surface), count * sizeof(VertexStreams::Surface), surfaces.data());
+		rhi->updateBuffer(mStreams[VertexStreams::kSkin], first * sizeof(VertexStreams::Skin), count * sizeof(VertexStreams::Skin), skins.data());
+	}
+
+	void MeshVaoRegistry::bindVertexBuffers(const Render::CommandListHandle cmd) const {
+		auto* rhi = Engine::instance()->rhi();
+		for (uint32_t stream = 0; stream < VertexStreams::kCount; ++stream) {
+			rhi->cmdBindVertexBuffer(cmd, stream, mStreams[stream], 0);
 		}
 	}
 }

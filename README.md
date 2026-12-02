@@ -201,6 +201,15 @@ is described in its header.
   2026-12-02, with the game's grass doing the same: the cascades on the meadow 1.18 -> 1.00 ms, in the valley 0.88 ->
   0.78, the forest 1.62 -> 1.45, the bog 1.89 -> 1.59; the GPU frame 9.83 -> 9.67, 9.54 -> 9.44, 9.02 -> 8.85, 9.25 ->
   8.96. The shadows in still air the same on and off.
+- **A mesh's vertices in streams** (`assetsModule/modelModule/VertexStreams.h`, `MeshVaoRegistry`): three vertex
+  buffers in the place of one of `Vertex3D`s, packed as they go up -- where it is and what of it is cut out (position,
+  both uv sets and the limb it hangs on, 32 bytes: all a shadow or a depth reads, one 32-byte read a vertex), how it is
+  turned (normal, tangent, bitangent in signed 16-bit parts, 24) and the bones it hangs from (16-bit ids and weights,
+  16); 72 bytes a vertex for 112. `VertexStreams::layout()` is the vertex input of every pipeline that draws the
+  registry's meshes, `MeshVaoRegistry::bindVertexBuffers` binds the three. A vertex's colour no longer reaches the GPU:
+  no shader read it but for the limb Limbs::attach marks in it, now an attribute of its own (`aLimb`, location 8,
+  sfe_wind.glsl's `sfeOnLimb`). At 4K, 2026-12-02: the cascades 0.04-0.06 ms less (forest 1.45 -> 1.39, bog 1.60 ->
+  1.54), the G-buffer as before (its vertices are not what it waits on); the forest and the bog in still air the same.
 - **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
   hook or reads it, a compute one as well (`extend(ComputePipelineDesc&)`: a dispatch that works out from what the

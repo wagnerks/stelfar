@@ -185,7 +185,12 @@ namespace SFE::Render
 		UInt,
 		UInt2,
 		UInt3,
-		UInt4
+		UInt4,
+
+		// Four 16-bit parts: signed, read as -1..1 floats; unsigned, read as 0..1 floats; signed, read as ints.
+		Short4Norm,
+		UShort4Norm,
+		Short4
 	};
 
 	enum class CompareOp : uint8_t {

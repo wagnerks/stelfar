@@ -333,16 +333,8 @@ void CascadedShadowPass::initRender() {
 	};
 	
 	Render::VertexLayoutDesc vaoDesc;
-	vaoDesc.bindings.push_back({ 0,sizeof(Vertex3D), Render::VertexInputRate::PerVertex });
-	vaoDesc.attributes.push_back({ 0,0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, position)), true });
-	vaoDesc.attributes.push_back({ 1,0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, normal)),  true });
-	vaoDesc.attributes.push_back({ 2,0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords)), true });
-	vaoDesc.attributes.push_back({ 3,0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, tangent)), true });
-	vaoDesc.attributes.push_back({ 4,0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, biTangent)), true });
-	vaoDesc.attributes.push_back({ 5,0, Render::VertexFormat::Int4, static_cast<std::uint32_t>(offsetof(Vertex3D, boneIDs)), false });
-	vaoDesc.attributes.push_back({ 6,0, Render::VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, weights)), false });
-	vaoDesc.attributes.push_back({ 7,0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords1)), true });
-	vaoDesc.attributes.push_back({ 8, 0, Render::VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, color)), false }); // a plant's vertex's limb (Limbs)
+	// A mesh of the registry, its vertices in streams (VertexStreams).
+	vaoDesc = SFE::VertexStreams::layout();
 
 	pipelineDesc.layout = vaoDesc;
 
@@ -753,7 +745,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 						bound = pipeline;
 						rhi->cmdBindPipeline(list, pipeline);
 						// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
-						rhi->cmdBindVertexBuffer(list, 0, meshes->vertexBuffer(), 0);
+						meshes->bindVertexBuffers(list);
 						rhi->cmdBindIndexBuffer(list, meshes->indexBuffer(), IndexType::Uint32, 0);
 						rhi->cmdPushConstants(list, pipeline, relief ? kReliefPushStages : ShaderStage::Vertex | ShaderStage::Fragment,
 							&push, sizeof(push));

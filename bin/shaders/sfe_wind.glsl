@@ -54,7 +54,7 @@ vec3 sfeWindSwayTree(vec3 worldPos, vec3 root, vec4 wind, float boughs) {
 
 #ifdef SFE_WIND_LIMBS
 // A plant whose limbs its model names (renderModule/Limbs.h): a shader that defines SFE_WIND_LIMBS before this reads
-// them, its pipeline binding them at 38 of set 0 and the vertex's colour (Vertex3D::color) at location 8.
+// them, its pipeline binding them at 38 of set 0 and the vertex's limb (VertexStreams::Place::limb) at location 8.
 #include "sfe_limbs.glsl"
 
 // Every model's limbs back to back, four vec4 each: its pivot and its holder's place here (0 for none); its axis, pivot
@@ -73,17 +73,17 @@ layout(SFE_SET(0, 38), std430) readonly buffer SfeLimbs {
     SfeLimb sfeLimbs[];
 };
 
-// Whether a vertex hangs on a limb: Limbs::attach puts its limb's place here in its colour's red and 2 in its alpha, out
-// of any colour's reach.
-bool sfeOnLimb(vec4 colour) {
-    return colour.a > 1.5 && colour.r >= 1.0;
+// Whether a vertex hangs on a limb: `limb` its place in the limbs' buffer, 0 for none -- the vertex's own attribute
+// (VertexStreams::Place::limb, from the mark Limbs::attach puts in its colour).
+bool sfeOnLimb(uint limb) {
+    return limb > 0u;
 }
 
 // `p`, a point of the model (its own axes and metres, at rest), and its normal `n`, as the wind turns them about the
 // vertex's limb and then each of its holders down to the ground: a leaf flutters on its own, swings with its twig, the
 // twig with its branch and all of it with the trunk. `model` the entity's transform (a copy smaller than the model
 // swings as much and faster, by its length), `wind` the shared block's (see below); the gust is the one at its root.
-void sfeWindLimbs(inout vec3 p, inout vec3 n, vec4 colour, mat4 model, vec4 wind) {
+void sfeWindLimbs(inout vec3 p, inout vec3 n, uint limb, mat4 model, vec4 wind) {
     SfeLimb numbers = sfeLimbs[0];
     float speed = wind.y * numbers.axis.x / kSfeLimbWindRef;
     vec3 blowing = transpose(mat3(model)) * vec3(wind.x, 0.0, wind.z);
@@ -95,7 +95,7 @@ void sfeWindLimbs(inout vec3 p, inout vec3 n, vec4 colour, mat4 model, vec4 wind
     vec3 across = normalize(vec3(along.z, 0.0, -along.x) + vec3(1e-6, 0.0, 0.0));
     float gust = sfeWindGust(model[3].xz, wind);
     vec3 rest = p;
-    uint at = uint(colour.r + 0.5);
+    uint at = limb;
     for (int depth = 0; depth < kSfeLimbDepth && at > 0u && at < uint(sfeLimbs.length()); ++depth) {
         SfeLimb limb = sfeLimbs[at];
         vec3 pivot = limb.pivot.xyz;
@@ -113,14 +113,14 @@ void sfeWindLimbs(inout vec3 p, inout vec3 n, vec4 colour, mat4 model, vec4 wind
 }
 
 // Metres a second the wind moves a vertex on a limb at the most (sfeOnLimb), in the world: `p` the point at rest as
-// sfeWindLimbs takes it, `colour` its, the entity's transform `model` and the shared block's `wind`. By its own limb's
+// sfeWindLimbs takes it, `limb` its, the entity's transform `model` and the shared block's `wind`. By its own limb's
 // turns at its share of them (sfeLimbOwnSpeedMost) and its holders' by the limb's sums (sfeLimbHeldSpeedMost). Where
 // that over the time from the frame before is under the pixels sfeLimbs[0].axis.y (Params Wind/unseen motion), a shader
 // may leave the wind out of the vertex's motion and not walk last frame's limbs again.
-float sfeWindLimbsSpeed(vec3 p, vec4 colour, mat4 model, vec4 wind) {
+float sfeWindLimbsSpeed(vec3 p, uint limb, mat4 model, vec4 wind) {
     SfeLimb numbers = sfeLimbs[0];
     float scale = length(transpose(mat3(model)) * vec3(wind.x, 0.0, wind.z));
-    uint at = uint(colour.r + 0.5);
+    uint at = limb;
     if (scale < 1e-6 || at == 0u || at >= uint(sfeLimbs.length())) {
         return 0.0;
     }

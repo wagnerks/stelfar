@@ -480,6 +480,7 @@ namespace SFE::Render
 		case VertexFormat::UInt2:
 		case VertexFormat::UInt3:
 		case VertexFormat::UInt4:
+		case VertexFormat::Short4:
 			return true;
 		default:
 			return false;
@@ -505,6 +506,11 @@ namespace SFE::Render
 		case VertexFormat::UInt3:
 		case VertexFormat::UInt4:
 			return GL_UNSIGNED_INT;
+		case VertexFormat::Short4Norm:
+		case VertexFormat::Short4:
+			return GL_SHORT;
+		case VertexFormat::UShort4Norm:
+			return GL_UNSIGNED_SHORT;
 		default:
 			return GL_FLOAT;
 		}
@@ -530,6 +536,9 @@ namespace SFE::Render
 		case VertexFormat::Float4:
 		case VertexFormat::Int4:
 		case VertexFormat::UInt4:
+		case VertexFormat::Short4Norm:
+		case VertexFormat::UShort4Norm:
+		case VertexFormat::Short4:
 			return 4;
 		default:
 			return 3;
@@ -1777,7 +1786,9 @@ namespace SFE::Render
 			// Формат: float / int / uint – зависит от VertexFormat
 			GLenum type = toGLType(a.format);
 			GLint  size = toGLSize(a.format);
-			GLboolean normalized = a.normalized ? GL_TRUE : GL_FALSE;
+			// The 16-bit formats read as -1..1 or 0..1 are normalized whatever the attribute says.
+			const bool normParts = a.format == VertexFormat::Short4Norm || a.format == VertexFormat::UShort4Norm;
+			GLboolean normalized = a.normalized || normParts ? GL_TRUE : GL_FALSE;
 			
 			if (isInteger(a.format))
 			{

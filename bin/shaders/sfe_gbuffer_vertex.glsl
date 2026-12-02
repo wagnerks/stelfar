@@ -15,8 +15,9 @@ layout(location = 4) in vec3 aBiTangents;
 layout(location = 5) in ivec4 aBoneIds;
 layout(location = 6) in vec4 aWeights;
 layout(location = 7) in vec2 aTexCoords1;
-// The limb a plant's vertex hangs on, where its model names its limbs (sfeOnLimb, Limbs::attach).
-layout(location = 8) in vec4 aColor;
+// The limb a plant's vertex hangs on, where its model names its limbs, 0 for none (sfeOnLimb, Limbs::attach,
+// VertexStreams::Place::limb).
+layout(location = 8) in uint aLimb;
 
 // invariant and `precise` on the skinning chain: otherwise the OpenGL driver and the SPIR-V path may
 // fuse multiply-adds differently, and the same skinned vertex lands a few ULPs apart per backend,
@@ -113,11 +114,11 @@ void main() {
     vPiece = sfePieceKey(uint(SFE_MESH_VERTEX_ID), model[index][3].xyz);
     // A plant whose model names its limbs sways limb by limb in its own axes, its normal turned with it (a sprig turning
     // in the wind catches the light and loses it); anything else by its material's sway.
-    bool limbed = sfeOnLimb(aColor);
+    bool limbed = sfeOnLimb(aLimb);
     vec3 normal = aNormal;
     vec3 swayed = newPos.xyz;
     if (limbed) {
-        sfeWindLimbs(swayed, normal, aColor, model[index], matrices.wind);
+        sfeWindLimbs(swayed, normal, aLimb, model[index], matrices.wind);
         worldPos = model[index] * vec4(swayed, 1.0);
     } else {
         worldPos.xyz += sfeWindSway(worldPos.xyz, model[index][3].xyz, instance.material, matrices.wind);
@@ -184,10 +185,10 @@ void main() {
         vec3 was = prevPos.xyz + (swayed - newPos.xyz);
         float since = abs(matrices.wind.w - matrices.windBefore.w);
         float perMetre = sfeLodPixelsPerUnit(abs(matrices.projection[1][1])) / max(distance(FragPos, matrices.invView[3].xyz), 1e-3);
-        if (sfeWindLimbsSpeed(newPos.xyz, aColor, model[index], matrices.wind) * since * perMetre >= sfeLimbs[0].axis.y) {
+        if (sfeWindLimbsSpeed(newPos.xyz, aLimb, model[index], matrices.wind) * since * perMetre >= sfeLimbs[0].axis.y) {
             was = prevPos.xyz;
             vec3 wasNormal = aNormal;
-            sfeWindLimbs(was, wasNormal, aColor, prevModel[index], matrices.windBefore);
+            sfeWindLimbs(was, wasNormal, aLimb, prevModel[index], matrices.windBefore);
         }
         prevWorld = prevModel[index] * vec4(was, 1.0);
     } else {

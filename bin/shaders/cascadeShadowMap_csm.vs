@@ -11,7 +11,7 @@ layout(location = 2) in vec2 aTexCoords;
 layout(location = 5) in ivec4 aBoneIds;
 layout(location = 6) in vec4 aWeights;
 layout(location = 7) in vec2 aTexCoords1;
-layout(location = 8) in vec4 aColor; // a plant's vertex's limb, see g_buffer.vs
+layout(location = 8) in uint aLimb; // the limb of a plant its vertex hangs on, see sfe_gbuffer_vertex.glsl
 
 layout(location = 1) out vec2 TexCoords;
 layout(location = 2) out vec2 TexCoords1;
@@ -63,10 +63,10 @@ void main() {
     int layer = clamp(params.cascadeLayer, 0, 5);
     vec4 worldPos = model[index] * newPos;
     // Swayed like the surface itself, or the shadow of a tree would stand still under its moving crown.
-    if (sfeOnLimb(aColor)) {
+    if (sfeOnLimb(aLimb)) {
         vec3 swayed = newPos.xyz;
         vec3 normal = vec3(0.0, 1.0, 0.0);
-        sfeWindLimbs(swayed, normal, aColor, model[index], matrices.wind);
+        sfeWindLimbs(swayed, normal, aLimb, model[index], matrices.wind);
         worldPos = model[index] * vec4(swayed, 1.0);
     } else {
         worldPos.xyz += sfeWindSway(worldPos.xyz, model[index][3].xyz, instance.material, matrices.wind);
