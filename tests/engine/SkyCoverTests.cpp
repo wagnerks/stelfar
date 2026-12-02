@@ -147,6 +147,19 @@ namespace SFE::SkyCoverTests {
 
 	// Each ray kept in 6 bits, as SkyCoverRaysPass keeps them (sfeSkyCoverQuantum): the share they make moves by no more than
 	// half a step of them, far under what a picture's 8 bits show, and none at all under the open sky or a roof.
+	// The runs the rule writes out (kSfeSkyCoverRunX, kSfeSkyCoverRunZ) are its rays' ring tangents and azimuths, worked
+	// out in doubles (in floats the azimuth of the outer ring is a millionth of a radian off).
+	TEST(SkyCover, TheRunsAreTheRaysAngles) {
+		using namespace Render::SkyCoverRule;
+		for (uint ray = 0; ray < SFE_SKY_COVER_RAYS; ++ray) {
+			const uint ring = ray / 6u;
+			const double t = sfeSkyCoverRingTan(ring);
+			const double azimuth = (double(ray - ring * 6u) + double(ring) / 3.0) * double(1.0471976f);
+			EXPECT_NEAR(kSfeSkyCoverRunX[ray], t * std::cos(azimuth), 1e-6) << ray;
+			EXPECT_NEAR(kSfeSkyCoverRunZ[ray], t * std::sin(azimuth), 1e-6) << ray;
+		}
+	}
+
 	TEST(SkyCover, SixBitsARayMoveTheShareByLessThanHalfAStep) {
 		const World world([](float x, float z) { return x + 0.3f * z > 0.f ? 18.f : 2.f; }, 0.37f);
 		for (const float y : { 0.f, 1.f, 7.f, 13.f }) {

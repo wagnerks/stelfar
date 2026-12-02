@@ -4,10 +4,10 @@
 // crown's outer leaves over its inner ones. Read off a map of the tops of what casts a shadow, seen from straight above
 // (SkyCoverPass): the sky is looked for along rays out of the point, each blocked where the map has a top above it.
 // One text for the lighting (deferred_shading.fs) and for C++ (renderModule/SkyCoverRule.h, whose tests hold it to what
-// a sky does), so it is written in what GLSL and C++ share -- scalars, uint, f-suffixed literals, no vectors, no
-// includes -- and every function is SFE_SKY_COVER_FN. An includer that walks the rays defines SFE_SKY_COVER_OPEN(x, y, z):
-// the share, 0..1, of the map round (x, z) whose top is no higher than y; one that only weighs rays walked elsewhere
-// (the lighting) needs none.
+// a sky does), so it is written in what GLSL and C++ share -- scalars, uint, f-suffixed literals, arrays of them filled
+// by braces, no vectors, no includes -- and every function is SFE_SKY_COVER_FN. An includer that walks the rays defines
+// SFE_SKY_COVER_OPEN(x, y, z): the share, 0..1, of the map round (x, z) whose top is no higher than y; one that only
+// weighs rays walked elsewhere (the lighting) needs none.
 #ifndef SFE_SKY_COVER_FN
 #define SFE_SKY_COVER_FN
 #endif
@@ -36,15 +36,26 @@ SFE_SKY_COVER_FN float sfeSkyCoverAzimuth(uint ray) {
     return (float(ray - ring * 6u) + float(ring) / 3.0f) * 1.0471976f;
 }
 
+// How far ray `ray` runs along x and along z for each metre it rises: its ring's tangent times the cosine and the sine of
+// its azimuth, written out (SkyCoverTests holds them to the two), as the lighting weighs all the rays at every pixel and
+// worked those sines out there each time.
+const float kSfeSkyCoverRunX[18] = {
+    0.4472136f, 0.223606781f, -0.223606838f, -0.4472136f, -0.223606724f, 0.223606895f,
+    0.939692615f, 0.173648114f, -0.766044516f, -0.939692565f, -0.173647969f, 0.76604461f,
+    1.712927419f, -0.388289312f, -2.101216699f, -1.712927209f, 0.388289635f, 2.101216811f
+};
+const float kSfeSkyCoverRunZ[18] = {
+    0.0f, 0.387298349f, 0.387298317f, -0.000000065f, -0.387298382f, -0.387298284f,
+    0.342020159f, 0.984807764f, 0.642787522f, -0.342020296f, -0.98480779f, -0.64278741f,
+    1.437316861f, 2.202097071f, 0.764780024f, -1.437317111f, -2.202097014f, -0.764779717f
+};
+
 // What ray `ray` weighs for a surface facing (nx, ny, nz): how square the surface faces it against how square a level one
 // would, so a trunk's side towards a clearing sees the clearing's sky and its side towards a wood that wood; a surface
 // facing down weighs them alike. It reads no map: what the rays find may be worked out apart from the surface that weighs them.
+// The cosine between the normal and the ray over the ray's own with the up, its run against its rise as it is.
 SFE_SKY_COVER_FN float sfeSkyCoverRayWeight(uint ray, float nx, float ny, float nz) {
-    float t = sfeSkyCoverRingTan(ray / 6u);
-    float cosZ = 1.0f / sqrt(1.0f + t * t);
-    float sinZ = t * cosZ;
-    float azimuth = sfeSkyCoverAzimuth(ray);
-    return max(nx * sinZ * cos(azimuth) + ny * cosZ + nz * sinZ * sin(azimuth), 0.0f) / cosZ + 0.05f;
+    return max(nx * kSfeSkyCoverRunX[ray] + ny + nz * kSfeSkyCoverRunZ[ray], 0.0f) + 0.05f;
 }
 
 #ifdef SFE_SKY_COVER_OPEN
@@ -52,14 +63,12 @@ SFE_SKY_COVER_FN float sfeSkyCoverRayWeight(uint ray, float nx, float ny, float 
 // open of its taps (the map knows a crown by its top alone, and a gap in it goes right through), asking no further once
 // one has shut it.
 SFE_SKY_COVER_FN float sfeSkyCoverRay(uint ray, float px, float py, float pz, float lift) {
-    float t = sfeSkyCoverRingTan(ray / 6u);
-    float azimuth = sfeSkyCoverAzimuth(ray);
-    float dx = cos(azimuth);
-    float dz = sin(azimuth);
+    float runX = kSfeSkyCoverRunX[ray];
+    float runZ = kSfeSkyCoverRunZ[ray];
     float open = 1.0f;
     for (uint tap = 0u; tap < 8u && open > 0.0f; ++tap) {
         float h = lift * sfeSkyCoverRise(tap);
-        open = min(open, SFE_SKY_COVER_OPEN(px + dx * h * t, py + h, pz + dz * h * t));
+        open = min(open, SFE_SKY_COVER_OPEN(px + runX * h, py + h, pz + runZ * h));
     }
     return open;
 }

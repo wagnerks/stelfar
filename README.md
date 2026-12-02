@@ -176,9 +176,9 @@ is described in its header.
   every second pixel each way, every fourth from 2160 lines (`sfeHalfSizePixels`); the reflections (SSR) the same; the
   sun's shadow over what is drawn every pixel, every second from 2160 lines (`sfeFullSizePixels`); the haze's light a
   ray every 4x4 pixels, 8x8 from 2160 lines. The lighting brings the AO and the shadow back to each pixel from the four
-  texels round it on its own surface (`upsampled`, deferred_shading.fs), from the sixteen round where none is (a blade
-  thinner than a texel), and exactly a texel's value where all four are alike, so a shadow whole over a pixel stays 1.0
-  and what the lighting leaves out under it stays out. At 4K, 2026-12-01: the sun's shadow 0.71-0.78 -> 0.22-0.24 ms,
+  texels round it on its own surface (`upsampled`, deferred_shading.fs: two gathers, value and depth), from the sixteen
+  round where none is (a blade thinner than a texel; four pairs of gathers), and exactly a texel's value where all four
+  are alike, so a shadow whole over a pixel stays 1.0 and what the lighting leaves out under it stays out. At 4K, 2026-12-01: the sun's shadow 0.71-0.78 -> 0.22-0.24 ms,
   the haze 0.38 -> 0.17, the reflections 0.30 -> 0.21.
 - **Sun cascades that hold only what is near them** (`CascadedShadowPass::firstWhole`, `CsmFrame::firstWhole`): past a
   cascade's near pad (`ShadowCascade::nearPad`, metres along the light from its map's near plane to its slice) every

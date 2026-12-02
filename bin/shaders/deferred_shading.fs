@@ -209,48 +209,92 @@ float upsampled(sampler2D source, int stride, float z, bool leaf) {
     if (stride == 1) {
         return texelFetch(source, f, 0).r;
     }
-    ivec2 most = textureSize(source, 0) - 1;
+    ivec2 size = textureSize(source, 0);
+    ivec2 most = size - 1;
     ivec2 i0 = f / stride;
     ivec2 rest = f - i0 * stride;
     vec2 along = vec2(rest) / float(stride);
     ivec2 odd = min(rest, ivec2(1));
     float tolerance = 0.02 * z + 0.02;
-    float sum = 0.0;
-    float wsum = 0.0;
+    vec2 texelSize = 1.0 / vec2(size);
+    // The four texels from i0, values and depths, by two gathers where all four lie inside (in textureGather's order:
+    // (0,1) (1,1) (1,0) (0,0)), by four fetches clamped to the far edges where not. Fetched one by one everywhere, the
+    // lighting at 4K was 0.15-0.23 ms the longer.
+    vec4 rs;
+    vec4 gs;
+    if (all(lessThan(i0, most))) {
+        vec2 corner = (vec2(i0) + 1.0) * texelSize;
+        rs = textureGather(source, corner, 0);
+        gs = textureGather(source, corner, 1);
+    }
+    else {
+        vec2 t00 = texelFetch(source, min(i0, most), 0).rg;
+        vec2 t10 = texelFetch(source, min(i0 + ivec2(1, 0), most), 0).rg;
+        vec2 t01 = texelFetch(source, min(i0 + ivec2(0, 1), most), 0).rg;
+        vec2 t11 = texelFetch(source, min(i0 + ivec2(1, 1), most), 0).rg;
+        rs = vec4(t01.x, t11.x, t10.x, t00.x);
+        gs = vec4(t01.y, t11.y, t10.y, t00.y);
+    }
     // Each texel's value taken as how far it is off the first's: where all four are alike, that value exactly, so a
     // shadow whole over a pixel is 1.0 there and what the lighting leaves out under it stays out (sfeReliefShade).
-    const float nearest0 = texelFetch(source, min(i0, most), 0).r;
+    const float nearest0 = rs.w;
     float nearest = nearest0;
     float nearestDz = 1e30;
+    float sum = 0.0;
+    float wsum = 0.0;
     float matched = 0.0;
-    for (int j = 0; j <= odd.y; ++j) {
-        for (int i = 0; i <= odd.x; ++i) {
-            vec2 texel = texelFetch(source, min(i0 + ivec2(i, j), most), 0).rg;
-            float dz = texel.g == 0.0 ? 1e30 : abs(abs(texel.g) - z);
-            float near = (i == 0 ? 1.0 - along.x : along.x) * (j == 0 ? 1.0 - along.y : along.y);
-            // Nor a blade's from the ground under it, or the ground's from the blade (block_blur.cs).
-            float w = near * exp(-(dz / tolerance) * (dz / tolerance)) * ((texel.g < 0.0) == leaf ? 1.0 : 0.02);
-            sum += (texel.r - nearest0) * w;
-            wsum += w;
-            matched += exp(-(dz / tolerance) * (dz / tolerance)) * ((texel.g < 0.0) == leaf ? 1.0 : 0.0);
-            if (dz < nearestDz) {
-                nearestDz = dz;
-                nearest = texel.r;
-            }
+    // (0,0) (1,0) (0,1) (1,1), each only where the pixel is past i0 that way (`odd`).
+    const ivec2 at[4] = ivec2[](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1));
+    const float r4[4] = float[](rs.w, rs.z, rs.x, rs.y);
+    const float g4[4] = float[](gs.w, gs.z, gs.x, gs.y);
+    for (int k = 0; k < 4; ++k) {
+        ivec2 ij = at[k];
+        if (ij.x > odd.x || ij.y > odd.y) {
+            continue;
+        }
+        float tr = r4[k];
+        float tg = g4[k];
+        float dz = tg == 0.0 ? 1e30 : abs(abs(tg) - z);
+        float near = (ij.x == 0 ? 1.0 - along.x : along.x) * (ij.y == 0 ? 1.0 - along.y : along.y);
+        float onIt = exp(-(dz / tolerance) * (dz / tolerance));
+        // Nor a blade's from the ground under it, or the ground's from the blade (block_blur.cs).
+        float w = near * onIt * ((tg < 0.0) == leaf ? 1.0 : 0.02);
+        sum += (tr - nearest0) * w;
+        wsum += w;
+        matched += onIt * ((tg < 0.0) == leaf ? 1.0 : 0.0);
+        if (dz < nearestDz) {
+            nearestDz = dz;
+            nearest = tr;
         }
     }
     if (matched < 0.1) {
         // None of them lies on this pixel's surface (a blade, a twig thinner than a texel): those of the texels a step
-        // further round that do, alike, as a thing beside it like it is lit and shut in as it is.
+        // further round that do, alike, as a thing beside it like it is lit and shut in as it is. The sixteen by four
+        // gathers, each of the 2x2 round a corner, where all lie inside; by sixteen clamped fetches at the edges.
         float wideSum = 0.0;
         float wideW = 0.0;
-        for (int j = -1; j <= 2; ++j) {
-            for (int i = -1; i <= 2; ++i) {
-                vec2 texel = texelFetch(source, clamp(i0 + ivec2(i, j), ivec2(0), most), 0).rg;
-                float off = texel.g == 0.0 || (texel.g < 0.0) != leaf ? 1e30 : abs(abs(texel.g) - z) / tolerance;
-                float w = exp(-off * off);
-                wideSum += (texel.r - nearest0) * w;
-                wideW += w;
+        if (all(greaterThan(i0, ivec2(0))) && all(lessThan(i0 + 2, most + 1))) {
+            for (int q = 0; q < 4; ++q) {
+                vec2 corner = vec2(i0 + ivec2(q & 1, q >> 1) * 2) * texelSize;
+                vec4 wr = textureGather(source, corner, 0);
+                vec4 wg = textureGather(source, corner, 1);
+                for (int c = 0; c < 4; ++c) {
+                    float off = wg[c] == 0.0 || (wg[c] < 0.0) != leaf ? 1e30 : abs(abs(wg[c]) - z) / tolerance;
+                    float w = exp(-off * off);
+                    wideSum += (wr[c] - nearest0) * w;
+                    wideW += w;
+                }
+            }
+        }
+        else {
+            for (int j = -1; j <= 2; ++j) {
+                for (int i = -1; i <= 2; ++i) {
+                    vec2 texel = texelFetch(source, clamp(i0 + ivec2(i, j), ivec2(0), most), 0).rg;
+                    float off = texel.g == 0.0 || (texel.g < 0.0) != leaf ? 1e30 : abs(abs(texel.g) - z) / tolerance;
+                    float w = exp(-off * off);
+                    wideSum += (texel.r - nearest0) * w;
+                    wideW += w;
+                }
             }
         }
         if (wideW > 0.1) {
