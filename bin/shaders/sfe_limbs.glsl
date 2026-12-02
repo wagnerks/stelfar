@@ -3,8 +3,9 @@
 // How one limb of a plant moves in the wind -- a trunk, a branch, a twig, a sprig of leaves -- about the pivot it hangs
 // from (renderModule/Limbs.h): one text for the vertex shaders (sfe_wind.glsl walks a vertex's limb and its holders down
 // to the ground) and for C++ (renderModule/LimbRule.h), whose tests try it. So it is written in what GLSL and C++ share:
-// float and vec3 (its three-number constructor, .x .y .z, + - and * by a float), dot, cross, sqrt, sin, cos, pow, clamp, abs,
-// f-suffixed literals, no swizzles, no out parameters and no includes; every function SFE_LIMB_FN, which C++ makes inline.
+// float and vec3 (its three-number constructor, .x .y .z, + - and * by a float), dot, cross, sqrt, inversesqrt, sin, cos,
+// pow, clamp, max, abs, f-suffixed literals, no swizzles, no out parameters and no includes; every function SFE_LIMB_FN,
+// which C++ makes inline.
 #ifndef SFE_LIMB_FN
 #define SFE_LIMB_FN
 #endif
@@ -45,13 +46,16 @@ SFE_LIMB_FN vec3 sfeLimbAngles(float give, float hz, float flutter, float flutte
     float shiver = 6.2831853f * (flutterHz * seconds + phase * 1.7f);
     float along = lean * (1.0f + swing * sin(beat));
     float across = lean * swing * 0.6f * sin(0.83f * beat + 2.1f);
-    float slope = sqrt(along * along + across * across) * clamp(bend, 1.0f, 16.0f);
-    float bent = slope > 1e-6f ? sfeLimbBent(slope) / slope : 1.0f;
+    // sfeLimbBent(slope) / slope, as one power of the slope's square: no root, no division (none at all when it is 0).
+    float stiff = clamp(bend, 1.0f, 16.0f);
+    float slopeSquared = (along * along + across * across) * (stiff * stiff);
+    float bent = pow(1.0f + 0.718f * pow(slopeSquared, 0.605f), -1.0f / 1.21f);
     return vec3(along * bent, across * bent,
                 flutter * speed * (0.75f * sin(shiver) + 0.25f * sin(2.3f * shiver + 1.3f)));
 }
 
 // `v` turned by `angle` times the length of `axis` about it (Rodrigues): an axis as long as the share of a turn it takes.
+// sfeLimbTurn turns as three of these in turn (the tests hold it to them).
 SFE_LIMB_FN vec3 sfeLimbTurnAbout(vec3 v, vec3 axis, float angle) {
     float size = sqrt(dot(axis, axis));
     if (size < 1e-6f) {
@@ -64,14 +68,48 @@ SFE_LIMB_FN vec3 sfeLimbTurnAbout(vec3 v, vec3 axis, float angle) {
     return v * c + cross(k, v) * s + k * (dot(k, v) * (1.0f - c));
 }
 
+// The product of two quaternions (av, aw)(bv, bw), each given as its vector and its number (the subset has no vec4):
+// the product's vector, and its number.
+SFE_LIMB_FN vec3 sfeLimbQuatVec(vec3 av, float aw, vec3 bv, float bw) {
+    return bv * aw + av * bw + cross(av, bv);
+}
+
+SFE_LIMB_FN float sfeLimbQuatNum(vec3 av, float aw, vec3 bv, float bw) {
+    return aw * bw - dot(av, bv);
+}
+
 // `v` -- a point less the limb's pivot, or a direction -- as the limb turns it at `share` of its `angles`: about its own
 // axis `dir` (unit, pivot to tip) by the twist, then about dir x across and dir x along, the turns that carry its tip
 // across the wind and with it (`along` the unit way the wind blows, `across` square to it and level), each by as much as
-// the limb stands square to that way: one lying along the wind is pushed lengthwise and does not bend.
+// the limb stands square to that way: one lying along the wind is pushed lengthwise and does not bend. The three turns
+// made one unit quaternion (half of each angle) and `v` turned by it once; a shader turning a point and its normal
+// works the quaternion out once for both. By turns at 4K in the forest, 2026-12-02, the leaves' G-buffer vertex work
+// for the wind a third less than by the three turns one after another (sfeLimbTurnAbout).
 SFE_LIMB_FN vec3 sfeLimbTurn(vec3 v, vec3 dir, vec3 along, vec3 across, vec3 angles, float share) {
-    vec3 t = sfeLimbTurnAbout(v, dir, angles.z * share);
-    t = sfeLimbTurnAbout(t, cross(dir, across), angles.y * share);
-    return sfeLimbTurnAbout(t, cross(dir, along), angles.x * share);
+    // About dir x across and dir x along each by its angle times its length (sfeLimbTurnAbout's rule), none when it
+    // has none: the half angle times the axis over its length is then 0.
+    vec3 tilt = cross(dir, across);
+    vec3 lean = cross(dir, along);
+    float tiltSquared = dot(tilt, tilt);
+    float leanSquared = dot(lean, lean);
+    float tiltOver = inversesqrt(max(tiltSquared, 1e-24f));
+    float leanOver = inversesqrt(max(leanSquared, 1e-24f));
+    float twistHalf = 0.5f * angles.z * share;
+    float tiltHalf = 0.5f * angles.y * share * tiltSquared * tiltOver;
+    float leanHalf = 0.5f * angles.x * share * leanSquared * leanOver;
+    vec3 twistV = dir * sin(twistHalf);
+    vec3 tiltV = tilt * (sin(tiltHalf) * tiltOver);
+    vec3 leanV = lean * (sin(leanHalf) * leanOver);
+    float twistW = cos(twistHalf);
+    float tiltW = cos(tiltHalf);
+    float leanW = cos(leanHalf);
+    // The twist first, then across the wind, then with it.
+    vec3 bothV = sfeLimbQuatVec(leanV, leanW, tiltV, tiltW);
+    float bothW = sfeLimbQuatNum(leanV, leanW, tiltV, tiltW);
+    vec3 q = sfeLimbQuatVec(bothV, bothW, twistV, twistW);
+    float w = sfeLimbQuatNum(bothV, bothW, twistV, twistW);
+    vec3 t = cross(q, v) * 2.0f;
+    return v + t * w + cross(q, t);
 }
 
 // Limbs walked from a vertex's own to the ground at the most (the tree converter's LIMB_DEPTH).

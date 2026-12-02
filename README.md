@@ -248,7 +248,9 @@ is described in its header.
   `<model>.limbs`, each vertex naming its limb in its colour (glTF `COLOR_0`, two base-256 digits); the store is binding
   38 of set 0. A vertex shader that defines `SFE_WIND_LIMBS` before `sfe_wind.glsl` turns a vertex about its limb and
   each holder down to the ground (`sfeWindLimbs`, by the rule in `sfe_limbs.glsl`, which `renderModule/LimbRule.h`
-  compiles as C++ for the tests): a leaf flutters on its own, swings with its twig, the twig with its branch. Params
+  compiles as C++ for the tests): a leaf flutters on its own, swings with its twig, the twig with its branch. A limb's
+  three turns (about its stalk, across the wind, with it) are one quaternion, worked out once for the point and its
+  normal (`sfeLimbTurn`; the tests hold it to the three turns in turn). Params
   group Wind: `limbs lean`, `limbs pace`, `leaves flutter`, `limbs swing`, `full wind`. How fast the wind moves a
   vertex at the most (`sfeWindLimbsSpeed`): by its own limb's turns at its share of them, as far as it is from the
   pivot and from the stalk, and by its holders' through three sums `Limbs::speedSums` gives each limb at loading (in the

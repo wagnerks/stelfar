@@ -183,6 +183,51 @@ namespace SFE::EngineTests {
 		EXPECT_LT(apart(sfeLimbTurn(tip, vec3(1.f, 0.f, 0.f), kAlong, kAcross, angles, 1.f), tip), 1e-6f);
 	}
 
+	TEST(LimbRule, OneTurnIsItsThreeTurnsInTurn) {
+		// sfeLimbTurn's one quaternion turns a point as sfeLimbTurnAbout does three times: about the limb's own axis by
+		// the twist, then about dir x across, then dir x along, each by its angle times its axis's length -- with the
+		// limb leaning any way, lying along the wind or across it, in any wind's way and up to 80 degrees.
+		uint32_t seed = 12345u;
+		const auto next = [&seed](const float lo, const float hi) {
+			seed = seed * 1664525u + 1013904223u;
+			return lo + (hi - lo) * static_cast<float>(seed >> 8) / 16777216.f;
+		};
+		const auto unit = [](const vec3 v) { return v * (1.f / std::sqrt(dot(v, v))); };
+		float worst = 0.f;
+		for (int i = 0; i < 4000; ++i) {
+			const float blows = next(0.f, 6.2831853f);
+			const vec3 along{ std::cos(blows), 0.f, std::sin(blows) };
+			const vec3 across{ along.z, 0.f, -along.x };
+			vec3 dir = unit(vec3(next(-1.f, 1.f), next(-0.2f, 1.f), next(-1.f, 1.f)));
+			if (i % 10 == 1) {
+				dir = along;
+			} else if (i % 10 == 2) {
+				dir = across * -1.f;
+			}
+			const vec3 angles{ next(-1.4f, 1.4f), next(-1.4f, 1.4f), next(-1.f, 1.f) };
+			const float share = next(0.f, 1.f);
+			const vec3 v{ next(-3.f, 3.f), next(-3.f, 3.f), next(-3.f, 3.f) };
+			vec3 three = sfeLimbTurnAbout(v, dir, angles.z * share);
+			three = sfeLimbTurnAbout(three, cross(dir, across), angles.y * share);
+			three = sfeLimbTurnAbout(three, cross(dir, along), angles.x * share);
+			worst = std::max(worst, apart(sfeLimbTurn(v, dir, along, across, angles, share), three) / std::max(apart(v, vec3(0.f, 0.f, 0.f)), 1e-3f));
+		}
+		EXPECT_LT(worst, 2e-6f) << "as far apart as a float's rounding, of the point's distance from the pivot";
+	}
+
+	TEST(LimbRule, ALimbLeansAsSfeLimbBentSays) {
+		// sfeLimbAngles takes sfeLimbBent's lean over the push as one power of the slope's square: a limb with no swing
+		// leans as far as sfeLimbBent bends its slope (bend times its push) over bend, from a breath to lying down.
+		for (const float bend : { 1.f, 2.5f, 6.f }) {
+			for (float give = 1e-4f; give < 200.f; give *= 1.7f) {
+				const float lean = sfeLimbAngles(give, 1.f, 0.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, bend).x;
+				const float slope = give * bend;
+				EXPECT_NEAR(lean, sfeLimbBent(slope) / bend, 2e-6f * std::max(1.f, lean)) << "give " << give << " bend " << bend;
+			}
+		}
+		EXPECT_EQ(sfeLimbAngles(0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 2.f).x, 0.f) << "no push, no lean";
+	}
+
 	TEST(LimbRule, ALimbIsCarriedByWhatItHangsOn) {
 		// A twig sticking out across the wind from the top of a stem: still itself, it goes where the stem's lean takes
 		// its pivot, as the shader turns it about its own pivot and then about the stem's.
