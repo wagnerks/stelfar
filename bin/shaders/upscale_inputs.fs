@@ -1,7 +1,8 @@
 #version 450 core
 #include "sfe.glsl"
 // What the device's own upscaler takes beside the picture (TAAPass::resolveByDriver), on the resolve's set and constants
-// (taa.fs's): SFE_UPSCALE_MOTION each render pixel's motion, SFE_UPSCALE_DEPTH the depth at the picture's size.
+// (taa.fs's): as it is (or SFE_UPSCALE_MOTION) each render pixel's motion, SFE_UPSCALE_DEPTH the depth at the picture's
+// size.
 layout(location = 0) in vec2 TexCoords;
 
 layout(SFE_SET(0, 2)) uniform sampler2D sceneDepth; // 1 where nothing was drawn
@@ -18,7 +19,7 @@ layout(SFE_SET(0, 15), std140) uniform PushConstants {
     vec4 jitter;     // xy: this frame's jitter in the render's pixels (a point at uv u drawn at u + jitter / its size)
 } params;
 
-#ifdef SFE_UPSCALE_MOTION
+#ifndef SFE_UPSCALE_DEPTH
 layout(location = 0) out vec2 Motion;
 
 // Where what the pixel shows was the frame before less where it is, in render pixels: a surface's by the g-buffer's motion,
