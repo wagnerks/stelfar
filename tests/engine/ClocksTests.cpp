@@ -1,6 +1,6 @@
 #include <chrono>
 #include <cmath>
-#include <future>
+#include <atomic>
 #include <thread>
 #include <vector>
 
@@ -153,16 +153,21 @@ namespace SFE::EngineTests {
 	TEST(Clocks, WorkInFlightIsWaitedForWhenFramesStep) {
 		step();
 		ASSERT_TRUE(Clocks::stepped());
-		auto slow = std::async(std::launch::async, [] { std::this_thread::sleep_for(std::chrono::milliseconds(20)); return 7; });
+		auto slow = Tasks::async([] { std::this_thread::sleep_for(std::chrono::milliseconds(20)); return 7; }, Tasks::Priority::Background);
 		EXPECT_TRUE(Clocks::ready(slow)) << "not waited for";
 		EXPECT_EQ(slow.get(), 7);
 
 		const Finally stepAgain([] { step(); });
 		beginRealTimeFrame();
-		std::promise<void> done;
-		const auto job = done.get_future().share();
+		std::atomic<bool> done{ false };
+		const auto job = Tasks::run([&done] {
+			while (!done.load()) {
+				std::this_thread::yield();
+			}
+		}, Tasks::Priority::Background);
 		EXPECT_FALSE(Clocks::ready(job)) << "in real time, taken before it was done";
-		done.set_value();
+		done.store(true);
+		job.wait();
 		EXPECT_TRUE(Clocks::ready(job));
 	}
 
@@ -173,9 +178,9 @@ namespace SFE::EngineTests {
 		ASSERT_TRUE(Clocks::stepped());
 		ASSERT_TRUE(Engine::isMainThread());
 		bool served = false;
-		auto load = std::async(std::launch::async, [&served] {
-			ThreadPool::instance()->addTask<WorkerType::SYNC>([&served] { served = true; }).wait();
-		});
+		const auto load = Tasks::run([&served] {
+			Tasks::runOn(Tasks::Thread::Main, [&served] { served = true; }).wait();
+		}, Tasks::Priority::Background);
 		EXPECT_TRUE(Clocks::ready(load));
 		EXPECT_TRUE(served);
 	}

@@ -21,7 +21,7 @@ namespace SFE::EngineTests {
 			TempRoots() : mWasRoot(FileSystem::root()), mWasEngine(FileSystem::engineRoot()),
 				mDir(std::filesystem::temp_directory_path()
 					/ ("sfe_file_roots_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
-				ThreadPool::instance()->waitIdle();
+				Tasks::waitIdle();
 				std::filesystem::create_directories(content());
 				std::filesystem::create_directories(engine());
 				FileSystem::setRoot(content().string());
@@ -29,7 +29,7 @@ namespace SFE::EngineTests {
 			}
 
 			~TempRoots() {
-				ThreadPool::instance()->waitIdle();
+				Tasks::waitIdle();
 				FileSystem::setRoot(mWasRoot.string());
 				FileSystem::setEngineRoot(mWasEngine.string());
 				std::error_code ec;

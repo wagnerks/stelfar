@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <execution>
 #include <mutex>
 #include <numeric>
 #include <optional>
@@ -29,6 +28,7 @@
 #include "propertiesModule/SceneEvents.h"
 #include "systemsModule/TerrainCollider.h"
 #include "logsModule/logger.h"
+#include "multithreading/Tasks.h"
 
 namespace SFE::SystemsModule {
 	namespace {
@@ -147,7 +147,7 @@ namespace SFE::SystemsModule {
 			std::vector<JPH::ShapeRefC> shapes(pieces.size());
 			std::vector<size_t> order(pieces.size());
 			std::iota(order.begin(), order.end(), size_t{ 0 });
-			std::for_each(std::execution::par, order.begin(), order.end(), [&](const size_t p) {
+			SFE::Tasks::forEach(order.begin(), order.end(), [&](const size_t p) {
 				if (pieces[p].empty()) {
 					return;
 				}
@@ -245,10 +245,10 @@ namespace SFE::SystemsModule {
 
 	PhysicsSystem::PhysicsSystem() : PhysicsSystem(kMainThreads) {}
 
-	PhysicsSystem::PhysicsSystem(const int threads) {
+	PhysicsSystem::PhysicsSystem(const int threads, const Tasks::Priority priority) {
 		initJolt();
 		mTempAllocator = std::make_unique<StackThenHeap>(kTempBytes);
-		mJobs = std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, threads);
+		mJobs = std::make_unique<Tasks::JoltJobs>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, threads + 1, priority);
 		mWorld = std::make_unique<JPH::PhysicsSystem>();
 		mWorld->Init(kMaxBodies, 0, kMaxBodyPairs, kMaxContacts, mBroadPhase, mObjectVsBroadPhase, mObjectPairs);
 		mWorld->SetGravity({ 0.f, -9.81f, 0.f });
@@ -295,7 +295,7 @@ namespace SFE::SystemsModule {
 	}
 
 	LoosePhysicsSystem::LoosePhysicsSystem()
-		: PhysicsSystem((std::max)(1, static_cast<int>(std::thread::hardware_concurrency()) / 2 - 1)) {}
+		: PhysicsSystem((std::max)(1, static_cast<int>(std::thread::hardware_concurrency()) / 2 - 1), Tasks::Priority::Normal) {}
 
 	const JPH::ObjectVsBroadPhaseLayerFilter& PhysicsSystem::broadPhaseFilter() const {
 		return mObjectVsBroadPhase;
@@ -604,7 +604,7 @@ namespace SFE::SystemsModule {
 			std::vector<JPH::ShapeRefC> shapes(cells.size());
 			std::vector<size_t> order(cells.size());
 			std::iota(order.begin(), order.end(), size_t{ 0 });
-			std::for_each(std::execution::par, order.begin(), order.end(), [&](const size_t index) {
+			SFE::Tasks::forEach(order.begin(), order.end(), [&](const size_t index) {
 				JPH::StaticCompoundShapeSettings compound;
 				for (const auto* capsule : cells[index]) {
 					const float radius = capsule->radius;

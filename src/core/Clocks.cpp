@@ -6,7 +6,7 @@
 
 #include "core/Engine.h"
 #include "core/WorldStop.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/Tasks.h"
 
 namespace SFE::Clocks {
 	namespace {
@@ -66,7 +66,7 @@ namespace SFE::Clocks {
 
 	void serve() {
 		if (Engine::isMainThread()) {
-			ThreadPool::instance()->syncUpdate();
+			Tasks::pump();
 		}
 	}
 

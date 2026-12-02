@@ -7,7 +7,8 @@
 
 #include "Hierarchy.h"
 #include "core/ECSHandler.h"
-#include "multithreading/ThreadPool.h"
+#include <functional>
+#include <mutex>
 #include "systemsModule/SystemManager.h"
 #include "systemsModule/systems/TransformSystem.h"
 

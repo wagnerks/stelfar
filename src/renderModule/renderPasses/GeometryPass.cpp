@@ -30,7 +30,6 @@
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "core/Params.h"
-#include "multithreading/ThreadPool.h"
 #include "debugModule/Benchmark.h"
 #include "ecss/Registry.h"
 #include "logsModule/logger.h"

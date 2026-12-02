@@ -247,7 +247,9 @@ void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
 	}
 	else if (const auto key = skyLightKey(renderDataHandle); key != mIblKey) {
 		mIblKey = key;
-		mIblBaking = std::async(std::launch::async, SFE::Render::computeIbl, SFE::Render::Atmosphere::sceneSky(), renderDataHandle.graphics.sunIntensity);
+		mIblBaking = SFE::Tasks::async([sky = SFE::Render::Atmosphere::sceneSky(), sun = renderDataHandle.graphics.sunIntensity] {
+			return SFE::Render::computeIbl(sky, sun);
+		}, SFE::Tasks::Priority::Background, "Sky light bake");
 	}
 }
 

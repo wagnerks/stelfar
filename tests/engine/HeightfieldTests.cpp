@@ -61,12 +61,12 @@ namespace SFE::EngineTests {
 		public:
 			ScratchRoot() : mWasRoot(FileSystem::root()), mDir(std::filesystem::temp_directory_path()
 				/ ("sfe_heightfield_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
-				ThreadPool::instance()->waitIdle();
+				Tasks::waitIdle();
 				std::filesystem::create_directories(mDir);
 				FileSystem::setRoot(mDir.string());
 			}
 			~ScratchRoot() {
-				ThreadPool::instance()->waitIdle();
+				Tasks::waitIdle();
 				FileSystem::setRoot(mWasRoot.string());
 				std::error_code ec;
 				std::filesystem::remove_all(mDir, ec);

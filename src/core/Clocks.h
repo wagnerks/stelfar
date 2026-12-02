@@ -1,7 +1,8 @@
 #pragma once
 
 #include <chrono>
-#include <future>
+
+#include "multithreading/Tasks.h"
 
 namespace SFE::Clocks {
 	// The two clocks a frame goes by. The wall clock (Engine::clockSeconds) is left to what deals with the world outside
@@ -35,21 +36,22 @@ namespace SFE::Clocks {
 		std::chrono::steady_clock::time_point mUntil;
 	};
 
-	// On the main thread, what work on other threads waits on it for (ThreadPool's SYNC tasks: what goes to the device);
-	// elsewhere nothing.
+	// On the main thread, what work on other threads waits on it for (Tasks::runOn: what goes to the device); elsewhere
+	// nothing.
 	void serve();
 	// Whether the work behind `job` (begun: valid) is done, to take its result this frame. In real time, once it is done;
 	// when frames step the world, it is waited for, so the result lands on the first frame that looks for it after the
 	// work began, the same on every run -- the main thread meanwhile doing what the work waits on it for (serve).
-	template <class Future>
-	bool ready(const Future& job) {
+	inline bool ready(const Tasks::Handle& job) {
 		if (!stepped()) {
-			return job.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+			return job.ready();
 		}
-		while (job.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {
-			serve();
-		}
+		job.wait();
 		return true;
+	}
+	template <class T>
+	bool ready(const Tasks::Future<T>& job) {
+		return ready(job.handle());
 	}
 
 	// The animation clock (Engine::animationClock): what only moves on screen goes by it -- sway, flicker, clouds,

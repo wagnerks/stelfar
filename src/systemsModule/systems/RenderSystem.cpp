@@ -405,7 +405,7 @@ namespace SFE::SystemsModule {
 		// Systems that ran earlier this frame may have queued asynchronous work (AABB, octree) that the
 		// culling below reads; a still picture lets it finish so what is drawn does not depend on scheduling.
 		if (Clocks::stillPicture()) {
-			ThreadPool::instance()->waitIdle();
+			Tasks::waitIdle();
 		}
 		// The frame slot was waited for in Engine::update, before the frame's time was taken.
 		bindGpuFrame();

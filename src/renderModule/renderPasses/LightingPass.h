@@ -1,11 +1,11 @@
 ﻿#pragma once
 #include <array>
-#include <future>
 #include <utility>
 #include <vector>
 
 #include "renderModule/renderPasses/RenderPass.h"
 #include "renderModule/IblBaker.h"
+#include "multithreading/Tasks.h"
 
 namespace SFE::Render {
 	struct CsmFrame;
@@ -152,7 +152,7 @@ namespace SFE::Render::RenderPasses {
 		IblMaps mIblSpare; // what the next bake is written into, then swapped with mIbl
 		// What the sky light was baked from, and the bake under way on a worker.
 		std::array<float, 8> mIblKey{};
-		std::future<IblTexels> mIblBaking;
+		SFE::Tasks::Future<IblTexels> mIblBaking;
 		void bakeSkyLight(SystemsModule::RenderData& renderDataHandle);
 		// mIbl bound for the frames to come.
 		void useSkyLight(SystemsModule::RenderData& renderDataHandle);

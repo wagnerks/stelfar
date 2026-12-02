@@ -19,7 +19,7 @@
 #include "core/Engine.h"
 #include "core/FileSystem.h"
 #include "core/LoadTrace.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/Tasks.h"
 #include "renderModule/Limbs.h"
 #include "mathModule/VectorOperations.h"
 
@@ -27,7 +27,6 @@
 #include <unordered_map>
 #include <functional>
 #include <set>
-#include <execution>
 #include <memory>
 #include <numeric>
 #include <vector>
@@ -503,7 +502,7 @@ AssetsModule::Model* ModelLoader::load(const std::string& path) {
 	std::unique_lock lock(mtx);
 	if (loading.contains(path)) {
 		// Being loaded on another thread: waited for under the lock, so its publish cannot slip in between and leave
-		// this waiting for good. That thread waits on the main one for what goes to the device (SYNC tasks), so the main
+		// this waiting for good. That thread waits on the main one for what goes to the device (Tasks::runOn), so the main
 		// thread does those while it waits.
 		const bool main = SFE::Engine::isMainThread();
 		for (auto found = loading.find(path); found != loading.end(); found = loading.find(path)) {
@@ -514,7 +513,7 @@ AssetsModule::Model* ModelLoader::load(const std::string& path) {
 			found->second.wait_for(lock, std::chrono::milliseconds(1));
 			if (loading.contains(path)) {
 				lock.unlock();
-				SFE::ThreadPool::instance()->syncUpdate();
+				SFE::Tasks::pump();
 				lock.lock();
 			}
 		}
@@ -606,7 +605,7 @@ void ModelLoader::loadAll(const std::vector<std::string>& paths) {
 	std::vector<Loaded> loaded(pending.size());
 	{
 		SFE::LoadTrace::Step cached("model cache");
-		std::for_each(std::execution::par, order.begin(), order.end(), [&](const size_t i) {
+		SFE::Tasks::forEach(order.begin(), order.end(), [&](const size_t i) {
 			if (!(loaded[i].ok = ModelCache::read(pending[i], loaded[i].meshes, loaded[i].armature, loaded[i].animations))) {
 				loaded[i] = Loaded{};
 			}
@@ -622,7 +621,7 @@ void ModelLoader::loadAll(const std::vector<std::string>& paths) {
 	std::vector<const aiScene*> scenes(pending.size(), nullptr);
 	{
 		SFE::LoadTrace::Step files("model files");
-		std::for_each(std::execution::par, order.begin(), order.end(), [&](const size_t i) {
+		SFE::Tasks::forEach(order.begin(), order.end(), [&](const size_t i) {
 			if (fresh[i]) {
 				importers[i] = std::make_unique<Assimp::Importer>();
 				ModelCache::watch(*importers[i], sources[i]);
@@ -658,7 +657,7 @@ void ModelLoader::loadAll(const std::vector<std::string>& paths) {
 	}
 	{
 		SFE::LoadTrace::Step levels("model levels");
-		std::for_each(std::execution::par, order.begin(), order.end(), [&](const size_t i) {
+		SFE::Tasks::forEach(order.begin(), order.end(), [&](const size_t i) {
 			if (fresh[i]) {
 				finishMeshes(loaded[i]);
 			}
@@ -666,7 +665,7 @@ void ModelLoader::loadAll(const std::vector<std::string>& paths) {
 	}
 	{
 		SFE::LoadTrace::Step cached("model cache");
-		std::for_each(std::execution::par, order.begin(), order.end(), [&](const size_t i) {
+		SFE::Tasks::forEach(order.begin(), order.end(), [&](const size_t i) {
 			if (fresh[i] && loaded[i].ok) {
 				ModelCache::write(pending[i], loaded[i].meshes, loaded[i].armature, loaded[i].animations, sources[i]);
 			}
@@ -726,7 +725,7 @@ void ModelLoader::finishMeshes(Loaded& loaded) {
 			parts.push_back(&meshNode.value);
 		}
 	}
-	std::for_each(std::execution::par, parts.begin(), parts.end(), [](SFE::MeshObject3D* part) {
+	SFE::Tasks::forEach(parts.begin(), parts.end(), [](SFE::MeshObject3D* part) {
 		auto& mesh = *part;
 		// Welded before the tangents: MikkTSpace gives each copy of a corner its own, a little apart, and no weld after
 		// joins those again.

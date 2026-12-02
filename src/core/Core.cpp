@@ -4,10 +4,11 @@
 #include "Engine.h"
 #include "imgui.h"
 #include "InputHandler.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/Tasks.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "assetsModule/TextureHandler.h"
 #include "debugModule/imguiDecorator.h"
+#include "debugModule/Profiler.h"
 #include "systemsModule/SystemManager.h"
 #include "assetsModule/AssetsManager.h"
 #include "backends/imgui_impl_opengl3.h"
@@ -22,12 +23,12 @@ namespace SFE::CoreModule {
 	void Core::update(float dt) {
 		FUNCTION_BENCHMARK;
 
-		ThreadPool::instance()->syncUpdate();
+		Tasks::pump();
 		{
 			SFE_PROFILE_ZONE("Systems");
 			ECSHandler::systemManager().update(dt);
 		}
-		ThreadPool::instance()->syncUpdate();
+		Tasks::pump();
 		SFE_PROFILE_ZONE("Registry");
 		ECSHandler::registry().update();
 	}
@@ -66,7 +67,7 @@ namespace SFE::CoreModule {
 		}
 		AssetsModule::TextureHandler::terminate();
 		AssetsModule::ModelLoader::terminate();
-		ThreadPool::terminate();
+		Tasks::shutdown();
 		AssetsModule::AssetsManager::terminate();
 	}
 

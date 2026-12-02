@@ -17,7 +17,6 @@
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
 #include "ecss/Registry.h"
-#include "multithreading/ThreadPool.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/OcTreeSystem.h"

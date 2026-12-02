@@ -11,7 +11,7 @@
 #include "myPhysicsEngine/Physics.h"
 #include "renderModule/Utils.h"
 #include "assetsModule/modelModule/BoundingVolume.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/ThreadSynchronizer.h"
 
 namespace SFE {
 	enum Octant : uint8_t {

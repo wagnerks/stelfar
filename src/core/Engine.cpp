@@ -38,7 +38,7 @@
 #include "core/FileSystem.h"
 #include "propertiesModule/ModelBinding.h"
 #include "propertiesModule/PropertiesSystem.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/Tasks.h"
 #include "rhi/GraphicsBackend.h"
 #include "rhi/RhiLog.h"
 #include "rhi/RhiFactory.h"
@@ -74,12 +74,6 @@ namespace SFE {
 		}
 		mWindow = window;
 		if (mWindow) {
-			mWindow->onFramebufferResize = [](int width, int height) {
-				SFE::ThreadPool::instance()->addTask<SFE::WorkerType::SYNC>([width, height]() {
-					//ViewportStack::size = { width, height };
-				});
-			};
-
 			checkNeedClose();
 		}
 	}
@@ -129,9 +123,8 @@ namespace SFE {
 		if (const char* samplesPath = std::getenv("LONG_FRAME_SAMPLES")) {
 			Debug::LongFrameSampler::start(samplesPath);
 		}
-		// A capture runs the render tasks on the thread that asks for them, so a frame's work is done in the same order
-		// on every run.
-		ThreadPool::instance()->setRenderTasksInline(mConfig->capture.enabled);
+		// What the workers queue for the main thread (Tasks::runOn), run where it waits and between frames.
+		Tasks::become(Tasks::Thread::Main);
 		// The numbers the engine and the application are tuned by, as the application's numbers file has them
 		// (EngineConfig::numbersFile; none named, none read), before any system or pass is made: what reads a number once,
 		// as it is made, gets the file's. The debug view first, so --debug-term's value is taken now.
@@ -763,9 +756,7 @@ namespace SFE {
 			mRHI->waitIdle();
 		}
 		mCore.shutdown();
-		if (ThreadPool::isAlive()) {
-			ThreadPool::instance()->shutdown();
-		}
+		Tasks::shutdown();
 		if (mRHI) {
 			if (mWindow && mWindow->getWindow() && activeGraphicsBackend() == GraphicsBackend::OpenGL) {
 				glfwMakeContextCurrent(mWindow->getWindow());

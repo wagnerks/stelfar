@@ -3,12 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <execution>
 #include <numeric>
 #include <string>
 
 #include "core/BinaryCache.h"
 #include "core/Params.h"
+#include "multithreading/Tasks.h"
 
 namespace AssetsModule {
 	namespace {
@@ -77,7 +77,7 @@ namespace AssetsModule {
 		// Samples by which the slope turns, by the samples alone (a crease between two turns them by its turn between them,
 		// so the larger by half of it at the least), and those beside them: the edges looked along.
 		std::vector<uint8_t> turning(static_cast<size_t>(n) * n, 0);
-		std::for_each(std::execution::par, rows.begin(), rows.end(), [&](const int j) {
+		SFE::Tasks::forEach(rows.begin(), rows.end(), [&](const int j) {
 			for (int i = 0; i < n; ++i) {
 				const float h = height(i, j);
 				const float alongX = i > 0 && i < n - 1 ? std::fabs(height(i + 1, j) - 2.f * h + height(i - 1, j)) / step : 0.f;
@@ -86,7 +86,7 @@ namespace AssetsModule {
 			}
 		});
 		std::vector<uint8_t> near(turning.size(), 0);
-		std::for_each(std::execution::par, rows.begin(), rows.end(), [&](const int j) {
+		SFE::Tasks::forEach(rows.begin(), rows.end(), [&](const int j) {
 			for (int i = 0; i < n; ++i) {
 				for (int b = (std::max)(j - 1, 0); b <= (std::min)(j + 1, n - 1) && !near[at(i, j)]; ++b) {
 					for (int a = (std::max)(i - 1, 0); a <= (std::min)(i + 1, n - 1); ++a) {
@@ -174,7 +174,7 @@ namespace AssetsModule {
 		// Every edge's crease, if it has one: those along x by row, those along z by the row they start on.
 		std::vector<std::vector<std::pair<size_t, Kink>>> alongX(n);
 		std::vector<std::vector<std::pair<size_t, Kink>>> alongZ(n);
-		std::for_each(std::execution::par, rows.begin(), rows.end(), [&](const int j) {
+		SFE::Tasks::forEach(rows.begin(), rows.end(), [&](const int j) {
 			const float z = -half + static_cast<float>(j) * step;
 			for (int i = 0; i < n; ++i) {
 				const float x = -half + static_cast<float>(i) * step;
@@ -209,7 +209,7 @@ namespace AssetsModule {
 		std::vector<uint8_t> moved(static_cast<size_t>(n) * n, 0);
 		// The crease lines (kinks) each moved sample was put on: one, or the two it was put where they meet.
 		std::vector<int32_t> lineOf(2 * static_cast<size_t>(n) * n, -1);
-		std::for_each(std::execution::par, rows.begin(), rows.end(), [&](const int j) {
+		SFE::Tasks::forEach(rows.begin(), rows.end(), [&](const int j) {
 			const float vz = -half + static_cast<float>(j) * step;
 			for (int i = 0; i < n; ++i) {
 				if (!near[at(i, j)]) {
@@ -535,7 +535,7 @@ namespace AssetsModule {
 			std::vector<double> off(pairs.size(), 0.0);
 			std::vector<size_t> order(pairs.size());
 			std::iota(order.begin(), order.end(), size_t{ 0 });
-			std::for_each(std::execution::par, order.begin(), order.end(), [&](const size_t p) {
+			SFE::Tasks::forEach(order.begin(), order.end(), [&](const size_t p) {
 				const int i = static_cast<int>(pairs[p].second % static_cast<size_t>(n - 1));
 				const int j = static_cast<int>(pairs[p].second / static_cast<size_t>(n - 1));
 				float bc = 0.f;
@@ -575,7 +575,7 @@ namespace AssetsModule {
 		std::vector<uint8_t> diagonals(static_cast<size_t>(n - 1) * (n - 1), 0);
 		std::vector<int> cellRows(n - 1);
 		std::iota(cellRows.begin(), cellRows.end(), 0);
-		std::for_each(std::execution::par, cellRows.begin(), cellRows.end(), [&](const int j) {
+		SFE::Tasks::forEach(cellRows.begin(), cellRows.end(), [&](const int j) {
 			for (int i = 0; i < n - 1; ++i) {
 				const bool creased = moved[at(i, j)] || moved[at(i + 1, j)] || moved[at(i, j + 1)] || moved[at(i + 1, j + 1)]
 					|| xKink[static_cast<size_t>(j) * (n - 1) + i] >= 0 || xKink[static_cast<size_t>(j + 1) * (n - 1) + i] >= 0

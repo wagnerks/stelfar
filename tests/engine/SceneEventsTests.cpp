@@ -103,7 +103,7 @@ namespace SFE::EngineTests {
 							transform->markDirty();
 							transform->reloadTransform();
 						}
-						ThreadPool::instance()->waitIdle();
+						Tasks::waitIdle();
 					} });
 			});
 		}

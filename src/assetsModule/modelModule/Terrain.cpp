@@ -4,7 +4,6 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <execution>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -15,6 +14,7 @@
 #include "componentsModule/HeightfieldComponent.h"
 #include "core/BinaryCache.h"
 #include "logsModule/logger.h"
+#include "multithreading/Tasks.h"
 
 namespace AssetsModule {
 	namespace {
@@ -213,7 +213,7 @@ namespace AssetsModule {
 			// Edges locked, so neighbouring chunks at different levels still meet; and a small error, since a chunk
 			// is large on screen long after an object of its size would have dropped a level.
 			const SFE::MeshLodOptions options{ .errorPerLevel = 0.005f, .lockBorder = true };
-			std::for_each(std::execution::par, chunkMeshes.begin(), chunkMeshes.end(), [&](SFE::MeshObject3D& chunk) {
+			SFE::Tasks::forEach(chunkMeshes.begin(), chunkMeshes.end(), [&](SFE::MeshObject3D& chunk) {
 				SFE::buildMeshLods(chunk.mesh, options);
 			});
 			SFE::BinaryCache::Writer writer(lodFile);

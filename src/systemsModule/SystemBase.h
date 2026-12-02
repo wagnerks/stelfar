@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include <algorithm>
 #include <shared_mutex>
 #include <thread>
 #include <typeinfo>
@@ -9,7 +10,7 @@
 
 #include "TasksManager.h"
 #include "containersModule/SparseSet.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/Tasks.h"
 
 namespace ecss {
 	class SystemTypeCounter {
@@ -89,7 +90,7 @@ namespace ecss {
 			mIsWorking = true;
 			lock.unlock();
 
-			const auto started = SFE::ThreadPool::instance()->addTask([this] {
+			const auto started = SFE::Tasks::run([this] {
 				for (;;) {
 					updateAsync(mEntitiesToProcess);
 					std::unique_lock workerLock(mMutex);
@@ -99,8 +100,8 @@ namespace ecss {
 						return;
 					}
 				}
-			}, typeid(*this).name());
-			// A pool that is shutting down takes no task; nothing would ever clear the flag and stopAsync would wait forever.
+			}, SFE::Tasks::Priority::Normal, typeid(*this).name());
+			// Workers that are stopping take no task; nothing would ever clear the flag and stopAsync would wait forever.
 			if (!started.valid()) {
 				std::unique_lock failLock(mMutex);
 				mIsWorking = false;

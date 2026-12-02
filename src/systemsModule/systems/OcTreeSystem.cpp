@@ -14,7 +14,7 @@
 #include "componentsModule/OcTreeComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
-#include "multithreading/ThreadPool.h"
+#include <functional>
 #include "ecss/Registry.h"
 
 namespace SFE::SystemsModule {

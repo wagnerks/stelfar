@@ -20,7 +20,6 @@
 #include "ecss/Registry.h"
 #include "mathModule/VectorOperations.h"
 #include "mathModule/MatrixOperators.h"
-#include "multithreading/ThreadPool.h"
 #include "renderModule/EntityUser.h"
 #include "renderModule/Limbs.h"
 #include "renderModule/RenderResources.h"

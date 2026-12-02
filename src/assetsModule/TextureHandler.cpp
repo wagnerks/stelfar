@@ -10,7 +10,6 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
-#include <execution>
 #include <format>
 #include <fstream>
 #include <functional>
@@ -28,7 +27,7 @@
 #include "core/FileSystem.h"
 #include "rhi/GraphicsBackend.h"
 #include "core/Engine.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/Tasks.h"
 #include "logsModule/logger.h"
 
 using namespace AssetsModule;
@@ -199,7 +198,7 @@ namespace {
 			const auto* src = static_cast<const unsigned char*>(levels[level]);
 			std::vector<int> rows((h + 3) / 4);
 			std::iota(rows.begin(), rows.end(), 0);
-			std::for_each(std::execution::par, rows.begin(), rows.end(), [&](const int by) {
+			SFE::Tasks::forEach(rows.begin(), rows.end(), [&](const int by) {
 				unsigned char pixels[16 * 4];
 				for (int bx = 0; bx < blocksWide; ++bx) {
 					for (int y = 0; y < 4; ++y) {
@@ -331,17 +330,9 @@ namespace {
 			path.c_str(), flip ? 1 : 0, name(storage), cached.flip ? 1 : 0, name(cached.storage));
 	}
 
-	// Runs fn(i) for i in [0, count) on threads of their own.
+	// Runs fn(i) for i in [0, count) on the workers, one picture a piece: they are read and decoded, of any size.
 	void forEachOnWorkers(const size_t count, const std::function<void(size_t)>& fn) {
-		std::atomic<size_t> next{ 0 };
-		std::vector<std::jthread> workers((std::min)(count, static_cast<size_t>((std::max)(1u, std::thread::hardware_concurrency()))));
-		for (auto& worker : workers) {
-			worker = std::jthread([&] {
-				for (size_t i = next++; i < count; i = next++) {
-					fn(i);
-				}
-			});
-		}
+		SFE::Tasks::forEach(count, fn, 1, "Texture load");
 	}
 
 	// Runs `work` where the device may be used, and waits for it: right here on the device (main) thread; from any
@@ -352,17 +343,12 @@ namespace {
 			work();
 			return;
 		}
-		auto* pool = SFE::ThreadPool::instance();
-		const auto done = SFE::Render::activeGraphicsBackend() == SFE::Render::GraphicsBackend::OpenGL
-			? pool->addTask<SFE::WorkerType::RESOURCE_LOADING>([work] { SFE::Engine::instance()->rhi()->runOnWorkerThread(work); }, "Texture upload")
-			: pool->addTask<SFE::WorkerType::SYNC>(std::move(work), "Texture upload");
-		if (!done.valid()) {
-			return;
+		// Queued before the workers stop, it is run before they are gone; once they stop, none is queued.
+		if (SFE::Render::activeGraphicsBackend() == SFE::Render::GraphicsBackend::OpenGL) {
+			SFE::Tasks::run([work] { SFE::Engine::instance()->rhi()->runOnWorkerThread(work); }, SFE::Tasks::Priority::Background, "Texture upload").wait();
 		}
-		while (done.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {
-			if (!SFE::ThreadPool::isAlive() || pool->isShuttingDown()) {
-				return;
-			}
+		else {
+			SFE::Tasks::runOn(SFE::Tasks::Thread::Main, std::move(work), "Texture upload").wait();
 		}
 	}
 
@@ -417,7 +403,7 @@ namespace {
 				}
 				gReadBack.wait_for(lock, std::chrono::milliseconds(1));
 				lock.unlock();
-				SFE::ThreadPool::instance()->syncUpdate();
+				SFE::Tasks::pump();
 				lock.lock();
 			}
 			return;

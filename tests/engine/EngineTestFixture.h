@@ -10,7 +10,7 @@
 #include "core/Engine.h"
 #include "core/EngineConfig.h"
 #include "core/FileSystem.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/Tasks.h"
 #include "networkModule/NetworkSettings.h"
 #include "renderModule/PassList.h"
 #include "rhi/GraphicsBackend.h"
@@ -79,9 +79,9 @@ namespace SFE::EngineTests {
 	inline void step(int frames = 1) {
 		auto* engine = Engine::instance();
 		for (int i = 0; i < frames; ++i) {
-			ThreadPool::instance()->waitIdle();
+			Tasks::waitIdle();
 			engine->update();
 		}
-		ThreadPool::instance()->waitIdle();
+		Tasks::waitIdle();
 	}
 }

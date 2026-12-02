@@ -31,7 +31,7 @@
 #include "core/LoadTrace.h"
 #include "core/Engine.h"
 #include "rhi/GraphicsBackend.h"
-#include "multithreading/ThreadPool.h"
+#include <functional>
 #include "componentsModule/CameraComponent.h"
 #include "mathModule/VectorOperations.h"
 #include "systemsModule/systems/CameraSystem.h"

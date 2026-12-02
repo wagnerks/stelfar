@@ -310,6 +310,14 @@ is described in its header.
   ticked, the main-thread systems run only if they `keepRunning` (the engine's own say so), and the sound stands.
 - **Input focus** (`core/InputFocus.h`): all the input to one observer while a menu is up, what the others held told let
   go; or one key claimed by the observer that shares it out.
+- **Work on other threads** (`multithreading/Tasks.h`, `SFE::Tasks`): the engine's one set of workers, a thread for each
+  core but the main one, for the application's work as for the engine's. `run` a task (High: what the frame or step
+  waits for; Normal: wanted soon; Background: loads, bakes, saves, which never take every worker), one started once
+  others are over (`run(work, after)`), `async` for a result (`Future`, which waits when it goes, as std::async's),
+  `forEach` over a range in place of `std::execution::par`, `runOn(Thread::Main, ...)` for what only the main thread may
+  do. A wait runs other tasks meanwhile, so a task may wait for another; a thread of the application's own is not needed
+  for work, only for what must not share the workers (a blocking socket, a clock). Jolt's jobs run on them too
+  (`multithreading/JoltJobs.h`).
 
 Deliberately not offered, since no second application asks for them: replacing an engine system with a subclass,
 rooting systems after the engine's, a `start()` of each system, a table of physics layers an application extends.

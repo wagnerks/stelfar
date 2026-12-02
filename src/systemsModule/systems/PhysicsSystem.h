@@ -11,12 +11,12 @@
 #include <optional>
 
 #include <Jolt/Jolt.h>
-#include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 
 #include "mathModule/Forward.h"
+#include "multithreading/JoltJobs.h"
 #include "systemsModule/PhysicsLayers.h"
 #include "systemsModule/SystemBase.h"
 
@@ -41,8 +41,9 @@ namespace SFE::SystemsModule {
 		// The main world: the characters and what they hold, few things moving at once, stepped by kMainThreads workers
 		// besides its own thread.
 		PhysicsSystem();
-		// A world whose steps `threads` workers help with, besides its own thread.
-		explicit PhysicsSystem(int threads);
+		// A world whose steps are spread over `threads` workers besides its own thread, its jobs at `priority` among the
+		// workers' other tasks.
+		explicit PhysicsSystem(int threads, Tasks::Priority priority = Tasks::Priority::High);
 		~PhysicsSystem() override;
 		void update(float dt) override;
 
@@ -130,7 +131,7 @@ namespace SFE::SystemsModule {
 		std::mutex mStepping;
 		std::atomic<bool> mStepped{ false };
 		std::unique_ptr<JPH::TempAllocator> mTempAllocator;
-		std::unique_ptr<JPH::JobSystemThreadPool> mJobs;
+		std::unique_ptr<Tasks::JoltJobs> mJobs;
 		std::unique_ptr<JPH::PhysicsSystem> mWorld;
 		std::vector<std::function<void(float)>> mStepCallbacks; // the physics thread's
 		// Added since the last update, under the mutex: a system set up while the physics already ticks registers then.
@@ -178,7 +179,7 @@ namespace SFE::SystemsModule {
 	// in both (a character) is a body in each, a kinematic one here that pushes the loose bodies it walks into.
 	class LoosePhysicsSystem final : public PhysicsSystem {
 	public:
-		// Stepped by half the machine's threads, less its own.
+		// Stepped by half the machine's threads, less its own, its jobs behind what a frame waits for (Normal).
 		LoosePhysicsSystem();
 	};
 }

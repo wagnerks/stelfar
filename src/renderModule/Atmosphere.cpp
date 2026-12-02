@@ -4,7 +4,6 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <execution>
 #include <fstream>
 #include <numeric>
 #include <vector>
@@ -16,7 +15,7 @@
 #include "core/FileSystem.h"
 #include "core/Params.h"
 #include "mathModule/MatrixOperations.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/Tasks.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::Render::Atmosphere {
@@ -421,7 +420,7 @@ namespace SFE::Render::Atmosphere {
 			texels.resize(static_cast<size_t>(kSkyWidth) * kSkyHeight * 4);
 			std::vector<uint32_t> rows(kSkyHeight);
 			std::iota(rows.begin(), rows.end(), 0u);
-			std::for_each(std::execution::par, rows.begin(), rows.end(), [&](const uint32_t row) {
+			SFE::Tasks::forEach(rows.begin(), rows.end(), [&](const uint32_t row) {
 				const float v = (static_cast<float>(row) + 0.5f) / kSkyHeight;
 				const float height = v * v;
 				const float across = std::sqrt((std::max)(1.f - height * height, 0.f));
@@ -451,7 +450,7 @@ namespace SFE::Render::Atmosphere {
 		// A bake on the workers, for the sun `bakingFor` at `bakingAt`: taken in once done (Clocks::ready: waited for when
 		// frames step the world). Baked on the main thread, a sun on the move held it up a couple of milliseconds every
 		// tenth of a second.
-		static std::shared_future<void> baking;
+		static Tasks::Handle baking;
 		static std::vector<float> baked;
 		static Math::Vec3 bakingFor;
 		static double bakingAt = 0.0;
@@ -500,7 +499,7 @@ namespace SFE::Render::Atmosphere {
 		}
 		bakingFor = toSun;
 		bakingAt = now;
-		baking = ThreadPool::instance()->addTask([toSun] { bakeSky(toSun, baked); }, "Sky bake");
+		baking = Tasks::run([toSun] { bakeSky(toSun, baked); }, Tasks::Priority::Normal, "Sky bake");
 		return sky;
 	}
 }

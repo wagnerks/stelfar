@@ -58,10 +58,10 @@ namespace SFE::EngineTests {
 		class KeptRoots {
 		public:
 			KeptRoots() : mWasRoot(FileSystem::root()), mWasEngine(FileSystem::engineRoot()) {
-				ThreadPool::instance()->waitIdle();
+				Tasks::waitIdle();
 			}
 			~KeptRoots() {
-				ThreadPool::instance()->waitIdle();
+				Tasks::waitIdle();
 				FileSystem::setRoot(mWasRoot.string());
 				FileSystem::setEngineRoot(mWasEngine.string());
 			}

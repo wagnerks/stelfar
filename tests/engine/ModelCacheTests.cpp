@@ -14,7 +14,7 @@
 #include "assetsModule/modelModule/ModelCache.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "core/FileSystem.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/Tasks.h"
 
 // What ModelLoader keeps of a model file comes back as it went in -- every part in its place among its siblings, its
 // vertices, levels, material and extras, the armature and the animations -- and stops coming back once a file it was
@@ -284,12 +284,12 @@ namespace SFE::ModelCacheTests {
 		public:
 			ScratchRoot() : mWasRoot(FileSystem::root()), mDir(std::filesystem::temp_directory_path()
 				/ ("sfe_model_cache_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
-				ThreadPool::instance()->waitIdle();
+				Tasks::waitIdle();
 				std::filesystem::create_directories(mDir);
 				FileSystem::setRoot(mDir.string());
 			}
 			~ScratchRoot() {
-				ThreadPool::instance()->waitIdle();
+				Tasks::waitIdle();
 				FileSystem::setRoot(mWasRoot.string());
 				std::error_code ec;
 				std::filesystem::remove_all(mDir, ec);

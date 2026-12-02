@@ -5,7 +5,7 @@
 
 #include "core/Engine.h"
 #include "core/Params.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/Tasks.h"
 
 namespace SFE::Render {
 	void recordParts(const CommandListHandle cmd, const uint32_t count, const std::function<void(uint32_t part, CommandListHandle list)>& record) {
@@ -17,17 +17,32 @@ namespace SFE::Render {
 			}
 			return;
 		}
-		FuturesBunch recorded;
+		const auto recordPart = [&record, &parts, rhi](const uint32_t part) {
+			record(part, parts[part]);
+			rhi->endPart(parts[part]);
+		};
+		// A frame capture records them here, one after another, so the frame's work is done in the same order on every run.
+		if (Engine::instance()->capturingFrame()) {
+			for (uint32_t part = 0; part < count; ++part) {
+				recordPart(part);
+			}
+			return;
+		}
+		std::vector<Tasks::Handle> recorded;
 		recorded.reserve(count - 1);
 		for (uint32_t part = 1; part < count; ++part) {
-			recorded.add(ThreadPool::instance()->addTask<WorkerType::RENDER>([&record, &parts, rhi, part] {
-				record(part, parts[part]);
-				rhi->endPart(parts[part]);
-			}, "Record part"));
+			auto task = Tasks::run([&recordPart, part] { recordPart(part); }, Tasks::Priority::High, "Record part");
+			if (task.valid()) {
+				recorded.push_back(std::move(task));
+			}
+			else {
+				recordPart(part); // the workers are stopping
+			}
 		}
-		record(0, parts[0]);
-		rhi->endPart(parts[0]);
-		recorded.waitAll();
+		recordPart(0);
+		for (const auto& part : recorded) {
+			part.wait();
+		}
 	}
 
 	uint32_t partsFor(const size_t weight, const size_t grain) {

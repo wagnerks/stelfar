@@ -6,7 +6,7 @@
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "logsModule/logger.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/Tasks.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE {
@@ -41,16 +41,10 @@ namespace SFE {
 		}
 
 		lock.unlock();
-		auto futur = ThreadPool::instance()->addTask<WorkerType::SYNC>([mesh]() {
+		// Queued before the workers stop, it is run before they are gone; once they stop, none is queued.
+		Tasks::runOn(Tasks::Thread::Main, [mesh]() {
 			MeshVaoRegistry::instance()->initMesh(mesh);
-		}, "Mesh upload");
-		if (futur.valid()) {
-			while (futur.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {
-				if (!ThreadPool::isAlive() || ThreadPool::instance()->isShuttingDown()) {
-					break;
-				}
-			}
-		}
+		}, "Mesh upload").wait();
 		lock.lock();
 		return mMeshVAO[mesh];
 	}
@@ -116,16 +110,9 @@ namespace SFE {
 			}
 			return;
 		}
-		auto futur = ThreadPool::instance()->addTask<WorkerType::SYNC>([&meshes]() {
+		Tasks::runOn(Tasks::Thread::Main, [&meshes]() {
 			MeshVaoRegistry::instance()->initMeshes(meshes);
-		}, "Mesh upload");
-		if (futur.valid()) {
-			while (futur.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {
-				if (!ThreadPool::isAlive() || ThreadPool::instance()->isShuttingDown()) {
-					break;
-				}
-			}
-		}
+		}, "Mesh upload").wait();
 	}
 
 	void MeshVaoRegistry::allocate(Mesh<Vertex3D>* mesh, RenderMeshData& data, const bool uploadNow) {

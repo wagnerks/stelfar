@@ -8,7 +8,7 @@
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
 #include "ecss/Registry.h"
-#include "multithreading/ThreadPool.h"
+#include <mutex>
 
 
 void SFE::SystemsModule::AABBSystem::updateAsync(const std::vector<ecss::SectorId>& entitiesToProcess) {
