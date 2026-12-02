@@ -124,9 +124,19 @@ is described in its header.
   rounds where it is drawn (GeometryPass, `Render::Rounds`), all of the group's draws in one round before the next: first
   its depth alone (the variant `SFE_DEPTH_ROUND`: the shader writes its depth there and returns, no colour), each pixel
   it lays marked in the stencil to be shaded; then each round, `SFE_ROUND` 0 to n-1, drawn where that depth is (the depth
-  test, no depth write) and the pixel is still marked. A round before the last marks what it shades done and leaves a
-  pixel to the next by `discard`, so it does not declare `layout(early_fragment_tests) in;` (the last may). So each round
-  has only the registers its own pixels need, no pixel is left out or shaded twice, and no round writes depth.
+  test, no depth write) and the pixel is marked. No round writes the depth or the stencil: a round leaves a pixel to the
+  next by a bit of its own (`sfe_rounds.glsl`: `sfeRoundLeave`, then `discard`; a bit a pixel, a plane a round but the
+  last, binding 39 of the frame set, `Rounds::kLeftBinding`, cleared before the first round by `rounds_clear.cs`), and
+  before every round but the first those bits are put in the stencil over the whole picture (`rounds_left.fs`,
+  `Rounds::leftState`; a stencil bit a round, `Rounds::stencilOf`), the round tested against it. So each pixel is
+  shaded by one round, each round declares `layout(early_fragment_tests) in;` and is run on no pixel hidden by what was
+  drawn over the depth nor on one another round keeps, and each has only the registers its own pixels need.
+  `GeometryPass::shadeGround` draws all the groups' first round, then all their second, each in a render pass of its
+  own with a barrier between. (A round that marked the stencil itself could not test early: the mark is made at the
+  test, before a discard could take it back. The ground's first round, run on all of its pixels so, shaded a meadow's
+  ground under the grass; a second round that worked out again which pixels were its own cost as much as the first's
+  weighing of its layers, and one that only read the bits in its own program 0.22 ms in a valley, its registers few
+  pixels at once.)
   The ground's rounds after its depth are drawn by the pass `GroundShade`, right after `Geometry` in the engine's list
   (`GroundShadePass`, `GeometryPass::shadeGround`; Params `Geometry` `groundLast`): what an application puts between the
   two and draws into the G-buffer (grass, litter on the ground) lays its depth over the ground's first, and the ground,

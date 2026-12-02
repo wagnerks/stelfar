@@ -54,6 +54,9 @@ namespace SFE::Render::RenderPasses {
 		Render::DescriptorSetHandle       gBuffetLayoutSet{};
 
 		void init(SystemsModule::RenderData& renderDataHandle) override;
+		// The bits the rounds of a material drawn in rounds leave each other, as big as the picture needs, written into
+		// the frame's set before anything binds it.
+		void prepare(SystemsModule::RenderData& renderDataHandle) override;
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 
@@ -64,8 +67,10 @@ namespace SFE::Render::RenderPasses {
 			PolygonFillMode fillMode = PolygonFillMode::Fill, bool secondPhase = false);
 		// The ground drawn in rounds (Render::Rounds) as drawGBuffer left it this frame: its depth round laid there, each of
 		// its shading rounds drawn here over that depth into the G-buffer, so it is shaded only where nothing drawn into it
-		// since hides it -- what the passes between Geometry and GroundShade draw (an application's grass, litter). Nothing
-		// where drawGBuffer shaded it itself: "Geometry"/"groundLast" off, wireframe, no GroundShade in the list.
+		// since hides it -- what the passes between Geometry and GroundShade draw (an application's grass, litter). All the
+		// groups' first round, then all their second, and so on, each in a render pass of its own: what one round leaves
+		// the next (sfe_rounds.glsl, cleared before the first) is written before the next reads it. Geometry calls it itself
+		// after its own draws where GroundShade will not: "Geometry"/"groundLast" off, wireframe, no GroundShade in the list.
 		void shadeGround(SystemsModule::RenderData& renderDataHandle, CommandListHandle cmd);
 	private:
 		// The fill mode is part of the key: wireframe is a second pipeline, not a state change. The
@@ -152,7 +157,20 @@ namespace SFE::Render::RenderPasses {
 		std::vector<GroundLater> mGroundLater;
 		std::vector<PipelineHandle> mGroundLaterPatch;
 		Math::Vec4 mGroundLaterSquare{};
-		bool mShadeGroundLater = false; // this frame's: drawGBuffer lays the ground's depth alone
+		bool mShadeGroundLater = false; // this frame's: GroundShade shades the ground drawn in rounds, not Geometry
+		// Which pixels each round of a material drawn in rounds leaves to the next (Render::Rounds, sfe_rounds.glsl): a bit
+		// a pixel, binding Rounds::kLeftBinding of the frame set; grown with the picture in prepare and written into each
+		// frame set there, before the frame binds it; cleared before the first round (rounds_clear.cs).
+		BufferHandle mRoundsLeft{};
+		uint32_t mRoundsLeftWords = 0;
+		std::unordered_map<uint32_t, uint32_t> mRoundsLeftBound; // a frame set's id: the buffer's it was written with
+		PipelineHandle mRoundsClearPipeline{};
+		DescriptorSetLayoutHandle mRoundsClearLayout{};
+		std::vector<DescriptorSetHandle> mRoundsClearSets; // one per frame slot
+		// What puts in the stencil the pixels a round left the next (Rounds::leftState), by the round and whether its
+		// material shades a block at once; made the first time it is asked for, none without its shaders.
+		Render::PipelineHandle roundsLeftPipeline(uint32_t round, bool coarse);
+		std::unordered_map<uint32_t, PipelineHandle> mRoundsLeftPipelines;
 
 		PipelineHandle mGridPipeline;
 		BufferHandle mGridVBO;

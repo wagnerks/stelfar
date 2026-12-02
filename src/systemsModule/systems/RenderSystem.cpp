@@ -16,6 +16,7 @@
 #include "renderModule/Atmosphere.h"
 #include "renderModule/EntityUser.h"
 #include "renderModule/Limbs.h"
+#include "renderModule/MaterialRounds.h"
 #include "renderModule/FrameCapture.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/TerrainPatch.h"
@@ -332,6 +333,8 @@ namespace SFE::SystemsModule {
 				{ 37, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
 				// Every plant's limbs (Limbs), what of it sways in the wind about where it hangs.
 				{ 38, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
+				// Which pixels each round of a material drawn in rounds leaves the next (GeometryPass, sfe_rounds.glsl).
+				{ Render::Rounds::kLeftBinding, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Fragment },
 			};
 			frameSetLayout = rhi->createDescriptorSetLayout(frameLayout);
 			mRenderData.frameSetLayout = frameSetLayout;

@@ -104,6 +104,21 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 		}
 	}
 
+	// What each round of a material drawn in rounds leaves the next, cleared before the first (shadeGround).
+	DescriptorSetLayoutDesc roundsClearLayout;
+	roundsClearLayout.bindings.emplace_back(0, DescriptorType::StorageBuffer, ShaderStage::Compute);
+	mRoundsClearLayout = rhi->createDescriptorSetLayout(roundsClearLayout);
+	for (uint32_t i = 0; i < mGpuFrames; ++i) {
+		mRoundsClearSets.push_back(rhi->allocateDescriptorSet(mRoundsClearLayout));
+	}
+	ComputePipelineDesc roundsClear;
+	roundsClear.compute = rhi->loadShader(ShaderStage::Compute, "shaders/rounds_clear.cs");
+	roundsClear.descriptorSetLayouts = { mRoundsClearLayout };
+	roundsClear.pushConstantSize = 4 * sizeof(uint32_t);
+	if (roundsClear.compute) {
+		mRoundsClearPipeline = rhi->createComputePipeline(roundsClear);
+	}
+
 	GraphicsPipelineDesc pipelineDesc;
 
 	Render::VertexLayoutDesc& layout = pipelineDesc.layout;
@@ -204,6 +219,38 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	outlinePipeline = rhi->createGraphicsPipeline(outlinePDesc);
 
 	initGrid(frameLayout);
+}
+
+void GeometryPass::prepare(SystemsModule::RenderData& renderDataHandle) {
+	(void)renderDataHandle;
+	auto* rhi = Engine::instance()->rhi();
+	auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+	if (!rhi || !renderSystem) {
+		return;
+	}
+	// As many words as the most rounds take at the render's size; grown, never shrunk, the old destroyed (the RHI keeps
+	// it while frames in flight still bind it).
+	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	const uint32_t words = Rounds::leftWords(static_cast<uint32_t>((std::max)(1, screen.renderW)),
+		static_cast<uint32_t>((std::max)(1, screen.renderH)), Rounds::kMostRounds);
+	if (!mRoundsLeft || words > mRoundsLeftWords) {
+		if (mRoundsLeft) {
+			rhi->destroyBuffer(mRoundsLeft);
+		}
+		BufferDesc desc;
+		desc.size = static_cast<size_t>(words) * sizeof(uint32_t);
+		desc.usage = BufferUsage::Storage;
+		desc.cpuAccess = CpuAccess::None;
+		desc.debugName = "Rounds left";
+		mRoundsLeft = rhi->createBuffer(desc);
+		mRoundsLeftWords = words;
+	}
+	const auto frameSet = renderSystem->frameSetHandle();
+	auto& bound = mRoundsLeftBound[frameSet.id];
+	if (frameSet && mRoundsLeft && bound != mRoundsLeft.id) {
+		rhi->updateDescriptorSets({ { .set = frameSet, .binding = Rounds::kLeftBinding, .buffers{ { mRoundsLeft } } } });
+		bound = mRoundsLeft.id;
+	}
 }
 
 void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
@@ -324,10 +371,10 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 
 	updateShadingRate(renderDataHandle, cmd);
 	// The ground drawn in rounds left to GroundShade to shade, after what is drawn over it, while the list has one
-	// (shadeGround): here only its depth.
+	// (shadeGround); else shaded at the end of this pass, after all drawn here. Here only its depth.
 	static bool& groundLast = SFE::Params::value("Geometry", "groundLast", true, { .help = "Whether the ground drawn in "
 		"rounds is shaded in GroundShade, after what the passes before it draw over it into the G-buffer (grass, litter), "
-		"and so only where they leave it in sight: off, shaded here with its depth, under whatever is drawn over it after." });
+		"and so only where they leave it in sight: off, shaded at the end of Geometry, under whatever is drawn over it after." });
 	mGroundLater.clear();
 	mGroundLaterPatch.clear();
 	mShadeGroundLater = false;
@@ -360,6 +407,10 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		drawGrid(renderDataHandle, cmd);
 	}
 	rhi->cmdEndRenderPass(cmd);
+	// The ground drawn in rounds shaded now, after all drawn here, where GroundShade will not shade it later.
+	if (!mShadeGroundLater) {
+		shadeGround(renderDataHandle, cmd);
+	}
 
 	if (outlinePipeline && outlineFramebuffer && outlineVisible) {
 		const int rw = Engine::instance()->getWindow()->getScreenData().renderW;
@@ -610,7 +661,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		// Its fur's shells over it (below); the pre-pass's turn only lays depth.
 		const auto fur = group.furShells > 0 && turn != Turn::Prepass && furDrawn ? furPipeline(fillMode, group.skinned) : PipelineHandle{};
 		// The ground in rounds, its shading left to shadeGround: its depth round alone here, the patch's too.
-		const bool depthOnly = turn == Turn::Ground && mShadeGroundLater && rounds > 1;
+		const bool depthOnly = turn == Turn::Ground && rounds > 1;
 		if (depthOnly) {
 			mGroundLater.push_back({ static_cast<uint32_t>(index), slot.textures, drawPatch && !patchPipelines.empty(), secondPhase });
 			if (drawPatch && !patchPipelines.empty()) {
@@ -709,47 +760,96 @@ void GeometryPass::shadeGround(SystemsModule::RenderData& renderDataHandle, cons
 	begin.framebuffer = slot.gFramebuffer;
 	begin.width = screen.renderW;
 	begin.height = screen.renderH;
-	rhi->cmdBeginRenderPass(cmd, begin);
-	// Each group's shading rounds as drawGBuffer would have drawn them after its depth round: the patch's first where it
-	// went with the group, then the group's own, in the phase it was drawn in.
-	PipelineHandle bound{};
-	DescriptorSetHandle boundTextures{};
+	// The shading rounds: the most any group or the patch with it is drawn in (its pipelines' first is its depth's).
+	uint32_t rounds = 0;
 	for (const auto& later : mGroundLater) {
-		if (later.group >= groups.size() || later.group >= mResolved.size()) {
-			continue;
+		if (later.group < mResolved.size()) {
+			rounds = (std::max)(rounds, mResolved[later.group].rounds - 1);
 		}
-		const auto& group = groups[later.group];
-		const auto& resolved = mResolved[later.group];
-		const DescriptorSetHandle sets[] = { frameSet, later.textures };
-		for (size_t round = 1; later.patch && round < mGroundLaterPatch.size(); ++round) {
-			if (const auto ground = mGroundLaterPatch[round]) {
-				bound = ground;
-				rhi->cmdBindPipeline(cmd, ground);
-				rhi->cmdBindDescriptorSets(cmd, ground, 0, sets, 2);
-				UserFrameSet::instance().bind(cmd, ground);
-				boundTextures = later.textures;
-				Utils::drawGroundPatch(cmd, mGroundLaterSquare);
-			}
-		}
-		for (uint32_t step = 1; step < resolved.rounds && step < resolved.pipelines.size(); ++step) {
-			const auto pipeline = resolved.pipelines[step];
-			if (pipeline.id != bound.id) {
-				bound = pipeline;
-				rhi->cmdBindPipeline(cmd, pipeline);
-				rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
-				rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
-				rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2);
-				UserFrameSet::instance().bind(cmd, pipeline);
-				boundTextures = later.textures;
-			}
-			else if (later.textures.id != boundTextures.id) {
-				rhi->cmdBindDescriptorSets(cmd, pipeline, 1, &later.textures, 1);
-				boundTextures = later.textures;
-			}
-			scene.draw(cmd, mCameraView, group, later.secondPhase);
+		if (later.patch && !mGroundLaterPatch.empty()) {
+			rounds = (std::max)(rounds, static_cast<uint32_t>(mGroundLaterPatch.size()) - 1);
 		}
 	}
-	rhi->cmdEndRenderPass(cmd);
+	// What each round leaves the next (sfe_rounds.glsl) cleared first, after the frame before's rounds read it.
+	const uint32_t words = Rounds::leftWords(static_cast<uint32_t>((std::max)(1, screen.renderW)),
+		static_cast<uint32_t>((std::max)(1, screen.renderH)), rounds);
+	if (words > 0 && words <= mRoundsLeftWords && mRoundsClearPipeline) {
+		rhi->cmdPipelineBarrier(cmd, { PipelineStage::FragmentShader, PipelineStage::Compute,
+			AccessMask::ShaderRead | AccessMask::ShaderWrite, AccessMask::ShaderWrite });
+		const auto clearSet = mRoundsClearSets[rhi->frameInFlight() % mGpuFrames];
+		rhi->updateDescriptorSets({ { .set = clearSet, .binding = 0, .buffers{ { mRoundsLeft } } } });
+		rhi->cmdBindPipeline(cmd, mRoundsClearPipeline);
+		rhi->cmdBindDescriptorSets(cmd, mRoundsClearPipeline, 0, &clearSet, 1);
+		const uint32_t push[4] = { words, 0u, 0u, 0u };
+		rhi->cmdPushConstants(cmd, mRoundsClearPipeline, ShaderStage::Compute, push, sizeof(push));
+		rhi->cmdDispatch(cmd, (words + 255u) / 256u, 1, 1);
+		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::FragmentShader, AccessMask::ShaderWrite,
+			AccessMask::ShaderRead | AccessMask::ShaderWrite });
+	}
+	// Whether the groups shade a block of pixels at once, or a pixel a fragment: what marks the pixels a round left the
+	// next is drawn at the rate they are, so its fragments are their blocks and read the bits they left.
+	bool coarse[2]{};
+	for (const auto& later : mGroundLater) {
+		if (later.group < groups.size()) {
+			const auto& fragment = groups[later.group].fragmentShader;
+			coarse[Rounds::declaredBy(fragment.substr(0, fragment.find('?'))).coarse ? 1 : 0] = true;
+		}
+	}
+	// Each round of every group as drawGBuffer would have drawn it after its depth round: the patch's first where it went
+	// with the group, then the group's own, in the phase it was drawn in. A round in a render pass of its own, what the
+	// one before left it written before it reads it, and put in the stencil first (Rounds::leftState).
+	for (uint32_t round = 1; round <= rounds; ++round) {
+		if (round > 1) {
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::FragmentShader, PipelineStage::FragmentShader, AccessMask::ShaderWrite,
+				AccessMask::ShaderRead | AccessMask::ShaderWrite });
+		}
+		rhi->cmdBeginRenderPass(cmd, begin);
+		for (uint32_t blocks = 0; round > 1 && blocks < 2; ++blocks) {
+			if (const auto left = coarse[blocks] ? roundsLeftPipeline(round - 1, blocks == 1) : PipelineHandle{}) {
+				rhi->cmdBindPipeline(cmd, left);
+				rhi->cmdBindDescriptorSets(cmd, left, 0, &frameSet, 1);
+				Utils::renderQuad(cmd);
+			}
+		}
+		PipelineHandle bound{};
+		DescriptorSetHandle boundTextures{};
+		for (const auto& later : mGroundLater) {
+			if (later.group >= groups.size() || later.group >= mResolved.size()) {
+				continue;
+			}
+			const auto& group = groups[later.group];
+			const auto& resolved = mResolved[later.group];
+			const DescriptorSetHandle sets[] = { frameSet, later.textures };
+			if (later.patch && round < mGroundLaterPatch.size()) {
+				if (const auto ground = mGroundLaterPatch[round]) {
+					bound = ground;
+					rhi->cmdBindPipeline(cmd, ground);
+					rhi->cmdBindDescriptorSets(cmd, ground, 0, sets, 2);
+					UserFrameSet::instance().bind(cmd, ground);
+					boundTextures = later.textures;
+					Utils::drawGroundPatch(cmd, mGroundLaterSquare);
+				}
+			}
+			if (round < resolved.rounds && round < resolved.pipelines.size()) {
+				const auto pipeline = resolved.pipelines[round];
+				if (pipeline.id != bound.id) {
+					bound = pipeline;
+					rhi->cmdBindPipeline(cmd, pipeline);
+					rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
+					rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
+					rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2);
+					UserFrameSet::instance().bind(cmd, pipeline);
+					boundTextures = later.textures;
+				}
+				else if (later.textures.id != boundTextures.id) {
+					rhi->cmdBindDescriptorSets(cmd, pipeline, 1, &later.textures, 1);
+					boundTextures = later.textures;
+				}
+				scene.draw(cmd, mCameraView, group, later.secondPhase);
+			}
+		}
+		rhi->cmdEndRenderPass(cmd);
+	}
 	mGroundLater.clear();
 }
 
@@ -781,6 +881,34 @@ SFE::Render::PipelineHandle GeometryPass::furPipeline(const Render::PolygonFillM
 		mFurPipelines[index] = rhi->createGraphicsPipeline(desc);
 	}
 	return mFurPipelines[index];
+}
+
+SFE::Render::PipelineHandle GeometryPass::roundsLeftPipeline(const uint32_t round, const bool coarse) {
+	auto& pipeline = mRoundsLeftPipelines[round * 2u + (coarse ? 1u : 0u)];
+	if (!pipeline) {
+		auto* rhi = Engine::instance()->rhi();
+		auto desc = mGBufferPipelineDesc;
+		desc.shaders = {};
+		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs");
+		desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, Rounds::leftShader(round));
+		if (!desc.shaders.vertex || !desc.shaders.fragment || desc.descriptorSetLayouts.empty()) {
+			return {};
+		}
+		// Utils::renderQuad's.
+		desc.layout = {};
+		desc.layout.bindings.push_back({ 0, sizeof(Vertex2D), Render::VertexInputRate::PerVertex });
+		desc.layout.attributes.push_back({ 0, 0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false });
+		desc.layout.attributes.push_back({ 1, 0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false });
+		desc.cullMode = CullMode::None;
+		desc.fillMode = PolygonFillMode::Fill;
+		desc.pushConstantSize = 0;
+		// The frame set alone: its matrices (the picture's size) and the bits.
+		desc.descriptorSetLayouts = { mGBufferPipelineDesc.descriptorSetLayouts.front() };
+		Rounds::leftState(desc, round);
+		desc.coarseShading = coarse;
+		pipeline = rhi->createGraphicsPipeline(desc);
+	}
+	return pipeline;
 }
 
 SFE::Render::PipelineHandle GeometryPass::groundPatchPipeline(const Render::PolygonFillMode fillMode, const std::string& fragmentShader) {
