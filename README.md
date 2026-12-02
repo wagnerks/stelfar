@@ -190,6 +190,17 @@ is described in its header.
   (`sampleBeyond`, sfe_sun_shadow.glsl); a lookup of the sun by one cascade alone (`sfeSunVisible`, the haze) begins
   with it. The game's two finest maps (round the hands and the first 1.5 m, a millimetre or two a texel) drew the crowns
   overhead, each leaf card hundreds of texels across, layer on layer. At 4K, 2026-12-01: the cascades in the forest 2.00 -> 1.57 ms, on the bog 2.55 -> 2.01, looking down at the feet there 1.93 -> 1.59 and 2.37 -> 1.86; the sun's shadow over what is drawn 0.01 more; the GPU frame in the forest 9.35 -> 8.9, on the bog 9.96 -> 9.5, the meadow and the valley as before.
+- **Casters by where their shadow falls in the view** (`renderModule/ShadowSweep.h`, `GpuScene::cullShadowCasters`,
+  `ShadowCascade::forThisView`): a cascade drawn every frame takes a scene caster only inside the view swept up-light
+  -- the view's faces turned up-light and the planes along the light through the edges of it the light grazes
+  (`Render::grazedPlanes`), each widened a metre -- which is exactly what can throw a shadow into the view. By the faces
+  alone, what stood beside the view up-light of it, its shadow falling past the view's side, was drawn the cascade's
+  width across. A pass that draws its own casters is told the same by `ShadowCascade::forThisView` (false in a kept far
+  cascade, read again after the view has moved, and in another view's map) and leaves out what it judges: the game's
+  grass by where a clump's shadow ends on the ground. `Shadows`/only the view (on; off as before, to compare). At 4K,
+  2026-12-02, with the game's grass doing the same: the cascades on the meadow 1.18 -> 1.00 ms, in the valley 0.88 ->
+  0.78, the forest 1.62 -> 1.45, the bog 1.89 -> 1.59; the GPU frame 9.83 -> 9.67, 9.54 -> 9.44, 9.02 -> 8.85, 9.25 ->
+  8.96. The shadows in still air the same on and off.
 - **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
   hook or reads it, a compute one as well (`extend(ComputePipelineDesc&)`: a dispatch that works out from what the

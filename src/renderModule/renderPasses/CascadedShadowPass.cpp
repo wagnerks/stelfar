@@ -62,6 +62,18 @@ namespace {
 	constexpr float kShare[] = { 0.5f, 1.f / 3.f };
 	// Far cascades' draws saved up for one frame at most (chooseDrawn).
 	constexpr float kMostBanked = 2.f;
+	// Each cascade's span of the GPU's time, named (RenderHardwareInterface::cmdGpuMark): the pass's parts in a profile.
+	const char* const kCascadeMarks[] = { "cascade 0", "cascade 1", "cascade 2", "cascade 3", "cascade 4", "cascade 5",
+		"cascade 6", "cascade 7" };
+	// Whether a cascade drawn every frame takes casters only where their shadow can fall in the view: the scene's by the
+	// view's frustum swept up-light, faces and grazed edges (GpuScene::cullShadowCasters), and those a pass draws of its
+	// own as it judges by ShadowCascade::forThisView (grass by where its shadow ends on the ground).
+	bool& onlyTheView() {
+		static bool& only = SFE::Params::value("Shadows", "only the view", true, { .help = "Each cascade drawn every frame "
+			"takes casters only where their shadow can fall in the view (the scene's by the view swept up-light; a pass's "
+			"own as it judges, ShadowCascade::forThisView). Off: by the view's faces alone, as it was (to compare)." });
+		return only;
+	}
 	// The stages a displaced relief's casters' push block is declared for: the cascade's layer read where its matrix is
 	// applied, the evaluation, and the leaves' light in the fragment.
 	const auto kReliefPushStages = SFE::Render::ShaderStage::Vertex | SFE::Render::ShaderStage::TessEval
@@ -629,7 +641,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		for (size_t layer = 0; layer < lightFbos.size(); ++layer) {
 			if (lightFbos[layer] && !skip[layer] && layer < mData.lightSpaceMatrices.size()) {
 				drawnCascades.push_back({ renderDataHandle, cmd, mData.lightSpaceMatrices[layer], volumes[layer], mData.lightDirection,
-					texels[layer], static_cast<uint32_t>(layer) });
+					texels[layer], static_cast<uint32_t>(layer), layer < firstFar && onlyTheView() });
 			}
 		}
 		for (auto* caster : casters) {
@@ -765,13 +777,14 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		}
 		if (!skip[layer] && layer < mData.lightSpaceMatrices.size()) {
 			const ShadowCascade shadow{ renderDataHandle, cmd, mData.lightSpaceMatrices[layer], frustum,
-				mData.lightDirection, texelsPerMetre, static_cast<uint32_t>(layer) };
+				mData.lightDirection, texelsPerMetre, static_cast<uint32_t>(layer), layer < firstFar && onlyTheView() };
 			for (auto* caster : casters) {
 				caster->drawShadowCasters(shadow);
 			}
 		}
 
 		rhi->cmdEndRenderPass(cmd);
+		rhi->cmdGpuMark(cmd, kCascadeMarks[(std::min)(layer, std::size(kCascadeMarks) - 1)], false);
 	}
 
 	{

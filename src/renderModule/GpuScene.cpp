@@ -17,6 +17,7 @@
 #include "core/Engine.h"
 #include "renderModule/EntityUser.h"
 #include "core/Params.h"
+#include "renderModule/ShadowSweep.h"
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/LodRule.h"
 #include "renderModule/MaterialRules.h"
@@ -1002,6 +1003,17 @@ namespace SFE::Render {
 						auto widened = *plane;
 						widened.distance += 1.f;
 						setPlane(params.shapes + params.shapeCount * 4, widened);
+						++params.shapeCount;
+					}
+				}
+				// And along the light through the edges of it the light grazes: by its faces alone, what stood beside the
+				// view up-light of it, its shadow falling past the view's sides, was drawn the cascade's width across. The
+				// cascades' switch (CascadedShadowPass, "only the view") turns this off with the rest, to compare.
+				static bool& onlyTheView = SFE::Params::value("Shadows", "only the view", true);
+				for (auto plane : onlyTheView ? grazedPlanes(camera, lightTravel) : std::vector<FrustumModule::Plane>{}) {
+					if (params.shapeCount < kMaxSpheres) {
+						plane.distance += 1.f;
+						setPlane(params.shapes + params.shapeCount * 4, plane);
 						++params.shapeCount;
 					}
 				}
