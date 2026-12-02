@@ -12,6 +12,7 @@
 #include "rhi/RhiLog.h"
 #include "rhi/RhiReadback.h"
 #include "rhi/SpirvCompiler.h"
+#include "rhi/Upscale.h"
 
 namespace SFE::Render::VulkanVkUtil {
 	namespace {
@@ -2290,6 +2291,78 @@ void main() {
 				static_cast<uint32_t>(toWrite.size()), toWrite.data());
 		}
 	}
+
+	bool VulkanRHI::cmdUpscale(const CommandListHandle cmd, const UpscaleDesc& desc) {
+		auto* list = getLive(m_commandLists, cmd.id);
+		if (!m_upscaler.available() || !list || !list->recording || list->activeFramebuffer) {
+			return false;
+		}
+		auto* color = getLive(m_textures, desc.color.id);
+		auto* depth = getLive(m_textures, desc.depth.id);
+		auto* motion = getLive(m_textures, desc.motion.id);
+		auto* output = getLive(m_textures, desc.output.id);
+		if (!color || !depth || !motion || !output || !(output->desc.usage & TextureUsage::Storage)) {
+			return false;
+		}
+		// The inputs as every pass leaves what it drew; what drew them done before NGX's compute shaders read them, and the
+		// output, read last frame, taken to be written.
+		ensureTextureLayout(list->cmd, *color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		ensureTextureLayout(list->cmd, *depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		ensureTextureLayout(list->cmd, *motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		const VkPipelineStageFlags writers = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+			| VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+			| VK_PIPELINE_STAGE_TRANSFER_BIT;
+		VkMemoryBarrier written{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+		written.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT
+			| VK_ACCESS_TRANSFER_WRITE_BIT;
+		written.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		VkImageMemoryBarrier toWrite{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+		toWrite.srcAccessMask = 0;
+		toWrite.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+		toWrite.oldLayout = output->layout;
+		toWrite.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+		toWrite.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		toWrite.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		toWrite.image = output->image;
+		toWrite.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		toWrite.subresourceRange.levelCount = 1;
+		toWrite.subresourceRange.layerCount = 1;
+		vkCmdPipelineBarrier(list->cmd, writers, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &written, 0, nullptr, 1, &toWrite);
+
+		const auto image = [](const VkTextureResource& texture, const bool isDepth) {
+			VulkanUpscaler::Image out;
+			out.image = texture.image;
+			out.view = isDepth && texture.sampledView ? texture.sampledView : texture.view;
+			out.format = texture.format;
+			out.aspect = isDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+			out.width = texture.desc.width;
+			out.height = texture.desc.height;
+			return out;
+		};
+		const bool drawn = m_upscaler.evaluate(list->cmd, m_device, desc, image(*color, false), image(*depth, true), image(*motion, false),
+			image(*output, false));
+
+		// Back to rest, read or drawn over by what comes after.
+		VkImageMemoryBarrier toRead = toWrite;
+		toRead.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+		toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+			| VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		toRead.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+		toRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		vkCmdPipelineBarrier(list->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+			| VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &toRead);
+		output->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		// NGX bound pipelines, sets and constants of its own: nothing the list thinks bound is.
+		list->boundLayout = VK_NULL_HANDLE;
+		list->boundPipeline = BoundSets::kNone;
+		list->bound = {};
+		list->drawChecked = false;
+		list->pixelCostLayout = VK_NULL_HANDLE;
+		list->pixelCostCmd = VK_NULL_HANDLE;
+		return drawn;
+	}
+
 	void VulkanRHI::cmdBlit(const CommandListHandle cmd, const FramebufferHandle src, const FramebufferHandle dst,
 		const BlitMask mask, const BlitFilter filter)
 	{

@@ -31,6 +31,15 @@ namespace SFE::Render::RenderPasses {
 		};
 		// Whether the resolve draws the render up to a larger picture now (ViewportData::postW, postH against renderW, renderH).
 		static bool drawsUp();
+		// Whether the device's own upscaler (RenderHardwareInterface::upscaler: DLSS) resolves in this pass's place now, by
+		// Graphics/upscaler: 0 never, 1 drawing up, 2 always.
+		bool byDriver() const;
+		// The history targets and what is built over them: storage too where the driver's upscaler writes them.
+		void makeTargets(SystemsModule::RenderData& renderDataHandle, bool forDriver);
+		// The driver's upscaler in the resolve's place: the motion it takes made, it drawn, and the depth at the picture's
+		// size beside it drawing up. False, nothing drawn, where it would not.
+		bool resolveByDriver(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, DescriptorSetHandle set,
+			const TransientAllocation& params, bool up);
 
 		Params mParams;
 		// Last frame's projection by the camera's turn alone, its place left out.
@@ -51,6 +60,18 @@ namespace SFE::Render::RenderPasses {
 		Held<RenderPassHandle> mUpRenderPass;
 		Held<TextureHandle> mDepth;
 		Held<FramebufferHandle> mUpFbo[2];
+		// The driver's upscaler: its motion (every pixel's, the sky's by the camera's turn) at the render's size, and the depth
+		// at the picture's size drawn alone. mForDriver: the targets made for it; mDriverRefused: it would not draw at these
+		// sizes, the own resolve until they change.
+		bool mForDriver = false;
+		bool mDriverRefused = false;
+		Held<TextureHandle> mMotion;
+		Held<FramebufferHandle> mMotionFbo;
+		Held<RenderPassHandle> mMotionPass;
+		Held<PipelineHandle> mMotionPipeline;
+		Held<RenderPassHandle> mDepthPass;
+		Held<PipelineHandle> mDepthPipeline;
+		Held<FramebufferHandle> mDepthFbo;
 		Held<DescriptorSetLayoutHandle> mLayout;
 		std::vector<Held<DescriptorSetHandle>> mSets; // one per frame slot
 		std::vector<Held<ShaderModuleHandle>> mShaders;

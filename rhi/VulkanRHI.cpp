@@ -284,6 +284,10 @@ namespace SFE::Render {
 		createBlitPipeline();
 		createUploadRings();
 		createTimestampQueries();
+		// DLSS where the device was made with what it asks for; a feature it lets go of waits for the frames that drew with it.
+		if (m_upscalerDevice) {
+			m_upscaler.init(m_instance, m_physicalDevice, m_device, [this](std::function<void()> release) { retire(std::move(release)); });
+		}
 
 		ensureBackbufferHandle();
 		m_inited = true;
@@ -320,6 +324,8 @@ namespace SFE::Render {
 			retired.destroy();
 		}
 		m_retiredObjects.clear();
+		// After the features it let go of (retired above), before the device.
+		m_upscaler.shutdown();
 		for (const auto& retired : m_retiredBuffers) {
 			vmaDestroyBuffer(m_allocator, retired.buffer, retired.allocation);
 		}
@@ -518,6 +524,9 @@ namespace SFE::Render {
 		const bool useValidation = debugUtils && std::getenv("STELFORGE_VALIDATION") && hasInstanceLayer("VK_LAYER_KHRONOS_validation");
 		const char* layers[] = { "VK_LAYER_KHRONOS_validation" };
 		auto debugInfo = makeDebugMessengerInfo();
+		// What DLSS asks of the instance, where the loader has it all (SFE_DISABLE_DLSS=1: never).
+		m_upscalerInstance = !std::getenv("SFE_DISABLE_DLSS")
+			&& VulkanUpscaler::addInstanceExtensions(extensions, [](const char* name) { return hasInstanceExtension(name); });
 
 		VkInstanceCreateInfo createInfo{};
 		createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -787,6 +796,8 @@ namespace SFE::Render {
 				m_shaderClock = true;
 			}
 		}
+		// What DLSS asks of the device, where it has it all.
+		m_upscalerDevice = m_upscalerInstance && VulkanUpscaler::addDeviceExtensions(m_instance, m_physicalDevice, deviceExtensions);
 		VkDeviceCreateInfo createInfo{};
 		createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 		createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
@@ -807,6 +818,8 @@ namespace SFE::Render {
 		enabled12.samplerMirrorClampToEdge = supported12.samplerMirrorClampToEdge;
 		enabled12.drawIndirectCount = VK_TRUE;
 		enabled12.shaderOutputLayer = VK_TRUE;
+		// NGX reads its own buffers by their addresses.
+		enabled12.bufferDeviceAddress = m_upscalerDevice ? supported12.bufferDeviceAddress : VK_FALSE;
 		m_hostQueryReset = supported12.hostQueryReset == VK_TRUE;
 		VkPhysicalDeviceVulkan11Features enabled11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
 		enabled11.shaderDrawParameters = VK_TRUE;

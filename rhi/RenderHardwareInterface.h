@@ -671,6 +671,9 @@ namespace SFE::Render
 		virtual ~PreparedTexture() = default;
 	};
 
+	// What one call of the device's own temporal upscaler takes (rhi/Upscale.h).
+	struct UpscaleDesc;
+
 	class RenderHardwareInterface {
 	public:
 		RenderHardwareInterface(const RenderHardwareInterface& other) = delete;
@@ -888,6 +891,11 @@ namespace SFE::Render
 		// How many pixels each way a texel of a pass's rate image covers (RenderPassDesc::shadingRate); 0 where the device
 		// shades every pixel alone, and rate images are then neither made nor read.
 		virtual uint32_t shadingRateTexel() const { return 0; }
+		// The device's own temporal upscaler where the build has one and the device takes it -- DLSS through NGX on an NVIDIA
+		// card under Vulkan (SFE_DLSS_SDK) -- by its name; nullptr where there is none. cmdUpscale records it outside a render
+		// pass, the picture at the render's size drawn up into `desc.output` (rhi/Upscale.h); false, nothing recorded.
+		virtual const char* upscaler() const { return nullptr; }
+		virtual bool cmdUpscale(CommandListHandle cmd, const UpscaleDesc& desc) { (void)cmd; (void)desc; return false; }
 		// Exact readback of one colour texture -- full resolution, no rescale, converted to RGBA8
 		// with rows top-down on every backend, so two backends' dumps compare pixel for pixel.
 		// `layer` picks the slice of an array texture (shadow cascades) or a volume's depth (Tex3D); ignored for plain 2D. A

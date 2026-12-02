@@ -18,6 +18,7 @@
 
 #include "rhi/RenderHardwareInterface.h"
 #include "rhi/SpirvReflect.h"
+#include "rhi/VulkanUpscaler.h"
 
 namespace SFE::Render
 {
@@ -267,6 +268,10 @@ namespace SFE::Render
 		void cmdEndRegion(CommandListHandle cmd) override;
 		const char* deviceName() const override { return m_deviceName.c_str(); }
 		uint32_t shadingRateTexel() const override { return m_shadingRateTexel; }
+		const char* upscaler() const override { return m_upscaler.available() ? "DLSS" : nullptr; }
+		// The inputs as every pass leaves what it drew (SHADER_READ_ONLY_OPTIMAL), the output taken to GENERAL for it and
+		// given back; what NGX binds is forgotten after, so the list binds again before its next draw (VulkanUpscaler.cpp).
+		bool cmdUpscale(CommandListHandle cmd, const UpscaleDesc& desc) override;
 		void updateTexture(TextureHandle tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, TextureFormat fmt, const void* data, uint32_t mip, uint32_t layer) override;
 		void updateCubeFace(TextureHandle tex, uint32_t face, uint32_t mip, const void* data) override;
 		void updateCubeMip(TextureHandle tex, uint32_t mip, const void* packed6Faces, size_t faceBytes) override;
@@ -429,6 +434,10 @@ namespace SFE::Render
 		uint32_t m_shadingRateTexel = 0;
 		// VK_KHR_shader_clock's subgroup clock: the pixel cost view's.
 		bool m_shaderClock = false;
+		// DLSS (VulkanUpscaler): the instance and then the device made with the extensions it asks for, and NGX on it.
+		VulkanUpscaler m_upscaler;
+		bool m_upscalerInstance = false;
+		bool m_upscalerDevice = false;
 		// The pixel cost view (setPixelCost): its buffer and regions; the set layout of kPixelCostSet, made as a pipeline
 		// first needs it (pixelCostLayout); a set of it per frame slot and the buffer each was last written with.
 		BufferHandle m_pixelCostBuffer{};
