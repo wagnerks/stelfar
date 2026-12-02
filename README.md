@@ -372,7 +372,7 @@ is described in its header.
   back to the file's value, or the code's where the file has none. The engine's code defaults are neutral: a look is
   the file's.
 - **Bridge commands** (`runtimeBridge/RuntimeBridge.h`): the engine's own are `bakeSurface`, `debugTerm`, `display`,
-  `meshLods`, `pixelCost`, `press`, `profile`, `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`,
+  `drawn`, `meshLods`, `pixelCost`, `press`, `profile`, `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`,
   `setTransform` and `tweak`, registered in `start()` after the application's (`addCommand`). A name registered twice
   is logged as a warning, and the later one stands.
 - **Debug UI** (`debugModule/DebugPanels.h`): the application's windows, and whether the debug UI is up at all

@@ -35,6 +35,7 @@
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "assetsModule/modelModule/SurfaceBake.h"
+#include "renderModule/DrawCensus.h"
 #include "core/FileSystem.h"
 #include "propertiesModule/ModelBinding.h"
 #include "propertiesModule/PropertiesSystem.h"
@@ -386,6 +387,17 @@ namespace SFE {
 					}
 				}
 				return said;
+			});
+		bridge->addCommand("drawn",
+			"What the scene's culls drew in one frame (Render::DrawCensus): {\"take\": true} takes the next frame, then {} "
+			"reads it -- for each view (the camera's G-buffer, each shadow cascade by its texels a metre) by model, mesh "
+			"chain and level of detail the instances drawn, one's triangles, and their vertices.",
+			[](const Json::Value& args) -> std::string {
+				if (args.isObject() && args.get("take", false).asBool()) {
+					Render::armDrawCensus();
+					return "taking the next frame";
+				}
+				return Render::readDrawCensus();
 			});
 		bridge->addCommand("reloadScene",
 			"The scene file read again, and what changed in it taken up: an entity moved, turned or scaled, a model "

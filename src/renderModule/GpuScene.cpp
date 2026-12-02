@@ -5,16 +5,21 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <mutex>
 #include <tuple>
 #include <unordered_map>
 
+#include <json/writer.h>
+
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
+#include "componentsModule/ModelComponent.h"
 #include "componentsModule/MeshComponent.h"
 #include "componentsModule/OcTreeComponent.h"
 #include "componentsModule/OutlineComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
+#include "renderModule/DrawCensus.h"
 #include "renderModule/EntityUser.h"
 #include "core/Params.h"
 #include "renderModule/ShadowSweep.h"
@@ -122,6 +127,141 @@ namespace SFE::Render {
 			out[2] = plane.normal.z;
 			out[3] = plane.distance;
 		}
+
+		// The census of what the culls drew (DrawCensus.h). Armed by armDrawCensus; GpuScene::update turns the next frame's
+		// culls into takes, each its commands copied out as the GPU left them and what each batch draws.
+		struct CensusTake {
+			GpuScene::List list = GpuScene::List::GBuffer;
+			float texelsPerMetre = 0.f; // a shadow cascade's, 0 the camera's views
+			uint32_t lodBias = 0;
+			uint32_t batchCount = 0;
+			uint32_t commands = 0; // both phases' for an occlusion cull: a batch's second at batchCount + its index
+			BufferHandle copy;
+			std::vector<uint32_t> mesh;              // a batch's mesh table entry
+			std::vector<ecss::EntityId> entity;      // a batch's first instance's entity, for its model's name
+			std::vector<std::string> group;          // a batch's group: the shader it is drawn by, cut out or not
+		};
+		struct Census {
+			std::mutex mutex;
+			bool armed = false;  // asked for: the next frame is taken
+			bool taking = false; // this frame's culls are
+			bool taken = false;  // a whole frame's were
+			std::vector<CensusTake> takes;
+		};
+		Census& census() {
+			static Census one;
+			return one;
+		}
+	}
+
+	void armDrawCensus() {
+		auto& c = census();
+		std::lock_guard lock(c.mutex);
+		c.armed = true;
+	}
+
+	std::string readDrawCensus() {
+		auto& c = census();
+		std::lock_guard lock(c.mutex);
+		if (c.armed || c.taking) {
+			return "taking";
+		}
+		if (!c.taken) {
+			return "no census taken: {\"take\": true} first";
+		}
+		auto* rhi = Engine::instance()->rhi();
+		rhi->waitIdle();
+		const auto table = MeshVaoRegistry::instance()->meshTable();
+		auto& registry = ECSHandler::registry();
+		std::unordered_map<ecss::EntityId, std::string> names;
+		const auto nameOf = [&](const ecss::EntityId entity) -> const std::string& {
+			auto it = names.find(entity);
+			if (it == names.end()) {
+				std::string name;
+				if (const auto model = registry.pinComponent<const ComponentsModule::ModelComponent>(entity)) {
+					name = model->mPath;
+				}
+				it = names.emplace(entity, name.empty() ? "entity " + std::to_string(entity) : name).first;
+			}
+			return it->second;
+		};
+		Json::Value out(Json::arrayValue);
+		for (auto& take : c.takes) {
+			const auto* commands = static_cast<const uint32_t*>(rhi->mapBuffer(take.copy, MapMode::Read));
+			if (!commands) {
+				continue;
+			}
+			// By model, mesh chain, level and group: instances, triangles, vertices.
+			struct Row {
+				std::string model;
+				std::string group;
+				uint32_t chain = 0;
+				uint32_t level = 0;
+				uint32_t triangles = 0; // one instance's
+				uint64_t instances = 0;
+				uint64_t vertices = 0;
+			};
+			std::unordered_map<std::string, Row> rows;
+			uint64_t triangles = 0;
+			uint64_t instances = 0;
+			for (uint32_t i = 0; i < take.commands; ++i) {
+				const uint32_t batch = i % take.batchCount;
+				const uint32_t* command = commands + size_t{ i } * (kCommandStride / sizeof(uint32_t));
+				const uint32_t drawn = command[1];
+				if (drawn == 0 || take.mesh[batch] >= table.size()) {
+					continue;
+				}
+				const auto& mesh = table[take.mesh[batch]];
+				const uint32_t chain = take.mesh[batch] - mesh.lodIndex;
+				const auto& model = nameOf(take.entity[batch]);
+				auto& row = rows[model + '|' + std::to_string(chain) + '|' + std::to_string(mesh.lodIndex) + '|' + take.group[batch]];
+				row.model = model;
+				row.group = take.group[batch];
+				row.chain = chain;
+				row.level = mesh.lodIndex;
+				row.triangles = command[0] / 3;
+				row.instances += drawn;
+				row.vertices += uint64_t{ drawn } * mesh.vertexCount;
+				triangles += uint64_t{ drawn } * (command[0] / 3);
+				instances += drawn;
+			}
+			rhi->unmapBuffer(take.copy);
+			std::vector<const Row*> sorted;
+			for (const auto& [key, row] : rows) {
+				sorted.push_back(&row);
+			}
+			std::sort(sorted.begin(), sorted.end(), [](const Row* a, const Row* b) {
+				return a->instances * a->triangles > b->instances * b->triangles;
+			});
+			Json::Value view;
+			view["list"] = take.list == GpuScene::List::GBuffer ? "gbuffer" : take.list == GpuScene::List::Shadow ? "shadow" : "other";
+			view["texelsPerMetre"] = take.texelsPerMetre;
+			view["lodBias"] = take.lodBias;
+			view["triangles"] = static_cast<Json::UInt64>(triangles);
+			view["instances"] = static_cast<Json::UInt64>(instances);
+			Json::Value list(Json::arrayValue);
+			for (const auto* row : sorted) {
+				Json::Value one;
+				one["model"] = row->model;
+				one["group"] = row->group;
+				one["chain"] = row->chain;
+				one["level"] = row->level;
+				one["triangles"] = row->triangles;
+				one["instances"] = static_cast<Json::UInt64>(row->instances);
+				one["vertices"] = static_cast<Json::UInt64>(row->vertices);
+				list.append(one);
+			}
+			view["rows"] = list;
+			out.append(view);
+		}
+		for (const auto& take : c.takes) {
+			retire(take.copy);
+		}
+		c.takes.clear();
+		c.taken = false;
+		Json::StreamWriterBuilder writer;
+		writer["indentation"] = "";
+		return Json::writeString(writer, out);
 	}
 
 	GpuScene::View::~View() {
@@ -249,6 +389,24 @@ namespace SFE::Render {
 
 	void GpuScene::update(GpuMaterialTable& materials) {
 		mMaterials = &materials;
+		{
+			// The census (DrawCensus.h): a frame's culls taken whole, from this update to the next.
+			auto& c = census();
+			std::lock_guard lock(c.mutex);
+			if (c.taking) {
+				c.taking = false;
+				c.taken = true;
+			}
+			if (c.armed) {
+				for (const auto& take : c.takes) {
+					retire(take.copy);
+				}
+				c.takes.clear();
+				c.armed = false;
+				c.taking = true;
+				c.taken = false;
+			}
+		}
 		std::vector<ecss::EntityId> pending;
 		std::vector<ecss::EntityId> bones;
 		{
@@ -1335,6 +1493,41 @@ namespace SFE::Render {
 		rhi->cmdBindDescriptorSets(cmd, mCullPipeline, 0, &view.sets[slot], 1);
 		rhi->cmdDispatch(cmd, (data.batchCount + kLocalSize - 1) / kLocalSize, 1, 1);
 		view.list = list;
+
+		// The census (DrawCensus.h): this cull's commands copied out with what each batch draws. An occlusion cull's first
+		// phase is taken with its second, whose commands follow its own in the same buffer.
+		auto& c = census();
+		std::lock_guard lock(c.mutex);
+		if (c.taking && params.occlusion != 1) {
+			CensusTake take;
+			take.list = list;
+			take.texelsPerMetre = params.texelsPerMetre;
+			take.lodBias = params.lodBias;
+			take.batchCount = data.batchCount;
+			take.commands = commands;
+			take.mesh.resize(data.batchCount);
+			take.entity.resize(data.batchCount);
+			take.group.resize(data.batchCount);
+			for (uint32_t b = 0; b < data.batchCount && b < data.batchMirror.size(); ++b) {
+				take.mesh[b] = data.batchMirror[b].mesh;
+				take.entity[b] = b < data.batchStates.size() && !data.batchStates[b].owners.empty() ? data.batchStates[b].owners.front().entity : 0;
+			}
+			for (const auto& group : data.groups) {
+				const auto slash = group.fragmentShader.find_last_of("/\\");
+				const auto name = (group.fragmentShader.empty() ? std::string("caster") : group.fragmentShader.substr(slash == std::string::npos ? 0 : slash + 1))
+					+ (group.cutout ? " cutout" : "");
+				for (uint32_t b = group.firstBatch; b < group.firstBatch + group.batchCount && b < data.batchCount; ++b) {
+					take.group[b] = name;
+				}
+			}
+			// Not Storage: a host buffer of a megabyte or more would be put in device memory (VulkanRHI::createBuffer).
+			take.copy = createBuffer(size_t{ commands } * kCommandStride, BufferUsage::None, CpuAccess::Read, nullptr, "GpuScene census");
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Transfer, AccessMask::ShaderWrite, AccessMask::TransferRead });
+			rhi->cmdCopyBuffer(cmd, view.culled, take.copy, 0, 0, size_t{ commands } * kCommandStride);
+			// The next cull writing this buffer waits for the copy.
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Transfer, PipelineStage::Compute, AccessMask::TransferRead, AccessMask::ShaderWrite });
+			c.takes.push_back(std::move(take));
+		}
 		return static_cast<int>(slot);
 	}
 

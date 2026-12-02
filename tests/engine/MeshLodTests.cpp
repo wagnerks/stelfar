@@ -224,6 +224,44 @@ namespace SFE::MeshLodTests {
 		}
 	}
 
+	// A loose piece goes by the width of the stroke it leaves on the screen, its second side along its own axes, not by its
+	// length: twigs a metre and a half long and four centimetres thick go before unit blocks, and a level that has dropped
+	// twigs alone strays by their thickness. By length, the twigs, half again as long as a block, were the last to go.
+	TEST(MeshLod, LoosePiecesGoByTheWidthOfTheirStroke) {
+		Builder b;
+		constexpr int kEach = 32;
+		constexpr float kTwigRadius = 0.02f;
+		for (int i = 0; i < kEach; ++i) {
+			const float at[3] = { 2.f * static_cast<float>(i), 0.f, 0.f };
+			tube(b, at, 1.5f, kTwigRadius);
+		}
+		for (int i = 0; i < kEach; ++i) {
+			const float at[3] = { 2.f * static_cast<float>(i), 4.f, 0.f };
+			cube(b, at, false);
+		}
+		weldMesh(b.mesh);
+		// An error so small the simplifier can collapse nothing: the levels drop pieces from the start.
+		buildMeshLods(b.mesh, { .errorPerLevel = 1e-5f });
+		ASSERT_GE(b.mesh.lodIndices.size(), 2u) << "no levels for loose pieces";
+		const float extent = 2.f * static_cast<float>(kEach - 1) + 1.5f;
+		bool twigsAlone = false;
+		for (size_t k = 0; k < b.mesh.lodIndices.size(); ++k) {
+			int twigs = 0;
+			int blocks = 0;
+			const auto& level = b.mesh.lodIndices[k];
+			for (size_t t = 0; t + 2 < level.size(); t += 3) {
+				(b.mesh.vertices[level[t]].position[1] > 2.f ? blocks : twigs) += 1;
+			}
+			// Each twig has 16 triangles, each block 12.
+			EXPECT_TRUE(blocks == kEach * 12 || twigs == 0) << "a block dropped while twigs were left, level " << k;
+			if (blocks == kEach * 12 && twigs < kEach * 16) {
+				twigsAlone = true;
+				EXPECT_LE(b.mesh.lodErrors[k], 3.f * kTwigRadius / extent) << "level " << k << " strays by more than a twig's thickness";
+			}
+		}
+		EXPECT_TRUE(twigsAlone) << "no level dropped twigs before blocks";
+	}
+
 	// A skinned sheet's levels merge none of its vertices that bones of their own move apart: a sheet 9 x 9 vertices a tenth
 	// apart, flat at rest, its middle 7 x 7 each on a bone of its own (a canvas's points), its rim on one bone. Flat, a rigid
 	// sheet's middle merges away for nothing, and so did this one's, a plane where its points rose and fell. Every level whose
