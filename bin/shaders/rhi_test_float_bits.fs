@@ -57,7 +57,7 @@ void main() {
 
     vec3 n = normalize(worldPos.xyz);
     vec3 m = normalize(vec3(aPos.y, t, 1.0));
-    float crossDot = dot(cross(n, m), worldPos.xyz);
+    float crossDot = dot(cross(n, m), aPos.xyz);
 
     // sfeMaskedAlbedo-style selection over five synthetic samples.
     vec3 bestRgb = vec3(0.0);

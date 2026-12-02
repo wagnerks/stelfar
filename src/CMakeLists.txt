@@ -172,6 +172,7 @@ macro(sfe_stage_app tgt)
 		RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${SFE_STAGE_ROOT}/${tgt}/RelWithDebInfo"
 		RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${SFE_STAGE_ROOT}/${tgt}/MinSizeRel"
 	)
+	sfe_stage_dxc(${tgt})
 	if(MSVC AND SFE_NATIVE_SHARED_LIBS)
 		foreach(_lib ${SFE_NATIVE_SHARED_LIBS})
 			target_link_options(${tgt} PRIVATE "/DELAYLOAD:$<TARGET_FILE_NAME:${_lib}>")
@@ -287,6 +288,7 @@ if(SFE_BUILD_RHI_TESTS)
 	)
 	# The tests load their shaders through relative paths, so they only run from the asset root.
 	set_target_properties(rhi_tests PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${ENGINE_PATH}/bin")
+	sfe_stage_dxc(rhi_tests)
 	add_test(NAME rhi_tests COMMAND rhi_tests WORKING_DIRECTORY "${ENGINE_PATH}/bin")
 endif()
 

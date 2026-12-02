@@ -1612,7 +1612,7 @@ namespace SFE::Render::Tests {
 		static constexpr int kQuantities = 16;
 		static constexpr int kIdPass = kQuantities - 1;
 		static const char* const kNames[kQuantities - 1] = {
-			"skinned ndc.x", "skinned ndc.y", "skinned ndc.z", "normalize(world).x", "dot(cross(n, m), world)",
+			"skinned ndc.x", "skinned ndc.y", "skinned ndc.z", "normalize(world).x", "dot(cross(n, m), aPos)",
 			"pow", "exp", "sqrt", "mix", "smoothstep", "sfeHash12", "masked-albedo best score",
 			"masked-albedo bestRgb.r", "interpolated varying.x", "interpolated varying.y",
 		};
@@ -1733,12 +1733,13 @@ namespace SFE::Render::Tests {
 		rhi().destroyRenderPass(pass);
 		rhi().destroyTexture(target);
 
-		// Nothing to compare until both backends have run in this process.
-		if (captures.size() < 2) {
+		// Each backend against OpenGL's, once that has run in this process.
+		if (GetParam() == GraphicsBackend::OpenGL || !captures.contains(GraphicsBackend::OpenGL)) {
 			return;
 		}
 		const Capture& gl = captures.at(GraphicsBackend::OpenGL);
-		const Capture& vk = captures.at(GraphicsBackend::Vulkan);
+		const Capture& vk = captures.at(GetParam());
+		const char* other = graphicsBackendName(GetParam());
 		const auto toFloat = [](uint32_t b) {
 			float f = 0.f;
 			std::memcpy(&f, &b, sizeof(f));
@@ -1765,8 +1766,8 @@ namespace SFE::Render::Tests {
 			}
 			char detail[256] = "";
 			if (sample >= 0) {
-				std::snprintf(detail, sizeof(detail), "; max relative difference %.3g at pixel (%d,%d): OpenGL %.9g (0x%08X), Vulkan %.9g (0x%08X)",
-					maxRel, sample % kBits, sample / kBits, toFloat(gl[q][sample]), gl[q][sample], toFloat(vk[q][sample]), vk[q][sample]);
+				std::snprintf(detail, sizeof(detail), "; max relative difference %.3g at pixel (%d,%d): OpenGL %.9g (0x%08X), %s %.9g (0x%08X)",
+					maxRel, sample % kBits, sample / kBits, toFloat(gl[q][sample]), gl[q][sample], other, toFloat(vk[q][sample]), vk[q][sample]);
 			}
 			const bool mustBeExact = q >= 10;
 			if (mustBeExact) {

@@ -19,6 +19,12 @@ const uint kGlareFrames = 1u << 20;
 
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(inputTexture, 0));
+    // The taps below sit inside branches: one some pixels of a quad take and others not, and one taken by what the
+    // glare buffer holds. A derivative is not defined there (and shader model 5.0 refuses one that depends on a
+    // storage buffer), so they are taken here, where every pixel runs, and handed to the taps. Each tap is this pixel's
+    // own coordinate moved by a step the whole frame shares, so its derivatives are this pixel's.
+    vec2 gradX = dFdx(TexCoords);
+    vec2 gradY = dFdy(TexCoords);
     vec3 acc = vec3(0.0);
     float wsum = 0.0;
     const float k[3] = float[](0.227027, 0.316216, 0.070270);
@@ -51,7 +57,7 @@ void main() {
             // pixel or two far brighter than the sky, drew a row of dashes down the screen away from the sun, each pixel
             // whose few steps happened to fall on it lit and those between not.
             float sky = textureLod(sceneDepth, at, 0.0).r >= 1.0 ? 1.0 : 0.0;
-            gathered += max(texture(inputTexture, at).rgb - 1.6, vec3(0.0)) * sky * weight;
+            gathered += max(textureGrad(inputTexture, at, gradX, gradY).rgb - 1.6, vec3(0.0)) * sky * weight;
             total += weight;
             weight *= 0.94;
         }
@@ -78,7 +84,7 @@ void main() {
         for (int d = 0; d < 4; ++d) {
             for (int i = 1; i <= 24; ++i) {
                 vec2 at = TexCoords + dirs[d] * texel * 4.0 * float(i);
-                star += max(texture(inputTexture, at).rgb - kGlare, vec3(0.0)) * (1.0 - float(i) / 25.0);
+                star += max(textureGrad(inputTexture, at, gradX, gradY).rgb - kGlare, vec3(0.0)) * (1.0 - float(i) / 25.0);
             }
         }
         filtered += star * 0.01 / params.bloomStrength;

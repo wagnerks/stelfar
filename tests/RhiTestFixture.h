@@ -171,8 +171,8 @@ namespace SFE::Render::Tests {
 		GLFWwindow* mWindow = nullptr;
 	};
 
-	// Everything the RHI logged, installed as its log sink by main(). A test fails on any Vulkan
-	// validation error it caused (the backend logs those as Fatal). Validation warnings -- a vertex
+	// Everything the RHI logged, installed as its log sink by main(). A test fails on any Vulkan or
+	// Direct3D validation error it caused (the backend logs those as Fatal). Validation warnings -- a vertex
 	// attribute the shader does not read -- and the RHI's own errors are left to the tests, since
 	// several provoke them on purpose.
 	struct RhiLogCapture {
@@ -184,6 +184,11 @@ namespace SFE::Render::Tests {
 		return capture;
 	}
 	inline void captureRhiLog(const RhiLogLevel level, const char* message) {
+		// SFE_RHI_TESTS_LOG=1 also prints what the RHI logs, to see why a backend refused something.
+		static const bool print = std::getenv("SFE_RHI_TESTS_LOG") != nullptr;
+		if (print) {
+			std::fprintf(stderr, "[rhi %d] %s\n", static_cast<int>(level), message);
+		}
 		auto& capture = rhiLogCapture();
 		std::lock_guard lock(capture.mutex);
 		capture.messages.emplace_back(level, message);
@@ -232,11 +237,11 @@ namespace SFE::Render::Tests {
 				GTEST_SKIP() << "glfwInit failed: no display";
 			}
 
-			// Hidden, and for Vulkan without a client API: it owns its own surface and must not be
-			// handed a GL context.
+			// Hidden, and for every backend but OpenGL without a client API: it owns its own surface and
+			// must not be handed a GL context.
 			glfwDefaultWindowHints();
 			glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-			if (GetParam() == GraphicsBackend::Vulkan) {
+			if (GetParam() != GraphicsBackend::OpenGL) {
 				glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
 			}
 			mWindow = glfwCreateWindow(64, 64, "rhi tests", nullptr, nullptr);
@@ -272,7 +277,7 @@ namespace SFE::Render::Tests {
 			auto& capture = rhiLogCapture();
 			std::lock_guard lock(capture.mutex);
 			for (const auto& [level, message] : capture.messages) {
-				if (level == RhiLogLevel::Fatal && message.rfind("Vulkan validation", 0) == 0) {
+				if (level == RhiLogLevel::Fatal && (message.rfind("Vulkan validation", 0) == 0 || message.rfind("D3D validation", 0) == 0)) {
 					ADD_FAILURE() << message;
 				}
 			}

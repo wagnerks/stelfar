@@ -1,0 +1,663 @@
+#ifdef _WIN32
+#include "rhi/D3D11RHIImpl.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+
+#include "rhi/GraphicsLost.h"
+
+namespace SFE::Render {
+	using d11::ComPtr;
+
+	namespace {
+		// Full screen, one triangle: its texture coordinate (0, 0) at the target's first texel in memory, the rest scaled
+		// and moved by the parameters, so a blit copies memory as it lies and the present turns it over.
+		constexpr const char* kBlitVs = R"(
+cbuffer Blit : register(b0) { float4 uvScaleOffset; };
+struct VOut { float4 position : SV_Position; float2 uv : TEXCOORD0; };
+VOut main(uint id : SV_VertexID) {
+	const float2 p = float2((id << 1) & 2, id & 2);
+	VOut o;
+	o.position = float4(p * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+	o.uv = p * uvScaleOffset.xy + uvScaleOffset.zw;
+	return o;
+}
+)";
+		constexpr const char* kBlitPs = R"(
+Texture2D<float4> source : register(t0);
+SamplerState sourceSampler : register(s0);
+float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return source.SampleLevel(sourceSampler, uv, 0.0); }
+)";
+		// The present, as Vulkan's: the colour without its alpha.
+		constexpr const char* kBlitOpaquePs = R"(
+Texture2D<float4> source : register(t0);
+SamplerState sourceSampler : register(s0);
+float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return float4(source.SampleLevel(sourceSampler, uv, 0.0).rgb, 1.0); }
+)";
+		constexpr const char* kBlitDepthPs = R"(
+Texture2D<float> source : register(t0);
+SamplerState sourceSampler : register(s0);
+float main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Depth { return source.SampleLevel(sourceSampler, uv, 0.0); }
+)";
+		// Indirect records, `maxDraws` of them from `argsOffset` a `stride` apart, copied 20 bytes apart; those past the
+		// count (when `counted`) left with no instances. Each one's base vertex and instance into its own 256 bytes, the
+		// constants an indirect draw of shader model 5 reads them from (SPIRV_Cross_VertexInfo).
+		constexpr const char* kIndirectPrepCs = R"(
+ByteAddressBuffer args : register(t0);
+ByteAddressBuffer countBuffer : register(t1);
+RWByteAddressBuffer outArgs : register(u0);
+RWByteAddressBuffer outInfo : register(u1);
+cbuffer Params : register(b0) { uint argsOffset; uint stride; uint countOffset; uint maxDraws; uint indexed; uint counted; uint firstVertexInId; uint pad; };
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+	const uint i = id.x;
+	if (i >= maxDraws) {
+		return;
+	}
+	const uint count = counted != 0 ? min(countBuffer.Load(countOffset), maxDraws) : maxDraws;
+	const uint src = argsOffset + i * stride;
+	uint4 head = uint4(args.Load(src), args.Load(src + 4), args.Load(src + 8), args.Load(src + 12));
+	const uint last = indexed != 0 ? args.Load(src + 16) : 0;
+	if (i >= count) {
+		head.y = 0;
+	}
+	outArgs.Store4(i * 20, head);
+	outArgs.Store(i * 20 + 16, last);
+	const uint baseVertex = indexed != 0 ? head.w : (firstVertexInId != 0 ? 0 : head.z);
+	const uint baseInstance = indexed != 0 ? last : head.w;
+	outInfo.Store2(i * 256, uint2(baseVertex, baseInstance));
+}
+)";
+
+		bool envFlag(const char* name) {
+			char* value = nullptr;
+			size_t length = 0;
+			if (_dupenv_s(&value, &length, name) != 0 || !value) {
+				return false;
+			}
+			const bool on = value[0] != '\0' && value[0] != '0';
+			free(value);
+			return on;
+		}
+
+		std::string narrow(const wchar_t* text) {
+			const int bytes = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+			if (bytes <= 1) {
+				return {};
+			}
+			std::string out(static_cast<size_t>(bytes - 1), '\0');
+			WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), bytes, nullptr, nullptr);
+			return out;
+		}
+	}
+
+	D3D11RHI::D3D11RHI() : m(std::make_unique<Impl>(*this)) {}
+	D3D11RHI::~D3D11RHI() = default;
+
+	void D3D11RHI::Impl::checkHr(const HRESULT hr, const char* what) {
+		if (SUCCEEDED(hr)) {
+			return;
+		}
+		if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG) {
+			if (!isGraphicsLost()) {
+				const HRESULT reason = device ? device->GetDeviceRemovedReason() : hr;
+				RhiLog::error("D3D11RHI: the device is lost at %s (0x%08lX, reason 0x%08lX)", what, static_cast<unsigned long>(hr),
+					static_cast<unsigned long>(reason));
+				graphicsLost();
+			}
+			return;
+		}
+		RhiLog::error("D3D11RHI: %s failed (0x%08lX)", what, static_cast<unsigned long>(hr));
+	}
+
+	bool D3D11RHI::Impl::createDevice() {
+		const bool debug = envFlag("SFE_D3D_DEBUG");
+		if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) {
+			RhiLog::fatal("D3D11RHI: no DXGI factory");
+			return false;
+		}
+		ComPtr<IDXGIAdapter1> adapter;
+		ComPtr<IDXGIFactory6> factory6;
+		if (SUCCEEDED(factory.As(&factory6))) {
+			factory6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter));
+		}
+		if (!adapter) {
+			factory->EnumAdapters1(0, &adapter);
+		}
+
+		const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1 };
+		const auto create = [&](const UINT flags, ComPtr<ID3D11Device>& outDevice, ComPtr<ID3D11DeviceContext>& outContext) {
+			return D3D11CreateDevice(adapter.Get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels,
+				static_cast<UINT>(std::size(levels)), D3D11_SDK_VERSION, &outDevice, nullptr, &outContext);
+		};
+		ComPtr<ID3D11Device> base;
+		ComPtr<ID3D11DeviceContext> baseContext;
+		const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+		HRESULT hr = create(flags | (debug ? D3D11_CREATE_DEVICE_DEBUG : 0u), base, baseContext);
+		if (FAILED(hr) && debug) {
+			RhiLog::warning("D3D11RHI: no debug layer (Graphics Tools not installed); running without it");
+			hr = create(flags, base, baseContext);
+		}
+		if (FAILED(hr) || FAILED(base.As(&device)) || FAILED(baseContext.As(&ctx))) {
+			RhiLog::fatal("D3D11RHI: no Direct3D 11.1 device (0x%08lX)", static_cast<unsigned long>(hr));
+			return false;
+		}
+		baseContext.As(&annotation);
+
+		D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+		device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options));
+		if (!options.ConstantBufferOffsetting) {
+			RhiLog::fatal("D3D11RHI: the device cannot bind a window of a constant buffer");
+			return false;
+		}
+
+		if (adapter) {
+			DXGI_ADAPTER_DESC1 desc{};
+			adapter->GetDesc1(&desc);
+			rhi.m_deviceName = narrow(desc.Description);
+		}
+		ComPtr<IDXGIFactory5> factory5;
+		if (SUCCEEDED(factory.As(&factory5))) {
+			BOOL allow = FALSE;
+			if (SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow, sizeof(allow)))) {
+				tearing = allow == TRUE;
+			}
+		}
+
+		if (debug && SUCCEEDED(device.As(&infoQueue))) {
+			D3D11_MESSAGE_SEVERITY quiet[] = { D3D11_MESSAGE_SEVERITY_INFO, D3D11_MESSAGE_SEVERITY_MESSAGE };
+			// A fragment shader writing an output no target is bound to, as a depth pre-pass's does: what OpenGL and
+			// Vulkan drop without a word.
+			D3D11_MESSAGE_ID ids[] = { D3D11_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET };
+			D3D11_INFO_QUEUE_FILTER filter{};
+			filter.DenyList.NumSeverities = static_cast<UINT>(std::size(quiet));
+			filter.DenyList.pSeverityList = quiet;
+			filter.DenyList.NumIDs = static_cast<UINT>(std::size(ids));
+			filter.DenyList.pIDList = ids;
+			infoQueue->AddStorageFilterEntries(&filter);
+			infoQueue->SetMessageCountLimit(4096);
+		}
+		RhiLog::info("D3D11RHI: %s%s", rhi.m_deviceName.c_str(), infoQueue ? " (debug layer)" : "");
+		return true;
+	}
+
+	void D3D11RHI::Impl::drainMessages() {
+		if (!infoQueue) {
+			return;
+		}
+		const UINT64 count = infoQueue->GetNumStoredMessages();
+		for (UINT64 i = 0; i < count; ++i) {
+			SIZE_T length = 0;
+			if (FAILED(infoQueue->GetMessage(i, nullptr, &length)) || length == 0) {
+				continue;
+			}
+			std::vector<uint8_t> storage(length);
+			auto* message = reinterpret_cast<D3D11_MESSAGE*>(storage.data());
+			if (FAILED(infoQueue->GetMessage(i, message, &length))) {
+				continue;
+			}
+			const std::string text(message->pDescription, message->DescriptionByteLength > 0 ? message->DescriptionByteLength - 1 : 0);
+			if (message->Severity == D3D11_MESSAGE_SEVERITY_CORRUPTION || message->Severity == D3D11_MESSAGE_SEVERITY_ERROR) {
+				RhiLog::fatal("D3D validation: %s", text.c_str());
+			}
+			else {
+				RhiLog::warning("D3D validation warning: %s", text.c_str());
+			}
+		}
+		infoQueue->ClearStoredMessages();
+	}
+
+	void D3D11RHI::Impl::createFixedObjects() {
+		const auto constantBuffer = [&](const UINT bytes, const bool dynamic, ComPtr<ID3D11Buffer>& out) {
+			D3D11_BUFFER_DESC desc{};
+			desc.ByteWidth = static_cast<UINT>(d11::roundUp(bytes, 16));
+			desc.Usage = dynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
+			desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+			desc.CPUAccessFlags = dynamic ? D3D11_CPU_ACCESS_WRITE : 0;
+			checkHr(device->CreateBuffer(&desc, nullptr, &out), "a constant buffer");
+		};
+		constantBuffer(d11::kPushBytes, true, pushConstants);
+		constantBuffer(16, true, vertexInfo);
+		constantBuffer(16, true, blitParams);
+		constantBuffer(32, true, indirectPrepParams);
+		constantBuffer(1u << 20, false, constantScratch);
+
+		std::string error;
+		const auto shader = [&](const char* source, const ShaderStage stage, const char* name) {
+			auto code = D3DShader::compile(source, stage, 50, name, cacheDir, error);
+			if (code.empty()) {
+				RhiLog::fatal("D3D11RHI: %s does not compile: %s", name, error.c_str());
+			}
+			return code;
+		};
+		const auto vs = shader(kBlitVs, ShaderStage::Vertex, "d3d11_blit.vs");
+		const auto ps = shader(kBlitPs, ShaderStage::Fragment, "d3d11_blit.fs");
+		const auto opaque = shader(kBlitOpaquePs, ShaderStage::Fragment, "d3d11_present.fs");
+		const auto depth = shader(kBlitDepthPs, ShaderStage::Fragment, "d3d11_blit_depth.fs");
+		const auto prep = shader(kIndirectPrepCs, ShaderStage::Compute, "d3d11_indirect.cs");
+		if (!vs.empty()) {
+			device->CreateVertexShader(vs.data(), vs.size(), nullptr, &blitVs);
+		}
+		if (!ps.empty()) {
+			device->CreatePixelShader(ps.data(), ps.size(), nullptr, &blitPs);
+		}
+		if (!opaque.empty()) {
+			device->CreatePixelShader(opaque.data(), opaque.size(), nullptr, &blitOpaquePs);
+		}
+		if (!depth.empty()) {
+			device->CreatePixelShader(depth.data(), depth.size(), nullptr, &blitDepthPs);
+		}
+		if (!prep.empty()) {
+			device->CreateComputeShader(prep.data(), prep.size(), nullptr, &indirectPrep);
+		}
+
+		D3D11_SAMPLER_DESC sampler{};
+		sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+		sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+		sampler.MaxLOD = D3D11_FLOAT32_MAX;
+		sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
+		device->CreateSamplerState(&sampler, &pointSampler);
+		sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+		device->CreateSamplerState(&sampler, &linearSampler);
+
+		D3D11_RASTERIZER_DESC raster{};
+		raster.FillMode = D3D11_FILL_SOLID;
+		raster.CullMode = D3D11_CULL_NONE;
+		raster.DepthClipEnable = TRUE;
+		device->CreateRasterizerState(&raster, &blitRaster);
+
+		D3D11_DEPTH_STENCIL_DESC depthDesc{};
+		depthDesc.DepthEnable = FALSE;
+		depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+		depthDesc.DepthFunc = D3D11_COMPARISON_ALWAYS;
+		device->CreateDepthStencilState(&depthDesc, &noDepth);
+		depthDesc.DepthEnable = TRUE;
+		depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+		device->CreateDepthStencilState(&depthDesc, &depthWriteAlways);
+
+		D3D11_BLEND_DESC blend{};
+		blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+		device->CreateBlendState(&blend, &noBlend);
+	}
+
+	void D3D11RHI::init() {
+		std::lock_guard lock(m->mutex);
+		if (m->device) {
+			return;
+		}
+		if (const RhiHost* h = host()) {
+			m->cacheDir = h->shaderCacheDir();
+		}
+		if (!m->createDevice()) {
+			return;
+		}
+		m->createFixedObjects();
+		d11::Framebuffer backbuffer;
+		backbuffer.backbuffer = true;
+		m->backbuffer.id = D3DCommon::store(m->framebuffers, m->freeFramebuffers, std::move(backbuffer));
+		m->drainMessages();
+	}
+
+	void D3D11RHI::Impl::waitGpu() {
+		if (!device) {
+			return;
+		}
+		D3D11_QUERY_DESC desc{ D3D11_QUERY_EVENT, 0 };
+		ComPtr<ID3D11Query> query;
+		if (FAILED(device->CreateQuery(&desc, &query))) {
+			return;
+		}
+		ctx->End(query.Get());
+		BOOL done = FALSE;
+		while (ctx->GetData(query.Get(), &done, sizeof(done), 0) == S_FALSE && !isGraphicsLost()) {
+			std::this_thread::yield();
+		}
+	}
+
+	void D3D11RHI::waitIdle() {
+		std::lock_guard lock(m->mutex);
+		m->waitGpu();
+	}
+
+	void D3D11RHI::cleanup() {
+		std::unique_ptr<Impl> old;
+		{
+			std::lock_guard lock(m->mutex);
+			if (!m->device) {
+				return;
+			}
+			m->waitGpu();
+			m->drainMessages();
+			m->ctx->ClearState();
+			m->ctx->Flush();
+			// Released once the lock it holds is let go.
+			old = std::move(m);
+			m = std::make_unique<Impl>(*this);
+			m_presentSource = {};
+		}
+		old.reset();
+	}
+
+	bool D3D11RHI::Impl::ensureSwapchain(const RhiSurface& surface) {
+		const int width = surface.backbufferWidth > 0 ? surface.backbufferWidth : surface.width;
+		const int height = surface.backbufferHeight > 0 ? surface.backbufferHeight : surface.height;
+		if (width <= 0 || height <= 0) {
+			return false; // minimized
+		}
+		const UINT flags = tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+		if (!swapchain) {
+			hwnd = glfwGetWin32Window(surface.window);
+			if (!hwnd) {
+				return false;
+			}
+			DXGI_SWAP_CHAIN_DESC1 desc{};
+			desc.Width = static_cast<UINT>(width);
+			desc.Height = static_cast<UINT>(height);
+			desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+			desc.SampleDesc.Count = 1;
+			desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+			desc.BufferCount = 2;
+			desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+			desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+			desc.Flags = flags;
+			const HRESULT hr = factory->CreateSwapChainForHwnd(device.Get(), hwnd, &desc, nullptr, nullptr, &swapchain);
+			if (FAILED(hr)) {
+				checkHr(hr, "CreateSwapChainForHwnd");
+				return false;
+			}
+			// The window's own keys: GLFW goes full screen, not DXGI.
+			factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+			swapWidth = desc.Width;
+			swapHeight = desc.Height;
+		}
+		else if (static_cast<UINT>(width) != swapWidth || static_cast<UINT>(height) != swapHeight) {
+			backbufferRtv.Reset();
+			ctx->OMSetRenderTargets(0, nullptr, nullptr);
+			ctx->Flush();
+			const HRESULT hr = swapchain->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height), DXGI_FORMAT_UNKNOWN, flags);
+			if (FAILED(hr)) {
+				checkHr(hr, "ResizeBuffers");
+				return false;
+			}
+			swapWidth = static_cast<UINT>(width);
+			swapHeight = static_cast<UINT>(height);
+		}
+		if (!backbufferRtv) {
+			ComPtr<ID3D11Texture2D> buffer;
+			if (FAILED(swapchain->GetBuffer(0, IID_PPV_ARGS(&buffer)))
+				|| FAILED(device->CreateRenderTargetView(buffer.Get(), nullptr, &backbufferRtv))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	void D3D11RHI::Impl::drawFullscreen(ID3D11ShaderResourceView* source, ID3D11PixelShader* ps, const bool flip, const bool linear,
+		const uint32_t width, const uint32_t height)
+	{
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (SUCCEEDED(ctx->Map(blitParams.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+			const float params[4] = { 1.f, flip ? -1.f : 1.f, 0.f, flip ? 1.f : 0.f };
+			std::memcpy(mapped.pData, params, sizeof(params));
+			ctx->Unmap(blitParams.Get(), 0);
+		}
+		ctx->IASetInputLayout(nullptr);
+		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ctx->VSSetShader(blitVs.Get(), nullptr, 0);
+		ctx->PSSetShader(ps, nullptr, 0);
+		ID3D11Buffer* params = blitParams.Get();
+		ctx->VSSetConstantBuffers(0, 1, &params);
+		ctx->PSSetShaderResources(0, 1, &source);
+		ID3D11SamplerState* sampler = linear ? linearSampler.Get() : pointSampler.Get();
+		ctx->PSSetSamplers(0, 1, &sampler);
+		ctx->RSSetState(blitRaster.Get());
+		const D3D11_VIEWPORT viewport{ 0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f };
+		ctx->RSSetViewports(1, &viewport);
+		ctx->OMSetBlendState(noBlend.Get(), nullptr, 0xFFFFFFFFu);
+		ctx->Draw(3, 0);
+		ID3D11ShaderResourceView* none = nullptr;
+		ctx->PSSetShaderResources(0, 1, &none);
+		r.resources[1] = (std::max)(r.resources[1], 1u);
+		// What the replay had set is set again by its next draw.
+		r.stateDirty = true;
+		r.vertexDirty = true;
+		r.point[0].bindsDirty = true;
+		r.point[0].pushDirty = true;
+		r.baseVertex = INT_MIN;
+	}
+
+	void D3D11RHI::present() {
+		std::lock_guard lock(m->mutex);
+		if (!m->device) {
+			return;
+		}
+		m->endFrameTiming();
+		const RhiSurface surface = hostSurface();
+		const bool show = surface.window && hostPresentsToScreen() && surface.visible;
+		if (show && m->ensureSwapchain(surface)) {
+			if (auto* source = D3DCommon::live(m->textures, m_presentSource.id); source && source->srv) {
+				m->unbindResources(true, true);
+				ID3D11RenderTargetView* rtv = m->backbufferRtv.Get();
+				m->ctx->OMSetRenderTargets(1, &rtv, nullptr);
+				m->ctx->OMSetDepthStencilState(m->noDepth.Get(), 0);
+				const D3D11_RECT all{ 0, 0, static_cast<LONG>(m->swapWidth), static_cast<LONG>(m->swapHeight) };
+				m->ctx->RSSetScissorRects(1, &all);
+				m->drawFullscreen(source->srv.Get(), m->blitOpaquePs.Get(), true, true, m->swapWidth, m->swapHeight);
+				m->ctx->OMSetRenderTargets(0, nullptr, nullptr);
+			}
+			const HRESULT hr = m->swapchain->Present(0, m->tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u);
+			m->checkHr(hr, "Present");
+		}
+		else {
+			// Hidden, nothing presents, and nothing else held the CPU back: the frame kHiddenFrames back is waited for,
+			// as a present would wait.
+			auto& fence = m->hiddenFrames[m->hiddenFrame];
+			if (fence) {
+				BOOL done = FALSE;
+				while (m->ctx->GetData(fence.Get(), &done, sizeof(done), 0) == S_FALSE && !isGraphicsLost()) {
+					std::this_thread::yield();
+				}
+			}
+			else {
+				D3D11_QUERY_DESC desc{ D3D11_QUERY_EVENT, 0 };
+				m->device->CreateQuery(&desc, &fence);
+			}
+			if (fence) {
+				m->ctx->End(fence.Get());
+			}
+			m->ctx->Flush();
+			m->hiddenFrame = (m->hiddenFrame + 1) % d11::kHiddenFrames;
+		}
+		m->frame = (m->frame + 1) % 2;
+		m->drainMessages();
+	}
+
+	uint32_t D3D11RHI::frameInFlight() const {
+		return m->frame;
+	}
+
+	void D3D11RHI::setPresentBlitSource(const TextureHandle texture, SamplerHandle) {
+		std::lock_guard lock(m->mutex);
+		m_presentSource = texture;
+	}
+
+	void D3D11RHI::Impl::beginFrameTiming() {
+		if (frameOpen || !device) {
+			return;
+		}
+		auto& t = timing[timingSlot];
+		if (!t.disjoint) {
+			D3D11_QUERY_DESC disjoint{ D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+			D3D11_QUERY_DESC stamp{ D3D11_QUERY_TIMESTAMP, 0 };
+			if (FAILED(device->CreateQuery(&disjoint, &t.disjoint)) || FAILED(device->CreateQuery(&stamp, &t.start))
+				|| FAILED(device->CreateQuery(&stamp, &t.end))) {
+				t.disjoint.Reset();
+				return;
+			}
+		}
+		ctx->Begin(t.disjoint.Get());
+		ctx->End(t.start.Get());
+		t.markCount = 0;
+		frameOpen = true;
+	}
+
+	void D3D11RHI::Impl::markGpu(const char* label, const bool endsPass) {
+		beginFrameTiming();
+		if (!frameOpen) {
+			return;
+		}
+		auto& t = timing[timingSlot];
+		if (t.markCount >= kMaxGpuMarks) {
+			return;
+		}
+		if (t.marks.size() <= t.markCount) {
+			D3D11_QUERY_DESC stamp{ D3D11_QUERY_TIMESTAMP, 0 };
+			ComPtr<ID3D11Query> query;
+			if (FAILED(device->CreateQuery(&stamp, &query))) {
+				return;
+			}
+			t.marks.push_back(query);
+			t.labels.resize(t.marks.size());
+		}
+		ctx->End(t.marks[t.markCount].Get());
+		t.labels[t.markCount] = { label, endsPass };
+		++t.markCount;
+	}
+
+	void D3D11RHI::Impl::endFrameTiming() {
+		if (!frameOpen) {
+			return;
+		}
+		auto& t = timing[timingSlot];
+		ctx->End(t.end.Get());
+		ctx->End(t.disjoint.Get());
+		t.issued = true;
+		frameOpen = false;
+		timingSlot = (timingSlot + 1) % d11::kTimingFrames;
+
+		// The oldest frame, which the GPU has had the frames since to finish: read if it has, never waited for.
+		auto& old = timing[timingSlot];
+		if (!old.issued) {
+			return;
+		}
+		old.issued = false;
+		D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint{};
+		if (ctx->GetData(old.disjoint.Get(), &disjoint, sizeof(disjoint), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK || disjoint.Disjoint
+			|| disjoint.Frequency == 0) {
+			return;
+		}
+		UINT64 start = 0;
+		UINT64 end = 0;
+		if (ctx->GetData(old.start.Get(), &start, sizeof(start), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK
+			|| ctx->GetData(old.end.Get(), &end, sizeof(end), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
+			return;
+		}
+		const double perMs = static_cast<double>(disjoint.Frequency) / 1000.0;
+		rhi.m_lastGpuMs = static_cast<double>(end - start) / perMs;
+		if (old.markCount == 0) {
+			return;
+		}
+		std::vector<double> atMs(old.markCount);
+		UINT64 first = 0;
+		for (uint32_t mark = 0; mark < old.markCount; ++mark) {
+			UINT64 at = 0;
+			if (ctx->GetData(old.marks[mark].Get(), &at, sizeof(at), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
+				return;
+			}
+			first = mark == 0 ? at : first;
+			atMs[mark] = static_cast<double>(at - first) / perMs;
+		}
+		rhi.publishGpuSpans(old.labels.data(), atMs.data(), old.markCount);
+	}
+
+	void D3D11RHI::writeGpuMark(const CommandListHandle cmd, const char* label, const bool endsPass) {
+		std::lock_guard lock(m->mutex);
+		if (auto* list = D3DCommon::live(m->lists, cmd.id); list && list->recording) {
+			list->commands.emplace_back(d11::CmdMark{ label, endsPass });
+		}
+	}
+
+	bool D3D11RHI::readbackTexture(const TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, const uint32_t layer) {
+		std::lock_guard lock(m->mutex);
+		auto* tex = D3DCommon::live(m->textures, handle.id);
+		if (!tex || !tex->resource) {
+			return false;
+		}
+		const auto& desc = tex->desc;
+		if (desc.sampleCount > 1 || isBlockCompressed(desc.format)) {
+			return false;
+		}
+		const bool volume = desc.dimension == TextureDimension::Tex3D;
+		const uint32_t slices = volume ? (std::max)(1u, desc.depth) : tex->layers;
+		const uint32_t slice = desc.dimension == TextureDimension::Tex2D ? 0u : layer;
+		if (slice >= slices) {
+			return false;
+		}
+		width = static_cast<int>(desc.width);
+		height = static_cast<int>(desc.height);
+		if (width <= 0 || height <= 0) {
+			return false;
+		}
+
+		// One-shot: a capture is a diagnostic path, not a per-frame one.
+		ComPtr<ID3D11Resource> staging;
+		if (volume) {
+			D3D11_TEXTURE3D_DESC stagingDesc{};
+			stagingDesc.Width = desc.width;
+			stagingDesc.Height = desc.height;
+			stagingDesc.Depth = 1;
+			stagingDesc.MipLevels = 1;
+			stagingDesc.Format = tex->info.resource;
+			stagingDesc.Usage = D3D11_USAGE_STAGING;
+			stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			ComPtr<ID3D11Texture3D> made;
+			if (FAILED(m->device->CreateTexture3D(&stagingDesc, nullptr, &made))) {
+				return false;
+			}
+			staging = made;
+			const D3D11_BOX box{ 0, 0, slice, desc.width, desc.height, slice + 1 };
+			m->ctx->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, tex->resource.Get(), 0, &box);
+		}
+		else {
+			D3D11_TEXTURE2D_DESC stagingDesc{};
+			stagingDesc.Width = desc.width;
+			stagingDesc.Height = desc.height;
+			stagingDesc.MipLevels = 1;
+			stagingDesc.ArraySize = 1;
+			stagingDesc.Format = tex->info.resource;
+			stagingDesc.SampleDesc.Count = 1;
+			stagingDesc.Usage = D3D11_USAGE_STAGING;
+			stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			ComPtr<ID3D11Texture2D> made;
+			if (FAILED(m->device->CreateTexture2D(&stagingDesc, nullptr, &made))) {
+				return false;
+			}
+			staging = made;
+			m->ctx->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, tex->resource.Get(), D3D11CalcSubresource(0, slice, tex->levels), nullptr);
+		}
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (FAILED(m->ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+			return false;
+		}
+		// Row 0 holds the bottom of the picture, as on OpenGL and Vulkan: turned over so callers get rows in display order.
+		const uint32_t texelBytes = D3DCommon::keptTexelBytes(tex->info);
+		rgba.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
+		for (int y = 0; y < height; ++y) {
+			const auto* row = static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(height - 1 - y) * mapped.RowPitch;
+			uint8_t* out = rgba.data() + static_cast<size_t>(y) * static_cast<size_t>(width) * 4u;
+			for (int x = 0; x < width; ++x) {
+				D3DCommon::texelToRgba8(desc.format, tex->info, row + static_cast<size_t>(x) * texelBytes, out + static_cast<size_t>(x) * 4u);
+			}
+		}
+		m->ctx->Unmap(staging.Get(), 0);
+		return true;
+	}
+}
+#endif

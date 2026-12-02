@@ -51,6 +51,6 @@ namespace SFE::Render::Tests {
 	}
 
 	INSTANTIATE_TEST_SUITE_P(Backends, RhiBackendTest,
-		::testing::Values(GraphicsBackend::OpenGL, GraphicsBackend::Vulkan),
+		::testing::Values(GraphicsBackend::OpenGL, GraphicsBackend::Vulkan, GraphicsBackend::D3D11, GraphicsBackend::D3D12),
 		RhiBackendTest::backendName);
 }

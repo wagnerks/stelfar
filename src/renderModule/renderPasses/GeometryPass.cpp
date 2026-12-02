@@ -689,8 +689,11 @@ SFE::Render::PipelineHandle GeometryPass::furPipeline(const Render::PolygonFillM
 }
 
 SFE::Render::PipelineHandle GeometryPass::groundPatchPipeline(const Render::PolygonFillMode fillMode, const std::string& fragmentShader) {
-	auto& pipeline = mGroundPatchPipelines[fragmentShader + (fillMode == PolygonFillMode::Line ? "|line" : "|fill")];
-	if (!pipeline) {
+	// Made once, a failure as well (an empty handle, drawn without): otherwise a shader a backend cannot build is built
+	// again every frame, as getGBufferPipeline remembers its failures.
+	const auto [found, fresh] = mGroundPatchPipelines.try_emplace(fragmentShader + (fillMode == PolygonFillMode::Line ? "|line" : "|fill"));
+	auto& pipeline = found->second;
+	if (fresh) {
 		auto* rhi = Engine::instance()->rhi();
 		auto desc = mGBufferPipelineDesc;
 		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/g_buffer_ground.vs");

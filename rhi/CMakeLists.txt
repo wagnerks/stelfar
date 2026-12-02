@@ -37,6 +37,69 @@ target_link_libraries(sfe_rhi
 		OpenGL::GL
 )
 
+# DirectX 11 and 12 (Windows): the same GLSL as Vulkan, compiled to the same SPIR-V, made HLSL by SPIRV-Cross and that
+# compiled by the system's d3dcompiler_47 (DirectX 11, shader model 5.0) or the Windows SDK's DXC (DirectX 12, shader
+# model 6). SPIRV-Cross at the Vulkan SDK release the rest is pinned to, only its HLSL writer and what that stands on.
+if(WIN32)
+	block()
+		if(POLICY CMP0168)
+			cmake_policy(SET CMP0168 NEW)
+		endif()
+		include(FetchContent)
+		FetchContent_Declare(spirv_cross
+			URL https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
+			URL_HASH SHA256=f708982e88b763ef5b0394ed468fc2c3628f68cdab89f2e7a946cd628c04e721
+			DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+			SYSTEM EXCLUDE_FROM_ALL
+		)
+		set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_ENABLE_MSL OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_ENABLE_CPP OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_ENABLE_REFLECT OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_ENABLE_C_API OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_ENABLE_UTIL OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_SHARED OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_STATIC ON CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
+		FetchContent_MakeAvailable(spirv_cross)
+	endblock()
+	target_link_libraries(sfe_rhi PRIVATE spirv-cross-hlsl spirv-cross-glsl spirv-cross-core d3d11 d3d12 dxgi dxguid d3dcompiler)
+
+	# DXC is loaded at run time (D3DShaderCompiler.cpp): beside the executable, where sfe_stage_dxc puts the SDK's copy,
+	# else from the SDK the engine was built with.
+	set(_kits "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/bin")
+	set(_dxc_dir "")
+	if(CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION AND EXISTS "${_kits}/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64/dxcompiler.dll")
+		set(_dxc_dir "${_kits}/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64")
+	else()
+		file(GLOB _found LIST_DIRECTORIES false "${_kits}/*/x64/dxcompiler.dll")
+		if(_found)
+			list(SORT _found COMPARE NATURAL ORDER DESCENDING)
+			list(GET _found 0 _first)
+			get_filename_component(_dxc_dir "${_first}" DIRECTORY)
+		endif()
+	endif()
+	if(_dxc_dir)
+		file(TO_CMAKE_PATH "${_dxc_dir}" _dxc_dir)
+		target_compile_definitions(sfe_rhi PRIVATE SFE_DXC_DIR="${_dxc_dir}")
+		set(SFE_DXC_DLLS "${_dxc_dir}/dxcompiler.dll;${_dxc_dir}/dxil.dll" CACHE INTERNAL "DXC beside an executable")
+	else()
+		message(WARNING "No Windows SDK with dxcompiler.dll: the DirectX 12 backend will need one beside the executable")
+		set(SFE_DXC_DLLS "" CACHE INTERNAL "DXC beside an executable")
+	endif()
+endif()
+
+# Puts DXC beside a target's executable, for the DirectX 12 backend.
+function(sfe_stage_dxc tgt)
+	if(WIN32 AND SFE_DXC_DLLS)
+		add_custom_command(TARGET ${tgt} POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SFE_DXC_DLLS} "$<TARGET_FILE_DIR:${tgt}>/"
+			COMMENT "Stage DXC for ${tgt}"
+		)
+	endif()
+endfunction()
+
 if(MSVC)
 	target_link_libraries(sfe_rhi PUBLIC "${ENGINE_PATH}/lib/glfw/glfw3.lib")
 elseif(XCODE)

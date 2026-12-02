@@ -1088,8 +1088,19 @@ namespace SFE::Render::Tests {
 		// binding the layout declares is written, which is what keeps the unread one from faulting.
 		const auto imagePipeline = makeDescriptorPipeline(rhi(), pass, "shaders/rhi_test_sampler_array.fs", { layout });
 		ASSERT_TRUE(imagePipeline) << "pipeline creation failed";
+		// The same array read by an index the shader works out (a loop's counter), not a number in its code.
+		const auto valuePipeline = makeDescriptorPipeline(rhi(), pass, "shaders/rhi_test_sampler_array_by_value.fs", { layout });
+		ASSERT_TRUE(valuePipeline) << "pipeline creation failed for the array read by a value";
 		const auto bufferPipeline = makeDescriptorPipeline(rhi(), pass, "shaders/rhi_test_uniform_array.fs", { layout });
-		ASSERT_TRUE(bufferPipeline) << "pipeline creation failed";
+		// Direct3D 11's shader model 5.0 has no array of constant buffers (ConstantBuffer<T>[] is 5.1, Direct3D 12's): its
+		// backend refuses the pipeline and says why in its log, and the image array is still checked there.
+		const bool bufferArrays = GetParam() != GraphicsBackend::D3D11;
+		if (bufferArrays) {
+			ASSERT_TRUE(bufferPipeline) << "pipeline creation failed";
+		}
+		else {
+			EXPECT_FALSE(bufferPipeline) << "an array of uniform blocks was taken without shader model 5.1";
+		}
 
 		const auto expectEveryPixel = [&](const std::vector<uint8_t>& pixels, const Rgba& expected,
 			const char* what) {
@@ -1108,15 +1119,21 @@ namespace SFE::Render::Tests {
 			"the three textures written into one CombinedImageSampler array did not all reach the "
 			"fragment shader: a zero channel means that element's texture was never bound, so the "
 			"array descriptor was collapsed to fewer elements than it was written with");
+		expectEveryPixel(drawWithSets(rhi(), target, pass, valuePipeline, &set, 1), kExpectedImages,
+			"the three textures read by an index the shader works out did not each land in their own channel: the array "
+			"arrived (the draw above), so the index read the wrong element or none");
+		rhi().destroyGraphicsPipeline(valuePipeline);
 
 		// The buffer array, into the same target — makePass clears, so the previous draw cannot leak
 		// into this one.
-		expectEveryPixel(drawWithSets(rhi(), target, pass, bufferPipeline, &set, 1), kExpectedBuffers,
-			"the two buffers written into one UniformBuffer array did not both reach the fragment "
-			"shader: blue and alpha come from the second element, so zeros there mean the array was "
-			"truncated to its first buffer");
+		if (bufferArrays) {
+			expectEveryPixel(drawWithSets(rhi(), target, pass, bufferPipeline, &set, 1), kExpectedBuffers,
+				"the two buffers written into one UniformBuffer array did not both reach the fragment "
+				"shader: blue and alpha come from the second element, so zeros there mean the array was "
+				"truncated to its first buffer");
+			rhi().destroyGraphicsPipeline(bufferPipeline);
+		}
 
-		rhi().destroyGraphicsPipeline(bufferPipeline);
 		rhi().destroyGraphicsPipeline(imagePipeline);
 		rhi().freeDescriptorSet(set);
 		rhi().destroyDescriptorSetLayout(layout);
@@ -1128,6 +1145,9 @@ namespace SFE::Render::Tests {
 		rhi().destroyTexture(textureA);
 		rhi().destroyRenderPass(pass);
 		rhi().destroyTexture(target);
+		if (!bufferArrays) {
+			GTEST_SKIP() << "the image array reached the shader; Direct3D 11 has no array of uniform blocks to check";
+		}
 	}
 
 	// The caller getting it wrong. Every test above hands updateDescriptorSets a WriteDescriptor whose

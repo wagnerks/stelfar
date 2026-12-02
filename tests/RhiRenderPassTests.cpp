@@ -1344,6 +1344,112 @@ namespace SFE::Render::Tests {
 		}
 	}
 
+	// cmdSetDepthBias holds for the draws after it, each draw its own: the shadow casters set a bias per cascade on one
+	// pipeline. Four columns, each a quad at window depth 0.5 drawn blue by a pipeline made with depthBias, then a green
+	// one 2^-19 behind it by one without: green wins only where the bias pushed the blue one further than that. A
+	// constant of 64 is 64 of the float depth's least steps at 0.5 (2^-24 each), 2^-18; the clamp in the last column
+	// holds it to 2^-20. The bias changes between draws with the pipeline still bound (columns 0 and 1), and again after
+	// another pipeline was bound between (columns 3 and 2): a backend that bakes it into the pipeline, or sets it once
+	// per bind, draws one column wrong.
+	TEST_P(RhiBackendTest, DepthBiasSetBetweenDrawsPushesOffEachDrawByItsOwn) {
+		const auto color = makeTarget(rhi());
+		ASSERT_TRUE(color);
+		const auto depth = makeDepthTargetOfFormat(rhi(), TextureFormat::DEPTH_COMPONENT32);
+		ASSERT_TRUE(depth);
+		const auto pass = makeColorAndDepthPassOfFormat(rhi(), TextureFormat::DEPTH_COMPONENT32);
+		ASSERT_TRUE(pass);
+		const auto plain = makeDepthTestingPipeline(rhi(), pass);
+		ASSERT_TRUE(plain);
+		GraphicsPipelineDesc biasedDesc;
+		biasedDesc.renderPass = pass;
+		biasedDesc.topology = PrimitiveTopology::Triangles;
+		biasedDesc.cullMode = CullMode::None;
+		biasedDesc.frontFace = FrontFace::CounterClockWise;
+		biasedDesc.fillMode = PolygonFillMode::Fill;
+		biasedDesc.depthStencilState = { true, true, CompareOp::Less };
+		biasedDesc.depthBias = true;
+		biasedDesc.blend = { false };
+		biasedDesc.pushConstantSize = sizeof(TrianglePush);
+		biasedDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
+		biasedDesc.shaders.vertex = rhi().loadShader(ShaderStage::Vertex, "shaders/rhi_test_triangle.vs");
+		biasedDesc.shaders.fragment = rhi().loadShader(ShaderStage::Fragment, "shaders/rhi_test_triangle.fs");
+		const auto biased = rhi().createGraphicsPipeline(biasedDesc);
+		ASSERT_TRUE(biased);
+		const auto fb = makeColorAndDepthFramebuffer(rhi(), pass, color, depth);
+		ASSERT_TRUE(fb);
+
+		static constexpr int kColumns[4] = { 1, 3, 5, 7 };
+		constexpr float kBehind = 0x1p-18f; // clip z of window depth 0.5 + 2^-19
+		const Math::Vec4 blue{ 0.f, 0.f, 1.f, 1.f };
+		const Math::Vec4 green{ 0.f, 1.f, 0.f, 1.f };
+		// A tall thin triangle over one column's middle: 0.43 of clip space wide across the middle row, its neighbours'
+		// middles 0.5 away.
+		const auto column = [](const int index, const Math::Vec4& colour, const float z) {
+			const float x = -1.f + (2.f * static_cast<float>(kColumns[index]) + 1.f) / static_cast<float>(kSize);
+			TrianglePush push;
+			push.a = { x - 0.3f, -1.f, z, 1.f };
+			push.b = { x + 0.3f, -1.f, z, 1.f };
+			push.c = { x, 3.f, z, 1.f };
+			push.color = colour;
+			return push;
+		};
+
+		rhi().beginFrame();
+		const auto cmd = rhi().beginCommandList(CommandListType::Graphics);
+		RenderPassBeginInfo begin;
+		begin.renderPass = pass;
+		begin.framebuffer = fb;
+		begin.width = kSize;
+		begin.height = kSize;
+		rhi().cmdBeginRenderPass(cmd, begin);
+		const auto draw = [&](const PipelineHandle pipeline, const TrianglePush& push) {
+			rhi().cmdPushConstants(cmd, pipeline, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
+			rhi().cmdDraw(cmd, 3, 1, 0, 0);
+		};
+		rhi().cmdBindPipeline(cmd, biased);
+		rhi().cmdSetDepthBias(cmd, 64.f, 0.f, 0.f);
+		draw(biased, column(0, blue, 0.f));
+		rhi().cmdSetDepthBias(cmd, 0.f, 0.f, 0.f);
+		draw(biased, column(1, blue, 0.f));
+		rhi().cmdBindPipeline(cmd, plain);
+		draw(plain, column(0, green, kBehind));
+		draw(plain, column(1, green, kBehind));
+		rhi().cmdBindPipeline(cmd, biased);
+		rhi().cmdSetDepthBias(cmd, 64.f, 0.f, 0x1p-20f);
+		draw(biased, column(3, blue, 0.f));
+		rhi().cmdSetDepthBias(cmd, 64.f, 0.f, 0.f);
+		draw(biased, column(2, blue, 0.f));
+		rhi().cmdBindPipeline(cmd, plain);
+		draw(plain, column(2, green, kBehind));
+		draw(plain, column(3, green, kBehind));
+		rhi().cmdEndRenderPass(cmd);
+		rhi().endCommandList(cmd);
+		rhi().submit(cmd);
+		rhi().present();
+		rhi().waitIdle();
+
+		const auto pixels = readTarget(rhi(), color);
+		ASSERT_EQ(pixels.size(), static_cast<size_t>(kSize) * kSize * 4u);
+		const Rgba kGreen{ 0, 255, 0, 255 };
+		const Rgba kBlue{ 0, 0, 255, 255 };
+		const char* const kWhat[4] = { "biased 64", "bias set back to 0", "biased 64 again, another pipeline bound between",
+			"biased 64 held to 2^-20" };
+		const bool kPushedOff[4] = { true, false, true, false };
+		for (int i = 0; i < 4; ++i) {
+			const Rgba texel = pixelAt(pixels, kColumns[i], kSize / 2);
+			EXPECT_EQ(texel, kPushedOff[i] ? kGreen : kBlue)
+				<< "column " << i << " (" << kWhat[i] << "): got " << int(texel.r) << "," << int(texel.g) << "," << int(texel.b)
+				<< "," << int(texel.a) << (texel == kGreen ? ", pushed off" : texel == kBlue ? ", not pushed off" : "");
+		}
+
+		rhi().destroyFramebuffer(fb);
+		rhi().destroyGraphicsPipeline(biased);
+		rhi().destroyGraphicsPipeline(plain);
+		rhi().destroyRenderPass(pass);
+		rhi().destroyTexture(depth);
+		rhi().destroyTexture(color);
+	}
+
 	// The cascaded shadow map's shape: a DEPTH_COMPONENT32 array rendered one layer at a time through
 	// a framebuffer that attaches that single layer (CascadedShadowPass, one framebuffer per cascade),
 	// then read two ways. readbackTexture pulls each layer to the CPU; a sampler2DArray draw reads the

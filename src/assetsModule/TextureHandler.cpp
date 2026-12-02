@@ -275,16 +275,22 @@ namespace {
 		writer.commit();
 	}
 
+	// Whether a picture this size can be block compressed on every backend: Direct3D takes a block-compressed texture only
+	// when its top level is whole 4x4 blocks (its smaller levels may be less).
+	bool wholeBlocks(const int width, const int height) {
+		return width % 4 == 0 && height % 4 == 0;
+	}
+
 	// An image file's bytes compressed (compress): from the cache, which knows the file by its contents, or encoded
-	// and kept there.
+	// and kept there. A picture whose sides are not whole blocks (wholeBlocks) stays as its pixels.
 	DecodedImage readCompressed(const std::string& file, const bool flip) {
 		const uint64_t key = SFE::BinaryCache::hash(file, SFE::BinaryCache::hash(std::format("texture v{} flip {}", kCompressedVersion, flip)));
 		const auto cached = SFE::BinaryCache::path("texture", key);
-		if (DecodedImage image; readCached(cached, image)) {
+		if (DecodedImage image; readCached(cached, image) && wholeBlocks(image.width, image.height)) {
 			return image;
 		}
 		auto image = decodePixels(file, flip);
-		if (!image.data) {
+		if (!image.data || !wholeBlocks(image.width, image.height)) {
 			return image;
 		}
 		compress(image);

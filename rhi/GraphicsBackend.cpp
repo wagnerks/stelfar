@@ -36,7 +36,13 @@ namespace SFE::Render {
 			if (equalsIgnoreCase(name, "none") || equalsIgnoreCase(name, "null")) {
 				return GraphicsBackend::None;
 			}
-			std::fprintf(stderr, "unknown graphics backend '%.*s' (expected opengl, vulkan or none)\n",
+			if (equalsIgnoreCase(name, "d3d11") || equalsIgnoreCase(name, "dx11")) {
+				return GraphicsBackend::D3D11;
+			}
+			if (equalsIgnoreCase(name, "d3d12") || equalsIgnoreCase(name, "dx12")) {
+				return GraphicsBackend::D3D12;
+			}
+			std::fprintf(stderr, "unknown graphics backend '%.*s' (expected opengl, vulkan, d3d11, d3d12 or none)\n",
 				static_cast<int>(name.size()), name.data());
 			return std::nullopt;
 		}
@@ -82,6 +88,8 @@ namespace SFE::Render {
 		case GraphicsBackend::OpenGL: return "OpenGL";
 		case GraphicsBackend::Vulkan: return "Vulkan";
 		case GraphicsBackend::None: return "None";
+		case GraphicsBackend::D3D11: return "D3D11";
+		case GraphicsBackend::D3D12: return "D3D12";
 		}
 		return "unknown";
 	}

@@ -22,6 +22,10 @@ int main(int argc, char** argv) {
 	if (!std::getenv("VK_LOADER_LAYERS_DISABLE")) {
 		_putenv_s("VK_LOADER_LAYERS_DISABLE", "~implicit~");
 	}
+	// Direct3D's debug layer where Windows has it (the Graphics Tools feature); the backends go on without it.
+	if (!std::getenv("SFE_D3D_DEBUG")) {
+		_putenv_s("SFE_D3D_DEBUG", "1");
+	}
 	SFE::Render::setRhiLogSink(SFE::Render::Tests::captureRhiLog);
 	::testing::InitGoogleTest(&argc, argv);
 	::testing::AddGlobalTestEnvironment(new SFE::Render::Tests::GlfwEnvironment());

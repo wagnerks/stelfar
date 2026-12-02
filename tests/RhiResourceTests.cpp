@@ -55,7 +55,7 @@ namespace SFE::Render::Tests {
 	// cache keyed by id would take a new buffer for the one it wrote long ago.
 	TEST_P(RhiBackendTest, HandleIdsNeverRepeatPastTheGenerationRange) {
 		if (GetParam() != GraphicsBackend::Vulkan) {
-			GTEST_SKIP() << "OpenGL resolves ids when a list is replayed, so a reused id reads the new resource";
+			GTEST_SKIP() << "OpenGL and the Direct3D backends resolve ids when a list is replayed, so a reused id reads the new resource";
 		}
 		BufferDesc desc;
 		desc.size = 16;

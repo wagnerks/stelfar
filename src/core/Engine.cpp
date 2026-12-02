@@ -178,7 +178,8 @@ namespace SFE {
 			setWindow(new Render::Window(width, height, title));
 			return mWindow;
 		}
-		if (activeGraphicsBackend() == GraphicsBackend::Vulkan) {
+		// Every backend but OpenGL makes its own surface or swapchain: the window must not have a GL context.
+		if (activeGraphicsBackend() != GraphicsBackend::OpenGL) {
 			hints.ints[Render::CLIENT_API] = GLFW_NO_API;
 		}
 		setWindow(new Render::Window(width, height, title, window, hints));

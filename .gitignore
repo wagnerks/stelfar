@@ -14,6 +14,12 @@ Microsoft.DTfW.DHL.manifest
 # trusting its .hash sidecar, serves it.
 bin/shaders/vulkan/*.spv
 bin/shaders/vulkan/*.spv.hash
+# The Direct3D backends' compiled shaders in that cache (D3DShaderCompiler.cpp): DXBC, DXIL, the HLSL dumped by
+# SFE_D3D_HLSL=1 and the HLSL of a shader that failed to compile.
+bin/shaders/vulkan/dxbc/
+bin/shaders/vulkan/dxil/
+bin/shaders/vulkan/hlsl/
+bin/shaders/vulkan/failed/
 # The same cache, written by rhi_tests when run from the repository's root: its cache is shaders/vulkan under where
 # it runs (RhiTestFixture.h).
 /shaders/vulkan/

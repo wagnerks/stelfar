@@ -2458,6 +2458,7 @@ namespace SFE::Render::Tests {
 			bool engineSampler; // the albedo sampler, else LinearMipmapLinear
 			float select;       // rhi_test_implicit_lod.fs select.x
 			LodOutput output;
+			double hlslTolerance; // a backend whose shaders go through HLSL: colour in 1/255 steps, else the float's own units
 		};
 
 		std::map<std::string, std::vector<uint8_t>>& lodSeen() {
@@ -2492,7 +2493,11 @@ namespace SFE::Render::Tests {
 	//
 	// Readback rows are compared as returned: both backends hand rows back top down
 	// (TextureFormatMatrixRoundTripsThroughCreateAndReadback), and a vertical misalignment would show
-	// as a mismatch in every case, including uv. The assert is exact on every case.
+	// as a mismatch in every case, including uv. The assert is exact on every case for OpenGL and Vulkan, whose shaders
+	// reach this driver's compiler as GLSL and SPIR-V. The Direct3D backends' come through HLSL and the driver's Direct3D
+	// path, where the interpolated uv itself differs by about one step of the pixel position's float (~1e-5 of uv on this
+	// quad): theirs is within hlslTolerance, 1/255 a colour, 1e-4 uv and its derivatives (a coarse derivative or a flipped
+	// dFdy is 2e-3 and more) and one 1/256 step of the sampler's fixed-point LOD.
 	TEST_P(RhiBackendTest, ImplicitLodAndDerivativesMatchAcrossBackendsOnAPerspectiveQuad) {
 		const char* backend = graphicsBackendName(GetParam());
 		const auto source = lodSource();
@@ -2567,22 +2572,23 @@ namespace SFE::Render::Tests {
 		ASSERT_TRUE(fb);
 
 		const LodCase cases[] = {
-			{ "albedo sampler texture", true, 0.f, LodOutput::Color },
-			{ "trilinear texture", false, 0.f, LodOutput::Color },
-			{ "trilinear textureGrad", false, 1.f, LodOutput::Color },
-			{ "trilinear textureLod at queried lod", false, 2.f, LodOutput::Color },
-			{ "uv.x", false, 10.f, LodOutput::FloatBits },
-			{ "uv.y", false, 11.f, LodOutput::FloatBits },
-			{ "dFdx(uv).x", false, 12.f, LodOutput::FloatBits },
-			{ "dFdx(uv).y", false, 13.f, LodOutput::FloatBits },
-			{ "dFdy(uv).x", false, 14.f, LodOutput::FloatBits },
-			{ "dFdy(uv).y", false, 15.f, LodOutput::FloatBits },
-			{ "fwidth(uv).x", false, 16.f, LodOutput::FloatBits },
-			{ "fwidth(uv).y", false, 17.f, LodOutput::FloatBits },
-			{ "trilinear textureQueryLod.x", false, 18.f, LodOutput::FloatBits },
-			{ "trilinear textureQueryLod.y", false, 19.f, LodOutput::FloatBits },
-			{ "albedo sampler textureQueryLod.x", true, 18.f, LodOutput::FloatBits },
+			{ "albedo sampler texture", true, 0.f, LodOutput::Color, 1.0 },
+			{ "trilinear texture", false, 0.f, LodOutput::Color, 1.0 },
+			{ "trilinear textureGrad", false, 1.f, LodOutput::Color, 1.0 },
+			{ "trilinear textureLod at queried lod", false, 2.f, LodOutput::Color, 1.0 },
+			{ "uv.x", false, 10.f, LodOutput::FloatBits, 1e-4 },
+			{ "uv.y", false, 11.f, LodOutput::FloatBits, 1e-4 },
+			{ "dFdx(uv).x", false, 12.f, LodOutput::FloatBits, 1e-4 },
+			{ "dFdx(uv).y", false, 13.f, LodOutput::FloatBits, 1e-4 },
+			{ "dFdy(uv).x", false, 14.f, LodOutput::FloatBits, 1e-4 },
+			{ "dFdy(uv).y", false, 15.f, LodOutput::FloatBits, 1e-4 },
+			{ "fwidth(uv).x", false, 16.f, LodOutput::FloatBits, 1e-4 },
+			{ "fwidth(uv).y", false, 17.f, LodOutput::FloatBits, 1e-4 },
+			{ "trilinear textureQueryLod.x", false, 18.f, LodOutput::FloatBits, 1.0 / 256.0 },
+			{ "trilinear textureQueryLod.y", false, 19.f, LodOutput::FloatBits, 1.0 / 256.0 },
+			{ "albedo sampler textureQueryLod.x", true, 18.f, LodOutput::FloatBits, 1.0 / 256.0 },
 		};
+		const bool throughHlsl = GetParam() == GraphicsBackend::D3D11 || GetParam() == GraphicsBackend::D3D12;
 
 		const size_t pixelCount = static_cast<size_t>(kLodTarget) * kLodTarget;
 		for (const auto& c : cases) {
@@ -2656,7 +2662,9 @@ namespace SFE::Render::Tests {
 			}
 			const auto& theirs = other->second;
 
+			const double tolerance = throughHlsl ? c.hlslTolerance : 0.0;
 			size_t differing = 0;
+			size_t differingBits = 0;
 			size_t worstPixel = 0;
 			std::ostringstream detail;
 			if (c.output == LodOutput::Color) {
@@ -2666,7 +2674,8 @@ namespace SFE::Render::Tests {
 					for (size_t ch = 0; ch < 4; ++ch) {
 						d = std::max(d, std::abs(int(pixels[i * 4u + ch]) - int(theirs[i * 4u + ch])));
 					}
-					differing += d != 0 ? 1u : 0u;
+					differingBits += d != 0 ? 1u : 0u;
+					differing += d > tolerance ? 1u : 0u;
 					if (d > worst) {
 						worst = d;
 						worstPixel = i;
@@ -2690,9 +2699,10 @@ namespace SFE::Render::Tests {
 					if (std::memcmp(&pixels[i * 4u], &theirs[i * 4u], 4) == 0) {
 						continue;
 					}
-					++differing;
+					++differingBits;
 					negated += (mine == -yours && mine != 0.f) ? 1u : 0u;
 					const double d = std::abs(static_cast<double>(mine) - static_cast<double>(yours));
+					differing += !(d <= tolerance) ? 1u : 0u;
 					if (d > worst) {
 						worst = d;
 						worstRelative = d / std::max(std::abs(static_cast<double>(yours)), 1e-30);
@@ -2705,11 +2715,11 @@ namespace SFE::Render::Tests {
 			}
 			const size_t worstX = worstPixel % kLodTarget;
 			const size_t worstY = worstPixel / kLodTarget;
-			std::cout << "[implicit lod] " << backend << " " << c.name << ": vs other backend " << differing << " of "
-				<< covered << " covered pixels differ, " << detail.str() << " at readback pixel (" << worstX << ", "
-				<< worstY << ")\n";
-			EXPECT_EQ(differing, 0u) << c.name << ": " << differing << " pixels differ between backends, "
-				<< detail.str() << " at readback pixel (" << worstX << ", " << worstY << ")";
+			std::cout << "[implicit lod] " << backend << " " << c.name << ": vs other backend " << differingBits << " of "
+				<< covered << " covered pixels differ, " << differing << " beyond " << tolerance << ", " << detail.str()
+				<< " at readback pixel (" << worstX << ", " << worstY << ")\n";
+			EXPECT_EQ(differing, 0u) << c.name << ": " << differing << " pixels differ between backends beyond " << tolerance
+				<< ", " << detail.str() << " at readback pixel (" << worstX << ", " << worstY << ")";
 		}
 
 		rhi().destroyFramebuffer(fb);
