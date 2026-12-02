@@ -4,6 +4,11 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <typeinfo>
+#include <unordered_set>
 #include <vector>
 
 #include "imgui.h"
@@ -89,6 +94,24 @@ namespace {
 			"cascade has at least for a leaf card to be cut out by its outline in it; past it the card is drawn solid, a "
 			"rectangle (cheaper, for far cascades where a card is a texel or two).", .min = 0.f, .max = 100.f });
 		return texels;
+	}
+
+	// A span of cascade `layer`'s time named for what was drawn in it (`what`: a kind of the scene's casters, or a pass's
+	// class as typeid names it, its namespaces left out), its text kept for as long as the profiler may show it.
+	const char* partMark(const size_t layer, std::string_view what) {
+		for (const std::string_view word : { "class ", "struct " }) {
+			if (what.starts_with(word)) {
+				what.remove_prefix(word.size());
+			}
+		}
+		if (const auto colon = what.rfind(':'); colon != std::string_view::npos) {
+			what.remove_prefix(colon + 1);
+		}
+		std::string label = std::string(kCascadeMarks[(std::min)(layer, std::size(kCascadeMarks) - 1)]) + " " + std::string(what);
+		static std::mutex mutex;
+		static auto* kept = new std::unordered_set<std::string>; // a node each: the text stays where it is
+		std::lock_guard lock(mutex);
+		return kept->insert(std::move(label)).first->c_str();
 	}
 
 	// The sun turned, and its matrix made at once: the cascades are fitted to it in the same frame, and left to
@@ -686,6 +709,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		// Its casters recorded in parts at once (drawCasters).
 		begin.parts = visible;
 		rhi->cmdBeginRenderPass(cmd, begin);
+		const bool marks = rhi->gpuShaderMarks.load(std::memory_order_relaxed);
 
 		const auto drawCasters = [&]() {
 			struct ShadowPush {
@@ -731,6 +755,10 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				"cascade's casters are recorded in parts at once (recordParts); fewer, and handing them out costs more than it "
 				"gains.", .min = 16.f, .max = 4000.f });
 			const uint32_t parts = partsFor(steps.size(), static_cast<size_t>((std::max)(partDraws, 1)));
+			const auto kindOf = [&](const Step& step) {
+				return step.relief ? (step.group->cutout ? "relief cut-out" : "relief")
+					: !step.group->cutout ? "opaque" : solidCutouts ? "cut-out solid" : "cut-out";
+			};
 			const float depthBiasMost = renderDataHandle.graphics.shadowSlopeBiasMost / (std::max)(shadowsComp->cascades[layer].depthRange, 1e-4f);
 			recordParts(cmd, parts, [&](const uint32_t part, const CommandListHandle list) {
 				// The mask's set bound last with the pipeline bound now (set 1); the cascade's (0) and the application's
@@ -760,6 +788,11 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 						boundMask = mask;
 					}
 					scene.draw(list, cascade.view, *group);
+					// While the profiler takes the GPU's spans by shader (gpuShaderMarks, which records these in one list),
+					// each kind of the scene's casters a span of its own.
+					if (marks && (k + 1 == to || kindOf(steps[k + 1]) != kindOf(steps[k]))) {
+						rhi->cmdGpuMark(list, partMark(layer, kindOf(steps[k])), false);
+					}
 				}
 			});
 		};
@@ -772,6 +805,10 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				mData.lightDirection, texelsPerMetre, static_cast<uint32_t>(layer), layer < firstFar && onlyTheView() };
 			for (auto* caster : casters) {
 				caster->drawShadowCasters(shadow);
+				// And each pass's own casters, by its class.
+				if (marks) {
+					rhi->cmdGpuMark(cmd, partMark(layer, typeid(*caster).name()), false);
+				}
 			}
 		}
 

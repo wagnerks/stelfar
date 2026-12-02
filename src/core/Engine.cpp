@@ -204,7 +204,9 @@ namespace SFE {
 			"GPU, the CPU or the fps limit), each zone of the CPU's work by thread, each render pass on the GPU. {\"file\": path} writes it "
 			"there as text too, beside the game unless absolute; {\"on\": false} stops recording zones, true starts it again; "
 			"{\"window\": true | false} opens or closes the window; {\"shaders\": true} times the GPU by the pipelines drawn "
-			"in each pass too, with a timestamp at each change of one (RenderHardwareInterface::gpuShaderMarks).",
+			"in each pass too, with a timestamp at each change of one (RenderHardwareInterface::gpuShaderMarks), and each "
+			"shadow cascade by what it draws (its kinds of the scene's casters, each pass's own) -- from the next frame on: "
+			"the frames the answer sums were drawn before, so ask again once enough are drawn with it.",
 			[this](const Json::Value& args) {
 				const bool given = args.isObject();
 				const int frames = given ? args.get("frames", 0).asInt() : 0;
