@@ -21,7 +21,7 @@ namespace AssetsModule::ModelCache {
 		// Bump when what a model file is read into changes: ModelLoader's reading of it, weldMesh, generateTangents,
 		// buildMeshLods, markOneSided, or what is written here. A field added to a type written here changes its size, which the
 		// file's name takes in too, so that one is caught without.
-		constexpr int kVersion = 14; // 5: Material::thick; 6: a thick cut-out's thickness texture; 7: Material::edgeFade; 8: Material::fillLight; 9: Material::relief and uvScale; 10: Material::fur; 11: Material::skin; 12: a slot's channels, and the relief's channel gone; 13: levels drop narrow loose pieces (MeshLod's strokeWidth); 14: their error as they strayed (13 took it before it was made)
+		constexpr int kVersion = 16; // 5: Material::thick; 6: a thick cut-out's thickness texture; 7: Material::edgeFade; 8: Material::fillLight; 9: Material::relief and uvScale; 10: Material::fur; 11: Material::skin; 12: a slot's channels, and the relief's channel gone; 13: levels drop narrow loose pieces (MeshLod's strokeWidth); 14: their error as they strayed (13 took it before it was made); 15: every level in the vertex cache's order; 16: a closed piece's width by its cross-sections
 
 		std::string fileOf(const std::string& path) {
 			const auto key = std::format("model v{} meshopt {} sizes {} {} {} {} {} {} {} | {}", kVersion, MESHOPTIMIZER_VERSION,

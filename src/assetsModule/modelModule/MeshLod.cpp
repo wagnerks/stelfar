@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include <meshoptimizer.h>
@@ -55,6 +56,11 @@ namespace SFE {
 		// How far below the simplifier's limit a level looks for the narrowest a loose piece may be and stay, in halves of
 		// an octave (buildMeshLods): 16, down to a 256th of it.
 		constexpr int kNarrowSteps = 16;
+		// A closed piece's width (strokeWidth) by its cross-sections at this many of its triangles, evenly along its list,
+		// each across this many ways at right angles to its thickness; the width this share of its area is within.
+		constexpr size_t kWidthSamples = 64;
+		constexpr int kWidthWays = 4;
+		constexpr float kWidthShare = 0.9f;
 
 		float dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 		void cross3(const float* a, const float* b, float* out) {
@@ -255,14 +261,9 @@ namespace SFE {
 	}
 
 	namespace {
-		// The width of the stroke a piece leaves on the screen: the second longest of its sides along its own axes (the
-		// covariance of its corners'), its length the longest. A branch's is its thickness, a card's its width, a block's
-		// as good as its size. A piece gone takes its stroke with it: the pixels it changes along its length are as many as
-		// its width, as an edge moved by that much changes along its own length -- so its width is how far the surface
-		// strays where it went, by the measure the levels are drawn by (sfe_lod.glsl). By its length, a twig of a few
-		// centimetres half a metre long went no nearer than an edge moved by half a metre would, and a tree's branches,
-		// each a tube the simplifier cannot narrow further, stayed whole to the distance its picture takes over.
-		float strokeWidth(const std::vector<std::array<float, 3>>& corners) {
+		// The second longest of a piece's sides along its own axes (the covariance of its corners'), its length the longest:
+		// a straight branch's thickness, a card's width, a block's as good as its size.
+		float secondSide(const std::vector<std::array<float, 3>>& corners) {
 			double mean[3]{};
 			for (const auto& p : corners) {
 				for (int a = 0; a < 3; ++a) {
@@ -332,6 +333,133 @@ namespace SFE {
 			return sides[1];
 		}
 
+		// The nearest a ray from `from` along `dir` meets one of the triangles of `corners` (three corners to a triangle)
+		// farther than `beyond`; infinity where it meets none (Moller and Trumbore's test).
+		float rayMeets(const std::vector<std::array<float, 3>>& corners, const float* from, const float* dir, const float beyond) {
+			float nearest = std::numeric_limits<float>::infinity();
+			for (size_t t = 0; t + 2 < corners.size(); t += 3) {
+				const float* a = corners[t].data();
+				float e1[3];
+				float e2[3];
+				float s[3];
+				for (int i = 0; i < 3; ++i) {
+					e1[i] = corners[t + 1][i] - a[i];
+					e2[i] = corners[t + 2][i] - a[i];
+					s[i] = from[i] - a[i];
+				}
+				float p[3];
+				cross3(dir, e2, p);
+				const float det = dot3(e1, p);
+				if (std::abs(det) < 1e-24f) {
+					continue;
+				}
+				const float u = dot3(s, p) / det;
+				if (u < 0.f || u > 1.f) {
+					continue;
+				}
+				float q[3];
+				cross3(s, e1, q);
+				const float v = dot3(dir, q) / det;
+				if (v < 0.f || u + v > 1.f) {
+					continue;
+				}
+				const float at = dot3(e2, q) / det;
+				if (at > beyond && at < nearest) {
+					nearest = at;
+				}
+			}
+			return nearest;
+		}
+
+		// The width of the stroke a piece leaves on the screen. A piece gone takes its stroke with it: the pixels it changes
+		// along its length are as many as its width, as an edge moved by that much changes along its own length -- so its
+		// width is how far the surface strays where it went, by the measure the levels are drawn by (sfe_lod.glsl). By its
+		// length, a twig of a few centimetres half a metre long went no nearer than an edge moved by half a metre would,
+		// and a tree's branches, each a tube the simplifier cannot narrow further, stayed whole to the distance its picture
+		// takes over.
+		// An open piece's -- a card, a leaf -- is its second side. A closed one's is what its cross-sections are across:
+		// from triangles taken along it, a ray inward to the wall across (its thickness there), and from the middle of that
+		// the shortest way across at right angles to it (its breadth there); a tube's is its girth, a plate's its breadth,
+		// never its thickness, as a plate seen flat is as wide as it is. Its width is what kWidthShare of its area is
+		// within. Its second side was the sag of a bent branch, and the spread of a twig's fan welded into one piece:
+		// over a 25-year spruce's bark, 42 of 6374 triangles in pieces narrower than 2 cm by it, 3540 by their
+		// cross-sections.
+		float strokeWidth(const std::vector<std::array<float, 3>>& corners) {
+			const float second = secondSide(corners);
+			const size_t triangles = corners.size() / 3;
+			const size_t samples = (std::min)(triangles, kWidthSamples);
+			// Each sample's width and area.
+			std::vector<std::pair<float, float>> widths;
+			widths.reserve(samples);
+			float sampled = 0.f;
+			float met = 0.f;
+			for (size_t k = 0; k < samples; ++k) {
+				const size_t t = 3 * (samples > 1 ? k * (triangles - 1) / (samples - 1) : 0);
+				float e1[3];
+				float e2[3];
+				float middle[3];
+				for (int i = 0; i < 3; ++i) {
+					e1[i] = corners[t + 1][i] - corners[t][i];
+					e2[i] = corners[t + 2][i] - corners[t][i];
+					middle[i] = (corners[t][i] + corners[t + 1][i] + corners[t + 2][i]) / 3.f;
+				}
+				float in[3];
+				cross3(e2, e1, in);
+				const float area = 0.5f * std::sqrt(dot3(in, in));
+				if (!(area > 0.f)) {
+					continue;
+				}
+				normalize3(in);
+				sampled += area;
+				// Inward is behind a surface facing out; in front of one wound the other way.
+				float across = rayMeets(corners, middle, in, 1e-3f * second);
+				if (!std::isfinite(across)) {
+					for (float& i : in) {
+						i = -i;
+					}
+					across = rayMeets(corners, middle, in, 1e-3f * second);
+					if (!std::isfinite(across)) {
+						continue;
+					}
+				}
+				met += area;
+				float centre[3];
+				for (int i = 0; i < 3; ++i) {
+					centre[i] = middle[i] + in[i] * 0.5f * across;
+				}
+				const float pick[3] = { std::abs(in[0]) < 0.9f ? 1.f : 0.f, std::abs(in[0]) < 0.9f ? 0.f : 1.f, 0.f };
+				float u[3];
+				cross3(in, pick, u);
+				normalize3(u);
+				float v[3];
+				cross3(in, u, v);
+				float breadth = std::numeric_limits<float>::infinity();
+				for (int d = 0; d < kWidthWays; ++d) {
+					const float angle = 3.14159265f * static_cast<float>(d) / static_cast<float>(kWidthWays);
+					float way[3];
+					float back[3];
+					for (int i = 0; i < 3; ++i) {
+						way[i] = std::cos(angle) * u[i] + std::sin(angle) * v[i];
+						back[i] = -way[i];
+					}
+					breadth = (std::min)(breadth, rayMeets(corners, centre, way, 0.f) + rayMeets(corners, centre, back, 0.f));
+				}
+				widths.emplace_back((std::min)((std::max)(breadth, across), second), area);
+			}
+			if (!(met >= 0.5f * sampled) || widths.empty()) {
+				return second;
+			}
+			std::sort(widths.begin(), widths.end());
+			float within = 0.f;
+			for (const auto& [width, area] : widths) {
+				within += area;
+				if (within >= kWidthShare * met) {
+					return width;
+				}
+			}
+			return widths.back().first;
+		}
+
 		// The loose pieces of a mesh's triangles `source`. A piece is the triangles joined by corners at one place, whatever
 		// they carry: a box's faces split at its sharp edges, each its own normals, are one box.
 		struct Pieces {
@@ -379,8 +507,11 @@ namespace SFE {
 				}
 			}
 			pieces.width.resize(corners.size());
-			for (size_t i = 0; i < corners.size(); ++i) {
-				pieces.width[i] = strokeWidth(corners[i]);
+			// Fewer pieces than kMinPieces drop none, and their widths are never read.
+			if (corners.size() >= kMinPieces) {
+				for (size_t i = 0; i < corners.size(); ++i) {
+					pieces.width[i] = strokeWidth(corners[i]);
+				}
 			}
 			return pieces;
 		}
@@ -697,6 +828,17 @@ namespace SFE {
 			mesh.lodIndices.push_back(std::move(simplified));
 			total += error;
 			mesh.lodErrors.push_back(total);
+		}
+
+		// Every level's triangles, the whole mesh's among them, in the order the GPU's vertex cache takes best: a vertex
+		// shaded once for the triangles round it, not again for each (meshopt_optimizeVertexCache; the same triangles, the
+		// vertices as they are). A skinned mesh keeps its own: an application may lay what grows on it by its triangles
+		// in their order (hair on a face), and a different order would lay it anew.
+		if (skin.empty()) {
+			meshopt_optimizeVertexCache(mesh.indices.data(), mesh.indices.data(), mesh.indices.size(), mesh.vertices.size());
+			for (auto& level : mesh.lodIndices) {
+				meshopt_optimizeVertexCache(level.data(), level.data(), level.size(), mesh.vertices.size());
+			}
 		}
 	}
 
