@@ -535,11 +535,17 @@ namespace SFE::Render::D3DShader {
 			// SPIR-V's out parameters, written on some paths only, often are.
 			common.force_zero_initialized_variables = true;
 			compiler.set_common_options(common);
+			// gl_NumWorkGroups has no value in HLSL: SPIRV-Cross reads it from a cbuffer of its own (put at its register
+			// below), which the entry point's instructions do not name, so it is declared by name.
+			const uint32_t workgroupCounts = stage == ShaderStage::Compute ? uint32_t(compiler.remap_num_workgroups_builtin()) : 0u;
 			// Only the resources the entry point reaches are declared: one it does not keeps the binding it has in the
 			// GLSL, a register past what the slots give and past Direct3D's limits. The stage's inputs and outputs all
 			// stay, so the stages on either side still match register by register.
 			{
 				auto enabled = compiler.get_active_interface_variables();
+				if (workgroupCounts) {
+					enabled.insert(workgroupCounts);
+				}
 				const auto all = compiler.get_shader_resources();
 				for (const auto* list : { &all.stage_inputs, &all.stage_outputs }) {
 					for (const auto& res : *list) {
@@ -593,6 +599,19 @@ namespace SFE::Render::D3DShader {
 			push.cbv = { options.pushSpace, options.pushRegister };
 			compiler.add_hlsl_resource_binding(push);
 			compiler.set_hlsl_aux_buffer_binding(spirv_cross::HLSL_AUX_BINDING_BASE_VERTEX_INSTANCE, options.vertexInfoRegister, options.vertexInfoSpace);
+			// gl_NumWorkGroups' cbuffer at the register asked for, by a set no module uses.
+			if (workgroupCounts) {
+				constexpr uint32_t kWorkgroupsSet = 0x7FFFFFF0u;
+				compiler.set_decoration(workgroupCounts, spv::DecorationDescriptorSet, kWorkgroupsSet);
+				compiler.set_decoration(workgroupCounts, spv::DecorationBinding, 0);
+				spirv_cross::HLSLResourceBinding workgroups;
+				workgroups.stage = model;
+				workgroups.desc_set = kWorkgroupsSet;
+				workgroups.binding = 0;
+				workgroups.cbv = { options.workgroupsSpace, options.workgroupsRegister };
+				compiler.add_hlsl_resource_binding(workgroups);
+				out.usesWorkgroups = true;
+			}
 			// GLSL's dFdx, dFdy and fwidth leave coarse or fine to the implementation, and OpenGL and Vulkan take fine on this
 			// machine's driver; HLSL's ddx, ddy and fwidth are coarse, one value for a whole 2x2 quad. Fine here too, so a
 			// derivative, a textureGrad and an fwidth-drawn line are the same on every backend. SPIRV-Cross writes the plain
@@ -648,6 +667,7 @@ namespace SFE::Render::D3DShader {
 			writeFile(hlslPath("hlsl"), std::vector<uint8_t>(hlsl.begin(), hlsl.end()));
 		}
 		std::filesystem::path cached;
+		std::filesystem::path refused;
 		if (!cacheDir.empty()) {
 			char file[40];
 			std::snprintf(file, sizeof(file), "%016llx_%zx.bin", static_cast<unsigned long long>(hash), hlsl.size());
@@ -655,6 +675,16 @@ namespace SFE::Render::D3DShader {
 			auto bytes = readFile(cached);
 			if (!bytes.empty()) {
 				return bytes;
+			}
+			// Refused in a run before, as it will be again: the compiler can take a minute to say so of a large
+			// shader (Direct3D 11's, of a material's rounds), all that while holding the device.
+			refused = cached;
+			refused.replace_extension(".refused");
+			if (const auto said = readFile(refused); !said.empty()) {
+				error.assign(said.begin(), said.end());
+				std::lock_guard lock(failedLock);
+				failed.emplace(hash, error);
+				return {};
 			}
 		}
 		auto bytes = dxil ? compileDxc(hlsl, profile, name, error) : compileFxc(hlsl, profile, name, error);
@@ -667,6 +697,7 @@ namespace SFE::Render::D3DShader {
 				const auto path = hlslPath("failed");
 				writeFile(path, std::vector<uint8_t>(hlsl.begin(), hlsl.end()));
 				error += "\n(the HLSL: " + path.string() + ")";
+				writeFile(refused, std::vector<uint8_t>(error.begin(), error.end()));
 			}
 			std::lock_guard lock(failedLock);
 			failed.emplace(hash, error);

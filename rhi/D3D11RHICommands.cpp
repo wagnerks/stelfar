@@ -2,6 +2,7 @@
 #include "rhi/D3D11RHIImpl.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 
 #include <d3d11shader.h>
@@ -57,22 +58,61 @@ namespace SFE::Render {
 			return true;
 		}
 
-		DXGI_FORMAT vertexFormat(const VertexFormat format) {
-			switch (format) {
-			case VertexFormat::Float: return DXGI_FORMAT_R32_FLOAT;
-			case VertexFormat::Float2: return DXGI_FORMAT_R32G32_FLOAT;
-			case VertexFormat::Float3: return DXGI_FORMAT_R32G32B32_FLOAT;
-			case VertexFormat::Float4: return DXGI_FORMAT_R32G32B32A32_FLOAT;
-			case VertexFormat::Int: return DXGI_FORMAT_R32_SINT;
-			case VertexFormat::Int2: return DXGI_FORMAT_R32G32_SINT;
-			case VertexFormat::Int3: return DXGI_FORMAT_R32G32B32_SINT;
-			case VertexFormat::Int4: return DXGI_FORMAT_R32G32B32A32_SINT;
-			case VertexFormat::UInt: return DXGI_FORMAT_R32_UINT;
-			case VertexFormat::UInt2: return DXGI_FORMAT_R32G32_UINT;
-			case VertexFormat::UInt3: return DXGI_FORMAT_R32G32B32_UINT;
-			case VertexFormat::UInt4: return DXGI_FORMAT_R32G32B32A32_UINT;
+		// Whether `name` stands in `text` as a word of its own at `at`.
+		bool wordAt(const std::string& text, const size_t at, const std::string& name) {
+			const auto part = [](const char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+			return (at == 0 || !part(text[at - 1])) && (at + name.size() >= text.size() || !part(text[at + name.size()]));
+		}
+
+		// The samplers stage `s`'s HLSL samples with, as SPIRV-Cross declares them beside its textures without
+		// registers (HlslOptions::samplersByCompiler): each texture's "_<name>_sampler", its texture found by the srv
+		// register its bind has, taken where the text names it past its declaration.
+		std::vector<d11::SharedSamplers::Sampler> sampledWith(const std::string& hlsl, const std::vector<d11::PipelineBind>& binds,
+			const uint32_t s) {
+			std::vector<d11::SharedSamplers::Sampler> out;
+			for (size_t b = 0; b < binds.size(); ++b) {
+				const auto& bind = binds[b];
+				if (!bind.stages[s].used || bind.kind != D3DShader::ResourceKind::Texture) {
+					continue;
+				}
+				// "<name> : register(tN);" or "<name>[k] : register(tN);" at a declaration's end.
+				const std::string reg = " : register(t" + std::to_string(bind.stages[s].srv) + ");";
+				const size_t at = hlsl.find(reg);
+				if (at == std::string::npos) {
+					continue;
+				}
+				size_t end = at;
+				if (end > 0 && hlsl[end - 1] == ']') {
+					end = hlsl.rfind('[', end);
+				}
+				size_t begin = end;
+				while (begin > 0 && (std::isalnum(static_cast<unsigned char>(hlsl[begin - 1])) || hlsl[begin - 1] == '_')) {
+					--begin;
+				}
+				d11::SharedSamplers::Sampler sampler;
+				sampler.bind = b;
+				sampler.name = hlsl.substr(begin, end - begin);
+				sampler.count = bind.count;
+				const std::string samplerName = "_" + sampler.name + "_sampler";
+				for (const std::string type : { "SamplerComparisonState ", "SamplerState " }) {
+					const size_t declared = hlsl.find("\n" + type + samplerName);
+					if (declared == std::string::npos || !wordAt(hlsl, declared + 1 + type.size(), samplerName)) {
+						continue;
+					}
+					const size_t lineEnd = hlsl.find('\n', declared + 1);
+					sampler.declaration = hlsl.substr(declared + 1, lineEnd - declared - 1);
+					sampler.comparison = type[7] == 'C';
+					// Named again past its declaration: sampled with (FXC gives no register to one that is not).
+					for (size_t use = hlsl.find(samplerName, lineEnd); use != std::string::npos; use = hlsl.find(samplerName, use + 1)) {
+						if (wordAt(hlsl, use, samplerName)) {
+							out.push_back(sampler);
+							break;
+						}
+					}
+					break;
+				}
 			}
-			return DXGI_FORMAT_R32G32B32A32_FLOAT;
+			return out;
 		}
 
 		D3D11_PRIMITIVE_TOPOLOGY topologyOf(const PrimitiveTopology topology) {
@@ -201,6 +241,7 @@ namespace SFE::Render {
 		p.constantCount = {};
 		p.resourceCount = {};
 		p.samplerCount = {};
+		p.shared = {};
 		// The storage buffers some stage writes: a uav in every stage that reaches them, one view for the draw.
 		std::vector<std::pair<uint32_t, uint32_t>> written;
 		for (uint32_t s = 0; s < stageCount; ++s) {
@@ -281,6 +322,7 @@ namespace SFE::Render {
 
 		std::vector<uint8_t> vertexCode;
 		p.usesVertexInfo = false;
+		p.usesWorkgroups = false;
 		p.pushSize = p.compute ? p.computeDesc.pushConstantSize : p.desc.pushConstantSize;
 		for (uint32_t s = 0; s < stageCount; ++s) {
 			const auto& module = *stages[s];
@@ -291,6 +333,7 @@ namespace SFE::Render {
 			options.halveClipZ = !p.compute && s == 0 && !clipZeroToOne;
 			options.pushRegister = d11::kPushRegister;
 			options.vertexInfoRegister = d11::kVertexInfoRegister;
+			options.workgroupsRegister = d11::kWorkgroupsRegister;
 			options.samplersByCompiler = true;
 			for (const auto& bind : p.binds) {
 				const auto& st = bind.stages[s];
@@ -314,6 +357,26 @@ namespace SFE::Render {
 			}
 			if (!p.compute && s == 0) {
 				p.usesVertexInfo = hlsl.usesVertexInfo;
+			}
+			p.usesWorkgroups = p.usesWorkgroups || hlsl.usesWorkgroups;
+			// A fragment or compute shader that samples with more than a stage's samplers: compiled at its draws, for the
+			// states bound then (shareSamplers).
+			if (p.compute || s == 1) {
+				auto sampled = sampledWith(hlsl.text, p.binds, s);
+				uint32_t registers = 0;
+				for (const auto& sampler : sampled) {
+					registers += sampler.count;
+				}
+				if (registers > d11::kSamplers) {
+					auto shared = std::make_shared<d11::SharedSamplers>();
+					shared->name = module.desc.name;
+					shared->hlsl = hlsl.text;
+					shared->samplers = std::move(sampled);
+					p.shared[s] = std::move(shared);
+					p.ps.Reset();
+					p.cs.Reset();
+					continue;
+				}
 			}
 			std::string error;
 			const auto code = D3DShader::compile(hlsl.text, kinds[s], 50, module.desc.name, cacheDir, error);
@@ -368,7 +431,7 @@ namespace SFE::Render {
 				D3D11_INPUT_ELEMENT_DESC element{};
 				element.SemanticName = "TEXCOORD";
 				element.SemanticIndex = attribute.location;
-				element.Format = vertexFormat(attribute.format);
+				element.Format = D3DCommon::vertexFormat(attribute.format);
 				element.InputSlot = attribute.binding;
 				element.AlignedByteOffset = attribute.offset;
 				element.InputSlotClass = instanced ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
@@ -922,6 +985,114 @@ namespace SFE::Render {
 		r.stateDirty = false;
 	}
 
+	// A stage that samples with more textures than registers (d11::SharedSamplers), for the sampler states bound now:
+	// the textures whose states are one share a register, a comparison sampler apart from the rest (HLSL types them
+	// apart), an array a run of its own after them. Its variant for that is compiled once and set, and the binds given
+	// the registers, for applyBinds to fill.
+	bool D3D11RHI::Impl::shareSamplers(d11::Pipeline& p, const uint32_t s) {
+		auto& shared = *p.shared[s];
+		const auto& point = r.point[p.compute ? 1 : 0];
+		const auto stateOf = [&](const d11::PipelineBind& bind) -> ID3D11SamplerState* {
+			if (const auto& sets = point.sets[bind.set]) {
+				for (const auto& binding : *sets) {
+					if (binding.binding == bind.binding && !binding.images.empty()) {
+						const auto* sampler = live(samplers, binding.images[0].sampler.id);
+						return sampler ? sampler->state.Get() : linearSampler.Get();
+					}
+				}
+			}
+			return linearSampler.Get();
+		};
+		std::vector<std::pair<ID3D11SamplerState*, bool>> states;
+		std::vector<uint32_t> registers(shared.samplers.size());
+		for (size_t i = 0; i < shared.samplers.size(); ++i) {
+			const auto& sampler = shared.samplers[i];
+			if (sampler.count > 1) {
+				continue;
+			}
+			const std::pair state{ stateOf(p.binds[sampler.bind]), sampler.comparison };
+			const auto it = std::find(states.begin(), states.end(), state);
+			registers[i] = static_cast<uint32_t>(it - states.begin());
+			if (it == states.end()) {
+				states.push_back(state);
+			}
+		}
+		uint32_t count = static_cast<uint32_t>(states.size());
+		for (size_t i = 0; i < shared.samplers.size(); ++i) {
+			if (shared.samplers[i].count > 1) {
+				registers[i] = count;
+				count += shared.samplers[i].count;
+			}
+		}
+		if (count > d11::kSamplers) {
+			RhiLog::error("D3D11RHI: %s samples with %u sampler states; Direct3D 11 has %u a stage", shared.name.c_str(), count, d11::kSamplers);
+			return false;
+		}
+		std::string key;
+		for (const uint32_t at : registers) {
+			key.push_back(static_cast<char>(at));
+		}
+		auto& variant = shared.variants[key];
+		if (!variant.ps && !variant.cs) {
+			std::string text = shared.hlsl;
+			std::vector<bool> declared(count);
+			for (size_t i = 0; i < shared.samplers.size(); ++i) {
+				const auto& sampler = shared.samplers[i];
+				const std::string type = sampler.comparison ? "SamplerComparisonState " : "SamplerState ";
+				const std::string at = " : register(s" + std::to_string(registers[i]) + ");";
+				std::string now;
+				if (sampler.count > 1) {
+					now = sampler.declaration.substr(0, sampler.declaration.rfind(';')) + at;
+				}
+				else {
+					const std::string name = "sfeSharedSampler" + std::to_string(registers[i]);
+					if (!declared[registers[i]]) {
+						declared[registers[i]] = true;
+						now = type + name + at + "\n";
+					}
+					now += "#define _" + sampler.name + "_sampler " + name;
+				}
+				if (const size_t where = text.find(sampler.declaration); where != std::string::npos) {
+					text.replace(where, sampler.declaration.size(), now);
+				}
+			}
+			std::string error;
+			const auto stage = p.compute ? ShaderStage::Compute : ShaderStage::Fragment;
+			const auto code = D3DShader::compile(text, stage, 50, shared.name + ".shared", cacheDir, error);
+			HRESULT hr = E_FAIL;
+			if (!code.empty()) {
+				hr = p.compute ? device->CreateComputeShader(code.data(), code.size(), nullptr, &variant.cs)
+					: device->CreatePixelShader(code.data(), code.size(), nullptr, &variant.ps);
+			}
+			if (FAILED(hr)) {
+				RhiLog::error("D3D11RHI: %s with its samplers shared does not compile as HLSL:\n%s", shared.name.c_str(), error.c_str());
+				shared.variants.erase(key);
+				return false;
+			}
+			variant.registers = registers;
+			variant.count = count;
+		}
+		for (auto& bind : p.binds) {
+			bind.stages[s].sampler = 0;
+			bind.stages[s].samplers = 0;
+		}
+		for (size_t i = 0; i < shared.samplers.size(); ++i) {
+			auto& st = p.binds[shared.samplers[i].bind].stages[s];
+			st.sampler = variant.registers[i];
+			st.samplers = shared.samplers[i].count;
+		}
+		p.samplerCount[s] = variant.count;
+		if (p.compute) {
+			p.cs = variant.cs;
+			ctx->CSSetShader(p.cs.Get(), nullptr, 0);
+		}
+		else {
+			p.ps = variant.ps;
+			ctx->PSSetShader(p.ps.Get(), nullptr, 0);
+		}
+		return true;
+	}
+
 	void D3D11RHI::Impl::applyBinds(const bool compute) {
 		auto& point = r.point[compute ? 1 : 0];
 		auto* p = bound(compute);
@@ -929,6 +1100,11 @@ namespace SFE::Render {
 			return;
 		}
 		point.bindsDirty = false;
+		for (uint32_t s = 0; s < 2; ++s) {
+			if (p->shared[s]) {
+				shareSamplers(*p, s);
+			}
+		}
 
 		struct Stage {
 			std::array<ID3D11Buffer*, d11::kConstantSlots> cb{};
@@ -1452,6 +1628,16 @@ namespace SFE::Render {
 		ctx->CSSetShader(p->cs.Get(), nullptr, 0);
 		applyBinds(true);
 		applyPush(true);
+		if (p->usesWorkgroups) {
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (SUCCEEDED(ctx->Map(workgroups.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+				const uint32_t counts[4] = { cmd.x, cmd.y, cmd.z, 0 };
+				std::memcpy(mapped.pData, counts, sizeof(counts));
+				ctx->Unmap(workgroups.Get(), 0);
+			}
+			ID3D11Buffer* cb = workgroups.Get();
+			ctx->CSSetConstantBuffers(d11::kWorkgroupsRegister, 1, &cb);
+		}
 		ctx->Dispatch(cmd.x, cmd.y, cmd.z);
 		if (r.computeUavs > 0) {
 			static ID3D11UnorderedAccessView* const noUavs[d11::kUavs] = {};

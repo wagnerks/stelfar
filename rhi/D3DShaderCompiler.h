@@ -67,6 +67,8 @@ namespace SFE::Render::D3DShader {
 		uint32_t pushSpace = 0;
 		uint32_t vertexInfoRegister = 0;  // below shader model 6.8: the draw's base vertex and instance (SPIRV_Cross_VertexInfo)
 		uint32_t vertexInfoSpace = 0;
+		uint32_t workgroupsRegister = 0;  // a compute shader's gl_NumWorkGroups, which HLSL lacks: the dispatch's group counts
+		uint32_t workgroupsSpace = 0;     // (SPIRV_Cross_NumWorkgroups, three uints)
 		// Locations of outputs the next stage does not read, made private: Direct3D links stages register by register,
 		// so both sides must declare the same varyings in the same order.
 		std::vector<uint32_t> unreadOutputs;
@@ -76,6 +78,7 @@ namespace SFE::Render::D3DShader {
 		std::string text;
 		std::string error;
 		bool usesVertexInfo = false; // reads SPIRV_Cross_VertexInfo
+		bool usesWorkgroups = false; // reads SPIRV_Cross_NumWorkgroups: the backend gives it each dispatch's group counts
 	};
 	Hlsl toHlsl(const std::vector<uint32_t>& spirv, ShaderStage stage, const HlslOptions& options);
 

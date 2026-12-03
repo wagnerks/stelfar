@@ -33,24 +33,6 @@ namespace SFE::Render {
 				&& (current & wanted) == wanted;
 		}
 
-		DXGI_FORMAT vertexFormat(const VertexFormat format) {
-			switch (format) {
-			case VertexFormat::Float: return DXGI_FORMAT_R32_FLOAT;
-			case VertexFormat::Float2: return DXGI_FORMAT_R32G32_FLOAT;
-			case VertexFormat::Float3: return DXGI_FORMAT_R32G32B32_FLOAT;
-			case VertexFormat::Float4: return DXGI_FORMAT_R32G32B32A32_FLOAT;
-			case VertexFormat::Int: return DXGI_FORMAT_R32_SINT;
-			case VertexFormat::Int2: return DXGI_FORMAT_R32G32_SINT;
-			case VertexFormat::Int3: return DXGI_FORMAT_R32G32B32_SINT;
-			case VertexFormat::Int4: return DXGI_FORMAT_R32G32B32A32_SINT;
-			case VertexFormat::UInt: return DXGI_FORMAT_R32_UINT;
-			case VertexFormat::UInt2: return DXGI_FORMAT_R32G32_UINT;
-			case VertexFormat::UInt3: return DXGI_FORMAT_R32G32B32_UINT;
-			case VertexFormat::UInt4: return DXGI_FORMAT_R32G32B32A32_UINT;
-			}
-			return DXGI_FORMAT_R32G32B32A32_FLOAT;
-		}
-
 		void topologyOf(const PrimitiveTopology topology, D3D12_PRIMITIVE_TOPOLOGY_TYPE& type, D3D_PRIMITIVE_TOPOLOGY& list) {
 			switch (topology) {
 			case PrimitiveTopology::Triangles: type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE; list = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST; return;
@@ -232,6 +214,7 @@ namespace SFE::Render {
 
 		std::vector<uint8_t> codes[2];
 		p.usesVertexInfo = false;
+		bool usesWorkgroups = false;
 		p.pushSize = p.compute ? p.computeDesc.pushConstantSize : p.desc.pushConstantSize;
 		for (uint32_t s = 0; s < stageCount; ++s) {
 			const auto& module = *stages[s];
@@ -244,6 +227,8 @@ namespace SFE::Render {
 			options.pushSpace = D3DCommon::kReservedSpace;
 			options.vertexInfoRegister = d12::kVertexInfoRegister;
 			options.vertexInfoSpace = D3DCommon::kReservedSpace;
+			options.workgroupsRegister = d12::kWorkgroupsRegister;
+			options.workgroupsSpace = D3DCommon::kReservedSpace;
 			for (const auto& bind : p.binds) {
 				if (bind.stages[s]) {
 					options.slots.push_back({ bind.set, bind.binding, bind.reg, bind.reg, bind.reg, bind.sampler, 0,
@@ -266,6 +251,7 @@ namespace SFE::Render {
 			if (!p.compute && s == 0) {
 				p.usesVertexInfo = hlsl.usesVertexInfo;
 			}
+			usesWorkgroups = usesWorkgroups || hlsl.usesWorkgroups;
 			std::string error;
 			codes[s] = D3DShader::compile(hlsl.text, kinds[s], 60, module.desc.name, cacheDir, error);
 			if (codes[s].empty()) {
@@ -278,7 +264,8 @@ namespace SFE::Render {
 			return false;
 		}
 
-		// The root signature: the table, the samplers' table, the push constants, the draw's base vertex and instance.
+		// The root signature: the table, the samplers' table, the push constants, the draw's base vertex and instance, a
+		// dispatch's group counts.
 		std::vector<D3D12_DESCRIPTOR_RANGE> ranges;
 		const auto range = [&](const D3D12_DESCRIPTOR_RANGE_TYPE type, const uint32_t count) {
 			if (count > 0) {
@@ -290,7 +277,7 @@ namespace SFE::Render {
 		range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, p.uavCount);
 		const D3D12_DESCRIPTOR_RANGE samplerRange{ D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, p.samplerCount, 0, 0, 0 };
 		std::vector<D3D12_ROOT_PARAMETER> params;
-		p.tableParam = p.samplerParam = p.pushParam = p.vertexInfoParam = -1;
+		p.tableParam = p.samplerParam = p.pushParam = p.vertexInfoParam = p.workgroupsParam = -1;
 		if (!ranges.empty()) {
 			p.tableParam = static_cast<int>(params.size());
 			auto& param = params.emplace_back();
@@ -318,6 +305,13 @@ namespace SFE::Render {
 			param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 			param.Constants = { d12::kVertexInfoRegister, D3DCommon::kReservedSpace, 2 };
 			param.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+		}
+		if (usesWorkgroups) {
+			p.workgroupsParam = static_cast<int>(params.size());
+			auto& param = params.emplace_back();
+			param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+			param.Constants = { d12::kWorkgroupsRegister, D3DCommon::kReservedSpace, 3 };
+			param.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		}
 		const D3D12_ROOT_SIGNATURE_DESC rootDesc{ static_cast<UINT>(params.size()), params.data(), 0, nullptr,
 			p.compute ? D3D12_ROOT_SIGNATURE_FLAG_NONE : D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT };
@@ -359,7 +353,7 @@ namespace SFE::Render {
 				D3D12_INPUT_ELEMENT_DESC element{};
 				element.SemanticName = "TEXCOORD";
 				element.SemanticIndex = attribute.location;
-				element.Format = vertexFormat(attribute.format);
+				element.Format = D3DCommon::vertexFormat(attribute.format);
 				element.InputSlot = attribute.binding;
 				element.AlignedByteOffset = attribute.offset;
 				element.InputSlotClass = instanced ? D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA : D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
@@ -1538,6 +1532,10 @@ namespace SFE::Render {
 			}
 		}
 		point.pushDirty = false;
+		if (p->workgroupsParam >= 0) {
+			const UINT counts[3] = { cmd.x, cmd.y, cmd.z };
+			list->SetComputeRoot32BitConstants(static_cast<UINT>(p->workgroupsParam), 3, counts, 0);
+		}
 		flushBarriers();
 		list->Dispatch(cmd.x, cmd.y, cmd.z);
 		if (point.writes) {

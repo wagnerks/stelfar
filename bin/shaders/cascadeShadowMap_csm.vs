@@ -36,11 +36,7 @@ layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
     mat4 lightSpaceMatrices[6];
 };
 
-SFE_PUSH_BLOCK PushConstants {
-    int cascadeLayer;
-    float leafLight; // cascadeShadowMap.fs
-    float nearOnly;  // 1: the cascade holds only what stands near it (CsmFrame::firstWhole)
-} params;
+#include "sfe_cascade_push.glsl"
 
 void main() {
     SfeInstance instance = sfeInstances[SFE_INSTANCE_ID];

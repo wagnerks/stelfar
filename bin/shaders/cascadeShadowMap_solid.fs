@@ -10,10 +10,7 @@ layout(location = 3) flat in uint vMaterial;
 layout(location = 4) flat in float vPiece;
 layout(location = 5) in vec2 vAcross;
 
-SFE_PUSH_BLOCK PushConstants {
-    int cascadeLayer;
-    float leafLight;
-} params;
+#include "sfe_cascade_push.glsl"
 
 void main() {
     if (vPiece < sfeMaterials[vMaterial].dissolve || sfeLeafHole(sfeMaterials[vMaterial].mapMask, vAcross, params.leafLight)) {

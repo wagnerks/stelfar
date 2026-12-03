@@ -10,10 +10,7 @@ layout(location = 5) in vec2 vAcross;
 
 layout(SFE_SET(1, 4)) uniform sampler2D texture_diffuse1;
 
-SFE_PUSH_BLOCK PushConstants {
-    int cascadeLayer;
-    float leafLight; // the share of the sun a tree's or a plant's leaves let through
-} params;
+#include "sfe_cascade_push.glsl"
 
 float ign(vec2 p) {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));

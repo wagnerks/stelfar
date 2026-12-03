@@ -128,8 +128,11 @@ void main() {
         const uint ago = (frame - glareSeenAt[i]) & (kGlareFrames - 1u);
         glared = glared || (ago >= 1u && ago <= 2u);
     }
-    if (params.bloomStrength > 0.0 && glared) {
-        barrier(); // the blur is done with the means
+    // The barriers in every frame's flow: `glared` is the same for the whole group (read from what frames before wrote),
+    // but no compiler can tell, and Direct3D 11's takes no barrier where the invocations might part.
+    const bool gather = params.bloomStrength > 0.0 && glared;
+    barrier(); // the blur is done with the means
+    if (gather) {
         // Row r's middles from the texel kReach before the tile's first to kReach past its last, then column c's.
         for (int i = index; i < 2 * kTile * kLine; i += threads) {
             const bool column = i >= kColumns;
@@ -138,8 +141,10 @@ void main() {
             const ivec2 t = tile + (column ? ivec2(line, along) : ivec2(along, line));
             sTexels[i] = max(textureLod(inputTexture, vec2(4 * t + 2) * texel, 0.0).rgb - kGlare, vec3(0.0));
         }
-        memoryBarrierShared();
-        barrier();
+    }
+    memoryBarrierShared();
+    barrier();
+    if (gather) {
         vec3 star = vec3(0.0);
         const int row = local.y * kLine + local.x + kReach;
         const int column = kColumns + local.x * kLine + local.y + kReach;

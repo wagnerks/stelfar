@@ -31,6 +31,7 @@ namespace SFE::Render::D3D11Detail {
 	// Registers past the sets' own: the push constants and the draw's base vertex and instance.
 	inline constexpr uint32_t kPushRegister = 12;
 	inline constexpr uint32_t kVertexInfoRegister = 13;
+	inline constexpr uint32_t kWorkgroupsRegister = 13; // a compute shader's: its dispatch's group counts
 	inline constexpr uint32_t kSetConstantBuffers = 12; // b0..b11 a stage
 	inline constexpr uint32_t kConstantSlots = 14;
 	inline constexpr uint32_t kSamplers = 16;
@@ -151,6 +152,29 @@ namespace SFE::Render::D3D11Detail {
 		uint32_t uav = 0;
 	};
 
+	// A stage that samples with more textures than a stage has sampler registers (kSamplers), which Direct3D 11 can't
+	// take as it is: compiled at a draw for the sampler states bound then, the textures that share a state sharing its
+	// register (Impl::shareSamplers), and kept for each way they fall.
+	struct SharedSamplers {
+		std::string name;
+		std::string hlsl; // as SPIRV-Cross wrote it, its samplers without registers
+		struct Sampler {
+			size_t bind = 0;         // its texture's, in Pipeline::binds
+			std::string name;        // its texture's in the HLSL
+			std::string declaration; // its line there
+			bool comparison = false;
+			uint32_t count = 1;      // an array's elements: a run of registers of its own
+		};
+		std::vector<Sampler> samplers; // those the stage samples with
+		struct Variant {
+			ComPtr<ID3D11PixelShader> ps;
+			ComPtr<ID3D11ComputeShader> cs;
+			std::vector<uint32_t> registers; // each sampler's first
+			uint32_t count = 0;
+		};
+		std::unordered_map<std::string, Variant> variants; // by the registers the samplers took
+	};
+
 	struct Pipeline {
 		bool compute = false;
 		GraphicsPipelineDesc desc{};
@@ -172,6 +196,8 @@ namespace SFE::Render::D3D11Detail {
 		uint32_t uavCount = 0;                   // past the base
 		uint32_t pushSize = 0;
 		bool usesVertexInfo = false;
+		bool usesWorkgroups = false; // a compute shader reading gl_NumWorkGroups (b13)
+		std::array<std::shared_ptr<SharedSamplers>, 2> shared{}; // a stage's where it samples with more than kSamplers
 		const char* label = nullptr;
 		uint32_t generation = 0;
 		bool live = false;
@@ -303,6 +329,7 @@ namespace SFE::Render {
 
 		d11::ComPtr<ID3D11Buffer> pushConstants; // dynamic, b12
 		d11::ComPtr<ID3D11Buffer> vertexInfo;    // dynamic, b13: a direct draw's base vertex and instance
+		d11::ComPtr<ID3D11Buffer> workgroups;    // dynamic, a compute shader's b13: its dispatch's group counts
 		d11::ComPtr<ID3D11Buffer> indirectInfo;  // default: an indirect draw's, a window of 16 constants a record
 		uint32_t indirectInfoRecords = 0;
 		// Indirect draws of several records: their records copied by a compute shader, the ones past the count left
@@ -431,6 +458,7 @@ namespace SFE::Render {
 		d11::Pipeline* bound(bool compute);
 		void applyGraphicsState();
 		void applyBinds(bool compute);
+		bool shareSamplers(d11::Pipeline& p, uint32_t s);
 		void applyPush(bool compute);
 		void applyVertexInfo(int32_t baseVertex, uint32_t baseInstance);
 		void applyVertexBuffers();

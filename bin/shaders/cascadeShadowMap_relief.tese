@@ -21,11 +21,7 @@ layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
 
 layout(SFE_SET(1, 6)) uniform sampler2D reliefHeights;
 
-SFE_PUSH_BLOCK PushConstants {
-    int cascadeLayer;
-    float leafLight; // cascadeShadowMap.fs
-    float nearOnly;  // cascadeShadowMap_csm.vs
-} params;
+#include "sfe_cascade_push.glsl"
 
 layout(location = 0) in vec3 tcWorld[];
 layout(location = 1) in vec2 tcTexCoords[];

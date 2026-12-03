@@ -43,9 +43,11 @@ namespace SFE::Render::D3D12Detail {
 	inline constexpr size_t kUploadBytes = size_t{ 64 } << 20;
 	inline constexpr size_t kDedicatedUpload = size_t{ 16 } << 20; // past this an upload has a buffer of its own
 	inline constexpr size_t kConstantScratch = size_t{ 4 } << 20;
-	// In D3DCommon::kReservedSpace: the push constants' cbuffer and the draw's base vertex and instance.
+	// In D3DCommon::kReservedSpace: the push constants' cbuffer, the draw's base vertex and instance, and a compute
+	// shader's dispatch's group counts (gl_NumWorkGroups).
 	inline constexpr uint32_t kPushRegister = 0;
 	inline constexpr uint32_t kVertexInfoRegister = 1;
+	inline constexpr uint32_t kWorkgroupsRegister = 2;
 
 	inline size_t roundUp(const size_t value, const size_t to) {
 		return (value + to - 1) / to * to;
@@ -225,6 +227,7 @@ namespace SFE::Render::D3D12Detail {
 		int samplerParam = -1;
 		int pushParam = -1;
 		int vertexInfoParam = -1;
+		int workgroupsParam = -1; // root constants: a compute shader's dispatch's group counts, when it reads them
 		uint32_t pushSize = 0;
 		bool usesVertexInfo = false;
 		const char* label = nullptr;

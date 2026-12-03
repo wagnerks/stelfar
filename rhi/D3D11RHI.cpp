@@ -225,6 +225,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 		};
 		constantBuffer(d11::kPushBytes, true, pushConstants);
 		constantBuffer(16, true, vertexInfo);
+		constantBuffer(16, true, workgroups);
 		constantBuffer(16, true, blitParams);
 		constantBuffer(32, true, indirectPrepParams);
 		constantBuffer(1u << 20, false, constantScratch);

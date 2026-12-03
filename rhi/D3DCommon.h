@@ -424,6 +424,28 @@ namespace SFE::Render::D3DCommon {
 		}
 	}
 
+	// A vertex attribute's format, the same in 11 and 12 (every VertexFormat, as Vulkan's and OpenGL's take them).
+	inline DXGI_FORMAT vertexFormat(const VertexFormat format) {
+		switch (format) {
+		case VertexFormat::Float: return DXGI_FORMAT_R32_FLOAT;
+		case VertexFormat::Float2: return DXGI_FORMAT_R32G32_FLOAT;
+		case VertexFormat::Float3: return DXGI_FORMAT_R32G32B32_FLOAT;
+		case VertexFormat::Float4: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+		case VertexFormat::Int: return DXGI_FORMAT_R32_SINT;
+		case VertexFormat::Int2: return DXGI_FORMAT_R32G32_SINT;
+		case VertexFormat::Int3: return DXGI_FORMAT_R32G32B32_SINT;
+		case VertexFormat::Int4: return DXGI_FORMAT_R32G32B32A32_SINT;
+		case VertexFormat::UInt: return DXGI_FORMAT_R32_UINT;
+		case VertexFormat::UInt2: return DXGI_FORMAT_R32G32_UINT;
+		case VertexFormat::UInt3: return DXGI_FORMAT_R32G32B32_UINT;
+		case VertexFormat::UInt4: return DXGI_FORMAT_R32G32B32A32_UINT;
+		case VertexFormat::Short4Norm: return DXGI_FORMAT_R16G16B16A16_SNORM;
+		case VertexFormat::UShort4Norm: return DXGI_FORMAT_R16G16B16A16_UNORM;
+		case VertexFormat::Short4: return DXGI_FORMAT_R16G16B16A16_SINT;
+		}
+		return DXGI_FORMAT_R32G32B32A32_FLOAT;
+	}
+
 	// Direct3D's numbers for these, the same in 11 and 12.
 	inline int blendFactor(const BlendFactor factor) {
 		switch (factor) {

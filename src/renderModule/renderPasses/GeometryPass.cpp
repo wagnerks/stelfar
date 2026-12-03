@@ -51,6 +51,27 @@ namespace {
 	void roundState(SFE::Render::GraphicsPipelineDesc& desc, const std::string& fragmentShader) {
 		SFE::Render::Rounds::state(desc, fragmentShader, SFE::Render::Rounds::declaredBy(fragmentShader.substr(0, fragmentShader.find('?'))));
 	}
+
+	// The pipelines a material of `rounds` is drawn with (Rounds::shaders), each made by `make`. Where the device can't
+	// make one of its rounds' (Direct3D 11's compiler takes no discard after a write to a buffer where gradients follow,
+	// as a round leaves a pixel, sfe_rounds.glsl), its shader as it is, in one round: the rounds share its work out
+	// and add nothing to the picture.
+	template <typename Make>
+	std::vector<SFE::Render::PipelineHandle> roundPipelines(const std::string& fragment, const uint32_t rounds, Make&& make) {
+		std::vector<SFE::Render::PipelineHandle> pipelines;
+		for (const auto& shader : SFE::Render::Rounds::shaders(fragment, rounds)) {
+			pipelines.push_back(make(shader));
+		}
+		if (pipelines.size() > 1 && std::ranges::any_of(pipelines, [](const SFE::Render::PipelineHandle pipeline) { return !pipeline; })) {
+			static std::string told;
+			if (told != fragment) {
+				told = fragment;
+				SFE::LogsModule::Logger::LOG_WARNING("GBuffer: %s drawn in one round, the device can't make its rounds", fragment.c_str());
+			}
+			pipelines.assign(1, make(fragment));
+		}
+		return pipelines;
+	}
 }
 
 void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
@@ -645,9 +666,10 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		// which is put out of sight under it. Its vertex shaders hand on no words (g_buffer_ground.vs, .tese).
 		const uint32_t rounds = entry.resolved->rounds;
 		if (drawPatch && patch.square.z > 0.f) {
-			for (const auto& shader : Rounds::shaders(GpuScene::fragmentVariant(group.fragmentShader, !wordless, false), Rounds::declaredBy(group.fragmentShader).rounds)) {
-				patchPipelines.push_back(groundPatchPipeline(fillMode, shader));
-			}
+			// In as many rounds as the group, which falls back to one where the device can't make them (roundPipelines).
+			patchPipelines = roundPipelines(GpuScene::fragmentVariant(group.fragmentShader, !wordless, false),
+				rounds > 1 ? Rounds::declaredBy(group.fragmentShader).rounds : 1u,
+				[&](const std::string& shader) { return groundPatchPipeline(fillMode, shader); });
 		}
 		// Its fur's shells over it (below); the pre-pass's turn only lays depth.
 		const auto fur = group.furShells > 0 && turn != Turn::Prepass && furDrawn ? furPipeline(fillMode, group.skinned) : PipelineHandle{};
@@ -962,9 +984,9 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 		return resolved;
 	}
 	const auto fragment = GpuScene::fragmentVariant(group.fragmentShader, group.worded || !wordless, group.nearFade);
-	for (const auto& shader : Rounds::shaders(fragment, Rounds::declaredBy(group.fragmentShader).rounds)) {
-		resolved.pipelines.push_back(getGBufferPipeline(vertex, shader, fillMode, cullBack, group.tessellated));
-	}
+	resolved.pipelines = roundPipelines(fragment, Rounds::declaredBy(group.fragmentShader).rounds, [&](const std::string& shader) {
+		return getGBufferPipeline(vertex, shader, fillMode, cullBack, group.tessellated);
+	});
 	resolved.rounds = static_cast<uint32_t>(resolved.pipelines.size());
 	return resolved;
 }
