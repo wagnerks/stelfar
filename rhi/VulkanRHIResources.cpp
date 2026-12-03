@@ -189,6 +189,16 @@ namespace SFE::Render {
 		}
 		if (m_currentFrame < m_inFlightFences.size() && m_inFlightFences[m_currentFrame] != VK_NULL_HANDLE) {
 			noticedWaitForFences(m_device, 1, &m_inFlightFences[m_currentFrame], VK_TRUE, UINT64_MAX);
+			// The swapchain's images the slot's last frame drew into are done with by the GPU now. Left marked with the
+			// slot's fence, which goes on to the next frame put in the slot, an image acquired later waited for that
+			// frame too: the device's thread held till the GPU had drawn the frame before, the next recorded only then
+			// and the GPU idle meanwhile -- a third of the frames, 1.2 ms each, with three images and two frames in
+			// flight (2026-12-03).
+			for (auto& imageFence : m_imagesInFlight) {
+				if (imageFence == m_inFlightFences[m_currentFrame]) {
+					imageFence = VK_NULL_HANDLE;
+				}
+			}
 		}
 		recycleSceneList(m_inflightSceneCmd[m_currentFrame]);
 		m_inflightSceneCmd[m_currentFrame] = {};

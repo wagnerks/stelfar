@@ -1421,6 +1421,12 @@ namespace SFE::Render {
 
 	void VulkanRHI::drawFrame() {
 		noticedWaitForFences(m_device, 1, &m_inFlightFences[m_currentFrame], VK_TRUE, UINT64_MAX);
+		// The images the slot's last frame drew into are done with (waitForInFlightFrame).
+		for (auto& imageFence : m_imagesInFlight) {
+			if (imageFence == m_inFlightFences[m_currentFrame]) {
+				imageFence = VK_NULL_HANDLE;
+			}
+		}
 		if ((m_framebufferResized || swapchainOutOfDate()) && !recreateSwapchain()) {
 			endUnpresented();
 			return;
