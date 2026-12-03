@@ -278,47 +278,53 @@ namespace SFE::Render {
 			return;
 		}
 		auto* rhi = Engine::instance() ? Engine::instance()->rhi() : nullptr;
-		int width = 0;
-		int height = 0;
-		// Read where the device is (DeviceThread).
-		bool read = false;
-		if (rhi) {
-			DeviceThread::run([&] { read = rhi->readbackTexture(rhi->presentSourceTexture(), mPixels, width, height); }, "Video frame");
-		}
-		if (!read || width <= 0 || height <= 0) {
+		// Read where the device is (DeviceThread), queued after the frame before and not waited for: the main thread goes on
+		// with the next frame's systems as it does unrecorded, so the video shows the frames as they come out then.
+		DeviceThread::post([this, rhi, times] {
 			{
 				std::lock_guard lock(mMutex);
-				mLast = "stopped: the drawn frame could not be read back";
+				if (!mRecording) {
+					return;
+				}
 			}
-			LogsModule::Logger::LOG_ERROR("VideoRecorder: the drawn frame could not be read back");
-			finish();
-			return;
-		}
-		Shot shot;
-		shot.times = times;
-		{
-			std::lock_guard lock(mMutex);
-			if (mWidth == 0) {
-				VideoFrames::sizeOf(width, height, mOptions.scale, mWidth, mHeight);
+			int width = 0;
+			int height = 0;
+			const bool read = rhi && rhi->readbackTexture(rhi->presentSourceTexture(), mPixels, width, height);
+			if (!read || width <= 0 || height <= 0) {
+				{
+					std::lock_guard lock(mMutex);
+					mLast = "stopped: the drawn frame could not be read back";
+				}
+				LogsModule::Logger::LOG_ERROR("VideoRecorder: the drawn frame could not be read back");
+				finish();
+				return;
 			}
-		}
-		VideoFrames::shrink(mPixels, width, height, mWidth, mHeight, shot.bgrx);
-		const auto most = static_cast<uint64_t>(std::llround(mOptions.seconds * mOptions.fps));
-		bool done = false;
-		{
-			std::lock_guard lock(mMutex);
-			const uint64_t room = most > mTaken ? most - mTaken : 0;
-			shot.times = static_cast<uint32_t>((std::min)(static_cast<uint64_t>(shot.times), room));
-			if (shot.times > 0) {
-				mTaken += shot.times;
-				mQueue.push_back(std::move(shot));
+			Shot shot;
+			shot.times = times;
+			{
+				std::lock_guard lock(mMutex);
+				if (mWidth == 0) {
+					VideoFrames::sizeOf(width, height, mOptions.scale, mWidth, mHeight);
+				}
 			}
-			done = mTaken >= most;
-		}
-		mWake.notify_all();
-		if (done) {
-			finish();
-		}
+			VideoFrames::shrink(mPixels, width, height, mWidth, mHeight, shot.bgrx);
+			const auto most = static_cast<uint64_t>(std::llround(mOptions.seconds * mOptions.fps));
+			bool done = false;
+			{
+				std::lock_guard lock(mMutex);
+				const uint64_t room = most > mTaken ? most - mTaken : 0;
+				shot.times = static_cast<uint32_t>((std::min)(static_cast<uint64_t>(shot.times), room));
+				if (shot.times > 0) {
+					mTaken += shot.times;
+					mQueue.push_back(std::move(shot));
+				}
+				done = mTaken >= most;
+			}
+			mWake.notify_all();
+			if (done) {
+				finish();
+			}
+		}, "Video frame");
 	}
 
 	void VideoRecorder::encode() {

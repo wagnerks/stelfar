@@ -1,6 +1,7 @@
 #include "Tasks.h"
 
 #include <algorithm>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -56,6 +57,7 @@ namespace SFE::Tasks {
 			uint32_t index = 0;
 			Priority priority = Priority::Normal;
 			bool counted = false; // a worker's task (waitIdle waits for it), not one for a thread of the engine's
+			int8_t from = -1;     // a thread's task: the engine's thread (Thread) that queued it of its own, -1 a task's
 			Edge edges[4];        // for its first four `after`
 			std::unique_ptr<Edge[]> moreEdges;
 		};
@@ -337,6 +339,9 @@ namespace SFE::Tasks {
 			// Counted up as each task is put (and by wake()), so its thread may sleep on it (serve) while it has none.
 			std::atomic<uint32_t> posted{ 0 };
 			std::atomic<bool> asleep{ false };
+			// Taken out while its thread was inside a task of its own and kept for after it, in the order taken
+			// (Scheduler::pump): the taking thread's.
+			std::deque<Node*> held;
 
 			// Its thread told of what was put since it last looked: woken if it sleeps for it.
 			void tell() {
@@ -379,6 +384,7 @@ namespace SFE::Tasks {
 		thread_local bool tInTask = false;
 		thread_local Priority tPriority = Priority::High;  // the running task's
 		thread_local int tNested = 0;
+		thread_local int tOwnDepth = 0;                    // how many of its own queue's tasks this thread is inside
 		thread_local uint32_t tRandom = 0;                 // where a thread that is no worker starts taking from others
 
 		uint32_t nextRandom(uint32_t& state) {
@@ -439,6 +445,9 @@ namespace SFE::Tasks {
 				}
 				Node* node = Detail::pool().take();
 				prepare(node, std::move(work), Priority::High, label, false);
+				// An engine thread running a worker's task while it waits (runNested) queues as the worker would: the
+				// task may be one the thread it queues for waits on.
+				node->from = static_cast<int8_t>(tNested == 0 ? tThread : -1);
 				node->refs.store(2, std::memory_order_relaxed);
 				node->blockers.store(0, std::memory_order_relaxed);
 				auto& queue = Detail::threadQueue(thread);
@@ -447,11 +456,33 @@ namespace SFE::Tasks {
 				return Detail::Access::handle(node);
 			}
 
+			// A thread's queue run. What another of the engine's threads queued for it runs whole, after what this thread
+			// is in: one taken while it is inside a task of its own queue (a wait there pumps) is held till that is over,
+			// then run first, in the order taken. Else the main thread's "begin the next frame" (Engine::update), queued
+			// while the device's thread recorded a frame (RenderSystem's overlap), ran inside that frame when its draws
+			// recorded in parts were waited for, the GPU's frame slot waited for and begun again halfway through the
+			// frame's commands: now and then a frame came out with the ground unshaded, black. What a worker's task queued
+			// runs there at once, on whichever thread that task ran (a waiting engine thread helps with them): it may be
+			// one this thread waits for (a texture's upload asked of the device by a load the device's thread waits on).
 			size_t pump(Thread thread) {
 				auto& queue = Detail::threadQueue(thread);
 				size_t ran = 0;
-				while (Node* node = queue.pop()) {
+				for (;;) {
+					Node* node = nullptr;
+					if (tOwnDepth == 0 && !queue.held.empty()) {
+						node = queue.held.front();
+						queue.held.pop_front();
+					}
+					else if (!(node = queue.pop())) {
+						break;
+					}
+					else if (tOwnDepth > 0 && node->from >= 0 && node->from != static_cast<int8_t>(thread)) {
+						queue.held.push_back(node);
+						continue;
+					}
+					++tOwnDepth;
 					execute(node);
+					--tOwnDepth;
 					++ran;
 				}
 				return ran;
@@ -537,6 +568,7 @@ namespace SFE::Tasks {
 				node->label = label ? label : "Task";
 				node->priority = priority;
 				node->counted = counted;
+				node->from = -1;
 				node->done.store(0, std::memory_order_relaxed);
 				node->sleepers.store(0, std::memory_order_relaxed);
 				node->followers.store(nullptr, std::memory_order_relaxed);

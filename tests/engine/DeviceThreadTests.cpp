@@ -70,6 +70,36 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(mainRanOn, main);
 	}
 
+	// Work the main thread posts while the device's thread is in other work (a frame, waiting for its parts recorded on the
+	// workers) runs after that work, not inside its wait: the main thread's "begin the next frame", run inside the frame
+	// being recorded, began the GPU's frame slot again halfway through its commands.
+	TEST(DeviceThread, WorkPostedMeanwhileRunsAfterTheWorkItIsIn) {
+		std::atomic<bool> started{ false };
+		std::atomic<bool> posted{ false };
+		std::atomic<int> next{ 0 };
+		int nextInside = -1;
+		const auto frame = Render::DeviceThread::post([&] {
+			started.store(true);
+			Tasks::run([&] {
+				while (!posted.load()) {
+					std::this_thread::yield();
+				}
+				// Long enough for the device's wait to have taken the posted work up, had it run it there.
+				std::this_thread::sleep_for(std::chrono::milliseconds(30));
+			}, Tasks::Priority::High).wait();
+			nextInside = next.load();
+		}, "Frame");
+		while (!started.load()) {
+			std::this_thread::yield();
+		}
+		Render::DeviceThread::post([&] { next.fetch_add(1); }, "Next frame's begin");
+		posted.store(true);
+		frame.wait();
+		Render::DeviceThread::run([] {});
+		EXPECT_EQ(nextInside, 0);
+		EXPECT_EQ(next.load(), 1);
+	}
+
 	// From many workers at once: each piece of work run once, on the device's thread.
 	TEST(DeviceThread, ManyAskingAtOnceEachRunOnce) {
 		std::atomic<int> ran{ 0 };
