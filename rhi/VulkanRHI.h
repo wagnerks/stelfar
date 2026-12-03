@@ -382,9 +382,10 @@ namespace SFE::Render
 		void collectPassCounts();
 		void destroyPassCounts();
 		void queueBufferUpload(uint32_t bufferId, size_t offset, size_t size, const void* data);
-		bool queueTextureUpload(uint32_t textureId, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t mip, uint32_t layer,
+		void queueTextureUpload(uint32_t textureId, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t mip, uint32_t layer,
 			const void* data, size_t size);
-		void recordTextureUploads(VkCommandBuffer cmd);
+		// `ops` recorded into `cmd` and cleared.
+		void recordTextureUploads(VkCommandBuffer cmd, std::vector<PendingTextureUpload>& ops);
 		void flushBufferUploads(VkCommandBuffer cmd);
 
 		void createInstance();
@@ -602,6 +603,8 @@ namespace SFE::Render
 		VkCommandBuffer m_lateUploadCmds[kMaxFramesInFlight]{};
 		VkCommandBuffer recordLateUploads();
 		std::vector<PendingTextureUpload> m_textureUploadOps;
+		// Textures written after the frame's list began: copied in the same command buffer as the late buffers'.
+		std::vector<PendingTextureUpload> m_lateTextureUploadOps;
 
 		std::vector<VkSemaphore> m_imageAvailableSemaphores;
 		std::vector<VkSemaphore> m_renderFinishedSemaphores;

@@ -225,8 +225,11 @@ void main() {
 
 	bool VulkanRHI::readbackTexture(TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer) {
 		// Texture writes still waiting in the frame's upload ring (queueTextureUpload) copied first: what was written is read.
-		if (!m_textureUploadOps.empty()) {
-			executeImmediate([&](VkCommandBuffer cmd) { recordTextureUploads(cmd); });
+		if (!m_textureUploadOps.empty() || !m_lateTextureUploadOps.empty()) {
+			executeImmediate([&](VkCommandBuffer cmd) {
+				recordTextureUploads(cmd, m_textureUploadOps);
+				recordTextureUploads(cmd, m_lateTextureUploadOps);
+			});
 		}
 		auto* source = getLive(m_textures, handle.id);
 		if (!source) {

@@ -180,6 +180,7 @@ namespace SFE::Render {
 		}
 		m_uploadOps.clear();
 		m_textureUploadOps.clear();
+		m_lateTextureUploadOps.clear();
 		m_uploadRingUsed = 0;
 	}
 
@@ -246,6 +247,7 @@ namespace SFE::Render {
 		m_uploadOps.clear();
 		m_lateUploadOps.clear();
 		m_textureUploadOps.clear();
+		m_lateTextureUploadOps.clear();
 		m_uploadsFlushed = false;
 		m_frameWaited = true;
 	}
@@ -283,7 +285,7 @@ namespace SFE::Render {
 	}
 
 	VkCommandBuffer VulkanRHI::recordLateUploads() {
-		if (m_lateUploadOps.empty()) {
+		if (m_lateUploadOps.empty() && m_lateTextureUploadOps.empty()) {
 			return VK_NULL_HANDLE;
 		}
 		VkCommandBuffer& cmd = m_lateUploadCmds[m_currentFrame];
@@ -307,6 +309,7 @@ namespace SFE::Render {
 		if (m_uploadRingAlloc[m_currentFrame] != VK_NULL_HANDLE && m_uploadRingUsed > 0) {
 			vmaFlushAllocation(m_allocator, m_uploadRingAlloc[m_currentFrame], 0, m_uploadRingUsed);
 		}
+		recordTextureUploads(cmd, m_lateTextureUploadOps);
 		for (const auto& op : m_lateUploadOps) {
 			const auto* dst = getLive(m_buffers, op.dstId);
 			if (!dst || !dst->buffer || op.size == 0) {
@@ -328,18 +331,18 @@ namespace SFE::Render {
 		return cmd;
 	}
 
-	// A texture written on the device thread before the frame's first command list goes the way a device-local buffer
-	// does: into this frame's upload ring, copied at the start of that list. The other way, a submit waited for on the
-	// spot, waits for all the GPU was given before it: the frames in flight, and the loading threads' texture copies.
-	// Textures take the ring up to half, so the frame's buffers still find room; past that, a staging buffer of its own,
-	// freed once the frame has ended (a 1024 x 1024 map rewritten every frame waited out the GPU's frame before). False
-	// after the list began: its layouts are kept in the order they are recorded, and this copy would go before them.
-	bool VulkanRHI::queueTextureUpload(const uint32_t textureId, const uint32_t x, const uint32_t y, const uint32_t w,
+	// A texture written on the device thread goes the way a device-local buffer does: into this frame's upload ring, copied
+	// at the start of the frame's list when written before it began, or after, in the command buffer of the slot's own
+	// submitted just before the list (recordLateUploads). The other way, a submit waited for on the spot, waits for all
+	// the GPU was given before it: the frames in flight, and the loading threads' texture copies (a 1024 x 1024 map
+	// rewritten every frame waited out the GPU's frame before; the sky's colours baked again every tenth of a second while
+	// the sun moves, 5 ms a time, and each level of the sky's light, 0.5-1 ms). Textures take the ring up to half, so the
+	// frame's buffers still find room; past that, a staging buffer of its own, freed once the frame has ended. A write after
+	// the list began lands on the GPU before all of the list, where the copy waited for went too, its layouts taken as
+	// they are at the frame's submit: right for a texture the list only samples, as all the CPU writes are.
+	void VulkanRHI::queueTextureUpload(const uint32_t textureId, const uint32_t x, const uint32_t y, const uint32_t w,
 		const uint32_t h, const uint32_t mip, const uint32_t layer, const void* data, const size_t size) {
 		waitForInFlightFrame();
-		if (m_uploadsFlushed) {
-			return false;
-		}
 		// Where a copy may start: on a whole texel of any format (RGBA32F's 16 bytes).
 		const VkDeviceSize offset = (m_uploadRingUsed + 15u) & ~VkDeviceSize{ 15 };
 		PendingTextureUpload op{ textureId, offset, x, y, w, h, mip, layer };
@@ -353,28 +356,27 @@ namespace SFE::Render {
 			op.source = createStagingBuffer(size, stagingMemory, data);
 			m_retiredBuffers.push_back({ op.source, stagingMemory, kMaxFramesInFlight });
 		}
-		m_textureUploadOps.push_back(op);
-		return true;
+		(m_uploadsFlushed ? m_lateTextureUploadOps : m_textureUploadOps).push_back(op);
 	}
 
 	// The texture writes waiting in the ring recorded into `cmd`, ahead of whatever comes after them: at the start of
-	// the frame, or before an immediate write or a readback, so all land in the order they were asked for.
-	void VulkanRHI::recordTextureUploads(const VkCommandBuffer cmd) {
-		if (m_textureUploadOps.empty()) {
+	// the frame, just before it (the late ones), or before a readback, so all land in the order they were asked for.
+	void VulkanRHI::recordTextureUploads(const VkCommandBuffer cmd, std::vector<PendingTextureUpload>& ops) {
+		if (ops.empty()) {
 			return;
 		}
 		vmaFlushAllocation(m_allocator, m_uploadRingAlloc[m_currentFrame], 0, m_uploadRingUsed);
 		// Every texture written turned to be copied into in one barrier, the copies, and every one turned back in another:
 		// a barrier stops the GPU until all before it is done, and the ground's marks alone are a hundred tiles a frame.
 		std::vector<VkTextureResource*> written;
-		for (const auto& op : m_textureUploadOps) {
+		for (const auto& op : ops) {
 			auto* texture = getLive(m_textures, op.dstId);
 			if (texture && texture->image && std::find(written.begin(), written.end(), texture) == written.end()) {
 				written.push_back(texture);
 			}
 		}
 		transitionTextures(cmd, written, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-		for (const auto& op : m_textureUploadOps) {
+		for (const auto& op : ops) {
 			auto* texture = getLive(m_textures, op.dstId);
 			if (!texture || !texture->image) {
 				continue;
@@ -391,7 +393,7 @@ namespace SFE::Render {
 				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 		}
 		transitionTextures(cmd, written, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-		m_textureUploadOps.clear();
+		ops.clear();
 	}
 
 	void VulkanRHI::flushBufferUploads(const VkCommandBuffer cmd) {
@@ -416,7 +418,7 @@ namespace SFE::Render {
 			copyRegion.size = op.size;
 			vkCmdCopyBuffer(cmd, op.source ? op.source : m_uploadRing[m_currentFrame], dst->buffer, 1, &copyRegion);
 		}
-		recordTextureUploads(cmd);
+		recordTextureUploads(cmd, m_textureUploadOps);
 		VkMemoryBarrier barrier{};
 		barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
 		barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1365,82 +1367,34 @@ namespace SFE::Render {
 	void VulkanRHI::updateTexture(const TextureHandle tex, const uint32_t x, const uint32_t y,
 		const uint32_t w, const uint32_t h, const TextureFormat, const void* data, const uint32_t mip, const uint32_t layer)
 	{
-		auto* texture = getLive(m_textures, tex.id);
+		const auto* texture = getLive(m_textures, tex.id);
 		if (!texture || !data || w == 0 || h == 0) {
 			return;
 		}
-		const size_t imageSize = imageBytes(texture->desc.format, w, h);
-		if (queueTextureUpload(tex.id, x, y, w, h, mip, layer, data, imageSize)) {
-			return;
-		}
-		VmaAllocation stagingMemory = VK_NULL_HANDLE;
-		const VkBuffer staging = createStagingBuffer(imageSize, stagingMemory, data);
-		executeImmediate([&](VkCommandBuffer cmd) {
-			recordTextureUploads(cmd);
-			ensureTextureLayout(cmd, *texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-			VkBufferImageCopy region{};
-			region.bufferOffset = 0;
-			region.imageSubresource.aspectMask = aspectMaskForFormat(texture->format);
-			region.imageSubresource.mipLevel = mip;
-			region.imageSubresource.baseArrayLayer = layer;
-			region.imageSubresource.layerCount = 1;
-			region.imageOffset = { static_cast<int32_t>(x), static_cast<int32_t>(y), 0 };
-			region.imageExtent = { w, h, 1 };
-			vkCmdCopyBufferToImage(cmd, staging, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-			ensureTextureLayout(cmd, *texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-		});
-		destroyStagingBuffer(staging, stagingMemory);
+		queueTextureUpload(tex.id, x, y, w, h, mip, layer, data, imageBytes(texture->desc.format, w, h));
 	}
 
+	// A cube's face is its layer: written as any texture's region is (queueTextureUpload).
 	void VulkanRHI::updateCubeFace(const TextureHandle tex, const uint32_t face, const uint32_t mip, const void* data) {
-		auto* texture = getLive(m_textures, tex.id);
+		const auto* texture = getLive(m_textures, tex.id);
 		if (!texture || !data || texture->desc.dimension != TextureDimension::Cube || face > 5) {
 			return;
 		}
-		uint32_t w = texture->desc.width >> mip;
-		uint32_t h = texture->desc.height >> mip;
-		if (w < 1) w = 1;
-		if (h < 1) h = 1;
-
-		const size_t imageSize = static_cast<size_t>(w) * h * bytesPerPixel(texture->desc.format);
-		VmaAllocation stagingMemory = VK_NULL_HANDLE;
-		const VkBuffer staging = createStagingBuffer(imageSize, stagingMemory, data);
-		executeImmediate([&](VkCommandBuffer cmd) {
-			ensureTextureLayout(cmd, *texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-			copyBufferToImage(cmd, staging, texture->image, w, h, face, mip);
-			ensureTextureLayout(cmd, *texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-		});
-		destroyStagingBuffer(staging, stagingMemory);
+		const uint32_t w = (std::max)(texture->desc.width >> mip, 1u);
+		const uint32_t h = (std::max)(texture->desc.height >> mip, 1u);
+		queueTextureUpload(tex.id, 0, 0, w, h, mip, face, data, static_cast<size_t>(w) * h * bytesPerPixel(texture->desc.format));
 	}
 
 	void VulkanRHI::updateCubeMip(const TextureHandle tex, const uint32_t mip, const void* packed6Faces, const size_t faceBytes) {
-		auto* texture = getLive(m_textures, tex.id);
+		const auto* texture = getLive(m_textures, tex.id);
 		if (!texture || !packed6Faces || faceBytes == 0 || texture->desc.dimension != TextureDimension::Cube) {
 			return;
 		}
-		uint32_t w = texture->desc.width >> mip;
-		uint32_t h = texture->desc.height >> mip;
-		if (w < 1) w = 1;
-		if (h < 1) h = 1;
-
-		const size_t total = faceBytes * 6;
-		VmaAllocation stagingMemory = VK_NULL_HANDLE;
-		const VkBuffer staging = createStagingBuffer(total, stagingMemory, packed6Faces);
-		executeImmediate([&](VkCommandBuffer cmd) {
-			ensureTextureLayout(cmd, *texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-			for (uint32_t face = 0; face < 6; ++face) {
-				VkBufferImageCopy region{};
-				region.bufferOffset = static_cast<VkDeviceSize>(face) * faceBytes;
-				region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-				region.imageSubresource.mipLevel = mip;
-				region.imageSubresource.baseArrayLayer = face;
-				region.imageSubresource.layerCount = 1;
-				region.imageExtent = { w, h, 1 };
-				vkCmdCopyBufferToImage(cmd, staging, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-			}
-			ensureTextureLayout(cmd, *texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-		});
-		destroyStagingBuffer(staging, stagingMemory);
+		const uint32_t w = (std::max)(texture->desc.width >> mip, 1u);
+		const uint32_t h = (std::max)(texture->desc.height >> mip, 1u);
+		for (uint32_t face = 0; face < 6; ++face) {
+			queueTextureUpload(tex.id, 0, 0, w, h, mip, face, static_cast<const uint8_t*>(packed6Faces) + face * faceBytes, faceBytes);
+		}
 	}
 
 	uint64_t VulkanRHI::getNativeTextureId(const TextureHandle tex) const {

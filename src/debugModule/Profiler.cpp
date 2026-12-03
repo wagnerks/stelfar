@@ -881,6 +881,53 @@ namespace SFE::Debug::Profiler {
 			}
 			passes.append(entry);
 		}
+		// The hitches: frames half as long again as the middle one, and what ran long in the longest of them -- each zone by
+		// how much more of its own time it took in that frame than in a frame on average. A mean and a worst alone tell
+		// neither how often the frame stalls nor why.
+		if (n > 0) {
+			std::vector<std::pair<double, int>> lengths; // ms, frames back
+			for (int back = 0; back < n; ++back) {
+				const auto& frame = s.frames[slotOf(s, back)];
+				lengths.emplace_back(toMs(frame.end - frame.begin), back);
+			}
+			std::sort(lengths.begin(), lengths.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+			const double median = lengths[lengths.size() / 2].first;
+			auto& hitches = out["hitches"];
+			hitches["medianMs"] = median;
+			hitches["p99Ms"] = lengths[lengths.size() / 100].first;
+			hitches["over"] = 1.5;
+			int count = 0;
+			for (const auto& [ms, back] : lengths) {
+				count += ms > 1.5 * median ? 1 : 0;
+			}
+			hitches["count"] = count;
+			auto& longest = hitches["longest"] = Json::Value(Json::arrayValue);
+			for (int i = 0; i < count && i < 8; ++i) {
+				const auto [ms, back] = lengths[i];
+				const int slot = slotOf(s, back);
+				Json::Value frame;
+				frame["ms"] = ms;
+				frame["gpuMs"] = s.frames[slot].gpuMs;
+				frame["framesAgo"] = back;
+				std::vector<std::pair<double, const Row*>> over;
+				for (const auto& row : cpu) {
+					const double extra = row.stat->own[slot] - row.own;
+					if (extra > 0.1 && !waiting(row.stat->name)) {
+						over.emplace_back(extra, &row);
+					}
+				}
+				std::sort(over.begin(), over.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+				for (size_t z = 0; z < over.size() && z < 6; ++z) {
+					Json::Value zone;
+					zone["zone"] = over[z].second->stat->name;
+					zone["thread"] = over[z].second->stat->group;
+					zone["ms"] = over[z].second->stat->own[slot];
+					zone["meanMs"] = over[z].second->own;
+					frame["zones"].append(zone);
+				}
+				longest.append(frame);
+			}
+		}
 		auto& threads = out["threads"] = Json::Value(Json::arrayValue);
 		for (const auto& group : busy(cpu)) {
 			Json::Value entry;

@@ -220,7 +220,8 @@ namespace SFE {
 		bridge->addCommand("profile",
 			"Where the frame's time goes (Debug::Profiler; F2 shows it in the game), over the last {\"frames\"} frames, all that "
 			"are kept (600) if left out, as JSON: the frame, the main thread's waits, the GPU, what holds the frame back (the "
-			"GPU, the CPU or the fps limit), each zone of the CPU's work by thread, each render pass on the GPU. {\"file\": path} writes it "
+			"GPU, the CPU or the fps limit), each zone of the CPU's work by thread, each render pass on the GPU, the hitches (frames "
+			"half as long again as the middle one, and the zones that ran long in the longest). {\"file\": path} writes it "
 			"there as text too, beside the game unless absolute; {\"on\": false} stops recording zones, true starts it again; "
 			"{\"window\": true | false} opens or closes the window; {\"shaders\": true} times the GPU by the pipelines drawn "
 			"in each pass too, with a timestamp at each change of one (RenderHardwareInterface::gpuShaderMarks), and each "
