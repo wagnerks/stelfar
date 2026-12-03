@@ -5,6 +5,7 @@
 #include <chrono>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -59,6 +60,9 @@ namespace SFE {
 	using Render::GraphicsBackend;
 
 	namespace {
+		// The display last put on the screen (Engine::update), to tell a new one by.
+		std::optional<Render::DisplaySettings> gShownDisplay;
+
 		// The frame limit of the one engine a process has (Engine::instance): set by start(), waited out at the end of
 		// every update (core/Pacing.h).
 		FramePacer gPacer;
@@ -614,7 +618,15 @@ namespace SFE {
 		Debug::Profiler::frame();
 
 		// The display the player set (Window::setDisplay), put on the screen between frames. A picture of another size has
-		// every pass make its targets again, and the camera takes its new shape.
+		// every pass make its targets again, and the camera takes its new shape. The device's thread may still record the
+		// frame before with the window's sizes as they were: a new display waits for it.
+		if (mWindow) {
+			if (const auto* display = mWindow->display(); display && (!gShownDisplay || display->mode != gShownDisplay->mode
+				|| display->width != gShownDisplay->width || display->height != gShownDisplay->height || display->scale != gShownDisplay->scale)) {
+				Render::DeviceThread::run([] {}, "Display");
+				gShownDisplay = *display;
+			}
+		}
 		if (mWindow && mWindow->applyDisplay()) {
 			// The window's new sizes, for the device's thread.
 			takeSurface();
@@ -629,11 +641,12 @@ namespace SFE {
 			}
 		}
 
-		// The GPU first: the frame's time is taken once the frame it replaces has left the GPU, so each frame is one of
-		// the GPU's, and what is read from the input is as fresh as it can be for the picture it goes into.
+		// The frame begun on the device's thread once the one before is recorded there, waiting for its slot on the GPU:
+		// what the systems send to the device meanwhile goes up with it. Not waited for: this thread goes on with the
+		// systems while the device's records the frame before, and waits for that in RenderSystem::update, so it never
+		// gets more than a frame ahead of the device's thread, nor that ahead of the GPU's frames in flight.
 		if (mRHI) {
-			SFE_PROFILE_ZONE(Debug::Profiler::kWaitGpu);
-			Render::DeviceThread::run([this] { mRHI->beginFrame(); }, "Begin frame");
+			Render::DeviceThread::post([this] { mRHI->beginFrame(); }, "Begin frame");
 		}
 		// Then everything that arrived since the last frame, all of it before any system reads it: nothing polled in a
 		// frame is left for the next. The window's input first, then the commands, a script's press among them.

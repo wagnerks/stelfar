@@ -329,7 +329,7 @@ namespace SFE::EngineTests {
 		auto* audio = ECSHandler::systemManager().getSystem<SystemsModule::AudioSystem>();
 		ASSERT_TRUE(render);
 		ASSERT_TRUE(audio);
-		auto& gfx = render->getRenderData().graphics;
+		auto& gfx = render->graphicsSettings();
 		// The files read below take every number to the code's value or the file's: each is put back as it was, whatever
 		// root the run has.
 		const auto wasGfx = gfx;

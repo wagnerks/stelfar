@@ -120,6 +120,7 @@ namespace SFE::EngineTests {
 			store.set(id, wordsOf(5, id));
 		}
 		EXPECT_EQ(store.pendingRuns(), (Runs{ { 1, 3 }, { 7, 1 } }));
+		store.stage();
 		store.upload();
 		EXPECT_TRUE(store.pendingRuns().empty());
 		for (const uint32_t id : { 1u, 2u, 3u, 7u }) {
@@ -139,6 +140,7 @@ namespace SFE::EngineTests {
 		const auto first = store.buffer();
 		store.set(10, wordsOf(5, 3));
 		store.set(5000, wordsOf(5, 9));
+		store.stage();
 		store.upload();
 		EXPECT_EQ(store.capacity(), 8192u);
 		EXPECT_TRUE(store.buffer());
@@ -146,6 +148,24 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(store.get(10), wordsOf(5, 3));
 		EXPECT_EQ(store.get(5000), wordsOf(5, 9));
 		EXPECT_TRUE(store.pendingRuns().empty()) << "the new buffer was made from the whole store";
+		store.destroy();
+	}
+
+	// The frame sends the words as staged: written after the stage (a system going on with the next frame while this one
+	// is recorded), they wait for the next one, an upload between sending none of them.
+	TEST(EntityUserWords, WordsAfterTheStageWaitForTheNextFrame) {
+		EntityUser store;
+		store.create(*Engine::instance()->rhi());
+		store.set(1, wordsOf(5, 1));
+		store.stage();
+		EXPECT_TRUE(store.pendingRuns().empty()) << "taken for the frame";
+		store.set(1, wordsOf(5, 2));
+		EXPECT_EQ(store.pendingRuns(), (Runs{ { 1, 1 } }));
+		store.upload();
+		EXPECT_EQ(store.pendingRuns(), (Runs{ { 1, 1 } })) << "for the next frame";
+		store.stage();
+		EXPECT_TRUE(store.pendingRuns().empty());
+		EXPECT_EQ(store.get(1), wordsOf(5, 2));
 		store.destroy();
 	}
 
@@ -157,6 +177,7 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(store.pendingRuns(), (Runs{ { 1, 1 }, { 3, 1 } }));
 		EXPECT_EQ(store.capacity(), 0u);
 		EXPECT_FALSE(store.buffer());
+		store.stage();
 		store.upload();
 		EXPECT_EQ(store.pendingRuns().size(), 2u) << "nothing to send them to yet";
 

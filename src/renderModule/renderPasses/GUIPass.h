@@ -30,9 +30,24 @@ namespace SFE::Render::RenderPasses {
 	public:
 		~GUIPass() override;
 		void init(SystemsModule::RenderData& renderDataHandle) override;
+		// The quads and the texts as the registry has them now, on the main thread, where the application writes it.
+		void gather(SystemsModule::RenderData& renderDataHandle) override;
+		// What gather took.
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 
 		static inline ecss::Registry<> registry;
+
+		// What gather took for the frame: each quad's six corners in clip space and its colour; each text where it starts.
+		struct Text {
+			std::string text;
+			Math::Vec2 at;
+			float scale = 1.f;
+			Math::Vec4 color{ 1.f };
+			Font* font = nullptr;
+		};
+		std::vector<Math::Vec2> mVertices;
+		std::vector<Math::Vec4> mColors;
+		std::vector<Text> mTexts;
 
 
 		PipelineHandle pipeline;

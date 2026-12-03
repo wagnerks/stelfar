@@ -4,6 +4,7 @@
 
 #include "backends/imgui_impl_glfw.h"
 #include "core/Clocks.h"
+#include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "core/Params.h"
 #include "debugModule/imguiDecorator.h"
@@ -103,7 +104,7 @@ namespace SFE::Render::RenderPasses {
 		ImGui::SetCurrentContext(restore ? restore : mContext);
 	}
 
-	void ImGuiPass::gather(SystemsModule::RenderData& renderDataHandle) {
+	void ImGuiPass::gather(SystemsModule::RenderData&) {
 		if (!Engine::instance()->presentToScreen()) {
 			return;
 		}
@@ -120,8 +121,10 @@ namespace SFE::Render::RenderPasses {
 		if (DebugPanels::shown()) {
 			ImGui::SetNextWindowSize(ImVec2(380.f, 560.f), ImGuiCond_FirstUseEver);
 			ImGui::SetNextWindowSizeConstraints(ImVec2(280.f, 200.f), ImVec2(FLT_MAX, FLT_MAX));
-			if (ImGui::Begin("Graphics")) {
-				SystemsModule::drawGraphicsSettings(renderDataHandle.graphics);
+			// The settings as set, not the frame's copy of them: what is changed here reaches the next frame whole.
+			auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+			if (ImGui::Begin("Graphics") && renderSystem) {
+				SystemsModule::drawGraphicsSettings(renderSystem->graphicsSettings());
 			}
 			ImGui::End();
 			// Every number the engine and the application are tuned by (Params), one listing for both.

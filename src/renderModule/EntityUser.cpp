@@ -110,27 +110,46 @@ namespace SFE::Render {
 		mWords.resize(mCapacity, Words{});
 		mBuffer = makeBuffer(rhi, mWords);
 		mDirty.clear();
+		mStaged = {};
 	}
 
-	void EntityUser::upload() {
+	void EntityUser::stage() {
 		std::lock_guard lock(mMutex);
 		if (!mRhi || mDirty.empty()) {
 			return;
 		}
-		if (mWords.size() > mCapacity) {
-			// An id past the buffer: the whole store into one that holds it. The RHI keeps the old one until the frames
-			// that may bind it have finished; RenderSystem writes binding 37 again as the id changes.
+		if (mStaged.whole || mWords.size() > mCapacity) {
+			// An id past the buffer: the whole store into one that holds it, grown to its size now.
 			mCapacity = capacityFor(mWords.size());
 			mWords.resize(mCapacity, Words{});
-			mRhi->destroyBuffer(mBuffer);
-			mBuffer = makeBuffer(*mRhi, mWords);
+			mStaged = { {}, mWords, true };
 			mDirty.clear();
 			return;
 		}
-		for (const auto& [first, count] : runsOf(std::move(mDirty))) {
-			mRhi->updateBuffer(mBuffer, static_cast<size_t>(first) * sizeof(Words), static_cast<size_t>(count) * sizeof(Words), mWords.data() + first);
+		for (const auto& [first, count] : runsOf(std::exchange(mDirty, {}))) {
+			mStaged.runs.emplace_back(first, count);
+			mStaged.words.insert(mStaged.words.end(), mWords.begin() + first, mWords.begin() + first + count);
 		}
-		mDirty.clear();
+	}
+
+	void EntityUser::upload() {
+		std::lock_guard lock(mMutex);
+		if (!mRhi) {
+			return;
+		}
+		auto staged = std::exchange(mStaged, {});
+		if (staged.whole) {
+			// The RHI keeps the old one until the frames that may bind it have finished; RenderSystem writes binding 37
+			// again as the id changes.
+			mRhi->destroyBuffer(mBuffer);
+			mBuffer = makeBuffer(*mRhi, staged.words);
+			return;
+		}
+		size_t at = 0;
+		for (const auto& [first, count] : staged.runs) {
+			mRhi->updateBuffer(mBuffer, static_cast<size_t>(first) * sizeof(Words), static_cast<size_t>(count) * sizeof(Words), staged.words.data() + at);
+			at += count;
+		}
 	}
 
 	void EntityUser::destroy() {
@@ -144,6 +163,7 @@ namespace SFE::Render {
 		mWords.clear();
 		mDirty.clear();
 		mKindChanged.clear();
+		mStaged = {};
 	}
 
 	BufferHandle EntityUser::buffer() const {

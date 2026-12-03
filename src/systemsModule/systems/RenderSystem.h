@@ -276,6 +276,12 @@ namespace SFE::SystemsModule {
 			gpuMsHistory[historyCursor] = gpu;
 			historyCursor = (historyCursor + 1) % kHistory;
 		}
+
+		// instance() is the device's thread's, written as it records a frame. The main thread's copy of it, taken as
+		// RenderSystem waits a frame off the device's thread (waitDeviceFrame): what the profiler and the debug windows
+		// read while the device's thread writes the next frame's.
+		static const RenderDebugInfo& shown();
+		static void takeShown();
 	};
 
 	class RenderSystem : public ecss::System {
@@ -293,6 +299,13 @@ namespace SFE::SystemsModule {
 
 		Render::GpuMaterialTable& materials() { return mMaterials; }
 		Render::GpuScene& scene() { return mScene; }
+		// The graphics settings as they are set (Params, the Graphics panel, the menu): each frame draws with the copy of
+		// them taken as it begins (RenderData::graphics), so what is changed while the device's thread records a frame
+		// reaches the next one whole.
+		GraphicsSettings& graphicsSettings() { return mGraphics; }
+		// The frame the device's thread was given last, if it is still recording it: waited for, the calling thread running
+		// what is queued for it meanwhile (Tasks::Handle::wait). Main thread.
+		void waitDeviceFrame();
 		// Its place in the bone buffer let go, to be found again at the size its skeleton is now (a model read again).
 		void forgetBones(ecss::EntityId entity) { releaseBones(entity); }
 		Render::BufferHandle transformsBuffer() const { return transforms; }
@@ -427,8 +440,9 @@ namespace SFE::SystemsModule {
 		bool mShadowsDebugDataDraw = false;
 	private:
 
-		// The frame's part on the device's thread (Render::DeviceThread), the main one waiting: the uploads, the passes
-		// settled, the frame recorded and shown: the scene as gatherScene took it, the passes as each gathered.
+		// The frame's part on the device's thread (Render::DeviceThread), the main one going on with the next frame's
+		// systems meanwhile: the uploads, the frame recorded and shown -- the scene as gatherScene took it, the passes as
+		// each gathered, the channels as they were staged.
 		void renderOnDevice(bool resized, const RenderMatrices& gpuMatrices);
 		void renderFrame();
 		bool shouldRunPass(size_t passIndex) const;
@@ -478,6 +492,10 @@ namespace SFE::SystemsModule {
 		std::atomic<bool> mWorldMutating{ false };
 
 		RenderData mRenderData;
+		GraphicsSettings mGraphics; // as set; mRenderData.graphics is the frame's copy of them
+		// The frame the device's thread was given last (renderOnDevice), while it may still be recording it: the next
+		// frame's update waits for it before it reads or writes anything the frame reads.
+		Tasks::Handle mDeviceFrame;
 		int mRenderedFrames = 0; // drives the one-shot per-pass dump
 		// It keeps no target alive: they go with the passes holding them, whichever goes first.
 		std::unique_ptr<Render::Resources> mResources;

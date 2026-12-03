@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -69,12 +70,18 @@ namespace SFE::Render {
 		void unpublish(uint32_t binding); // back to its fallback
 		// The block's bytes [offset, offset + bytes) in its CPU copy, uploaded whole once a frame by write(): each
 		// producer writes its own part, and a part nobody writes again keeps its last bytes. Out of range or no block
-		// declared: logged, ignored.
+		// declared: logged, ignored. Any thread: a system or a pass's gather on the main thread, a pass's prepare on the
+		// device's (Render::DeviceThread) -- what the device's thread writes reaches the frame it records too.
 		void writeBlock(size_t offset, const void* data, size_t bytes);
 		void readBlock(size_t offset, void* out, size_t bytes) const;
+		// RenderSystem, main thread, once the frame's passes have gathered: the block as it is now taken for the frame,
+		// which write() sends. What the main thread writes after it goes to the next frame: the systems go on with that one
+		// while the device's thread records this one.
+		void stage();
 
 		// RenderSystem, after every pass's prepare and before the frame's commands: this slot's block buffer given the
-		// CPU copy, and this slot's set given what each binding holds now, a binding rewritten only when that changed.
+		// block as staged (with what the device's thread wrote since), and this slot's set given what each binding holds
+		// now, a binding rewritten only when that changed.
 		void write();
 
 		// For tests: the texture's or buffer's id slot `slot`'s set was last written with at `binding` (0xFFFFFFFF none);
@@ -125,7 +132,9 @@ namespace SFE::Render {
 
 		std::vector<Binding> mDeclared;
 		std::array<Published, kBindings> mPublished{};
-		std::vector<uint8_t> mBlock; // the uniform block's CPU copy
+		mutable std::mutex mBlockMutex;   // the two copies below, written from either thread
+		std::vector<uint8_t> mBlock;      // the uniform block's CPU copy, as its producers write it
+		std::vector<uint8_t> mFrameBlock; // as stage() took it for the frame, with the device's thread's writes since
 		uint32_t mBlockBinding = kNone;
 
 		RenderHardwareInterface* mRhi = nullptr;

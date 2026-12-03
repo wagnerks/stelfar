@@ -33,22 +33,25 @@ namespace SFE::Render {
 		std::vector<ecss::EntityId> takeKindChanges();
 
 		// RenderSystem: create in its constructor (a device-local buffer, CpuAccess::None, of max(4096, a power of two past
-		// the largest id written) entities x 32 bytes, holding the words written so far); upload after the passes'
-		// prepare, before the frame's commands (the ids written since as runs of consecutive ids, updateBuffer each,
-		// queued in the frame as the transforms are; the whole store into a new buffer when an id is past the buffer, the
-		// old one destroyed -- the RHI keeps it while frames still bind it); destroy in its destructor (the buffer, and every
-		// entity's words). set/clear/get work before create() and after destroy(), on the CPU store alone.
+		// the largest id written) entities x 32 bytes, holding the words written so far); stage on the main thread once the
+		// frame's passes have gathered (the ids written since as runs of consecutive ids, their words copied for the frame;
+		// the whole store, grown, when an id is past the buffer), so what systems write after it, going on with the next
+		// frame, waits for that one; upload on the device's thread after the passes' prepare, before the frame's commands
+		// (what was staged: updateBuffer a run, queued in the frame as the transforms are; or the whole store into a new
+		// buffer, the old one destroyed -- the RHI keeps it while frames still bind it); destroy in its destructor (the
+		// buffer, and every entity's words). set/clear/get work before create() and after destroy(), on the CPU store alone.
 		// createBuffer copies desc.size bytes of its initial data (VulkanRHIResources.cpp:557-573), so create() and the
 		// grow first resize the store (zeros) to the new capacity and then make the buffer from it. upload() runs only
 		// from RenderSystem's channel step, before beginCommandList: a device-local write after the frame's uploads were
 		// flushed is submitted and waited on the spot and logged (VulkanRHIResources.cpp:156-163).
 		void create(RenderHardwareInterface& rhi);
+		void stage();
 		void upload();
 		void destroy();
 		BufferHandle buffer() const;  // binding 37's, after create()
 		size_t capacity() const;      // entities the buffer holds
 
-		// For tests: the runs {first id, count} the next upload() sends; and the runs of a list of ids.
+		// For tests: the runs {first id, count} the next stage() takes; and the runs of a list of ids.
 		std::vector<std::pair<uint32_t, uint32_t>> pendingRuns() const;
 		static std::vector<std::pair<uint32_t, uint32_t>> runsOf(std::vector<uint32_t> ids); // sorted, unique, merged
 	private:
@@ -59,5 +62,12 @@ namespace SFE::Render {
 		RenderHardwareInterface* mRhi = nullptr;
 		BufferHandle mBuffer{};
 		size_t mCapacity = 0;
+		// What stage() took for upload(): runs of ids and their words, one after another; or the whole store.
+		struct Staged {
+			std::vector<std::pair<uint32_t, uint32_t>> runs;
+			std::vector<Words> words;
+			bool whole = false;
+		};
+		Staged mStaged;
 	};
 }

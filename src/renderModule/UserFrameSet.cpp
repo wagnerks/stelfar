@@ -6,6 +6,7 @@
 #include <optional>
 
 #include "logsModule/logger.h"
+#include "renderModule/DeviceThread.h"
 
 namespace SFE::Render {
 	namespace {
@@ -225,6 +226,7 @@ namespace SFE::Render {
 		if (binding.kind == Kind::UniformBlock) {
 			mBlockBinding = binding.binding;
 			mBlock.assign(binding.bytes, 0);
+			mFrameBlock.assign(binding.bytes, 0);
 		}
 		return true;
 	}
@@ -433,7 +435,17 @@ namespace SFE::Render {
 			sayOnce(mBlockBinding, 2, "a write past the block's end; ignored");
 			return;
 		}
+		std::lock_guard lock(mBlockMutex);
 		std::memcpy(mBlock.data() + offset, data, bytes);
+		// A pass's prepare: into the frame being recorded as well, which was staged before it.
+		if (DeviceThread::here() && mFrameBlock.size() == mBlock.size()) {
+			std::memcpy(mFrameBlock.data() + offset, data, bytes);
+		}
+	}
+
+	void UserFrameSet::stage() {
+		std::lock_guard lock(mBlockMutex);
+		mFrameBlock = mBlock;
 	}
 
 	void UserFrameSet::readBlock(const size_t offset, void* out, const size_t bytes) const {
@@ -445,6 +457,7 @@ namespace SFE::Render {
 			std::memset(out, 0, bytes);
 			return;
 		}
+		std::lock_guard lock(mBlockMutex);
 		std::memcpy(out, mBlock.data() + offset, bytes);
 	}
 
@@ -498,7 +511,10 @@ namespace SFE::Render {
 		}
 		const uint32_t current = slot();
 		if (mBlockBinding != kNone && mBlockBuffers[current]) {
-			mRhi->updateBuffer(mBlockBuffers[current], 0, mBlock.size(), mBlock.data());
+			std::lock_guard lock(mBlockMutex);
+			if (mFrameBlock.size() == mBlock.size()) {
+				mRhi->updateBuffer(mBlockBuffers[current], 0, mFrameBlock.size(), mFrameBlock.data());
+			}
 		}
 		writeSlot(current, false);
 	}

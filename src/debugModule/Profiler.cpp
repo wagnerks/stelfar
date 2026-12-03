@@ -720,7 +720,7 @@ namespace SFE::Debug::Profiler {
 		if (counting) {
 			// The GPU's side as the render system read it back, on Vulkan two frames late, on OpenGL several: each pass,
 			// and each pipeline drawn in it where it was marked by pipeline.
-			const auto* info = SystemsModule::RenderDebugInfo::instance();
+			const auto* info = &SystemsModule::RenderDebugInfo::shown();
 			for (const auto& time : info->gpuTimes) {
 				auto& stat = time.shader ? statFor(s, time.shader, time.pass, true) : statFor(s, time.pass, kGpuGroup, true);
 				stat.frameTotal += time.ms;

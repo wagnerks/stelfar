@@ -301,7 +301,8 @@ namespace SFE::SystemsModule {
 		mResources(std::make_unique<Render::Resources>()) {
 		mRenderData.resources = mResources.get();
 		// Before anything reads them: some passes read theirs as they are made, below.
-		registerGraphics(mRenderData.graphics);
+		registerGraphics(mGraphics);
+		mRenderData.graphics = mGraphics;
 		auto* rhi = Engine::instance()->rhi();
 		mGpuFrames = (std::max)(1u, rhi->framesInFlight());
 		mCameraUbo.resize(mGpuFrames);
@@ -402,6 +403,11 @@ namespace SFE::SystemsModule {
 
 	void RenderSystem::update(float_t dt) {
 		FUNCTION_BENCHMARK;
+
+		// The frame before off the device's thread first: everything below writes what it reads, and the graphics
+		// settings it drew with are this frame's from here.
+		waitDeviceFrame();
+		mRenderData.graphics = mGraphics;
 
 		// Systems that ran earlier this frame may have queued asynchronous work (AABB, octree) that the
 		// culling below reads; a still picture lets it finish so what is drawn does not depend on scheduling.
@@ -540,10 +546,33 @@ namespace SFE::SystemsModule {
 			stageBones(ids);
 		}
 
-		// The rest on the device's thread (Render::DeviceThread), this one waiting.
-		Render::DeviceThread::run([this, resized, &gpuMatrices] {
+		// The channels as the main thread leaves them, which systems write as they go: the entities' words and the
+		// application's frame data, taken for the device's thread to send.
+		Render::EntityUser::instance().stage();
+		Render::UserFrameSet::instance().stage();
+
+		// The rest on the device's thread (Render::DeviceThread), while this one goes on to the next frame's systems: what
+		// the frame reads was taken above, and the next update waits for it before it takes anything again. With the
+		// overlap off, waited for here.
+		static bool& kOverlap = Params::value("Render", "overlap", true, { .help = "The next frame's systems run on the main "
+			"thread while the device's thread records this one (RenderSystem::update); off, the main thread waits for each "
+			"frame to be recorded before it goes on." });
+		mDeviceFrame = Render::DeviceThread::post([this, resized, gpuMatrices] {
 			renderOnDevice(resized, gpuMatrices);
 		}, "Render frame");
+		if (!kOverlap) {
+			waitDeviceFrame();
+		}
+	}
+
+	void RenderSystem::waitDeviceFrame() {
+		if (!mDeviceFrame.valid()) {
+			return;
+		}
+		SFE_PROFILE_ZONE(Debug::Profiler::kWaitGpu);
+		mDeviceFrame.wait();
+		mDeviceFrame.reset();
+		RenderDebugInfo::takeShown();
 	}
 
 	void RenderSystem::renderOnDevice(const bool resized, const RenderMatrices& gpuMatrices) {
@@ -1506,6 +1535,21 @@ namespace SFE::SystemsModule {
 		gpuTimes.resize(first);
 	}
 
+	namespace {
+		RenderDebugInfo& shownInfo() {
+			static RenderDebugInfo shown;
+			return shown;
+		}
+	}
+
+	const RenderDebugInfo& RenderDebugInfo::shown() {
+		return shownInfo();
+	}
+
+	void RenderDebugInfo::takeShown() {
+		shownInfo() = *instance();
+	}
+
 	float RenderDebugInfo::gpuMsOf(const char* pass) const {
 		for (const auto& time : gpuTimes) {
 			if (!time.shader && time.pass == pass) {
@@ -1516,6 +1560,7 @@ namespace SFE::SystemsModule {
 	}
 
 	RenderSystem::~RenderSystem() {
+		waitDeviceFrame();
 		// What the channels made, while the RHI is still there; the device is idle (Engine::~Engine waits first). The
 		// passes go after, with the members: one that published into them unpublishes, which only records.
 		Render::Decals::instance().destroy(*Engine::instance()->rhi());
@@ -1524,7 +1569,7 @@ namespace SFE::SystemsModule {
 		Render::Limbs::instance().destroy();
 		Render::destroyTerrainPatch();
 		// The settings go with this system; the registry keeps their values until another binds them.
-		Params::unbind(&mRenderData.graphics, &mRenderData.graphics + 1);
+		Params::unbind(&mGraphics, &mGraphics + 1);
 		// A pass is told of no scene once it is going (SceneEvents.h); the passes themselves go with the members, and with
 		// them all they hold (Render::Held), the RHI still there.
 		for (const auto& pass : mRenderPasses) {

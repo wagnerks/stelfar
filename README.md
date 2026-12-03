@@ -323,15 +323,23 @@ is described in its header.
   object the device holds made, filled and let go of there (OpenGL's context is current on it alone). Before the start
   (the load) and after the engine stops, the main thread is it. What the application does with the device outside a pass
   goes through `DeviceThread::run` (done there, waited for) or `post` (queued); a pass's `init`, `prepare`, `render` and
-  `resize` run there already. The world is the main thread's: a pass takes what it needs of it (components, systems)
-  in its `gather`, on the main thread before the frame goes over, into its own members, and its `prepare` and `render`
-  read only those (the debug UI is built there too); what it makes on the device of what it gathered, it makes from
-  `gather` through `DeviceThread::run`, the device's thread idle then. What the frame reads of the engine is copied as
-  it goes over -- `Engine::publishFrame` (the window's surface, the frame's time, the animation clock, `Clocks`),
-  `Render::Atmosphere::takeFrame` (the scene's sky, wind and water) -- and the device's thread reads the copies. While
-  it records the frame the world is closed to it (`core/WorldGuard.h`): an `ECSHandler` access from it, but for
-  `getSystem<RenderSystem>`, is logged to `sfe_fatal.log` with its stack, once a place. A scene listener that makes or
-  fills what the device holds subscribes with `PropertiesModule::ToldOn::Device`.
+  `resize` run there already. The frames overlap by one: `RenderSystem::update` waits for the frame it gave the
+  device's thread last (`waitDeviceFrame`, the profiler's "Wait GPU"), takes all the next one reads and gives it over
+  by `post`, and the main thread goes on with the next frame's systems while the device's thread records it (Params
+  `Render` / `overlap` off: each frame waited for at once, to measure the two against each other). The world is the
+  main thread's: a pass takes what it needs of it (components, systems) in its `gather`, on the main thread while the
+  device's thread is idle, into its own members, and its `prepare` and `render` read only those (the debug UI is built
+  there too); what it makes on the device of what it gathered, it makes from `gather` through `DeviceThread::run`.
+  What the frame reads of the engine is copied as it goes over -- `Engine::publishFrame` (the window's surface, the
+  frame's time, the animation clock, `Clocks`), `Render::Atmosphere::takeFrame` (the scene's sky, wind and water), the
+  graphics settings (`RenderSystem::graphicsSettings` as Params and the Graphics panel set them, `RenderData::graphics`
+  the frame's copy), the channels (`EntityUser::stage`, `UserFrameSet::stage`: what the systems write after goes to the
+  next frame; what a pass's `prepare` writes to the block, to its own) -- and the device's thread reads the copies.
+  What it writes for the main thread, the frame's timings (`RenderDebugInfo`), the main thread reads in the copy taken
+  as it waits (`RenderDebugInfo::shown`). A scene loaded or reloaded and a new display wait for the device's frame
+  first. While it records the frame the world is closed to it (`core/WorldGuard.h`): an `ECSHandler` access from it,
+  but for `getSystem<RenderSystem>`, is logged to `sfe_fatal.log` with its stack, once a place. A scene listener that
+  makes or fills what the device holds subscribes with `PropertiesModule::ToldOn::Device`.
 
 Deliberately not offered, since no second application asks for them: replacing an engine system with a subclass,
 rooting systems after the engine's, a `start()` of each system, a table of physics layers an application extends.

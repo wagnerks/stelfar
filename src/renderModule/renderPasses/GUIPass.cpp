@@ -64,8 +64,56 @@ namespace SFE::Render::RenderPasses {
 		pipeline = rhi->createGraphicsPipeline(pipelineDesc);
 	}
 
-	void GUIPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
+	void GUIPass::gather(SystemsModule::RenderData&) {
+		mVertices.clear();
+		mColors.clear();
+		mTexts.clear();
 		if (registry.getAllEntities().empty()) {
+			return;
+		}
+
+		constexpr uint32_t kMaxQuads = 1000;
+		const auto& screen = Engine::instance()->getWindow()->getScreenData();
+		const float semiW = screen.width * 0.5f;
+		const float semiH = screen.height * 0.5f;
+		for (auto [entId, position, color, textComp] : registry.view<PosComponent, ColorComponent, TextComponent>()) {
+			if (textComp) {
+				continue;
+			}
+			if (mColors.size() >= kMaxQuads) {
+				break;
+			}
+
+			auto pos = position->pos;
+			pos.x += -position->pivot.x * position->size.x;
+
+			pos.y = screen.height - pos.y;
+			pos.y -= position->size.y;
+			pos.y += position->pivot.y * position->size.y;
+
+			const float startX = (pos.x - semiW) / semiW;
+			const float startY = (pos.y - semiH) / semiH;
+			const float endX = (pos.x + position->size.x - semiW) / semiW;
+			const float endY = (pos.y + position->size.y - semiH) / semiH;
+
+			mVertices.push_back({ startX, endY });
+			mVertices.push_back({ startX, startY });
+			mVertices.push_back({ endX, startY });
+			mVertices.push_back({ startX, endY });
+			mVertices.push_back({ endX, startY });
+			mVertices.push_back({ endX, endY });
+			mColors.push_back(color->color);
+		}
+
+		for (auto [entId, textComp, fontComp, position, color] : registry.view<TextComponent, FontComponent, PosComponent, ColorComponent>()) {
+			mTexts.push_back({ textComp->text,
+				{ position->pos.x + -position->pivot.x * position->size.x, position->pos.y + (1.f - position->pivot.y) * position->size.y },
+				textComp->scale, color->color, fontComp->font });
+		}
+	}
+
+	void GUIPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
+		if (mColors.empty() && mTexts.empty()) {
 			return;
 		}
 
@@ -75,47 +123,10 @@ namespace SFE::Render::RenderPasses {
 			return;
 		}
 
-		constexpr uint32_t kMaxQuads = 1000;
-		std::vector<Math::Vec2> vertices;
-		std::vector<Math::Vec4> colors;
-		vertices.reserve(64);
-		colors.reserve(16);
-
-		const float semiW = Engine::instance()->getWindow()->getScreenData().width * 0.5f;
-		const float semiH = Engine::instance()->getWindow()->getScreenData().height * 0.5f;
-		for (auto [entId, position, color, textComp] : registry.view<PosComponent, ColorComponent, TextComponent>()) {
-			if (textComp) {
-				continue;
-			}
-			if (colors.size() >= kMaxQuads) {
-				break;
-			}
-
-			auto pos = position->pos;
-			pos.x += -position->pivot.x * position->size.x;
-
-			pos.y = Engine::instance()->getWindow()->getScreenData().height - pos.y;
-			pos.y -= position->size.y;
-			pos.y += position->pivot.y * position->size.y;
-
-			const float startX = (pos.x - semiW) / semiW;
-			const float startY = (pos.y - semiH) / semiH;
-			const float endX = (pos.x + position->size.x - semiW) / semiW;
-			const float endY = (pos.y + position->size.y - semiH) / semiH;
-
-			vertices.push_back({ startX, endY });
-			vertices.push_back({ startX, startY });
-			vertices.push_back({ endX, startY });
-			vertices.push_back({ startX, endY });
-			vertices.push_back({ endX, startY });
-			vertices.push_back({ endX, endY });
-			colors.push_back(color->color);
-		}
-
 		TransientAllocation vbo;
-		if (!vertices.empty()) {
-			vbo = rhi->allocTransient(vertices.size() * sizeof(Math::Vec2));
-			std::memcpy(vbo.data, vertices.data(), vertices.size() * sizeof(Math::Vec2));
+		if (!mVertices.empty()) {
+			vbo = rhi->allocTransient(mVertices.size() * sizeof(Math::Vec2));
+			std::memcpy(vbo.data, mVertices.data(), mVertices.size() * sizeof(Math::Vec2));
 		}
 
 		const auto& screen = Engine::instance()->getWindow()->getScreenData();
@@ -126,18 +137,18 @@ namespace SFE::Render::RenderPasses {
 		rpBeginInfo.height = screen.postH;
 		rhi->cmdBeginRenderPass(cmd, rpBeginInfo);
 
-		if (!colors.empty() && vbo) {
+		if (!mColors.empty() && vbo) {
 			rhi->cmdBindPipeline(cmd, pipeline);
 			rhi->cmdBindVertexBuffer(cmd, 0, vbo.buffer, vbo.offset);
 			rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &mTexSet, 1);
-			for (uint32_t i = 0; i < static_cast<uint32_t>(colors.size()); ++i) {
-				rhi->cmdPushConstants(cmd, pipeline, ShaderStage::Fragment, &colors[i], sizeof(Math::Vec4));
+			for (uint32_t i = 0; i < static_cast<uint32_t>(mColors.size()); ++i) {
+				rhi->cmdPushConstants(cmd, pipeline, ShaderStage::Fragment, &mColors[i], sizeof(Math::Vec4));
 				rhi->cmdDraw(cmd, 6, 1, i * 6, 0);
 			}
 		}
 
-		for (auto [entId, textComp, fontComp, position, color] : registry.view<TextComponent, FontComponent, PosComponent, ColorComponent>()) {
-			TextRenderer::instance()->renderText(cmd, textComp->text, position->pos.x + -position->pivot.x * position->size.x, position->pos.y + (1.f - position->pivot.y) * position->size.y, textComp->scale, color->color, fontComp->font);
+		for (const auto& text : mTexts) {
+			TextRenderer::instance()->renderText(cmd, text.text, text.at.x, text.at.y, text.scale, text.color, text.font);
 		}
 
 		rhi->cmdEndRenderPass(cmd);

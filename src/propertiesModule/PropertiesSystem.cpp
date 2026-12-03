@@ -3,6 +3,7 @@
 #include "propertiesModule/SceneEvents.h"
 #include "propertiesModule/SceneFilter.h"
 #include "core/FileSystem.h"
+#include "renderModule/DeviceThread.h"
 
 #include <algorithm>
 #include <cmath>
@@ -358,10 +359,20 @@ namespace SFE::PropertiesModule {
 		sceneFilter() = std::move(filter);
 	}
 
+	namespace {
+		// A scene loaded or reloaded changes the world, its assets and what the device holds at once, through many
+		// listeners: the frame the device's thread may still be recording (RenderSystem::update gives it over without
+		// waiting) is finished first, so none of that changes under it.
+		void finishDeviceFrame() {
+			Render::DeviceThread::run([] {}, "Scene change");
+		}
+	}
+
 	ecss::EntityId PropertiesSystem::loadScene(std::string_view path) {
 		if (!FileSystem::isFileExists(path)) {
 			return {};
 		}
+		finishDeviceFrame();
 
 		auto scene = ECSHandler::registry().takeEntity();
 		Json::Value read;
@@ -437,6 +448,7 @@ namespace SFE::PropertiesModule {
 			return scene.path + " does not read";
 		}
 		filterScene(fresh);
+		finishDeviceFrame();
 
 		Reload reload;
 		auto kept = reloadNode(scene.root, scene.read, fresh, reload);

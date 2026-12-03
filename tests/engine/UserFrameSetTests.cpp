@@ -387,6 +387,7 @@ namespace SFE::EngineTests {
 
 		RecordingRhi rhi;
 		set.create(rhi, 1);
+		set.stage();
 		set.write();
 		ASSERT_FALSE(rhi.bufferWrites.empty());
 		const auto& upload = rhi.bufferWrites.back();
@@ -394,6 +395,32 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(upload.offset, 0u);
 		ASSERT_EQ(upload.bytes.size(), sizeof(expected));
 		EXPECT_EQ(std::memcmp(upload.bytes.data(), expected.data(), sizeof(expected)), 0);
+		set.destroy();
+	}
+
+	// The frame sends the block as it was staged: what the main thread writes after (a system going on with the next
+	// frame while this one is recorded) waits for the next stage, and the bytes it did not write stay.
+	TEST(UserFrameSet, FrameSendsTheBlockAsStaged) {
+		UserFrameSet set;
+		ASSERT_TRUE(set.declare(declared(40, UserFrameSet::Kind::UniformBlock, UserFrameSet::Fill::Zero, 32)));
+		RecordingRhi rhi;
+		set.create(rhi, 1);
+		const std::array<float, 4> staged{ 1.f, 2.f, 3.f, 4.f };
+		const std::array<float, 4> later{ 5.f, 6.f, 7.f, 8.f };
+		set.writeBlock(0, staged.data(), sizeof(staged));
+		set.stage();
+		set.writeBlock(0, later.data(), sizeof(later));
+		set.write();
+		ASSERT_FALSE(rhi.bufferWrites.empty());
+		EXPECT_EQ(std::memcmp(rhi.bufferWrites.back().bytes.data(), staged.data(), sizeof(staged)), 0) << "the frame as staged";
+
+		std::array<float, 4> read{};
+		set.readBlock(0, read.data(), sizeof(read));
+		EXPECT_EQ(read, later) << "the producers' copy has the later write";
+
+		set.stage();
+		set.write();
+		EXPECT_EQ(std::memcmp(rhi.bufferWrites.back().bytes.data(), later.data(), sizeof(later)), 0) << "the next frame";
 		set.destroy();
 	}
 
