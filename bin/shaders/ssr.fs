@@ -1,7 +1,7 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_lod.glsl"
 layout(location = 0) out vec4 FragColor;
-layout(location = 0) in vec2 TexCoords;
 
 layout(SFE_SET(0, 0)) uniform sampler2D sceneDepth;
 layout(SFE_SET(0, 6)) uniform sampler2D gMaterial;
@@ -21,6 +21,11 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
     SFE_SHARED_MATRICES
 } matrices;
 
+// The reflections of what is drawn, marched at half size (SSRPass): a texel for the full-size pixel at twice its
+// place up to 2160 lines, four times from there (sfeHalfSizePixels: as many as a screen 1080 lines high marches),
+// written as the reflection times how much of it shows and, in alpha, that share, for ssr_apply.fs to lay
+// over the picture (nothing where nothing is reflected). At full size, a pixel each, the march was most of the
+// pass on a meadow, and the picture was copied whole for the few pixels it changed.
 const int STEPS = 32;
 const int REFINE = 6;
 
@@ -61,17 +66,18 @@ bool closerThanSurface(float rayViewZ, float sampledViewZ, float thickness) {
 }
 
 void main() {
-    vec4 lit = texture(sceneColor, TexCoords);
+    const vec2 TexCoords = (floor(gl_FragCoord.xy) * float(sfeHalfSizePixels(params.resolution.y)) + 0.5)
+        / max(params.resolution, vec2(1.0));
     // Roughness first: in a forest almost nothing is glossy enough, and that is one texel against a march.
     vec4 albedoSample = texture(gAlbedoSpec, TexCoords);
     float roughness = clamp(albedoSample.a, 0.04, 1.0);
     if (roughness > 0.72) {
-        FragColor = lit;
+        FragColor = vec4(0.0);
         return;
     }
     vec3 worldPos = sfeScenePosition(sceneDepth, TexCoords, matrices.invProjection, matrices.invView);
     if (dot(worldPos, worldPos) < 1e-6) {
-        FragColor = lit;
+        FragColor = vec4(0.0);
         return;
     }
     vec3 albedo = albedoSample.rgb;
@@ -84,7 +90,7 @@ void main() {
     float NdotV = clamp(dot(N, V), 0.0, 1.0);
     vec3 R = reflect(-V, N);
     if (dot(R, N) < 0.02) {
-        FragColor = lit;
+        FragColor = vec4(0.0);
         return;
     }
 
@@ -93,7 +99,7 @@ void main() {
     float gloss = 1.0 - roughness;
     vec3 specW = F * (gloss * gloss);
     if (max(specW.r, max(specW.g, specW.b)) < 0.018) {
-        FragColor = lit;
+        FragColor = vec4(0.0);
         return;
     }
 
@@ -155,25 +161,28 @@ void main() {
     }
 
     if (!hit) {
-        FragColor = lit;
+        FragColor = vec4(0.0);
         return;
     }
 
     float uvLen = length((hitUV - TexCoords) * max(params.resolution, vec2(1.0)));
     if (uvLen < 2.5) {
-        FragColor = lit;
+        FragColor = vec4(0.0);
         return;
     }
 
     vec3 hitPos = sfeScenePosition(sceneDepth, hitUV, matrices.invProjection, matrices.invView);
     vec3 hitN = normalize(texture(gNormal, hitUV).rgb);
     if (dot(hitN, -R) < 0.05) {
-        FragColor = lit;
+        FragColor = vec4(0.0);
         return;
     }
 
     vec3 reflected = texture(sceneColor, hitUV).rgb;
     float travel = clamp(distance(worldPos, hitPos) / maxDist, 0.0, 1.0);
     vec3 vis = specW * screenFade(hitUV) * (1.0 - travel * travel);
-    FragColor = vec4(mix(lit.rgb, reflected, clamp(vis, 0.0, 1.0)), lit.a);
+    // For ssr_apply.fs, blended as the picture times one less the alpha, plus the colour: the picture mixed towards the
+    // reflection by `vis`, which only a metal colours.
+    vis = clamp(vis, 0.0, 1.0);
+    FragColor = vec4(reflected * vis, max(vis.r, max(vis.g, vis.b)));
 }

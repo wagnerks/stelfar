@@ -7,6 +7,7 @@
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
 #include "renderModule/FrameBlackboard.h"
+#include "renderModule/LodRule.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "renderModule/renderPasses/SkyCoverPass.h"
@@ -98,9 +99,14 @@ void SkyCoverRaysPass::init(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void SkyCoverRaysPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	screenTarget(*renderDataHandle.resources, name() + ".rays", mRays, mFbo, mPass, TextureFormat::RGBA32UI, 2);
 	auto* rhi = Engine::instance()->rhi();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	// A texel for every second pixel each way up to 2160 lines, every fourth from there (sfeHalfSizePixels): as many rays
+	// as a screen 1080 lines high walks. Let go of first, as the divisor it was asked over may have changed with the size.
+	mFbo.reset();
+	mRays.reset();
+	screenTarget(*renderDataHandle.resources, name() + ".rays", mRays, mFbo, mPass, TextureFormat::RGBA32UI,
+		static_cast<int>(LodRule::sfeHalfSizePixels(static_cast<float>(screen.renderH))));
 	const auto w = static_cast<uint32_t>((std::max)(1, screen.renderW));
 	const auto h = static_cast<uint32_t>((std::max)(1, screen.renderH));
 	mOwnFbo = {};
@@ -166,8 +172,9 @@ void SkyCoverRaysPass::render(SystemsModule::RenderData& renderDataHandle, Rende
 	RenderPassBeginInfo begin;
 	begin.renderPass = mPass;
 	begin.framebuffer = mFbo;
-	begin.width = (std::max)(1, screen.renderW / 2);
-	begin.height = (std::max)(1, screen.renderH / 2);
+	const int stride = static_cast<int>(LodRule::sfeHalfSizePixels(static_cast<float>(screen.renderH)));
+	begin.width = (std::max)(1, screen.renderW / stride);
+	begin.height = (std::max)(1, screen.renderH / stride);
 	rhi->cmdBeginRenderPass(cmd, begin);
 	rhi->cmdBindPipeline(cmd, mPipeline);
 	const DescriptorSetHandle set = slot.set;

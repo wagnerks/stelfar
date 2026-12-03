@@ -28,6 +28,7 @@ namespace SFE::Render::RenderPasses {
 			CascadData data[6];
 			Math::Vec4 cascadeSplits;
 			Math::Vec4 cascadeSplits2;
+			Math::Vec4 firstWhole; // x CsmFrame::firstWhole
 		};
 		// The sun shadow block (sfe_sun_shadow.glsl) of this frame's cascades, for every pass that looks the shadow up:
 		// this one, and SunShadowPass before it.

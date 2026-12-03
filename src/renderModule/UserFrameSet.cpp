@@ -246,9 +246,9 @@ namespace SFE::Render {
 		mLayoutDesc.bindings.clear();
 		for (const auto& binding : mDeclared) {
 			// Every stage that draws: the ground drawn dense presses the application's marks in where its tessellation
-			// makes its vertices (g_buffer_ground.tese).
+			// makes its vertices (g_buffer_ground.tese); and a dispatch, which works out from them what the draws read.
 			mLayoutDesc.bindings.push_back({ binding.binding, typeOf(binding.kind), ShaderStage::Vertex | ShaderStage::TessControl
-				| ShaderStage::TessEval | ShaderStage::Geometry | ShaderStage::Fragment });
+				| ShaderStage::TessEval | ShaderStage::Geometry | ShaderStage::Fragment | ShaderStage::Compute });
 		}
 		mLayout = rhi.createDescriptorSetLayout(mLayoutDesc);
 		mEmptyLayout = rhi.createDescriptorSetLayout(DescriptorSetLayoutDesc{});
@@ -347,11 +347,18 @@ namespace SFE::Render {
 	}
 
 	void UserFrameSet::extend(GraphicsPipelineDesc& desc) const {
+		extendLayouts(desc.descriptorSetLayouts);
+	}
+
+	void UserFrameSet::extend(ComputePipelineDesc& desc) const {
+		extendLayouts(desc.descriptorSetLayouts);
+	}
+
+	void UserFrameSet::extendLayouts(std::vector<DescriptorSetLayoutHandle>& layouts) const {
 		if (!created()) {
 			LogsModule::Logger::LOG_ERROR("UserFrameSet: a pipeline extended before the set was made; it is left without set 3");
 			return;
 		}
-		auto& layouts = desc.descriptorSetLayouts;
 		if (layouts.size() > kSet) {
 			if (layouts[kSet].id != mLayout.id) {
 				LogsModule::Logger::LOG_ERROR("UserFrameSet: a pipeline with %zu sets of its own cannot take set 3; it is left as it was",

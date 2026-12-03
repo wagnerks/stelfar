@@ -12,7 +12,13 @@ chooses the engine's systems and passes, puts its own among them and brings its 
   bots). Shaders are GLSL; for Vulkan they are compiled to SPIR-V at run time and cached.
 - A GPU-driven deferred renderer (`renderModule/`, `RenderSystem`): culling and mesh LOD on the GPU, cascaded sun
   shadows, sky light from a procedural sky, SSAO, SSR, water (its wind's waves the same for what floats on it:
-  `renderModule/WaterWaves.h`), mist, glass, particles, TAA and the rest of `Render::defaultPasses()`.
+  `renderModule/WaterWaves.h`), mist, glass, particles, TAA and the rest of `Render::defaultPasses()`. The temporal
+  resolve draws a render made smaller than the window up to it (the render scale), by its own resolve or by the
+  device's own upscaler where there is one: DLSS through NVIDIA's NGX under Vulkan (`RenderHardwareInterface::upscaler`,
+  `cmdUpscale`, `rhi/Upscale.h`; `Graphics/upscaler`: 0 the own, 1 the device's drawing up, 2 always; `Graphics/upscaler
+  model` its model, 0 the device's own pick). It takes the
+  render's picture, its reversed depth and every pixel's motion, the sky's by the camera's turn
+  (`shaders/upscale_inputs.fs`), and the depth at the picture's size is drawn beside it for what is drawn over it after.
 - Assets: models through assimp, with a model cache and mesh LODs (meshoptimizer); textures compressed to BC7; scenes
   in JSON (`propertiesModule/`).
 - Physics on Jolt in two worlds (`PhysicsSystem`, and `LoosePhysicsSystem` ticked 60 times a second), audio on
@@ -28,7 +34,9 @@ chooses the engine's systems and passes, puts its own among them and brings its 
 An application adds the engine with `add_subdirectory`, links `StelForgeEngine` and calls `sfe_stage_app(MyApp)`,
 which puts the runtime libraries beside its executable. `SFE_BUILD_ENGINE_TESTS` adds `engine_tests` (googletest: the
 engine on the None backend, with no window, its content `STELFORGE_CONTENT=engine/bin`); `SFE_BUILD_RHI_TESTS` adds the
-RHI's conformance tests.
+RHI's conformance tests. `SFE_DLSS_SDK` (or the environment's) names a copy of NVIDIA's DLSS SDK
+(github.com/NVIDIA/DLSS): the RHI is built with DLSS and `sfe_stage_app` puts its runtime, `nvngx_dlss.dll`, beside the
+executable; without it the engine's own resolve is all there is. `SFE_DISABLE_DLSS=1` leaves it off for a run.
 
 # Putting the engine together
 
@@ -124,9 +132,24 @@ is described in its header.
   rounds where it is drawn (GeometryPass, `Render::Rounds`), all of the group's draws in one round before the next: first
   its depth alone (the variant `SFE_DEPTH_ROUND`: the shader writes its depth there and returns, no colour), each pixel
   it lays marked in the stencil to be shaded; then each round, `SFE_ROUND` 0 to n-1, drawn where that depth is (the depth
-  test, no depth write) and the pixel is still marked. A round before the last marks what it shades done and leaves a
-  pixel to the next by `discard`, so it does not declare `layout(early_fragment_tests) in;` (the last may). So each round
-  has only the registers its own pixels need, no pixel is left out or shaded twice, and no round writes depth.
+  test, no depth write) and the pixel is marked. No round writes the depth or the stencil: a round leaves a pixel to the
+  next by a bit of its own (`sfe_rounds.glsl`: `sfeRoundLeave`, then `discard`; a bit a pixel, a plane a round but the
+  last, binding 39 of the frame set, `Rounds::kLeftBinding`, cleared before the first round by `rounds_clear.cs`), and
+  before every round but the first those bits are put in the stencil over the whole picture (`rounds_left.fs`,
+  `Rounds::leftState`; a stencil bit a round, `Rounds::stencilOf`), the round tested against it. So each pixel is
+  shaded by one round, each round declares `layout(early_fragment_tests) in;` and is run on no pixel hidden by what was
+  drawn over the depth nor on one another round keeps, and each has only the registers its own pixels need.
+  `GeometryPass::shadeGround` draws all the groups' first round, then all their second, each in a render pass of its
+  own with a barrier between. (A round that marked the stencil itself could not test early: the mark is made at the
+  test, before a discard could take it back. The ground's first round, run on all of its pixels so, shaded a meadow's
+  ground under the grass; a second round that worked out again which pixels were its own cost as much as the first's
+  weighing of its layers, and one that only read the bits in its own program 0.22 ms in a valley, its registers few
+  pixels at once.)
+  The ground's rounds after its depth are drawn by the pass `GroundShade`, right after `Geometry` in the engine's list
+  (`GroundShadePass`, `GeometryPass::shadeGround`; Params `Geometry` `groundLast`): what an application puts between the
+  two and draws into the G-buffer (grass, litter on the ground) lays its depth over the ground's first, and the ground,
+  the costliest shader a pixel, is shaded only where they leave it in sight (at 4K a meadow's GPU frame 12.55 -> 12.15
+  ms, a valley's 12.36 -> 12.22, a bog's 12.13 -> 11.93).
   A mesh none of whose vertices hangs from a bone (`RenderMeshData::skinned`) is drawn in groups of its own by its
   vertex shaders' `SFE_RIGID` variant (`GpuScene::vertexVariant`), in which `sfe_skin.glsl`'s `kSfeBoneInfluences` is 0:
   a shader that skins bounds its loops over a vertex's bones by it, so the compiler leaves the skin out whole. Kept, it
@@ -153,10 +176,52 @@ is described in its header.
   read; a format the device cannot write in is an error, and the texture is made without it. The RHI's own test of it:
   `ComputeShaderWritesTheLevelItIsGivenAndADrawAfterSamplesIt` (`SFE_BUILD_RHI_TESTS`). The engine's own: the rate
   image (`shading_rate.cs`) and the blur after the AO and the sun's shadow (`Render::BlockBlur`, `block_blur.cs`: a
-  tile of texels and the two round it read once into shared memory, each texel's 25 taps taken from there).
+  tile of texels and the two round it read once into shared memory, each texel's 25 taps taken from there; written with
+  each, in green, how far its surface is from the eye, negative on a leaf, which the lighting brings it back to each
+  pixel by).
+- **Effects by a screen 1080 lines high** (`sfe_lod.glsl`, the same text in C++ as `LodRule`): what is worked out at
+  less than the picture's size has as many texels on a 4K frame as on a 1080 one -- the AO and the sky cover's rays
+  every second pixel each way, every fourth from 2160 lines (`sfeHalfSizePixels`); the reflections (SSR) the same; the
+  sun's shadow over what is drawn every pixel, every second from 2160 lines (`sfeFullSizePixels`); the haze's light a
+  ray every 4x4 pixels, 8x8 from 2160 lines. The lighting brings the AO and the shadow back to each pixel from the four
+  texels round it on its own surface (`upsampled`, deferred_shading.fs: two gathers, value and depth), from the sixteen
+  round where none is (a blade thinner than a texel; four pairs of gathers), and exactly a texel's value where all four
+  are alike, so a shadow whole over a pixel stays 1.0 and what the lighting leaves out under it stays out. At 4K, 2026-12-01: the sun's shadow 0.71-0.78 -> 0.22-0.24 ms,
+  the haze 0.38 -> 0.17, the reflections 0.30 -> 0.21.
+- **Sun cascades that hold only what is near them** (`CascadedShadowPass::firstWhole`, `CsmFrame::firstWhole`): past a
+  cascade's near pad (`ShadowCascade::nearPad`, metres along the light from its map's near plane to its slice) every
+  shadow is as soft as a shadow gets (the sun's width has spread it to the widest penumbra), so a finer map than one
+  that draws that penumbra whole adds nothing to it. Each cascade before the first that does (its filter's least radius
+  no wider, drawn every frame) holds only what stands within its near pad: its casters are culled to its own volume and
+  clipped at its near plane, not pressed onto it (`cascadeShadowMap_csm.vs`, `_relief.tese`), and the lighting looks
+  the rest of the shadow up in the first whole cascade from where that map begins on the way to the sun
+  (`sampleBeyond`, sfe_sun_shadow.glsl); a lookup of the sun by one cascade alone (`sfeSunVisible`, the haze) begins
+  with it. The game's two finest maps (round the hands and the first 1.5 m, a millimetre or two a texel) drew the crowns
+  overhead, each leaf card hundreds of texels across, layer on layer. At 4K, 2026-12-01: the cascades in the forest 2.00 -> 1.57 ms, on the bog 2.55 -> 2.01, looking down at the feet there 1.93 -> 1.59 and 2.37 -> 1.86; the sun's shadow over what is drawn 0.01 more; the GPU frame in the forest 9.35 -> 8.9, on the bog 9.96 -> 9.5, the meadow and the valley as before.
+- **Casters by where their shadow falls in the view** (`renderModule/ShadowSweep.h`, `GpuScene::cullShadowCasters`,
+  `ShadowCascade::forThisView`): a cascade drawn every frame takes a scene caster only inside the view swept up-light
+  -- the view's faces turned up-light and the planes along the light through the edges of it the light grazes
+  (`Render::grazedPlanes`), each widened a metre -- which is exactly what can throw a shadow into the view. By the faces
+  alone, what stood beside the view up-light of it, its shadow falling past the view's side, was drawn the cascade's
+  width across. A pass that draws its own casters is told the same by `ShadowCascade::forThisView` (false in a kept far
+  cascade, read again after the view has moved, and in another view's map) and leaves out what it judges: the game's
+  grass by where a clump's shadow ends on the ground. `Shadows`/only the view (on; off as before, to compare). At 4K,
+  2026-12-02, with the game's grass doing the same: the cascades on the meadow 1.18 -> 1.00 ms, in the valley 0.88 ->
+  0.78, the forest 1.62 -> 1.45, the bog 1.89 -> 1.59; the GPU frame 9.83 -> 9.67, 9.54 -> 9.44, 9.02 -> 8.85, 9.25 ->
+  8.96. The shadows in still air the same on and off.
+- **A mesh's vertices in streams** (`assetsModule/modelModule/VertexStreams.h`, `MeshVaoRegistry`): three vertex
+  buffers in the place of one of `Vertex3D`s, packed as they go up -- where it is and what of it is cut out (position,
+  both uv sets and the limb it hangs on, 32 bytes: all a shadow or a depth reads, one 32-byte read a vertex), how it is
+  turned (normal, tangent, bitangent in signed 16-bit parts, 24) and the bones it hangs from (16-bit ids and weights,
+  16); 72 bytes a vertex for 112. `VertexStreams::layout()` is the vertex input of every pipeline that draws the
+  registry's meshes, `MeshVaoRegistry::bindVertexBuffers` binds the three. A vertex's colour no longer reaches the GPU:
+  no shader read it but for the limb Limbs::attach marks in it, now an attribute of its own (`aLimb`, location 8,
+  sfe_wind.glsl's `sfeOnLimb`). At 4K, 2026-12-02: the cascades 0.04-0.06 ms less (forest 1.45 -> 1.39, bog 1.60 ->
+  1.54), the G-buffer as before (its vertices are not what it waits on); the forest and the bog in still air the same.
 - **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
-  hook or reads it.
+  hook or reads it, a compute one as well (`extend(ComputePipelineDesc&)`: a dispatch that works out from what the
+  application publishes what its draws read).
 - **Entity words** (`renderModule/EntityUser.h`): eight 32-bit words an entity keeps for the application's shaders
   (`sfe_words.glsl`: `vWords`, `vWordsMore`); word 7 is the writer's kind.
   An entity none reach (no words of its own, and the engine's G-buffer vertex shader, which hands on no others; a
@@ -166,6 +231,12 @@ is described in its header.
   surface, the game's solid surface 96 of them for 80 and 305 KB of code for 28 (the G-buffer 0.3 ms the cheaper in a
   forest). The scene reads an entity again when its words come or go (`EntityUser::takeKindChanges`); Params
   `Geometry` / `wordless` off draws every one by the variant that reads them, to compare.
+- **Near fade** (`sfe.glsl`, `sfeNearFaded`): a surface a few centimetres from the eye is dithered away so the camera
+  never sees into it. Its discard turns off early-Z for every pixel the shader draws, so only what comes near the camera
+  is drawn with it: GpuScene asks the octree each frame for the entities whose boxes lie within a few near planes of the
+  camera (`nearFadeEntities`, kept a little longer as the camera goes) and draws them in groups of their own
+  (`DrawGroup::nearFade`); the rest by the fragment shader's `SFE_NO_NEAR_FADE` variant, and an entity with no place in
+  the octree, which nothing can say is far, keeps it. A wood's solid surfaces drew a quarter faster.
 - **Decals** (`renderModule/Decals.h`): pictures laid on a surface and worked into its colour, normal and roughness where
   the surface works those out (`sfe_decals.glsl`). A model's are in the file beside it, `<model>.decals.json`, in its rest
   position, so they ride on the parts they lie on; the world's, for a ground shader to read with `sfeDecals(kSfeWorldDecals, ...)`,
@@ -177,15 +248,26 @@ is described in its header.
   `<model>.limbs`, each vertex naming its limb in its colour (glTF `COLOR_0`, two base-256 digits); the store is binding
   38 of set 0. A vertex shader that defines `SFE_WIND_LIMBS` before `sfe_wind.glsl` turns a vertex about its limb and
   each holder down to the ground (`sfeWindLimbs`, by the rule in `sfe_limbs.glsl`, which `renderModule/LimbRule.h`
-  compiles as C++ for the tests): a leaf flutters on its own, swings with its twig, the twig with its branch. Params
-  group Wind: `limbs lean`, `limbs pace`, `leaves flutter`, `limbs swing`, `full wind`.
+  compiles as C++ for the tests): a leaf flutters on its own, swings with its twig, the twig with its branch. A limb's
+  three turns (about its stalk, across the wind, with it) are one quaternion, worked out once for the point and its
+  normal (`sfeLimbTurn`; the tests hold it to the three turns in turn). Params
+  group Wind: `limbs lean`, `limbs pace`, `leaves flutter`, `limbs swing`, `full wind`. How fast the wind moves a
+  vertex at the most (`sfeWindLimbsSpeed`): by its own limb's turns at its share of them, as far as it is from the
+  pivot and from the stalk, and by its holders' through three sums `Limbs::speedSums` gives each limb at loading (in the
+  record's last three floats), of how far its vertices can be from each holder's pivot at their share of its turn; never
+  under the walk's own speed (`LimbsTests`), on a birch and a pine a leaf's fastest 1.1-1.2 of it. `g_buffer`'s vertices
+  walk last frame's limbs again, for their motion, only where that over the frame comes to Wind/`unseen motion` pixels
+  of a screen 1080 lines high (an eighth); the rest move with their pose, their model and the camera alone. At 4K,
+  2026-12-01: the solid surfaces on the meadow 0.51 -> 0.44 ms, the G-buffer 2.00 -> 1.93; in the forest 2.57 -> 2.49,
+  on the bog 2.15 -> 2.13.
 - **Ground patch** (`renderModule/TerrainPatch.h`): the ground drawn dense near the camera, its heights given by a
   producer, the depth it is pressed in by `sfeUserGroundOffset`, and where it is pressed at all by
   `sfeUserGroundPressed` (`sfe_user_ground.glsl`). It is the mesh's own triangles in the square, cut by the tessellation
   (`g_buffer_ground.tesc`) only where something presses the ground about them, into as many pieces as it takes for the
   pressed shape to stray from them by no more than Params `Ground` `patchStrayPixels` on the screen (0.5): its bend read
   along each edge, as finely as `g_buffer_ground.tese` reads it there. Never into pieces under `patchEdgePixels` (8)
-  nor finer than the square's spacing; elsewhere drawn as they are. A piece costs the terrain's shader blocks of four
+  nor finer than the square's spacing; elsewhere drawn as they are. Pixels of a screen 1080 lines high whatever the
+  frame's own (`sfeLodPixelsPerUnit`, the levels of detail's rule), as a relief's `edgePixels` are. A piece costs the terrain's shader blocks of four
   pixels along each of its edges: cut to a 5 cm grid all over, the square took twice as long as the mesh over the same
   pixels; on ground nothing has touched it now costs what the mesh does (a meadow's G-buffer 4.5 -> 3.5 ms), and on a
   dirt road rutted all over, cut where its ruts bend rather than wherever pressed, 2.5 -> 1.8 ms (the mesh 1.2).
@@ -201,7 +283,8 @@ is described in its header.
   own metres, so any mesh's coordinates do), its own shadow towards the sun at `shade` into the velocity target's
   self-shade lane, and with `depthOffset` the depth written where the ray met the heights (`g_buffer_relief.fs`,
   `g_buffer_relief_solid.fs`). With `displace` the mesh itself is cut by tessellation to triangles of `edgePixels` on
-  screen and moved by the heights (`g_buffer_relief.tesc`, `.tese`, between `g_buffer.vs` and the surface; its own group,
+  a screen 1080 lines high, whatever the frame's own (`sfeReliefPieceMetres`: a 4K frame cut to its own pixels took four
+  times the pieces for the same look; a bog's hummocks 2.3 ms at 4K), and moved by the heights (`g_buffer_relief.tesc`, `.tese`, between `g_buffer.vs` and the surface; its own group,
   `DrawGroup::tessellated`), so its outline is the relief's; past `far` metres the parallax carries it alone. It casts
   the shadow of its relief: the sun's cascades cut and move it alike, by the camera's view (`cascadeShadowMap_relief.*`,
   the caster group's `reliefTexture`); the point lights draw it as it is. Only under the default vertex shader, not the
@@ -261,7 +344,7 @@ is described in its header.
   point gets is the share of 18 rays up out of it that leave the map of what stands over the scene, weighed by the
   point's facing. The rule is one, `bin/shaders/sfe_sky_cover.glsl`, C++ and GLSL alike (`SkyCoverRule.h`), and which
   walked rays a pixel weighs is one more, `sfe_sky_cover_rays.glsl`. The rays are walked for every second pixel each
-  way (`skyCover.rays`, RGBA32UI, 6 bits a ray) and the lighting weighs the up to four round each pixel that start
+  way, every fourth from 2160 lines (`sfeHalfSizePixels`: as many as on a screen 1080 lines high) (`skyCover.rays`, RGBA32UI, 6 bits a ray) and the lighting weighs the up to four round each pixel that start
   within a metre of it; a pixel with none walks its own (`skyCover.own`), marked first in a depth of the pass's own
   and then walked where the mark passes, so the few such pixels are shaded together and hold up none round them.
 - **Passes** (`renderModule/PassList.h`): the renderer draws the list it is given, `Render::defaultPasses()` with the
@@ -291,7 +374,7 @@ is described in its header.
   back to the file's value, or the code's where the file has none. The engine's code defaults are neutral: a look is
   the file's.
 - **Bridge commands** (`runtimeBridge/RuntimeBridge.h`): the engine's own are `bakeSurface`, `debugTerm`, `display`,
-  `meshLods`, `press`, `profile`, `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`,
+  `drawn`, `meshLods`, `pixelCost`, `press`, `profile`, `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`,
   `setTransform` and `tweak`, registered in `start()` after the application's (`addCommand`). A name registered twice
   is logged as a warning, and the later one stands.
 - **Debug UI** (`debugModule/DebugPanels.h`): the application's windows, and whether the debug UI is up at all

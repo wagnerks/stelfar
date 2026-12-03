@@ -100,6 +100,22 @@ function(sfe_stage_dxc tgt)
 	endif()
 endfunction()
 
+# DLSS through NVIDIA's NGX (VulkanUpscaler): built in where SFE_DLSS_SDK names a copy of the SDK (github.com/NVIDIA/DLSS:
+# include/, lib/Windows_x86_64/), or the environment's SFE_DLSS_SDK does; its runtime, nvngx_dlss.dll, is put beside an
+# application by sfe_stage_app. None: built without, the engine's own temporal resolve all there is.
+set(SFE_DLSS_SDK "$ENV{SFE_DLSS_SDK}" CACHE PATH "A copy of NVIDIA's DLSS SDK; empty builds without DLSS")
+set(SFE_DLSS_RUNTIME "" CACHE INTERNAL "The DLSS runtime staged beside an application")
+if(MSVC AND SFE_DLSS_SDK AND EXISTS "${SFE_DLSS_SDK}/include/nvsdk_ngx_vk.h")
+	target_compile_definitions(sfe_rhi PRIVATE SFE_DLSS=1)
+	target_include_directories(sfe_rhi PRIVATE "${SFE_DLSS_SDK}/include")
+	# The dynamic runtime's library in every configuration: the engine builds Debug with /MD too.
+	target_link_libraries(sfe_rhi PRIVATE "${SFE_DLSS_SDK}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
+	set(SFE_DLSS_RUNTIME "${SFE_DLSS_SDK}/lib/Windows_x86_64/rel/nvngx_dlss.dll" CACHE INTERNAL "The DLSS runtime staged beside an application")
+	message(STATUS "DLSS: ${SFE_DLSS_SDK}")
+else()
+	message(STATUS "DLSS: none (SFE_DLSS_SDK)")
+endif()
+
 if(MSVC)
 	target_link_libraries(sfe_rhi PUBLIC "${ENGINE_PATH}/lib/glfw/glfw3.lib")
 elseif(XCODE)

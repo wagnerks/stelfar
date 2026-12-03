@@ -185,7 +185,12 @@ namespace SFE::Render
 		UInt,
 		UInt2,
 		UInt3,
-		UInt4
+		UInt4,
+
+		// Four 16-bit parts: signed, read as -1..1 floats; unsigned, read as 0..1 floats; signed, read as ints.
+		Short4Norm,
+		UShort4Norm,
+		Short4
 	};
 
 	enum class CompareOp : uint8_t {
@@ -554,6 +559,21 @@ namespace SFE::Render
 		uint32_t				patchControlPoints = 3;
 	};
 
+	// Where the pixel cost view's timed fragment shaders find their cycles' words (setPixelCost, Render::PixelCost): the
+	// set on Vulkan, past any a pass's pipeline has, and the storage buffer binding on OpenGL, past any shader's.
+	inline constexpr uint32_t kPixelCostSet = 7;
+	inline constexpr uint32_t kPixelCostBinding = 63;
+
+	// A region of the pixel cost view's buffer: what a render pass `width` x `height` adds to, `offset` bytes into the
+	// buffer (a multiple of 256), `size` long. Its first four words are its width and height, then the pixels' cycles a row
+	// at a time; written by the view, read by the shaders.
+	struct PixelCostRegion {
+		uint32_t width = 0;
+		uint32_t height = 0;
+		size_t offset = 0;
+		size_t size = 0;
+	};
+
 	struct DescriptorBufferInfo {
 		BufferHandle buffer;
 		size_t       offset = 0;
@@ -651,6 +671,9 @@ namespace SFE::Render
 		virtual ~PreparedTexture() = default;
 	};
 
+	// What one call of the device's own temporal upscaler takes (rhi/Upscale.h).
+	struct UpscaleDesc;
+
 	class RenderHardwareInterface {
 	public:
 		RenderHardwareInterface(const RenderHardwareInterface& other) = delete;
@@ -693,6 +716,15 @@ namespace SFE::Render
 		// The texture present() puts on the window. The only presentation state the RHI keeps: streaming
 		// or capturing a frame is the host's job, built on readbackTexture and cmdBlit.
 		virtual void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) { (void)texture; (void)sampler; }
+		// The pixel cost view's buffer (Render::PixelCost; BufferUsage::Storage) and its regions: from now on each render
+		// pass gives its timed fragment shaders the region of its size (within a texel), one of 0 x 0 if none is, as the
+		// storage buffer at kPixelCostSet, binding 0 on Vulkan (each pipeline whose shaders declare it made with that set
+		// past its own, bound before its draws as a dynamic storage buffer of the largest region's range: the buffer has
+		// room for it from each region's start) and kPixelCostBinding on OpenGL. An empty handle, none.
+		virtual void setPixelCost(BufferHandle buffer, const std::vector<PixelCostRegion>& regions) { (void)buffer; (void)regions; }
+		// Whether a shader can read the GPU's clock (GL_ARB_shader_clock; on Vulkan VK_KHR_shader_clock, enabled where the
+		// device has it): what the pixel cost view times by.
+		virtual bool shaderClock() const { return false; }
 		virtual void beginFrame() {}
 		virtual uint32_t frameInFlight() const { return 0; }
 		virtual uint32_t framesInFlight() const { return 1; }
@@ -859,6 +891,11 @@ namespace SFE::Render
 		// How many pixels each way a texel of a pass's rate image covers (RenderPassDesc::shadingRate); 0 where the device
 		// shades every pixel alone, and rate images are then neither made nor read.
 		virtual uint32_t shadingRateTexel() const { return 0; }
+		// The device's own temporal upscaler where the build has one and the device takes it -- DLSS through NGX on an NVIDIA
+		// card under Vulkan (SFE_DLSS_SDK) -- by its name; nullptr where there is none. cmdUpscale records it outside a render
+		// pass, the picture at the render's size drawn up into `desc.output` (rhi/Upscale.h); false, nothing recorded.
+		virtual const char* upscaler() const { return nullptr; }
+		virtual bool cmdUpscale(CommandListHandle cmd, const UpscaleDesc& desc) { (void)cmd; (void)desc; return false; }
 		// Exact readback of one colour texture -- full resolution, no rescale, converted to RGBA8
 		// with rows top-down on every backend, so two backends' dumps compare pixel for pixel.
 		// `layer` picks the slice of an array texture (shadow cascades) or a volume's depth (Tex3D); ignored for plain 2D. A

@@ -142,6 +142,14 @@ namespace SFE::MeshLodTests {
 		EXPECT_EQ(sfeLodLevel(kErrors, 1u, 1.f), 0u) << "a mesh with no coarser level";
 	}
 
+	// The pixels a unit covers a unit away are a screen's 1080 lines', whatever the frame's: a level is picked by how big a
+	// mesh looks, the same at 4K and at any render scale.
+	TEST(LodRule, PixelsAreThoseOfAScreen1080LinesHigh) {
+		using Render::LodRule::sfeLodPixelsPerUnit;
+		EXPECT_FLOAT_EQ(sfeLodPixelsPerUnit(1.f), 540.f) << "at 90 degrees up and down, half the lines a unit away";
+		EXPECT_FLOAT_EQ(sfeLodPixelsPerUnit(2.f), 2.f * sfeLodPixelsPerUnit(1.f)) << "a narrower view, more pixels";
+	}
+
 	TEST(LodRule, AllowedGrowsWithDistanceAndDoublesPerBias) {
 		using Render::LodRule::sfeLodAllowed;
 		constexpr float kPixels = 2.f;
@@ -214,6 +222,107 @@ namespace SFE::MeshLodTests {
 				EXPECT_GE(b.mesh.lodErrors[k], b.mesh.lodErrors[k - 1]) << "level " << k;
 			}
 		}
+	}
+
+	// A loose piece goes by the width of the stroke it leaves on the screen, its second side along its own axes, not by its
+	// length: twigs a metre and a half long and four centimetres thick go before unit blocks, and a level that has dropped
+	// twigs alone strays by their thickness. By length, the twigs, half again as long as a block, were the last to go.
+	TEST(MeshLod, LoosePiecesGoByTheWidthOfTheirStroke) {
+		Builder b;
+		constexpr int kEach = 32;
+		constexpr float kTwigRadius = 0.02f;
+		for (int i = 0; i < kEach; ++i) {
+			const float at[3] = { 2.f * static_cast<float>(i), 0.f, 0.f };
+			tube(b, at, 1.5f, kTwigRadius);
+		}
+		for (int i = 0; i < kEach; ++i) {
+			const float at[3] = { 2.f * static_cast<float>(i), 4.f, 0.f };
+			cube(b, at, false);
+		}
+		weldMesh(b.mesh);
+		// An error so small the simplifier can collapse nothing: the levels drop pieces from the start.
+		buildMeshLods(b.mesh, { .errorPerLevel = 1e-5f });
+		ASSERT_GE(b.mesh.lodIndices.size(), 2u) << "no levels for loose pieces";
+		const float extent = 2.f * static_cast<float>(kEach - 1) + 1.5f;
+		bool twigsAlone = false;
+		for (size_t k = 0; k < b.mesh.lodIndices.size(); ++k) {
+			int twigs = 0;
+			int blocks = 0;
+			const auto& level = b.mesh.lodIndices[k];
+			for (size_t t = 0; t + 2 < level.size(); t += 3) {
+				(b.mesh.vertices[level[t]].position[1] > 2.f ? blocks : twigs) += 1;
+			}
+			// Each twig has 16 triangles, each block 12.
+			EXPECT_TRUE(blocks == kEach * 12 || twigs == 0) << "a block dropped while twigs were left, level " << k;
+			if (blocks == kEach * 12 && twigs < kEach * 16) {
+				twigsAlone = true;
+				EXPECT_LE(b.mesh.lodErrors[k], 3.f * kTwigRadius / extent) << "level " << k << " strays by more than a twig's thickness";
+			}
+		}
+		EXPECT_TRUE(twigsAlone) << "no level dropped twigs before blocks";
+	}
+
+	// A closed piece is as wide as its cross-sections are across: a tube bent into a quarter of a circle half a metre round,
+	// four centimetres thick, is four centimetres wide, not the twenty its bend sags by; a plate sixty centimetres square and
+	// a centimetre and a half thick is sixty wide, not its thickness, as seen flat it is that wide. The bent tubes go before
+	// the plates, and a level that has dropped tubes alone strays by their thickness.
+	TEST(MeshLod, AClosedPieceIsAsWideAsItsCrossSections) {
+		Builder b;
+		constexpr int kEach = 32;
+		constexpr float kTubeRadius = 0.02f;
+		constexpr float kBend = 0.5f;
+		constexpr int kSegments = 8;
+		constexpr int kSides = 8;
+		for (int n = 0; n < kEach; ++n) {
+			unsigned ring[kSegments + 1][kSides];
+			for (int k = 0; k <= kSegments; ++k) {
+				const float bend = 0.5f * 3.14159265f * static_cast<float>(k) / kSegments;
+				const float centre[3] = { 2.f * static_cast<float>(n) + kBend * std::sin(bend), kBend * (1.f - std::cos(bend)), 0.f };
+				const float out[3] = { -std::sin(bend), std::cos(bend), 0.f };
+				for (int s = 0; s < kSides; ++s) {
+					const float angle = 2.f * 3.14159265f * static_cast<float>(s) / kSides;
+					ring[k][s] = b.add(centre[0] + kTubeRadius * std::cos(angle) * out[0], centre[1] + kTubeRadius * std::cos(angle) * out[1],
+						kTubeRadius * std::sin(angle));
+				}
+			}
+			for (int k = 0; k < kSegments; ++k) {
+				for (int s = 0; s < kSides; ++s) {
+					const int t = (s + 1) % kSides;
+					b.quad(ring[k][s], ring[k][t], ring[k + 1][t], ring[k + 1][s]);
+				}
+			}
+		}
+		constexpr float kPlate[3] = { 0.6f, 0.6f, 0.015f };
+		for (int n = 0; n < kEach; ++n) {
+			unsigned corner[8];
+			for (int i = 0; i < 8; ++i) {
+				corner[i] = b.add(2.f * static_cast<float>(n) + (i & 1 ? 0.5f : -0.5f) * kPlate[0], 4.f + (i & 2 ? 0.5f : -0.5f) * kPlate[1],
+					(i & 4 ? 0.5f : -0.5f) * kPlate[2]);
+			}
+			const int faces[6][4] = { { 1, 3, 7, 5 }, { 0, 4, 6, 2 }, { 2, 6, 7, 3 }, { 0, 1, 5, 4 }, { 4, 5, 7, 6 }, { 0, 2, 3, 1 } };
+			for (const auto& face : faces) {
+				b.quad(corner[face[0]], corner[face[1]], corner[face[2]], corner[face[3]]);
+			}
+		}
+		weldMesh(b.mesh);
+		buildMeshLods(b.mesh, { .errorPerLevel = 1e-5f });
+		ASSERT_GE(b.mesh.lodIndices.size(), 2u) << "no levels for loose pieces";
+		const float extent = 2.f * static_cast<float>(kEach - 1) + kPlate[0];
+		bool tubesAlone = false;
+		for (size_t k = 0; k < b.mesh.lodIndices.size(); ++k) {
+			int tubes = 0;
+			int plates = 0;
+			const auto& level = b.mesh.lodIndices[k];
+			for (size_t t = 0; t + 2 < level.size(); t += 3) {
+				(b.mesh.vertices[level[t]].position[1] > 2.f ? plates : tubes) += 1;
+			}
+			EXPECT_TRUE(plates == kEach * 12 || tubes == 0) << "a plate dropped while tubes were left, level " << k;
+			if (plates == kEach * 12 && tubes < kEach * kSegments * kSides * 2) {
+				tubesAlone = true;
+				EXPECT_LE(b.mesh.lodErrors[k], 3.f * kTubeRadius / extent) << "level " << k << " strays by more than a tube's thickness";
+			}
+		}
+		EXPECT_TRUE(tubesAlone) << "no level dropped tubes before plates";
 	}
 
 	// A skinned sheet's levels merge none of its vertices that bones of their own move apart: a sheet 9 x 9 vertices a tenth

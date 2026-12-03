@@ -230,15 +230,8 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData&) {
 	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/pointLightMap.fs");
 
 	Render::VertexLayoutDesc vaoDesc;
-	vaoDesc.bindings.push_back({ 0, sizeof(SFE::Vertex3D), Render::VertexInputRate::PerVertex });
-	vaoDesc.attributes.push_back({ 0, 0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, position)), true });
-	vaoDesc.attributes.push_back({ 1, 0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, normal)), true });
-	vaoDesc.attributes.push_back({ 2, 0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, texCoords)), true });
-	vaoDesc.attributes.push_back({ 3, 0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, tangent)), true });
-	vaoDesc.attributes.push_back({ 4, 0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, biTangent)), true });
-	vaoDesc.attributes.push_back({ 5, 0, Render::VertexFormat::Int4, static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, boneIDs)), false });
-	vaoDesc.attributes.push_back({ 6, 0, Render::VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, weights)), false });
-	vaoDesc.attributes.push_back({ 7, 0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, texCoords1)), true });
+	// A mesh of the registry, its vertices in streams (VertexStreams).
+	vaoDesc = SFE::VertexStreams::layout();
 	pipelineDesc.layout = vaoDesc;
 	const auto make = [&](PipelineHandle (&pair)[2]) {
 		for (size_t skinned = 0; skinned < 2; ++skinned) {
@@ -347,7 +340,7 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 					bound = drawn;
 					rhi->cmdBindPipeline(cmd, drawn);
 					// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
-					rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
+					meshes->bindVertexBuffers(cmd);
 					rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
 					rhi->cmdPushConstants(cmd, drawn, ShaderStage::Vertex, &push, sizeof(push));
 				}

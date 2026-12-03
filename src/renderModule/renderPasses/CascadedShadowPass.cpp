@@ -4,6 +4,11 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <typeinfo>
+#include <unordered_set>
 #include <vector>
 
 #include "imgui.h"
@@ -42,6 +47,7 @@
 #include "ecss/Registry.h"
 #include "logsModule/logger.h"
 #include "renderModule/Atmosphere.h"
+#include "renderModule/renderPasses/SunShadowPass.h"
 #include "mathModule/Forward.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
@@ -60,6 +66,18 @@ namespace {
 	constexpr float kShare[] = { 0.5f, 1.f / 3.f };
 	// Far cascades' draws saved up for one frame at most (chooseDrawn).
 	constexpr float kMostBanked = 2.f;
+	// Each cascade's span of the GPU's time, named (RenderHardwareInterface::cmdGpuMark): the pass's parts in a profile.
+	const char* const kCascadeMarks[] = { "cascade 0", "cascade 1", "cascade 2", "cascade 3", "cascade 4", "cascade 5",
+		"cascade 6", "cascade 7" };
+	// Whether a cascade drawn every frame takes casters only where their shadow can fall in the view: the scene's by the
+	// view's frustum swept up-light, faces and grazed edges (GpuScene::cullShadowCasters), and those a pass draws of its
+	// own as it judges by ShadowCascade::forThisView (grass by where its shadow ends on the ground).
+	bool& onlyTheView() {
+		static bool& only = SFE::Params::value("Shadows", "only the view", true, { .help = "Each cascade drawn every frame "
+			"takes casters only where their shadow can fall in the view (the scene's by the view swept up-light; a pass's "
+			"own as it judges, ShadowCascade::forThisView). Off: by the view's faces alone, as it was (to compare)." });
+		return only;
+	}
 	// The stages a displaced relief's casters' push block is declared for: the cascade's layer read where its matrix is
 	// applied, the evaluation, and the leaves' light in the fragment.
 	const auto kReliefPushStages = SFE::Render::ShaderStage::Vertex | SFE::Render::ShaderStage::TessEval
@@ -75,6 +93,24 @@ namespace {
 			"cascade has at least for a leaf card to be cut out by its outline in it; past it the card is drawn solid, a "
 			"rectangle (cheaper, for far cascades where a card is a texel or two).", .min = 0.f, .max = 100.f });
 		return texels;
+	}
+
+	// A span of cascade `layer`'s time named for what was drawn in it (`what`: a kind of the scene's casters, or a pass's
+	// class as typeid names it, its namespaces left out), its text kept for as long as the profiler may show it.
+	const char* partMark(const size_t layer, std::string_view what) {
+		for (const std::string_view word : { "class ", "struct " }) {
+			if (what.starts_with(word)) {
+				what.remove_prefix(word.size());
+			}
+		}
+		if (const auto colon = what.rfind(':'); colon != std::string_view::npos) {
+			what.remove_prefix(colon + 1);
+		}
+		std::string label = std::string(kCascadeMarks[(std::min)(layer, std::size(kCascadeMarks) - 1)]) + " " + std::string(what);
+		static std::mutex mutex;
+		static auto* kept = new std::unordered_set<std::string>; // a node each: the text stays where it is
+		std::lock_guard lock(mutex);
+		return kept->insert(std::move(label)).first->c_str();
 	}
 
 	// The sun turned, and its matrix made at once: the cascades are fitted to it in the same frame, and left to
@@ -319,16 +355,8 @@ void CascadedShadowPass::initRender() {
 	};
 	
 	Render::VertexLayoutDesc vaoDesc;
-	vaoDesc.bindings.push_back({ 0,sizeof(Vertex3D), Render::VertexInputRate::PerVertex });
-	vaoDesc.attributes.push_back({ 0,0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, position)), true });
-	vaoDesc.attributes.push_back({ 1,0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, normal)),  true });
-	vaoDesc.attributes.push_back({ 2,0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords)), true });
-	vaoDesc.attributes.push_back({ 3,0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, tangent)), true });
-	vaoDesc.attributes.push_back({ 4,0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, biTangent)), true });
-	vaoDesc.attributes.push_back({ 5,0, Render::VertexFormat::Int4, static_cast<std::uint32_t>(offsetof(Vertex3D, boneIDs)), false });
-	vaoDesc.attributes.push_back({ 6,0, Render::VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, weights)), false });
-	vaoDesc.attributes.push_back({ 7,0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords1)), true });
-	vaoDesc.attributes.push_back({ 8, 0, Render::VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, color)), false }); // a plant's vertex's limb (Limbs)
+	// A mesh of the registry, its vertices in streams (VertexStreams).
+	vaoDesc = SFE::VertexStreams::layout();
 
 	pipelineDesc.layout = vaoDesc;
 
@@ -403,6 +431,16 @@ size_t CascadedShadowPass::nearCascades(const std::vector<float>& levels) {
 		++near;
 	}
 	return near;
+}
+
+size_t CascadedShadowPass::firstWhole(const std::vector<ComponentsModule::ShadowCascade>& cascades, const size_t firstFar,
+	const float leastTexels, const float sunWidth, const float widest) {
+	size_t whole = 0;
+	while (whole + 1 < (std::min)(cascades.size(), firstFar) && cascades[whole].nearPad * sunWidth >= widest
+		&& leastTexels * cascades[whole + 1].worldPerTexel <= widest) {
+		++whole;
+	}
+	return whole;
 }
 
 std::vector<bool> CascadedShadowPass::chooseDrawn(const std::vector<Timing>& cascades, const size_t firstFar,
@@ -512,6 +550,10 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	// rather than rounded up: the cost spread over the frames, no more than kMostBanked saved up for one. One the camera
 	// has gone kGoneShare of its half width from is drawn at once, whatever the rate.
 	const size_t firstFar = nearCascades(mData.shadowCascadeLevels);
+	// Those that hold only what stands near them (firstWhole), by the sun's shadow's least filter (SunShadowPass), the
+	// widest penumbra and the sun's width.
+	mData.firstWhole = static_cast<uint32_t>(firstWhole(mData.shadowCascades, firstFar, SunShadowPass::settings.leastTexels,
+		renderDataHandle.graphics.shadowSunWidth, renderDataHandle.graphics.shadowPenumbraMost));
 	mCascades.resize(lightFbos.size());
 	const size_t count = (std::min)({ mCascades.size(), mData.lightSpaceMatrices.size(), mData.shadowCascades.size() });
 	std::vector<Timing> timing(count);
@@ -590,8 +632,11 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			plane->distance += 2.f;
 		}
 		// Towards the sun without a limit that matters: the casters shaders press onto the near plane (pancaking) still
-		// have to be drawn, and at a low sun they stand far up-sun of what they shade.
-		frustum.nearFace.distance += kCasterReachTowardsSun;
+		// have to be drawn, and at a low sun they stand far up-sun of what they shade. Not in one that holds only what
+		// stands near it (CsmFrame::firstWhole): no further than its near plane, which clips what stands past it.
+		if (layer >= mData.firstWhole) {
+			frustum.nearFace.distance += kCasterReachTowardsSun;
+		}
 		// Texels a metre covers: the light's projection is orthographic, so its x row's length in NDC per metre.
 		float& texelsPerMetre = texels[layer];
 		if (layer < mData.lightSpaceMatrices.size()) {
@@ -616,7 +661,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		for (size_t layer = 0; layer < lightFbos.size(); ++layer) {
 			if (lightFbos[layer] && !skip[layer] && layer < mData.lightSpaceMatrices.size()) {
 				drawnCascades.push_back({ renderDataHandle, cmd, mData.lightSpaceMatrices[layer], volumes[layer], mData.lightDirection,
-					texels[layer], static_cast<uint32_t>(layer) });
+					texels[layer], static_cast<uint32_t>(layer), layer < firstFar && onlyTheView() });
 			}
 		}
 		for (auto* caster : casters) {
@@ -669,15 +714,18 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		// Its casters recorded in parts at once (drawCasters).
 		begin.parts = visible;
 		rhi->cmdBeginRenderPass(cmd, begin);
+		const bool marks = rhi->gpuShaderMarks.load(std::memory_order_relaxed);
 
 		const auto drawCasters = [&]() {
 			struct ShadowPush {
 				int cascadeLayer = 0;
 				float leafLight = 0.f;
-				float pad[2]{};
+				float nearOnly = 0.f; // 1: the cascade holds only what stands near it, clipped at its near plane
+				float pad = 0.f;
 			} push;
 			push.cascadeLayer = static_cast<int>(layer);
 			push.leafLight = renderDataHandle.graphics.shadowLeafLight;
+			push.nearOnly = layer < mData.firstWhole ? 1.f : 0.f;
 
 			// In a coarse cascade a leaf card's cut-out outline hardly reads in the shadow, only its coverage: drawn solid
 			// there, without the texture fetch the cut-out takes (cut out to 50 m the floor of a forest looked much the same,
@@ -712,6 +760,10 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				"cascade's casters are recorded in parts at once (recordParts); fewer, and handing them out costs more than it "
 				"gains.", .min = 16.f, .max = 4000.f });
 			const uint32_t parts = partsFor(steps.size(), static_cast<size_t>((std::max)(partDraws, 1)));
+			const auto kindOf = [&](const Step& step) {
+				return step.relief ? (step.group->cutout ? "relief cut-out" : "relief")
+					: !step.group->cutout ? "opaque" : solidCutouts ? "cut-out solid" : "cut-out";
+			};
 			const float depthBiasMost = renderDataHandle.graphics.shadowSlopeBiasMost / (std::max)(mCascadesNow[layer].depthRange, 1e-4f);
 			recordParts(cmd, parts, [&](const uint32_t part, const CommandListHandle list) {
 				// The mask's set bound last with the pipeline bound now (set 1); the cascade's (0) and the application's
@@ -726,7 +778,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 						bound = pipeline;
 						rhi->cmdBindPipeline(list, pipeline);
 						// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
-						rhi->cmdBindVertexBuffer(list, 0, meshes->vertexBuffer(), 0);
+						meshes->bindVertexBuffers(list);
 						rhi->cmdBindIndexBuffer(list, meshes->indexBuffer(), IndexType::Uint32, 0);
 						rhi->cmdPushConstants(list, pipeline, relief ? kReliefPushStages : ShaderStage::Vertex | ShaderStage::Fragment,
 							&push, sizeof(push));
@@ -741,6 +793,11 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 						boundMask = mask;
 					}
 					scene.draw(list, cascade.view, *group);
+					// While the profiler takes the GPU's spans by shader (gpuShaderMarks, which records these in one list),
+					// each kind of the scene's casters a span of its own.
+					if (marks && (k + 1 == to || kindOf(steps[k + 1]) != kindOf(steps[k]))) {
+						rhi->cmdGpuMark(list, partMark(layer, kindOf(steps[k])), false);
+					}
 				}
 			});
 		};
@@ -750,13 +807,18 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		}
 		if (!skip[layer] && layer < mData.lightSpaceMatrices.size()) {
 			const ShadowCascade shadow{ renderDataHandle, cmd, mData.lightSpaceMatrices[layer], frustum,
-				mData.lightDirection, texelsPerMetre, static_cast<uint32_t>(layer) };
+				mData.lightDirection, texelsPerMetre, static_cast<uint32_t>(layer), layer < firstFar && onlyTheView() };
 			for (auto* caster : casters) {
 				caster->drawShadowCasters(shadow);
+				// And each pass's own casters, by its class.
+				if (marks) {
+					rhi->cmdGpuMark(cmd, partMark(layer, typeid(*caster).name()), false);
+				}
 			}
 		}
 
 		rhi->cmdEndRenderPass(cmd);
+		rhi->cmdGpuMark(cmd, kCascadeMarks[(std::min)(layer, std::size(kCascadeMarks) - 1)], false);
 	}
 
 	{

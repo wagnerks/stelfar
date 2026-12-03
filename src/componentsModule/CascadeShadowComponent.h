@@ -26,6 +26,9 @@ namespace SFE::ComponentsModule {
 		// actually scales with -- and convert it to depth units per cascade.
 		float depthRange = 1.f;
 		float worldPerTexel = 1.f;
+		// Metres along the light from the map's near plane to the nearest of its slice: how far towards the sun from
+		// anything in it the map holds what stands there when it holds only what is near it (CsmFrame::firstWhole).
+		float nearPad = 0.f;
 	};
 
 	class CascadeShadowComponent : public ecss::ComponentInterface {

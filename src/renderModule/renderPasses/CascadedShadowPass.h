@@ -50,6 +50,15 @@ namespace SFE::Render::RenderPasses {
 		// `step` (the frame's seconds), carried on from frame to frame.
 		static std::vector<bool> chooseDrawn(const std::vector<Timing>& cascades, size_t firstFar, float rate, float step,
 			float& budget);
+		// The first of `cascades` that holds every caster towards the sun (CsmFrame::firstWhole); each before it holds only
+		// what stands within its near pad (ShadowCascade::nearPad). One may when past its near pad every shadow is as soft
+		// as a shadow gets -- the sun's width (`sunWidth`, metres of penumbra a metre from the caster) has spread it to
+		// `widest` metres -- and the one after it, drawn every frame (one of the first `firstFar`), draws that penumbra
+		// whole: its filter's least radius, `leastTexels` of its texels, no wider. The finest maps held the crowns
+		// overhead at a millimetre or two a texel, each leaf card hundreds of texels across, layer on layer, for a shadow
+		// no sharper than the next map draws it.
+		static size_t firstWhole(const std::vector<ComponentsModule::ShadowCascade>& cascades, size_t firstFar,
+			float leastTexels, float sunWidth, float widest);
 	private:
 		Math::Vec3 mSunRotation{ 1e9f, 0.f, 0.f }; // the sun last placed, degrees
 		// The frame's data (mData) from the shadow source's components. Main thread (gather).

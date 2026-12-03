@@ -6,7 +6,7 @@
 
 namespace SFE::Render::RenderPasses {
 	// The rays of what stands over the scene (sfe_sky_cover.glsl) out of what the G-buffer holds, walked for every second
-	// pixel each way into kRays (sky_cover_rays.fs), for the lighting to weigh with each pixel's own normal
+	// pixel each way (every fourth at 4K, sfeHalfSizePixels) into kRays (sky_cover_rays.fs), for the lighting to weigh with each pixel's own normal
 	// (deferred_shading.fs, as sfe_sky_cover_rays.glsl weighs them): the walk is the dearest part of the light, and a
 	// quarter as many walks find what the pixels round each would find within a few tens of centimetres of where it starts.
 	// The pixels none of whose texels starts near enough (a needle's edge before a far crown) walk their own into kOwn:

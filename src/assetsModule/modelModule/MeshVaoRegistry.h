@@ -3,6 +3,7 @@
 #include <unordered_map>
 
 #include "Mesh.h"
+#include "VertexStreams.h"
 #include "assetsModule/RenderMeshData.h"
 #include "containersModule/Singleton.h"
 #include "rhi/RenderHardwareInterface.h"
@@ -26,8 +27,9 @@ namespace SFE {
 		uint32_t pad = 0;
 	};
 
-	// Every mesh shares one vertex buffer and one index buffer, so a draw differs from the next only in
-	// its ranges -- which is what lets one indirect call cover many meshes.
+	// Every mesh shares one set of vertex buffers and one index buffer, so a draw differs from the next only in
+	// its ranges -- which is what lets one indirect call cover many meshes. The vertices are kept in streams
+	// (VertexStreams), a buffer each, at the same place in every one.
 	class MeshVaoRegistry : public Singleton<MeshVaoRegistry> {
 	public:
 		const RenderMeshData& get(Mesh<Vertex3D>* mesh);
@@ -36,8 +38,9 @@ namespace SFE {
 		// thread once per mesh, and a terrain of a thousand chunks waited a thousand times.
 		void initMeshes(const std::vector<Mesh<Vertex3D>*>& meshes);
 
-		// Replaced when the buffers grow: fetch per frame, do not cache.
-		Render::BufferHandle vertexBuffer() const { return mVertexBuffer; }
+		// The vertex streams bound at their bindings (VertexStreams::layout), for a draw of the registry's meshes. The
+		// buffers are replaced when they grow: bound per frame, never cached.
+		void bindVertexBuffers(Render::CommandListHandle cmd) const;
 		Render::BufferHandle indexBuffer() const { return mIndexBuffer; }
 
 		// Indexed by meshId; entry 0 is unused. Grows only, so its size doubles as a version.
@@ -50,12 +53,14 @@ namespace SFE {
 		void allocate(Mesh<Vertex3D>* mesh, RenderMeshData& data, bool uploadNow = true);
 		void grow(size_t vertexCapacity, size_t indexCapacity);
 		void upload(const Mesh<Vertex3D>* mesh, const RenderMeshData& data) const;
+		// `count` vertices into the streams from vertex `first` on.
+		void writeVertices(size_t first, const Vertex3D* vertices, size_t count) const;
 
 		std::mutex mMutex;
 		std::unordered_map<Mesh<Vertex3D>*, RenderMeshData> mMeshVAO;
 		std::vector<GpuMesh> mMeshTable{ 1 };
 
-		Render::BufferHandle mVertexBuffer;
+		Render::BufferHandle mStreams[VertexStreams::kCount];
 		Render::BufferHandle mIndexBuffer;
 		size_t mVertexCapacity = 0;
 		size_t mIndexCapacity = 0;

@@ -1,6 +1,7 @@
 ﻿#include <rhi/OpenGLRHI.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <type_traits>
 
@@ -511,6 +512,7 @@ namespace SFE::Render
 		case VertexFormat::UInt2:
 		case VertexFormat::UInt3:
 		case VertexFormat::UInt4:
+		case VertexFormat::Short4:
 			return true;
 		default:
 			return false;
@@ -536,6 +538,11 @@ namespace SFE::Render
 		case VertexFormat::UInt3:
 		case VertexFormat::UInt4:
 			return GL_UNSIGNED_INT;
+		case VertexFormat::Short4Norm:
+		case VertexFormat::Short4:
+			return GL_SHORT;
+		case VertexFormat::UShort4Norm:
+			return GL_UNSIGNED_SHORT;
 		default:
 			return GL_FLOAT;
 		}
@@ -561,6 +568,9 @@ namespace SFE::Render
 		case VertexFormat::Float4:
 		case VertexFormat::Int4:
 		case VertexFormat::UInt4:
+		case VertexFormat::Short4Norm:
+		case VertexFormat::UShort4Norm:
+		case VertexFormat::Short4:
 			return 4;
 		default:
 			return 3;
@@ -1114,6 +1124,12 @@ namespace SFE::Render
 		m_presentBlitTexture = texture;
 	}
 
+	void OpenGLRHI::setPixelCost(const BufferHandle buffer, const std::vector<PixelCostRegion>& regions)
+	{
+		m_pixelCostBuffer = buffer;
+		m_pixelCostRegions = regions;
+	}
+
 	bool OpenGLRHI::readbackTexture(TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer)
 	{
 		SFE_GL_CONTEXT_HERE("readbackTexture");
@@ -1324,7 +1340,6 @@ namespace SFE::Render
 
 		const GLRenderPass& rp = *rpPtr;
 
-
 		// Сохраняем предыдущий FBO, чтобы вернуть в endRenderPass
 		GLint prevFbo = 0;
 		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
@@ -1351,6 +1366,27 @@ namespace SFE::Render
 			return;
 		}
 
+
+		// Every pass's timed fragment shaders add to the pixel cost view's region of its size (setPixelCost); a pass of no
+		// region's size (a shadow map) to the 0 x 0 one. Bound again each pass, as what a pass binds is the context's.
+		if (const auto* cost = getLive(m_buffers, m_pixelCostBuffer.id)) {
+			const PixelCostRegion* chosen = nullptr;
+			for (const auto& region : m_pixelCostRegions) {
+				// A half size rounded up is a texel wider than the region, rounded down: its last column is dropped.
+				const bool fits = region.width > 0 && std::abs(w - static_cast<int>(region.width)) <= 1
+					&& std::abs(h - static_cast<int>(region.height)) <= 1;
+				if (fits || (!chosen && region.width == 0)) {
+					chosen = &region;
+				}
+				if (fits) {
+					break;
+				}
+			}
+			if (chosen) {
+				glBindBufferRange(GL_SHADER_STORAGE_BUFFER, kPixelCostBinding, cost->id, static_cast<GLintptr>(chosen->offset),
+					static_cast<GLsizeiptr>(chosen->size));
+			}
+		}
 
 		// Вычисляем область
 		int x = beginInfo.x;
@@ -1786,7 +1822,9 @@ namespace SFE::Render
 			// Формат: float / int / uint – зависит от VertexFormat
 			GLenum type = toGLType(a.format);
 			GLint  size = toGLSize(a.format);
-			GLboolean normalized = a.normalized ? GL_TRUE : GL_FALSE;
+			// The 16-bit formats read as -1..1 or 0..1 are normalized whatever the attribute says.
+			const bool normParts = a.format == VertexFormat::Short4Norm || a.format == VertexFormat::UShort4Norm;
+			GLboolean normalized = a.normalized || normParts ? GL_TRUE : GL_FALSE;
 			
 			if (isInteger(a.format))
 			{
@@ -2047,6 +2085,14 @@ namespace SFE::Render
 		RhiLog::check(glad_glMultiDrawElementsIndirectCount != nullptr, "OpenGLRHI: glMultiDrawElementsIndirectCount is not exported by the driver");
 		if (const auto* renderer = glGetString(GL_RENDERER)) {
 			m_deviceName = reinterpret_cast<const char*>(renderer);
+		}
+		{
+			GLint extensions = 0;
+			glGetIntegerv(GL_NUM_EXTENSIONS, &extensions);
+			for (GLint i = 0; i < extensions && !m_shaderClock; ++i) {
+				const auto* name = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i)));
+				m_shaderClock = name && std::strcmp(name, "GL_ARB_shader_clock") == 0;
+			}
 		}
 		m_inited = true;
 

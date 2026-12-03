@@ -30,7 +30,7 @@ namespace SFE::Render {
 			float phase = 0.f;  // 0..1, its own
 			float flutterHz = 0.f;
 			float bend = 2.f;   // the power its sag goes as along it, u^bend (sfe_limbs.glsl's sfeLimbShare)
-			float spare[3]{};
+			float sums[3]{};    // how fast its holders turn its points: sfeLimbHeldSpeedMost's sums (speedSums; the file's are not read)
 		};
 		static_assert(sizeof(Record) == 64, "four vec4, as sfe_wind.glsl's SfeLimb");
 		static constexpr const char* kMagic = "SFELIMB2"; // the file's first eight bytes, then a uint32 count, then the records
@@ -50,6 +50,13 @@ namespace SFE::Render {
 		// Each vertex naming one of `count` limbs (an alpha of 1: COLOR_0's) pointed at its place, the first of them at
 		// `first`: its red that place, its alpha kMarker. A vertex naming one past `count`, or none, is left.
 		static void point(std::vector<Vertex3D>& vertices, uint32_t first, uint32_t count);
+		// Each limb's sums for how fast the limbs it hangs on turn its points (Record::sums, sfe_limbs.glsl's
+		// sfeLimbHeldSpeedMost): over every one down to the ground, as many as a vertex's walk takes (kSfeLimbDepth), that
+		// one's lean, its lean times its beat and its flutter times its flutter's beat, each times the most any of
+		// `meshes`' vertices naming the limb (COLOR_0's, before point) takes of that one's turn (sfeLimbShare) times how far
+		// it can be from that one's pivot: from its own pivot as far again as the pivots between, the finer turns keeping
+		// it as far from theirs. The file's holders, before place.
+		static void speedSums(std::vector<Record>& records, const std::vector<std::vector<Vertex3D>*>& meshes);
 
 		// RenderSystem: create in its constructor (a device-local buffer holding the store as it is, record 0 the
 		// numbers), upload in its channel step (the records added since, and the numbers; the whole store into a new

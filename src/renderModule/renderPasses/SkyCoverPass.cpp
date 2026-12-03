@@ -176,16 +176,8 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 		}
 	};
 	VertexLayoutDesc& layout = pipelineDesc.layout;
-	layout.bindings.push_back({ 0, sizeof(Vertex3D), VertexInputRate::PerVertex });
-	layout.attributes.push_back({ 0, 0, VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, position)), true });
-	layout.attributes.push_back({ 1, 0, VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, normal)), true });
-	layout.attributes.push_back({ 2, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords)), true });
-	layout.attributes.push_back({ 3, 0, VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, tangent)), true });
-	layout.attributes.push_back({ 4, 0, VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, biTangent)), true });
-	layout.attributes.push_back({ 5, 0, VertexFormat::Int4, static_cast<std::uint32_t>(offsetof(Vertex3D, boneIDs)), false });
-	layout.attributes.push_back({ 6, 0, VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, weights)), false });
-	layout.attributes.push_back({ 7, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords1)), true });
-	layout.attributes.push_back({ 8, 0, VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, color)), false }); // a plant's vertex's limb (Limbs)
+	// A mesh of the registry, its vertices in streams (VertexStreams).
+	layout = SFE::VertexStreams::layout();
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs"));
 	make(mOpaque);
 	// The leaves cut out, never drawn solid: a crown's sky comes through its gaps.
@@ -329,7 +321,7 @@ void SkyCoverPass::drawMap(SystemsModule::RenderData& renderDataHandle, const Co
 					bound = pipeline;
 					rhi->cmdBindPipeline(cmd, pipeline);
 					// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
-					rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
+					meshes->bindVertexBuffers(cmd);
 					rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
 					rhi->cmdPushConstants(cmd, pipeline, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
 				}

@@ -42,7 +42,9 @@ namespace SFE::Render::RenderPasses {
 		float mScreenWidth = 0.f;
 		float mScreenHeight = 0.f;
 
+		// What glows, a quarter of the picture's size each way: a compute pipeline (bloom_extract.cs) of its own layout.
 		PipelineHandle mBloomPipeline{};
+		DescriptorSetLayoutHandle mBloomLayout{};
 		PipelineHandle mPostPipeline{};
 		// The frame through the tonemap alone, for the sharpening to read its neighbours from.
 		PipelineHandle mTonePipeline{};
@@ -95,8 +97,7 @@ namespace SFE::Render::RenderPasses {
 		PipelineHandle mAdaptPipeline{};
 		std::vector<std::vector<DescriptorSetHandle>> mAdaptSets; // per frame slot, one per step
 
-		TextureHandle mBloomTex{};
-		FramebufferHandle mBloomFbo{};
+		TextureHandle mBloomTex{}; // written by bloom_extract.cs
 		TextureHandle mDisplayTex{};
 		FramebufferHandle mDisplayFbo{};
 		Font* mOverlayFont = nullptr;

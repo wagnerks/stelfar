@@ -34,6 +34,7 @@ layout(SFE_SET(0, 15), std140) uniform LiquidBlock {
     vec4 view; // z shadow cascades, w the light the scene takes from its irradiance (iblStrength)
     vec4 shade; // as the scene is lit: x how much of the AO it takes, y how far out of the sun a side turned away from
                 // it is, z what of the sky's light reaches into a shadow
+    vec4 sunFrom; // x the first cascade the sun is looked up in (sfeSunVisible)
 } liquid;
 #include "sfe_sun_visible.glsl"
 #include "sfe_reflection.glsl"
@@ -76,7 +77,7 @@ void main() {
     // Lit as the scene is: the sun as far as it reaches its face; the light all round from the scene's irradiance and
     // its reflections, the irradiance as much as the AO lets it reach, both dimmed in a shadow as the scene's are (under
     // a car or the trees, much).
-    float sun = sfeSunReaching(sfeSunVisible(world, int(liquid.view.z + 0.5)), dot(N, toSun), liquid.shade.y);
+    float sun = sfeSunReaching(sfeSunVisible(world, int(liquid.sunFrom.x + 0.5), int(liquid.view.z + 0.5)), dot(N, toSun), liquid.shade.y);
     float shaded = mix(liquid.shade.z, 1.0, sun);
     float open = mix(1.0, texture(ambientOcclusion, TexCoords).r, liquid.shade.x);
     // How much of the light its face mirrors (the split sum's, as the scene's), the rest going into it.

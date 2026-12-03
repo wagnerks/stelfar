@@ -90,11 +90,18 @@ vec2 sfeBlockNoise(vec2 fragCoord) {
 // SFE_NEAR_FADE of the near distance past it, more of its pixels dropped in a dither the nearer it is. Measured off
 // the depth buffer's own value: with the far plane far off, a depth z is near / (1 - z) away, so (distance - near) /
 // near is z / (1 - z) -- whatever the near plane is, and with no matrices. Every surface drawn into the view asks it
-// first thing, but the ground (g_buffer_terrain.fs).
+// first thing, but the ground (g_buffer_terrain.fs). Never under SFE_NO_NEAR_FADE: the variant GpuScene draws what is
+// nowhere near the camera by (GpuScene::fragmentVariant), its discard gone, so a shader with no other keeps the early
+// depth test -- the fade's discard alone cost a wood's surfaces at 4K a quarter of their time, for the few things that
+// ever come within a hand of the eye.
 const float SFE_NEAR_FADE = 0.2;
 bool sfeNearFaded(vec4 fragCoord) {
+#ifdef SFE_NO_NEAR_FADE
+    return false;
+#else
     float past = (1.0 - fragCoord.z) / max(fragCoord.z, 1e-6);
     return past < SFE_NEAR_FADE * sfeInterleavedGradientNoise(fragCoord.xy, 0u);
+#endif
 }
 
 // vec2(cos(a), sin(a)) without the built-ins, which differ in their low bits between the OpenGL driver's

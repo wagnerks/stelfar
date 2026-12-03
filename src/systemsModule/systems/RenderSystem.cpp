@@ -16,6 +16,7 @@
 #include "renderModule/Atmosphere.h"
 #include "renderModule/EntityUser.h"
 #include "renderModule/Limbs.h"
+#include "renderModule/MaterialRounds.h"
 #include "renderModule/FrameCapture.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/TerrainPatch.h"
@@ -252,9 +253,10 @@ namespace SFE::SystemsModule {
 			Params::bind("Shadows", "refresh rate", gfx.shadowRefreshRate, { .help = "How many times a second each cascade "
 				"of the sun's shadow is drawn anew at most, 0 every frame (CascadedShadowPass)." });
 
-			Params::bind("Render", "lod pixels", gfx.lodPixels, { .help = "The pixels on screen a coarser level of a model "
-				"may change from the full one for it to be drawn: smaller keeps the detail further.", .min = 0.25f,
-				.max = 8.f });
+			Params::bind("Render", "lod pixels", gfx.lodPixels, { .help = "The pixels a coarser level of a model may change "
+				"from the full one for it to be drawn, on a screen 1080 lines high whatever the frame's resolution and render "
+				"scale (sfeLodPixelsPerUnit): smaller keeps the detail further. The camera's; the shadows' is Shadows/lod "
+				"pixels.", .min = 0.25f, .max = 8.f });
 			Params::bind("Terrain", "coarser past", gfx.terrainLodDistance, { .help = "Metres from the eye to a chunk of "
 				"the ground past which it is drawn a level coarser (about half its triangles)." });
 			Params::bind("Foliage", "depth prepass", gfx.foliagePrepass, { .help = "The foliage's cut-out leaves drawn for "
@@ -333,6 +335,8 @@ namespace SFE::SystemsModule {
 				{ 37, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
 				// Every plant's limbs (Limbs), what of it sways in the wind about where it hangs.
 				{ 38, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
+				// Which pixels each round of a material drawn in rounds leaves the next (GeometryPass, sfe_rounds.glsl).
+				{ Render::Rounds::kLeftBinding, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Fragment },
 			};
 			frameSetLayout = rhi->createDescriptorSetLayout(frameLayout);
 			mRenderData.frameSetLayout = frameSetLayout;
@@ -740,13 +744,14 @@ namespace SFE::SystemsModule {
 			sun = { towards.x, towards.y, towards.z, 1.f };
 		}
 		// How the ground drawn dense is cut by its tessellation (g_buffer_ground.tesc), in the first lane's y and z: the
-		// pixels a piece of it comes out on the screen at the least, and the pixels its shape may stray from its pieces.
-		static float& edgePixels = SFE::Params::value("Ground", "patchEdgePixels", 8.f, { .help = "How many pixels on the "
-			"screen a piece of the ground drawn dense near the camera (TerrainPatch) comes out at the least, as its "
-			"tessellation cuts the mesh's triangles: fewer, finer far off and costlier, its shader run for pieces a pixel or "
-			"two high; never finer than the square's spacing.", .min = 1.f, .max = 64.f });
+		// pixels a piece of it comes out on the screen at the least, and the pixels its shape may stray from its pieces;
+		// pixels of a screen 1080 lines high, whatever the frame's own (sfeLodPixelsPerUnit).
+		static float& edgePixels = SFE::Params::value("Ground", "patchEdgePixels", 8.f, { .help = "How many pixels on a "
+			"screen 1080 lines high (whatever the frame's own) a piece of the ground drawn dense near the camera "
+			"(TerrainPatch) comes out at the least, as its tessellation cuts the mesh's triangles: fewer, finer far off and "
+			"costlier, its shader run for pieces a pixel or two high; never finer than the square's spacing.", .min = 1.f, .max = 64.f });
 		static float& strayPixels = SFE::Params::value("Ground", "patchStrayPixels", 0.5f, { .help = "How many pixels on "
-			"the screen the shape the application gives the ground drawn dense (sfeUserGroundOffset: a rut, a print) may "
+			"a screen 1080 lines high (whatever the frame's own) the shape the application gives the ground drawn dense (sfeUserGroundOffset: a rut, a print) may "
 			"stray from the pieces its tessellation cuts the mesh's triangles into: more, fewer pieces where it bends, "
 			"cheaper and coarser.", .min = 0.05f, .max = 16.f });
 		// The first lane's w: the levels of detail the surfaces' textures are read finer by where the temporal resolve draws

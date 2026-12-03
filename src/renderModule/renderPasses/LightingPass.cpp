@@ -302,6 +302,7 @@ void LightingPass::fillCascadedShadows(const SystemsModule::RenderData& renderDa
 		splitAt(5), splitAt(6), 1.0e6f,
 		ECSHandler::getSystem<SystemsModule::RenderSystem>()->isShadowsDebugData() ? 1.f : 0.f
 	};
+	block.firstWhole = { static_cast<float>(csm.firstWhole), 0.f, 0.f, 0.f };
 }
 
 void LightingPass::gather(SystemsModule::RenderData&) {

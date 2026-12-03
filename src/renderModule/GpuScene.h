@@ -47,6 +47,10 @@ namespace SFE::Render {
 			// is the material's own, which may make its own; the rest drawn by the variant that reads none
 			// (fragmentVariant). Any group but the G-buffer's as it is.
 			bool worded = true;
+			// Its entities' bounds come near enough the camera for the near fade (sfeNearFaded) to reach them, or they hold
+			// no place in the scene's octree to tell: drawn by the fragment shader as it is, its fade's discard in it; the
+			// rest by the variant without (fragmentVariant), which keeps the early depth test. G-buffer only.
+			bool nearFade = true;
 			// Shadow
 			TextureHandle maskTexture; // empty: no mask, bind the default
 			TextureHandle reliefTexture; // a tessellated caster's heights, the map its relief's channel names; empty: grey
@@ -64,7 +68,9 @@ namespace SFE::Render {
 			// Levels of detail coarser than the size on screen picks, for a view whose image is seen blurred or small.
 			uint32_t lodBias = 0;
 			BufferHandle visible;   // SfeInstance records, bound at 3 by the draw
-			BufferHandle commands;  // one DrawIndexedArgs per batch (glass: per sorted instance)
+			BufferHandle commands;  // one DrawIndexedArgs per batch, packed (gpu_pack.cs); glass: per sorted instance
+			BufferHandle culled;    // the cull's DrawIndexedArgs per batch, which the pack reads
+			size_t culledCapacity = 0;
 			BufferHandle keys;      // glass only: the sort keys
 			size_t visibleCapacity = 0;
 			size_t commandCapacity = 0;
@@ -88,15 +94,18 @@ namespace SFE::Render {
 			std::vector<DescriptorSetHandle> pyramidSets;
 			std::vector<std::array<uint32_t, 3>> pyramidBoundIds;
 
-			// The commands packed after the cull (gpu_pack.cs): a group's commands with instances at the start of its
-			// range, how many in `counts`, a group's (and phase's) each, which the draw takes its count from.
+			// The commands packed after the cull (gpu_pack_count.cs, gpu_pack.cs): a group's commands with instances at
+			// the start of its range, how many in `counts`, a group's (and phase's) each, which the draw takes its count
+			// from; `stretchSums` the live ones of each stretch of 256, both phases'.
 			List list = List::GBuffer;
 			BufferHandle counts;
 			uint32_t countCapacity = 0;
+			BufferHandle stretchSums;
+			uint32_t stretchCapacity = 0;
 			uint32_t packCapacity = 0; // groups the pack parameters have room for
 			std::vector<BufferHandle> packParams;
 			std::vector<DescriptorSetHandle> packSets;
-			std::vector<std::array<uint32_t, 3>> packBoundIds;
+			std::vector<std::array<uint32_t, 5>> packBoundIds;
 
 			// The pixels the last cull's visible instances cover (cullFrustum with a ScreenBox), per frame slot as the
 			// parameters, and the last one's: least x and y, most x and y as uints, then the screen's width and height.
@@ -197,8 +206,10 @@ namespace SFE::Render {
 		// for the rest (sfe_skin.glsl), which leaves the skin's code out, and with it the registers it holds.
 		static std::string vertexVariant(const std::string& shader, bool skinned);
 		// The variant of a fragment shader that draws a group's entities: as it is where words reach it
-		// (DrawGroup::worded), SFE_NO_WORDS for the rest (sfe_words.glsl), which leaves out what reads them.
-		static std::string fragmentVariant(const std::string& shader, bool worded);
+		// (DrawGroup::worded), SFE_NO_WORDS for the rest (sfe_words.glsl), which leaves out what reads them; and
+		// SFE_NO_NEAR_FADE where none of them comes near the camera (DrawGroup::nearFade), which leaves out the near
+		// fade's discard (sfe.glsl).
+		static std::string fragmentVariant(const std::string& shader, bool worded, bool nearFade);
 
 		const std::vector<DrawGroup>& groups(List list) const { return mLists[static_cast<size_t>(list)].groups; }
 		// The instances the list holds now. Its groups outlast their last instance until the list is built again.
@@ -216,6 +227,8 @@ namespace SFE::Render {
 		// For tests: keep a copy of every upload, so validate() also checks the GPU buffers hold the layout.
 		// For tests: batches holding instances of `mesh`, and the most instances in one batch.
 		size_t batchesOfMesh(List list, uint32_t mesh) const;
+		// For tests: the groups of `list` the entity's instances are in, each once.
+		std::vector<uint32_t> groupsOf(List list, ecss::EntityId entity) const;
 		uint32_t largestBatch(List list) const;
 		void trackUploads(bool track) {
 			mTrackUploads = track;
@@ -309,6 +322,9 @@ namespace SFE::Render {
 		void rebuildAll(GpuMaterialTable& materials);
 		void addEntity(ecss::EntityId entity, GpuMaterialTable& materials);
 		void removeEntity(ecss::EntityId entity);
+		// The entities whose bounds (the scene's octree's) come within reach of the near fade round `camera`, sorted:
+		// those already near while within twice the reach, so one at its edge is not moved between groups every frame.
+		std::vector<ecss::EntityId> nearFadeEntities(const Math::Vec3& camera, float cameraNear) const;
 		uint32_t groupFor(List list, const std::string& key, DrawGroup&& prototype);
 		void addInstance(std::vector<InstanceRef>& refs, ecss::EntityId entity, List list, uint32_t group, uint32_t batchKey, const InstanceRecord& record);
 		void removeInstance(const InstanceRef& ref);
@@ -324,8 +340,9 @@ namespace SFE::Render {
 		bool cull(CommandListHandle cmd, List list, View& view, CullParams& params);
 		// The cull's dispatch alone, without the pack after it: the slot of its params, or -1 when nothing is drawn.
 		int dispatchCull(CommandListHandle cmd, List list, View& view, CullParams& params);
-		// The cull's commands of one phase packed, a group's live ones first; `slot` the cull's. After a barrier on the cull.
-		void pack(CommandListHandle cmd, const ListData& data, View& view, uint32_t slot, bool secondPhase);
+		// The cull's commands of one phase packed, a group's live ones first, for each view with the slot of its cull:
+		// every view's stretches counted, a barrier, then every view's written. After a barrier on the culls.
+		void pack(CommandListHandle cmd, const ListData& data, const std::vector<std::pair<View*, uint32_t>>& views, bool secondPhase);
 		// Grows the view's output buffers to `instances` / `commands` entries and writes its parameters. Returns the
 		// index of this frame's (and phase's) params and set.
 		static void fillLodOrigin(CullParams& params);
@@ -347,6 +364,8 @@ namespace SFE::Render {
 		std::vector<ecss::EntityId> mPending;
 		std::vector<ecss::EntityId> mPendingBones; // markBones', under mPendingMutex
 		std::vector<ecss::EntityId> mOutlined;
+		// The entities near the camera, sorted: drawn by the near fade's groups (DrawGroup::nearFade, nearFadeEntities).
+		std::vector<ecss::EntityId> mNearFade;
 		RenderMeshData mGlassShadowProxy;
 
 		BufferHandle mMeshes;
@@ -356,6 +375,7 @@ namespace SFE::Render {
 		DescriptorSetLayoutHandle mCullLayout;
 		PipelineHandle mCullPipeline;
 		DescriptorSetLayoutHandle mPackLayout;
+		PipelineHandle mPackCountPipeline;
 		PipelineHandle mPackPipeline;
 		DescriptorSetLayoutHandle mHizLayout;
 		PipelineHandle mHizPipeline;

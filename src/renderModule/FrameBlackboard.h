@@ -30,6 +30,12 @@ namespace SFE::Render {
 		std::vector<float> shadowCascadeLevels;
 		ecss::EntityId shadows = ecss::INVALID_ID;
 		std::vector<ComponentsModule::ShadowCascade> shadowCascades;
+		// The first cascade that holds every caster towards the sun. Those before it hold only what stands within their
+		// near pad (ShadowCascade::nearPad), clipped at their near plane: the shadow of what stands further, as soft as a
+		// shadow gets by then, is looked up in the first that holds it from here on (CascadedShadowPass::firstWhole,
+		// sfe_sun_shadow.glsl), and a lookup of the sun at a point by one cascade alone (sfe_sun_visible.glsl,
+		// volumetric.fs) begins with this one.
+		uint32_t firstWhole = 0;
 		float shadowsIntensity = 0.f;
 		std::vector<Math::Mat4> lightSpaceMatrices;
 	};

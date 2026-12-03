@@ -4,7 +4,9 @@
 // (SSAOPass) and sun_shadow.fs (SunShadowPass), by Render::BlockBlur. It averages exactly one block back together, so
 // nothing is left of the pattern on a surface and nothing changes from frame to frame. A texel of the input stands for the
 // full-size pixel at `scale` times its place, its position from that pixel's depth exactly, so a texel by an edge is
-// weighed by the surface it was worked out for.
+// weighed by the surface it was worked out for. Written with it, in green, how far that surface is from the eye along the
+// view, negative on a leaf, 0 where nothing was drawn: what a reader bringing it back to each pixel weighs the texels by,
+// with no read of the full-size depth and material at each (deferred_shading.fs, upsampled).
 // A work group a tile of 16 x 16 texels: the tile and the two texels round it read once into shared memory (where each
 // texel is, whether it is a leaf, its value), and each texel's taps taken from there. As a fragment a texel, each texel
 // read the depth, the material and the input 79 times, and worked out where each tap was again.
@@ -16,7 +18,7 @@ layout(SFE_SET(0, 2)) uniform sampler2D gMaterial;
 layout(SFE_SET(0, 3), std140) uniform SharedMatrices {
     SFE_SHARED_MATRICES
 } matrices;
-layout(SFE_SET(0, 4), r8) uniform writeonly image2D blurred;
+layout(SFE_SET(0, 4), rg16f) uniform writeonly image2D blurred;
 
 // Mirrors BlockBlur::Params.
 SFE_PUSH_BLOCK BlockBlurParams {
@@ -54,7 +56,7 @@ void main() {
     const int middle = local.y * kSide + local.x;
     const vec4 centre = sPlace[middle];
     if (centre.w < -0.5) {
-        imageStore(blurred, t, vec4(params.skyValue));
+        imageStore(blurred, t, vec4(params.skyValue, 0.0, 0.0, 0.0));
         return;
     }
     const vec3 p0 = centre.xyz;
@@ -100,5 +102,5 @@ void main() {
             wsum += w;
         }
     }
-    imageStore(blurred, t, vec4(wsum > 1e-6 ? sum / wsum : sValue[middle]));
+    imageStore(blurred, t, vec4(wsum > 1e-6 ? sum / wsum : sValue[middle], leaf > 0.5 ? p0.z : -p0.z, 0.0, 0.0));
 }

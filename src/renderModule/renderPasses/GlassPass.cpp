@@ -68,16 +68,8 @@ void GlassPass::init(SystemsModule::RenderData& renderDataHandle) {
 
 	auto& pipelineDesc = mPipelineDesc;
 	Render::VertexLayoutDesc& layout = pipelineDesc.layout;
-	layout.bindings.push_back({ 0, sizeof(Vertex3D), Render::VertexInputRate::PerVertex });
-	layout.attributes.push_back({ 0, 0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, position)), true });
-	layout.attributes.push_back({ 1, 0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, normal)), true });
-	layout.attributes.push_back({ 2, 0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords)), true });
-	layout.attributes.push_back({ 3, 0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, tangent)), true });
-	layout.attributes.push_back({ 4, 0, Render::VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, biTangent)), true });
-	layout.attributes.push_back({ 5, 0, Render::VertexFormat::Int4, static_cast<std::uint32_t>(offsetof(Vertex3D, boneIDs)), false });
-	layout.attributes.push_back({ 6, 0, Render::VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, weights)), false });
-	layout.attributes.push_back({ 7, 0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex3D, texCoords1)), true });
-	layout.attributes.push_back({ 8, 0, Render::VertexFormat::Float4, static_cast<std::uint32_t>(offsetof(Vertex3D, color)), false }); // a plant's vertex's limb (Limbs)
+	// A mesh of the registry, its vertices in streams (VertexStreams).
+	layout = SFE::VertexStreams::layout();
 	pipelineDesc.topology = PrimitiveTopology::Triangles;
 	pipelineDesc.cullMode = CullMode::None;
 	pipelineDesc.frontFace = FrontFace::CounterClockWise;
@@ -296,7 +288,7 @@ void GlassPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 				continue;
 			}
 			rhi->cmdBindPipeline(cmd, one);
-			rhi->cmdBindVertexBuffer(cmd, 0, meshes->vertexBuffer(), 0);
+			meshes->bindVertexBuffers(cmd);
 			rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
 			const DescriptorSetHandle set = mGroups[group].sets[slot];
 			rhi->cmdBindDescriptorSets(cmd, one, 0, &set, 1, &params.offset, 1);

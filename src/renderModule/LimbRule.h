@@ -13,11 +13,16 @@ namespace SFE::Render::LimbRule {
 	using vec3 = Math::Vec3;
 	using Math::cross;
 	using Math::dot;
+	using std::abs;
 	using std::clamp;
+	using std::max;
 	using std::cos;
 	using std::pow;
 	using std::sin;
 	using std::sqrt;
+	inline float inversesqrt(float x) {
+		return 1.0f / std::sqrt(x);
+	}
 #define SFE_LIMB_FN inline
 #include "../../bin/shaders/sfe_limbs.glsl"
 #undef SFE_LIMB_FN

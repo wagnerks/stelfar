@@ -5,7 +5,7 @@
 #include "renderModule/MaterialRounds.h"
 
 // A G-buffer material drawn in rounds (Render::Rounds, GeometryPass): its depth laid first, then shaded round by round
-// where that depth is, the stencil telling a round which pixels the rounds before it left. What the pipelines then draw
+// where that depth is, each round's shader taking its own pixels and discarding the rest. What the pipelines then draw
 // is seen in the game (the ground's shots, the same as before to the tile).
 namespace SFE::EngineTests {
 	using namespace Render;
@@ -41,7 +41,9 @@ namespace SFE::EngineTests {
 		EXPECT_FALSE(desc.coarseShading);
 	}
 
-	TEST(MaterialRounds, EachRoundShadesWhereItsDepthIsAndStillToShadeAndAllButTheLastMarkItShaded) {
+	// None marks what it shades: a mark is made at the test, before the shader could discard the pixel, so a round that
+	// marked would have to test after it shades, and shade every pixel hidden under what was drawn over its depth.
+	TEST(MaterialRounds, EachRoundShadesWhereItsDepthIsAndMarksNothing) {
 		GraphicsPipelineDesc first;
 		Rounds::state(first, "shaders/x.fs?SFE_NO_WORDS&SFE_ROUND=0", { 2, true });
 		EXPECT_TRUE(first.colorWrite);
@@ -49,14 +51,46 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(first.depthStencilState.depthCompareOp, CompareOp::GreaterEqual);
 		EXPECT_EQ(first.depthStencilState.stencil.compareOp, CompareOp::Equal);
 		EXPECT_EQ(first.depthStencilState.stencil.reference, Rounds::kToShade);
-		EXPECT_EQ(first.depthStencilState.stencil.passOp, StencilOp::Zero);
+		EXPECT_EQ(first.depthStencilState.stencil.compareMask, 0x0F);
+		EXPECT_EQ(first.depthStencilState.stencil.passOp, StencilOp::Keep);
+		EXPECT_EQ(first.depthStencilState.stencil.writeMask, 0);
 		EXPECT_TRUE(first.coarseShading);
 
 		GraphicsPipelineDesc last;
 		Rounds::state(last, "shaders/x.fs?SFE_ROUND=1", { 2, false });
+		EXPECT_EQ(last.depthStencilState.stencil.reference, 0x03) << "the depth round's bit and its own";
 		EXPECT_EQ(last.depthStencilState.stencil.passOp, StencilOp::Keep);
 		EXPECT_FALSE(last.depthStencilState.depthWrite);
 		EXPECT_FALSE(last.coarseShading);
+	}
+
+	// Before each round but the first, the pixels the one before left it are put in the stencil (its bit set over the
+	// round before's), by a program over the whole picture that writes nothing else.
+	TEST(MaterialRounds, WhatARoundLeftTheNextIsPutInTheStencilBeforeIt) {
+		EXPECT_EQ(Rounds::stencilOf(0), Rounds::kToShade);
+		EXPECT_EQ(Rounds::leftShader(2), "shaders/rounds_left.fs?SFE_ROUND=2");
+		GraphicsPipelineDesc second;
+		Rounds::leftState(second, 2);
+		EXPECT_FALSE(second.colorWrite);
+		EXPECT_FALSE(second.depthStencilState.depthTest);
+		EXPECT_FALSE(second.depthStencilState.depthWrite);
+		const auto& stencil = second.depthStencilState.stencil;
+		EXPECT_TRUE(stencil.enabled);
+		EXPECT_EQ(stencil.compareOp, CompareOp::Equal);
+		EXPECT_EQ(stencil.reference & stencil.compareMask, 0x03) << "where round 1 was to shade";
+		EXPECT_EQ(stencil.passOp, StencilOp::Replace);
+		EXPECT_EQ(stencil.writeMask, 0x04);
+		EXPECT_EQ(stencil.reference & 0x0F, Rounds::stencilOf(2)) << "what round 2 then finds";
+	}
+
+	// What a round leaves the next (sfe_rounds.glsl): a bit a pixel, a plane of them a round but the last, 32 pixels a
+	// word; a shader that says more rounds than kMostRounds is drawn in that many.
+	TEST(MaterialRounds, EachRoundButTheLastLeavesTheNextABitAPixel) {
+		EXPECT_EQ(Rounds::leftWords(3840, 2160, 1), 0u);
+		EXPECT_EQ(Rounds::leftWords(3840, 2160, 2), 3840u * 2160u / 32u);
+		EXPECT_EQ(Rounds::leftWords(5, 7, 3), 2u * 2u) << "35 pixels: two words a plane";
+		EXPECT_EQ(Rounds::leftWords(32, 1, 9), Rounds::kMostRounds - 1);
+		EXPECT_EQ(Rounds::declaredIn("#define SFE_ROUNDS 9\nvoid main() {}\n").rounds, Rounds::kMostRounds);
 	}
 
 	TEST(MaterialRounds, AShaderOfOneRoundIsDrawnAsItIsAndShadesCoarselyWhereItSaysSo) {

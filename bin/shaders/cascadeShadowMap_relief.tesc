@@ -42,9 +42,9 @@ void main() {
         float edgePixels = m.relief2.z;
         float far = m.relief2.w;
         // Outer edge k lies opposite control point k.
-        float l0 = sfeReliefEdgeLevel(vWorld[1], vWorld[2], eye, edgePixels, far, matrices.projection[1][1], matrices.screen.y);
-        float l1 = sfeReliefEdgeLevel(vWorld[2], vWorld[0], eye, edgePixels, far, matrices.projection[1][1], matrices.screen.y);
-        float l2 = sfeReliefEdgeLevel(vWorld[0], vWorld[1], eye, edgePixels, far, matrices.projection[1][1], matrices.screen.y);
+        float l0 = sfeReliefEdgeLevel(vWorld[1], vWorld[2], eye, edgePixels, far, matrices.projection[1][1]);
+        float l1 = sfeReliefEdgeLevel(vWorld[2], vWorld[0], eye, edgePixels, far, matrices.projection[1][1]);
+        float l2 = sfeReliefEdgeLevel(vWorld[0], vWorld[1], eye, edgePixels, far, matrices.projection[1][1]);
         gl_TessLevelOuter[0] = l0;
         gl_TessLevelOuter[1] = l1;
         gl_TessLevelOuter[2] = l2;

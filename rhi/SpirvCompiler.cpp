@@ -130,4 +130,19 @@ namespace SFE::Render {
 		}
 		return code;
 	}
+
+	std::string preprocessGlsl(const ShaderStage stage, const std::string_view name, const std::string& source) {
+		shaderc::CompileOptions options;
+		// OpenGL's: VULKAN not defined, sfe.glsl's OpenGL branch taken.
+		options.SetTargetEnvironment(shaderc_target_env_opengl, shaderc_env_version_opengl_4_5);
+		// One for the process: shaderc's compiler is used from several threads at once as it is made to be.
+		static const shaderc::Compiler compiler;
+		const std::string nameText(name);
+		const auto result = compiler.PreprocessGlsl(source, kindFromStage(stage), nameText.c_str(), options);
+		if (result.GetCompilationStatus() != shaderc_compilation_status_success) {
+			RhiLog::error("GLSL preprocess failed (%s): %s", nameText.c_str(), result.GetErrorMessage().c_str());
+			return {};
+		}
+		return std::string(result.cbegin(), result.cend());
+	}
 }

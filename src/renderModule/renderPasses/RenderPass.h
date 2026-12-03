@@ -50,13 +50,18 @@ namespace SFE::Render {
 		CommandListHandle cmd;
 		/// @brief The light's view-projection for this cascade.
 		const Math::Mat4& lightSpace;
-		/// @brief What may cast into it: the cascade's volume, widened, and reaching towards the sun.
+		/// @brief What may cast into it: the cascade's volume, widened, and reaching towards the sun -- in one that holds
+		/// only what stands near it (CsmFrame::firstWhole) no further than its near plane, past which what is drawn may be
+		/// pressed onto that plane (pancaked) or left out alike.
 		const FrustumModule::Frustum& casterVolume;
 		/// @brief The direction the light travels.
 		Math::Vec3 lightDirection;
 		/// @brief Texels of the shadow map one metre covers, for dropping casters smaller than one.
 		float texelsPerMetre = 0.f;
 		uint32_t layer = 0;
+		/// @brief Drawn for this frame's view alone, and drawn anew the next: what casts only where the view cannot see may
+		/// be left out. False for one kept and read again after the view has moved (a far cascade), or for another view.
+		bool forThisView = false;
 	};
 
 	/**

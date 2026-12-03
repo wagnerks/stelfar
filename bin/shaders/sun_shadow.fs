@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_lod.glsl"
 layout(location = 0) out float FragColor;
 layout(location = 0) in vec2 TexCoords;
 
@@ -30,6 +31,10 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 #define SFE_SUN_SHADOW_HANDOVER sfeBlockNoise(gl_FragCoord.xy).x
 #define SFE_SUN_SHADOW_LEAST_TEXELS params.leastTexels
 #define SFE_SUN_SHADOW_FOLIAGE_THROUGH params.foliageThrough
+// Eight samples a pixel to the blocker search and eight steps to the contact walk below, as the filter's disk takes
+// (Shadows/samples): the blur's sixteen turns make 128 of each a block. At 4K 16 each took the pass 1.16-1.20 ms, 8
+// 0.73-0.79, the shadow no further from 16's than 16's from itself a few seconds later, its penumbrae at 2x alike.
+#define SFE_SUN_SHADOW_BLOCKER_SAMPLES 8
 #include "sfe_sun_shadow.glsl"
 
 // What stands between this point and the sun closer than the cascades can tell: a handle off a door, a screw's head, a
@@ -43,7 +48,7 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 // do fur's strands cast it (kSfeFur), their own shade among them is their own. Fades
 // out over the walk's last third, where the cascades take over.
 float contactShadow(vec3 worldPos, vec3 normal, float step) {
-    const int STEPS = 16;
+    const int STEPS = 8;
     vec3 sunward = -normalize(cascadedShadow.direction_intensity.xyz);
     float facing = dot(normal, sunward);
     if (facing <= 0.0 || params.contactLength <= 0.0) {
@@ -90,6 +95,11 @@ float contactShadow(vec3 worldPos, vec3 normal, float step) {
 }
 
 void main() {
+    // A texel for every pixel up to 2160 lines, every second each way from there (sfeFullSizePixels: as many as a screen
+    // 1080 lines high has), for the pixel at `stride` times its place exactly, as the blur and the lighting take it.
+    const ivec2 full = textureSize(sceneDepth, 0);
+    const int stride = int(sfeFullSizePixels(float(full.y)));
+    const vec2 TexCoords = (vec2(min(ivec2(gl_FragCoord.xy) * stride, full - 1)) + 0.5) / vec2(full);
     const vec3 nSample = texture(gNormal, TexCoords).rgb;
     // Nothing drawn here (the sky): lit, as the blur takes it.
     if (dot(nSample, nSample) < 0.01) {

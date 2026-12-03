@@ -283,6 +283,10 @@ namespace SFE::Render {
 		createBlitPipeline();
 		createUploadRings();
 		createTimestampQueries();
+		// DLSS where the device was made with what it asks for; a feature it lets go of waits for the frames that drew with it.
+		if (m_upscalerDevice) {
+			m_upscaler.init(m_instance, m_physicalDevice, m_device, [this](std::function<void()> release) { retire(std::move(release)); });
+		}
 
 		ensureBackbufferHandle();
 		m_inited = true;
@@ -319,6 +323,8 @@ namespace SFE::Render {
 			retired.destroy();
 		}
 		m_retiredObjects.clear();
+		// After the features it let go of (retired above), before the device.
+		m_upscaler.shutdown();
 		for (const auto& retired : m_retiredBuffers) {
 			vmaDestroyBuffer(m_allocator, retired.buffer, retired.allocation);
 		}
@@ -517,6 +523,9 @@ namespace SFE::Render {
 		const bool useValidation = debugUtils && std::getenv("STELFORGE_VALIDATION") && hasInstanceLayer("VK_LAYER_KHRONOS_validation");
 		const char* layers[] = { "VK_LAYER_KHRONOS_validation" };
 		auto debugInfo = makeDebugMessengerInfo();
+		// What DLSS asks of the instance, where the loader has it all (SFE_DISABLE_DLSS=1: never).
+		m_upscalerInstance = !std::getenv("SFE_DISABLE_DLSS")
+			&& VulkanUpscaler::addInstanceExtensions(extensions, [](const char* name) { return hasInstanceExtension(name); });
 
 		VkInstanceCreateInfo createInfo{};
 		createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -654,7 +663,8 @@ namespace SFE::Render {
 		if (supportedFeatures.drawIndirectFirstInstance) {
 			deviceFeatures.drawIndirectFirstInstance = VK_TRUE;
 		}
-		// A fragment shader that writes a storage buffer: bloom_extract.fs telling the next frames it saw a glare.
+		// A fragment shader that writes a storage buffer or image: none of the engine's own does since bloom_extract went
+		// to a compute shader (bloom_extract.cs), an application's may.
 		if (supportedFeatures.fragmentStoresAndAtomics) {
 			deviceFeatures.fragmentStoresAndAtomics = VK_TRUE;
 		}
@@ -762,6 +772,31 @@ namespace SFE::Render {
 				m_shadingRateTexel = least.width <= 16 && most.width >= 16 && most.height >= 16 ? 16u : least.width;
 			}
 		}
+		// The GPU's clock read in a shader (GL_ARB_shader_clock's clock2x32ARB): what the pixel cost view times by
+		// (Render::PixelCost). Enabled where the device has it; nothing reads it otherwise.
+		VkPhysicalDeviceShaderClockFeaturesKHR clockEnabled{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR };
+		{
+			uint32_t count = 0;
+			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, nullptr);
+			std::vector<VkExtensionProperties> available(count);
+			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, available.data());
+			const bool has = std::any_of(available.begin(), available.end(), [](const VkExtensionProperties& e) {
+				return std::strcmp(e.extensionName, VK_KHR_SHADER_CLOCK_EXTENSION_NAME) == 0;
+			});
+			VkPhysicalDeviceShaderClockFeaturesKHR clock{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR };
+			if (has) {
+				VkPhysicalDeviceFeatures2 query{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+				query.pNext = &clock;
+				vkGetPhysicalDeviceFeatures2(m_physicalDevice, &query);
+			}
+			if (clock.shaderSubgroupClock && deviceFeatures.fragmentStoresAndAtomics) {
+				deviceExtensions.push_back(VK_KHR_SHADER_CLOCK_EXTENSION_NAME);
+				clockEnabled.shaderSubgroupClock = VK_TRUE;
+				m_shaderClock = true;
+			}
+		}
+		// What DLSS asks of the device, where it has it all.
+		m_upscalerDevice = m_upscalerInstance && VulkanUpscaler::addDeviceExtensions(m_instance, m_physicalDevice, deviceExtensions);
 		VkDeviceCreateInfo createInfo{};
 		createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 		createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
@@ -782,6 +817,8 @@ namespace SFE::Render {
 		enabled12.samplerMirrorClampToEdge = supported12.samplerMirrorClampToEdge;
 		enabled12.drawIndirectCount = VK_TRUE;
 		enabled12.shaderOutputLayer = VK_TRUE;
+		// NGX reads its own buffers by their addresses.
+		enabled12.bufferDeviceAddress = m_upscalerDevice ? supported12.bufferDeviceAddress : VK_FALSE;
 		m_hostQueryReset = supported12.hostQueryReset == VK_TRUE;
 		VkPhysicalDeviceVulkan11Features enabled11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
 		enabled11.shaderDrawParameters = VK_TRUE;
@@ -794,6 +831,10 @@ namespace SFE::Render {
 		if (rateEnabled.pipelineFragmentShadingRate) {
 			rateEnabled.pNext = const_cast<void*>(createInfo.pNext);
 			createInfo.pNext = &rateEnabled;
+		}
+		if (clockEnabled.shaderSubgroupClock) {
+			clockEnabled.pNext = const_cast<void*>(createInfo.pNext);
+			createInfo.pNext = &clockEnabled;
 		}
 
 		if (vkCreateDevice(m_physicalDevice, &createInfo, nullptr, &m_device) != VK_SUCCESS) {

@@ -27,6 +27,7 @@ layout(SFE_SET(0, 15), std140) uniform PushConstants {
     int cascadeCount;
     float maxDistance;
     float cloudCoverage;
+    int firstCascade; // the first that holds every caster towards the sun (CsmFrame::firstWhole): those before it, only what stands near them
 } params;
 
 const int STEPS = 16;
@@ -45,7 +46,7 @@ vec4 cascadeStep[6];
 
 float sunVisibility(float along) {
     int cc = params.cascadeCount < 1 ? 4 : params.cascadeCount;
-    int layer = 0;
+    int layer = clamp(params.firstCascade, 0, cc - 1);
     vec3 proj = vec3(0.0);
     for (; layer < cc; ++layer) {
         vec4 ls = cascadeStart[layer] + cascadeStep[layer] * along;
@@ -83,7 +84,7 @@ void main() {
     }
 
     float stepLen = rayLen / float(STEPS);
-    // Each texel of a 4x4 block starts its ray its own sixteenth of a step in (sfeBlockNoise), and volumetric_apply.fs
+    // Each texel of a 4x4 block starts its ray its own sixteenth of a step in (sfeBlockNoise), and volumetric_blur.fs
     // averages the block back together: sixteen times the steps, and nothing of the pattern left, still or moving.
     float t = sfeBlockNoise(gl_FragCoord.xy).x * stepLen;
     vec3 L = normalize(-params.lightDir);

@@ -38,7 +38,7 @@ namespace SFE::ComponentsModule {
 			return radius;
 		}
 
-		SFE::Math::Mat4 fitLightSpace(const std::vector<SFE::Math::Vec4>& corners, const SFE::Math::Mat4& lightView, float radius, float nearMultiplier, float farMultiplier, float mapSize, SFE::Math::Mat4* cullingMatrix, float* depthRange, float* worldPerTexelOut);
+		SFE::Math::Mat4 fitLightSpace(const std::vector<SFE::Math::Vec4>& corners, const SFE::Math::Mat4& lightView, float radius, float nearMultiplier, float farMultiplier, float mapSize, SFE::Math::Mat4* cullingMatrix, float* depthRange, float* worldPerTexelOut, float* nearPadOut);
 	}
 
 	std::vector<Math::Vec4> CascadeShadowComponent::getFrustumCornersWorldSpace(const Math::Mat4& proj, const Math::Mat4& view) {
@@ -193,20 +193,20 @@ namespace SFE::ComponentsModule {
 			// shadow every frame.
 			const float radius = focused ? focus.w : sphereRadius(getFrustumCornersWorldSpace(shadowCascade.viewProjection.getProjectionsMatrix()));
 			Math::Mat4 cullingMatrix;
-			auto projViewMatrix = fitLightSpace(fitPts, lightView, radius, shadowCascade.zMult.x, shadowCascade.zMult.y, resolution.x, &cullingMatrix, &shadowCascade.depthRange, &shadowCascade.worldPerTexel);
+			auto projViewMatrix = fitLightSpace(fitPts, lightView, radius, shadowCascade.zMult.x, shadowCascade.zMult.y, resolution.x, &cullingMatrix, &shadowCascade.depthRange, &shadowCascade.worldPerTexel, &shadowCascade.nearPad);
 			mLightSpaceMatrices.push_back(projViewMatrix);
 			shadowCascade.frustum = SFE::FrustumModule::createFrustum(cullingMatrix);
 		}
 	}
 
 	SFE::Math::Mat4 CascadeShadowComponent::getLightSpaceMatrix(const std::vector<SFE::Math::Vec4>& corners, const SFE::Math::Mat4& lightView, float nearMultiplier, float farMultiplier, float mapSize, SFE::Math::Mat4* cullingMatrix, float* depthRange, float* worldPerTexelOut) {
-		return fitLightSpace(corners, lightView, sphereRadius(corners), nearMultiplier, farMultiplier, mapSize, cullingMatrix, depthRange, worldPerTexelOut);
+		return fitLightSpace(corners, lightView, sphereRadius(corners), nearMultiplier, farMultiplier, mapSize, cullingMatrix, depthRange, worldPerTexelOut, nullptr);
 	}
 
 	namespace {
 	// The light's box over `corners`: across the light the square round the circle of `radius` (and a margin) about their
 	// centre, on the world's grid of its texels; along it their depth, padded.
-	SFE::Math::Mat4 fitLightSpace(const std::vector<SFE::Math::Vec4>& corners, const SFE::Math::Mat4& lightView, float radius, float nearMultiplier, float farMultiplier, float mapSize, SFE::Math::Mat4* cullingMatrix, float* depthRange, float* worldPerTexelOut) {
+	SFE::Math::Mat4 fitLightSpace(const std::vector<SFE::Math::Vec4>& corners, const SFE::Math::Mat4& lightView, float radius, float nearMultiplier, float farMultiplier, float mapSize, SFE::Math::Mat4* cullingMatrix, float* depthRange, float* worldPerTexelOut, float* nearPadOut) {
 		Math::Vec4 transform = lightView * corners[0];
 		auto minX = transform.x;
 		auto maxX = transform.x;
@@ -282,6 +282,9 @@ namespace SFE::ComponentsModule {
 		}
 		if (worldPerTexelOut) {
 			*worldPerTexelOut = worldPerTexel;
+		}
+		if (nearPadOut) {
+			*nearPadOut = zNearPad;
 		}
 
 		// OpenGL clip Z [-1, 1]. Vulkan RHI matches it via VK_EXT_depth_clip_control.

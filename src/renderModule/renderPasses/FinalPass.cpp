@@ -27,10 +27,13 @@
 using namespace SFE::Render::RenderPasses;
 
 namespace {
-	// The frame a glare source was last seen in, which bloom_extract.fs writes, and the number of this one it is told
-	// (PostParams::extra[3]), both counted modulo kGlareFrames so a float holds it exactly: the glare's star is gathered
-	// only in the frames just after one with a source, as most have none and it costs most of that pass.
+	// The frames a glare source was last seen in, which bloom_extract.cs writes (a frame's at its number's place modulo 3),
+	// and the number of this one it is told (PostParams::extra[3]), both counted modulo kGlareFrames so a float holds it
+	// exactly: the glare's star is gathered only in the frames just after one with a source, as most have none.
 	constexpr uint32_t kGlareFrames = 1u << 20;
+	constexpr uint32_t kGlareSlots = 3;
+	// bloom_extract.cs's work group: a tile of this many texels a side.
+	constexpr uint32_t kBloomTile = 16;
 	SFE::Render::BufferHandle gGlareSeen{};
 	uint32_t gFrame = 0;
 
@@ -73,11 +76,18 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layoutDesc.bindings.emplace_back(2, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(3, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
-	layoutDesc.bindings.emplace_back(16, DescriptorType::StorageBuffer, ShaderStage::Fragment); // gGlareSeen
 	mLayout = rhi->createDescriptorSetLayout(layoutDesc);
+	// bloom_extract.cs's: the picture, the depth, its target, the post block and the glare's frames (gGlareSeen).
+	DescriptorSetLayoutDesc bloomLayout;
+	bloomLayout.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
+	bloomLayout.bindings.emplace_back(1, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
+	bloomLayout.bindings.emplace_back(4, DescriptorType::StorageImage, ShaderStage::Compute);
+	bloomLayout.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Compute);
+	bloomLayout.bindings.emplace_back(16, DescriptorType::StorageBuffer, ShaderStage::Compute);
+	mBloomLayout = rhi->createDescriptorSetLayout(bloomLayout);
 	if (!gGlareSeen) {
 		BufferDesc glare;
-		glare.size = sizeof(uint32_t);
+		glare.size = kGlareSlots * sizeof(uint32_t);
 		glare.usage = BufferUsage::Storage;
 		glare.cpuAccess = CpuAccess::None;
 		glare.debugName = "Glare seen";
@@ -86,7 +96,7 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	// One set per frame slot: what it binds alternates with the slot, and writing a set the previous
 	// frame still binds costs a copy of it.
 	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mBloomSets.push_back(rhi->allocateDescriptorSet(mLayout));
+		mBloomSets.push_back(rhi->allocateDescriptorSet(mBloomLayout));
 		mPostSets.push_back(rhi->allocateDescriptorSet(mLayout));
 		mToneSets.push_back(rhi->allocateDescriptorSet(mLayout));
 	}
@@ -105,7 +115,12 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	displayRp.colorAttachments[0].format = TextureFormat::RGBA8;
 	mDisplayPass = rhi->createRenderPass(displayRp);
 
-	mBloomPipeline = makeFullscreen(rhi, mBloomPass, "shaders/deferred_shading.vs", "shaders/bloom_extract.fs");
+	if (const auto shader = rhi->loadShader(ShaderStage::Compute, "shaders/bloom_extract.cs")) {
+		ComputePipelineDesc bloom;
+		bloom.compute = shader;
+		bloom.descriptorSetLayouts = { mBloomLayout };
+		mBloomPipeline = rhi->createComputePipeline(bloom);
+	}
 	mPostPipeline = makeFullscreen(rhi, mDisplayPass, "shaders/deferred_shading.vs", "shaders/post.fs");
 	mTonePipeline = makeFullscreen(rhi, mBloomPass, "shaders/deferred_shading.vs", "shaders/post_tonemap.fs");
 	mLuminanceLogPipeline = makeFullscreen(rhi, mBloomPass, "shaders/deferred_shading.vs", "shaders/luminance_log.fs");
@@ -166,8 +181,19 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void FinalPass::resize(SystemsModule::RenderData&) {
-	// After the temporal resolve: at the resolved picture's size (ViewportData::postW, postH).
-	Utils::screenTarget(mBloomTex, mBloomFbo, mBloomPass, TextureFormat::RGBA16F, 4, true);
+	// After the temporal resolve: at the resolved picture's size (ViewportData::postW, postH). What glows a quarter of it
+	// each way, written by bloom_extract.cs.
+	auto* rhi = Engine::instance()->rhi();
+	if (mBloomTex) {
+		rhi->destroyTexture(mBloomTex);
+	}
+	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	TextureDesc bloom;
+	bloom.width = static_cast<uint32_t>((std::max)(1, screen.postW / 4));
+	bloom.height = static_cast<uint32_t>((std::max)(1, screen.postH / 4));
+	bloom.format = TextureFormat::RGBA16F;
+	bloom.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::Storage;
+	mBloomTex = rhi->createTexture(bloom);
 	// Half floats: the tonemapped colour is in 0..1, and 8 bits would round the neighbours the sharpening compares.
 	Utils::screenTarget(mToneTex, mToneFbo, mBloomPass, TextureFormat::RGBA16F, 1, true);
 	Utils::screenTarget(mDisplayTex, mDisplayFbo, mDisplayPass, TextureFormat::RGBA8, 1, true);
@@ -454,8 +480,8 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		WriteDescriptor glare{};
 		glare.set = mBloomSet;
 		glare.binding = 16;
-		glare.buffers.push_back({ gGlareSeen, 0, sizeof(uint32_t) });
-		// The scene's depth, for the sun's rays to be gathered from the sky alone (bloom_extract.fs); without it all of it
+		glare.buffers.push_back({ gGlareSeen, 0, kGlareSlots * sizeof(uint32_t) });
+		// The scene's depth, for the sun's rays to be gathered from the sky alone (bloom_extract.cs); without it all of it
 		// is taken for the sky, as it was before.
 		WriteDescriptor depth{};
 		depth.set = mBloomSet;
@@ -469,18 +495,17 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		else {
 			depth.images.push_back({ src, mSampler });
 		}
-		rhi->updateDescriptorSets({ w, params, glare, depth });
+		WriteDescriptor target{};
+		target.set = mBloomSet;
+		target.binding = 4;
+		target.images.push_back({ .texture = mBloomTex });
+		rhi->updateDescriptorSets({ w, params, glare, depth, target });
 
-		RenderPassBeginInfo beginInfo;
-		beginInfo.framebuffer = mBloomFbo;
-		beginInfo.renderPass = mBloomPass;
-		beginInfo.width = std::max(1, screen.postW / 4);
-		beginInfo.height = std::max(1, screen.postH / 4);
-		rhi->cmdBeginRenderPass(cmd, beginInfo);
+		const auto width = static_cast<uint32_t>((std::max)(1, screen.postW / 4));
+		const auto height = static_cast<uint32_t>((std::max)(1, screen.postH / 4));
 		rhi->cmdBindPipeline(cmd, mBloomPipeline);
 		rhi->cmdBindDescriptorSets(cmd, mBloomPipeline, 0, &mBloomSet, 1, &post.offset, 1);
-		Utils::renderQuad(cmd);
-		rhi->cmdEndRenderPass(cmd);
+		rhi->cmdDispatch(cmd, (width + kBloomTile - 1) / kBloomTile, (height + kBloomTile - 1) / kBloomTile, 1);
 	}
 
 	if (mTonePipeline) {

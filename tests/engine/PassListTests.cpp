@@ -41,10 +41,10 @@ namespace SFE::EngineTests {
 		}
 
 		// The engine's passes in draw order, as the renderer drew them before the list was its own (the old table).
-		const Names kTodays = { "AnimationCompute", "CascadedShadow", "SkyCover", "PointLight", "Geometry", "Particles",
-			"ParticleLiquid", "SceneDepth", "SSAO", "SunShadow", "SkyCoverRays", "Lighting", "Sky", "SSS", "ContactGI", "SSR",
+		const Names kTodays = { "AnimationCompute", "CascadedShadow", "SkyCover", "PointLight", "Geometry", "GroundShade",
+			"Particles", "ParticleLiquid", "SceneDepth", "SSAO", "SunShadow", "SkyCoverRays", "Lighting", "Sky", "SSS", "ContactGI", "SSR",
 			"Water", "Mist", "Glass", "Volumetric", "Underwater", "TAA", "ParticleClearLiquid", "ParticleSprites", "DoF", "Final",
-			"GUI", "Debug", "ImGui" };
+			"PixelCost", "GUI", "Debug", "ImGui" };
 	}
 
 	// An entry goes right after or right before its anchor, a run in its order (its first right after, its last right
@@ -247,7 +247,7 @@ namespace SFE::EngineTests {
 			}
 		}
 
-		const Names core = { "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "SceneDepth", "SunShadow",
+		const Names core = { "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "GroundShade", "SceneDepth", "SunShadow",
 			"Lighting", "Final", "GUI", "Debug", "TextOverlay", "ImGui" };
 		for (const auto& entry : passes.entries()) {
 			if (entry.name != "ImGui" && entry.name != "Debug") {

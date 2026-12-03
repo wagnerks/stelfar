@@ -37,6 +37,7 @@
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "assetsModule/modelModule/SurfaceBake.h"
+#include "renderModule/DrawCensus.h"
 #include "core/FileSystem.h"
 #include "propertiesModule/ModelBinding.h"
 #include "propertiesModule/PropertiesSystem.h"
@@ -49,6 +50,7 @@
 #include "renderModule/FrameCapture.h"
 #include "renderModule/VideoRecorder.h"
 #include "renderModule/DebugView.h"
+#include "renderModule/PixelCost.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/DeviceThread.h"
 #include "debugModule/LongFrameSampler.h"
@@ -221,7 +223,9 @@ namespace SFE {
 			"GPU, the CPU or the fps limit), each zone of the CPU's work by thread, each render pass on the GPU. {\"file\": path} writes it "
 			"there as text too, beside the game unless absolute; {\"on\": false} stops recording zones, true starts it again; "
 			"{\"window\": true | false} opens or closes the window; {\"shaders\": true} times the GPU by the pipelines drawn "
-			"in each pass too, with a timestamp at each change of one (RenderHardwareInterface::gpuShaderMarks).",
+			"in each pass too, with a timestamp at each change of one (RenderHardwareInterface::gpuShaderMarks), and each "
+			"shadow cascade by what it draws (its kinds of the scene's casters, each pass's own) -- from the next frame on: "
+			"the frames the answer sums were drawn before, so ask again once enough are drawn with it.",
 			[this](const Json::Value& args) {
 				const bool given = args.isObject();
 				const int frames = given ? args.get("frames", 0).asInt() : 0;
@@ -336,6 +340,22 @@ namespace SFE {
 				writer["precisionType"] = "decimal";
 				return Json::writeString(writer, out);
 			});
+		bridge->addCommand("pixelCost",
+			"What each pixel's fragment shaders cost, as heat over the picture (Render::PixelCost; OpenGL only): {\"on\": true | "
+			"false, \"only\": a part of a shader's path (\"\" all), \"least\", \"most\": the cycles shown coldest and hottest}, "
+			"what is left out kept; {} says what it does. The shaders are read again where what is timed changes.",
+			[](const Json::Value& args) -> std::string {
+				auto wanted = Render::pixelCostWanted();
+				if (args.isObject() && !args.empty()) {
+					wanted.on = args.get("on", wanted.on).asBool();
+					wanted.only = args.get("only", wanted.only).asString();
+					wanted.least = (std::max)(1.f, args.get("least", wanted.least).asFloat());
+					wanted.most = (std::max)(wanted.least * 2.f, args.get("most", wanted.most).asFloat());
+					Render::askPixelCost(wanted);
+				}
+				return std::string(wanted.on ? "on" : "off") + (wanted.only.empty() ? ", every fragment shader" : ", shaders with \"" + wanted.only + "\" in their path")
+					+ ", " + std::to_string(static_cast<long long>(wanted.least)) + ".." + std::to_string(static_cast<long long>(wanted.most)) + " cycles";
+			});
 		bridge->addCommand("reloadShaders",
 			"Every shader read again from its file, and what changed compiled again. One that does not compile keeps the "
 			"old one, and the log says why.",
@@ -392,6 +412,17 @@ namespace SFE {
 					}
 				}
 				return said;
+			});
+		bridge->addCommand("drawn",
+			"What the scene's culls drew in one frame (Render::DrawCensus): {\"take\": true} takes the next frame, then {} "
+			"reads it -- for each view (the camera's G-buffer, each shadow cascade by its texels a metre) by model, mesh "
+			"chain and level of detail the instances drawn, one's triangles, and their vertices.",
+			[](const Json::Value& args) -> std::string {
+				if (args.isObject() && args.get("take", false).asBool()) {
+					Render::armDrawCensus();
+					return "taking the next frame";
+				}
+				return Render::readDrawCensus();
 			});
 		bridge->addCommand("reloadScene",
 			"The scene file read again, and what changed in it taken up: an entity moved, turned or scaled, a model "

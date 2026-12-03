@@ -15,6 +15,8 @@
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "componentsModule/MaterialComponent.h"
 #include "componentsModule/MeshComponent.h"
+#include "componentsModule/ModelComponent.h"
+#include "componentsModule/OcTreeComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/FileSystem.h"
 #include "ecss/Registry.h"
@@ -27,6 +29,7 @@
 #include "renderModule/MaterialRules.h"
 #include "renderModule/MaterialTextures.h"
 #include "systemsModule/TasksManager.h"
+#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::EngineTests {
@@ -1173,11 +1176,69 @@ namespace SFE::EngineTests {
 			}
 		}
 
-		// The variant's name: the shader as it is with words, SFE_NO_WORDS put after whatever variant it names without.
-		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", true), "shaders/x.fs");
-		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", false), "shaders/x.fs?SFE_NO_WORDS");
-		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs?SFE_ROUND=1", false), "shaders/x.fs?SFE_ROUND=1&SFE_NO_WORDS");
-		EXPECT_EQ(GpuScene::fragmentVariant("", false), "");
+		// The variant's name: the shader as it is with words, SFE_NO_WORDS put after whatever variant it names without;
+		// SFE_NO_NEAR_FADE after that for what is nowhere near the camera.
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", true, true), "shaders/x.fs");
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", false, true), "shaders/x.fs?SFE_NO_WORDS");
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs?SFE_ROUND=1", false, true), "shaders/x.fs?SFE_ROUND=1&SFE_NO_WORDS");
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", true, false), "shaders/x.fs?SFE_NO_NEAR_FADE");
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", false, false), "shaders/x.fs?SFE_NO_WORDS&SFE_NO_NEAR_FADE");
+		EXPECT_EQ(GpuScene::fragmentVariant("", false, false), "");
+		EXPECT_TRUE(scene.validate());
+	}
+
+	// The near fade's discard (sfe.glsl) is drawn only for what comes near the camera: an entity whose box the camera is in
+	// is drawn by a group with it, one 100 m away by a group without, and one with no place in the octree, which nothing
+	// can say is far, by a group with it.
+	TEST(EngineTest, OnlyWhatIsNearTheCameraKeepsTheNearFade) {
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		ASSERT_NE(renderSystem, nullptr);
+		const auto& scene = renderSystem->scene();
+		const Math::Vec3 camera = renderSystem->getRenderData().mCameraPos;
+
+		constexpr uint32_t kMesh = (1u << 21) + 43;
+		MaterialComponent material;
+		auto& registry = ECSHandler::registry();
+		const auto placed = [&](const Math::Vec3& at) {
+			const auto id = spawn(kMesh, material);
+			registry.addComponent<ComponentsModule::AABBComponent>(id)->defaultAabbs = {
+				FrustumModule::AABB(Math::Vec3{ -0.2f }, Math::Vec3{ 0.2f })
+			};
+			registry.addComponent<OcTreeComponent>(id);
+			auto transform = registry.pinComponent<TransformComponent>(id);
+			transform->setPos(at);
+			transform->markDirty();
+			return id;
+		};
+		const auto near = placed(camera);
+		const auto far = placed(camera + Math::Vec3{ 100.f, 0.f, 0.f });
+		const auto unplaced = spawn(kMesh, material);
+		const Finally takeOut([near, far, unplaced] {
+			if (auto* octree = ECSHandler::getSystem<SystemsModule::OcTreeSystem>()) {
+				octree->detach({ near, far });
+			}
+			ECSHandler::destroyEntity(near);
+			ECSHandler::destroyEntity(far);
+			ECSHandler::destroyEntity(unplaced);
+			step();
+		});
+
+		// 1 every group of the entity's fades, 0 none, -1 not drawn yet or both.
+		const auto fades = [&scene](const ecss::EntityId entity) {
+			const auto groups = scene.groupsOf(GpuScene::List::GBuffer, entity);
+			int with = 0;
+			for (const auto group : groups) {
+				with += scene.groups(GpuScene::List::GBuffer)[group].nearFade ? 1 : 0;
+			}
+			return groups.empty() ? -1 : with == static_cast<int>(groups.size()) ? 1 : with == 0 ? 0 : -1;
+		};
+		const auto settled = [&] { return fades(near) == 1 && fades(far) == 0 && fades(unplaced) == 1; };
+		for (int frame = 0; frame < 300 && !settled(); ++frame) {
+			step();
+		}
+		EXPECT_EQ(fades(near), 1) << "the entity the camera stands in was drawn without the near fade";
+		EXPECT_EQ(fades(far), 0) << "the entity 100 m away was drawn with the near fade";
+		EXPECT_EQ(fades(unplaced), 1) << "the entity with no place in the octree was drawn without the near fade";
 		EXPECT_TRUE(scene.validate());
 	}
 

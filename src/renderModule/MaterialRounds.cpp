@@ -42,7 +42,8 @@ namespace SFE::Render::Rounds {
 		constexpr std::string_view kRounds = "#define SFE_ROUNDS";
 		for (size_t at = code.find(kRounds); at != std::string_view::npos; at = code.find(kRounds, at + 1)) {
 			if (atLineStart(at) && endsWord(at + kRounds.size())) {
-				declared.rounds = static_cast<uint32_t>((std::max)(1, std::atoi(std::string(code.substr(at + kRounds.size(), 12)).c_str())));
+				declared.rounds = static_cast<uint32_t>(std::clamp(std::atoi(std::string(code.substr(at + kRounds.size(), 12)).c_str()),
+					1, static_cast<int>(kMostRounds)));
 				break;
 			}
 		}
@@ -75,6 +76,11 @@ namespace SFE::Render::Rounds {
 		return declared;
 	}
 
+	uint32_t leftWords(const uint32_t width, const uint32_t height, const uint32_t rounds) {
+		const uint64_t plane = (static_cast<uint64_t>(width) * height + 31u) / 32u;
+		return static_cast<uint32_t>(plane * (std::clamp(rounds, 1u, kMostRounds) - 1u));
+	}
+
 	std::vector<std::string> shaders(const std::string& fragmentShader, const uint32_t rounds) {
 		if (rounds <= 1) {
 			return { fragmentShader };
@@ -104,11 +110,28 @@ namespace SFE::Render::Rounds {
 			}
 			return;
 		}
-		const auto round = static_cast<uint32_t>((std::max)(0, std::atoi(fragmentShader.c_str() + at + kRoundVariant.size())));
+		const auto round = static_cast<uint32_t>(std::clamp(std::atoi(fragmentShader.c_str() + at + kRoundVariant.size()), 0,
+			static_cast<int>(kMostRounds) - 1));
 		desc.depthStencilState.depthWrite = false;
 		desc.depthStencilState.depthCompareOp = CompareOp::GreaterEqual;
-		desc.depthStencilState.stencil = { .enabled = true, .compareOp = CompareOp::Equal,
-			.passOp = round + 1 < declared.rounds ? StencilOp::Zero : StencilOp::Keep, .reference = kToShade };
+		// None marks the stencil: a mark made at the test could not be taken back by a discard after it, so a round that
+		// marked could not test before it shades, and shaded every pixel of the ground hidden under grass. A round leaves
+		// pixels to the next by its bits (sfe_rounds.glsl), put in the stencil before the next (leftState).
+		desc.depthStencilState.stencil = { .enabled = true, .compareOp = CompareOp::Equal, .passOp = StencilOp::Keep,
+			.reference = stencilOf(round), .compareMask = stencilOf(kMostRounds - 1), .writeMask = 0 };
 		desc.coarseShading = declared.coarse;
+	}
+
+	std::string leftShader(const uint32_t round) {
+		return std::string("shaders/rounds_left.fs?") + std::string(kRoundVariant) + std::to_string(round);
+	}
+
+	void leftState(GraphicsPipelineDesc& desc, const uint32_t round) {
+		desc.colorWrite = false;
+		desc.depthStencilState.depthTest = false;
+		desc.depthStencilState.depthWrite = false;
+		// Where the pixel holds the round before's bits (the depth round's first), its own bit set too.
+		desc.depthStencilState.stencil = { .enabled = true, .compareOp = CompareOp::Equal, .passOp = StencilOp::Replace,
+			.reference = stencilOf(round), .compareMask = stencilOf(round - 1), .writeMask = static_cast<uint8_t>(1u << round) };
 	}
 }

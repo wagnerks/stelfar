@@ -1,68 +1,64 @@
 #version 450 core
 #include "sfe.glsl"
-// After gpu_cull.cs: one workgroup per draw group packs the group's commands with instances to the start of its range,
-// in their order (the G-buffer's nearest first stays so), and writes how many to its count, which the draw takes its
-// count from. Every batch of every level of every mesh has a command, most with nothing in them, and an empty
-// command sent to the GPU costs about what a small draw does: tens of thousands of them a frame.
+// After gpu_pack_count.cs: one workgroup per stretch of a draw group's commands writes the ones with instances into
+// Commands, after what the group's stretches before it keep, in their order, and the group's last stretch writes how many
+// the group keeps to its count, which the draw takes its count from (sfe_gpu_pack.glsl). Every batch of every level of
+// every mesh has a command, most with nothing in them, and an empty command sent to the GPU costs about what a small draw
+// does: tens of thousands of them a frame.
 layout(local_size_x = 256) in;
 
-struct DrawCommand {
-    uint indexCount;
-    uint instanceCount;
-    uint firstIndex;
-    int vertexOffset;
-    uint firstInstance;
-};
-layout(SFE_SET(0, 30), std430) coherent buffer Commands {
+#include "sfe_gpu_pack.glsl"
+
+layout(SFE_SET(0, 36), std430) writeonly buffer Commands {
     DrawCommand commands[];
 };
 layout(SFE_SET(0, 34), std430) writeonly buffer Counts {
     uint counts[];
 };
-// ranges: per group its first batch and how many; the commands of this phase start commandOffset after them, and its
-// counts countOffset into Counts.
-layout(SFE_SET(0, 35), std430) readonly buffer Groups {
-    uint groupCount;
-    uint commandOffset;
-    uint countOffset;
-    uint pad;
-    uvec2 ranges[];
-} groups;
 
-shared uint sums[256];
+shared uint before;
+shared uint ranks[256];
 
 void main() {
-    uint g = gl_WorkGroupID.x;
+    uint stretch = gl_WorkGroupID.x;
     uint t = gl_LocalInvocationID.x;
-    uint first = groups.ranges[g].x + groups.commandOffset;
-    uint n = groups.ranges[g].y;
-    uint kept = 0u;
-    for (uint base = 0u; base < n; base += 256u) {
-        uint i = base + t;
-        DrawCommand command = DrawCommand(0u, 0u, 0u, 0, 0u);
-        bool live = false;
-        if (i < n) {
-            command = commands[first + i];
-            live = command.instanceCount > 0u;
-        }
-        // Each one's place among the live ones of this stretch: written at most where it was read, and never past the
-        // stretch, so what a later stretch reads is untouched.
-        sums[t] = live ? 1u : 0u;
-        memoryBarrierBuffer();
+    uint g = sfePackGroup(stretch);
+    uvec4 range = groups.ranges[g];
+    uvec2 stretches = sfePackStretches(g);
+    uint k = stretch - stretches.x;
+    if (t == 0u) {
+        before = 0u;
+    }
+    barrier();
+    // What the group's stretches before this one keep: one sum a thread.
+    uint mine = 0u;
+    for (uint j = t; j < k; j += SFE_PACK_STRETCH) {
+        mine += sums[groups.sumOffset + stretches.x + j];
+    }
+    if (mine > 0u) {
+        atomicAdd(before, mine);
+    }
+
+    uint i = k * SFE_PACK_STRETCH + t;
+    DrawCommand command = DrawCommand(0u, 0u, 0u, 0, 0u);
+    bool live = false;
+    if (i < range.y) {
+        command = culled[groups.commandOffset + range.x + i];
+        live = command.instanceCount > 0u;
+    }
+    // Each one's place among the live ones of this stretch.
+    ranks[t] = live ? 1u : 0u;
+    barrier();
+    for (uint step = 1u; step < SFE_PACK_STRETCH; step <<= 1u) {
+        uint add = t >= step ? ranks[t - step] : 0u;
         barrier();
-        for (uint step = 1u; step < 256u; step <<= 1u) {
-            uint add = t >= step ? sums[t - step] : 0u;
-            barrier();
-            sums[t] += add;
-            barrier();
-        }
-        if (live) {
-            commands[first + kept + sums[t] - 1u] = command;
-        }
-        kept += sums[255];
+        ranks[t] += add;
         barrier();
     }
-    if (t == 0u) {
-        counts[groups.countOffset + g] = kept;
+    if (live) {
+        commands[groups.commandOffset + range.x + before + ranks[t] - 1u] = command;
+    }
+    if (t == 0u && k + 1u == stretches.y) {
+        counts[groups.countOffset + g] = before + ranks[SFE_PACK_STRETCH - 1u];
     }
 }

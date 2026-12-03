@@ -115,4 +115,48 @@ namespace SFE::CascadedShadowPassTests {
 			EXPECT_EQ(count, 100);
 		}
 	}
+
+	// Which cascades hold only what stands near them (CascadedShadowPass::firstWhole): those before the first whole one,
+	// which draws the widest penumbra whole. Cascades with a texel and a near pad each, metres.
+	std::vector<ComponentsModule::ShadowCascade> cascadesOf(const std::vector<std::pair<float, float>>& texelAndPad) {
+		std::vector<ComponentsModule::ShadowCascade> cascades(texelAndPad.size());
+		for (size_t i = 0; i < cascades.size(); ++i) {
+			cascades[i].worldPerTexel = texelAndPad[i].first;
+			cascades[i].nearPad = texelAndPad[i].second;
+		}
+		return cascades;
+	}
+	// The game's: a 2048 map round the hands, the first 1.5 m, 6 m and 24 m; a penumbra 3 cm at most, the sun's width
+	// 5 cm a metre, the least filter 2.5 texels.
+	const auto kGame = cascadesOf({ { 0.0012f, 3.3f }, { 0.002f, 3.f }, { 0.006f, 9.f }, { 0.023f, 30.f }, { 0.09f, 100.f },
+		{ 0.4f, 400.f } });
+	constexpr float kLeast = 2.5f;
+	constexpr float kSunWidth = 0.05f;
+	constexpr float kWidest = 0.03f;
+
+	TEST(CascadedShadowPass, TheFirstWholeIsTheLastThatDrawsTheWidestPenumbra) {
+		// The 6 m one draws 3 cm whole (2.5 texels of 6 mm); the 24 m one's least is 6 cm.
+		EXPECT_EQ(CascadedShadowPass::firstWhole(kGame, 4, kLeast, kSunWidth, kWidest), 2u);
+		// A wider penumbra: the 24 m one draws it too.
+		EXPECT_EQ(CascadedShadowPass::firstWhole(kGame, 4, kLeast, kSunWidth, 0.06f), 3u);
+	}
+
+	TEST(CascadedShadowPass, TheFirstWholeIsDrawnEveryFrame) {
+		// The 24 m one would do for a wider penumbra, but it is far (drawn at a rate), so the 6 m one holds everything.
+		EXPECT_EQ(CascadedShadowPass::firstWhole(kGame, 3, kLeast, kSunWidth, 0.06f), 2u);
+		EXPECT_EQ(CascadedShadowPass::firstWhole(kGame, 1, kLeast, kSunWidth, kWidest), 0u);
+	}
+
+	TEST(CascadedShadowPass, ANearPadShorterThanTheWidestPenumbraNeedsHoldsEverything) {
+		// Past 0.3 m a shadow is not yet as soft as it gets at a sun 5 cm a metre wide: the 1.5 m one holds all of it.
+		auto cascades = kGame;
+		cascades[1].nearPad = 0.3f;
+		EXPECT_EQ(CascadedShadowPass::firstWhole(cascades, 4, kLeast, kSunWidth, kWidest), 1u);
+	}
+
+	TEST(CascadedShadowPass, NoPenumbraOrNoSunWidthEveryCascadeIsWhole) {
+		EXPECT_EQ(CascadedShadowPass::firstWhole(kGame, 4, kLeast, kSunWidth, 0.f), 0u);
+		EXPECT_EQ(CascadedShadowPass::firstWhole(kGame, 4, kLeast, 0.f, kWidest), 0u);
+		EXPECT_EQ(CascadedShadowPass::firstWhole({}, 4, kLeast, kSunWidth, kWidest), 0u);
+	}
 }

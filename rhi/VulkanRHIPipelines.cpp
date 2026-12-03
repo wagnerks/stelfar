@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <fstream>
 #include <vector>
 
@@ -10,6 +12,7 @@
 #include "rhi/RhiLog.h"
 #include "rhi/RhiReadback.h"
 #include "rhi/SpirvCompiler.h"
+#include "rhi/Upscale.h"
 
 namespace SFE::Render::VulkanVkUtil {
 	namespace {
@@ -132,6 +135,10 @@ void main() {
 					continue;
 				}
 				for (const auto& resource : stage->resources) {
+					// The pixel cost view's set is the RHI's own to bind (bindPixelCost), not a pass's.
+					if (resource.set == kPixelCostSet) {
+						continue;
+					}
 					const bool listed = std::any_of(used.begin(), used.end(), [&](const SpirvResource& other) {
 						return other.set == resource.set && other.binding == resource.binding;
 					});
@@ -147,6 +154,73 @@ void main() {
 	void VulkanRHI::setPresentBlitSource(const TextureHandle texture, const SamplerHandle sampler) {
 		m_presentBlitTexture = texture;
 		m_presentBlitSampler = sampler;
+	}
+
+	VkDescriptorSetLayout VulkanRHI::pixelCostLayout() {
+		if (!getLive(m_descriptorSetLayouts, m_pixelCostLayout.id)) {
+			DescriptorSetLayoutDesc desc;
+			desc.bindings.emplace_back(0, DescriptorType::StorageBufferDynamic, ShaderStage::Fragment);
+			m_pixelCostLayout = createDescriptorSetLayout(desc);
+		}
+		const auto* layout = getLive(m_descriptorSetLayouts, m_pixelCostLayout.id);
+		return layout ? layout->layout : VK_NULL_HANDLE;
+	}
+
+	void VulkanRHI::setPixelCost(const BufferHandle buffer, const std::vector<PixelCostRegion>& regions) {
+		m_pixelCostBuffer = buffer;
+		m_pixelCostRegions = regions;
+		if (!getLive(m_buffers, buffer.id) || regions.empty() || pixelCostLayout() == VK_NULL_HANDLE) {
+			return;
+		}
+		if (m_pixelCostSets.empty()) {
+			for (int i = 0; i < kMaxFramesInFlight; ++i) {
+				m_pixelCostSets.push_back(allocateDescriptorSet(m_pixelCostLayout));
+				m_pixelCostSetBuffer.push_back(UINT32_MAX);
+			}
+		}
+		// This frame slot's set, which no frame in flight reads now: written again where the buffer is another.
+		const auto slot = m_currentFrame % m_pixelCostSets.size();
+		if (m_pixelCostSetBuffer[slot] != buffer.id) {
+			size_t range = 0;
+			for (const auto& region : regions) {
+				range = (std::max)(range, region.size);
+			}
+			updateDescriptorSets({ { .set = m_pixelCostSets[slot], .binding = 0, .buffers{ { buffer, 0, range } } } });
+			m_pixelCostSetBuffer[slot] = buffer.id;
+		}
+	}
+
+	void VulkanRHI::bindPixelCost(VkRecordedCommandList& list) {
+		const auto* gp = getLive(m_pipelines, list.boundPipeline);
+		if (!gp || !gp->pixelCost || (list.pixelCostLayout == gp->layout && list.pixelCostCmd == list.cmd)) {
+			return;
+		}
+		const auto slot = m_currentFrame % (std::max)(size_t{ 1 }, m_pixelCostSets.size());
+		const auto* set = slot < m_pixelCostSets.size() && m_pixelCostSetBuffer[slot] == m_pixelCostBuffer.id
+			? getLive(m_descriptorSets, m_pixelCostSets[slot].id) : nullptr;
+		if (!set) {
+			return;
+		}
+		// The region of the pass's size; a pass of no region's size (a shadow map) the 0 x 0 one.
+		const PixelCostRegion* chosen = nullptr;
+		for (const auto& region : m_pixelCostRegions) {
+			// A half size rounded up is a texel wider than the region, rounded down: its last column is dropped.
+			const bool fits = region.width > 0 && std::abs(list.passWidth - static_cast<int>(region.width)) <= 1
+				&& std::abs(list.passHeight - static_cast<int>(region.height)) <= 1;
+			if (fits || (!chosen && region.width == 0)) {
+				chosen = &region;
+			}
+			if (fits) {
+				break;
+			}
+		}
+		if (!chosen) {
+			return;
+		}
+		const auto offset = static_cast<uint32_t>(chosen->offset);
+		vkCmdBindDescriptorSets(list.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gp->layout, kPixelCostSet, 1, &set->set, 1, &offset);
+		list.pixelCostLayout = gp->layout;
+		list.pixelCostCmd = list.cmd;
 	}
 
 	bool VulkanRHI::readbackTexture(TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer) {
@@ -716,10 +790,16 @@ void main() {
 	void VulkanRHI::checkLayout(const char* vertex, const char* fragment, const std::initializer_list<const VkShaderModuleResource*> stages,
 		const std::vector<DescriptorSetLayoutHandle>& sets) const
 	{
+		// Without the pixel cost view's set: the RHI's own (bindPixelCost), not in the pass's layout.
+		std::vector<std::vector<SpirvResource>> kept;
+		kept.reserve(stages.size());
 		std::vector<SpirvStage> live;
 		for (const auto* stage : stages) {
 			if (stage) {
-				live.push_back({ stage->desc.stage, stage->desc.name.c_str(), &stage->resources });
+				auto& resources = kept.emplace_back();
+				std::copy_if(stage->resources.begin(), stage->resources.end(), std::back_inserter(resources),
+					[](const SpirvResource& resource) { return resource.set != kPixelCostSet; });
+				live.push_back({ stage->desc.stage, stage->desc.name.c_str(), &resources });
 			}
 		}
 		std::vector<const DescriptorSetLayoutDesc*> descs;
@@ -1232,6 +1312,21 @@ void main() {
 		std::vector<VkDescriptorSetLayout> setLayouts;
 		expandSetLayouts(local.descriptorSetLayouts, setLayouts);
 		checkLayout(vert->desc.name.c_str(), frag->desc.name.c_str(), { vert, tessCtrl, tessEval, geom, frag }, local.descriptorSetLayouts);
+		// A fragment shader timed for the pixel cost view (Render::PixelCost) declares its set: past the pass's, empty sets
+		// between.
+		const bool pixelCost = std::any_of(frag->resources.begin(), frag->resources.end(),
+			[](const SpirvResource& resource) { return resource.set == kPixelCostSet; });
+		if (pixelCost) {
+			if (setLayouts.size() > kPixelCostSet) {
+				RhiLog::error("VulkanRHI: %s has a set %u of its own: no pixel cost", frag->desc.name.c_str(), kPixelCostSet);
+			}
+			else {
+				while (setLayouts.size() < kPixelCostSet) {
+					setLayouts.push_back(m_emptySetLayout);
+				}
+				setLayouts.push_back(pixelCostLayout());
+			}
+		}
 		// What the draw check compares: the layout's compat ids and what its stages read.
 		std::vector<const DescriptorSetLayoutDesc*> layoutDescs;
 		layoutDescs.reserve(local.descriptorSetLayouts.size());
@@ -1453,6 +1548,7 @@ void main() {
 		out.ownedRenderPass = ownedRp;
 		out.layout = pipelineLayout;
 		out.setCount = static_cast<uint32_t>(setLayouts.size());
+		out.pixelCost = pixelCost && setLayouts.size() == kPixelCostSet + 1;
 		out.compat = std::move(compat);
 		out.used = std::move(used);
 		out.usedMasked = BoundSets::usedMasks(out.used, out.usedMask);
@@ -1613,6 +1709,7 @@ void main() {
 			pipeline.layout = rebuilt.layout;
 			// Checked afresh with what the new stages read: a fault the old ones had said once is said again.
 			pipeline.setCount = rebuilt.setCount;
+			pipeline.pixelCost = rebuilt.pixelCost;
 			pipeline.compat = std::move(rebuilt.compat);
 			pipeline.used = std::move(rebuilt.used);
 			pipeline.usedMask = rebuilt.usedMask;
@@ -1679,6 +1776,7 @@ void main() {
 		list->activeFramebuffer = beginInfo.framebuffer;
 		list->passWidth = beginInfo.width;
 		list->passHeight = beginInfo.height;
+		list->pixelCostLayout = VK_NULL_HANDLE;
 
 		std::array<VkClearValue, std::size(RenderPassDesc{}.colorAttachments) + 1> clearValues{};
 		uint32_t clearCount = 0;
@@ -2041,6 +2139,9 @@ void main() {
 		vkCmdBindDescriptorSets(list->cmd, bindPoint, layout, firstSet,
 			setCount, vkSets.data(), dynamicOffsets ? dynamicOffsetCount : 0, dynamicOffsets);
 		list->boundSets.insert(list->boundSets.end(), vkSets.begin(), vkSets.begin() + setCount);
+		// The pixel cost view's set bound again before the next draw that needs it: a bind with another layout may have
+		// let it go.
+		list->pixelCostLayout = VK_NULL_HANDLE;
 		if (gp) {
 			list->bound[gp->isCompute ? 1 : 0].bind(gp->compat, firstSet, setIds.data(), setCount);
 		}
@@ -2066,6 +2167,7 @@ void main() {
 			return nullptr;
 		}
 		checkDraw(*list, false);
+		bindPixelCost(*list);
 		return list;
 	}
 
@@ -2189,6 +2291,78 @@ void main() {
 				static_cast<uint32_t>(toWrite.size()), toWrite.data());
 		}
 	}
+
+	bool VulkanRHI::cmdUpscale(const CommandListHandle cmd, const UpscaleDesc& desc) {
+		auto* list = getLive(m_commandLists, cmd.id);
+		if (!m_upscaler.available() || !list || !list->recording || list->activeFramebuffer) {
+			return false;
+		}
+		auto* color = getLive(m_textures, desc.color.id);
+		auto* depth = getLive(m_textures, desc.depth.id);
+		auto* motion = getLive(m_textures, desc.motion.id);
+		auto* output = getLive(m_textures, desc.output.id);
+		if (!color || !depth || !motion || !output || !(output->desc.usage & TextureUsage::Storage)) {
+			return false;
+		}
+		// The inputs as every pass leaves what it drew; what drew them done before NGX's compute shaders read them, and the
+		// output, read last frame, taken to be written.
+		ensureTextureLayout(list->cmd, *color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		ensureTextureLayout(list->cmd, *depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		ensureTextureLayout(list->cmd, *motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		const VkPipelineStageFlags writers = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+			| VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+			| VK_PIPELINE_STAGE_TRANSFER_BIT;
+		VkMemoryBarrier written{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+		written.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT
+			| VK_ACCESS_TRANSFER_WRITE_BIT;
+		written.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		VkImageMemoryBarrier toWrite{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+		toWrite.srcAccessMask = 0;
+		toWrite.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+		toWrite.oldLayout = output->layout;
+		toWrite.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+		toWrite.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		toWrite.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		toWrite.image = output->image;
+		toWrite.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		toWrite.subresourceRange.levelCount = 1;
+		toWrite.subresourceRange.layerCount = 1;
+		vkCmdPipelineBarrier(list->cmd, writers, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &written, 0, nullptr, 1, &toWrite);
+
+		const auto image = [](const VkTextureResource& texture, const bool isDepth) {
+			VulkanUpscaler::Image out;
+			out.image = texture.image;
+			out.view = isDepth && texture.sampledView ? texture.sampledView : texture.view;
+			out.format = texture.format;
+			out.aspect = isDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+			out.width = texture.desc.width;
+			out.height = texture.desc.height;
+			return out;
+		};
+		const bool drawn = m_upscaler.evaluate(list->cmd, m_device, desc, image(*color, false), image(*depth, true), image(*motion, false),
+			image(*output, false));
+
+		// Back to rest, read or drawn over by what comes after.
+		VkImageMemoryBarrier toRead = toWrite;
+		toRead.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+		toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+			| VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		toRead.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+		toRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		vkCmdPipelineBarrier(list->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+			| VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &toRead);
+		output->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		// NGX bound pipelines, sets and constants of its own: nothing the list thinks bound is.
+		list->boundLayout = VK_NULL_HANDLE;
+		list->boundPipeline = BoundSets::kNone;
+		list->bound = {};
+		list->drawChecked = false;
+		list->pixelCostLayout = VK_NULL_HANDLE;
+		list->pixelCostCmd = VK_NULL_HANDLE;
+		return drawn;
+	}
+
 	void VulkanRHI::cmdBlit(const CommandListHandle cmd, const FramebufferHandle src, const FramebufferHandle dst,
 		const BlitMask mask, const BlitFilter filter)
 	{

@@ -9,6 +9,7 @@
 #include "core/FileSystem.h"
 #include "core/Params.h"
 #include "logsModule/logger.h"
+#include "renderModule/LimbRule.h"
 
 namespace SFE::Render {
 	namespace {
@@ -36,6 +37,13 @@ namespace SFE::Render {
 				{ .help = "How far a limb swings about its lean at its own beat, a share of its lean.", .min = 0.f, .max = 1.5f });
 			return value;
 		}
+		float& unseen() {
+			static float& value = Params::value("Wind", "unseen motion", 0.125f,
+				{ .help = "Pixels of a screen 1080 lines high under which what the wind moves a limb's vertex by from one frame to the next "
+					"is left out of its motion: its last frame's sway not worked out again (g_buffer's vertices, sfe_wind.glsl's "
+					"sfeWindLimbsSpeed). 0: worked out for every one.", .min = 0.f, .max = 2.f });
+			return value;
+		}
 		float& fullWind() {
 			static float& value = Params::value("Wind", "full wind", 15.f,
 				{ .help = "Metres a second of the wind at strength 1: a limb leans as the square of the speed.", .min = 1.f, .max = 40.f });
@@ -49,7 +57,19 @@ namespace SFE::Render {
 			record.pivot[2] = flutter();
 			record.holder = swing();
 			record.axis[0] = fullWind();
+			record.axis[1] = unseen();
 			return record;
+		}
+
+		// The limb a colour names in the model's file (COLOR_0's red and green, two base-256 digits), when its alpha says
+		// it names one (1); false for none.
+		bool named(const Math::Vec4& colour, uint32_t& limb) {
+			if (std::abs(colour.w - 1.f) > 1e-3f) {
+				return false;
+			}
+			const auto digit = [](const float share) { return static_cast<uint32_t>((std::max)(std::floor(share * 256.f), 0.f)); };
+			limb = digit(colour.x) + 256u * digit(colour.y);
+			return true;
 		}
 
 		size_t capacityFor(const size_t records) {
@@ -103,16 +123,66 @@ namespace SFE::Render {
 	void Limbs::point(std::vector<Vertex3D>& vertices, const uint32_t first, const uint32_t count) {
 		for (auto& vertex : vertices) {
 			auto& colour = vertex.color;
-			if (std::abs(colour.w - 1.f) > 1e-3f) {
-				continue;
-			}
-			const auto digit = [](const float share) { return static_cast<uint32_t>((std::max)(std::floor(share * 256.f), 0.f)); };
-			const uint32_t limb = digit(colour.x) + 256u * digit(colour.y);
-			if (limb >= count) {
+			uint32_t limb = 0;
+			if (!named(colour, limb) || limb >= count) {
 				continue;
 			}
 			colour.x = static_cast<float>(first + limb);
 			colour.w = kMarker;
+		}
+	}
+
+	void Limbs::speedSums(std::vector<Record>& records, const std::vector<std::vector<Vertex3D>*>& meshes) {
+		using LimbRule::vec3;
+		const auto count = records.size();
+		const auto pivotOf = [&records](const size_t limb) {
+			return vec3{ records[limb].pivot[0], records[limb].pivot[1], records[limb].pivot[2] };
+		};
+		const auto length = [](const vec3 v) { return std::sqrt(LimbRule::dot(v, v)); };
+		// Each limb's vertices, at rest.
+		std::vector<std::vector<vec3>> on(count);
+		for (const auto* vertices : meshes) {
+			for (const auto& vertex : *vertices) {
+				uint32_t limb = 0;
+				if (named(vertex.color, limb) && limb < count) {
+					on[limb].push_back(vertex.position);
+				}
+			}
+		}
+		std::vector<float> far;
+		for (size_t limb = 0; limb < count; ++limb) {
+			auto& sums = records[limb].sums;
+			std::fill(sums, sums + 3, 0.f);
+			const auto& points = on[limb];
+			// How far each point can be from the pivot of the limb it is turned about: from its own, as it is; from each
+			// holder's, as far again as the pivot it was turned about last, the finer turns keeping it as far from theirs.
+			far.resize(points.size());
+			for (size_t i = 0; i < points.size(); ++i) {
+				far[i] = length(points[i] - pivotOf(limb));
+			}
+			size_t at = limb;
+			for (int depth = 1; depth < LimbRule::kSfeLimbDepth && !points.empty(); ++depth) {
+				// As placed (place): a holder before none or past the file's limbs is none.
+				const float holder = records[at].holder;
+				if (!(holder >= 0.f) || holder >= static_cast<float>(count)) {
+					break;
+				}
+				const auto next = static_cast<size_t>(std::round(holder));
+				const float gap = length(pivotOf(at) - pivotOf(next));
+				const auto& held = records[next];
+				const vec3 axis{ held.axis[0], held.axis[1], held.axis[2] };
+				const float reach = (std::max)(LimbRule::dot(axis, axis), 1e-8f);
+				float most = 0.f;
+				for (size_t i = 0; i < points.size(); ++i) {
+					far[i] += gap;
+					const float share = LimbRule::sfeLimbShare(LimbRule::dot(points[i] - pivotOf(next), axis) / reach, held.bend);
+					most = (std::max)(most, share * far[i]);
+				}
+				sums[0] += most * std::abs(held.lean);
+				sums[1] += most * std::abs(held.lean * held.hz);
+				sums[2] += most * std::abs(held.flutter * held.flutterHz);
+				at = next;
+			}
 		}
 	}
 
@@ -130,6 +200,7 @@ namespace SFE::Render {
 			LogsModule::Logger::LOG_ERROR("Limbs: %s is not a limbs file; the model stands still in the wind", file.string().c_str());
 			return false;
 		}
+		speedSums(records, meshes);
 		uint32_t first = 0;
 		{
 			std::lock_guard lock(mMutex);

@@ -1,32 +1,50 @@
 ﻿#include "GpuScene.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <mutex>
 #include <tuple>
 #include <unordered_map>
 
+#include <json/writer.h>
+
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
+#include "componentsModule/ModelComponent.h"
 #include "componentsModule/MeshComponent.h"
+#include "componentsModule/OcTreeComponent.h"
 #include "componentsModule/OutlineComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
+#include "renderModule/DrawCensus.h"
 #include "renderModule/EntityUser.h"
+#include "core/Params.h"
+#include "renderModule/ShadowSweep.h"
 #include "renderModule/GpuMaterialTable.h"
+#include "renderModule/LodRule.h"
 #include "renderModule/MaterialRules.h"
 #include "renderModule/TerrainPatch.h"
+#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::Render {
+	namespace {
+		// The pixels a coarser level may change in the shadow views (CullParams::lodPixels): a silhouette cast on the ground
+		// hides what the simplifier changed, and the cascades draw the scene several times more. Twice the camera's.
+		float& kShadowLodPixels = Params::value("Shadows", "lod pixels", 4.f, { .help = "The pixels a coarser level of a "
+			"model may change in the sun's shadow and the other shadow views, on a screen 1080 lines high as Render/lod "
+			"pixels (a far cascade doubles it): smaller keeps the shadows' detail further.", .min = 0.25f, .max = 16.f });
+	}
+
 	// Mirrors CullView in shaders/gpu_cull.cs; gpu_glass.cs reads the part up to the shapes.
 	struct GpuScene::CullParams {
 		uint32_t mode = 0; // 0: planes, 1: spheres
 		uint32_t shapeCount = 0;
 		uint32_t batchCount = 0;
-		// Each step doubles the error on screen a level may have. 1 for the shadow views: a silhouette cast on the
-		// floor hides what the simplifier changed, and the cascades draw the whole scene four more times.
+		// Each step doubles the error on screen a level may have: a far cascade's, the sky cover's view.
 		uint32_t lodBias = 0;
 		float shapes[GpuScene::kMaxSpheres * 4]{};
 		float viewProj[16]{};
@@ -48,7 +66,8 @@ namespace SFE::Render {
 		uint32_t groundFirst = 0;
 		uint32_t groundEnd = 0;
 		float groundLodDistance = 0.f;
-		// The pixels on screen a coarser level may change (GraphicsSettings::lodPixels), and as many texels in a shadow map.
+		// The pixels on screen a coarser level may change (sfeLodPixelsPerUnit's screen), and as many texels in a shadow map:
+		// the camera's (GraphicsSettings::lodPixels), the shadow views' their own (kShadowLodPixels).
 		float lodPixels = 2.f;
 		// The square the ground is drawn dense over near the camera (TerrainPatch::square: xy its least x and z, z its side; 0
 		// none): a ground chunk reaching into it is drawn at its full detail.
@@ -108,6 +127,141 @@ namespace SFE::Render {
 			out[2] = plane.normal.z;
 			out[3] = plane.distance;
 		}
+
+		// The census of what the culls drew (DrawCensus.h). Armed by armDrawCensus; GpuScene::update turns the next frame's
+		// culls into takes, each its commands copied out as the GPU left them and what each batch draws.
+		struct CensusTake {
+			GpuScene::List list = GpuScene::List::GBuffer;
+			float texelsPerMetre = 0.f; // a shadow cascade's, 0 the camera's views
+			uint32_t lodBias = 0;
+			uint32_t batchCount = 0;
+			uint32_t commands = 0; // both phases' for an occlusion cull: a batch's second at batchCount + its index
+			BufferHandle copy;
+			std::vector<uint32_t> mesh;              // a batch's mesh table entry
+			std::vector<ecss::EntityId> entity;      // a batch's first instance's entity, for its model's name
+			std::vector<std::string> group;          // a batch's group: the shader it is drawn by, cut out or not
+		};
+		struct Census {
+			std::mutex mutex;
+			bool armed = false;  // asked for: the next frame is taken
+			bool taking = false; // this frame's culls are
+			bool taken = false;  // a whole frame's were
+			std::vector<CensusTake> takes;
+		};
+		Census& census() {
+			static Census one;
+			return one;
+		}
+	}
+
+	void armDrawCensus() {
+		auto& c = census();
+		std::lock_guard lock(c.mutex);
+		c.armed = true;
+	}
+
+	std::string readDrawCensus() {
+		auto& c = census();
+		std::lock_guard lock(c.mutex);
+		if (c.armed || c.taking) {
+			return "taking";
+		}
+		if (!c.taken) {
+			return "no census taken: {\"take\": true} first";
+		}
+		auto* rhi = Engine::instance()->rhi();
+		rhi->waitIdle();
+		const auto table = MeshVaoRegistry::instance()->meshTable();
+		auto& registry = ECSHandler::registry();
+		std::unordered_map<ecss::EntityId, std::string> names;
+		const auto nameOf = [&](const ecss::EntityId entity) -> const std::string& {
+			auto it = names.find(entity);
+			if (it == names.end()) {
+				std::string name;
+				if (const auto model = registry.pinComponent<const ComponentsModule::ModelComponent>(entity)) {
+					name = model->mPath;
+				}
+				it = names.emplace(entity, name.empty() ? "entity " + std::to_string(entity) : name).first;
+			}
+			return it->second;
+		};
+		Json::Value out(Json::arrayValue);
+		for (auto& take : c.takes) {
+			const auto* commands = static_cast<const uint32_t*>(rhi->mapBuffer(take.copy, MapMode::Read));
+			if (!commands) {
+				continue;
+			}
+			// By model, mesh chain, level and group: instances, triangles, vertices.
+			struct Row {
+				std::string model;
+				std::string group;
+				uint32_t chain = 0;
+				uint32_t level = 0;
+				uint32_t triangles = 0; // one instance's
+				uint64_t instances = 0;
+				uint64_t vertices = 0;
+			};
+			std::unordered_map<std::string, Row> rows;
+			uint64_t triangles = 0;
+			uint64_t instances = 0;
+			for (uint32_t i = 0; i < take.commands; ++i) {
+				const uint32_t batch = i % take.batchCount;
+				const uint32_t* command = commands + size_t{ i } * (kCommandStride / sizeof(uint32_t));
+				const uint32_t drawn = command[1];
+				if (drawn == 0 || take.mesh[batch] >= table.size()) {
+					continue;
+				}
+				const auto& mesh = table[take.mesh[batch]];
+				const uint32_t chain = take.mesh[batch] - mesh.lodIndex;
+				const auto& model = nameOf(take.entity[batch]);
+				auto& row = rows[model + '|' + std::to_string(chain) + '|' + std::to_string(mesh.lodIndex) + '|' + take.group[batch]];
+				row.model = model;
+				row.group = take.group[batch];
+				row.chain = chain;
+				row.level = mesh.lodIndex;
+				row.triangles = command[0] / 3;
+				row.instances += drawn;
+				row.vertices += uint64_t{ drawn } * mesh.vertexCount;
+				triangles += uint64_t{ drawn } * (command[0] / 3);
+				instances += drawn;
+			}
+			rhi->unmapBuffer(take.copy);
+			std::vector<const Row*> sorted;
+			for (const auto& [key, row] : rows) {
+				sorted.push_back(&row);
+			}
+			std::sort(sorted.begin(), sorted.end(), [](const Row* a, const Row* b) {
+				return a->instances * a->triangles > b->instances * b->triangles;
+			});
+			Json::Value view;
+			view["list"] = take.list == GpuScene::List::GBuffer ? "gbuffer" : take.list == GpuScene::List::Shadow ? "shadow" : "other";
+			view["texelsPerMetre"] = take.texelsPerMetre;
+			view["lodBias"] = take.lodBias;
+			view["triangles"] = static_cast<Json::UInt64>(triangles);
+			view["instances"] = static_cast<Json::UInt64>(instances);
+			Json::Value list(Json::arrayValue);
+			for (const auto* row : sorted) {
+				Json::Value one;
+				one["model"] = row->model;
+				one["group"] = row->group;
+				one["chain"] = row->chain;
+				one["level"] = row->level;
+				one["triangles"] = row->triangles;
+				one["instances"] = static_cast<Json::UInt64>(row->instances);
+				one["vertices"] = static_cast<Json::UInt64>(row->vertices);
+				list.append(one);
+			}
+			view["rows"] = list;
+			out.append(view);
+		}
+		for (const auto& take : c.takes) {
+			retire(take.copy);
+		}
+		c.takes.clear();
+		c.taken = false;
+		Json::StreamWriterBuilder writer;
+		writer["indentation"] = "";
+		return Json::writeString(writer, out);
 	}
 
 	GpuScene::View::~View() {
@@ -128,7 +282,7 @@ namespace SFE::Render {
 		if (!rhi) {
 			return;
 		}
-		for (const auto buffer : { visible, commands, keys, lastVisible, pyramid, counts }) {
+		for (const auto buffer : { visible, commands, culled, keys, lastVisible, pyramid, counts, stretchSums }) {
 			if (buffer) {
 				rhi->destroyBuffer(buffer);
 			}
@@ -176,11 +330,15 @@ namespace SFE::Render {
 			{ 30, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 34, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 35, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 36, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 37, DescriptorType::StorageBuffer, ShaderStage::Compute },
 		};
 		mPackLayout = rhi->createDescriptorSetLayout(packLayout);
 		ComputePipelineDesc packDesc;
-		packDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/gpu_pack.cs");
 		packDesc.descriptorSetLayouts = { mPackLayout };
+		packDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/gpu_pack_count.cs");
+		mPackCountPipeline = rhi->createComputePipeline(packDesc);
+		packDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/gpu_pack.cs");
 		mPackPipeline = rhi->createComputePipeline(packDesc);
 		mEmptyBuffer =createBuffer(16, BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene empty");
 
@@ -231,6 +389,24 @@ namespace SFE::Render {
 
 	void GpuScene::update(GpuMaterialTable& materials) {
 		mMaterials = &materials;
+		{
+			// The census (DrawCensus.h): a frame's culls taken whole, from this update to the next.
+			auto& c = census();
+			std::lock_guard lock(c.mutex);
+			if (c.taking) {
+				c.taking = false;
+				c.taken = true;
+			}
+			if (c.armed) {
+				for (const auto& take : c.takes) {
+					retire(take.copy);
+				}
+				c.takes.clear();
+				c.armed = false;
+				c.taking = true;
+				c.taken = false;
+			}
+		}
 		std::vector<ecss::EntityId> pending;
 		std::vector<ecss::EntityId> bones;
 		{
@@ -269,6 +445,16 @@ namespace SFE::Render {
 		if (outlined != mOutlined) {
 			std::set_symmetric_difference(outlined.begin(), outlined.end(), mOutlined.begin(), mOutlined.end(), std::back_inserter(pending));
 			mOutlined = std::move(outlined);
+		}
+		// So too the entities near the camera (nearFadeEntities, a handful): whoever came near or went is read again, into
+		// its groups with the near fade or without.
+		if (auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>()) {
+			const auto& data = renderSystem->getRenderData();
+			auto near = nearFadeEntities(data.mCameraPos, data.cameraProjection.getNear());
+			if (near != mNearFade) {
+				std::set_symmetric_difference(near.begin(), near.end(), mNearFade.begin(), mNearFade.end(), std::back_inserter(pending));
+				mNearFade = std::move(near);
+			}
 		}
 
 		mAdded.clear();
@@ -444,6 +630,18 @@ namespace SFE::Render {
 		return count;
 	}
 
+	std::vector<uint32_t> GpuScene::groupsOf(const List list, const ecss::EntityId entity) const {
+		std::vector<uint32_t> groups;
+		if (const auto it = mEntityRefs.find(entity); it != mEntityRefs.end()) {
+			for (const auto& ref : it->second) {
+				if (ref.list == list && std::find(groups.begin(), groups.end(), ref.group) == groups.end()) {
+					groups.push_back(ref.group);
+				}
+			}
+		}
+		return groups;
+	}
+
 	uint32_t GpuScene::largestBatch(const List list) const {
 		const auto& data = mLists[static_cast<size_t>(list)];
 		uint32_t largest = 0;
@@ -553,6 +751,9 @@ namespace SFE::Render {
 		// Its words (EntityUser), for the G-buffer's shaders: the scene reads it again when they come or go
 		// (RenderSystem, EntityUser::takeKindChanges).
 		const bool hasWords = EntityUser::instance().get(entity)[EntityUser::kKind] != 0;
+		// Near the camera, or with no place in the octree to tell whether it is: its G-buffer groups keep the near fade.
+		const bool nearFade = !registry.hasComponent<OcTreeComponent>(entity)
+			|| std::binary_search(mNearFade.begin(), mNearFade.end(), entity);
 		auto& refs = mEntityRefs[entity];
 
 		meshComp->forEachDrawMesh(matComp.get(), [&](const RenderMeshData& mesh, const MaterialComponent* mat) {
@@ -634,13 +835,14 @@ namespace SFE::Render {
 			// A vertex shader of the material's own may hand on words of its own making (an application's instanced
 			// pieces); the engine's hands on the entity's.
 			group.worded = hasWords || group.vertexShader != ComponentsModule::DefaultGBufferVS;
+			group.nearFade = nearFade;
 			group.tessellated = material.tessellated();
 			// Furred: its shells drawn after it, as many for the whole group (GeometryPass).
 			group.furShells = material.furred() ? static_cast<uint32_t>(std::clamp(material.fur.shells, 1.f, 64.f)) : 0u;
 			const auto key = group.vertexShader + '|' + group.fragmentShader + '|' + std::to_string(group.textureKey)
 				+ (group.oneSided ? "|one" : "|two") + (group.drawClass == ComponentsModule::DrawClass::Ground ? "|ground" : "")
 				+ (group.tessellated ? "|tess" : "") + (group.furShells ? "|fur" + std::to_string(group.furShells) : "")
-				+ (group.skinned ? "|skin" : "") + (group.worded ? "|words" : "");
+				+ (group.skinned ? "|skin" : "") + (group.worded ? "|words" : "") + (group.nearFade ? "|near" : "");
 			const auto index = groupFor(List::GBuffer, key, std::move(group));
 			// Once under every level of the chain. The levels are consecutive mesh ids, they share the draw
 			// group, and the culling keeps the one whose level matches the size on screen, so this costs a
@@ -694,8 +896,51 @@ namespace SFE::Render {
 		return skinned ? shader : withDefine(shader, "SFE_RIGID");
 	}
 
-	std::string GpuScene::fragmentVariant(const std::string& shader, const bool worded) {
-		return worded || shader.empty() ? shader : withDefine(shader, "SFE_NO_WORDS");
+	std::string GpuScene::fragmentVariant(const std::string& shader, const bool worded, const bool nearFade) {
+		if (shader.empty()) {
+			return shader;
+		}
+		const auto words = worded ? shader : withDefine(shader, "SFE_NO_WORDS");
+		return nearFade ? words : withDefine(words, "SFE_NO_NEAR_FADE");
+	}
+
+	std::vector<ecss::EntityId> GpuScene::nearFadeEntities(const Math::Vec3& camera, const float cameraNear) const {
+		// The fade reaches SFE_NEAR_FADE (sfe.glsl) of the near distance past the near plane, along the view: within that
+		// of the eye times the frustum's corner (at most 120 degrees each way), and kNearFadeMargin more for bounds a frame
+		// behind and what moves.
+		constexpr float kNearFade = 0.2f;
+		constexpr float kCorner = 2.5f;
+		constexpr float kNearFadeMargin = 0.25f;
+		const float reach = (1.f + kNearFade) * cameraNear * kCorner + kNearFadeMargin;
+		const float keep = 2.f * reach;
+		std::vector<ecss::EntityId> near;
+		auto* octrees = ECSHandler::getSystem<SystemsModule::OcTreeSystem>();
+		if (!octrees) {
+			return near;
+		}
+		const auto apart = [&](const Math::Vec3& centre, const Math::Vec3& half) {
+			// How far the camera is outside the box, 0 inside.
+			const Math::Vec3 out{ (std::max)(std::abs(camera.x - centre.x) - half.x, 0.f), (std::max)(std::abs(camera.y - centre.y) - half.y, 0.f),
+				(std::max)(std::abs(camera.z - centre.z) - half.z, 0.f) };
+			return Math::length(out);
+		};
+		FrustumModule::AABB box;
+		box.center = camera;
+		box.extents = Math::Vec3{ keep };
+		octrees->forEachOctreeInAABB(box, [&](SystemsModule::OcTreeSystem::SysOcTree& tree) {
+			auto lock = tree.readLock();
+			tree.forEachObject([&](const auto& object) {
+				const float distance = apart(object.pos, object.size);
+				if (distance <= reach || (distance <= keep && std::binary_search(mNearFade.begin(), mNearFade.end(), object.data))) {
+					near.push_back(object.data);
+				}
+			}, [&](const Math::Vec3& nodePos, const float nodeSize, const auto&) {
+				return SystemsModule::OcTreeSystem::SysOcTree::isAABBInBoxAny(camera, Math::Vec3{ keep }, nodePos, nodeSize);
+			});
+		});
+		std::sort(near.begin(), near.end());
+		near.erase(std::unique(near.begin(), near.end()), near.end());
+		return near;
 	}
 
 	uint32_t GpuScene::groupFor(const List list, const std::string& key, DrawGroup&& prototype) {
@@ -926,6 +1171,17 @@ namespace SFE::Render {
 						++params.shapeCount;
 					}
 				}
+				// And along the light through the edges of it the light grazes: by its faces alone, what stood beside the
+				// view up-light of it, its shadow falling past the view's sides, was drawn the cascade's width across. The
+				// cascades' switch (CascadedShadowPass, "only the view") turns this off with the rest, to compare.
+				static bool& onlyTheView = SFE::Params::value("Shadows", "only the view", true);
+				for (auto plane : onlyTheView ? grazedPlanes(camera, lightTravel) : std::vector<FrustumModule::Plane>{}) {
+					if (params.shapeCount < kMaxSpheres) {
+						plane.distance += 1.f;
+						setPlane(params.shapes + params.shapeCount * 4, plane);
+						++params.shapeCount;
+					}
+				}
 			}
 			params.texelsPerMetre = cascade.texelsPerMetre;
 			// Half a texel across: a caster that small rarely covers a texel centre at all, so the map is the same
@@ -938,9 +1194,11 @@ namespace SFE::Render {
 		}
 		auto* rhi = Engine::instance()->rhi();
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
+		std::vector<std::pair<View*, uint32_t>> packed;
 		for (size_t i = 0; i < cascades.size(); ++i) {
-			pack(cmd, mLists[static_cast<size_t>(List::Shadow)], *cascades[i].view, static_cast<uint32_t>(slots[i]), false);
+			packed.emplace_back(cascades[i].view, static_cast<uint32_t>(slots[i]));
 		}
+		pack(cmd, mLists[static_cast<size_t>(List::Shadow)], packed, false);
 		rhi->cmdPipelineBarrier(cmd, {
 			PipelineStage::Compute,
 			PipelineStage::DrawIndirect | PipelineStage::VertexShader,
@@ -1060,20 +1318,18 @@ namespace SFE::Render {
 	}
 
 	// Where the levels are chosen from, and how many pixels of screen height a unit of radius covers a unit
-	// away. The player's camera and projection whatever the view being culled: a shadow cascade picking its
-	// levels from the light would put the coarsest mesh in the shadow directly under the camera.
+	// away (sfe_lod.glsl's screen, not the frame's). The player's camera and projection whatever the view being culled: a
+	// shadow cascade picking its levels from the light would put the coarsest mesh in the shadow directly under the camera.
 	void GpuScene::fillLodOrigin(CullParams& params) {
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		if (!renderSystem) {
 			return;
 		}
 		const auto& data = renderSystem->getRenderData();
-		const auto& screen = Engine::instance()->getWindow()->getScreenData();
 		params.lodOrigin[0] = data.mCameraPos.x;
 		params.lodOrigin[1] = data.mCameraPos.y;
 		params.lodOrigin[2] = data.mCameraPos.z;
-		// projection[1][1] is 1 / tan(fovY / 2).
-		params.lodOrigin[3] = static_cast<float>(screen.renderH) * 0.5f * data.current.projection[1][1];
+		params.lodOrigin[3] = LodRule::sfeLodPixelsPerUnit(data.current.projection[1][1]);
 		params.lodPixels = (std::max)(data.graphics.lodPixels, 0.01f);
 	}
 
@@ -1120,9 +1376,11 @@ namespace SFE::Render {
 		}
 		auto* rhi = Engine::instance()->rhi();
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
+		std::vector<std::pair<View*, uint32_t>> packed;
 		for (size_t i = 0; i < count; ++i) {
-			pack(cmd, mLists[static_cast<size_t>(list)], *views[i], static_cast<uint32_t>(slots[i]), false);
+			packed.emplace_back(views[i], static_cast<uint32_t>(slots[i]));
 		}
+		pack(cmd, mLists[static_cast<size_t>(list)], packed, false);
 		rhi->cmdPipelineBarrier(cmd, {
 			PipelineStage::Compute,
 			PipelineStage::DrawIndirect | PipelineStage::VertexShader,
@@ -1139,7 +1397,7 @@ namespace SFE::Render {
 		}
 		auto* rhi = Engine::instance()->rhi();
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
-		pack(cmd, mLists[static_cast<size_t>(list)], view, static_cast<uint32_t>(slot), params.occlusion == 2);
+		pack(cmd, mLists[static_cast<size_t>(list)], { { &view, static_cast<uint32_t>(slot) } }, params.occlusion == 2);
 		rhi->cmdPipelineBarrier(cmd, {
 			PipelineStage::Compute,
 			PipelineStage::DrawIndirect | PipelineStage::VertexShader,
@@ -1167,7 +1425,10 @@ namespace SFE::Render {
 			view.lastVisible = createBuffer(view.lastVisibleCapacity * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene last visible");
 		}
 		fillLodOrigin(params);
-		params.lodBias = view.lodBias + (list == List::Shadow ? 1u : 0u);
+		params.lodBias = view.lodBias;
+		if (list == List::Shadow) {
+			params.lodPixels = (std::max)(kShadowLodPixels, 0.01f);
+		}
 		// The G-buffer only: the shadow views draw the ground a level or two coarser already.
 		if (list == List::GBuffer) {
 			for (const auto& group : data.groups) {
@@ -1184,7 +1445,13 @@ namespace SFE::Render {
 			}
 		}
 		view.secondPhaseOffset = data.batchCount;
-		const uint32_t slot = prepareView(view, data.instanceCount, occlusion ? data.batchCount * 2 : data.batchCount, params);
+		const uint32_t commands = occlusion ? data.batchCount * 2 : data.batchCount;
+		const uint32_t slot = prepareView(view, data.instanceCount, commands, params);
+		if (!view.culled || view.culledCapacity < commands) {
+			retire(view.culled);
+			view.culledCapacity = commands + commands / 2;
+			view.culled = createBuffer(view.culledCapacity * kCommandStride, BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene culled");
+		}
 		if (!view.sets[slot]) {
 			view.sets[slot] = rhi->allocateDescriptorSet(mCullLayout);
 		}
@@ -1206,7 +1473,7 @@ namespace SFE::Render {
 		const auto screenBox = view.screenBox ? view.screenBox : mEmptyBuffer;
 
 		// Rewritten only when a buffer was replaced: a write to a set that is already bound costs a copy.
-		const std::array<uint32_t, 11> ids = { transforms.id, mMeshes.id, data.instances.id, data.batches.id, view.visible.id, view.commands.id, view.params[slot].id, lastVisible.id, pyramid.id, bones.id, screenBox.id };
+		const std::array<uint32_t, 11> ids = { transforms.id, mMeshes.id, data.instances.id, data.batches.id, view.visible.id, view.culled.id, view.params[slot].id, lastVisible.id, pyramid.id, bones.id, screenBox.id };
 		if (ids != view.boundIds[slot]) {
 			view.boundIds[slot] = ids;
 			const auto set = view.sets[slot];
@@ -1217,7 +1484,7 @@ namespace SFE::Render {
 				{ .set = set, .binding = 27, .buffers{ { data.instances } } },
 				{ .set = set, .binding = 28, .buffers{ { data.batches } } },
 				{ .set = set, .binding = 29, .buffers{ { view.visible } } },
-				{ .set = set, .binding = 30, .buffers{ { view.commands } } },
+				{ .set = set, .binding = 30, .buffers{ { view.culled } } },
 				{ .set = set, .binding = 31, .buffers{ { view.params[slot] } } },
 				{ .set = set, .binding = 32, .buffers{ { lastVisible } } },
 				{ .set = set, .binding = 33, .buffers{ { pyramid } } },
@@ -1229,56 +1496,121 @@ namespace SFE::Render {
 		rhi->cmdBindDescriptorSets(cmd, mCullPipeline, 0, &view.sets[slot], 1);
 		rhi->cmdDispatch(cmd, (data.batchCount + kLocalSize - 1) / kLocalSize, 1, 1);
 		view.list = list;
+
+		// The census (DrawCensus.h): this cull's commands copied out with what each batch draws. An occlusion cull's first
+		// phase is taken with its second, whose commands follow its own in the same buffer.
+		auto& c = census();
+		std::lock_guard lock(c.mutex);
+		if (c.taking && params.occlusion != 1) {
+			CensusTake take;
+			take.list = list;
+			take.texelsPerMetre = params.texelsPerMetre;
+			take.lodBias = params.lodBias;
+			take.batchCount = data.batchCount;
+			take.commands = commands;
+			take.mesh.resize(data.batchCount);
+			take.entity.resize(data.batchCount);
+			take.group.resize(data.batchCount);
+			for (uint32_t b = 0; b < data.batchCount && b < data.batchMirror.size(); ++b) {
+				take.mesh[b] = data.batchMirror[b].mesh;
+				take.entity[b] = b < data.batchStates.size() && !data.batchStates[b].owners.empty() ? data.batchStates[b].owners.front().entity : 0;
+			}
+			for (const auto& group : data.groups) {
+				const auto slash = group.fragmentShader.find_last_of("/\\");
+				const auto name = (group.fragmentShader.empty() ? std::string("caster") : group.fragmentShader.substr(slash == std::string::npos ? 0 : slash + 1))
+					+ (group.cutout ? " cutout" : "");
+				for (uint32_t b = group.firstBatch; b < group.firstBatch + group.batchCount && b < data.batchCount; ++b) {
+					take.group[b] = name;
+				}
+			}
+			// Not Storage: a host buffer of a megabyte or more would be put in device memory (VulkanRHI::createBuffer).
+			take.copy = createBuffer(size_t{ commands } * kCommandStride, BufferUsage::None, CpuAccess::Read, nullptr, "GpuScene census");
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Transfer, AccessMask::ShaderWrite, AccessMask::TransferRead });
+			rhi->cmdCopyBuffer(cmd, view.culled, take.copy, 0, 0, size_t{ commands } * kCommandStride);
+			// The next cull writing this buffer waits for the copy.
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Transfer, PipelineStage::Compute, AccessMask::TransferRead, AccessMask::ShaderWrite });
+			c.takes.push_back(std::move(take));
+		}
 		return static_cast<int>(slot);
 	}
 
-	void GpuScene::pack(const CommandListHandle cmd, const ListData& data, View& view, const uint32_t slot, const bool secondPhase) {
+	void GpuScene::pack(const CommandListHandle cmd, const ListData& data, const std::vector<std::pair<View*, uint32_t>>& views, const bool secondPhase) {
 		auto* rhi = Engine::instance()->rhi();
 		const auto groups = static_cast<uint32_t>(data.groups.size());
-		if (!view.counts || view.countCapacity < groups * 2) {
-			retire(view.counts);
-			view.countCapacity = groups * 2 + 32;
-			view.counts = createBuffer(view.countCapacity * sizeof(uint32_t), BufferUsage::Storage | BufferUsage::Indirect, CpuAccess::None, nullptr, "GpuScene counts");
+		if (groups == 0 || views.empty()) {
+			return;
 		}
-		if (view.packCapacity < groups) {
-			for (auto& params : view.packParams) {
-				retire(params);
-				params = {};
-			}
-			view.packCapacity = groups + 16;
-		}
-		if (view.packParams.size() < view.params.size()) {
-			view.packParams.resize(view.params.size());
-			view.packSets.resize(view.params.size());
-			view.packBoundIds.resize(view.params.size());
-		}
-		if (!view.packParams[slot]) {
-			view.packParams[slot] = createBuffer((4 + view.packCapacity * 2) * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::Write, nullptr, "GpuScene pack");
-		}
-		std::vector<uint32_t> words(4 + groups * 2);
-		words[0] = groups;
-		words[1] = secondPhase ? view.secondPhaseOffset : 0u;
-		words[2] = secondPhase ? groups : 0u;
+		// Each group's commands 256 to a stretch (sfe_gpu_pack.glsl), one stretch for a group with none so that its
+		// count is written.
+		constexpr uint32_t kStretch = 256;
+		constexpr uint32_t kHead = 8;
+		std::vector<uint32_t> words(kHead + groups * 4);
+		uint32_t stretches = 0;
 		for (uint32_t g = 0; g < groups; ++g) {
-			words[4 + g * 2] = data.groups[g].firstBatch;
-			words[5 + g * 2] = data.groups[g].batchCount;
+			words[kHead + g * 4] = data.groups[g].firstBatch;
+			words[kHead + g * 4 + 1] = data.groups[g].batchCount;
+			words[kHead + g * 4 + 2] = stretches;
+			stretches += (std::max)((data.groups[g].batchCount + kStretch - 1) / kStretch, 1u);
 		}
-		rhi->updateBuffer(view.packParams[slot], 0, words.size() * sizeof(uint32_t), words.data());
-		if (!view.packSets[slot]) {
-			view.packSets[slot] = rhi->allocateDescriptorSet(mPackLayout);
+		words[0] = groups;
+		words[3] = stretches;
+		for (const auto& [view, slot] : views) {
+			if (!view->counts || view->countCapacity < groups * 2) {
+				retire(view->counts);
+				view->countCapacity = groups * 2 + 32;
+				view->counts = createBuffer(view->countCapacity * sizeof(uint32_t), BufferUsage::Storage | BufferUsage::Indirect, CpuAccess::None, nullptr, "GpuScene counts");
+			}
+			if (!view->stretchSums || view->stretchCapacity < stretches * 2) {
+				retire(view->stretchSums);
+				view->stretchCapacity = stretches * 2 + 64;
+				view->stretchSums = createBuffer(view->stretchCapacity * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene stretch sums");
+			}
+			if (view->packCapacity < groups) {
+				for (auto& params : view->packParams) {
+					retire(params);
+					params = {};
+				}
+				view->packCapacity = groups + 16;
+			}
+			if (view->packParams.size() < view->params.size()) {
+				view->packParams.resize(view->params.size());
+				view->packSets.resize(view->params.size());
+				view->packBoundIds.resize(view->params.size());
+			}
+			if (!view->packParams[slot]) {
+				view->packParams[slot] = createBuffer((kHead + view->packCapacity * 4) * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::Write, nullptr, "GpuScene pack");
+			}
+			words[1] = secondPhase ? view->secondPhaseOffset : 0u;
+			words[2] = secondPhase ? groups : 0u;
+			words[4] = secondPhase ? stretches : 0u;
+			rhi->updateBuffer(view->packParams[slot], 0, words.size() * sizeof(uint32_t), words.data());
+			if (!view->packSets[slot]) {
+				view->packSets[slot] = rhi->allocateDescriptorSet(mPackLayout);
+			}
+			const std::array<uint32_t, 5> ids = { view->culled.id, view->counts.id, view->packParams[slot].id, view->commands.id, view->stretchSums.id };
+			if (ids != view->packBoundIds[slot]) {
+				view->packBoundIds[slot] = ids;
+				rhi->updateDescriptorSets({
+					{ .set = view->packSets[slot], .binding = 30, .buffers{ { view->culled } } },
+					{ .set = view->packSets[slot], .binding = 34, .buffers{ { view->counts } } },
+					{ .set = view->packSets[slot], .binding = 35, .buffers{ { view->packParams[slot] } } },
+					{ .set = view->packSets[slot], .binding = 36, .buffers{ { view->commands } } },
+					{ .set = view->packSets[slot], .binding = 37, .buffers{ { view->stretchSums } } },
+				});
+			}
 		}
-		const std::array<uint32_t, 3> ids = { view.commands.id, view.counts.id, view.packParams[slot].id };
-		if (ids != view.packBoundIds[slot]) {
-			view.packBoundIds[slot] = ids;
-			rhi->updateDescriptorSets({
-				{ .set = view.packSets[slot], .binding = 30, .buffers{ { view.commands } } },
-				{ .set = view.packSets[slot], .binding = 34, .buffers{ { view.counts } } },
-				{ .set = view.packSets[slot], .binding = 35, .buffers{ { view.packParams[slot] } } },
-			});
+		// Every view's stretches counted, then every view's written after what its group's stretches before keep.
+		rhi->cmdBindPipeline(cmd, mPackCountPipeline);
+		for (const auto& [view, slot] : views) {
+			rhi->cmdBindDescriptorSets(cmd, mPackCountPipeline, 0, &view->packSets[slot], 1);
+			rhi->cmdDispatch(cmd, stretches, 1, 1);
 		}
+		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead });
 		rhi->cmdBindPipeline(cmd, mPackPipeline);
-		rhi->cmdBindDescriptorSets(cmd, mPackPipeline, 0, &view.packSets[slot], 1);
-		rhi->cmdDispatch(cmd, groups, 1, 1);
+		for (const auto& [view, slot] : views) {
+			rhi->cmdBindDescriptorSets(cmd, mPackPipeline, 0, &view->packSets[slot], 1);
+			rhi->cmdDispatch(cmd, stretches, 1, 1);
+		}
 	}
 
 	bool GpuScene::sortGlass(const CommandListHandle cmd, View& view, const uint32_t group, const FrustumModule::Frustum& frustum,

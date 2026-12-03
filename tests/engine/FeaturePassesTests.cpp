@@ -154,7 +154,7 @@ namespace SFE::EngineTests {
 		EXPECT_FALSE(graphics.dof);
 		EXPECT_EQ(renderSystem.passOn("Particles"), Render::Particles::emitted() > 0);
 		EXPECT_EQ(renderSystem.passOn("ParticleLiquid"), Render::Particles::emitted(Render::Particles::Look::Drop) > 0);
-		for (const char* name : { "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "SceneDepth", "SunShadow",
+		for (const char* name : { "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "GroundShade", "SceneDepth", "SunShadow",
 			"Lighting", "Final", "GUI", "Debug", "ImGui" }) {
 			EXPECT_TRUE(renderSystem.passOn(name)) << name << " does not exist";
 		}
@@ -309,7 +309,7 @@ namespace SFE::EngineTests {
 			renderSystem.removeRenderPass(added.back());
 			added.pop_back();
 		}
-		EXPECT_EQ(features, 18u) << "the engine's features are not the eighteen of the list";
+		EXPECT_EQ(features, 19u) << "the engine's features are not the nineteen of the list";
 	}
 
 	// Particles let go make the particles' pass on the frame that takes them, and the motes' with a sky; a drop makes the

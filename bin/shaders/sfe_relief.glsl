@@ -7,6 +7,7 @@
 //
 // The heights h run 0..1 over `depth` metres; the mesh lies at h = `mid`, so a point of the relief stands (h - mid) *
 // depth along the surface's normal.
+#include "sfe_lod.glsl"
 
 // How the texture coordinates change across the surface at a pixel: gradU and gradV, the coordinates a metre, lying in
 // the plane at right angles to `normal`. Taken from the pixel's own derivatives, so they hold for any mesh whatever its
@@ -138,22 +139,24 @@ float sfeReliefDisplaced(float distance, float far) {
     return far > 0.0 ? 1.0 - smoothstep(0.75 * far, far, distance) : 0.0;
 }
 
-// The metres an edge of `edgePixels` pixels on screen spans `distance` metres from the eye (the camera's projection and
-// the picture's height in pixels): the size of the pieces a displaced relief is cut into there.
-float sfeReliefPieceMetres(float edgePixels, float distance, float projectionY, float screenHeight) {
-    return edgePixels * distance / max(projectionY * 0.5 * screenHeight, 1.0);
+// The metres an edge of `edgePixels` pixels spans `distance` metres from the eye (projectionY the camera's projection's
+// [1][1]): the size of the pieces a displaced relief is cut into there. Pixels of a screen 1080 lines high, whatever the
+// frame's own (sfeLodPixelsPerUnit, the levels of detail's rule): cut by how big it looks, not by how many pixels the
+// frame has, a relief cut to a 4K frame's pixels took four times the pieces of 1080p's for the same look.
+float sfeReliefPieceMetres(float edgePixels, float distance, float projectionY) {
+    return edgePixels * distance / max(sfeLodPixelsPerUnit(projectionY), 1.0);
 }
 
 // How many pieces a displaced relief's tessellation cuts the edge from a to b into: its length over its distance from the
 // eye, as the projection makes it pixels, over the pixels an edge should have, up to 64; 1 past `far`, where the
 // displacement has given way to the parallax. From the edge's own two ends alone, so the two patches either side of it
 // cut it alike and no crack opens; and the camera's in every pass, so a shadow is cut as the surface it falls from.
-float sfeReliefEdgeLevel(vec3 a, vec3 b, vec3 eye, float edgePixels, float far, float projectionY, float screenHeight) {
+float sfeReliefEdgeLevel(vec3 a, vec3 b, vec3 eye, float edgePixels, float far, float projectionY) {
     float distance = length(0.5 * (a + b) - eye);
     if (far > 0.0 && distance > far) {
         return 1.0;
     }
-    return clamp(length(a - b) / sfeReliefPieceMetres(max(edgePixels, 1.0), max(distance, 0.05), projectionY, screenHeight), 1.0, 64.0);
+    return clamp(length(a - b) / sfeReliefPieceMetres(max(edgePixels, 1.0), max(distance, 0.05), projectionY), 1.0, 64.0);
 }
 
 // The level of the height map a displaced vertex reads, at the barycentric `b` of its patch (corners p, coordinates uv,

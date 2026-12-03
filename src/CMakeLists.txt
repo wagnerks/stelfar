@@ -196,6 +196,13 @@ macro(sfe_stage_app tgt)
 			)
 		endif()
 	endif()
+	# DLSS's runtime (rhi/CMakeLists.txt): NGX looks for it beside the executable.
+	if(MSVC AND SFE_DLSS_RUNTIME)
+		add_custom_command(TARGET ${tgt} POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SFE_DLSS_RUNTIME}" "$<TARGET_FILE_DIR:${tgt}>/"
+			COMMENT "Stage the DLSS runtime for ${tgt}"
+		)
+	endif()
 endmacro()
 # A game's executable calls this itself: sfe_stage_app(MyGame) puts the runtime libraries beside it.
 

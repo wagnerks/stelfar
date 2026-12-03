@@ -1,6 +1,7 @@
 #version 450 core
 #include "sfe.glsl"
 #include "sfe_sky.glsl"
+#include "sfe_lod.glsl"
 
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
@@ -21,7 +22,8 @@ layout(SFE_SET(0, 13)) uniform samplerCube prefilterMap;
 layout(SFE_SET(0, 14)) uniform sampler2D brdfLUT;
 layout(SFE_SET(0, 21)) uniform sampler2D cloudLayer;
 // The sun's shadow over what is drawn, 0 lit and 1 in shadow (SunShadowPass, sun_shadow.fs): looked up there with its
-// disk turned a sixteenth each over a 4x4 block and averaged back over the block, so it leaves no grain.
+// disk turned a sixteenth each over a 4x4 block and averaged back over the block, so it leaves no grain; a texel for
+// every pixel up to 2160 lines, every second each way from there (sfeFullSizePixels), brought back by `upsampled`.
 layout(SFE_SET(0, 10)) uniform sampler2D sunShadowMask;
 // The rays of what stands over the scene out of every second pixel each way (SkyCoverRaysPass, sky_cover_rays.fs): each
 // ray's openness in 6 bits, five rays to a word, for skyCoverLeft to weigh.
@@ -194,42 +196,112 @@ vec2 calculateIllumination(vec3 lightDir, vec3 normal){
     return vec2(illumination, 1.0 - illuminationKoef);
 }
 
-// The AO, worked out at half size a texel for every second pixel each way (ssao.fs), back at this pixel from those of
-// the (up to) four round it that lie on its own surface: by plain bilinear weights a texel past an edge lent the ground
-// behind a thing its shade, or the thing the ground's light, in a rim round it.
-float upsampledAO(vec2 uv) {
-    vec2 texelFull = 1.0 / vec2(textureSize(sceneDepth, 0));
-    ivec2 aoMax = textureSize(ssao, 0) - 1;
-    ivec2 f = ivec2(uv / texelFull);
-    ivec2 i0 = f / 2;
-    ivec2 odd = f - i0 * 2;
-    bool sky;
-    float z = -sfeSceneViewPosition(sceneDepth, uv, matrices.invProjection, sky).z;
+// What `source` worked out a texel for every `stride`-th pixel each way says at this pixel (the AO, ssao.fs: every second
+// up to 2160 lines, every fourth from there; the sun's shadow, sun_shadow.fs: every pixel, every second from there), this
+// pixel's surface `z` metres from the eye along the view, a leaf or not: from the (up to) four texels round it, each by
+// how near it is (bilinear) and as far as it lies on this pixel's own surface, by the distance and the leaf block_blur.cs
+// wrote with each: by plain bilinear weights a texel past an edge lent the ground behind a thing its shade, or the thing
+// the ground's light, in a rim round it. Where none of the four lies on it (a blade, a twig thinner than a texel), those of
+// the sixteen round that do; where none of those either, the one of the four nearest it in depth.
+// (Read from the full-size depth and material at each texel instead, the bog's lighting at 4K was 0.08 ms the longer.)
+float upsampled(sampler2D source, int stride, float z, bool leaf) {
+    ivec2 f = ivec2(gl_FragCoord.xy);
+    if (stride == 1) {
+        return texelFetch(source, f, 0).r;
+    }
+    ivec2 size = textureSize(source, 0);
+    ivec2 most = size - 1;
+    ivec2 i0 = f / stride;
+    ivec2 rest = f - i0 * stride;
+    vec2 along = vec2(rest) / float(stride);
+    ivec2 odd = min(rest, ivec2(1));
     float tolerance = 0.02 * z + 0.02;
-    // Nor a blade's from the ground under it, or the ground's from the blade (block_blur.cs).
-    bool leaf = sfeIsFoliage(textureLod(gMaterial, uv, 0.0));
+    vec2 texelSize = 1.0 / vec2(size);
+    // The four texels from i0, values and depths, by two gathers where all four lie inside (in textureGather's order:
+    // (0,1) (1,1) (1,0) (0,0)), by four fetches clamped to the far edges where not. Fetched one by one everywhere, the
+    // lighting at 4K was 0.15-0.23 ms the longer.
+    vec4 rs;
+    vec4 gs;
+    if (all(lessThan(i0, most))) {
+        vec2 corner = (vec2(i0) + 1.0) * texelSize;
+        rs = textureGather(source, corner, 0);
+        gs = textureGather(source, corner, 1);
+    }
+    else {
+        vec2 t00 = texelFetch(source, min(i0, most), 0).rg;
+        vec2 t10 = texelFetch(source, min(i0 + ivec2(1, 0), most), 0).rg;
+        vec2 t01 = texelFetch(source, min(i0 + ivec2(0, 1), most), 0).rg;
+        vec2 t11 = texelFetch(source, min(i0 + ivec2(1, 1), most), 0).rg;
+        rs = vec4(t01.x, t11.x, t10.x, t00.x);
+        gs = vec4(t01.y, t11.y, t10.y, t00.y);
+    }
+    // Each texel's value taken as how far it is off the first's: where all four are alike, that value exactly, so a
+    // shadow whole over a pixel is 1.0 there and what the lighting leaves out under it stays out (sfeReliefShade).
+    const float nearest0 = rs.w;
+    float nearest = nearest0;
+    float nearestDz = 1e30;
     float sum = 0.0;
     float wsum = 0.0;
-    float nearest = 1.0;
-    float nearestDz = 1e30;
-    for (int j = 0; j <= odd.y; ++j) {
-        for (int i = 0; i <= odd.x; ++i) {
-            ivec2 t = min(i0 + ivec2(i, j), aoMax);
-            bool tSky;
-            float tz = -sfeSceneViewPosition(sceneDepth, (vec2(t * 2) + 0.5) * texelFull, matrices.invProjection, tSky).z;
-            float dz = tSky ? 1e30 : abs(tz - z);
-            float ao = texelFetch(ssao, t, 0).r;
-            bool tLeaf = sfeIsFoliage(texelFetch(gMaterial, t * 2, 0));
-            float w = exp(-(dz / tolerance) * (dz / tolerance)) * (tLeaf == leaf ? 1.0 : 0.02);
-            sum += ao * w;
-            wsum += w;
-            if (dz < nearestDz) {
-                nearestDz = dz;
-                nearest = ao;
-            }
+    float matched = 0.0;
+    // (0,0) (1,0) (0,1) (1,1), each only where the pixel is past i0 that way (`odd`).
+    const ivec2 at[4] = ivec2[](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1));
+    const float r4[4] = float[](rs.w, rs.z, rs.x, rs.y);
+    const float g4[4] = float[](gs.w, gs.z, gs.x, gs.y);
+    for (int k = 0; k < 4; ++k) {
+        ivec2 ij = at[k];
+        if (ij.x > odd.x || ij.y > odd.y) {
+            continue;
+        }
+        float tr = r4[k];
+        float tg = g4[k];
+        float dz = tg == 0.0 ? 1e30 : abs(abs(tg) - z);
+        float near = (ij.x == 0 ? 1.0 - along.x : along.x) * (ij.y == 0 ? 1.0 - along.y : along.y);
+        float onIt = exp(-(dz / tolerance) * (dz / tolerance));
+        // Nor a blade's from the ground under it, or the ground's from the blade (block_blur.cs).
+        float w = near * onIt * ((tg < 0.0) == leaf ? 1.0 : 0.02);
+        sum += (tr - nearest0) * w;
+        wsum += w;
+        matched += onIt * ((tg < 0.0) == leaf ? 1.0 : 0.0);
+        if (dz < nearestDz) {
+            nearestDz = dz;
+            nearest = tr;
         }
     }
-    return wsum > 1e-4 ? sum / wsum : nearest;
+    if (matched < 0.1) {
+        // None of them lies on this pixel's surface (a blade, a twig thinner than a texel): those of the texels a step
+        // further round that do, alike, as a thing beside it like it is lit and shut in as it is. The sixteen by four
+        // gathers, each of the 2x2 round a corner, where all lie inside; by sixteen clamped fetches at the edges.
+        float wideSum = 0.0;
+        float wideW = 0.0;
+        if (all(greaterThan(i0, ivec2(0))) && all(lessThan(i0 + 2, most + 1))) {
+            for (int q = 0; q < 4; ++q) {
+                vec2 corner = vec2(i0 + ivec2(q & 1, q >> 1) * 2) * texelSize;
+                vec4 wr = textureGather(source, corner, 0);
+                vec4 wg = textureGather(source, corner, 1);
+                for (int c = 0; c < 4; ++c) {
+                    float off = wg[c] == 0.0 || (wg[c] < 0.0) != leaf ? 1e30 : abs(abs(wg[c]) - z) / tolerance;
+                    float w = exp(-off * off);
+                    wideSum += (wr[c] - nearest0) * w;
+                    wideW += w;
+                }
+            }
+        }
+        else {
+            for (int j = -1; j <= 2; ++j) {
+                for (int i = -1; i <= 2; ++i) {
+                    vec2 texel = texelFetch(source, clamp(i0 + ivec2(i, j), ivec2(0), most), 0).rg;
+                    float off = texel.g == 0.0 || (texel.g < 0.0) != leaf ? 1e30 : abs(abs(texel.g) - z) / tolerance;
+                    float w = exp(-off * off);
+                    wideSum += (texel.r - nearest0) * w;
+                    wideW += w;
+                }
+            }
+        }
+        if (wideW > 0.1) {
+            return nearest0 + wideSum / wideW;
+        }
+    }
+    return wsum > 1e-5 ? nearest0 + sum / wsum : nearest;
 }
 
 #include "sfe_sky_cover_rays.glsl"
@@ -247,7 +319,11 @@ float skyCoverLeft(vec3 normal) {
     }
     ivec2 texels[4];
     float around[4];
-    sfeSkyCoverAround(pixel, texels, around);
+    float near[4];
+    sfeSkyCoverAround(pixel, texels, around, near);
+    for (int k = 0; k < 4; ++k) {
+        around[k] *= near[k];
+    }
     const float aroundSum = around[0] + around[1] + around[2] + around[3];
     if (aroundSum <= 0.0) {
         // Never where the own walk did not run; all the sky rather than nothing.
@@ -284,7 +360,9 @@ float skyCoverLeft(vec3 normal) {
 // A step no longer on the screen than kSfeReliefStepPixels, and the walk shortened where kSfeReliefMostSteps of them do not
 // reach as far: the slope is read at one pixel and stands for the step's whole stride, so a stone's rim a pixel or two wide
 // read by steps 1.5 cm apart stood up as a wall 1.5 cm high, and every step that met a rim threw a sliver of shade of its
-// own -- a comb behind each stone, its teeth a stride apart.
+// own -- a comb behind each stone, its teeth a stride apart. Pixels of a screen 1080 lines high, whatever the frame's own
+// (sfeLodPixelsPerUnit), as the levels of detail are picked: a surface's relief is its maps' texels, not the frame's
+// pixels, and at 4K the walk took twice the steps for the same shade.
 const int kSfeReliefSteps = 8;           // the fewest
 const int kSfeReliefMostSteps = 32;
 const float kSfeReliefStepPixels = 2.0;
@@ -316,7 +394,7 @@ float sfeReliefShade(vec3 P, vec3 L) {
     float rise = lift / along;
     vec4 a = matrices.PV * vec4(P, 1.0);
     vec4 b = matrices.PV * vec4(P + T * kSfeReliefReach, 1.0);
-    float pixels = length((b.xy / b.w - a.xy / a.w) * 0.5 * size);
+    float pixels = length((b.xy / b.w - a.xy / a.w) * vec2(size.x / size.y, 1.0)) * sfeLodPixelsPerUnit(1.0);
     float shown = smoothstep(kSfeReliefLeastPixels, 2.0 * kSfeReliefLeastPixels, pixels);
     if (shown <= 0.0) {
         return 0.0;
@@ -379,7 +457,12 @@ void main() {
     // The application's say in the albedo, before anything below reads it (sfeUserLitAlbedo).
     sfeUserLitAlbedo(FragPos, ground, metallic, albedo);
     float ccRough = max(pbr.w, 0.04);
-    const float AmbientOcclusion = upsampledAO(TexCoords);
+    // How far this pixel's surface is from the eye along the view, and whether it is a leaf: what the AO and the sun's
+    // shadow are brought back to it by.
+    bool viewSky;
+    const float viewZ = -sfeSceneViewPosition(sceneDepth, TexCoords, matrices.invProjection, viewSky).z;
+    const bool leafHere = sfeIsFoliage(pbr);
+    const float AmbientOcclusion = upsampled(ssao, int(sfeHalfSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, leafHere);
     // The material's own occlusion map: it darkens the sky's light and the reflections, never the sun or the lamps.
     const float materialAO = 1.0 - texture(gVelocity, TexCoords).b;
 
@@ -423,7 +506,8 @@ void main() {
     // skin, the sheen) is shadowed there as on the side facing it. Read only where the surface faced the sun, the
     // shadow ended at that edge and the wrapped light came on there at once: a hard, ragged line down a face.
     // The application's say past where the cascades reach (sfeUserSunShadow).
-    const float shadow = sfeUserSunShadow(FragPos, Normal, texelFetch(sunShadowMask, ivec2(TexCoords * vec2(textureSize(sunShadowMask, 0))), 0).r);
+    const float shadow = sfeUserSunShadow(FragPos, Normal,
+        upsampled(sunShadowMask, int(sfeFullSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, leafHere));
 
     // A point light (a fire, a lantern) is its own: its shadow darkens only its light, never the sun's or the sky's,
     // and the sun's shadow leaves it alone. It dies away before its radius rather than ending there in a ring.

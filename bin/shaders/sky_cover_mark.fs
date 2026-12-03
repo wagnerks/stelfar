@@ -1,7 +1,7 @@
 #version 450 core
 #include "sfe.glsl"
 // The pixels that walk their own rays of what stands over the scene (SkyCoverRaysPass): those none of whose texels of the
-// rays walked for every second pixel starts near enough (sfe_sky_cover_rays.glsl), inside the square the lighting takes the
+// rays walked for every second (or fourth) pixel starts near enough (sfe_sky_cover_rays.glsl), inside the square the lighting takes the
 // cover over. Marked by the nearest depth there is, for the walk after (sky_cover_walk.fs) to be shaded there alone; the
 // rest is left as cleared.
 layout(location = 0) out vec4 Own;
@@ -35,7 +35,8 @@ void main() {
     }
     ivec2 texels[4];
     float around[4];
-    sfeSkyCoverAround(pixel, texels, around);
+    float near[4];
+    sfeSkyCoverAround(pixel, texels, around, near);
     if (max(max(around[0], around[1]), max(around[2], around[3])) >= kSfeSkyCoverOwnWalk) {
         discard;
     }

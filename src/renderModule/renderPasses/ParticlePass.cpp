@@ -262,6 +262,7 @@ namespace {
 	struct SpriteParams {
 		SFE::Render::Atmosphere::SkyParams sky;
 		float view[4]{};
+		float sunFrom[4]{}; // x the first cascade the sun is looked up in (CsmFrame::firstWhole)
 	};
 }
 
@@ -317,6 +318,7 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	params.view[1] = static_cast<float>((std::max)(1, screen.postH));
 	params.view[2] = static_cast<float>(csm->shadowCascades.size());
 	params.view[3] = renderDataHandle.graphics.sunIntensity;
+	params.sunFrom[0] = static_cast<float>(csm->firstWhole);
 
 	auto* rhi = Engine::instance()->rhi();
 	const auto matrices = Utils::allocMatrices(csm->lightSpaceMatrices, CsmFrame::kMaxCascades);
@@ -353,6 +355,7 @@ namespace {
 		// As the scene is lit (LightingPass): x how much of the AO it takes, y how far out of the sun a side turned away
 		// from it is, z what of the sky's light reaches into a shadow.
 		float shade[4]{};
+		float sunFrom[4]{}; // x the first cascade the sun is looked up in (CsmFrame::firstWhole)
 	};
 	SFE::Render::SamplerHandle linearSampler() {
 		SFE::Render::SamplerDesc linear;
@@ -561,6 +564,7 @@ void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	params.view[2] = static_cast<float>(csm->shadowCascades.size());
 	params.view[3] = renderDataHandle.graphics.iblStrength;
+	params.sunFrom[0] = static_cast<float>(csm->firstWhole);
 	params.shade[0] = renderDataHandle.graphics.ssao ? 1.f : 0.f;
 	params.shade[1] = csm->shadowsIntensity;
 	params.shade[2] = renderDataHandle.graphics.shadowAmbient;

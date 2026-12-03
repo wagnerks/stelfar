@@ -2,6 +2,7 @@
 #include "ShaderReloads.h"
 
 #include "core/FileSystem.h"
+#include "renderModule/PixelCost.h"
 
 #include <atomic>
 #include <filesystem>
@@ -84,7 +85,7 @@ std::string ShaderBase::loadShaderCode(std::string_view path) {
 	std::unordered_set<std::string> seen;
 	auto code = loadResolved(SFE::FileSystem::resolve(path.substr(0, query)), seen);
 	if (query == std::string_view::npos || code.empty()) {
-		return code;
+		return SFE::Render::instrumentPixelCost(path, std::move(code));
 	}
 	std::string defines;
 	std::string_view rest = path.substr(query + 1);
@@ -121,5 +122,6 @@ std::string ShaderBase::loadShaderCode(std::string_view path) {
 		at = code.size();
 	}
 	code.insert(at, defines);
-	return code;
+	// Timed for the pixel cost view while it is on (Render::PixelCost).
+	return SFE::Render::instrumentPixelCost(path, std::move(code));
 }
