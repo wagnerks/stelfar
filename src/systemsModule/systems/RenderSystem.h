@@ -428,6 +428,9 @@ namespace SFE::SystemsModule {
 		bool mShadowsDebugDataDraw = false;
 	private:
 
+		// The frame's part on the device's thread (Render::DeviceThread), the main one waiting: the uploads, the passes
+		// settled, the frame recorded and shown. `worldLocked`: the world's read lock held for it (tryLockWorldRead).
+		void renderOnDevice(bool resized, bool worldLocked, const RenderMatrices& gpuMatrices);
 		void renderFrame();
 		bool shouldRunPass(size_t passIndex) const;
 		// `entry` put at `index` in the list, its pass not made yet.

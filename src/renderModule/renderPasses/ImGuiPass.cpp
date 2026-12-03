@@ -9,13 +9,43 @@
 #include "debugModule/imguiDecorator.h"
 #include "debugModule/Profiler.h"
 #include "imgui.h"
+#include "multithreading/Tasks.h"
 #include "systemsModule/GraphicsSettingsGui.h"
 #include "systemsModule/systems/RenderSystem.h"
 #include "windowsModule/Window.h"
 
 #include <GLFW/glfw3.h>
 
+#include <utility>
+
 namespace SFE::Render::RenderPasses {
+	namespace {
+		// `work` done on the main thread, waited for: GLFW's window is set up and let go of there alone. The main thread
+		// runs it while it waits for the device's (DeviceThread::run).
+		void onMain(Tasks::Work work) {
+			if (Engine::isMainThread()) {
+				work();
+				return;
+			}
+			Tasks::runOn(Tasks::Thread::Main, std::move(work), "Debug UI's window").wait();
+		}
+
+		// `context` current for the scope, the one before it put back after.
+		class ContextScope {
+		public:
+			explicit ContextScope(ImGuiContext* context) : mRestore(ImGui::GetCurrentContext()) {
+				ImGui::SetCurrentContext(context);
+			}
+			~ContextScope() {
+				ImGui::SetCurrentContext(mRestore);
+			}
+			ContextScope(const ContextScope&) = delete;
+			ContextScope& operator=(const ContextScope&) = delete;
+
+		private:
+			ImGuiContext* mRestore;
+		};
+	}
 
 	ImGuiPass::~ImGuiPass() {
 		if (mContext) {
@@ -23,11 +53,14 @@ namespace SFE::Render::RenderPasses {
 			if (restore == mContext) {
 				restore = nullptr;
 			}
-			ImGui::SetCurrentContext(mContext);
 			if (mGlfw) {
-				ImGui_ImplGlfw_Shutdown();
+				onMain([context = mContext] {
+					ContextScope scope(context);
+					ImGui_ImplGlfw_Shutdown();
+				});
 				mGlfw = false;
 			}
+			ImGui::SetCurrentContext(mContext);
 			mRenderer.shutdown();
 			ImGui::DestroyContext(mContext);
 			mContext = nullptr;
@@ -39,19 +72,10 @@ namespace SFE::Render::RenderPasses {
 	}
 
 	void ImGuiPass::init(SystemsModule::RenderData&) {
-		auto* rhi = Engine::instance()->rhi();
-		if (!rhi) {
-			return;
+		// The context with the window, the first gather on; the fonts' texture, the first render after it.
+		if (auto* rhi = Engine::instance()->rhi()) {
+			mRenderer.init(rhi);
 		}
-		mRenderer.init(rhi);
-		ensureContext();
-		if (!mContext) {
-			return;
-		}
-		ImGuiContext* restore = ImGui::GetCurrentContext();
-		ImGui::SetCurrentContext(mContext);
-		mRenderer.createFontsTexture();
-		ImGui::SetCurrentContext(restore);
 	}
 
 	void ImGuiPass::ensureContext() {
@@ -79,26 +103,16 @@ namespace SFE::Render::RenderPasses {
 		ImGui::SetCurrentContext(restore ? restore : mContext);
 	}
 
-	void ImGuiPass::render(SystemsModule::RenderData& renderDataHandle, CommandListHandle cmd) {
+	void ImGuiPass::gather(SystemsModule::RenderData& renderDataHandle) {
 		if (!Engine::instance()->presentToScreen()) {
 			return;
 		}
-		if (!mRenderer.ready()) {
-			return;
-		}
-
 		ensureContext();
 		if (!mContext) {
 			return;
 		}
-
-		mPrevious = ImGui::GetCurrentContext();
-		if (mPrevious == mContext) {
-			mPrevious = nullptr;
-		}
-		else {
-			ImGui::SetCurrentContext(mContext);
-		}
+		// Left current after, as ensureContext leaves it: the window's hook finds the context so.
+		ImGui::SetCurrentContext(mContext);
 
 		ImGui_ImplGlfw_NewFrame();
 		Debug::freezeImGuiForCapture();
@@ -135,20 +149,25 @@ namespace SFE::Render::RenderPasses {
 		}
 		Debug::Profiler::drawWindow();
 		ImGui::Render();
+		mBuilt = true;
+	}
 
-		// The frame is built either way, since windows elsewhere call into ImGui every frame and would find no
+	void ImGuiPass::render(SystemsModule::RenderData& renderDataHandle, CommandListHandle cmd) {
+		// The frame is built either way (gather), since windows elsewhere call into ImGui every frame and would find no
 		// frame open; it just stays out of a still picture, which has to come out the same on both backends and on
 		// every run, and these windows show live frame times.
-		if (!Clocks::stillPicture()) {
-			const auto fb = renderDataHandle.frame.framebuffer(FrameId::Final);
-			const auto& screen = Engine::instance()->getWindow()->getScreenData();
-			mRenderer.render(cmd, ImGui::GetDrawData(), fb, screen.postW, screen.postH);
+		const bool built = std::exchange(mBuilt, false);
+		if (!built || !mContext || !mRenderer.ready() || !Engine::instance()->presentToScreen() || Clocks::stillPicture()) {
+			return;
 		}
-
-		if (mPrevious) {
-			ImGui::SetCurrentContext(mPrevious);
-			mPrevious = nullptr;
+		ContextScope scope(mContext);
+		if (!mFonts) {
+			mRenderer.createFontsTexture();
+			mFonts = true;
 		}
+		const auto fb = renderDataHandle.frame.framebuffer(FrameId::Final);
+		const auto& screen = Engine::instance()->getWindow()->getScreenData();
+		mRenderer.render(cmd, ImGui::GetDrawData(), fb, screen.postW, screen.postH);
 	}
 
 }

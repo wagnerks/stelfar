@@ -10,6 +10,9 @@ namespace SFE::Render::RenderPasses {
 	public:
 		~ImGuiPass() override;
 		void init(SystemsModule::RenderData& renderDataHandle) override;
+		// The UI built, on the main thread: the window's input is read there (GLFW's).
+		void gather(SystemsModule::RenderData& renderDataHandle) override;
+		// The UI built drawn, on the device's thread.
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 
 	private:
@@ -17,7 +20,10 @@ namespace SFE::Render::RenderPasses {
 
 		ImGuiRHI mRenderer;
 		ImGuiContext* mContext = nullptr;
-		ImGuiContext* mPrevious = nullptr;
 		bool mGlfw = false;
+		// The fonts' texture made (the first render after the context is).
+		bool mFonts = false;
+		// A UI built by gather and not drawn yet.
+		bool mBuilt = false;
 	};
 }

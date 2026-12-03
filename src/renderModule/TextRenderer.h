@@ -35,14 +35,8 @@ namespace SFE::Render {
             load(path, fontSize);
         }
 
-        void clear() const {
-            if (!SFE::Singleton<SFE::Engine>::isAlive()) {
-                return;
-            }
-            if (auto* rhi = Engine::instance()->rhi()) {
-                rhi->destroyTexture(mAtlasTex);
-            }
-    	}
+        // The atlas let go of on the device's thread (DeviceThread), whichever thread asks.
+        void clear() const;
 
         const GlyphInfo& getGlyphData(char c) const {
             if (c >= mGlyphs.size()) {
@@ -71,11 +65,7 @@ namespace SFE::Render {
             }
 
             if (!mFontPath.empty()) {
-                if (SFE::Singleton<SFE::Engine>::isAlive()) {
-                    if (auto* rhi = Engine::instance()->rhi()) {
-                        rhi->destroyTexture(mAtlasTex);
-                    }
-                }
+                clear();
                 mAtlasTex = {};
                 mGlyphs.clear();
             }
@@ -85,12 +75,13 @@ namespace SFE::Render {
 
             FT_Set_Pixel_Sizes(face, 0, mFontSize);
             mAtlasHeight = calcAtlasHeight(face);
+            // The glyphs laid out and drawn into the atlas's texels here, the atlas made of them on the device's thread.
+            const auto pixels = loadGlyphsToAtlas(face);
             TextureDesc tDesc;
 			tDesc.width = atlasSize;
 			tDesc.height = mAtlasHeight;
 			tDesc.format = TextureFormat::R8;
 			tDesc.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
-            mAtlasTex = Engine::instance()->rhi()->createTexture(tDesc);
 
 			SamplerDesc samplerDesc;
 			samplerDesc.minFilter = FilterMode::Linear;
@@ -98,9 +89,7 @@ namespace SFE::Render {
 			samplerDesc.addressU = AddressMode::ClampToEdge;
 			samplerDesc.addressV = AddressMode::ClampToEdge;
 			samplerDesc.compareOp = CompareOp::None;
-            mAtlasSampler = Engine::instance()->rhi()->createSampler(samplerDesc);
-
-            loadGlyphsToAtlas(face);
+            putOnDevice(tDesc, samplerDesc, pixels);
 
             FT_Done_Face(face);
             FT_Done_FreeType(ft);
@@ -119,6 +108,9 @@ namespace SFE::Render {
         unsigned int mAtlasHeight = 0;
 
         std::vector<GlyphInfo> mGlyphs;
+
+        // The atlas and its sampler made of `pixels` on the device's thread (DeviceThread), whichever thread asks.
+        void putOnDevice(const TextureDesc& desc, const SamplerDesc& samplerDesc, const std::vector<unsigned char>& pixels);
 
 	    static int calcAtlasHeight(FT_Face face) {
             static int offset = 15;
@@ -149,7 +141,8 @@ namespace SFE::Render {
             return y + rows;
         }
 
-        void loadGlyphsToAtlas(FT_Face face) {
+        // The glyphs laid out in the atlas (mGlyphs) and its texels, R8, atlasSize by mAtlasHeight.
+        std::vector<unsigned char> loadGlyphsToAtlas(FT_Face face) {
             static int offset = 15;
 
             int x = 2, y = 2;
@@ -209,7 +202,7 @@ namespace SFE::Render {
 
                 c = FT_Get_Next_Char(face, c, &index);
             }
-            Engine::instance()->rhi()->updateTexture(mAtlasTex, 0, 0, atlasSize, mAtlasHeight, TextureFormat::R8, pixels.data());
+            return pixels;
         }
     };
 

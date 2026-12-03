@@ -12,6 +12,38 @@
 #include "rhi/RhiLog.h"
 #include "rhi/RhiReadback.h"
 
+#include <mutex>
+#include <stacktrace>
+#include <string>
+#include <unordered_set>
+
+namespace {
+	// Said once for each entry point: OpenGL asked of on a thread with no context of ours current. The device has a thread
+	// of its own once the engine runs (its render thread), and a call from any other does nothing: the picture lacks what
+	// it made. The calls that led there with it, to find the caller by.
+	void noContext(const char* what) {
+		static std::mutex mutex;
+		static std::unordered_set<const char*> said;
+		{
+			std::lock_guard lock(mutex);
+			if (!said.insert(what).second) {
+				return;
+			}
+		}
+		const auto trace = std::to_string(std::stacktrace::current(1, 10));
+		SFE::Render::RhiLog::error("OpenGLRHI::%s called on a thread with no OpenGL context current: nothing done. From:\n%s",
+			what, trace.c_str());
+	}
+}
+
+// At an entry point that calls OpenGL at once (not one that records into a list): the calling thread has a context.
+#define SFE_GL_CONTEXT_HERE(what) \
+	do { \
+		if (!glfwGetCurrentContext()) { \
+			noContext(what); \
+		} \
+	} while (false)
+
 namespace SFE::Render
 {
 	static GLenum ToGLAttachmentFormat(TextureFormat f)
@@ -1003,6 +1035,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::submit(CommandListHandle handle)
 	{
+		SFE_GL_CONTEXT_HERE("submit");
 		if (handle.id == m_openCommandList.id) {
 			m_openCommandList = {};
 		}
@@ -1083,6 +1116,7 @@ namespace SFE::Render
 
 	bool OpenGLRHI::readbackTexture(TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer)
 	{
+		SFE_GL_CONTEXT_HERE("readbackTexture");
 		const GLTexture* tex = getLive(textures, handle.id);
 		if (!tex) {
 			return false;
@@ -1177,6 +1211,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::present()
 	{
+		SFE_GL_CONTEXT_HERE("present");
 		const RhiSurface surface = hostSurface();
 		if (!surface.window) {
 			return;
@@ -1683,6 +1718,7 @@ namespace SFE::Render
 
 	PipelineHandle OpenGLRHI::createGraphicsPipeline(const GraphicsPipelineDesc& desc)
 	{
+		SFE_GL_CONTEXT_HERE("createGraphicsPipeline");
 		if (desc.shaders.vertex.id == UINT32_MAX ||
 			desc.shaders.fragment.id == UINT32_MAX)
 		{
@@ -1790,6 +1826,7 @@ namespace SFE::Render
 
 	PipelineHandle OpenGLRHI::createComputePipeline(const ComputePipelineDesc& desc)
 	{
+		SFE_GL_CONTEXT_HERE("createComputePipeline");
 		if (desc.compute.id == UINT32_MAX) {
 			RhiLog::fatal("OpenGLRHI::createComputePipeline: compute shader is required");
 			return {};
@@ -1869,6 +1906,7 @@ namespace SFE::Render
 
 	size_t OpenGLRHI::reloadShaders()
 	{
+		SFE_GL_CONTEXT_HERE("reloadShaders");
 		const RhiHost* h = host();
 		if (!h) {
 			return 0;
@@ -1937,6 +1975,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::destroyGraphicsPipeline(PipelineHandle pipeline)
 	{
+		SFE_GL_CONTEXT_HERE("destroyGraphicsPipeline");
 		GLGraphicsPipeline* gp = getLive(m_pipelines, pipeline.id);
 		if (!gp) {
 			return;
@@ -2032,6 +2071,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::waitIdle()
 	{
+		SFE_GL_CONTEXT_HERE("waitIdle");
 		if (m_inited) {
 			glFinish();
 		}
@@ -2144,6 +2184,7 @@ namespace SFE::Render
 
 	FramebufferHandle OpenGLRHI::createFramebuffer(const FramebufferDesc& desc)
 	{
+		SFE_GL_CONTEXT_HERE("createFramebuffer");
 		GLuint fbo = 0;
 		glGenFramebuffers(1, &fbo);
 		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -2256,6 +2297,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::destroyFramebuffer(FramebufferHandle framebuffer)
 	{
+		SFE_GL_CONTEXT_HERE("destroyFramebuffer");
 		GLFramebuffer* fb = getLive(framebuffers, framebuffer.id);
 		if (!fb) {
 			return;
@@ -2284,6 +2326,7 @@ namespace SFE::Render
 		uint32_t mip,
 		uint32_t layer)
 	{
+		SFE_GL_CONTEXT_HERE("updateTexture");
 		const GLTexture* t = getLive(textures, tex.id);
 		if (!data || !t) {
 			return;
@@ -2322,6 +2365,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::updateCubeFace(TextureHandle tex, uint32_t face, uint32_t mip, const void* data)
 	{
+		SFE_GL_CONTEXT_HERE("updateCubeFace");
 		const GLTexture* t = getLive(textures, tex.id);
 		if (!data || !t || t->desc.dimension != TextureDimension::Cube || face > 5) {
 			return;
@@ -2352,6 +2396,7 @@ namespace SFE::Render
 
 	ShaderModuleHandle OpenGLRHI::createShaderModule(const ShaderModuleDesc& desc)
 	{
+		SFE_GL_CONTEXT_HERE("createShaderModule");
 		GLenum glStage = toGLShaderStage(desc.stage);
 		if (glStage == 0) {
 			RhiLog::fatal("OpenGLRHI: Unsupported shader stage");
@@ -2402,6 +2447,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::destroyShaderModule(ShaderModuleHandle handle)
 	{
+		SFE_GL_CONTEXT_HERE("destroyShaderModule");
 		GLShaderModule* mod = getLive(m_shaders, handle.id);
 		if (!mod) {
 			return;
@@ -2415,6 +2461,7 @@ namespace SFE::Render
 
 	TextureHandle OpenGLRHI::createTexture(const TextureDesc& desc, const void* data)
 	{
+		SFE_GL_CONTEXT_HERE("createTexture");
 		GLuint tex;
 		
 		const bool msaa = desc.sampleCount > 1 && desc.dimension == TextureDimension::Tex2D;
@@ -2565,6 +2612,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::destroyTexture(TextureHandle texture)
 	{
+		SFE_GL_CONTEXT_HERE("destroyTexture");
 		GLTexture* t = getLive(textures, texture.id);
 		if (!t) {
 			return;
@@ -2583,6 +2631,7 @@ namespace SFE::Render
 
 	SamplerHandle OpenGLRHI::createSampler(const SamplerDesc& desc)
 	{
+		SFE_GL_CONTEXT_HERE("createSampler");
 		GLuint samplerId;
 		glGenSamplers(1, &samplerId);
 		if (samplerId == 0) {
@@ -2680,6 +2729,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::destroySampler(SamplerHandle sampler)
 	{
+		SFE_GL_CONTEXT_HERE("destroySampler");
 		GLSampler* s = getLive(samplers, sampler.id);
 		if (!s) {
 			return;
@@ -2864,6 +2914,7 @@ namespace SFE::Render
 
 	BufferHandle OpenGLRHI::createBuffer(const BufferDesc& desc, const void* initialData)
 	{
+		SFE_GL_CONTEXT_HERE("createBuffer");
 		GLBuffer glb{};
 		glb.desc = desc;
 		glb.target = toGLBufferTarget(desc.usage);
@@ -2896,6 +2947,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::destroyBuffer(BufferHandle handle)
 	{
+		SFE_GL_CONTEXT_HERE("destroyBuffer");
 		GLBuffer* glb = getLive(m_buffers, handle.id);
 		if (!glb) {
 			return;
@@ -2919,6 +2971,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::updateBuffer(BufferHandle handle, size_t offset, size_t size, const void* data)
 	{
+		SFE_GL_CONTEXT_HERE("updateBuffer");
 		execUpdateBuffer(handle, offset, size, data);
 	}
 
@@ -3034,6 +3087,7 @@ namespace SFE::Render
 
 	void* OpenGLRHI::mapBuffer(BufferHandle handle, MapMode mode)
 	{
+		SFE_GL_CONTEXT_HERE("mapBuffer");
 		GLBuffer* glb = getLive(m_buffers, handle.id);
 		if (!glb || glb->id == 0) {
 			return nullptr;
@@ -3058,6 +3112,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::unmapBuffer(BufferHandle handle)
 	{
+		SFE_GL_CONTEXT_HERE("unmapBuffer");
 		GLBuffer* glb = getLive(m_buffers, handle.id);
 		if (!glb || glb->id == 0) {
 			return;

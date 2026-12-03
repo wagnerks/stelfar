@@ -14,7 +14,7 @@
 
 // The engine's one set of workers, a thread for each core but the main one, and everything run on them: tasks of three
 // priorities, a task that starts once others are over, a loop spread over the workers, and tasks queued for a thread
-// of the engine's own (the main thread's, what goes to the device). No lock is taken on the way: each worker keeps the
+// of the engine's own (the main thread's, the device's). No lock is taken on the way: each worker keeps the
 // tasks it makes in a queue of its own that the others take from when theirs are empty (Chase-Lev), tasks made on other
 // threads go through a queue per priority (Vyukov's ring), and an idle worker sleeps on a counter bumped only while one
 // sleeps. A thread waiting for a task runs others meanwhile, so a task may wait for another of the same workers.
@@ -32,8 +32,8 @@ namespace SFE::Tasks {
 
 	// A thread of the engine's own that runs the tasks queued for it where it calls pump().
 	enum class Thread : uint8_t {
-		Main,   // the window's and the frame's; what goes to the device until the render has a thread of its own
-		Render, // the render's, once it has one
+		Main,   // the window's and the world's frame
+		Render, // the device's: the frame drawn, and whatever else goes to the device (Render::DeviceThread)
 	};
 	inline constexpr size_t kThreads = 2;
 
@@ -283,7 +283,7 @@ namespace SFE::Tasks {
 	}
 
 	// Queues `work` for one of the engine's threads, run where it calls pump(): what only that thread may do (on the
-	// main thread, what goes to the device). Not valid() while the workers stop.
+	// render thread, what goes to the device). Not valid() while the workers stop.
 	Handle runOn(Thread thread, Work work, const char* label = "Task");
 	// The calling thread is `thread` from now on: pump() runs its queue, and its waits do too.
 	void become(Thread thread);
@@ -291,6 +291,11 @@ namespace SFE::Tasks {
 	bool is(Thread thread);
 	// Runs what was queued for the calling thread (runOn); how many ran. Nothing on a thread that is none of them.
 	size_t pump();
+	// The calling thread (one of Thread) runs what is queued for it till `done` holds, asleep while there is nothing;
+	// what is queued after `done` is set and before the return is run too. Whoever sets `done` wakes it (wake).
+	void serve(const std::atomic<bool>& done);
+	// `thread` woken where it sleeps in serve, to look at its queue and at what it serves till.
+	void wake(Thread thread);
 
 	// How many workers there are (started if they were not).
 	unsigned workers();

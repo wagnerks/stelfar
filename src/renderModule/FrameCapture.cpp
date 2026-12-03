@@ -11,6 +11,7 @@
 #include "core/FileSystem.h"
 #include "logsModule/logger.h"
 #include "rhi/RenderHardwareInterface.h"
+#include "renderModule/DeviceThread.h"
 
 namespace SFE::Render {
 	namespace {
@@ -318,7 +319,10 @@ namespace SFE::Render {
 		std::vector<uint8_t> rgba;
 		int width = 0;
 		int height = 0;
-		if (!rhi->readbackTexture(rhi->presentSourceTexture(), rgba, width, height)) {
+		// Read where the device is (DeviceThread), from whichever thread asks.
+		bool read = false;
+		DeviceThread::run([&] { read = rhi->readbackTexture(rhi->presentSourceTexture(), rgba, width, height); }, "Frame capture");
+		if (!read) {
 			LogsModule::Logger::LOG_ERROR("FrameCapture: reading the present source failed (%s)",
 				graphicsBackendName(rhi->backend()));
 			return false;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <cstdint>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -19,14 +20,22 @@ namespace SFE::PropertiesModule {
 		std::vector<ecss::EntityId> entities;
 	};
 
+	// Where a listener is told: on the world's thread (the main one, where scenes are loaded), or on the device's
+	// (Render::DeviceThread) for one that makes or fills what the device holds -- a render pass's, say -- the loading
+	// thread waiting for it there.
+	enum class ToldOn : uint8_t {
+		World,
+		Device,
+	};
+
 	// The one rule for whatever takes something of the world, a system or a render pass: take what is there when it is
 	// made, and listen for the scenes loaded after. `listener` is told of every scene loaded from now on, after those
-	// subscribed before it; one subscribed while the listeners are being told hears from the next scene on. `owner` is
-	// what the listener belongs to, by address: forgetSceneListeners(owner) drops all of its, and must come before the
-	// owner goes -- a SystemManager drops a system's before deleting it, a RenderSystem a pass's. Subscribing may be done
-	// from any thread; forgetting on the main thread, where scenes are told of, so that no listener of the owner is still
-	// running when it returns.
-	void onSceneLoaded(const void* owner, std::function<void(const SceneLoaded&)> listener);
+	// subscribed before it, on the thread `on` names; one subscribed while the listeners are being told hears from the
+	// next scene on. `owner` is what the listener belongs to, by address: forgetSceneListeners(owner) drops all of its,
+	// and must come before the owner goes -- a SystemManager drops a system's before deleting it, a RenderSystem a
+	// pass's. Subscribing may be done from any thread; forgetting on the thread the owner's listeners are told on, so
+	// that none of them is still running when it returns.
+	void onSceneLoaded(const void* owner, std::function<void(const SceneLoaded&)> listener, ToldOn on = ToldOn::World);
 	void forgetSceneListeners(const void* owner);
 
 	// The same for an object known by one of its bases (a system as ecss::System, a pass as RenderPass): its listeners,
@@ -42,7 +51,8 @@ namespace SFE::PropertiesModule {
 		}
 	}
 
-	// Every listener told of `scene`, in the order they subscribed; one forgotten meanwhile is not. Main thread:
+	// Every listener told of `scene`, in the order they subscribed, each on its thread; one forgotten meanwhile is not.
+	// Main thread:
 	// PropertiesSystem::loadScene sends it once the scene stands. reloadScene does not -- it moves, swaps and takes out
 	// what is already there, and builds again the colliders of what it touched itself (PhysicsSystem::replaceStatic).
 	void emitSceneLoaded(const SceneLoaded& scene);

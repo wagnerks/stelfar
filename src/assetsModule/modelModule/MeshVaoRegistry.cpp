@@ -7,6 +7,7 @@
 #include "core/Engine.h"
 #include "logsModule/logger.h"
 #include "multithreading/Tasks.h"
+#include "renderModule/DeviceThread.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE {
@@ -33,24 +34,24 @@ namespace SFE {
 			return data;
 		}
 
-		// The shared buffers are written on the main thread only: the upload queue and a grow both touch
-		// state the frame being recorded reads.
-		if (SFE::Engine::isMainThread()) {
+		// The shared buffers are written on the device's thread only (Render::DeviceThread): the upload queue and a grow
+		// both touch state the frame being recorded reads.
+		if (Render::DeviceThread::here()) {
 			allocate(mesh, data);
 			return data;
 		}
 
 		lock.unlock();
 		// Queued before the workers stop, it is run before they are gone; once they stop, none is queued.
-		Tasks::runOn(Tasks::Thread::Main, [mesh]() {
+		Render::DeviceThread::run([mesh]() {
 			MeshVaoRegistry::instance()->initMesh(mesh);
-		}, "Mesh upload").wait();
+		}, "Mesh upload");
 		lock.lock();
 		return mMeshVAO[mesh];
 	}
 
 	void MeshVaoRegistry::initMeshes(const std::vector<Mesh<Vertex3D>*>& meshes) {
-		if (SFE::Engine::isMainThread()) {
+		if (Render::DeviceThread::here()) {
 			std::unique_lock lock(mMutex);
 			// The meshes not uploaded yet, back to back: the buffers grow once for all of them, and their vertices and
 			// indices go up as one copy each. Uploaded one by one, a terrain's thousand chunks took seconds.
@@ -110,9 +111,9 @@ namespace SFE {
 			}
 			return;
 		}
-		Tasks::runOn(Tasks::Thread::Main, [&meshes]() {
+		Render::DeviceThread::run([&meshes]() {
 			MeshVaoRegistry::instance()->initMeshes(meshes);
-		}, "Mesh upload").wait();
+		}, "Mesh upload");
 	}
 
 	void MeshVaoRegistry::allocate(Mesh<Vertex3D>* mesh, RenderMeshData& data, const bool uploadNow) {

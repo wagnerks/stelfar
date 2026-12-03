@@ -4,11 +4,14 @@
 #include <mutex>
 #include <utility>
 
+#include "renderModule/DeviceThread.h"
+
 namespace SFE::PropertiesModule {
 	namespace {
 		struct Listener {
 			const void* owner = nullptr;
 			std::function<void(const SceneLoaded&)> call;
+			ToldOn on = ToldOn::World;
 			bool forgotten = false; // under the table's mutex
 		};
 
@@ -25,13 +28,13 @@ namespace SFE::PropertiesModule {
 		}
 	}
 
-	void onSceneLoaded(const void* owner, std::function<void(const SceneLoaded&)> listener) {
+	void onSceneLoaded(const void* owner, std::function<void(const SceneLoaded&)> listener, const ToldOn on) {
 		if (!listener) {
 			return;
 		}
 		auto& all = table();
 		std::lock_guard lock(all.mutex);
-		all.listeners.push_back(std::make_shared<Listener>(Listener{ owner, std::move(listener) }));
+		all.listeners.push_back(std::make_shared<Listener>(Listener{ owner, std::move(listener), on }));
 	}
 
 	void forgetSceneListeners(const void* owner) {
@@ -55,13 +58,22 @@ namespace SFE::PropertiesModule {
 			told = all.listeners;
 		}
 		for (const auto& listener : told) {
-			bool forgotten = false;
-			{
-				std::lock_guard lock(all.mutex);
-				forgotten = listener->forgotten;
+			// Whether it was forgotten is asked on the thread it is told on, where its owner forgets it.
+			const auto tell = [&all, &listener, &scene] {
+				bool forgotten = false;
+				{
+					std::lock_guard lock(all.mutex);
+					forgotten = listener->forgotten;
+				}
+				if (!forgotten) {
+					listener->call(scene);
+				}
+			};
+			if (listener->on == ToldOn::Device) {
+				Render::DeviceThread::run(tell, "Scene told to the device");
 			}
-			if (!forgotten) {
-				listener->call(scene);
+			else {
+				tell();
 			}
 		}
 	}

@@ -21,6 +21,7 @@
 #include "renderModule/TerrainPatch.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Decals.h"
+#include "renderModule/DeviceThread.h"
 #include "renderModule/WaterWaves.h"
 
 #include "CameraSystem.h"
@@ -401,19 +402,14 @@ namespace SFE::SystemsModule {
 	void RenderSystem::update(float_t dt) {
 		FUNCTION_BENCHMARK;
 
-		auto* rhi = Engine::instance()->rhi();
 		// Systems that ran earlier this frame may have queued asynchronous work (AABB, octree) that the
 		// culling below reads; a still picture lets it finish so what is drawn does not depend on scheduling.
 		if (Clocks::stillPicture()) {
 			Tasks::waitIdle();
 		}
-		// The frame slot was waited for in Engine::update, before the frame's time was taken.
-		bindGpuFrame();
 		// The temporal resolve turned on or off with the render at another size than the window: the passes from it on draw
-		// at the other size now.
-		if (settlePostSize()) {
-			resize();
-		}
+		// at the other size now (resized on the device, below).
+		const bool resized = settlePostSize();
 		auto frameLock = tryLockWorldRead();
 
 		// This frame's camera, read before it becomes current: taken after, it was the previous frame's camera drawing
@@ -502,10 +498,35 @@ namespace SFE::SystemsModule {
 
 		gpuMatrices.invProjection = Math::inverse(gpuMatrices.projection);
 		gpuMatrices.invView = Math::inverse(gpuMatrices.view);
-		Engine::instance()->rhi()->updateBuffer(cameraMatricesUBO, 0, sizeof(RenderMatrices), &gpuMatrices);
 
+		// What only this thread may take, each pass's (RenderPass::gather): the debug UI built among it.
+		{
+			SFE_PROFILE_ZONE("Gather passes");
+			for (size_t i = 0; i < mRenderPasses.size(); ++i) {
+				if (shouldRunPass(i)) {
+					mRenderPasses[i]->gather(mRenderData);
+				}
+			}
+		}
 
-		if (frameLock) {
+		// The rest on the device's thread (Render::DeviceThread), this one waiting: the world as the lock above holds it,
+		// the window as it is now (its picture's size settled above).
+		Engine::instance()->takeSurface();
+		Render::DeviceThread::run([this, resized, locked = static_cast<bool>(frameLock), &gpuMatrices] {
+			renderOnDevice(resized, locked, gpuMatrices);
+		}, "Render frame");
+	}
+
+	void RenderSystem::renderOnDevice(const bool resized, const bool worldLocked, const RenderMatrices& gpuMatrices) {
+		auto* rhi = Engine::instance()->rhi();
+		// The frame slot was waited for in Engine::update, before the frame's time was taken.
+		bindGpuFrame();
+		if (resized) {
+			resize();
+		}
+		rhi->updateBuffer(cameraMatricesUBO, 0, sizeof(RenderMatrices), &gpuMatrices);
+
+		if (worldLocked) {
 			if (mRefreshTransforms) {
 				// A reload that finished before we subscribed -- or while the constructor ran -- never reached
 				// notify, so the copies are taken from the source once, now that every later reload does.
@@ -1123,6 +1144,12 @@ namespace SFE::SystemsModule {
 	}
 
 	bool RenderSystem::addRenderPass(Render::PassEntry entry, const std::string_view after) {
+		// Made and initialised where the device is.
+		if (!Render::DeviceThread::here()) {
+			bool added = false;
+			Render::DeviceThread::run([&] { added = addRenderPass(std::move(entry), after); }, "Add render pass");
+			return added;
+		}
 		const auto anchor = std::find(mPassNames.begin(), mPassNames.end(), after);
 		const char* refused = after.empty() ? "no pass named to go after"
 			: anchor == mPassNames.end() ? "no pass of that name to go after"
@@ -1157,6 +1184,12 @@ namespace SFE::SystemsModule {
 	}
 
 	bool RenderSystem::removeRenderPass(const std::string_view name) {
+		// Let go of where the device is.
+		if (!Render::DeviceThread::here()) {
+			bool removed = false;
+			Render::DeviceThread::run([&] { removed = removeRenderPass(name); }, "Remove render pass");
+			return removed;
+		}
 		const auto it = std::find(mPassNames.begin(), mPassNames.end(), name);
 		if (it == mPassNames.end()) {
 			return false;
@@ -1208,13 +1241,15 @@ namespace SFE::SystemsModule {
 
 	void RenderSystem::resize() {
 		settlePostSize();
-		Engine::instance()->rhi()->waitIdle();
-		for (auto& pass : mRenderPasses) {
-			if (pass) {
-				pass->resize(mRenderData);
+		Render::DeviceThread::run([this] {
+			Engine::instance()->rhi()->waitIdle();
+			for (auto& pass : mRenderPasses) {
+				if (pass) {
+					pass->resize(mRenderData);
+				}
 			}
-		}
-		targetsChanged();
+			targetsChanged();
+		}, "Render resize");
 	}
 
 	bool RenderSystem::shouldRunPass(size_t passIndex) const

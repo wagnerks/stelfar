@@ -28,6 +28,7 @@
 #include "rhi/GraphicsBackend.h"
 #include "core/Engine.h"
 #include "multithreading/Tasks.h"
+#include "renderModule/DeviceThread.h"
 #include "logsModule/logger.h"
 
 using namespace AssetsModule;
@@ -335,11 +336,11 @@ namespace {
 		SFE::Tasks::forEach(count, fn, 1, "Texture load");
 	}
 
-	// Runs `work` where the device may be used, and waits for it: right here on the device (main) thread; from any
-	// other, on the main thread between frames -- or, on OpenGL, on the loading worker's shared context. At shutdown
-	// it may never run, so `work` owns whatever it needs.
+	// Runs `work` where the device may be used, and waits for it: right here on the device's thread
+	// (Render::DeviceThread); from any other, on that thread between its frames -- or, on OpenGL, on the loading
+	// worker's shared context. At shutdown it may never run, so `work` owns whatever it needs.
 	void onDevice(std::function<void()> work) {
-		if (SFE::Engine::isMainThread()) {
+		if (SFE::Render::DeviceThread::here()) {
 			work();
 			return;
 		}
@@ -348,7 +349,7 @@ namespace {
 			SFE::Tasks::run([work] { SFE::Engine::instance()->rhi()->runOnWorkerThread(work); }, SFE::Tasks::Priority::Background, "Texture upload").wait();
 		}
 		else {
-			SFE::Tasks::runOn(SFE::Tasks::Thread::Main, std::move(work), "Texture upload").wait();
+			SFE::Render::DeviceThread::run(std::move(work), "Texture upload");
 		}
 	}
 
@@ -386,8 +387,8 @@ namespace {
 	std::unordered_map<Texture*, bool> gReleased;
 
 	// A texture let go of read from its file and put on the device again, as it was read the first time, by the first
-	// thread to ask for it; another asking meanwhile waits for that, the device thread doing the device's work as it
-	// waits (as ModelLoader::load does).
+	// thread to ask for it; another asking meanwhile waits for that, an engine thread (the main one, the device's) doing
+	// what is queued for it as it waits (as ModelLoader::load does).
 	void readBack(Texture& texture) {
 		std::unique_lock lock(gReleasedMutex);
 		auto it = gReleased.find(&texture);
@@ -395,9 +396,9 @@ namespace {
 			return;
 		}
 		if (it->second) {
-			const bool main = SFE::Engine::isMainThread();
+			const bool pumps = SFE::Tasks::is(SFE::Tasks::Thread::Main) || SFE::Tasks::is(SFE::Tasks::Thread::Render);
 			while (gReleased.contains(&texture)) {
-				if (!main) {
+				if (!pumps) {
 					gReadBack.wait(lock);
 					continue;
 				}
@@ -504,6 +505,7 @@ std::vector<unsigned char> TextureHandler::readPixels(const std::string& path, i
 size_t TextureHandler::reloadChanged(std::string& unchanged) {
 	auto* rhi = SFE::Engine::instance()->rhi();
 	size_t made = 0;
+	// Written where the device is (Render::DeviceThread), each picture as it is read.
 	bool waited = false;
 	for (auto* texture : AssetsManager::instance()->changedOnDisk<Texture>()) {
 		// Only one read from a single image file (loadTexture) is read again.
@@ -519,16 +521,18 @@ size_t TextureHandler::reloadChanged(std::string& unchanged) {
 			unchanged += (unchanged.empty() ? "" : ", ") + texture->assetPath;
 			continue;
 		}
-		if (!waited) {
-			rhi->waitIdle();
-			waited = true;
-		}
 		std::vector<std::vector<unsigned char>> chain;
 		const auto levels = levelsOf(image, chain);
-		for (uint32_t level = 0; level < levels.size(); ++level) {
-			rhi->updateTexture(texture->texture, 0, 0, (std::max)(1, image.width >> level), (std::max)(1, image.height >> level),
-				texture->format, levels[level], level);
-		}
+		SFE::Render::DeviceThread::run([&] {
+			if (!waited) {
+				rhi->waitIdle();
+				waited = true;
+			}
+			for (uint32_t level = 0; level < levels.size(); ++level) {
+				rhi->updateTexture(texture->texture, 0, 0, (std::max)(1, image.width >> level), (std::max)(1, image.height >> level),
+					texture->format, levels[level], level);
+			}
+		}, "Texture reload");
 		texture->hasAlpha = image.hasAlpha;
 		texture->hasCutoutAlpha = image.hasCutoutAlpha;
 		texture->fgMean = image.fgMean;

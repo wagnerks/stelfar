@@ -315,9 +315,17 @@ is described in its header.
   waits for; Normal: wanted soon; Background: loads, bakes, saves, which never take every worker), one started once
   others are over (`run(work, after)`), `async` for a result (`Future`, which waits when it goes, as std::async's),
   `forEach` over a range in place of `std::execution::par`, `runOn(Thread::Main, ...)` for what only the main thread may
-  do. A wait runs other tasks meanwhile, so a task may wait for another; a thread of the application's own is not needed
-  for work, only for what must not share the workers (a blocking socket, a clock). Jolt's jobs run on them too
-  (`multithreading/JoltJobs.h`).
+  do (GLFW's window). A wait runs other tasks meanwhile, so a task may wait for another; a thread of the application's
+  own is not needed for work, only for what must not share the workers (a blocking socket, a clock). Jolt's jobs run on
+  them too (`multithreading/JoltJobs.h`).
+- **The device's thread** (`renderModule/DeviceThread.h`, `SFE::Render::DeviceThread`): from `Engine::start` on, the GPU
+  device is used from a thread of its own, the render thread -- the frame recorded, submitted and shown there, and every
+  object the device holds made, filled and let go of there (OpenGL's context is current on it alone). Before the start
+  (the load) and after the engine stops, the main thread is it. What the application does with the device outside a pass
+  goes through `DeviceThread::run` (done there, waited for) or `post` (queued); a pass's `init`, `prepare`, `render` and
+  `resize` run there already, and its `gather` on the main thread before the frame goes over, for what only the main
+  thread may take (the debug UI is built there). A scene listener that makes or fills what the device holds subscribes
+  with `PropertiesModule::ToldOn::Device`.
 
 Deliberately not offered, since no second application asks for them: replacing an engine system with a subclass,
 rooting systems after the engine's, a `start()` of each system, a table of physics layers an application extends.

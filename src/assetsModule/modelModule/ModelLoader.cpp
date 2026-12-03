@@ -502,11 +502,11 @@ AssetsModule::Model* ModelLoader::load(const std::string& path) {
 	std::unique_lock lock(mtx);
 	if (loading.contains(path)) {
 		// Being loaded on another thread: waited for under the lock, so its publish cannot slip in between and leave
-		// this waiting for good. That thread waits on the main one for what goes to the device (Tasks::runOn), so the main
-		// thread does those while it waits.
-		const bool main = SFE::Engine::isMainThread();
+		// this waiting for good. That thread waits on the device's for what goes to the device (Render::DeviceThread), so
+		// an engine thread -- the device's among them -- does what is queued for it while it waits.
+		const bool pumps = SFE::Tasks::is(SFE::Tasks::Thread::Main) || SFE::Tasks::is(SFE::Tasks::Thread::Render);
 		for (auto found = loading.find(path); found != loading.end(); found = loading.find(path)) {
-			if (!main) {
+			if (!pumps) {
 				found->second.wait(lock);
 				continue;
 			}

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <mutex>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -48,6 +49,7 @@
 #include "renderModule/VideoRecorder.h"
 #include "renderModule/DebugView.h"
 #include "renderModule/RenderResources.h"
+#include "renderModule/DeviceThread.h"
 #include "debugModule/LongFrameSampler.h"
 #include "debugModule/Profiler.h"
 
@@ -60,6 +62,13 @@ namespace SFE {
 		// The frame limit of the one engine a process has (Engine::instance): set by start(), waited out at the end of
 		// every update (core/Pacing.h).
 		FramePacer gPacer;
+
+		// The window as the device sees it from its own thread: taken by the main thread each frame, after the window's
+		// events, since what the window is (GLFW's) is asked on the main thread only. The main thread itself asks the
+		// window as it is.
+		std::mutex gSurfaceMutex;
+		Render::RhiSurface gSurface;
+		bool gSurfaceTaken = false;
 	}
 
 	// Seconds since the first call. Not glfwGetTime: the None backend never initialises GLFW.
@@ -153,6 +162,18 @@ namespace SFE {
 		if (activeGraphicsBackend() == GraphicsBackend::OpenGL) {
 			glfwSwapInterval(0);
 		}
+		// The device goes to a thread of its own from here (renderModule/DeviceThread.h): the load before used it from this
+		// one. OpenGL's context goes with it, current on one thread at a time.
+		takeSurface();
+		GLFWwindow* context = activeGraphicsBackend() == GraphicsBackend::OpenGL && mWindow ? mWindow->getWindow() : nullptr;
+		if (context) {
+			glfwMakeContextCurrent(nullptr);
+		}
+		Render::DeviceThread::start([context] {
+			if (context) {
+				glfwMakeContextCurrent(context);
+			}
+		});
 		SFE::LogsModule::Logger::LOG_INFO("engine started (%s backend)",
 			graphicsBackendName(activeGraphicsBackend()));
 		// The frame limit from here: maxFps while the step is the wall clock's, none under a fixed step or a capture
@@ -284,7 +305,8 @@ namespace SFE {
 					passes.append(pass);
 				}
 				if (mRHI) {
-					const auto memory = mRHI->gpuMemory();
+					Render::RenderHardwareInterface::GpuMemory memory;
+					Render::DeviceThread::run([this, &memory] { memory = mRHI->gpuMemory(); }, "Device memory");
 					auto& kinds = out["memory"];
 					kinds["targets"] = static_cast<double>(memory.targets) / kMiB;
 					kinds["depth"] = static_cast<double>(memory.depth) / kMiB;
@@ -314,7 +336,10 @@ namespace SFE {
 			"Every shader read again from its file, and what changed compiled again. One that does not compile keeps the "
 			"old one, and the log says why.",
 			[this](const Json::Value&) {
-				const size_t made = mRHI ? mRHI->reloadShaders() : 0;
+				size_t made = 0;
+				if (mRHI) {
+					Render::DeviceThread::run([this, &made] { made = mRHI->reloadShaders(); }, "Shaders reloaded");
+				}
 				ShaderModule::countShaderReload();
 				return std::to_string(made) + " shaders compiled again";
 			});
@@ -591,6 +616,8 @@ namespace SFE {
 		// The display the player set (Window::setDisplay), put on the screen between frames. A picture of another size has
 		// every pass make its targets again, and the camera takes its new shape.
 		if (mWindow && mWindow->applyDisplay()) {
+			// The window's new sizes, for the device's thread.
+			takeSurface();
 			if (auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>()) {
 				renderSystem->resize();
 			}
@@ -606,7 +633,7 @@ namespace SFE {
 		// the GPU's, and what is read from the input is as fresh as it can be for the picture it goes into.
 		if (mRHI) {
 			SFE_PROFILE_ZONE(Debug::Profiler::kWaitGpu);
-			mRHI->beginFrame();
+			Render::DeviceThread::run([this] { mRHI->beginFrame(); }, "Begin frame");
 		}
 		// Then everything that arrived since the last frame, all of it before any system reads it: nothing polled in a
 		// frame is left for the next. The window's input first, then the commands, a script's press among them.
@@ -626,6 +653,8 @@ namespace SFE {
 				glfwPollEvents();
 			}
 		}
+		// The window as its events left it, for the device's thread.
+		takeSurface();
 		// The commands asked for since the last frame, now that it has begun and nothing of it is recorded yet: what they
 		// upload goes with the frame's own uploads.
 		if (RuntimeBridge::RuntimeBridge::isAlive()) {
@@ -749,6 +778,20 @@ namespace SFE {
 	Engine::~Engine() {
 		Debug::LongFrameSampler::stop();
 		HotPatch::shutdown();
+		// The device back on this thread for the rest, as in the load: what was queued for it done first, the GPU idle.
+		if (Render::DeviceThread::running()) {
+			Render::DeviceThread::run([this] {
+				if (mRHI) {
+					mRHI->waitIdle();
+				}
+			}, "Device idle");
+			const bool context = mWindow && mWindow->getWindow() && activeGraphicsBackend() == GraphicsBackend::OpenGL;
+			Render::DeviceThread::stop([context] {
+				if (context) {
+					glfwMakeContextCurrent(nullptr);
+				}
+			});
+		}
 		if (mRHI) {
 			if (mWindow && mWindow->getWindow() && activeGraphicsBackend() == GraphicsBackend::OpenGL) {
 				glfwMakeContextCurrent(mWindow->getWindow());
@@ -768,7 +811,24 @@ namespace SFE {
 		destroyWindow();
 	}
 
+	void Engine::takeSurface() {
+		const auto surface = mRhiHost.liveSurface();
+		std::lock_guard lock(gSurfaceMutex);
+		gSurface = surface;
+		gSurfaceTaken = true;
+	}
+
 	Render::RhiSurface Engine::RhiHostAdapter::surface() const {
+		if (!isMainThread()) {
+			std::lock_guard lock(gSurfaceMutex);
+			if (gSurfaceTaken) {
+				return gSurface;
+			}
+		}
+		return liveSurface();
+	}
+
+	Render::RhiSurface Engine::RhiHostAdapter::liveSurface() const {
 		Render::RhiSurface surface;
 		auto* window = mEngine->getWindow();
 		if (!window || !window->getWindow()) {

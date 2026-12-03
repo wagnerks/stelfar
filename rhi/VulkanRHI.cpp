@@ -215,16 +215,15 @@ namespace SFE::Render {
 			return VK_PRESENT_MODE_FIFO_KHR;
 		}
 
-		VkExtent2D chooseSwapExtent(const VkSurfaceCapabilitiesKHR& capabilities, GLFWwindow* window) {
+		// The window's framebuffer as its host reports it (RhiSurface), not asked of GLFW: the device may be used from
+		// another thread than the window's, which alone may ask.
+		VkExtent2D chooseSwapExtent(const VkSurfaceCapabilitiesKHR& capabilities, const RhiSurface& surface) {
 			if (capabilities.currentExtent.width != std::numeric_limits<uint32_t>::max()) {
 				return capabilities.currentExtent;
 			}
-			int width = 0;
-			int height = 0;
-			glfwGetFramebufferSize(window, &width, &height);
 			VkExtent2D extent{
-				static_cast<uint32_t>(std::max(1, width)),
-				static_cast<uint32_t>(std::max(1, height))
+				static_cast<uint32_t>(std::max(1, surface.backbufferWidth)),
+				static_cast<uint32_t>(std::max(1, surface.backbufferHeight))
 			};
 			extent.width = std::clamp(extent.width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
 			extent.height = std::clamp(extent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
@@ -852,7 +851,7 @@ namespace SFE::Render {
 		const auto support = querySwapchainSupport(m_physicalDevice, m_surface);
 		const auto surfaceFormat = chooseSwapSurfaceFormat(support.formats);
 		const auto presentMode = chooseSwapPresentMode(support.presentModes);
-		const auto extent = chooseSwapExtent(support.capabilities, hostSurface().window);
+		const auto extent = chooseSwapExtent(support.capabilities, hostSurface());
 
 		uint32_t imageCount = support.capabilities.minImageCount + 1;
 		if (support.capabilities.maxImageCount > 0 && imageCount > support.capabilities.maxImageCount) {
@@ -1164,9 +1163,10 @@ namespace SFE::Render {
 	}
 
 	bool VulkanRHI::recreateSwapchain() {
-		int width = 0;
-		int height = 0;
-		glfwGetFramebufferSize(hostSurface().window, &width, &height);
+		// As the host last saw the window (RhiSurface): GLFW is asked on the window's thread alone.
+		const auto surface = hostSurface();
+		const int width = surface.backbufferWidth;
+		const int height = surface.backbufferHeight;
 		// Minimized, the window has no size: it waited here for one, and with it the whole frame -- the world, the network,
 		// the commands -- until the window came back, Windows calling it hung. The frame goes on without a picture on the
 		// screen instead (the engine paces it meanwhile), and the swapchain is made again once the window has a size.

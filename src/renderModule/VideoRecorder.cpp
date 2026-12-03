@@ -8,6 +8,7 @@
 #include "core/FileSystem.h"
 #include "logsModule/logger.h"
 #include "rhi/RenderHardwareInterface.h"
+#include "renderModule/DeviceThread.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -279,7 +280,12 @@ namespace SFE::Render {
 		auto* rhi = Engine::instance() ? Engine::instance()->rhi() : nullptr;
 		int width = 0;
 		int height = 0;
-		if (!rhi || !rhi->readbackTexture(rhi->presentSourceTexture(), mPixels, width, height) || width <= 0 || height <= 0) {
+		// Read where the device is (DeviceThread).
+		bool read = false;
+		if (rhi) {
+			DeviceThread::run([&] { read = rhi->readbackTexture(rhi->presentSourceTexture(), mPixels, width, height); }, "Video frame");
+		}
+		if (!read || width <= 0 || height <= 0) {
 			{
 				std::lock_guard lock(mMutex);
 				mLast = "stopped: the drawn frame could not be read back";

@@ -194,7 +194,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 			mIblBaking = {};
 		}
 		bakeSkyLight(*data);
-	});
+	}, PropertiesModule::ToldOn::Device);
 }
 
 void LightingPass::bakeSkyLight(SystemsModule::RenderData& renderDataHandle) {

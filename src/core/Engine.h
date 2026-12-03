@@ -54,8 +54,13 @@ namespace SFE {
 		Render::RenderHardwareInterface* rhi() const { return mRHI; }
 
 		// Whether frames go to the window -- runtime state: RuntimeBridge turns it off while it streams to an editor.
-		void setPresentToScreen(bool present) { mPresentToScreen = present; }
-		bool presentToScreen() const { return mPresentToScreen; }
+		// The window as it is now -- its sizes, the render's, whether it shows -- kept for the device's thread
+		// (Render::DeviceThread), which may not ask GLFW: taken after the window's events and before a frame goes to the
+		// device. Main thread.
+		void takeSurface();
+
+		void setPresentToScreen(bool present) { mPresentToScreen.store(present, std::memory_order_relaxed); }
+		bool presentToScreen() const { return mPresentToScreen.load(std::memory_order_relaxed); }
 
 	protected:
 		Engine();
@@ -83,7 +88,8 @@ namespace SFE {
 
 
 		bool mAlive = false;
-		bool mPresentToScreen = false;
+		// Set on the main thread, read on the device's.
+		std::atomic<bool> mPresentToScreen{ false };
 		// What init(config) was given; a default one until then.
 		std::unique_ptr<EngineConfig> mConfig;
 
@@ -97,7 +103,10 @@ namespace SFE {
 		class RhiHostAdapter final : public Render::RhiHost {
 		public:
 			explicit RhiHostAdapter(Engine* engine) : mEngine(engine) {}
+			// The window as the main thread last took it (Engine::takeSurface) on any other thread; as it is on the main one.
 			Render::RhiSurface surface() const override;
+			// The window asked now: the main thread only (GLFW's).
+			Render::RhiSurface liveSurface() const;
 			bool presentToScreen() const override { return mEngine->presentToScreen(); }
 			std::string loadShaderSource(std::string_view path) const override;
 			std::filesystem::path shaderCacheDir() const override;

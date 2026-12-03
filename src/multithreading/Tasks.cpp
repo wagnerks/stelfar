@@ -333,12 +333,30 @@ namespace SFE::Tasks {
 			}
 
 			std::atomic<std::thread::id> owner{};
+			// Counted up as each task is put (and by wake()), so its thread may sleep on it (serve) while it has none.
+			std::atomic<uint32_t> posted{ 0 };
+			std::atomic<bool> asleep{ false };
+
+			// Its thread told of what was put since it last looked: woken if it sleeps for it.
+			void tell() {
+				posted.fetch_add(1, std::memory_order_seq_cst);
+				if (asleep.load(std::memory_order_seq_cst)) {
+					posted.notify_all();
+				}
+			}
 
 		private:
 			Node mStub;
 			std::atomic<Node*> mHead;
 			Node* mTail; // the taking thread's
 		};
+
+		// The engine's threads' queues (Thread): they and what is put in them outlive a set of workers stopped and started
+		// again (a test's, or an engine's after another), as the thread serving one (Tasks::serve) does. Never destroyed.
+		ThreadQueue& threadQueue(const Thread thread) {
+			static ThreadQueue* queues = new ThreadQueue[kThreads];
+			return queues[static_cast<size_t>(thread)];
+		}
 	}
 
 	using Detail::Node;
@@ -422,12 +440,14 @@ namespace SFE::Tasks {
 				prepare(node, std::move(work), Priority::High, label, false);
 				node->refs.store(2, std::memory_order_relaxed);
 				node->blockers.store(0, std::memory_order_relaxed);
-				mThreads[static_cast<size_t>(thread)].push(node);
+				auto& queue = Detail::threadQueue(thread);
+				queue.push(node);
+				queue.tell();
 				return Detail::Access::handle(node);
 			}
 
 			size_t pump(Thread thread) {
-				auto& queue = mThreads[static_cast<size_t>(thread)];
+				auto& queue = Detail::threadQueue(thread);
 				size_t ran = 0;
 				while (Node* node = queue.pop()) {
 					execute(node);
@@ -436,7 +456,6 @@ namespace SFE::Tasks {
 				return ran;
 			}
 
-			Detail::ThreadQueue& queue(Thread thread) { return mThreads[static_cast<size_t>(thread)]; }
 
 			// Till `node` is over, running others meanwhile.
 			void waitFor(Node* node) {
@@ -525,7 +544,7 @@ namespace SFE::Tasks {
 
 			// The main thread's queue is run by its owner, or by whoever stops the workers when no thread has it.
 			bool drainsMain() {
-				const auto owner = mThreads[static_cast<size_t>(Thread::Main)].owner.load(std::memory_order_acquire);
+				const auto owner = Detail::threadQueue(Thread::Main).owner.load(std::memory_order_acquire);
 				return owner == std::thread::id{} || owner == std::this_thread::get_id();
 			}
 
@@ -773,7 +792,6 @@ namespace SFE::Tasks {
 			unsigned mBackgroundMost = 1;
 			std::unique_ptr<Worker[]> mWorkers;
 			Detail::SharedQueue mShared[kPriorities];
-			Detail::ThreadQueue mThreads[kThreads];
 			alignas(64) std::atomic<int64_t> mPending{ 0 };
 			alignas(64) std::atomic<uint32_t> mWake{ 0 };
 			std::atomic<uint32_t> mIdle{ 0 };     // workers asleep with nothing to do
@@ -785,8 +803,20 @@ namespace SFE::Tasks {
 
 		std::mutex gLifetime;            // starting and stopping, never on a task's way
 		std::atomic<Scheduler*> gScheduler{ nullptr };
-		// The threads' owners outlive a scheduler stopped and started again (a test's engines one after another).
-		std::atomic<std::thread::id> gOwners[kThreads]{};
+		// Engine threads running their queue on the scheduler there is (pumpQueue): shutdown lets it go once none is.
+		std::atomic<uint32_t> gInside{ 0 };
+
+		// `thread`'s queue run on the workers there are now; nothing while there are none (what is in it waits for the next
+		// ones). The scheduler is not let go of meanwhile: shutdown waits for the threads inside it.
+		size_t pumpQueue(const Thread thread) {
+			gInside.fetch_add(1, std::memory_order_seq_cst);
+			size_t ran = 0;
+			if (Scheduler* current = gScheduler.load(std::memory_order_seq_cst)) {
+				ran = current->pump(thread);
+			}
+			gInside.fetch_sub(1, std::memory_order_release);
+			return ran;
+		}
 
 		Scheduler* scheduler() {
 			Scheduler* current = gScheduler.load(std::memory_order_acquire);
@@ -869,10 +899,7 @@ namespace SFE::Tasks {
 
 	void become(Thread thread) {
 		tThread = static_cast<int>(thread);
-		gOwners[static_cast<size_t>(thread)].store(std::this_thread::get_id(), std::memory_order_release);
-		if (Scheduler* current = gScheduler.load(std::memory_order_acquire)) {
-			current->queue(thread).owner.store(std::this_thread::get_id(), std::memory_order_release);
-		}
+		Detail::threadQueue(thread).owner.store(std::this_thread::get_id(), std::memory_order_release);
 	}
 
 	bool is(Thread thread) {
@@ -883,8 +910,35 @@ namespace SFE::Tasks {
 		if (tThread < 0) {
 			return 0;
 		}
-		Scheduler* current = gScheduler.load(std::memory_order_acquire);
-		return current ? current->pump(static_cast<Thread>(tThread)) : 0;
+		return pumpQueue(static_cast<Thread>(tThread));
+	}
+
+	void serve(const std::atomic<bool>& done) {
+		if (tThread < 0) {
+			return;
+		}
+		const auto thread = static_cast<Thread>(tThread);
+		auto& queue = Detail::threadQueue(thread);
+		// The workers there are at each turn: they may be stopped and started again while this thread serves.
+		while (!done.load(std::memory_order_acquire)) {
+			if (pumpQueue(thread) > 0) {
+				continue;
+			}
+			// Asleep till a task is put: counted as asleep first, then looked for once more, so a task put in between is
+			// either found or wakes it (ThreadQueue::tell).
+			const uint32_t seen = queue.posted.load(std::memory_order_acquire);
+			queue.asleep.store(true, std::memory_order_seq_cst);
+			std::atomic_thread_fence(std::memory_order_seq_cst);
+			if (pumpQueue(thread) == 0 && !done.load(std::memory_order_seq_cst)) {
+				queue.posted.wait(seen, std::memory_order_acquire);
+			}
+			queue.asleep.store(false, std::memory_order_relaxed);
+		}
+		pumpQueue(thread);
+	}
+
+	void wake(Thread thread) {
+		Detail::threadQueue(thread).tell();
 	}
 
 	unsigned workers() {
@@ -900,11 +954,7 @@ namespace SFE::Tasks {
 		if (gScheduler.load(std::memory_order_acquire)) {
 			return;
 		}
-		auto* made = new Scheduler(count ? count : defaultCount());
-		for (size_t t = 0; t < kThreads; ++t) {
-			made->queue(static_cast<Thread>(t)).owner.store(gOwners[t].load(std::memory_order_acquire), std::memory_order_release);
-		}
-		gScheduler.store(made, std::memory_order_release);
+		gScheduler.store(new Scheduler(count ? count : defaultCount()), std::memory_order_release);
 	}
 
 	void waitIdle() {
@@ -932,7 +982,14 @@ namespace SFE::Tasks {
 			return;
 		}
 		current->stop();
-		gScheduler.store(nullptr, std::memory_order_release);
+		gScheduler.store(nullptr, std::memory_order_seq_cst);
+		// An engine thread running its queue on it (pumpQueue) finishes first; what it waits for meanwhile that is
+		// queued for the calling thread is run here.
+		while (gInside.load(std::memory_order_seq_cst) > 0) {
+			if (tThread < 0 || current->pump(static_cast<Thread>(tThread)) == 0) {
+				std::this_thread::yield();
+			}
+		}
 		delete current;
 	}
 

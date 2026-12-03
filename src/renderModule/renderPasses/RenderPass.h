@@ -20,8 +20,14 @@ namespace SFE::Render {
 	class RenderPass {
 	public:
 		virtual ~RenderPass() = default;
+		// The pass's commands for the frame, on the device's thread (Render::DeviceThread), as everything else that touches
+		// the device: init, prepare, resize, and its going.
 		virtual void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) = 0;
 		virtual void init(SystemsModule::RenderData& renderDataHandle) {}
+		// On the main thread, before the frame goes to the device's (RenderSystem::update), for every pass that runs this
+		// frame: what only the main thread may take -- the window's, the input's, the debug UI built (ImGui) -- for render to
+		// draw. A pass made later in the frame has its render with no gather before it.
+		virtual void gather(SystemsModule::RenderData& renderDataHandle) {}
 		// Before the frame's first command list, for every pass that runs this frame: the place to write buffers
 		// that live on the device, which Vulkan uploads with the frame's first submit.
 		virtual void prepare(SystemsModule::RenderData& renderDataHandle) {}
