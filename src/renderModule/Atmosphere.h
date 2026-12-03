@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "componentsModule/SkyComponent.h"
+#include "componentsModule/WaterComponent.h"
 #include "componentsModule/WindComponent.h"
 #include "rhi/RenderHardwareInterface.h"
 
@@ -61,7 +62,19 @@ namespace SFE::Render::Atmosphere {
 	bool skyParams(const SystemsModule::RenderData& renderData, SkyParams& out);
 	// The scene's sky, if it has one.
 	// With `withSettings` the time of day from the graphics settings places its sun, when they set one.
+	// On a thread the world is closed to (WorldGuard: the device's, recording a frame), the sky and the wind as the frame
+	// took them (takeFrame).
 	std::optional<ComponentsModule::SkyComponent> sceneSky(bool withSettings = true);
 	// The scene's wind, if it has one; with `withSettings` its strength from the graphics settings, when they set one.
 	std::optional<ComponentsModule::WindComponent> sceneWind(bool withSettings = true);
+	// The scene's first water surface with a place: the surface and where it is (its transform's world position). On a
+	// thread the world is closed to, as the frame took it (takeFrame).
+	struct SceneWater {
+		ComponentsModule::WaterComponent water;
+		Math::Vec3 at{};
+	};
+	std::optional<SceneWater> sceneWater();
+	// The scene's sky, wind and water as the frame being recorded reads them, taken on the main thread when the frame's
+	// update is over (RenderSystem).
+	void takeFrame();
 }

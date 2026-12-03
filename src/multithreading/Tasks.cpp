@@ -11,6 +11,7 @@
 #include <intrin.h>
 #endif
 
+#include "core/WorldGuard.h"
 #include "debugModule/Profiler.h"
 #include "logsModule/logger.h"
 
@@ -676,6 +677,9 @@ namespace SFE::Tasks {
 				tInTask = true;
 				tPriority = node->priority;
 				{
+					// Each task starts with the world open, whatever the thread running it was doing (a wait on the
+					// device's thread runs others' tasks): one that may not read it says so itself (WorldGuard::Scope).
+					WorldGuard::Scope world(false);
 					SFE_PROFILE_ZONE(node->label);
 					try {
 						node->work();

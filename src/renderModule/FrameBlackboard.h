@@ -46,6 +46,15 @@ namespace SFE::Render {
 			float cosOuter = 0.f;
 			int firstFace = 0; // its shadow's first face in `matrices`
 			int faces = 0;     // 6 a point light's, 1 a spot's, 0 for one without shadows
+			// What it is shaded with, its LightSourceComponent's as the frame was gathered: its colour times its intensity
+			// and flicker, its shadow's texel size, bias and samples, its reach and how its light falls off.
+			Math::Vec3 color{ 1.f, 1.f, 1.f };
+			Math::Vec2 texelSize{};
+			float bias = 0.f;
+			int samples = 1;
+			float radius = 1.f;
+			float linear = 0.f;
+			float quadratic = 0.f;
 		};
 		std::vector<Light> lights;
 		std::vector<Math::Mat4> matrices;

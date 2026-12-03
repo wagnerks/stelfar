@@ -98,6 +98,16 @@ void PointLightPass::collectLights(const FrustumModule::Frustum& camFrustum, con
 		c.light.entity = entity;
 		c.light.position = pos;
 		c.light.spot = spot;
+		c.light.color = lightSource->getLightColor() * lightSource->getIntensity();
+		if (lightSource->mFlicker > 0.f) {
+			c.light.color = c.light.color * lightSource->flickerGain(time);
+		}
+		c.light.texelSize = lightSource->getTexelSize();
+		c.light.bias = lightSource->getBias();
+		c.light.samples = (std::clamp)(lightSource->getSamples(), 1, 64);
+		c.light.radius = lightSource->mRadius;
+		c.light.linear = lightSource->mLinear;
+		c.light.quadratic = lightSource->mQuadratic;
 		c.world = transform->copyTransform();
 		c.nearP = lightSource->mNear;
 		c.radius = lightSource->mRadius;
@@ -246,6 +256,13 @@ void PointLightPass::publish(SystemsModule::RenderData& renderDataHandle) {
 	renderDataHandle.frame.set(FrameId::ShadowPoint, { .texture = mLightDepthMaps, .sampler = mLightDepthMapsSampler });
 }
 
+void PointLightPass::gather(SystemsModule::RenderData& renderDataHandle) {
+	if (!mInited) {
+		return;
+	}
+	collectLights(renderDataHandle.mCamFrustum, renderDataHandle.mCameraPos, renderDataHandle.current.wind.w, data.matrices, data.lights);
+}
+
 void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
 	if (!mInited) {
 		return;
@@ -254,7 +271,6 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 	FUNCTION_BENCHMARK;
 
 	auto& matrices = data.matrices;
-	collectLights(renderDataHandle.mCamFrustum, renderDataHandle.mCameraPos, renderDataHandle.current.wind.w, matrices, data.lights);
 	if (matrices.empty()) {
 		publish(renderDataHandle);
 		return;

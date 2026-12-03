@@ -445,18 +445,12 @@ std::vector<bool> CascadedShadowPass::chooseDrawn(const std::vector<Timing>& cas
 	return drawn;
 }
 
-void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
+void CascadedShadowPass::gather(SystemsModule::RenderData& renderDataHandle) {
+	mGathered = false;
 	if (!mInited) {
 		return;
 	}
-	
 	debug(renderDataHandle);
-
-	FUNCTION_BENCHMARK;
-
-	auto rhi = Engine::instance()->rhi();
-
-	updateRenderData(renderDataHandle);
 
 	// The sun moves with the time of day, and once it is down the moon takes its place: the same light from the other
 	// side of the sky, faint and cold, so the night has a direction to it and the trees still lay shadows.
@@ -491,6 +485,18 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	if (!lightMatrices.empty()) {
 		mData.lightSpaceMatrices = lightMatrices;
 	}
+	mCascadesNow = shadowsComp->cascades;
+	mGathered = true;
+}
+
+void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
+	if (!mInited || !mGathered) {
+		return;
+	}
+
+	FUNCTION_BENCHMARK;
+
+	auto rhi = Engine::instance()->rhi();
 	// The near ones (holding any of the first kNearReach metres, nearCascades) are drawn every frame: a controlled
 	// character's own shadow and the leaves swaying over the ground about it, kept a frame or two, trailed the running
 	// feet and stepped while the leaves moved smoothly. However many there are: one fitted round the hands alone, for
@@ -505,7 +511,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	// more of them a frame than keep them all to their rates at the rate the frames come, the fractions carried on
 	// rather than rounded up: the cost spread over the frames, no more than kMostBanked saved up for one. One the camera
 	// has gone kGoneShare of its half width from is drawn at once, whatever the rate.
-	const size_t firstFar = nearCascades(shadowsComp->shadowCascadeLevels);
+	const size_t firstFar = nearCascades(mData.shadowCascadeLevels);
 	mCascades.resize(lightFbos.size());
 	const size_t count = (std::min)({ mCascades.size(), mData.lightSpaceMatrices.size(), mData.shadowCascades.size() });
 	std::vector<Timing> timing(count);
@@ -579,7 +585,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		// The cascade's own volume, widened a little so casters just outside it still reach in: casters are culled by
 		// their bounds, so a margin is only for those that move past their bounds between the cull and the draw.
 		auto& frustum = volumes[layer];
-		frustum = layer < shadowsComp->cascades.size() ? shadowsComp->cascades[layer].frustum : FrustumModule::Frustum{};
+		frustum = layer < mCascadesNow.size() ? mCascadesNow[layer].frustum : FrustumModule::Frustum{};
 		for (auto* plane : { &frustum.leftFace, &frustum.rightFace, &frustum.topFace, &frustum.bottomFace, &frustum.nearFace, &frustum.farFace }) {
 			plane->distance += 2.f;
 		}
@@ -590,7 +596,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		float& texelsPerMetre = texels[layer];
 		if (layer < mData.lightSpaceMatrices.size()) {
 			const auto& lightSpace = mData.lightSpaceMatrices[layer];
-			texelsPerMetre = Math::length(Math::Vec3{ lightSpace[0][0], lightSpace[1][0], lightSpace[2][0] }) * shadowsComp->resolution.x * 0.5f;
+			texelsPerMetre = Math::length(Math::Vec3{ lightSpace[0][0], lightSpace[1][0], lightSpace[2][0] }) * mData.resolution.x * 0.5f;
 		}
 		// No occlusion culling: building a depth pyramid of each cascade every frame cost more than the casters it
 		// saved. The cascades redrawn every frame also leave out casters whose shadow falls outside the camera's view;
@@ -598,7 +604,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		// In a coarse one a caster's own shading is too far off to show the coarser silhouette.
 		const bool fine = texelsPerMetre >= kFineTexelsPerMetre;
 		mCascades[layer].view.lodBias = fine ? 0u : 1u;
-		if (!skip[layer] && layer < shadowsComp->cascades.size()) {
+		if (!skip[layer] && layer < mCascadesNow.size()) {
 			culls.push_back({ &mCascades[layer].view, frustum, layer < firstFar ? &renderDataHandle.mCamFrustum : nullptr, texelsPerMetre });
 		}
 	}
@@ -627,7 +633,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		auto& cascade = mCascades[layer];
 		const auto& frustum = volumes[layer];
 		const float texelsPerMetre = texels[layer];
-		const bool visible = culled && !skip[layer] && layer < shadowsComp->cascades.size();
+		const bool visible = culled && !skip[layer] && layer < mCascadesNow.size();
 
 		if (visible) {
 			if (!cascade.set) {
@@ -658,8 +664,8 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		begin.framebuffer = lightFbos[layer];
 		begin.x = 0;
 		begin.y = 0;
-		begin.width = static_cast<int>(shadowsComp->resolution.x);
-		begin.height = static_cast<int>(shadowsComp->resolution.y);
+		begin.width = static_cast<int>(mData.resolution.x);
+		begin.height = static_cast<int>(mData.resolution.y);
 		// Its casters recorded in parts at once (drawCasters).
 		begin.parts = visible;
 		rhi->cmdBeginRenderPass(cmd, begin);
@@ -706,7 +712,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				"cascade's casters are recorded in parts at once (recordParts); fewer, and handing them out costs more than it "
 				"gains.", .min = 16.f, .max = 4000.f });
 			const uint32_t parts = partsFor(steps.size(), static_cast<size_t>((std::max)(partDraws, 1)));
-			const float depthBiasMost = renderDataHandle.graphics.shadowSlopeBiasMost / (std::max)(shadowsComp->cascades[layer].depthRange, 1e-4f);
+			const float depthBiasMost = renderDataHandle.graphics.shadowSlopeBiasMost / (std::max)(mCascadesNow[layer].depthRange, 1e-4f);
 			recordParts(cmd, parts, [&](const uint32_t part, const CommandListHandle list) {
 				// The mask's set bound last with the pipeline bound now (set 1); the cascade's (0) and the application's
 				// (UserFrameSet) go with each pipeline bound, and stay for its groups, whose layouts are the same.

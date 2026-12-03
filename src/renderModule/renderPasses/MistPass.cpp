@@ -82,11 +82,8 @@ void MistPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	params.mist[1] = (std::max)(sky->mistHeight, 0.1f);
 	params.mist[2] = sky->haze;
 	params.view[0] = renderDataHandle.cameraProjection.getFar();
-	for (const auto& [id, water, transform] : ECSHandler::registry().view<const ComponentsModule::WaterComponent, const ComponentsModule::TransformComponent>()) {
-		if (water && transform) {
-			params.mist[3] = transform->getPos(true).y;
-			break;
-		}
+	if (const auto water = Atmosphere::sceneWater()) {
+		params.mist[3] = water->at.y;
 	}
 
 	auto* rhi = Engine::instance()->rhi();

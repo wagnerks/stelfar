@@ -10,10 +10,16 @@ namespace SFE::Render::RenderPasses {
 	class FinalPass : public RenderPass {
 	public:
 		void init(SystemsModule::RenderData& renderDataHandle) override;
+		// How much of the sky's light reaches the eye under the scene's shelters; where the camera is and which way it
+		// looks, for the debug overlay.
+		void gather(SystemsModule::RenderData& renderDataHandle) override;
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 
 	private:
+		float mSkyIn = 1.f;
+		Math::Vec3 mCameraPos{};
+		Math::Vec3 mCameraRot{};
 		PipelineHandle makeFullscreen(RenderHardwareInterface* rhi, RenderPassHandle renderPass, const char* vsPath, const char* fsPath);
 
 		// The debug overlay: the text, and behind it a graph of the last few seconds of frame and GPU times.

@@ -5,6 +5,7 @@
 
 #include "core/Engine.h"
 #include "core/Params.h"
+#include "core/WorldGuard.h"
 #include "multithreading/Tasks.h"
 
 namespace SFE::Render {
@@ -17,7 +18,9 @@ namespace SFE::Render {
 			}
 			return;
 		}
-		const auto recordPart = [&record, &parts, rhi](const uint32_t part) {
+		// A part recorded on a worker reads no more of the world than the pass may where it records (WorldGuard).
+		const auto recordPart = [&record, &parts, rhi, closed = WorldGuard::tClosed](const uint32_t part) {
+			WorldGuard::Scope world(closed);
 			record(part, parts[part]);
 			rhi->endPart(parts[part]);
 		};

@@ -316,6 +316,9 @@ namespace SFE::Render {
 				mSortedInstances = instances;
 			}
 		}
+	}
+
+	void GpuScene::upload() {
 		uploadList(mLists[static_cast<size_t>(List::GBuffer)], "GpuScene gbuffer");
 		uploadList(mLists[static_cast<size_t>(List::Shadow)], "GpuScene shadow");
 		uploadList(mLists[static_cast<size_t>(List::Glass)], "GpuScene glass");

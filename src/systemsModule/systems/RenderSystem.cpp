@@ -345,7 +345,8 @@ namespace SFE::SystemsModule {
 		Render::createTerrainPatch(*rhi);
 
 		createSceneBuffers(maxDrawSize);
-		growBones(4096);
+		mBoneCapacity = 4096;
+		makeBoneBuffers(mBoneCapacity);
 		mScene.init();
 		for (uint32_t slot = 0; slot < mGpuFrames; ++slot) {
 			createGpuFrameResources(slot);
@@ -499,7 +500,26 @@ namespace SFE::SystemsModule {
 		gpuMatrices.invProjection = Math::inverse(gpuMatrices.projection);
 		gpuMatrices.invView = Math::inverse(gpuMatrices.view);
 
-		// What only this thread may take, each pass's (RenderPass::gather): the debug UI built among it.
+		// The frame as the device's thread reads it, the world closed to it (WorldGuard): the window, the clocks, the sky
+		// and the wind.
+		Engine::instance()->publishFrame();
+		Render::Atmosphere::takeFrame();
+
+		// What changed of the scene, read while the world's read lock holds it.
+		if (frameLock) {
+			SFE_PROFILE_ZONE("Gather scene");
+			gatherScene();
+		}
+
+		// Which passes exist this frame, from what the frame then is -- its settings, this frame's jitter among what they
+		// decide, and the scene as it was just taken -- made or let go of on the device's thread when that changes any,
+		// before any of them gathers.
+		if (passesChange()) {
+			Render::DeviceThread::run([this] { settlePasses(); }, "Settle passes");
+		}
+
+		// What each pass needs of the world and of this thread (RenderPass::gather), the debug UI built among it: the
+		// world is closed to the device's thread while it records the frame.
 		{
 			SFE_PROFILE_ZONE("Gather passes");
 			for (size_t i = 0; i < mRenderPasses.size(); ++i) {
@@ -508,16 +528,27 @@ namespace SFE::SystemsModule {
 				}
 			}
 		}
+		// Bones grown while the frame's ranges were given (the scene's, the passes'): every pose goes up into the new ones.
+		if (mUpload.bonesGrown) {
+			mUpload.bonesGrown = false;
+			std::vector<ecss::EntityId> ids;
+			ids.reserve(mBoneRanges.size());
+			for (const auto& [entity, range] : mBoneRanges) {
+				ids.push_back(entity);
+			}
+			std::sort(ids.begin(), ids.end());
+			stageBones(ids);
+		}
 
-		// The rest on the device's thread (Render::DeviceThread), this one waiting: the world as the lock above holds it,
-		// the window as it is now (its picture's size settled above).
-		Engine::instance()->takeSurface();
-		Render::DeviceThread::run([this, resized, locked = static_cast<bool>(frameLock), &gpuMatrices] {
-			renderOnDevice(resized, locked, gpuMatrices);
+		// The rest on the device's thread (Render::DeviceThread), this one waiting.
+		Render::DeviceThread::run([this, resized, &gpuMatrices] {
+			renderOnDevice(resized, gpuMatrices);
 		}, "Render frame");
 	}
 
-	void RenderSystem::renderOnDevice(const bool resized, const bool worldLocked, const RenderMatrices& gpuMatrices) {
+	void RenderSystem::renderOnDevice(const bool resized, const RenderMatrices& gpuMatrices) {
+		// The world is the next frame's update's from here (WorldGuard): what the frame needs of it was taken above.
+		WorldGuard::Scope world;
 		auto* rhi = Engine::instance()->rhi();
 		// The frame slot was waited for in Engine::update, before the frame's time was taken.
 		bindGpuFrame();
@@ -525,56 +556,124 @@ namespace SFE::SystemsModule {
 			resize();
 		}
 		rhi->updateBuffer(cameraMatricesUBO, 0, sizeof(RenderMatrices), &gpuMatrices);
-
-		if (worldLocked) {
-			if (mRefreshTransforms) {
-				// A reload that finished before we subscribed -- or while the constructor ran -- never reached
-				// notify, so the copies are taken from the source once, now that every later reload does.
-				mRefreshTransforms = false;
-				auto& live = ECSHandler::registry();
-				for (auto [id, matComp, transform] : live.view<ComponentsModule::TransformMatComp, const TransformComponent>()) {
-					if (matComp && transform) {
-						matComp->mTransform = transform->copyTransform();
-						markGpuDirty(mGpuDirtyTransforms, id);
-					}
-				}
-			}
-			{
-				SFE_PROFILE_ZONE("Render dirty upload");
-				uploadDirtyGpuData();
-			}
-			{
-				SFE_PROFILE_ZONE("Render scene");
-				// An entity whose words came or went is drawn by the other variant of its shaders now
-				// (GpuScene::fragmentVariant).
-				for (const auto entity : Render::EntityUser::instance().takeKindChanges()) {
-					mScene.markEntity(entity);
-				}
-				mScene.update(mMaterials);
-			}
-			SFE_PROFILE_ZONE("Render added");
-			// An entity can join the scene after this frame's dirty transforms were taken, its id past the
-			// buffer; the grow uploads every live transform, its own included.
-			ensureGpuCapacity(mScene.maxEntity());
-			// The dirty transforms were taken before the scene read its pending entities, and a transform the worker
-			// published in between would reach the GPU a frame after its instances. Most of these went up already;
-			// sending them again is cheap and closes that gap.
-			uploadTransforms(mScene.added(), true);
-			// Before the frame is recorded, so new materials go up with the frame's queued uploads; the passes'
-			// own upload() calls then find nothing to send. Sent after the list began, Vulkan would submit and
-			// wait for each one.
-			SFE_PROFILE_ZONE("Render materials");
-			mMaterials.upload();
-		}
-
-		// Which passes exist this frame, from what the frame then is -- its settings, this frame's jitter among what they
-		// decide, and the scene as it was just taken -- before any of it is recorded. Every frame, the lock taken or not:
-		// the passes read the world in render all the same.
 		{
-			SFE_PROFILE_ZONE("Settle passes");
-			settlePasses();
+			SFE_PROFILE_ZONE("Render scene upload");
+			uploadScene();
 		}
 		renderFrame();
+	}
+
+	void RenderSystem::gatherScene() {
+		if (mRefreshTransforms) {
+			// A reload that finished before we subscribed -- or while the constructor ran -- never reached
+			// notify, so the copies are taken from the source once, now that every later reload does.
+			mRefreshTransforms = false;
+			auto& live = ECSHandler::registry();
+			for (auto [id, matComp, transform] : live.view<ComponentsModule::TransformMatComp, const TransformComponent>()) {
+				if (matComp && transform) {
+					matComp->mTransform = transform->copyTransform();
+					markGpuDirty(mGpuDirtyTransforms, id);
+				}
+			}
+		}
+		{
+			SFE_PROFILE_ZONE("Render dirty");
+			std::vector<ecss::EntityId> dirtyTransforms;
+			std::vector<ecss::EntityId> dirtyBones;
+			std::vector<ecss::EntityId> destroyed;
+			{
+				std::lock_guard lock(mGpuDirtyMutex);
+				dirtyTransforms.swap(mGpuDirtyTransforms);
+				dirtyBones.swap(mGpuDirtyBones);
+				destroyed.swap(mDestroyedBones);
+			}
+			// Before the poses are read: a reused id takes a range of its own when it is next asked for.
+			for (const auto entity : destroyed) {
+				releaseBones(entity);
+			}
+			for (auto* ids : { &dirtyTransforms, &dirtyBones }) {
+				std::sort(ids->begin(), ids->end());
+				ids->erase(std::unique(ids->begin(), ids->end()), ids->end());
+			}
+			if (!dirtyTransforms.empty()) {
+				const size_t capacityBefore = mGpuCapacity;
+				ensureGpuCapacity(dirtyTransforms.back());
+				if (mGpuCapacity == capacityBefore) {
+					stageTransforms(dirtyTransforms); // otherwise the grow already took everything live
+				}
+			}
+			stageBones(dirtyBones);
+		}
+		{
+			SFE_PROFILE_ZONE("Render scene");
+			// An entity whose words came or went is drawn by the other variant of its shaders now
+			// (GpuScene::fragmentVariant).
+			for (const auto entity : Render::EntityUser::instance().takeKindChanges()) {
+				mScene.markEntity(entity);
+			}
+			mScene.update(mMaterials);
+		}
+		SFE_PROFILE_ZONE("Render added");
+		// An entity can join the scene after this frame's dirty transforms were taken, its id past the
+		// buffer; the grow takes every live transform, its own included.
+		ensureGpuCapacity(mScene.maxEntity());
+		// The dirty transforms were taken before the scene read its pending entities, and a transform the worker
+		// published in between would reach the GPU a frame after its instances. Most of these are taken already;
+		// sending them again is cheap and closes that gap.
+		stageTransforms(mScene.added(), true);
+	}
+
+	void RenderSystem::uploadScene() {
+		auto* rhi = Engine::instance()->rhi();
+		auto upload = std::exchange(mUpload, {});
+		if (upload.transformCapacity > 0) {
+			// The RHI keeps a destroyed buffer until the frames that may still bind it have finished.
+			rhi->destroyBuffer(transforms);
+			rhi->destroyBuffer(prevTransforms);
+			createSceneBuffers(upload.transformCapacity);
+			for (uint32_t slot = 0; slot < mGpuFrames; ++slot) {
+				rhi->updateDescriptorSets({
+					{ mFrameSet[slot], 1, {{ transforms }} },
+					{ mFrameSet[slot], 8, {{ prevTransforms }} },
+				});
+			}
+			bindGpuFrame();
+		}
+		if (upload.boneCapacity > 0) {
+			makeBoneBuffers(upload.boneCapacity);
+		}
+		for (const auto& run : upload.transforms) {
+			const size_t offset = run.first * sizeof(Math::Mat4);
+			const size_t size = run.matrices.size() * sizeof(Math::Mat4);
+			rhi->updateBuffer(transforms, offset, size, run.matrices.data());
+			if (run.previousToo) {
+				rhi->updateBuffer(prevTransforms, offset, size, run.matrices.data());
+			}
+		}
+		for (const auto& pose : upload.bones) {
+			const size_t offset = pose.offset * sizeof(Math::Mat4);
+			const size_t size = pose.slots.size() * sizeof(Math::Mat4);
+			rhi->updateBuffer(bones, offset, size, pose.slots.data());
+			rhi->updateBuffer(prevBones, offset, size, pose.previous.empty() ? pose.slots.data() : pose.previous.data());
+		}
+		mScene.upload();
+		// Before the frame is recorded, so new materials go up with the frame's queued uploads; the passes' own upload()
+		// calls then find nothing to send. Sent after the list began, Vulkan would submit and wait for each one.
+		mMaterials.upload();
+	}
+
+	bool RenderSystem::passesChange() const {
+		std::vector<std::string> given;
+		for (size_t i = 0; i < mPassEntries.size(); ++i) {
+			const bool want = wanted(i, given);
+			if (want != static_cast<bool>(mRenderPasses[i])) {
+				return true;
+			}
+			if (want) {
+				given.insert(given.end(), mPassEntries[i].gives.begin(), mPassEntries[i].gives.end());
+			}
+		}
+		return false;
 	}
 
 	void RenderSystem::debugUpdate(float dt) {
@@ -708,26 +807,17 @@ namespace SFE::SystemsModule {
 			newCap *= 2;
 		}
 
-		auto* rhi = Engine::instance()->rhi();
-		// The RHI keeps a destroyed buffer until the frames that may still bind it have finished.
-		rhi->destroyBuffer(transforms);
-		rhi->destroyBuffer(prevTransforms);
-		createSceneBuffers(newCap);
-		for (uint32_t slot = 0; slot < mGpuFrames; ++slot) {
-			rhi->updateDescriptorSets({
-				{ mFrameSet[slot], 1, {{ transforms }} },
-				{ mFrameSet[slot], 8, {{ prevTransforms }} },
-			});
-		}
-		bindGpuFrame();
-
-		// The new buffers start empty: everything live goes up again.
+		// Made with the frame's upload (uploadScene). The new buffers start empty: everything live goes up again, and what
+		// was taken for the old ones does not.
+		mGpuCapacity = newCap;
+		mUpload.transformCapacity = newCap;
+		mUpload.transforms.clear();
 		std::vector<ecss::EntityId> ids;
 		for (auto [entId, comp] : ECSHandler::registry().view<const ComponentsModule::TransformMatComp>()) {
 			ids.push_back(entId);
 		}
 		std::sort(ids.begin(), ids.end());
-		uploadTransforms(ids);
+		stageTransforms(ids);
 	}
 
 	RenderSystem::BoneRange RenderSystem::boneRange(const ecss::EntityId entity) {
@@ -785,7 +875,7 @@ namespace SFE::SystemsModule {
 					capacity *= 2;
 				}
 				mBoneRanges.emplace(entity, range);
-				growBones(capacity); // uploads every range, this one included
+				growBones(capacity); // every range goes up again, this one included
 				return range;
 			}
 		}
@@ -817,6 +907,14 @@ namespace SFE::SystemsModule {
 	}
 
 	void RenderSystem::growBones(const size_t capacity) {
+		// Made with the frame's upload (uploadScene); offsets stay where they were, and every pose goes up again into the
+		// new buffers once the frame's ranges are all given (RenderSystem::update).
+		mBoneCapacity = capacity;
+		mUpload.boneCapacity = capacity;
+		mUpload.bonesGrown = true;
+	}
+
+	void RenderSystem::makeBoneBuffers(const size_t capacity) {
 		auto* rhi = Engine::instance()->rhi();
 		// The RHI keeps a destroyed buffer until the frames that may still bind it have finished.
 		rhi->destroyBuffer(bones);
@@ -829,8 +927,7 @@ namespace SFE::SystemsModule {
 		bones = rhi->createBuffer(boneDesc);
 		boneDesc.debugName = "PrevBonesSSBO";
 		prevBones = rhi->createBuffer(boneDesc);
-		mBoneCapacity = capacity;
-		for (uint32_t slot = 0; slot < mGpuFrames; ++slot) {
+		for (uint32_t slot = 0; slot < mFrameSet.size(); ++slot) {
 			if (mFrameSet[slot]) {
 				rhi->updateDescriptorSets({
 					{ mFrameSet[slot], 2, {{ bones }} },
@@ -839,14 +936,6 @@ namespace SFE::SystemsModule {
 			}
 		}
 		bindGpuFrame();
-
-		// Offsets stay where they were; the new buffer starts empty, so every pose goes up again.
-		std::vector<ecss::EntityId> ids;
-		ids.reserve(mBoneRanges.size());
-		for (const auto& [entity, range] : mBoneRanges) {
-			ids.push_back(entity);
-		}
-		uploadBones(ids);
 	}
 
 	void RenderSystem::markGpuDirty(std::vector<ecss::EntityId>& list, const ecss::EntityId id) {
@@ -854,18 +943,14 @@ namespace SFE::SystemsModule {
 		list.push_back(id);
 	}
 
-	void RenderSystem::uploadTransforms(const std::vector<ecss::EntityId>& sortedIds, const bool previousToo) {
-		auto* rhi = Engine::instance()->rhi();
+	void RenderSystem::stageTransforms(const std::vector<ecss::EntityId>& sortedIds, const bool previousToo) {
 		auto& registry = ECSHandler::registry();
 		// Consecutive ids go up as one range, so a spawned chunk is one copy rather than one per entity.
 		std::vector<Math::Mat4> run;
 		ecss::EntityId runStart = 0;
 		const auto flush = [&] {
 			if (!run.empty()) {
-				rhi->updateBuffer(transforms, static_cast<size_t>(runStart) * sizeof(Math::Mat4), run.size() * sizeof(Math::Mat4), run.data());
-				if (previousToo) {
-					rhi->updateBuffer(prevTransforms, static_cast<size_t>(runStart) * sizeof(Math::Mat4), run.size() * sizeof(Math::Mat4), run.data());
-				}
+				mUpload.transforms.push_back({ static_cast<size_t>(runStart), std::move(run), previousToo });
 				run.clear();
 			}
 		};
@@ -925,8 +1010,7 @@ namespace SFE::SystemsModule {
 		}
 	}
 
-	void RenderSystem::uploadBones(const std::vector<ecss::EntityId>& sortedIds) {
-		auto* rhi = Engine::instance()->rhi();
+	void RenderSystem::stageBones(const std::vector<ecss::EntityId>& sortedIds) {
 		auto& registry = ECSHandler::registry();
 		for (const auto id : sortedIds) {
 			const auto armature = registry.pinComponent<const ComponentsModule::ArmatureBonesComponent>(id);
@@ -955,8 +1039,6 @@ namespace SFE::SystemsModule {
 				growPoseBounds(id, armature->boneMatrices, boneCount, range.bounds, slots);
 			}
 			if (!slots.empty()) {
-				const auto offset = static_cast<size_t>(range.offset - range.bounds) * sizeof(Math::Mat4);
-				rhi->updateBuffer(bones, offset, slots.size() * sizeof(Math::Mat4), slots.data());
 				// What the bones were last frame, for the motion vectors. A pose written here and left alone does not
 				// move, so last frame's is this one -- without that, the first frames of a static pose would have
 				// motion vectors pointing at whatever the buffer held. A pose written afresh every frame does move,
@@ -964,50 +1046,19 @@ namespace SFE::SystemsModule {
 				// still while it swept across the screen, which smears it. So that one is remembered.
 				auto& was = mLastBones[id];
 				const bool moving = !animated && was.size() == slots.size();
-				rhi->updateBuffer(prevBones, offset, slots.size() * sizeof(Math::Mat4),
-					moving ? was.data() : slots.data());
+				SceneUpload::Bones pose;
+				pose.offset = static_cast<size_t>(range.offset - range.bounds);
+				pose.previous = moving ? was : std::vector<Math::Mat4>{};
 				if (animated) {
 					mLastBones.erase(id);   // the device writes this one's bones; nothing to remember here
 				}
 				else {
 					was = slots;
 				}
+				pose.slots = std::move(slots);
+				mUpload.bones.push_back(std::move(pose));
 			}
 		}
-	}
-
-	void RenderSystem::uploadDirtyGpuData() {
-		std::vector<ecss::EntityId> dirtyTransforms;
-		std::vector<ecss::EntityId> dirtyBones;
-		std::vector<ecss::EntityId> destroyed;
-		{
-			std::lock_guard lock(mGpuDirtyMutex);
-			dirtyTransforms.swap(mGpuDirtyTransforms);
-			dirtyBones.swap(mGpuDirtyBones);
-			destroyed.swap(mDestroyedBones);
-		}
-		// Before the uploads: a reused id takes a range of its own when it is next asked for.
-		for (const auto entity : destroyed) {
-			releaseBones(entity);
-		}
-		if (dirtyTransforms.empty() && dirtyBones.empty()) {
-			return;
-		}
-		for (auto* ids : { &dirtyTransforms, &dirtyBones }) {
-			std::sort(ids->begin(), ids->end());
-			ids->erase(std::unique(ids->begin(), ids->end()), ids->end());
-		}
-
-		const size_t capacityBefore = mGpuCapacity;
-		ecss::EntityId maxId = 0;
-		if (!dirtyTransforms.empty()) {
-			maxId = dirtyTransforms.back();
-		}
-		ensureGpuCapacity(maxId);
-		if (mGpuCapacity == capacityBefore) {
-			uploadTransforms(dirtyTransforms); // otherwise the grow already uploaded everything live
-		}
-		uploadBones(dirtyBones);
 	}
 
 	void RenderSystem::notify(Task task) {

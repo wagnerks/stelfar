@@ -286,15 +286,9 @@ void FinalPass::drawOverlay(const Render::CommandListHandle cmd, const int scree
 	constexpr double kMegabyte = 1024.0 * 1024.0;
 	const auto gpuMemory = rhi->gpuMemory();
 	const auto processMemory = Debug::processMemory();
-	// Where the camera is and which way it looks, in the form --camera and --camera-rot take.
-	Math::Vec3 cameraPos{};
-	Math::Vec3 cameraRot{};
-	if (auto* cameras = ECSHandler::getSystem<SystemsModule::CameraSystem>()) {
-		if (const auto transform = ECSHandler::registry().pinComponent<const TransformComponent>(cameras->getCurrentCamera())) {
-			cameraPos = transform->getPos(true);
-			cameraRot = transform->getRotate();
-		}
-	}
+	// Where the camera is and which way it looks, in the form --camera and --camera-rot take (gather's).
+	const auto cameraPos = mCameraPos;
+	const auto cameraRot = mCameraRot;
 	// The GPU's work and the main thread's own (its waits left out), each with its share of the frame.
 	const auto load = SFE::Debug::Profiler::load();
 	char overlay[512];
@@ -369,6 +363,23 @@ void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render:
 	mAdaptedValid = true;
 }
 
+void FinalPass::gather(SystemsModule::RenderData& renderDataHandle) {
+	float skyIn = 1.f;
+	for (const auto& [id, shelter, transform] : ECSHandler::registry().view<const ShelterComponent, const TransformComponent>()) {
+		if (shelter && transform) {
+			const auto local = Math::inverseAffine(transform->getTransform()) * Math::Vec4{ renderDataHandle.mCameraPos, 1.f };
+			skyIn = (std::min)(skyIn, 1.f + (shelter->sky - 1.f) * shelter->inside({ local.x, local.y, local.z }));
+		}
+	}
+	mSkyIn = skyIn;
+	if (auto* cameras = ECSHandler::getSystem<SystemsModule::CameraSystem>()) {
+		if (const auto transform = ECSHandler::registry().pinComponent<const TransformComponent>(cameras->getCurrentCamera())) {
+			mCameraPos = transform->getPos(true);
+			mCameraRot = transform->getRotate();
+		}
+	}
+}
+
 void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
 	const auto src = renderDataHandle.frame.texture(FrameId::Final);
 		if (!src || !mPostPipeline) {
@@ -417,16 +428,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	mPostParams.extra[0] = gfx.sunRays;
 	mPostParams.extra[2] = gfx.timeGrade;
 	// The eye under a roof makes up only part of the dark the roof keeps the sky's light out by.
-	{
-		float skyIn = 1.f;
-		for (const auto& [id, shelter, transform] : ECSHandler::registry().view<const ShelterComponent, const TransformComponent>()) {
-			if (shelter && transform) {
-				const auto local = Math::inverseAffine(transform->getTransform()) * Math::Vec4{ renderDataHandle.mCameraPos, 1.f };
-				skyIn = (std::min)(skyIn, 1.f + (shelter->sky - 1.f) * shelter->inside({ local.x, local.y, local.z }));
-			}
-		}
-		mPostParams.extra[1] = std::pow((std::max)(skyIn, 1e-3f), 1.f - ShelterComponent::eyeAdapts);
-	}
+	mPostParams.extra[1] = std::pow((std::max)(mSkyIn, 1e-3f), 1.f - ShelterComponent::eyeAdapts);
 	// A debug term carries a value to be read off the image, not a picture to be graded. Exposure
 	// silently rescales it, which turns any absolute reading into nonsense.
 	if (Render::debugView() != 0) {

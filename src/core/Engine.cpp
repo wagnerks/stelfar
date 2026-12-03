@@ -680,8 +680,31 @@ namespace SFE {
 		}
 	}
 
+	namespace {
+		// The clocks as the frame being recorded reads them (publishFrame).
+		struct FrameClocks {
+			float delta = 0.f;
+			double animation = 0.0;
+			bool taken = false;
+		} gFrameClocks;
+
+		bool clocksFromFrame() {
+			return WorldGuard::tClosed && gFrameClocks.taken;
+		}
+	}
+
 	float Engine::getDeltaTime() const {
-		return mDeltaTime;
+		return clocksFromFrame() ? gFrameClocks.delta : mDeltaTime;
+	}
+
+	double Engine::animationClock() const {
+		return clocksFromFrame() ? gFrameClocks.animation : mAnimationClock;
+	}
+
+	void Engine::publishFrame() {
+		takeSurface();
+		gFrameClocks = { mDeltaTime, mAnimationClock, true };
+		Clocks::publishFrame();
 	}
 
 	int Engine::getFPS() const {

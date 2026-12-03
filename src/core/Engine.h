@@ -39,9 +39,11 @@ namespace SFE {
 
 		void update();
 
+		// The frame's step and its animation clock. On a thread the world is closed to (WorldGuard: the device's, recording a
+		// frame) as the frame published them (publishFrame), whatever the next frame has made of them since.
 		float getDeltaTime() const;
 		// Seconds of animation time: advances by the frame step, and stands still while a frame is captured.
-		double animationClock() const { return mAnimationClock; }
+		double animationClock() const;
 		int getFPS() const;
 
 		bool isAlive() const;
@@ -58,6 +60,9 @@ namespace SFE {
 		// (Render::DeviceThread), which may not ask GLFW: taken after the window's events and before a frame goes to the
 		// device. Main thread.
 		void takeSurface();
+		// The frame as the device's thread reads it while it records it, the world closed to it (WorldGuard): the window
+		// (takeSurface), the engine's clocks and Clocks'. Main thread, once the frame's update is over.
+		void publishFrame();
 
 		void setPresentToScreen(bool present) { mPresentToScreen.store(present, std::memory_order_relaxed); }
 		bool presentToScreen() const { return mPresentToScreen.load(std::memory_order_relaxed); }

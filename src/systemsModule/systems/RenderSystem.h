@@ -291,7 +291,6 @@ namespace SFE::SystemsModule {
 		int renderedFrames() const { return mRenderedFrames; }
 		Render::DescriptorSetLayoutHandle frameSetLayoutHandle() const { return frameSetLayout; }
 
-		void uploadDirtyGpuData();
 		Render::GpuMaterialTable& materials() { return mMaterials; }
 		Render::GpuScene& scene() { return mScene; }
 		// Its place in the bone buffer let go, to be found again at the size its skeleton is now (a model read again).
@@ -429,8 +428,8 @@ namespace SFE::SystemsModule {
 	private:
 
 		// The frame's part on the device's thread (Render::DeviceThread), the main one waiting: the uploads, the passes
-		// settled, the frame recorded and shown. `worldLocked`: the world's read lock held for it (tryLockWorldRead).
-		void renderOnDevice(bool resized, bool worldLocked, const RenderMatrices& gpuMatrices);
+		// settled, the frame recorded and shown: the scene as gatherScene took it, the passes as each gathered.
+		void renderOnDevice(bool resized, const RenderMatrices& gpuMatrices);
 		void renderFrame();
 		bool shouldRunPass(size_t passIndex) const;
 		// `entry` put at `index` in the list, its pass not made yet.
@@ -450,6 +449,14 @@ namespace SFE::SystemsModule {
 		void letGoOf(size_t index);
 		// The set of the frame's targets has changed: targetsVersion counts up, and what the registry built over them goes.
 		void targetsChanged();
+		// The scene's part of the frame: what changed of it read on the main thread, the world's read lock held, into what
+		// goes up (gatherScene), and that put on the device on the device's thread (uploadScene).
+		void gatherScene();
+		void uploadScene();
+		// Whether the walk of settlePasses would make or let go of any pass now.
+		bool passesChange() const;
+		// The scene's buffers at least `id` + 1 long: when they are not, made larger with the frame's upload, every live
+		// transform going up into them.
 		void ensureGpuCapacity(ecss::EntityId id);
 		void bindGpuFrame();
 		// The ground drawn dense (TerrainPatch) as published in prepare: its lanes into this frame's camera block, its
@@ -461,9 +468,10 @@ namespace SFE::SystemsModule {
 		void updateEntityWords();
 		void createGpuFrameResources(uint32_t slot);
 		void createSceneBuffers(size_t capacity);
-		// `previousToo` also as last frame's, for an entity that has no last frame: no motion on its first one.
-		void uploadTransforms(const std::vector<ecss::EntityId>& sortedIds, bool previousToo = false);
-		void uploadBones(const std::vector<ecss::EntityId>& sortedIds);
+		// The transforms and poses of `sortedIds` read for the frame's upload (mUpload). `previousToo` also as last
+		// frame's, for an entity that has no last frame: no motion on its first one.
+		void stageTransforms(const std::vector<ecss::EntityId>& sortedIds, bool previousToo = false);
+		void stageBones(const std::vector<ecss::EntityId>& sortedIds);
 		void markGpuDirty(std::vector<ecss::EntityId>& list, ecss::EntityId id);
 
 		std::atomic<int> mWorldReaders{ 0 };
@@ -505,8 +513,31 @@ namespace SFE::SystemsModule {
 		Render::BufferHandle prevTransforms;
 		size_t mGpuCapacity = 0;
 
+		// What the frame puts on the device of the scene, read on the main thread (gatherScene, stageTransforms,
+		// stageBones) and taken up on the device's thread (uploadScene).
+		struct SceneUpload {
+			size_t transformCapacity = 0; // the scene's buffers made anew at this size first; 0: as they are
+			size_t boneCapacity = 0;      // the bones' buffers made anew at this size first; 0: as they are
+			bool bonesGrown = false;      // every pose to go up again once the frame's ranges are all given
+			struct Transforms {
+				size_t first = 0;
+				std::vector<Math::Mat4> matrices;
+				bool previousToo = false;
+			};
+			std::vector<Transforms> transforms;
+			struct Bones {
+				size_t offset = 0;                 // in matrices, the bounds first
+				std::vector<Math::Mat4> slots;
+				std::vector<Math::Mat4> previous;  // last frame's; empty: the same as slots
+			};
+			std::vector<Bones> bones;
+		};
+		SceneUpload mUpload;
+
 		// Bone matrices pooled by armature, not reserved per entity id: a skinned entity takes exactly its bones.
+		// growBones: the pool at `capacity`, made so with the frame's upload; makeBoneBuffers: the device's thread.
 		void growBones(size_t capacity);
+		void makeBoneBuffers(size_t capacity);
 		void releaseBones(ecss::EntityId entity);
 		Render::BufferHandle bones;
 		// Written by AnimationComputePass, which copies a bone's matrix here before overwriting it.

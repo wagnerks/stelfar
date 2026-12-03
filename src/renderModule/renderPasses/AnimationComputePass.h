@@ -21,6 +21,8 @@ namespace SFE::Render::RenderPasses {
 	class AnimationComputePass : public RenderPass {
 	public:
 		void init(SystemsModule::RenderData& renderDataHandle) override;
+		// The records of the characters whose animation changed, from their components.
+		void gather(SystemsModule::RenderData& renderDataHandle) override;
 		void prepare(SystemsModule::RenderData& renderDataHandle) override;
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 

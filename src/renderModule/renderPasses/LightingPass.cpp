@@ -304,6 +304,20 @@ void LightingPass::fillCascadedShadows(const SystemsModule::RenderData& renderDa
 	};
 }
 
+void LightingPass::gather(SystemsModule::RenderData&) {
+	int shelters = 0;
+	for (const auto& [id, shelter, transform] : ECSHandler::registry().view<const ShelterComponent, const TransformComponent>()) {
+		if (shelter && transform && shelters < DrawData::kMostShelters) {
+			auto& to = drawData.shelters[shelters++];
+			to.toLocal = Math::inverseAffine(transform->getTransform());
+			to.box = { shelter->size.x, shelter->size.y, shelter->size.z, shelter->eaves };
+			to.sky = { shelter->sky, 0.f, 0.f, 0.f };
+		}
+	}
+	drawData.shelterCount = static_cast<float>(shelters);
+	drawData.shelterSoft = ShelterComponent::kSoft;
+}
+
 void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
 	assert(mTexSetInitialized);
 	updateSkyLight(renderDataHandle);
@@ -315,22 +329,16 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	const auto* csm = frame.data<CsmFrame>(FrameId::Csm);
 	drawData.pointLightsSize = 0;
 	if (point) {
-		const float t = renderDataHandle.current.wind.w;
 		for (const auto& lit : point->lights) {
 			if (drawData.pointLightsSize >= static_cast<int>(std::size(pointLight))) {
 				break;
 			}
-			auto lightComp = ECSHandler::registry().pinComponent<const LightSourceComponent>(lit.entity);
-			if (!lightComp) {
-				continue;
-			}
-
 			auto& light = pointLight[drawData.pointLightsSize++];
 			light.Position = lit.position;
-			light.texelSize = Math::Vec2{ lightComp->getTexelSize().x, lightComp->getTexelSize().y };
-			light.bias = lightComp->getBias();
-			light.samples = (std::clamp)(lightComp->getSamples(), 1, 64);
-			light.radius = lightComp->mRadius;
+			light.texelSize = lit.texelSize;
+			light.bias = lit.bias;
+			light.samples = lit.samples;
+			light.radius = lit.radius;
 			light.offset = lit.firstFace;
 			light.Layers = lit.faces;
 			light.Type = lit.spot ? 1 : 0;
@@ -338,12 +346,9 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 			light.cosInner = lit.cosInner;
 			light.cosOuter = lit.cosOuter;
 
-			light.Color = lightComp->getLightColor() * lightComp->getIntensity();
-			if (lightComp->mFlicker > 0.f) {
-				light.Color = light.Color * lightComp->flickerGain(t);
-			}
-			light.Linear = lightComp->mLinear;
-			light.Quadratic = lightComp->mQuadratic;
+			light.Color = lit.color;
+			light.Linear = lit.linear;
+			light.Quadratic = lit.quadratic;
 		}
 	}
 
@@ -387,17 +392,6 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		Atmosphere::SkyParams sky;
 		drawData.cloudCoverage = Atmosphere::skyParams(renderDataHandle, sky) ? sky.toSun[3] : 0.f;
 	}
-	int shelters = 0;
-	for (const auto& [id, shelter, transform] : ECSHandler::registry().view<const ShelterComponent, const TransformComponent>()) {
-		if (shelter && transform && shelters < DrawData::kMostShelters) {
-			auto& to = drawData.shelters[shelters++];
-			to.toLocal = Math::inverseAffine(transform->getTransform());
-			to.box = { shelter->size.x, shelter->size.y, shelter->size.z, shelter->eaves };
-			to.sky = { shelter->sky, 0.f, 0.f, 0.f };
-		}
-	}
-	drawData.shelterCount = static_cast<float>(shelters);
-	drawData.shelterSoft = ShelterComponent::kSoft;
 	// What stands over the scene, once its map is drawn and its rays walked out of this frame's pixels
 	// (SkyCoverRaysPass); found by type, as it goes when its strength is 0.
 	drawData.skyCover = {};

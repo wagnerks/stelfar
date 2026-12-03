@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "core/Engine.h"
+#include "core/WorldGuard.h"
 #include "core/WorldStop.h"
 #include "multithreading/Tasks.h"
 
@@ -37,9 +38,28 @@ namespace SFE::Clocks {
 		std::atomic<double> gStoppedAt{ 0.0 };
 		std::atomic<double> gStoppedFor{ 0.0 };
 		std::vector<const ecss::System*> gKeepRunning;
+
+		// The clocks as the frame being recorded reads them (publishFrame).
+		struct Frame {
+			double simulation = 0.0;
+			double drawn = 0.0;
+			bool stepped = false;
+			bool held = false;
+			float step = 0.f;
+			bool still = false;
+			bool restarting = false;
+			bool taken = false;
+		} gFrame;
+
+		bool fromFrame() {
+			return WorldGuard::tClosed && gFrame.taken;
+		}
 	}
 
 	double simulation() {
+		if (fromFrame()) {
+			return gFrame.simulation;
+		}
 		const double stepped = gStepped.load(std::memory_order_relaxed);
 		const double now = gStopped.load(std::memory_order_relaxed) ? gStoppedAt.load(std::memory_order_relaxed)
 			: stepped >= 0.0 ? stepped : Engine::clockSeconds();
@@ -47,11 +67,17 @@ namespace SFE::Clocks {
 	}
 
 	double drawn() {
+		if (fromFrame()) {
+			return gFrame.drawn;
+		}
 		const double at = gDrawn.load(std::memory_order_relaxed);
 		return stepped() || at < 0.0 ? simulation() : at;
 	}
 
 	bool stepped() {
+		if (fromFrame()) {
+			return gFrame.stepped;
+		}
 		return gStepped.load(std::memory_order_relaxed) >= 0.0;
 	}
 
@@ -81,19 +107,32 @@ namespace SFE::Clocks {
 	}
 
 	bool held() {
-		return gHeld.load();
+		return fromFrame() ? gFrame.held : gHeld.load();
 	}
 
 	float step() {
-		return gStep;
+		return fromFrame() ? gFrame.step : gStep;
 	}
 
 	bool stillPicture() {
-		return held() || Engine::instance()->capturingFrame();
+		return fromFrame() ? gFrame.still : held() || Engine::instance()->capturingFrame();
 	}
 
 	bool restarting() {
-		return gRestarting;
+		return fromFrame() ? gFrame.restarting : gRestarting;
+	}
+
+	void publishFrame() {
+		Frame frame;
+		frame.simulation = simulation();
+		frame.drawn = drawn();
+		frame.stepped = stepped();
+		frame.held = held();
+		frame.step = step();
+		frame.still = stillPicture();
+		frame.restarting = restarting();
+		frame.taken = true;
+		gFrame = frame;
 	}
 
 	double beginFrame(double steppedTime, double advance) {

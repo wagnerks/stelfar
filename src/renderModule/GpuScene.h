@@ -129,8 +129,11 @@ namespace SFE::Render {
 		void markBones(ecss::EntityId entity);
 		// Transparent casters draw this mesh into the cascades instead of their own.
 		void setGlassShadowProxy(const RenderMeshData& mesh) { mGlassShadowProxy = mesh; markDirty(); }
-		// Main thread, under the world read lock, before the frame is recorded.
+		// Main thread, under the world read lock, before the frame is recorded: what changed of the scene read into the
+		// lists kept here. Nothing of the device.
 		void update(GpuMaterialTable& materials);
+		// The lists as update left them put on the device: the device's thread, the frame's update over.
+		void upload();
 		// Every batch of the G-buffer list in order of distance from `from`, nearest first. The cull keeps a batch's
 		// order, so a leaf in front is drawn before the leaves behind it and the depth test turns those away before they
 		// are shaded: in a wood a tenth of the geometry pass. By distance, not depth, so turning on the spot

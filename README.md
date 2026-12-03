@@ -323,9 +323,15 @@ is described in its header.
   object the device holds made, filled and let go of there (OpenGL's context is current on it alone). Before the start
   (the load) and after the engine stops, the main thread is it. What the application does with the device outside a pass
   goes through `DeviceThread::run` (done there, waited for) or `post` (queued); a pass's `init`, `prepare`, `render` and
-  `resize` run there already, and its `gather` on the main thread before the frame goes over, for what only the main
-  thread may take (the debug UI is built there). A scene listener that makes or fills what the device holds subscribes
-  with `PropertiesModule::ToldOn::Device`.
+  `resize` run there already. The world is the main thread's: a pass takes what it needs of it (components, systems)
+  in its `gather`, on the main thread before the frame goes over, into its own members, and its `prepare` and `render`
+  read only those (the debug UI is built there too); what it makes on the device of what it gathered, it makes from
+  `gather` through `DeviceThread::run`, the device's thread idle then. What the frame reads of the engine is copied as
+  it goes over -- `Engine::publishFrame` (the window's surface, the frame's time, the animation clock, `Clocks`),
+  `Render::Atmosphere::takeFrame` (the scene's sky, wind and water) -- and the device's thread reads the copies. While
+  it records the frame the world is closed to it (`core/WorldGuard.h`): an `ECSHandler` access from it, but for
+  `getSystem<RenderSystem>`, is logged to `sfe_fatal.log` with its stack, once a place. A scene listener that makes or
+  fills what the device holds subscribes with `PropertiesModule::ToldOn::Device`.
 
 Deliberately not offered, since no second application asks for them: replacing an engine system with a subclass,
 rooting systems after the engine's, a `start()` of each system, a table of physics layers an application extends.

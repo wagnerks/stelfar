@@ -75,4 +75,9 @@ namespace SFE::Clocks {
 	// The engine's, once a frame before anything of it runs: the simulation's time when frames step it (else negative),
 	// and how far the animation clock goes on this frame. What the animation clock reads this frame.
 	double beginFrame(double steppedTime, double advance);
+
+	// Every clock here as the frame read it on the main thread when its update was over, for a thread the world is closed
+	// to (WorldGuard: the device's, recording that frame) while the next frame goes on: what each tells it. Main thread
+	// (Engine::publishFrame).
+	void publishFrame();
 }

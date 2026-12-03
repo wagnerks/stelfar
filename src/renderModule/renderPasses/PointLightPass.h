@@ -13,6 +13,8 @@ namespace SFE::Render::RenderPasses {
 
 		PointLightPass();
 		void init(SystemsModule::RenderData& renderDataHandle) override;
+		// The scene's point and spot lights in view, nearest first, into the frame's data.
+		void gather(SystemsModule::RenderData& renderDataHandle) override;
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 
 	private:

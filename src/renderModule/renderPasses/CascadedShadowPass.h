@@ -26,6 +26,9 @@ namespace SFE::Render::RenderPasses {
 		void init(SystemsModule::RenderData& renderDataHandle) override;
 		void initRender();
 
+		// The sun placed for the time of day (or the moon), its light, the cascades' matrices fitted to this frame's view:
+		// the shadow source's components, on the main thread.
+		void gather(SystemsModule::RenderData& renderDataHandle) override;
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 
 		// The first this many metres are near: every cascade that holds any of them is drawn every frame (nearCascades).
@@ -49,7 +52,11 @@ namespace SFE::Render::RenderPasses {
 			float& budget);
 	private:
 		Math::Vec3 mSunRotation{ 1e9f, 0.f, 0.f }; // the sun last placed, degrees
+		// The frame's data (mData) from the shadow source's components. Main thread (gather).
 		void updateRenderData(SystemsModule::RenderData& renderDataHandle);
+		// The cascades as gather fitted them, whichever of them this frame draws.
+		std::vector<ComponentsModule::ShadowCascade> mCascadesNow;
+		bool mGathered = false;
 		void debug(SystemsModule::RenderData& renderDataHandle);
 
 		// One framebuffer per cascade layer. The layer used to come from gl_Layer in a geometry

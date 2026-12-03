@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "assetsModule/TextureHandler.h"
+#include "componentsModule/TransformComponent.h"
 #include "core/Clocks.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
@@ -305,34 +306,71 @@ namespace SFE::Render::Atmosphere {
 		return { channel(0), channel(1), channel(2) };
 	}
 
-	std::optional<ComponentsModule::SkyComponent> sceneSky(const bool withSettings) {
-		for (const auto& [id, sky] : ECSHandler::registry().view<const ComponentsModule::SkyComponent>()) {
-			if (!sky) {
-				continue;
+	namespace {
+		std::optional<ComponentsModule::SkyComponent> liveSky() {
+			for (const auto& [id, sky] : ECSHandler::registry().view<const ComponentsModule::SkyComponent>()) {
+				if (sky) {
+					return *sky;
+				}
 			}
-			auto result = *sky;
-			auto* renderSystem = withSettings ? ECSHandler::getSystem<SystemsModule::RenderSystem>() : nullptr;
-			if (renderSystem && renderSystem->getRenderData().graphics.timeOfDay >= 0.f) {
-				result.setTimeOfDay(renderSystem->getRenderData().graphics.timeOfDay);
-			}
-			return result;
+			return std::nullopt;
 		}
-		return std::nullopt;
+
+		std::optional<ComponentsModule::WindComponent> liveWind() {
+			for (const auto& [id, wind] : ECSHandler::registry().view<const ComponentsModule::WindComponent>()) {
+				if (wind) {
+					return *wind;
+				}
+			}
+			return std::nullopt;
+		}
+
+		std::optional<SceneWater> liveWater() {
+			for (const auto& [id, water, transform] : ECSHandler::registry().view<const ComponentsModule::WaterComponent, const ComponentsModule::TransformComponent>()) {
+				if (water && transform) {
+					return SceneWater{ *water, transform->getPos(true) };
+				}
+			}
+			return std::nullopt;
+		}
+
+		// The sky, the wind and the water as the frame being recorded reads them (takeFrame).
+		struct FrameScene {
+			std::optional<ComponentsModule::SkyComponent> sky;
+			std::optional<ComponentsModule::WindComponent> wind;
+			std::optional<SceneWater> water;
+			bool taken = false;
+		} gFrameScene;
+
+		bool sceneFromFrame() {
+			return WorldGuard::tClosed && gFrameScene.taken;
+		}
+	}
+
+	void takeFrame() {
+		gFrameScene = { liveSky(), liveWind(), liveWater(), true };
+	}
+
+	std::optional<SceneWater> sceneWater() {
+		return sceneFromFrame() ? gFrameScene.water : liveWater();
+	}
+
+	std::optional<ComponentsModule::SkyComponent> sceneSky(const bool withSettings) {
+		auto result = sceneFromFrame() ? gFrameScene.sky : liveSky();
+		auto* renderSystem = result && withSettings ? ECSHandler::getSystem<SystemsModule::RenderSystem>() : nullptr;
+		if (renderSystem && renderSystem->getRenderData().graphics.timeOfDay >= 0.f) {
+			result->setTimeOfDay(renderSystem->getRenderData().graphics.timeOfDay);
+		}
+		return result;
 	}
 
 	std::optional<ComponentsModule::WindComponent> sceneWind(const bool withSettings) {
-		for (const auto& [id, wind] : ECSHandler::registry().view<const ComponentsModule::WindComponent>()) {
-			if (!wind) {
-				continue;
-			}
-			auto result = *wind;
-			auto* renderSystem = withSettings ? ECSHandler::getSystem<SystemsModule::RenderSystem>() : nullptr;
-			if (renderSystem && renderSystem->getRenderData().graphics.windStrength >= 0.f) {
-				result.strength = renderSystem->getRenderData().graphics.windStrength;
-			}
-			return result;
+		auto result = sceneFromFrame() ? gFrameScene.wind : liveWind();
+		auto* renderSystem = result && withSettings ? ECSHandler::getSystem<SystemsModule::RenderSystem>() : nullptr;
+		if (renderSystem && renderSystem->getRenderData().graphics.windStrength >= 0.f) {
+			result->strength = renderSystem->getRenderData().graphics.windStrength;
 		}
-		return std::nullopt;
+		return result;
 	}
 
 	bool skyParams(const SystemsModule::RenderData& renderData, SkyParams& out) {

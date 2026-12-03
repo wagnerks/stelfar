@@ -867,8 +867,6 @@ void GeometryPass::drawGrid(SystemsModule::RenderData& renderDataHandle, Render:
 		return;
 	}
 
-	auto camera = ECSHandler::getSystem<SFE::SystemsModule::CameraSystem>()->getCurrentCamera();
-	auto cameraComp = ECSHandler::registry().pinComponent<const CameraComponent>(camera);
 	auto* rhi = Engine::instance()->rhi();
 	rhi->cmdBindPipeline(cmd, mGridPipeline);
 	if (auto* renderSystem = ECSHandler::getSystem<SFE::SystemsModule::RenderSystem>()) {
@@ -880,8 +878,8 @@ void GeometryPass::drawGrid(SystemsModule::RenderData& renderDataHandle, Render:
 	rhi->cmdBindIndexBuffer(cmd, mGridEBO, IndexType::Uint32);
 	rhi->cmdBindVertexBuffer(cmd, 0, mGridVBO);
 	mGridDrawData.viewPos.xyz = renderDataHandle.mCameraPos;
-	mGridDrawData.far = cameraComp->getProjection().getFar();
-	mGridDrawData.near = cameraComp->getProjection().getNear();
+	mGridDrawData.far = renderDataHandle.cameraProjection.getFar();
+	mGridDrawData.near = renderDataHandle.cameraProjection.getNear();
 	rhi->cmdPushConstants(cmd, mGridPipeline, mGridDrawData);
 	rhi->cmdDrawIndexed(cmd, 6);
 }

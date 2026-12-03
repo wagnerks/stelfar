@@ -130,11 +130,9 @@ namespace {
 		if (!SFE::Render::Atmosphere::sceneSky(false)) {
 			return false;
 		}
-		for (const auto& [id, water, transform] : ECSHandler::registry().view<const SFE::ComponentsModule::WaterComponent, const SFE::ComponentsModule::TransformComponent>()) {
-			if (water && transform) {
-				use(water, transform);
-				return true;
-			}
+		if (const auto water = SFE::Render::Atmosphere::sceneWater()) {
+			use(water->water, water->at);
+			return true;
 		}
 		return false;
 	}
@@ -144,12 +142,11 @@ namespace {
 		if (!SFE::Render::Atmosphere::skyParams(renderData, params.sky)) {
 			return false;
 		}
-		return sceneWater([&](const auto& water, const auto& transform) {
-			const auto pos = transform->getPos(true);
+		return sceneWater([&](const auto& water, const auto& pos) {
 			params.surface[0] = pos.x;
 			params.surface[1] = pos.y;
 			params.surface[2] = pos.z;
-			params.surface[3] = water->size * 0.5f;
+			params.surface[3] = water.size * 0.5f;
 			// Of a surface of varying height, what is over the eye: all the pass under it needs to know. With the wind's waves
 			// on it, as they rise and fall there.
 			const float eyeX = params.sky.cameraPos[0];
@@ -198,7 +195,7 @@ namespace {
 					params.wakeHeights[at / 4][at % 4] = point.height;
 				}
 			}
-			params.look[0] = (std::max)(water->clarity, 0.1f);
+			params.look[0] = (std::max)(water.clarity, 0.1f);
 			const auto& screen = SFE::Engine::instance()->getWindow()->getScreenData();
 			params.look[1] = 1.f / static_cast<float>((std::max)(1, screen.renderW));
 			params.look[2] = 1.f / static_cast<float>((std::max)(1, screen.renderH));
@@ -206,7 +203,7 @@ namespace {
 			params.look[3] = renderData.graphics.ssr ? 1.f : 0.f;
 			// The scene's own wind, not the settings' look of it: what floats is carried by this one too.
 			if (const auto wind = SFE::Render::Atmosphere::sceneWind(false)) {
-				const auto current = water->current(*wind);
+				const auto current = water.current(*wind);
 				params.current = { current.x, current.y, 0.f, 0.f };
 			}
 			params.current.z = renderData.graphics.shadowAmbient;

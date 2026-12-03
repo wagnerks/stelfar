@@ -36,6 +36,8 @@ namespace SFE::Render::RenderPasses {
 
 		LightingPass();
 		void init(SystemsModule::RenderData& renderDataHandle) override;
+		// The scene's shelters, into the draw block.
+		void gather(SystemsModule::RenderData& renderDataHandle) override;
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 		// This frame's sun shadow block (sfe_sun_shadow.glsl), for the passes after this one that look the shadow up too.

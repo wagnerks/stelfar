@@ -188,7 +188,7 @@ void AnimationComputePass::writeRecord(const ecss::EntityId entity) {
 	const auto bones = clip ? ECSHandler::getSystem<SystemsModule::RenderSystem>()->boneRange(entity) : SystemsModule::RenderSystem::BoneRange{};
 	// The clip's bones must fit the range: its worlds rows are the range's, and a longer clip would run into the
 	// next entity's while both are written in parallel.
-	// Posed by hand, the skeleton is written straight into the component and uploaded there (RenderSystem::uploadBones);
+	// Posed by hand, the skeleton is written straight into the component and uploaded there (RenderSystem::stageBones);
 	// the clip is only what that pose was built on, so this pass must not write over it.
 	if (!clip || clip->boneCount == 0 || clip->boneCount > bones.count || animation->mPosedByHand) {
 		removeRecord(entity);
@@ -308,9 +308,7 @@ void AnimationComputePass::upload() {
 	}
 }
 
-void AnimationComputePass::prepare(SystemsModule::RenderData&) {
-	FUNCTION_BENCHMARK;
-
+void AnimationComputePass::gather(SystemsModule::RenderData&) {
 	auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 	if (!renderSystem) {
 		return;
@@ -326,6 +324,10 @@ void AnimationComputePass::prepare(SystemsModule::RenderData&) {
 	for (const auto entity : dirty) {
 		writeRecord(entity);
 	}
+}
+
+void AnimationComputePass::prepare(SystemsModule::RenderData&) {
+	FUNCTION_BENCHMARK;
 	upload();
 }
 

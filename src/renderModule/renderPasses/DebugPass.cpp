@@ -111,9 +111,7 @@ namespace SFE::Render::RenderPasses {
 
 	DebugPass::~DebugPass() {}
 
-	void DebugPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
-		FUNCTION_BENCHMARK;
-
+	void DebugPass::gather(SystemsModule::RenderData&) {
 		if (const auto octreeSys = ECSHandler::getSystem<SystemsModule::OcTreeSystem>()) {
 			if (octreeSys->drawOctrees) {
 				for (auto& [pos, tree] : octreeSys->mOctrees) {
@@ -128,12 +126,20 @@ namespace SFE::Render::RenderPasses {
 			gizmoComp->gizmo.setEntity(entId);
 			gizmoComp->gizmo.update();
 		}
+		mTriangles.clear();
+		mVertices.clear();
+		mTriangles.swap(Utils::renderTriangles);
+		mVertices.swap(Utils::renderVertices);
+	}
+
+	void DebugPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
+		FUNCTION_BENCHMARK;
 
 		auto* rhi = Engine::instance()->rhi();
 		auto fb = renderDataHandle.frame.framebuffer(FrameId::Final);
-		if (!fb || (Utils::renderTriangles.empty() && Utils::renderVertices.empty())) {
-			Utils::renderTriangles.clear();
-			Utils::renderVertices.clear();
+		if (!fb || (mTriangles.empty() && mVertices.empty())) {
+			mTriangles.clear();
+			mVertices.clear();
 			return;
 		}
 
@@ -144,13 +150,13 @@ namespace SFE::Render::RenderPasses {
 		rpBeginInfo.height = Engine::instance()->getWindow()->getScreenData().postH;
 		rhi->cmdBeginRenderPass(cmd, rpBeginInfo);
 
-		if (!Utils::renderTriangles.empty() && trianglesPipeline) {
+		if (!mTriangles.empty() && trianglesPipeline) {
 			drawDataTriangles.pv = renderDataHandle.current.PV;
 			drawDataTriangles.viewPos = Math::Vec4(renderDataHandle.mCameraPos, 1.f);
 			const size_t triStride = sizeof(Utils::Triangle);
 			rhi->cmdBindPipeline(cmd, trianglesPipeline);
 			rhi->cmdPushConstants(cmd, trianglesPipeline, drawDataTriangles);
-			for (auto& [data, triangles] : Utils::renderTriangles) {
+			for (auto& [data, triangles] : mTriangles) {
 				(void)data;
 				if (triangles.empty()) {
 					continue;
@@ -163,14 +169,14 @@ namespace SFE::Render::RenderPasses {
 				rhi->cmdBindVertexBuffer(cmd, 0, vbo.buffer, vbo.offset);
 				rhi->cmdDraw(cmd, static_cast<uint32_t>(triangles.size() * 3));
 			}
-			Utils::renderTriangles.clear();
+			mTriangles.clear();
 		}
 
-		if (!Utils::renderVertices.empty() && linesPipeline) {
+		if (!mVertices.empty() && linesPipeline) {
 			rhi->cmdBindPipeline(cmd, linesPipeline);
 			drawDataLines.pv = renderDataHandle.current.PV;
 			const size_t vertStride = sizeof(Math::Vec3);
-			for (auto& [data, vertices] : Utils::renderVertices) {
+			for (auto& [data, vertices] : mVertices) {
 				drawDataLines.color = data.color;
 				rhi->cmdPushConstants(cmd, linesPipeline, drawDataLines);
 				if (vertices.empty()) {
@@ -184,7 +190,7 @@ namespace SFE::Render::RenderPasses {
 				rhi->cmdBindVertexBuffer(cmd, 0, vbo.buffer, vbo.offset);
 				rhi->cmdDraw(cmd, static_cast<uint32_t>(vertices.size()));
 			}
-			Utils::renderVertices.clear();
+			mVertices.clear();
 		}
 
 		rhi->cmdEndRenderPass(cmd);
