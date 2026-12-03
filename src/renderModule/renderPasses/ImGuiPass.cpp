@@ -96,6 +96,9 @@ namespace SFE::Render::RenderPasses {
 			ImGui::GetIO().IniFilename = nullptr;
 		}
 		Debug::applyDefaultImGuiStyle();
+		// The fonts laid out here, on the thread that opens the frames: the first NewFrame (gather) comes before the first
+		// render, which only puts the atlas's pixels on the GPU. Draws before that take the fonts' set (ImGuiRHI).
+		ImGui::GetIO().Fonts->Build();
 		ImGui_ImplGlfw_InitForOther(window, true);
 		mGlfw = true;
 		// The backend's window hook finds its data through the current context, from the first message the window gets:
