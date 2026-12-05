@@ -467,11 +467,9 @@ namespace SFE::Render {
 		const uint32_t width = (std::max)(1u, desc.width);
 		const uint32_t height = (std::max)(1u, desc.height);
 		const bool volume = desc.dimension == TextureDimension::Tex3D;
-		out.levels = desc.sampleCount > 1 ? 1u : (std::max)(1u, desc.mipLevels);
-		if (volume && out.levels > 1) {
-			RhiLog::warning("D3D11RHI: a Tex3D texture has one mip level, not the %u asked for", out.levels);
-			out.levels = 1;
-		}
+		// The levels as made (createTexture's madeMipLevels), kept on the desc: what its memory is counted and let go of by.
+		out.levels = (std::max)(1u, desc.mipLevels);
+		out.desc.mipLevels = out.levels;
 		out.layers = desc.dimension == TextureDimension::Cube ? 6u
 			: desc.dimension == TextureDimension::Array ? (std::max)(1u, desc.depth) : 1u;
 
@@ -696,14 +694,16 @@ namespace SFE::Render {
 	// zeros in every level and layer of a texture only sampled. What needs the context -- the levels past the first drawn
 	// from it where the format lets the device (`mips`), a target or a storage texture zeroed (none can be made with
 	// texels) -- done by the device's thread before a list can name it.
-	TextureHandle D3D11RHI::createTexture(const TextureDesc& desc, const void* data) {
+	TextureHandle D3D11RHI::createTexture(const TextureDesc& asked, const void* data) {
 		if (!m->device) {
 			return {};
 		}
+		TextureDesc desc = asked;
+		desc.mipLevels = madeMipLevels(asked);
 		const bool volume = desc.dimension == TextureDimension::Tex3D;
 		// As on Vulkan: a 2D texture's or a volume's texels; an array's or a cube's are written by updateTexture.
 		const bool given = data && (desc.dimension == TextureDimension::Tex2D || volume) && desc.sampleCount <= 1;
-		const uint32_t levels = desc.sampleCount > 1 || volume ? 1u : (std::max)(1u, desc.mipLevels);
+		const uint32_t levels = desc.mipLevels;
 		bool mips = given && levels > 1 && !isBlockCompressed(desc.format) && !D3DCommon::formatInfo(desc.format).integer;
 		if (mips) {
 			// Made by the device where its format lets it; else the levels past the first stay zero.
@@ -726,7 +726,7 @@ namespace SFE::Render {
 		if (!m->makeTexture(desc, texels, mips, texture)) {
 			return {};
 		}
-		trackTextureMemory(desc, true);
+		trackTextureMemory(texture.desc, true);
 		TextureHandle handle;
 		handle.id = m->textures.store(std::move(texture));
 		if (handle && (mips || texels.empty())) {

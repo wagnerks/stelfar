@@ -328,27 +328,93 @@ namespace SFE::Render
 		return format == TextureFormat::BC4_UNORM || format == TextureFormat::BC7_UNORM;
 	}
 
+	// The levels a texture is made with on every backend, its desc's mipLevels as made: one for a multisampled texture and
+	// for a volume (no backend builds or uploads a volume's chain; one asked for more is told so), at least one otherwise.
+	uint32_t madeMipLevels(const TextureDesc& desc);
+
+	// The order readbackTexture hands rows in. Image: the top of the picture first, as an image file holds it -- a
+	// render target read upright on every backend (they all store row 0 at clip Y -1, the bottom). Texture: row 0 first,
+	// as the texture holds it -- what an upload's first row was, so a texture written and read back is unchanged.
+	enum class ReadbackRows : uint8_t { Image, Texture };
+
+	// Bytes of one texel of the data a caller gives for this format: every channel at its size, packed formats whole. Each
+	// format named, none left to a default: one left to it once was 4 bytes for R8UI, R16 and RGBA16UI alike, and an upload
+	// of them read past or short of its data.
 	inline uint32_t bytesPerPixel(TextureFormat format) {
 		switch (format) {
-		case TextureFormat::R8: return 1;
-		case TextureFormat::RG8: return 2;
-		case TextureFormat::RGB8: return 3;
+		case TextureFormat::R8:
+		case TextureFormat::R8_SNORM:
+		case TextureFormat::R8I:
+		case TextureFormat::R8UI: return 1;
+		case TextureFormat::R16:
+		case TextureFormat::R16_SNORM:
+		case TextureFormat::R16F:
+		case TextureFormat::R16I:
+		case TextureFormat::R16UI:
+		case TextureFormat::RG8:
+		case TextureFormat::RG8_SNORM:
+		case TextureFormat::RG8I:
+		case TextureFormat::RG8UI:
+		case TextureFormat::DEPTH_COMPONENT16: return 2;
+		case TextureFormat::RGB8:
+		case TextureFormat::RGB8_SNORM:
+		case TextureFormat::SRGB8:
+		case TextureFormat::RGB8I:
+		case TextureFormat::RGB8UI: return 3;
+		case TextureFormat::RG16:
+		case TextureFormat::RG16_SNORM:
+		case TextureFormat::RG16F:
+		case TextureFormat::RG16I:
+		case TextureFormat::RG16UI:
 		case TextureFormat::RGBA8:
+		case TextureFormat::RGBA8_SNORM:
 		case TextureFormat::SRGB8_ALPHA8:
+		case TextureFormat::RGBA8I:
+		case TextureFormat::RGBA8UI:
+		case TextureFormat::RGB10_A2:
+		case TextureFormat::RGB10_A2UI:
+		case TextureFormat::R11F_G11F_B10F:
+		case TextureFormat::RGB9_E5:
 		case TextureFormat::R32F:
+		case TextureFormat::R32I:
+		case TextureFormat::R32UI:
+		case TextureFormat::DEPTH_COMPONENT24:
 		case TextureFormat::DEPTH_COMPONENT32:
 		case TextureFormat::DEPTH_COMPONENT32F:
-		case TextureFormat::DEPTH_COMPONENT24:
 		case TextureFormat::DEPTH24_STENCIL8: return 4;
-		case TextureFormat::R16F: return 2;
-		case TextureFormat::RG16F:
-		case TextureFormat::DEPTH_COMPONENT16: return 4;
+		case TextureFormat::RGB16_SNORM:
+		case TextureFormat::RGB16F:
+		case TextureFormat::RGB16I:
+		case TextureFormat::RGB16UI: return 6;
+		case TextureFormat::RGBA16:
 		case TextureFormat::RGBA16F:
+		case TextureFormat::RGBA16I:
+		case TextureFormat::RGBA16UI:
 		case TextureFormat::RG32F:
+		case TextureFormat::RG32I:
+		case TextureFormat::RG32UI:
 		case TextureFormat::DEPTH32F_STENCIL8: return 8;
-		case TextureFormat::RGBA32F: return 16;
-		default: return 4;
+		case TextureFormat::RGB32F:
+		case TextureFormat::RGB32I:
+		case TextureFormat::RGB32UI: return 12;
+		case TextureFormat::RGBA32F:
+		case TextureFormat::RGBA32I:
+		case TextureFormat::RGBA32UI: return 16;
+		// OpenGL's old formats, Direct3D having none of them: given as RGBA8 on every backend, made RGBA8 where missing.
+		case TextureFormat::R3_G3_B2:
+		case TextureFormat::RGB4:
+		case TextureFormat::RGB5:
+		case TextureFormat::RGBA2:
+		case TextureFormat::RGBA4:
+		case TextureFormat::RGB5_A1:
+		case TextureFormat::RGB10:
+		case TextureFormat::RGB12:
+		case TextureFormat::RGBA12: return 4;
+		// Given in blocks (imageBytes): a texel is no whole number of bytes.
+		case TextureFormat::BC4_UNORM:
+		case TextureFormat::BC7_UNORM: return 0;
 		}
+		return 4;
 	}
 
 	// Bytes of one w x h image of this format, rows packed: whole 4x4 blocks for a block compressed one.
@@ -708,7 +774,7 @@ namespace SFE::Render
 		// the device's thread is done by it before the next list it begins (beginFrame, beginCommandList), in the order
 		// asked. A resource is let go of, or written, only by whoever owns it, as on one thread. Where not (OpenGL: its
 		// objects are its context's thread's), those calls are the device's thread's too, or runOnWorkerThread's.
-		virtual bool anyThread() const { return false; }
+		virtual bool anyThread() const = 0;
 		// The calling thread made the device's (the engine's render thread as it starts, its main one as it stops).
 		void bindDeviceThread() { m_deviceThread.store(std::this_thread::get_id(), std::memory_order_release); }
 		bool onDeviceThread() const { return m_deviceThread.load(std::memory_order_acquire) == std::this_thread::get_id(); }
@@ -716,16 +782,16 @@ namespace SFE::Render
 		virtual void init() = 0;
 		virtual void cleanup() = 0;
 		// The device's thread: everything asked for so far done by the GPU.
-		virtual void waitIdle() {}
+		virtual void waitIdle() = 0;
 		// Runs `work` on the calling thread with the RHI usable there -- resource uploads from a loader thread -- and
 		// returns once what it made can be used by the device's thread. Calls are serialised. OpenGL makes a context shared
 		// with the main one current around it and waits for the GPU; a backend with anyThread() just runs it.
 		virtual void runOnWorkerThread(const std::function<void()>& work) { work(); }
 
-		virtual GraphicsBackend backend() const { return GraphicsBackend::OpenGL; }
+		virtual GraphicsBackend backend() const = 0;
 		// The texture present() puts on the window. The only presentation state the RHI keeps: streaming
 		// or capturing a frame is the host's job, built on readbackTexture and cmdBlit.
-		virtual void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) { (void)texture; (void)sampler; }
+		virtual void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) = 0;
 		// The pixel cost view's buffer (Render::PixelCost; BufferUsage::Storage) and its regions: from now on each render
 		// pass gives its timed fragment shaders the region of its size (within a texel), one of 0 x 0 if none is, as the
 		// storage buffer at kPixelCostSet, binding 0 on Vulkan (each pipeline whose shaders declare it made with that set
@@ -735,9 +801,12 @@ namespace SFE::Render
 		// Whether a shader can read the GPU's clock (GL_ARB_shader_clock; on Vulkan VK_KHR_shader_clock, enabled where the
 		// device has it): what the pixel cost view times by.
 		virtual bool shaderClock() const { return false; }
-		virtual void beginFrame() {}
-		virtual uint32_t frameInFlight() const { return 0; }
-		virtual uint32_t framesInFlight() const { return 1; }
+		// A frame's start, before its first list: what other threads asked of the device done (anyThread), the frame's slot
+		// waited for where the backend keeps frames in flight.
+		virtual void beginFrame() = 0;
+		// The slot of the frame being recorded, of framesInFlight: what a ring of per-frame resources is indexed by.
+		virtual uint32_t frameInFlight() const = 0;
+		virtual uint32_t framesInFlight() const = 0;
 
 		virtual PipelineHandle createGraphicsPipeline(const GraphicsPipelineDesc& desc) = 0;
 		virtual PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) = 0;
@@ -760,7 +829,7 @@ namespace SFE::Render
 		// was made from is made again, and every pipeline made with it remade as it was, under the same handle -- a
 		// shader edited while the engine runs is drawn with at once. One that no longer compiles keeps the old one,
 		// and says why. How many modules were remade.
-		virtual size_t reloadShaders() { return 0; }
+		virtual size_t reloadShaders() = 0;
 
 		virtual FramebufferHandle createFramebuffer(const FramebufferDesc& desc) = 0;
 		virtual void destroyFramebuffer(FramebufferHandle framebuffer) = 0;
@@ -775,7 +844,9 @@ namespace SFE::Render
 		virtual BufferHandle createBuffer(const BufferDesc& desc, const void* initialData = nullptr) = 0;
 		virtual void destroyBuffer(BufferHandle handle) = 0;
 		virtual void updateBuffer(BufferHandle handle, size_t offset = 0, size_t size = 0, const void* data = nullptr) = 0;
-		
+
+		// The device's thread's on every backend, whatever anyThread() says (off it, refused: nullptr and an error); another
+		// thread writes a buffer by updateBuffer.
 		virtual void* mapBuffer(BufferHandle handle, MapMode mode) = 0;
 		virtual void  unmapBuffer(BufferHandle handle) = 0;
 
@@ -894,7 +965,7 @@ namespace SFE::Render
 		virtual void cmdBeginRegion(CommandListHandle, const char* /*name*/) {}
 		virtual void cmdEndRegion(CommandListHandle) {}
 		// The GPU this backend picked, as the driver names it. Empty before the device exists.
-		virtual const char* deviceName() const { return ""; }
+		virtual const char* deviceName() const = 0;
 		// How many pixels each way a texel of a pass's rate image covers (RenderPassDesc::shadingRate); 0 where the device
 		// shades every pixel alone, and rate images are then neither made nor read.
 		virtual uint32_t shadingRateTexel() const { return 0; }
@@ -903,13 +974,17 @@ namespace SFE::Render
 		// pass, the picture at the render's size drawn up into `desc.output` (rhi/Upscale.h); false, nothing recorded.
 		virtual const char* upscaler() const { return nullptr; }
 		virtual bool cmdUpscale(CommandListHandle cmd, const UpscaleDesc& desc) { (void)cmd; (void)desc; return false; }
-		// Exact readback of one colour texture -- full resolution, no rescale, converted to RGBA8
-		// with rows top-down on every backend, so two backends' dumps compare pixel for pixel.
-		// `layer` picks the slice of an array texture (shadow cascades) or a volume's depth (Tex3D); ignored for plain 2D. A
-		// slice past the last is refused.
-		virtual bool readbackTexture(TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer = 0) { (void)tex; (void)rgba; (void)width; (void)height; (void)layer; return false; }
+		// Exact readback of one texture's level 0 -- full resolution, no rescale, converted to RGBA8 by one rule on every
+		// backend, so two backends' dumps compare pixel for pixel (texelToRgba8, RhiReadback.h): a normalised format as
+		// it is kept (sRGB not made linear, signed held to 0..1), a float one through floatToUnorm8, an integer one each
+		// channel's value held to 0..255, depth 16 bits across R and G. Missing channels read G = B = 0, A = 255. Rows in
+		// the order `rows` asks (ReadbackRows). `layer` picks the slice of an array texture (shadow cascades), a cube's face
+		// or a volume's depth (Tex3D); ignored for plain 2D. A slice past the last, a multisampled or a
+		// block compressed texture is refused. The device's thread.
+		bool readbackTexture(TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer = 0,
+			ReadbackRows rows = ReadbackRows::Image);
 		// The texture present() blits to the screen.
-		virtual TextureHandle presentSourceTexture() const { return {}; }
+		virtual TextureHandle presentSourceTexture() const = 0;
 
 		// Writes one mip level and nothing else: it never builds the rest of the chain, so a caller that wants
 		// the same pixels on every backend uploads every level itself.
@@ -938,6 +1013,8 @@ namespace SFE::Render
 			cmdUpdateBuffer(cmd, handle, offset, sizeof(T), static_cast<const void*>(&data));
 		}
 	protected:
+		// A backend's readback, as readbackTexture says, its rows as the texture holds them (row 0 first).
+		virtual bool readTexture(TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer) = 0;
 		RhiSurface hostSurface() const { return m_host ? m_host->surface() : RhiSurface{}; }
 		bool hostPresentsToScreen() const { return m_host && m_host->presentToScreen(); }
 		// A backend's own mark: a timestamp, its label kept with it until the frame's times are read (cmdGpuMark).

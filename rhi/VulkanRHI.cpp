@@ -24,8 +24,6 @@
 
 namespace SFE::Render {
 	namespace {
-		constexpr VkClearColorValue kClearColor{ { 0.05f, 0.08f, 0.22f, 1.f } };
-
 		struct QueueFamilyIndices {
 			uint32_t graphics = UINT32_MAX;
 			uint32_t present = UINT32_MAX;
@@ -262,14 +260,6 @@ namespace SFE::Render {
 			RhiLog::fatal("VulkanRHI: failed to create the empty descriptor set layout");
 		}
 
-		VkCommandPoolCreateInfo uploadPoolInfo{};
-		uploadPoolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-		uploadPoolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-		uploadPoolInfo.queueFamilyIndex = m_graphicsQueueFamily;
-		if (vkCreateCommandPool(m_device, &uploadPoolInfo, nullptr, &m_uploadCommandPool) != VK_SUCCESS) {
-			RhiLog::fatal("VulkanRHI: failed to create upload command pool");
-		}
-
 		createSwapchain();
 		createImageViews();
 		createSwapchainRenderPass();
@@ -409,10 +399,7 @@ namespace SFE::Render {
 		destroyTimestampQueries();
 		destroyPassCounts();
 
-		if (m_uploadFence != VK_NULL_HANDLE) {
-			vkDestroyFence(m_device, m_uploadFence, nullptr);
-			m_uploadFence = VK_NULL_HANDLE;
-		}
+		destroyImmediates();
 		if (m_sceneCommandPool != VK_NULL_HANDLE) {
 			vkDestroyCommandPool(m_device, m_sceneCommandPool, nullptr);
 			m_sceneCommandPool = VK_NULL_HANDLE;
@@ -429,14 +416,16 @@ namespace SFE::Render {
 			retired.clear();
 		}
 
-		if (m_uploadCommandPool != VK_NULL_HANDLE) {
-			vkDestroyCommandPool(m_device, m_uploadCommandPool, nullptr);
-			m_uploadCommandPool = VK_NULL_HANDLE;
-		}
-
+		// The presents asked for done with their semaphores and images before those and the swapchain go.
+		waitPresents();
 		destroySwapchainSyncObjects();
 		cleanupSwapchain();
 
+		for (const VkFence fence : m_presentFences) {
+			vkDestroyFence(m_device, fence, nullptr);
+		}
+		m_presentFences.clear();
+		m_presentFencePending.clear();
 		for (size_t i = 0; i < m_inFlightFences.size(); ++i) {
 			if (m_inFlightFences[i] != VK_NULL_HANDLE) {
 				vkDestroyFence(m_device, m_inFlightFences[i], nullptr);
@@ -504,6 +493,26 @@ namespace SFE::Render {
 		}
 		if (debugUtils && !alreadyHasDebugUtils) {
 			extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+		}
+		const auto addOnce = [&extensions](const char* name) {
+			if (std::none_of(extensions.begin(), extensions.end(), [name](const char* ext) { return std::strcmp(ext, name) == 0; })) {
+				extensions.push_back(name);
+			}
+		};
+		// Present fences (VK_KHR / VK_EXT_swapchain_maintenance1, at the device) need the surface's maintenance of the same
+		// name here, both over VK_KHR_get_surface_capabilities2: each the loader has.
+		if (hasInstanceExtension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
+			m_surfaceMaintenanceKhr = hasInstanceExtension(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+			m_surfaceMaintenanceExt = hasInstanceExtension(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+			if (m_surfaceMaintenanceKhr || m_surfaceMaintenanceExt) {
+				addOnce(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+			}
+			if (m_surfaceMaintenanceKhr) {
+				addOnce(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+			}
+			if (m_surfaceMaintenanceExt) {
+				addOnce(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+			}
 		}
 
 		// The validation layer only when asked for (STELFORGE_VALIDATION=1): on wherever the SDK is installed, it made the
@@ -698,6 +707,18 @@ namespace SFE::Render {
 			VK_KHR_SWAPCHAIN_EXTENSION_NAME,
 			VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME
 		};
+		// What the device has, asked once.
+		std::vector<VkExtensionProperties> availableExtensions;
+		{
+			uint32_t count = 0;
+			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, nullptr);
+			availableExtensions.resize(count);
+			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, availableExtensions.data());
+		}
+		const auto hasDeviceExtension = [&availableExtensions](const char* name) {
+			return std::any_of(availableExtensions.begin(), availableExtensions.end(),
+				[name](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, name) == 0; });
+		};
 		// The driver's numbers for each pipeline (VulkanVkUtil::pipelineStatisticsStart): only when SFE_PIPELINE_STATS names a
 		// file to write them to, and the device has them.
 		const char* statisticsFile = std::getenv("SFE_PIPELINE_STATS");
@@ -705,14 +726,7 @@ namespace SFE::Render {
 			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR
 		};
 		if (statisticsFile && *statisticsFile) {
-			uint32_t count = 0;
-			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, nullptr);
-			std::vector<VkExtensionProperties> available(count);
-			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, available.data());
-			const bool has = std::any_of(available.begin(), available.end(), [](const VkExtensionProperties& e) {
-				return std::strcmp(e.extensionName, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME) == 0;
-			});
-			if (has) {
+			if (hasDeviceExtension(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) {
 				VkPhysicalDeviceFeatures2 query{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
 				query.pNext = &executableInfo;
 				vkGetPhysicalDeviceFeatures2(m_physicalDevice, &query);
@@ -733,13 +747,7 @@ namespace SFE::Render {
 		// SFE_NO_SHADING_RATE=1 leaves it off: the passes then draw as on a device without it.
 		VkPhysicalDeviceFragmentShadingRateFeaturesKHR rateEnabled{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR };
 		{
-			uint32_t count = 0;
-			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, nullptr);
-			std::vector<VkExtensionProperties> available(count);
-			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, available.data());
-			const bool has = std::any_of(available.begin(), available.end(), [](const VkExtensionProperties& e) {
-				return std::strcmp(e.extensionName, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) == 0;
-			});
+			const bool has = hasDeviceExtension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
 			VkPhysicalDeviceFragmentShadingRateFeaturesKHR rate{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR };
 			VkPhysicalDeviceFragmentShadingRatePropertiesKHR props{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR };
 			if (has) {
@@ -764,13 +772,7 @@ namespace SFE::Render {
 		// (Render::PixelCost). Enabled where the device has it; nothing reads it otherwise.
 		VkPhysicalDeviceShaderClockFeaturesKHR clockEnabled{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR };
 		{
-			uint32_t count = 0;
-			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, nullptr);
-			std::vector<VkExtensionProperties> available(count);
-			vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, available.data());
-			const bool has = std::any_of(available.begin(), available.end(), [](const VkExtensionProperties& e) {
-				return std::strcmp(e.extensionName, VK_KHR_SHADER_CLOCK_EXTENSION_NAME) == 0;
-			});
+			const bool has = hasDeviceExtension(VK_KHR_SHADER_CLOCK_EXTENSION_NAME);
 			VkPhysicalDeviceShaderClockFeaturesKHR clock{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR };
 			if (has) {
 				VkPhysicalDeviceFeatures2 query{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
@@ -781,6 +783,30 @@ namespace SFE::Render {
 				deviceExtensions.push_back(VK_KHR_SHADER_CLOCK_EXTENSION_NAME);
 				clockEnabled.shaderSubgroupClock = VK_TRUE;
 				m_shaderClock = true;
+			}
+		}
+		// Present fences (submitAndPresent, waitPresents): the swapchain's maintenance, KHR's where the instance has the
+		// surface's, else EXT's (the same structures under two names).
+		VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR maintenanceEnabled{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR };
+		{
+			const char* name = m_surfaceMaintenanceKhr && hasDeviceExtension(VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)
+				? VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME
+				: m_surfaceMaintenanceExt && hasDeviceExtension(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)
+				? VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME : nullptr;
+			VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR maintenance{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR };
+			if (name) {
+				VkPhysicalDeviceFeatures2 query{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+				query.pNext = &maintenance;
+				vkGetPhysicalDeviceFeatures2(m_physicalDevice, &query);
+			}
+			if (maintenance.swapchainMaintenance1) {
+				deviceExtensions.push_back(name);
+				maintenanceEnabled.swapchainMaintenance1 = VK_TRUE;
+				m_hasPresentFences = true;
+				RhiLog::info("VulkanRHI: present fences by %s", name);
+			}
+			else {
+				RhiLog::info("VulkanRHI: no present fences (swapchain maintenance): a swapchain is let go of once the present queue is idle");
 			}
 		}
 		// What DLSS asks of the device, where it has it all.
@@ -823,6 +849,10 @@ namespace SFE::Render {
 		if (clockEnabled.shaderSubgroupClock) {
 			clockEnabled.pNext = const_cast<void*>(createInfo.pNext);
 			createInfo.pNext = &clockEnabled;
+		}
+		if (maintenanceEnabled.swapchainMaintenance1) {
+			maintenanceEnabled.pNext = const_cast<void*>(createInfo.pNext);
+			createInfo.pNext = &maintenanceEnabled;
 		}
 
 		if (vkCreateDevice(m_physicalDevice, &createInfo, nullptr, &m_device) != VK_SUCCESS) {
@@ -1122,6 +1152,36 @@ namespace SFE::Render {
 				RhiLog::fatal("VulkanRHI: failed to create sync objects");
 			}
 		}
+		if (m_hasPresentFences) {
+			VkFenceCreateInfo presentInfo{};
+			presentInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+			m_presentFences.assign(kMaxFramesInFlight, VK_NULL_HANDLE);
+			m_presentFencePending.assign(kMaxFramesInFlight, false);
+			for (auto& fence : m_presentFences) {
+				if (vkCreateFence(m_device, &presentInfo, nullptr, &fence) != VK_SUCCESS) {
+					RhiLog::fatal("VulkanRHI: failed to create a present fence");
+				}
+			}
+		}
+	}
+
+	void VulkanRHI::waitPresents() {
+		if (m_device == VK_NULL_HANDLE || m_presentQueue == VK_NULL_HANDLE) {
+			return;
+		}
+		if (m_presentFences.empty()) {
+			// No present fences: the present queue idle has every present on it done (vkDeviceWaitIdle did not say so).
+			std::lock_guard lock(m_queueMutex);
+			noticed(vkQueueWaitIdle(m_presentQueue));
+			return;
+		}
+		for (size_t i = 0; i < m_presentFences.size(); ++i) {
+			if (m_presentFencePending[i]) {
+				noticedWaitForFences(m_device, 1, &m_presentFences[i], VK_TRUE, UINT64_MAX);
+				vkResetFences(m_device, 1, &m_presentFences[i]);
+				m_presentFencePending[i] = false;
+			}
+		}
 	}
 
 	void VulkanRHI::destroySwapchainSyncObjects() {
@@ -1205,6 +1265,7 @@ namespace SFE::Render {
 		}
 
 		waitDeviceIdle();
+		waitPresents();
 		destroyBlitPipeline();
 		cleanupSwapchain();
 		createSwapchain();
@@ -1233,34 +1294,99 @@ namespace SFE::Render {
 		m_frameWaited = false;
 	}
 
-	void VulkanRHI::recordClearCommandBuffer(const uint32_t imageIndex) {
-		VkCommandBuffer cmd = m_commandBuffers[m_currentFrame];
-		vkResetCommandBuffer(cmd, 0);
-
-		VkCommandBufferBeginInfo beginInfo{};
-		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-
-		if (vkBeginCommandBuffer(cmd, &beginInfo) != VK_SUCCESS) {
-			RhiLog::fatal("VulkanRHI: vkBeginCommandBuffer failed");
-		}
-
+	void VulkanRHI::recordSwapchainClear(const VkCommandBuffer cmd, const uint32_t imageIndex) {
 		VkRenderPassBeginInfo renderPassInfo{};
 		renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
 		renderPassInfo.renderPass = m_swapchainRenderPass;
 		renderPassInfo.framebuffer = m_swapchainFramebuffers[imageIndex];
 		renderPassInfo.renderArea.offset = { 0, 0 };
 		renderPassInfo.renderArea.extent = m_swapchainExtent;
-		renderPassInfo.clearValueCount = 1;
 		VkClearValue clearValue{};
 		clearValue.color = kClearColor;
+		renderPassInfo.clearValueCount = 1;
 		renderPassInfo.pClearValues = &clearValue;
-
 		vkCmdBeginRenderPass(cmd, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
 		vkCmdEndRenderPass(cmd);
+	}
 
-		if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
-			RhiLog::fatal("VulkanRHI: vkEndCommandBuffer failed");
+	VkResult VulkanRHI::acquireSwapchainImage(uint32_t& imageIndex) {
+		const VkResult result = noticedAcquireNextImage(m_device, m_swapchain, UINT64_MAX,
+			m_imageAvailableSemaphores[m_currentFrame], VK_NULL_HANDLE, &imageIndex);
+		if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+			return result;
 		}
+		if (imageIndex < m_imagesInFlight.size() && m_imagesInFlight[imageIndex] != VK_NULL_HANDLE
+			&& m_imagesInFlight[imageIndex] != m_inFlightFences[m_currentFrame]) {
+			noticedWaitForFences(m_device, 1, &m_imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX);
+		}
+		return result;
+	}
+
+	void VulkanRHI::submitAndPresent(const VkCommandBuffer* cmds, const uint32_t count, const uint32_t imageIndex) {
+		if (imageIndex >= m_renderFinishedSemaphores.size()) {
+			RhiLog::fatal("VulkanRHI: swapchain image index out of range");
+			return;
+		}
+		vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
+		if (imageIndex < m_imagesInFlight.size()) {
+			m_imagesInFlight[imageIndex] = m_inFlightFences[m_currentFrame];
+		}
+
+		VkSemaphore waitSemaphores[] = { m_imageAvailableSemaphores[m_currentFrame] };
+		VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
+		VkSemaphore signalSemaphores[] = { m_renderFinishedSemaphores[imageIndex] };
+		VkSubmitInfo submitInfo{};
+		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+		submitInfo.waitSemaphoreCount = 1;
+		submitInfo.pWaitSemaphores = waitSemaphores;
+		submitInfo.pWaitDstStageMask = waitStages;
+		submitInfo.commandBufferCount = count;
+		submitInfo.pCommandBuffers = cmds;
+		submitInfo.signalSemaphoreCount = 1;
+		submitInfo.pSignalSemaphores = signalSemaphores;
+
+		VkPresentInfoKHR presentInfo{};
+		presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+		presentInfo.waitSemaphoreCount = 1;
+		presentInfo.pWaitSemaphores = signalSemaphores;
+		presentInfo.swapchainCount = 1;
+		presentInfo.pSwapchains = &m_swapchain;
+		presentInfo.pImageIndices = &imageIndex;
+		// The slot's present fence, free once the present asked two frames ago in it is done.
+		VkSwapchainPresentFenceInfoKHR presentFence{ VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR };
+		if (!m_presentFences.empty()) {
+			if (m_presentFencePending[m_currentFrame]) {
+				noticedWaitForFences(m_device, 1, &m_presentFences[m_currentFrame], VK_TRUE, UINT64_MAX);
+				vkResetFences(m_device, 1, &m_presentFences[m_currentFrame]);
+				m_presentFencePending[m_currentFrame] = false;
+			}
+			presentFence.swapchainCount = 1;
+			presentFence.pFences = &m_presentFences[m_currentFrame];
+			presentInfo.pNext = &presentFence;
+		}
+
+		VkResult presentResult = VK_SUCCESS;
+		{
+			std::lock_guard lock(m_queueMutex);
+			const VkResult submitResult = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, m_inFlightFences[m_currentFrame]);
+			if (submitResult != VK_SUCCESS) {
+				RhiLog::fatal("VulkanRHI: vkQueueSubmit failed (%d)", static_cast<int>(submitResult));
+			}
+			presentResult = noticedQueuePresent(m_presentQueue, &presentInfo);
+		}
+		// A present the engine took, out of date or not, is queued and signals its fence (VK_KHR_swapchain_maintenance1).
+		const bool queued = presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR || presentResult == VK_ERROR_OUT_OF_DATE_KHR;
+		if (!m_presentFences.empty()) {
+			m_presentFencePending[m_currentFrame] = queued;
+		}
+		if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR) {
+			m_framebufferResized = true;
+		}
+		else if (!queued) {
+			RhiLog::fatal("VulkanRHI: vkQueuePresentKHR failed (%d)", static_cast<int>(presentResult));
+		}
+		m_currentFrame = (m_currentFrame + 1) % kMaxFramesInFlight;
+		m_frameWaited = false;
 	}
 
 	void VulkanRHI::recycleSceneList(const CommandListHandle handle) {
@@ -1297,9 +1423,7 @@ namespace SFE::Render {
 		}
 
 		uint32_t imageIndex = 0;
-		const VkResult acquireResult = noticedAcquireNextImage(
-			m_device, m_swapchain, UINT64_MAX,
-			m_imageAvailableSemaphores[m_currentFrame], VK_NULL_HANDLE, &imageIndex);
+		const VkResult acquireResult = acquireSwapchainImage(imageIndex);
 		if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR) {
 			recreateSwapchain();
 			return false;
@@ -1307,10 +1431,6 @@ namespace SFE::Render {
 		if (acquireResult != VK_SUCCESS && acquireResult != VK_SUBOPTIMAL_KHR) {
 			RhiLog::fatal("VulkanRHI: vkAcquireNextImageKHR failed");
 			return false;
-		}
-		if (imageIndex < m_imagesInFlight.size() && m_imagesInFlight[imageIndex] != VK_NULL_HANDLE
-			&& m_imagesInFlight[imageIndex] != m_inFlightFences[m_currentFrame]) {
-			noticedWaitForFences(m_device, 1, &m_imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX);
 		}
 		m_acquiredImageIndex = imageIndex;
 		if (imageIndex < m_swapchainLayouts.size()) {
@@ -1321,57 +1441,9 @@ namespace SFE::Render {
 	}
 
 	void VulkanRHI::submitInlinePresent(const VkCommandBuffer* cmds, const uint32_t count) {
-		vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
-		if (m_acquiredImageIndex < m_imagesInFlight.size()) {
-			m_imagesInFlight[m_acquiredImageIndex] = m_inFlightFences[m_currentFrame];
-		}
-
-		VkSemaphore waitSemaphores[] = { m_imageAvailableSemaphores[m_currentFrame] };
-		VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
-		if (m_acquiredImageIndex >= m_renderFinishedSemaphores.size()) {
-			RhiLog::fatal("VulkanRHI: swapchain image index out of range");
-			return;
-		}
-		VkSemaphore signalSemaphores[] = { m_renderFinishedSemaphores[m_acquiredImageIndex] };
-
-		VkSubmitInfo submitInfo{};
-		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-		submitInfo.waitSemaphoreCount = 1;
-		submitInfo.pWaitSemaphores = waitSemaphores;
-		submitInfo.pWaitDstStageMask = waitStages;
-		submitInfo.commandBufferCount = count;
-		submitInfo.pCommandBuffers = cmds;
-		submitInfo.signalSemaphoreCount = 1;
-		submitInfo.pSignalSemaphores = signalSemaphores;
-
-		VkPresentInfoKHR presentInfo{};
-		presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-		presentInfo.waitSemaphoreCount = 1;
-		presentInfo.pWaitSemaphores = signalSemaphores;
-		presentInfo.swapchainCount = 1;
-		presentInfo.pSwapchains = &m_swapchain;
-		presentInfo.pImageIndices = &m_acquiredImageIndex;
-
-		VkResult presentResult = VK_SUCCESS;
-		{
-			std::lock_guard lock(m_queueMutex);
-			const VkResult submitResult = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, m_inFlightFences[m_currentFrame]);
-			if (submitResult != VK_SUCCESS) {
-				RhiLog::fatal("VulkanRHI: vkQueueSubmit failed (%d)", static_cast<int>(submitResult));
-			}
-			presentResult = noticedQueuePresent(m_presentQueue, &presentInfo);
-		}
-		if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR) {
-			m_framebufferResized = true;
-		}
-		else if (presentResult != VK_SUCCESS) {
-			RhiLog::fatal("VulkanRHI: vkQueuePresentKHR failed (%d)", static_cast<int>(presentResult));
-		}
-
+		submitAndPresent(cmds, count, m_acquiredImageIndex);
 		m_presentedThisFrame = true;
 		m_swapchainAcquired = false;
-		m_currentFrame = (m_currentFrame + 1) % kMaxFramesInFlight;
-		m_frameWaited = false;
 	}
 
 	// A second list in one frame (the passes dumped one by one) records into the command buffer the first went in: that one
@@ -1424,9 +1496,7 @@ namespace SFE::Render {
 		// fence only once it has ended too. It was: the CPU then began the next frame only after the GPU had drawn this one,
 		// the frame shown on no screen (a hidden window, a streamed picture) as long as the two together.
 		uint32_t imageIndex = 0;
-		const VkResult acquireResult = noticedAcquireNextImage(
-			m_device, m_swapchain, UINT64_MAX,
-			m_imageAvailableSemaphores[m_currentFrame], VK_NULL_HANDLE, &imageIndex);
+		const VkResult acquireResult = acquireSwapchainImage(imageIndex);
 
 		// No image to present into: the swapchain made again for the next frame, this one ended without one.
 		if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -1438,16 +1508,6 @@ namespace SFE::Render {
 			RhiLog::fatal("VulkanRHI: vkAcquireNextImageKHR failed");
 		}
 
-		if (imageIndex < m_imagesInFlight.size() && m_imagesInFlight[imageIndex] != VK_NULL_HANDLE
-			&& m_imagesInFlight[imageIndex] != m_inFlightFences[m_currentFrame]) {
-			noticedWaitForFences(m_device, 1, &m_imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX);
-		}
-
-		vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
-		if (imageIndex < m_imagesInFlight.size()) {
-			m_imagesInFlight[imageIndex] = m_inFlightFences[m_currentFrame];
-		}
-
 		VkCommandBuffer cmd = m_commandBuffers[m_currentFrame];
 		vkResetCommandBuffer(cmd, 0);
 		VkCommandBufferBeginInfo beginInfo{};
@@ -1457,73 +1517,18 @@ namespace SFE::Render {
 		}
 		// Contents of what was made since the frame's list (or with none this frame), ahead of the next frame's lists.
 		takeInits(cmd);
-
 		if (m_presentBlitTexture) {
 			recordPresentBlit(cmd, imageIndex);
 		}
 		else {
-			VkRenderPassBeginInfo renderPassInfo{};
-			renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-			renderPassInfo.renderPass = m_swapchainRenderPass;
-			renderPassInfo.framebuffer = m_swapchainFramebuffers[imageIndex];
-			renderPassInfo.renderArea.offset = { 0, 0 };
-			renderPassInfo.renderArea.extent = m_swapchainExtent;
-			VkClearValue clearValue{};
-			clearValue.color = kClearColor;
-			renderPassInfo.clearValueCount = 1;
-			renderPassInfo.pClearValues = &clearValue;
-			vkCmdBeginRenderPass(cmd, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
-			vkCmdEndRenderPass(cmd);
+			recordSwapchainClear(cmd, imageIndex);
 		}
-
 		if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vkEndCommandBuffer failed");
 		}
-
-		VkSemaphore waitSemaphores[] = { m_imageAvailableSemaphores[m_currentFrame] };
-		VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
-		if (imageIndex >= m_renderFinishedSemaphores.size()) {
-			RhiLog::fatal("VulkanRHI: swapchain image index out of range");
-		}
-		VkSemaphore signalSemaphores[] = { m_renderFinishedSemaphores[imageIndex] };
-
-		VkSubmitInfo submitInfo{};
-		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-		submitInfo.waitSemaphoreCount = 1;
-		submitInfo.pWaitSemaphores = waitSemaphores;
-		submitInfo.pWaitDstStageMask = waitStages;
-		submitInfo.commandBufferCount = 1;
-		submitInfo.pCommandBuffers = &cmd;
-		submitInfo.signalSemaphoreCount = 1;
-		submitInfo.pSignalSemaphores = signalSemaphores;
-
-		VkPresentInfoKHR presentInfo{};
-		presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-		presentInfo.waitSemaphoreCount = 1;
-		presentInfo.pWaitSemaphores = signalSemaphores;
-		presentInfo.swapchainCount = 1;
-		presentInfo.pSwapchains = &m_swapchain;
-		presentInfo.pImageIndices = &imageIndex;
-
-		VkResult presentResult = VK_SUCCESS;
-		{
-			std::lock_guard lock(m_queueMutex);
-			const VkResult submitResult = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, m_inFlightFences[m_currentFrame]);
-			if (submitResult != VK_SUCCESS) {
-				RhiLog::fatal("VulkanRHI: vkQueueSubmit failed (%d)", static_cast<int>(submitResult));
-			}
-			presentResult = noticedQueuePresent(m_presentQueue, &presentInfo);
-		}
+		// The frame's list, handed on before the slot moves: the slot's fence now ends after it too.
 		handPendingScene();
-		if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR) {
-			m_framebufferResized = true;
-		}
-		else if (presentResult != VK_SUCCESS) {
-			RhiLog::fatal("VulkanRHI: vkQueuePresentKHR failed");
-		}
-
-		m_currentFrame = (m_currentFrame + 1) % kMaxFramesInFlight;
-		m_frameWaited = false;
+		submitAndPresent(&cmd, 1, imageIndex);
 	}
 
 	void VulkanRHI::present() {

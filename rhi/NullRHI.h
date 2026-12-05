@@ -12,8 +12,8 @@
 namespace SFE::Render {
 	// The backend for running without a window or a GPU: game logic and tests that need no picture. Every
 	// call succeeds and does nothing. Resources get unique ids, never reused, because callers key caches on
-	// them; a mapped buffer is plain memory of the buffer's size. Nothing is drawn, so readbackTexture keeps
-	// the base class's false. What is made and not yet destroyed is counted by kind (live), for a test of who
+	// them; a mapped buffer is plain memory of the buffer's size. Nothing is drawn, so a readback finds nothing (false), and
+	// one frame is ever in flight. What is made and not yet destroyed is counted by kind (live), for a test of who
 	// frees what.
 	class NullRHI final : public RenderHardwareInterface {
 	public:
@@ -50,6 +50,13 @@ namespace SFE::Render {
 		void unmapBuffer(BufferHandle) override {}
 		TransientAllocation allocTransient(size_t size) override;
 		void beginFrame() override;
+		uint32_t frameInFlight() const override { return 0; }
+		uint32_t framesInFlight() const override { return 1; }
+		void waitIdle() override {}
+		const char* deviceName() const override { return "none"; }
+		size_t reloadShaders() override { return 0; }
+		void setPresentBlitSource(TextureHandle, SamplerHandle) override {}
+		TextureHandle presentSourceTexture() const override { return {}; }
 
 		RenderPassHandle createRenderPass(const RenderPassDesc&) override { return { made(Kind::RenderPass) }; }
 		void destroyRenderPass(RenderPassHandle renderPass) override { gone(Kind::RenderPass, renderPass.id); }
@@ -91,6 +98,9 @@ namespace SFE::Render {
 		void updateCubeFace(TextureHandle, uint32_t, uint32_t, const void*) override {}
 		void updateCubeMip(TextureHandle, uint32_t, const void*, size_t) override {}
 		uint64_t getNativeTextureId(TextureHandle tex) const override { return tex.id; }
+
+	protected:
+		bool readTexture(TextureHandle, std::vector<uint8_t>&, int&, int&, uint32_t) override { return false; }
 
 	private:
 		uint32_t nextId() { return mNextId.fetch_add(1, std::memory_order_relaxed); }

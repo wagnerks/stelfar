@@ -442,53 +442,87 @@ namespace SFE::Render {
 	}
 
 	void VulkanRHI::executeImmediate(const std::function<void(VkCommandBuffer)>& fn) {
-		executeImmediate(fn, m_uploadCommandPool, m_uploadFence);
-	}
-
-	void VulkanRHI::executeImmediate(const std::function<void(VkCommandBuffer)>& fn, const VkCommandPool pool, const VkFence fence) {
 		// What was made and not yet sent goes first: a resource's tracked layout is already the one its first contents
 		// leave it in, so work on it submitted ahead of them would start from a layout the image is not in yet.
 		sendInits();
-		VkCommandBufferAllocateInfo allocInfo{};
-		allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-		allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-		allocInfo.commandPool = pool;
-		allocInfo.commandBufferCount = 1;
+		submitImmediate(fn);
+	}
 
-		VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
-		vkAllocateCommandBuffers(m_device, &allocInfo, &commandBuffer);
-
+	void VulkanRHI::submitImmediate(const std::function<void(VkCommandBuffer)>& record, const std::function<void()>& afterSubmit) {
+		Immediate immediate;
+		{
+			std::lock_guard lock(m_immediatesMutex);
+			if (!m_immediates.empty()) {
+				immediate = m_immediates.back();
+				m_immediates.pop_back();
+			}
+		}
+		if (immediate.pool == VK_NULL_HANDLE) {
+			VkCommandPoolCreateInfo poolInfo{};
+			poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+			poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+			poolInfo.queueFamilyIndex = m_graphicsQueueFamily;
+			VkCommandBufferAllocateInfo allocInfo{};
+			allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+			allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+			allocInfo.commandBufferCount = 1;
+			VkFenceCreateInfo fenceInfo{};
+			fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+			if (vkCreateCommandPool(m_device, &poolInfo, nullptr, &immediate.pool) != VK_SUCCESS
+				|| (allocInfo.commandPool = immediate.pool, vkAllocateCommandBuffers(m_device, &allocInfo, &immediate.cmd)) != VK_SUCCESS
+				|| vkCreateFence(m_device, &fenceInfo, nullptr, &immediate.fence) != VK_SUCCESS) {
+				RhiLog::fatal("VulkanRHI: no command buffer for an immediate submit");
+				if (immediate.fence != VK_NULL_HANDLE) {
+					vkDestroyFence(m_device, immediate.fence, nullptr);
+				}
+				if (immediate.pool != VK_NULL_HANDLE) {
+					vkDestroyCommandPool(m_device, immediate.pool, nullptr);
+				}
+				if (afterSubmit) {
+					afterSubmit();
+				}
+				return;
+			}
+		}
+		vkResetCommandPool(m_device, immediate.pool, 0);
 		VkCommandBufferBeginInfo beginInfo{};
 		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 		beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-		vkBeginCommandBuffer(commandBuffer, &beginInfo);
-		fn(commandBuffer);
-		vkEndCommandBuffer(commandBuffer);
+		vkBeginCommandBuffer(immediate.cmd, &beginInfo);
+		record(immediate.cmd);
+		vkEndCommandBuffer(immediate.cmd);
 
 		VkSubmitInfo submitInfo{};
 		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 		submitInfo.commandBufferCount = 1;
-		submitInfo.pCommandBuffers = &commandBuffer;
-		if (fence != VK_NULL_HANDLE) {
-			vkResetFences(m_device, 1, &fence);
-			{
-				std::lock_guard lock(m_queueMutex);
-				const VkResult submitResult = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, fence);
-				if (submitResult != VK_SUCCESS) {
-					RhiLog::fatal("VulkanRHI: upload submit failed (%d)", static_cast<int>(submitResult));
-				}
-			}
-			noticedWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX);
-		}
-		else {
-			{
-				std::lock_guard lock(m_queueMutex);
-				noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
-				vkQueueWaitIdle(m_graphicsQueue);
+		submitInfo.pCommandBuffers = &immediate.cmd;
+		bool submitted = false;
+		{
+			std::lock_guard lock(m_queueMutex);
+			const VkResult result = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, immediate.fence);
+			submitted = result == VK_SUCCESS;
+			if (!submitted) {
+				RhiLog::fatal("VulkanRHI: an immediate submit failed (%d)", static_cast<int>(result));
 			}
 		}
+		if (afterSubmit) {
+			afterSubmit();
+		}
+		if (submitted) {
+			noticedWaitForFences(m_device, 1, &immediate.fence, VK_TRUE, UINT64_MAX);
+			vkResetFences(m_device, 1, &immediate.fence);
+		}
+		std::lock_guard lock(m_immediatesMutex);
+		m_immediates.push_back(immediate);
+	}
 
-		vkFreeCommandBuffers(m_device, pool, 1, &commandBuffer);
+	void VulkanRHI::destroyImmediates() {
+		std::lock_guard lock(m_immediatesMutex);
+		for (const auto& immediate : m_immediates) {
+			vkDestroyFence(m_device, immediate.fence, nullptr);
+			vkDestroyCommandPool(m_device, immediate.pool, nullptr);
+		}
+		m_immediates.clear();
 	}
 
 	void VulkanRHI::createDescriptorPool() {
@@ -796,17 +830,17 @@ namespace SFE::Render {
 	}
 
 	void* VulkanRHI::mapBuffer(const BufferHandle handle, MapMode) {
+		// The device's thread's, as on every backend (RenderHardwareInterface::mapBuffer), a buffer mapped for good too.
+		if (!onDeviceThread()) {
+			RhiLog::error("VulkanRHI: a buffer mapped off the device's thread");
+			return nullptr;
+		}
 		auto* buffer = getLive(m_buffers, handle.id);
 		if (!buffer) {
 			return nullptr;
 		}
 		if (buffer->mapped) {
 			return buffer->mapped;
-		}
-		// Mapping it holds what the device's thread reads of it.
-		if (!onDeviceThread()) {
-			RhiLog::error("VulkanRHI: mapBuffer of a buffer not mapped for good, off the device's thread");
-			return nullptr;
 		}
 		void* mapped = nullptr;
 		vmaMapMemory(m_allocator, buffer->allocation, &mapped);
@@ -815,6 +849,10 @@ namespace SFE::Render {
 	}
 
 	void VulkanRHI::unmapBuffer(const BufferHandle handle) {
+		if (!onDeviceThread()) {
+			RhiLog::error("VulkanRHI: a buffer unmapped off the device's thread");
+			return;
+		}
 		auto* buffer = getLive(m_buffers, handle.id);
 		if (!buffer || !buffer->mapped) {
 			return;
@@ -822,7 +860,7 @@ namespace SFE::Render {
 		if (buffer->allocation != VK_NULL_HANDLE) {
 			vmaFlushAllocation(m_allocator, buffer->allocation, 0, VK_WHOLE_SIZE);
 		}
-		if (buffer->persistentMapped || !onDeviceThread()) {
+		if (buffer->persistentMapped) {
 			return;
 		}
 		vmaUnmapMemory(m_allocator, buffer->allocation);
@@ -1179,49 +1217,8 @@ namespace SFE::Render {
 		std::vector<PendingInit> inits;
 		inits.swap(m_inits);
 		m_initBytes = 0;
-		// This call's own pool and fence: the device's thread's are its alone.
-		VkCommandPoolCreateInfo poolInfo{};
-		poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-		poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-		poolInfo.queueFamilyIndex = m_graphicsQueueFamily;
-		VkCommandPool pool = VK_NULL_HANDLE;
-		VkFenceCreateInfo fenceInfo{};
-		fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-		VkFence fence = VK_NULL_HANDLE;
-		VkCommandBuffer cmd = VK_NULL_HANDLE;
-		VkCommandBufferAllocateInfo allocInfo{};
-		allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-		allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-		allocInfo.commandBufferCount = 1;
-		if (vkCreateCommandPool(m_device, &poolInfo, nullptr, &pool) != VK_SUCCESS || vkCreateFence(m_device, &fenceInfo, nullptr, &fence) != VK_SUCCESS
-			|| (allocInfo.commandPool = pool, vkAllocateCommandBuffers(m_device, &allocInfo, &cmd)) != VK_SUCCESS) {
-			RhiLog::fatal("VulkanRHI: no command buffer to send what was made in");
-		}
-		else {
-			VkCommandBufferBeginInfo beginInfo{};
-			beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-			beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-			vkBeginCommandBuffer(cmd, &beginInfo);
-			recordInits(cmd, inits);
-			vkEndCommandBuffer(cmd);
-			VkSubmitInfo submitInfo{};
-			submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-			submitInfo.commandBufferCount = 1;
-			submitInfo.pCommandBuffers = &cmd;
-			std::lock_guard queue(m_queueMutex);
-			if (noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, fence) != VK_SUCCESS) {
-				RhiLog::fatal("VulkanRHI: what was made could not be sent");
-			}
-		}
 		// Submitted: a list submitted after it runs after it, so the lock is let go before the wait.
-		lock.unlock();
-		if (fence != VK_NULL_HANDLE) {
-			noticedWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX);
-			vkDestroyFence(m_device, fence, nullptr);
-		}
-		if (pool != VK_NULL_HANDLE) {
-			vkDestroyCommandPool(m_device, pool, nullptr);
-		}
+		submitImmediate([&](const VkCommandBuffer cmd) { recordInits(cmd, inits); }, [&] { lock.unlock(); });
 		for (const auto& init : inits) {
 			destroyStagingBuffer(init.staging, init.stagingMemory);
 		}
@@ -1247,7 +1244,8 @@ namespace SFE::Render {
 		out.desc = desc;
 		out.format = vkFormatOf(desc.format);
 
-		mipLevels = desc.sampleCount > 1 ? 1u : (std::max)(1u, desc.mipLevels);
+		// The desc as made (vulkanTextureDesc: madeMipLevels), kept on the resource: every barrier and mip walk counts by it.
+		mipLevels = desc.mipLevels;
 		arrayLayers = 1;
 		VkImageCreateFlags flags = 0;
 		VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -1263,11 +1261,6 @@ namespace SFE::Render {
 		const bool volume = desc.dimension == TextureDimension::Tex3D;
 		if (volume) {
 			viewType = VK_IMAGE_VIEW_TYPE_3D;
-			// One level: the mip chain is built by 2D blits (generateMipmaps), which would leave a volume's depth whole.
-			if (mipLevels > 1) {
-				RhiLog::warning("VulkanRHI: a Tex3D texture has one mip level, not the %u asked for", mipLevels);
-				mipLevels = 1;
-			}
 		}
 
 		VkImageCreateInfo imageInfo{};
@@ -1407,6 +1400,7 @@ namespace SFE::Render {
 		// The usage Vulkan needs on top of what the caller asked for.
 		TextureDesc vulkanTextureDesc(const TextureDesc& desc, const bool hasData) {
 			TextureDesc fixed = desc;
+			fixed.mipLevels = madeMipLevels(desc);
 			if (hasData || (fixed.usage & TextureUsage::Sampled)) {
 				fixed.usage = fixed.usage | TextureUsage::TransferDst;
 			}

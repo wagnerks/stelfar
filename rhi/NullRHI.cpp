@@ -1,4 +1,5 @@
 #include "rhi/NullRHI.h"
+#include "rhi/RhiLog.h"
 
 namespace SFE::Render {
 	size_t NullRHI::live(const Kind kind) const {
@@ -33,6 +34,11 @@ namespace SFE::Render {
 	}
 
 	void* NullRHI::mapBuffer(const BufferHandle handle, MapMode) {
+		// The device's thread's, as on every backend (RenderHardwareInterface::mapBuffer).
+		if (!onDeviceThread()) {
+			RhiLog::error("NullRHI: a buffer mapped off the device's thread");
+			return nullptr;
+		}
 		std::lock_guard lock(mBuffersMutex);
 		const auto size = mBufferSizes.find(handle.id);
 		if (size == mBufferSizes.end()) {

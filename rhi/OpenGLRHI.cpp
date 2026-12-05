@@ -221,13 +221,8 @@ namespace SFE::Render
 		case TextureFormat::RG32UI:
 			return GL_RG;
 
-		case TextureFormat::R3_G3_B2:
-		case TextureFormat::RGB4:
-		case TextureFormat::RGB5:
 		case TextureFormat::RGB8:
 		case TextureFormat::RGB8_SNORM:
-		case TextureFormat::RGB10:
-		case TextureFormat::RGB12:
 		case TextureFormat::RGB16_SNORM:
 		case TextureFormat::SRGB8:
 		case TextureFormat::RGB16F:
@@ -242,6 +237,12 @@ namespace SFE::Render
 		case TextureFormat::RGB32UI:
 			return GL_RGB;
 
+		// The old formats only OpenGL has are given as RGBA8 (bytesPerPixel), as the other backends make them.
+		case TextureFormat::R3_G3_B2:
+		case TextureFormat::RGB4:
+		case TextureFormat::RGB5:
+		case TextureFormat::RGB10:
+		case TextureFormat::RGB12:
 		case TextureFormat::RGBA2:
 		case TextureFormat::RGBA4:
 		case TextureFormat::RGB5_A1:
@@ -295,26 +296,40 @@ namespace SFE::Render
 
 		case TextureFormat::R16:
 		case TextureFormat::RG16:
+		case TextureFormat::RGBA16:
 			return GL_UNSIGNED_SHORT;
 
 		case TextureFormat::R16_SNORM:
 		case TextureFormat::RG16_SNORM:
+		case TextureFormat::RGB16_SNORM:
 			return GL_SHORT;
 
-		case TextureFormat::RGB5:
+			// Given as RGBA8 (bytesPerPixel): the old formats only OpenGL has.
+		case TextureFormat::R3_G3_B2:
 		case TextureFormat::RGB4:
+		case TextureFormat::RGB5:
+		case TextureFormat::RGB10:
+		case TextureFormat::RGB12:
+		case TextureFormat::RGBA2:
 		case TextureFormat::RGBA4:
 		case TextureFormat::RGB5_A1:
-		case TextureFormat::R3_G3_B2:
-			return GL_UNSIGNED_SHORT_5_6_5;
+		case TextureFormat::RGBA12:
+			return GL_UNSIGNED_BYTE;
+
+			// Packed, each texel one 32-bit word with red in its low bits, as Vulkan's and Direct3D's are given.
+		case TextureFormat::RGB10_A2:
+		case TextureFormat::RGB10_A2UI:
+			return GL_UNSIGNED_INT_2_10_10_10_REV;
+		case TextureFormat::R11F_G11F_B10F:
+			return GL_UNSIGNED_INT_10F_11F_11F_REV;
+		case TextureFormat::RGB9_E5:
+			return GL_UNSIGNED_INT_5_9_9_9_REV;
 
 			// float formats
 		case TextureFormat::R16F:
 		case TextureFormat::RG16F:
 		case TextureFormat::RGB16F:
 		case TextureFormat::RGBA16F:
-		case TextureFormat::R11F_G11F_B10F:
-		case TextureFormat::RGB9_E5:
 			return GL_HALF_FLOAT;
 
 		case TextureFormat::R32F:
@@ -1165,17 +1180,18 @@ namespace SFE::Render
 		m_pixelCostRegions = regions;
 	}
 
-	bool OpenGLRHI::readbackTexture(TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer)
+	bool OpenGLRHI::readTexture(TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer)
 	{
-		SFE_GL_CONTEXT_HERE("readbackTexture");
+		SFE_GL_CONTEXT_HERE("readTexture");
 		const GLTexture* tex = getLive(textures, handle.id);
 		if (!tex) {
 			return false;
 		}
-		// `layer` an array's layer or a volume's depth, both attached a layer at a time; a plain 2D texture has the one.
+		// `layer`: the slice of an array, a volume or a cube; a plain 2D texture has the one.
 		const bool isArray = tex->desc.dimension == TextureDimension::Array || tex->desc.dimension == TextureDimension::Tex3D;
-		if (!isArray && tex->desc.dimension != TextureDimension::Tex2D) {
-			return false; // cube reads would need a face convention; no pass outputs one
+		const bool isCube = tex->desc.dimension == TextureDimension::Cube;
+		if (tex->desc.sampleCount > 1 || isBlockCompressed(tex->desc.format) || (isCube && layer >= 6u)) {
+			return false;
 		}
 		if (isArray) {
 			// As many as createTexture made.
@@ -1191,71 +1207,35 @@ namespace SFE::Render
 			return false;
 		}
 
-		// One-shot resources: capture is a diagnostic path, not a per-frame one.
-		GLuint fbo = 0;
-		glGenFramebuffers(1, &fbo);
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
-		const GLenum attachment = ToGLAttachmentFormat(tex->desc.format);
-		const bool isDepth = attachment != GL_COLOR_ATTACHMENT0;
-		if (isArray) {
-			glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, attachment, tex->id, 0, static_cast<GLint>(layer));
-		}
-		else {
-			glFramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, tex->id, 0);
-		}
+		// Read from the texture itself, not through a framebuffer, which takes only the formats GL can draw into (no
+		// signed, no shared exponent): the slice `layer` names -- an array's layer, a volume's depth, a cube's face (GL's
+		// face order, +X -X +Y -Y +Z -Z, the one every backend keeps) -- its texels raw, as they are given (ToGLFormat,
+		// ToGLType: bytesPerPixel's layout), row 0 first; then by the one rule (texelToRgba8). Depth as floats,
+		// whatever it is kept as. What a shader stored into it is waited for first.
+		glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+		const auto format = tex->desc.format;
+		const bool isDepth = format == TextureFormat::DEPTH_COMPONENT16 || format == TextureFormat::DEPTH_COMPONENT24
+			|| format == TextureFormat::DEPTH_COMPONENT32 || format == TextureFormat::DEPTH_COMPONENT32F
+			|| format == TextureFormat::DEPTH24_STENCIL8 || format == TextureFormat::DEPTH32F_STENCIL8;
+		const GLint z = isArray || isCube ? static_cast<GLint>(layer) : 0;
+		const size_t texels = static_cast<size_t>(width) * static_cast<size_t>(height);
+		rgba.resize(texels * 4u);
 		if (isDepth) {
-			glReadBuffer(GL_NONE);
-			glDrawBuffer(GL_NONE);
-		}
-
-		std::vector<uint8_t> bottomUp;
-		const bool complete = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-		if (complete) {
-			glFinish();
-			bottomUp.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
-			glPixelStorei(GL_PACK_ALIGNMENT, 1);
-			if (isDepth) {
-				// Depth needs more than 8 bits to be useful: a far cascade packs its whole scene
-				// into the last fraction of the range, where an 8-bit grey collapses everything to
-				// 255. Pack 16 bits across R and G (R = high byte), keep B as a greyscale preview.
-				std::vector<float> depth(static_cast<size_t>(width) * static_cast<size_t>(height));
-				glReadPixels(0, 0, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, depth.data());
-				for (size_t i = 0; i < depth.size(); ++i) {
-					const auto q = static_cast<uint32_t>(std::clamp(depth[i], 0.f, 1.f) * 65535.f + 0.5f);
-					bottomUp[i * 4 + 0] = static_cast<uint8_t>(q >> 8);
-					bottomUp[i * 4 + 1] = static_cast<uint8_t>(q & 0xFF);
-					bottomUp[i * 4 + 2] = static_cast<uint8_t>(q >> 8);
-					bottomUp[i * 4 + 3] = 255;
-				}
+			std::vector<float> depth(texels);
+			glGetTextureSubImage(tex->id, 0, 0, 0, z, width, height, 1, GL_DEPTH_COMPONENT, GL_FLOAT,
+				static_cast<GLsizei>(depth.size() * sizeof(float)), depth.data());
+			for (size_t i = 0; i < texels; ++i) {
+				depthToRgba8(depth[i], rgba.data() + i * 4u);
 			}
-			else if (floatFormatChannels(tex->desc.format) > 0) {
-				// As floats, converted by the same rule as Vulkan (RhiReadback.h). GL fills missing channels with
-				// 0, 0, 1 itself.
-				std::vector<float> texels(bottomUp.size());
-				glReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, texels.data());
-				for (size_t i = 0; i < texels.size(); ++i) {
-					bottomUp[i] = floatToUnorm8(texels[i]);
-				}
-			}
-			else {
-				glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, bottomUp.data());
-			}
+			return true;
 		}
-
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-		glDeleteFramebuffers(1, &fbo);
-		if (!complete) {
-			return false;
-		}
-
-		// glReadPixels starts at the bottom-left; Vulkan hands back top-down. Normalise here so
-		// the two backends' captures can be diffed directly.
-		const size_t rowBytes = static_cast<size_t>(width) * 4u;
-		rgba.resize(bottomUp.size());
-		for (int y = 0; y < height; ++y) {
-			std::memcpy(rgba.data() + rowBytes * static_cast<size_t>(y),
-				bottomUp.data() + rowBytes * static_cast<size_t>(height - 1 - y),
-				rowBytes);
+		const size_t texelBytes = bytesPerPixel(format);
+		std::vector<uint8_t> raw(texels * texelBytes);
+		glGetTextureSubImage(tex->id, 0, 0, 0, z, width, height, 1, ToGLFormat(format), ToGLType(format),
+			static_cast<GLsizei>(raw.size()), raw.data());
+		for (size_t i = 0; i < texels; ++i) {
+			texelToRgba8(format, raw.data() + i * texelBytes, rgba.data() + i * 4u);
 		}
 		return true;
 	}
@@ -2523,9 +2503,13 @@ namespace SFE::Render
 		m_shaders.recycle(handle.id);
 	}
 
-	TextureHandle OpenGLRHI::createTexture(const TextureDesc& desc, const void* data)
+	TextureHandle OpenGLRHI::createTexture(const TextureDesc& asked, const void* data)
 	{
 		SFE_GL_CONTEXT_HERE("createTexture");
+		// The levels every backend makes (madeMipLevels): a volume asked for a chain had levels past the first left empty,
+		// and was sampled as incomplete.
+		TextureDesc desc = asked;
+		desc.mipLevels = madeMipLevels(asked);
 		GLuint tex;
 		
 		const bool msaa = desc.sampleCount > 1 && desc.dimension == TextureDimension::Tex2D;
@@ -3151,6 +3135,11 @@ namespace SFE::Render
 
 	void* OpenGLRHI::mapBuffer(BufferHandle handle, MapMode mode)
 	{
+		// The device's thread's, as on every backend (RenderHardwareInterface::mapBuffer): a worker's shared context too.
+		if (!onDeviceThread()) {
+			RhiLog::error("OpenGLRHI: a buffer mapped off the device's thread");
+			return nullptr;
+		}
 		SFE_GL_CONTEXT_HERE("mapBuffer");
 		GLBuffer* glb = getLive(m_buffers, handle.id);
 		if (!glb || glb->id == 0) {
@@ -3176,6 +3165,10 @@ namespace SFE::Render
 
 	void OpenGLRHI::unmapBuffer(BufferHandle handle)
 	{
+		if (!onDeviceThread()) {
+			RhiLog::error("OpenGLRHI: a buffer unmapped off the device's thread");
+			return;
+		}
 		SFE_GL_CONTEXT_HERE("unmapBuffer");
 		GLBuffer* glb = getLive(m_buffers, handle.id);
 		if (!glb || glb->id == 0) {

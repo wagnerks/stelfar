@@ -211,7 +211,6 @@ namespace SFE::Render
 		void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) override;
 		void setPixelCost(BufferHandle buffer, const std::vector<PixelCostRegion>& regions) override;
 		bool shaderClock() const override { return m_shaderClock; }
-		bool readbackTexture(TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer = 0) override;
 		TextureHandle presentSourceTexture() const override { return m_presentBlitTexture; }
 		void beginFrame() override;
 		uint32_t frameInFlight() const override { return m_currentFrame; }
@@ -289,6 +288,9 @@ namespace SFE::Render
 		void updateCubeMip(TextureHandle tex, uint32_t mip, const void* packed6Faces, size_t faceBytes) override;
 		uint64_t getNativeTextureId(TextureHandle tex) const override;
 
+	protected:
+		bool readTexture(TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer) override;
+
 	private:
 		// Ids carry the slot's generation (see handleSlot): descriptor writes are cached by id, and a set written
 		// for a destroyed resource must not look up to date for the one that reuses its slot. Any thread (HandlePool).
@@ -361,14 +363,16 @@ namespace SFE::Render
 		void transitionTextures(VkCommandBuffer cmd, const std::vector<VkTextureResource*>& textures, VkImageLayout newLayout);
 		void generateMipmaps(VkCommandBuffer cmd, VkTextureResource& texture);
 		void copyBufferToImage(VkCommandBuffer cmd, VkBuffer buffer, VkImage image, uint32_t width, uint32_t height, uint32_t layer = 0, uint32_t mip = 0);
-		// Level 0 of `src`'s slice (readbackTexture's `layer`) onto `dst`'s first.
-		void blitTextureToTexture(VkCommandBuffer cmd, VkTextureResource& src, VkTextureResource& dst, uint32_t srcSlice);
 		void blitToSwapchain(VkCommandBuffer cmd, VkTextureResource& src);
 		void ensureBackbufferHandle();
-		// Records `fn` into a one-off command buffer and waits for it on the graphics queue (a readback). The shared upload
-		// pool and fence are the device thread's; any other thread brings its own.
+		// What was made and not yet sent (sendInits), then `fn` recorded into a one-off command buffer and waited for on the
+		// graphics queue (a readback). The device's thread.
 		void executeImmediate(const std::function<void(VkCommandBuffer)>& fn);
-		void executeImmediate(const std::function<void(VkCommandBuffer)>& fn, VkCommandPool pool, VkFence fence);
+		// `record` into a command buffer of its own, submitted to the graphics queue and waited for; `afterSubmit` runs as
+		// soon as it is on the queue, before the wait. Any thread: each call takes a pool, buffer and fence no other holds
+		// from the immediates (made the first time more threads want one at once than there are), and puts them back.
+		void submitImmediate(const std::function<void(VkCommandBuffer)>& record, const std::function<void()>& afterSubmit = {});
+		void destroyImmediates();
 		void createDescriptorPool();
 		void destroyDescriptorPool();
 		// A dead handle becomes the empty layout: a hole, so set N of the desc stays set N of the shaders.
@@ -429,11 +433,22 @@ namespace SFE::Render
 		void recycleSceneList(CommandListHandle handle);
 		bool prepareInlinePresent();
 		void submitInlinePresent(const VkCommandBuffer* cmds, uint32_t count);
+		// The next swapchain image into `imageIndex`, and whatever drew into it last finished.
+		VkResult acquireSwapchainImage(uint32_t& imageIndex);
+		// What the window shows where nothing is drawn: the swapchain image cleared to it.
+		static constexpr VkClearColorValue kClearColor{ { 0.05f, 0.08f, 0.22f, 1.f } };
+		// The swapchain image cleared to kClearColor, by the swapchain's render pass.
+		void recordSwapchainClear(VkCommandBuffer cmd, uint32_t imageIndex);
+		// `cmds` submitted after the acquire's semaphore, ending the slot's fence, and `imageIndex` presented after them;
+		// the next frame's slot taken. What drawFrame and submitInlinePresent share.
+		void submitAndPresent(const VkCommandBuffer* cmds, uint32_t count, uint32_t imageIndex);
+		// Every present asked for done with what it waits on (its semaphore, its image): before they or the swapchain are
+		// let go of. By the present fences where the device has them, else by the present queue gone idle.
+		void waitPresents();
 		void cleanupSwapchain();
 		// The swapchain made again at the window's size; false, and nothing done, while the window has none (minimized):
 		// there is nothing to present into, and it is made again the first frame the window has a size.
 		bool recreateSwapchain();
-		void recordClearCommandBuffer(uint32_t imageIndex);
 		void drawFrame();
 		// A frame ended with nothing presented (the window minimized): its work done on the GPU, the next frame's slot
 		// taken, so what waitForInFlightFrame frees and resets each frame is freed and reset as ever.
@@ -493,7 +508,6 @@ namespace SFE::Render
 
 		VkRenderPass m_swapchainRenderPass = VK_NULL_HANDLE;
 		VkCommandPool m_commandPool = VK_NULL_HANDLE;
-		VkCommandPool m_uploadCommandPool = VK_NULL_HANDLE;
 		VkCommandPool m_sceneCommandPool = VK_NULL_HANDLE;
 		VkCommandBuffer m_sceneCmds[2]{};
 		bool m_swapchainTransferDst = false;
@@ -504,7 +518,14 @@ namespace SFE::Render
 		LayoutCompat m_layoutCompat;
 		VkPipelineCache m_pipelineCache = VK_NULL_HANDLE;
 		std::vector<VkCommandBuffer> m_commandBuffers;
-		VkFence m_uploadFence = VK_NULL_HANDLE;
+		// submitImmediate's: each its own pool, buffer and fence, the fence unsignalled while it is free.
+		struct Immediate {
+			VkCommandPool pool = VK_NULL_HANDLE;
+			VkCommandBuffer cmd = VK_NULL_HANDLE;
+			VkFence fence = VK_NULL_HANDLE;
+		};
+		std::mutex m_immediatesMutex;
+		std::vector<Immediate> m_immediates;
 
 		VkPipeline m_blitPipeline = VK_NULL_HANDLE;
 		VkPipelineLayout m_blitPipelineLayout = VK_NULL_HANDLE;
@@ -630,6 +651,16 @@ namespace SFE::Render
 		std::vector<VkSemaphore> m_renderFinishedSemaphores;
 		std::vector<VkFence> m_inFlightFences;
 		std::vector<VkFence> m_imagesInFlight;
+		// VK_KHR/EXT_swapchain_maintenance1's present fences, one a frame slot: signalled once the present asked in that
+		// slot is done with its semaphore and image (vkDeviceWaitIdle does not wait for a present). Pending: asked for and
+		// not yet waited on. Empty where the device has no present fences.
+		std::vector<VkFence> m_presentFences;
+		std::vector<bool> m_presentFencePending;
+		// The instance made with VK_KHR / VK_EXT_surface_maintenance1, what the swapchain's maintenance of the same name
+		// needs; the device then with present fences (m_presentFences made).
+		bool m_surfaceMaintenanceKhr = false;
+		bool m_surfaceMaintenanceExt = false;
+		bool m_hasPresentFences = false;
 
 		HandlePool<VkBufferResource> m_buffers;
 		HandlePool<VkTextureResource> m_textures;

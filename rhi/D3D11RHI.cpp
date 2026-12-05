@@ -488,6 +488,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 		return m->frame;
 	}
 
+	void D3D11RHI::beginFrame() {
+		m->mailbox.drain();
+	}
+
 	void D3D11RHI::setPresentBlitSource(const TextureHandle texture, SamplerHandle) {
 		m_presentSource = texture;
 	}
@@ -585,7 +589,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 		m->rec.mark(cmd, label, endsPass);
 	}
 
-	bool D3D11RHI::readbackTexture(const TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, const uint32_t layer) {
+	bool D3D11RHI::readTexture(const TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, const uint32_t layer) {
 		m->mailbox.drain();
 		auto* tex = D3DCommon::live(m->textures, handle.id);
 		if (!tex || !tex->resource) {
@@ -647,14 +651,14 @@ void main(uint3 id : SV_DispatchThreadID) {
 		if (FAILED(m->ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
 			return false;
 		}
-		// Row 0 holds the bottom of the picture, as on OpenGL and Vulkan: turned over so callers get rows in display order.
+		// Rows as the texture holds them, texels by the one rule (texelToRgba8).
 		const uint32_t texelBytes = D3DCommon::keptTexelBytes(tex->info);
 		rgba.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
 		for (int y = 0; y < height; ++y) {
-			const auto* row = static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(height - 1 - y) * mapped.RowPitch;
+			const auto* row = static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch;
 			uint8_t* out = rgba.data() + static_cast<size_t>(y) * static_cast<size_t>(width) * 4u;
 			for (int x = 0; x < width; ++x) {
-				D3DCommon::texelToRgba8(desc.format, tex->info, row + static_cast<size_t>(x) * texelBytes, out + static_cast<size_t>(x) * 4u);
+				texelToRgba8(desc.format, row + static_cast<size_t>(x) * texelBytes, out + static_cast<size_t>(x) * 4u);
 			}
 		}
 		m->ctx->Unmap(staging.Get(), 0);

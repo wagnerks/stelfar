@@ -642,10 +642,9 @@ namespace SFE::Render::Tests {
 		// One level table serving both encodings is what lets the byte formats and the half-float
 		// formats share a single expectation column. A byte level is its own readback value; a half
 		// level is chosen so that its value times 255 sits well clear of the halfway point, because
-		// readbackTexture turns a float texel into a byte through glReadPixels on one backend and
-		// through a vkCmdBlitImage format conversion on the other, and neither spells out its
-		// rounding rule. 0.625, 0.75, 0.875 and 1.0 give 159.375, 191.25, 223.125 and 255, which
-		// round and truncate to the same byte.
+		// a level that sits on it would pin the rounding of floatToUnorm8 (RhiReadback.h), not the
+		// format. 0.625, 0.75, 0.875 and 1.0 give 159.375, 191.25, 223.125 and 255, which round and
+		// truncate to the same byte.
 		constexpr uint8_t kLevelByte[4] = { 159, 191, 223, 255 };
 		constexpr uint16_t kLevelHalf[4] = { 0x3900, 0x3A00, 0x3B00, 0x3C00 };
 
@@ -723,9 +722,9 @@ namespace SFE::Render::Tests {
 			Rgba packed;
 		};
 
-		// readbackTexture does not hand depth back as depth: both backends quantise it to 16 bits and
-		// pack it into RGBA — R the high byte, G the low byte, B repeating the high byte as a
-		// greyscale preview, A opaque (OpenGLRHI.cpp:1026-1034, VulkanRHIPipelines.cpp:151-163). So
+		// readbackTexture does not hand depth back as depth: every backend quantises it to 16 bits and
+		// packs it into RGBA — R the high byte, G the low byte, B repeating the high byte as a
+		// greyscale preview, A opaque (depthToRgba8, RhiReadback.h). So
 		// 0.25 becomes 16384 = 0x4000 and 0.75 becomes 49151 = 0xBFFF. Both values are far enough
 		// from a quantisation boundary that the last bit of the depth buffer cannot move the answer.
 		constexpr DepthCase kDepthCases[] = {
@@ -738,11 +737,10 @@ namespace SFE::Render::Tests {
 	// createTexture with initial data and readbackTexture. Every other texture test in the suite is
 	// RGBA8, where a format is never translated and the channel count is never anything but four.
 	//
-	// readbackTexture always answers in RGBA8 — OpenGL reads GL_RGBA/GL_UNSIGNED_BYTE out of an FBO,
-	// Vulkan blits anything that is not already RGBA8 through a scratch RGBA8 image
-	// (VulkanRHIPipelines.cpp:78-96) — so what is pinned here is a round trip through that
-	// conversion, and the interesting half of it is the channels the format does not have. Both
-	// backends must invent them, and they must invent the same ones.
+	// readbackTexture always answers in RGBA8 — every backend copies the raw texels and turns them
+	// into RGBA8 by one rule (texelToRgba8, RhiReadback.h) — so what is pinned here is a round trip
+	// through that conversion, and the interesting half of it is the channels the format does not
+	// have: G = B = 0 and A = 255 on every backend.
 	//
 	// DEPTH_COMPONENT32 is not in the table because it cannot be created with initial data at all on
 	// Vulkan: createImage's upload path copies through copyBufferToImage, which hardcodes

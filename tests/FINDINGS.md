@@ -445,9 +445,7 @@ Latent (no current engine caller):
   `OpenGLRHI.cpp:2345-2355`); a data-less Tex2D with mipLevels > 1 allocates level 0 only but sets
   MAX_LEVEL to the full chain (incomplete).
 - Vulkan: `cmdBlit` hardcodes mip 0 / layer 0 and blits only colour attachment 0
-  (`VulkanRHIPipelines.cpp:1596-1628`); stencil load/store is always DONT_CARE (`:905-906`); readback of a
-  non-RGBA8 array layer > 0 reads layer 0 then copies an invalid subresource (`:92`, `:127`); depth readback
-  casts D16/D24S8 bytes to float (`:131,153`); sRGB readback decodes to linear on Vulkan but not OpenGL.
+  (`VulkanRHIPipelines.cpp:1596-1628`); stencil load/store is always DONT_CARE (`:905-906`).
 - `RenderPassBeginInfo` width/height 0: whole framebuffer on OpenGL, 1x1 on Vulkan. Pass clears cover the
   whole attachment on OpenGL, only the render area on Vulkan.
 - Border colour (0,0,0,0) on OpenGL, (0,0,0,1) on Vulkan. Anisotropy clamped to the device limit on
@@ -507,6 +505,16 @@ Latent (no current engine caller):
   (`SetBreakOnSeverity` off; they drain their messages and a test fails on them), and the test runner logs a stop from
   a device the RHI did not make and goes on. With the breaks off the driver's stop did not come at all: the whole suite
   passes (378, 8 skipped) with all three layers on.
+- Readback had four rules, one per backend (`EveryKindOfFormatReadsBackByTheOneRule`, `RhiReadbackTests.cpp`): Vulkan
+  blitted into an RGBA8 scratch (sRGB made linear, integer formats refused, an array layer past 0 read wrong, D16 and
+  D24S8 bytes taken for floats), Direct3D kept an integer's low byte and a signed one's raw byte, OpenGL read through a
+  framebuffer that takes no signed or shared-exponent format and no cube face. Every backend now copies raw texels and
+  turns them into RGBA8 by `texelToRgba8`; the rows are turned over once, in the interface, for `ReadbackRows::Image`.
+- `bytesPerPixel` left formats to a default of 4 bytes (R8UI, R16, RGBA16UI among them), so uploads read past or
+  short of what was given and the memory tally was off; every format is named now, OpenGL's old ones given as RGBA8.
+- A volume asked for mips: OpenGL made the levels and left them empty, Vulkan kept the asked count on the desc its
+  barriers walked (`AVolumeAskedForMipsIsMadeWithOneAndSaysSo`); `madeMipLevels` is the one answer.
+- `mapBuffer` off the device's thread went through on Vulkan alone (`MapBufferOffTheDeviceThreadIsRefused`).
 
 Ruled out by tests (identical on both backends): generated mips (power-of-two), edge rasterisation and
 shared-edge ownership, bilinear sampling at sub-texel positions, depth array layer render + readback.

@@ -13,7 +13,8 @@ namespace SFE::Render::VulkanVkUtil {
 	VkPipelineCreateFlags pipelineStatisticsFlags();
 	void pipelineStatisticsWrite(VkDevice device, VkPipeline pipeline, const char* name);
 
-	// Each format by its own Vulkan one. The GL ones Vulkan has none of (R3_G3_B2, RGB4, RGB5, RGB10, RGB12, RGBA2, RGBA12) are
+	// Each format by its own Vulkan one. The old GL ones (R3_G3_B2, RGB4, RGB5, RGB10, RGB12, RGBA2, RGBA4, RGB5_A1, RGBA12),
+	// given as RGBA8 on every backend (bytesPerPixel) and Direct3D having none of them, are
 	// VK_FORMAT_UNDEFINED, which a texture or a pass made of it names aloud (vkFormatOf). Taken silently for another, the
 	// texture was of the wrong size and kind, and a pass with it lost the device with nothing said (the rate image, R8UI,
 	// made as RGBA8).
@@ -30,8 +31,6 @@ namespace SFE::Render::VulkanVkUtil {
 		case TextureFormat::RGB8: return VK_FORMAT_R8G8B8_UNORM;
 		case TextureFormat::RGB8_SNORM: return VK_FORMAT_R8G8B8_SNORM;
 		case TextureFormat::RGB16_SNORM: return VK_FORMAT_R16G16B16_SNORM;
-		case TextureFormat::RGBA4: return VK_FORMAT_R4G4B4A4_UNORM_PACK16;
-		case TextureFormat::RGB5_A1: return VK_FORMAT_R5G5B5A1_UNORM_PACK16;
 		case TextureFormat::RGBA8: return VK_FORMAT_R8G8B8A8_UNORM;
 		case TextureFormat::RGBA8_SNORM: return VK_FORMAT_R8G8B8A8_SNORM;
 		case TextureFormat::RGB10_A2: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;

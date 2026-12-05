@@ -24,9 +24,12 @@ namespace SFE::Render {
 		void cleanup() override;
 		void waitIdle() override;
 		GraphicsBackend backend() const override { return GraphicsBackend::D3D12; }
-		// Every entry point holds the backend's one lock (D3D12RHI::Impl::mutex).
+		// Any thread, no lock: handles looked up in HandlePools, what only the device's thread may do queued for it in a
+		// DeviceMailbox.
 		bool anyThread() const override { return true; }
 		const char* deviceName() const override { return m_deviceName.c_str(); }
+		// What other threads queued done; the frame's slot is waited for where present() moves to it.
+		void beginFrame() override;
 		uint32_t frameInFlight() const override;
 		uint32_t framesInFlight() const override { return 2; }
 
@@ -95,7 +98,6 @@ namespace SFE::Render {
 		void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) override;
 		TextureHandle presentSourceTexture() const override { return m_presentSource; }
 		double lastGpuMs() const override { return m_lastGpuMs; }
-		bool readbackTexture(TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer = 0) override;
 
 		void updateTexture(TextureHandle tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, TextureFormat fmt, const void* data, uint32_t mip = 0, uint32_t layer = 0) override;
 		void updateCubeFace(TextureHandle tex, uint32_t face, uint32_t mip, const void* data) override;
@@ -103,6 +105,7 @@ namespace SFE::Render {
 
 	protected:
 		void writeGpuMark(CommandListHandle cmd, const char* label, bool endsPass) override;
+		bool readTexture(TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer) override;
 
 	private:
 		struct Impl;

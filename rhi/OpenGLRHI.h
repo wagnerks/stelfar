@@ -164,6 +164,13 @@ namespace SFE::Render
 		void init() override;
 		void cleanup() override;
 		void waitIdle() override;
+		GraphicsBackend backend() const override { return GraphicsBackend::OpenGL; }
+		// The context's thread only: GL has no other.
+		bool anyThread() const override { return false; }
+		// Nothing to wait for: the driver holds back a frame's writes until the GPU is done with what they replace.
+		void beginFrame() override {}
+		uint32_t frameInFlight() const override { return 0; }
+		uint32_t framesInFlight() const override { return 1; }
 
 		void updateTexture(TextureHandle tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, TextureFormat fmt, const void* data, uint32_t mip, uint32_t layer) override;
 		void updateCubeFace(TextureHandle tex, uint32_t face, uint32_t mip, const void* data) override;
@@ -194,6 +201,8 @@ namespace SFE::Render
 		// A program linked from modules, its uniform blocks bound where the engine puts them; 0 when it does not link.
 		GLuint linkProgram(const std::vector<ShaderModuleHandle>& modules, bool compute);
 		void destroyGraphicsPipeline(PipelineHandle pipeline) override;
+	protected:
+		bool readTexture(TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer) override;
 	private:
 		// Ids carry the slot's generation, as every backend's do (HandlePool): a cache keyed by id -- a framebuffer over a
 		// texture, a descriptor written with it -- must not take the object that reuses a destroyed one's slot for it.
@@ -329,7 +338,6 @@ namespace SFE::Render
 		double lastGpuMs() const override { return mLastGpuMs; }
 		void writeGpuMark(CommandListHandle cmd, const char* label, bool endsPass) override;
 		const char* deviceName() const override { return m_deviceName.c_str(); }
-		bool readbackTexture(TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer = 0) override;
 		TextureHandle presentSourceTexture() const override { return m_presentBlitTexture; }
 		void cmdBeginRenderPass(CommandListHandle cmd, const RenderPassBeginInfo& beginInfo) override;
 		void cmdEndRenderPass(CommandListHandle cmd) override;

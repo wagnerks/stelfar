@@ -225,9 +225,9 @@ void main() {
 		list.pixelCostCmd = list.cmd;
 	}
 
-	bool VulkanRHI::readbackTexture(TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer) {
+	bool VulkanRHI::readTexture(TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer) {
 		// What was made and written so far, on any thread, in first: what was written is read. Each immediate submit below
-		// sends what was made before its own work (executeImmediate), the scratch made here among it.
+		// sends what was made before its own work (executeImmediate).
 		drainPosted();
 		// Texture writes still waiting in the frame's upload ring (queueTextureUpload) copied first: what was written is read.
 		if (!m_textureUploadOps.empty() || !m_lateTextureUploadOps.empty()) {
@@ -236,63 +236,34 @@ void main() {
 				recordTextureUploads(cmd, m_lateTextureUploadOps);
 			});
 		}
-		auto* source = getLive(m_textures, handle.id);
-		if (!source) {
+		auto* tex = getLive(m_textures, handle.id);
+		if (!tex || tex->desc.sampleCount > 1 || isBlockCompressed(tex->desc.format)) {
 			return false;
 		}
-		width = static_cast<int>(source->desc.width);
-		height = static_cast<int>(source->desc.height);
+		width = static_cast<int>(tex->desc.width);
+		height = static_cast<int>(tex->desc.height);
 		if (width <= 0 || height <= 0) {
 			return false;
 		}
 
 		// The slice `layer` picks: an array's layer, a cube's face, a volume's depth (its z: a 3D image has the one layer); a
 		// plain 2D texture has one slice, whatever `layer` says.
-		const auto dimension = source->desc.dimension;
+		const auto dimension = tex->desc.dimension;
 		const uint32_t slices = dimension == TextureDimension::Tex2D ? 1u
-			: dimension == TextureDimension::Cube ? 6u : (std::max)(1u, static_cast<uint32_t>(source->desc.depth));
+			: dimension == TextureDimension::Cube ? 6u : (std::max)(1u, static_cast<uint32_t>(tex->desc.depth));
 		const uint32_t slice = dimension == TextureDimension::Tex2D ? 0u : layer;
 		if (slice >= slices) {
 			return false;
 		}
+		const bool volume = dimension == TextureDimension::Tex3D;
 
-		const bool isDepth = (aspectMaskForFormat(toVkFormat(source->desc.format)) & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
-		const int floatChannels = floatFormatChannels(source->desc.format);
-
-		// Pass outputs come in many formats (RGBA16F and friends). Blit through a scratch RGBA8
-		// image so one copy path serves all of them and the bytes match what OpenGL hands back.
-		// Depth is copied straight out instead: it cannot be blitted into a colour image. So are float formats,
-		// converted on the CPU by the rule OpenGL uses too (RhiReadback.h): the blit rounded some values to a
-		// different byte than glReadPixels did.
-		TextureHandle scratchHandle{};
-		VkTextureResource* tex = source;
-		if (!isDepth && floatChannels == 0 && source->desc.format != TextureFormat::RGBA8) {
-			TextureDesc scratchDesc;
-			scratchDesc.width = source->desc.width;
-			scratchDesc.height = source->desc.height;
-			scratchDesc.format = TextureFormat::RGBA8;
-			scratchDesc.usage = TextureUsage::Sampled | TextureUsage::TransferSrc | TextureUsage::TransferDst;
-			scratchHandle = createTexture(scratchDesc, nullptr);
-			// createTexture can grow m_textures, which invalidates every pointer into it.
-			source = getLive(m_textures, handle.id);
-			auto* scratch = getLive(m_textures, scratchHandle.id);
-			if (!source || !scratch) {
-				return false;
-			}
-			executeImmediate([&](VkCommandBuffer cmd) {
-				blitTextureToTexture(cmd, *source, *scratch, slice);
-			});
-			tex = getLive(m_textures, scratchHandle.id);
-			if (!tex) {
-				return false;
-			}
-		}
-		// The scratch holds the slice as a plain 2D image.
-		const bool volume = tex == source && dimension == TextureDimension::Tex3D;
-		const uint32_t copyLayer = tex == source && !volume ? slice : 0u;
-		const int32_t copyZ = volume ? static_cast<int32_t>(slice) : 0;
-
-		const VkDeviceSize texelBytes = floatChannels > 0 ? bytesPerPixel(source->desc.format) : 4u;
+		// The texels raw, every format copied out as the image keeps it -- bytesPerPixel's layout; the depth plane alone of
+		// a depth one, 16 bits for D16 and 32 for the rest -- and turned into RGBA8 on the CPU by the rule every backend
+		// reads by (texelToRgba8). A blit into an RGBA8 image did it before: it made sRGB linear, refused integer formats
+		// and rounded some values to other bytes than the other backends.
+		const auto format = tex->desc.format;
+		const bool isDepth = (aspectMaskForFormat(toVkFormat(format)) & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
+		const VkDeviceSize texelBytes = isDepth ? (format == TextureFormat::DEPTH_COMPONENT16 ? 2u : 4u) : bytesPerPixel(format);
 		const VkDeviceSize byteSize = static_cast<VkDeviceSize>(width) * static_cast<VkDeviceSize>(height) * texelBytes;
 		VkBuffer staging = VK_NULL_HANDLE;
 		VmaAllocation stagingAlloc = VK_NULL_HANDLE;
@@ -307,9 +278,6 @@ void main() {
 			allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
 			allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
 			if (vmaCreateBuffer(m_allocator, &bufferInfo, &allocInfo, &staging, &stagingAlloc, &mappedInfo) != VK_SUCCESS) {
-				if (scratchHandle) {
-					destroyTexture(scratchHandle);
-				}
 				return false;
 			}
 		}
@@ -320,9 +288,9 @@ void main() {
 			VkBufferImageCopy region{};
 			region.imageSubresource.aspectMask = isDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
 			region.imageSubresource.mipLevel = 0;
-			region.imageSubresource.baseArrayLayer = copyLayer;
+			region.imageSubresource.baseArrayLayer = volume ? 0u : slice;
 			region.imageSubresource.layerCount = 1;
-			region.imageOffset = { 0, 0, copyZ };
+			region.imageOffset = { 0, 0, volume ? static_cast<int32_t>(slice) : 0 };
 			region.imageExtent = { static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1 };
 			vkCmdCopyImageToBuffer(cmd, tex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging, 1, &region);
 			ensureTextureLayout(cmd, *tex, restore != VK_IMAGE_LAYOUT_UNDEFINED ? restore : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -330,113 +298,22 @@ void main() {
 
 		if (!mappedInfo.pMappedData) {
 			destroyStagingBuffer(staging, stagingAlloc);
-			if (scratchHandle) {
-				destroyTexture(scratchHandle);
-			}
 			return false;
 		}
 		vmaInvalidateAllocation(m_allocator, stagingAlloc, 0, VK_WHOLE_SIZE);
-
-		// The engine feeds Vulkan an OpenGL-convention projection (+Y up) and never flips the
-		// viewport, so image row 0 holds the BOTTOM of the picture here, exactly as glReadPixels
-		// does. Flip so callers always get rows in display order.
-		const size_t rowBytes = static_cast<size_t>(width) * 4u;
-		rgba.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
-		if (isDepth) {
-			// D32 float. Packed the same way as the OpenGL path: 16 bits across R and G
-			// (R = high byte), B kept as a greyscale preview. 8 bits cannot resolve a far
-			// cascade, where the whole scene sits in the last fraction of the range.
-			const auto* depth = static_cast<const float*>(mappedInfo.pMappedData);
-			for (int y = 0; y < height; ++y) {
-				const size_t srcRow = static_cast<size_t>(height - 1 - y) * static_cast<size_t>(width);
-				for (int x = 0; x < width; ++x) {
-					const float d = std::clamp(depth[srcRow + static_cast<size_t>(x)], 0.f, 1.f);
-					const auto q = static_cast<uint32_t>(d * 65535.f + 0.5f);
-					uint8_t* out = rgba.data() + rowBytes * static_cast<size_t>(y) + static_cast<size_t>(x) * 4u;
-					out[0] = static_cast<uint8_t>(q >> 8);
-					out[1] = static_cast<uint8_t>(q & 0xFF);
-					out[2] = static_cast<uint8_t>(q >> 8);
-					out[3] = 255;
-				}
-			}
-		}
-		else if (floatChannels > 0) {
-			const auto* src = static_cast<const uint8_t*>(mappedInfo.pMappedData);
-			const size_t channelBytes = static_cast<size_t>(texelBytes) / static_cast<size_t>(floatChannels);
-			for (int y = 0; y < height; ++y) {
-				const size_t srcRow = static_cast<size_t>(height - 1 - y) * static_cast<size_t>(width);
-				for (int x = 0; x < width; ++x) {
-					const uint8_t* texel = src + (srcRow + static_cast<size_t>(x)) * static_cast<size_t>(texelBytes);
-					uint8_t* out = rgba.data() + rowBytes * static_cast<size_t>(y) + static_cast<size_t>(x) * 4u;
-					for (int c = 0; c < 4; ++c) {
-						float value = c == 3 ? 1.f : 0.f;
-						if (c < floatChannels) {
-							const uint8_t* bytes = texel + static_cast<size_t>(c) * channelBytes;
-							if (channelBytes == 2) {
-								uint16_t half = 0;
-								std::memcpy(&half, bytes, 2);
-								value = halfToFloat(half);
-							}
-							else {
-								std::memcpy(&value, bytes, 4);
-							}
-						}
-						out[c] = floatToUnorm8(value);
-					}
-				}
-			}
-		}
-		else {
-			const auto* src = static_cast<const uint8_t*>(mappedInfo.pMappedData);
-			for (int y = 0; y < height; ++y) {
-				std::memcpy(rgba.data() + rowBytes * static_cast<size_t>(y),
-					src + rowBytes * static_cast<size_t>(height - 1 - y),
-					rowBytes);
-			}
+		const auto* src = static_cast<const uint8_t*>(mappedInfo.pMappedData);
+		const size_t texels = static_cast<size_t>(width) * static_cast<size_t>(height);
+		rgba.resize(texels * 4u);
+		for (size_t i = 0; i < texels; ++i) {
+			texelToRgba8(format, src + i * static_cast<size_t>(texelBytes), rgba.data() + i * 4u);
 		}
 		destroyStagingBuffer(staging, stagingAlloc);
-		if (scratchHandle) {
-			destroyTexture(scratchHandle);
-		}
 		return true;
 	}
 
 	void VulkanRHI::beginFrame() {
 		waitForInFlightFrame();
 		drainPosted();
-	}
-
-	void VulkanRHI::blitTextureToTexture(VkCommandBuffer cmd, VkTextureResource& src, VkTextureResource& dst, const uint32_t srcSlice) {
-		ensureTextureLayout(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-		ensureTextureLayout(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-		// A volume's slice is a depth of its one layer, any other's a layer.
-		const bool volume = src.desc.dimension == TextureDimension::Tex3D;
-		const auto z = static_cast<int32_t>(volume ? srcSlice : 0u);
-		VkImageBlit blit{};
-		blit.srcSubresource.aspectMask = aspectMaskForFormat(src.format);
-		blit.srcSubresource.mipLevel = 0;
-		blit.srcSubresource.baseArrayLayer = volume ? 0u : srcSlice;
-		blit.srcSubresource.layerCount = 1;
-		blit.srcOffsets[0] = { 0, 0, z };
-		blit.srcOffsets[1] = {
-			static_cast<int32_t>((std::max)(1u, src.desc.width)),
-			static_cast<int32_t>((std::max)(1u, src.desc.height)),
-			z + 1
-		};
-		blit.dstSubresource.aspectMask = aspectMaskForFormat(dst.format);
-		blit.dstSubresource.mipLevel = 0;
-		blit.dstSubresource.baseArrayLayer = 0;
-		blit.dstSubresource.layerCount = 1;
-		blit.dstOffsets[0] = { 0, 0, 0 };
-		blit.dstOffsets[1] = {
-			static_cast<int32_t>((std::max)(1u, dst.desc.width)),
-			static_cast<int32_t>((std::max)(1u, dst.desc.height)),
-			1
-		};
-		vkCmdBlitImage(cmd, src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-			dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
-		ensureTextureLayout(cmd, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-		ensureTextureLayout(cmd, dst, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 	}
 
 	void VulkanRHI::blitToSwapchain(VkCommandBuffer cmd, VkTextureResource& src) {
@@ -496,12 +373,6 @@ void main() {
 		poolInfo.queueFamilyIndex = m_graphicsQueueFamily;
 		if (vkCreateCommandPool(m_device, &poolInfo, nullptr, &m_sceneCommandPool) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: failed to create scene command pool");
-		}
-
-		VkFenceCreateInfo fenceInfo{};
-		fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-		if (vkCreateFence(m_device, &fenceInfo, nullptr, &m_uploadFence) != VK_SUCCESS) {
-			RhiLog::fatal("VulkanRHI: failed to create upload fence");
 		}
 
 		VkCommandBufferAllocateInfo allocInfo{};
@@ -670,18 +541,7 @@ void main() {
 	void VulkanRHI::recordPresentBlit(const VkCommandBuffer cmd, const uint32_t imageIndex) {
 		auto* tex = getLive(m_textures, m_presentBlitTexture.id);
 		if (!tex || !tex->view) {
-			VkRenderPassBeginInfo renderPassInfo{};
-			renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-			renderPassInfo.renderPass = m_swapchainRenderPass;
-			renderPassInfo.framebuffer = m_swapchainFramebuffers[imageIndex];
-			renderPassInfo.renderArea.offset = { 0, 0 };
-			renderPassInfo.renderArea.extent = m_swapchainExtent;
-			VkClearValue clearValue{};
-			clearValue.color = { { 0.05f, 0.08f, 0.22f, 1.f } };
-			renderPassInfo.clearValueCount = 1;
-			renderPassInfo.pClearValues = &clearValue;
-			vkCmdBeginRenderPass(cmd, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
-			vkCmdEndRenderPass(cmd);
+			recordSwapchainClear(cmd, imageIndex);
 			return;
 		}
 
@@ -720,18 +580,7 @@ void main() {
 
 		const VkDescriptorSet blitSet = m_blitDescriptorSets[m_currentFrame];
 		if (m_blitPipeline == VK_NULL_HANDLE || blitSet == VK_NULL_HANDLE) {
-			VkRenderPassBeginInfo renderPassInfo{};
-			renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-			renderPassInfo.renderPass = m_swapchainRenderPass;
-			renderPassInfo.framebuffer = m_swapchainFramebuffers[imageIndex];
-			renderPassInfo.renderArea.offset = { 0, 0 };
-			renderPassInfo.renderArea.extent = m_swapchainExtent;
-			VkClearValue clearValue{};
-			clearValue.color = { { 0.05f, 0.08f, 0.22f, 1.f } };
-			renderPassInfo.clearValueCount = 1;
-			renderPassInfo.pClearValues = &clearValue;
-			vkCmdBeginRenderPass(cmd, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
-			vkCmdEndRenderPass(cmd);
+			recordSwapchainClear(cmd, imageIndex);
 			return;
 		}
 
@@ -759,7 +608,7 @@ void main() {
 		renderPassInfo.renderArea.offset = { 0, 0 };
 		renderPassInfo.renderArea.extent = m_swapchainExtent;
 		VkClearValue clearValue{};
-		clearValue.color = { { 0.05f, 0.08f, 0.22f, 1.f } };
+		clearValue.color = kClearColor;
 		renderPassInfo.clearValueCount = 1;
 		renderPassInfo.pClearValues = &clearValue;
 

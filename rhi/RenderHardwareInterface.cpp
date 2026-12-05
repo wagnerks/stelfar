@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <mutex>
+
+#include "rhi/RhiLog.h"
 #include <unordered_set>
 
 namespace SFE::Render {
@@ -54,6 +56,37 @@ namespace SFE::Render {
 		for (uint32_t i = 1; i < count; ++i) {
 			mGpuSpans.push_back({ labels[i].label, labels[i].endsPass, atMs[i] - atMs[i - 1] });
 		}
+	}
+
+	uint32_t madeMipLevels(const TextureDesc& desc) {
+		const uint32_t asked = (std::max)(1u, desc.mipLevels);
+		if (desc.sampleCount > 1) {
+			return 1;
+		}
+		if (desc.dimension == TextureDimension::Tex3D) {
+			if (asked > 1) {
+				RhiLog::warning("RHI: a Tex3D texture is made with one mip level, not the %u asked for", asked);
+			}
+			return 1;
+		}
+		return asked;
+	}
+
+	bool RenderHardwareInterface::readbackTexture(const TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height,
+		const uint32_t layer, const ReadbackRows rows)
+	{
+		if (!readTexture(tex, rgba, width, height, layer)) {
+			return false;
+		}
+		if (rows == ReadbackRows::Image && width > 0 && height > 1) {
+			const size_t rowBytes = static_cast<size_t>(width) * 4u;
+			for (int top = 0, bottom = height - 1; top < bottom; ++top, --bottom) {
+				std::swap_ranges(rgba.begin() + static_cast<ptrdiff_t>(rowBytes * static_cast<size_t>(top)),
+					rgba.begin() + static_cast<ptrdiff_t>(rowBytes * static_cast<size_t>(top + 1)),
+					rgba.begin() + static_cast<ptrdiff_t>(rowBytes * static_cast<size_t>(bottom)));
+			}
+		}
+		return true;
 	}
 
 	TextureHandle RenderHardwareInterface::createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) {

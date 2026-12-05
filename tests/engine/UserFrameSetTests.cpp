@@ -51,8 +51,16 @@ namespace SFE::EngineTests {
 			void init() override {}
 			void cleanup() override {}
 			GraphicsBackend backend() const override { return GraphicsBackend::None; }
+			bool anyThread() const override { return true; }
+			void waitIdle() override {}
+			void beginFrame() override {}
 			uint32_t frameInFlight() const override { return frame; }
 			uint32_t framesInFlight() const override { return 2; }
+			void setPresentBlitSource(TextureHandle, SamplerHandle) override {}
+			TextureHandle presentSourceTexture() const override { return {}; }
+			size_t reloadShaders() override { return 0; }
+			const char* deviceName() const override { return "recording"; }
+			bool readTexture(TextureHandle, std::vector<uint8_t>&, int&, int&, uint32_t) override { return false; }
 
 			PipelineHandle createGraphicsPipeline(const GraphicsPipelineDesc&) override { return { make() }; }
 			PipelineHandle createComputePipeline(const ComputePipelineDesc&) override { return { make() }; }

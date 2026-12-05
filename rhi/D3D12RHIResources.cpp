@@ -517,7 +517,9 @@ namespace SFE::Render {
 		const uint32_t width = (std::max)(1u, desc.width);
 		const uint32_t height = (std::max)(1u, desc.height);
 		const bool volume = desc.dimension == TextureDimension::Tex3D;
-		out.levels = desc.sampleCount > 1 || volume ? 1u : (std::max)(1u, desc.mipLevels);
+		// The levels as made (createTexture's madeMipLevels), kept on the desc: what its memory is counted and let go of by.
+		out.levels = (std::max)(1u, desc.mipLevels);
+		out.desc.mipLevels = out.levels;
 		out.layers = desc.dimension == TextureDimension::Cube ? 6u
 			: desc.dimension == TextureDimension::Array ? (std::max)(1u, desc.depth) : 1u;
 		out.planes = out.info.stencil ? 2u : 1u;
@@ -816,14 +818,16 @@ namespace SFE::Render {
 	// Made by the device on the calling thread, its texels laid out there in an upload buffer of their own. What needs
 	// the command list -- a target cleared, the texels copied in, the levels past the first drawn from them -- done by the
 	// device's thread before a list can name it.
-	TextureHandle D3D12RHI::createTexture(const TextureDesc& desc, const void* data) {
+	TextureHandle D3D12RHI::createTexture(const TextureDesc& asked, const void* data) {
 		if (!m->device) {
 			return {};
 		}
+		TextureDesc desc = asked;
+		desc.mipLevels = madeMipLevels(asked);
 		const bool volume = desc.dimension == TextureDimension::Tex3D;
 		// As on Vulkan: a 2D texture's or a volume's texels; an array's or a cube's are written by updateTexture.
 		const bool given = data && (desc.dimension == TextureDimension::Tex2D || volume) && desc.sampleCount <= 1;
-		const uint32_t levels = desc.sampleCount > 1 || volume ? 1u : (std::max)(1u, desc.mipLevels);
+		const uint32_t levels = desc.mipLevels;
 		const auto info = D3DCommon::formatInfo(desc.format);
 		bool mips = given && levels > 1 && !volume && !isBlockCompressed(desc.format) && !info.integer && !info.depth;
 		if (mips) {
@@ -838,7 +842,7 @@ namespace SFE::Render {
 		if (!m->makeTexture(desc, mips, texture) || (given && !m->layOut(texture, { data }, laidOut)) || !m->makeTextureViews(texture)) {
 			return {};
 		}
-		trackTextureMemory(desc, true);
+		trackTextureMemory(texture.desc, true);
 		TextureHandle handle;
 		handle.id = m->textures.store(std::move(texture));
 		if (handle && (drawn || given)) {
@@ -876,7 +880,7 @@ namespace SFE::Render {
 		if (!m->makeTextureViews(texture)) {
 			return {};
 		}
-		trackTextureMemory(desc, true);
+		trackTextureMemory(texture.desc, true);
 		TextureHandle handle;
 		handle.id = m->textures.store(std::move(texture));
 		if (handle) {
