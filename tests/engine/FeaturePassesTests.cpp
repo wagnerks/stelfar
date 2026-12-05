@@ -130,8 +130,8 @@ namespace SFE::EngineTests {
 	}
 
 	// With nothing in the world to draw and the settings as they are, no pass of the scene's features exists, nor
-	// ContactGI and DoF, which are off; the particles' passes exist as far as anything was let go; the core always. The
-	// list is all there, and the frames go on.
+	// ContactGI and DoF, which are off; the core and the particles' own two always. The list is all there, and the frames
+	// go on.
 	TEST(FeaturePasses, NoDataNoPass) {
 		auto& renderSystem = renderer();
 		const int frames = renderSystem.renderedFrames();
@@ -152,9 +152,7 @@ namespace SFE::EngineTests {
 		}
 		EXPECT_FALSE(graphics.contactGi);
 		EXPECT_FALSE(graphics.dof);
-		EXPECT_EQ(renderSystem.passOn("Particles"), Render::Particles::emitted() > 0);
-		EXPECT_EQ(renderSystem.passOn("ParticleLiquid"), Render::Particles::emitted(Render::Particles::Look::Drop) > 0);
-		for (const char* name : { "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "GroundShade", "SceneDepth", "SunShadow",
+		for (const char* name : { "Particles", "ParticleLiquid", "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "GroundShade", "SceneDepth", "SunShadow",
 			"Lighting", "Final", "GUI", "Debug", "ImGui" }) {
 			EXPECT_TRUE(renderSystem.passOn(name)) << name << " does not exist";
 		}
@@ -309,13 +307,13 @@ namespace SFE::EngineTests {
 			renderSystem.removeRenderPass(added.back());
 			added.pop_back();
 		}
-		EXPECT_EQ(features, 19u) << "the engine's features are not the nineteen of the list";
+		EXPECT_EQ(features, 17u) << "the engine's features are not the seventeen of the list";
 	}
 
-	// Particles let go make the particles' pass on the frame that takes them, and the motes' with a sky; a drop makes the
-	// liquid's, and the clear liquid's with a sky. Neither goes when what was let go has gone: what comes and goes with
-	// play does not make and destroy a pass with every burst.
-	TEST(FeaturePasses, ParticlesMakeTheirPassesForGood) {
+	// The particles' pass and the liquid's are there before anything is let go, made with the renderer: the frame that
+	// first takes a burst or a drop makes nothing. The motes' and the clear liquid's come with a sky. None goes when what
+	// was let go has gone: what comes and goes with play does not make and destroy a pass with every burst.
+	TEST(FeaturePasses, ParticlesFindTheirPassesMade) {
 		auto& renderSystem = renderer();
 		ecss::EntityId heaven = ecss::INVALID_ID;
 		const Finally takeOut([&] {
@@ -326,18 +324,23 @@ namespace SFE::EngineTests {
 		});
 		using Render::Particles::Burst;
 		using Render::Particles::Look;
-		Render::Particles::emit(Burst{ .look = Look::Chip, .count = 8, .life = 0.2f });
-		step(1);
-		EXPECT_TRUE(renderSystem.passOn("Particles")) << "a chip let go made no particles' pass";
+		EXPECT_TRUE(renderSystem.passOn("Particles")) << "the particles' pass waits for a particle to be made";
+		EXPECT_TRUE(renderSystem.passOn("ParticleLiquid")) << "the liquid's pass waits for a drop to be made";
 		EXPECT_FALSE(renderSystem.passOn("ParticleSprites")) << "the motes' pass was made with no sky";
 		heaven = sky();
 		step(1);
 		EXPECT_TRUE(renderSystem.passOn("ParticleSprites")) << "the motes' pass was not made with a sky";
-
-		Render::Particles::emit(Burst{ .look = Look::Drop, .count = 8, .life = 0.2f });
-		step(1);
-		EXPECT_TRUE(renderSystem.passOn("ParticleLiquid")) << "a drop let go made no liquid's pass";
 		EXPECT_TRUE(renderSystem.passOn("ParticleClearLiquid")) << "the clear liquid's pass was not made with a sky";
+
+		// The first burst and the first drop make nothing: the passes there run, and the frames go on.
+		const int frames = renderSystem.renderedFrames();
+		Render::Particles::emit(Burst{ .look = Look::Chip, .count = 8, .life = 0.2f });
+		Render::Particles::emit(Burst{ .look = Look::Drop, .count = 8, .life = 0.2f });
+		step(2);
+		EXPECT_EQ(renderSystem.renderedFrames(), frames + 2);
+		for (const char* name : { "Particles", "ParticleSprites", "ParticleLiquid", "ParticleClearLiquid" }) {
+			EXPECT_TRUE(renderSystem.passOn(name)) << name;
+		}
 
 		step(90);
 		EXPECT_FALSE(Render::Particles::alive(Engine::instance()->animationClock())) << "what was let go lives on";

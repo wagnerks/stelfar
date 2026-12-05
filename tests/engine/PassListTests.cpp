@@ -247,11 +247,15 @@ namespace SFE::EngineTests {
 			}
 		}
 
+		// The particles' two are made with the renderer, run from the first particle and drop let go: made the frame play
+		// first wants them, they held it for all they make.
+		const Names madeAhead = { "Particles", "ParticleLiquid" };
 		const Names core = { "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "GroundShade", "SceneDepth", "SunShadow",
-			"Lighting", "Final", "GUI", "Debug", "TextOverlay", "ImGui" };
+			"Lighting", "Final", "GUI", "Debug", "TextOverlay", "ImGui", "Particles", "ParticleLiquid" };
 		for (const auto& entry : passes.entries()) {
+			const bool ahead = std::find(madeAhead.begin(), madeAhead.end(), entry.name) != madeAhead.end();
 			if (entry.name != "ImGui" && entry.name != "Debug") {
-				EXPECT_FALSE(entry.runs) << entry.name << " is run by a predicate of the frame";
+				EXPECT_EQ(static_cast<bool>(entry.runs), ahead) << entry.name << (ahead ? " runs every frame" : " is run by a predicate of the frame");
 			}
 			const bool isCore = std::find(core.begin(), core.end(), entry.name) != core.end();
 			EXPECT_EQ(static_cast<bool>(entry.on), !isCore) << entry.name << (isCore ? " is a feature" : " is core");

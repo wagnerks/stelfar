@@ -66,6 +66,17 @@ namespace SFE::Render {
 
 		// From the first particle let go, for good: what is let go comes and goes with play (a step in the water, a wheel
 		// in the mud), and a pass made and destroyed with each burst would be a hitch with each.
+		// Their passes are made with the renderer and run from then on (PassEntry::runs), not made the frame play first
+		// wants them: that frame waited on the device's thread for all they make, the liquid's screen targets, pipelines
+		// and sets 40-55 ms at 2560x1440, the first mud a wheel throws in a session held that long.
+		template <typename T>
+		PassEntry madeAhead(std::string name, PassEntry::Runs runs, std::vector<std::string> gives, std::vector<std::string> needs = {}) {
+			auto entry = PassEntry::of<T>(std::move(name), std::move(runs));
+			entry.gives = std::move(gives);
+			entry.needs = std::move(needs);
+			return entry;
+		}
+
 		bool particlesLetGo(const RenderData&) {
 			return Particles::emitted() > 0;
 		}
@@ -87,8 +98,8 @@ namespace SFE::Render {
 		// The ground Geometry drew in rounds, shaded where what is drawn into the G-buffer after Geometry (an
 		// application's passes put right after it: grass, litter) leaves it in sight; before the particles, which read it.
 		list.append(PassEntry::of<GroundShadePass>("GroundShade"));
-		list.append(PassEntry::feature<ParticlePass>("Particles", particlesLetGo, { FrameId::ParticleBuffer }));
-		list.append(PassEntry::feature<ParticleLiquidPass>("ParticleLiquid", dropsLetGo, liquid, { FrameId::ParticleBuffer }));
+		list.append(madeAhead<ParticlePass>("Particles", particlesLetGo, { FrameId::ParticleBuffer }));
+		list.append(madeAhead<ParticleLiquidPass>("ParticleLiquid", dropsLetGo, liquid, { FrameId::ParticleBuffer }));
 		list.append(PassEntry::of<SceneDepthPass>("SceneDepth"));
 		list.append(PassEntry::feature<SSAOPass>("SSAO", whileOn(&GraphicsSettings::ssao), { FrameId::SsaoColor, FrameId::SsaoBlur }));
 		list.append(PassEntry::of<SunShadowPass>("SunShadow"));
