@@ -9,11 +9,9 @@
 // of the application's may read those and everything sfe.glsl and sfe_water.glsl declare. Its own frame data is in the
 // user frame set, set 3, bindings 40-63 (UserFrameSet.h), which every pipeline compiling this hook lays out and binds.
 
-// The water at `xz` on the ground. `place` comes in as the engine has it (sfeWaterPlace: its own albedo, the
-// clarity of WaterComponent, the whole mirror and white surf), and what this leaves in it is what the engine draws
-// by: the albedo the water scatters back with (sfeWaterBody), the clarity its light is taken away by
-// (sfeWaterExtinction), the share of the reflection kept, and the colour of the surf; under the water only the albedo
-// and the clarity count. What it returns is the application's own, handed back unchanged to sfeUserWaterFilm as
+// The water at `xz` on the ground. `place` comes in as the engine has it (sfeWaterPlace: the look's shallow and deep
+// colours, the metres between them, the clarity of WaterComponent, the share of the mirror and the surf's colour), and
+// what this leaves in it is what the engine draws by; under the water the mirror and the surf do not count. What it returns is the application's own, handed back unchanged to sfeUserWaterFilm as
 // `user`.
 float sfeUserWater(vec2 xz, inout SfeWaterPlace place) {
     return 0.0;

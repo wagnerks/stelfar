@@ -6,7 +6,46 @@
 
 #include "core/FileSystem.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace SFE::BinaryCache {
+	std::string build() {
+		std::filesystem::path exe;
+#ifdef _WIN32
+		wchar_t name[MAX_PATH]{};
+		const DWORD length = GetModuleFileNameW(nullptr, name, MAX_PATH);
+		exe = std::filesystem::path(std::wstring(name, length));
+#else
+		std::error_code linkError;
+		exe = std::filesystem::read_symlink("/proc/self/exe", linkError);
+#endif
+		std::error_code ec;
+		const auto size = std::filesystem::file_size(exe, ec);
+		const auto written = std::filesystem::last_write_time(exe, ec).time_since_epoch().count();
+		return exe.string() + "|" + std::to_string(size) + "|" + std::to_string(written);
+	}
+
+	void keepOnly(const std::string_view name, const uint64_t key) {
+		const std::filesystem::path kept = path(name, key);
+		const std::string prefix = std::string(name) + "_";
+		std::error_code ec;
+		for (const auto& entry : std::filesystem::directory_iterator(kept.parent_path(), ec)) {
+			const auto file = entry.path().filename().string();
+			if (entry.path() != kept && file.size() == prefix.size() + 16 + 4 && file.starts_with(prefix) && file.ends_with(".bin")) {
+				std::error_code removeError;
+				std::filesystem::remove(entry.path(), removeError);
+			}
+		}
+	}
+
 	uint64_t hash(const std::string_view text, uint64_t seed) {
 		for (const char c : text) {
 			seed = (seed ^ static_cast<uint8_t>(c)) * 1099511628211ull;

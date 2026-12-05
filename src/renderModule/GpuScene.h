@@ -80,7 +80,7 @@ namespace SFE::Render {
 			// Two per slot: with occlusion each phase writes its own before either runs.
 			std::vector<BufferHandle> params;
 			std::vector<DescriptorSetHandle> sets;
-			std::vector<std::array<uint32_t, 11>> boundIds;
+			std::vector<std::array<uint32_t, 12>> boundIds;
 
 			// Occlusion (cullVisibleLastFrame / cullOccluded)
 			BufferHandle lastVisible; // per instance slot, kept across frames
@@ -136,6 +136,37 @@ namespace SFE::Render {
 		// its instances carry is no longer the one its range has (RenderSystem::boneRange; bones it had none of when it
 		// was added), not at every pose -- every animated entity tells of one every frame.
 		void markBones(ecss::EntityId entity);
+		// Copies of a model drawn without an entity each: many of a few models (a forest's trees, its bushes), each at an id
+		// of the registry's that holds no components, drawn by the same culls, groups and shaders as an entity of the model
+		// with those materials would be, for a small part of an entity's cost to put in and take away. A shape is the
+		// model's meshes and their materials, taken once; a copy is a shape, a transform, and how far from the player's
+		// camera it is drawn.
+		struct ShapePart {
+			RenderMeshData mesh;
+			ComponentsModule::MaterialComponent material;
+		};
+		// Main thread. A shape of `parts` (one whose material is hidden left out, as an entity's), `boundsMin` and
+		// `boundsMax` the box round all of them in the model's own space: its number, for place.
+		uint32_t addShape(std::vector<ShapePart> parts, const Math::Vec3& boundsMin, const Math::Vec3& boundsMax);
+		// Main thread. A copy of `shape` at `transform`, drawn while the player's camera is no farther than `reach` metres
+		// from its origin across the ground (x and z alone; 0 at any distance) -- the rule a pass drawing a stand-in past
+		// it takes too, so one of the two draws it in every frame. Its id, its own until unplace; drawn from the frame
+		// whose scene update takes it, its transform with it.
+		ecss::EntityId place(uint32_t shape, const Math::Mat4& transform, float reach);
+		// Main thread. The copy taken away with the next update; its id is given to a later copy after that.
+		void unplace(ecss::EntityId id);
+		// Main thread. The copy moved: its transform from the next frame, the last frame's as it was (the motion's).
+		void movePlaced(ecss::EntityId id, const Math::Mat4& transform);
+		// Main thread. The copy drawn as another shape, or out to another reach.
+		void reshapePlaced(ecss::EntityId id, uint32_t shape);
+		void setPlacedReach(ecss::EntityId id, float reach);
+		// RenderSystem: a copy's transform as the last update left it; nullptr for an id that is none.
+		const Math::Mat4* placedTransform(ecss::EntityId id) const;
+		// RenderSystem: every copy's id, sorted; and those the last update moved (added() has those it placed).
+		std::vector<ecss::EntityId> placedIds() const;
+		const std::vector<ecss::EntityId>& moved() const { return mMoved; }
+		size_t placedCount() const { return mPlaced.size(); }
+
 		// Transparent casters draw this mesh into the cascades instead of their own.
 		void setGlassShadowProxy(const RenderMeshData& mesh) { mGlassShadowProxy = mesh; markDirty(); }
 		// Main thread, under the world read lock, before the frame is recorded: what changed of the scene read into the
@@ -143,12 +174,6 @@ namespace SFE::Render {
 		void update(GpuMaterialTable& materials);
 		// The lists as update left them put on the device: the device's thread, the frame's update over.
 		void upload();
-		// Every batch of the G-buffer list in order of distance from `from`, nearest first. The cull keeps a batch's
-		// order, so a leaf in front is drawn before the leaves behind it and the depth test turns those away before they
-		// are shaded: in a wood a tenth of the geometry pass. By distance, not depth, so turning on the spot
-		// leaves it right; update does it again once the camera has moved a few metres.
-		void sortNearestFirst(const Math::Vec3& from);
-
 		// Record the culling dispatch into `view`. Outside a render pass. False when there is nothing to draw.
 		bool cullFrustum(CommandListHandle cmd, List list, View& view, const FrustumModule::Frustum& frustum);
 		// A screen the visible instances are measured on: their bounds' corners by viewProj, the pixels they cover on a
@@ -319,6 +344,47 @@ namespace SFE::Render {
 			std::vector<BatchRecord> uploadedBatches;
 		};
 
+		// A shape as place took it, and what its parts resolve to in the lists as they are now (forgotten by a rebuild, which
+		// makes the groups and the materials anew): each part's material, which the shape holds a hold of, and its groups.
+		struct Shape {
+			std::vector<ShapePart> parts;
+			Math::Vec3 boundsMin;
+			Math::Vec3 boundsMax;
+			struct Resolved {
+				uint32_t material = 0;
+				uint32_t shadow = UINT32_MAX; // its group in the shadow list, UINT32_MAX for none
+				uint32_t glass = UINT32_MAX;  // its group in the glass list, for a transparent one
+				uint32_t gbuffer[2]{ UINT32_MAX, UINT32_MAX }; // in the G-buffer's, without the near fade and with it
+			};
+			std::vector<Resolved> resolved; // empty until resolved
+		};
+		struct Placed {
+			uint32_t shape = 0;
+			float reach = 0.f;
+			Math::Mat4 transform{ 1.f };
+			Math::Vec3 centre;  // the world box round it, for the near fade
+			Math::Vec3 half;
+		};
+		struct PlacedChange {
+			enum class Kind : uint8_t { Place, Unplace, Move, Reshape, Reach } kind = Kind::Place;
+			ecss::EntityId id = 0;
+			uint32_t shape = 0;
+			float reach = 0.f;
+			Math::Mat4 transform{ 1.f };
+		};
+		// The groups a mesh of `material` is drawn in, as addEntity and resolveShape both put it: into the cascades (none:
+		// UINT32_MAX), as glass, into the G-buffer. `caster` the mesh it casts with (the glass proxy for glass that has one).
+		const RenderMeshData& casterOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) const;
+		uint32_t shadowGroupOf(const RenderMeshData& caster, const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material);
+		uint32_t glassGroupOf(const ComponentsModule::MaterialComponent& material);
+		uint32_t gbufferGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material, bool worded, bool nearFade);
+		void resolveShape(Shape& shape, GpuMaterialTable& materials);
+		void addPlaced(ecss::EntityId id, const Placed& placed, GpuMaterialTable& materials);
+		void applyPlacedChanges(GpuMaterialTable& materials);
+		void boundPlaced(Placed& placed) const;
+		void setReachOf(ecss::EntityId id, float reach);
+		void uploadReach();
+
 		void rebuildAll(GpuMaterialTable& materials);
 		void addEntity(ecss::EntityId entity, GpuMaterialTable& materials);
 		void removeEntity(ecss::EntityId entity);
@@ -351,9 +417,6 @@ namespace SFE::Render {
 		std::atomic<bool> mDirty{ true };
 		std::array<ListData, static_cast<size_t>(List::Count)> mLists;
 		std::unordered_map<ecss::EntityId, std::vector<InstanceRef>> mEntityRefs;
-		// Where the G-buffer list was last put nearest first from, and how many instances it had then.
-		Math::Vec3 mSortedFrom{ 1e30f, 1e30f, 1e30f };
-		size_t mSortedInstances = 0;
 		std::vector<ecss::EntityId> mAdded;
 		ecss::EntityId mMaxEntity = 0;
 		uint64_t mCompactions = 0;
@@ -367,6 +430,22 @@ namespace SFE::Render {
 		// The entities near the camera, sorted: drawn by the near fade's groups (DrawGroup::nearFade, nearFadeEntities).
 		std::vector<ecss::EntityId> mNearFade;
 		RenderMeshData mGlassShadowProxy;
+
+		// The copies placed without an entity (place).
+		std::vector<Shape> mShapes;
+		std::unordered_map<ecss::EntityId, Placed> mPlaced;
+		std::vector<PlacedChange> mPlacedChanges; // main thread, applied by update
+		std::vector<ecss::EntityId> mMoved;
+		// Ids unplaced by an update, taken again by later copies (place).
+		std::vector<ecss::EntityId> mFreed;
+		std::mutex mFreedMutex;
+		// The placed copies by the 16 m square of the ground their origin is on, for the near fade.
+		std::unordered_map<int64_t, std::vector<ecss::EntityId>> mPlacedCells;
+		// How far from the player's camera each id is drawn (place's reach; 0 any distance), by id, bound to the culls at 34.
+		std::vector<float> mReach;
+		DirtyRanges mReachDirty;
+		BufferHandle mReachBuffer;
+		size_t mReachCapacity = 0;
 
 		BufferHandle mMeshes;
 		size_t mMeshesUploaded = 0;

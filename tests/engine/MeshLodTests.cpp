@@ -133,13 +133,25 @@ namespace SFE::MeshLodTests {
 	// the distance and the bias, never finer than a shadow map's texels show.
 	constexpr float kErrors[GpuMesh::kMaxLodErrors] = { 0.01f, 0.02f, 0.04f, 0.08f, 0.16f, 0.32f };
 
+	constexpr float kNoneLost[GpuMesh::kMaxLodErrors] = {};
+
 	TEST(LodRule, TheCoarsestLevelWithinTheAllowedError) {
 		using Render::LodRule::sfeLodLevel;
-		EXPECT_EQ(sfeLodLevel(kErrors, 7u, 0.005f), 0u) << "under every level's error";
-		EXPECT_EQ(sfeLodLevel(kErrors, 7u, 0.02f), 2u) << "an error equal to the allowed one is within it";
-		EXPECT_EQ(sfeLodLevel(kErrors, 7u, 1.f), 6u);
-		EXPECT_EQ(sfeLodLevel(kErrors, 3u, 1.f), 2u) << "past the end of a shorter chain";
-		EXPECT_EQ(sfeLodLevel(kErrors, 1u, 1.f), 0u) << "a mesh with no coarser level";
+		EXPECT_EQ(sfeLodLevel(kErrors, kNoneLost, 7u, 0.005f, 0.f), 0u) << "under every level's error";
+		EXPECT_EQ(sfeLodLevel(kErrors, kNoneLost, 7u, 0.02f, 0.f), 2u) << "an error equal to the allowed one is within it";
+		EXPECT_EQ(sfeLodLevel(kErrors, kNoneLost, 7u, 1.f, 0.f), 6u);
+		EXPECT_EQ(sfeLodLevel(kErrors, kNoneLost, 3u, 1.f, 0.f), 2u) << "past the end of a shorter chain";
+		EXPECT_EQ(sfeLodLevel(kErrors, kNoneLost, 1u, 1.f, 0.f), 0u) << "a mesh with no coarser level";
+	}
+
+	// A level that has lost a piece is drawn only once that piece is within its own allowance, however little it strays:
+	// a twig gone is a stroke less, not an edge moved.
+	TEST(LodRule, ALevelThatLostAPieceWaitsForItsOwnAllowance) {
+		using Render::LodRule::sfeLodLevel;
+		constexpr float kLost[GpuMesh::kMaxLodErrors] = { 0.f, 0.f, 0.005f, 0.01f, 0.02f, 0.04f };
+		EXPECT_EQ(sfeLodLevel(kErrors, kLost, 7u, 1.f, 0.f), 2u) << "the levels that lost nothing";
+		EXPECT_EQ(sfeLodLevel(kErrors, kLost, 7u, 1.f, 0.01f), 4u);
+		EXPECT_EQ(sfeLodLevel(kErrors, kLost, 7u, 0.04f, 1.f), 3u) << "and still within the allowed error";
 	}
 
 	// The pixels a unit covers a unit away are a screen's 1080 lines', whatever the frame's: a level is picked by how big a
@@ -222,6 +234,8 @@ namespace SFE::MeshLodTests {
 				EXPECT_GE(b.mesh.lodErrors[k], b.mesh.lodErrors[k - 1]) << "level " << k;
 			}
 		}
+		// A card about as long as it is wide is no stroke: a level without it has lost none (Mesh::lodLost).
+		EXPECT_TRUE(b.mesh.lodLost.empty());
 	}
 
 	// A loose piece goes by the width of the stroke it leaves on the screen, its second side along its own axes, not by its
@@ -257,6 +271,10 @@ namespace SFE::MeshLodTests {
 			if (blocks == kEach * 12 && twigs < kEach * 16) {
 				twigsAlone = true;
 				EXPECT_LE(b.mesh.lodErrors[k], 3.f * kTwigRadius / extent) << "level " << k << " strays by more than a twig's thickness";
+				// And has lost strokes as thick as a twig (Mesh::lodLost), a twig being many times as long as it is thick.
+				ASSERT_EQ(b.mesh.lodLost.size(), b.mesh.lodIndices.size());
+				EXPECT_GE(b.mesh.lodLost[k], kTwigRadius / extent) << "level " << k;
+				EXPECT_LE(b.mesh.lodLost[k], 3.f * kTwigRadius / extent) << "level " << k;
 			}
 		}
 		EXPECT_TRUE(twigsAlone) << "no level dropped twigs before blocks";

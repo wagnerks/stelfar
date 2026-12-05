@@ -1,7 +1,11 @@
 #pragma once
 #include <functional>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "assetsModule/RenderMeshData.h"
+#include "componentsModule/MaterialComponent.h"
 #include "ecss/Types.h"
 
 namespace AssetsModule {
@@ -26,6 +30,10 @@ namespace SFE::PropertiesModule {
 		// frames. How many entities; -1 when the file does not read.
 		int reload(const std::string& path);
 		void onReloaded(std::function<void(const std::string& path)> listener);
+		// The meshes bind gives an entity of `model` (read from `path`), each with the material the model gives it and the
+		// decals the file beside it lays on it: what a copy of it placed without an entity is drawn as
+		// (Render::GpuScene::addShape). A mesh with nothing to draw is left out.
+		std::vector<std::pair<RenderMeshData, ComponentsModule::MaterialComponent>> meshesOf(AssetsModule::Model& model, const std::string& path);
 		// The clip a model plays when nothing says which: a dance, a walk, an idle, a run, else the first that moves.
 		const AssetsModule::Animation* playbackClip(const AssetsModule::Model* model);
 	}

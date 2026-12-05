@@ -30,6 +30,12 @@
 #include "componentsModule/Hierarchy.h"
 #include "core/ECSHandler.h"
 #include "core/LoadTrace.h"
+#include "core/BinaryCache.h"
+#include "core/Params.h"
+#include "logsModule/logger.h"
+#include <filesystem>
+#include <json/reader.h>
+#include <json/writer.h>
 #include "core/Engine.h"
 #include "rhi/GraphicsBackend.h"
 #include <functional>
@@ -37,6 +43,8 @@
 #include "mathModule/VectorOperations.h"
 #include "systemsModule/systems/CameraSystem.h"
 #include "systemsModule/TasksManager.h"
+#include "multithreading/Tasks.h"
+#include <memory>
 
 namespace SFE::PropertiesModule {
 	namespace {
@@ -101,6 +109,73 @@ namespace SFE::PropertiesModule {
 			if (sceneFilter() && scene.isObject()) {
 				sceneFilter()(scene);
 			}
+		}
+
+		std::function<void(const Json::Value&)>& sceneAheadWork() {
+			static std::function<void(const Json::Value&)> work;
+			return work;
+		}
+
+		std::function<std::string()>& sceneInputs() {
+			static std::function<std::string()> inputs;
+			return inputs;
+		}
+
+		bool parseJson(const std::string& text, Json::Value& out) {
+			Json::CharReaderBuilder builder;
+			builder["collectComments"] = false;
+			const std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
+			std::string errors;
+			if (!reader->parse(text.data(), text.data() + text.size(), &out, &errors)) {
+				LogsModule::Logger::LOG_ERROR("scene does not parse: %s", errors.c_str());
+				return false;
+			}
+			return true;
+		}
+
+		// The scene file at `path` as the filter makes it: from the cache where the filter has inputs and none of them,
+		// the file, the numbers or the build changed since it was kept (setSceneFilter).
+		Json::Value filteredScene(const std::string& path) {
+			if (!sceneFilter() || !sceneInputs()) {
+				auto read = FileSystem::readJson(path);
+				filterScene(read);
+				return read;
+			}
+			std::string text;
+			if (!FileSystem::readFile(path, text)) {
+				return {};
+			}
+			std::string keyed = text;
+			for (const auto& part : { sceneInputs()(), Params::snapshot(), BinaryCache::build() }) {
+				keyed += '\0';
+				keyed += part;
+			}
+			const auto key = BinaryCache::hash(keyed);
+			const auto name = "scene_" + std::filesystem::path(path).stem().string();
+			const auto file = BinaryCache::path(name, key);
+			{
+				LoadTrace::Step step("scene from the cache");
+				std::string kept;
+				BinaryCache::Reader reader(file);
+				reader.text(kept);
+				if (Json::Value scene; reader && parseJson(kept, scene) && scene.isObject()) {
+					return scene;
+				}
+			}
+			Json::Value scene;
+			if (!parseJson(text, scene)) {
+				return {};
+			}
+			filterScene(scene);
+			LoadTrace::Step step("scene into the cache");
+			Json::StreamWriterBuilder builder;
+			builder["indentation"] = "";
+			BinaryCache::Writer writer(file);
+			writer.text(Json::writeString(builder, scene));
+			if (writer.commit()) {
+				BinaryCache::keepOnly(name, key);
+			}
+			return scene;
 		}
 
 		// The scene loadScene read last: from where, made into what, and as it now runs -- the file as it was read, with
@@ -355,8 +430,46 @@ namespace SFE::PropertiesModule {
 		}
 	}
 
-	void setSceneFilter(std::function<void(Json::Value&)> filter) {
+	void setSceneFilter(std::function<void(Json::Value&)> filter, std::function<std::string()> inputs) {
 		sceneFilter() = std::move(filter);
+		sceneInputs() = std::move(inputs);
+	}
+
+	namespace {
+		// A scene being read ahead (readSceneAhead), for loadScene to take.
+		struct SceneAhead {
+			std::string path;
+			Json::Value read;
+			Tasks::Handle done;
+		};
+		std::unique_ptr<SceneAhead>& sceneAhead() {
+			static std::unique_ptr<SceneAhead> ahead;
+			return ahead;
+		}
+
+		// The scene file at `path` read, as the filter makes it.
+		Json::Value readScene(const std::string& path) {
+			LoadTrace::Step step("scene file");
+			return filteredScene(path);
+		}
+	}
+
+	void readSceneAhead(const std::string& path) {
+		auto ahead = std::make_unique<SceneAhead>();
+		ahead->path = path;
+		auto* reading = ahead.get();
+		ahead->done = Tasks::run([reading] {
+			reading->read = readScene(reading->path);
+			if (sceneAheadWork() && reading->read.isObject()) {
+				LoadTrace::Step step("scene made ahead");
+				sceneAheadWork()(reading->read);
+			}
+		}, Tasks::Priority::Normal, "Scene read ahead");
+		sceneAhead() = std::move(ahead);
+	}
+
+	void setSceneAhead(std::function<void(const Json::Value&)> work) {
+		sceneAheadWork() = std::move(work);
 	}
 
 	namespace {
@@ -376,10 +489,14 @@ namespace SFE::PropertiesModule {
 
 		auto scene = ECSHandler::registry().takeEntity();
 		Json::Value read;
-		{
-			LoadTrace::Step step("scene file");
-			read = FileSystem::readJson(path);
-			filterScene(read);
+		if (auto& ahead = sceneAhead(); ahead && ahead->path == path) {
+			LoadTrace::Step step("scene file waited for");
+			ahead->done.wait();
+			read = std::move(ahead->read);
+			ahead.reset();
+		}
+		else {
+			read = readScene(std::string(path));
 		}
 		{
 			LoadTrace::Step step("entities and components");
@@ -443,11 +560,10 @@ namespace SFE::PropertiesModule {
 		if (!FileSystem::isFileExists(scene.path)) {
 			return "no file at " + scene.path;
 		}
-		auto fresh = FileSystem::readJson(scene.path);
+		auto fresh = filteredScene(scene.path);
 		if (!fresh.isObject()) {
 			return scene.path + " does not read";
 		}
-		filterScene(fresh);
 		finishDeviceFrame();
 
 		Reload reload;

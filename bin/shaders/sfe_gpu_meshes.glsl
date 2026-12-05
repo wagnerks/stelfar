@@ -13,7 +13,10 @@ struct GpuMesh {
     uint lodIndex;
     uint lodCount;
     float lodErrors[6]; // levels 1 on, a share of the mesh's extent
+    float lodLost[6];   // and the widest piece each has none of left, the same share
     uint _pad0;
+    uint _pad1;
+    uint _pad2;
 };
 layout(SFE_SET(0, 26), std430) readonly buffer Meshes {
     GpuMesh meshes[];

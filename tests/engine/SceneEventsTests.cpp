@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +14,8 @@
 #include "componentsModule/LightSourceComponent.h"
 #include "componentsModule/SkyComponent.h"
 #include "componentsModule/TransformComponent.h"
+#include "core/BinaryCache.h"
+#include "propertiesModule/SceneFilter.h"
 #include "propertiesModule/ComponentSerializer.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
@@ -369,5 +372,60 @@ namespace SFE::EngineTests {
 			EXPECT_TRUE(found->second.first == expected[i]) << kNested[i].id << ": its own matrix not where the file puts it";
 			EXPECT_TRUE(found->second.second == expected[i]) << kNested[i].id << ": its render copy not where the file puts it";
 		}
+	}
+
+	// A filter given its inputs runs once for the same scene, inputs, numbers and build: the next load takes the filtered
+	// scene from the cache, as the filter left it; other inputs, and it runs again.
+	TEST(SceneEvents, AFilteredSceneIsKeptByItsInputs) {
+		constexpr const char* kName = "sfe_scene_filter_cache_test";
+		const auto removeKept = [kName] {
+			std::error_code ec;
+			const auto dir = std::filesystem::path(BinaryCache::path("x", 0)).parent_path();
+			for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+				if (entry.path().filename().string().starts_with(std::string("scene_") + kName)) {
+					std::filesystem::remove(entry.path(), ec);
+				}
+			}
+		};
+		removeKept();
+		int ran = 0;
+		std::string inputs = "first";
+		PropertiesModule::setSceneFilter([&ran](Json::Value& scene) {
+			++ran;
+			Json::Value added;
+			added["id"] = "added by the filter";
+			added["Properties"]["TransformComponent"]["Pos"] = vec3(1.f, 2.f, 3.f);
+			scene["Children"].append(added);
+		}, [&inputs] { return inputs; });
+		const Finally reset([&removeKept] {
+			PropertiesModule::setSceneFilter({});
+			removeKept();
+		});
+
+		int owner = 0;
+		std::vector<std::string> names;
+		PropertiesModule::onSceneLoaded(&owner, [&names](const SceneLoaded& scene) {
+			for (const auto id : scene.entities) {
+				if (const auto debug = ECSHandler::registry().pinComponent<const DebugDataComponent>(id)) {
+					names.push_back(debug->stringId);
+				}
+			}
+		});
+		const Finally forget([&owner] { PropertiesModule::forgetSceneListeners(&owner); });
+		const auto loadOnce = [&] {
+			names.clear();
+			const auto root = loadWritten(nestedNode(0), (std::string(kName) + ".json").c_str());
+			EXPECT_NE(root, ecss::INVALID_ID) << "the scene did not load";
+			takeOutScene(root, 1);
+			return std::find(names.begin(), names.end(), "added by the filter") != names.end();
+		};
+
+		EXPECT_TRUE(loadOnce()) << "the filter's node is not in the scene";
+		EXPECT_EQ(ran, 1);
+		EXPECT_TRUE(loadOnce()) << "the scene from the cache lost the filter's node";
+		EXPECT_EQ(ran, 1) << "the filter ran again for the same inputs";
+		inputs = "second";
+		EXPECT_TRUE(loadOnce());
+		EXPECT_EQ(ran, 2) << "the filter did not run for other inputs";
 	}
 }

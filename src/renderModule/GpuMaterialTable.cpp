@@ -123,6 +123,13 @@ namespace SFE::Render {
 		return index;
 	}
 
+	void GpuMaterialTable::hold(const uint32_t index) {
+		std::lock_guard lock(mMutex);
+		if (index < mStates.size() && mStates[index].refs > 0) {
+			++mStates[index].refs;
+		}
+	}
+
 	void GpuMaterialTable::release(const uint32_t index) {
 		std::lock_guard lock(mMutex);
 		if (index >= mStates.size() || mStates[index].refs == 0) {

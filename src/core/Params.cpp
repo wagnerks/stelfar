@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -411,6 +412,33 @@ namespace SFE::Params {
 			}
 		}
 		return names;
+	}
+
+	std::string snapshot() {
+		std::lock_guard lock(guard());
+		std::string text;
+		const auto exact = [](const double v) {
+			char out[32];
+			std::snprintf(out, sizeof(out), "%.17g", v);
+			return std::string(out);
+		};
+		// The file as last read; then only the numbers moved off where they stand (a session, a drag): one registered at
+		// its standing value is where the file and the code put it, whenever it was registered.
+		text = saved().toStyledString();
+		for (const auto& [group, inGroup] : entries()) {
+			for (const auto& [name, entry] : inGroup) {
+				if (!atStanding(entry, group, name)) {
+					text += group + "/" + name + "=" + exact(get(entry)) + "\n";
+				}
+			}
+		}
+		for (const auto& [group, inGroup] : waitingSets()) {
+			for (const auto& [name, set] : inGroup) {
+				text += group + "/" + name + " waits " + (set.run ? exact(*set.run) : "-") + " "
+					+ (set.bridge ? exact(*set.bridge) : "-") + "\n";
+			}
+		}
+		return text;
 	}
 
 	void setFile(std::string path) {

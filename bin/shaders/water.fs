@@ -36,6 +36,12 @@ const float kRippleTile = 4.0;
 #include "sfe_sun_shadow.glsl"
 
 const float PI = 3.14159265;
+// How steeply a hump of the drawn swell must face towards or away from the light to take a band's shape.
+const float kBandCut = 0.7;
+// How far either side of that cut a band's edge is soft.
+const float kBandSoft = 0.18;
+// How much brighter the surf's band and its white rim are than a ground of their colour in the same light.
+const float kFoamLift = 1.5;
 
 // The slope of the surface, in world x/z: a sum of wind waves from about 4 m long down to capillary ripples of a few
 // centimetres, each running at the speed deep water gives its length, spread in direction around the wind and
@@ -142,6 +148,12 @@ vec2 rippleAt(vec2 at, vec2 drift) {
 
 #include "sfe_reflection.glsl"
 
+// Metres of water at `uv` over what is drawn there, under a surface at `level`; deep where nothing is.
+float depthAt(vec2 uv, float level) {
+    vec3 at = sfeScenePosition(sceneDepth, uv, matrices.invProjection, matrices.invView);
+    return dot(at, at) < 1e-6 ? 50.0 : max(level - at.y, 0.0);
+}
+
 // What an application makes of its water (sfe_user_water.glsl; the engine's defaults leave it as it is).
 #include "sfe_user_water.glsl"
 
@@ -165,24 +177,33 @@ void main() {
     // Nothing drawn under the water here (the far side of the square): take it as deep.
     float depthBelow = dot(bottom, bottom) < 1e-6 ? 50.0 : max(level - bottom.y, 0.0);
 
-    // Which way the shore lies: the depth falls off towards it, so the way it falls fastest, taken from how it
-    // changes across the screen, points that way.
+    // Which way the shore lies and how steeply the bottom rises to it: from the depth a couple of pixels to either side of
+    // this one, wider than the 2x2 block derivatives see, so the surf's lines laid by it run smooth. Only where the screen
+    // still tells the world apart: at a grazing angle a pixel covers metres of water and the slope it reads is noise.
     vec2 toShore = vec2(0.0);
+    float bottomSlope = 0.0;
     {
-        vec2 alongX = dFdx(vWorld.xz);
-        vec2 alongY = dFdy(vWorld.xz);
+        vec2 alongX = dFdx(vWorld.xz) * 2.0;
+        vec2 alongY = dFdy(vWorld.xz) * 2.0;
         float det = alongX.x * alongY.y - alongX.y * alongY.x;
-        // Only where the screen still tells the world apart: at a grazing angle a pixel covers metres of water and
-        // the slope it reads is noise.
         if (abs(det) > 1e-5 && footprint < 1.5 && depthBelow < 12.0) {
-            float dx = dFdx(depthBelow);
-            float dy = dFdy(depthBelow);
+            vec2 px = water.look.yz * 2.0;
+            float dx = (depthAt(uv + vec2(px.x, 0.0), level) - depthAt(uv - vec2(px.x, 0.0), level)) * 0.5;
+            float dy = (depthAt(uv + vec2(0.0, px.y), level) - depthAt(uv - vec2(0.0, px.y), level)) * 0.5;
             vec2 gradient = vec2(alongY.y * dx - alongX.y * dy, alongX.x * dy - alongY.x * dx) / det;
-            if (dot(gradient, gradient) > 1e-8) {
-                toShore = -normalize(gradient);
+            bottomSlope = length(gradient);
+            if (bottomSlope > 1e-4) {
+                toShore = -gradient / bottomSlope;
             }
         }
     }
+    // How far out from the water's edge this is, as on a shore rising one in kShoreRise: the depth, which runs on smoothly
+    // where the slope of the bottom jumps from one of the ground's triangles to the next. The surf's lines are laid out
+    // by it: wider where a shelf runs out flat, as waves break further out there, narrower against a steep bank.
+    const float kShoreRise = 12.0;
+    float shoreDistance = depthBelow * kShoreRise;
+    // Not as straight as the ground's contours run: wandering a little either way.
+    shoreDistance += (sfeFbm(vWorld.xz * 0.45, 2) - 0.5) * 0.7;
 
     float variance;
     vec2 slope = waveSlope(vWorld.xz, seconds, footprint, dFdx(vWorld.xz), dFdy(vWorld.xz), water.wind, depthBelow, toShore, variance);
@@ -219,6 +240,19 @@ void main() {
         // What is drawn is no longer only guessed at: the rest still spreads the glitter and the reflections.
         spread *= 0.55;
     }
+    // Where something raises ripples: the wind, in the patches its gusts roughen (none in still air, all over in a
+    // breeze), and a wake behind what goes through.
+    float windGust = smoothstep(0.25, 0.8, sfeFbm((vWorld.xz - water.wind.xz * seconds * (1.5 + 4.0 * water.wind.y)) * 0.05, 3));
+    float ripples = max(smoothstep(0.1, 0.55, water.wind.y) * mix(0.35, 1.0, windGust), wake.w);
+
+    // The drawn swell (the look's bands): soft humps laid over the water in place of the fine ripples, as much as the look
+    // asks and as the water is raised (none on still water), gone where a pixel grows too coarse for its shapes. It bends
+    // what is seen through the water and what it mirrors as the ripples did.
+    float bandSize = max(water.styleLook.z, 0.05);
+    float bands = water.styleLook.y * ripples * (1.0 - smoothstep(0.08, 0.3, footprint / bandSize));
+    vec2 along = dot(water.wind.xz, water.wind.xz) > 1e-6 ? normalize(water.wind.xz) : vec2(1.0, 0.0);
+    vec3 drawn = bands > 0.0 ? sfeDrawnSwell(vWorld.xz, seconds, bandSize, along) : vec3(0.5, 0.0, 0.0);
+    slope = slope * mix(1.0, 0.3, bands) + drawn.yz * bandSize * 0.12 * bands;
     vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
     vec3 skyLight = sfeSkyRadiance(skyLut, vec3(0.0, 1.0, 0.0)) * brightness * PI;
     // The sun where nothing stands between it and the water, as on the ground: the water a flat plane, its steps across
@@ -229,11 +263,10 @@ void main() {
     vec3 sunHere = sun * sunLit;
     // The water here as an application leaves it (sfe_user_water.glsl): its albedo, clarity, mirror and surf colour,
     // and a value of its own for what it lays on the surface further down.
-    SfeWaterPlace place = sfeWaterPlace(water.look.x);
+    SfeWaterPlace place = sfeWaterPlace(water.shallow, water.deep, water.foamLook, water.look.x);
     float user = sfeUserWater(vWorld.xz, place);
-    // In the shade the sky is dimmed as well, as on the ground (shadowAmbient): the sun alone was too little of dark
-    // water's light for a shadow to show on it.
-    vec3 waterBody = sfeWaterBody(sunHere, toSun, skyLight * mix(water.current.z, 1.0, sunLit), place.albedo);
+    // In the shade the sky is dimmed as well, as on the ground (shadowAmbient).
+    vec3 skyHere = skyLight * mix(water.current.z, 1.0, sunLit);
 
     // Seen from under the water: out through the surface only inside the circle overhead the light bends into (about
     // 49 degrees from straight up), and past it the surface is a mirror of the dim water below. The water between the
@@ -249,7 +282,13 @@ void main() {
             ? sfeSky(skyLut, cloudLayer, sfeCloudsSeen(cloudShape, cloudWeather, skyLut, water.cameraPos.xyz, T, toSun, sun, brightness, water.toSun.w, water.paint[12].w, sfeCloudDrift(water.wind, seconds), water.paint, water.clouds), T, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), seconds, true, water.wind.w, water.paint)
             : texture(sceneColor, uv + T.xz * 0.02).rgb;
         float mirror = dot(T, T) < 1e-6 ? 1.0 : 0.02 + 0.98 * pow(1.0 - max(T.y, 0.0), 5.0);
-        FragColor = vec4(mix(through, waterBody * 1.5, mirror), 1.0);
+        // Past the window the surface mirrors the water under it: as the eye under the water sees it a little way off
+        // (water_under.fs), halfway to the deep colour.
+        vec3 mirrored = mix(sfeWaterColour(place, level - water.cameraPos.y), place.deep, 0.4);
+        vec3 body = sfeWaterLit(mirrored, sunHere, toSun, skyHere) * 1.1;
+        // As dark as the deep it mirrors, as far as the look's under dark asks (water_under.fs).
+        body = mix(body, sfeWaterLit(place.deep, sunHere, toSun, skyHere) * 0.5, water.underTone.z * 0.7);
+        FragColor = vec4(mix(through, body, mirror), 1.0);
         return;
     }
 
@@ -264,15 +303,25 @@ void main() {
         refractBottom = bottom;
     }
     vec3 under = texture(sceneColor, refractUv).rgb;
-    // Caustics: the waves focus sunlight into a drifting net of bright lines on the bottom.
-    if (dot(refractBottom, refractBottom) > 1e-6) {
-        under *= sfeCausticLight(refractBottom, level, toSun, seconds, 3.5);
+    bool bottomSeen = dot(refractBottom, refractBottom) > 1e-6;
+    float depthHere = bottomSeen ? max(level - refractBottom.y, 0.0) : 50.0;
+    // Caustics: the waves focus sunlight into a drifting net of bright lines on the bottom, as far down as the water
+    // still lets the sun through.
+    if (bottomSeen) {
+        under *= sfeCausticLight(refractBottom, level, toSun, seconds, 1.0 + 2.0 * place.depth, water.lightLook.x,
+            water.lightLook.y, length(fwidth(refractBottom.xz)), water.shoreLook.x);
     }
-    float path = dot(refractBottom, refractBottom) < 1e-6 ? 50.0 : distance(refractBottom, vWorld);
+    float path = bottomSeen ? distance(refractBottom, vWorld) : 50.0;
 
-    // Light that survives the path through the water, and what the water itself scatters back in its place.
-    vec3 transmitted = exp(-sfeWaterExtinction(place.clarity) * path);
-    vec3 refracted = under * transmitted + waterBody * (1.0 - transmitted);
+    // The water's colour by its depth, from the shallow one to the deep one; what lies under it shows through it as far
+    // as it is clear, taking on the shallow colour the deeper it lies.
+    vec3 body = sfeWaterLit(sfeWaterColour(place, depthHere), sunHere, toSun, skyHere);
+    vec3 shallowTint = place.shallow / max(max(place.shallow.r, place.shallow.g), max(place.shallow.b, 1e-3));
+    under *= mix(vec3(1.0), shallowTint, 1.0 - exp(-depthHere * 3.0));
+    // What lies under it is seen by the light that went down to it and came back up to the eye, through the water both
+    // ways: the deeper and the further off, the darker and the more of the water's own colour.
+    vec3 through = sfeWaterThrough(place, depthHere + path) * exp(-path / max(place.clarity, 0.05));
+    vec3 refracted = under * through + body * (1.0 - through);
 
     // Reflection: whatever on screen the reflected ray runs into, faded out towards the screen's edge, and the sky
     // where it finds nothing. What is off screen is not reflected: a mirrored camera drawing the scene a second time
@@ -295,6 +344,12 @@ void main() {
     else {
         reflected = sfeSky(skyLut, cloudLayer, sfeCloudsSeen(cloudShape, cloudWeather, skyLut, water.cameraPos.xyz, R, toSun, sun, brightness, water.toSun.w, water.paint[12].w, sfeCloudDrift(water.wind, seconds), water.paint, water.clouds), R, toSun, sun, brightness, water.toSun.w, sfeCloudDrift(water.wind, seconds), seconds, false, water.wind.w, water.paint);
     }
+    // What it mirrors in the water's own hue, as much as the look asks: its brightness kept, the colour the water's.
+    if (water.styleLook.x > 0.0) {
+        vec3 hue = sfeWaterColour(place, max(depthHere, place.depth));
+        hue /= max(max(hue.r, hue.g), max(hue.b, 1e-3));
+        reflected = mix(reflected, dot(reflected, vec3(0.2126, 0.7152, 0.0722)) * hue * 1.3, water.styleLook.x);
+    }
 
     float cosTheta = max(dot(N, V), 0.0);
     float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 5.0);
@@ -302,6 +357,20 @@ void main() {
     fresnel *= place.mirror;
     vec3 color = mix(refracted, reflected, fresnel);
 
+    // The drawn swell's shapes: where a hump turns from the light, a darker one in the deep colour, where it turns to it,
+    // a paler one; soft edged, as patches of colour laid on wet.
+    if (bands > 0.0) {
+        vec2 towardsLight = dot(toSun.xz, toSun.xz) > 1e-4 ? normalize(toSun.xz) : along;
+        float facing = dot(drawn.yz, towardsLight) * bandSize;
+        float px = max(fwidth(facing), kBandSoft);
+        // None of the dark ones over the last few centimetres of water: there the light ones alone, as over sand.
+        float darker = smoothstep(kBandCut - px, kBandCut + px, -facing) * smoothstep(0.1, 0.6, depthBelow);
+        float lighter = smoothstep(kBandCut - px, kBandCut + px, facing);
+        vec3 deepLit = sfeWaterLit(place.deep, sunHere, toSun, skyHere);
+        vec3 paleLit = sfeWaterLit(mix(place.shallow, vec3(1.0), 0.5), sunHere, toSun, skyHere);
+        color = mix(color, mix(color, deepLit, 0.55), darker * bands);
+        color = mix(color, mix(color, paleLit, 0.45), lighter * bands);
+    }
     // This point in a frame the surface current carries along: what is laid out by it drifts with the water, as what
     // floats on it does.
     vec2 drifted = vWorld.xz - (water.current.xy + vFlow) * seconds;
@@ -320,29 +389,71 @@ void main() {
     float sunFresnel = 0.02 + 0.98 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
     color += sunHere * ggx * sunFresnel * max(dot(N, toSun), 0.0) * 0.07 / max(cosTheta, 0.1) * (1.0 - film);
 
-    // Surf where the waves run up the shore: a strip of froth at the water's edge and lines of foam rolling in onto
-    // it, reaching further out the harder the wind blows, and furthest onto the shore it blows at. Its colour is
-    // the place's. Only as far as the water is wide enough for the wind to raise waves that break (`surf` of its
-    // fetch): a pond's or a creek's shallows lie clear.
-    float onshore = dot(toShore, toShore) > 0.5 ? max(dot(normalize(water.wind.xz + vec2(1e-4)), toShore), 0.0) : 0.0;
-    float reach = 0.2 + (0.4 + 0.8 * onshore) * water.wind.y;
+    // Glints: here and there a facet of a wave turns the sun straight into the eye and flashes as a small round dot. One
+    // in each cell a few centimetres across at most (never closer than 16 pixels), each flashing on a beat of its own,
+    // along the path of light the sun lays on the water and, as far as the look spreads them, over all of it in the sun.
+    if (water.lightLook.z > 0.0 && toSun.y > 0.0) {
+        float cellSize = max(water.lightLook.w, footprint * 16.0);
+        vec2 g = vWorld.xz / cellSize;
+        ivec2 cell = ivec2(floor(g));
+        uint h = sfeCellHash(cell + ivec2(31, 17));
+        vec2 r = vec2(float(h & 0xffffu), float(h >> 16u)) / 65535.0;
+        // The way from its centre to here on the screen, in pixels (through the metres a pixel steps across the water each
+        // way): a dot round on the screen however flat the water is seen.
+        vec2 metres = (g - vec2(cell) - 0.25 - 0.5 * r) * cellSize;
+        mat2 perPixel = mat2(dFdx(vWorld.xz), dFdy(vWorld.xz));
+        vec2 p = abs(determinant(perPixel)) > 1e-12 ? inverse(perPixel) * metres : vec2(1e3);
+        float radius = 0.5 * water.underTone.y * (0.6 + 0.8 * r.x);
+        float spot = 1.0 - smoothstep(radius - 0.75, radius + 0.75, length(p));
+        float beat = smoothstep(0.55, 1.0, 0.5 + 0.5 * sin(seconds * (2.0 + 4.0 * r.x) + r.y * 40.0));
+        // The path of light: a wide lobe round the sun's reflection, wider the rougher the water; off it, as many as the
+        // look spreads, where ripples tilt facets far enough to throw the sun off its path.
+        float lobe = pow(max(dot(N, H), 0.0), mix(120.0, 25.0, clamp(spread * 6.0, 0.0, 1.0)));
+        float shown = max(lobe, water.underTone.x * 0.4 * ripples * smoothstep(0.0, 0.3, toSun.y));
+        color += sunHere * spot * beat * shown * water.lightLook.z * (1.0 - film);
+    }
+
+    // The water line itself: fade into the wet ground over the last few centimetres instead of a hard edge.
+    float waterLine = smoothstep(0.0, 0.04, depthBelow);
+    if (waterLine < 1.0) {
+        color = mix(texture(sceneColor, uv).rgb, color, waterLine);
+    }
+    // Surf along the shore, as lines laid by the distance to the water's edge: a band hugging the edge, its outer side
+    // wandering softly, a white rim inside it where the water touches, and lines further out rolling in onto it every
+    // couple of seconds, broken into lengths, thinning out as they come. Round whatever stands in the water too, where the
+    // depth falls off sharply against it. Cut hard, as a painter outlines a shore; the lines reach further out the harder
+    // the wind blows, and on a water too narrow for the wind to raise breaking waves (`surf` of its fetch) only the edge
+    // is left.
     float surf = smoothstep(water.surf.x, water.surf.y, vFetch);
-    if (depthBelow < reach && surf > 0.0) {
-        // Cut hard, as foam lies on water in threads and holes rather than a haze: that, not its brightness, is what
-        // tells it from the sky the shallows mirror.
-        float froth = sfeFbm(drifted * 2.5, 3);
-        float lace = smoothstep(0.42, 0.47, froth);
-        float width = 0.08 + 0.12 * water.wind.y;
-        float edge = 1.0 - smoothstep(0.85 * width, width, depthBelow - width * (froth - 0.5));
-        // Lines of equal depth moving into the shallows, a wave every couple of seconds, broken up and dying out as
-        // they come in from the edge of the surf.
-        float phase = fract(depthBelow / reach * 2.0 + seconds * (0.3 + 0.3 * water.wind.y));
-        float band = smoothstep(0.6, 0.66, phase) * (1.0 - smoothstep(0.84, 0.9, phase));
-        band *= lace * (1.0 - smoothstep(0.5 * reach, reach, depthBelow));
-        float foam = max(edge * mix(1.0, lace, 0.5), band);
+    float reach = water.foamLines.x * mix(0.6, 1.3, water.wind.y);
+    if (water.foamLook.w > 0.0 && shoreDistance < reach + water.foamLines.w * 2.0 && footprint < 2.0) {
+        float pixel = max(fwidth(shoreDistance), 1e-4);
+        float rag = sfeFbm(drifted * 0.8, 2) - 0.5;
+        float edgeWidth = water.foamLines.w * (1.0 + 0.7 * rag);
+        // The band and its rim by the depth alone: the lines' wander would smear a narrow band over a wide strip.
+        float fromEdge = depthBelow * kShoreRise;
+        float edge = 1.0 - smoothstep(edgeWidth - pixel, edgeWidth + pixel, fromEdge);
+        float rimWidth = water.shoreLook.y * (1.0 + 0.6 * rag);
+        float rim = 1.0 - smoothstep(rimWidth - pixel, rimWidth + pixel, fromEdge);
+        float spacing = max(water.foamLines.y, 0.05);
+        float rolled = shoreDistance / spacing + seconds * (0.22 + 0.2 * water.wind.y);
+        float line = abs(fract(rolled) - 0.5) * spacing;
+        float halfWidth = water.foamLines.z * 0.5 * (0.6 + 0.8 * sfeFbm(drifted * 0.8 + 3.3, 2));
+        float lines = 1.0 - smoothstep(halfWidth - pixel, halfWidth + pixel, line);
+        // Broken into lengths, each line differently as it comes in.
+        lines *= smoothstep(0.4, 0.46, sfeFbm(drifted * 0.7 + floor(rolled) * 7.13, 2));
+        lines *= (1.0 - smoothstep(0.55 * reach, reach, shoreDistance)) * smoothstep(edgeWidth, edgeWidth + spacing * 0.3, shoreDistance);
+        // Only over a bottom rising gently: against what stands in the water (a stone, a leg) only the edge's band is
+        // left, the lines would draw its outline.
+        lines *= 1.0 - smoothstep(0.5, 1.0, bottomSlope);
+        float foam = max(edge, lines * mix(0.35, 1.0, surf)) * water.foamLook.w;
         // A heap of bubbles takes the light in from any side, so a low sun lights it more than a flat film.
         vec3 foamLight = (sunHere * (0.5 + 0.5 * max(toSun.y, 0.0)) + skyLight) / PI;
-        color = mix(color, place.foamColour * foamLight, foam * 0.95 * surf);
+        // Lit brighter than a white ground in the same light, so it reads as light on the water, not a grey sheet; the rim
+        // white.
+        color = mix(color, place.foamColour * foamLight * kFoamLift, clamp(foam, 0.0, 1.0));
+        float white = max(max(place.foamColour.r, place.foamColour.g), place.foamColour.b);
+        color = mix(color, vec3(white) * foamLight * kFoamLift, clamp(rim * water.foamLook.w, 0.0, 1.0));
     }
     // Where it breaks over a riffle, flecks of foam on it carried off down it: two copies each carried along for a few
     // seconds and brought back while the other shows, as the ripples are (carried for good, `drifted`, the foam was torn
@@ -379,10 +490,5 @@ void main() {
         color = mix(color, place.foamColour * foamLight, clamp(0.6 * foam, 0.0, 0.6));
     }
 
-    // The water line itself: fade into the wet ground over the last few centimetres instead of a hard edge.
-    float waterLine = smoothstep(0.0, 0.04, depthBelow);
-    if (waterLine < 1.0) {
-        color = mix(texture(sceneColor, uv).rgb, color, waterLine);
-    }
     FragColor = vec4(color, 1.0);
 }

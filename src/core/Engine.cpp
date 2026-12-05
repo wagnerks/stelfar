@@ -390,7 +390,8 @@ namespace SFE {
 			});
 		bridge->addCommand("meshLods",
 			"A model's meshes as they are drawn, each level of detail's triangles and how far it strays from the full mesh "
-			"(MeshLod, a share of its extent): {\"path\": model}.",
+			"(MeshLod, a share of its extent), after a slash the widest piece it has none of left (Mesh::lodLost), the same "
+			"share: {\"path\": model}.",
 			[](const Json::Value& args) -> std::string {
 				auto* model = args.isObject() ? AssetsModule::ModelLoader::instance()->load(args["path"].asString()) : nullptr;
 				if (!model || model->getLODs()->empty()) {
@@ -408,6 +409,8 @@ namespace SFE {
 						said += line;
 						if (level) {
 							std::snprintf(line, sizeof(line), "@%.4f", table[0].lodErrors[level - 1]);
+							said += line;
+							std::snprintf(line, sizeof(line), table[0].lodLost[level - 1] > 0.f ? "/%.4f" : "", table[0].lodLost[level - 1]);
 							said += line;
 						}
 					}

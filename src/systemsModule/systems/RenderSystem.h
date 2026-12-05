@@ -158,6 +158,9 @@ namespace SFE::SystemsModule {
 		// The pixels on screen a coarser level of a model may change from the full one (its simplifier's error, a share of
 		// its extent, times the extent in pixels) for it to be drawn: smaller keeps the detail further.
 		float lodPixels = 2.f;
+		// And the widest a piece of it may look, in the same pixels, for a coarser level that has none of it left: a twig
+		// gone leaves a stroke out of the picture where an edge moved as far keeps its shape.
+		float lodLostPixels = 1.f;
 		// Metres from the eye to a chunk of the ground past which it is drawn a level coarser (about half its triangles):
 		// far off its triangles are a few pixels and shading wastes most of each 2x2 quad; past the view, never.
 		float terrainLodDistance = 200.f;

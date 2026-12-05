@@ -182,6 +182,25 @@ namespace SFE::PropertiesModule::ModelBinding {
 		}
 	}
 
+	std::vector<std::pair<RenderMeshData, ComponentsModule::MaterialComponent>> meshesOf(AssetsModule::Model& model, const std::string& path) {
+		// The same walk of the model's meshes as bind's, so a copy is drawn as an entity of the model is.
+		std::vector<std::pair<RenderMeshData, ComponentsModule::MaterialComponent>> meshes;
+		SFE::Graph<SFE::RenderMeshData> graph;
+		graph.fill<SFE::MeshObject3D>(model.getMeshTree(), [&](const SFE::MeshObject3D& meshObj) {
+			auto data = SFE::MeshVaoRegistry::instance()->get(const_cast<SFE::Mesh3D*>(&meshObj.mesh));
+			if (data) {
+				meshes.emplace_back(data, SFE::ComponentsModule::fromAssetMaterial(meshObj.material));
+			}
+			return data;
+		});
+		if (const uint32_t decals = SFE::Render::Decals::instance().setOfModel(path)) {
+			for (auto& [mesh, material] : meshes) {
+				material.decalSet = decals;
+			}
+		}
+		return meshes;
+	}
+
 	void onReloaded(std::function<void(const std::string& path)> listener) {
 		reloadListeners().push_back(std::move(listener));
 	}

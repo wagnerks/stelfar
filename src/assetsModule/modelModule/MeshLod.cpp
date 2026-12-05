@@ -61,6 +61,12 @@ namespace SFE {
 		constexpr size_t kWidthSamples = 64;
 		constexpr int kWidthWays = 4;
 		constexpr float kWidthShare = 0.9f;
+		// A piece a level has none of left counts as lost (Mesh::lodLost) when it is a stroke: closed, and at least this many
+		// times as long as it is wide. A twig gone takes a line of its whole width out of the picture. A block, about as
+		// long as it is wide, gone is a speck, an edge moved by its size; and an open piece is a sheet, a card whose picture
+		// is cut out of it -- a frond of needles, a spray of leaves -- whose width is not what shows, gone from a crown of
+		// them the others round it cover.
+		constexpr float kStrokeLength = 4.f;
 
 		float dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 		void cross3(const float* a, const float* b, float* out) {
@@ -261,9 +267,9 @@ namespace SFE {
 	}
 
 	namespace {
-		// The second longest of a piece's sides along its own axes (the covariance of its corners'), its length the longest:
-		// a straight branch's thickness, a card's width, a block's as good as its size.
-		float secondSide(const std::vector<std::array<float, 3>>& corners) {
+		// A piece's sides along its own axes (the covariance of its corners'), shortest first: the second a straight
+		// branch's thickness, a card's width, a block's as good as its size; the last its length.
+		std::array<float, 3> sidesOf(const std::vector<std::array<float, 3>>& corners) {
 			double mean[3]{};
 			for (const auto& p : corners) {
 				for (int a = 0; a < 3; ++a) {
@@ -330,7 +336,10 @@ namespace SFE {
 				sides[a] = static_cast<float>(hi - lo);
 			}
 			std::sort(sides.begin(), sides.end());
-			return sides[1];
+			return sides;
+		}
+		float secondSide(const std::vector<std::array<float, 3>>& corners) {
+			return sidesOf(corners)[1];
 		}
 
 		// The nearest a ray from `from` along `dir` meets one of the triangles of `corners` (three corners to a triangle)
@@ -373,7 +382,8 @@ namespace SFE {
 
 		// The width of the stroke a piece leaves on the screen. A piece gone takes its stroke with it: the pixels it changes
 		// along its length are as many as its width, as an edge moved by that much changes along its own length -- so its
-		// width is how far the surface strays where it went, by the measure the levels are drawn by (sfe_lod.glsl). By its
+		// width is how far the surface strays where it went, by the measure the levels are drawn by (sfe_lod.glsl) -- and
+		// what the level has lost (markLost), drawn by a budget of its own, as a stroke gone is not an edge moved. By its
 		// length, a twig of a few centimetres half a metre long went no nearer than an edge moved by half a metre would,
 		// and a tree's branches, each a tube the simplifier cannot narrow further, stayed whole to the distance its picture
 		// takes over.
@@ -384,7 +394,8 @@ namespace SFE {
 		// within. Its second side was the sag of a bent branch, and the spread of a twig's fan welded into one piece:
 		// over a 25-year spruce's bark, 42 of 6374 triangles in pieces narrower than 2 cm by it, 3540 by their
 		// cross-sections.
-		float strokeWidth(const std::vector<std::array<float, 3>>& corners) {
+		// `solid`, when given, says whether it is closed, its rays meeting its other wall over half its area.
+		float strokeWidth(const std::vector<std::array<float, 3>>& corners, bool* solid = nullptr) {
 			const float second = secondSide(corners);
 			const size_t triangles = corners.size() / 3;
 			const size_t samples = (std::min)(triangles, kWidthSamples);
@@ -445,6 +456,9 @@ namespace SFE {
 					breadth = (std::min)(breadth, rayMeets(corners, centre, way, 0.f) + rayMeets(corners, centre, back, 0.f));
 				}
 				widths.emplace_back((std::min)((std::max)(breadth, across), second), area);
+			}
+			if (solid) {
+				*solid = met >= 0.5f * sampled && !widths.empty();
 			}
 			if (!(met >= 0.5f * sampled) || widths.empty()) {
 				return second;
@@ -537,6 +551,63 @@ namespace SFE {
 				}
 			}
 			return kept;
+		}
+
+		// Each level's widest stroke of the full mesh it has none of left, a share of `extent` (Mesh::lodLost): dropped
+		// whole, or collapsed by the simplifier to nothing. A level is made from the one above, so a piece once gone stays
+		// gone and the widths only grow down the chain.
+		void markLost(Mesh<Vertex3D>& mesh, const float extent) {
+			mesh.lodLost.clear();
+			if (mesh.lodIndices.empty()) {
+				return;
+			}
+			const Pieces pieces = findPieces(mesh, mesh.indices);
+			const size_t count = pieces.indices.size();
+			std::vector<int> pieceOf(mesh.vertices.size(), -1);
+			for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+				for (size_t k = 0; k < 3; ++k) {
+					pieceOf[mesh.indices[t + k]] = pieces.of[t / 3];
+				}
+			}
+			// A piece's width as a stroke, 0 for one that is no stroke (kStrokeLength), worked out only for those that go.
+			std::vector<float> width(count, -1.f);
+			const auto widthOf = [&](const size_t piece) {
+				if (width[piece] < 0.f) {
+					std::vector<std::array<float, 3>> corners;
+					for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+						if (static_cast<size_t>(pieces.of[t / 3]) == piece) {
+							for (size_t k = 0; k < 3; ++k) {
+								const auto& p = mesh.vertices[mesh.indices[t + k]].position;
+								corners.push_back({ p[0], p[1], p[2] });
+							}
+						}
+					}
+					bool solid = false;
+					const float across = strokeWidth(corners, &solid);
+					width[piece] = solid && sidesOf(corners)[2] >= kStrokeLength * across ? across : 0.f;
+				}
+				return width[piece];
+			};
+			float lost = 0.f;
+			std::vector<char> gone(count, 0);
+			for (const auto& level : mesh.lodIndices) {
+				std::vector<char> kept(count, 0);
+				for (const unsigned int v : level) {
+					if (pieceOf[v] >= 0) {
+						kept[static_cast<size_t>(pieceOf[v])] = 1;
+					}
+				}
+				for (size_t piece = 0; piece < count; ++piece) {
+					if (!kept[piece] && !gone[piece]) {
+						gone[piece] = 1;
+						lost = (std::max)(lost, widthOf(piece) / extent);
+					}
+				}
+				mesh.lodLost.push_back(lost);
+			}
+			if (lost == 0.f) {
+				mesh.lodLost.clear();
+			}
 		}
 
 		// The levels past `source` (the last the simplifier reached, `total` its error) of a mesh of loose pieces it can
@@ -734,6 +805,7 @@ namespace SFE {
 	void buildMeshLods(Mesh<Vertex3D>& mesh, const MeshLodOptions& options) {
 		mesh.lodIndices.clear();
 		mesh.lodErrors.clear();
+		mesh.lodLost.clear();
 		if (mesh.indices.size() < kMinIndices * 2 || mesh.vertices.empty()) {
 			return;
 		}
@@ -829,6 +901,7 @@ namespace SFE {
 			total += error;
 			mesh.lodErrors.push_back(total);
 		}
+		markLost(mesh, extent);
 
 		// Every level's triangles, the whole mesh's among them, in the order the GPU's vertex cache takes best: a vertex
 		// shaded once for the triangles round it, not again for each (meshopt_optimizeVertexCache; the same triangles, the

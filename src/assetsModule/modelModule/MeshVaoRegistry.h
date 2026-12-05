@@ -24,7 +24,9 @@ namespace SFE {
 		// Levels 1 on: how far each strays from the full mesh, a share of its extent (Mesh::lodErrors). The same in every
 		// entry of the chain.
 		float lodErrors[kMaxLodErrors]{};
-		uint32_t pad = 0;
+		// And the widest piece of the full mesh each has none of left, the same share (Mesh::lodLost; 0 where it loses none).
+		float lodLost[kMaxLodErrors]{};
+		uint32_t pad[3]{};
 	};
 
 	// Every mesh shares one set of vertex buffers and one index buffer, so a draw differs from the next only in
@@ -37,6 +39,10 @@ namespace SFE {
 		// All of a model's meshes in one trip to the main thread: from a loader thread, initMesh waits for the main
 		// thread once per mesh, and a terrain of a thousand chunks waited a thousand times.
 		void initMeshes(const std::vector<Mesh<Vertex3D>*>& meshes);
+		// Room for `vertices` and `indices` more than are in use, made at once (any thread; done where the device is): many
+		// models about to be put up one after another (ModelLoader::loadAll) grow the buffers once, not each time they
+		// are full -- which copies up everything in them again.
+		void reserve(size_t vertices, size_t indices);
 
 		// The vertex streams bound at their bindings (VertexStreams::layout), for a draw of the registry's meshes. The
 		// buffers are replaced when they grow: bound per frame, never cached.

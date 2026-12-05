@@ -191,10 +191,12 @@ namespace SFE {
 			return false;
 		}
 
-		static Json::CharReaderBuilder builder;
+		// The reader's own: files are read on several threads at once (a scene read ahead on a worker while the systems are
+		// made read theirs).
+		Json::CharReaderBuilder builder;
 		builder["collectComments"] = withComments;
 
-		static JSONCPP_STRING errs;
+		JSONCPP_STRING errs;
 		const bool success = parseFromStream(builder, ifs, &root, &errs);
 
 		if (!success) {
@@ -213,8 +215,9 @@ namespace SFE {
 			return false;
 		}
 
-		static Json::StreamWriterBuilder builder;
-		static const std::unique_ptr<Json::StreamWriter> writer(builder.newStreamWriter());
+		// The writer's own, as the reader's: it keeps its place in the value while it writes.
+		const Json::StreamWriterBuilder builder;
+		const std::unique_ptr<Json::StreamWriter> writer(builder.newStreamWriter());
 
 		writer->write(root, &ofs);
 		return true;

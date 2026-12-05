@@ -50,6 +50,9 @@ namespace {
 		float wakeBoxes[SFE::Render::WaterWaves::kWakes][4]{};
 		float wakePoints[SFE::Render::WaterWaves::kWakes * (SFE::Render::WaterWaves::kWakePoints + 1)][4]{};
 		float wakeHeights[SFE::Render::WaterWaves::kWakes * (SFE::Render::WaterWaves::kWakePoints + 1) / 4][4]{};
+		// The water's look (lookOf), as SFE_WATER_LOOK in sfe_water.glsl lays it out: shallow, deep, foamLook, foamLines,
+		// lightLook, underLook, styleLook, underTone, shoreLook.
+		float waterLook[9][4]{};
 	};
 	static_assert(SFE::Render::WaterWaves::kFetchSteps * SFE::Render::WaterWaves::kBands % 4 == 0, "the heights fill whole vec4s");
 	static_assert(SFE::Render::WaterWaves::kWakes * (SFE::Render::WaterWaves::kWakePoints + 1) % 4 == 0, "the wakes' heights fill whole vec4s");
@@ -67,6 +70,14 @@ namespace {
 	float& wavesFar() {
 		static float& metres = SFE::Params::value("Water", "waves far", 30.f, { .help = "Metres from the eye past which the "
 			"water's surface lies at its level, its slope alone showing the waves (the surface is drawn finer to here).", .min = 0.f, .max = 150.f });
+		return metres;
+	}
+
+	// Metres over the surface over the eye within which the eye under the water pass is drawn: the near plane can dip
+	// under the waves there.
+	float& underwaterMargin() {
+		static float& metres = SFE::Params::value("Water", "under margin", 0.5f, { .help = "Metres over the water's "
+			"surface over the eye within which the view is still drawn as cut by the water line.", .min = 0.f, .max = 3.f });
 		return metres;
 	}
 
@@ -121,6 +132,77 @@ namespace {
 		static float& metres = SFE::Params::value("Water", "surf full", 80.f, { .help = "Metres of fetch over which the "
 			"waves raise all the surf the wind gives.", .min = 0.f, .max = 600.f });
 		return metres;
+	}
+
+	// How much clearer the water's look makes the scene's water than its own clarity (WaterComponent::clarity).
+	float& clarityScale() {
+		static float& scale = SFE::Params::value("Water look", "clarity", 1.f, { .help = "Times the water's own clarity "
+			"(the metres through which what lies under it shows) the look makes it.", .min = 0.05f, .max = 10.f });
+		return scale;
+	}
+
+	// The water's look, the Params group "Water look": its colours by depth, its surf's lines, its caustics and glints and
+	// what the eye under it sees, as SFE_WATER_LOOK lays them out. The code's values are a plain clear water's; an
+	// application's numbers file gives its own.
+	void lookOf(WaterParams& params) {
+		// In SFE_WATER_LOOK's order, four to a vec4; a slot with no name is unused, left 0.
+		struct Number {
+			const char* name;
+			float value;
+			float least;
+			float most;
+			const char* help;
+		};
+		static const Number numbers[] = {
+			{ "shallow r", 0.3f, 0.f, 1.f, "The water's colour where it is shallow (what it gives back of the light on it, as a ground's albedo)." },
+			{ "shallow g", 0.45f, 0.f, 1.f, nullptr },
+			{ "shallow b", 0.45f, 0.f, 1.f, nullptr },
+			{ "deep from", 1.5f, 0.05f, 10.f, "Metres down the water has turned from its shallow colour to its deep one (1 - 1/e of the way)." },
+			{ "deep r", 0.02f, 0.f, 1.f, "The water's colour where it is deep." },
+			{ "deep g", 0.06f, 0.f, 1.f, nullptr },
+			{ "deep b", 0.1f, 0.f, 1.f, nullptr },
+			{ "mirror", 1.f, 0.f, 1.f, "The share of the reflection the water keeps (1 all a mirror's, by Fresnel)." },
+			{ "foam r", 0.95f, 0.f, 2.f, "The surf's colour (over 1 brighter than a white ground in the same light)." },
+			{ "foam g", 0.95f, 0.f, 2.f, nullptr },
+			{ "foam b", 0.95f, 0.f, 2.f, nullptr },
+			{ "foam", 1.f, 0.f, 1.f, "How much of the surf is drawn (0 none)." },
+			{ "foam reach", 1.5f, 0.f, 10.f, "Metres out from the water's edge the surf's lines reach in a middling wind." },
+			{ "foam spacing", 0.7f, 0.05f, 5.f, "Metres between the surf's lines." },
+			{ "foam line", 0.1f, 0.f, 1.f, "Metres across one of the surf's lines." },
+			{ "foam edge", 0.15f, 0.f, 2.f, "Metres across the band of surf hugging the water's edge." },
+			{ "caustics", 1.5f, 0.f, 6.f, "How much brighter the caustics' lines make the bottom at their brightest, just under the surface." },
+			{ "caustic size", 0.8f, 0.05f, 5.f, "Metres across one cell of the caustics' net." },
+			{ "glints", 0.f, 0.f, 20.f, "How bright the small stars the sun flashes off the waves are (0 none)." },
+			{ "glint cell", 0.4f, 0.02f, 5.f, "Metres between the glints, at most one in each cell this wide." },
+			{ "under sight", 8.f, 0.3f, 60.f, "Metres the eye under the water sees before the water's colour hides what is there." },
+			{ "shafts", 0.f, 0.f, 10.f, "How bright the sun's shafts down through the water are, seen from under it." },
+			{ "specks", 0.f, 0.f, 1.f, "How much of the specks drifting in the water shows to the eye under it." },
+			{ "bubbles", 0.f, 0.f, 1.f, "How much of the bubbles rising through the water shows to the eye under it." },
+			{ "reflection tint", 0.f, 0.f, 1.f, "How far what the water mirrors takes on the water's own colour, its brightness kept (0 as it is, 1 all the water's hue)." },
+			{ "bands", 0.f, 0.f, 1.f, "How much of a drawn swell the surface shows: flat shapes darker and lighter than the water by the way they face the light, bending what is seen through it, in place of the fine ripples (0 none)." },
+			{ "band size", 0.9f, 0.1f, 10.f, "Metres across one shape of the drawn swell." },
+			{},
+			{ "sparkle spread", 0.f, 0.f, 1.f, "How far off the sun's path on the water the glints still show (0 only on it, 1 over all the water in the sun)." },
+			{ "sparkle size", 2.5f, 0.5f, 12.f, "Pixels across a glint's round dot." },
+			{ "under dark", 0.f, 0.f, 1.f, "Under the water, how much darker the view is down and far off than up towards the surface, and what lies deep than what lies shallow (0 one fog all round)." },
+			{ "sun glow", 0.f, 0.f, 20.f, "How bright the sun shows up through the surface to the eye under the water (0 none)." },
+			{ "caustic width", 0.07f, 0.02f, 0.6f, "How wide the caustics' lines are, of a cell: thin and crisp at the least, soft broad ribbons of light at the most." },
+			{ "foam rim", 0.f, 0.f, 1.f, "Metres (as the surf's are counted, out from the water's edge) of a white rim where the water touches the shore and what stands in it, inside the surf's band (0 none)." },
+			{},
+			{},
+		};
+		static_assert(std::size(numbers) == sizeof(WaterParams::waterLook) / sizeof(float), "every field of the look has its number");
+		static const std::vector<float*> values = [] {
+			std::vector<float*> out;
+			static float unused = 0.f;
+			for (const auto& n : numbers) {
+				out.push_back(n.name ? &SFE::Params::value("Water look", n.name, n.value, { .help = n.help, .min = n.least, .max = n.most }) : &unused);
+			}
+			return out;
+		}();
+		for (size_t i = 0; i < values.size(); ++i) {
+			params.waterLook[i / 4][i % 4] = *values[i];
+		}
 	}
 
 	// The water the water's passes draw, given to `use`: the scene's first water surface with a place, in a scene with a
@@ -195,7 +277,7 @@ namespace {
 					params.wakeHeights[at / 4][at % 4] = point.height;
 				}
 			}
-			params.look[0] = (std::max)(water.clarity, 0.1f);
+			params.look[0] = (std::max)(water.clarity * clarityScale(), 0.1f);
 			const auto& screen = SFE::Engine::instance()->getWindow()->getScreenData();
 			params.look[1] = 1.f / static_cast<float>((std::max)(1, screen.renderW));
 			params.look[2] = 1.f / static_cast<float>((std::max)(1, screen.renderH));
@@ -210,6 +292,8 @@ namespace {
 			params.current.w = overEye;
 			params.surf[0] = surfFrom();
 			params.surf[1] = (std::max)(surfFull(), surfFrom() + 1.f);
+			params.surf[2] = fetch;
+			lookOf(params);
 		});
 	}
 
@@ -540,8 +624,10 @@ void UnderwaterPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 	if (!mPipeline || !waterParams(renderDataHandle, params)) {
 		return;
 	}
+	// With the eye under the surface over it, or just over it: the near plane may be cut by the water line then, and
+	// the pass draws the water under it (water_under.fs leaves the pixels whose view starts in the air as they are).
 	const float* eye = params.sky.cameraPos;
-	if (eye[1] >= params.surface[1] || std::fabs(eye[0] - params.surface[0]) >= params.surface[3]
+	if (eye[1] >= params.surface[1] + underwaterMargin() || std::fabs(eye[0] - params.surface[0]) >= params.surface[3]
 		|| std::fabs(eye[2] - params.surface[2]) >= params.surface[3]) {
 		return;
 	}

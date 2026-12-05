@@ -643,6 +643,9 @@ void ModelLoader::loadAll(const std::vector<std::string>& paths) {
 		if (!tDistantTexels) {
 			ahead = TextureHandler::predecode(textures);
 		}
+		else {
+			distantTextures(textures, tDistantTexels);
+		}
 	}
 	{
 		SFE::LoadTrace::Step parts("model parts");
@@ -672,6 +675,22 @@ void ModelLoader::loadAll(const std::vector<std::string>& paths) {
 		});
 	}
 	SFE::LoadTrace::Step upload("model upload");
+	// Room for all their meshes made first: the shared buffers grow once.
+	size_t vertices = 0;
+	size_t indices = 0;
+	for (auto& one : loaded) {
+		if (!one.ok) {
+			continue;
+		}
+		for (const auto* part : partsOf(one.meshes)) {
+			vertices += part->mesh.vertices.size();
+			indices += part->mesh.indices.size();
+			for (const auto& level : part->mesh.lodIndices) {
+				indices += level.size();
+			}
+		}
+	}
+	SFE::MeshVaoRegistry::instance()->reserve(vertices, indices);
 	for (size_t i = 0; i < pending.size(); ++i) {
 		publish(pending[i], std::move(loaded[i]));
 	}

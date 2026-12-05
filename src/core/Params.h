@@ -70,6 +70,10 @@ namespace SFE::Params {
 	float* findFloat(const std::string& group, const std::string& name);
 	// Names set with setSession before anything registered them, still waiting.
 	std::string waiting();
+	// The numbers as text: the file as last read, every number this run moved off where it stands (a session, a drag)
+	// and every session value still waiting. With the build (the code's values) every number a piece of work may read
+	// stands in it, whenever that number is registered -- what a cache of that work is keyed by (BinaryCache).
+	std::string snapshot();
 
 	// The application's numbers file, a path as FileSystem takes it (under the content root): what load() reads and
 	// save() writes. None (empty, as the engine starts): load() reads nothing, save() writes nothing. What was read

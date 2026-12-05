@@ -700,37 +700,95 @@ void AssetsModule::releaseTexture(Texture& texture) {
 	gReleased.emplace(&texture, false);
 }
 
+namespace {
+	std::string distantName(const std::string& path, const int most) {
+		return std::format("{}@{}", path, most);
+	}
+
+	// The copy's image, made on the device where the RHI does that off it: any thread. None where the file does not
+	// read.
+	DecodedImage distantImage(const std::string& path, const int most) {
+		// Kept in the cache by the file's size and time, as ModelCache knows a model's files, rather than by its contents:
+		// knowing those would read the whole image, the very thing a copy of its small levels saves.
+		const auto file = SFE::FileSystem::resolve(path);
+		std::error_code error;
+		const auto stamp = std::format("distant texture v{} {} {} {} {}", kCompressedVersion, file.string(), std::filesystem::file_size(file, error),
+			std::filesystem::last_write_time(file, error).time_since_epoch().count(), most);
+		const auto cached = SFE::BinaryCache::path("texture", SFE::BinaryCache::hash(stamp));
+		DecodedImage image;
+		if (!readCached(cached, image)) {
+			image = decodeImage(path, false, TextureStorage::Compressed);
+			if (image.blocks.empty()) {
+				return {};
+			}
+			// The levels wider or higher than `most` left out: the next one down is the first.
+			size_t skip = 0;
+			while (skip + 1 < image.blocks.size() && (std::max)(image.width >> skip, image.height >> skip) > most) {
+				++skip;
+			}
+			image.blocks.erase(image.blocks.begin(), image.blocks.begin() + static_cast<std::ptrdiff_t>(skip));
+			image.width = (std::max)(1, image.width >> skip);
+			image.height = (std::max)(1, image.height >> skip);
+			writeCached(cached, image);
+		}
+		prepare(image, fileTextureDesc(image));
+		return image;
+	}
+
+	// Distant copies read ahead (distantTextures), by their names, for distantTexture to take.
+	std::mutex gDistantAheadMutex;
+	std::unordered_map<std::string, DecodedImage> gDistantAhead;
+}
+
+void AssetsModule::distantTextures(const std::vector<std::string>& paths, const int most) {
+	std::vector<std::string> wanted;
+	{
+		std::lock_guard lock(gDistantAheadMutex);
+		for (const auto& path : paths) {
+			const auto name = distantName(path, most);
+			if (!AssetsManager::instance()->getAsset<Texture>(name) && !gDistantAhead.contains(name)
+				&& std::find(wanted.begin(), wanted.end(), path) == wanted.end()) {
+				wanted.push_back(path);
+			}
+		}
+	}
+	std::vector<DecodedImage> images(wanted.size());
+	forEachOnWorkers(wanted.size(), [&](const size_t i) { images[i] = distantImage(wanted[i], most); });
+	{
+		std::lock_guard lock(gDistantAheadMutex);
+		for (size_t i = 0; i < wanted.size(); ++i) {
+			if (images[i].read()) {
+				gDistantAhead.emplace(distantName(wanted[i], most), std::move(images[i]));
+			}
+		}
+	}
+	// Each made where the device is, from what was read: what puts it there no longer reads or prepares it.
+	for (const auto& path : wanted) {
+		distantTexture(path, most);
+	}
+}
+
 Texture* AssetsModule::distantTexture(const std::string& path, const int most) {
-	const auto name = std::format("{}@{}", path, most);
+	const auto name = distantName(path, most);
 	if (auto* texture = AssetsManager::instance()->getAsset<Texture>(name)) {
 		return texture;
 	}
-	// Kept in the cache by the file's size and time, as ModelCache knows a model's files, rather than by its contents:
-	// knowing those would read the whole image, the very thing a copy of its small levels saves.
-	const auto file = SFE::FileSystem::resolve(path);
-	std::error_code error;
-	const auto stamp = std::format("distant texture v{} {} {} {} {}", kCompressedVersion, file.string(), std::filesystem::file_size(file, error),
-		std::filesystem::last_write_time(file, error).time_since_epoch().count(), most);
-	const auto cached = SFE::BinaryCache::path("texture", SFE::BinaryCache::hash(stamp));
 	DecodedImage image;
-	if (!readCached(cached, image)) {
-		image = decodeImage(path, false, TextureStorage::Compressed);
-		if (image.blocks.empty()) {
-			SFE::LogsModule::Logger::LOG_ERROR("distantTexture: can't load texture %s", path.c_str());
-			return &TextureHandler::instance()->mDefaultTex;
+	{
+		std::lock_guard lock(gDistantAheadMutex);
+		if (const auto ahead = gDistantAhead.find(name); ahead != gDistantAhead.end()) {
+			image = std::move(ahead->second);
+			gDistantAhead.erase(ahead);
 		}
-		// The levels wider or higher than `most` left out: the next one down is the first.
-		size_t skip = 0;
-		while (skip + 1 < image.blocks.size() && (std::max)(image.width >> skip, image.height >> skip) > most) {
-			++skip;
-		}
-		image.blocks.erase(image.blocks.begin(), image.blocks.begin() + static_cast<std::ptrdiff_t>(skip));
-		image.width = (std::max)(1, image.width >> skip);
-		image.height = (std::max)(1, image.height >> skip);
-		writeCached(cached, image);
+	}
+	if (!image.read()) {
+		image = distantImage(path, most);
+	}
+	if (!image.read()) {
+		SFE::LogsModule::Logger::LOG_ERROR("distantTexture: can't load texture %s", path.c_str());
+		return &TextureHandler::instance()->mDefaultTex;
 	}
 	const auto desc = fileTextureDesc(image);
-	prepare(image, desc);
 	auto* texture = AssetsManager::instance()->createAsset<Texture>(name);
 	texture->hasAlpha = image.hasAlpha;
 	texture->hasCutoutAlpha = image.hasCutoutAlpha;

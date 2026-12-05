@@ -111,6 +111,7 @@ namespace SFE::SystemsModule {
 		if (ImGui::CollapsingHeader("Environment", ImGuiTreeNodeFlags_DefaultOpen)) {
 			changed |= ImGui::SliderFloat("view distance", &gfx.viewDistance, 100.f, 5000.f, "%.0f m", ImGuiSliderFlags_Logarithmic);
 			changed |= ImGui::SliderFloat("lod pixels", &gfx.lodPixels, 0.25f, 8.f, "%.2f");
+			changed |= ImGui::SliderFloat("lod lost pixels", &gfx.lodLostPixels, 0.05f, 8.f, "%.2f");
 			changed |= environmentSliders(gfx);
 		}
 
@@ -259,6 +260,7 @@ namespace SFE::SystemsModule {
 		root["iblStrength"] = gfx.iblStrength;
 		root["shadowAmbient"] = gfx.shadowAmbient;
 		root["lodPixels"] = gfx.lodPixels;
+		root["lodLostPixels"] = gfx.lodLostPixels;
 		root["timeGrade"] = gfx.timeGrade;
 		root["sunRays"] = gfx.sunRays;
 		Json::StreamWriterBuilder builder;
@@ -324,6 +326,7 @@ namespace SFE::SystemsModule {
 		f("iblStrength", gfx.iblStrength);
 		f("shadowAmbient", gfx.shadowAmbient);
 		f("lodPixels", gfx.lodPixels);
+		f("lodLostPixels", gfx.lodLostPixels);
 		f("timeGrade", gfx.timeGrade);
 		f("sunRays", gfx.sunRays);
 	}

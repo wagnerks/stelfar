@@ -14,6 +14,7 @@
 #include "componentsModule/TransformComponent.h"
 #include "core/EngineConfig.h"
 #include "core/Params.h"
+#include "mathModule/Utils.h"
 #include "ecss/Registry.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "systemsModule/TasksManager.h"
@@ -304,6 +305,79 @@ namespace SFE::EngineTests {
 		step(2);
 		EXPECT_TRUE(scene.validate());
 		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 0u);
+		scene.trackUploads(false);
+	}
+
+	// Copies of a shape placed without an entity's components (GpuScene::place) are drawn as an entity of the same mesh
+	// and material would be: in batches of their own mesh, moved, given another shape and taken out again, the layout
+	// staying whole, and the materials they held given back once the last copy is gone.
+	TEST(EngineTest, GpuScenePlacedCopiesComeAndGo) {
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		ASSERT_NE(renderSystem, nullptr);
+		auto& scene = renderSystem->scene();
+		scene.trackUploads(true);
+
+		constexpr uint32_t kMesh = (1u << 21) + 23;
+		constexpr uint32_t kBare = (1u << 21) + 29;
+		const size_t materialsBefore = renderSystem->materials().liveEntries();
+		const auto shapeOf = [&](const uint32_t mesh, const float roughness) {
+			ComponentsModule::MaterialComponent material;
+			material.roughness = roughness;
+			return scene.addShape({ { RenderMeshData{ mesh, 0, 0, 3, 3 }, material } }, Math::Vec3{ -1.f }, Math::Vec3{ 1.f });
+		};
+		const auto whole = shapeOf(kMesh, 0.25f);
+		const auto bare = shapeOf(kBare, 0.75f);
+
+		std::vector<ecss::EntityId> ids;
+		for (int i = 0; i < 2000; ++i) {
+			const auto at = Math::translate(Math::Mat4{ 1.f }, Math::Vec3{ static_cast<float>(i % 50) * 3.f, 0.f, static_cast<float>(i / 50) * 3.f });
+			ids.push_back(scene.place(whole, at, i % 2 ? 40.f : 0.f));
+		}
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_EQ(scene.placedCount(), ids.size());
+		EXPECT_GE(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), ids.size() / Render::GpuScene::kMaxBatchInstances);
+		ASSERT_NE(scene.placedTransform(ids[51]), nullptr);
+		EXPECT_FLOAT_EQ((*scene.placedTransform(ids[51]))[3][0], 3.f);
+
+		for (size_t i = 0; i < ids.size(); i += 4) {
+			scene.movePlaced(ids[i], Math::translate(Math::Mat4{ 1.f }, Math::Vec3{ 500.f, 1.f, static_cast<float>(i) }));
+		}
+		for (size_t i = 1; i < ids.size(); i += 4) {
+			scene.reshapePlaced(ids[i], bare);
+		}
+		for (size_t i = 2; i < ids.size(); i += 4) {
+			scene.setPlacedReach(ids[i], 15.f);
+		}
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_FLOAT_EQ((*scene.placedTransform(ids[4]))[3][0], 500.f);
+		EXPECT_GE(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kBare), 1u);
+
+		// Out half of them, then in again as many: the ids given back are taken anew, nothing doubled.
+		for (size_t i = 0; i < ids.size(); i += 2) {
+			scene.unplace(ids[i]);
+		}
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_EQ(scene.placedCount(), ids.size() / 2);
+		for (size_t i = 0; i < ids.size(); i += 2) {
+			ids[i] = scene.place(whole, Math::Mat4{ 1.f }, 10.f);
+		}
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_EQ(scene.placedCount(), ids.size());
+
+		for (const auto id : ids) {
+			scene.unplace(id);
+		}
+		step(2);
+		EXPECT_TRUE(scene.validate());
+		EXPECT_EQ(scene.placedCount(), 0u);
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 0u);
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kBare), 0u);
+		// The copies' holds given back; each shape keeps its own, one material each, for its next copy.
+		EXPECT_EQ(renderSystem->materials().liveEntries(), materialsBefore + 2) << "materials outlived every copy using them";
 		scene.trackUploads(false);
 	}
 

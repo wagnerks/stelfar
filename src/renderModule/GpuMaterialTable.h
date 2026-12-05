@@ -24,6 +24,9 @@ namespace SFE::Render {
 		// Any thread. Every acquire is matched by one release of the index it returned.
 		uint32_t acquire(const ComponentsModule::MaterialComponent& material);
 		void release(uint32_t index);
+		// Any thread. One more hold of an index already held, matched by one more release: what acquire does for a
+		// material its caller has the index of already, without working out its hash again.
+		void hold(uint32_t index);
 		// Drops every entry, for a caller about to acquire everything again.
 		void reset();
 		// Main thread. Uploads entries changed since the last call and returns the buffer to bind.

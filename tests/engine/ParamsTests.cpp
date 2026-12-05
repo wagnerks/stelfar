@@ -578,4 +578,29 @@ namespace SFE::EngineTests {
 		EXPECT_TRUE(Params::atStanding("Test Params standing", "f"));
 		EXPECT_FALSE(Params::atStanding("Test Params standing", "nobody")) << "a name nobody registered stands somewhere";
 	}
+
+	// The snapshot a cache is keyed by: a number registered where the file and the code put it leaves it as it was (so it
+	// is the same whenever, on whatever thread, a number comes into being); one moved for the session changes it, and is
+	// gone from it once the session is.
+	TEST(Params, TheSnapshotChangesOnlyWithWhatMovedANumber) {
+		TempRoot root("{ \"Test Params snapshot\": { \"filed\": 3.0 } }");
+		ASSERT_TRUE(Params::load());
+		const auto before = Params::snapshot();
+		float& filed = Params::value("Test Params snapshot", "filed", 1.f);
+		Params::value("Test Params snapshot", "coded", 2.f);
+		EXPECT_EQ(filed, 3.f);
+		EXPECT_EQ(Params::snapshot(), before) << "registering numbers where they stand changed the snapshot";
+
+		ASSERT_TRUE(Params::setSession("Test Params snapshot", "coded", 5.0, Params::Session::UntilReload));
+		const auto moved = Params::snapshot();
+		EXPECT_NE(moved, before) << "a session value left the snapshot as it was";
+		EXPECT_NE(moved.find("Test Params snapshot/coded=5"), std::string::npos) << moved;
+
+		ASSERT_TRUE(Params::load());
+		EXPECT_EQ(Params::snapshot(), before) << "the session gone, the snapshot is not as before it";
+
+		ASSERT_TRUE(Params::setSession("Test Params snapshot", "not yet", 1.0, Params::Session::UntilReload));
+		EXPECT_NE(Params::snapshot(), before) << "a session value waiting for its number is not in the snapshot";
+		ASSERT_TRUE(Params::load());
+	}
 }

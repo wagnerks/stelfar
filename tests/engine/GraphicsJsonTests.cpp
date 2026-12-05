@@ -35,6 +35,7 @@ namespace SFE::EngineTests {
 		set.timeOfDay = 13.25f;
 		set.sssRadius = 0.004f;
 		set.lodPixels = 3.5f;
+		set.lodLostPixels = 0.75f;
 		const std::string json = SystemsModule::graphicsToJson(set);
 		GraphicsSettings back;
 		ASSERT_TRUE(SystemsModule::graphicsFromJson(json, back));
@@ -47,10 +48,11 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(back.timeOfDay, 13.25f);
 		EXPECT_EQ(back.sssRadius, 0.004f);
 		EXPECT_EQ(back.lodPixels, 3.5f);
+		EXPECT_EQ(back.lodLostPixels, 0.75f);
 
 		const auto root = parsed(json);
 		ASSERT_TRUE(root.isObject());
-		EXPECT_EQ(root.size(), 49u);
+		EXPECT_EQ(root.size(), 50u);
 		for (const char* gone : { "grassDensity", "grassDistance", "lodDetail", "airLife", "airLifeAmount", "stylise" }) {
 			EXPECT_FALSE(root.isMember(gone)) << gone << " is written, though GraphicsSettings has it no longer";
 		}

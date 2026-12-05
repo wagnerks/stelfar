@@ -16,6 +16,11 @@ namespace SFE::BinaryCache {
 	uint64_t hash(std::string_view text, uint64_t seed = 14695981039346656037ull);
 	// cache/<name>_<key hex>.bin under FileSystem::root(), never looked for behind it.
 	std::string path(std::string_view name, uint64_t key);
+	// The program running, as built: its executable's path, size and time written. Put into a key in place of a version,
+	// it misses after every build -- for work whose result the whole of the code decides (a world laid out by it).
+	std::string build();
+	// Every other file of `name` (cache/<name>_*.bin) taken away: what a key that has moved on (a new build) left.
+	void keepOnly(std::string_view name, uint64_t key);
 
 	class Writer {
 	public:

@@ -114,6 +114,28 @@ namespace SFE {
 		}, "Mesh upload");
 	}
 
+	void MeshVaoRegistry::reserve(const size_t vertices, const size_t indices) {
+		if (!Render::DeviceThread::here()) {
+			Render::DeviceThread::run([vertices, indices] { MeshVaoRegistry::instance()->reserve(vertices, indices); }, "Mesh room");
+			return;
+		}
+		std::unique_lock lock(mMutex);
+		const size_t vertexEnd = static_cast<size_t>(mVertexUsed) + vertices;
+		const size_t indexEnd = static_cast<size_t>(mIndexUsed) + indices;
+		if (vertexEnd > UINT32_MAX || indexEnd > UINT32_MAX || (mStreams[0] && vertexEnd <= mVertexCapacity && indexEnd <= mIndexCapacity)) {
+			return;
+		}
+		size_t vertexCapacity = mVertexCapacity ? mVertexCapacity : kInitialVertices;
+		size_t indexCapacity = mIndexCapacity ? mIndexCapacity : kInitialIndices;
+		while (vertexCapacity < vertexEnd) {
+			vertexCapacity *= 2;
+		}
+		while (indexCapacity < indexEnd) {
+			indexCapacity *= 2;
+		}
+		grow(vertexCapacity, indexCapacity);
+	}
+
 	void MeshVaoRegistry::allocate(Mesh<Vertex3D>* mesh, RenderMeshData& data, const bool uploadNow) {
 		size_t lodIndices = 0;
 		for (const auto& level : mesh->lodIndices) {
@@ -177,6 +199,9 @@ namespace SFE {
 		entry.lodCount = data.lodCount;
 		for (size_t level = 0; level < mesh->lodErrors.size() && level < GpuMesh::kMaxLodErrors; ++level) {
 			entry.lodErrors[level] = mesh->lodErrors[level];
+		}
+		for (size_t level = 0; level < mesh->lodLost.size() && level < GpuMesh::kMaxLodErrors; ++level) {
+			entry.lodLost[level] = mesh->lodLost[level];
 		}
 		mMeshTable.push_back(entry);
 

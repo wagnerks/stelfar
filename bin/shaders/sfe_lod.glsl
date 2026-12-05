@@ -40,12 +40,14 @@ SFE_LOD_FN float sfeLodAllowed(float lodPixels, uint bias, float radius, float p
     return allowed;
 }
 
-// The coarsest level of a chain of lodCount that strays from the full mesh by no more than `allowed`: errors are those
-// of levels 1 on, a share of the mesh's extent growing down the chain (MeshLod's, GpuMesh::lodErrors).
-SFE_LOD_FN uint sfeLodLevel(const float errors[6], uint lodCount, float allowed) {
+// The coarsest level of a chain of lodCount that strays from the full mesh by no more than `allowed` and has lost no
+// piece wider than `allowedLost`: errors and lost are those of levels 1 on, shares of the mesh's extent growing down the
+// chain (MeshLod's, GpuMesh::lodErrors and lodLost). The two are sfeLodAllowed of their own pixels: an edge moved by a
+// few pixels keeps the shape, a twig a few pixels wide gone leaves a stroke out of it.
+SFE_LOD_FN uint sfeLodLevel(const float errors[6], const float lost[6], uint lodCount, float allowed, float allowedLost) {
     uint level = 0u;
     for (uint l = 1u; l < lodCount; ++l) {
-        if (errors[l - 1u] <= allowed) {
+        if (errors[l - 1u] <= allowed && lost[l - 1u] <= allowedLost) {
             level = l;
         }
     }

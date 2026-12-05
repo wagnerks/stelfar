@@ -115,6 +115,11 @@ is described in its header.
 
 - **One world rule** (`propertiesModule/SceneEvents.h`): a system or pass takes what is there when it is made, and is
   told of every scene loaded after (`SceneLoaded`). The engine's own go by it, and an application's should too.
+- **Placed copies** (`renderModule/GpuScene.h`, `RenderSystem::scene()`): many copies of a model drawn with no entity's
+  components -- a forest, a field of stones: `addShape` once (the model's parts, `ModelBinding::meshesOf`), then `place`
+  each copy with its transform and a reach, the culls drawing it only within that of the player's camera; `unplace`,
+  `movePlaced`, `reshapePlaced`, `setPlacedReach` change it. Whatever stands in past the reach (a picture of it) tests
+  the same reach from the same place, so one of the two is drawn in every frame.
 - **Files** (`core/FileSystem.h`): two roots. A relative path is read from the application's root first and from the
   engine's (`engine/bin`) behind it, so a file of the same path stands in for the engine's; a shader's `#include "x"`
   is found the same way, as `shaders/x`, and beside the including file only when neither root has it. Whatever the

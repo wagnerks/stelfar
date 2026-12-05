@@ -81,7 +81,8 @@ layout(SFE_SET(0, 31), std430) readonly buffer CullView {
     float groundLodDistance;
     // The pixels on screen a coarser level may change, and as many texels in a shadow map.
     float lodPixels;
-    float groundPad0;
+    // The widest a piece may look, as many pixels or texels, for a level that has none of it left.
+    float lodLostPixels;
     float groundPad1;
     // The square the ground is drawn dense over near the camera (TerrainPatch::square: xy its least x and z, z its side;
     // 0 none).
@@ -98,6 +99,13 @@ layout(SFE_SET(0, 31), std430) readonly buffer CullView {
 // ndc * 0.5 + 0.5, times the size); the application starts it with least past most.
 layout(SFE_SET(0, 39), std430) buffer ScreenBox {
     uint screenBox[4];
+};
+
+// By the instance's entity: how far from the player's camera (lodOrigin) across the ground, x and z alone, from its
+// transform's origin it is drawn; 0, or past the buffer's end, at any distance (GpuScene::place: a copy past it is a
+// stand-in's, drawn by the same rule elsewhere, so exactly one of the two is drawn).
+layout(SFE_SET(0, 34), std430) readonly buffer Reach {
+    float reachOf[];
 };
 
 // Per instance slot: 1 when it passed the occlusion test last frame. A slot that changed owner can hold
@@ -212,6 +220,12 @@ void coverScreen(vec3 center, vec3 extents) {
     atomicMax(screenBox[3], most.y);
 }
 
+// A batch's instances (GpuScene::kMaxBatchInstances at most, but the glass's) given to its draw nearest the player's
+// camera first, so the near ones hide the far before these are shaded: kept here, ordered, then written.
+#define SFE_SORTED_MOST 16u
+VisibleInstance sortedOut[SFE_SORTED_MOST];
+float sortedKey[SFE_SORTED_MOST];
+
 void main() {
     uint b = gl_GlobalInvocationID.x;
     if (b >= view.batchCount) {
@@ -223,6 +237,7 @@ void main() {
     vec3 meshExtents = (mesh.boundsMax - mesh.boundsMin) * 0.5;
 
     uint count = 0u;
+    bool sorts = batch.instanceCount <= SFE_SORTED_MOST;
     for (uint i = 0u; i < batch.instanceCount; ++i) {
         uint slot = batch.firstInstance + i;
         SceneInstance instance = instances[slot];
@@ -246,6 +261,11 @@ void main() {
         // The mesh table holds one entry per level and the scene registers the instance once under each, so
         // every batch is asked whether this instance belongs to it at this distance and exactly one says yes.
         bool draw = visibleInView(center, extents);
+        if (instance.entity < uint(reachOf.length())) {
+            float reach = reachOf[instance.entity];
+            vec2 across = m[3].xz - view.lodOrigin.xz;
+            draw = draw && (reach <= 0.0 || dot(across, across) <= reach * reach);
+        }
         float radius = length(extents);
         // In a shadow map a caster covers texels, not pixels: one smaller than a texel leaves the map as it is.
         float texels = radius * view.texelsPerMetre;
@@ -254,10 +274,12 @@ void main() {
         }
         if (mesh.lodCount > 1u) {
             float distance = max(length(center - view.lodOrigin.xyz), 1e-3);
-            // A level is drawn once what it changes is under lodPixels, the player's pixels or a cascade's texels
-            // (sfe_lod.glsl, the rule a pass drawing its own instances takes too).
+            // A level is drawn once what it changes is under lodPixels, the player's pixels or a cascade's texels, and
+            // what it has lost altogether under lodLostPixels (sfe_lod.glsl, the rule a pass drawing its own instances
+            // takes too).
             float allowed = sfeLodAllowed(view.lodPixels, view.lodBias, radius, view.lodOrigin.w, distance, view.texelsPerMetre);
-            uint level = sfeLodLevel(mesh.lodErrors, mesh.lodCount, allowed);
+            float allowedLost = sfeLodAllowed(view.lodLostPixels, view.lodBias, radius, view.lodOrigin.w, distance, view.texelsPerMetre);
+            uint level = sfeLodLevel(mesh.lodErrors, mesh.lodLost, mesh.lodCount, allowed, allowedLost);
             // A far ground chunk is still large on screen, but seen nearly edge on its triangles are slivers a pixel
             // or two high, shaded mostly for nothing: past the distance it keeps about half of them.
             if (b >= view.groundFirst && b < view.groundEnd && distance > view.groundLodDistance) {
@@ -289,9 +311,31 @@ void main() {
             if (view.screenMeasured != 0u) {
                 coverScreen(center, extents);
             }
-            uint target = view.occlusion == 2u ? batch.firstInstance + batch.instanceCount - 1u - count : batch.firstInstance + count;
-            visible[target] = VisibleInstance(instance.entity, instance.material, instance.boneOffset, 0u);
+            VisibleInstance shown = VisibleInstance(instance.entity, instance.material, instance.boneOffset, 0u);
+            if (sorts) {
+                vec3 away = center - view.lodOrigin.xyz;
+                float key = dot(away, away);
+                uint k = count;
+                while (k > 0u && sortedKey[k - 1u] > key) {
+                    sortedKey[k] = sortedKey[k - 1u];
+                    sortedOut[k] = sortedOut[k - 1u];
+                    --k;
+                }
+                sortedKey[k] = key;
+                sortedOut[k] = shown;
+            }
+            else {
+                uint target = view.occlusion == 2u ? batch.firstInstance + batch.instanceCount - 1u - count : batch.firstInstance + count;
+                visible[target] = shown;
+            }
             ++count;
+        }
+    }
+    if (sorts) {
+        // The second phase's draws sit at the batch's end (its command below), in the same order.
+        uint first = view.occlusion == 2u ? batch.firstInstance + batch.instanceCount - count : batch.firstInstance;
+        for (uint k = 0u; k < count; ++k) {
+            visible[first + k] = sortedOut[k];
         }
     }
 

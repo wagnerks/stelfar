@@ -257,6 +257,10 @@ namespace SFE::SystemsModule {
 				"from the full one for it to be drawn, on a screen 1080 lines high whatever the frame's resolution and render "
 				"scale (sfeLodPixelsPerUnit): smaller keeps the detail further. The camera's; the shadows' is Shadows/lod "
 				"pixels.", .min = 0.25f, .max = 8.f });
+			Params::bind("Render", "lod lost pixels", gfx.lodLostPixels, { .help = "The widest a piece of a model (a twig, a "
+				"leaf card) may look, in the pixels of Render/lod pixels, for a coarser level that has none of it left to be "
+				"drawn: smaller keeps thin branches further. The camera's; the shadows' is Shadows/lod lost pixels.",
+				.min = 0.05f, .max = 8.f });
 			Params::bind("Terrain", "coarser past", gfx.terrainLodDistance, { .help = "Metres from the eye to a chunk of "
 				"the ground past which it is drawn a level coarser (about half its triangles)." });
 			Params::bind("Foliage", "depth prepass", gfx.foliagePrepass, { .help = "The foliage's cut-out leaves drawn for "
@@ -534,6 +538,7 @@ namespace SFE::SystemsModule {
 			SFE_PROFILE_ZONE("Gather passes");
 			for (size_t i = 0; i < mRenderPasses.size(); ++i) {
 				if (shouldRunPass(i)) {
+					SFE_PROFILE_ZONE(i < mPassEntries.size() ? mPassEntries[i].name.c_str() : "Pass gather");
 					mRenderPasses[i]->gather(mRenderData);
 				}
 			}
@@ -654,6 +659,8 @@ namespace SFE::SystemsModule {
 		// published in between would reach the GPU a frame after its instances. Most of these are taken already;
 		// sending them again is cheap and closes that gap.
 		stageTransforms(mScene.added(), true);
+		// The copies placed without an entity that moved: this frame's, the last one's kept for the motion.
+		stageTransforms(mScene.moved());
 	}
 
 	void RenderSystem::uploadScene() {
@@ -850,6 +857,8 @@ namespace SFE::SystemsModule {
 		for (auto [entId, comp] : ECSHandler::registry().view<const ComponentsModule::TransformMatComp>()) {
 			ids.push_back(entId);
 		}
+		const auto placed = mScene.placedIds();
+		ids.insert(ids.end(), placed.begin(), placed.end());
 		std::sort(ids.begin(), ids.end());
 		stageTransforms(ids);
 	}
@@ -993,7 +1002,9 @@ namespace SFE::SystemsModule {
 				break;
 			}
 			const auto comp = registry.pinComponent<const ComponentsModule::TransformMatComp>(id);
-			if (!comp) {
+			// A copy placed without an entity (GpuScene::place) has its transform with the scene.
+			const auto* placed = comp ? nullptr : mScene.placedTransform(id);
+			if (!comp && !placed) {
 				flush();
 				continue;
 			}
@@ -1003,7 +1014,7 @@ namespace SFE::SystemsModule {
 			if (run.empty()) {
 				runStart = id;
 			}
-			run.push_back(comp->mTransform);
+			run.push_back(comp ? comp->mTransform : *placed);
 		}
 		flush();
 	}

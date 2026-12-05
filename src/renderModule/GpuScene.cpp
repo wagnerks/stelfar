@@ -22,6 +22,7 @@
 #include "renderModule/DrawCensus.h"
 #include "renderModule/EntityUser.h"
 #include "core/Params.h"
+#include "debugModule/Profiler.h"
 #include "renderModule/ShadowSweep.h"
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/LodRule.h"
@@ -37,6 +38,10 @@ namespace SFE::Render {
 		float& kShadowLodPixels = Params::value("Shadows", "lod pixels", 4.f, { .help = "The pixels a coarser level of a "
 			"model may change in the sun's shadow and the other shadow views, on a screen 1080 lines high as Render/lod "
 			"pixels (a far cascade doubles it): smaller keeps the shadows' detail further.", .min = 0.25f, .max = 16.f });
+		// And the widest a caster's piece may be there for a level that has none of it left (CullParams::lodLostPixels).
+		float& kShadowLodLostPixels = Params::value("Shadows", "lod lost pixels", 1.f, { .help = "The widest a piece of a "
+			"model may be in the sun's shadow and the other shadow views, in the texels of Shadows/lod pixels, for a coarser "
+			"level that has none of it left to be drawn: smaller keeps thin branches' shadows further.", .min = 0.05f, .max = 16.f });
 	}
 
 	// Mirrors CullView in shaders/gpu_cull.cs; gpu_glass.cs reads the part up to the shapes.
@@ -69,9 +74,12 @@ namespace SFE::Render {
 		// The pixels on screen a coarser level may change (sfeLodPixelsPerUnit's screen), and as many texels in a shadow map:
 		// the camera's (GraphicsSettings::lodPixels), the shadow views' their own (kShadowLodPixels).
 		float lodPixels = 2.f;
+		// The widest a piece may look, as many pixels or texels, for a level that has none of it left (GpuMesh::lodLost):
+		// the camera's (GraphicsSettings::lodLostPixels), the shadow views' their own (kShadowLodLostPixels).
+		float lodLostPixels = 1.f;
+		float groundPad = 0.f;
 		// The square the ground is drawn dense over near the camera (TerrainPatch::square: xy its least x and z, z its side; 0
 		// none): a ground chunk reaching into it is drawn at its full detail.
-		float groundPad[2]{};
 		float groundSquare[4]{};
 		// Not 0: the pixels the visible instances cover on a screen of screenWidth x screenHeight by viewProj, into the view's
 		// screen box (cullFrustum with a ScreenBox).
@@ -84,7 +92,7 @@ namespace SFE::Render {
 	namespace {
 		using SceneInstance = GpuScene::InstanceRecord;
 		using Batch = GpuScene::BatchRecord;
-		static_assert(sizeof(GpuMesh) == 80 && sizeof(SceneInstance) == 16 && sizeof(Batch) == 16);
+		static_assert(sizeof(GpuMesh) == 112 && sizeof(SceneInstance) == 16 && sizeof(Batch) == 16);
 
 		struct HizStep {
 			uint32_t srcOffset = 0;
@@ -319,6 +327,7 @@ namespace SFE::Render {
 			{ 32, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 33, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 39, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 34, DescriptorType::StorageBuffer, ShaderStage::Compute },
 		};
 		mCullLayout = rhi->createDescriptorSetLayout(layout);
 		ComputePipelineDesc desc;
@@ -449,6 +458,7 @@ namespace SFE::Render {
 		// So too the entities near the camera (nearFadeEntities, a handful): whoever came near or went is read again, into
 		// its groups with the near fade or without.
 		if (auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>()) {
+			SFE_PROFILE_ZONE("Scene near fade");
 			const auto& data = renderSystem->getRenderData();
 			auto near = nearFadeEntities(data.mCameraPos, data.cameraProjection.getNear());
 			if (near != mNearFade) {
@@ -458,8 +468,16 @@ namespace SFE::Render {
 		}
 
 		mAdded.clear();
+		mMoved.clear();
 		bool rebuilt = mDirty.exchange(false, std::memory_order_acq_rel);
+		// The copies placed, taken away, moved or reshaped since (place): before the entities, so an id given back and
+		// taken again by an entity in between is read again as that entity below.
+		{
+			SFE_PROFILE_ZONE("Scene placed copies");
+			applyPlacedChanges(materials);
+		}
 		if (!rebuilt) {
+			SFE_PROFILE_ZONE("Scene entities");
 			std::sort(pending.begin(), pending.end());
 			pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
 			// Remove, then read again: a destroyed entity has nothing left to add, and a reused id adds its new self.
@@ -483,25 +501,15 @@ namespace SFE::Render {
 		}
 		if (rebuilt) {
 			rebuildAll(materials);
+			mAdded.clear();
 			for (const auto& [entity, refs] : mEntityRefs) {
 				mAdded.push_back(entity);
 			}
-			std::sort(mAdded.begin(), mAdded.end());
 		}
-		// Nearest first again once the camera is a few metres from where it was last sorted, or a tenth more has joined
-		// since: what joins sits at the end of its batch, and a wood streaming in round a camera standing still would
-		// otherwise stay in the order it arrived. About a millisecond for fifty thousand instances.
-		if (auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>()) {
-			constexpr float kResortDistance = 4.f;
-			const auto camera = renderSystem->getRenderData().mCameraPos;
-			const auto moved = camera - mSortedFrom;
-			const size_t instances = mLists[static_cast<size_t>(List::GBuffer)].liveInstances;
-			if (rebuilt || Math::dot(moved, moved) > kResortDistance * kResortDistance || instances > mSortedInstances + mSortedInstances / 10) {
-				sortNearestFirst(camera);
-				mSortedFrom = camera;
-				mSortedInstances = instances;
-			}
-		}
+		// The placed copies came first: sorted, as RenderSystem stages them by runs of ids.
+		std::sort(mAdded.begin(), mAdded.end());
+		mAdded.erase(std::unique(mAdded.begin(), mAdded.end()), mAdded.end());
+		// Each batch's draws go nearest the player's camera first, ordered by the cull itself (gpu_cull.cs) in every frame.
 	}
 
 	void GpuScene::upload() {
@@ -512,49 +520,7 @@ namespace SFE::Render {
 
 		// After the lists: every mesh an instance refers to already exists by then.
 		uploadMeshes();
-	}
-
-	void GpuScene::sortNearestFirst(const Math::Vec3& from) {
-		auto& data = mLists[static_cast<size_t>(List::GBuffer)];
-		auto& registry = ECSHandler::registry();
-		std::vector<std::pair<float, uint32_t>> order;
-		std::vector<InstanceRecord> records;
-		std::vector<Owner> owners;
-		for (size_t b = 0; b < data.batchMirror.size() && b < data.batchStates.size(); ++b) {
-			auto& state = data.batchStates[b];
-			const auto count = static_cast<uint32_t>(state.owners.size());
-			if (count < 2) {
-				continue;
-			}
-			order.clear();
-			for (uint32_t i = 0; i < count; ++i) {
-				float distance = std::numeric_limits<float>::max();
-				if (const auto transform = registry.pinComponent<const ComponentsModule::TransformMatComp>(state.owners[i].entity)) {
-					const auto& at = transform->mTransform[3];
-					const auto offset = Math::Vec3{ at.x, at.y, at.z } - from;
-					distance = Math::dot(offset, offset);
-				}
-				order.emplace_back(distance, i);
-			}
-			if (std::is_sorted(order.begin(), order.end())) {
-				continue;
-			}
-			std::sort(order.begin(), order.end());
-			// The slots move with their owners, and every owner's reference follows its slot.
-			const uint32_t first = data.batchMirror[b].firstInstance;
-			records.resize(count);
-			owners.resize(count);
-			for (uint32_t i = 0; i < count; ++i) {
-				records[i] = data.instanceMirror[first + order[i].second];
-				owners[i] = state.owners[order[i].second];
-			}
-			for (uint32_t i = 0; i < count; ++i) {
-				data.instanceMirror[first + i] = records[i];
-				state.owners[i] = owners[i];
-				mEntityRefs[owners[i].entity][owners[i].ref].slot = i;
-			}
-			data.instanceDirty.add(first, first + count);
-		}
+		uploadReach();
 	}
 
 	void GpuScene::uploadMeshes() {
@@ -590,8 +556,11 @@ namespace SFE::Render {
 	}
 
 	void GpuScene::rebuildAll(GpuMaterialTable& materials) {
-		// Every instance acquires its material again below.
+		// Every instance acquires its material again below, and every shape its own.
 		materials.reset();
+		for (auto& shape : mShapes) {
+			shape.resolved.clear();
+		}
 		for (auto& data : mLists) {
 			data.groups.clear();
 			data.groupStates.clear();
@@ -611,6 +580,9 @@ namespace SFE::Render {
 			if (transform && meshComp) {
 				addEntity(entity, materials);
 			}
+		}
+		for (const auto& [id, placed] : mPlaced) {
+			addPlaced(id, placed, materials);
 		}
 		// Adding one at a time grew every batch by doubling; lay them out again at the size they ended up.
 		for (auto& data : mLists) {
@@ -738,7 +710,96 @@ namespace SFE::Render {
 		data.batchDirty.all();
 	}
 
+	const RenderMeshData& GpuScene::casterOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) const {
+		// Glass casts through the glass proxy when there is one; a transparent surface of a shader of its own, its own shape.
+		const auto glassShader = material.transparent ? MaterialRules::glassShader(material) : std::string{};
+		return glassShader == ComponentsModule::DefaultGlassFS && mGlassShadowProxy ? mGlassShadowProxy : mesh;
+	}
+
+	uint32_t GpuScene::shadowGroupOf(const RenderMeshData& caster, const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) {
+		if (caster.indexCount == 0 || !material.castsShadow) {
+			return UINT32_MAX;
+		}
+		const bool dithered = material.opacity > 0.f && material.opacity < 0.999f;
+		const float cutoff = MaterialRules::cutoutCutoff(material.alphaCutoff, material.alphaFromMaps, material.fragmentShader);
+		const bool cutout = material.alphaFromMaps || cutoff > 0.f || dithered;
+		DrawGroup group;
+		group.maskTexture = !cutout ? TextureHandle{}
+			: material.alphaFromMaps ? MaterialRules::maskTexture(material.materials) : MaterialRules::diffuseTexture(material.materials);
+		group.cutout = cutout;
+		group.transparent = material.transparent;
+		group.skinned = caster.skinned;
+		// A displaced relief casts the shadow of its relief, cut and moved as the surface is: the one map its heights
+		// are read from goes with it.
+		group.tessellated = material.tessellated() && &caster == &mesh;
+		if (group.tessellated) {
+			for (uint8_t i = 0; i < material.materials.materialsCount; ++i) {
+				if (material.materials.material[i].slot == SFE::HEIGHT) {
+					group.reliefTexture = material.materials.material[i].texture;
+				}
+			}
+		}
+		const auto key = std::to_string(group.maskTexture.id) + (cutout ? "|c" : "|o") + (material.transparent ? "t" : "s")
+			+ (group.tessellated ? "|tess" + std::to_string(group.reliefTexture.id) : "") + (group.skinned ? "|skin" : "");
+		return groupFor(List::Shadow, key, std::move(group));
+	}
+
+	uint32_t GpuScene::glassGroupOf(const ComponentsModule::MaterialComponent& material) {
+		// A group and one batch a pair of shaders whatever the mesh, and another for it solid: sortGlass orders each
+		// one's instances by depth. The vertex shader the material's own (GlassPass::pipelineFor).
+		const auto glassShader = MaterialRules::glassShader(material);
+		DrawGroup group;
+		group.vertexShader = material.vertexShader.empty() ? std::string(ComponentsModule::DefaultGBufferVS) : material.vertexShader;
+		group.fragmentShader = glassShader;
+		group.solid = material.solidGlass;
+		// Sorted together whatever their meshes, so drawn by the skin's variant, which draws the rigid ones as well:
+		// glass is little of a scene.
+		group.skinned = true;
+		const auto key = group.vertexShader + '|' + glassShader;
+		return groupFor(List::Glass, material.solidGlass ? key + "|solid" : key, std::move(group));
+	}
+
+	uint32_t GpuScene::gbufferGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material, const bool worded,
+		const bool nearFade) {
+		DrawGroup group;
+		group.vertexShader = material.vertexShader.empty() ? std::string(ComponentsModule::DefaultGBufferVS) : material.vertexShader;
+		group.fragmentShader = material.fragmentShader.empty() ? std::string(ComponentsModule::DefaultGBufferFS) : material.fragmentShader;
+		// Whether the G-buffer shader discards: GpuMaterialTable gives it a cutoff exactly then.
+		group.cutout = material.alphaDither || MaterialRules::cutoutCutoff(material.alphaCutoff, material.alphaFromMaps, material.fragmentShader) > 0.f;
+		group.drawClass = MaterialRules::drawClass(material);
+		// A relief that writes its depth where the eye's ray met it (SFE::Relief::depthOffset) has shaders of its own, as
+		// the depth written costs the early test the rest keep.
+		const bool reliefDepth = material.relief.depth > 0.f && material.relief.parallax && material.relief.depthOffset;
+		if (!group.cutout && group.fragmentShader == ComponentsModule::DefaultGBufferFS) {
+			group.fragmentShader = reliefDepth ? ComponentsModule::DefaultGBufferReliefSolidFS : ComponentsModule::DefaultGBufferSolidFS;
+		}
+		else if (reliefDepth && group.fragmentShader == ComponentsModule::DefaultGBufferFS) {
+			group.fragmentShader = ComponentsModule::DefaultGBufferReliefFS;
+		}
+		group.textures = material.materials;
+		group.textureKey = MaterialRules::textureKey(material.materials);
+		group.oneSided = mesh.oneSided;
+		group.skinned = mesh.skinned;
+		// A vertex shader of the material's own may hand on words of its own making (an application's instanced
+		// pieces); the engine's hands on the entity's.
+		group.worded = worded || group.vertexShader != ComponentsModule::DefaultGBufferVS;
+		group.nearFade = nearFade;
+		group.tessellated = material.tessellated();
+		// Furred: its shells drawn after it, as many for the whole group (GeometryPass).
+		group.furShells = material.furred() ? static_cast<uint32_t>(std::clamp(material.fur.shells, 1.f, 64.f)) : 0u;
+		const auto key = group.vertexShader + '|' + group.fragmentShader + '|' + std::to_string(group.textureKey)
+			+ (group.oneSided ? "|one" : "|two") + (group.drawClass == ComponentsModule::DrawClass::Ground ? "|ground" : "")
+			+ (group.tessellated ? "|tess" : "") + (group.furShells ? "|fur" + std::to_string(group.furShells) : "")
+			+ (group.skinned ? "|skin" : "") + (group.worded ? "|words" : "") + (group.nearFade ? "|near" : "");
+		return groupFor(List::GBuffer, key, std::move(group));
+	}
+
 	void GpuScene::addEntity(const ecss::EntityId entity, GpuMaterialTable& materials) {
+		// A copy placed without an entity (place): its shape's instances.
+		if (const auto placed = mPlaced.find(entity); placed != mPlaced.end()) {
+			addPlaced(entity, placed->second, materials);
+			return;
+		}
 		static const ComponentsModule::MaterialComponent kNoMaterial;
 		auto& registry = ECSHandler::registry();
 		const auto meshComp = registry.pinComponent<const MeshComponent>(entity);
@@ -758,92 +819,25 @@ namespace SFE::Render {
 
 		meshComp->forEachDrawMesh(matComp.get(), [&](const RenderMeshData& mesh, const MaterialComponent* mat) {
 			const auto& material = mat ? *mat : kNoMaterial;
-			const bool transparent = mat && mat->transparent;
-			const auto glassShader = transparent ? MaterialRules::glassShader(material) : std::string{};
 			// One reference per instance, released when that instance is removed.
 			const auto materialIndex = [&] { return materials.acquire(material); };
 
-			// Shadow casters: glass casts through the glass proxy when there is one; a transparent surface of a shader of
-			// its own, its own shape.
-			const auto& caster = glassShader == ComponentsModule::DefaultGlassFS && mGlassShadowProxy ? mGlassShadowProxy : mesh;
-			if (caster.indexCount != 0 && material.castsShadow) {
-				const bool dithered = material.opacity > 0.f && material.opacity < 0.999f;
-				const float cutoff = MaterialRules::cutoutCutoff(material.alphaCutoff, material.alphaFromMaps, material.fragmentShader);
-				const bool cutout = material.alphaFromMaps || cutoff > 0.f || dithered;
-				DrawGroup group;
-				group.maskTexture = !cutout ? TextureHandle{}
-					: material.alphaFromMaps ? MaterialRules::maskTexture(material.materials) : MaterialRules::diffuseTexture(material.materials);
-				group.cutout = cutout;
-				group.transparent = transparent;
-				group.skinned = caster.skinned;
-				// A displaced relief casts the shadow of its relief, cut and moved as the surface is: the one map its heights
-				// are read from goes with it.
-				group.tessellated = material.tessellated() && &caster == &mesh;
-				if (group.tessellated) {
-					for (uint8_t i = 0; i < material.materials.materialsCount; ++i) {
-						if (material.materials.material[i].slot == SFE::HEIGHT) {
-							group.reliefTexture = material.materials.material[i].texture;
-						}
-					}
-				}
-				const auto key = std::to_string(group.maskTexture.id) + (cutout ? "|c" : "|o") + (transparent ? "t" : "s")
-					+ (group.tessellated ? "|tess" + std::to_string(group.reliefTexture.id) : "") + (group.skinned ? "|skin" : "");
-				const auto index = groupFor(List::Shadow, key, std::move(group));
+			const auto& caster = casterOf(mesh, material);
+			if (const auto shadow = shadowGroupOf(caster, mesh, material); shadow != UINT32_MAX) {
 				for (uint32_t level = 0; level < (std::max)(1u, caster.lodCount); ++level) {
 					const uint32_t levelMesh = caster.meshId + level;
-					addInstance(refs, entity, List::Shadow, index, levelMesh, { entity, levelMesh, materialIndex(), boneOffset });
+					addInstance(refs, entity, List::Shadow, shadow, levelMesh, { entity, levelMesh, materialIndex(), boneOffset });
 				}
 			}
 
 			if (mesh.indexCount == 0 || material.shadowOnly) {
 				return;
 			}
-			if (transparent) {
-				// A group and one batch a pair of shaders whatever the mesh, and another for it solid: sortGlass orders each
-				// one's instances by depth. The vertex shader the material's own (GlassPass::pipelineFor).
-				DrawGroup group;
-				group.vertexShader = material.vertexShader.empty() ? std::string(ComponentsModule::DefaultGBufferVS) : material.vertexShader;
-				group.fragmentShader = glassShader;
-				group.solid = material.solidGlass;
-				// Sorted together whatever their meshes, so drawn by the skin's variant, which draws the rigid ones as well:
-				// glass is little of a scene.
-				group.skinned = true;
-				const auto key = group.vertexShader + '|' + glassShader;
-				const auto index = groupFor(List::Glass, material.solidGlass ? key + "|solid" : key, std::move(group));
-				addInstance(refs, entity, List::Glass, index, 0, { entity, mesh.meshId, materialIndex(), boneOffset });
+			if (mat && mat->transparent) {
+				addInstance(refs, entity, List::Glass, glassGroupOf(material), 0, { entity, mesh.meshId, materialIndex(), boneOffset });
 				return;
 			}
-			DrawGroup group;
-			group.vertexShader = material.vertexShader.empty() ? std::string(ComponentsModule::DefaultGBufferVS) : material.vertexShader;
-			group.fragmentShader = material.fragmentShader.empty() ? std::string(ComponentsModule::DefaultGBufferFS) : material.fragmentShader;
-			// Whether the G-buffer shader discards: GpuMaterialTable gives it a cutoff exactly then.
-			group.cutout = material.alphaDither || MaterialRules::cutoutCutoff(material.alphaCutoff, material.alphaFromMaps, material.fragmentShader) > 0.f;
-			group.drawClass = MaterialRules::drawClass(material);
-			// A relief that writes its depth where the eye's ray met it (SFE::Relief::depthOffset) has shaders of its own, as
-			// the depth written costs the early test the rest keep.
-			const bool reliefDepth = material.relief.depth > 0.f && material.relief.parallax && material.relief.depthOffset;
-			if (!group.cutout && group.fragmentShader == ComponentsModule::DefaultGBufferFS) {
-				group.fragmentShader = reliefDepth ? ComponentsModule::DefaultGBufferReliefSolidFS : ComponentsModule::DefaultGBufferSolidFS;
-			}
-			else if (reliefDepth && group.fragmentShader == ComponentsModule::DefaultGBufferFS) {
-				group.fragmentShader = ComponentsModule::DefaultGBufferReliefFS;
-			}
-			group.textures = material.materials;
-			group.textureKey = MaterialRules::textureKey(material.materials);
-			group.oneSided = mesh.oneSided;
-			group.skinned = mesh.skinned;
-			// A vertex shader of the material's own may hand on words of its own making (an application's instanced
-			// pieces); the engine's hands on the entity's.
-			group.worded = hasWords || group.vertexShader != ComponentsModule::DefaultGBufferVS;
-			group.nearFade = nearFade;
-			group.tessellated = material.tessellated();
-			// Furred: its shells drawn after it, as many for the whole group (GeometryPass).
-			group.furShells = material.furred() ? static_cast<uint32_t>(std::clamp(material.fur.shells, 1.f, 64.f)) : 0u;
-			const auto key = group.vertexShader + '|' + group.fragmentShader + '|' + std::to_string(group.textureKey)
-				+ (group.oneSided ? "|one" : "|two") + (group.drawClass == ComponentsModule::DrawClass::Ground ? "|ground" : "")
-				+ (group.tessellated ? "|tess" : "") + (group.furShells ? "|fur" + std::to_string(group.furShells) : "")
-				+ (group.skinned ? "|skin" : "") + (group.worded ? "|words" : "") + (group.nearFade ? "|near" : "");
-			const auto index = groupFor(List::GBuffer, key, std::move(group));
+			const auto index = gbufferGroupOf(mesh, material, hasWords, nearFade);
 			// Once under every level of the chain. The levels are consecutive mesh ids, they share the draw
 			// group, and the culling keeps the one whose level matches the size on screen, so this costs a
 			// slot per level and a draw whose instance count is zero for the levels not in use.
@@ -869,6 +863,253 @@ namespace SFE::Render {
 			return;
 		}
 		mMaxEntity = (std::max)(mMaxEntity, entity);
+	}
+
+	namespace {
+		// The 16 m square of the ground a placed copy's origin is on (GpuScene::mPlacedCells).
+		constexpr float kPlacedCell = 16.f;
+		int64_t placedCell(const int x, const int z) {
+			return (static_cast<int64_t>(x) << 32) ^ static_cast<uint32_t>(z);
+		}
+		int64_t placedCellAt(const Math::Vec3& at) {
+			return placedCell(static_cast<int>(std::floor(at.x / kPlacedCell)), static_cast<int>(std::floor(at.z / kPlacedCell)));
+		}
+	}
+
+	uint32_t GpuScene::addShape(std::vector<ShapePart> parts, const Math::Vec3& boundsMin, const Math::Vec3& boundsMax) {
+		Shape shape;
+		// Drawn as an entity's would be: a hidden part not at all; a rigid model's alone, as a copy has no bones.
+		for (auto& part : parts) {
+			if (!part.material.hidden && part.mesh && !part.mesh.skinned) {
+				shape.parts.push_back(std::move(part));
+			}
+		}
+		shape.boundsMin = boundsMin;
+		shape.boundsMax = boundsMax;
+		mShapes.push_back(std::move(shape));
+		return static_cast<uint32_t>(mShapes.size() - 1);
+	}
+
+	ecss::EntityId GpuScene::place(const uint32_t shape, const Math::Mat4& transform, const float reach) {
+		// An id a copy gave back is taken again: it holds nothing in the registry, and destroying it would send the
+		// entities' events for nothing. What the GPU drew it with before goes up ahead of the new, in the queue's order.
+		ecss::EntityId id = ecss::INVALID_ID;
+		{
+			std::lock_guard lock(mFreedMutex);
+			if (!mFreed.empty()) {
+				id = mFreed.back();
+				mFreed.pop_back();
+			}
+		}
+		if (id == ecss::INVALID_ID) {
+			id = ECSHandler::registry().takeEntity();
+		}
+		mPlacedChanges.push_back({ PlacedChange::Kind::Place, id, shape, reach, transform });
+		return id;
+	}
+
+	void GpuScene::unplace(const ecss::EntityId id) {
+		mPlacedChanges.push_back({ PlacedChange::Kind::Unplace, id });
+	}
+
+	void GpuScene::movePlaced(const ecss::EntityId id, const Math::Mat4& transform) {
+		mPlacedChanges.push_back({ PlacedChange::Kind::Move, id, 0, 0.f, transform });
+	}
+
+	void GpuScene::reshapePlaced(const ecss::EntityId id, const uint32_t shape) {
+		mPlacedChanges.push_back({ PlacedChange::Kind::Reshape, id, shape });
+	}
+
+	void GpuScene::setPlacedReach(const ecss::EntityId id, const float reach) {
+		mPlacedChanges.push_back({ PlacedChange::Kind::Reach, id, 0, reach });
+	}
+
+	const Math::Mat4* GpuScene::placedTransform(const ecss::EntityId id) const {
+		const auto it = mPlaced.find(id);
+		return it == mPlaced.end() ? nullptr : &it->second.transform;
+	}
+
+	std::vector<ecss::EntityId> GpuScene::placedIds() const {
+		std::vector<ecss::EntityId> ids;
+		ids.reserve(mPlaced.size());
+		for (const auto& [id, placed] : mPlaced) {
+			ids.push_back(id);
+		}
+		std::sort(ids.begin(), ids.end());
+		return ids;
+	}
+
+	void GpuScene::boundPlaced(Placed& placed) const {
+		const auto& shape = mShapes[placed.shape];
+		const Math::Vec3 centre = (shape.boundsMin + shape.boundsMax) * 0.5f;
+		const Math::Vec3 extents = (shape.boundsMax - shape.boundsMin) * 0.5f;
+		const auto& m = placed.transform;
+		const auto at = m * Math::Vec4(centre, 1.f);
+		placed.centre = { at.x, at.y, at.z };
+		for (int i = 0; i < 3; ++i) {
+			placed.half[i] = std::abs(m[0][i]) * extents.x + std::abs(m[1][i]) * extents.y + std::abs(m[2][i]) * extents.z;
+		}
+	}
+
+	void GpuScene::resolveShape(Shape& shape, GpuMaterialTable& materials) {
+		shape.resolved.assign(shape.parts.size(), {});
+		for (size_t i = 0; i < shape.parts.size(); ++i) {
+			const auto& part = shape.parts[i];
+			auto& resolved = shape.resolved[i];
+			// The shape's own hold: an index its copies hold again, kept while the table is (rebuildAll resets both).
+			resolved.material = materials.acquire(part.material);
+			resolved.shadow = shadowGroupOf(casterOf(part.mesh, part.material), part.mesh, part.material);
+			if (part.mesh.indexCount == 0 || part.material.shadowOnly) {
+				continue;
+			}
+			if (part.material.transparent) {
+				resolved.glass = glassGroupOf(part.material);
+				continue;
+			}
+			resolved.gbuffer[0] = gbufferGroupOf(part.mesh, part.material, false, false);
+			resolved.gbuffer[1] = gbufferGroupOf(part.mesh, part.material, false, true);
+		}
+	}
+
+	void GpuScene::addPlaced(const ecss::EntityId id, const Placed& placed, GpuMaterialTable& materials) {
+		auto& shape = mShapes[placed.shape];
+		if (shape.resolved.size() != shape.parts.size()) {
+			resolveShape(shape, materials);
+		}
+		const bool nearFade = std::binary_search(mNearFade.begin(), mNearFade.end(), id);
+		auto& refs = mEntityRefs[id];
+		for (size_t i = 0; i < shape.parts.size(); ++i) {
+			const auto& mesh = shape.parts[i].mesh;
+			const auto& resolved = shape.resolved[i];
+			const auto add = [&](const List list, const uint32_t group, const uint32_t batchKey, const uint32_t levelMesh) {
+				materials.hold(resolved.material);
+				addInstance(refs, id, list, group, batchKey, { id, levelMesh, resolved.material, 0 });
+			};
+			if (resolved.shadow != UINT32_MAX) {
+				const auto& caster = casterOf(mesh, shape.parts[i].material);
+				for (uint32_t level = 0; level < (std::max)(1u, caster.lodCount); ++level) {
+					add(List::Shadow, resolved.shadow, caster.meshId + level, caster.meshId + level);
+				}
+			}
+			if (resolved.glass != UINT32_MAX) {
+				add(List::Glass, resolved.glass, 0, mesh.meshId);
+			}
+			if (const auto group = resolved.gbuffer[nearFade ? 1 : 0]; group != UINT32_MAX) {
+				for (uint32_t level = 0; level < (std::max)(1u, mesh.lodCount); ++level) {
+					add(List::GBuffer, group, mesh.meshId + level, mesh.meshId + level);
+				}
+			}
+		}
+		if (refs.empty()) {
+			mEntityRefs.erase(id);
+			return;
+		}
+		mMaxEntity = (std::max)(mMaxEntity, id);
+	}
+
+	void GpuScene::setReachOf(const ecss::EntityId id, const float reach) {
+		if (static_cast<size_t>(id) >= mReach.size()) {
+			if (reach == 0.f) {
+				return;
+			}
+			mReach.resize(static_cast<size_t>(id) + 1 + static_cast<size_t>(id) / 4, 0.f);
+			mReachDirty.all();
+		}
+		if (mReach[id] != reach) {
+			mReach[id] = reach;
+			mReachDirty.add(id, id + 1);
+		}
+	}
+
+	void GpuScene::applyPlacedChanges(GpuMaterialTable& materials) {
+		const auto cellOf = [](const Placed& placed) {
+			return placedCellAt(Math::Vec3{ placed.transform[3].x, placed.transform[3].y, placed.transform[3].z });
+		};
+		const auto leaveCell = [&](const ecss::EntityId id, const Placed& placed) {
+			if (const auto cell = mPlacedCells.find(cellOf(placed)); cell != mPlacedCells.end()) {
+				std::erase(cell->second, id);
+				if (cell->second.empty()) {
+					mPlacedCells.erase(cell);
+				}
+			}
+		};
+		auto changes = std::exchange(mPlacedChanges, {});
+		for (const auto& change : changes) {
+			const auto found = mPlaced.find(change.id);
+			switch (change.kind) {
+			case PlacedChange::Kind::Place: {
+				Placed placed;
+				placed.shape = change.shape;
+				placed.reach = change.reach;
+				placed.transform = change.transform;
+				boundPlaced(placed);
+				auto& stored = mPlaced[change.id] = placed;
+				mPlacedCells[cellOf(stored)].push_back(change.id);
+				removeEntity(change.id);
+				addPlaced(change.id, stored, materials);
+				setReachOf(change.id, change.reach);
+				mAdded.push_back(change.id);
+				break;
+			}
+			case PlacedChange::Kind::Unplace:
+				if (found != mPlaced.end()) {
+					leaveCell(change.id, found->second);
+					mPlaced.erase(found);
+					removeEntity(change.id);
+					setReachOf(change.id, 0.f);
+					std::lock_guard lock(mFreedMutex);
+					mFreed.push_back(change.id);
+				}
+				break;
+			case PlacedChange::Kind::Move:
+				if (found != mPlaced.end()) {
+					leaveCell(change.id, found->second);
+					found->second.transform = change.transform;
+					boundPlaced(found->second);
+					mPlacedCells[cellOf(found->second)].push_back(change.id);
+					mMoved.push_back(change.id);
+				}
+				break;
+			case PlacedChange::Kind::Reshape:
+				if (found != mPlaced.end() && found->second.shape != change.shape) {
+					found->second.shape = change.shape;
+					boundPlaced(found->second);
+					removeEntity(change.id);
+					addPlaced(change.id, found->second, materials);
+				}
+				break;
+			case PlacedChange::Kind::Reach:
+				if (found != mPlaced.end()) {
+					found->second.reach = change.reach;
+					setReachOf(change.id, change.reach);
+				}
+				break;
+			}
+		}
+		// Placed and moved in one update: its transform goes up once, as a placed one's.
+		if (!mMoved.empty()) {
+			std::sort(mMoved.begin(), mMoved.end());
+			mMoved.erase(std::unique(mMoved.begin(), mMoved.end()), mMoved.end());
+		}
+	}
+
+	void GpuScene::uploadReach() {
+		auto* rhi = Engine::instance()->rhi();
+		const size_t needed = (std::max)(mReach.size(), size_t{ 4 });
+		if (!mReachBuffer || mReachCapacity < needed) {
+			retire(mReachBuffer);
+			mReachCapacity = needed + needed / 2;
+			const std::vector<float> zeros(mReachCapacity, 0.f);
+			mReachBuffer = createBuffer(mReachCapacity * sizeof(float), BufferUsage::Storage, CpuAccess::None, zeros.data(), "GpuScene reach");
+			mReachDirty.all();
+		}
+		for (const auto& [lo, hi] : mReachDirty.ranges) {
+			const size_t end = (std::min)(static_cast<size_t>(hi), mReach.size());
+			if (lo < end) {
+				rhi->updateBuffer(mReachBuffer, lo * sizeof(float), (end - lo) * sizeof(float), mReach.data() + lo);
+			}
+		}
+		mReachDirty.ranges.clear();
 	}
 
 	void GpuScene::removeEntity(const ecss::EntityId entity) {
@@ -915,9 +1156,6 @@ namespace SFE::Render {
 		const float keep = 2.f * reach;
 		std::vector<ecss::EntityId> near;
 		auto* octrees = ECSHandler::getSystem<SystemsModule::OcTreeSystem>();
-		if (!octrees) {
-			return near;
-		}
 		const auto apart = [&](const Math::Vec3& centre, const Math::Vec3& half) {
 			// How far the camera is outside the box, 0 inside.
 			const Math::Vec3 out{ (std::max)(std::abs(camera.x - centre.x) - half.x, 0.f), (std::max)(std::abs(camera.y - centre.y) - half.y, 0.f),
@@ -927,17 +1165,41 @@ namespace SFE::Render {
 		FrustumModule::AABB box;
 		box.center = camera;
 		box.extents = Math::Vec3{ keep };
-		octrees->forEachOctreeInAABB(box, [&](SystemsModule::OcTreeSystem::SysOcTree& tree) {
-			auto lock = tree.readLock();
-			tree.forEachObject([&](const auto& object) {
-				const float distance = apart(object.pos, object.size);
-				if (distance <= reach || (distance <= keep && std::binary_search(mNearFade.begin(), mNearFade.end(), object.data))) {
-					near.push_back(object.data);
-				}
-			}, [&](const Math::Vec3& nodePos, const float nodeSize, const auto&) {
-				return SystemsModule::OcTreeSystem::SysOcTree::isAABBInBoxAny(camera, Math::Vec3{ keep }, nodePos, nodeSize);
+		if (octrees) {
+			octrees->forEachOctreeInAABB(box, [&](SystemsModule::OcTreeSystem::SysOcTree& tree) {
+				auto lock = tree.readLock();
+				tree.forEachObject([&](const auto& object) {
+					const float distance = apart(object.pos, object.size);
+					if (distance <= reach || (distance <= keep && std::binary_search(mNearFade.begin(), mNearFade.end(), object.data))) {
+						near.push_back(object.data);
+					}
+				}, [&](const Math::Vec3& nodePos, const float nodeSize, const auto&) {
+					return SystemsModule::OcTreeSystem::SysOcTree::isAABBInBoxAny(camera, Math::Vec3{ keep }, nodePos, nodeSize);
+				});
 			});
-		});
+		}
+		// And the copies placed without an entity, by the squares of the ground round the camera.
+		const int x0 = static_cast<int>(std::floor((camera.x - keep) / kPlacedCell));
+		const int x1 = static_cast<int>(std::floor((camera.x + keep) / kPlacedCell));
+		const int z0 = static_cast<int>(std::floor((camera.z - keep) / kPlacedCell));
+		const int z1 = static_cast<int>(std::floor((camera.z + keep) / kPlacedCell));
+		// A copy is as wide as its crown: those standing two squares off may still reach over the camera.
+		constexpr int kReachOver = 2;
+		for (int z = z0 - kReachOver; z <= z1 + kReachOver; ++z) {
+			for (int x = x0 - kReachOver; x <= x1 + kReachOver; ++x) {
+				const auto cell = mPlacedCells.find(placedCell(x, z));
+				if (cell == mPlacedCells.end()) {
+					continue;
+				}
+				for (const auto id : cell->second) {
+					const auto& placed = mPlaced.at(id);
+					const float distance = apart(placed.centre, placed.half);
+					if (distance <= reach || (distance <= keep && std::binary_search(mNearFade.begin(), mNearFade.end(), id))) {
+						near.push_back(id);
+					}
+				}
+			}
+		}
 		std::sort(near.begin(), near.end());
 		near.erase(std::unique(near.begin(), near.end()), near.end());
 		return near;
@@ -1331,6 +1593,7 @@ namespace SFE::Render {
 		params.lodOrigin[2] = data.mCameraPos.z;
 		params.lodOrigin[3] = LodRule::sfeLodPixelsPerUnit(data.current.projection[1][1]);
 		params.lodPixels = (std::max)(data.graphics.lodPixels, 0.01f);
+		params.lodLostPixels = (std::max)(data.graphics.lodLostPixels, 0.01f);
 	}
 
 	uint32_t GpuScene::prepareView(View& view, const uint32_t instances, const uint32_t commands, const CullParams& params) {
@@ -1428,6 +1691,7 @@ namespace SFE::Render {
 		params.lodBias = view.lodBias;
 		if (list == List::Shadow) {
 			params.lodPixels = (std::max)(kShadowLodPixels, 0.01f);
+			params.lodLostPixels = (std::max)(kShadowLodLostPixels, 0.01f);
 		}
 		// The G-buffer only: the shadow views draw the ground a level or two coarser already.
 		if (list == List::GBuffer) {
@@ -1473,7 +1737,8 @@ namespace SFE::Render {
 		const auto screenBox = view.screenBox ? view.screenBox : mEmptyBuffer;
 
 		// Rewritten only when a buffer was replaced: a write to a set that is already bound costs a copy.
-		const std::array<uint32_t, 11> ids = { transforms.id, mMeshes.id, data.instances.id, data.batches.id, view.visible.id, view.culled.id, view.params[slot].id, lastVisible.id, pyramid.id, bones.id, screenBox.id };
+		const auto reach = mReachBuffer ? mReachBuffer : mEmptyBuffer;
+		const std::array<uint32_t, 12> ids = { transforms.id, mMeshes.id, data.instances.id, data.batches.id, view.visible.id, view.culled.id, view.params[slot].id, lastVisible.id, pyramid.id, bones.id, screenBox.id, reach.id };
 		if (ids != view.boundIds[slot]) {
 			view.boundIds[slot] = ids;
 			const auto set = view.sets[slot];
@@ -1489,6 +1754,7 @@ namespace SFE::Render {
 				{ .set = set, .binding = 32, .buffers{ { lastVisible } } },
 				{ .set = set, .binding = 33, .buffers{ { pyramid } } },
 				{ .set = set, .binding = 39, .buffers{ { screenBox } } },
+				{ .set = set, .binding = 34, .buffers{ { reach } } },
 			});
 		}
 
@@ -1653,7 +1919,7 @@ namespace SFE::Render {
 			view.sets[slot] = rhi->allocateDescriptorSet(mGlassLayout);
 		}
 
-		const std::array<uint32_t, 11> ids = { transforms.id, mMeshes.id, data.instances.id, view.keys.id, view.visible.id, view.commands.id, view.params[slot].id, 1, 0, 0, 0 };
+		const std::array<uint32_t, 12> ids = { transforms.id, mMeshes.id, data.instances.id, view.keys.id, view.visible.id, view.commands.id, view.params[slot].id, 1, 0, 0, 0, 0 };
 		if (ids != view.boundIds[slot]) {
 			view.boundIds[slot] = ids;
 			const auto set = view.sets[slot];

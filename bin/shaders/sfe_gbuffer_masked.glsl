@@ -56,13 +56,17 @@ const float kSfeEdgeWhole = 0.4;
 
 void main() {
     // The card's own face, before anything is discarded: derivatives are the quad's.
-    const vec3 faceAxis = cross(dFdx(FragPos), dFdy(FragPos));
+    const vec3 dpx = dFdx(FragPos);
+    const vec3 dpy = dFdy(FragPos);
+    const vec3 faceAxis = cross(dpx, dpy);
+    vec2 uvNrm = uvOf(2u);
+    const vec2 duvx = dFdx(uvNrm);
+    const vec2 duvy = dFdy(uvNrm);
     if (sfeNearFaded(gl_FragCoord)) {
         discard;
     }
     uint maps = uint(pc.mapMask + 0.5);
     vec2 uvDiff = uvOf(1u);
-    vec2 uvNrm = uvOf(2u);
     vec2 uvSpec = uvOf(4u);
     vec2 uvRough = uvOf(8u);
     vec2 uvMetal = uvOf(16u);
@@ -111,8 +115,30 @@ void main() {
     vec3 geomN = normalize(TBN[2]);
     // A cut-out bounding a body (bit 256, MaterialComponent::thick) seen from behind is that body's inside: its normal
     // turned round, so a bough's underside lies in its own shade where a thin leaf's is lit as its top.
-    if ((maps & 256u) != 0u && !gl_FrontFacing) {
+    const bool insideFace = (maps & 256u) != 0u && !gl_FrontFacing;
+    if (insideFace) {
         geomN = -geomN;
+    }
+    // The normal map over the vertex normal, as the surface's (sfe_gbuffer_surface.glsl), the picture's u and v across
+    // the card worked out from how the position and the coordinates change between pixels, not the mesh's tangents: a
+    // card's normal may lie in its own plane (crossed cards lit as the body of a crown: a tuft's ball is in its map), and
+    // tangents made square to that normal fold up. A map's mips take a relief smaller than a pixel down to the vertex
+    // normal; how much shorter their average is says how much the normals under the pixel disagree.
+    float normalLen = 1.0;
+    vec3 nSample = sfeNormalTexel(pc.channels, texture(normalMap, uvNrm, matrices.patchDeepest.w));
+    if (!insideFace && dot(nSample, nSample) >= 0.02) {
+        vec3 nts = nSample * 2.0 - 1.0;
+        nts.y = -nts.y;   // OpenGL's green, up the picture; v runs down it
+        normalLen = min(1.0, length(nts));
+        const vec3 acrossY = cross(dpy, faceAxis);
+        const vec3 acrossX = cross(faceAxis, dpx);
+        const vec3 alongU = acrossY * duvx.x + acrossX * duvy.x;
+        const vec3 alongV = acrossY * duvx.y + acrossX * duvy.y;
+        const float unitLen = inversesqrt(max(max(dot(alongU, alongU), dot(alongV, alongV)), 1e-30));
+        const vec3 mapped = alongU * (unitLen * nts.x) + alongV * (unitLen * nts.y) + geomN * nts.z;
+        if (dot(mapped, mapped) > 1e-12) {
+            geomN = normalize(mapped);
+        }
     }
     float sss = 0.0;
     gNormal.xyz = geomN;
@@ -145,7 +171,7 @@ void main() {
     }
     specF = min(specF, 0.18);
 
-    gAlbedoSpec.a = clamp(sfeFilteredRoughness(geomN, roughness, 1.0), 0.04, 1.0);
+    gAlbedoSpec.a = clamp(sfeFilteredRoughness(geomN, roughness, normalLen), 0.04, 1.0);
     // Leaves let the sun through, a body of needles (bit 256) a little less, and none where it is thick (sfeBodyThrough).
     const float through = (maps & 256u) == 0u ? kSfeTranslucentFoliage : sfeBodyThrough(texture(texture_subsurface, uvSss, matrices.patchDeepest.w).g);
     gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(pc.clearcoat, 0.0, 1.0), pc.clearcoat < 0.01 ? through : clamp(pc.clearcoatRough, 0.04, 1.0));
