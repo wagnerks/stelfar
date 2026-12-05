@@ -285,12 +285,14 @@ namespace SFE::Render {
 		d11::ComPtr<ID3D11PixelShader> blitPs;
 		d11::ComPtr<ID3D11PixelShader> blitOpaquePs;
 		d11::ComPtr<ID3D11PixelShader> blitDepthPs;
+		d11::ComPtr<ID3D11PixelShader> clearDepthPs;
 		d11::ComPtr<ID3D11Buffer> blitParams;
 		d11::ComPtr<ID3D11SamplerState> pointSampler;
 		d11::ComPtr<ID3D11SamplerState> linearSampler;
 		d11::ComPtr<ID3D11RasterizerState> blitRaster;
 		d11::ComPtr<ID3D11DepthStencilState> noDepth;
 		d11::ComPtr<ID3D11DepthStencilState> depthWriteAlways;
+		d11::ComPtr<ID3D11DepthStencilState> depthStencilWriteAlways;
 		d11::ComPtr<ID3D11BlendState> noBlend;
 		struct RasterState {
 			D3D11_RASTERIZER_DESC desc{};
@@ -396,6 +398,8 @@ namespace SFE::Render {
 		void endFrameTiming();
 		void waitGpu();
 		void drawFullscreen(ID3D11ShaderResourceView* source, ID3D11PixelShader* ps, bool flip, bool linear, uint32_t width, uint32_t height);
+		// The depth (and the stencil) in `area` alone set, the render targets left bound: Direct3D 11 clears a depth only whole.
+		void clearDepthArea(ID3D11DepthStencilView* dsv, const D3D11_RECT& area, float depth, uint8_t stencil, bool withStencil);
 
 		// D3D11RHIResources.cpp
 		bool makeBuffer(const BufferDesc& desc, const void* data, d11::Buffer& out);

@@ -4,6 +4,7 @@
 #include <mutex>
 
 #include "rhi/RhiLog.h"
+#include "rhi/RhiReadback.h"
 #include <unordered_set>
 
 namespace SFE::Render {
@@ -70,6 +71,102 @@ namespace SFE::Render {
 			return 1;
 		}
 		return asked;
+	}
+
+	bool isDepthFormat(const TextureFormat format) {
+		switch (format) {
+		case TextureFormat::DEPTH_COMPONENT16:
+		case TextureFormat::DEPTH_COMPONENT24:
+		case TextureFormat::DEPTH_COMPONENT32:
+		case TextureFormat::DEPTH_COMPONENT32F:
+		case TextureFormat::DEPTH24_STENCIL8:
+		case TextureFormat::DEPTH32F_STENCIL8:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	bool hasStencil(const TextureFormat format) {
+		return format == TextureFormat::DEPTH24_STENCIL8 || format == TextureFormat::DEPTH32F_STENCIL8;
+	}
+
+	bool isIntegerFormat(const TextureFormat format) {
+		return integerFormat(format).channels > 0;
+	}
+
+	bool buildsMipChain(const TextureFormat format) {
+		return !isIntegerFormat(format) && !isDepthFormat(format) && !isBlockCompressed(format) && format != TextureFormat::RGB9_E5;
+	}
+
+	bool takesTexelsAtCreation(const TextureDesc& desc, const void* data) {
+		if (!data) {
+			return false;
+		}
+		const bool taken = desc.dimension == TextureDimension::Tex3D || (desc.dimension == TextureDimension::Tex2D && desc.sampleCount <= 1);
+		if (!taken) {
+			RhiLog::error("RHI: texels given to createTexture are taken for a single-sampled 2D texture or a volume; %s",
+				desc.sampleCount > 1 ? "a multisampled one is drawn into"
+				: desc.dimension == TextureDimension::Cube ? "a cube's faces are written by updateCubeFace"
+				: "an array's layers are written by updateTexture");
+		}
+		return taken;
+	}
+
+	BlitKind blitKind(const TextureDesc& src, const uint32_t srcWidth, const uint32_t srcHeight, const TextureDesc& dst,
+		const uint32_t dstWidth, const uint32_t dstHeight, const bool depth)
+	{
+		const bool sameSize = srcWidth == dstWidth && srcHeight == dstHeight;
+		const uint32_t srcSamples = (std::max)(1u, src.sampleCount);
+		const uint32_t dstSamples = (std::max)(1u, dst.sampleCount);
+		if (sameSize && src.format == dst.format && srcSamples == dstSamples) {
+			return BlitKind::Copy;
+		}
+		if (srcSamples > 1) {
+			if (!depth && dstSamples == 1 && sameSize && src.format == dst.format) {
+				return BlitKind::Resolve;
+			}
+			RhiLog::error("RHI: a blit from a multisampled %s is resolved only into one sample of its size and format", depth ? "depth" : "colour");
+			return BlitKind::Refused;
+		}
+		if (dstSamples > 1) {
+			RhiLog::error("RHI: a blit into a multisampled attachment is a copy of one of its size, format and samples");
+			return BlitKind::Refused;
+		}
+		if (src.dimension != TextureDimension::Tex2D) {
+			RhiLog::error("RHI: a scaled blit is from a plain 2D texture");
+			return BlitKind::Refused;
+		}
+		if (isIntegerFormat(src.format) || isIntegerFormat(dst.format) || isBlockCompressed(src.format) || isBlockCompressed(dst.format)) {
+			RhiLog::error("RHI: a scaled blit is of neither an integer nor a block compressed format");
+			return BlitKind::Refused;
+		}
+		if (depth && src.format != dst.format) {
+			RhiLog::error("RHI: a depth is blitted only into its own format");
+			return BlitKind::Refused;
+		}
+		return BlitKind::Scale;
+	}
+
+	RhiRect passViewport(const RenderPassBeginInfo& info, const uint32_t fbWidth, const uint32_t fbHeight) {
+		RhiRect rect;
+		rect.x = info.x;
+		rect.y = info.y;
+		rect.width = info.width > 0 ? info.width : (std::max)(1, static_cast<int>(fbWidth) - info.x);
+		rect.height = info.height > 0 ? info.height : (std::max)(1, static_cast<int>(fbHeight) - info.y);
+		return rect;
+	}
+
+	RhiRect passArea(const RenderPassBeginInfo& info, const uint32_t fbWidth, const uint32_t fbHeight) {
+		const RhiRect asked = passViewport(info, fbWidth, fbHeight);
+		const int w = (std::max)(1, static_cast<int>(fbWidth));
+		const int h = (std::max)(1, static_cast<int>(fbHeight));
+		RhiRect rect;
+		rect.x = std::clamp(asked.x, 0, w - 1);
+		rect.y = std::clamp(asked.y, 0, h - 1);
+		rect.width = std::clamp((std::min)(asked.x + asked.width, w) - rect.x, 1, w - rect.x);
+		rect.height = std::clamp((std::min)(asked.y + asked.height, h) - rect.y, 1, h - rect.y);
+		return rect;
 	}
 
 	bool RenderHardwareInterface::readbackTexture(const TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height,

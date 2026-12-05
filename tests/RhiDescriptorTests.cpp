@@ -837,8 +837,9 @@ namespace SFE::Render::Tests {
 		const auto texture = rhi().createTexture(texDesc, source.data());
 		ASSERT_TRUE(texture);
 
-		const auto makeSampler = [&](AddressMode address) {
+		const auto makeSampler = [&](AddressMode address, BorderColor border = BorderColor::OpaqueBlack) {
 			SamplerDesc desc;
+			desc.borderColor = border;
 			// Nearest throughout: a blend of two texels would put filtering inside an answer that is
 			// meant to be about the wrap rule alone.
 			desc.minFilter = FilterMode::Nearest;
@@ -851,9 +852,13 @@ namespace SFE::Render::Tests {
 		const auto mirrorRepeat = makeSampler(AddressMode::MirrorRepeat);
 		const auto mirrorClamp = makeSampler(AddressMode::MirrorClampToEdge);
 		const auto clampToBorder = makeSampler(AddressMode::ClampToBorder);
+		const auto clampToClear = makeSampler(AddressMode::ClampToBorder, BorderColor::TransparentBlack);
+		const auto clampToWhite = makeSampler(AddressMode::ClampToBorder, BorderColor::OpaqueWhite);
 		ASSERT_TRUE(mirrorRepeat);
 		ASSERT_TRUE(mirrorClamp);
 		ASSERT_TRUE(clampToBorder);
+		ASSERT_TRUE(clampToClear);
+		ASSERT_TRUE(clampToWhite);
 
 		const auto target = makeTarget(rhi());
 		ASSERT_TRUE(target);
@@ -950,21 +955,16 @@ namespace SFE::Render::Tests {
 			<< "MirrorClampToEdge at u = 2.25 did not hold the right-hand edge texel: positive U is not "
 			   "mirrored by this mode at all, it is clamped";
 
-		// ClampToBorder is deliberately not asserted. SamplerDesc has no border-colour field, so what a
-		// sampler clamps to is whatever the backend happens to leave in place, and the two do not agree:
-		// Vulkan hardcodes VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK when it fills VkSamplerCreateInfo, while
-		// OpenGL never touches GL_TEXTURE_BORDER_COLOR and so inherits GL's default of transparent
-		// black. Pinning either number would be pinning a backend default the caller never asked for
-		// and cannot currently set. The value is printed instead, so a change in either default shows up
-		// in the log rather than passing unseen.
-		const Rgba border = sampleAt(clampToBorder, 1.25f);
-		std::cout << "[ INFO     ] ClampToBorder at u = 1.25 returned RGBA("
-			<< static_cast<int>(border.r) << ", " << static_cast<int>(border.g) << ", "
-			<< static_cast<int>(border.b) << ", " << static_cast<int>(border.a)
-			<< ") — a backend default, not a value SamplerDesc can express\n";
+		// ClampToBorder reads the colour the sampler asks (SamplerDesc::borderColor), opaque black unless it asks
+		// another. Vulkan had opaque black fixed and OpenGL left GL's default, transparent black.
+		EXPECT_EQ(sampleAt(clampToBorder, 1.25f), (Rgba{ 0, 0, 0, 255 })) << "ClampToBorder's default is not opaque black";
+		EXPECT_EQ(sampleAt(clampToClear, 1.25f), (Rgba{ 0, 0, 0, 0 })) << "ClampToBorder asked for transparent black";
+		EXPECT_EQ(sampleAt(clampToWhite, 1.25f), (Rgba{ 255, 255, 255, 255 })) << "ClampToBorder asked for opaque white";
 
 		rhi().destroyGraphicsPipeline(pipeline);
 		rhi().destroyDescriptorSetLayout(layout);
+		rhi().destroySampler(clampToWhite);
+		rhi().destroySampler(clampToClear);
 		rhi().destroySampler(clampToBorder);
 		rhi().destroySampler(mirrorClamp);
 		rhi().destroySampler(mirrorRepeat);

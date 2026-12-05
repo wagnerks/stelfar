@@ -763,23 +763,28 @@ void main() {
 			return false;
 		}
 
-		// A texture's own view spans the whole array, so attaching it ignores a requested layer and
-		// every draw lands on layer 0. When an attachment pins a layer, give the framebuffer a view
-		// of just that slice; it is owned here and destroyed with the framebuffer.
+		// A texture's own view spans all its levels and its whole array, so attaching it drew into level 0 whatever level
+		// was asked (a framebuffer's view may hold one level) and into every layer when one was pinned. An attachment of
+		// one level, and of one layer where it pins one, gets a view of just that; it is owned here and destroyed with the
+		// framebuffer.
 		auto viewFor = [this, &resource](const FramebufferAttachmentDesc& att, const VkTextureResource& tex) -> VkImageView {
-			if (att.layer == UINT32_MAX || tex.desc.dimension == TextureDimension::Tex2D) {
+			const bool pinned = att.layer != UINT32_MAX && tex.desc.dimension != TextureDimension::Tex2D;
+			const bool oneLevel = (std::max)(1u, tex.desc.mipLevels) == 1;
+			if (!pinned && (oneLevel || tex.desc.dimension == TextureDimension::Tex3D)) {
 				return tex.view;
 			}
+			const bool flat = pinned || tex.desc.dimension == TextureDimension::Tex2D;
 			VkImageViewCreateInfo viewInfo{};
 			viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
 			viewInfo.image = tex.image;
-			viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+			viewInfo.viewType = flat ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
 			viewInfo.format = tex.format;
 			viewInfo.subresourceRange.aspectMask = aspectMaskForFormat(tex.format);
 			viewInfo.subresourceRange.baseMipLevel = att.mipLevel;
 			viewInfo.subresourceRange.levelCount = 1;
-			viewInfo.subresourceRange.baseArrayLayer = att.layer;
-			viewInfo.subresourceRange.layerCount = 1;
+			viewInfo.subresourceRange.baseArrayLayer = pinned ? att.layer : 0u;
+			viewInfo.subresourceRange.layerCount = flat ? 1u
+				: tex.desc.dimension == TextureDimension::Cube ? 6u : (std::max)(1u, tex.desc.depth);
 			VkImageView view = VK_NULL_HANDLE;
 			if (vkCreateImageView(m_device, &viewInfo, nullptr, &view) != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: vkCreateImageView failed for layer %u", att.layer);
@@ -1663,9 +1668,13 @@ void main() {
 				ensureTextureLayout(list->cmd, *tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 			}
 		}
+		// The area every backend gives the pass (passViewport, passArea): a width or height of 0 reaches the framebuffer's
+		// edge, the clears cover what of it lies inside the framebuffer.
+		const RhiRect view = passViewport(beginInfo, fb->desc.width, fb->desc.height);
+		const RhiRect area = passArea(beginInfo, fb->desc.width, fb->desc.height);
 		list->activeFramebuffer = beginInfo.framebuffer;
-		list->passWidth = beginInfo.width;
-		list->passHeight = beginInfo.height;
+		list->passWidth = view.width;
+		list->passHeight = view.height;
 		list->pixelCostLayout = VK_NULL_HANDLE;
 
 		std::array<VkClearValue, std::size(RenderPassDesc{}.colorAttachments) + 1> clearValues{};
@@ -1684,26 +1693,20 @@ void main() {
 		rpBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
 		rpBegin.renderPass = pass->renderPass;
 		rpBegin.framebuffer = fb->framebuffer;
-		rpBegin.renderArea.offset = { beginInfo.x, beginInfo.y };
-		rpBegin.renderArea.extent = {
-			static_cast<uint32_t>((std::max)(1, beginInfo.width)),
-			static_cast<uint32_t>((std::max)(1, beginInfo.height))
-		};
+		rpBegin.renderArea.offset = { area.x, area.y };
+		rpBegin.renderArea.extent = { static_cast<uint32_t>(area.width), static_cast<uint32_t>(area.height) };
 		rpBegin.clearValueCount = clearCount;
 		rpBegin.pClearValues = clearCount ? clearValues.data() : nullptr;
 		vkCmdBeginRenderPass(list->cmd, &rpBegin, beginInfo.parts ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
 
 		VkViewport viewport{};
-		viewport.x = static_cast<float>(beginInfo.x);
-		viewport.y = static_cast<float>(beginInfo.y);
-		viewport.width = static_cast<float>((std::max)(1, beginInfo.width));
-		viewport.height = static_cast<float>((std::max)(1, beginInfo.height));
+		viewport.x = static_cast<float>(view.x);
+		viewport.y = static_cast<float>(view.y);
+		viewport.width = static_cast<float>(view.width);
+		viewport.height = static_cast<float>(view.height);
 		viewport.minDepth = 0.f;
 		viewport.maxDepth = 1.f;
-		VkRect2D scissor{
-			{ beginInfo.x, beginInfo.y },
-			{ static_cast<uint32_t>((std::max)(1, beginInfo.width)), static_cast<uint32_t>((std::max)(1, beginInfo.height)) }
-		};
+		const VkRect2D scissor{ { area.x, area.y }, { static_cast<uint32_t>(area.width), static_cast<uint32_t>(area.height) } };
 		if (beginInfo.parts) {
 			// Its own commands into a secondary from here, the parts' between (beginParts), all run at its end.
 			list->primary = list->cmd;
@@ -2278,57 +2281,84 @@ void main() {
 			return;
 		}
 
-		const VkFilter vkFilter = filter == BlitFilter::Linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+		const uint32_t srcW = (std::max)(1u, srcFb->desc.width);
+		const uint32_t srcH = (std::max)(1u, srcFb->desc.height);
+		const uint32_t dstW = (std::max)(1u, dstFb->desc.width);
+		const uint32_t dstH = (std::max)(1u, dstFb->desc.height);
 
-		auto blitAttachment = [&](TextureHandle srcTexHandle, TextureHandle dstTexHandle, VkImageAspectFlags aspect) {
-			auto* srcTex = getLive(m_textures, srcTexHandle.id);
-			auto* dstTex = getLive(m_textures, dstTexHandle.id);
-			if (!srcTex || !dstTex) {
+		// One attachment into another by the rule every backend keeps (blitKind): at the level and layer its framebuffer
+		// names, a volume's layer the slice at that depth.
+		const auto blitAttachment = [&](const FramebufferAttachmentDesc& from, const FramebufferAttachmentDesc& to, const bool depth) {
+			auto* srcTex = getLive(m_textures, from.texture.id);
+			auto* dstTex = getLive(m_textures, to.texture.id);
+			if (!srcTex || !dstTex || !srcTex->image || !dstTex->image) {
 				return;
 			}
+			const BlitKind kind = blitKind(srcTex->desc, srcW, srcH, dstTex->desc, dstW, dstH, depth);
+			if (kind == BlitKind::Refused) {
+				return;
+			}
+			const auto subresource = [](const VkTextureResource& texture, const FramebufferAttachmentDesc& at, const VkImageAspectFlags aspect) {
+				VkImageSubresourceLayers layers{};
+				layers.aspectMask = aspect;
+				layers.mipLevel = at.mipLevel;
+				layers.baseArrayLayer = texture.desc.dimension == TextureDimension::Tex3D || at.layer == UINT32_MAX ? 0u : at.layer;
+				layers.layerCount = 1;
+				return layers;
+			};
+			const auto slice = [](const VkTextureResource& texture, const FramebufferAttachmentDesc& at) {
+				return texture.desc.dimension == TextureDimension::Tex3D && at.layer != UINT32_MAX ? static_cast<int32_t>(at.layer) : 0;
+			};
+			// A copy carries a depth's stencil with it; a scaled depth is the depth alone.
+			const VkImageAspectFlags aspect = !depth ? VK_IMAGE_ASPECT_COLOR_BIT
+				: kind == BlitKind::Copy ? aspectMaskForFormat(srcTex->format) : VK_IMAGE_ASPECT_DEPTH_BIT;
+
 			ensureTextureLayout(list->cmd, *srcTex, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 			ensureTextureLayout(list->cmd, *dstTex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-
-			VkImageBlit blit{};
-			blit.srcSubresource.aspectMask = aspect;
-			blit.srcSubresource.mipLevel = 0;
-			blit.srcSubresource.baseArrayLayer = 0;
-			blit.srcSubresource.layerCount = 1;
-			blit.srcOffsets[0] = { 0, 0, 0 };
-			blit.srcOffsets[1] = {
-				static_cast<int32_t>((std::max)(1u, srcFb->desc.width)),
-				static_cast<int32_t>((std::max)(1u, srcFb->desc.height)),
-				1
-			};
-			blit.dstSubresource.aspectMask = aspect;
-			blit.dstSubresource.mipLevel = 0;
-			blit.dstSubresource.baseArrayLayer = 0;
-			blit.dstSubresource.layerCount = 1;
-			blit.dstOffsets[0] = { 0, 0, 0 };
-			blit.dstOffsets[1] = {
-				static_cast<int32_t>((std::max)(1u, dstFb->desc.width)),
-				static_cast<int32_t>((std::max)(1u, dstFb->desc.height)),
-				1
-			};
-
-			vkCmdBlitImage(list->cmd,
-				srcTex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-				dstTex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-				1, &blit, vkFilter);
-
+			if (kind == BlitKind::Copy) {
+				VkImageCopy copy{};
+				copy.srcSubresource = subresource(*srcTex, from, aspect);
+				copy.srcOffset = { 0, 0, slice(*srcTex, from) };
+				copy.dstSubresource = subresource(*dstTex, to, aspect);
+				copy.dstOffset = { 0, 0, slice(*dstTex, to) };
+				copy.extent = { srcW, srcH, 1 };
+				vkCmdCopyImage(list->cmd, srcTex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dstTex->image,
+					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+			}
+			else if (kind == BlitKind::Resolve) {
+				VkImageResolve resolve{};
+				resolve.srcSubresource = subresource(*srcTex, from, aspect);
+				resolve.srcOffset = { 0, 0, slice(*srcTex, from) };
+				resolve.dstSubresource = subresource(*dstTex, to, aspect);
+				resolve.dstOffset = { 0, 0, slice(*dstTex, to) };
+				resolve.extent = { srcW, srcH, 1 };
+				vkCmdResolveImage(list->cmd, srcTex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dstTex->image,
+					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &resolve);
+			}
+			else {
+				VkImageBlit blit{};
+				blit.srcSubresource = subresource(*srcTex, from, aspect);
+				blit.srcOffsets[0] = { 0, 0, slice(*srcTex, from) };
+				blit.srcOffsets[1] = { static_cast<int32_t>(srcW), static_cast<int32_t>(srcH), slice(*srcTex, from) + 1 };
+				blit.dstSubresource = subresource(*dstTex, to, aspect);
+				blit.dstOffsets[0] = { 0, 0, slice(*dstTex, to) };
+				blit.dstOffsets[1] = { static_cast<int32_t>(dstW), static_cast<int32_t>(dstH), slice(*dstTex, to) + 1 };
+				const VkFilter vkFilter = !depth && filter == BlitFilter::Linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+				vkCmdBlitImage(list->cmd, srcTex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dstTex->image,
+					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, vkFilter);
+			}
 			ensureTextureLayout(list->cmd, *srcTex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 			ensureTextureLayout(list->cmd, *dstTex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 		};
 
-		if ((mask & BlitMask::Color) && !srcFb->desc.colorAttachments.empty() && !dstFb->desc.colorAttachments.empty()) {
-			blitAttachment(srcFb->desc.colorAttachments[0].texture, dstFb->desc.colorAttachments[0].texture, VK_IMAGE_ASPECT_COLOR_BIT);
+		if (mask & BlitMask::Color) {
+			const size_t count = (std::min)(srcFb->desc.colorAttachments.size(), dstFb->desc.colorAttachments.size());
+			for (size_t i = 0; i < count; ++i) {
+				blitAttachment(srcFb->desc.colorAttachments[i], dstFb->desc.colorAttachments[i], false);
+			}
 		}
-		if ((mask & BlitMask::Depth)
-			&& srcFb->desc.depthStencilAttachment.has_value()
-			&& dstFb->desc.depthStencilAttachment.has_value()) {
-			blitAttachment(srcFb->desc.depthStencilAttachment->texture,
-				dstFb->desc.depthStencilAttachment->texture,
-				VK_IMAGE_ASPECT_DEPTH_BIT);
+		if (((mask & BlitMask::Depth) || (mask & BlitMask::Stencil)) && srcFb->desc.depthStencilAttachment && dstFb->desc.depthStencilAttachment) {
+			blitAttachment(*srcFb->desc.depthStencilAttachment, *dstFb->desc.depthStencilAttachment, true);
 		}
 	}
 }

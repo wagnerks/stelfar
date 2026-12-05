@@ -1316,10 +1316,15 @@ namespace SFE::Render {
 		ID3D11DepthStencilView* dsv = pass->desc.hasDepthStencil ? fb->dsv.Get() : nullptr;
 		ctx->OMSetRenderTargets(count, rtvs.data(), dsv);
 
-		const int width = (std::max)(1, cmd.info.width);
-		const int height = (std::max)(1, cmd.info.height);
-		const bool whole = cmd.info.x <= 0 && cmd.info.y <= 0 && width >= static_cast<int>(fb->desc.width) && height >= static_cast<int>(fb->desc.height);
-		const D3D11_RECT area{ cmd.info.x, cmd.info.y, cmd.info.x + width, cmd.info.y + height };
+		// The area every backend gives the pass (passViewport, passArea): a width or height of 0 reaches the framebuffer's
+		// edge; the clears cover, and the draws are cut to, what of it lies inside the framebuffer.
+		const RhiRect view = passViewport(cmd.info, fb->desc.width, fb->desc.height);
+		const RhiRect inside = passArea(cmd.info, fb->desc.width, fb->desc.height);
+		const int width = view.width;
+		const int height = view.height;
+		const bool whole = inside.x == 0 && inside.y == 0 && inside.width >= static_cast<int>(fb->desc.width)
+			&& inside.height >= static_cast<int>(fb->desc.height);
+		const D3D11_RECT area{ inside.x, inside.y, inside.x + inside.width, inside.y + inside.height };
 		for (uint32_t i = 0; i < count && i < pass->desc.colorAttachmentCount; ++i) {
 			if (pass->desc.colorAttachments[i].loadOp != AttachmentLoadOp::Clear) {
 				continue;
@@ -1336,14 +1341,20 @@ namespace SFE::Render {
 		if (dsv && pass->desc.depthAttachment.loadOp == AttachmentLoadOp::Clear) {
 			const float depth = cmd.overrideDepth ? cmd.clearDepth : pass->desc.depthAttachment.clearDepth;
 			const uint8_t stencil = cmd.overrideStencil ? cmd.clearStencil : pass->desc.depthAttachment.clearStencil;
-			ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH | (pass->desc.depthAttachment.hasStencil ? D3D11_CLEAR_STENCIL : 0u), depth, stencil);
+			const bool withStencil = pass->desc.depthAttachment.hasStencil;
+			if (whole) {
+				ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH | (withStencil ? D3D11_CLEAR_STENCIL : 0u), depth, stencil);
+			}
+			else {
+				clearDepthArea(dsv, area, depth, stencil, withStencil);
+			}
 		}
-		const D3D11_VIEWPORT viewport{ static_cast<float>(cmd.info.x), static_cast<float>(cmd.info.y), static_cast<float>(width),
+		const D3D11_VIEWPORT viewport{ static_cast<float>(view.x), static_cast<float>(view.y), static_cast<float>(width),
 			static_cast<float>(height), 0.f, 1.f };
 		ctx->RSSetViewports(1, &viewport);
 		r.scissor = area;
-		r.passX = cmd.info.x;
-		r.passY = cmd.info.y;
+		r.passX = view.x;
+		r.passY = view.y;
 		r.passWidth = width;
 		r.passHeight = height;
 		r.inPass = true;
@@ -1373,60 +1384,77 @@ namespace SFE::Render {
 		const uint32_t srcH = (std::max)(1u, src->desc.height);
 		const uint32_t dstW = (std::max)(1u, dst->desc.width);
 		const uint32_t dstH = (std::max)(1u, dst->desc.height);
-		const bool sameSize = srcW == dstW && srcH == dstH;
 
-		const auto blitOne = [&](const FramebufferAttachmentDesc& from, const FramebufferAttachmentDesc& to, const bool depth) {
+		// One attachment into another by the rule every backend keeps (blitKind), at the level and layer each framebuffer
+		// names; `index` the colour attachment's.
+		const auto blitOne = [&](const FramebufferAttachmentDesc& from, const FramebufferAttachmentDesc& to, const bool depth, const size_t index) {
 			auto* s = live(textures, from.texture.id);
 			auto* d = live(textures, to.texture.id);
 			if (!s || !d) {
 				return;
 			}
-			const UINT srcSub = subresourceOf(*s, from);
-			const UINT dstSub = subresourceOf(*d, to);
-			const bool sameFormat = s->info.resource == d->info.resource;
-			if (s->desc.sampleCount > 1 && d->desc.sampleCount == 1) {
-				if (!depth && sameSize && sameFormat) {
-					ctx->ResolveSubresource(d->resource.Get(), dstSub, s->resource.Get(), srcSub, s->info.view);
-				}
-				else {
-					RhiLog::error("D3D11RHI: a blit from a multisampled %s is resolved only to one of its size and format", depth ? "depth" : "colour");
-				}
+			const BlitKind kind = blitKind(s->desc, srcW, srcH, d->desc, dstW, dstH, depth);
+			if (kind == BlitKind::Refused) {
 				return;
 			}
+			const UINT srcSub = subresourceOf(*s, from);
+			const UINT dstSub = subresourceOf(*d, to);
+			if (kind == BlitKind::Resolve) {
+				ctx->ResolveSubresource(d->resource.Get(), dstSub, s->resource.Get(), srcSub, s->info.view);
+				return;
+			}
+			// A depth is copied only as a whole subresource; part of a level is drawn, as a scaled one.
 			const bool wholeLevel = (std::max)(1u, s->desc.width >> from.mipLevel) == srcW && (std::max)(1u, s->desc.height >> from.mipLevel) == srcH
 				&& (std::max)(1u, d->desc.width >> to.mipLevel) == dstW && (std::max)(1u, d->desc.height >> to.mipLevel) == dstH;
-			if (sameSize && sameFormat && s->desc.sampleCount == d->desc.sampleCount && (wholeLevel || !depth)) {
+			if (kind == BlitKind::Copy && (wholeLevel || !depth)) {
 				if (depth || s->desc.sampleCount > 1) {
 					ctx->CopySubresourceRegion(d->resource.Get(), dstSub, 0, 0, 0, s->resource.Get(), srcSub, nullptr);
 				}
 				else {
-					const D3D11_BOX box{ 0, 0, 0, srcW, srcH, 1 };
-					ctx->CopySubresourceRegion(d->resource.Get(), dstSub, 0, 0, 0, s->resource.Get(), srcSub, &box);
+					const UINT z = s->desc.dimension == TextureDimension::Tex3D && from.layer != UINT32_MAX ? from.layer : 0u;
+					const UINT dz = d->desc.dimension == TextureDimension::Tex3D && to.layer != UINT32_MAX ? to.layer : 0u;
+					const D3D11_BOX box{ 0, 0, z, srcW, srcH, z + 1 };
+					ctx->CopySubresourceRegion(d->resource.Get(), dstSub, 0, 0, dz, s->resource.Get(), srcSub, &box);
 				}
 				return;
 			}
-			if (s->desc.dimension != TextureDimension::Tex2D || s->desc.sampleCount > 1 || s->info.integer) {
-				RhiLog::error("D3D11RHI: a scaled blit is from a plain 2D texture of floats only");
+			if (s->desc.dimension != TextureDimension::Tex2D || s->desc.sampleCount > 1) {
+				RhiLog::error("D3D11RHI: part of a depth level is copied from a plain 2D texture only");
+				return;
+			}
+			// The source's own level sampled over the whole target.
+			D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+			view.Format = s->info.view;
+			view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			view.Texture2D.MostDetailedMip = from.mipLevel;
+			view.Texture2D.MipLevels = 1;
+			d11::ComPtr<ID3D11ShaderResourceView> level;
+			if (FAILED(device->CreateShaderResourceView(s->resource.Get(), &view, &level))) {
+				RhiLog::error("D3D11RHI: a blit's source level cannot be viewed");
 				return;
 			}
 			if (depth) {
 				ctx->OMSetRenderTargets(0, nullptr, dst->dsv.Get());
 				ctx->OMSetDepthStencilState(depthWriteAlways.Get(), 0);
-				drawFullscreen(s->srv.Get(), blitDepthPs.Get(), false, cmd.filter == BlitFilter::Linear, dstW, dstH);
+				drawFullscreen(level.Get(), blitDepthPs.Get(), false, false, dstW, dstH);
 			}
 			else {
-				ID3D11RenderTargetView* rtv = dst->rtvs.empty() ? nullptr : dst->rtvs[0].Get();
+				ID3D11RenderTargetView* rtv = index < dst->rtvs.size() ? dst->rtvs[index].Get() : nullptr;
 				ctx->OMSetRenderTargets(1, &rtv, nullptr);
 				ctx->OMSetDepthStencilState(noDepth.Get(), 0);
-				drawFullscreen(s->srv.Get(), blitPs.Get(), false, cmd.filter == BlitFilter::Linear, dstW, dstH);
+				drawFullscreen(level.Get(), blitPs.Get(), false, cmd.filter == BlitFilter::Linear, dstW, dstH);
 			}
 			ctx->OMSetRenderTargets(0, nullptr, nullptr);
 		};
-		if ((cmd.mask & BlitMask::Color) && !src->desc.colorAttachments.empty() && !dst->desc.colorAttachments.empty()) {
-			blitOne(src->desc.colorAttachments[0], dst->desc.colorAttachments[0], false);
+		if (cmd.mask & BlitMask::Color) {
+			const size_t count = (std::min)(src->desc.colorAttachments.size(), dst->desc.colorAttachments.size());
+			for (size_t i = 0; i < count; ++i) {
+				blitOne(src->desc.colorAttachments[i], dst->desc.colorAttachments[i], false, i);
+			}
 		}
-		if ((cmd.mask & BlitMask::Depth) && src->desc.depthStencilAttachment && dst->desc.depthStencilAttachment && dst->dsv) {
-			blitOne(*src->desc.depthStencilAttachment, *dst->desc.depthStencilAttachment, true);
+		if (((cmd.mask & BlitMask::Depth) || (cmd.mask & BlitMask::Stencil)) && src->desc.depthStencilAttachment && dst->desc.depthStencilAttachment
+			&& dst->dsv) {
+			blitOne(*src->desc.depthStencilAttachment, *dst->desc.depthStencilAttachment, true, 0);
 		}
 		r.stateDirty = true;
 	}

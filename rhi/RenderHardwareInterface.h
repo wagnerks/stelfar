@@ -313,9 +313,9 @@ namespace SFE::Render
 	struct TextureDesc {
 		uint32_t width = 0;
 		uint32_t height = 0;
-		uint32_t depth = 1;
+		uint32_t depth = 1;   // a volume's slices; an array's layers
 		uint32_t mipLevels = 1;
-		uint32_t arrayLayers = 1;
+		uint32_t arrayLayers = 1; // read by no backend: an array has `depth` layers on every one
 
 		TextureDimension dimension = TextureDimension::Tex2D;
 		TextureFormat    format = TextureFormat::RGBA8;
@@ -331,6 +331,20 @@ namespace SFE::Render
 	// The levels a texture is made with on every backend, its desc's mipLevels as made: one for a multisampled texture and
 	// for a volume (no backend builds or uploads a volume's chain; one asked for more is told so), at least one otherwise.
 	uint32_t madeMipLevels(const TextureDesc& desc);
+
+	bool isDepthFormat(TextureFormat format);
+	bool hasStencil(TextureFormat format);
+	bool isIntegerFormat(TextureFormat format);
+
+	// Whether a texture's levels past the first are built from the texels given at its creation, on every backend: a
+	// colour format every device can both filter and draw into -- not an integer, depth, block compressed or shared
+	// exponent (RGB9_E5) one. Given texels in another format, the levels past the first are zero.
+	bool buildsMipChain(TextureFormat format);
+
+	// Whether createTexture takes the texels it is given, on every backend: a single-sampled 2D texture's first level or a
+	// volume's slices. An array's layers and a cube's faces are written by updateTexture and updateCubeFace: texels given
+	// for one, or for a multisampled texture, are refused with an error and the texture is made as without them.
+	bool takesTexelsAtCreation(const TextureDesc& desc, const void* data);
 
 	// The order readbackTexture hands rows in. Image: the top of the picture first, as an image file holds it -- a
 	// render target read upright on every backend (they all store row 0 at clip Y -1, the bottom). Texture: row 0 first,
@@ -450,6 +464,10 @@ namespace SFE::Render
 		return levels;
 	}
 
+	// What ClampToBorder reads past a texture's edge: the colours every backend has (Vulkan has no other without an
+	// extension).
+	enum class BorderColor : uint8_t { TransparentBlack, OpaqueBlack, OpaqueWhite };
+
 	struct SamplerDesc {
 		FilterMode  minFilter = FilterMode::Linear;
 		FilterMode  magFilter = FilterMode::Linear;
@@ -458,6 +476,7 @@ namespace SFE::Render
 		AddressMode addressW = AddressMode::ClampToEdge; //wrap.R
 		CompareOp   compareOp = CompareOp::None;
 		float       maxAnisotropy = 1.f;
+		BorderColor borderColor = BorderColor::OpaqueBlack;
 	};
 
 	struct FramebufferAttachmentDesc {
@@ -477,6 +496,13 @@ namespace SFE::Render
 		// The rate image of a pass that has one (RenderPassDesc::shadingRate), a texture made with TextureUsage::ShadingRate.
 		std::optional<FramebufferAttachmentDesc> shadingRate;
 	};
+
+	// How cmdBlit moves one attachment into another, the same on every backend (the rule at cmdBlit). Copy: as it is.
+	// Resolve: a multisampled colour's samples averaged into one. Scale: drawn over the destination by the filter, a
+	// depth by Nearest. Refused: not moved, said by an error.
+	enum class BlitKind : uint8_t { Copy, Resolve, Scale, Refused };
+	BlitKind blitKind(const TextureDesc& src, uint32_t srcWidth, uint32_t srcHeight, const TextureDesc& dst, uint32_t dstWidth,
+		uint32_t dstHeight, bool depth);
 
 	struct BufferDesc {
 		size_t size = 0;
@@ -548,6 +574,19 @@ namespace SFE::Render
 		// Its draws may be recorded in parts, each on a thread of its own (beginParts).
 		bool parts = false;
 	};
+
+	// What a render pass covers of its framebuffer (fbWidth x fbHeight), the same on every backend: from (x, y), the width
+	// and height RenderPassBeginInfo asks, one of 0 reaching the framebuffer's edge. Its draws start with that as their
+	// viewport (passViewport); its clears cover, and its draws are cut to, that held inside the framebuffer, at least a
+	// pixel (passArea).
+	struct RhiRect {
+		int x = 0;
+		int y = 0;
+		int width = 0;
+		int height = 0;
+	};
+	RhiRect passViewport(const RenderPassBeginInfo& info, uint32_t fbWidth, uint32_t fbHeight);
+	RhiRect passArea(const RenderPassBeginInfo& info, uint32_t fbWidth, uint32_t fbHeight);
 
 	// The stencil's test and writes, the same for both faces: a pixel passes where (reference & compareMask) compareOp
 	// (its stencil & compareMask); its stencil's writeMask bits then become what the op for the outcome says.
@@ -811,6 +850,9 @@ namespace SFE::Render
 		virtual PipelineHandle createGraphicsPipeline(const GraphicsPipelineDesc& desc) = 0;
 		virtual PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) = 0;
 		virtual void destroyGraphicsPipeline(PipelineHandle pipeline) = 0;
+		// desc.mipLevels as madeMipLevels says. `data`: a 2D texture's first level or a volume's slices
+		// (takesTexelsAtCreation), the levels past the first built from it where the format allows (buildsMipChain) and
+		// zero otherwise. Without texels every level is zero (a block compressed one's are left to the caller's writes).
 		virtual TextureHandle createTexture(const TextureDesc& desc, const void* data = nullptr) = 0;
 		// A sampled 2D texture with each of its desc.mipLevels levels given, `levels` from the largest: the chain as the
 		// caller made it, never one the backend builds. Uploaded in one go where the backend can; createTexture and an
@@ -910,6 +952,15 @@ namespace SFE::Render
 		virtual void cmdDrawIndexedIndirectCount(CommandListHandle cmd, BufferHandle buffer, size_t offset, BufferHandle countBuffer, size_t countOffset, uint32_t maxDrawCount, uint32_t stride = 20) = 0;
 		virtual void cmdDispatch(CommandListHandle cmd, uint32_t groupCountX, uint32_t groupCountY = 1, uint32_t groupCountZ = 1) = 0;
 
+		// One framebuffer's attachments into another's, outside a render pass, by one rule on every backend:
+		// - Color: each colour attachment of src into the one at its index in dst, as many as both have. Depth or Stencil:
+		//   the depth attachment into dst's, its stencil with it where it is copied as it is. Each at the level and layer its
+		//   framebuffer names (all layers: the first; a volume: the slice at that depth), over the framebuffers' sizes.
+		// - Copied as it is where the size, format and samples are the same; a multisampled colour resolved into a
+		//   single-sampled one of its size and format; otherwise scaled by `filter` from a single-sampled 2D texture of
+		//   neither an integer nor a block compressed format, a depth only into its own format and always by Nearest
+		//   (blitKind). Anything else is refused with an error.
+		// - dst null or the window's: src's first colour attachment becomes what present() puts on the window.
 		virtual void cmdBlit(CommandListHandle cmd, FramebufferHandle src, FramebufferHandle dst, BlitMask mask = BlitMask::Color, BlitFilter filter = BlitFilter::Nearest) = 0;
 		// Scissor is top-left ImGui/display origin. Both backends flip Y: the RT stores
 		// OpenGL-convention +Y-up (Vulkan present blit / readback then un-flips).

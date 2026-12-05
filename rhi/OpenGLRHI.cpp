@@ -1195,9 +1195,7 @@ namespace SFE::Render
 		}
 		if (isArray) {
 			// As many as createTexture made.
-			const uint32_t depth = static_cast<uint32_t>(tex->desc.depth);
-			const uint32_t slices = tex->desc.dimension == TextureDimension::Array && depth <= 1 ? tex->desc.arrayLayers : depth;
-			if (layer >= (std::max)(1u, slices)) {
+			if (layer >= (std::max)(1u, tex->desc.depth)) {
 				return false;
 			}
 		}
@@ -1359,27 +1357,29 @@ namespace SFE::Render
 		GLint prevFbo = 0;
 		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
 		m_prevFramebuffer = static_cast<GLuint>(prevFbo);
-		int w = 0;
-		int h = 0;
+		// The area every backend gives the pass (passViewport, passArea): a width or height of 0 reaches the framebuffer's
+		// edge; the clears cover, and the draws are cut to, what of it lies inside the framebuffer.
+		RhiRect view;
+		RhiRect area;
 		if (!beginInfo.framebuffer) {
 			glBindFramebuffer(GL_FRAMEBUFFER, 0);
 			// No host means no default framebuffer to size against, so the caller's extent is all
 			// there is. Only a headless RHI gets here with a null window.
 			const RhiSurface surface = hostSurface();
-			const auto screenW = surface.width;
-			const auto screenH = surface.height;
-			w = beginInfo.width > 0 ? beginInfo.width : screenW;
-			h = beginInfo.height > 0 ? beginInfo.height : screenH;
+			view = passViewport(beginInfo, static_cast<uint32_t>((std::max)(0, surface.width)), static_cast<uint32_t>((std::max)(0, surface.height)));
+			area = passArea(beginInfo, static_cast<uint32_t>((std::max)(0, surface.width)), static_cast<uint32_t>((std::max)(0, surface.height)));
 		}
 		else if (const GLFramebuffer* fb = getLive(framebuffers, beginInfo.framebuffer.id)) {
 			glBindFramebuffer(GL_FRAMEBUFFER, fb->id);
-			w = beginInfo.width > 0 ? beginInfo.width : static_cast<int>(fb->desc.width);
-			h = beginInfo.height > 0 ? beginInfo.height : static_cast<int>(fb->desc.height);
+			view = passViewport(beginInfo, fb->desc.width, fb->desc.height);
+			area = passArea(beginInfo, fb->desc.width, fb->desc.height);
 		}
 		else {
 			RhiLog::fatal("OpenGLRHI::beginRenderPass: invalid Framebuffer handle");
 			return;
 		}
+		const int w = view.width;
+		const int h = view.height;
 
 
 		// Every pass's timed fragment shaders add to the pixel cost view's region of its size (setPixelCost); a pass of no
@@ -1403,19 +1403,14 @@ namespace SFE::Render
 			}
 		}
 
-		// Вычисляем область
-		int x = beginInfo.x;
-		int y = beginInfo.y;
-		//int w = beginInfo.width > 0 ? beginInfo.width : static_cast<int>(fb.desc.width);
-		//int h = beginInfo.height > 0 ? beginInfo.height : static_cast<int>(fb.desc.height);
-
-		glViewport(x, y, w, h);
+		glViewport(view.x, view.y, w, h);
 		glDepthRange(0.f, 1.f);
 		// Clip depth 0..1 as it is where the pass says so (RenderPassDepthAttachmentDesc::clipZeroToOne), as Vulkan's pipelines.
 		const bool clipZeroToOne = rp.desc.hasDepthStencil && rp.desc.depthAttachment.clipZeroToOne;
 		glClipControl(GL_LOWER_LEFT, clipZeroToOne ? GL_ZERO_TO_ONE : GL_NEGATIVE_ONE_TO_ONE);
 		m_currentPassHeight = h;
-		glDisable(GL_SCISSOR_TEST);
+		glEnable(GL_SCISSOR_TEST);
+		glScissor(area.x, area.y, area.width, area.height);
 		// The clears obey the colour mask, which a depth-only pipeline (GraphicsPipelineDesc::colorWrite) leaves off.
 		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
@@ -2503,13 +2498,41 @@ namespace SFE::Render
 		m_shaders.recycle(handle.id);
 	}
 
-	TextureHandle OpenGLRHI::createTexture(const TextureDesc& asked, const void* data)
+	namespace {
+		// One level of a texture zero in every layer, as a texture is where nothing was given on every backend.
+		void zeroTextureLevel(const GLuint tex, const TextureDesc& desc, const uint32_t mip) {
+			if (!isBlockCompressed(desc.format)) {
+				glClearTexImage(tex, static_cast<GLint>(mip), ToGLFormat(desc.format), ToGLType(desc.format), nullptr);
+				return;
+			}
+			// A block compressed image cannot be cleared: zero blocks written.
+			const uint32_t w = (std::max)(1u, desc.width >> mip);
+			const uint32_t h = (std::max)(1u, desc.height >> mip);
+			const uint32_t layers = desc.dimension == TextureDimension::Cube ? 6u
+				: desc.dimension == TextureDimension::Array ? (std::max)(1u, desc.depth) : 1u;
+			const auto bytes = static_cast<size_t>(imageBytes(desc.format, w, h));
+			const std::vector<uint8_t> zeros(bytes * layers, 0);
+			const auto internal = static_cast<GLenum>(ToGLInternalFormat(desc.format));
+			if (desc.dimension == TextureDimension::Tex2D) {
+				glCompressedTextureSubImage2D(tex, static_cast<GLint>(mip), 0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h), internal,
+					static_cast<GLsizei>(bytes), zeros.data());
+			}
+			else {
+				glCompressedTextureSubImage3D(tex, static_cast<GLint>(mip), 0, 0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h),
+					static_cast<GLsizei>(layers), internal, static_cast<GLsizei>(zeros.size()), zeros.data());
+			}
+		}
+	}
+
+	TextureHandle OpenGLRHI::createTexture(const TextureDesc& asked, const void* given)
 	{
 		SFE_GL_CONTEXT_HERE("createTexture");
 		// The levels every backend makes (madeMipLevels): a volume asked for a chain had levels past the first left empty,
 		// and was sampled as incomplete.
 		TextureDesc desc = asked;
 		desc.mipLevels = madeMipLevels(asked);
+		// The texels every backend takes (takesTexelsAtCreation): an array's were taken here alone.
+		const void* data = takesTexelsAtCreation(desc, given) ? given : nullptr;
 		GLuint tex;
 		
 		const bool msaa = desc.sampleCount > 1 && desc.dimension == TextureDimension::Tex2D;
@@ -2548,25 +2571,16 @@ namespace SFE::Render
 				ToGLFormat(desc.format),
 				ToGLType(desc.format),
 				data);
-			if (!data && desc.mipLevels > 1) {
-				// Nothing to filter from, so the caller means to write the levels itself: they only need to exist.
-				for (uint32_t mip = 1; mip < desc.mipLevels; ++mip) {
-					const GLsizei mw = static_cast<GLsizei>((std::max)(1u, desc.width >> mip));
-					const GLsizei mh = static_cast<GLsizei>((std::max)(1u, desc.height >> mip));
-					glTexImage2D(target, static_cast<GLint>(mip), ToGLInternalFormat(desc.format), mw, mh, 0,
-						ToGLFormat(desc.format), ToGLType(desc.format), nullptr);
-				}
+			// Every level made: built from the texels where the format allows (buildsMipChain), zero otherwise (below). An
+			// integer texture given texels had its first level alone, and was sampled as incomplete.
+			for (uint32_t mip = 1; mip < desc.mipLevels; ++mip) {
+				const GLsizei mw = static_cast<GLsizei>((std::max)(1u, desc.width >> mip));
+				const GLsizei mh = static_cast<GLsizei>((std::max)(1u, desc.height >> mip));
+				glTexImage2D(target, static_cast<GLint>(mip), ToGLInternalFormat(desc.format), mw, mh, 0,
+					ToGLFormat(desc.format), ToGLType(desc.format), nullptr);
 			}
-			if (data && desc.mipLevels > 1) {
-				const bool depth = desc.format == TextureFormat::DEPTH_COMPONENT16
-					|| desc.format == TextureFormat::DEPTH_COMPONENT24
-					|| desc.format == TextureFormat::DEPTH_COMPONENT32
-					|| desc.format == TextureFormat::DEPTH_COMPONENT32F
-					|| desc.format == TextureFormat::DEPTH24_STENCIL8
-					|| desc.format == TextureFormat::DEPTH32F_STENCIL8;
-				if (!depth) {
-					glGenerateMipmap(target);
-				}
+			if (data && desc.mipLevels > 1 && buildsMipChain(desc.format)) {
+				glGenerateMipmap(target);
 			}
 		}
 		else if (desc.dimension == TextureDimension::Cube) {
@@ -2595,21 +2609,13 @@ namespace SFE::Render
 			}
 		}
 		else if (desc.dimension == TextureDimension::Array) {
-			const GLsizei layers = static_cast<GLsizei>(desc.depth > 1 ? desc.depth : desc.arrayLayers);
+			// As many layers as every backend makes: its depth.
+			const GLsizei layers = static_cast<GLsizei>((std::max)(1u, desc.depth));
 			const GLsizei levels = desc.mipLevels > 0 ? static_cast<GLsizei>(desc.mipLevels) : 1;
 			glTexStorage3D(target, levels, static_cast<GLenum>(ToGLInternalFormat(desc.format)),
 				static_cast<GLsizei>(desc.width),
 				static_cast<GLsizei>(desc.height),
 				layers);
-			if (data) {
-				glTexSubImage3D(target, 0, 0, 0, 0,
-					static_cast<GLsizei>(desc.width),
-					static_cast<GLsizei>(desc.height),
-					layers,
-					ToGLFormat(desc.format),
-					ToGLType(desc.format),
-					data);
-			}
 		}
 		else {
 			glTexImage3D(target,
@@ -2622,6 +2628,16 @@ namespace SFE::Render
 				ToGLFormat(desc.format),
 				ToGLType(desc.format),
 				data);
+		}
+
+		// Zero where nothing was given, as on every backend: every level without texels, the levels past the first where
+		// they are not built from them. glTexImage leaves them undefined. A block compressed texture made without texels has
+		// each level written by its caller (createTextureLevels).
+		if (!msaa && (data || !isBlockCompressed(desc.format))) {
+			const bool built = data && desc.dimension == TextureDimension::Tex2D && buildsMipChain(desc.format);
+			for (uint32_t mip = data ? 1u : 0u; !built && mip < desc.mipLevels; ++mip) {
+				zeroTextureLevel(tex, desc, mip);
+			}
 		}
 
 		if (!msaa && (desc.format == TextureFormat::DEPTH24_STENCIL8 || desc.format == TextureFormat::DEPTH32F_STENCIL8))
@@ -2751,20 +2767,14 @@ namespace SFE::Render
 			glSamplerParameteri(samplerId, GL_TEXTURE_COMPARE_FUNC, ToGLCompareFunc(desc.compareOp));
 		}
 
-
-		// if (desc.enableAnisotropy) {
-		//     glSamplerParameterf(handle.id, GL_TEXTURE_MAX_ANISOTROPY_EXT, desc.maxAnisotropy);
-		// }
-		// glSamplerParameterf(handle.id, GL_TEXTURE_MIN_LOD, desc.minLod);
-		// glSamplerParameterf(handle.id, GL_TEXTURE_MAX_LOD, desc.maxLod);
-		// glSamplerParameterf(handle.id, GL_TEXTURE_LOD_BIAS, desc.mipLodBias);
-		//
-		// Если есть ClampToBorder и свой цвет бордера:
-		// if (desc.addressU == AddressMode::ClampToBorder ||
-		//     desc.addressV == AddressMode::ClampToBorder ||
-		//     desc.addressW == AddressMode::ClampToBorder) {
-		//     glSamplerParameterfv(handle.id, GL_TEXTURE_BORDER_COLOR, desc.borderColor.data());
-		// }
+		// What ClampToBorder reads, as every backend: GL's own default is transparent black.
+		const float border[4] = {
+			desc.borderColor == BorderColor::OpaqueWhite ? 1.f : 0.f,
+			desc.borderColor == BorderColor::OpaqueWhite ? 1.f : 0.f,
+			desc.borderColor == BorderColor::OpaqueWhite ? 1.f : 0.f,
+			desc.borderColor == BorderColor::TransparentBlack ? 0.f : 1.f,
+		};
+		glSamplerParameterfv(samplerId, GL_TEXTURE_BORDER_COLOR, border);
 
 		SamplerHandle handle;
 		GLSampler gls{};
@@ -2892,11 +2902,59 @@ namespace SFE::Render
 		if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
 			return;
 		}
+		glDisable(GL_SCISSOR_TEST);
 
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, srcId);
-		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dstId);
-		glBlitFramebuffer(0, 0, srcW, srcH, 0, 0, dstW, dstH, ToGLMask(mask), ToGLFilter(filter));
-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		const GLFramebuffer* srcFb = src ? getLive(framebuffers, src.id) : nullptr;
+		const GLFramebuffer* dstFb = dst ? getLive(framebuffers, dst.id) : nullptr;
+		if (!srcFb || !dstFb) {
+			// Onto the window.
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, srcId);
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dstId);
+			glBlitFramebuffer(0, 0, srcW, srcH, 0, 0, dstW, dstH, ToGLMask(mask), ToGLFilter(filter));
+			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			return;
+		}
+
+		// One attachment into another by the rule every backend keeps (blitKind), each at the level and layer its
+		// framebuffer has it attached at. A blit reads the read buffer into every draw buffer: one of each at a time.
+		const auto kindOf = [&](const FramebufferAttachmentDesc& from, const FramebufferAttachmentDesc& to, const bool depth) {
+			const GLTexture* s = getLive(textures, from.texture.id);
+			const GLTexture* d = getLive(textures, to.texture.id);
+			return s && d ? blitKind(s->desc, static_cast<uint32_t>(srcW), static_cast<uint32_t>(srcH), d->desc, static_cast<uint32_t>(dstW),
+				static_cast<uint32_t>(dstH), depth) : BlitKind::Refused;
+		};
+		if (mask & BlitMask::Color) {
+			const size_t count = (std::min)(srcFb->desc.colorAttachments.size(), dstFb->desc.colorAttachments.size());
+			for (size_t i = 0; i < count; ++i) {
+				const BlitKind kind = kindOf(srcFb->desc.colorAttachments[i], dstFb->desc.colorAttachments[i], false);
+				if (kind == BlitKind::Refused) {
+					continue;
+				}
+				const auto attachment = static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i);
+				glNamedFramebufferReadBuffer(srcId, attachment);
+				glNamedFramebufferDrawBuffer(dstId, attachment);
+				glBlitNamedFramebuffer(srcId, dstId, 0, 0, srcW, srcH, 0, 0, dstW, dstH, GL_COLOR_BUFFER_BIT,
+					kind == BlitKind::Scale ? ToGLFilter(filter) : GL_NEAREST);
+			}
+			if (count > 0) {
+				// As createFramebuffer left them.
+				std::vector<GLenum> drawBuffers(dstFb->desc.colorAttachments.size());
+				for (size_t i = 0; i < drawBuffers.size(); ++i) {
+					drawBuffers[i] = static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i);
+				}
+				glNamedFramebufferDrawBuffers(dstId, static_cast<GLsizei>(drawBuffers.size()), drawBuffers.data());
+				glNamedFramebufferReadBuffer(srcId, GL_COLOR_ATTACHMENT0);
+			}
+		}
+		if (((mask & BlitMask::Depth) || (mask & BlitMask::Stencil)) && srcFb->desc.depthStencilAttachment && dstFb->desc.depthStencilAttachment) {
+			const BlitKind kind = kindOf(*srcFb->desc.depthStencilAttachment, *dstFb->desc.depthStencilAttachment, true);
+			const GLTexture* s = getLive(textures, srcFb->desc.depthStencilAttachment->texture.id);
+			if (kind != BlitKind::Refused && s) {
+				// A copy carries the stencil with the depth; a scaled depth is the depth alone, by Nearest.
+				const GLbitfield bits = GL_DEPTH_BUFFER_BIT | (kind == BlitKind::Copy && hasStencil(s->desc.format) ? GL_STENCIL_BUFFER_BIT : 0u);
+				glBlitNamedFramebuffer(srcId, dstId, 0, 0, srcW, srcH, 0, 0, dstW, dstH, bits, GL_NEAREST);
+			}
+		}
 	}
 
 	static GLbitfield ToGLMemoryBarrier(AccessMask access)

@@ -46,6 +46,11 @@ Texture2D<float> source : register(t0);
 SamplerState sourceSampler : register(s0);
 float main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Depth { return source.SampleLevel(sourceSampler, uv, 0.0); }
 )";
+		// A pass's depth clear over part of the target: the value the constants hold, written where the triangle covers.
+		constexpr const char* kClearDepthPs = R"(
+cbuffer Clear : register(b0) { float4 value; };
+float main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Depth { return value.x; }
+)";
 		// Indirect records, `maxDraws` of them from `argsOffset` a `stride` apart, copied 20 bytes apart; those past the
 		// count (when `counted`) left with no instances. Each one's base vertex and instance into its own 256 bytes, the
 		// constants an indirect draw of shader model 5 reads them from (SPIRV_Cross_VertexInfo).
@@ -247,6 +252,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 		const auto ps = shader(kBlitPs, ShaderStage::Fragment, "d3d11_blit.fs");
 		const auto opaque = shader(kBlitOpaquePs, ShaderStage::Fragment, "d3d11_present.fs");
 		const auto depth = shader(kBlitDepthPs, ShaderStage::Fragment, "d3d11_blit_depth.fs");
+		const auto clearDepth = shader(kClearDepthPs, ShaderStage::Fragment, "d3d11_clear_depth.fs");
 		const auto prep = shader(kIndirectPrepCs, ShaderStage::Compute, "d3d11_indirect.cs");
 		if (!vs.empty()) {
 			device->CreateVertexShader(vs.data(), vs.size(), nullptr, &blitVs);
@@ -259,6 +265,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 		}
 		if (!depth.empty()) {
 			device->CreatePixelShader(depth.data(), depth.size(), nullptr, &blitDepthPs);
+		}
+		if (!clearDepth.empty()) {
+			device->CreatePixelShader(clearDepth.data(), clearDepth.size(), nullptr, &clearDepthPs);
 		}
 		if (!prep.empty()) {
 			device->CreateComputeShader(prep.data(), prep.size(), nullptr, &indirectPrep);
@@ -287,6 +296,12 @@ void main(uint3 id : SV_DispatchThreadID) {
 		depthDesc.DepthEnable = TRUE;
 		depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
 		device->CreateDepthStencilState(&depthDesc, &depthWriteAlways);
+		depthDesc.StencilEnable = TRUE;
+		depthDesc.StencilReadMask = 0xFF;
+		depthDesc.StencilWriteMask = 0xFF;
+		depthDesc.FrontFace = { D3D11_STENCIL_OP_REPLACE, D3D11_STENCIL_OP_REPLACE, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_ALWAYS };
+		depthDesc.BackFace = depthDesc.FrontFace;
+		device->CreateDepthStencilState(&depthDesc, &depthStencilWriteAlways);
 
 		D3D11_BLEND_DESC blend{};
 		blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
@@ -430,6 +445,50 @@ void main(uint3 id : SV_DispatchThreadID) {
 		ID3D11ShaderResourceView* none = nullptr;
 		ctx->PSSetShaderResources(0, 1, &none);
 		r.resources[1] = (std::max)(r.resources[1], 1u);
+		// What the replay had set is set again by its next draw.
+		r.stateDirty = true;
+		r.vertexDirty = true;
+		r.point[0].bindsDirty = true;
+		r.point[0].pushDirty = true;
+		r.baseVertex = INT_MIN;
+	}
+
+	void D3D11RHI::Impl::clearDepthArea(ID3D11DepthStencilView* dsv, const D3D11_RECT& area, const float depth, const uint8_t stencil,
+		const bool withStencil)
+	{
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (SUCCEEDED(ctx->Map(blitParams.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+			const float params[4] = { depth, 0.f, 0.f, 0.f };
+			std::memcpy(mapped.pData, params, sizeof(params));
+			ctx->Unmap(blitParams.Get(), 0);
+		}
+		std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets{};
+		ID3D11DepthStencilView* bound = nullptr;
+		ctx->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), &bound);
+		ctx->OMSetRenderTargets(0, nullptr, dsv);
+		ctx->IASetInputLayout(nullptr);
+		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ctx->VSSetShader(blitVs.Get(), nullptr, 0);
+		ctx->PSSetShader(clearDepthPs.Get(), nullptr, 0);
+		ID3D11Buffer* params = blitParams.Get();
+		ctx->VSSetConstantBuffers(0, 1, &params);
+		ctx->PSSetConstantBuffers(0, 1, &params);
+		ctx->RSSetState(blitRaster.Get());
+		const D3D11_VIEWPORT viewport{ static_cast<float>(area.left), static_cast<float>(area.top), static_cast<float>(area.right - area.left),
+			static_cast<float>(area.bottom - area.top), 0.f, 1.f };
+		ctx->RSSetViewports(1, &viewport);
+		ctx->OMSetDepthStencilState(withStencil ? depthStencilWriteAlways.Get() : depthWriteAlways.Get(), stencil);
+		ctx->OMSetBlendState(noBlend.Get(), nullptr, 0xFFFFFFFFu);
+		ctx->Draw(3, 0);
+		ctx->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), bound);
+		for (auto* target : targets) {
+			if (target) {
+				target->Release();
+			}
+		}
+		if (bound) {
+			bound->Release();
+		}
 		// What the replay had set is set again by its next draw.
 		r.stateDirty = true;
 		r.vertexDirty = true;

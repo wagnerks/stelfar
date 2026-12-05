@@ -303,6 +303,15 @@ namespace SFE::Render::D3DCommon {
 		}
 		return 1;
 	}
+	// What ClampToBorder reads (SamplerDesc::borderColor), as every backend.
+	inline void borderColor(const BorderColor color, float out[4]) {
+		const float rgb = color == BorderColor::OpaqueWhite ? 1.f : 0.f;
+		out[0] = rgb;
+		out[1] = rgb;
+		out[2] = rgb;
+		out[3] = color == BorderColor::TransparentBlack ? 0.f : 1.f;
+	}
+
 	inline int addressMode(const AddressMode mode) {
 		switch (mode) {
 		case AddressMode::Repeat: return 1;            // WRAP

@@ -1213,10 +1213,15 @@ namespace SFE::Render {
 		flushBarriers();
 		list->OMSetRenderTargets(count, count > 0 ? rtvs.data() : nullptr, FALSE, dsv);
 
-		const int width = (std::max)(1, cmd.info.width);
-		const int height = (std::max)(1, cmd.info.height);
-		const bool whole = cmd.info.x <= 0 && cmd.info.y <= 0 && width >= static_cast<int>(fb->desc.width) && height >= static_cast<int>(fb->desc.height);
-		const D3D12_RECT area{ cmd.info.x, cmd.info.y, cmd.info.x + width, cmd.info.y + height };
+		// The area every backend gives the pass (passViewport, passArea): a width or height of 0 reaches the framebuffer's
+		// edge; the clears cover, and the draws are cut to, what of it lies inside the framebuffer.
+		const RhiRect view = passViewport(cmd.info, fb->desc.width, fb->desc.height);
+		const RhiRect inside = passArea(cmd.info, fb->desc.width, fb->desc.height);
+		const int width = view.width;
+		const int height = view.height;
+		const bool whole = inside.x == 0 && inside.y == 0 && inside.width >= static_cast<int>(fb->desc.width)
+			&& inside.height >= static_cast<int>(fb->desc.height);
+		const D3D12_RECT area{ inside.x, inside.y, inside.x + inside.width, inside.y + inside.height };
 		for (uint32_t i = 0; i < count && i < pass->desc.colorAttachmentCount; ++i) {
 			if (pass->desc.colorAttachments[i].loadOp != AttachmentLoadOp::Clear || !rtvs[i].ptr) {
 				continue;
@@ -1232,7 +1237,7 @@ namespace SFE::Render {
 			list->ClearDepthStencilView(*dsv, D3D12_CLEAR_FLAG_DEPTH | (withStencil ? D3D12_CLEAR_FLAG_STENCIL : D3D12_CLEAR_FLAGS(0)), depth, stencil,
 				whole ? 0u : 1u, whole ? nullptr : &area);
 		}
-		const D3D12_VIEWPORT viewport{ static_cast<float>(cmd.info.x), static_cast<float>(cmd.info.y), static_cast<float>(width),
+		const D3D12_VIEWPORT viewport{ static_cast<float>(view.x), static_cast<float>(view.y), static_cast<float>(width),
 			static_cast<float>(height), 0.f, 1.f };
 		list->RSSetViewports(1, &viewport);
 		r.scissor = area;
@@ -1262,12 +1267,17 @@ namespace SFE::Render {
 		const uint32_t srcH = (std::max)(1u, src->desc.height);
 		const uint32_t dstW = (std::max)(1u, dst->desc.width);
 		const uint32_t dstH = (std::max)(1u, dst->desc.height);
-		const bool sameSize = srcW == dstW && srcH == dstH;
 
-		const auto blitOne = [&](const FramebufferAttachmentDesc& from, const FramebufferAttachmentDesc& to, const bool depth) {
+		// One attachment into another by the rule every backend keeps (blitKind), at the level and layer each framebuffer
+		// names; `index` the colour attachment's.
+		const auto blitOne = [&](const FramebufferAttachmentDesc& from, const FramebufferAttachmentDesc& to, const bool depth, const size_t index) {
 			auto* s = live(textures, from.texture.id);
 			auto* d = live(textures, to.texture.id);
 			if (!s || !d) {
+				return;
+			}
+			const BlitKind kind = blitKind(s->desc, srcW, srcH, d->desc, dstW, dstH, depth);
+			if (kind == BlitKind::Refused) {
 				return;
 			}
 			const bool srcVolume = s->desc.dimension == TextureDimension::Tex3D;
@@ -1285,22 +1295,17 @@ namespace SFE::Render {
 					textureState(texture, state, at.mipLevel, 1, layer, 1);
 				}
 			};
-			const bool sameFormat = s->info.resource == d->info.resource;
-			if (s->desc.sampleCount > 1 && d->desc.sampleCount == 1) {
-				if (!depth && sameSize && sameFormat) {
-					put(*s, from, srcLayer, srcVolume, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
-					put(*d, to, dstLayer, dstVolume, D3D12_RESOURCE_STATE_RESOLVE_DEST);
-					flushBarriers();
-					list->ResolveSubresource(d->resource.Get(), dstSub, s->resource.Get(), srcSub, s->info.view);
-				}
-				else {
-					RhiLog::error("D3D12RHI: a blit from a multisampled %s is resolved only to one of its size and format", depth ? "depth" : "colour");
-				}
+			if (kind == BlitKind::Resolve) {
+				put(*s, from, srcLayer, srcVolume, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+				put(*d, to, dstLayer, dstVolume, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+				flushBarriers();
+				list->ResolveSubresource(d->resource.Get(), dstSub, s->resource.Get(), srcSub, s->info.view);
 				return;
 			}
 			const bool wholeLevel = (std::max)(1u, s->desc.width >> from.mipLevel) == srcW && (std::max)(1u, s->desc.height >> from.mipLevel) == srcH
 				&& (std::max)(1u, d->desc.width >> to.mipLevel) == dstW && (std::max)(1u, d->desc.height >> to.mipLevel) == dstH;
-			if (sameSize && sameFormat && s->desc.sampleCount == d->desc.sampleCount && (wholeLevel || !depth)) {
+			// A depth is copied only as a whole subresource; part of a level is drawn, as a scaled one.
+			if (kind == BlitKind::Copy && (wholeLevel || !depth)) {
 				put(*s, from, srcLayer, srcVolume, D3D12_RESOURCE_STATE_COPY_SOURCE);
 				put(*d, to, dstLayer, dstVolume, D3D12_RESOURCE_STATE_COPY_DEST);
 				flushBarriers();
@@ -1326,8 +1331,8 @@ namespace SFE::Render {
 				}
 				return;
 			}
-			if (s->desc.dimension != TextureDimension::Tex2D || s->desc.sampleCount > 1 || s->info.integer) {
-				RhiLog::error("D3D12RHI: a scaled blit is from a plain 2D texture of floats only");
+			if (s->desc.dimension != TextureDimension::Tex2D || s->desc.sampleCount > 1) {
+				RhiLog::error("D3D12RHI: part of a depth level is copied from a plain 2D texture only");
 				return;
 			}
 			// Drawn: the source's level sampled over the whole target.
@@ -1344,21 +1349,25 @@ namespace SFE::Render {
 				put(*d, to, dstLayer, dstVolume, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 				flushBarriers();
 				list->OMSetRenderTargets(0, nullptr, FALSE, &dst->dsv);
-				drawFullscreen(source, 2, d->info.depthView, false, cmd.filter == BlitFilter::Linear, dstW, dstH);
+				drawFullscreen(source, 2, d->info.depthView, false, false, dstW, dstH);
 			}
-			else if (!dst->rtvs.empty()) {
+			else if (index < dst->rtvs.size()) {
 				put(*d, to, dstLayer, dstVolume, D3D12_RESOURCE_STATE_RENDER_TARGET);
 				flushBarriers();
-				list->OMSetRenderTargets(1, &dst->rtvs[0], FALSE, nullptr);
+				list->OMSetRenderTargets(1, &dst->rtvs[index], FALSE, nullptr);
 				drawFullscreen(source, 0, d->info.view, false, cmd.filter == BlitFilter::Linear, dstW, dstH);
 			}
 			cpuViews.free(source);
 		};
-		if ((cmd.mask & BlitMask::Color) && !src->desc.colorAttachments.empty() && !dst->desc.colorAttachments.empty()) {
-			blitOne(src->desc.colorAttachments[0], dst->desc.colorAttachments[0], false);
+		if (cmd.mask & BlitMask::Color) {
+			const size_t count = (std::min)(src->desc.colorAttachments.size(), dst->desc.colorAttachments.size());
+			for (size_t i = 0; i < count; ++i) {
+				blitOne(src->desc.colorAttachments[i], dst->desc.colorAttachments[i], false, i);
+			}
 		}
-		if ((cmd.mask & BlitMask::Depth) && src->desc.depthStencilAttachment && dst->desc.depthStencilAttachment && dst->hasDsv) {
-			blitOne(*src->desc.depthStencilAttachment, *dst->desc.depthStencilAttachment, true);
+		if (((cmd.mask & BlitMask::Depth) || (cmd.mask & BlitMask::Stencil)) && src->desc.depthStencilAttachment && dst->desc.depthStencilAttachment
+			&& dst->hasDsv) {
+			blitOne(*src->desc.depthStencilAttachment, *dst->desc.depthStencilAttachment, true, 0);
 		}
 	}
 

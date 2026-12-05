@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -1353,7 +1354,25 @@ namespace SFE::Render {
 			region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 			region.imageSubresource.layerCount = 1;
 			region.imageExtent = { desc.width, desc.height, 1 };
-			init.mips = init.levels > 1;
+			init.mips = init.levels > 1 && buildsMipChain(desc.format);
+			if (init.levels > 1 && !init.mips) {
+				// The levels past the first zero, as on every backend (buildsMipChain): copied from zeros after the first's
+				// texels, each where a copy may start (a multiple of 4 and of its texel or block).
+				const uint32_t texel = (std::max)(1u, bytesPerPixel(desc.format));
+				const size_t step = std::lcm(std::lcm(size_t{ texel }, size_t{ 4 }), size_t{ 16 });
+				for (uint32_t level = 1; level < init.levels; ++level) {
+					const uint32_t w = (std::max)(1u, desc.width >> level);
+					const uint32_t h = (std::max)(1u, desc.height >> level);
+					const size_t offset = (init.bytes + step - 1) / step * step;
+					auto& zero = init.regions.emplace_back();
+					zero.bufferOffset = offset;
+					zero.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+					zero.imageSubresource.mipLevel = level;
+					zero.imageSubresource.layerCount = 1;
+					zero.imageExtent = { w, h, 1 };
+					init.bytes = offset + imageBytes(desc.format, w, h);
+				}
+			}
 		}
 		else {
 			// Zero, as OpenGL drivers hand it back. Uninitialised memory read by a pass before anything rendered into it
@@ -1370,7 +1389,20 @@ namespace SFE::Render {
 						: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 		}
 		if (init.bytes > 0 && out.image != VK_NULL_HANDLE) {
-			init.staging = createStagingBuffer(init.bytes, init.stagingMemory, data);
+			const size_t given = desc.dimension == TextureDimension::Tex3D
+				? imageBytes(desc.format, desc.width, desc.height) * (std::max)(1u, desc.depth)
+				: imageBytes(desc.format, desc.width, desc.height);
+			init.staging = createStagingBuffer(init.bytes, init.stagingMemory, given >= init.bytes ? data : nullptr);
+			if (given < init.bytes) {
+				// The first level's texels, zeros after them.
+				VmaAllocationInfo info{};
+				vmaGetAllocationInfo(m_allocator, init.stagingMemory, &info);
+				if (info.pMappedData) {
+					std::memcpy(info.pMappedData, data, given);
+					std::memset(static_cast<uint8_t*>(info.pMappedData) + given, 0, init.bytes - given);
+					vmaFlushAllocation(m_allocator, init.stagingMemory, 0, init.bytes);
+				}
+			}
 		}
 		// Where the image rests once its contents are in: what every list recorded after its handle is given finds it in,
 		// the contents going on the GPU ahead of them.
@@ -1423,7 +1455,8 @@ namespace SFE::Render {
 		}
 	}
 
-	TextureHandle VulkanRHI::createTexture(const TextureDesc& desc, const void* data) {
+	TextureHandle VulkanRHI::createTexture(const TextureDesc& desc, const void* asked) {
+		const void* data = takesTexelsAtCreation(desc, asked) ? asked : nullptr;
 		const TextureDesc fixed = vulkanTextureDesc(desc, data != nullptr);
 		VkTextureResource resource{};
 		auto init = createImage(resource, fixed, data);
@@ -1587,7 +1620,9 @@ namespace SFE::Render {
 		const bool aniso = m_samplerAnisotropy && desc.maxAnisotropy > 1.f;
 		samplerInfo.anisotropyEnable = aniso ? VK_TRUE : VK_FALSE;
 		samplerInfo.maxAnisotropy = aniso ? (std::min)(desc.maxAnisotropy, m_maxAnisotropy) : 1.f;
-		samplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+		samplerInfo.borderColor = desc.borderColor == BorderColor::TransparentBlack ? VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK
+			: desc.borderColor == BorderColor::OpaqueWhite ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
+			: VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
 		samplerInfo.unnormalizedCoordinates = VK_FALSE;
 		samplerInfo.compareEnable = desc.compareOp != CompareOp::None ? VK_TRUE : VK_FALSE;
 		samplerInfo.compareOp = toVkCompareOp(desc.compareOp);

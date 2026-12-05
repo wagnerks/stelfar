@@ -1397,6 +1397,71 @@ namespace SFE::Render::Tests {
 		rhi().destroySampler(sampler);
 	}
 
+	// The levels past the first of a texture given texels are built from them only in a format every backend builds
+	// (buildsMipChain): in another they are zero on every one. RGB9_E5, which no backend can draw into: Vulkan blitted
+	// its chain where the device let it, Direct3D left it zero, OpenGL made the first level alone (sampled incomplete).
+	TEST_P(RhiBackendTest, LevelsAFormatCannotBuildAreZero) {
+		SamplerDesc samplerDesc;
+		samplerDesc.minFilter = FilterMode::LinearMipmapLinear;
+		samplerDesc.magFilter = FilterMode::Linear;
+		const auto sampler = rhi().createSampler(samplerDesc);
+		ASSERT_TRUE(sampler);
+		const auto pass = makeLodPass(rhi(), { 1.f, 0.f, 1.f, 1.f });
+		ASSERT_TRUE(pass);
+		DescriptorSetLayoutDesc layoutDesc;
+		layoutDesc.bindings.push_back({ 0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment });
+		layoutDesc.bindings.push_back({ 1, DescriptorType::UniformBuffer, ShaderStage::Fragment });
+		const auto layout = rhi().createDescriptorSetLayout(layoutDesc);
+		ASSERT_TRUE(layout);
+		GraphicsPipelineDesc pipelineDesc;
+		pipelineDesc.renderPass = pass;
+		pipelineDesc.topology = PrimitiveTopology::Triangles;
+		pipelineDesc.cullMode = CullMode::None;
+		pipelineDesc.frontFace = FrontFace::CounterClockWise;
+		pipelineDesc.fillMode = PolygonFillMode::Fill;
+		pipelineDesc.depthStencilState = { false, false, CompareOp::Always };
+		pipelineDesc.blend = { false };
+		pipelineDesc.descriptorSetLayouts = { layout };
+		pipelineDesc.shaders.vertex = rhi().loadShader(ShaderStage::Vertex, "shaders/rhi_test_fullscreen.vs");
+		pipelineDesc.shaders.fragment = rhi().loadShader(ShaderStage::Fragment, "shaders/rhi_test_texture_mip_level.fs");
+		const auto pipeline = rhi().createGraphicsPipeline(pipelineDesc);
+		ASSERT_TRUE(pipeline);
+
+		constexpr uint32_t kSide = 4;
+		// 1, 0.5 and 0.25: mantissas 256, 128, 64 over an exponent of 16 (2^(16 - 15 - 9)).
+		constexpr uint32_t kTexel = 256u | (128u << 9) | (64u << 18) | (16u << 27);
+		const std::vector<uint32_t> texels(kSide * kSide, kTexel);
+		TextureDesc desc;
+		desc.width = kSide;
+		desc.height = kSide;
+		desc.format = TextureFormat::RGB9_E5;
+		desc.mipLevels = 3;
+		ASSERT_FALSE(buildsMipChain(desc.format));
+		const auto texture = rhi().createTexture(desc, texels.data());
+		ASSERT_TRUE(texture);
+		for (uint32_t lod = 0; lod < desc.mipLevels; ++lod) {
+			const uint32_t side = (std::max)(1u, kSide >> lod);
+			const MipImage got = readMipLevel(rhi(), pass, pipeline, layout, sampler, texture, lod, side, side);
+			ASSERT_EQ(got.rgba.size(), static_cast<size_t>(side) * side * 4u) << "level " << lod;
+			for (size_t i = 0; i < got.rgba.size(); i += 4) {
+				if (lod == 0) {
+					EXPECT_EQ(got.rgba[i], 255) << "level 0, texel " << i / 4;
+					EXPECT_NEAR(got.rgba[i + 1], 128, 1) << "level 0, texel " << i / 4;
+					EXPECT_NEAR(got.rgba[i + 2], 64, 1) << "level 0, texel " << i / 4;
+				}
+				else {
+					EXPECT_EQ((Rgba{ got.rgba[i], got.rgba[i + 1], got.rgba[i + 2], got.rgba[i + 3] }), (Rgba{ 0, 0, 0, 255 }))
+						<< "level " << lod << ", texel " << i / 4 << " is not zero";
+				}
+			}
+		}
+		rhi().destroyTexture(texture);
+		rhi().destroyGraphicsPipeline(pipeline);
+		rhi().destroyDescriptorSetLayout(layout);
+		rhi().destroyRenderPass(pass);
+		rhi().destroySampler(sampler);
+	}
+
 	// A compute shader writes one level of a texture (TextureUsage::Storage, DescriptorType::StorageImage), and draws in
 	// the same list after the dispatch sample what it wrote, with no barrier of the caller's: the dispatch waits for what
 	// read the level before it, and what reads it after waits for the dispatch. Only that level: the others keep the colour

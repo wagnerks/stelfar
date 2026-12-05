@@ -441,16 +441,7 @@ Affects the current frame:
 - `GL_DITHER` is left at its default (on); Vulkan has no dithering. Driver-dependent.
 
 Latent (no current engine caller):
-- OpenGL: array and cube textures created with data get no mips (`glGenerateMipmap` only for Tex2D,
-  `OpenGLRHI.cpp:2345-2355`); a data-less Tex2D with mipLevels > 1 allocates level 0 only but sets
-  MAX_LEVEL to the full chain (incomplete).
-- Vulkan: `cmdBlit` hardcodes mip 0 / layer 0 and blits only colour attachment 0
-  (`VulkanRHIPipelines.cpp:1596-1628`); stencil load/store is always DONT_CARE (`:905-906`).
-- `RenderPassBeginInfo` width/height 0: whole framebuffer on OpenGL, 1x1 on Vulkan. Pass clears cover the
-  whole attachment on OpenGL, only the render area on Vulkan.
-- Border colour (0,0,0,0) on OpenGL, (0,0,0,1) on Vulkan. Anisotropy clamped to the device limit on
-  OpenGL only. Array layer count from `depth > 1 ? depth : arrayLayers` on OpenGL, `depth` only on Vulkan.
-  A missing sampler leaves the previous unit's sampler bound on OpenGL.
+- A missing sampler leaves the previous unit's sampler bound on OpenGL.
 - Vulkan keeps running the old `.spv` when shaderc rejects a changed shader (`VulkanRHIPipelines.cpp:19-21`);
   OpenGL compiles the current text. No such failure in the current log.
 - OpenGL `capturePublishedFrame` downscales to 1280 wide with a linear blit; Vulkan returns full size.
@@ -515,6 +506,24 @@ Latent (no current engine caller):
 - A volume asked for mips: OpenGL made the levels and left them empty, Vulkan kept the asked count on the desc its
   barriers walked (`AVolumeAskedForMipsIsMadeWithOneAndSaysSo`); `madeMipLevels` is the one answer.
 - `mapBuffer` off the device's thread went through on Vulkan alone (`MapBufferOffTheDeviceThreadIsRefused`).
+- The latent list above, each by one rule in `RenderHardwareInterface.cpp` every backend calls (`RhiAgreementTests.cpp`):
+  - ClampToBorder read opaque black on Vulkan and Direct3D, transparent black on OpenGL; `SamplerDesc::borderColor`
+    now, opaque black by default (`SamplerMirrorAddressModesWrapAsTheSpecDescribes`).
+  - A pass of width or height 0 covered the whole framebuffer from the origin on OpenGL, one pixel elsewhere; OpenGL
+    cleared the whole attachment and Direct3D 11 a depth whole, whatever the area. `passViewport`/`passArea`: 0
+    reaches the framebuffer's edge, the clears cover the area alone, Direct3D 11's depth by a draw
+    (`APassClearsItsAreaAloneAndOneOfNoSizeReachesTheEdge`).
+  - Texels at creation: OpenGL alone took an array's, and read its layers from `arrayLayers` where the others read
+    `depth`; Vulkan blitted a chain for every format (integer and depth included, which Vulkan forbids), OpenGL made an
+    integer texture's first level alone (incomplete), Direct3D left levels zero. `takesTexelsAtCreation` and
+    `buildsMipChain` (`AnArraysTexelsAtCreationAreRefusedAloud`, `LevelsAFormatCannotBuildAreZero`).
+  - `cmdBlit`: Vulkan took the first colour attachment at level 0, layer 0, blitted a multisampled image and a depth
+    by Linear (both forbidden); OpenGL read the first attachment into every one; Direct3D 11 scaled from level 0 of
+    any level. `blitKind`: each attachment into the one at its index at its level and layer, copied, resolved or
+    scaled, a depth by Nearest (`CmdBlitCarriesEveryColourAttachmentAtItsLevelAndLayer`,
+    `CmdBlitResolvesMultisampledColourAndScalesDepthByNearest`). Found by the first: Vulkan's framebuffer took a
+    level's attachment by the texture's view of all levels, so it drew into level 0 (and the validation layer
+    refused the framebuffer); an attachment of one level now gets a view of that level.
 
 Ruled out by tests (identical on both backends): generated mips (power-of-two), edge rasterisation and
 shared-edge ownership, bilinear sampling at sub-texel positions, depth array layer render + readback.

@@ -824,12 +824,11 @@ namespace SFE::Render {
 		}
 		TextureDesc desc = asked;
 		desc.mipLevels = madeMipLevels(asked);
-		const bool volume = desc.dimension == TextureDimension::Tex3D;
-		// As on Vulkan: a 2D texture's or a volume's texels; an array's or a cube's are written by updateTexture.
-		const bool given = data && (desc.dimension == TextureDimension::Tex2D || volume) && desc.sampleCount <= 1;
+		// The texels every backend takes (takesTexelsAtCreation), the chain built from them where every one builds it.
+		const bool given = takesTexelsAtCreation(desc, data);
 		const uint32_t levels = desc.mipLevels;
 		const auto info = D3DCommon::formatInfo(desc.format);
-		bool mips = given && levels > 1 && !volume && !isBlockCompressed(desc.format) && !info.integer && !info.depth;
+		bool mips = given && levels > 1 && buildsMipChain(desc.format);
 		if (mips) {
 			// Drawn by the GPU where its format can be drawn into; else the levels past the first stay zero.
 			D3D12_FEATURE_DATA_FORMAT_SUPPORT support{ info.view };
@@ -989,7 +988,7 @@ namespace SFE::Render {
 		sd.AddressW = static_cast<D3D12_TEXTURE_ADDRESS_MODE>(D3DCommon::addressMode(desc.addressW));
 		sd.MaxAnisotropy = anisotropic ? static_cast<UINT>((std::min)(desc.maxAnisotropy, 16.f)) : 1u;
 		sd.ComparisonFunc = compare ? static_cast<D3D12_COMPARISON_FUNC>(D3DCommon::compareFunc(desc.compareOp)) : D3D12_COMPARISON_FUNC_NEVER;
-		sd.BorderColor[3] = 1.f; // opaque black, as Vulkan's
+		D3DCommon::borderColor(desc.borderColor, sd.BorderColor);
 		sd.MinLOD = 0.f;
 		// Without mip filtering only the first level, as on the other backends.
 		sd.MaxLOD = desc.minFilter == FilterMode::LinearMipmapLinear ? D3D12_FLOAT32_MAX : 0.f;
