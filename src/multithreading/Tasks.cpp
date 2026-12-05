@@ -1,6 +1,7 @@
 #include "Tasks.h"
 
 #include <algorithm>
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -28,9 +29,18 @@ namespace SFE::Tasks {
 #endif
 		}
 
-		// How long an idle thread looks for work before it sleeps: some tens of microseconds, so a frame's bursts of
-		// tasks find the workers awake and a quiet stretch costs no core.
+		// How long a thread waiting for a few pieces of work spins on them before it yields or sleeps (parallelFor).
 		constexpr unsigned kSpins = 1024;
+		// How long an idle thread looks for work before it sleeps: some tens of microseconds, so a frame's bursts of
+		// tasks find the workers awake and a quiet stretch costs no core. Looking is watching the count of tasks put
+		// (Scheduler::mPosted), one word: the queues themselves, each worker's and each priority's, are gone through
+		// only when it moves, or once in kLookAgain (a steal that lost to another thief may have left one behind).
+		using Clock = std::chrono::steady_clock;
+		constexpr auto kSpinFor = std::chrono::microseconds(30);
+		constexpr auto kLookAgain = std::chrono::microseconds(5);
+		// How many idle workers look at once; the rest sleep at once, each task put waking one. Every one looking holds a
+		// core, so all of them looking after each burst of tasks held half the machine with nothing to do.
+		constexpr uint32_t kMostLooking = 2;
 		// How deep a waiting thread runs other tasks inside each other's waits before it only waits.
 		constexpr int kMostNested = 32;
 	}
@@ -495,22 +505,45 @@ namespace SFE::Tasks {
 				// A thread of the engine's own drives frames: a long task taken up there would hold one up.
 				const Priority lowest = ownThread ? Priority::High : node->priority;
 				Worker* self = tWorkerOf == this ? tWorker : nullptr;
-				unsigned spins = 0;
+				// Looked through the queues again only when a task is put (or now and then), between that the count of
+				// them watched: going through every worker's queue is far dearer than the wait it would shorten.
+				bool look = true;
+				uint32_t posted = 0;
+				unsigned polls = 0;
+				auto since = Clock::now(), looked = since;
 				while (!node->done.load(std::memory_order_acquire)) {
 					if (ownThread && pump(static_cast<Thread>(tThread)) > 0) {
-						spins = 0;
+						since = Clock::now();
 						continue;
 					}
-					if (Node* other = helpWith(self, lowest)) {
-						runNested(other);
-						spins = 0;
+					if (look) {
+						look = false;
+						posted = mPosted.load(std::memory_order_acquire);
+						if (Node* other = helpWith(self, lowest)) {
+							runNested(other);
+							look = true;
+							since = Clock::now();
+							continue;
+						}
+					}
+					pause();
+					if (const uint32_t now = mPosted.load(std::memory_order_acquire); now != posted) {
+						look = true;
 						continue;
 					}
-					if (++spins < kSpins) {
-						pause();
+					if (++polls % 16 != 0) {
 						continue;
 					}
-					spins = 0;
+					const auto now = Clock::now();
+					if (now - looked > kLookAgain) {
+						look = true;
+						looked = now;
+					}
+					if (now - since < kSpinFor) {
+						continue;
+					}
+					since = now;
+					look = true;
 					if (ownThread) {
 						// It has a queue to run as soon as something comes: it never sleeps on the task alone.
 						std::this_thread::yield();
@@ -518,7 +551,7 @@ namespace SFE::Tasks {
 					}
 					// Asleep till the task is over or one comes that this thread may run: counted as waiting first, then
 					// looked for once more, so a task made in between either finds it counted (and wakes it) or is found.
-					const uint32_t seen = mWake.load(std::memory_order_acquire);
+					const uint32_t seen = mWakeWaiting.load(std::memory_order_acquire);
 					node->sleepers.fetch_add(1, std::memory_order_seq_cst);
 					mWaiting.fetch_add(1, std::memory_order_seq_cst);
 					std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -526,7 +559,7 @@ namespace SFE::Tasks {
 					if (!node->done.load(std::memory_order_seq_cst)) {
 						other = helpWith(self, lowest);
 						if (!other) {
-							mWake.wait(seen, std::memory_order_acquire);
+							mWakeWaiting.wait(seen, std::memory_order_acquire);
 						}
 					}
 					mWaiting.fetch_sub(1, std::memory_order_relaxed);
@@ -534,6 +567,7 @@ namespace SFE::Tasks {
 					if (other) {
 						runNested(other);
 					}
+					since = Clock::now();
 				}
 			}
 
@@ -616,24 +650,32 @@ namespace SFE::Tasks {
 				wakeOne();
 			}
 
+			// A task put (or a Background slot let go): counted for the threads looking, and one idle worker woken. A
+			// thread blocked in a wait may take only some priorities: all of those are woken, so the task finds one --
+			// they sleep apart from the idle workers, which a wait's waking would otherwise wake every one of.
 			void wakeOne() {
 				std::atomic_thread_fence(std::memory_order_seq_cst);
+				mPosted.fetch_add(1, std::memory_order_release);
 				const uint32_t idle = mIdle.load(std::memory_order_relaxed);
 				const uint32_t waiting = mWaiting.load(std::memory_order_relaxed);
-				if (idle + waiting == 0) {
-					return;
-				}
-				mWake.fetch_add(1, std::memory_order_release);
-				// A thread blocked in a wait may take only some priorities: all are woken then, so the task finds one.
 				if (waiting > 0) {
-					mWake.notify_all();
+					wakeWaiting();
 				}
-				else {
+				if (idle > 0) {
+					mWake.fetch_add(1, std::memory_order_release);
 					mWake.notify_one();
 				}
 			}
 
+			// The threads asleep in a wait (waitFor): a task they wait for is over, or one is put they may run.
+			void wakeWaiting() {
+				mWakeWaiting.fetch_add(1, std::memory_order_release);
+				mWakeWaiting.notify_all();
+			}
+
 			void wakeAll() {
+				mPosted.fetch_add(1, std::memory_order_release);
+				wakeWaiting();
 				mWake.fetch_add(1, std::memory_order_release);
 				mWake.notify_all();
 			}
@@ -734,7 +776,7 @@ namespace SFE::Tasks {
 				Detail::Edge* followers = node->followers.exchange(Detail::kClosed, std::memory_order_acq_rel);
 				node->done.store(1, std::memory_order_seq_cst);
 				if (node->sleepers.load(std::memory_order_seq_cst) > 0) {
-					wakeAll();
+					wakeWaiting();
 				}
 				while (followers) {
 					// Read before the follower may start and be over, its edges with it.
@@ -779,27 +821,66 @@ namespace SFE::Tasks {
 				tWorker = &self;
 				tWorkerOf = this;
 				Debug::Profiler::nameThread("Worker", static_cast<int>(self.index) + 1);
-				unsigned spins = 0;
+				// Out of work it looks for more a while (kSpinFor), if few others are looking (kMostLooking), then sleeps.
+				bool looking = false;
+				bool look = true;
+				uint32_t posted = 0;
+				unsigned polls = 0;
+				auto since = Clock::now(), looked = since;
+				const auto stopLooking = [&] {
+					if (looking) {
+						looking = false;
+						mLooking.fetch_sub(1, std::memory_order_relaxed);
+					}
+				};
 				for (;;) {
-					bool slot = false;
-					if (Node* node = find(&self, Priority::Background, true, slot)) {
-						execute(node);
-						if (slot) {
-							giveSlot();
-							// A Background task may have waited for this slot.
-							wakeOne();
+					if (look) {
+						look = false;
+						posted = mPosted.load(std::memory_order_acquire);
+						bool slot = false;
+						if (Node* node = find(&self, Priority::Background, true, slot)) {
+							stopLooking();
+							execute(node);
+							if (slot) {
+								giveSlot();
+								// A Background task may have waited for this slot.
+								wakeOne();
+							}
+							look = true;
+							continue;
 						}
-						spins = 0;
-						continue;
+						if (stopping() && idle()) {
+							break;
+						}
+						if (!looking) {
+							uint32_t now = mLooking.load(std::memory_order_relaxed);
+							while (now < kMostLooking && !mLooking.compare_exchange_weak(now, now + 1, std::memory_order_relaxed)) {
+							}
+							looking = now < kMostLooking;
+							since = looked = Clock::now();
+						}
 					}
-					if (stopping() && idle()) {
-						break;
-					}
-					if (++spins < kSpins) {
+					if (looking) {
 						pause();
-						continue;
+						if (const uint32_t now = mPosted.load(std::memory_order_acquire); now != posted) {
+							look = true;
+							continue;
+						}
+						if (++polls % 16 != 0) {
+							continue;
+						}
+						const auto now = Clock::now();
+						if (now - looked > kLookAgain) {
+							look = true;
+							looked = now;
+						}
+						if (now - since < kSpinFor) {
+							continue;
+						}
+						stopLooking();
 					}
-					spins = 0;
+					look = true;
+					bool slot = false;
 					const uint32_t seen = mWake.load(std::memory_order_acquire);
 					mIdle.fetch_add(1, std::memory_order_seq_cst);
 					std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -829,8 +910,11 @@ namespace SFE::Tasks {
 			std::unique_ptr<Worker[]> mWorkers;
 			Detail::SharedQueue mShared[kPriorities];
 			alignas(64) std::atomic<int64_t> mPending{ 0 };
-			alignas(64) std::atomic<uint32_t> mWake{ 0 };
+			alignas(64) std::atomic<uint32_t> mPosted{ 0 }; // tasks put, counted for the threads looking for one
+			alignas(64) std::atomic<uint32_t> mWake{ 0 };   // the idle workers sleep on it
 			std::atomic<uint32_t> mIdle{ 0 };     // workers asleep with nothing to do
+			std::atomic<uint32_t> mLooking{ 0 };  // idle workers looking for work before they sleep
+			alignas(64) std::atomic<uint32_t> mWakeWaiting{ 0 }; // the threads asleep in a wait sleep on it
 			std::atomic<uint32_t> mWaiting{ 0 };  // threads asleep in a wait
 			alignas(64) std::atomic<uint32_t> mBackgroundRunning{ 0 };
 			std::atomic<bool> mStopping{ false };
