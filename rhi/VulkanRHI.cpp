@@ -238,6 +238,7 @@ namespace SFE::Render {
 	}
 
 	void VulkanRHI::init() {
+		bindDeviceThread();
 		if (m_inited) {
 			return;
 		}
@@ -293,9 +294,18 @@ namespace SFE::Render {
 		RhiLog::info("VulkanRHI initialized (full pipeline)");
 	}
 
+	void VulkanRHI::waitDeviceIdle() {
+		// The queue as any submit holds it: vkDeviceWaitIdle waits on every queue of the device, and a thread sending
+		// what it made (sendInits) may be submitting meanwhile.
+		std::lock_guard lock(m_queueMutex);
+		vkDeviceWaitIdle(m_device);
+	}
+
 	void VulkanRHI::waitIdle() {
+		drainPosted();
+		sendInits();
 		if (m_device != VK_NULL_HANDLE) {
-			vkDeviceWaitIdle(m_device);
+			waitDeviceIdle();
 		}
 	}
 
@@ -304,19 +314,17 @@ namespace SFE::Render {
 			return;
 		}
 
+		// What other threads asked of the device's done, and the contents still pending sent, before the device is let go of.
+		drainPosted();
+		sendInits();
 		if (m_device != VK_NULL_HANDLE) {
-			vkDeviceWaitIdle(m_device);
+			waitDeviceIdle();
 		}
 
 		savePipelineCache();
 
-		for (auto& buffer : m_buffers) {
-			if (buffer.live) {
-				destroyBufferInternal(buffer);
-			}
-		}
+		m_buffers.forEachLive([this](const uint32_t id, VkBufferResource& buffer) { destroyBufferInternal(buffer, id); });
 		m_buffers.clear();
-		m_freeBuffers.clear();
 		// The device is idle: nothing binds them any more. The other kinds first, before the pools their sets came from
 		// go and the images under their framebuffers.
 		for (auto& retired : m_retiredObjects) {
@@ -339,68 +347,51 @@ namespace SFE::Render {
 			overflow.clear();
 		}
 
-		for (auto& texture : m_textures) {
-			if (texture.live) {
-				destroyTextureInternal(texture);
-			}
-		}
+		m_textures.forEachLive([this](uint32_t, VkTextureResource& texture) { destroyTextureInternal(texture); });
 		m_textures.clear();
-		m_freeTextures.clear();
 
-		for (auto& sampler : m_samplers) {
-			if (sampler.live && sampler.sampler != VK_NULL_HANDLE) {
+		m_samplers.forEachLive([this](uint32_t, const VkSamplerResource& sampler) {
+			if (sampler.sampler != VK_NULL_HANDLE) {
 				vkDestroySampler(m_device, sampler.sampler, nullptr);
 			}
-		}
+		});
 		m_samplers.clear();
-		m_freeSamplers.clear();
 
-		for (auto& layout : m_descriptorSetLayouts) {
-			if (layout.live && layout.layout != VK_NULL_HANDLE) {
+		m_descriptorSetLayouts.forEachLive([this](uint32_t, const VkDescriptorSetLayoutResource& layout) {
+			if (layout.layout != VK_NULL_HANDLE) {
 				vkDestroyDescriptorSetLayout(m_device, layout.layout, nullptr);
 			}
-		}
+		});
 		m_descriptorSetLayouts.clear();
-		m_freeDescriptorSetLayouts.clear();
 		if (m_emptySetLayout != VK_NULL_HANDLE) {
 			vkDestroyDescriptorSetLayout(m_device, m_emptySetLayout, nullptr);
 			m_emptySetLayout = VK_NULL_HANDLE;
 		}
 		m_descriptorSets.clear();
-		m_freeDescriptorSets.clear();
 		m_commandLists.clear();
-		m_freeCommandLists.clear();
 
-		for (auto& shader : m_shaders) {
-			if (shader.live && shader.module != VK_NULL_HANDLE) {
+		m_shaders.forEachLive([this](uint32_t, const VkShaderModuleResource& shader) {
+			if (shader.module != VK_NULL_HANDLE) {
 				vkDestroyShaderModule(m_device, shader.module, nullptr);
 			}
-		}
+		});
 		m_shaders.clear();
-		m_freeShaders.clear();
 		m_shaderByName.clear();
 
-		for (auto& pipeline : m_pipelines) {
-			if (pipeline.live) {
-				if (pipeline.pipeline != VK_NULL_HANDLE) vkDestroyPipeline(m_device, pipeline.pipeline, nullptr);
-				if (pipeline.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(m_device, pipeline.layout, nullptr);
-			}
-		}
+		m_pipelines.forEachLive([this](uint32_t, const VkGraphicsPipelineResource& pipeline) {
+			if (pipeline.pipeline != VK_NULL_HANDLE) vkDestroyPipeline(m_device, pipeline.pipeline, nullptr);
+			if (pipeline.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(m_device, pipeline.layout, nullptr);
+		});
 		m_pipelines.clear();
-		m_freePipelines.clear();
 
-		for (auto& pass : m_renderPasses) {
-			if (pass.live && pass.renderPass != VK_NULL_HANDLE) {
+		m_renderPasses.forEachLive([this](uint32_t, const VkRenderPassResource& pass) {
+			if (pass.renderPass != VK_NULL_HANDLE) {
 				vkDestroyRenderPass(m_device, pass.renderPass, nullptr);
 			}
-		}
+		});
 		m_renderPasses.clear();
-		m_freeRenderPasses.clear();
 
-		for (auto& fb : m_framebuffers) {
-			if (!fb.live) {
-				continue;
-			}
+		m_framebuffers.forEachLive([this](uint32_t, VkFramebufferResource& fb) {
 			if (fb.framebuffer != VK_NULL_HANDLE) {
 				vkDestroyFramebuffer(m_device, fb.framebuffer, nullptr);
 			}
@@ -411,9 +402,8 @@ namespace SFE::Render {
 				vkDestroyImageView(m_device, view, nullptr);
 			}
 			fb.ownedViews.clear();
-		}
+		});
 		m_framebuffers.clear();
-		m_freeFramebuffers.clear();
 
 		destroyBlitPipeline();
 		destroyPipelineCache();
@@ -1216,7 +1206,7 @@ namespace SFE::Render {
 			return false;
 		}
 
-		vkDeviceWaitIdle(m_device);
+		waitDeviceIdle();
 		destroyBlitPipeline();
 		cleanupSwapchain();
 		createSwapchain();
@@ -1284,7 +1274,7 @@ namespace SFE::Render {
 				vkFreeCommandBuffers(m_device, m_sceneCommandPool, 1, &list->cmd);
 			}
 			list->cmd = VK_NULL_HANDLE;
-			recycleResource(m_commandLists, m_freeCommandLists, handle.id);
+			recycleResource(m_commandLists, handle.id);
 		}
 	}
 
@@ -1467,6 +1457,8 @@ namespace SFE::Render {
 		if (vkBeginCommandBuffer(cmd, &beginInfo) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vkBeginCommandBuffer failed");
 		}
+		// Contents of what was made since the frame's list (or with none this frame), ahead of the next frame's lists.
+		takeInits(cmd);
 
 		if (m_presentBlitTexture) {
 			recordPresentBlit(cmd, imageIndex);

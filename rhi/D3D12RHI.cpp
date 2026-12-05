@@ -408,6 +408,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 	}
 
 	void D3D12RHI::init() {
+		bindDeviceThread();
 		std::lock_guard lock(m->mutex);
 		if (m->device) {
 			return;

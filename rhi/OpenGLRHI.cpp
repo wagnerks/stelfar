@@ -2056,6 +2056,7 @@ namespace SFE::Render
 	}
 
 	void OpenGLRHI::init() {
+		bindDeviceThread();
 		if (m_inited) {
 			return;
 		}

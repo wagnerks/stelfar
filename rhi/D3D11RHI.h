@@ -51,6 +51,8 @@ namespace SFE::Render {
 		void cleanup() override;
 		void waitIdle() override;
 		GraphicsBackend backend() const override { return GraphicsBackend::D3D11; }
+		// Every entry point holds the one lock the immediate context needs (D3D11RHI::Impl::mutex).
+		bool anyThread() const override { return true; }
 		const char* deviceName() const override { return m_deviceName.c_str(); }
 		// Two, the driver renaming what the CPU writes: frames apart, a buffer the CPU reads back is copied out by then.
 		uint32_t frameInFlight() const override;
@@ -62,9 +64,7 @@ namespace SFE::Render {
 		size_t reloadShaders() override;
 
 		TextureHandle createTexture(const TextureDesc& desc, const void* data = nullptr) override;
-		bool preparesTextures() const override { return true; }
-		std::unique_ptr<PreparedTexture> prepareTexture(const TextureDesc& desc, const std::vector<const void*>& levels) override;
-		TextureHandle adoptTexture(std::unique_ptr<PreparedTexture> texture) override;
+		TextureHandle createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) override;
 		void destroyTexture(TextureHandle texture) override;
 
 		SamplerHandle createSampler(const SamplerDesc& desc) override;

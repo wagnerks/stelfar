@@ -20,6 +20,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "AssetsManager.h"
 #include "assetsModule/modelModule/ModelRelease.h"
@@ -42,6 +43,38 @@ namespace {
 		void operator()(unsigned char* data) const { stbi_image_free(data); }
 	};
 
+	// A texture made from an image on the thread that read it (RenderHardwareInterface::anyThread): let go of with the
+	// image unless taken.
+	class MadeTexture {
+	public:
+		MadeTexture() = default;
+		MadeTexture(MadeTexture&& other) noexcept : mHandle(std::exchange(other.mHandle, {})) {}
+		MadeTexture& operator=(MadeTexture&& other) noexcept {
+			if (this != &other) {
+				release();
+				mHandle = std::exchange(other.mHandle, {});
+			}
+			return *this;
+		}
+		~MadeTexture() { release(); }
+		void make(const SFE::Render::TextureHandle handle) {
+			release();
+			mHandle = handle;
+		}
+		SFE::Render::TextureHandle take() { return std::exchange(mHandle, {}); }
+		explicit operator bool() const { return static_cast<bool>(mHandle); }
+
+	private:
+		void release() {
+			auto* engine = SFE::Engine::instance();
+			if (mHandle && engine && engine->rhi()) {
+				engine->rhi()->destroyTexture(mHandle);
+			}
+			mHandle = {};
+		}
+		SFE::Render::TextureHandle mHandle{};
+	};
+
 	// An image read from its file, with what the loaders learn from its pixels.
 	struct DecodedImage {
 		std::unique_ptr<unsigned char, StbFree> data; // RGBA8
@@ -54,10 +87,10 @@ namespace {
 		bool hasAlpha = false;
 		bool hasCutoutAlpha = false;
 		float fgMean = 0.f;
-		// Where the RHI prepares textures on any thread, the texture itself, and no pixels any more.
-		std::unique_ptr<SFE::Render::PreparedTexture> prepared;
+		// Where the RHI makes textures on any thread, the texture itself, and no pixels any more.
+		MadeTexture made;
 
-		bool read() const { return data || !blocks.empty() || prepared; }
+		bool read() const { return data || !blocks.empty() || made; }
 	};
 
 	// A texture loaded from a file, in the image's format, with a full mip chain. Without the levels a distant
@@ -108,15 +141,16 @@ namespace {
 		return samplerDesc;
 	}
 
-	// Where the RHI can, the texture with its whole chain uploaded right here, on whatever thread this is (see
-	// RenderHardwareInterface::prepareTexture), and the pixels let go; otherwise nothing changes.
+	// Where the RHI can, the texture with its whole chain made right here, on whatever thread this is
+	// (RenderHardwareInterface::anyThread), and the pixels let go; otherwise nothing changes.
 	void prepare(DecodedImage& image, const SFE::Render::TextureDesc& desc) {
 		auto* rhi = SFE::Engine::instance()->rhi();
-		if (image.prepared || !image.read() || !rhi->preparesTextures()) {
+		if (image.made || !image.read() || !rhi->anyThread()) {
 			return;
 		}
 		std::vector<std::vector<unsigned char>> chain;
-		if ((image.prepared = rhi->prepareTexture(desc, levelsOf(image, chain)))) {
+		image.made.make(rhi->createTextureLevels(desc, levelsOf(image, chain)));
+		if (image.made) {
 			image.data.reset();
 			image.blocks = {};
 		}
@@ -337,10 +371,11 @@ namespace {
 	}
 
 	// Runs `work` where the device may be used, and waits for it: right here on the device's thread
-	// (Render::DeviceThread); from any other, on that thread between its frames -- or, on OpenGL, on the loading
-	// worker's shared context. At shutdown it may never run, so `work` owns whatever it needs.
+	// (Render::DeviceThread) or where the RHI makes objects on any thread; from any other, on that thread between its
+	// frames -- or, on OpenGL, on the loading worker's shared context. At shutdown it may never run, so `work` owns
+	// whatever it needs.
 	void onDevice(std::function<void()> work) {
-		if (SFE::Render::DeviceThread::here()) {
+		if (SFE::Render::DeviceThread::here() || SFE::Engine::instance()->rhi()->anyThread()) {
 			work();
 			return;
 		}
@@ -353,28 +388,14 @@ namespace {
 		}
 	}
 
-	// The whole chain, ours rather than the driver's. createTexture is given no pixels on purpose: with data it
-	// would build the levels itself, and that is the part the two backends disagree on.
-	SFE::Render::TextureHandle createWithLevels(const SFE::Render::TextureDesc& desc, const std::vector<const void*>& levels) {
-		auto* rhi = SFE::Engine::instance()->rhi();
-		const auto tex = rhi->createTexture(desc, nullptr);
-		if (!tex) {
-			return tex;
-		}
-		for (uint32_t mip = 0; mip < levels.size(); ++mip) {
-			rhi->updateTexture(tex, 0, 0, (std::max)(1u, desc.width >> mip), (std::max)(1u, desc.height >> mip),
-				desc.format, levels[mip], mip);
-		}
-		return tex;
-	}
-
-	// A decoded image made `texture`'s on the device: adopted where the RHI prepared it already, made here otherwise.
-	// Waits for the device thread (onDevice).
+	// A decoded image made `texture`'s on the device: taken where it was made already (prepare), made here otherwise,
+	// with the whole chain, ours rather than the driver's (createTextureLevels; createTexture with data would build the
+	// levels itself, the part the backends disagree on). Waits for the device thread where it must (onDevice).
 	void putOnDevice(Texture& texture, const SFE::Render::TextureDesc& desc, DecodedImage&& image) {
 		onDevice([&texture, desc, image = std::make_shared<DecodedImage>(std::move(image))] {
 			auto* rhi = SFE::Engine::instance()->rhi();
 			std::vector<std::vector<unsigned char>> chain;
-			texture.texture = image->prepared ? rhi->adoptTexture(std::move(image->prepared)) : createWithLevels(desc, levelsOf(*image, chain));
+			texture.texture = image->made ? image->made.take() : rhi->createTextureLevels(desc, levelsOf(*image, chain));
 			if (!texture.sampler) {
 				texture.sampler = rhi->createSampler(fileSamplerDesc());
 			}

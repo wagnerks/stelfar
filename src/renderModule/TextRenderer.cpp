@@ -12,12 +12,12 @@ namespace SFE::Render {
 			return;
 		}
 		const auto atlas = mAtlasTex;
-		DeviceThread::run([rhi, atlas] { rhi->destroyTexture(atlas); }, "Font atlas");
+		DeviceThread::make([rhi, atlas] { rhi->destroyTexture(atlas); }, "Font atlas");
 	}
 
 	void Font::putOnDevice(const TextureDesc& desc, const SamplerDesc& samplerDesc, const std::vector<unsigned char>& pixels) {
 		auto* rhi = Engine::instance()->rhi();
-		DeviceThread::run([&] {
+		DeviceThread::make([&] {
 			mAtlasTex = rhi->createTexture(desc);
 			mAtlasSampler = rhi->createSampler(samplerDesc);
 			rhi->updateTexture(mAtlasTex, 0, 0, desc.width, desc.height, TextureFormat::R8, pixels.data());

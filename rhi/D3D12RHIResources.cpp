@@ -755,16 +755,18 @@ namespace SFE::Render {
 		return handle;
 	}
 
-	std::unique_ptr<PreparedTexture> D3D12RHI::prepareTexture(const TextureDesc& desc, const std::vector<const void*>& levels) {
+	// The device object and its levels laid out in an upload buffer before the lock is taken (the device makes objects on
+	// any thread); storing it and recording the copies hold the lock.
+	TextureHandle D3D12RHI::createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) {
 		const uint32_t levelCount = (std::max)(1u, desc.mipLevels);
 		if (!m->device || desc.dimension != TextureDimension::Tex2D || desc.sampleCount > 1 || levels.size() != levelCount
 			|| std::find(levels.begin(), levels.end(), nullptr) != levels.end()) {
-			return nullptr;
+			return RenderHardwareInterface::createTextureLevels(desc, levels);
 		}
 		auto prepared = std::make_unique<d12::PreparedTexture12>();
 		auto& texture = prepared->texture;
 		if (!m->makeTexture(desc, false, texture)) {
-			return nullptr;
+			return RenderHardwareInterface::createTextureLevels(desc, levels);
 		}
 		// Every level laid out as Direct3D copies it, in an upload buffer of its own copied from at the adoption.
 		std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> layouts(levelCount);
@@ -778,7 +780,7 @@ namespace SFE::Render {
 		}
 		d12::UploadBuffer memory;
 		if (!m->makeUpload(total, memory)) {
-			return nullptr;
+			return RenderHardwareInterface::createTextureLevels(desc, levels);
 		}
 		for (uint32_t level = 0; level < levelCount; ++level) {
 			const uint32_t w = (std::max)(1u, desc.width >> level);
@@ -788,13 +790,9 @@ namespace SFE::Render {
 		}
 		memory.resource->Unmap(0, nullptr);
 		prepared->upload = memory.resource;
-		return prepared;
-	}
 
-	TextureHandle D3D12RHI::adoptTexture(std::unique_ptr<PreparedTexture> texture) {
 		std::lock_guard lock(m->mutex);
-		auto* prepared = dynamic_cast<d12::PreparedTexture12*>(texture.get());
-		if (!prepared || !prepared->texture.resource || !m->makeTextureViews(prepared->texture)) {
+		if (!prepared->texture.resource || !m->makeTextureViews(prepared->texture)) {
 			return {};
 		}
 		trackTextureMemory(prepared->texture.desc, true);

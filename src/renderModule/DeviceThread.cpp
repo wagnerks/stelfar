@@ -26,6 +26,9 @@ namespace SFE::Render::DeviceThread {
 			if (bind) {
 				bind();
 			}
+			if (auto* rhi = Engine::instance()->rhi()) {
+				rhi->bindDeviceThread();
+			}
 			gRunning.store(true, std::memory_order_release);
 			begun.store(true, std::memory_order_release);
 			begun.notify_one();
@@ -54,6 +57,10 @@ namespace SFE::Render::DeviceThread {
 		}
 		gThread.join();
 		gRunning.store(false, std::memory_order_release);
+		// The device's thread is this one again, as in the load.
+		if (auto* rhi = Engine::instance()->rhi()) {
+			rhi->bindDeviceThread();
+		}
 	}
 
 	bool running() {
@@ -82,6 +89,15 @@ namespace SFE::Render::DeviceThread {
 			return;
 		}
 		queued.wait();
+	}
+
+	void make(Tasks::Work work, const char* label) {
+		const auto* rhi = Engine::instance()->rhi();
+		if (rhi && rhi->anyThread()) {
+			work();
+			return;
+		}
+		run(std::move(work), label);
 	}
 
 	Tasks::Handle post(Tasks::Work work, const char* label) {

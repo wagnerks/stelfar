@@ -157,6 +157,8 @@ void main() {
 	}
 
 	VkDescriptorSetLayout VulkanRHI::pixelCostLayout() {
+		// Made by the first pipeline that needs it, on whatever thread that is made.
+		std::lock_guard lock(m_pixelCostLayoutMutex);
 		if (!getLive(m_descriptorSetLayouts, m_pixelCostLayout.id)) {
 			DescriptorSetLayoutDesc desc;
 			desc.bindings.emplace_back(0, DescriptorType::StorageBufferDynamic, ShaderStage::Fragment);
@@ -224,6 +226,9 @@ void main() {
 	}
 
 	bool VulkanRHI::readbackTexture(TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer) {
+		// What was made and written so far, on any thread, in first: what was written is read.
+		drainPosted();
+		sendInits();
 		// Texture writes still waiting in the frame's upload ring (queueTextureUpload) copied first: what was written is read.
 		if (!m_textureUploadOps.empty() || !m_lateTextureUploadOps.empty()) {
 			executeImmediate([&](VkCommandBuffer cmd) {
@@ -398,6 +403,7 @@ void main() {
 
 	void VulkanRHI::beginFrame() {
 		waitForInFlightFrame();
+		drainPosted();
 	}
 
 	void VulkanRHI::blitTextureToTexture(VkCommandBuffer cmd, VkTextureResource& src, VkTextureResource& dst, const uint32_t srcSlice) {
@@ -480,7 +486,7 @@ void main() {
 		fb.swapchainTarget = true;
 		fb.desc.width = m_swapchainExtent.width;
 		fb.desc.height = m_swapchainExtent.height;
-		m_backbufferHandle.id = storeResource(m_framebuffers, m_freeFramebuffers, std::move(fb));
+		m_backbufferHandle.id = storeResource(m_framebuffers, std::move(fb));
 	}
 
 	void VulkanRHI::createSceneCommandPool() {
@@ -1010,11 +1016,15 @@ void main() {
 	}
 
 	ShaderModuleHandle VulkanRHI::createShaderModule(const ShaderModuleDesc& desc) {
+		std::shared_lock made(m_pipelinesMutex);
 		const std::string spvName = spvNameOf(desc.name);
-		if (const auto it = m_shaderByName.find(spvName); it != m_shaderByName.end()) {
-			if (auto* shared = getLive(m_shaders, it->second.id)) {
-				++shared->refs;
-				return it->second;
+		{
+			std::lock_guard lock(m_shadersMutex);
+			if (const auto it = m_shaderByName.find(spvName); it != m_shaderByName.end()) {
+				if (auto* shared = getLive(m_shaders, it->second.id)) {
+					++shared->refs;
+					return it->second;
+				}
 			}
 		}
 		const auto code = compileShader(desc.stage, desc.name, desc.source);
@@ -1034,12 +1044,18 @@ void main() {
 		resource.resources = std::move(reflection.resources);
 
 		ShaderModuleHandle handle{};
-		handle.id = storeResource(m_shaders, m_freeShaders, std::move(resource));
+		handle.id = storeResource(m_shaders, std::move(resource));
+		std::lock_guard lock(m_shadersMutex);
 		m_shaderByName[spvName] = handle;
 		return handle;
 	}
 
 	void VulkanRHI::destroyShaderModule(const ShaderModuleHandle handle) {
+		if (!onDeviceThread()) {
+			post([this, handle] { destroyShaderModule(handle); });
+			return;
+		}
+		std::lock_guard lock(m_shadersMutex);
 		auto* shader = getLive(m_shaders, handle.id);
 		if (!shader || --shader->refs > 0) {
 			return;
@@ -1050,7 +1066,7 @@ void main() {
 		if (shader->module != VK_NULL_HANDLE) {
 			retire([device = m_device, module = shader->module] { vkDestroyShaderModule(device, module, nullptr); });
 		}
-		recycleResource(m_shaders, m_freeShaders, handle.id);
+		recycleResource(m_shaders, handle.id);
 	}
 
 	RenderPassHandle VulkanRHI::createRenderPass(const RenderPassDesc& desc) {
@@ -1226,16 +1242,20 @@ void main() {
 		}
 
 		RenderPassHandle handle{};
-		handle.id = storeResource(m_renderPasses, m_freeRenderPasses, std::move(resource));
+		handle.id = storeResource(m_renderPasses, std::move(resource));
 		return handle;
 	}
 
 	void VulkanRHI::destroyRenderPass(const RenderPassHandle renderPass) {
+		if (!onDeviceThread()) {
+			post([this, renderPass] { destroyRenderPass(renderPass); });
+			return;
+		}
 		if (auto* pass = getLive(m_renderPasses, renderPass.id)) {
 			if (pass->renderPass != VK_NULL_HANDLE) {
 				retire([device = m_device, vkPass = pass->renderPass] { vkDestroyRenderPass(device, vkPass, nullptr); });
 			}
-			recycleResource(m_renderPasses, m_freeRenderPasses, renderPass.id);
+			recycleResource(m_renderPasses, renderPass.id);
 		}
 	}
 
@@ -1252,11 +1272,15 @@ void main() {
 		}
 
 		FramebufferHandle handle{};
-		handle.id = storeResource(m_framebuffers, m_freeFramebuffers, std::move(resource));
+		handle.id = storeResource(m_framebuffers, std::move(resource));
 		return handle;
 	}
 
 	void VulkanRHI::destroyFramebuffer(const FramebufferHandle framebuffer) {
+		if (!onDeviceThread()) {
+			post([this, framebuffer] { destroyFramebuffer(framebuffer); });
+			return;
+		}
 		if (auto* fb = getLive(m_framebuffers, framebuffer.id)) {
 			retire([device = m_device, vkFramebuffer = fb->framebuffer, views = std::move(fb->ownedViews)] {
 				if (vkFramebuffer != VK_NULL_HANDLE) {
@@ -1270,7 +1294,7 @@ void main() {
 			if (fb->ownedRenderPass) {
 				destroyRenderPass(fb->ownedRenderPass);
 			}
-			recycleResource(m_framebuffers, m_freeFramebuffers, framebuffer.id);
+			recycleResource(m_framebuffers, framebuffer.id);
 		}
 	}
 
@@ -1279,12 +1303,13 @@ void main() {
 	}
 
 	PipelineHandle VulkanRHI::createGraphicsPipeline(const GraphicsPipelineDesc& desc) {
+		std::shared_lock made(m_pipelinesMutex);
 		VkGraphicsPipelineResource resource{};
 		if (!buildGraphicsPipeline(desc, resource)) {
 			return {};
 		}
 		PipelineHandle handle{};
-		handle.id = storeResource(m_pipelines, m_freePipelines, std::move(resource));
+		handle.id = storeResource(m_pipelines, std::move(resource));
 		return handle;
 	}
 
@@ -1337,7 +1362,10 @@ void main() {
 			const auto* layout = getLive(m_descriptorSetLayouts, handle.id);
 			layoutDescs.push_back(layout ? &layout->desc : nullptr);
 		}
-		auto compat = m_layoutCompat.idsOf(layoutDescs, desc.pushConstantSize, desc.pushConstantStages);
+		auto compat = [&] {
+			std::lock_guard lock(m_layoutCompatMutex);
+			return m_layoutCompat.idsOf(layoutDescs, desc.pushConstantSize, desc.pushConstantStages);
+		}();
 		auto used = usedResources({ vert, tessCtrl, tessEval, geom, frag });
 
 		VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
@@ -1571,12 +1599,13 @@ void main() {
 	}
 
 	PipelineHandle VulkanRHI::createComputePipeline(const ComputePipelineDesc& desc) {
+		std::shared_lock made(m_pipelinesMutex);
 		VkGraphicsPipelineResource resource{};
 		if (!buildComputePipeline(desc, resource)) {
 			return {};
 		}
 		PipelineHandle handle{};
-		handle.id = storeResource(m_pipelines, m_freePipelines, std::move(resource));
+		handle.id = storeResource(m_pipelines, std::move(resource));
 		return handle;
 	}
 
@@ -1596,7 +1625,10 @@ void main() {
 			const auto* layout = getLive(m_descriptorSetLayouts, handle.id);
 			layoutDescs.push_back(layout ? &layout->desc : nullptr);
 		}
-		auto compat = m_layoutCompat.idsOf(layoutDescs, desc.pushConstantSize, ShaderStage::Compute);
+		auto compat = [&] {
+			std::lock_guard lock(m_layoutCompatMutex);
+			return m_layoutCompat.idsOf(layoutDescs, desc.pushConstantSize, ShaderStage::Compute);
+		}();
 		auto used = usedResources({ compute });
 
 		VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
@@ -1651,23 +1683,27 @@ void main() {
 		if (!h) {
 			return 0;
 		}
+		// Shaders and pipelines remade in place: none made on another thread meanwhile.
+		std::unique_lock made(m_pipelinesMutex);
 		// The modules whose text has moved on, compiled again; one that fails keeps what it had.
-		std::vector<std::pair<uint32_t, VkShaderModule>> fresh;
-		for (uint32_t id = 0; id < m_shaders.size(); ++id) {
-			auto& shader = m_shaders[id];
-			if (!shader.live || shader.desc.name.empty()) {
-				continue;
+		std::vector<std::pair<VkShaderModuleResource*, VkShaderModule>> fresh;
+		std::vector<uint32_t> remade;
+		m_shaders.forEachLive([&](const uint32_t id, VkShaderModuleResource& shader) {
+			if (shader.desc.name.empty()) {
+				return;
 			}
 			auto source = h->loadShaderSource(shader.desc.name);
 			if (source.empty() || source == shader.desc.source) {
-				continue;
+				return;
 			}
 			const auto code = compileShader(shader.desc.stage, shader.desc.name, source);
 			if (code.empty()) {
 				RhiLog::error("VulkanRHI: %s does not compile; the old one stays", shader.desc.name.c_str());
-				continue;
+				return;
 			}
-			fresh.emplace_back(id, createVkShaderModule(m_device, code));
+			fresh.emplace_back(&shader, createVkShaderModule(m_device, code));
+			// Its handle's id, generation and all, as the pipelines hold it.
+			remade.push_back(id);
 			shader.desc.source = std::move(source);
 			// Before the pipelines below are made again: their checks read the new module's bindings.
 			auto reflection = reflectSpirv(code);
@@ -1675,36 +1711,30 @@ void main() {
 				RhiLog::error("VulkanRHI: cannot read the bindings of %s", shader.desc.name.c_str());
 			}
 			shader.resources = std::move(reflection.resources);
-		}
+		});
 		if (fresh.empty()) {
 			return 0;
 		}
-		vkDeviceWaitIdle(m_device);
-		std::vector<uint32_t> remade;
-		for (const auto& [id, module] : fresh) {
-			vkDestroyShaderModule(m_device, m_shaders[id].module, nullptr);
-			m_shaders[id].module = module;
-			// Its handle's id, generation and all, as the pipelines hold it.
-			remade.push_back(id | (m_shaders[id].generation << kHandleSlotBits));
+		waitDeviceIdle();
+		for (const auto& [shader, module] : fresh) {
+			vkDestroyShaderModule(m_device, shader->module, nullptr);
+			shader->module = module;
 		}
 		const auto uses = [&](const ShaderModuleHandle handle) {
 			return handle.id != UINT32_MAX && std::find(remade.begin(), remade.end(), handle.id) != remade.end();
 		};
 		// Every pipeline made with one of them, made again from its own desc; its render pass (its own, if it made one)
 		// is the one it had.
-		for (auto& pipeline : m_pipelines) {
-			if (!pipeline.live) {
-				continue;
-			}
+		m_pipelines.forEachLive([&](uint32_t, VkGraphicsPipelineResource& pipeline) {
 			const auto& shaders = pipeline.desc.shaders;
 			const bool affected = pipeline.isCompute ? uses(pipeline.computeDesc.compute)
 				: uses(shaders.vertex) || uses(shaders.fragment) || uses(shaders.geometry) || uses(shaders.tessControl) || uses(shaders.tessEval);
 			if (!affected) {
-				continue;
+				return;
 			}
 			VkGraphicsPipelineResource rebuilt{};
 			if (!(pipeline.isCompute ? buildComputePipeline(pipeline.computeDesc, rebuilt) : buildGraphicsPipeline(pipeline.desc, rebuilt))) {
-				continue;
+				return;
 			}
 			vkDestroyPipeline(m_device, pipeline.pipeline, nullptr);
 			vkDestroyPipelineLayout(m_device, pipeline.layout, nullptr);
@@ -1720,11 +1750,15 @@ void main() {
 			pipeline.complete.fill(BoundSets::kNone);
 			pipeline.warnedSets = false;
 			pipeline.warnedDraw = false;
-		}
+		});
 		return remade.size();
 	}
 
 	void VulkanRHI::destroyGraphicsPipeline(const PipelineHandle pipeline) {
+		if (!onDeviceThread()) {
+			post([this, pipeline] { destroyGraphicsPipeline(pipeline); });
+			return;
+		}
 		if (auto* gp = getLive(m_pipelines, pipeline.id)) {
 			retire([device = m_device, vkPipeline = gp->pipeline, vkLayout = gp->layout] {
 				if (vkPipeline != VK_NULL_HANDLE) {
@@ -1737,7 +1771,7 @@ void main() {
 			if (gp->ownedRenderPass) {
 				destroyRenderPass(gp->ownedRenderPass);
 			}
-			recycleResource(m_pipelines, m_freePipelines, pipeline.id);
+			recycleResource(m_pipelines, pipeline.id);
 		}
 	}
 
@@ -1919,7 +1953,7 @@ void main() {
 			made.activeFramebuffer = framebuffer;
 			made.passWidth = width;
 			made.passHeight = height;
-			parts[i].id = storeResource(m_commandLists, m_freeCommandLists, std::move(made));
+			parts[i].id = storeResource(m_commandLists, std::move(made));
 		}
 		list = getLive(m_commandLists, cmd.id);
 		list->pieces.insert(list->pieces.end(), buffers.begin(), buffers.end());
@@ -2019,7 +2053,7 @@ void main() {
 				}
 				// Its sets count as bound by the list (boundInUnfinishedList).
 				list->boundSets.insert(list->boundSets.end(), part->boundSets.begin(), part->boundSets.end());
-				recycleResource(m_commandLists, m_freeCommandLists, handle.id);
+				recycleResource(m_commandLists, handle.id);
 			}
 			list->cmd = list->primary;
 			list->primary = VK_NULL_HANDLE;

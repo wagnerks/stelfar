@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include <mutex>
 #include <atomic>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -16,6 +17,7 @@
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 0
 #include "vk_mem_alloc.h"
 
+#include "rhi/HandlePool.h"
 #include "rhi/RenderHardwareInterface.h"
 #include "rhi/SpirvReflect.h"
 #include "rhi/VulkanUpscaler.h"
@@ -194,6 +196,7 @@ namespace SFE::Render
 		~VulkanRHI() override;
 
 		GraphicsBackend backend() const override { return GraphicsBackend::Vulkan; }
+		bool anyThread() const override { return true; }
 		void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) override;
 		void setPixelCost(BufferHandle buffer, const std::vector<PixelCostRegion>& regions) override;
 		bool shaderClock() const override { return m_shaderClock; }
@@ -212,9 +215,7 @@ namespace SFE::Render
 		size_t reloadShaders() override;
 		void destroyGraphicsPipeline(PipelineHandle pipeline) override;
 		TextureHandle createTexture(const TextureDesc& desc, const void* data = nullptr) override;
-		bool preparesTextures() const override { return true; }
-		std::unique_ptr<PreparedTexture> prepareTexture(const TextureDesc& desc, const std::vector<const void*>& levels) override;
-		TextureHandle adoptTexture(std::unique_ptr<PreparedTexture> texture) override;
+		TextureHandle createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) override;
 		void destroyTexture(TextureHandle texture) override;
 		SamplerHandle createSampler(const SamplerDesc& desc) override;
 		void destroySampler(SamplerHandle sampler) override;
@@ -279,61 +280,67 @@ namespace SFE::Render
 
 	private:
 		// Ids carry the slot's generation (see handleSlot): descriptor writes are cached by id, and a set written
-		// for a destroyed resource must not look up to date for the one that reuses its slot.
+		// for a destroyed resource must not look up to date for the one that reuses its slot. Any thread (HandlePool).
 		template<typename T>
-		static uint32_t storeResource(std::vector<T>& pool, std::vector<uint32_t>& freeList, T value) {
-			if (!freeList.empty()) {
-				const uint32_t slot = freeList.back();
-				freeList.pop_back();
-				value.generation = pool[slot].generation;
-				pool[slot] = std::move(value);
-				return slot | (pool[slot].generation << kHandleSlotBits);
-			}
-			if (pool.size() >= kHandleSlotMask) {
-				return UINT32_MAX;
-			}
-			pool.push_back(std::move(value));
-			return static_cast<uint32_t>(pool.size() - 1);
-		}
+		static uint32_t storeResource(HandlePool<T>& pool, T value) { return pool.store(std::move(value)); }
+		template<typename T>
+		static T* getLive(const HandlePool<T>& pool, uint32_t id) { return pool.get(id); }
+		template<typename T>
+		static bool recycleResource(HandlePool<T>& pool, uint32_t id) { return pool.recycle(id); }
 
-		template<typename T>
-		static T* getLive(std::vector<T>& pool, uint32_t id) {
-			const uint32_t slot = handleSlot(id);
-			if (slot >= pool.size() || !pool[slot].live || pool[slot].generation != handleGeneration(id)) {
-				return nullptr;
-			}
-			return &pool[slot];
-		}
+		// A resource's first contents -- the data it was made with, or zeros, and the layout an image rests in -- recorded
+		// by the device's thread ahead of the first list that may read it (takeInits: the command buffer submitted just
+		// before the frame's list, or the frame's own when it has none), never a submit waited for as it is made: that
+		// waited for all the GPU had been given before it, the frame in flight, on whatever thread made it. Past
+		// kPendingInitBytes waiting, the thread making more sends them all on a command buffer of its own (sendInits), in
+		// the order made, before any list that could read them is submitted.
+		struct PendingInit {
+			enum class Kind : uint8_t { CopyBuffer, ZeroBuffer, UploadImage, ClearImage };
+			Kind kind = Kind::ZeroBuffer;
+			uint32_t id = UINT32_MAX; // the buffer's or texture's handle
+			VkBuffer staging = VK_NULL_HANDLE;
+			VmaAllocation stagingMemory = VK_NULL_HANDLE;
+			size_t bytes = 0;
+			std::vector<VkBufferImageCopy> regions; // UploadImage: each copied from the staging buffer
+			bool mips = false;                      // UploadImage: the levels past the first blitted down from it
+			VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED; // where an image is left, as its resource says it is
+			uint32_t levels = 1;                    // an image's, as made (createImageObjects)
+			uint32_t layers = 1;
+			bool image() const { return kind == Kind::UploadImage || kind == Kind::ClearImage; }
+		};
+		static constexpr size_t kPendingInitBytes = 64u << 20;
+		std::mutex m_initsMutex;
+		std::vector<PendingInit> m_inits;
+		size_t m_initBytes = 0;
+		void queueInit(PendingInit init);
+		void recordInits(VkCommandBuffer cmd, const std::vector<PendingInit>& inits);
+		// Device thread: the pending ones recorded into `cmd`, their staging buffers freed once the slot's frame has ended.
+		// Whether there were any.
+		bool takeInits(VkCommandBuffer cmd);
+		// Any thread: the pending ones submitted on a command buffer of this call's own and waited for.
+		void sendInits();
+		// A resource let go of (a texture's when `image`): its contents still pending dropped.
+		void dropInits(uint32_t id, bool image);
 
-		template<typename T>
-		static const T* getLive(const std::vector<T>& pool, uint32_t id) {
-			const uint32_t slot = handleSlot(id);
-			if (slot >= pool.size() || !pool[slot].live || pool[slot].generation != handleGeneration(id)) {
-				return nullptr;
-			}
-			return &pool[slot];
-		}
-
-		template<typename T>
-		static bool recycleResource(std::vector<T>& pool, std::vector<uint32_t>& freeList, uint32_t id) {
-			if (!getLive(pool, id)) {
-				return false;
-			}
-			const uint32_t slot = handleSlot(id);
-			const uint32_t generation = pool[slot].generation;
-			pool[slot] = T{};
-			pool[slot].generation = generation + 1;
-			// A slot whose generation has run out is never handed out again, so no id ever repeats; it costs one
-			// dead slot per 4096 recycles.
-			if (generation + 1 < kHandleGenerationMask) {
-				freeList.push_back(slot);
-			}
-			return true;
-		}
+		// The writes and releases asked for off the device's thread (anyThread), done by it before the next list it begins
+		// (drainPosted: beginFrame, beginCommandList, a readback, waitIdle), in the order asked.
+		std::mutex m_postedMutex;
+		std::vector<std::function<void()>> m_posted;
+		void post(std::function<void()> call);
+		void drainPosted();
+		// Held shared while shaders and pipelines are made, exclusively by reloadShaders, which remakes them in place.
+		std::shared_mutex m_pipelinesMutex;
+		// m_shaderByName and the shaders' refs.
+		std::mutex m_shadersMutex;
+		std::mutex m_layoutCompatMutex;
+		std::mutex m_pixelCostLayoutMutex;
+		// The descriptor pools: a set allocated or freed, a pool added.
+		std::mutex m_descriptorPoolMutex;
 
 		uint32_t findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties) const;
-		void destroyBufferInternal(VkBufferResource& buffer);
-		void createImage(VkTextureResource& out, const TextureDesc& desc, const void* data);
+		void destroyBufferInternal(VkBufferResource& buffer, uint32_t id);
+		// The image and its views, and its first contents to be queued once it has a handle (queueInit). Any thread.
+		PendingInit createImage(VkTextureResource& out, const TextureDesc& desc, const void* data);
 		// The image and its view, nothing in them yet. Any thread.
 		void createImageObjects(VkTextureResource& out, const TextureDesc& desc, uint32_t& mipLevels, uint32_t& arrayLayers);
 		void destroyTextureInternal(VkTextureResource& texture);
@@ -347,8 +354,8 @@ namespace SFE::Render
 		void blitTextureToTexture(VkCommandBuffer cmd, VkTextureResource& src, VkTextureResource& dst, uint32_t srcSlice);
 		void blitToSwapchain(VkCommandBuffer cmd, VkTextureResource& src);
 		void ensureBackbufferHandle();
-		// Records `fn` into a one-off command buffer and waits for it on the graphics queue. The shared upload pool and
-		// fence are the device thread's; any other thread brings its own.
+		// Records `fn` into a one-off command buffer and waits for it on the graphics queue (a readback). The shared upload
+		// pool and fence are the device thread's; any other thread brings its own.
 		void executeImmediate(const std::function<void(VkCommandBuffer)>& fn);
 		void executeImmediate(const std::function<void(VkCommandBuffer)>& fn, VkCommandPool pool, VkFence fence);
 		void createDescriptorPool();
@@ -368,7 +375,6 @@ namespace SFE::Render
 		bool realizeFramebuffer(VkFramebufferResource& fb, VkRenderPass vkPass);
 		RenderPassHandle synthesizeGraphicsRenderPass(const GraphicsPipelineDesc& desc);
 		VkBuffer createStagingBuffer(size_t size, VmaAllocation& allocation, const void* data);
-		void copyThroughStaging(VkBuffer dst, size_t offset, size_t size, const void* data);
 		void destroyStagingBuffer(VkBuffer buffer, VmaAllocation allocation);
 		void createAllocator();
 		void destroyAllocator();
@@ -461,6 +467,8 @@ namespace SFE::Render
 		VkQueue m_graphicsQueue = VK_NULL_HANDLE;
 		VkQueue m_presentQueue = VK_NULL_HANDLE;
 		std::mutex m_queueMutex;
+		// vkDeviceWaitIdle with the queue held, as every submit holds it (any thread may be sending what it made).
+		void waitDeviceIdle();
 		uint32_t m_graphicsQueueFamily = 0;
 		uint32_t m_presentQueueFamily = 0;
 
@@ -611,17 +619,12 @@ namespace SFE::Render
 		std::vector<VkFence> m_inFlightFences;
 		std::vector<VkFence> m_imagesInFlight;
 
-		std::vector<VkBufferResource> m_buffers;
-		std::vector<uint32_t> m_freeBuffers;
-		std::vector<VkTextureResource> m_textures;
-		std::vector<uint32_t> m_freeTextures;
-		std::vector<VkSamplerResource> m_samplers;
-		std::vector<uint32_t> m_freeSamplers;
-		std::vector<VkDescriptorSetLayoutResource> m_descriptorSetLayouts;
-		std::vector<uint32_t> m_freeDescriptorSetLayouts;
-		std::vector<VkDescriptorSetResource> m_descriptorSets;
-		std::vector<uint32_t> m_freeDescriptorSets;
-		std::vector<VkRecordedCommandList> m_commandLists;
+		HandlePool<VkBufferResource> m_buffers;
+		HandlePool<VkTextureResource> m_textures;
+		HandlePool<VkSamplerResource> m_samplers;
+		HandlePool<VkDescriptorSetLayoutResource> m_descriptorSetLayouts;
+		HandlePool<VkDescriptorSetResource> m_descriptorSets;
+		HandlePool<VkRecordedCommandList> m_commandLists;
 		CommandListHandle m_openCommandList{};
 		VkRecordedCommandList* listInPass(CommandListHandle cmd, const char* command);
 		void finishPendingScene();
@@ -634,15 +637,10 @@ namespace SFE::Render
 		bool buildComputePipeline(const ComputePipelineDesc& desc, VkGraphicsPipelineResource& out);
 		bool boundInUnfinishedList(VkDescriptorSet set) const;
 		void detachBoundSet(VkDescriptorSetResource& set, const VkDescriptorSetLayoutResource& layout);
-		std::vector<uint32_t> m_freeCommandLists;
-		std::vector<VkShaderModuleResource> m_shaders;
-		std::vector<uint32_t> m_freeShaders;
+		HandlePool<VkShaderModuleResource> m_shaders;
 		std::unordered_map<std::string, ShaderModuleHandle> m_shaderByName;
-		std::vector<VkGraphicsPipelineResource> m_pipelines;
-		std::vector<uint32_t> m_freePipelines;
-		std::vector<VkRenderPassResource> m_renderPasses;
-		std::vector<uint32_t> m_freeRenderPasses;
-		std::vector<VkFramebufferResource> m_framebuffers;
-		std::vector<uint32_t> m_freeFramebuffers;
+		HandlePool<VkGraphicsPipelineResource> m_pipelines;
+		HandlePool<VkRenderPassResource> m_renderPasses;
+		HandlePool<VkFramebufferResource> m_framebuffers;
 	};
 }

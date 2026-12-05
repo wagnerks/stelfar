@@ -237,7 +237,8 @@ namespace SFE::Render::D3D12Detail {
 		bool live = false;
 	};
 
-	struct PreparedTexture12 final : PreparedTexture {
+	// A texture made with all its levels, before the lock is taken: the device object and its levels in an upload buffer.
+	struct PreparedTexture12 {
 		Texture texture;
 		ComPtr<ID3D12Resource> upload;
 		struct Copy {

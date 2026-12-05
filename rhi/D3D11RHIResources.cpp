@@ -702,28 +702,20 @@ namespace SFE::Render {
 		return handle;
 	}
 
-	std::unique_ptr<PreparedTexture> D3D11RHI::prepareTexture(const TextureDesc& desc, const std::vector<const void*>& levels) {
+	// The device object with its levels made before the lock is taken (the device makes objects on any thread); only
+	// storing it holds the lock the immediate context needs.
+	TextureHandle D3D11RHI::createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) {
 		const uint32_t levelCount = (std::max)(1u, desc.mipLevels);
+		d11::Texture texture;
 		if (!m->device || desc.dimension != TextureDimension::Tex2D || desc.sampleCount > 1 || levels.size() != levelCount
-			|| std::find(levels.begin(), levels.end(), nullptr) != levels.end()) {
-			return nullptr;
+			|| std::find(levels.begin(), levels.end(), nullptr) != levels.end() || !m->makeTexture(desc, levels, false, texture)
+			|| !texture.resource) {
+			return RenderHardwareInterface::createTextureLevels(desc, levels);
 		}
-		auto prepared = std::make_unique<d11::PreparedTexture11>();
-		if (!m->makeTexture(desc, levels, false, prepared->texture)) {
-			return nullptr;
-		}
-		return prepared;
-	}
-
-	TextureHandle D3D11RHI::adoptTexture(std::unique_ptr<PreparedTexture> texture) {
 		std::lock_guard lock(m->mutex);
-		auto* prepared = dynamic_cast<d11::PreparedTexture11*>(texture.get());
-		if (!prepared || !prepared->texture.resource) {
-			return {};
-		}
-		trackTextureMemory(prepared->texture.desc, true);
+		trackTextureMemory(texture.desc, true);
 		TextureHandle handle;
-		handle.id = D3DCommon::store(m->textures, m->freeTextures, std::move(prepared->texture));
+		handle.id = D3DCommon::store(m->textures, m->freeTextures, std::move(texture));
 		return handle;
 	}
 

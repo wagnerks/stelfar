@@ -22,9 +22,10 @@ namespace SFE::Render {
 		// How many of `kind` are made and not destroyed. Any thread.
 		size_t live(Kind kind) const;
 
-		void init() override {}
+		void init() override { bindDeviceThread(); }
 		void cleanup() override {}
 		GraphicsBackend backend() const override { return GraphicsBackend::None; }
+		bool anyThread() const override { return true; }
 
 		PipelineHandle createGraphicsPipeline(const GraphicsPipelineDesc&) override { return { made(Kind::Pipeline) }; }
 		PipelineHandle createComputePipeline(const ComputePipelineDesc&) override { return { made(Kind::Pipeline) }; }

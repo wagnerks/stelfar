@@ -24,6 +24,8 @@ namespace SFE::Render {
 		void cleanup() override;
 		void waitIdle() override;
 		GraphicsBackend backend() const override { return GraphicsBackend::D3D12; }
+		// Every entry point holds the backend's one lock (D3D12RHI::Impl::mutex).
+		bool anyThread() const override { return true; }
 		const char* deviceName() const override { return m_deviceName.c_str(); }
 		uint32_t frameInFlight() const override;
 		uint32_t framesInFlight() const override { return 2; }
@@ -34,9 +36,7 @@ namespace SFE::Render {
 		size_t reloadShaders() override;
 
 		TextureHandle createTexture(const TextureDesc& desc, const void* data = nullptr) override;
-		bool preparesTextures() const override { return true; }
-		std::unique_ptr<PreparedTexture> prepareTexture(const TextureDesc& desc, const std::vector<const void*>& levels) override;
-		TextureHandle adoptTexture(std::unique_ptr<PreparedTexture> texture) override;
+		TextureHandle createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) override;
 		void destroyTexture(TextureHandle texture) override;
 
 		SamplerHandle createSampler(const SamplerDesc& desc) override;

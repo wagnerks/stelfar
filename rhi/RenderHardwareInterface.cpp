@@ -56,6 +56,17 @@ namespace SFE::Render {
 		}
 	}
 
+	TextureHandle RenderHardwareInterface::createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) {
+		const auto texture = createTexture(desc, nullptr);
+		if (!texture) {
+			return texture;
+		}
+		for (uint32_t mip = 0; mip < levels.size(); ++mip) {
+			updateTexture(texture, 0, 0, (std::max)(1u, desc.width >> mip), (std::max)(1u, desc.height >> mip), desc.format, levels[mip], mip);
+		}
+		return texture;
+	}
+
 	void RenderHardwareInterface::updateCubeMip(const TextureHandle tex, const uint32_t mip, const void* packed6Faces, const size_t faceBytes) {
 		if (!packed6Faces || faceBytes == 0) {
 			return;

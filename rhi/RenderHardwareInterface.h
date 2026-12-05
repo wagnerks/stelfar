@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "rhi/GraphicsBackend.h"
@@ -665,12 +666,6 @@ namespace SFE::Render
 		virtual void onShaderCompile(std::string_view name, bool finished) const { (void)name; (void)finished; }
 	};
 
-	// A texture made off the device thread: the device object with its contents, not a handle yet. See prepareTexture.
-	class PreparedTexture {
-	public:
-		virtual ~PreparedTexture() = default;
-	};
-
 	// What one call of the device's own temporal upscaler takes (rhi/Upscale.h).
 	struct UpscaleDesc;
 
@@ -704,12 +699,27 @@ namespace SFE::Render
 			return { read(MemoryKind::Targets), read(MemoryKind::Depth), read(MemoryKind::Textures), read(MemoryKind::Meshes), read(MemoryKind::Buffers) };
 		}
 
+		// Threads. One thread is the device's (bindDeviceThread; init binds the thread it is called on): it records the
+		// frame's lists and submits them, presents, reads back and reloads shaders, and every call not named below is its.
+		// Where anyThread(), any thread may also make, fill and let go of the device's objects -- create*, allocate*,
+		// createBuffer and createTexture with their contents, update*, destroy*, free*, updateDescriptorSets -- all at
+		// once and while the device's thread records, none of them waiting for the GPU or for that thread: what is made is
+		// there for any list recorded after the call returns, its contents included, and a write or a release asked for off
+		// the device's thread is done by it before the next list it begins (beginFrame, beginCommandList), in the order
+		// asked. A resource is let go of, or written, only by whoever owns it, as on one thread. Where not (OpenGL: its
+		// objects are its context's thread's), those calls are the device's thread's too, or runOnWorkerThread's.
+		virtual bool anyThread() const { return false; }
+		// The calling thread made the device's (the engine's render thread as it starts, its main one as it stops).
+		void bindDeviceThread() { m_deviceThread.store(std::this_thread::get_id(), std::memory_order_release); }
+		bool onDeviceThread() const { return m_deviceThread.load(std::memory_order_acquire) == std::this_thread::get_id(); }
+
 		virtual void init() = 0;
 		virtual void cleanup() = 0;
+		// The device's thread: everything asked for so far done by the GPU.
 		virtual void waitIdle() {}
-		// Runs `work` on the calling thread with the RHI usable there -- resource uploads from a loader
-		// thread -- and returns once the GPU has finished it. Calls are serialised. OpenGL makes a context
-		// shared with the main one current around it; a backend without thread affinity just runs it.
+		// Runs `work` on the calling thread with the RHI usable there -- resource uploads from a loader thread -- and
+		// returns once what it made can be used by the device's thread. Calls are serialised. OpenGL makes a context shared
+		// with the main one current around it and waits for the GPU; a backend with anyThread() just runs it.
 		virtual void runOnWorkerThread(const std::function<void()>& work) { work(); }
 
 		virtual GraphicsBackend backend() const { return GraphicsBackend::OpenGL; }
@@ -733,13 +743,10 @@ namespace SFE::Render
 		virtual PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) = 0;
 		virtual void destroyGraphicsPipeline(PipelineHandle pipeline) = 0;
 		virtual TextureHandle createTexture(const TextureDesc& desc, const void* data = nullptr) = 0;
-		// Whether prepareTexture works, and from any thread. Where it does not, textures are made with createTexture
-		// and updateTexture on the device thread.
-		virtual bool preparesTextures() const { return false; }
-		// Any thread, when preparesTextures(): a sampled 2D texture with each of its desc.mipLevels levels given in
-		// `levels`, uploaded in one go. adoptTexture, on the device thread, makes it a handle.
-		virtual std::unique_ptr<PreparedTexture> prepareTexture(const TextureDesc& desc, const std::vector<const void*>& levels) { return nullptr; }
-		virtual TextureHandle adoptTexture(std::unique_ptr<PreparedTexture> texture) { return {}; }
+		// A sampled 2D texture with each of its desc.mipLevels levels given, `levels` from the largest: the chain as the
+		// caller made it, never one the backend builds. Uploaded in one go where the backend can; createTexture and an
+		// updateTexture a level otherwise.
+		virtual TextureHandle createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels);
 		virtual void destroyTexture(TextureHandle texture) = 0;
 
 		virtual SamplerHandle createSampler(const SamplerDesc& desc) = 0;
@@ -803,8 +810,8 @@ namespace SFE::Render
 		// each recorded on a thread of its own, all at once, from nothing bound but the pass's viewport and scissor, and
 		// ended by endPart on that thread before the pass ends. Their draws run where this is called, in the parts' order,
 		// after what `cmd` recorded before it and before what `cmd` records after. A part binds, pushes constants, sets
-		// dynamic state and draws, nothing else; and while any is open nothing is made, written, uploaded or freed, on any
-		// thread. False where they cannot be recorded at once -- lists recorded only in order, or a pass not begun with
+		// dynamic state and draws, nothing else; and while any is open the device's thread makes, writes, uploads and frees
+		// nothing (other threads may, where anyThread()). False where they cannot be recorded at once -- lists recorded only in order, or a pass not begun with
 		// `parts` -- each part then `cmd` itself, to be recorded there one after another, on this thread.
 		virtual bool beginParts(CommandListHandle cmd, uint32_t count, CommandListHandle* parts) {
 			for (uint32_t part = 0; part < count; ++part) {
@@ -968,6 +975,7 @@ namespace SFE::Render
 
 	private:
 		RhiHost* m_host = nullptr;
+		std::atomic<std::thread::id> m_deviceThread{};
 		std::vector<GpuSpan> mGpuSpans;
 		const char* mMarkedShader = nullptr; // the pipeline drawn with since the last mark, marked by pipeline
 		CommandListHandle mMarkedList{};     // the list the marks go in: pipelines bound in others are not marked

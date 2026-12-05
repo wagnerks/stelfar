@@ -206,8 +206,11 @@ namespace SFE::Render {
 		resetPartPools();
 		collectGpuTimestamp();
 		collectPassCounts();
-		for (const auto& [pool, set] : m_retiredSets[m_currentFrame]) {
-			vkFreeDescriptorSets(m_device, pool, 1, &set);
+		if (!m_retiredSets[m_currentFrame].empty()) {
+			std::lock_guard lock(m_descriptorPoolMutex);
+			for (const auto& [pool, set] : m_retiredSets[m_currentFrame]) {
+				vkFreeDescriptorSets(m_device, pool, 1, &set);
+			}
 		}
 		m_retiredSets[m_currentFrame].clear();
 		std::erase_if(m_retiredBuffers, [this](RetiredBuffer& retired) {
@@ -285,7 +288,12 @@ namespace SFE::Render {
 	}
 
 	VkCommandBuffer VulkanRHI::recordLateUploads() {
-		if (m_lateUploadOps.empty() && m_lateTextureUploadOps.empty()) {
+		bool inits = false;
+		{
+			std::lock_guard lock(m_initsMutex);
+			inits = !m_inits.empty();
+		}
+		if (!inits && m_lateUploadOps.empty() && m_lateTextureUploadOps.empty()) {
 			return VK_NULL_HANDLE;
 		}
 		VkCommandBuffer& cmd = m_lateUploadCmds[m_currentFrame];
@@ -309,6 +317,8 @@ namespace SFE::Render {
 		if (m_uploadRingAlloc[m_currentFrame] != VK_NULL_HANDLE && m_uploadRingUsed > 0) {
 			vmaFlushAllocation(m_allocator, m_uploadRingAlloc[m_currentFrame], 0, m_uploadRingUsed);
 		}
+		// What was made since the last list first: the writes after are to what it holds.
+		takeInits(cmd);
 		recordTextureUploads(cmd, m_lateTextureUploadOps);
 		for (const auto& op : m_lateUploadOps) {
 			const auto* dst = getLive(m_buffers, op.dstId);
@@ -471,8 +481,8 @@ namespace SFE::Render {
 			{
 				std::lock_guard lock(m_queueMutex);
 				noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+				vkQueueWaitIdle(m_graphicsQueue);
 			}
-			vkQueueWaitIdle(m_graphicsQueue);
 		}
 
 		vkFreeCommandBuffers(m_device, pool, 1, &commandBuffer);
@@ -513,6 +523,7 @@ namespace SFE::Render {
 	}
 
 	VkDescriptorSet VulkanRHI::allocateVkDescriptorSet(const VkDescriptorSetLayout layout, VkDescriptorPool& pool) {
+		std::lock_guard lock(m_descriptorPoolMutex);
 		for (int attempt = 0; attempt < 2; ++attempt) {
 			VkDescriptorSetAllocateInfo allocInfo{};
 			allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -535,15 +546,9 @@ namespace SFE::Render {
 		return VK_NULL_HANDLE;
 	}
 
-	void VulkanRHI::destroyBufferInternal(VkBufferResource& buffer) {
+	void VulkanRHI::destroyBufferInternal(VkBufferResource& buffer, const uint32_t id) {
 		if (buffer.buffer != VK_NULL_HANDLE) {
-			const uint32_t id = static_cast<uint32_t>(&buffer - m_buffers.data());
-			if (id < m_buffers.size() && &m_buffers[id] == &buffer) {
-				m_uploadOps.erase(
-					std::remove_if(m_uploadOps.begin(), m_uploadOps.end(),
-						[id](const PendingBufferUpload& op) { return handleSlot(op.dstId) == id; }),
-					m_uploadOps.end());
-			}
+			std::erase_if(m_uploadOps, [id](const PendingBufferUpload& op) { return op.dstId == id; });
 			if (m_inited) {
 				m_retiredBuffers.push_back({ buffer.buffer, buffer.allocation, kMaxFramesInFlight });
 			}
@@ -580,7 +585,7 @@ namespace SFE::Render {
 		resource.mapped = mapped.pMappedData;
 		resource.persistentMapped = true;
 		BufferHandle handle{};
-		handle.id = storeResource(m_buffers, m_freeBuffers, std::move(resource));
+		handle.id = storeResource(m_buffers, std::move(resource));
 		return handle;
 	}
 
@@ -648,7 +653,9 @@ namespace SFE::Render {
 		bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 		bufferInfo.size = desc.size < 16 ? 16 : desc.size;
 		bufferInfo.usage = toVkBufferUsage(desc.usage);
-		const bool gpuStorage = (desc.usage & BufferUsage::Storage) && desc.cpuAccess != CpuAccess::None
+		// A large storage buffer the CPU only writes lives in the GPU's memory, written through uploads. One the CPU reads
+		// (Read, ReadWrite) is mapped, however large: in the GPU's memory mapBuffer had nothing to give for it.
+		const bool gpuStorage = (desc.usage & BufferUsage::Storage) && desc.cpuAccess == CpuAccess::Write
 			&& desc.size >= (1u << 20);
 		// Always: a CpuAccess::None buffer is still written through updateBuffer's queued upload, and
 		// cmdCopyBuffer can name any buffer as either end.
@@ -691,40 +698,51 @@ namespace SFE::Render {
 			resource.deviceLocal = false;
 		}
 
-		trackBufferMemory(desc, true);
-		BufferHandle handle{};
-		handle.id = storeResource(m_buffers, m_freeBuffers, std::move(resource));
-
 		// Without initial data the buffer is zeroed (RenderHardwareInterface::createBuffer): its memory, a block VMA
 		// hands on, holds what was there before, as OpenGL's glBufferData(nullptr) does (that backend clears it too). A
 		// pass that read one before anything wrote it -- bones of a frame slot not yet computed -- drew uninitialised
-		// memory, different on every run.
-		if (auto* stored = getLive(m_buffers, handle.id); stored && stored->mapped) {
+		// memory, different on every run. Mapped, written here; in device memory, copied from a staging buffer of its
+		// own, or zeroed where it is by the GPU (zeros sent up through a staging buffer as large as the buffer were most of
+		// what growing a buffer of the meshes took, MeshVaoRegistry::grow, seconds of a load), ahead of the next list.
+		PendingInit init;
+		const bool inDevice = !resource.mapped;
+		if (!inDevice) {
 			if (initialData) {
-				std::memcpy(stored->mapped, initialData, desc.size);
+				std::memcpy(resource.mapped, initialData, desc.size);
 			}
 			else {
-				std::memset(stored->mapped, 0, desc.size);
+				std::memset(resource.mapped, 0, desc.size);
 			}
-			if (stored->allocation != VK_NULL_HANDLE) {
-				vmaFlushAllocation(m_allocator, stored->allocation, 0, desc.size);
+			if (resource.allocation != VK_NULL_HANDLE) {
+				vmaFlushAllocation(m_allocator, resource.allocation, 0, desc.size);
 			}
 		}
-		else if (stored && stored->buffer) {
-			std::vector<uint8_t> zeros;
-			if (!initialData) {
-				zeros.assign(desc.size, 0);
-			}
-			copyThroughStaging(stored->buffer, 0, desc.size, initialData ? initialData : zeros.data());
+		else if (initialData) {
+			init.kind = PendingInit::Kind::CopyBuffer;
+			init.bytes = desc.size;
+			init.staging = createStagingBuffer(desc.size, init.stagingMemory, initialData);
+		}
+
+		trackBufferMemory(desc, true);
+		BufferHandle handle{};
+		handle.id = storeResource(m_buffers, std::move(resource));
+		if (inDevice) {
+			init.id = handle.id;
+			queueInit(std::move(init));
 		}
 		return handle;
 	}
 
 	void VulkanRHI::destroyBuffer(const BufferHandle handle) {
+		if (!onDeviceThread()) {
+			post([this, handle] { destroyBuffer(handle); });
+			return;
+		}
 		if (auto* buffer = getLive(m_buffers, handle.id)) {
-			destroyBufferInternal(*buffer);
+			dropInits(handle.id, false);
+			destroyBufferInternal(*buffer, handle.id);
 			trackBufferMemory(buffer->desc, false);
-			recycleResource(m_buffers, m_freeBuffers, handle.id);
+			recycleResource(m_buffers, handle.id);
 		}
 	}
 
@@ -737,6 +755,26 @@ namespace SFE::Render {
 			size = buffer->desc.size;
 		}
 
+		// Mapped memory is written here from any thread, as it is by its owner on one; the rest by the device's thread.
+		if (buffer->mapped && buffer->persistentMapped) {
+			if (offset + size > buffer->desc.size) {
+				RhiLog::error("VulkanRHI: updateBuffer OOB offset=%zu size=%zu cap=%zu",
+					offset, size, static_cast<size_t>(buffer->desc.size));
+				return;
+			}
+			std::memcpy(static_cast<uint8_t*>(buffer->mapped) + offset, data, size);
+			if (buffer->allocation != VK_NULL_HANDLE) {
+				vmaFlushAllocation(m_allocator, buffer->allocation, offset, size);
+			}
+			return;
+		}
+		if (!onDeviceThread()) {
+			const auto* bytes = static_cast<const uint8_t*>(data);
+			post([this, handle, offset, copy = std::vector<uint8_t>(bytes, bytes + size)] {
+				updateBuffer(handle, offset, copy.size(), copy.data());
+			});
+			return;
+		}
 		if (buffer->mapped) {
 			if (offset + size > buffer->desc.size) {
 				RhiLog::error("VulkanRHI: updateBuffer OOB offset=%zu size=%zu cap=%zu",
@@ -749,25 +787,7 @@ namespace SFE::Render {
 			}
 			return;
 		}
-		if (buffer->deviceLocal) {
-			queueBufferUpload(handle.id, offset, size, data);
-			return;
-		}
-
-		copyThroughStaging(buffer->buffer, offset, size, data);
-	}
-
-	void VulkanRHI::copyThroughStaging(const VkBuffer dst, const size_t offset, const size_t size, const void* data) {
-		VmaAllocation stagingMemory = VK_NULL_HANDLE;
-		const VkBuffer staging = createStagingBuffer(size, stagingMemory, data);
-		executeImmediate([&](VkCommandBuffer cmd) {
-			VkBufferCopy copyRegion{};
-			copyRegion.srcOffset = 0;
-			copyRegion.dstOffset = offset;
-			copyRegion.size = size;
-			vkCmdCopyBuffer(cmd, staging, dst, 1, &copyRegion);
-		});
-		destroyStagingBuffer(staging, stagingMemory);
+		queueBufferUpload(handle.id, offset, size, data);
 	}
 
 	void* VulkanRHI::mapBuffer(const BufferHandle handle, MapMode) {
@@ -777,6 +797,11 @@ namespace SFE::Render {
 		}
 		if (buffer->mapped) {
 			return buffer->mapped;
+		}
+		// Mapping it holds what the device's thread reads of it.
+		if (!onDeviceThread()) {
+			RhiLog::error("VulkanRHI: mapBuffer of a buffer not mapped for good, off the device's thread");
+			return nullptr;
 		}
 		void* mapped = nullptr;
 		vmaMapMemory(m_allocator, buffer->allocation, &mapped);
@@ -792,7 +817,7 @@ namespace SFE::Render {
 		if (buffer->allocation != VK_NULL_HANDLE) {
 			vmaFlushAllocation(m_allocator, buffer->allocation, 0, VK_WHOLE_SIZE);
 		}
-		if (buffer->persistentMapped) {
+		if (buffer->persistentMapped || !onDeviceThread()) {
 			return;
 		}
 		vmaUnmapMemory(m_allocator, buffer->allocation);
@@ -995,6 +1020,224 @@ namespace SFE::Render {
 		texture.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	}
 
+	void VulkanRHI::post(std::function<void()> call) {
+		std::lock_guard lock(m_postedMutex);
+		m_posted.push_back(std::move(call));
+	}
+
+	void VulkanRHI::drainPosted() {
+		std::vector<std::function<void()>> calls;
+		{
+			std::lock_guard lock(m_postedMutex);
+			calls.swap(m_posted);
+		}
+		for (auto& call : calls) {
+			call();
+		}
+	}
+
+	void VulkanRHI::queueInit(PendingInit init) {
+		std::unique_lock lock(m_initsMutex);
+		m_initBytes += init.bytes;
+		m_inits.push_back(std::move(init));
+		const bool full = m_initBytes > kPendingInitBytes;
+		lock.unlock();
+		// A load making textures faster than frames take them (or with no frames at all, before the engine starts):
+		// sent by the thread making them, so the staging buffers waiting stay bounded.
+		if (full) {
+			sendInits();
+		}
+	}
+
+	void VulkanRHI::dropInits(const uint32_t id, const bool image) {
+		std::lock_guard lock(m_initsMutex);
+		std::erase_if(m_inits, [&](const PendingInit& init) {
+			if (init.id != id || init.image() != image) {
+				return false;
+			}
+			destroyStagingBuffer(init.staging, init.stagingMemory);
+			m_initBytes -= init.bytes;
+			return true;
+		});
+	}
+
+	// All the images turned to be written in one barrier, the copies, clears and fills, each image's levels blitted down
+	// where it asked, and every image turned to where it rests in one barrier more: a barrier stops the GPU until all
+	// before it is done, and a load makes hundreds of textures between two frames.
+	void VulkanRHI::recordInits(const VkCommandBuffer cmd, const std::vector<PendingInit>& inits) {
+		const auto range = [](const VkTextureResource& texture, const PendingInit& init) {
+			VkImageSubresourceRange subresources{};
+			subresources.aspectMask = aspectMaskForFormat(texture.format);
+			subresources.levelCount = init.levels;
+			subresources.layerCount = init.layers;
+			return subresources;
+		};
+		std::vector<VkImageMemoryBarrier> barriers;
+		for (const auto& init : inits) {
+			const auto* texture = init.image() ? getLive(m_textures, init.id) : nullptr;
+			if (!texture || !texture->image) {
+				continue;
+			}
+			VkImageMemoryBarrier& barrier = barriers.emplace_back();
+			barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+			barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barrier.image = texture->image;
+			barrier.subresourceRange = range(*texture, init);
+			barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		}
+		if (!barriers.empty()) {
+			vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr,
+				static_cast<uint32_t>(barriers.size()), barriers.data());
+		}
+		barriers.clear();
+
+		for (const auto& init : inits) {
+			if (!init.image()) {
+				const auto* buffer = getLive(m_buffers, init.id);
+				if (!buffer || !buffer->buffer) {
+					continue;
+				}
+				if (init.kind == PendingInit::Kind::CopyBuffer) {
+					const VkBufferCopy region{ 0, 0, static_cast<VkDeviceSize>(init.bytes) };
+					vkCmdCopyBuffer(cmd, init.staging, buffer->buffer, 1, &region);
+				}
+				else {
+					vkCmdFillBuffer(cmd, buffer->buffer, 0, VK_WHOLE_SIZE, 0u);
+				}
+				continue;
+			}
+			const auto* texture = getLive(m_textures, init.id);
+			if (!texture || !texture->image) {
+				continue;
+			}
+			VkImageLayout at = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			if (init.kind == PendingInit::Kind::UploadImage) {
+				vkCmdCopyBufferToImage(cmd, init.staging, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+					static_cast<uint32_t>(init.regions.size()), init.regions.data());
+				if (init.mips) {
+					// On a copy of what the resource holds: its own layout is already where the image will rest.
+					VkTextureResource levels{};
+					levels.image = texture->image;
+					levels.format = texture->format;
+					levels.desc = texture->desc;
+					levels.desc.mipLevels = init.levels;
+					levels.layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+					generateMipmaps(cmd, levels);
+					at = levels.layout;
+				}
+			}
+			else {
+				const auto subresources = range(*texture, init);
+				if (subresources.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) {
+					// A block compressed image cannot be cleared; its levels are all written before it is read.
+					if (!isBlockCompressed(texture->desc.format)) {
+						const VkClearColorValue zero{};
+						vkCmdClearColorImage(cmd, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &subresources);
+					}
+				}
+				else {
+					const VkClearDepthStencilValue zero{};
+					vkCmdClearDepthStencilImage(cmd, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &subresources);
+				}
+			}
+			if (at == init.layout) {
+				continue;
+			}
+			VkImageMemoryBarrier& barrier = barriers.emplace_back();
+			barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			barrier.oldLayout = at;
+			barrier.newLayout = init.layout;
+			barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barrier.image = texture->image;
+			barrier.subresourceRange = range(*texture, init);
+			barrier.srcAccessMask = accessForLayout(at);
+			barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+		}
+		// Before whatever reads or writes them after, at any stage.
+		VkMemoryBarrier written{};
+		written.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+		written.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		written.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+			0, 1, &written, 0, nullptr, static_cast<uint32_t>(barriers.size()), barriers.empty() ? nullptr : barriers.data());
+	}
+
+	bool VulkanRHI::takeInits(const VkCommandBuffer cmd) {
+		std::lock_guard lock(m_initsMutex);
+		if (m_inits.empty()) {
+			return false;
+		}
+		recordInits(cmd, m_inits);
+		for (const auto& init : m_inits) {
+			if (init.staging != VK_NULL_HANDLE) {
+				m_retiredBuffers.push_back({ init.staging, init.stagingMemory, kMaxFramesInFlight });
+			}
+		}
+		m_inits.clear();
+		m_initBytes = 0;
+		return true;
+	}
+
+	void VulkanRHI::sendInits() {
+		std::unique_lock lock(m_initsMutex);
+		if (m_inits.empty() || m_device == VK_NULL_HANDLE) {
+			return;
+		}
+		std::vector<PendingInit> inits;
+		inits.swap(m_inits);
+		m_initBytes = 0;
+		// This call's own pool and fence: the device's thread's are its alone.
+		VkCommandPoolCreateInfo poolInfo{};
+		poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+		poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+		poolInfo.queueFamilyIndex = m_graphicsQueueFamily;
+		VkCommandPool pool = VK_NULL_HANDLE;
+		VkFenceCreateInfo fenceInfo{};
+		fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+		VkFence fence = VK_NULL_HANDLE;
+		VkCommandBuffer cmd = VK_NULL_HANDLE;
+		VkCommandBufferAllocateInfo allocInfo{};
+		allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+		allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+		allocInfo.commandBufferCount = 1;
+		if (vkCreateCommandPool(m_device, &poolInfo, nullptr, &pool) != VK_SUCCESS || vkCreateFence(m_device, &fenceInfo, nullptr, &fence) != VK_SUCCESS
+			|| (allocInfo.commandPool = pool, vkAllocateCommandBuffers(m_device, &allocInfo, &cmd)) != VK_SUCCESS) {
+			RhiLog::fatal("VulkanRHI: no command buffer to send what was made in");
+		}
+		else {
+			VkCommandBufferBeginInfo beginInfo{};
+			beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+			beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+			vkBeginCommandBuffer(cmd, &beginInfo);
+			recordInits(cmd, inits);
+			vkEndCommandBuffer(cmd);
+			VkSubmitInfo submitInfo{};
+			submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+			submitInfo.commandBufferCount = 1;
+			submitInfo.pCommandBuffers = &cmd;
+			std::lock_guard queue(m_queueMutex);
+			if (noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, fence) != VK_SUCCESS) {
+				RhiLog::fatal("VulkanRHI: what was made could not be sent");
+			}
+		}
+		// Submitted: a list submitted after it runs after it, so the lock is let go before the wait.
+		lock.unlock();
+		if (fence != VK_NULL_HANDLE) {
+			noticedWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX);
+			vkDestroyFence(m_device, fence, nullptr);
+		}
+		if (pool != VK_NULL_HANDLE) {
+			vkDestroyCommandPool(m_device, pool, nullptr);
+		}
+		for (const auto& init : inits) {
+			destroyStagingBuffer(init.staging, init.stagingMemory);
+		}
+	}
+
 	void VulkanRHI::copyBufferToImage(const VkCommandBuffer cmd, const VkBuffer buffer, const VkImage image,
 		const uint32_t width, const uint32_t height, const uint32_t layer, const uint32_t mip)
 	{
@@ -1108,82 +1351,49 @@ namespace SFE::Render {
 		}
 	}
 
-	void VulkanRHI::createImage(VkTextureResource& out, const TextureDesc& desc, const void* data) {
-		uint32_t mipLevels = 1;
-		uint32_t arrayLayers = 1;
-		createImageObjects(out, desc, mipLevels, arrayLayers);
-
-		out.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VulkanRHI::PendingInit VulkanRHI::createImage(VkTextureResource& out, const TextureDesc& desc, const void* data) {
+		PendingInit init;
+		createImageObjects(out, desc, init.levels, init.layers);
+		init.kind = PendingInit::Kind::UploadImage;
+		init.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		if (data && desc.dimension == TextureDimension::Tex3D) {
 			// A volume: its slices one after another, front to back, all copied in one region.
 			const uint32_t depth = (std::max)(1u, desc.depth);
-			const size_t imageSize = imageBytes(desc.format, desc.width, desc.height) * depth;
-			VmaAllocation stagingMemory = VK_NULL_HANDLE;
-			const VkBuffer staging = createStagingBuffer(imageSize, stagingMemory, data);
-			executeImmediate([&](VkCommandBuffer cmd) {
-				transitionImageLayout(cmd, out.image, out.format, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, mipLevels);
-				VkBufferImageCopy region{};
-				region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-				region.imageSubresource.layerCount = 1;
-				region.imageExtent = { desc.width, desc.height, depth };
-				vkCmdCopyBufferToImage(cmd, staging, out.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-				transitionImageLayout(cmd, out.image, out.format, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1, mipLevels);
-			});
-			out.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-			destroyStagingBuffer(staging, stagingMemory);
+			init.bytes = imageBytes(desc.format, desc.width, desc.height) * depth;
+			auto& region = init.regions.emplace_back();
+			region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			region.imageSubresource.layerCount = 1;
+			region.imageExtent = { desc.width, desc.height, depth };
 		}
 		else if (data && desc.dimension == TextureDimension::Tex2D && desc.sampleCount <= 1) {
-			const size_t imageSize = imageBytes(desc.format, desc.width, desc.height);
-			VmaAllocation stagingMemory = VK_NULL_HANDLE;
-			const VkBuffer staging = createStagingBuffer(imageSize, stagingMemory, data);
-			executeImmediate([&](VkCommandBuffer cmd) {
-				transitionImageLayout(cmd, out.image, out.format, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, arrayLayers, mipLevels);
-				out.layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-				copyBufferToImage(cmd, staging, out.image, desc.width, desc.height);
-				if (mipLevels > 1) {
-					generateMipmaps(cmd, out);
-				}
-				else {
-					transitionImageLayout(cmd, out.image, out.format, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, arrayLayers, mipLevels);
-					out.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-				}
-			});
-			destroyStagingBuffer(staging, stagingMemory);
+			init.bytes = imageBytes(desc.format, desc.width, desc.height);
+			auto& region = init.regions.emplace_back();
+			region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			region.imageSubresource.layerCount = 1;
+			region.imageExtent = { desc.width, desc.height, 1 };
+			init.mips = init.levels > 1;
 		}
 		else {
-			// Render passes leave their attachments in SHADER_READ_ONLY, so a sampled texture rests there from
-			// the start. Otherwise one read before anything renders into it -- a history buffer on its first
-			// frame -- is sampled while still in COLOR_ATTACHMENT.
-			const VkImageLayout targetLayout = (desc.usage & TextureUsage::Sampled)
+			// Zero, as OpenGL drivers hand it back. Uninitialised memory read by a pass before anything rendered into it
+			// made early frames differ between runs, and TAA kept the difference. Render passes leave their attachments
+			// in SHADER_READ_ONLY, so a sampled texture rests there from the start. Otherwise one read before anything
+			// renders into it -- a history buffer on its first frame -- is sampled while still in COLOR_ATTACHMENT.
+			init.kind = PendingInit::Kind::ClearImage;
+			init.layout = (desc.usage & TextureUsage::Sampled)
 				? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
 				: (desc.usage & TextureUsage::DepthStencilAttachment)
 					? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
 					: ((desc.usage & TextureUsage::ColorAttachment)
 						? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
 						: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-			// Zero, as OpenGL drivers hand it back. Uninitialised memory read by a pass before anything
-			// rendered into it made early frames differ between runs, and TAA kept the difference.
-			executeImmediate([&](VkCommandBuffer cmd) {
-				transitionImageLayout(cmd, out.image, out.format, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, arrayLayers, mipLevels);
-				VkImageSubresourceRange range{};
-				range.aspectMask = aspectMaskForFormat(out.format);
-				range.levelCount = mipLevels;
-				range.layerCount = arrayLayers;
-				if (range.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) {
-					// A block compressed image cannot be cleared; its levels are all written before it is read.
-					if (!isBlockCompressed(desc.format)) {
-						const VkClearColorValue zero{};
-						vkCmdClearColorImage(cmd, out.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
-					}
-				}
-				else {
-					const VkClearDepthStencilValue zero{};
-					vkCmdClearDepthStencilImage(cmd, out.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
-				}
-				transitionImageLayout(cmd, out.image, out.format, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, targetLayout, arrayLayers, mipLevels);
-			});
-			out.layout = targetLayout;
 		}
+		if (init.bytes > 0 && out.image != VK_NULL_HANDLE) {
+			init.staging = createStagingBuffer(init.bytes, init.stagingMemory, data);
+		}
+		// Where the image rests once its contents are in: what every list recorded after its handle is given finds it in,
+		// the contents going on the GPU ahead of them.
+		out.layout = init.layout;
+		return init;
 	}
 
 	void VulkanRHI::destroyTextureInternal(VkTextureResource& texture) {
@@ -1233,124 +1443,76 @@ namespace SFE::Render {
 	TextureHandle VulkanRHI::createTexture(const TextureDesc& desc, const void* data) {
 		const TextureDesc fixed = vulkanTextureDesc(desc, data != nullptr);
 		VkTextureResource resource{};
-		resource.live = true;
-		createImage(resource, fixed, data);
-		if (resource.image != VK_NULL_HANDLE) {
+		auto init = createImage(resource, fixed, data);
+		const bool made = resource.image != VK_NULL_HANDLE;
+		if (made) {
 			trackTextureMemory(resource.desc, true);
 		}
 
 		TextureHandle handle{};
-		handle.id = storeResource(m_textures, m_freeTextures, std::move(resource));
+		handle.id = storeResource(m_textures, std::move(resource));
+		if (made) {
+			init.id = handle.id;
+			queueInit(std::move(init));
+		}
 		return handle;
 	}
 
-	namespace {
-		// Texture copies the loading threads have on the graphics queue at once, bytes. Each waits for its own fence, so
-		// without a cap a dozen loaders finishing together put their copies all ahead of the next frame, and the frame
-		// waited 50-200 ms for them (a 2K texture with its mips is 22 MB). Past the cap a loader waits for those before
-		// it, which spreads the copies over frames; one bigger than the cap goes alone.
-		constexpr size_t kTextureCopiesAtOnce = 32u << 20;
-		std::mutex gTextureCopiesMutex;
-		std::condition_variable gTextureCopiesDone;
-		size_t gTextureCopiesBytes = 0;
-
-		struct VulkanPreparedTexture : PreparedTexture {
-			VkTextureResource resource;
-			std::function<void(VkTextureResource&)> destroy;
-			~VulkanPreparedTexture() override {
-				if (resource.image != VK_NULL_HANDLE) {
-					destroy(resource);
-				}
-			}
-		};
-	}
-
-	std::unique_ptr<PreparedTexture> VulkanRHI::prepareTexture(const TextureDesc& desc, const std::vector<const void*>& levels) {
+	// Every level in one staging buffer, one after another, copied in one go.
+	TextureHandle VulkanRHI::createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) {
 		const uint32_t levelCount = (std::max)(1u, desc.mipLevels);
-		if (desc.dimension != TextureDimension::Tex2D || desc.sampleCount > 1 || levels.size() != levelCount) {
-			return nullptr;
+		if (desc.dimension != TextureDimension::Tex2D || desc.sampleCount > 1 || levels.size() != levelCount
+			|| std::find(levels.begin(), levels.end(), nullptr) != levels.end()) {
+			return RenderHardwareInterface::createTextureLevels(desc, levels);
 		}
-		auto prepared = std::make_unique<VulkanPreparedTexture>();
-		prepared->destroy = [this](VkTextureResource& resource) { destroyTextureInternal(resource); };
-		auto& resource = prepared->resource;
-		resource.live = true;
-		uint32_t mipLevels = 1;
-		uint32_t arrayLayers = 1;
-		createImageObjects(resource, vulkanTextureDesc(desc, true), mipLevels, arrayLayers);
-
-		// Every level in one staging buffer, one after another, and one command buffer copying them all.
-		std::vector<VkBufferImageCopy> regions(levelCount);
+		VkTextureResource resource{};
+		PendingInit init;
+		createImageObjects(resource, vulkanTextureDesc(desc, true), init.levels, init.layers);
+		if (resource.image == VK_NULL_HANDLE) {
+			return {};
+		}
+		init.kind = PendingInit::Kind::UploadImage;
+		init.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		init.regions.resize(levelCount);
 		std::vector<size_t> levelBytes(levelCount);
-		size_t total = 0;
 		for (uint32_t level = 0; level < levelCount; ++level) {
 			const uint32_t w = (std::max)(1u, desc.width >> level);
 			const uint32_t h = (std::max)(1u, desc.height >> level);
-			auto& region = regions[level];
-			region.bufferOffset = total;
+			auto& region = init.regions[level];
+			region.bufferOffset = init.bytes;
 			region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 			region.imageSubresource.mipLevel = level;
 			region.imageSubresource.layerCount = 1;
 			region.imageExtent = { w, h, 1 };
 			levelBytes[level] = imageBytes(desc.format, w, h);
 			// A block compressed copy starts on a whole block, which the 16 bytes keep for both sizes.
-			total += (levelBytes[level] + 15u) & ~size_t{ 15 };
+			init.bytes += (levelBytes[level] + 15u) & ~size_t{ 15 };
 		}
-		VmaAllocation stagingMemory = VK_NULL_HANDLE;
-		const VkBuffer staging = createStagingBuffer(total, stagingMemory, nullptr);
+		init.staging = createStagingBuffer(init.bytes, init.stagingMemory, nullptr);
 		void* mapped = nullptr;
-		vmaMapMemory(m_allocator, stagingMemory, &mapped);
+		vmaMapMemory(m_allocator, init.stagingMemory, &mapped);
 		for (uint32_t level = 0; level < levelCount; ++level) {
-			std::memcpy(static_cast<char*>(mapped) + regions[level].bufferOffset, levels[level], levelBytes[level]);
+			std::memcpy(static_cast<char*>(mapped) + init.regions[level].bufferOffset, levels[level], levelBytes[level]);
 		}
-		vmaFlushAllocation(m_allocator, stagingMemory, 0, total);
-		vmaUnmapMemory(m_allocator, stagingMemory);
+		vmaFlushAllocation(m_allocator, init.stagingMemory, 0, init.bytes);
+		vmaUnmapMemory(m_allocator, init.stagingMemory);
+		resource.layout = init.layout;
 
-		// This thread's own pool and fence: the shared ones belong to the device thread.
-		VkCommandPoolCreateInfo poolInfo{};
-		poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-		poolInfo.queueFamilyIndex = m_graphicsQueueFamily;
-		VkCommandPool pool = VK_NULL_HANDLE;
-		vkCreateCommandPool(m_device, &poolInfo, nullptr, &pool);
-		VkFenceCreateInfo fenceInfo{};
-		fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-		VkFence fence = VK_NULL_HANDLE;
-		vkCreateFence(m_device, &fenceInfo, nullptr, &fence);
-		{
-			std::unique_lock lock(gTextureCopiesMutex);
-			gTextureCopiesDone.wait(lock, [&] { return gTextureCopiesBytes == 0 || gTextureCopiesBytes + total <= kTextureCopiesAtOnce; });
-			gTextureCopiesBytes += total;
-		}
-		executeImmediate([&](VkCommandBuffer cmd) {
-			transitionImageLayout(cmd, resource.image, resource.format, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, arrayLayers, mipLevels);
-			vkCmdCopyBufferToImage(cmd, staging, resource.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levelCount, regions.data());
-			transitionImageLayout(cmd, resource.image, resource.format, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, arrayLayers, mipLevels);
-		}, pool, fence);
-		{
-			std::lock_guard lock(gTextureCopiesMutex);
-			gTextureCopiesBytes -= total;
-		}
-		gTextureCopiesDone.notify_all();
-		vkDestroyFence(m_device, fence, nullptr);
-		vkDestroyCommandPool(m_device, pool, nullptr);
-		destroyStagingBuffer(staging, stagingMemory);
-		resource.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		return prepared;
-	}
-
-	TextureHandle VulkanRHI::adoptTexture(std::unique_ptr<PreparedTexture> texture) {
-		auto* prepared = dynamic_cast<VulkanPreparedTexture*>(texture.get());
-		if (!prepared || prepared->resource.image == VK_NULL_HANDLE) {
-			return {};
-		}
-		trackTextureMemory(prepared->resource.desc, true);
+		trackTextureMemory(resource.desc, true);
 		TextureHandle handle{};
-		handle.id = storeResource(m_textures, m_freeTextures, std::move(prepared->resource));
-		prepared->resource = {};
+		handle.id = storeResource(m_textures, std::move(resource));
+		init.id = handle.id;
+		queueInit(std::move(init));
 		return handle;
 	}
 
 	void VulkanRHI::destroyTexture(const TextureHandle texture) {
+		if (!onDeviceThread()) {
+			post([this, texture] { destroyTexture(texture); });
+			return;
+		}
 		if (auto* tex = getLive(m_textures, texture.id)) {
+			dropInits(texture.id, true);
 			if (tex->image != VK_NULL_HANDLE) {
 				trackTextureMemory(tex->desc, false);
 			}
@@ -1360,7 +1522,7 @@ namespace SFE::Render {
 			else {
 				destroyTextureInternal(*tex);
 			}
-			recycleResource(m_textures, m_freeTextures, texture.id);
+			recycleResource(m_textures, texture.id);
 		}
 	}
 
@@ -1369,6 +1531,13 @@ namespace SFE::Render {
 	{
 		const auto* texture = getLive(m_textures, tex.id);
 		if (!texture || !data || w == 0 || h == 0) {
+			return;
+		}
+		if (!onDeviceThread()) {
+			const auto* bytes = static_cast<const uint8_t*>(data);
+			post([=, this, copy = std::vector<uint8_t>(bytes, bytes + imageBytes(texture->desc.format, w, h))] {
+				updateTexture(tex, x, y, w, h, TextureFormat{}, copy.data(), mip, layer);
+			});
 			return;
 		}
 		queueTextureUpload(tex.id, x, y, w, h, mip, layer, data, imageBytes(texture->desc.format, w, h));
@@ -1382,12 +1551,24 @@ namespace SFE::Render {
 		}
 		const uint32_t w = (std::max)(texture->desc.width >> mip, 1u);
 		const uint32_t h = (std::max)(texture->desc.height >> mip, 1u);
+		if (!onDeviceThread()) {
+			const auto* bytes = static_cast<const uint8_t*>(data);
+			post([=, this, copy = std::vector<uint8_t>(bytes, bytes + static_cast<size_t>(w) * h * bytesPerPixel(texture->desc.format))] {
+				updateCubeFace(tex, face, mip, copy.data());
+			});
+			return;
+		}
 		queueTextureUpload(tex.id, 0, 0, w, h, mip, face, data, static_cast<size_t>(w) * h * bytesPerPixel(texture->desc.format));
 	}
 
 	void VulkanRHI::updateCubeMip(const TextureHandle tex, const uint32_t mip, const void* packed6Faces, const size_t faceBytes) {
 		const auto* texture = getLive(m_textures, tex.id);
 		if (!texture || !packed6Faces || faceBytes == 0 || texture->desc.dimension != TextureDimension::Cube) {
+			return;
+		}
+		if (!onDeviceThread()) {
+			const auto* bytes = static_cast<const uint8_t*>(packed6Faces);
+			post([=, this, copy = std::vector<uint8_t>(bytes, bytes + faceBytes * 6)] { updateCubeMip(tex, mip, copy.data(), faceBytes); });
 			return;
 		}
 		const uint32_t w = (std::max)(texture->desc.width >> mip, 1u);
@@ -1432,7 +1613,7 @@ namespace SFE::Render {
 		}
 		resource.live = true;
 		SamplerHandle handle{};
-		handle.id = storeResource(m_samplers, m_freeSamplers, std::move(resource));
+		handle.id = storeResource(m_samplers, std::move(resource));
 		return handle;
 	}
 
@@ -1446,11 +1627,15 @@ namespace SFE::Render {
 	}
 
 	void VulkanRHI::destroySampler(const SamplerHandle sampler) {
+		if (!onDeviceThread()) {
+			post([this, sampler] { destroySampler(sampler); });
+			return;
+		}
 		if (auto* samp = getLive(m_samplers, sampler.id)) {
 			if (samp->sampler != VK_NULL_HANDLE) {
 				retire([device = m_device, vkSampler = samp->sampler] { vkDestroySampler(device, vkSampler, nullptr); });
 			}
-			recycleResource(m_samplers, m_freeSamplers, sampler.id);
+			recycleResource(m_samplers, sampler.id);
 		}
 	}
 
@@ -1494,16 +1679,20 @@ namespace SFE::Render {
 
 		resource.live = true;
 		DescriptorSetLayoutHandle handle{};
-		handle.id = storeResource(m_descriptorSetLayouts, m_freeDescriptorSetLayouts, std::move(resource));
+		handle.id = storeResource(m_descriptorSetLayouts, std::move(resource));
 		return handle;
 	}
 
 	void VulkanRHI::destroyDescriptorSetLayout(const DescriptorSetLayoutHandle layout) {
+		if (!onDeviceThread()) {
+			post([this, layout] { destroyDescriptorSetLayout(layout); });
+			return;
+		}
 		if (auto* layoutObj = getLive(m_descriptorSetLayouts, layout.id)) {
 			if (layoutObj->layout != VK_NULL_HANDLE) {
 				retire([device = m_device, vkLayout = layoutObj->layout] { vkDestroyDescriptorSetLayout(device, vkLayout, nullptr); });
 			}
-			recycleResource(m_descriptorSetLayouts, m_freeDescriptorSetLayouts, layout.id);
+			recycleResource(m_descriptorSetLayouts, layout.id);
 		}
 	}
 
@@ -1521,16 +1710,23 @@ namespace SFE::Render {
 		}
 		resource.live = true;
 		DescriptorSetHandle handle{};
-		handle.id = storeResource(m_descriptorSets, m_freeDescriptorSets, std::move(resource));
+		handle.id = storeResource(m_descriptorSets, std::move(resource));
 		return handle;
 	}
 
 	void VulkanRHI::freeDescriptorSet(const DescriptorSetHandle set) {
+		if (!onDeviceThread()) {
+			post([this, set] { freeDescriptorSet(set); });
+			return;
+		}
 		if (auto* setObj = getLive(m_descriptorSets, set.id)) {
 			if (setObj->set != VK_NULL_HANDLE) {
-				retire([device = m_device, pool = setObj->pool, vkSet = setObj->set] { vkFreeDescriptorSets(device, pool, 1, &vkSet); });
+				retire([this, pool = setObj->pool, vkSet = setObj->set] {
+					std::lock_guard lock(m_descriptorPoolMutex);
+					vkFreeDescriptorSets(m_device, pool, 1, &vkSet);
+				});
 			}
-			recycleResource(m_descriptorSets, m_freeDescriptorSets, set.id);
+			recycleResource(m_descriptorSets, set.id);
 		}
 	}
 
@@ -1591,6 +1787,11 @@ namespace SFE::Render {
 	}
 
 	void VulkanRHI::updateDescriptorSets(const std::vector<WriteDescriptor>& writes) {
+		// Whether a set is bound in a list being recorded is the device's thread's to know (detachBoundSet).
+		if (!onDeviceThread()) {
+			post([this, writes] { updateDescriptorSets(writes); });
+			return;
+		}
 		// Scratch kept between calls, so a frame's writes do not allocate.
 		auto& vkWrites = m_writeScratch.writes;
 		auto& bufferInfos = m_writeScratch.buffers;
@@ -1789,6 +1990,8 @@ namespace SFE::Render {
 		if (m_openCommandList) {
 			RhiLog::error("beginCommandList: the previous command list was never submitted");
 		}
+		// What other threads asked of the device since: their writes go in at the list's start (flushBufferUploads).
+		drainPosted();
 
 		VkRecordedCommandList list{};
 		list.type = type;
@@ -1824,7 +2027,7 @@ namespace SFE::Render {
 		}
 
 		CommandListHandle handle{};
-		handle.id = storeResource(m_commandLists, m_freeCommandLists, std::move(list));
+		handle.id = storeResource(m_commandLists, std::move(list));
 		m_openCommandList = handle;
 		return handle;
 	}
@@ -1976,12 +2179,9 @@ namespace SFE::Render {
 				offset, size, static_cast<size_t>(buffer->desc.size));
 			return;
 		}
-		if (buffer->mapped) {
-			updateBuffer(handle, offset, size, data);
-			return;
-		}
-		// Not queued like updateBuffer does for device-local buffers: that lands in the next list.
-		copyThroughStaging(buffer->buffer, offset, size, data);
+		// Ahead of the list, as updateBuffer's writes go: after it began, in the command buffer submitted just before it
+		// (recordLateUploads). A copy submitted on the spot and waited for went there too, after all the GPU had before it.
+		updateBuffer(handle, offset, size, data);
 	}
 
 	void VulkanRHI::cmdCopyBuffer(const CommandListHandle cmd, const BufferHandle src, const BufferHandle dst,

@@ -255,10 +255,6 @@ namespace SFE::Render::D3D11Detail {
 		uint32_t generation = 0;
 		bool live = false;
 	};
-
-	struct PreparedTexture11 final : PreparedTexture {
-		Texture texture;
-	};
 }
 
 namespace SFE::Render {
