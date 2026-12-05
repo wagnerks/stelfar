@@ -41,26 +41,23 @@ namespace SFE::Render {
 			std::vector<VkPresentModeKHR> presentModes;
 		};
 
-		// Each message once (by its id: a pipeline's or a draw's repeats it many times over), at most so many of them, the
-		// errors first among them: the performance notes do not take the places of the errors that come after.
+		// Each message once in the instance's life, by what it has seen (VulkanValidationSeen, its pUserData).
 		VKAPI_ATTR VkBool32 VKAPI_CALL debugMessengerCallback(
 			VkDebugUtilsMessageSeverityFlagBitsEXT severity,
 			VkDebugUtilsMessageTypeFlagsEXT type,
 			const VkDebugUtilsMessengerCallbackDataEXT* data,
-			void*)
+			void* userData)
 		{
-			if (!data || !data->pMessage) {
+			if (!data || !data->pMessage || !userData) {
 				return VK_FALSE;
 			}
-			static std::mutex mutex;
-			static std::set<int32_t> seen;
-			static int notes = 0;
-			std::lock_guard lock(mutex);
-			if (!seen.insert(data->messageIdNumber).second || seen.size() > 256) {
+			auto& seen = *static_cast<VulkanValidationSeen*>(userData);
+			std::lock_guard lock(seen.mutex);
+			if (!seen.ids.insert(data->messageIdNumber).second || seen.ids.size() > 256) {
 				return VK_FALSE;
 			}
 			const bool note = severity < VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT || (type & VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT);
-			if (note && ++notes > 24) {
+			if (note && ++seen.notes > 24) {
 				return VK_FALSE;
 			}
 			if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
@@ -72,7 +69,7 @@ namespace SFE::Render {
 			return VK_FALSE;
 		}
 
-		VkDebugUtilsMessengerCreateInfoEXT makeDebugMessengerInfo() {
+		VkDebugUtilsMessengerCreateInfoEXT makeDebugMessengerInfo(VulkanValidationSeen& seen) {
 			VkDebugUtilsMessengerCreateInfoEXT info{};
 			info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
 			info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT
@@ -80,6 +77,7 @@ namespace SFE::Render {
 			info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT
 				| VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
 			info.pfnUserCallback = debugMessengerCallback;
+			info.pUserData = &seen;
 			return info;
 		}
 
@@ -512,7 +510,7 @@ namespace SFE::Render {
 		// main thread several times slower.
 		const bool useValidation = debugUtils && std::getenv("STELFORGE_VALIDATION") && hasInstanceLayer("VK_LAYER_KHRONOS_validation");
 		const char* layers[] = { "VK_LAYER_KHRONOS_validation" };
-		auto debugInfo = makeDebugMessengerInfo();
+		auto debugInfo = makeDebugMessengerInfo(m_validationSeen);
 		// What DLSS asks of the instance, where the loader has it all (SFE_DISABLE_DLSS=1: never).
 		m_upscalerInstance = !std::getenv("SFE_DISABLE_DLSS")
 			&& VulkanUpscaler::addInstanceExtensions(extensions, [](const char* name) { return hasInstanceExtension(name); });
@@ -542,7 +540,7 @@ namespace SFE::Render {
 		if (!create) {
 			return;
 		}
-		auto info = makeDebugMessengerInfo();
+		auto info = makeDebugMessengerInfo(m_validationSeen);
 		if (create(m_instance, &info, nullptr, &m_debugMessenger) != VK_SUCCESS) {
 			m_debugMessenger = VK_NULL_HANDLE;
 			RhiLog::error("VulkanRHI: debug messenger create failed");

@@ -446,6 +446,9 @@ namespace SFE::Render {
 	}
 
 	void VulkanRHI::executeImmediate(const std::function<void(VkCommandBuffer)>& fn, const VkCommandPool pool, const VkFence fence) {
+		// What was made and not yet sent goes first: a resource's tracked layout is already the one its first contents
+		// leave it in, so work on it submitted ahead of them would start from a layout the image is not in yet.
+		sendInits();
 		VkCommandBufferAllocateInfo allocInfo{};
 		allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
 		allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;

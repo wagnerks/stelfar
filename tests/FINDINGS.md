@@ -492,6 +492,21 @@ Latent (no current engine caller):
   Vulkan made 3D images, a42460f): Vulkan copied from array layer `layer` of a 3D image, which has one
   (VUID-vkCmdCopyImageToBuffer-srcImage-07983), and OpenGL refused volumes. Both now read the slice at that depth and
   refuse one past the last; the test reads every slice so instead of sampling a `sampler3D`.
+- Vulkan's validation layer, on for the suite since RhiTestMain sets `STELFORGE_VALIDATION`
+  (`TextureFormatMatrixRoundTripsThroughCreateAndReadback`, VUID-vkCmdDraw-None-09600 at the submit): `readbackTexture`
+  made its RGBA8 scratch after sending what was made (`sendInits`), so the scratch's first transition (UNDEFINED to
+  shader-read) still waited in the queue while the blit into it, submitted at once, began from shader-read, the layout
+  the scratch is counted in from the moment it is made. Every immediate submit (`executeImmediate`) now sends what was
+  made before its own work. The layer's messages had been deduplicated for the whole process, so a later test's copy of
+  an error went unheard; each instance now hears its own (`VulkanValidationSeen`).
+- The full suite with Direct3D's debug layer hung for good (a process no kill could end) after "SEH exception with code
+  0x87d thrown in TearDown()" of a Vulkan test. The D3D12 layer, once a D3D12 test turned it on, covers every D3D12
+  device in the process, and NVIDIA's Vulkan presents through one of its own: at vkDestroyDevice of a device the test
+  drew nothing on, the driver lets go of a resource still in flight on its queue (CORRUPTION), and the layer stopped
+  there by an exception that gtest caught in the middle of the driver's call. The RHI's own D3D devices no longer stop
+  (`SetBreakOnSeverity` off; they drain their messages and a test fails on them), and the test runner logs a stop from
+  a device the RHI did not make and goes on. With the breaks off the driver's stop did not come at all: the whole suite
+  passes (378, 8 skipped) with all three layers on.
 
 Ruled out by tests (identical on both backends): generated mips (power-of-two), edge rasterisation and
 shared-edge ownership, bilinear sampling at sub-texel positions, depth array layer render + readback.

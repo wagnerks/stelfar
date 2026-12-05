@@ -226,9 +226,9 @@ void main() {
 	}
 
 	bool VulkanRHI::readbackTexture(TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer) {
-		// What was made and written so far, on any thread, in first: what was written is read.
+		// What was made and written so far, on any thread, in first: what was written is read. Each immediate submit below
+		// sends what was made before its own work (executeImmediate), the scratch made here among it.
 		drainPosted();
-		sendInits();
 		// Texture writes still waiting in the frame's upload ring (queueTextureUpload) copied first: what was written is read.
 		if (!m_textureUploadOps.empty() || !m_lateTextureUploadOps.empty()) {
 			executeImmediate([&](VkCommandBuffer cmd) {

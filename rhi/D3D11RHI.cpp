@@ -183,6 +183,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 			filter.DenyList.pIDList = ids;
 			infoQueue->AddStorageFilterEntries(&filter);
 			infoQueue->SetMessageCountLimit(4096);
+			// Told by drainMessages, never by stopping: with no debugger the layer's stop is an exception in the middle of
+			// the call that raised it, which takes the program down there.
+			for (const auto severity : { D3D11_MESSAGE_SEVERITY_CORRUPTION, D3D11_MESSAGE_SEVERITY_ERROR, D3D11_MESSAGE_SEVERITY_WARNING }) {
+				infoQueue->SetBreakOnSeverity(severity, FALSE);
+			}
 		}
 		RhiLog::info("D3D11RHI: %s%s", rhi.m_deviceName.c_str(), infoQueue ? " (debug layer)" : "");
 		return true;

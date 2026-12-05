@@ -5,6 +5,7 @@
 #include <functional>
 #include <initializer_list>
 #include <mutex>
+#include <set>
 #include <atomic>
 #include <shared_mutex>
 #include <string>
@@ -25,6 +26,15 @@
 
 namespace SFE::Render
 {
+	// What the validation layer has said to one instance: each message once in its life (by its id: a pipeline's or a
+	// draw's repeats it many times over), at most so many, the notes capped apart so they do not take the errors' places.
+	// One instance's own, so a second instance in the same process (a test after a test) hears its own errors again.
+	struct VulkanValidationSeen {
+		std::mutex mutex;
+		std::set<int32_t> ids;
+		int notes = 0;
+	};
+
 	struct VkBufferResource {
 		VkBuffer buffer = VK_NULL_HANDLE;
 		VmaAllocation allocation = VK_NULL_HANDLE;
@@ -460,6 +470,7 @@ namespace SFE::Render
 
 		VkInstance m_instance = VK_NULL_HANDLE;
 		VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;
+		VulkanValidationSeen m_validationSeen;
 		VkSurfaceKHR m_surface = VK_NULL_HANDLE;
 		VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
 		std::string m_deviceName;
