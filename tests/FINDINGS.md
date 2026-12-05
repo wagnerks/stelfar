@@ -462,6 +462,12 @@ Latent (no current engine caller):
 - OpenGL sampler unit overridden by GLSL name after link (`DescriptorSamplerUnitFollowsBindingNotName`):
   table removed, `layout(binding)` decides the unit as on Vulkan. SSAO blur diff 8.6% -> 0.07%.
 - OpenGL seamless cube filtering (`CubeLinearSampleAtAFaceEdgeBlendsTheAdjacentFace`): enabled at init.
+- OpenGL uniform blocks rebound by name after link (`DescriptorUniformBlockFollowsBindingNotName`): table removed,
+  `layout(binding)` decides as on Vulkan; the sun-shadow mask had read its cascades from other buffers.
+- OpenGL integer textures made with `GL_RGBA` pixels (`UnsignedIntegerTargetTakesADrawAndIsFetched`): no storage, an
+  incomplete framebuffer; `GL_*_INTEGER` now.
+- D3D11 one buffer in several storage bindings (`ComputeShaderWritesItsOutputWhenOneBufferFillsSeveralBindings`): the
+  runtime dropped the whole bind; stand-ins for every binding after a buffer's first writable one.
 - Depth format precision (`DepthFormatsResolveTheSameSubStepDepthDifferenceOnBothBackends`):
   `DEPTH_COMPONENT24/32` are `GL_DEPTH_COMPONENT32F` on OpenGL, matching Vulkan's `D32_SFLOAT`.
 - OpenGL VAO configured while unbound (`ADepthArrayLayerKeepsTheDepthOfADrawWithAnIntegerVertexAttribute`):

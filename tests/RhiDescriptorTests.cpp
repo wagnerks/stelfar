@@ -1654,4 +1654,159 @@ namespace SFE::Render::Tests {
 		rhi().destroyTexture(blue);
 		rhi().destroyTexture(red);
 	}
+
+	// A uniform block reads the buffer at its declared binding, whatever the block is called. OpenGLRHI::linkProgram
+	// rebound blocks by name after linking, from a table written for the engine's first shaders (SharedMatrices 5,
+	// cascadedShadowBlock 9, LightSpaceMatrices 11, ...), so a shader that declared one elsewhere read another pass's
+	// buffer on OpenGL only: the sun-shadow mask read its cascades from nothing and lit every pixel. The shader declares
+	// SharedMatrices at binding 3 (blue) and the set holds red at 5, where the table put it.
+	TEST_P(RhiBackendTest, DescriptorUniformBlockFollowsBindingNotName) {
+		const Rgba kBlue{ 0, 0, 255, 255 };
+
+		const auto target = makeTarget(rhi());
+		ASSERT_TRUE(target);
+		// Green: neither buffer's colour, so a draw that never ran is its own failure.
+		const auto pass = makePass(rhi(), { 0.f, 1.f, 0.f, 1.f });
+		ASSERT_TRUE(pass);
+
+		DescriptorSetLayoutDesc layoutDesc;
+		layoutDesc.bindings.push_back({ 3, DescriptorType::UniformBuffer, ShaderStage::Fragment });
+		layoutDesc.bindings.push_back({ 5, DescriptorType::UniformBuffer, ShaderStage::Fragment });
+		const auto layout = rhi().createDescriptorSetLayout(layoutDesc);
+		ASSERT_TRUE(layout);
+		const auto set = rhi().allocateDescriptorSet(layout);
+		ASSERT_TRUE(set);
+
+		const auto blue = makeUniformBuffer(rhi(), { 0.f, 0.f, 1.f, 1.f });
+		const auto red = makeUniformBuffer(rhi(), { 1.f, 0.f, 0.f, 1.f });
+		ASSERT_TRUE(blue);
+		ASSERT_TRUE(red);
+		WriteDescriptor atThree{};
+		atThree.set = set;
+		atThree.binding = 3;
+		atThree.buffers.push_back({ blue, 0, 0 });
+		WriteDescriptor atFive{};
+		atFive.set = set;
+		atFive.binding = 5;
+		atFive.buffers.push_back({ red, 0, 0 });
+		rhi().updateDescriptorSets({ atThree, atFive });
+
+		const auto pipeline = makeDescriptorPipeline(rhi(), pass, "shaders/rhi_test_block_names.fs", { layout });
+		ASSERT_TRUE(pipeline) << "pipeline creation failed";
+
+		const auto pixels = drawWithSets(rhi(), target, pass, pipeline, &set, 1);
+		ASSERT_FALSE(pixels.empty()) << "readback failed";
+		for (int y = 0; y < kSize; ++y) {
+			for (int x = 0; x < kSize; ++x) {
+				EXPECT_EQ(pixelAt(pixels, x, y), kBlue)
+					<< "pixel (" << x << ", " << y << ") is not the buffer bound at SharedMatrices' declared binding 3: "
+					   "red means the block was rebound by its name";
+			}
+		}
+
+		rhi().destroyGraphicsPipeline(pipeline);
+		rhi().destroyBuffer(red);
+		rhi().destroyBuffer(blue);
+		rhi().freeDescriptorSet(set);
+		rhi().destroyDescriptorSetLayout(layout);
+		rhi().destroyRenderPass(pass);
+		rhi().destroyTexture(target);
+	}
+
+	// An unsigned-integer colour target takes a draw and is read back by texelFetch, as the sky cover's rays are
+	// (SkyCoverRaysPass, RGBA32UI). OpenGL made integer textures with GL_RGBA as their pixel format, which it refuses for
+	// an integer internal format: the texture had no storage, its framebuffer was incomplete (0x8cd6 at every start),
+	// the rays were never drawn and shade lost the sky's light on OpenGL alone.
+	TEST_P(RhiBackendTest, UnsignedIntegerTargetTakesADrawAndIsFetched) {
+		TextureDesc valuesDesc;
+		valuesDesc.width = kSize;
+		valuesDesc.height = kSize;
+		valuesDesc.format = TextureFormat::RGBA32UI;
+		valuesDesc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
+		const auto values = rhi().createTexture(valuesDesc);
+		ASSERT_TRUE(values);
+
+		RenderPassDesc valuesPassDesc;
+		valuesPassDesc.colorAttachmentCount = 1;
+		valuesPassDesc.colorAttachments[0].loadOp = AttachmentLoadOp::Clear;
+		valuesPassDesc.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
+		valuesPassDesc.colorAttachments[0].format = TextureFormat::RGBA32UI;
+		valuesPassDesc.colorAttachments[0].clearColor = { 0.f, 0.f, 0.f, 0.f };
+		const auto valuesPass = rhi().createRenderPass(valuesPassDesc);
+		ASSERT_TRUE(valuesPass);
+		FramebufferDesc fbDesc;
+		fbDesc.width = kSize;
+		fbDesc.height = kSize;
+		fbDesc.layers = 1;
+		fbDesc.renderPass = valuesPass;
+		FramebufferAttachmentDesc att;
+		att.texture = values;
+		att.layer = UINT32_MAX;
+		fbDesc.colorAttachments = { att };
+		const auto valuesFb = rhi().createFramebuffer(fbDesc);
+		ASSERT_TRUE(valuesFb) << "no framebuffer over an RGBA32UI texture";
+		const auto write = makeDescriptorPipeline(rhi(), valuesPass, "shaders/rhi_test_uint_write.fs", {});
+		ASSERT_TRUE(write);
+
+		rhi().beginFrame();
+		const auto cmd = rhi().beginCommandList(CommandListType::Graphics);
+		RenderPassBeginInfo begin;
+		begin.renderPass = valuesPass;
+		begin.framebuffer = valuesFb;
+		begin.width = kSize;
+		begin.height = kSize;
+		rhi().cmdBeginRenderPass(cmd, begin);
+		rhi().cmdBindPipeline(cmd, write);
+		rhi().cmdDraw(cmd, 3, 1, 0, 0);
+		rhi().cmdEndRenderPass(cmd);
+		rhi().endCommandList(cmd);
+		rhi().submit(cmd);
+		rhi().present();
+		rhi().waitIdle();
+
+		SamplerDesc samplerDesc;
+		samplerDesc.minFilter = FilterMode::Nearest;
+		samplerDesc.magFilter = FilterMode::Nearest;
+		const auto sampler = rhi().createSampler(samplerDesc);
+		ASSERT_TRUE(sampler);
+		DescriptorSetLayoutDesc layoutDesc;
+		layoutDesc.bindings.push_back({ 0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment });
+		const auto layout = rhi().createDescriptorSetLayout(layoutDesc);
+		ASSERT_TRUE(layout);
+		const auto set = rhi().allocateDescriptorSet(layout);
+		ASSERT_TRUE(set);
+		WriteDescriptor bind{};
+		bind.set = set;
+		bind.binding = 0;
+		bind.images.push_back({ values, sampler });
+		rhi().updateDescriptorSets({ bind });
+
+		const auto target = makeTarget(rhi());
+		ASSERT_TRUE(target);
+		// Magenta: none of the expected bytes, so a draw that never ran is its own failure.
+		const auto pass = makePass(rhi(), { 1.f, 0.f, 1.f, 1.f });
+		ASSERT_TRUE(pass);
+		const auto read = makeDescriptorPipeline(rhi(), pass, "shaders/rhi_test_uint_read.fs", { layout });
+		ASSERT_TRUE(read);
+		const auto pixels = drawWithSets(rhi(), target, pass, read, &set, 1);
+		ASSERT_FALSE(pixels.empty()) << "readback failed";
+		const Rgba kExpected{ 0x11, 0x22, 0x33, 0x44 };
+		for (int y = 0; y < kSize; ++y) {
+			for (int x = 0; x < kSize; ++x) {
+				EXPECT_EQ(pixelAt(pixels, x, y), kExpected)
+					<< "pixel (" << x << ", " << y << ") does not carry the integers drawn into the RGBA32UI target";
+			}
+		}
+
+		rhi().destroyGraphicsPipeline(read);
+		rhi().destroyRenderPass(pass);
+		rhi().destroyTexture(target);
+		rhi().freeDescriptorSet(set);
+		rhi().destroyDescriptorSetLayout(layout);
+		rhi().destroySampler(sampler);
+		rhi().destroyGraphicsPipeline(write);
+		rhi().destroyFramebuffer(valuesFb);
+		rhi().destroyRenderPass(valuesPass);
+		rhi().destroyTexture(values);
+	}
 }

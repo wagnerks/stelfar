@@ -157,6 +157,41 @@ namespace SFE::Render
 
 	static GLenum ToGLFormat(TextureFormat f)
 	{
+		// An integer texture's pixels are integers (GL_*_INTEGER): GL refuses GL_RED..GL_RGBA with an integer internal
+		// format, and the texture is left with no storage.
+		switch (f) {
+		case TextureFormat::R8I:
+		case TextureFormat::R8UI:
+		case TextureFormat::R16I:
+		case TextureFormat::R16UI:
+		case TextureFormat::R32I:
+		case TextureFormat::R32UI:
+			return GL_RED_INTEGER;
+		case TextureFormat::RG8I:
+		case TextureFormat::RG8UI:
+		case TextureFormat::RG16I:
+		case TextureFormat::RG16UI:
+		case TextureFormat::RG32I:
+		case TextureFormat::RG32UI:
+			return GL_RG_INTEGER;
+		case TextureFormat::RGB8I:
+		case TextureFormat::RGB8UI:
+		case TextureFormat::RGB16I:
+		case TextureFormat::RGB16UI:
+		case TextureFormat::RGB32I:
+		case TextureFormat::RGB32UI:
+			return GL_RGB_INTEGER;
+		case TextureFormat::RGB10_A2UI:
+		case TextureFormat::RGBA8I:
+		case TextureFormat::RGBA8UI:
+		case TextureFormat::RGBA16I:
+		case TextureFormat::RGBA16UI:
+		case TextureFormat::RGBA32I:
+		case TextureFormat::RGBA32UI:
+			return GL_RGBA_INTEGER;
+		default:
+			break;
+		}
 		switch (f) {
 		case TextureFormat::R8:
 		case TextureFormat::R8_SNORM:
@@ -1920,22 +1955,7 @@ namespace SFE::Render
 			glDeleteProgram(program);
 			return 0;
 		}
-		auto bindUniformBlock = [program](const char* name, GLuint binding) {
-			const GLuint index = glGetUniformBlockIndex(program, name);
-			if (index != GL_INVALID_INDEX) {
-				glUniformBlockBinding(program, index, binding);
-			}
-		};
-		if (!compute) {
-			bindUniformBlock("LightSpaceMatrices", 11);
-			bindUniformBlock("CurrentCascade", 4);
-			bindUniformBlock("PointLightMatrices", 3);
-			bindUniformBlock("cascadedShadowBlock", 9);
-			bindUniformBlock("pointLightsBlock", 10);
-			bindUniformBlock("SharedMatrices", 5);
-			bindUniformBlock("DrawData", 1);
-		}
-		bindUniformBlock("PushConstants", 15);
+		// Every block where its shader declares it (layout(binding)), as on every backend: none moved by its name.
 		for (const GLuint shader : attached) {
 			glDetachShader(program, shader);
 		}
@@ -2303,7 +2323,24 @@ namespace SFE::Render
 		}
 
 		if (const GLenum fbStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER); fbStatus != GL_FRAMEBUFFER_COMPLETE) {
-			RhiLog::fatal("Failed to create framebuffer object! status=0x%x", fbStatus);
+			// What it was given, to tell which one (TextureFormat's value, size, samples, level, layer).
+			std::string given;
+			const auto describe = [&](const char* what, const FramebufferAttachmentDesc& att) {
+				const GLTexture* tex = getLive(textures, att.texture.id);
+				char line[160];
+				std::snprintf(line, sizeof(line), " %s: format %d %ux%ux%u samples %u level %u layer %d;", what,
+					tex ? static_cast<int>(tex->desc.format) : -1, tex ? tex->desc.width : 0u, tex ? tex->desc.height : 0u,
+					tex ? tex->desc.arrayLayers : 0u, tex ? tex->desc.sampleCount : 0u, att.mipLevel,
+					att.layer == UINT32_MAX ? -1 : static_cast<int>(att.layer));
+				given += line;
+			};
+			for (const auto& att : desc.colorAttachments) {
+				describe("colour", att);
+			}
+			if (desc.depthStencilAttachment.has_value()) {
+				describe("depth", *desc.depthStencilAttachment);
+			}
+			RhiLog::fatal("Failed to create framebuffer object! status=0x%x, %ux%u:%s", fbStatus, desc.width, desc.height, given.c_str());
 
 			glBindFramebuffer(GL_FRAMEBUFFER, 0);
 			glDeleteFramebuffers(1, &fbo);
