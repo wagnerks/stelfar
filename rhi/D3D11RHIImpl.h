@@ -300,6 +300,28 @@ namespace SFE::Render {
 		std::unordered_map<uint64_t, RasterState> rasterStates; // by a hash of the whole description (rasterState)
 		uint64_t rasterUse = 0;
 
+		// Direct3D 11 refuses a buffer in two unordered-access registers of one draw or dispatch, or in a resource register
+		// while an unordered-access one holds it (and drops the whole call that binds it so); every other API takes it. The
+		// first writable binding of such a buffer gets the buffer, every other binding of it a stand-in holding a copy of
+		// its range, a writable one's copy put back after the draw or dispatch (applyBinds, settleStandIns). A point each.
+		struct StorageClaim {
+			d11::Buffer* buffer = nullptr;
+			size_t offset = 0;
+			size_t range = 0;
+			ID3D11UnorderedAccessView** uav = nullptr;
+			ID3D11ShaderResourceView** srv = nullptr;
+		};
+		std::vector<StorageClaim> storageClaims;
+		struct CopyBack {
+			d11::ComPtr<ID3D11Buffer> to;
+			UINT at = 0;
+			d11::ComPtr<ID3D11Buffer> from;
+			UINT bytes = 0;
+		};
+		std::array<std::vector<d11::Buffer>, 2> standIns;
+		std::array<uint32_t, 2> standInsBound{};
+		std::array<std::vector<CopyBack>, 2> copyBack;
+
 		// GPU timing: a frame's disjoint query, its start and end, its marks.
 		struct Timing {
 			d11::ComPtr<ID3D11Query> disjoint;
@@ -406,6 +428,8 @@ namespace SFE::Render {
 		d11::Pipeline* bound(bool compute);
 		void applyGraphicsState();
 		void applyBinds(bool compute);
+		d11::Buffer* standIn(bool compute, const StorageClaim& claim, bool writable);
+		void settleStandIns(bool compute);
 		bool shareSamplers(d11::Pipeline& p, uint32_t s);
 		void applyPush(bool compute);
 		void applyVertexInfo(int32_t baseVertex, uint32_t baseInstance);

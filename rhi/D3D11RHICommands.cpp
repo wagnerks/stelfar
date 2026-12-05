@@ -967,6 +967,7 @@ namespace SFE::Render {
 			return 0;
 		};
 
+		storageClaims.clear();
 		for (const auto& bind : p->binds) {
 			const auto& sets = point.sets[bind.set];
 			const d11::BindingData* data = nullptr;
@@ -1041,13 +1042,14 @@ namespace SFE::Render {
 					}
 					const size_t offset = info.offset + dynamicOffset(bind.set, bind.binding, e);
 					const size_t range = info.range ? info.range : buffer->desc.size - (std::min)(offset, buffer->desc.size);
+					// Placed once every binding is known: one buffer may fill several.
 					if (bind.stages[0].uav || bind.stages[1].uav) {
-						uavs[bind.uav + e] = bufferUav(*buffer, offset, range);
+						storageClaims.push_back({ buffer, offset, range, &uavs[bind.uav + e], nullptr });
 						gpuWrote(info.buffer.id);
 					}
 					for (uint32_t s = 0; s < 2; ++s) {
 						if (bind.stages[s].used && !bind.stages[s].uav) {
-							stages[s].srv[bind.stages[s].srv + e] = bufferSrv(*buffer, offset, range);
+							storageClaims.push_back({ buffer, offset, range, nullptr, &stages[s].srv[bind.stages[s].srv + e] });
 						}
 					}
 					break;
@@ -1079,6 +1081,47 @@ namespace SFE::Render {
 					}
 					break;
 				}
+				}
+			}
+		}
+
+		// The storage buffers: the first writable binding of a buffer gets it, any other binding of it a stand-in.
+		const uint32_t at = compute ? 1 : 0;
+		standInsBound[at] = 0;
+		const auto writtenBefore = [&](const size_t claim) {
+			for (size_t i = 0; i < claim; ++i) {
+				if (storageClaims[i].uav && storageClaims[i].buffer == storageClaims[claim].buffer) {
+					return true;
+				}
+			}
+			return false;
+		};
+		const auto written = [&](const d11::Buffer* buffer) {
+			for (const auto& claim : storageClaims) {
+				if (claim.uav && claim.buffer == buffer) {
+					return true;
+				}
+			}
+			return false;
+		};
+		for (size_t i = 0; i < storageClaims.size(); ++i) {
+			const auto& claim = storageClaims[i];
+			if (claim.uav) {
+				if (!writtenBefore(i)) {
+					*claim.uav = bufferUav(*claim.buffer, claim.offset, claim.range);
+				}
+				else if (auto* standing = standIn(compute, claim, true)) {
+					*claim.uav = bufferUav(*standing, 0, claim.range);
+				}
+			}
+		}
+		for (const auto& claim : storageClaims) {
+			if (claim.srv) {
+				if (!written(claim.buffer)) {
+					*claim.srv = bufferSrv(*claim.buffer, claim.offset, claim.range);
+				}
+				else if (auto* standing = standIn(compute, claim, false)) {
+					*claim.srv = bufferSrv(*standing, 0, claim.range);
 				}
 			}
 		}
@@ -1136,6 +1179,57 @@ namespace SFE::Render {
 				uavCount, uavs.data() + d11::kGraphicsUavBase, nullptr);
 		}
 		r.graphicsUavs = p->uavCount;
+	}
+
+	d11::Buffer* D3D11RHI::Impl::standIn(const bool compute, const StorageClaim& claim, const bool writable) {
+		const auto& source = *claim.buffer;
+		if (!source.buffer || claim.offset % 4 != 0 || claim.offset >= source.bytes) {
+			return nullptr;
+		}
+		const size_t bytes = (std::min)(d11::roundUp(claim.range, 4), source.bytes - claim.offset);
+		const uint32_t at = compute ? 1 : 0;
+		auto& pool = standIns[at];
+		if (standInsBound[at] == pool.size()) {
+			pool.emplace_back();
+		}
+		auto& standing = pool[standInsBound[at]];
+		if (standing.bytes < bytes) {
+			size_t capacity = 256;
+			while (capacity < bytes) {
+				capacity *= 2;
+			}
+			BufferDesc desc;
+			desc.size = capacity;
+			desc.usage = BufferUsage::Storage;
+			desc.debugName = "D3D11 stand-in";
+			standing = {};
+			if (!makeBuffer(desc, nullptr, standing)) {
+				return nullptr;
+			}
+		}
+		++standInsBound[at];
+		const D3D11_BOX box{ static_cast<UINT>(claim.offset), 0, 0, static_cast<UINT>(claim.offset + bytes), 1, 1 };
+		ctx->CopySubresourceRegion(standing.buffer.Get(), 0, 0, 0, 0, source.buffer.Get(), 0, &box);
+		if (writable) {
+			copyBack[at].push_back({ source.buffer, static_cast<UINT>(claim.offset), standing.buffer, static_cast<UINT>(bytes) });
+		}
+		return &standing;
+	}
+
+	// After a draw or a dispatch that had stand-ins: what was written through them put back, and the bindings placed afresh
+	// before the next (the stand-ins copied from their buffers again then).
+	void D3D11RHI::Impl::settleStandIns(const bool compute) {
+		const uint32_t at = compute ? 1 : 0;
+		if (standInsBound[at] == 0) {
+			return;
+		}
+		for (const auto& back : copyBack[at]) {
+			const D3D11_BOX box{ 0, 0, 0, back.bytes, 1, 1 };
+			ctx->CopySubresourceRegion(back.to.Get(), 0, back.at, 0, 0, back.from.Get(), 0, &box);
+		}
+		copyBack[at].clear();
+		standInsBound[at] = 0;
+		r.point[at].bindsDirty = true;
 	}
 
 	void D3D11RHI::Impl::applyPush(const bool compute) {
@@ -1358,6 +1452,7 @@ namespace SFE::Render {
 					ctx->DrawInstancedIndirect(args->buffer.Get(), at);
 				}
 			}
+			settleStandIns(false);
 			return;
 		}
 
@@ -1447,6 +1542,7 @@ namespace SFE::Render {
 				ctx->DrawInstancedIndirect(indirectArgs.Get(), i * 20u);
 			}
 		}
+		settleStandIns(false);
 		r.baseVertex = INT_MIN;
 	}
 
@@ -1478,6 +1574,7 @@ namespace SFE::Render {
 			ctx->CSSetConstantBuffers(d11::kWorkgroupsRegister, 1, &cb);
 		}
 		ctx->Dispatch(cmd.x, cmd.y, cmd.z);
+		settleStandIns(true);
 		if (r.computeUavs > 0) {
 			static ID3D11UnorderedAccessView* const noUavs[d11::kUavs] = {};
 			ctx->CSSetUnorderedAccessViews(0, r.computeUavs, noUavs, nullptr);
@@ -1509,6 +1606,7 @@ namespace SFE::Render {
 				applyVertexBuffers();
 				applyVertexInfo(kVertexIdHasFirstVertex ? 0 : static_cast<int32_t>(c->firstVertex), c->firstInstance);
 				ctx->DrawInstanced(c->vertexCount, c->instanceCount, c->firstVertex, c->firstInstance);
+				settleStandIns(false);
 			}
 			else if (const auto* c = std::get_if<d11::CmdDrawIndexed>(&command)) {
 				if (!r.inPass || !bound(false)) {
@@ -1520,6 +1618,7 @@ namespace SFE::Render {
 				applyVertexBuffers();
 				applyVertexInfo(c->vertexOffset, c->firstInstance);
 				ctx->DrawIndexedInstanced(c->indexCount, c->instanceCount, c->firstIndex, c->vertexOffset, c->firstInstance);
+				settleStandIns(false);
 			}
 			else if (const auto* c = std::get_if<d11::CmdBindSets>(&command)) {
 				auto& point = r.point[c->compute ? 1 : 0];

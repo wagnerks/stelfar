@@ -353,4 +353,85 @@ namespace SFE::Render::Tests {
 		rhi().destroyBuffer(source);
 		rhi().destroyBuffer(destination);
 	}
+
+	// One buffer bound at several bindings of one dispatch, two of them writable and one read-only: a pass
+	// that hands a single small buffer to every input a view has no use for (GpuScene's cull hands its empty
+	// buffer to a shadow cascade's last-visible, screen box and depth pyramid). Every API this interface wraps
+	// lets a buffer sit in several bindings at once, so the dispatch must still write its real output and what
+	// it wrote through the second binding. Direct3D 11 does not: it refuses a resource bound to two
+	// unordered-access slots, or to a shader-resource slot while an unordered-access one holds it, and a
+	// backend that hands it such a set as given loses the dispatch's other bindings with it -- the cascades'
+	// casters were all culled away that way, and the sun cast no shadow.
+	TEST_P(RhiBackendTest, ComputeShaderWritesItsOutputWhenOneBufferFillsSeveralBindings) {
+		std::vector<uint32_t> initial(kCount, kSentinel);
+		const auto result = makeStorageBuffer(rhi(), initial);
+		ASSERT_TRUE(result);
+		const std::vector<uint32_t> zeros(4, 0u);
+		const auto standIn = makeStorageBuffer(rhi(), zeros);
+		ASSERT_TRUE(standIn);
+
+		DescriptorSetLayoutDesc layoutDesc;
+		for (uint32_t binding = 0; binding < 4; ++binding) {
+			layoutDesc.bindings.push_back({ binding, DescriptorType::StorageBuffer, ShaderStage::Compute });
+		}
+		const auto layout = rhi().createDescriptorSetLayout(layoutDesc);
+		ASSERT_TRUE(layout);
+		const auto set = rhi().allocateDescriptorSet(layout);
+		ASSERT_TRUE(set);
+		std::vector<WriteDescriptor> writes(4);
+		for (uint32_t binding = 0; binding < 4; ++binding) {
+			writes[binding].set = set;
+			writes[binding].binding = binding;
+			writes[binding].buffers.push_back({ binding == 0 ? result : standIn, 0, 0 });
+		}
+		rhi().updateDescriptorSets(writes);
+
+		const auto pipeline = makeComputePipeline(rhi(), layout, "shaders/rhi_test_compute_shared.cs");
+		ASSERT_TRUE(pipeline) << "compute pipeline creation failed";
+
+		dispatch(rhi(), pipeline, set, kGroupCount);
+
+		// Read back through a set of its own that holds only the result.
+		const auto readLayout = makeStorageLayout(rhi());
+		ASSERT_TRUE(readLayout);
+		const auto readSet = rhi().allocateDescriptorSet(readLayout);
+		ASSERT_TRUE(readSet);
+		WriteDescriptor read{};
+		read.set = readSet;
+		read.binding = 0;
+		read.buffers.push_back({ result, 0, 0 });
+		rhi().updateDescriptorSets({ read });
+
+		const auto after = readStorageBuffer(rhi(), readLayout, readSet, kCount);
+		ASSERT_EQ(after.size(), kCount) << "readback failed";
+		for (uint32_t i = 0; i < kWritten; ++i) {
+			EXPECT_EQ(after[i], expectedValue(i))
+				<< "element " << i << " is 0x" << std::hex << after[i] << ", expected 0x" << expectedValue(i) << std::dec
+				<< ": the dispatch lost its output binding because one buffer filled three others";
+		}
+		for (uint32_t i = kWritten; i < kCount; ++i) {
+			EXPECT_EQ(after[i], kSentinel) << "element " << i << " lies past the dispatch";
+		}
+
+		// And what the shader wrote through the shared buffer's second writable binding is in the buffer.
+		WriteDescriptor readShared{};
+		readShared.set = readSet;
+		readShared.binding = 0;
+		readShared.buffers.push_back({ standIn, 0, 0 });
+		rhi().updateDescriptorSets({ readShared });
+		const auto shared = readStorageBuffer(rhi(), readLayout, readSet, 4);
+		ASSERT_EQ(shared.size(), 4u) << "readback failed";
+		EXPECT_EQ(shared[0], 0u);
+		EXPECT_EQ(shared[1], 0x5EED0001u) << "a write through the second writable binding of one buffer was lost";
+		EXPECT_EQ(shared[2], 0u);
+		EXPECT_EQ(shared[3], 0u);
+
+		rhi().destroyGraphicsPipeline(pipeline);
+		rhi().freeDescriptorSet(readSet);
+		rhi().destroyDescriptorSetLayout(readLayout);
+		rhi().freeDescriptorSet(set);
+		rhi().destroyDescriptorSetLayout(layout);
+		rhi().destroyBuffer(standIn);
+		rhi().destroyBuffer(result);
+	}
 }
