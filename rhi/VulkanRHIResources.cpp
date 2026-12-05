@@ -738,6 +738,7 @@ namespace SFE::Render {
 			post([this, handle] { destroyBuffer(handle); });
 			return;
 		}
+		drainPosted();
 		if (auto* buffer = getLive(m_buffers, handle.id)) {
 			dropInits(handle.id, false);
 			destroyBufferInternal(*buffer, handle.id);
@@ -775,6 +776,7 @@ namespace SFE::Render {
 			});
 			return;
 		}
+		drainPosted();
 		if (buffer->mapped) {
 			if (offset + size > buffer->desc.size) {
 				RhiLog::error("VulkanRHI: updateBuffer OOB offset=%zu size=%zu cap=%zu",
@@ -1018,22 +1020,6 @@ namespace SFE::Render {
 		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 			0, 0, nullptr, 0, nullptr, 1, &barrier);
 		texture.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	}
-
-	void VulkanRHI::post(std::function<void()> call) {
-		std::lock_guard lock(m_postedMutex);
-		m_posted.push_back(std::move(call));
-	}
-
-	void VulkanRHI::drainPosted() {
-		std::vector<std::function<void()>> calls;
-		{
-			std::lock_guard lock(m_postedMutex);
-			calls.swap(m_posted);
-		}
-		for (auto& call : calls) {
-			call();
-		}
 	}
 
 	void VulkanRHI::queueInit(PendingInit init) {
@@ -1511,6 +1497,7 @@ namespace SFE::Render {
 			post([this, texture] { destroyTexture(texture); });
 			return;
 		}
+		drainPosted();
 		if (auto* tex = getLive(m_textures, texture.id)) {
 			dropInits(texture.id, true);
 			if (tex->image != VK_NULL_HANDLE) {
@@ -1540,6 +1527,7 @@ namespace SFE::Render {
 			});
 			return;
 		}
+		drainPosted();
 		queueTextureUpload(tex.id, x, y, w, h, mip, layer, data, imageBytes(texture->desc.format, w, h));
 	}
 
@@ -1558,6 +1546,7 @@ namespace SFE::Render {
 			});
 			return;
 		}
+		drainPosted();
 		queueTextureUpload(tex.id, 0, 0, w, h, mip, face, data, static_cast<size_t>(w) * h * bytesPerPixel(texture->desc.format));
 	}
 
@@ -1571,6 +1560,7 @@ namespace SFE::Render {
 			post([=, this, copy = std::vector<uint8_t>(bytes, bytes + faceBytes * 6)] { updateCubeMip(tex, mip, copy.data(), faceBytes); });
 			return;
 		}
+		drainPosted();
 		const uint32_t w = (std::max)(texture->desc.width >> mip, 1u);
 		const uint32_t h = (std::max)(texture->desc.height >> mip, 1u);
 		for (uint32_t face = 0; face < 6; ++face) {
@@ -1631,6 +1621,7 @@ namespace SFE::Render {
 			post([this, sampler] { destroySampler(sampler); });
 			return;
 		}
+		drainPosted();
 		if (auto* samp = getLive(m_samplers, sampler.id)) {
 			if (samp->sampler != VK_NULL_HANDLE) {
 				retire([device = m_device, vkSampler = samp->sampler] { vkDestroySampler(device, vkSampler, nullptr); });
@@ -1688,6 +1679,7 @@ namespace SFE::Render {
 			post([this, layout] { destroyDescriptorSetLayout(layout); });
 			return;
 		}
+		drainPosted();
 		if (auto* layoutObj = getLive(m_descriptorSetLayouts, layout.id)) {
 			if (layoutObj->layout != VK_NULL_HANDLE) {
 				retire([device = m_device, vkLayout = layoutObj->layout] { vkDestroyDescriptorSetLayout(device, vkLayout, nullptr); });
@@ -1719,6 +1711,7 @@ namespace SFE::Render {
 			post([this, set] { freeDescriptorSet(set); });
 			return;
 		}
+		drainPosted();
 		if (auto* setObj = getLive(m_descriptorSets, set.id)) {
 			if (setObj->set != VK_NULL_HANDLE) {
 				retire([this, pool = setObj->pool, vkSet = setObj->set] {
@@ -1792,6 +1785,7 @@ namespace SFE::Render {
 			post([this, writes] { updateDescriptorSets(writes); });
 			return;
 		}
+		drainPosted();
 		// Scratch kept between calls, so a frame's writes do not allocate.
 		auto& vkWrites = m_writeScratch.writes;
 		auto& bufferInfos = m_writeScratch.buffers;

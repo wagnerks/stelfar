@@ -409,9 +409,10 @@ is described in its header.
   `resize` run there already. Where the RHI says `anyThread()` (Vulkan, Direct3D 11 and 12, None; not OpenGL), its
   objects are made, filled, written and let go of from any thread, the device's thread recording meanwhile: what only
   makes or frees goes through `DeviceThread::make`, done where it is asked, nothing waiting for the device's thread
-  (`RenderHardwareInterface.h`, "Threads"; Vulkan: handles in `rhi/HandlePool.h`, slots that never move, looked up
-  without a lock; contents sent with the next list the device's thread submits, a write or a release from another
-  thread queued for its next list, `VulkanRHI::post`, `queueInit`). The frames overlap by one: `RenderSystem::update`
+  (`RenderHardwareInterface.h`, "Threads"; every backend's handles in `rhi/HandlePool.h`, slots that never move, looked
+  up without a lock; contents sent with the next list the device's thread submits; a write or a release from another
+  thread queued for its next list (`rhi/DeviceMailbox.h`), the device's thread doing what was queued before a write of
+  its own). The frames overlap by one: `RenderSystem::update`
   waits for the frame it gave the device's thread last (`waitDeviceFrame`, the profiler's "Wait GPU"), takes all the next one reads and gives it over
   by `post`, and the main thread goes on with the next frame's systems while the device's thread records it (Params
   `Render` / `overlap` off: each frame waited for at once, to measure the two against each other). The world is the

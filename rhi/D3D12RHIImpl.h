@@ -8,7 +8,9 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <atomic>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -25,6 +27,8 @@
 #include "rhi/D3DCommon.h"
 #include "rhi/D3DRecording.h"
 #include "rhi/D3DShaderCompiler.h"
+#include "rhi/DeviceMailbox.h"
+#include "rhi/HandlePool.h"
 #include "rhi/RhiLog.h"
 
 namespace SFE::Render::D3D12Detail {
@@ -57,7 +61,7 @@ namespace SFE::Render::D3D12Detail {
 	ComPtr<ID3D12RootSignature> makeRootSignature(ID3D12Device* device, const D3D12_ROOT_SIGNATURE_DESC& desc, const char* what);
 
 	// CPU-only descriptors: the views a resource keeps, copied into the shader-visible heap draw by draw, and the
-	// targets' views, which a command list takes as it is recorded.
+	// targets' views, which a command list takes as it is recorded. Taken and given back from any thread.
 	class DescriptorPool {
 	public:
 		void init(ID3D12Device* device, D3D12_DESCRIPTOR_HEAP_TYPE type);
@@ -70,6 +74,7 @@ namespace SFE::Render::D3D12Detail {
 		UINT m_increment = 0;
 		std::vector<ComPtr<ID3D12DescriptorHeap>> m_heaps;
 		std::vector<SIZE_T> m_free;
+		std::mutex m_mutex;
 	};
 
 	// What the CPU writes for the GPU to read once, ahead of it: what was taken since the last close is free again once
@@ -237,9 +242,9 @@ namespace SFE::Render::D3D12Detail {
 		bool live = false;
 	};
 
-	// A texture made with all its levels, before the lock is taken: the device object and its levels in an upload buffer.
-	struct PreparedTexture12 {
-		Texture texture;
+	// A texture's texels laid out as Direct3D copies them, in an upload buffer of their own, by the thread that made it;
+	// copied into it by the device's thread (Impl::copyLaidOut).
+	struct LaidOut {
 		ComPtr<ID3D12Resource> upload;
 		struct Copy {
 			UINT subresource = 0;
@@ -261,8 +266,14 @@ namespace SFE::Render {
 	struct D3D12RHI::Impl {
 		explicit Impl(D3D12RHI& owner) : rhi(owner) {}
 		D3D12RHI& rhi;
-		// Every entry point holds it; loaders call in from their threads.
-		std::recursive_mutex mutex;
+		// Objects are made by the device, which any thread may call; the command list, the rings and the resources'
+		// states are the device's thread's alone. What another thread asks of them -- a copy, a clear, mips drawn, a
+		// write, a release -- waits here for it, done before the next list it begins or submits and before a write or
+		// release of its own (onDevice).
+		DeviceMailbox mailbox;
+		// Held shared while shader modules and pipelines are made, exclusively by reloadShaders, which remakes them in
+		// place.
+		std::shared_mutex shaders;
 
 		d12::ComPtr<IDXGIFactory4> factory;
 		d12::ComPtr<ID3D12Device> device;
@@ -322,21 +333,15 @@ namespace SFE::Render {
 		std::vector<d12::ComPtr<ID3D12Resource>> retireWithNext; // buffers of their own read by the next list executed
 		std::deque<d12::Retired> graveyard;
 
-		std::vector<d12::Texture> textures;
-		std::vector<uint32_t> freeTextures;
-		std::vector<d12::Buffer> buffers;
-		std::vector<uint32_t> freeBuffers;
-		std::vector<d12::Sampler> samplers;
-		std::vector<uint32_t> freeSamplers;
-		std::vector<d12::ShaderModule> modules;
-		std::vector<uint32_t> freeModules;
-		std::vector<d12::Framebuffer> framebuffers;
-		std::vector<uint32_t> freeFramebuffers;
-		std::vector<d12::Pipeline> pipelines;
-		std::vector<uint32_t> freePipelines;
+		HandlePool<d12::Texture> textures;
+		HandlePool<d12::Buffer> buffers;
+		HandlePool<d12::Sampler> samplers;
+		HandlePool<d12::ShaderModule> modules;
+		HandlePool<d12::Framebuffer> framebuffers;
+		HandlePool<d12::Pipeline> pipelines;
 		D3DCommon::Recorder rec;
 		FramebufferHandle backbuffer;
-		uint32_t samplerSerial = 0;
+		std::atomic<uint32_t> samplerSerial{ 0 };
 
 		// Names are resolved when a list is replayed: what is destroyed while one is open stays until its submit.
 		std::vector<uint32_t> pendingBufferDestroys;
@@ -437,6 +442,18 @@ namespace SFE::Render {
 		} r;
 
 		// D3D12RHI.cpp
+		// `call` done on the device's thread: now when this is it (what others asked first done before it), else posted.
+		template <typename F>
+		void onDevice(F&& call) {
+			if (rhi.onDeviceThread()) {
+				mailbox.drain();
+				call();
+			}
+			else {
+				mailbox.post(std::forward<F>(call));
+			}
+		}
+
 		bool createDevice();
 		void createFixedObjects();
 		void drainMessages();
@@ -465,7 +482,7 @@ namespace SFE::Render {
 		// D3D12RHIResources.cpp
 		d12::Staged stage(size_t size, size_t align, bool inReplay);
 		bool makeUpload(size_t size, d12::UploadBuffer& out) const;
-		bool makeBuffer(const BufferDesc& desc, const void* data, d12::Buffer& out);
+		bool makeBuffer(const BufferDesc& desc, d12::Buffer& out);
 		void writeBufferSrv(D3D12_CPU_DESCRIPTOR_HANDLE at, const d12::Buffer& buffer, size_t offset, size_t bytes) const;
 		void writeBufferUav(D3D12_CPU_DESCRIPTOR_HANDLE at, const d12::Buffer& buffer, size_t offset, size_t bytes) const;
 		D3D12_CPU_DESCRIPTOR_HANDLE textureUav(d12::Texture& texture, uint32_t level);
@@ -487,6 +504,10 @@ namespace SFE::Render {
 			const D3D12_SUBRESOURCE_FOOTPRINT& footprint, uint8_t* out) const;
 		BufferHandle makeTransientBuffer(size_t size);
 		void initTexture(d12::Texture& texture);
+		// Any thread: `levels` (each level's texels of the first layer, a volume's whole slices) laid out for `texture`.
+		bool layOut(const d12::Texture& texture, const std::vector<const void*>& levels, d12::LaidOut& out) const;
+		// The device's thread: the copies recorded into the open list, the upload kept until that list is done.
+		void copyLaidOut(d12::Texture& texture, d12::LaidOut& laidOut);
 		void generateMips(d12::Texture& texture);
 		uint32_t samplerTable(const std::vector<uint32_t>& serials, const std::vector<D3D12_CPU_DESCRIPTOR_HANDLE>& cpu);
 

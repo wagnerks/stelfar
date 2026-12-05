@@ -409,7 +409,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 
 	void D3D12RHI::init() {
 		bindDeviceThread();
-		std::lock_guard lock(m->mutex);
 		if (m->device) {
 			return;
 		}
@@ -426,7 +425,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 		m->createFixedObjects();
 		d12::Framebuffer backbuffer;
 		backbuffer.backbuffer = true;
-		m->backbuffer.id = D3DCommon::store(m->framebuffers, m->freeFramebuffers, std::move(backbuffer));
+		m->backbuffer.id = m->framebuffers.store(std::move(backbuffer));
 		m->drainMessages();
 	}
 
@@ -517,11 +516,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 		listAllocator.Reset();
 		listOpen = false;
 		// Buffers go back to the common state when a list is done with them, and the next list takes them from there.
-		for (auto& buffer : buffers) {
-			if (buffer.live && !buffer.upload) {
+		buffers.forEachLive([](uint32_t, d12::Buffer& buffer) {
+			if (!buffer.upload) {
 				buffer.state = D3D12_RESOURCE_STATE_COMMON;
 			}
-		}
+		});
 		constantScratchState = D3D12_RESOURCE_STATE_COMMON;
 		indirectScratchState = D3D12_RESOURCE_STATE_COMMON;
 		uploadRing.close(fenceValue);
@@ -580,17 +579,17 @@ void main(uint3 id : SV_DispatchThreadID) {
 	}
 
 	void D3D12RHI::waitIdle() {
-		std::lock_guard lock(m->mutex);
+		m->mailbox.drain();
 		m->waitIdle();
 	}
 
 	void D3D12RHI::cleanup() {
 		std::unique_ptr<Impl> old;
 		{
-			std::lock_guard lock(m->mutex);
 			if (!m->device) {
 				return;
 			}
+			m->mailbox.drain();
 			m->waitIdle();
 			m->drainMessages();
 			m->graveyard.clear();
@@ -598,7 +597,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 				CloseHandle(m->fenceEvent);
 				m->fenceEvent = nullptr;
 			}
-			// Released once the lock it holds is let go.
 			old = std::move(m);
 			m = std::make_unique<Impl>(*this);
 			m_presentSource = {};
@@ -739,10 +737,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 	}
 
 	void D3D12RHI::present() {
-		std::lock_guard lock(m->mutex);
 		if (!m->device) {
 			return;
 		}
+		m->mailbox.drain();
 		m->endFrameTiming();
 		const RhiSurface surface = hostSurface();
 		const bool show = surface.window && hostPresentsToScreen() && surface.visible;
@@ -803,7 +801,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 	}
 
 	void D3D12RHI::setPresentBlitSource(const TextureHandle texture, SamplerHandle) {
-		std::lock_guard lock(m->mutex);
 		m_presentSource = texture;
 	}
 
@@ -887,14 +884,13 @@ void main(uint3 id : SV_DispatchThreadID) {
 	}
 
 	void D3D12RHI::writeGpuMark(const CommandListHandle cmd, const char* label, const bool endsPass) {
-		std::lock_guard lock(m->mutex);
 		m->rec.mark(cmd, label, endsPass);
 	}
 
 	// ---- Reading a texture back ----
 
 	bool D3D12RHI::readbackTexture(const TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, const uint32_t layer) {
-		std::lock_guard lock(m->mutex);
+		m->mailbox.drain();
 		auto* tex = D3DCommon::live(m->textures, handle.id);
 		if (!tex || !tex->resource) {
 			return false;

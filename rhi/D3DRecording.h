@@ -7,6 +7,7 @@
 #include <variant>
 #include <vector>
 
+#include "rhi/HandlePool.h"
 #include "rhi/RenderHardwareInterface.h"
 
 // What the Direct3D 11 and 12 backends keep alike: the render passes, set layouts and descriptor sets as the RHI
@@ -99,8 +100,10 @@ namespace SFE::Render::D3DCommon {
 		bool live = false;
 	};
 
-	// The passes, layouts, sets and lists, and every recording call that needs nothing of a backend's own. Not locked:
-	// the backend holds its lock around each call.
+	// The passes, layouts, sets and lists, and every recording call that needs nothing of a backend's own. Passes,
+	// layouts and sets are made and looked up from any thread (HandlePool); they are let go of, and sets written, only on
+	// the device's thread, where the backend sends those asked for on others (DeviceMailbox): a bind reads a set's
+	// bindings as the device's thread records. Lists are the device's thread's alone.
 	class Recorder {
 	public:
 		RenderPassHandle createRenderPass(const RenderPassDesc& desc);
@@ -147,14 +150,10 @@ namespace SFE::Render::D3DCommon {
 		void bindPipeline(CommandListHandle cmd, PipelineHandle pipeline);
 
 	private:
-		std::vector<RenderPass> m_passes;
-		std::vector<uint32_t> m_freePasses;
-		std::vector<SetLayout> m_layouts;
-		std::vector<uint32_t> m_freeLayouts;
-		std::vector<DescriptorSet> m_sets;
-		std::vector<uint32_t> m_freeSets;
-		std::vector<CommandList> m_lists;
-		std::vector<uint32_t> m_freeLists;
+		HandlePool<RenderPass> m_passes;
+		HandlePool<SetLayout> m_layouts;
+		HandlePool<DescriptorSet> m_sets;
+		HandlePool<CommandList> m_lists;
 		std::vector<Command> m_spareCommands;
 		uint32_t m_openLists = 0;
 	};

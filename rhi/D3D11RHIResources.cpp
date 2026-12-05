@@ -62,6 +62,23 @@ namespace SFE::Render {
 			}
 			return scratch.data();
 		}
+
+		// A block of at least `bytes` zeros, shared by every thread that makes textures and never written: the levels and
+		// layers a texture is made with nothing in. The last one asked is kept for the next (up to 32 MB), as most are
+		// smaller than the first that needed it.
+		std::shared_ptr<const std::vector<uint8_t>> zerosOf(const size_t bytes) {
+			static std::mutex mutex;
+			static std::shared_ptr<const std::vector<uint8_t>> kept;
+			std::lock_guard lock(mutex);
+			if (kept && kept->size() >= bytes) {
+				return kept;
+			}
+			auto made = std::make_shared<const std::vector<uint8_t>>(bytes, uint8_t{ 0 });
+			if (bytes <= (size_t{ 32 } << 20)) {
+				kept = made;
+			}
+			return made;
+		}
 	}
 
 	// ---- Buffers ----
@@ -105,27 +122,31 @@ namespace SFE::Render {
 			bd.MiscFlags |= D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
 		}
 		const D3D11_SUBRESOURCE_DATA sub{ initial, 0, 0 };
-		HRESULT hr = device->CreateBuffer(&bd, initial ? &sub : nullptr, &out.buffer);
+		const HRESULT hr = device->CreateBuffer(&bd, initial ? &sub : nullptr, &out.buffer);
 		if (FAILED(hr)) {
 			checkHr(hr, "CreateBuffer");
 			return false;
 		}
-		if (!initial) {
-			// Zeros, as on every backend (RenderHardwareInterface::createBuffer); cleared by the GPU, a mesh pool being
-			// hundreds of MB.
-			const UINT zero[4] = { 0, 0, 0, 0 };
-			if (auto* uav = bufferUav(out, 0, out.bytes)) {
-				ctx->ClearUnorderedAccessViewUint(uav, zero);
-			}
-		}
-		if (desc.usage & BufferUsage::Uniform) {
-			constantsOf(out);
-		}
 		return true;
 	}
 
+	void D3D11RHI::Impl::prepareBuffer(d11::Buffer& buffer, const bool zero) {
+		if (zero && buffer.buffer) {
+			// Zeros, as on every backend (RenderHardwareInterface::createBuffer); cleared by the GPU, a mesh pool being
+			// hundreds of MB.
+			const UINT zeros[4] = { 0, 0, 0, 0 };
+			if (auto* uav = bufferUav(buffer, 0, buffer.bytes)) {
+				ctx->ClearUnorderedAccessViewUint(uav, zeros);
+			}
+		}
+		if (buffer.desc.usage & BufferUsage::Uniform) {
+			constantsOf(buffer);
+		}
+	}
+
+	// Made by the device on the calling thread with its contents; what it needs of the context (zeros where it was
+	// given none, the twin a uniform binding reads) done by the device's thread before a list can name it.
 	BufferHandle D3D11RHI::createBuffer(const BufferDesc& desc, const void* initialData) {
-		std::lock_guard lock(m->mutex);
 		if (!m->device || desc.size == 0) {
 			return {};
 		}
@@ -133,31 +154,40 @@ namespace SFE::Render {
 		if (!m->makeBuffer(desc, initialData, buffer)) {
 			return {};
 		}
+		const bool prepare = buffer.buffer && (!initialData || (desc.usage & BufferUsage::Uniform));
 		trackBufferMemory(desc, true);
 		BufferHandle handle;
-		handle.id = D3DCommon::store(m->buffers, m->freeBuffers, std::move(buffer));
+		handle.id = m->buffers.store(std::move(buffer));
+		if (handle && prepare) {
+			m->onDevice([impl = m.get(), id = handle.id, zero = !initialData] {
+				if (auto* made = impl->buffers.get(id)) {
+					impl->prepareBuffer(*made, zero);
+				}
+			});
+		}
 		return handle;
 	}
 
 	void D3D11RHI::Impl::destroyBufferNow(const uint32_t id) {
 		if (auto* buffer = live(buffers, id)) {
 			rhi.trackBufferMemory(buffer->desc, false);
-			D3DCommon::recycle(buffers, freeBuffers, id);
+			buffers.recycle(id);
 		}
 	}
 
 	void D3D11RHI::destroyBuffer(const BufferHandle handle) {
-		std::lock_guard lock(m->mutex);
-		if (!live(m->buffers, handle.id)) {
-			return;
-		}
-		if (m->openLists > 0) {
-			if (std::find(m->pendingBufferDestroys.begin(), m->pendingBufferDestroys.end(), handle.id) == m->pendingBufferDestroys.end()) {
-				m->pendingBufferDestroys.push_back(handle.id);
+		m->onDevice([impl = m.get(), id = handle.id] {
+			if (!impl->buffers.get(id)) {
+				return;
 			}
-			return;
-		}
-		m->destroyBufferNow(handle.id);
+			if (impl->rec.listsOpen()) {
+				if (std::find(impl->pendingBufferDestroys.begin(), impl->pendingBufferDestroys.end(), id) == impl->pendingBufferDestroys.end()) {
+					impl->pendingBufferDestroys.push_back(id);
+				}
+				return;
+			}
+			impl->destroyBufferNow(id);
+		});
 	}
 
 	ID3D11Buffer* D3D11RHI::Impl::constantsOf(d11::Buffer& buffer) {
@@ -250,14 +280,30 @@ namespace SFE::Render {
 	}
 
 	void D3D11RHI::updateBuffer(const BufferHandle handle, const size_t offset, const size_t size, const void* data) {
-		std::lock_guard lock(m->mutex);
+		if (!data || size == 0) {
+			return;
+		}
+		if (!onDeviceThread()) {
+			const auto* bytes = static_cast<const uint8_t*>(data);
+			m->mailbox.post([impl = m.get(), id = handle.id, offset, copy = std::vector<uint8_t>(bytes, bytes + size)] {
+				if (auto* buffer = impl->buffers.get(id)) {
+					impl->writeBuffer(*buffer, offset, copy.size(), copy.data());
+				}
+			});
+			return;
+		}
+		m->mailbox.drain();
 		if (auto* buffer = live(m->buffers, handle.id)) {
 			m->writeBuffer(*buffer, offset, size, data);
 		}
 	}
 
 	void* D3D11RHI::mapBuffer(const BufferHandle handle, const MapMode mode) {
-		std::lock_guard lock(m->mutex);
+		if (!onDeviceThread()) {
+			RhiLog::error("D3D11RHI: a buffer mapped off the device's thread");
+			return nullptr;
+		}
+		m->mailbox.drain();
 		auto* buffer = live(m->buffers, handle.id);
 		if (!buffer || buffer->transient) {
 			return nullptr;
@@ -295,7 +341,10 @@ namespace SFE::Render {
 	}
 
 	void D3D11RHI::unmapBuffer(const BufferHandle handle) {
-		std::lock_guard lock(m->mutex);
+		if (!onDeviceThread()) {
+			RhiLog::error("D3D11RHI: a buffer unmapped off the device's thread");
+			return;
+		}
 		auto* buffer = live(m->buffers, handle.id);
 		if (!buffer || !buffer->mapped) {
 			return;
@@ -341,12 +390,11 @@ namespace SFE::Render {
 		}
 		rhi.trackBufferMemory(buffer.desc, true);
 		BufferHandle handle;
-		handle.id = D3DCommon::store(buffers, freeBuffers, std::move(buffer));
+		handle.id = buffers.store(std::move(buffer));
 		return handle;
 	}
 
 	TransientAllocation D3D11RHI::allocTransient(const size_t size) {
-		std::lock_guard lock(m->mutex);
 		if (size == 0 || !m->device) {
 			return {};
 		}
@@ -407,14 +455,7 @@ namespace SFE::Render {
 
 	// ---- Textures ----
 
-	const void* D3D11RHI::Impl::zeroBlock(const size_t bytes) {
-		if (zeros.size() < bytes) {
-			zeros.assign(bytes, 0);
-		}
-		return zeros.data();
-	}
-
-	bool D3D11RHI::Impl::makeTexture(const TextureDesc& desc, const std::vector<const void*>& levels, const bool mipsFromLevel0,
+	bool D3D11RHI::Impl::makeTexture(const TextureDesc& desc, const std::vector<const void*>& texels, const bool mipsFromLevel0,
 		d11::Texture& out) const
 	{
 		out.desc = desc;
@@ -453,22 +494,36 @@ namespace SFE::Render {
 			misc |= D3D11_RESOURCE_MISC_TEXTURECUBE;
 		}
 
-		// Every level of the one layer given, as the texture keeps its texels.
+		// Every subresource given, as the texture keeps its texels; one given none, zeros.
 		std::vector<D3D11_SUBRESOURCE_DATA> initial;
 		std::vector<std::vector<uint8_t>> scratch;
-		if (!levels.empty()) {
-			if (levels.size() != out.levels || out.layers != 1) {
+		std::shared_ptr<const std::vector<uint8_t>> zeros;
+		if (!texels.empty()) {
+			if (texels.size() != size_t{ out.levels } * out.layers) {
 				return false;
 			}
-			initial.resize(out.levels);
-			scratch.resize(out.levels);
-			for (uint32_t level = 0; level < out.levels; ++level) {
-				const uint32_t w = (std::max)(1u, width >> level);
-				const uint32_t h = (std::max)(1u, height >> level);
-				const uint32_t slices = volume ? (std::max)(1u, desc.depth) : 1u;
-				initial[level].pSysMem = converted(out, levels[level], w, h, slices, scratch[level]);
-				initial[level].SysMemPitch = static_cast<UINT>(keptRowBytes(out, w));
-				initial[level].SysMemSlicePitch = static_cast<UINT>(keptRowBytes(out, w) * rowsOf(out, h));
+			initial.resize(texels.size());
+			scratch.resize(texels.size());
+			const uint32_t slices = volume ? (std::max)(1u, desc.depth) : 1u;
+			for (uint32_t layer = 0; layer < out.layers; ++layer) {
+				for (uint32_t level = 0; level < out.levels; ++level) {
+					const size_t at = level + size_t{ layer } * out.levels;
+					const uint32_t w = (std::max)(1u, width >> level);
+					const uint32_t h = (std::max)(1u, height >> level);
+					const size_t row = keptRowBytes(out, w);
+					const size_t slice = row * rowsOf(out, h);
+					if (texels[at]) {
+						initial[at].pSysMem = converted(out, texels[at], w, h, slices, scratch[at]);
+					}
+					else {
+						if (!zeros || zeros->size() < slice * slices) {
+							zeros = zerosOf(slice * slices);
+						}
+						initial[at].pSysMem = zeros->data();
+					}
+					initial[at].SysMemPitch = static_cast<UINT>(row);
+					initial[at].SysMemSlicePitch = static_cast<UINT>(slice);
+				}
 			}
 		}
 
@@ -637,8 +692,11 @@ namespace SFE::Render {
 		return view.Get();
 	}
 
+	// Made by the device on the calling thread with its texels: what was given at the first level and zeros past it, or
+	// zeros in every level and layer of a texture only sampled. What needs the context -- the levels past the first drawn
+	// from it where the format lets the device (`mips`), a target or a storage texture zeroed (none can be made with
+	// texels) -- done by the device's thread before a list can name it.
 	TextureHandle D3D11RHI::createTexture(const TextureDesc& desc, const void* data) {
-		std::lock_guard lock(m->mutex);
 		if (!m->device) {
 			return {};
 		}
@@ -654,56 +712,41 @@ namespace SFE::Render {
 				&& (support & D3D11_FORMAT_SUPPORT_MIP_AUTOGEN) != 0;
 		}
 		const bool drawn = (desc.usage & (TextureUsage::ColorAttachment | TextureUsage::DepthStencilAttachment | TextureUsage::Storage));
+		const uint32_t layers = desc.dimension == TextureDimension::Cube ? 6u
+			: desc.dimension == TextureDimension::Array ? (std::max)(1u, desc.depth) : 1u;
 
-		d11::Texture texture;
-		if (given || drawn) {
-			if (!m->makeTexture(desc, {}, mips, texture)) {
-				return {};
-			}
+		std::vector<const void*> texels; // null: zeros
+		if (given || !drawn) {
+			texels.assign(size_t{ levels } * layers, nullptr);
 			if (given) {
-				m->uploadImage(texture, 0, 0, 0, 0, (std::max)(1u, desc.width), (std::max)(1u, desc.height), volume ? (std::max)(1u, desc.depth) : 1u, data);
-				if (mips) {
-					m->ctx->GenerateMips(texture.srv.Get());
-				}
-				else {
-					for (uint32_t level = 1; level < texture.levels; ++level) {
-						const uint32_t w = (std::max)(1u, desc.width >> level);
-						const uint32_t h = (std::max)(1u, desc.height >> level);
-						m->uploadImage(texture, level, 0, 0, 0, w, h, 1, m->zeroBlock(size_t{ 16 } * w * h));
-					}
-				}
-			}
-			else {
-				m->clearTexture(texture);
+				texels[0] = data;
 			}
 		}
-		else {
-			// Sampled alone and given nothing: zeros from the start.
-			const uint32_t layerCount = desc.dimension == TextureDimension::Cube ? 6u
-				: desc.dimension == TextureDimension::Array ? (std::max)(1u, desc.depth) : 1u;
-			if (!m->makeTexture(desc, {}, false, texture)) {
-				return {};
-			}
-			for (uint32_t layer = 0; layer < layerCount; ++layer) {
-				for (uint32_t level = 0; level < texture.levels; ++level) {
-					const uint32_t w = (std::max)(1u, desc.width >> level);
-					const uint32_t h = (std::max)(1u, desc.height >> level);
-					const uint32_t slices = volume ? (std::max)(1u, desc.depth) : 1u;
-					m->uploadImage(texture, level, layer, 0, 0, w, h, slices, m->zeroBlock(size_t{ 16 } * w * h * slices));
-				}
-			}
-		}
-		if (m->zeros.size() > (size_t{ 32 } << 20)) {
-			m->zeros = {};
+		d11::Texture texture;
+		if (!m->makeTexture(desc, texels, mips, texture)) {
+			return {};
 		}
 		trackTextureMemory(desc, true);
 		TextureHandle handle;
-		handle.id = D3DCommon::store(m->textures, m->freeTextures, std::move(texture));
+		handle.id = m->textures.store(std::move(texture));
+		if (handle && (mips || texels.empty())) {
+			m->onDevice([impl = m.get(), id = handle.id, mips] {
+				auto* made = impl->textures.get(id);
+				if (!made) {
+					return;
+				}
+				if (mips) {
+					impl->ctx->GenerateMips(made->srv.Get());
+				}
+				else {
+					impl->clearTexture(*made);
+				}
+			});
+		}
 		return handle;
 	}
 
-	// The device object with its levels made before the lock is taken (the device makes objects on any thread); only
-	// storing it holds the lock the immediate context needs.
+	// Made with its levels by the device on the calling thread, as createTexture makes any texture.
 	TextureHandle D3D11RHI::createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) {
 		const uint32_t levelCount = (std::max)(1u, desc.mipLevels);
 		d11::Texture texture;
@@ -712,39 +755,38 @@ namespace SFE::Render {
 			|| !texture.resource) {
 			return RenderHardwareInterface::createTextureLevels(desc, levels);
 		}
-		std::lock_guard lock(m->mutex);
 		trackTextureMemory(texture.desc, true);
 		TextureHandle handle;
-		handle.id = D3DCommon::store(m->textures, m->freeTextures, std::move(texture));
+		handle.id = m->textures.store(std::move(texture));
 		return handle;
 	}
 
 	void D3D11RHI::Impl::destroyTextureNow(const uint32_t id) {
 		if (auto* texture = live(textures, id)) {
 			rhi.trackTextureMemory(texture->desc, false);
-			D3DCommon::recycle(textures, freeTextures, id);
+			textures.recycle(id);
 		}
 	}
 
 	void D3D11RHI::destroyTexture(const TextureHandle texture) {
-		std::lock_guard lock(m->mutex);
-		if (!live(m->textures, texture.id)) {
-			return;
-		}
-		if (m->openLists > 0) {
-			if (std::find(m->pendingTextureDestroys.begin(), m->pendingTextureDestroys.end(), texture.id) == m->pendingTextureDestroys.end()) {
-				m->pendingTextureDestroys.push_back(texture.id);
+		m->onDevice([impl = m.get(), id = texture.id] {
+			if (!impl->textures.get(id)) {
+				return;
 			}
-			return;
-		}
-		m->destroyTextureNow(texture.id);
+			if (impl->rec.listsOpen()) {
+				if (std::find(impl->pendingTextureDestroys.begin(), impl->pendingTextureDestroys.end(), id) == impl->pendingTextureDestroys.end()) {
+					impl->pendingTextureDestroys.push_back(id);
+				}
+				return;
+			}
+			impl->destroyTextureNow(id);
+		});
 	}
 
 	void D3D11RHI::updateTexture(const TextureHandle tex, const uint32_t x, const uint32_t y, const uint32_t w, const uint32_t h, TextureFormat,
 		const void* data, const uint32_t mip, const uint32_t layer)
 	{
-		std::lock_guard lock(m->mutex);
-		auto* texture = live(m->textures, tex.id);
+		const auto* texture = live(m->textures, tex.id);
 		if (!texture || !data || w == 0 || h == 0 || mip >= texture->levels) {
 			return;
 		}
@@ -753,22 +795,44 @@ namespace SFE::Render {
 			RhiLog::error("D3D11RHI: updateTexture of layer %u, the texture has %u", layer, slices);
 			return;
 		}
-		m->uploadImage(*texture, mip, layer, x, y, w, h, 1, data);
+		if (!onDeviceThread()) {
+			const auto* bytes = static_cast<const uint8_t*>(data);
+			m->mailbox.post([=, impl = m.get(), copy = std::vector<uint8_t>(bytes, bytes + imageBytes(texture->desc.format, w, h))] {
+				if (auto* made = impl->textures.get(tex.id)) {
+					impl->uploadImage(*made, mip, layer, x, y, w, h, 1, copy.data());
+				}
+			});
+			return;
+		}
+		m->mailbox.drain();
+		if (auto* made = live(m->textures, tex.id)) {
+			m->uploadImage(*made, mip, layer, x, y, w, h, 1, data);
+		}
 	}
 
 	void D3D11RHI::updateCubeFace(const TextureHandle tex, const uint32_t face, const uint32_t mip, const void* data) {
-		std::lock_guard lock(m->mutex);
-		auto* texture = live(m->textures, tex.id);
+		const auto* texture = live(m->textures, tex.id);
 		if (!texture || !data || face >= 6 || mip >= texture->levels || texture->desc.dimension != TextureDimension::Cube) {
 			return;
 		}
 		const uint32_t w = (std::max)(1u, texture->desc.width >> mip);
 		const uint32_t h = (std::max)(1u, texture->desc.height >> mip);
-		m->uploadImage(*texture, mip, face, 0, 0, w, h, 1, data);
+		if (!onDeviceThread()) {
+			const auto* bytes = static_cast<const uint8_t*>(data);
+			m->mailbox.post([=, impl = m.get(), copy = std::vector<uint8_t>(bytes, bytes + imageBytes(texture->desc.format, w, h))] {
+				if (auto* made = impl->textures.get(tex.id)) {
+					impl->uploadImage(*made, mip, face, 0, 0, w, h, 1, copy.data());
+				}
+			});
+			return;
+		}
+		m->mailbox.drain();
+		if (auto* made = live(m->textures, tex.id)) {
+			m->uploadImage(*made, mip, face, 0, 0, w, h, 1, data);
+		}
 	}
 
 	uint64_t D3D11RHI::getNativeTextureId(const TextureHandle tex) const {
-		std::lock_guard lock(m->mutex);
 		const auto* texture = live(m->textures, tex.id);
 		return texture ? reinterpret_cast<uint64_t>(texture->srv.Get()) : 0;
 	}
@@ -776,7 +840,6 @@ namespace SFE::Render {
 	// ---- Samplers ----
 
 	SamplerHandle D3D11RHI::createSampler(const SamplerDesc& desc) {
-		std::lock_guard lock(m->mutex);
 		if (!m->device) {
 			return {};
 		}
@@ -800,19 +863,17 @@ namespace SFE::Render {
 			return {};
 		}
 		SamplerHandle handle;
-		handle.id = D3DCommon::store(m->samplers, m->freeSamplers, std::move(sampler));
+		handle.id = m->samplers.store(std::move(sampler));
 		return handle;
 	}
 
 	void D3D11RHI::destroySampler(const SamplerHandle sampler) {
-		std::lock_guard lock(m->mutex);
-		D3DCommon::recycle(m->samplers, m->freeSamplers, sampler.id);
+		m->onDevice([impl = m.get(), id = sampler.id] { impl->samplers.recycle(id); });
 	}
 
-	// ---- Framebuffers and passes ----
+	// ---- Framebuffers ----
 
 	FramebufferHandle D3D11RHI::createFramebuffer(const FramebufferDesc& desc) {
-		std::lock_guard lock(m->mutex);
 		if (!m->device) {
 			return {};
 		}
@@ -890,133 +951,54 @@ namespace SFE::Render {
 			}
 		}
 		FramebufferHandle handle;
-		handle.id = D3DCommon::store(m->framebuffers, m->freeFramebuffers, std::move(fb));
+		handle.id = m->framebuffers.store(std::move(fb));
 		return handle;
 	}
 
 	void D3D11RHI::destroyFramebuffer(const FramebufferHandle framebuffer) {
-		std::lock_guard lock(m->mutex);
 		if (framebuffer.id == m->backbuffer.id) {
 			return;
 		}
-		D3DCommon::recycle(m->framebuffers, m->freeFramebuffers, framebuffer.id);
+		m->onDevice([impl = m.get(), id = framebuffer.id] { impl->framebuffers.recycle(id); });
 	}
 
 	FramebufferHandle D3D11RHI::getBackbufferFramebuffer() {
 		return m->backbuffer;
 	}
 
+	// ---- Passes and descriptor sets: as recorded ----
+
 	RenderPassHandle D3D11RHI::createRenderPass(const RenderPassDesc& desc) {
-		std::lock_guard lock(m->mutex);
-		d11::RenderPass pass;
-		pass.desc = desc;
-		RenderPassHandle handle;
-		handle.id = D3DCommon::store(m->passes, m->freePasses, std::move(pass));
-		return handle;
+		return m->rec.createRenderPass(desc);
 	}
 
 	void D3D11RHI::destroyRenderPass(const RenderPassHandle renderPass) {
-		std::lock_guard lock(m->mutex);
-		D3DCommon::recycle(m->passes, m->freePasses, renderPass.id);
+		m->onDevice([impl = m.get(), renderPass] { impl->rec.destroyRenderPass(renderPass); });
 	}
 
-	// ---- Descriptor sets ----
-
 	DescriptorSetLayoutHandle D3D11RHI::createDescriptorSetLayout(const DescriptorSetLayoutDesc& desc) {
-		std::lock_guard lock(m->mutex);
-		if (descriptorLayoutHasDuplicateBinding(desc)) {
-			RhiLog::error("createDescriptorSetLayout: a binding number is declared twice; one binding, one descriptor");
-			return {};
-		}
-		d11::SetLayout layout;
-		layout.desc = desc;
-		DescriptorSetLayoutHandle handle;
-		handle.id = D3DCommon::store(m->layouts, m->freeLayouts, std::move(layout));
-		return handle;
+		return m->rec.createLayout(desc);
 	}
 
 	void D3D11RHI::destroyDescriptorSetLayout(const DescriptorSetLayoutHandle layout) {
-		std::lock_guard lock(m->mutex);
-		D3DCommon::recycle(m->layouts, m->freeLayouts, layout.id);
+		m->onDevice([impl = m.get(), layout] { impl->rec.destroyLayout(layout); });
 	}
 
 	DescriptorSetHandle D3D11RHI::allocateDescriptorSet(const DescriptorSetLayoutHandle layout) {
-		std::lock_guard lock(m->mutex);
-		const auto* layoutObj = live(m->layouts, layout.id);
-		if (!layoutObj) {
-			return {};
-		}
-		d11::DescriptorSet set;
-		set.layout = layoutObj->desc;
-		set.bindings->reserve(set.layout.bindings.size());
-		for (const auto& binding : set.layout.bindings) {
-			d11::BindingData data;
-			data.binding = binding.binding;
-			data.type = binding.type;
-			set.bindings->push_back(std::move(data));
-		}
-		DescriptorSetHandle handle;
-		handle.id = D3DCommon::store(m->sets, m->freeSets, std::move(set));
-		return handle;
+		return m->rec.allocateSet(layout);
 	}
 
 	void D3D11RHI::freeDescriptorSet(const DescriptorSetHandle set) {
-		std::lock_guard lock(m->mutex);
-		D3DCommon::recycle(m->sets, m->freeSets, set.id);
+		m->onDevice([impl = m.get(), set] { impl->rec.freeSet(set); });
 	}
 
 	void D3D11RHI::updateDescriptorSets(const std::vector<WriteDescriptor>& writes) {
-		std::lock_guard lock(m->mutex);
-		for (const auto& write : writes) {
-			auto* set = live(m->sets, write.set.id);
-			if (!set) {
-				continue;
-			}
-			// The layout fixes the descriptor's type at every binding, and its number alone names it.
-			const DescriptorSetLayoutBinding* declared = nullptr;
-			for (const auto& binding : set->layout.bindings) {
-				if (binding.binding == write.binding) {
-					declared = &binding;
-					break;
-				}
-			}
-			if (!declared) {
-				RhiLog::error("updateDescriptorSets: set has no binding %u", write.binding);
-				continue;
-			}
-			if (set->bindings.use_count() > 1) {
-				set->bindings = std::make_shared<d11::Bindings>(*set->bindings);
-			}
-			d11::BindingData* slot = nullptr;
-			for (auto& binding : *set->bindings) {
-				if (binding.binding == write.binding) {
-					slot = &binding;
-					break;
-				}
-			}
-			if (!slot) {
-				set->bindings->push_back({ write.binding, declared->type, {}, {} });
-				slot = &set->bindings->back();
-			}
-			switch (declared->type) {
-			case DescriptorType::UniformBufferDynamic:
-			case DescriptorType::StorageBufferDynamic:
-				if (std::any_of(write.buffers.begin(), write.buffers.end(), [](const DescriptorBufferInfo& b) { return b.range == 0; })) {
-					RhiLog::error("updateDescriptorSets: dynamic binding %u needs a range", write.binding);
-					break;
-				}
-				slot->buffers = write.buffers;
-				break;
-			case DescriptorType::UniformBuffer:
-			case DescriptorType::StorageBuffer:
-				slot->buffers = write.buffers;
-				break;
-			case DescriptorType::CombinedImageSampler:
-			case DescriptorType::StorageImage:
-				slot->images = write.images;
-				break;
-			}
+		if (!onDeviceThread()) {
+			m->mailbox.post([impl = m.get(), writes] { impl->rec.updateSets(writes); });
+			return;
 		}
+		m->mailbox.drain();
+		m->rec.updateSets(writes);
 	}
 }
 #endif

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <rhi/RenderHardwareInterface.h>
+#include <rhi/HandlePool.h>
 
 namespace SFE::Render
 {
@@ -24,7 +25,6 @@ namespace SFE::Render
 	struct GLSampler { unsigned id = 0; SamplerDesc desc{}; uint32_t generation = 0; bool live = false; };
 	struct GLFramebuffer { unsigned id = 0; FramebufferDesc desc{}; uint32_t generation = 0; bool live = false; };
 	struct GLBuffer { unsigned id = 0; GLenum target = 0; BufferDesc desc{}; uint32_t generation = 0; bool live = false; };
-	struct GLVertexArray { GLuint id = 0; VertexLayoutDesc desc; };
 	struct GLShaderModule { GLuint id = 0; ShaderModuleDesc desc{}; uint32_t generation = 0; bool live = false; };
 	struct GLRenderPass
 	{
@@ -195,88 +195,31 @@ namespace SFE::Render
 		GLuint linkProgram(const std::vector<ShaderModuleHandle>& modules, bool compute);
 		void destroyGraphicsPipeline(PipelineHandle pipeline) override;
 	private:
-		// Ids carry the slot's generation, as Vulkan's do (see handleSlot): a cache keyed by id -- a framebuffer over a
+		// Ids carry the slot's generation, as every backend's do (HandlePool): a cache keyed by id -- a framebuffer over a
 		// texture, a descriptor written with it -- must not take the object that reuses a destroyed one's slot for it.
 		template<typename T>
-		static uint32_t storeResource(std::vector<T>& pool, std::vector<uint32_t>& freeList, T value) {
-			if (!freeList.empty()) {
-				const uint32_t slot = freeList.back();
-				freeList.pop_back();
-				value.generation = pool[slot].generation;
-				pool[slot] = std::move(value);
-				return slot | (pool[slot].generation << kHandleSlotBits);
-			}
-			if (pool.size() >= kHandleSlotMask) {
-				return UINT32_MAX;
-			}
-			pool.push_back(std::move(value));
-			return static_cast<uint32_t>(pool.size() - 1);
+		static T* getLive(const HandlePool<T>& pool, uint32_t id) {
+			return pool.get(id);
 		}
 
-		template<typename T>
-		static T* getLive(std::vector<T>& pool, uint32_t id) {
-			const uint32_t slot = handleSlot(id);
-			if (slot >= pool.size() || !pool[slot].live || pool[slot].generation != handleGeneration(id)) {
-				return nullptr;
-			}
-			return &pool[slot];
-		}
+		HandlePool<GLTexture> textures;
+		HandlePool<GLSampler> samplers;
+		HandlePool<GLFramebuffer> framebuffers;
 
-		template<typename T>
-		static const T* getLive(const std::vector<T>& pool, uint32_t id) {
-			const uint32_t slot = handleSlot(id);
-			if (slot >= pool.size() || !pool[slot].live || pool[slot].generation != handleGeneration(id)) {
-				return nullptr;
-			}
-			return &pool[slot];
-		}
-
-		template<typename T>
-		static bool recycleResource(std::vector<T>& pool, std::vector<uint32_t>& freeList, uint32_t id) {
-			if (!getLive(pool, id)) {
-				return false;
-			}
-			const uint32_t slot = handleSlot(id);
-			const uint32_t generation = pool[slot].generation;
-			pool[slot] = T{};
-			pool[slot].generation = generation + 1;
-			// A slot whose generation has run out is never handed out again, so no id ever repeats.
-			if (generation + 1 < kHandleGenerationMask) {
-				freeList.push_back(slot);
-			}
-			return true;
-		}
-
-		std::vector<GLTexture> textures;
-		std::vector<GLSampler> samplers;
-		std::vector<GLFramebuffer> framebuffers;
-
-		std::vector<GLBuffer> m_buffers;
-		std::vector<GLVertexArray> m_vertexArrays;
-		std::vector<GLShaderModule> m_shaders;
-		std::vector<GLGraphicsPipeline> m_pipelines;
-
-		std::vector<uint32_t> m_freeTextures;
-		std::vector<uint32_t> m_freeSamplers;
-		std::vector<uint32_t> m_freeFramebuffers;
-		std::vector<uint32_t> m_freeBuffers;
-		std::vector<uint32_t> m_freeShaders;
-		std::vector<uint32_t> m_freePipelines;
-		std::vector<uint32_t> m_freeRenderPasses;
-		std::vector<uint32_t> m_freeDescriptorSets;
-		std::vector<uint32_t> m_freeDescriptorSetLayouts;
+		HandlePool<GLBuffer> m_buffers;
+		HandlePool<GLShaderModule> m_shaders;
+		HandlePool<GLGraphicsPipeline> m_pipelines;
 
 		IndexType m_currentIndexType = IndexType::Uint16;
 		uint32_t m_currentIndexOffset = 0;
 		GLenum m_currentPrimitive;
 		PipelineHandle m_currentPipeline;
-		std::vector<GLRenderPass> m_renderPasses;
+		HandlePool<GLRenderPass> m_renderPasses;
 
-		std::vector<GLDescriptorSet> m_descriptorSets;
-		std::vector<GLDescriptorSetLayout> m_descriptorSetLayouts;
-		std::vector<GLCommandList> m_commandLists;
+		HandlePool<GLDescriptorSet> m_descriptorSets;
+		HandlePool<GLDescriptorSetLayout> m_descriptorSetLayouts;
+		HandlePool<GLCommandList> m_commandLists;
 		CommandListHandle m_openCommandList{};
-		std::vector<uint32_t> m_freeCommandLists;
 
 		// allocTransient: the data is kept on the CPU and uploaded before the list that reads it is replayed.
 		// A replayed list has issued its commands, and GL commands see a buffer as it was when issued, so the

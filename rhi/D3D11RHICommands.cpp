@@ -135,34 +135,16 @@ namespace SFE::Render {
 			default: return "this";
 			}
 		}
-
-		d11::CommandList* recordingList(std::vector<d11::CommandList>& lists, const CommandListHandle cmd) {
-			auto* list = live(lists, cmd.id);
-			return list && list->recording ? list : nullptr;
-		}
-
-		std::wstring widen(const char* text) {
-			if (!text) {
-				return {};
-			}
-			const int chars = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
-			if (chars <= 1) {
-				return {};
-			}
-			std::wstring out(static_cast<size_t>(chars - 1), L'\0');
-			MultiByteToWideChar(CP_UTF8, 0, text, -1, out.data(), chars);
-			return out;
-		}
 	}
 
 	// ---- Shader modules ----
 
 	ShaderModuleHandle D3D11RHI::createShaderModule(const ShaderModuleDesc& desc) {
-		std::lock_guard lock(m->mutex);
 		if (desc.stage == ShaderStage::Geometry || desc.stage == ShaderStage::TessControl || desc.stage == ShaderStage::TessEval) {
 			RhiLog::warning("D3D11RHI: %s: no %s shaders on Direct3D here; the engine draws without", desc.name.c_str(), stageName(desc.stage));
 			return {};
 		}
+		std::shared_lock shaders(m->shaders);
 		const RhiHost* h = host();
 		auto code = compileSpirv(desc.stage, desc.name, desc.source, m->cacheDir, [&] {
 			if (h) {
@@ -185,13 +167,12 @@ namespace SFE::Render {
 		}
 		module.spirv = std::move(code);
 		ShaderModuleHandle handle;
-		handle.id = D3DCommon::store(m->modules, m->freeModules, std::move(module));
+		handle.id = m->modules.store(std::move(module));
 		return handle;
 	}
 
 	void D3D11RHI::destroyShaderModule(const ShaderModuleHandle handle) {
-		std::lock_guard lock(m->mutex);
-		D3DCommon::recycle(m->modules, m->freeModules, handle.id);
+		m->onDevice([impl = m.get(), id = handle.id] { impl->modules.recycle(id); });
 	}
 
 	// ---- Pipelines ----
@@ -317,7 +298,7 @@ namespace SFE::Render {
 		}
 
 		// The pass's clip range for depth, as the other backends take it.
-		const auto* pass = p.compute ? nullptr : live(passes, p.desc.renderPass.id);
+		const auto* pass = p.compute ? nullptr : rec.pass(p.desc.renderPass);
 		const bool clipZeroToOne = pass && pass->desc.hasDepthStencil && pass->desc.depthAttachment.clipZeroToOne;
 
 		std::vector<uint8_t> vertexCode;
@@ -497,92 +478,88 @@ namespace SFE::Render {
 	}
 
 	PipelineHandle D3D11RHI::createGraphicsPipeline(const GraphicsPipelineDesc& desc) {
-		std::lock_guard lock(m->mutex);
 		if (!m->device) {
 			return {};
 		}
 		d11::Pipeline pipeline;
 		pipeline.desc = desc;
+		std::shared_lock shaders(m->shaders);
 		if (!m->buildPipeline(pipeline)) {
 			return {};
 		}
 		PipelineHandle handle;
-		handle.id = D3DCommon::store(m->pipelines, m->freePipelines, std::move(pipeline));
+		handle.id = m->pipelines.store(std::move(pipeline));
 		return handle;
 	}
 
 	PipelineHandle D3D11RHI::createComputePipeline(const ComputePipelineDesc& desc) {
-		std::lock_guard lock(m->mutex);
 		if (!m->device) {
 			return {};
 		}
 		d11::Pipeline pipeline;
 		pipeline.compute = true;
 		pipeline.computeDesc = desc;
+		std::shared_lock shaders(m->shaders);
 		if (!m->buildPipeline(pipeline)) {
 			return {};
 		}
 		PipelineHandle handle;
-		handle.id = D3DCommon::store(m->pipelines, m->freePipelines, std::move(pipeline));
+		handle.id = m->pipelines.store(std::move(pipeline));
 		return handle;
 	}
 
 	void D3D11RHI::destroyGraphicsPipeline(const PipelineHandle pipeline) {
-		std::lock_guard lock(m->mutex);
-		D3DCommon::recycle(m->pipelines, m->freePipelines, pipeline.id);
+		m->onDevice([impl = m.get(), id = pipeline.id] { impl->pipelines.recycle(id); });
 	}
 
 	size_t D3D11RHI::reloadShaders() {
-		std::lock_guard lock(m->mutex);
 		const RhiHost* h = host();
 		if (!h || !m->device) {
 			return 0;
 		}
+		m->mailbox.drain();
+		std::unique_lock shaders(m->shaders);
 		std::vector<uint32_t> remade;
-		for (uint32_t slot = 0; slot < m->modules.size(); ++slot) {
-			auto& module = m->modules[slot];
-			if (!module.live || module.desc.name.empty()) {
-				continue;
+		m->modules.forEachLive([&](const uint32_t id, d11::ShaderModule& module) {
+			if (module.desc.name.empty()) {
+				return;
 			}
 			auto source = h->loadShaderSource(module.desc.name);
 			if (source.empty() || source == module.desc.source) {
-				continue;
+				return;
 			}
 			auto code = compileSpirv(module.desc.stage, module.desc.name, source, m->cacheDir);
 			if (code.empty()) {
 				RhiLog::error("D3D11RHI: %s does not compile; the old one stays", module.desc.name.c_str());
-				continue;
+				return;
 			}
 			auto reflection = D3DShader::reflect(code);
 			if (!reflection.ok) {
 				RhiLog::error("D3D11RHI: cannot read the bindings of %s; the old one stays", module.desc.name.c_str());
-				continue;
+				return;
 			}
 			module.desc.source = std::move(source);
 			module.spirv = std::move(code);
 			module.reflection = std::move(reflection);
-			remade.push_back(slot | (module.generation << kHandleSlotBits));
-		}
+			remade.push_back(id);
+		});
 		if (remade.empty()) {
 			return 0;
 		}
 		const auto uses = [&](const ShaderModuleHandle handle) {
 			return handle.id != UINT32_MAX && std::find(remade.begin(), remade.end(), handle.id) != remade.end();
 		};
-		for (auto& pipeline : m->pipelines) {
-			if (!pipeline.live) {
-				continue;
-			}
+		m->pipelines.forEachLive([&](uint32_t, d11::Pipeline& pipeline) {
 			const bool affected = pipeline.compute ? uses(pipeline.computeDesc.compute)
 				: uses(pipeline.desc.shaders.vertex) || uses(pipeline.desc.shaders.fragment);
 			if (!affected) {
-				continue;
+				return;
 			}
 			d11::Pipeline rebuilt = pipeline;
 			if (m->buildPipeline(rebuilt)) {
 				pipeline = std::move(rebuilt);
 			}
-		}
+		});
 		m->r.point[0].pipeline = UINT32_MAX;
 		m->r.point[1].pipeline = UINT32_MAX;
 		return remade.size();
@@ -591,246 +568,116 @@ namespace SFE::Render {
 	// ---- Recording ----
 
 	CommandListHandle D3D11RHI::beginCommandList(const CommandListType type) {
-		std::lock_guard lock(m->mutex);
-		d11::CommandList list;
-		list.type = type;
-		list.recording = true;
-		list.commands.swap(m->spareCommands);
-		list.commands.clear();
-		CommandListHandle handle;
-		handle.id = D3DCommon::store(m->lists, m->freeLists, std::move(list));
-		if (handle) {
-			++m->openLists;
-		}
-		return handle;
+		m->mailbox.drain();
+		return m->rec.begin(type);
 	}
 
 	void D3D11RHI::endCommandList(const CommandListHandle cmd) {
-		std::lock_guard lock(m->mutex);
-		if (auto* list = live(m->lists, cmd.id)) {
-			list->recording = false;
-		}
+		m->rec.end(cmd);
 	}
 
 	void D3D11RHI::cmdBeginRenderPass(const CommandListHandle cmd, const RenderPassBeginInfo& beginInfo) {
-		std::lock_guard lock(m->mutex);
-		auto* list = recordingList(m->lists, cmd);
-		if (!list) {
-			return;
-		}
-		d11::CmdBeginPass rec;
-		rec.info = beginInfo;
-		rec.info.overrideClearColors = nullptr;
-		rec.info.overrideClearDepth = nullptr;
-		rec.info.overrideClearStencil = nullptr;
-		if (beginInfo.overrideClearColors) {
-			const auto* pass = live(m->passes, beginInfo.renderPass.id);
-			const uint32_t count = pass ? (std::min)(pass->desc.colorAttachmentCount, 8u) : 0u;
-			for (uint32_t i = 0; i < count; ++i) {
-				rec.clearColors[i] = beginInfo.overrideClearColors[i];
-			}
-			rec.overrideColors = true;
-		}
-		if (beginInfo.overrideClearDepth) {
-			rec.clearDepth = *beginInfo.overrideClearDepth;
-			rec.overrideDepth = true;
-		}
-		if (beginInfo.overrideClearStencil) {
-			rec.clearStencil = *beginInfo.overrideClearStencil;
-			rec.overrideStencil = true;
-		}
-		list->commands.emplace_back(rec);
+		m->rec.beginPass(cmd, beginInfo);
 	}
 
 	void D3D11RHI::cmdEndRenderPass(const CommandListHandle cmd) {
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd)) {
-			list->commands.emplace_back(d11::CmdEndPass{});
-		}
+		m->rec.endPass(cmd);
 	}
 
 	void D3D11RHI::cmdBindPipeline(const CommandListHandle cmd, const PipelineHandle pipeline) {
-		std::lock_guard lock(m->mutex);
-		auto* list = recordingList(m->lists, cmd);
-		if (!list) {
+		if (!m->rec.recording(cmd)) {
 			return;
 		}
-		list->commands.emplace_back(d11::CmdBindPipeline{ pipeline });
+		m->rec.bindPipeline(cmd, pipeline);
 		if (const auto* bound = live(m->pipelines, pipeline.id)) {
 			pipelineBound(cmd, bound->label);
 		}
 	}
 
 	void D3D11RHI::cmdBindVertexBuffer(const CommandListHandle cmd, const uint32_t slot, const BufferHandle handle, const uint32_t offset) {
-		std::lock_guard lock(m->mutex);
-		auto* list = recordingList(m->lists, cmd);
-		if (!list || slot >= d11::kMaxVertexBuffers) {
-			return;
-		}
-		list->commands.emplace_back(d11::CmdBindVertex{ slot, handle, offset });
+		m->rec.bindVertexBuffer(cmd, slot, handle, offset);
 	}
 
 	void D3D11RHI::cmdBindIndexBuffer(const CommandListHandle cmd, const BufferHandle handle, const IndexType type, const uint32_t offset) {
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd)) {
-			list->commands.emplace_back(d11::CmdBindIndex{ handle, type, offset });
-		}
+		m->rec.bindIndexBuffer(cmd, handle, type, offset);
 	}
 
 	void D3D11RHI::cmdBindDescriptorSets(const CommandListHandle cmd, const PipelineHandle layout, const uint32_t firstSet,
 		const DescriptorSetHandle* sets, const uint32_t setCount, const uint32_t* dynamicOffsets, const uint32_t dynamicOffsetCount)
 	{
-		std::lock_guard lock(m->mutex);
-		auto* list = recordingList(m->lists, cmd);
-		if (!list || !sets || setCount == 0) {
-			return;
-		}
-		if (firstSet + setCount > d11::kMaxSets) {
-			RhiLog::error("cmdBindDescriptorSets: sets %u..%u, at most %u", firstSet, firstSet + setCount - 1, d11::kMaxSets);
-			return;
-		}
-		d11::CmdBindSets rec;
 		const auto* pipeline = live(m->pipelines, layout.id);
-		rec.compute = pipeline && pipeline->compute;
-		rec.firstSet = firstSet;
-		rec.count = setCount;
-		uint32_t nextOffset = 0;
-		for (uint32_t i = 0; i < setCount; ++i) {
-			const auto* set = live(m->sets, sets[i].id);
-			if (!set) {
-				continue;
-			}
-			rec.sets[i] = set->bindings;
-			// As Vulkan takes them: the set's dynamic descriptors in ascending binding number, one offset an element.
-			std::vector<const d11::BindingData*> dynamic;
-			for (const auto& binding : *set->bindings) {
-				if (isDynamicDescriptor(binding.type)) {
-					dynamic.push_back(&binding);
-				}
-			}
-			std::sort(dynamic.begin(), dynamic.end(), [](const auto* a, const auto* b) { return a->binding < b->binding; });
-			for (const auto* binding : dynamic) {
-				for (uint32_t element = 0; element < binding->buffers.size(); ++element) {
-					if (dynamicOffsets && nextOffset < dynamicOffsetCount) {
-						rec.dynamic[i].push_back({ binding->binding, element, dynamicOffsets[nextOffset] });
-					}
-					++nextOffset;
-				}
-			}
-		}
-		if (nextOffset != (dynamicOffsets ? dynamicOffsetCount : 0)) {
-			RhiLog::error("cmdBindDescriptorSets: %u dynamic offsets for %u dynamic descriptors", dynamicOffsets ? dynamicOffsetCount : 0, nextOffset);
-		}
-		list->commands.emplace_back(std::move(rec));
+		m->rec.bindSets(cmd, pipeline && pipeline->compute, firstSet, sets, setCount, dynamicOffsets, dynamicOffsetCount);
 	}
 
 	void D3D11RHI::cmdPushConstants(const CommandListHandle cmd, PipelineHandle, ShaderStage, const void* data, const uint32_t size) {
-		std::lock_guard lock(m->mutex);
-		auto* list = recordingList(m->lists, cmd);
-		if (!list || !data || size == 0) {
-			return;
-		}
-		if (size > d11::kPushBytes) {
-			RhiLog::error("D3D11RHI: %u bytes of push constants; at most %u", size, d11::kPushBytes);
-			return;
-		}
-		const auto offset = static_cast<uint32_t>(list->pushData.size());
-		list->pushData.insert(list->pushData.end(), static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
-		list->commands.emplace_back(d11::CmdPush{ offset, size });
+		m->rec.push(cmd, data, size);
 	}
 
 	void D3D11RHI::cmdDraw(const CommandListHandle cmd, const uint32_t vertexCount, const uint32_t instanceCount, const uint32_t firstVertex,
 		const uint32_t firstInstance)
 	{
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd); list && vertexCount > 0 && instanceCount > 0) {
-			list->commands.emplace_back(d11::CmdDraw{ vertexCount, instanceCount, firstVertex, firstInstance });
-		}
+		m->rec.draw(cmd, vertexCount, instanceCount, firstVertex, firstInstance);
 	}
 
 	void D3D11RHI::cmdDrawIndexed(const CommandListHandle cmd, const uint32_t indexCount, const uint32_t instanceCount, const uint32_t firstIndex,
 		const int32_t vertexOffset, const uint32_t firstInstance)
 	{
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd); list && indexCount > 0 && instanceCount > 0) {
-			list->commands.emplace_back(d11::CmdDrawIndexed{ indexCount, instanceCount, firstIndex, vertexOffset, firstInstance });
-		}
+		m->rec.drawIndexed(cmd, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
 	}
 
 	void D3D11RHI::cmdDrawIndirect(const CommandListHandle cmd, const BufferHandle buffer, const size_t offset, const uint32_t drawCount,
 		const uint32_t stride)
 	{
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd); list && drawCount > 0) {
-			d11::CmdDrawIndirect rec;
-			rec.buffer = buffer;
-			rec.offset = offset;
-			rec.drawCount = drawCount;
-			rec.stride = stride ? stride : 16u;
-			list->commands.emplace_back(rec);
-		}
+		d11::CmdDrawIndirect draw;
+		draw.buffer = buffer;
+		draw.offset = offset;
+		draw.drawCount = drawCount;
+		draw.stride = stride ? stride : 16u;
+		m->rec.drawIndirect(cmd, draw);
 	}
 
 	void D3D11RHI::cmdDrawIndexedIndirect(const CommandListHandle cmd, const BufferHandle buffer, const size_t offset, const uint32_t drawCount,
 		const uint32_t stride)
 	{
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd); list && drawCount > 0) {
-			d11::CmdDrawIndirect rec;
-			rec.buffer = buffer;
-			rec.offset = offset;
-			rec.drawCount = drawCount;
-			rec.stride = stride ? stride : 20u;
-			rec.indexed = true;
-			list->commands.emplace_back(rec);
-		}
+		d11::CmdDrawIndirect draw;
+		draw.buffer = buffer;
+		draw.offset = offset;
+		draw.drawCount = drawCount;
+		draw.stride = stride ? stride : 20u;
+		draw.indexed = true;
+		m->rec.drawIndirect(cmd, draw);
 	}
 
 	void D3D11RHI::cmdDrawIndexedIndirectCount(const CommandListHandle cmd, const BufferHandle buffer, const size_t offset,
 		const BufferHandle countBuffer, const size_t countOffset, const uint32_t maxDrawCount, const uint32_t stride)
 	{
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd); list && maxDrawCount > 0) {
-			d11::CmdDrawIndirect rec;
-			rec.buffer = buffer;
-			rec.offset = offset;
-			rec.drawCount = maxDrawCount;
-			rec.stride = stride ? stride : 20u;
-			rec.indexed = true;
-			rec.countBuffer = countBuffer;
-			rec.countOffset = countOffset;
-			list->commands.emplace_back(rec);
-		}
+		d11::CmdDrawIndirect draw;
+		draw.buffer = buffer;
+		draw.offset = offset;
+		draw.drawCount = maxDrawCount;
+		draw.stride = stride ? stride : 20u;
+		draw.indexed = true;
+		draw.countBuffer = countBuffer;
+		draw.countOffset = countOffset;
+		m->rec.drawIndirect(cmd, draw);
 	}
 
 	void D3D11RHI::cmdDispatch(const CommandListHandle cmd, const uint32_t groupCountX, const uint32_t groupCountY, const uint32_t groupCountZ) {
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd); list && groupCountX > 0 && groupCountY > 0 && groupCountZ > 0) {
-			list->commands.emplace_back(d11::CmdDispatch{ groupCountX, groupCountY, groupCountZ });
-		}
+		m->rec.dispatch(cmd, groupCountX, groupCountY, groupCountZ);
 	}
 
 	void D3D11RHI::cmdBlit(const CommandListHandle cmd, const FramebufferHandle src, const FramebufferHandle dst, const BlitMask mask,
 		const BlitFilter filter)
 	{
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd)) {
-			list->commands.emplace_back(d11::CmdBlit{ src, dst, mask, filter });
-		}
+		m->rec.blit(cmd, src, dst, mask, filter);
 	}
 
 	void D3D11RHI::cmdSetScissor(const CommandListHandle cmd, const int32_t x, const int32_t y, const uint32_t width, const uint32_t height) {
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd)) {
-			list->commands.emplace_back(d11::CmdScissor{ x, y, width, height });
-		}
+		m->rec.scissor(cmd, x, y, width, height);
 	}
 
 	void D3D11RHI::cmdSetDepthBias(const CommandListHandle cmd, const float constant, const float slope, const float clamp) {
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd)) {
-			list->commands.emplace_back(d11::CmdDepthBias{ constant, slope, clamp });
-		}
+		m->rec.depthBias(cmd, constant, slope, clamp);
 	}
 
 	void D3D11RHI::cmdPipelineBarrier(CommandListHandle, const PipelineBarrier&) {
@@ -838,11 +685,11 @@ namespace SFE::Render {
 	}
 
 	void D3D11RHI::cmdUpdateBuffer(const CommandListHandle cmd, const BufferHandle handle, const size_t offset, const size_t size, const void* data) {
-		std::lock_guard lock(m->mutex);
-		if (!recordingList(m->lists, cmd)) {
+		if (!m->rec.recording(cmd)) {
 			return;
 		}
 		// At the call, ahead of every command of the list, which runs at its submit.
+		m->mailbox.drain();
 		if (auto* buffer = live(m->buffers, handle.id)) {
 			m->writeBuffer(*buffer, offset, size, data);
 		}
@@ -851,9 +698,7 @@ namespace SFE::Render {
 	void D3D11RHI::cmdCopyBuffer(const CommandListHandle cmd, const BufferHandle src, const BufferHandle dst, const size_t srcOffset,
 		const size_t dstOffset, const size_t size)
 	{
-		std::lock_guard lock(m->mutex);
-		auto* list = recordingList(m->lists, cmd);
-		if (!list || size == 0) {
+		if (!m->rec.recording(cmd) || size == 0) {
 			return;
 		}
 		const auto* source = live(m->buffers, src.id);
@@ -862,21 +707,15 @@ namespace SFE::Render {
 			RhiLog::error("D3D11RHI: cmdCopyBuffer out of range src=%zu dst=%zu size=%zu", srcOffset, dstOffset, size);
 			return;
 		}
-		list->commands.emplace_back(d11::CmdCopyBuffer{ src, dst, srcOffset, dstOffset, size });
+		m->rec.copyBuffer(cmd, { src, dst, srcOffset, dstOffset, size });
 	}
 
 	void D3D11RHI::cmdBeginRegion(const CommandListHandle cmd, const char* name) {
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd)) {
-			list->commands.emplace_back(d11::CmdRegion{ widen(name), true });
-		}
+		m->rec.region(cmd, name);
 	}
 
 	void D3D11RHI::cmdEndRegion(const CommandListHandle cmd) {
-		std::lock_guard lock(m->mutex);
-		if (auto* list = recordingList(m->lists, cmd)) {
-			list->commands.emplace_back(d11::CmdRegion{ {}, false });
-		}
+		m->rec.endRegion(cmd);
 	}
 
 	// ---- Replay ----
@@ -1366,7 +1205,7 @@ namespace SFE::Render {
 
 	void D3D11RHI::Impl::execBeginPass(const d11::CmdBeginPass& cmd) {
 		endPass();
-		const auto* pass = live(passes, cmd.info.renderPass.id);
+		const auto* pass = rec.pass(cmd.info.renderPass);
 		auto* fb = live(framebuffers, cmd.info.framebuffer.id);
 		if (!pass || !fb || fb->backbuffer) {
 			RhiLog::error("D3D11RHI: cmdBeginRenderPass rejected: %s",
@@ -1803,8 +1642,8 @@ namespace SFE::Render {
 	}
 
 	void D3D11RHI::submit(const CommandListHandle handle) {
-		std::lock_guard lock(m->mutex);
-		auto* list = live(m->lists, handle.id);
+		m->mailbox.drain();
+		auto* list = m->rec.list(handle);
 		if (!list || !m->device) {
 			return;
 		}
@@ -1831,14 +1670,7 @@ namespace SFE::Render {
 			m->ctx->CopyResource(buffer->staging.Get(), buffer->buffer.Get());
 			buffer->stagingStale = false;
 		}
-		list->commands.clear();
-		list->pushData.clear();
-		m->spareCommands.swap(list->commands);
-		D3DCommon::recycle(m->lists, m->freeLists, handle.id);
-		if (m->openLists > 0) {
-			--m->openLists;
-		}
-		if (m->openLists == 0) {
+		if (m->rec.finish(handle)) {
 			for (const auto id : std::exchange(m->pendingBufferDestroys, {})) {
 				m->destroyBufferNow(id);
 			}

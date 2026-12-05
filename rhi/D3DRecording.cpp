@@ -34,12 +34,12 @@ namespace SFE::Render::D3DCommon {
 		RenderPass pass;
 		pass.desc = desc;
 		RenderPassHandle handle;
-		handle.id = store(m_passes, m_freePasses, std::move(pass));
+		handle.id = m_passes.store(std::move(pass));
 		return handle;
 	}
 
 	void Recorder::destroyRenderPass(const RenderPassHandle pass) {
-		recycle(m_passes, m_freePasses, pass.id);
+		m_passes.recycle(pass.id);
 	}
 
 	const RenderPass* Recorder::pass(const RenderPassHandle pass) const {
@@ -54,12 +54,12 @@ namespace SFE::Render::D3DCommon {
 		SetLayout layout;
 		layout.desc = desc;
 		DescriptorSetLayoutHandle handle;
-		handle.id = store(m_layouts, m_freeLayouts, std::move(layout));
+		handle.id = m_layouts.store(std::move(layout));
 		return handle;
 	}
 
 	void Recorder::destroyLayout(const DescriptorSetLayoutHandle layout) {
-		recycle(m_layouts, m_freeLayouts, layout.id);
+		m_layouts.recycle(layout.id);
 	}
 
 	DescriptorSetHandle Recorder::allocateSet(const DescriptorSetLayoutHandle layout) {
@@ -77,12 +77,12 @@ namespace SFE::Render::D3DCommon {
 			set.bindings->push_back(std::move(data));
 		}
 		DescriptorSetHandle handle;
-		handle.id = store(m_sets, m_freeSets, std::move(set));
+		handle.id = m_sets.store(std::move(set));
 		return handle;
 	}
 
 	void Recorder::freeSet(const DescriptorSetHandle set) {
-		recycle(m_sets, m_freeSets, set.id);
+		m_sets.recycle(set.id);
 	}
 
 	void Recorder::updateSets(const std::vector<WriteDescriptor>& writes) {
@@ -147,7 +147,7 @@ namespace SFE::Render::D3DCommon {
 		list.commands.swap(m_spareCommands);
 		list.commands.clear();
 		CommandListHandle handle;
-		handle.id = store(m_lists, m_freeLists, std::move(list));
+		handle.id = m_lists.store(std::move(list));
 		if (handle) {
 			++m_openLists;
 		}
@@ -177,7 +177,7 @@ namespace SFE::Render::D3DCommon {
 		list->commands.clear();
 		list->pushData.clear();
 		m_spareCommands.swap(list->commands);
-		recycle(m_lists, m_freeLists, cmd.id);
+		m_lists.recycle(cmd.id);
 		if (m_openLists > 0) {
 			--m_openLists;
 		}

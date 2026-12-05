@@ -58,6 +58,7 @@ namespace SFE::Render {
 		}
 
 		D3D12_CPU_DESCRIPTOR_HANDLE DescriptorPool::alloc() {
+			std::lock_guard lock(m_mutex);
 			if (m_free.empty()) {
 				constexpr UINT kChunk = 1024;
 				D3D12_DESCRIPTOR_HEAP_DESC desc{};
@@ -81,6 +82,7 @@ namespace SFE::Render {
 
 		void DescriptorPool::free(const D3D12_CPU_DESCRIPTOR_HANDLE handle) {
 			if (handle.ptr) {
+				std::lock_guard lock(m_mutex);
 				m_free.push_back(handle.ptr);
 			}
 		}
@@ -198,7 +200,7 @@ namespace SFE::Render {
 
 	// ---- Buffers ----
 
-	bool D3D12RHI::Impl::makeBuffer(const BufferDesc& desc, const void* data, d12::Buffer& out) {
+	bool D3D12RHI::Impl::makeBuffer(const BufferDesc& desc, d12::Buffer& out) {
 		out.desc = desc;
 		out.bytes = d12::roundUp((std::max)(desc.size, size_t{ 16 }), d12::kConstantAlign);
 		// Committed memory starts as zeros, as every backend's buffers do (RenderHardwareInterface::createBuffer).
@@ -212,24 +214,53 @@ namespace SFE::Render {
 		}
 		out.address = out.resource->GetGPUVirtualAddress();
 		out.state = D3D12_RESOURCE_STATE_COMMON;
-		if (data) {
-			writeBuffer(out, 0, desc.size, data);
-		}
 		return true;
 	}
 
+	// Made by the device on the calling thread. Its contents, when given: written through the upload ring by the device's
+	// thread, or from an upload buffer of their own filled on another, copied by the device's thread before a list can
+	// name it.
 	BufferHandle D3D12RHI::createBuffer(const BufferDesc& desc, const void* initialData) {
-		std::lock_guard lock(m->mutex);
 		if (!m->device || desc.size == 0) {
 			return {};
 		}
 		d12::Buffer buffer;
-		if (!m->makeBuffer(desc, initialData, buffer)) {
+		if (!m->makeBuffer(desc, buffer)) {
 			return {};
+		}
+		d12::UploadBuffer upload;
+		if (initialData && !onDeviceThread()) {
+			if (!m->makeUpload(desc.size, upload)) {
+				return {};
+			}
+			std::memcpy(upload.data, initialData, desc.size);
+			upload.resource->Unmap(0, nullptr);
 		}
 		trackBufferMemory(desc, true);
 		BufferHandle handle;
-		handle.id = D3DCommon::store(m->buffers, m->freeBuffers, std::move(buffer));
+		handle.id = m->buffers.store(std::move(buffer));
+		if (!handle || !initialData) {
+			return handle;
+		}
+		if (onDeviceThread()) {
+			m->mailbox.drain();
+			if (auto* made = live(m->buffers, handle.id)) {
+				m->writeBuffer(*made, 0, desc.size, initialData);
+			}
+			return handle;
+		}
+		m->mailbox.post([impl = m.get(), id = handle.id, source = upload.resource, size = desc.size] {
+			auto* made = impl->buffers.get(id);
+			if (!made) {
+				return;
+			}
+			impl->beginList();
+			impl->bufferState(*made, D3D12_RESOURCE_STATE_COPY_DEST);
+			impl->flushBarriers();
+			impl->list->CopyBufferRegion(made->resource.Get(), 0, source.Get(), 0, size);
+			made->readbackStale = true;
+			impl->retireWithNext.push_back(source);
+		});
 		return handle;
 	}
 
@@ -241,22 +272,23 @@ namespace SFE::Render {
 			}
 			retire(buffer->resource);
 			retire(buffer->readback);
-			D3DCommon::recycle(buffers, freeBuffers, id);
+			buffers.recycle(id);
 		}
 	}
 
 	void D3D12RHI::destroyBuffer(const BufferHandle handle) {
-		std::lock_guard lock(m->mutex);
-		if (!live(m->buffers, handle.id)) {
-			return;
-		}
-		if (m->rec.listsOpen()) {
-			if (std::find(m->pendingBufferDestroys.begin(), m->pendingBufferDestroys.end(), handle.id) == m->pendingBufferDestroys.end()) {
-				m->pendingBufferDestroys.push_back(handle.id);
+		m->onDevice([impl = m.get(), id = handle.id] {
+			if (!impl->buffers.get(id)) {
+				return;
 			}
-			return;
-		}
-		m->destroyBufferNow(handle.id);
+			if (impl->rec.listsOpen()) {
+				if (std::find(impl->pendingBufferDestroys.begin(), impl->pendingBufferDestroys.end(), id) == impl->pendingBufferDestroys.end()) {
+					impl->pendingBufferDestroys.push_back(id);
+				}
+				return;
+			}
+			impl->destroyBufferNow(id);
+		});
 	}
 
 	void D3D12RHI::Impl::writeBufferSrv(const D3D12_CPU_DESCRIPTOR_HANDLE at, const d12::Buffer& buffer, const size_t offset, size_t bytes) const {
@@ -343,14 +375,30 @@ namespace SFE::Render {
 	}
 
 	void D3D12RHI::updateBuffer(const BufferHandle handle, const size_t offset, const size_t size, const void* data) {
-		std::lock_guard lock(m->mutex);
+		if (!data || size == 0) {
+			return;
+		}
+		if (!onDeviceThread()) {
+			const auto* bytes = static_cast<const uint8_t*>(data);
+			m->mailbox.post([impl = m.get(), id = handle.id, offset, copy = std::vector<uint8_t>(bytes, bytes + size)] {
+				if (auto* buffer = impl->buffers.get(id)) {
+					impl->writeBuffer(*buffer, offset, copy.size(), copy.data());
+				}
+			});
+			return;
+		}
+		m->mailbox.drain();
 		if (auto* buffer = live(m->buffers, handle.id)) {
 			m->writeBuffer(*buffer, offset, size, data);
 		}
 	}
 
 	void* D3D12RHI::mapBuffer(const BufferHandle handle, const MapMode mode) {
-		std::lock_guard lock(m->mutex);
+		if (!onDeviceThread()) {
+			RhiLog::error("D3D12RHI: a buffer mapped off the device's thread");
+			return nullptr;
+		}
+		m->mailbox.drain();
 		auto* buffer = live(m->buffers, handle.id);
 		if (!buffer || buffer->upload) {
 			return nullptr;
@@ -385,7 +433,10 @@ namespace SFE::Render {
 	}
 
 	void D3D12RHI::unmapBuffer(const BufferHandle handle) {
-		std::lock_guard lock(m->mutex);
+		if (!onDeviceThread()) {
+			RhiLog::error("D3D12RHI: a buffer unmapped off the device's thread");
+			return;
+		}
 		auto* buffer = live(m->buffers, handle.id);
 		if (!buffer || !buffer->mapped) {
 			return;
@@ -416,12 +467,11 @@ namespace SFE::Render {
 		buffer.state = D3D12_RESOURCE_STATE_GENERIC_READ;
 		rhi.trackBufferMemory(buffer.desc, true);
 		BufferHandle handle;
-		handle.id = D3DCommon::store(buffers, freeBuffers, std::move(buffer));
+		handle.id = buffers.store(std::move(buffer));
 		return handle;
 	}
 
 	TransientAllocation D3D12RHI::allocTransient(const size_t size) {
-		std::lock_guard lock(m->mutex);
 		if (size == 0 || !m->device) {
 			return {};
 		}
@@ -715,8 +765,58 @@ namespace SFE::Render {
 		}
 	}
 
+	bool D3D12RHI::Impl::layOut(const d12::Texture& texture, const std::vector<const void*>& levels, d12::LaidOut& out) const {
+		const auto& desc = texture.desc;
+		const bool volume = desc.dimension == TextureDimension::Tex3D;
+		std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> layouts(levels.size());
+		size_t total = 0;
+		for (uint32_t level = 0; level < levels.size(); ++level) {
+			const uint32_t w = (std::max)(1u, desc.width >> level);
+			const uint32_t h = (std::max)(1u, desc.height >> level);
+			const uint32_t slices = volume ? (std::max)(1u, desc.depth >> level) : 1u;
+			layouts[level].Offset = d12::roundUp(total, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+			layouts[level].Footprint = footprintOf(texture, w, h, slices);
+			total = layouts[level].Offset + static_cast<size_t>(layouts[level].Footprint.RowPitch) * rowsOf(texture, h) * slices;
+		}
+		d12::UploadBuffer memory;
+		if (!makeUpload(total, memory)) {
+			return false;
+		}
+		out.copies.clear();
+		for (uint32_t level = 0; level < levels.size(); ++level) {
+			const uint32_t w = (std::max)(1u, desc.width >> level);
+			const uint32_t h = (std::max)(1u, desc.height >> level);
+			const uint32_t slices = volume ? (std::max)(1u, desc.depth >> level) : 1u;
+			writeTexels(texture, levels[level], w, h, slices, layouts[level].Footprint, memory.data + layouts[level].Offset);
+			out.copies.push_back({ subresource(texture, level, 0), layouts[level] });
+		}
+		memory.resource->Unmap(0, nullptr);
+		out.upload = memory.resource;
+		return true;
+	}
+
+	void D3D12RHI::Impl::copyLaidOut(d12::Texture& texture, d12::LaidOut& laidOut) {
+		beginList();
+		textureState(texture, D3D12_RESOURCE_STATE_COPY_DEST);
+		flushBarriers();
+		for (const auto& copy : laidOut.copies) {
+			D3D12_TEXTURE_COPY_LOCATION dst{};
+			dst.pResource = texture.resource.Get();
+			dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+			dst.SubresourceIndex = copy.subresource;
+			D3D12_TEXTURE_COPY_LOCATION src{};
+			src.pResource = laidOut.upload.Get();
+			src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+			src.PlacedFootprint = copy.footprint;
+			list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+		}
+		retireWithNext.push_back(std::move(laidOut.upload));
+	}
+
+	// Made by the device on the calling thread, its texels laid out there in an upload buffer of their own. What needs
+	// the command list -- a target cleared, the texels copied in, the levels past the first drawn from them -- done by the
+	// device's thread before a list can name it.
 	TextureHandle D3D12RHI::createTexture(const TextureDesc& desc, const void* data) {
-		std::lock_guard lock(m->mutex);
 		if (!m->device) {
 			return {};
 		}
@@ -732,91 +832,60 @@ namespace SFE::Render {
 			mips = SUCCEEDED(m->device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)))
 				&& (support.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET) != 0;
 		}
+		const bool drawn = (desc.usage & (TextureUsage::ColorAttachment | TextureUsage::DepthStencilAttachment));
 		d12::Texture texture;
-		if (!m->makeTexture(desc, mips, texture) || !m->makeTextureViews(texture)) {
+		d12::LaidOut laidOut;
+		if (!m->makeTexture(desc, mips, texture) || (given && !m->layOut(texture, { data }, laidOut)) || !m->makeTextureViews(texture)) {
 			return {};
 		}
 		trackTextureMemory(desc, true);
 		TextureHandle handle;
-		handle.id = D3DCommon::store(m->textures, m->freeTextures, std::move(texture));
-		auto* made = live(m->textures, handle.id);
-		if (!made) {
-			return {};
-		}
-		if (desc.usage & (TextureUsage::ColorAttachment | TextureUsage::DepthStencilAttachment)) {
-			m->initTexture(*made);
-		}
-		if (given) {
-			m->uploadImage(*made, 0, 0, 0, 0, (std::max)(1u, desc.width), (std::max)(1u, desc.height), volume ? (std::max)(1u, desc.depth) : 1u, data);
-			if (mips) {
-				m->generateMips(*made);
-			}
+		handle.id = m->textures.store(std::move(texture));
+		if (handle && (drawn || given)) {
+			m->onDevice([impl = m.get(), id = handle.id, drawn, given, mips, laidOut = std::move(laidOut)]() mutable {
+				auto* made = impl->textures.get(id);
+				if (!made) {
+					return;
+				}
+				if (drawn) {
+					impl->initTexture(*made);
+				}
+				if (given) {
+					impl->copyLaidOut(*made, laidOut);
+					if (mips) {
+						impl->generateMips(*made);
+					}
+				}
+			});
 		}
 		return handle;
 	}
 
-	// The device object and its levels laid out in an upload buffer before the lock is taken (the device makes objects on
-	// any thread); storing it and recording the copies hold the lock.
+	// As createTexture makes any texture, with every level given.
 	TextureHandle D3D12RHI::createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) {
 		const uint32_t levelCount = (std::max)(1u, desc.mipLevels);
 		if (!m->device || desc.dimension != TextureDimension::Tex2D || desc.sampleCount > 1 || levels.size() != levelCount
 			|| std::find(levels.begin(), levels.end(), nullptr) != levels.end()) {
 			return RenderHardwareInterface::createTextureLevels(desc, levels);
 		}
-		auto prepared = std::make_unique<d12::PreparedTexture12>();
-		auto& texture = prepared->texture;
-		if (!m->makeTexture(desc, false, texture)) {
+		d12::Texture texture;
+		d12::LaidOut laidOut;
+		if (!m->makeTexture(desc, false, texture) || !m->layOut(texture, levels, laidOut)) {
 			return RenderHardwareInterface::createTextureLevels(desc, levels);
 		}
-		// Every level laid out as Direct3D copies it, in an upload buffer of its own copied from at the adoption.
-		std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> layouts(levelCount);
-		size_t total = 0;
-		for (uint32_t level = 0; level < levelCount; ++level) {
-			const uint32_t w = (std::max)(1u, desc.width >> level);
-			const uint32_t h = (std::max)(1u, desc.height >> level);
-			layouts[level].Offset = d12::roundUp(total, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
-			layouts[level].Footprint = m->footprintOf(texture, w, h, 1);
-			total = layouts[level].Offset + static_cast<size_t>(layouts[level].Footprint.RowPitch) * rowsOf(texture, h);
-		}
-		d12::UploadBuffer memory;
-		if (!m->makeUpload(total, memory)) {
-			return RenderHardwareInterface::createTextureLevels(desc, levels);
-		}
-		for (uint32_t level = 0; level < levelCount; ++level) {
-			const uint32_t w = (std::max)(1u, desc.width >> level);
-			const uint32_t h = (std::max)(1u, desc.height >> level);
-			m->writeTexels(texture, levels[level], w, h, 1, layouts[level].Footprint, memory.data + layouts[level].Offset);
-			prepared->copies.push_back({ level, layouts[level] });
-		}
-		memory.resource->Unmap(0, nullptr);
-		prepared->upload = memory.resource;
-
-		std::lock_guard lock(m->mutex);
-		if (!prepared->texture.resource || !m->makeTextureViews(prepared->texture)) {
+		if (!m->makeTextureViews(texture)) {
 			return {};
 		}
-		trackTextureMemory(prepared->texture.desc, true);
+		trackTextureMemory(desc, true);
 		TextureHandle handle;
-		handle.id = D3DCommon::store(m->textures, m->freeTextures, std::move(prepared->texture));
-		auto* made = live(m->textures, handle.id);
-		if (!made) {
-			return {};
+		handle.id = m->textures.store(std::move(texture));
+		if (handle) {
+			m->onDevice([impl = m.get(), id = handle.id, laidOut = std::move(laidOut)]() mutable {
+				if (auto* made = impl->textures.get(id)) {
+					impl->copyLaidOut(*made, laidOut);
+				}
+			});
 		}
-		m->beginList();
-		m->textureState(*made, D3D12_RESOURCE_STATE_COPY_DEST);
-		m->flushBarriers();
-		for (const auto& copy : prepared->copies) {
-			D3D12_TEXTURE_COPY_LOCATION dst{};
-			dst.pResource = made->resource.Get();
-			dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-			dst.SubresourceIndex = copy.subresource;
-			D3D12_TEXTURE_COPY_LOCATION src{};
-			src.pResource = prepared->upload.Get();
-			src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-			src.PlacedFootprint = copy.footprint;
-			m->list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-		}
-		m->retireWithNext.push_back(std::move(prepared->upload));
 		return handle;
 	}
 
@@ -828,29 +897,29 @@ namespace SFE::Render {
 				cpuViews.free(uav);
 			}
 			retire(texture->resource);
-			D3DCommon::recycle(textures, freeTextures, id);
+			textures.recycle(id);
 		}
 	}
 
 	void D3D12RHI::destroyTexture(const TextureHandle texture) {
-		std::lock_guard lock(m->mutex);
-		if (!live(m->textures, texture.id)) {
-			return;
-		}
-		if (m->rec.listsOpen()) {
-			if (std::find(m->pendingTextureDestroys.begin(), m->pendingTextureDestroys.end(), texture.id) == m->pendingTextureDestroys.end()) {
-				m->pendingTextureDestroys.push_back(texture.id);
+		m->onDevice([impl = m.get(), id = texture.id] {
+			if (!impl->textures.get(id)) {
+				return;
 			}
-			return;
-		}
-		m->destroyTextureNow(texture.id);
+			if (impl->rec.listsOpen()) {
+				if (std::find(impl->pendingTextureDestroys.begin(), impl->pendingTextureDestroys.end(), id) == impl->pendingTextureDestroys.end()) {
+					impl->pendingTextureDestroys.push_back(id);
+				}
+				return;
+			}
+			impl->destroyTextureNow(id);
+		});
 	}
 
 	void D3D12RHI::updateTexture(const TextureHandle tex, const uint32_t x, const uint32_t y, const uint32_t w, const uint32_t h, TextureFormat,
 		const void* data, const uint32_t mip, const uint32_t layer)
 	{
-		std::lock_guard lock(m->mutex);
-		auto* texture = live(m->textures, tex.id);
+		const auto* texture = live(m->textures, tex.id);
 		if (!texture || !data || w == 0 || h == 0 || mip >= texture->levels) {
 			return;
 		}
@@ -859,22 +928,44 @@ namespace SFE::Render {
 			RhiLog::error("D3D12RHI: updateTexture of layer %u, the texture has %u", layer, slices);
 			return;
 		}
-		m->uploadImage(*texture, mip, layer, x, y, w, h, 1, data);
+		if (!onDeviceThread()) {
+			const auto* bytes = static_cast<const uint8_t*>(data);
+			m->mailbox.post([=, impl = m.get(), copy = std::vector<uint8_t>(bytes, bytes + imageBytes(texture->desc.format, w, h))] {
+				if (auto* made = impl->textures.get(tex.id)) {
+					impl->uploadImage(*made, mip, layer, x, y, w, h, 1, copy.data());
+				}
+			});
+			return;
+		}
+		m->mailbox.drain();
+		if (auto* made = live(m->textures, tex.id)) {
+			m->uploadImage(*made, mip, layer, x, y, w, h, 1, data);
+		}
 	}
 
 	void D3D12RHI::updateCubeFace(const TextureHandle tex, const uint32_t face, const uint32_t mip, const void* data) {
-		std::lock_guard lock(m->mutex);
-		auto* texture = live(m->textures, tex.id);
+		const auto* texture = live(m->textures, tex.id);
 		if (!texture || !data || face >= 6 || mip >= texture->levels || texture->desc.dimension != TextureDimension::Cube) {
 			return;
 		}
 		const uint32_t w = (std::max)(1u, texture->desc.width >> mip);
 		const uint32_t h = (std::max)(1u, texture->desc.height >> mip);
-		m->uploadImage(*texture, mip, face, 0, 0, w, h, 1, data);
+		if (!onDeviceThread()) {
+			const auto* bytes = static_cast<const uint8_t*>(data);
+			m->mailbox.post([=, impl = m.get(), copy = std::vector<uint8_t>(bytes, bytes + imageBytes(texture->desc.format, w, h))] {
+				if (auto* made = impl->textures.get(tex.id)) {
+					impl->uploadImage(*made, mip, face, 0, 0, w, h, 1, copy.data());
+				}
+			});
+			return;
+		}
+		m->mailbox.drain();
+		if (auto* made = live(m->textures, tex.id)) {
+			m->uploadImage(*made, mip, face, 0, 0, w, h, 1, data);
+		}
 	}
 
 	uint64_t D3D12RHI::getNativeTextureId(const TextureHandle tex) const {
-		std::lock_guard lock(m->mutex);
 		const auto* texture = live(m->textures, tex.id);
 		return texture ? reinterpret_cast<uint64_t>(texture->resource.Get()) : 0;
 	}
@@ -882,7 +973,6 @@ namespace SFE::Render {
 	// ---- Samplers ----
 
 	SamplerHandle D3D12RHI::createSampler(const SamplerDesc& desc) {
-		std::lock_guard lock(m->mutex);
 		if (!m->device) {
 			return {};
 		}
@@ -906,18 +996,19 @@ namespace SFE::Render {
 			return {};
 		}
 		m->device->CreateSampler(&sd, sampler.cpu);
-		sampler.serial = ++m->samplerSerial;
+		sampler.serial = m->samplerSerial.fetch_add(1, std::memory_order_relaxed) + 1;
 		SamplerHandle handle;
-		handle.id = D3DCommon::store(m->samplers, m->freeSamplers, std::move(sampler));
+		handle.id = m->samplers.store(std::move(sampler));
 		return handle;
 	}
 
 	void D3D12RHI::destroySampler(const SamplerHandle sampler) {
-		std::lock_guard lock(m->mutex);
-		if (auto* s = live(m->samplers, sampler.id)) {
-			m->cpuSamplers.free(s->cpu);
-			D3DCommon::recycle(m->samplers, m->freeSamplers, sampler.id);
-		}
+		m->onDevice([impl = m.get(), id = sampler.id] {
+			if (auto* s = impl->samplers.get(id)) {
+				impl->cpuSamplers.free(s->cpu);
+				impl->samplers.recycle(id);
+			}
+		});
 	}
 
 	uint32_t D3D12RHI::Impl::samplerTable(const std::vector<uint32_t>& serials, const std::vector<D3D12_CPU_DESCRIPTOR_HANDLE>& cpu) {
@@ -941,7 +1032,6 @@ namespace SFE::Render {
 	// ---- Framebuffers ----
 
 	FramebufferHandle D3D12RHI::createFramebuffer(const FramebufferDesc& desc) {
-		std::lock_guard lock(m->mutex);
 		if (!m->device) {
 			return {};
 		}
@@ -1025,24 +1115,25 @@ namespace SFE::Render {
 			m->device->CreateDepthStencilView(texture->resource.Get(), &dsv, fb.dsv);
 		}
 		FramebufferHandle handle;
-		handle.id = D3DCommon::store(m->framebuffers, m->freeFramebuffers, std::move(fb));
+		handle.id = m->framebuffers.store(std::move(fb));
 		return handle;
 	}
 
 	void D3D12RHI::destroyFramebuffer(const FramebufferHandle framebuffer) {
-		std::lock_guard lock(m->mutex);
 		if (framebuffer.id == m->backbuffer.id) {
 			return;
 		}
-		if (auto* fb = live(m->framebuffers, framebuffer.id)) {
-			for (const auto& rtv : fb->rtvs) {
-				m->rtvPool.free(rtv);
+		m->onDevice([impl = m.get(), id = framebuffer.id] {
+			if (auto* fb = impl->framebuffers.get(id)) {
+				for (const auto& rtv : fb->rtvs) {
+					impl->rtvPool.free(rtv);
+				}
+				if (fb->hasDsv) {
+					impl->dsvPool.free(fb->dsv);
+				}
+				impl->framebuffers.recycle(id);
 			}
-			if (fb->hasDsv) {
-				m->dsvPool.free(fb->dsv);
-			}
-			D3DCommon::recycle(m->framebuffers, m->freeFramebuffers, framebuffer.id);
-		}
+		});
 	}
 
 	FramebufferHandle D3D12RHI::getBackbufferFramebuffer() {
@@ -1052,37 +1143,35 @@ namespace SFE::Render {
 	// ---- Passes and descriptor sets: as recorded ----
 
 	RenderPassHandle D3D12RHI::createRenderPass(const RenderPassDesc& desc) {
-		std::lock_guard lock(m->mutex);
 		return m->rec.createRenderPass(desc);
 	}
 
 	void D3D12RHI::destroyRenderPass(const RenderPassHandle renderPass) {
-		std::lock_guard lock(m->mutex);
-		m->rec.destroyRenderPass(renderPass);
+		m->onDevice([impl = m.get(), renderPass] { impl->rec.destroyRenderPass(renderPass); });
 	}
 
 	DescriptorSetLayoutHandle D3D12RHI::createDescriptorSetLayout(const DescriptorSetLayoutDesc& desc) {
-		std::lock_guard lock(m->mutex);
 		return m->rec.createLayout(desc);
 	}
 
 	void D3D12RHI::destroyDescriptorSetLayout(const DescriptorSetLayoutHandle layout) {
-		std::lock_guard lock(m->mutex);
-		m->rec.destroyLayout(layout);
+		m->onDevice([impl = m.get(), layout] { impl->rec.destroyLayout(layout); });
 	}
 
 	DescriptorSetHandle D3D12RHI::allocateDescriptorSet(const DescriptorSetLayoutHandle layout) {
-		std::lock_guard lock(m->mutex);
 		return m->rec.allocateSet(layout);
 	}
 
 	void D3D12RHI::freeDescriptorSet(const DescriptorSetHandle set) {
-		std::lock_guard lock(m->mutex);
-		m->rec.freeSet(set);
+		m->onDevice([impl = m.get(), set] { impl->rec.freeSet(set); });
 	}
 
 	void D3D12RHI::updateDescriptorSets(const std::vector<WriteDescriptor>& writes) {
-		std::lock_guard lock(m->mutex);
+		if (!onDeviceThread()) {
+			m->mailbox.post([impl = m.get(), writes] { impl->rec.updateSets(writes); });
+			return;
+		}
+		m->mailbox.drain();
 		m->rec.updateSets(writes);
 	}
 }

@@ -290,7 +290,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 
 	void D3D11RHI::init() {
 		bindDeviceThread();
-		std::lock_guard lock(m->mutex);
 		if (m->device) {
 			return;
 		}
@@ -303,7 +302,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 		m->createFixedObjects();
 		d11::Framebuffer backbuffer;
 		backbuffer.backbuffer = true;
-		m->backbuffer.id = D3DCommon::store(m->framebuffers, m->freeFramebuffers, std::move(backbuffer));
+		m->backbuffer.id = m->framebuffers.store(std::move(backbuffer));
 		m->drainMessages();
 	}
 
@@ -324,22 +323,21 @@ void main(uint3 id : SV_DispatchThreadID) {
 	}
 
 	void D3D11RHI::waitIdle() {
-		std::lock_guard lock(m->mutex);
+		m->mailbox.drain();
 		m->waitGpu();
 	}
 
 	void D3D11RHI::cleanup() {
 		std::unique_ptr<Impl> old;
 		{
-			std::lock_guard lock(m->mutex);
 			if (!m->device) {
 				return;
 			}
+			m->mailbox.drain();
 			m->waitGpu();
 			m->drainMessages();
 			m->ctx->ClearState();
 			m->ctx->Flush();
-			// Released once the lock it holds is let go.
 			old = std::move(m);
 			m = std::make_unique<Impl>(*this);
 			m_presentSource = {};
@@ -436,10 +434,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 	}
 
 	void D3D11RHI::present() {
-		std::lock_guard lock(m->mutex);
 		if (!m->device) {
 			return;
 		}
+		m->mailbox.drain();
 		m->endFrameTiming();
 		const RhiSurface surface = hostSurface();
 		const bool show = surface.window && hostPresentsToScreen() && surface.visible;
@@ -486,7 +484,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 	}
 
 	void D3D11RHI::setPresentBlitSource(const TextureHandle texture, SamplerHandle) {
-		std::lock_guard lock(m->mutex);
 		m_presentSource = texture;
 	}
 
@@ -580,14 +577,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 	}
 
 	void D3D11RHI::writeGpuMark(const CommandListHandle cmd, const char* label, const bool endsPass) {
-		std::lock_guard lock(m->mutex);
-		if (auto* list = D3DCommon::live(m->lists, cmd.id); list && list->recording) {
-			list->commands.emplace_back(d11::CmdMark{ label, endsPass });
-		}
+		m->rec.mark(cmd, label, endsPass);
 	}
 
 	bool D3D11RHI::readbackTexture(const TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, const uint32_t layer) {
-		std::lock_guard lock(m->mutex);
+		m->mailbox.drain();
 		auto* tex = D3DCommon::live(m->textures, handle.id);
 		if (!tex || !tex->resource) {
 			return false;

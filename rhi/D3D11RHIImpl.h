@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <variant>
@@ -22,7 +23,10 @@
 
 #include "rhi/D3D11RHI.h"
 #include "rhi/D3DCommon.h"
+#include "rhi/D3DRecording.h"
 #include "rhi/D3DShaderCompiler.h"
+#include "rhi/DeviceMailbox.h"
+#include "rhi/HandlePool.h"
 #include "rhi/RhiLog.h"
 
 namespace SFE::Render::D3D11Detail {
@@ -39,10 +43,10 @@ namespace SFE::Render::D3D11Detail {
 	// A draw's storage (uav) registers start past the colour targets, which share their slots; a dispatch's at 0.
 	inline constexpr uint32_t kGraphicsUavBase = 8;
 	inline constexpr uint32_t kUavs = 64;
-	inline constexpr uint32_t kMaxSets = 8;
-	inline constexpr uint32_t kMaxVertexBuffers = 16;
+	inline constexpr uint32_t kMaxSets = D3DCommon::kMaxSets;
+	inline constexpr uint32_t kMaxVertexBuffers = D3DCommon::kMaxVertexBuffers;
 	inline constexpr size_t kConstantAlign = 256; // a constant buffer's window starts on 16 constants
-	inline constexpr uint32_t kPushBytes = 256;
+	inline constexpr uint32_t kPushBytes = D3DCommon::kPushBytes;
 	inline constexpr uint32_t kTimingFrames = 3;
 	inline constexpr uint32_t kHiddenFrames = 2;
 
@@ -96,39 +100,38 @@ namespace SFE::Render::D3D11Detail {
 		bool live = false;
 	};
 
-	struct RenderPass {
-		RenderPassDesc desc{};
-		uint32_t generation = 0;
-		bool live = false;
-	};
+	// The passes, set layouts, sets and recorded lists, as the Direct3D 12 backend keeps them (D3DCommon::Recorder).
+	using D3DCommon::RenderPass;
+	using D3DCommon::SetLayout;
+	using D3DCommon::BindingData;
+	using D3DCommon::Bindings;
+	using D3DCommon::DescriptorSet;
+	using D3DCommon::DynamicOffset;
+	using D3DCommon::CmdBeginPass;
+	using D3DCommon::CmdEndPass;
+	using D3DCommon::CmdBindPipeline;
+	using D3DCommon::CmdBindVertex;
+	using D3DCommon::CmdBindIndex;
+	using D3DCommon::CmdBindSets;
+	using D3DCommon::CmdPush;
+	using D3DCommon::CmdDraw;
+	using D3DCommon::CmdDrawIndexed;
+	using D3DCommon::CmdDrawIndirect;
+	using D3DCommon::CmdDispatch;
+	using D3DCommon::CmdBlit;
+	using D3DCommon::CmdScissor;
+	using D3DCommon::CmdDepthBias;
+	using D3DCommon::CmdCopyBuffer;
+	using D3DCommon::CmdRegion;
+	using D3DCommon::CmdMark;
+	using D3DCommon::Command;
+	using D3DCommon::CommandList;
 
 	struct Framebuffer {
 		FramebufferDesc desc{};
 		std::vector<ComPtr<ID3D11RenderTargetView>> rtvs;
 		ComPtr<ID3D11DepthStencilView> dsv;
 		bool backbuffer = false;
-		uint32_t generation = 0;
-		bool live = false;
-	};
-
-	struct SetLayout {
-		DescriptorSetLayoutDesc desc{};
-		uint32_t generation = 0;
-		bool live = false;
-	};
-
-	struct BindingData {
-		uint32_t binding = 0;
-		DescriptorType type = DescriptorType::UniformBuffer;
-		std::vector<DescriptorBufferInfo> buffers;
-		std::vector<DescriptorImageInfo> images;
-	};
-	using Bindings = std::vector<BindingData>;
-
-	struct DescriptorSet {
-		DescriptorSetLayoutDesc layout{};
-		// Shared with the binds recorded from it: a bind keeps what it saw, and a later write copies first.
-		std::shared_ptr<Bindings> bindings = std::make_shared<Bindings>();
 		uint32_t generation = 0;
 		bool live = false;
 	};
@@ -202,59 +205,6 @@ namespace SFE::Render::D3D11Detail {
 		uint32_t generation = 0;
 		bool live = false;
 	};
-
-	struct CmdBeginPass {
-		RenderPassBeginInfo info{};
-		std::array<RhiVec4, 8> clearColors{};
-		float clearDepth = 1.f;
-		uint8_t clearStencil = 0;
-		bool overrideColors = false;
-		bool overrideDepth = false;
-		bool overrideStencil = false;
-	};
-	struct CmdEndPass {};
-	struct CmdBindPipeline { PipelineHandle pipeline; };
-	struct CmdBindVertex { uint32_t slot = 0; BufferHandle buffer; uint32_t offset = 0; };
-	struct CmdBindIndex { BufferHandle buffer; IndexType type = IndexType::Uint16; uint32_t offset = 0; };
-	struct DynamicOffset { uint32_t binding = 0; uint32_t element = 0; uint32_t offset = 0; };
-	struct CmdBindSets {
-		bool compute = false; // the point: as the pipeline it was given for the layout
-		uint32_t firstSet = 0;
-		uint32_t count = 0;
-		std::array<std::shared_ptr<const Bindings>, kMaxSets> sets{};
-		std::array<std::vector<DynamicOffset>, kMaxSets> dynamic{};
-	};
-	struct CmdPush { uint32_t offset = 0; uint32_t size = 0; }; // into the list's pushData
-	struct CmdDraw { uint32_t vertexCount = 0, instanceCount = 1, firstVertex = 0, firstInstance = 0; };
-	struct CmdDrawIndexed { uint32_t indexCount = 0, instanceCount = 1, firstIndex = 0; int32_t vertexOffset = 0; uint32_t firstInstance = 0; };
-	struct CmdDrawIndirect {
-		BufferHandle buffer;
-		size_t offset = 0;
-		uint32_t drawCount = 1;
-		uint32_t stride = 16;
-		bool indexed = false;
-		BufferHandle countBuffer; // the count's, for cmdDrawIndexedIndirectCount
-		size_t countOffset = 0;
-	};
-	struct CmdDispatch { uint32_t x = 1, y = 1, z = 1; };
-	struct CmdBlit { FramebufferHandle src; FramebufferHandle dst; BlitMask mask = BlitMask::Color; BlitFilter filter = BlitFilter::Nearest; };
-	struct CmdScissor { int32_t x = 0, y = 0; uint32_t width = 0, height = 0; };
-	struct CmdDepthBias { float constant = 0.f, slope = 0.f, clamp = 0.f; };
-	struct CmdCopyBuffer { BufferHandle src; BufferHandle dst; size_t srcOffset = 0, dstOffset = 0, size = 0; };
-	struct CmdRegion { std::wstring name; bool begin = true; };
-	struct CmdMark { const char* label = nullptr; bool endsPass = false; };
-
-	using Command = std::variant<CmdBeginPass, CmdEndPass, CmdBindPipeline, CmdBindVertex, CmdBindIndex, CmdBindSets, CmdPush, CmdDraw,
-		CmdDrawIndexed, CmdDrawIndirect, CmdDispatch, CmdBlit, CmdScissor, CmdDepthBias, CmdCopyBuffer, CmdRegion, CmdMark>;
-
-	struct CommandList {
-		CommandListType type = CommandListType::Graphics;
-		bool recording = false;
-		std::vector<Command> commands;
-		std::vector<uint8_t> pushData;
-		uint32_t generation = 0;
-		bool live = false;
-	};
 }
 
 namespace SFE::Render {
@@ -263,8 +213,13 @@ namespace SFE::Render {
 	struct D3D11RHI::Impl {
 		explicit Impl(D3D11RHI& owner) : rhi(owner) {}
 		D3D11RHI& rhi;
-		// Every entry point holds it: the immediate context takes one thread at a time, and loaders call in from theirs.
-		std::recursive_mutex mutex;
+		// Objects are made by the device, which any thread may call; the immediate context is the device's thread's
+		// alone. What another thread asks of it -- a write, a clear, mips drawn, a release -- waits here for it, done
+		// before the next list it begins or submits and before a write or release of its own (onDevice).
+		DeviceMailbox mailbox;
+		// Held shared while shader modules and pipelines are made, exclusively by reloadShaders, which remakes them in
+		// place.
+		std::shared_mutex shaders;
 
 		d11::ComPtr<ID3D11Device1> device;
 		d11::ComPtr<ID3D11DeviceContext1> ctx;
@@ -280,32 +235,17 @@ namespace SFE::Render {
 		uint32_t swapWidth = 0;
 		uint32_t swapHeight = 0;
 
-		std::vector<d11::Texture> textures;
-		std::vector<uint32_t> freeTextures;
-		std::vector<d11::Buffer> buffers;
-		std::vector<uint32_t> freeBuffers;
-		std::vector<d11::Sampler> samplers;
-		std::vector<uint32_t> freeSamplers;
-		std::vector<d11::ShaderModule> modules;
-		std::vector<uint32_t> freeModules;
-		std::vector<d11::RenderPass> passes;
-		std::vector<uint32_t> freePasses;
-		std::vector<d11::Framebuffer> framebuffers;
-		std::vector<uint32_t> freeFramebuffers;
-		std::vector<d11::SetLayout> layouts;
-		std::vector<uint32_t> freeLayouts;
-		std::vector<d11::DescriptorSet> sets;
-		std::vector<uint32_t> freeSets;
-		std::vector<d11::Pipeline> pipelines;
-		std::vector<uint32_t> freePipelines;
-		std::vector<d11::CommandList> lists;
-		std::vector<uint32_t> freeLists;
-		std::vector<d11::Command> spareCommands;
+		HandlePool<d11::Texture> textures;
+		HandlePool<d11::Buffer> buffers;
+		HandlePool<d11::Sampler> samplers;
+		HandlePool<d11::ShaderModule> modules;
+		HandlePool<d11::Framebuffer> framebuffers;
+		HandlePool<d11::Pipeline> pipelines;
+		D3DCommon::Recorder rec;
 		FramebufferHandle backbuffer;
 
-		// Names are resolved when a list is replayed: what is destroyed while one is open stays until its submit, so
-		// nothing made meanwhile takes its id and is drawn with instead.
-		uint32_t openLists = 0;
+		// Names are resolved when a list is replayed: what is destroyed while one is open (rec.listsOpen) stays until its
+		// submit, so nothing made meanwhile takes its id and is drawn with instead.
 		std::vector<uint32_t> pendingBufferDestroys;
 		std::vector<uint32_t> pendingTextureDestroys;
 		// Buffers the CPU reads (CpuAccess::Read) the GPU wrote in the list being replayed: copied out at its end, so a
@@ -377,8 +317,6 @@ namespace SFE::Render {
 		uint32_t hiddenFrame = 0;
 		uint32_t frame = 0;
 
-		std::vector<uint8_t> zeros;
-
 		// What the replay of a list has set, kept between its commands and its lists. As on Vulkan a draw and a dispatch
 		// each have their own pipeline and sets (a point each: 0 graphics, 1 compute); the push constants are one.
 		struct Replay {
@@ -414,6 +352,18 @@ namespace SFE::Render {
 			uint32_t computeUavs = 0;
 		} r;
 
+		// `call` done on the device's thread: now when this is it (what others asked first done before it), else posted.
+		template <typename F>
+		void onDevice(F&& call) {
+			if (rhi.onDeviceThread()) {
+				mailbox.drain();
+				call();
+			}
+			else {
+				mailbox.post(std::forward<F>(call));
+			}
+		}
+
 		// D3D11RHI.cpp
 		bool createDevice();
 		void createFixedObjects();
@@ -436,12 +386,14 @@ namespace SFE::Render {
 		void gpuWrote(uint32_t id);
 		void destroyBufferNow(uint32_t id);
 		void destroyTextureNow(uint32_t id);
-		// Any thread: the device alone. `levels` every level's texels (one layer) or none, the texture then left as made.
-		bool makeTexture(const TextureDesc& desc, const std::vector<const void*>& levels, bool mipsFromLevel0, d11::Texture& out) const;
+		// Any thread: the device alone. `texels` each subresource's (level + layer * levels, a level's whole slices for a
+		// volume) or none, the texture then left as made.
+		bool makeTexture(const TextureDesc& desc, const std::vector<const void*>& texels, bool mipsFromLevel0, d11::Texture& out) const;
 		void uploadImage(d11::Texture& texture, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t slices,
 			const void* data);
 		void clearTexture(d11::Texture& texture);
-		const void* zeroBlock(size_t bytes);
+		// The device's thread: what a buffer made with no contents, or a texture drawn into, needs of the context.
+		void prepareBuffer(d11::Buffer& buffer, bool zero);
 		BufferHandle makeTransientBuffer(size_t size);
 		void uploadTransient();
 		void resetTransient();

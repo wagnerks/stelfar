@@ -74,11 +74,11 @@ namespace SFE::Render {
 	// ---- Shader modules ----
 
 	ShaderModuleHandle D3D12RHI::createShaderModule(const ShaderModuleDesc& desc) {
-		std::lock_guard lock(m->mutex);
 		if (desc.stage == ShaderStage::Geometry || desc.stage == ShaderStage::TessControl || desc.stage == ShaderStage::TessEval) {
 			RhiLog::warning("D3D12RHI: %s: no %s shaders on Direct3D here; the engine draws without", desc.name.c_str(), stageName(desc.stage));
 			return {};
 		}
+		std::shared_lock shaders(m->shaders);
 		const RhiHost* h = host();
 		auto code = compileSpirv(desc.stage, desc.name, desc.source, m->cacheDir, [&] {
 			if (h) {
@@ -101,13 +101,12 @@ namespace SFE::Render {
 		}
 		module.spirv = std::move(code);
 		ShaderModuleHandle handle;
-		handle.id = D3DCommon::store(m->modules, m->freeModules, std::move(module));
+		handle.id = m->modules.store(std::move(module));
 		return handle;
 	}
 
 	void D3D12RHI::destroyShaderModule(const ShaderModuleHandle handle) {
-		std::lock_guard lock(m->mutex);
-		D3DCommon::recycle(m->modules, m->freeModules, handle.id);
+		m->onDevice([impl = m.get(), id = handle.id] { impl->modules.recycle(id); });
 	}
 
 	// ---- Pipelines ----
@@ -488,96 +487,94 @@ namespace SFE::Render {
 	}
 
 	PipelineHandle D3D12RHI::createGraphicsPipeline(const GraphicsPipelineDesc& desc) {
-		std::lock_guard lock(m->mutex);
 		if (!m->device) {
 			return {};
 		}
 		d12::Pipeline pipeline;
 		pipeline.desc = desc;
+		std::shared_lock shaders(m->shaders);
 		if (!m->buildPipeline(pipeline)) {
 			return {};
 		}
 		PipelineHandle handle;
-		handle.id = D3DCommon::store(m->pipelines, m->freePipelines, std::move(pipeline));
+		handle.id = m->pipelines.store(std::move(pipeline));
 		return handle;
 	}
 
 	PipelineHandle D3D12RHI::createComputePipeline(const ComputePipelineDesc& desc) {
-		std::lock_guard lock(m->mutex);
 		if (!m->device) {
 			return {};
 		}
 		d12::Pipeline pipeline;
 		pipeline.compute = true;
 		pipeline.computeDesc = desc;
+		std::shared_lock shaders(m->shaders);
 		if (!m->buildPipeline(pipeline)) {
 			return {};
 		}
 		PipelineHandle handle;
-		handle.id = D3DCommon::store(m->pipelines, m->freePipelines, std::move(pipeline));
+		handle.id = m->pipelines.store(std::move(pipeline));
 		return handle;
 	}
 
 	void D3D12RHI::destroyGraphicsPipeline(const PipelineHandle pipeline) {
-		std::lock_guard lock(m->mutex);
-		if (auto* p = live(m->pipelines, pipeline.id)) {
-			m->retire(p->root);
-			m->retire(p->computePso);
-			for (auto& [key, pso] : p->psos) {
-				m->retire(pso);
+		m->onDevice([impl = m.get(), id = pipeline.id] {
+			if (auto* p = impl->pipelines.get(id)) {
+				impl->retire(p->root);
+				impl->retire(p->computePso);
+				for (auto& [key, pso] : p->psos) {
+					impl->retire(pso);
+				}
+				for (auto& signature : p->infoSignatures) {
+					impl->retire(signature);
+				}
+				impl->pipelines.recycle(id);
 			}
-			for (auto& signature : p->infoSignatures) {
-				m->retire(signature);
-			}
-			D3DCommon::recycle(m->pipelines, m->freePipelines, pipeline.id);
-		}
+		});
 	}
 
 	size_t D3D12RHI::reloadShaders() {
-		std::lock_guard lock(m->mutex);
 		const RhiHost* h = host();
 		if (!h || !m->device) {
 			return 0;
 		}
+		m->mailbox.drain();
+		std::unique_lock shaders(m->shaders);
 		std::vector<uint32_t> remade;
-		for (uint32_t slot = 0; slot < m->modules.size(); ++slot) {
-			auto& module = m->modules[slot];
-			if (!module.live || module.desc.name.empty()) {
-				continue;
+		m->modules.forEachLive([&](const uint32_t id, d12::ShaderModule& module) {
+			if (module.desc.name.empty()) {
+				return;
 			}
 			auto source = h->loadShaderSource(module.desc.name);
 			if (source.empty() || source == module.desc.source) {
-				continue;
+				return;
 			}
 			auto code = compileSpirv(module.desc.stage, module.desc.name, source, m->cacheDir);
 			if (code.empty()) {
 				RhiLog::error("D3D12RHI: %s does not compile; the old one stays", module.desc.name.c_str());
-				continue;
+				return;
 			}
 			auto reflection = D3DShader::reflect(code);
 			if (!reflection.ok) {
 				RhiLog::error("D3D12RHI: cannot read the bindings of %s; the old one stays", module.desc.name.c_str());
-				continue;
+				return;
 			}
 			module.desc.source = std::move(source);
 			module.spirv = std::move(code);
 			module.reflection = std::move(reflection);
-			remade.push_back(slot | (module.generation << kHandleSlotBits));
-		}
+			remade.push_back(id);
+		});
 		if (remade.empty()) {
 			return 0;
 		}
 		const auto uses = [&](const ShaderModuleHandle handle) {
 			return handle.id != UINT32_MAX && std::find(remade.begin(), remade.end(), handle.id) != remade.end();
 		};
-		for (auto& pipeline : m->pipelines) {
-			if (!pipeline.live) {
-				continue;
-			}
+		m->pipelines.forEachLive([&](uint32_t, d12::Pipeline& pipeline) {
 			const bool affected = pipeline.compute ? uses(pipeline.computeDesc.compute)
 				: uses(pipeline.desc.shaders.vertex) || uses(pipeline.desc.shaders.fragment);
 			if (!affected) {
-				continue;
+				return;
 			}
 			d12::Pipeline rebuilt = pipeline;
 			if (m->buildPipeline(rebuilt)) {
@@ -591,34 +588,30 @@ namespace SFE::Render {
 				}
 				pipeline = std::move(rebuilt);
 			}
-		}
+		});
 		return remade.size();
 	}
 
 	// ---- Recording ----
 
 	CommandListHandle D3D12RHI::beginCommandList(const CommandListType type) {
-		std::lock_guard lock(m->mutex);
+		m->mailbox.drain();
 		return m->rec.begin(type);
 	}
 
 	void D3D12RHI::endCommandList(const CommandListHandle cmd) {
-		std::lock_guard lock(m->mutex);
 		m->rec.end(cmd);
 	}
 
 	void D3D12RHI::cmdBeginRenderPass(const CommandListHandle cmd, const RenderPassBeginInfo& beginInfo) {
-		std::lock_guard lock(m->mutex);
 		m->rec.beginPass(cmd, beginInfo);
 	}
 
 	void D3D12RHI::cmdEndRenderPass(const CommandListHandle cmd) {
-		std::lock_guard lock(m->mutex);
 		m->rec.endPass(cmd);
 	}
 
 	void D3D12RHI::cmdBindPipeline(const CommandListHandle cmd, const PipelineHandle pipeline) {
-		std::lock_guard lock(m->mutex);
 		if (!m->rec.recording(cmd)) {
 			return;
 		}
@@ -629,46 +622,39 @@ namespace SFE::Render {
 	}
 
 	void D3D12RHI::cmdBindVertexBuffer(const CommandListHandle cmd, const uint32_t slot, const BufferHandle handle, const uint32_t offset) {
-		std::lock_guard lock(m->mutex);
 		m->rec.bindVertexBuffer(cmd, slot, handle, offset);
 	}
 
 	void D3D12RHI::cmdBindIndexBuffer(const CommandListHandle cmd, const BufferHandle handle, const IndexType type, const uint32_t offset) {
-		std::lock_guard lock(m->mutex);
 		m->rec.bindIndexBuffer(cmd, handle, type, offset);
 	}
 
 	void D3D12RHI::cmdBindDescriptorSets(const CommandListHandle cmd, const PipelineHandle layout, const uint32_t firstSet,
 		const DescriptorSetHandle* sets, const uint32_t setCount, const uint32_t* dynamicOffsets, const uint32_t dynamicOffsetCount)
 	{
-		std::lock_guard lock(m->mutex);
 		const auto* pipeline = live(m->pipelines, layout.id);
 		m->rec.bindSets(cmd, pipeline && pipeline->compute, firstSet, sets, setCount, dynamicOffsets, dynamicOffsetCount);
 	}
 
 	void D3D12RHI::cmdPushConstants(const CommandListHandle cmd, PipelineHandle, ShaderStage, const void* data, const uint32_t size) {
-		std::lock_guard lock(m->mutex);
 		m->rec.push(cmd, data, size);
 	}
 
 	void D3D12RHI::cmdDraw(const CommandListHandle cmd, const uint32_t vertexCount, const uint32_t instanceCount, const uint32_t firstVertex,
 		const uint32_t firstInstance)
 	{
-		std::lock_guard lock(m->mutex);
 		m->rec.draw(cmd, vertexCount, instanceCount, firstVertex, firstInstance);
 	}
 
 	void D3D12RHI::cmdDrawIndexed(const CommandListHandle cmd, const uint32_t indexCount, const uint32_t instanceCount, const uint32_t firstIndex,
 		const int32_t vertexOffset, const uint32_t firstInstance)
 	{
-		std::lock_guard lock(m->mutex);
 		m->rec.drawIndexed(cmd, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
 	}
 
 	void D3D12RHI::cmdDrawIndirect(const CommandListHandle cmd, const BufferHandle buffer, const size_t offset, const uint32_t drawCount,
 		const uint32_t stride)
 	{
-		std::lock_guard lock(m->mutex);
 		D3DCommon::CmdDrawIndirect draw;
 		draw.buffer = buffer;
 		draw.offset = offset;
@@ -680,7 +666,6 @@ namespace SFE::Render {
 	void D3D12RHI::cmdDrawIndexedIndirect(const CommandListHandle cmd, const BufferHandle buffer, const size_t offset, const uint32_t drawCount,
 		const uint32_t stride)
 	{
-		std::lock_guard lock(m->mutex);
 		D3DCommon::CmdDrawIndirect draw;
 		draw.buffer = buffer;
 		draw.offset = offset;
@@ -693,7 +678,6 @@ namespace SFE::Render {
 	void D3D12RHI::cmdDrawIndexedIndirectCount(const CommandListHandle cmd, const BufferHandle buffer, const size_t offset,
 		const BufferHandle countBuffer, const size_t countOffset, const uint32_t maxDrawCount, const uint32_t stride)
 	{
-		std::lock_guard lock(m->mutex);
 		D3DCommon::CmdDrawIndirect draw;
 		draw.buffer = buffer;
 		draw.offset = offset;
@@ -706,24 +690,20 @@ namespace SFE::Render {
 	}
 
 	void D3D12RHI::cmdDispatch(const CommandListHandle cmd, const uint32_t groupCountX, const uint32_t groupCountY, const uint32_t groupCountZ) {
-		std::lock_guard lock(m->mutex);
 		m->rec.dispatch(cmd, groupCountX, groupCountY, groupCountZ);
 	}
 
 	void D3D12RHI::cmdBlit(const CommandListHandle cmd, const FramebufferHandle src, const FramebufferHandle dst, const BlitMask mask,
 		const BlitFilter filter)
 	{
-		std::lock_guard lock(m->mutex);
 		m->rec.blit(cmd, src, dst, mask, filter);
 	}
 
 	void D3D12RHI::cmdSetScissor(const CommandListHandle cmd, const int32_t x, const int32_t y, const uint32_t width, const uint32_t height) {
-		std::lock_guard lock(m->mutex);
 		m->rec.scissor(cmd, x, y, width, height);
 	}
 
 	void D3D12RHI::cmdSetDepthBias(const CommandListHandle cmd, const float constant, const float slope, const float clamp) {
-		std::lock_guard lock(m->mutex);
 		m->rec.depthBias(cmd, constant, slope, clamp);
 	}
 
@@ -732,11 +712,11 @@ namespace SFE::Render {
 	}
 
 	void D3D12RHI::cmdUpdateBuffer(const CommandListHandle cmd, const BufferHandle handle, const size_t offset, const size_t size, const void* data) {
-		std::lock_guard lock(m->mutex);
 		if (!m->rec.recording(cmd)) {
 			return;
 		}
 		// At the call, ahead of every command of the list, which runs at its submit.
+		m->mailbox.drain();
 		if (auto* buffer = live(m->buffers, handle.id)) {
 			m->writeBuffer(*buffer, offset, size, data);
 		}
@@ -745,7 +725,6 @@ namespace SFE::Render {
 	void D3D12RHI::cmdCopyBuffer(const CommandListHandle cmd, const BufferHandle src, const BufferHandle dst, const size_t srcOffset,
 		const size_t dstOffset, const size_t size)
 	{
-		std::lock_guard lock(m->mutex);
 		if (!m->rec.recording(cmd) || size == 0) {
 			return;
 		}
@@ -759,12 +738,10 @@ namespace SFE::Render {
 	}
 
 	void D3D12RHI::cmdBeginRegion(const CommandListHandle cmd, const char* name) {
-		std::lock_guard lock(m->mutex);
 		m->rec.region(cmd, name);
 	}
 
 	void D3D12RHI::cmdEndRegion(const CommandListHandle cmd) {
-		std::lock_guard lock(m->mutex);
 		m->rec.endRegion(cmd);
 	}
 
@@ -1705,7 +1682,7 @@ namespace SFE::Render {
 	}
 
 	void D3D12RHI::submit(const CommandListHandle handle) {
-		std::lock_guard lock(m->mutex);
+		m->mailbox.drain();
 		auto* commands = m->rec.list(handle);
 		if (!commands || !m->device) {
 			return;

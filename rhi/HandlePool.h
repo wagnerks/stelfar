@@ -87,8 +87,9 @@ namespace SFE::Render {
 			return true;
 		}
 
-		// f(id, resource) for each live one. Nothing may be stored or let go of meanwhile (cleanup, or the device's
-		// thread with the backend's creations held off).
+		// f(id, resource) for each live one. Others may store meanwhile (what they store while the walk goes may be left
+		// out of it; what is walked is whole, as its stamp is written last); nothing may be let go of meanwhile by anyone
+		// but the walking thread (cleanup, or the device's thread, which every release goes through).
 		template <typename F>
 		void forEachLive(F&& f) {
 			const uint32_t count = mCount.load(std::memory_order_acquire);

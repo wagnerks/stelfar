@@ -9,66 +9,18 @@
 
 #include <dxgiformat.h>
 
+#include "rhi/HandlePool.h"
 #include "rhi/RenderHardwareInterface.h"
 #include "rhi/RhiReadback.h"
 
-// What the Direct3D 11 and 12 backends share: their handle pools, the formats as DXGI has them, and the texels each
+// What the Direct3D 11 and 12 backends share: their handles' lookup, the formats as DXGI has them, and the texels each
 // format is uploaded and read back as. Direct3D's own enums for blending, comparing and addressing have the same
 // numbers in 11 and 12, so each backend casts what these return to its own.
 namespace SFE::Render::D3DCommon {
-	// Handle pools as the other backends keep them: a slot in the low bits and its generation in the high bits, a slot
-	// whose generation has run out never handed out again. T has `generation` and `live`.
+	// The resource `id` names in `pool`, or null (HandlePool::get): a lookup from any thread.
 	template <typename T>
-	uint32_t store(std::vector<T>& pool, std::vector<uint32_t>& freeList, T value) {
-		if (!freeList.empty()) {
-			const uint32_t slot = freeList.back();
-			freeList.pop_back();
-			value.generation = pool[slot].generation;
-			value.live = true;
-			pool[slot] = std::move(value);
-			return slot | (pool[slot].generation << kHandleSlotBits);
-		}
-		if (pool.size() >= kHandleSlotMask) {
-			return UINT32_MAX;
-		}
-		value.generation = 0;
-		value.live = true;
-		pool.push_back(std::move(value));
-		return static_cast<uint32_t>(pool.size() - 1);
-	}
-
-	template <typename T>
-	T* live(std::vector<T>& pool, const uint32_t id) {
-		const uint32_t slot = handleSlot(id);
-		if (id == UINT32_MAX || slot >= pool.size() || !pool[slot].live || pool[slot].generation != handleGeneration(id)) {
-			return nullptr;
-		}
-		return &pool[slot];
-	}
-
-	template <typename T>
-	const T* live(const std::vector<T>& pool, const uint32_t id) {
-		const uint32_t slot = handleSlot(id);
-		if (id == UINT32_MAX || slot >= pool.size() || !pool[slot].live || pool[slot].generation != handleGeneration(id)) {
-			return nullptr;
-		}
-		return &pool[slot];
-	}
-
-	template <typename T>
-	bool recycle(std::vector<T>& pool, std::vector<uint32_t>& freeList, const uint32_t id) {
-		if (!live(pool, id)) {
-			return false;
-		}
-		const uint32_t slot = handleSlot(id);
-		const uint32_t generation = pool[slot].generation;
-		pool[slot] = T{};
-		pool[slot].generation = generation + 1;
-		pool[slot].live = false;
-		if (generation + 1 < kHandleGenerationMask) {
-			freeList.push_back(slot);
-		}
-		return true;
+	T* live(const HandlePool<T>& pool, const uint32_t id) {
+		return pool.get(id);
 	}
 
 	// How a format's texels are handed to the RHI and how Direct3D keeps them. DXGI has no three-channel formats but

@@ -1055,6 +1055,7 @@ void main() {
 			post([this, handle] { destroyShaderModule(handle); });
 			return;
 		}
+		drainPosted();
 		std::lock_guard lock(m_shadersMutex);
 		auto* shader = getLive(m_shaders, handle.id);
 		if (!shader || --shader->refs > 0) {
@@ -1251,6 +1252,7 @@ void main() {
 			post([this, renderPass] { destroyRenderPass(renderPass); });
 			return;
 		}
+		drainPosted();
 		if (auto* pass = getLive(m_renderPasses, renderPass.id)) {
 			if (pass->renderPass != VK_NULL_HANDLE) {
 				retire([device = m_device, vkPass = pass->renderPass] { vkDestroyRenderPass(device, vkPass, nullptr); });
@@ -1281,6 +1283,7 @@ void main() {
 			post([this, framebuffer] { destroyFramebuffer(framebuffer); });
 			return;
 		}
+		drainPosted();
 		if (auto* fb = getLive(m_framebuffers, framebuffer.id)) {
 			retire([device = m_device, vkFramebuffer = fb->framebuffer, views = std::move(fb->ownedViews)] {
 				if (vkFramebuffer != VK_NULL_HANDLE) {
@@ -1759,6 +1762,7 @@ void main() {
 			post([this, pipeline] { destroyGraphicsPipeline(pipeline); });
 			return;
 		}
+		drainPosted();
 		if (auto* gp = getLive(m_pipelines, pipeline.id)) {
 			retire([device = m_device, vkPipeline = gp->pipeline, vkLayout = gp->layout] {
 				if (vkPipeline != VK_NULL_HANDLE) {

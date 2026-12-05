@@ -17,6 +17,7 @@
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 0
 #include "vk_mem_alloc.h"
 
+#include "rhi/DeviceMailbox.h"
 #include "rhi/HandlePool.h"
 #include "rhi/RenderHardwareInterface.h"
 #include "rhi/SpirvReflect.h"
@@ -323,11 +324,11 @@ namespace SFE::Render
 		void dropInits(uint32_t id, bool image);
 
 		// The writes and releases asked for off the device's thread (anyThread), done by it before the next list it begins
-		// (drainPosted: beginFrame, beginCommandList, a readback, waitIdle), in the order asked.
-		std::mutex m_postedMutex;
-		std::vector<std::function<void()>> m_posted;
-		void post(std::function<void()> call);
-		void drainPosted();
+		// (drainPosted: beginFrame, beginCommandList, a readback, waitIdle) and before a write or release of its own, in
+		// the order asked.
+		DeviceMailbox m_mailbox;
+		void post(std::function<void()> call) { m_mailbox.post(std::move(call)); }
+		void drainPosted() { m_mailbox.drain(); }
 		// Held shared while shaders and pipelines are made, exclusively by reloadShaders, which remakes them in place.
 		std::shared_mutex m_pipelinesMutex;
 		// m_shaderByName and the shaders' refs.

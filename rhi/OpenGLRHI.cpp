@@ -943,13 +943,13 @@ namespace SFE::Render
 		rp.live = true;
 
 		RenderPassHandle handle;
-		handle.id = storeResource(m_renderPasses, m_freeRenderPasses, std::move(rp));
+		handle.id = m_renderPasses.store(std::move(rp));
 		return handle;
 	}
 
 	void OpenGLRHI::destroyRenderPass(RenderPassHandle renderPass)
 	{
-		recycleResource(m_renderPasses, m_freeRenderPasses, renderPass.id);
+		m_renderPasses.recycle(renderPass.id);
 	}
 
 	CommandListHandle OpenGLRHI::beginCommandList(CommandListType type)
@@ -965,7 +965,7 @@ namespace SFE::Render
 		list.pushData.swap(m_sparePushData);
 
 		CommandListHandle handle;
-		handle.id = storeResource(m_commandLists, m_freeCommandLists, std::move(list));
+		handle.id = m_commandLists.store(std::move(list));
 		m_openCommandList = handle;
 		return handle;
 	}
@@ -1071,7 +1071,7 @@ namespace SFE::Render
 		list->pushData.clear();
 		m_spareCommands.swap(list->commands);
 		m_sparePushData.swap(list->pushData);
-		recycleResource(m_commandLists, m_freeCommandLists, handle.id);
+		m_commandLists.recycle(handle.id);
 		for (const auto id : std::exchange(m_pendingBufferDestroys, {})) {
 			destroyBuffer({ id });
 		}
@@ -1499,14 +1499,14 @@ namespace SFE::Render
 		layout.live = true;
 
 		DescriptorSetLayoutHandle h;
-		h.id = storeResource(m_descriptorSetLayouts, m_freeDescriptorSetLayouts, std::move(layout));
+		h.id = m_descriptorSetLayouts.store(std::move(layout));
 		return h;
 	}
 
 
 	void OpenGLRHI::destroyDescriptorSetLayout(DescriptorSetLayoutHandle layout)
 	{
-		recycleResource(m_descriptorSetLayouts, m_freeDescriptorSetLayouts, layout.id);
+		m_descriptorSetLayouts.recycle(layout.id);
 	}
 
 	DescriptorSetHandle OpenGLRHI::allocateDescriptorSet(DescriptorSetLayoutHandle layout)
@@ -1527,14 +1527,14 @@ namespace SFE::Render
 		}
 
 		DescriptorSetHandle h;
-		h.id = storeResource(m_descriptorSets, m_freeDescriptorSets, std::move(set));
+		h.id = m_descriptorSets.store(std::move(set));
 		return h;
 	}
 
 
 	void OpenGLRHI::freeDescriptorSet(DescriptorSetHandle set)
 	{
-		recycleResource(m_descriptorSets, m_freeDescriptorSets, set.id);
+		m_descriptorSets.recycle(set.id);
 	}
 
 	void OpenGLRHI::updateDescriptorSets(const std::vector<WriteDescriptor>& writes)
@@ -1857,7 +1857,7 @@ namespace SFE::Render
 		const auto* vertex = getLive(m_shaders, desc.shaders.vertex.id);
 		const auto* fragment = getLive(m_shaders, desc.shaders.fragment.id);
 		gp.label = pipelineLabel(vertex ? vertex->desc.name : std::string(), fragment ? fragment->desc.name : std::string());
-		handle.id = storeResource(m_pipelines, m_freePipelines, std::move(gp));
+		handle.id = m_pipelines.store(std::move(gp));
 
 		return handle;
 	}
@@ -1888,7 +1888,7 @@ namespace SFE::Render
 		gp.live = true;
 
 		PipelineHandle handle;
-		handle.id = storeResource(m_pipelines, m_freePipelines, std::move(gp));
+		handle.id = m_pipelines.store(std::move(gp));
 		return handle;
 	}
 
@@ -1950,14 +1950,13 @@ namespace SFE::Render
 			return 0;
 		}
 		std::vector<uint32_t> remade;
-		for (uint32_t id = 0; id < m_shaders.size(); ++id) {
-			auto& shader = m_shaders[id];
-			if (!shader.live || shader.desc.name.empty()) {
-				continue;
+		m_shaders.forEachLive([&](const uint32_t id, GLShaderModule& shader) {
+			if (shader.desc.name.empty()) {
+				return;
 			}
 			auto source = h->loadShaderSource(shader.desc.name);
 			if (source.empty() || source == shader.desc.source) {
-				continue;
+				return;
 			}
 			const GLuint fresh = glCreateShader(toGLShaderStage(shader.desc.stage));
 			const char* text = source.c_str();
@@ -1972,39 +1971,35 @@ namespace SFE::Render
 				glGetShaderInfoLog(fresh, logLength, nullptr, log.data());
 				RhiLog::error("OpenGLRHI: %s does not compile; the old one stays:\n%s", shader.desc.name.c_str(), log.c_str());
 				glDeleteShader(fresh);
-				continue;
+				return;
 			}
 			glDeleteShader(shader.id);
 			shader.id = fresh;
 			shader.desc.source = std::move(source);
-			// Its handle's id, generation and all, as the pipelines hold it.
-			remade.push_back(id | (shader.generation << kHandleSlotBits));
-		}
+			remade.push_back(id); // its handle's id, generation and all, as the pipelines hold it
+		});
 		if (remade.empty()) {
 			return 0;
 		}
 		const auto uses = [&](const ShaderModuleHandle handle) {
 			return handle.id != UINT32_MAX && std::find(remade.begin(), remade.end(), handle.id) != remade.end();
 		};
-		for (auto& pipeline : m_pipelines) {
-			if (!pipeline.live) {
-				continue;
-			}
+		m_pipelines.forEachLive([&](uint32_t, GLGraphicsPipeline& pipeline) {
 			const auto& shaders = pipeline.desc.shaders;
 			const bool affected = pipeline.isCompute ? uses(pipeline.computeShader)
 				: uses(shaders.vertex) || uses(shaders.fragment) || uses(shaders.geometry) || uses(shaders.tessControl) || uses(shaders.tessEval);
 			if (!affected) {
-				continue;
+				return;
 			}
 			const GLuint program = pipeline.isCompute ? linkProgram({ pipeline.computeShader }, true)
 				: linkProgram({ shaders.vertex, shaders.fragment, shaders.geometry, shaders.tessControl, shaders.tessEval }, false);
 			if (program == 0) {
-				continue;
+				return;
 			}
 			glDeleteProgram(pipeline.programId);
 			pipeline.programId = program;
 			pipeline.uniformLocations.clear();
-		}
+		});
 		// Whatever was bound is bound again by name at the next draw.
 		m_currentPipeline = {};
 		glUseProgram(0);
@@ -2031,7 +2026,7 @@ namespace SFE::Render
 		if (gp->vaoId != 0) {
 			glDeleteVertexArrays(1, &gp->vaoId);
 		}
-		recycleResource(m_pipelines, m_freePipelines, pipeline.id);
+		m_pipelines.recycle(pipeline.id);
 	}
 
 	void GLAPIENTRY glDebugCallback(GLenum source, GLenum type, GLuint id,
@@ -2154,47 +2149,44 @@ namespace SFE::Render
 			m_transientUsed = 0;
 			m_transientOverflow.clear();
 			m_pendingBufferDestroys.clear();
-			for (auto& gp : m_pipelines) {
-				if (!gp.live) {
-					continue;
-				}
+			m_pipelines.forEachLive([](uint32_t, GLGraphicsPipeline& gp) {
 				if (gp.programId != 0) {
 					glDeleteProgram(gp.programId);
 				}
 				if (gp.vaoId != 0) {
 					glDeleteVertexArrays(1, &gp.vaoId);
 				}
-			}
-			for (auto& fb : framebuffers) {
-				if (fb.live && fb.id != 0) {
+			});
+			framebuffers.forEachLive([](uint32_t, GLFramebuffer& fb) {
+				if (fb.id != 0) {
 					glDeleteFramebuffers(1, &fb.id);
 				}
-			}
+			});
 			if (m_presentReadGlFbo != 0) {
 				glDeleteFramebuffers(1, &m_presentReadGlFbo);
 				m_presentReadGlFbo = 0;
 				m_presentReadTexId = UINT32_MAX;
 			}
-			for (auto& tex : textures) {
-				if (tex.live && tex.id != 0) {
+			textures.forEachLive([](uint32_t, GLTexture& tex) {
+				if (tex.id != 0) {
 					glDeleteTextures(1, &tex.id);
 				}
-			}
-			for (auto& samp : samplers) {
-				if (samp.live && samp.id != 0) {
+			});
+			samplers.forEachLive([](uint32_t, GLSampler& samp) {
+				if (samp.id != 0) {
 					glDeleteSamplers(1, &samp.id);
 				}
-			}
-			for (auto& buf : m_buffers) {
-				if (buf.live && buf.id != 0) {
+			});
+			m_buffers.forEachLive([](uint32_t, GLBuffer& buf) {
+				if (buf.id != 0) {
 					glDeleteBuffers(1, &buf.id);
 				}
-			}
-			for (auto& sh : m_shaders) {
-				if (sh.live && sh.id != 0) {
+			});
+			m_shaders.forEachLive([](uint32_t, GLShaderModule& sh) {
+				if (sh.id != 0) {
 					glDeleteShader(sh.id);
 				}
-			}
+			});
 			if (m_pushConstantUBO != 0) {
 				glDeleteBuffers(1, &m_pushConstantUBO);
 				m_pushConstantUBO = 0;
@@ -2205,24 +2197,12 @@ namespace SFE::Render
 		samplers.clear();
 		framebuffers.clear();
 		m_buffers.clear();
-		m_vertexArrays.clear();
 		m_shaders.clear();
 		m_pipelines.clear();
 		m_renderPasses.clear();
 		m_descriptorSets.clear();
 		m_descriptorSetLayouts.clear();
 		m_commandLists.clear();
-
-		m_freeTextures.clear();
-		m_freeSamplers.clear();
-		m_freeFramebuffers.clear();
-		m_freeBuffers.clear();
-		m_freeShaders.clear();
-		m_freePipelines.clear();
-		m_freeRenderPasses.clear();
-		m_freeDescriptorSets.clear();
-		m_freeDescriptorSetLayouts.clear();
-		m_freeCommandLists.clear();
 
 		m_currentPipeline = {};
 		m_prevFramebuffer = 0;
@@ -2338,7 +2318,7 @@ namespace SFE::Render
 		glfb.live = true;
 
 		FramebufferHandle handle;
-		handle.id = storeResource(framebuffers, m_freeFramebuffers, std::move(glfb));
+		handle.id = framebuffers.store(std::move(glfb));
 		return handle;
 	}
 
@@ -2355,7 +2335,7 @@ namespace SFE::Render
 		if (fb->id != 0) {
 			glDeleteFramebuffers(1, &fb->id);
 		}
-		recycleResource(framebuffers, m_freeFramebuffers, framebuffer.id);
+		framebuffers.recycle(framebuffer.id);
 	}
 
 	uint64_t OpenGLRHI::getNativeTextureId(TextureHandle tex) const
@@ -2488,7 +2468,7 @@ namespace SFE::Render
 		mod.live = true;
 
 		ShaderModuleHandle handle;
-		handle.id = storeResource(m_shaders, m_freeShaders, std::move(mod));
+		handle.id = m_shaders.store(std::move(mod));
 		return handle;
 	}
 
@@ -2503,7 +2483,7 @@ namespace SFE::Render
 		if (mod->id != 0) {
 			glDeleteShader(mod->id);
 		}
-		recycleResource(m_shaders, m_freeShaders, handle.id);
+		m_shaders.recycle(handle.id);
 	}
 
 	TextureHandle OpenGLRHI::createTexture(const TextureDesc& desc, const void* data)
@@ -2653,7 +2633,7 @@ namespace SFE::Render
 		trackTextureMemory(desc, true);
 
 		TextureHandle handle;
-		handle.id = storeResource(textures, m_freeTextures, std::move(glt));
+		handle.id = textures.store(std::move(glt));
 		return handle;
 	}
 
@@ -2668,7 +2648,7 @@ namespace SFE::Render
 			glDeleteTextures(1, &t->id);
 		}
 		trackTextureMemory(t->desc, false);
-		recycleResource(textures, m_freeTextures, texture.id);
+		textures.recycle(texture.id);
 		// The slot comes back as the next texture made, the picture of another size among them: present puts that one
 		// on its read framebuffer, not the one deleted here and still held by it.
 		if (texture.id == m_presentReadTexId) {
@@ -2770,7 +2750,7 @@ namespace SFE::Render
 		gls.id = samplerId;
 		gls.desc = desc;
 		gls.live = true;
-		handle.id = storeResource(samplers, m_freeSamplers, std::move(gls));
+		handle.id = samplers.store(std::move(gls));
 		return handle;
 	}
 
@@ -2784,7 +2764,7 @@ namespace SFE::Render
 		if (s->id != 0) {
 			glDeleteSamplers(1, &s->id);
 		}
-		recycleResource(samplers, m_freeSamplers, sampler.id);
+		samplers.recycle(sampler.id);
 	}
 	static GLbitfield ToGLMask(BlitMask mask)
 	{
@@ -2988,7 +2968,7 @@ namespace SFE::Render
 		trackBufferMemory(desc, true);
 
 		BufferHandle handle;
-		handle.id = storeResource(m_buffers, m_freeBuffers, std::move(glb));
+		handle.id = m_buffers.store(std::move(glb));
 		return handle;
 	}
 
@@ -3013,7 +2993,7 @@ namespace SFE::Render
 			glDeleteBuffers(1, &glb->id);
 		}
 		trackBufferMemory(glb->desc, false);
-		recycleResource(m_buffers, m_freeBuffers, handle.id);
+		m_buffers.recycle(handle.id);
 	}
 
 	void OpenGLRHI::updateBuffer(BufferHandle handle, size_t offset, size_t size, const void* data)
