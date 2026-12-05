@@ -53,7 +53,6 @@ namespace SFE::EngineTests {
 			GraphicsBackend backend() const override { return GraphicsBackend::None; }
 			bool anyThread() const override { return true; }
 			void waitIdle() override {}
-			void beginFrame() override {}
 			uint32_t frameInFlight() const override { return frame; }
 			uint32_t framesInFlight() const override { return 2; }
 			void setPresentBlitSource(TextureHandle, SamplerHandle) override {}
