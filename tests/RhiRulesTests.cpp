@@ -1,7 +1,9 @@
 #include "RhiTestFixture.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <random>
 #include <span>
 
 // The rules every backend keeps where they once differed, each pinned by a draw, a dispatch or a refusal said aloud:
@@ -10,7 +12,8 @@
 // buffer's start; a pipeline, a set or a framebuffer that is not live is refused aloud and what depends on it dropped;
 // a draw or a dispatch with no pipeline of its kind is dropped aloud; graphics and compute keep their own pipeline and
 // sets; a sampler's filter is read by parts; an attachment
-// not cared about passes validation; a buffer mapped for writing holds what was written once it is unmapped.
+// not cared about passes validation; a buffer mapped for writing holds what was written once it is unmapped; and all
+// of it together in long lists of draws in any order.
 namespace SFE::Render::Tests {
 	namespace {
 		constexpr int kSide = 4;
@@ -689,5 +692,235 @@ namespace SFE::Render::Tests {
 			rhi().cmdEndRenderPass(cmd);
 		});
 		EXPECT_TRUE(said("inside a render pass")) << "a blit inside a pass was not refused aloud";
+	}
+
+	// The rules above together, in long lists of draws whose order a seeded generator picks: pipelines with sets, with
+	// one set of two blocks, with a block at binding 15 and push constants, with vertex buffers and none; sets bound
+	// before the pipeline or after it, with the pipeline named or none, all at once or from one set up, kept or bound
+	// again; vertex buffers bound once and again; dispatches between passes. Each draw lands in a target of its own and
+	// is read back against what a model of the rules says it reads: the sets a pipeline's layout shares with the one
+	// they were bound by, from set 0 up, as every backend reads them. A rule one backend breaks only in some order --
+	// OpenGL's sets of the pipeline before over the next one's after a dispatch -- shows here as one draw's colour.
+	TEST_P(RhiBackendTest, LongListsOfDrawsInAnyOrderReadWhatTheRulesSay) {
+		const auto renderPass = pass(rhi());
+
+		// Layouts: 0 a block at 0 (set 0 of the two-set and the one-block pipelines), 1 a block at 0 (set 1 of the
+		// two-set one), 2 two blocks at 0 and 1, 3 a block at 15.
+		const DescriptorSetLayoutHandle layouts[4] = {
+			layout(rhi(), { { 0, DescriptorType::UniformBuffer, ShaderStage::Fragment } }),
+			layout(rhi(), { { 0, DescriptorType::UniformBuffer, ShaderStage::Fragment } }),
+			layout(rhi(), { { 0, DescriptorType::UniformBuffer, ShaderStage::Fragment },
+				{ 1, DescriptorType::UniformBuffer, ShaderStage::Fragment } }),
+			layout(rhi(), { { 15, DescriptorType::UniformBuffer, ShaderStage::Fragment } }),
+		};
+		// Three sets of each layout, each block with bytes of its own: r, g, r + 1, g + 1 (a second block r + 5, g + 5).
+		constexpr int kSetsEach = 3;
+		const auto bytesOf = [](const int layoutIndex, const int set) { return 10 + (layoutIndex * kSetsEach + set) * 8; };
+		DescriptorSetHandle sets[4][kSetsEach];
+		for (int l = 0; l < 4; ++l) {
+			for (int s = 0; s < kSetsEach; ++s) {
+				const int r = bytesOf(l, s);
+				const auto block = uniform(rhi(), { k255(r), k255(r + 3), k255(r + 1), k255(r + 4) });
+				if (l == 2) {
+					const auto second = uniform(rhi(), { k255(r + 5), k255(r + 6), 0.f, 0.f });
+					sets[l][s] = rhi().allocateDescriptorSet(layouts[l]);
+					WriteDescriptor first{};
+					first.set = sets[l][s];
+					first.binding = 0;
+					first.buffers.push_back({ block, 0, 0 });
+					WriteDescriptor other{};
+					other.set = sets[l][s];
+					other.binding = 1;
+					other.buffers.push_back({ second, 0, 0 });
+					rhi().updateDescriptorSets({ first, other });
+				}
+				else {
+					sets[l][s] = setOf(rhi(), layouts[l], l == 3 ? 15 : 0, block);
+				}
+			}
+		}
+
+		struct Pipe {
+			PipelineHandle handle;
+			std::vector<int> layouts; // by set number
+			uint32_t push = 0;
+			const char* name;
+		};
+		enum { TwoSets, OneBlock, Pair, Fifteen, Vertex, Pipes };
+		constexpr uint32_t kVertexBinding = 1;
+		const Pipe pipes[Pipes] = {
+			{ fullscreen(rhi(), renderPass, "shaders/rhi_test_same_bindings.fs", { layouts[0], layouts[1] }), { 0, 1 }, 0, "two sets" },
+			{ fullscreen(rhi(), renderPass, "shaders/rhi_test_uniform.fs", { layouts[0] }), { 0 }, 0, "one block" },
+			{ fullscreen(rhi(), renderPass, "shaders/rhi_test_one_set_two_blocks.fs", { layouts[2] }), { 2 }, 0, "two blocks" },
+			{ fullscreen(rhi(), renderPass, "shaders/rhi_test_binding_fifteen.fs", { layouts[3] }, sizeof(RhiVec4)), { 3 },
+				static_cast<uint32_t>(sizeof(RhiVec4)), "binding 15 and push" },
+			{ vertexPipeline(rhi(), renderPass, kVertexBinding), {}, 0, "vertex buffer" },
+		};
+		for (const auto& pipe : pipes) {
+			ASSERT_TRUE(pipe.handle) << pipe.name;
+		}
+		const Rgba vertexColours[2] = { { 200, 40, 90, 255 }, { 60, 210, 150, 255 } };
+		BufferHandle vertexBuffers[2];
+		for (int v = 0; v < 2; ++v) {
+			std::vector<float> vertices;
+			const auto& c = vertexColours[v];
+			fullTriangle(vertices, { k255(c.r), k255(c.g), k255(c.b), k255(c.a) });
+			vertexBuffers[v] = buffer(rhi(), BufferUsage::Vertex, vertices.data(), vertices.size() * sizeof(float));
+		}
+
+		const auto computeLayout = layout(rhi(), { { 0, DescriptorType::StorageBuffer, ShaderStage::Compute } });
+		BufferDesc storageDesc;
+		storageDesc.size = 16 * sizeof(uint32_t);
+		storageDesc.usage = BufferUsage::Storage;
+		storageDesc.cpuAccess = CpuAccess::None;
+		const auto storage = rhi().createBuffer(storageDesc);
+		const auto computeSet = rhi().allocateDescriptorSet(computeLayout);
+		{
+			WriteDescriptor write{};
+			write.set = computeSet;
+			write.binding = 0;
+			write.buffers.push_back({ storage, 0, 0 });
+			rhi().updateDescriptorSets({ write });
+		}
+		ComputePipelineDesc computeDesc;
+		computeDesc.compute = rhi().loadShader(ShaderStage::Compute, "shaders/rhi_test_compute.cs");
+		computeDesc.descriptorSetLayouts = { computeLayout };
+		const auto computePipeline = rhi().createComputePipeline(computeDesc);
+		ASSERT_TRUE(computePipeline);
+
+		// Two pipelines share a set number when their layouts agree from set 0 up to it and their push constants do.
+		const auto shares = [&](const int a, const int b, const size_t number) {
+			if (pipes[a].push != pipes[b].push || pipes[a].layouts.size() <= number || pipes[b].layouts.size() <= number) {
+				return false;
+			}
+			for (size_t k = 0; k <= number; ++k) {
+				if (pipes[a].layouts[k] != pipes[b].layouts[k]) {
+					return false;
+				}
+			}
+			return true;
+		};
+
+		constexpr int kDraws = 40;
+		for (const uint32_t seed : { 1u, 7u, 1234u }) {
+			std::mt19937 random(seed);
+			const auto chance = [&](const int percent) { return static_cast<int>(random() % 100) < percent; };
+			const auto pick = [&](const int count) { return static_cast<int>(random() % static_cast<uint32_t>(count)); };
+
+			std::vector<TextureHandle> targets;
+			std::vector<FramebufferHandle> fbs;
+			for (int i = 0; i < kDraws; ++i) {
+				targets.push_back(target(rhi()));
+				fbs.push_back(framebuffer(rhi(), renderPass, targets.back()));
+			}
+			std::vector<Rgba> expected(kDraws);
+			std::vector<std::string> steps(kDraws);
+
+			frame(rhi(), [&](const CommandListHandle cmd) {
+				struct Bound { int set = -1; int by = -1; }; // which set of its layout, bound with which pipeline's layout
+				std::array<Bound, 2> bound{};
+				int current = -1;      // the graphics pipeline bound
+				bool lastGraphics = false; // the pipeline bound last is a graphics one: sets with none named go to it
+				int vertexBound = 0;
+				rhi().cmdBindVertexBuffer(cmd, kVertexBinding, vertexBuffers[0], 0);
+
+				const auto valid = [&](const int pipe, const size_t number) {
+					return bound[number].set >= 0 && shares(bound[number].by, pipe, number);
+				};
+				const auto bindSets = [&](const int pipe, std::string& said) {
+					const auto& needs = pipes[pipe].layouts;
+					size_t first = needs.size();
+					for (size_t m = 0; m < needs.size(); ++m) {
+						if (!valid(pipe, m) || chance(20)) {
+							first = m;
+							break;
+						}
+					}
+					if (first == needs.size()) {
+						said += " sets kept;";
+						return;
+					}
+					DescriptorSetHandle handles[2];
+					for (size_t m = first; m < needs.size(); ++m) {
+						const int set = valid(pipe, m) && !chance(50) ? bound[m].set : pick(kSetsEach);
+						handles[m - first] = sets[needs[m]][set];
+						bound[m] = { set, pipe };
+					}
+					// Sets past them stay only where this layout shares them.
+					for (size_t m = needs.size(); m < bound.size(); ++m) {
+						if (bound[m].set >= 0 && !shares(bound[m].by, pipe, m)) {
+							bound[m] = {};
+						}
+					}
+					const bool unnamed = current == pipe && lastGraphics && chance(40);
+					rhi().cmdBindDescriptorSets(cmd, unnamed ? PipelineHandle{} : pipes[pipe].handle, static_cast<uint32_t>(first),
+						handles, static_cast<uint32_t>(needs.size() - first));
+					said += " sets from " + std::to_string(first) + (unnamed ? " with no pipeline named;" : ";");
+				};
+
+				for (int i = 0; i < kDraws; ++i) {
+					std::string& said = steps[i];
+					if (chance(25)) {
+						rhi().cmdBindPipeline(cmd, computePipeline);
+						rhi().cmdBindDescriptorSets(cmd, chance(50) ? PipelineHandle{} : computePipeline, 0, &computeSet, 1);
+						rhi().cmdDispatch(cmd, 4, 1, 1);
+						lastGraphics = false;
+						said += " dispatch;";
+					}
+					const int pipe = chance(30) && current >= 0 ? current : pick(Pipes);
+					const bool setsFirst = !pipes[pipe].layouts.empty() && pipe != current && chance(30);
+					if (setsFirst) {
+						bindSets(pipe, said);
+					}
+					if (pipe != current || chance(15)) {
+						rhi().cmdBindPipeline(cmd, pipes[pipe].handle);
+						current = pipe;
+						lastGraphics = true;
+						said += std::string(" pipeline ") + pipes[pipe].name + ";";
+					}
+					if (!setsFirst && !pipes[pipe].layouts.empty()) {
+						bindSets(pipe, said);
+					}
+					if (pipe == Vertex && chance(30)) {
+						vertexBound = pick(2);
+						rhi().cmdBindVertexBuffer(cmd, kVertexBinding, vertexBuffers[vertexBound], 0);
+						said += " vertex buffer " + std::to_string(vertexBound) + ";";
+					}
+					const uint8_t pushR = static_cast<uint8_t>(100 + pick(100));
+					const uint8_t pushG = static_cast<uint8_t>(100 + pick(100));
+					begin(rhi(), cmd, renderPass, fbs[i]);
+					if (pipe == Fifteen) {
+						const RhiVec4 push{ k255(pushR), k255(pushG), 0.f, 0.f };
+						rhi().cmdPushConstants(cmd, pipes[pipe].handle, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
+					}
+					rhi().cmdDraw(cmd, 3, 1, 0, 0);
+					rhi().cmdEndRenderPass(cmd);
+					said += std::string(" draw ") + pipes[pipe].name;
+
+					const auto r = [&](const size_t number) { return bytesOf(pipes[pipe].layouts[number], bound[number].set); };
+					const auto byte = [](const int value) { return static_cast<uint8_t>(value); };
+					switch (pipe) {
+					case TwoSets: expected[i] = { byte(r(0)), byte(r(0) + 3), byte(r(1)), byte(r(1) + 3) }; break;
+					case OneBlock: expected[i] = { byte(r(0)), byte(r(0) + 3), byte(r(0) + 1), byte(r(0) + 4) }; break;
+					case Pair: expected[i] = { byte(r(0)), byte(r(0) + 3), byte(r(0) + 5), byte(r(0) + 6) }; break;
+					case Fifteen: expected[i] = { byte(r(0)), byte(r(0) + 3), pushR, pushG }; break;
+					default: expected[i] = vertexColours[vertexBound]; break;
+					}
+				}
+			});
+
+			for (int i = 0; i < kDraws; ++i) {
+				std::string history;
+				for (int j = (std::max)(0, i - 3); j <= i; ++j) {
+					history += "\n  " + std::to_string(j) + ":" + steps[j];
+				}
+				ASSERT_NO_FATAL_FAILURE(expectAll(rhi(), targets[i], expected[i],
+					"seed " + std::to_string(seed) + ", draw " + std::to_string(i) + ", after:" + history));
+			}
+			for (int i = 0; i < kDraws; ++i) {
+				rhi().destroyFramebuffer(fbs[i]);
+				rhi().destroyTexture(targets[i]);
+			}
+		}
 	}
 }
