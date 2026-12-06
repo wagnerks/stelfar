@@ -19,6 +19,9 @@ namespace SFE::Render {
 		SpirvResourceKind kind = SpirvResourceKind::Other;
 		uint32_t count = 1;  // an array's length; 0 a runtime array
 		bool used = false;
+		// What the GLSL calls it, as OpenGL's program finds it: a block's name (its type's, "Frame" of `uniform Frame {...}
+		// frame`), any other's variable's. Empty where the module keeps no names.
+		std::string name;
 	};
 	struct SpirvReflection {
 		bool ok = false;                      // false: not SPIR-V, or cut short
@@ -26,6 +29,8 @@ namespace SFE::Render {
 		// Every location the module's inputs take (built-ins left out), a matrix one a column, an array one an element:
 		// the vertex attributes a vertex shader reads. Sorted, each once.
 		std::vector<uint32_t> inputLocations;
+		// The push constant block's name (its type's), empty where there is none.
+		std::string pushBlock;
 	};
 	SpirvReflection reflectSpirv(const uint32_t* words, size_t count);
 	inline SpirvReflection reflectSpirv(const std::vector<uint32_t>& code) { return reflectSpirv(code.data(), code.size()); }

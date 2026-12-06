@@ -131,7 +131,6 @@ namespace SFE::Render::D3D11Detail {
 		FramebufferDesc desc{};
 		std::vector<ComPtr<ID3D11RenderTargetView>> rtvs;
 		ComPtr<ID3D11DepthStencilView> dsv;
-		bool backbuffer = false;
 		uint32_t generation = 0;
 		bool live = false;
 	};
@@ -242,7 +241,6 @@ namespace SFE::Render {
 		HandlePool<d11::Framebuffer> framebuffers;
 		HandlePool<d11::Pipeline> pipelines;
 		D3DCommon::Recorder rec;
-		FramebufferHandle backbuffer;
 
 		// Names are resolved when a list is replayed: what is destroyed while one is open (rec.listsOpen) stays until its
 		// submit, so nothing made meanwhile takes its id and is drawn with instead.
@@ -366,6 +364,11 @@ namespace SFE::Render {
 			bool inPass = false;
 			int passX = 0, passY = 0, passWidth = 1, passHeight = 1;
 			D3D11_RECT scissor{};
+			// The pass begun: its framebuffer and render pass, and the area it covers (whole: all of the framebuffer).
+			uint32_t passFramebuffer = UINT32_MAX;
+			RenderPassHandle passRenderPass{};
+			D3D11_RECT passArea{};
+			bool passWhole = true;
 			float bias[3] = { 0.f, 0.f, 0.f };
 			int32_t baseVertex = INT_MIN;
 			uint32_t baseInstance = 0;
@@ -448,6 +451,14 @@ namespace SFE::Render {
 		void execBlit(const d11::CmdBlit& cmd);
 		void execDrawIndirect(const d11::CmdDrawIndirect& cmd);
 		void execDispatch(const d11::CmdDispatch& cmd);
+		// Whether a draw can run: a live graphics pipeline bound, inside a pass; said and dropped where not.
+		bool drawReady(const char* command);
+		// False, said, where the index buffer is bound at an offset: an indexed indirect draw takes indices from the
+		// buffer's start on every backend (cmdBindIndexBuffer).
+		bool indexedIndirectAllowed(const char* command) const;
+		// The pass's attachments it does not care about (AttachmentLoadOp/StoreOp::DontCare) let go of: at its start those
+		// it does not load, at its end those it does not keep.
+		void discardAttachments(bool atEnd);
 		ID3D11RasterizerState* rasterState(const D3D11_RASTERIZER_DESC& desc, const float bias[3], bool biased);
 		void markGpu(const char* label, bool endsPass);
 	};

@@ -1675,8 +1675,9 @@ namespace SFE::Render {
 		samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
 		samplerInfo.magFilter = toVkFilter(desc.magFilter);
 		samplerInfo.minFilter = toVkFilter(desc.minFilter);
-		const bool wantMips = desc.minFilter == FilterMode::LinearMipmapLinear;
-		samplerInfo.mipmapMode = wantMips ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+		// By parts, as every backend: the texel filter, whether the mips are read, and how between two of them.
+		const bool wantMips = filterMips(desc.minFilter);
+		samplerInfo.mipmapMode = filterMipLinear(desc.minFilter) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
 		samplerInfo.minLod = 0.f;
 		samplerInfo.maxLod = wantMips ? VK_LOD_CLAMP_NONE : 0.f;
 		samplerInfo.addressModeU = toVkAddressMode(desc.addressU);

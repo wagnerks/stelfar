@@ -48,7 +48,7 @@ namespace SFE::Render::RenderPasses {
 		pipelineDesc.topology = PrimitiveTopology::Triangles;
 		pipelineDesc.cullMode = CullMode::None;
 		pipelineDesc.blend = { true, BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha };
-		pipelineDesc.depthStencilState = { false };
+		pipelineDesc.depthStencilState = { false, false };
 		pipelineDesc.renderPass = mRenderPass;
 		pipelineDesc.descriptorSetLayouts = { mTexSetLayout };
 		pipelineDesc.pushConstantSize = static_cast<uint32_t>(sizeof(Math::Vec4));

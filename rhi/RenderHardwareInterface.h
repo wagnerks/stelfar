@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -146,7 +147,22 @@ namespace SFE::Render
 	inline TextureUsage operator|(TextureUsage a, TextureUsage b) { return static_cast<TextureUsage>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b)); }
 	inline bool operator&(TextureUsage a, TextureUsage b) { return (static_cast<uint8_t>(a) & static_cast<uint8_t>(b)) != 0; }
 
-	enum class FilterMode : uint8_t { Nearest, Linear, LinearMipmapLinear };
+	// A sampler's filter, as OpenGL names them: within a level by the nearest texel or the four around (Linear), and for a
+	// minification filter the mip chain too, its nearest level (MipmapNearest) or the two around blended (MipmapLinear).
+	// Without Mipmap only the first level is read. A magnification filter reads one level: a Mipmap mode there is its
+	// within-level part. The same three parts on every backend (filterLinear, filterMips, filterMipLinear).
+	enum class FilterMode : uint8_t { Nearest, Linear, LinearMipmapLinear, NearestMipmapNearest, LinearMipmapNearest, NearestMipmapLinear };
+
+	inline bool filterLinear(const FilterMode f) {
+		return f == FilterMode::Linear || f == FilterMode::LinearMipmapNearest || f == FilterMode::LinearMipmapLinear;
+	}
+	inline bool filterMips(const FilterMode f) {
+		return f == FilterMode::LinearMipmapLinear || f == FilterMode::NearestMipmapNearest || f == FilterMode::LinearMipmapNearest
+			|| f == FilterMode::NearestMipmapLinear;
+	}
+	inline bool filterMipLinear(const FilterMode f) {
+		return f == FilterMode::LinearMipmapLinear || f == FilterMode::NearestMipmapLinear;
+	}
 
 	enum class AddressMode : uint8_t { Repeat, ClampToEdge, ClampToBorder, MirrorRepeat, MirrorClampToEdge };
 
@@ -218,6 +234,8 @@ namespace SFE::Render
 
 	enum class BlitFilter : uint8_t { Nearest, Linear };
 
+	// DontCare: what the attachment holds is undefined at the pass's start (load) or after its end (store), on every backend
+	// dropped where the device can drop it (Vulkan's own, OpenGL invalidates it, Direct3D discards it).
 	enum class AttachmentLoadOp : uint8_t { Load, Clear, DontCare };
 
 	enum class AttachmentStoreOp : uint8_t { Store, DontCare };
@@ -581,7 +599,9 @@ namespace SFE::Render
 		int                x = 0, y = 0;
 		int                width = 0, height = 0;
 
-		const RhiVec4* overrideClearColors = nullptr; // size >= colorAttachmentCount
+		// The clear colours of the first attachments, in order, in place of the pass's: one for each it gives, the pass's
+		// own for the rest.
+		std::span<const RhiVec4> overrideClearColors;
 		const float* overrideClearDepth = nullptr;
 		const uint8_t* overrideClearStencil = nullptr;
 		// Its draws may be recorded in parts, each on a thread of its own (beginParts).
@@ -614,6 +634,8 @@ namespace SFE::Render
 		uint8_t   writeMask = 0xFF;
 	};
 
+	// depthTest false: every fragment passes and no depth is written, whatever depthWrite says (as every API takes it; a
+	// depth written for every fragment is a test by Always). CompareOp::None passes every fragment, as Always.
 	struct DepthStencilStateDesc {
 		bool      depthTest = true;
 		bool      depthWrite = true;
@@ -621,6 +643,21 @@ namespace SFE::Render
 		// Only with a depth attachment that has a stencil (RenderPassDepthAttachmentDesc::hasStencil).
 		StencilStateDesc stencil;
 	};
+
+	// The depth test a backend sets for `desc`, the same on every one (DepthStencilStateDesc): written only where it is
+	// tested, by Always where it names no comparison.
+	struct DepthRule {
+		bool test = false;
+		bool write = false;
+		CompareOp compare = CompareOp::Always;
+	};
+	inline DepthRule depthRule(const DepthStencilStateDesc& desc) {
+		DepthRule rule;
+		rule.test = desc.depthTest;
+		rule.write = desc.depthTest && desc.depthWrite;
+		rule.compare = desc.depthCompareOp == CompareOp::None ? CompareOp::Always : desc.depthCompareOp;
+		return rule;
+	}
 
 	struct BlendStateDesc {
 		bool       enabled = false;
@@ -890,8 +927,6 @@ namespace SFE::Render
 
 		virtual FramebufferHandle createFramebuffer(const FramebufferDesc& desc) = 0;
 		virtual void destroyFramebuffer(FramebufferHandle framebuffer) = 0;
-		
-		virtual FramebufferHandle getBackbufferFramebuffer() = 0;
 
 		// `initialData` is desc.size bytes. Made without it, a buffer reads as zeros until something writes it -- on every
 		// backend, never what its memory held before. So a buffer may be read before its first write: a readback ring
@@ -903,7 +938,8 @@ namespace SFE::Render
 		virtual void updateBuffer(BufferHandle handle, size_t offset = 0, size_t size = 0, const void* data = nullptr) = 0;
 
 		// The device's thread's on every backend (off it, refused: nullptr and an error); another thread writes a buffer by
-		// updateBuffer.
+		// updateBuffer. Mapped for writing (MapMode::Write), the buffer is what was written once it is unmapped, and what was
+		// not written is undefined: write all of it.
 		virtual void* mapBuffer(BufferHandle handle, MapMode mode) = 0;
 		virtual void  unmapBuffer(BufferHandle handle) = 0;
 
@@ -949,11 +985,24 @@ namespace SFE::Render
 		}
 		virtual void endPart(CommandListHandle part) { (void)part; }
 
+		// What a list has bound, by one rule on every backend. A pipeline handle that is not live is refused with an error,
+		// and the draws and dispatches after it are dropped, each with an error, until a live one is bound: none runs with
+		// the pipeline bound before it. So is a draw or a dispatch with none bound yet.
 		virtual void cmdBindPipeline(CommandListHandle cmd, PipelineHandle pipeline) = 0;
 
+		// `slot` is the vertex binding number (VertexBindingDesc::binding), its stride the bound pipeline's for it. Vertex and
+		// index buffers stay bound whatever pipeline is bound before or after them, until bound again.
 		virtual void cmdBindVertexBuffer(CommandListHandle cmd, uint32_t slot, BufferHandle handle, uint32_t offset = 0) = 0;
+		// `offset` is where index 0 is in bytes, for direct draws: an indexed indirect draw (cmdDrawIndexedIndirect, ...Count)
+		// with an index buffer bound at an offset other than 0 is refused with an error on every backend, as OpenGL's
+		// indirect draws read indices from the buffer's start (put the offset in the records' firstIndex).
 		virtual void cmdBindIndexBuffer(CommandListHandle cmd, BufferHandle handle, IndexType type, uint32_t offset = 0) = 0;
-		// One dynamic offset per *Dynamic binding of the sets, set by set and in ascending binding number.
+		// The sets at firstSet.., each binding found by its set and binding number (SFE_SET(set, binding)) on every backend:
+		// two sets may use the same numbers. `layout` is the pipeline whose layout they are bound with, the one bound last
+		// if it is empty; the pipelines drawn with after it take them while their layouts are alike for those sets (the
+		// same layouts up to that set and the same push constants, Vulkan's "compatible"). A set handle that is not live
+		// refuses the whole bind, with an error. One dynamic offset per *Dynamic binding of the sets, set by set and in
+		// ascending binding number.
 		virtual void cmdBindDescriptorSets(CommandListHandle cmd, PipelineHandle layout, uint32_t firstSet, const DescriptorSetHandle* sets, uint32_t setCount,
 			const uint32_t* dynamicOffsets = nullptr, uint32_t dynamicOffsetCount = 0) = 0;
 		virtual void cmdPushConstants(CommandListHandle cmd, PipelineHandle pipeline, ShaderStage stages = ShaderStage::Vertex | ShaderStage::Fragment, const void* data = nullptr, uint32_t size = 0) = 0;
@@ -975,7 +1024,9 @@ namespace SFE::Render
 		//   single-sampled one of its size and format; otherwise scaled by `filter` from a single-sampled 2D texture of
 		//   neither an integer nor a block compressed format, a depth only into its own format and always by Nearest
 		//   (blitKind). Anything else is refused with an error.
-		// - dst null or the window's: src's first colour attachment becomes what present() puts on the window.
+		// - dst null: src's first colour attachment becomes what present() puts on the window. A framebuffer handle that is
+		//   not live, src or dst, refuses the blit with an error; so does a render pass begun with one, or with none: the
+		//   window is never a render pass's target.
 		virtual void cmdBlit(CommandListHandle cmd, FramebufferHandle src, FramebufferHandle dst, BlitMask mask = BlitMask::Color, BlitFilter filter = BlitFilter::Nearest) = 0;
 		// Scissor is top-left ImGui/display origin. Both backends flip Y: the RT stores
 		// OpenGL-convention +Y-up (Vulkan present blit / readback then un-flips).

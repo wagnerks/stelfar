@@ -78,7 +78,7 @@ namespace SFE::Render::Tests {
 			begin.y = y;
 			begin.width = width;
 			begin.height = height;
-			begin.overrideClearColors = colours.empty() ? nullptr : colours.data();
+			begin.overrideClearColors = colours;
 			begin.overrideClearDepth = &depth;
 			rhi.cmdBeginRenderPass(cmd, begin);
 			rhi.cmdEndRenderPass(cmd);

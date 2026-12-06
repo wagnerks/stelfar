@@ -15,6 +15,7 @@
 #include <rhi/DeviceMailbox.h>
 #include <rhi/HandlePool.h>
 #include <rhi/UploadArena.h>
+#include <rhi/SpirvReflect.h>
 
 namespace SFE::Render
 {
@@ -26,9 +27,39 @@ namespace SFE::Render
 	struct GLTexture { unsigned id = 0; TextureDesc desc{}; uint32_t generation = 0; bool live = false; };
 	struct GLSampler { unsigned id = 0; SamplerDesc desc{}; uint32_t generation = 0; bool live = false; };
 	struct GLFramebuffer { unsigned id = 0; FramebufferDesc desc{}; uint32_t generation = 0; bool live = false; };
-	// mapped: one the CPU reads back (CpuAccess Read or ReadWrite) lives in the host's memory, mapped for good.
-	struct GLBuffer { unsigned id = 0; GLenum target = 0; BufferDesc desc{}; uint32_t generation = 0; bool live = false; void* mapped = nullptr; };
-	struct GLShaderModule { GLuint id = 0; ShaderModuleDesc desc{}; uint32_t generation = 0; bool live = false; };
+	// mapped: one the CPU reads back (CpuAccess Read or ReadWrite) lives in the host's memory, mapped for good. writing: the
+	// upload slice a map for writing hands out, copied into the buffer as it is unmapped.
+	struct GLBuffer {
+		unsigned id = 0;
+		GLenum target = 0;
+		BufferDesc desc{};
+		uint32_t generation = 0;
+		bool live = false;
+		void* mapped = nullptr;
+		UploadArena::Slice writing{};
+	};
+	// resources and pushBlock: what its text binds, by name, set and binding, from the SPIR-V the same text makes (as Vulkan
+	// and Direct3D compile it): how a program made of it finds each in the pipeline's units (bindUnits).
+	struct GLShaderModule {
+		GLuint id = 0;
+		ShaderModuleDesc desc{};
+		std::vector<SpirvResource> resources;
+		std::string pushBlock;
+		uint32_t generation = 0;
+		bool live = false;
+	};
+
+	// OpenGL's own numbers for a pipeline's descriptors (bindUnits): every binding of its sets, in set order and then by
+	// binding number, takes the next unit of its kind -- uniform buffers, storage buffers, textures, storage images each
+	// counted apart, an array one an element -- so two sets with the same binding numbers are apart, and two pipelines
+	// whose layouts are alike up to a set give that set the same units (Vulkan's "compatible").
+	inline constexpr uint32_t kGLMaxSets = 8;
+	struct GLBindingUnits {
+		std::array<std::vector<int32_t>, kGLMaxSets> unit; // by set, then binding number; -1 where none
+		int32_t of(const uint32_t set, const uint32_t binding) const {
+			return set < kGLMaxSets && binding < unit[set].size() ? unit[set][binding] : -1;
+		}
+	};
 	struct GLRenderPass
 	{
 		RenderPassDesc desc{};
@@ -68,6 +99,9 @@ namespace SFE::Render
 		GraphicsPipelineDesc desc; // опционально — для дебага / реконфига
 		bool isCompute = false;
 		ShaderModuleHandle computeShader{}; // what a compute pipeline was linked from, to link it again
+		// Its sets' layouts as they were when it was asked for (a compute pipeline's too), and the units they take.
+		std::vector<DescriptorSetLayoutDesc> setLayouts;
+		GLBindingUnits units;
 
 		std::unordered_map<std::string, GLint> uniformLocations;
 		uint32_t generation = 0;
@@ -99,7 +133,7 @@ namespace SFE::Render
 		RhiVec4 clearColors[8]{};
 		float clearDepth = 1.f;
 		uint8_t clearStencil = 0;
-		bool hasOverrideColors = false;
+		uint8_t overrideColorCount = 0;
 		bool hasOverrideDepth = false;
 		bool hasOverrideStencil = false;
 	};
@@ -108,10 +142,12 @@ namespace SFE::Render
 	struct CmdBindVertexBuffer { uint32_t slot = 0; BufferHandle handle; uint32_t offset = 0; };
 	struct CmdBindIndexBuffer { BufferHandle handle; IndexType type = IndexType::Uint16; uint32_t offset = 0; };
 	struct CmdBindDescriptorSets {
-		static constexpr size_t kMaxSets = 4;
+		static constexpr size_t kMaxSets = kGLMaxSets;
 		static constexpr size_t kMaxDynamic = 16;
 		std::array<std::shared_ptr<const GLDescriptorBindings>, kMaxSets> sets{};
 		uint8_t setCount = 0;
+		uint8_t firstSet = 0;
+		PipelineHandle layout{}; // whose units they take; the one bound when it is replayed if empty
 		// Dynamic offsets by set and binding number, applied when the bind is replayed.
 		struct DynamicOffset { uint8_t set = 0; uint32_t binding = 0; uint32_t element = 0; uint32_t offset = 0; };
 		std::array<DynamicOffset, kMaxDynamic> dynamic{};
@@ -226,7 +262,52 @@ namespace SFE::Render
 		IndexType m_currentIndexType = IndexType::Uint16;
 		uint32_t m_currentIndexOffset = 0;
 		GLenum m_currentPrimitive;
-		PipelineHandle m_currentPipeline;
+		// The two points a list binds at, as on every backend: graphics (0) and compute (1), each with its pipeline and
+		// its sets, one apart from the other. OpenGL has one program and one set of units: what a draw or a dispatch
+		// needs of its point is put on them as it runs (drawPipeline) -- its pipeline's state, then its sets, read by that
+		// pipeline's layout as every backend reads them at a draw: all of them where the units hold another pipeline's,
+		// else those bound since.
+		struct BoundSet {
+			std::shared_ptr<const GLDescriptorBindings> bindings;
+			uint32_t number = 0;     // its set index
+			std::array<CmdBindDescriptorSets::DynamicOffset, CmdBindDescriptorSets::kMaxDynamic> dynamic{};
+			uint8_t dynamicCount = 0;
+		};
+		struct BindPoint {
+			PipelineHandle pipeline{};
+			std::array<BoundSet, kGLMaxSets> sets{};
+			uint32_t dirtySets = 0; // bits of the sets not on the units yet
+		};
+		std::array<BindPoint, 2> m_points{};
+		int m_lastPoint = 0;              // the point of the pipeline bound last: where sets go with no layout given
+		PipelineHandle m_unitsPipeline;   // whose layout the sets on the units were put there by
+		PipelineHandle m_appliedPipeline; // whose program and state GL has
+		void applyPipelineState(const GLGraphicsPipeline& gp);
+		void applySet(const BoundSet& set, const GLGraphicsPipeline& pipeline);
+		// Vertex and index buffers as a list binds them, by binding number, bound whatever pipeline is bound before or
+		// after: put on the pipeline's vertex array as a draw needs them (applyVertexInput). A list starts with none.
+		static constexpr uint32_t kMaxVertexBindings = 16;
+		struct VertexBind { BufferHandle buffer; uint32_t offset = 0; };
+		std::array<VertexBind, kMaxVertexBindings> m_vertexBinds{};
+		BufferHandle m_indexBuffer{};
+		bool m_vertexInputDirty = true;
+		GLuint m_vertexInputVao = 0; // the vertex array they were last put on
+		void resetBound();
+		// The pipeline a draw or a dispatch runs with, its vertex input put on its vertex array; nullptr, said, where none
+		// live is bound or it is of the other kind.
+		const GLGraphicsPipeline* drawPipeline(const char* command, bool compute);
+		bool indexedIndirectAllowed(const char* command) const;
+		// Where its program finds each descriptor and its push constants: the units of its sets, each resource of its
+		// modules moved to its unit by name. False, said, where they are past what the device has.
+		bool bindUnits(GLGraphicsPipeline& pipeline, const std::vector<ShaderModuleHandle>& modules);
+		// What `module`'s text binds, from the SPIR-V the same text makes.
+		void reflectModule(GLShaderModule& module) const;
+		// The device's units, read as the context is made: the push constants take the last uniform buffer one, the pixel
+		// cost view's buffer kPixelCostBinding.
+		int32_t m_maxUniformUnits = 0;
+		int32_t m_maxStorageUnits = 0;
+		int32_t m_maxTextureUnits = 0;
+		int32_t m_maxImageUnits = 0;
 		HandlePool<GLRenderPass> m_renderPasses;
 
 		HandlePool<GLDescriptorSet> m_descriptorSets;
@@ -278,16 +359,23 @@ namespace SFE::Render
 		void releaseBuffer(BufferHandle handle);
 		void writeDescriptors(const std::vector<WriteDescriptor>& writes);
 
-		// allocTransient: the data is kept on the CPU and uploaded before the list that reads it is replayed.
-		// A replayed list has issued its commands, and GL commands see a buffer as it was when issued, so the
-		// region is reused from the start after every submit. The vector is only resized between submits, so
-		// no allocation's pointer moves; one that does not fit gets a buffer of its own until the submit.
+		// allocTransient, by the single-copy rule: what the caller writes goes once into upload memory, pieces of it laid
+		// at the transient buffer's offsets, copied into it on the GPU before the list that reads it is replayed. A
+		// replayed list has issued its commands, and a copy issued after them waits for them, so the region is reused
+		// from the start after every submit. One that does not fit gets a buffer of its own until the submit.
+		static constexpr size_t kTransientPiece = size_t{ 256 } << 10;
+		struct TransientPiece {
+			UploadArena::Slice slice;
+			size_t at = 0;   // where it is laid in the transient buffer
+			size_t used = 0; // how much of it allocations took
+		};
 		struct TransientOverflow {
 			BufferHandle buffer;
-			std::vector<uint8_t> data;
+			UploadArena::Slice slice;
 		};
 		BufferHandle m_transientBuffer{};
-		std::vector<uint8_t> m_transientData;
+		size_t m_transientCapacity = 0;
+		std::vector<TransientPiece> m_transientPieces;
 		size_t m_transientUsed = 0;
 		size_t m_transientPeak = 0;
 		size_t m_transientAlign = 16;
@@ -303,6 +391,13 @@ namespace SFE::Render
 		// The pixel cost view's buffer and its regions (setPixelCost): a region bound as each render pass begins.
 		BufferHandle m_pixelCostBuffer{};
 		std::vector<PixelCostRegion> m_pixelCostRegions;
+		// The render pass being replayed, begun as asked: its attachments' DontCare ops invalidate them over its area. A
+		// draw outside one is dropped, as on every backend.
+		bool m_passActive = false;
+		GLuint m_passFramebuffer = 0;
+		RenderPassDesc m_passDesc{};
+		RhiRect m_passArea{};
+		void invalidateAttachments(bool atStart);
 		// GL_ARB_shader_clock, looked for as the context is made.
 		bool m_shaderClock = false;
 		std::vector<uint8_t> m_sparePushData;
@@ -353,7 +448,7 @@ namespace SFE::Render
 		GLuint m_defaultSampler = 0;
 		GLuint m_defaultIntegerSampler = 0;
 		GLuint m_pushConstantUBO = 0; // constant buffer for push constants emulation
-		GLuint m_pushConstantPos = 15; // binding point for push constants emulation
+		GLuint m_pushConstantPos = 0; // the push constants' uniform buffer unit: the device's last (bindUnits)
 		int m_currentPassHeight = 0;
 
 		GLenum toGLBufferTarget(BufferUsage usage) const;
@@ -426,6 +521,5 @@ namespace SFE::Render
 		void updateDescriptorSets(const std::vector<WriteDescriptor>& writes) override;
 		void cmdBindDescriptorSets(CommandListHandle cmd, PipelineHandle layout, uint32_t firstSet, const DescriptorSetHandle* sets, uint32_t setCount,
 			const uint32_t* dynamicOffsets = nullptr, uint32_t dynamicOffsetCount = 0) override;
-		FramebufferHandle getBackbufferFramebuffer() override;
 	};
 }

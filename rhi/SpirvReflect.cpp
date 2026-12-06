@@ -12,6 +12,7 @@ namespace SFE::Render {
 
 		// The opcodes, decorations and storage classes read here, as the SPIR-V specification numbers them.
 		enum Op : uint32_t {
+			OpName = 5,
 			OpEntryPoint = 15,
 			OpTypeMatrix = 24,
 			OpTypeImage = 25,
@@ -44,7 +45,8 @@ namespace SFE::Render {
 		};
 		enum Decoration : uint32_t { DecorationBlock = 2, DecorationBufferBlock = 3, DecorationBuiltIn = 11, DecorationLocation = 30,
 			DecorationBinding = 33, DecorationDescriptorSet = 34 };
-		enum StorageClass : uint32_t { StorageUniformConstant = 0, StorageInput = 1, StorageUniform = 2, StorageStorageBuffer = 12 };
+		enum StorageClass : uint32_t { StorageUniformConstant = 0, StorageInput = 1, StorageUniform = 2, StoragePushConstant = 9,
+			StorageStorageBuffer = 12 };
 
 		struct FunctionUses {
 			std::vector<uint32_t> named; // the ids its instructions may name a resource by
@@ -128,6 +130,7 @@ namespace SFE::Render {
 		std::unordered_set<uint32_t> opaque;                                   // image, sampler and sampled image types
 		std::unordered_set<uint32_t> storageImages;                            // image types read and written, not sampled
 		std::unordered_map<uint32_t, uint32_t> constants;
+		std::unordered_map<uint32_t, std::string> names;                       // id -> its OpName
 		std::vector<uint32_t> entryPoints;
 		std::unordered_map<uint32_t, FunctionUses> functions;
 		FunctionUses* current = nullptr; // the function being read; a node's address stays put as the map grows
@@ -145,6 +148,27 @@ namespace SFE::Render {
 				}
 			};
 			switch (op) {
+			case OpName:
+				// A literal string: its bytes in the words after the id, low byte first, ended by a zero.
+				if (length >= 3) {
+					std::string text;
+					for (uint32_t k = 2; k < length; ++k) {
+						bool ended = false;
+						for (uint32_t shift = 0; shift < 32; shift += 8) {
+							const char c = static_cast<char>((w[k] >> shift) & 0xFFu);
+							if (c == '\0') {
+								ended = true;
+								break;
+							}
+							text.push_back(c);
+						}
+						if (ended) {
+							break;
+						}
+					}
+					names[w[1]] = std::move(text);
+				}
+				break;
 			case OpEntryPoint:
 				if (length >= 3) {
 					entryPoints.push_back(w[2]);
@@ -305,6 +329,14 @@ namespace SFE::Render {
 				}
 				continue;
 			}
+			if (variable.storage == StoragePushConstant) {
+				if (const auto pointee = pointees.find(variable.type); pointee != pointees.end()) {
+					if (const auto named = names.find(pointee->second); named != names.end()) {
+						reflection.pushBlock = named->second;
+					}
+				}
+				continue;
+			}
 			const auto binding = bindings.find(variable.id);
 			if (binding == bindings.end()) {
 				continue;
@@ -343,6 +375,10 @@ namespace SFE::Render {
 			}
 			else {
 				continue; // not a descriptor: an input, an output or push constants decorated by mistake
+			}
+			const bool block = resource.kind == SpirvResourceKind::UniformBuffer || resource.kind == SpirvResourceKind::StorageBuffer;
+			if (const auto named = names.find(block ? type : variable.id); named != names.end()) {
+				resource.name = named->second;
 			}
 			reflection.resources.push_back(resource);
 		}

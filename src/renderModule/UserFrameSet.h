@@ -14,8 +14,7 @@ namespace SFE::Render {
 	// The application's frame data: descriptor set 3 of every pipeline that takes it, bindings 40-63, declared by the
 	// application before the renderer is made (2D textures, 2D array textures, storage buffers and one uniform block).
 	// A pass whose shaders compile an application's hook (sfe_user_*.glsl) or read the set lays it out (extend) and binds
-	// it (bind); producers publish into it in their prepare(); RenderSystem makes, writes and frees it. On OpenGL the set
-	// index is dropped, so 40-63 belong to this set alone in every shader (ruleBreaks).
+	// it (bind); producers publish into it in their prepare(); RenderSystem makes, writes and frees it.
 	class UserFrameSet {
 	public:
 		static constexpr uint32_t kSet = 3;
@@ -94,14 +93,6 @@ namespace SFE::Render {
 		DescriptorSetLayoutHandle emptyLayout() const;
 		const DescriptorSetLayoutDesc& layoutDesc() const;
 		size_t ownedObjects() const;
-
-		// The rule every shader's text keeps (OpenGL drops the set index, so 40-63 must be set 3's alone): every binding
-		// a declaration takes is in set 3 exactly when it is in 40-63. A declaration is SFE_SET(s, b), or a raw
-		// layout(... binding = b ...) with an optional set = s (set 0 without); it takes b to b + N - 1 when it declares
-		// an array `name[N]` before its `;` and outside a block's braces (OpenGL gives an array's elements units
-		// b..b+N-1, OpenGLRHI.cpp:1606-1612), else b alone. One line per break, "<file>:<line>: SFE_SET(s, b) ...". A
-		// declaration whose set or binding is not a number (sfe.glsl's macro itself) is skipped.
-		static std::vector<std::string> ruleBreaks(std::string_view file, std::string_view glsl);
 
 	private:
 		static constexpr size_t kBindings = kLastBinding - kFirstBinding + 1;

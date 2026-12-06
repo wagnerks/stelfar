@@ -194,16 +194,13 @@ namespace SFE::Render::D3DCommon {
 		}
 		CmdBeginPass rec;
 		rec.info = info;
-		rec.info.overrideClearColors = nullptr;
+		rec.info.overrideClearColors = {};
 		rec.info.overrideClearDepth = nullptr;
 		rec.info.overrideClearStencil = nullptr;
-		if (info.overrideClearColors) {
-			const auto* p = live(m_passes, info.renderPass.id);
-			const uint32_t count = p ? (std::min)(p->desc.colorAttachmentCount, 8u) : 0u;
-			for (uint32_t i = 0; i < count; ++i) {
-				rec.clearColors[i] = info.overrideClearColors[i];
-			}
-			rec.overrideColors = true;
+		// As many as it gives, up to the attachments there can be; the rest take the pass's own.
+		rec.overrideColorCount = static_cast<uint32_t>((std::min)(info.overrideClearColors.size(), rec.clearColors.size()));
+		for (uint32_t i = 0; i < rec.overrideColorCount; ++i) {
+			rec.clearColors[i] = info.overrideClearColors[i];
 		}
 		if (info.overrideClearDepth) {
 			rec.clearDepth = *info.overrideClearDepth;
@@ -225,7 +222,13 @@ namespace SFE::Render::D3DCommon {
 	void Recorder::bindPipeline(const CommandListHandle cmd, const PipelineHandle pipeline) {
 		if (auto* list = recording(cmd)) {
 			list->commands.emplace_back(CmdBindPipeline{ pipeline });
+			list->lastPipeline = pipeline;
 		}
+	}
+
+	PipelineHandle Recorder::lastPipeline(const CommandListHandle cmd) {
+		const auto* list = recording(cmd);
+		return list ? list->lastPipeline : PipelineHandle{};
 	}
 
 	void Recorder::bindVertexBuffer(const CommandListHandle cmd, const uint32_t slot, const BufferHandle buffer, const uint32_t offset) {
@@ -261,7 +264,9 @@ namespace SFE::Render::D3DCommon {
 		for (uint32_t i = 0; i < setCount; ++i) {
 			const auto* set = live(m_sets, sets[i].id);
 			if (!set) {
-				continue;
+				// The whole bind, as every backend: none of its sets bound, what was bound before kept.
+				RhiLog::error("cmdBindDescriptorSets: set %u is not live; nothing bound", firstSet + i);
+				return;
 			}
 			rec.sets[i] = set->bindings;
 			// As Vulkan takes them: the set's dynamic descriptors in ascending binding number, one offset an element.

@@ -164,7 +164,7 @@ From `engine/tests/FINDINGS.md`, not required for the split but part of "a compl
 - [ ] Stencil load/store on Vulkan (`VulkanRHIPipelines.cpp:905-906`)
 - [ ] `cmdBlit` honouring attachment layer/mip on Vulkan; `SamplerDesc` border colour
 - [ ] `RenderPassBeginInfo` with zero size, and clear region vs render area: one meaning on both
-- [ ] `getBackbufferFramebuffer` returning the same kind of handle on both backends
+- [x] `getBackbufferFramebuffer` gone: the window is no framebuffer, a blit into none names what present() shows
 - [ ] Handle generation counters, so a stale handle never aliases a new resource
 
 ## Order

@@ -52,7 +52,7 @@ namespace SFE::Render::D3DCommon {
 		std::array<RhiVec4, 8> clearColors{};
 		float clearDepth = 1.f;
 		uint8_t clearStencil = 0;
-		bool overrideColors = false;
+		uint32_t overrideColorCount = 0; // the attachments clearColors names; those past it take the pass's own
 		bool overrideDepth = false;
 		bool overrideStencil = false;
 	};
@@ -94,6 +94,7 @@ namespace SFE::Render::D3DCommon {
 	struct CommandList {
 		CommandListType type = CommandListType::Graphics;
 		bool recording = false;
+		PipelineHandle lastPipeline{}; // bound last, at either point: whose layout a bind of sets with none takes
 		std::vector<Command> commands;
 		std::vector<uint8_t> pushData;
 		uint32_t generation = 0;
@@ -148,6 +149,8 @@ namespace SFE::Render::D3DCommon {
 		void endRegion(CommandListHandle cmd);
 		void mark(CommandListHandle cmd, const char* label, bool endsPass);
 		void bindPipeline(CommandListHandle cmd, PipelineHandle pipeline);
+		// The pipeline `cmd` bound last, at either point; none once it is no longer recorded.
+		PipelineHandle lastPipeline(CommandListHandle cmd);
 
 	private:
 		HandlePool<RenderPass> m_passes;

@@ -13,6 +13,11 @@ namespace SFE::Render::VulkanVkUtil {
 	VkPipelineCreateFlags pipelineStatisticsFlags();
 	void pipelineStatisticsWrite(VkDevice device, VkPipeline pipeline, const char* name);
 
+	// The pipeline this thread is making (its label), for a validation message said while it is made to name it: the
+	// layers name no pipeline before it exists. nullptr when none.
+	void setPipelineBeingMade(const char* label);
+	const char* pipelineBeingMade();
+
 	// Each format by its own Vulkan one. The old GL ones (R3_G3_B2, RGB4, RGB5, RGB10, RGB12, RGBA2, RGBA4, RGB5_A1, RGBA12),
 	// given as RGBA8 on every backend (bytesPerPixel) and Direct3D having none of them, are
 	// VK_FORMAT_UNDEFINED, which a texture or a pass made of it names aloud (vkFormatOf). Taken silently for another, the
@@ -182,13 +187,7 @@ namespace SFE::Render::VulkanVkUtil {
 	}
 
 	inline VkFilter toVkFilter(FilterMode mode) {
-		switch (mode) {
-		case FilterMode::Nearest: return VK_FILTER_NEAREST;
-		case FilterMode::LinearMipmapLinear:
-		case FilterMode::Linear:
-		default:
-			return VK_FILTER_LINEAR;
-		}
+		return filterLinear(mode) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
 	}
 
 	inline VkSamplerAddressMode toVkAddressMode(AddressMode mode) {

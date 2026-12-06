@@ -40,7 +40,6 @@ namespace SFE::Render {
 
 		FramebufferHandle createFramebuffer(const FramebufferDesc&) override { return { made(Kind::Framebuffer) }; }
 		void destroyFramebuffer(FramebufferHandle framebuffer) override { gone(Kind::Framebuffer, framebuffer.id); }
-		FramebufferHandle getBackbufferFramebuffer() override { return mBackbuffer; }
 
 		BufferHandle createBuffer(const BufferDesc& desc, const void* initialData = nullptr) override;
 		void destroyBuffer(BufferHandle handle) override;
@@ -111,7 +110,6 @@ namespace SFE::Render {
 		// Memory for allocTransient, dropped at the next frame: nothing reads it.
 		std::vector<std::vector<uint8_t>> mTransient;
 		BufferHandle mTransientBuffer{ nextId() };
-		FramebufferHandle mBackbuffer{ nextId() };
 
 		std::mutex mBuffersMutex;
 		std::unordered_map<uint32_t, size_t> mBufferSizes;

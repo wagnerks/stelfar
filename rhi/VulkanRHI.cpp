@@ -58,11 +58,13 @@ namespace SFE::Render {
 			if (note && ++seen.notes > 24) {
 				return VK_FALSE;
 			}
+			// Said while a pipeline is made: the layers cannot name it yet, its label does.
+			const char* making = VulkanVkUtil::pipelineBeingMade();
 			if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
-				RhiLog::fatal("Vulkan validation: %s", data->pMessage);
+				RhiLog::fatal("Vulkan validation: %s%s%s%s", data->pMessage, making ? " (making " : "", making ? making : "", making ? ")" : "");
 			}
 			else if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
-				RhiLog::error("Vulkan validation: %s", data->pMessage);
+				RhiLog::error("Vulkan validation: %s%s%s%s", data->pMessage, making ? " (making " : "", making ? making : "", making ? ")" : "");
 			}
 			return VK_FALSE;
 		}
@@ -277,7 +279,6 @@ namespace SFE::Render {
 			m_upscaler.init(m_instance, m_physicalDevice, m_device, [this](std::function<void()> release) { retire(std::move(release)); });
 		}
 
-		ensureBackbufferHandle();
 		m_inited = true;
 		RhiLog::info("VulkanRHI initialized (full pipeline)");
 	}
@@ -1302,7 +1303,6 @@ namespace SFE::Render {
 		createFramebuffers();
 		createSwapchainSyncObjects();
 		createBlitPipeline();
-		ensureBackbufferHandle();
 		m_framebufferResized = false;
 		return true;
 	}

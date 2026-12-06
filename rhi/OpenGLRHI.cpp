@@ -12,6 +12,7 @@
 
 #include "rhi/RhiLog.h"
 #include "rhi/RhiReadback.h"
+#include "rhi/SpirvCompiler.h"
 
 #include <mutex>
 #include <stacktrace>
@@ -19,6 +20,40 @@
 #include <unordered_set>
 
 namespace {
+	// A uniform of a texture's (1) or an image's (2) type, one that takes a unit of that kind (OpenGLRHI::bindUnits); 0 for
+	// any other.
+	int unitKindOfType(const GLenum type) {
+		switch (type) {
+		case GL_SAMPLER_1D: case GL_SAMPLER_2D: case GL_SAMPLER_3D: case GL_SAMPLER_CUBE: case GL_SAMPLER_1D_SHADOW:
+		case GL_SAMPLER_2D_SHADOW: case GL_SAMPLER_1D_ARRAY: case GL_SAMPLER_2D_ARRAY: case GL_SAMPLER_1D_ARRAY_SHADOW:
+		case GL_SAMPLER_2D_ARRAY_SHADOW: case GL_SAMPLER_2D_MULTISAMPLE: case GL_SAMPLER_2D_MULTISAMPLE_ARRAY:
+		case GL_SAMPLER_CUBE_SHADOW: case GL_SAMPLER_BUFFER: case GL_SAMPLER_2D_RECT: case GL_SAMPLER_2D_RECT_SHADOW:
+		case GL_SAMPLER_CUBE_MAP_ARRAY: case GL_SAMPLER_CUBE_MAP_ARRAY_SHADOW:
+		case GL_INT_SAMPLER_1D: case GL_INT_SAMPLER_2D: case GL_INT_SAMPLER_3D: case GL_INT_SAMPLER_CUBE:
+		case GL_INT_SAMPLER_1D_ARRAY: case GL_INT_SAMPLER_2D_ARRAY: case GL_INT_SAMPLER_2D_MULTISAMPLE:
+		case GL_INT_SAMPLER_2D_MULTISAMPLE_ARRAY: case GL_INT_SAMPLER_BUFFER: case GL_INT_SAMPLER_2D_RECT:
+		case GL_INT_SAMPLER_CUBE_MAP_ARRAY:
+		case GL_UNSIGNED_INT_SAMPLER_1D: case GL_UNSIGNED_INT_SAMPLER_2D: case GL_UNSIGNED_INT_SAMPLER_3D:
+		case GL_UNSIGNED_INT_SAMPLER_CUBE: case GL_UNSIGNED_INT_SAMPLER_1D_ARRAY: case GL_UNSIGNED_INT_SAMPLER_2D_ARRAY:
+		case GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE: case GL_UNSIGNED_INT_SAMPLER_2D_MULTISAMPLE_ARRAY:
+		case GL_UNSIGNED_INT_SAMPLER_BUFFER: case GL_UNSIGNED_INT_SAMPLER_2D_RECT: case GL_UNSIGNED_INT_SAMPLER_CUBE_MAP_ARRAY:
+			return 1;
+		case GL_IMAGE_1D: case GL_IMAGE_2D: case GL_IMAGE_3D: case GL_IMAGE_2D_RECT: case GL_IMAGE_CUBE: case GL_IMAGE_BUFFER:
+		case GL_IMAGE_1D_ARRAY: case GL_IMAGE_2D_ARRAY: case GL_IMAGE_CUBE_MAP_ARRAY: case GL_IMAGE_2D_MULTISAMPLE:
+		case GL_IMAGE_2D_MULTISAMPLE_ARRAY:
+		case GL_INT_IMAGE_1D: case GL_INT_IMAGE_2D: case GL_INT_IMAGE_3D: case GL_INT_IMAGE_2D_RECT: case GL_INT_IMAGE_CUBE:
+		case GL_INT_IMAGE_BUFFER: case GL_INT_IMAGE_1D_ARRAY: case GL_INT_IMAGE_2D_ARRAY: case GL_INT_IMAGE_CUBE_MAP_ARRAY:
+		case GL_INT_IMAGE_2D_MULTISAMPLE: case GL_INT_IMAGE_2D_MULTISAMPLE_ARRAY:
+		case GL_UNSIGNED_INT_IMAGE_1D: case GL_UNSIGNED_INT_IMAGE_2D: case GL_UNSIGNED_INT_IMAGE_3D:
+		case GL_UNSIGNED_INT_IMAGE_2D_RECT: case GL_UNSIGNED_INT_IMAGE_CUBE: case GL_UNSIGNED_INT_IMAGE_BUFFER:
+		case GL_UNSIGNED_INT_IMAGE_1D_ARRAY: case GL_UNSIGNED_INT_IMAGE_2D_ARRAY: case GL_UNSIGNED_INT_IMAGE_CUBE_MAP_ARRAY:
+		case GL_UNSIGNED_INT_IMAGE_2D_MULTISAMPLE: case GL_UNSIGNED_INT_IMAGE_2D_MULTISAMPLE_ARRAY:
+			return 2;
+		default:
+			return 0;
+		}
+	}
+
 	// Said once for each entry point: OpenGL asked of on a thread with no context of ours current. The device has a thread
 	// of its own once the engine runs (its render thread), and a call from any other does nothing: the picture lacks what
 	// it made. The calls that led there with it, to find the caller by.
@@ -645,8 +680,36 @@ namespace SFE::Render
 		}
 	}
 
+	void OpenGLRHI::invalidateAttachments(const bool atStart)
+	{
+		std::array<GLenum, 9> which{};
+		GLsizei count = 0;
+		for (uint32_t i = 0; i < m_passDesc.colorAttachmentCount && i < 8u; ++i) {
+			const auto& att = m_passDesc.colorAttachments[i];
+			if (atStart ? att.loadOp == AttachmentLoadOp::DontCare : att.storeOp == AttachmentStoreOp::DontCare) {
+				which[count++] = static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i);
+			}
+		}
+		if (m_passDesc.hasDepthStencil) {
+			const auto& depth = m_passDesc.depthAttachment;
+			if (atStart ? depth.loadOp == AttachmentLoadOp::DontCare : depth.storeOp == AttachmentStoreOp::DontCare) {
+				which[count++] = depth.hasStencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
+			}
+		}
+		if (count > 0 && m_passFramebuffer != 0) {
+			// Over the pass's area alone, as Vulkan's ops: what lies outside it is kept.
+			glInvalidateNamedFramebufferSubData(m_passFramebuffer, count, which.data(), m_passArea.x, m_passArea.y, m_passArea.width,
+				m_passArea.height);
+		}
+	}
+
 	void OpenGLRHI::execEndRenderPass()
 	{
+		if (m_passActive) {
+			invalidateAttachments(false);
+		}
+		m_passActive = false;
+		m_passFramebuffer = 0;
 		glDisable(GL_SCISSOR_TEST);
 		glBindFramebuffer(GL_FRAMEBUFFER, m_prevFramebuffer);
 		m_prevFramebuffer = 0;
@@ -665,15 +728,23 @@ namespace SFE::Render
 
 	void OpenGLRHI::execBindPipeline(PipelineHandle pipeline)
 	{
-		const GLGraphicsPipeline* gpPtr = getLive(m_pipelines, pipeline.id);
-		if (!gpPtr) {
+		const GLGraphicsPipeline* gp = getLive(m_pipelines, pipeline.id);
+		if (!gp || gp->programId == 0) {
+			// Never the pipeline bound before it, at either point (cmdBindPipeline).
+			RhiLog::error("OpenGLRHI: cmdBindPipeline: the pipeline is not live; what is drawn or dispatched after it is dropped");
+			m_points[0].pipeline = {};
+			m_points[1].pipeline = {};
 			return;
 		}
+		// At its point, put on GL as a draw or a dispatch of that point runs (drawPipeline).
+		const int point = gp->isCompute ? 1 : 0;
+		m_points[point].pipeline = pipeline;
+		m_lastPoint = point;
+	}
 
-		const GLGraphicsPipeline& gp = *gpPtr;
-
+	void OpenGLRHI::applyPipelineState(const GLGraphicsPipeline& gp)
+	{
 		glUseProgram(gp.programId);
-		m_currentPipeline = pipeline;
 
 		if (gp.isCompute) {
 			glBindVertexArray(0);
@@ -710,7 +781,7 @@ namespace SFE::Render
 			glDisable(GL_POLYGON_OFFSET_FILL);
 		}
 
-		// depth
+		// depth, by depthRule
 		if (gp.depthTestEnabled) {
 			glEnable(GL_DEPTH_TEST);
 		}
@@ -744,8 +815,6 @@ namespace SFE::Render
 		// colour: none for a depth-only pipeline
 		const GLboolean colorWrite = gp.desc.colorWrite ? GL_TRUE : GL_FALSE;
 		glColorMask(colorWrite, colorWrite, colorWrite, colorWrite);
-
-		m_currentPipeline = pipeline;
 	}
 
 	void OpenGLRHI::cmdBindVertexBuffer(CommandListHandle cmd, uint32_t slot, BufferHandle handle, uint32_t offset)
@@ -757,26 +826,16 @@ namespace SFE::Render
 
 	void OpenGLRHI::execBindVertexBuffer(uint32_t slot, BufferHandle handle, uint32_t offset)
 	{
-		const auto* gp = getLive(m_pipelines, m_currentPipeline.id);
-		const auto* buf = getLive(m_buffers, handle.id);
-		if (!gp || !buf)
+		// The binding number, kept whatever pipeline is bound, put on its vertex array as a draw needs it.
+		if (slot >= kMaxVertexBindings) {
+			RhiLog::error("OpenGLRHI: cmdBindVertexBuffer: binding %u, at most %u", slot, kMaxVertexBindings - 1);
 			return;
-
-		// защитимся от кривого slot
-		if (slot >= gp->desc.layout.bindings.size())
-			return;
-
-		RhiLog::check(buf->desc.usage & BufferUsage::Vertex, "WRONG BUFFER TYPE BINDING");
-		const auto& bindingDesc = gp->desc.layout.bindings[slot];
-		const GLsizei stride = static_cast<GLsizei>(bindingDesc.stride);
-		glVertexArrayVertexBuffer(
-			gp->vaoId,
-			bindingDesc.binding,                          // vertex binding
-			buf->id,                        // VBO
-			static_cast<GLintptr>(offset), // byte offset
-			stride
-		);
-		glBindBuffer(GL_ARRAY_BUFFER, buf->id);
+		}
+		if (const auto* buf = getLive(m_buffers, handle.id)) {
+			RhiLog::check(buf->desc.usage & BufferUsage::Vertex, "WRONG BUFFER TYPE BINDING");
+		}
+		m_vertexBinds[slot] = { handle, offset };
+		m_vertexInputDirty = true;
 	}
 
 	void OpenGLRHI::cmdBindIndexBuffer(CommandListHandle cmd, BufferHandle handle, IndexType type, uint32_t offset)
@@ -788,19 +847,91 @@ namespace SFE::Render
 
 	void OpenGLRHI::execBindIndexBuffer(BufferHandle handle, IndexType type, uint32_t offset)
 	{
-		const auto* gp = getLive(m_pipelines, m_currentPipeline.id);
-		const auto* buf = getLive(m_buffers, handle.id);
-		if (!gp || !buf) {
-			m_currentIndexType = type;
-			m_currentIndexOffset = 0;
-			return;
+		if (const auto* buf = getLive(m_buffers, handle.id)) {
+			RhiLog::check(buf->desc.usage & BufferUsage::Index, "WRONG BUFFER TYPE BINDING");
 		}
-
-		RhiLog::check(buf->desc.usage & BufferUsage::Index, "WRONG BUFFER TYPE BINDING");
-		glVertexArrayElementBuffer(gp->vaoId, buf->id);
-		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buf->id);
+		m_indexBuffer = handle;
 		m_currentIndexType = type;
 		m_currentIndexOffset = offset;
+		m_vertexInputDirty = true;
+	}
+
+	void OpenGLRHI::resetBound()
+	{
+		m_points = {};
+		m_lastPoint = 0;
+		m_unitsPipeline = {};
+		m_appliedPipeline = {};
+		glUseProgram(0);
+		m_vertexBinds = {};
+		m_indexBuffer = {};
+		m_currentIndexOffset = 0;
+		m_vertexInputDirty = true;
+		m_vertexInputVao = 0;
+		m_passActive = false;
+		m_passFramebuffer = 0;
+	}
+
+	const GLGraphicsPipeline* OpenGLRHI::drawPipeline(const char* command, const bool compute)
+	{
+		const int pointIndex = compute ? 1 : 0;
+		auto& point = m_points[pointIndex];
+		const GLGraphicsPipeline* gp = getLive(m_pipelines, point.pipeline.id);
+		if (!gp || gp->programId == 0) {
+			RhiLog::error("OpenGLRHI: %s with no live %s pipeline bound, dropped", command, compute ? "compute" : "graphics");
+			return nullptr;
+		}
+		if (!compute && !m_passActive) {
+			RhiLog::error("OpenGLRHI: %s outside a render pass, dropped", command);
+			return nullptr;
+		}
+		if (m_appliedPipeline.id != point.pipeline.id) {
+			applyPipelineState(*gp);
+			m_appliedPipeline = point.pipeline;
+		}
+		// The units hold sets put there by another pipeline's layout (the other point's, or this one's before): all of
+		// this one's go on again, each read by its layout. Only the sets it has: one past them waits for a pipeline that
+		// has it.
+		if (m_unitsPipeline.id != point.pipeline.id) {
+			point.dirtySets = (1u << kGLMaxSets) - 1u;
+			m_unitsPipeline = point.pipeline;
+		}
+		const auto sets = static_cast<uint32_t>((std::min)(gp->setLayouts.size(), static_cast<size_t>(kGLMaxSets)));
+		for (uint32_t number = 0; number < sets; ++number) {
+			if (point.dirtySets & (1u << number)) {
+				point.dirtySets &= ~(1u << number);
+				if (point.sets[number].bindings) {
+					applySet(point.sets[number], *gp);
+				}
+			}
+		}
+		if (compute) {
+			return gp;
+		}
+		if (m_vertexInputDirty || m_vertexInputVao != gp->vaoId) {
+			// Each binding its layout has, by its number, with its stride: none where nothing is bound there.
+			for (const VertexBindingDesc& b : gp->desc.layout.bindings) {
+				const VertexBind* bound = b.binding < kMaxVertexBindings ? &m_vertexBinds[b.binding] : nullptr;
+				const GLBuffer* buf = bound ? getLive(m_buffers, bound->buffer.id) : nullptr;
+				glVertexArrayVertexBuffer(gp->vaoId, b.binding, buf ? buf->id : 0, buf ? static_cast<GLintptr>(bound->offset) : 0,
+					static_cast<GLsizei>(b.stride));
+			}
+			const GLBuffer* index = getLive(m_buffers, m_indexBuffer.id);
+			glVertexArrayElementBuffer(gp->vaoId, index ? index->id : 0);
+			m_vertexInputDirty = false;
+			m_vertexInputVao = gp->vaoId;
+		}
+		return gp;
+	}
+
+	bool OpenGLRHI::indexedIndirectAllowed(const char* command) const
+	{
+		if (m_currentIndexOffset == 0) {
+			return true;
+		}
+		RhiLog::error("OpenGLRHI: %s with the index buffer bound at offset %u, dropped: an indexed indirect draw takes indices from "
+			"the buffer's start on every backend (cmdBindIndexBuffer)", command, m_currentIndexOffset);
+		return false;
 	}
 
 	void OpenGLRHI::cmdDraw(CommandListHandle cmd, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance)
@@ -812,6 +943,9 @@ namespace SFE::Render
 
 	void OpenGLRHI::execDraw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance)
 	{
+		if (!drawPipeline("cmdDraw", false)) {
+			return;
+		}
 		if (vertexCount == 0 || instanceCount == 0) {
 			return;
 		}
@@ -863,6 +997,9 @@ namespace SFE::Render
 
 	void OpenGLRHI::execDrawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance)
 	{
+		if (!drawPipeline("cmdDrawIndexed", false)) {
+			return;
+		}
 		if (indexCount == 0 || instanceCount == 0) {
 			return;
 		}
@@ -910,6 +1047,9 @@ namespace SFE::Render
 
 	void OpenGLRHI::execDrawIndirect(BufferHandle buffer, size_t offset, uint32_t drawCount, uint32_t stride)
 	{
+		if (!drawPipeline("cmdDrawIndirect", false)) {
+			return;
+		}
 		const GLBuffer* buf = getLive(m_buffers, buffer.id);
 		if (!buf || drawCount == 0) {
 			return;
@@ -926,6 +1066,9 @@ namespace SFE::Render
 
 	void OpenGLRHI::execDrawIndexedIndirect(BufferHandle buffer, size_t offset, uint32_t drawCount, uint32_t stride)
 	{
+		if (!drawPipeline("cmdDrawIndexedIndirect", false) || !indexedIndirectAllowed("cmdDrawIndexedIndirect")) {
+			return;
+		}
 		const GLBuffer* buf = getLive(m_buffers, buffer.id);
 		if (!buf || drawCount == 0) {
 			return;
@@ -951,6 +1094,9 @@ namespace SFE::Render
 
 	void OpenGLRHI::execDrawIndexedIndirectCount(BufferHandle buffer, size_t offset, BufferHandle countBuffer, size_t countOffset, uint32_t maxDrawCount, uint32_t stride)
 	{
+		if (!drawPipeline("cmdDrawIndexedIndirectCount", false) || !indexedIndirectAllowed("cmdDrawIndexedIndirectCount")) {
+			return;
+		}
 		const GLBuffer* buf = getLive(m_buffers, buffer.id);
 		const GLBuffer* countBuf = getLive(m_buffers, countBuffer.id);
 		if (!buf || !countBuf || maxDrawCount == 0) {
@@ -973,6 +1119,9 @@ namespace SFE::Render
 
 	void OpenGLRHI::execDispatch(uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
 	{
+		if (!drawPipeline("cmdDispatch", true)) {
+			return;
+		}
 		if (groupCountX == 0 || groupCountY == 0 || groupCountZ == 0) {
 			return;
 		}
@@ -1123,6 +1272,8 @@ namespace SFE::Render
 		uploadTransient();
 		m_replayingList = list;
 		m_storageImagesBound = false;
+		// Each list starts with nothing bound, as on every backend.
+		resetBound();
 		for (const auto& command : list->commands) {
 			executeCommand(command);
 		}
@@ -1399,17 +1550,11 @@ namespace SFE::Render
 
 		CmdBeginRenderPass rec;
 		rec.info = beginInfo;
-		rec.info.overrideClearColors = nullptr;
+		rec.info.overrideClearColors = {};
 		rec.info.overrideClearDepth = nullptr;
 		rec.info.overrideClearStencil = nullptr;
-		if (beginInfo.overrideClearColors) {
-			rec.hasOverrideColors = true;
-			const GLRenderPass* rp = getLive(m_renderPasses, beginInfo.renderPass.id);
-			const uint32_t n = rp ? rp->desc.colorAttachmentCount : 8u;
-			for (uint32_t i = 0; i < n && i < 8u; ++i) {
-				rec.clearColors[i] = beginInfo.overrideClearColors[i];
-			}
-		}
+		rec.overrideColorCount = static_cast<uint8_t>((std::min)(beginInfo.overrideClearColors.size(), std::size(rec.clearColors)));
+		std::copy_n(beginInfo.overrideClearColors.begin(), rec.overrideColorCount, rec.clearColors);
 		if (beginInfo.overrideClearDepth) {
 			rec.hasOverrideDepth = true;
 			rec.clearDepth = *beginInfo.overrideClearDepth;
@@ -1424,9 +1569,9 @@ namespace SFE::Render
 	void OpenGLRHI::execBeginRenderPass(const CmdBeginRenderPass& recorded)
 	{
 		RenderPassBeginInfo beginInfo = recorded.info;
-		if (recorded.hasOverrideColors) {
-			beginInfo.overrideClearColors = recorded.clearColors;
-		}
+		beginInfo.overrideClearColors = std::span<const RhiVec4>(recorded.clearColors, recorded.overrideColorCount);
+		m_passActive = false;
+		m_passFramebuffer = 0;
 		if (recorded.hasOverrideDepth) {
 			beginInfo.overrideClearDepth = &recorded.clearDepth;
 		}
@@ -1435,8 +1580,11 @@ namespace SFE::Render
 		}
 
 		const GLRenderPass* rpPtr = getLive(m_renderPasses, beginInfo.renderPass.id);
-		if (!rpPtr) {
-			RhiLog::fatal("OpenGLRHI::beginRenderPass: invalid RenderPass handle");
+		const GLFramebuffer* passFb = getLive(framebuffers, beginInfo.framebuffer.id);
+		if (!rpPtr || !passFb) {
+			// The window is never a render pass's target (cmdBlit): no framebuffer is refused as a dead one is.
+			RhiLog::error("OpenGLRHI: cmdBeginRenderPass rejected: %s", !rpPtr ? "the render pass is not live"
+				: beginInfo.framebuffer ? "the framebuffer is not live" : "no framebuffer");
 			return;
 		}
 
@@ -1450,23 +1598,14 @@ namespace SFE::Render
 		// edge; the clears cover, and the draws are cut to, what of it lies inside the framebuffer.
 		RhiRect view;
 		RhiRect area;
-		if (!beginInfo.framebuffer) {
-			glBindFramebuffer(GL_FRAMEBUFFER, 0);
-			// No host means no default framebuffer to size against, so the caller's extent is all
-			// there is. Only a headless RHI gets here with a null window.
-			const RhiSurface surface = hostSurface();
-			view = passViewport(beginInfo, static_cast<uint32_t>((std::max)(0, surface.width)), static_cast<uint32_t>((std::max)(0, surface.height)));
-			area = passArea(beginInfo, static_cast<uint32_t>((std::max)(0, surface.width)), static_cast<uint32_t>((std::max)(0, surface.height)));
-		}
-		else if (const GLFramebuffer* fb = getLive(framebuffers, beginInfo.framebuffer.id)) {
-			glBindFramebuffer(GL_FRAMEBUFFER, fb->id);
-			view = passViewport(beginInfo, fb->desc.width, fb->desc.height);
-			area = passArea(beginInfo, fb->desc.width, fb->desc.height);
-		}
-		else {
-			RhiLog::fatal("OpenGLRHI::beginRenderPass: invalid Framebuffer handle");
-			return;
-		}
+		glBindFramebuffer(GL_FRAMEBUFFER, passFb->id);
+		view = passViewport(beginInfo, passFb->desc.width, passFb->desc.height);
+		area = passArea(beginInfo, passFb->desc.width, passFb->desc.height);
+		m_passActive = true;
+		m_passFramebuffer = passFb->id;
+		m_passDesc = rp.desc;
+		m_passArea = area;
+		invalidateAttachments(true);
 		const int w = view.width;
 		const int h = view.height;
 
@@ -1510,11 +1649,7 @@ namespace SFE::Render
 			if (att.loadOp != AttachmentLoadOp::Clear)
 				continue;
 
-			RhiVec4 color = att.clearColor;
-			if (beginInfo.overrideClearColors) {
-				// предполагаем, что вызывающий гарантирует нужный размер массива
-				color = beginInfo.overrideClearColors[i];
-			}
+			const RhiVec4 color = i < beginInfo.overrideClearColors.size() ? beginInfo.overrideClearColors[i] : att.clearColor;
 
 			float c[4] = { color.x, color.y, color.z, color.w };
 			glClearBufferfv(GL_COLOR, static_cast<GLint>(i), c);
@@ -1549,6 +1684,8 @@ namespace SFE::Render
 
 			glDepthMask(oldDepthMask);
 		}
+		// The clears moved the masks: the bound pipeline's state goes on again at the next draw (drawPipeline).
+		m_appliedPipeline = {};
 	}
 
 	void OpenGLRHI::cmdPushConstants(CommandListHandle cmd, PipelineHandle, ShaderStage, const void* data, uint32_t size)
@@ -1719,25 +1856,30 @@ namespace SFE::Render
 	}
 
 
-	void OpenGLRHI::cmdBindDescriptorSets(CommandListHandle cmd, PipelineHandle, uint32_t, const DescriptorSetHandle* sets, uint32_t setCount,
-		const uint32_t* dynamicOffsets, const uint32_t dynamicOffsetCount)
+	void OpenGLRHI::cmdBindDescriptorSets(CommandListHandle cmd, PipelineHandle layout, uint32_t firstSet, const DescriptorSetHandle* sets,
+		uint32_t setCount, const uint32_t* dynamicOffsets, const uint32_t dynamicOffsetCount)
 	{
 		GLCommandList* list = recordingList(cmd);
 		if (!list || !sets || setCount == 0) {
 			return;
 		}
 
-		if (setCount > CmdBindDescriptorSets::kMaxSets) {
-			RhiLog::error("cmdBindDescriptorSets: %u sets, at most %zu", setCount, CmdBindDescriptorSets::kMaxSets);
+		if (firstSet + setCount > CmdBindDescriptorSets::kMaxSets) {
+			RhiLog::error("cmdBindDescriptorSets: sets %u..%u, at most %zu", firstSet, firstSet + setCount - 1, CmdBindDescriptorSets::kMaxSets);
 			return;
 		}
+		for (uint32_t i = 0; i < setCount; ++i) {
+			if (!getLive(m_descriptorSets, sets[i].id)) {
+				RhiLog::error("OpenGLRHI: cmdBindDescriptorSets: set %u is not live; nothing bound", firstSet + i);
+				return;
+			}
+		}
 		CmdBindDescriptorSets rec;
+		rec.layout = layout;
+		rec.firstSet = static_cast<uint8_t>(firstSet);
 		uint32_t nextOffset = 0;
 		for (uint32_t i = 0; i < setCount; ++i) {
 			const GLDescriptorSet* set = getLive(m_descriptorSets, sets[i].id);
-			if (!set) {
-				continue;
-			}
 			const auto setIndex = rec.setCount++;
 			rec.sets[setIndex] = set->bindings;
 
@@ -1767,27 +1909,62 @@ namespace SFE::Render
 
 	void OpenGLRHI::execBindDescriptorSets(const CmdBindDescriptorSets& bind)
 	{
+		// Kept at the point of the pipeline whose layout they are bound with (the one bound last where none is given); put
+		// on GL's units as a draw or a dispatch of that point needs them, by its pipeline's layout (drawPipeline).
+		PipelineHandle layout = bind.layout;
+		const GLGraphicsPipeline* gp = getLive(m_pipelines, layout.id);
+		if (!gp) {
+			layout = m_points[m_lastPoint].pipeline;
+			gp = getLive(m_pipelines, layout.id);
+		}
+		if (!gp) {
+			RhiLog::error("OpenGLRHI: cmdBindDescriptorSets with no pipeline to take the layout of; nothing bound");
+			return;
+		}
+		auto& point = m_points[gp->isCompute ? 1 : 0];
 		for (uint8_t setIndex = 0; setIndex < bind.setCount; ++setIndex) {
-			if (!bind.sets[setIndex]) {
+			const uint32_t number = bind.firstSet + setIndex;
+			if (number >= kGLMaxSets || !bind.sets[setIndex]) {
 				continue;
 			}
-		const auto& bindings = *bind.sets[setIndex];
-		const auto dynamicOffset = [&](const GLDescriptorBindingData& b, uint32_t element) -> uint32_t {
+			BoundSet& kept = point.sets[number];
+			kept.bindings = bind.sets[setIndex];
+			kept.number = number;
+			kept.dynamicCount = 0;
 			for (uint8_t d = 0; d < bind.dynamicCount; ++d) {
-				const auto& entry = bind.dynamic[d];
-				if (entry.set == setIndex && entry.binding == b.binding && entry.element == element) {
+				if (bind.dynamic[d].set == setIndex) {
+					kept.dynamic[kept.dynamicCount++] = bind.dynamic[d];
+				}
+			}
+			point.dirtySets |= 1u << number;
+		}
+	}
+
+	void OpenGLRHI::applySet(const BoundSet& kept, const GLGraphicsPipeline& pipeline)
+	{
+		const GLGraphicsPipeline* gp = &pipeline;
+		if (!kept.bindings) {
+			return;
+		}
+		const auto& bindings = *kept.bindings;
+		const uint32_t setNumber = kept.number;
+		const auto dynamicOffset = [&](const GLDescriptorBindingData& b, uint32_t element) -> uint32_t {
+			for (uint8_t d = 0; d < kept.dynamicCount; ++d) {
+				const auto& entry = kept.dynamic[d];
+				if (entry.binding == b.binding && entry.element == element) {
 					return entry.offset;
 				}
 			}
 			return 0;
 		};
-		// Для OpenGL считаем:
-		// texture unit = binding + index in the array, matching how GLSL assigns consecutive units to
-		// the elements of a `uniform sampler2D tex[N]` declared at that binding
-		// UBO/SSBO = glBindBufferBase(binding + index), same reasoning
-
+		// Each binding at its unit and an array's elements at the units after it, as its program finds them (bindUnits).
 		for (const auto& b : bindings)
 		{
+			const int32_t base = gp->units.of(setNumber, b.binding);
+			if (base < 0) {
+				continue;
+			}
+			const auto at = static_cast<GLuint>(base);
 			switch (b.type)
 			{
 			case DescriptorType::UniformBuffer:
@@ -1796,7 +1973,7 @@ namespace SFE::Render
 					const auto* glb = getLive(m_buffers, b.buffers[i].buffer.id);
 					if (!glb)
 						continue;
-					glBindBufferBase(GL_UNIFORM_BUFFER, b.binding + i, glb->id);
+					glBindBufferBase(GL_UNIFORM_BUFFER, at + i, glb->id);
 				}
 				break;
 
@@ -1806,7 +1983,7 @@ namespace SFE::Render
 					const auto* glb = getLive(m_buffers, b.buffers[i].buffer.id);
 					if (!glb)
 						continue;
-					glBindBufferBase(GL_SHADER_STORAGE_BUFFER, b.binding + i, glb->id);
+					glBindBufferBase(GL_SHADER_STORAGE_BUFFER, at + i, glb->id);
 				}
 				break;
 
@@ -1819,7 +1996,7 @@ namespace SFE::Render
 					if (!glb)
 						continue;
 					glBindBufferRange(b.type == DescriptorType::UniformBufferDynamic ? GL_UNIFORM_BUFFER : GL_SHADER_STORAGE_BUFFER,
-						b.binding + i, glb->id, static_cast<GLintptr>(info.offset + dynamicOffset(b, i)), static_cast<GLsizeiptr>(info.range));
+						at + i, glb->id, static_cast<GLintptr>(info.offset + dynamicOffset(b, i)), static_cast<GLsizeiptr>(info.range));
 				}
 				break;
 
@@ -1829,7 +2006,7 @@ namespace SFE::Render
 					const auto& img = b.images[i];
 					if (const auto* t = getLive(textures, img.texture.id))
 					{
-						const uint32_t unit = b.binding + i;
+						const uint32_t unit = at + i;
 						glActiveTexture(GL_TEXTURE0 + unit);
 						glBindTexture(ToOpenglTargetType(t->desc.dimension), t->id);
 
@@ -1839,7 +2016,7 @@ namespace SFE::Render
 				}
 				break;
 
-			// An image unit, a number apart from the texture units: binding + index, as GLSL numbers an image array's.
+			// An image unit, a number apart from the texture units.
 			case DescriptorType::StorageImage:
 				for (uint32_t i = 0; i < b.images.size(); ++i)
 				{
@@ -1848,7 +2025,7 @@ namespace SFE::Render
 					{
 						const bool layered = t->desc.dimension == TextureDimension::Array || t->desc.dimension == TextureDimension::Cube
 							|| t->desc.dimension == TextureDimension::Tex3D;
-						glBindImageTexture(b.binding + i, t->id, static_cast<GLint>(img.mipLevel), layered ? GL_TRUE : GL_FALSE, 0,
+						glBindImageTexture(at + i, t->id, static_cast<GLint>(img.mipLevel), layered ? GL_TRUE : GL_FALSE, 0,
 							GL_READ_WRITE, static_cast<GLenum>(ToGLInternalFormat(t->desc.format)));
 						m_storageImagesBound = true;
 					}
@@ -1856,12 +2033,6 @@ namespace SFE::Render
 				break;
 			}
 		}
-		}
-	}
-
-	FramebufferHandle OpenGLRHI::getBackbufferFramebuffer()
-	{
-		return {};
 	}
 
 
@@ -1875,6 +2046,10 @@ namespace SFE::Render
 		}
 		GLGraphicsPipeline pipeline{};
 		pipeline.desc = desc;
+		for (const auto layout : desc.descriptorSetLayouts) {
+			const auto* live = getLive(m_descriptorSetLayouts, layout.id);
+			pipeline.setLayouts.push_back(live ? live->desc : DescriptorSetLayoutDesc{});
+		}
 		const auto* vertex = getLive(m_shaders, desc.shaders.vertex.id);
 		const auto* fragment = getLive(m_shaders, desc.shaders.fragment.id);
 		pipeline.label = pipelineLabel(vertex ? vertex->desc.name : std::string(), fragment ? fragment->desc.name : std::string());
@@ -1900,12 +2075,18 @@ namespace SFE::Render
 	bool OpenGLRHI::makeGraphicsPipeline(GLGraphicsPipeline& gp)
 	{
 		const GraphicsPipelineDesc& desc = gp.desc;
-		const GLuint program = linkProgram({ desc.shaders.vertex, desc.shaders.fragment, desc.shaders.geometry,
-			desc.shaders.tessControl, desc.shaders.tessEval }, false);
+		const std::vector<ShaderModuleHandle> modules{ desc.shaders.vertex, desc.shaders.fragment, desc.shaders.geometry,
+			desc.shaders.tessControl, desc.shaders.tessEval };
+		const GLuint program = linkProgram(modules, false);
 		if (program == 0) {
 			return false;
 		}
 		gp.programId = program;
+		if (!bindUnits(gp, modules)) {
+			glDeleteProgram(program);
+			gp.programId = 0;
+			return false;
+		}
 
 		gp.primitiveGL = ToGLTopology(desc.topology);
 		gp.cullModeGL = ToGLCullMode(desc.cullMode);
@@ -1916,9 +2097,10 @@ namespace SFE::Render
 			gp.primitiveGL = GL_PATCHES;
 		}
 
-		gp.depthTestEnabled = desc.depthStencilState.depthTest;
-		gp.depthWriteEnabled = desc.depthStencilState.depthWrite;
-		gp.depthFuncGL = ToGLCompareFunc(desc.depthStencilState.depthCompareOp);
+		const DepthRule depth = depthRule(desc.depthStencilState);
+		gp.depthTestEnabled = depth.test;
+		gp.depthWriteEnabled = depth.write;
+		gp.depthFuncGL = ToGLCompareFunc(depth.compare);
 
 		gp.blendEnabled = desc.blend.enabled;
 		gp.blendSrcGL = ToGLBlendFactor(desc.blend.srcColor);
@@ -2000,6 +2182,10 @@ namespace SFE::Render
 		GLGraphicsPipeline pipeline{};
 		pipeline.isCompute = true;
 		pipeline.computeShader = desc.compute;
+		for (const auto layout : desc.descriptorSetLayouts) {
+			const auto* live = getLive(m_descriptorSetLayouts, layout.id);
+			pipeline.setLayouts.push_back(live ? live->desc : DescriptorSetLayoutDesc{});
+		}
 		pipeline.label = pipelineLabel(mod->desc.name);
 		PipelineHandle handle;
 		if (onDeviceThread()) {
@@ -2028,7 +2214,214 @@ namespace SFE::Render
 			return false;
 		}
 		pipeline.programId = linkProgram({ pipeline.computeShader }, true);
+		if (pipeline.programId != 0 && !bindUnits(pipeline, { pipeline.computeShader })) {
+			glDeleteProgram(pipeline.programId);
+			pipeline.programId = 0;
+		}
 		return pipeline.programId != 0;
+	}
+
+	bool OpenGLRHI::bindUnits(GLGraphicsPipeline& pipeline, const std::vector<ShaderModuleHandle>& modules)
+	{
+		// Uniform buffers, storage buffers, textures, storage images: each kind's units counted apart, the last uniform
+		// buffer one the push constants' and the storage buffers below the pixel cost view's.
+		enum Kind { Uniform, Storage, Texture, Image, Kinds };
+		const char* const kindNames[Kinds] = { "uniform buffer", "storage buffer", "texture", "storage image" };
+		const int32_t limits[Kinds] = { m_maxUniformUnits - 1, (std::min)(m_maxStorageUnits, static_cast<int32_t>(kPixelCostBinding)),
+			m_maxTextureUnits, m_maxImageUnits };
+		const auto kindOf = [](const DescriptorType type) {
+			switch (type) {
+			case DescriptorType::StorageBuffer:
+			case DescriptorType::StorageBufferDynamic: return Storage;
+			case DescriptorType::CombinedImageSampler: return Texture;
+			case DescriptorType::StorageImage: return Image;
+			default: return Uniform;
+			}
+		};
+		const char* label = pipeline.label ? pipeline.label : "a pipeline";
+		if (pipeline.setLayouts.size() > kGLMaxSets) {
+			RhiLog::error("OpenGLRHI: %s has %zu sets, at most %u", label, pipeline.setLayouts.size(), kGLMaxSets);
+			return false;
+		}
+		pipeline.units = {};
+		int32_t next[Kinds] = {};
+		for (uint32_t set = 0; set < pipeline.setLayouts.size(); ++set) {
+			std::vector<const DescriptorSetLayoutBinding*> sorted;
+			for (const auto& binding : pipeline.setLayouts[set].bindings) {
+				sorted.push_back(&binding);
+			}
+			std::sort(sorted.begin(), sorted.end(), [](const auto* a, const auto* b) { return a->binding < b->binding; });
+			auto& row = pipeline.units.unit[set];
+			for (const auto* binding : sorted) {
+				if (row.size() <= binding->binding) {
+					row.resize(binding->binding + 1u, -1);
+				}
+				const Kind kind = kindOf(binding->type);
+				row[binding->binding] = next[kind];
+				next[kind] += static_cast<int32_t>((std::max)(1u, binding->count));
+				if (next[kind] > limits[kind]) {
+					RhiLog::error("OpenGLRHI: %s takes %d %s units, the device has %d", label, next[kind], kindNames[kind], limits[kind]);
+					return false;
+				}
+			}
+		}
+
+		// What its stages use that its layouts do not give, said as on Vulkan; the pixel cost view's set is the RHI's own.
+		std::vector<std::vector<SpirvResource>> kept;
+		std::vector<SpirvStage> stages;
+		kept.reserve(modules.size());
+		for (const auto handle : modules) {
+			const GLShaderModule* mod = handle.id != UINT32_MAX ? getLive(m_shaders, handle.id) : nullptr;
+			if (!mod) {
+				continue;
+			}
+			auto& resources = kept.emplace_back();
+			std::copy_if(mod->resources.begin(), mod->resources.end(), std::back_inserter(resources),
+				[](const SpirvResource& resource) { return resource.set != kPixelCostSet; });
+			stages.push_back({ mod->desc.stage, mod->desc.name.c_str(), &resources });
+		}
+		std::vector<const DescriptorSetLayoutDesc*> descs;
+		for (const auto& layout : pipeline.setLayouts) {
+			descs.push_back(&layout);
+		}
+		if (const auto lines = layoutMismatches(stages, descs); !lines.empty()) {
+			std::string message;
+			for (const auto& line : lines) {
+				message += (message.empty() ? "" : "; ") + line;
+			}
+			RhiLog::error("OpenGLRHI: layout mismatch: %s (pipeline %s)", message.c_str(), label);
+		}
+
+		// Each resource its modules declare moved to its unit, found in the program by its name; one the program does not
+		// use is not there and needs none.
+		const GLuint program = pipeline.programId;
+		std::unordered_set<std::string> placed;
+		for (const auto handle : modules) {
+			const GLShaderModule* mod = handle.id != UINT32_MAX ? getLive(m_shaders, handle.id) : nullptr;
+			if (!mod) {
+				continue;
+			}
+			if (!mod->pushBlock.empty()) {
+				placed.insert(mod->pushBlock);
+			}
+			for (const SpirvResource& resource : mod->resources) {
+				const int32_t base = pipeline.units.of(resource.set, resource.binding);
+				if (base < 0) {
+					continue;
+				}
+				placed.insert(resource.name);
+				if (resource.name.empty()) {
+					RhiLog::error("OpenGLRHI: %s: set %u binding %u has no name to be found by", mod->desc.name.c_str(), resource.set,
+						resource.binding);
+					continue;
+				}
+				const uint32_t count = (std::max)(1u, resource.count);
+				for (uint32_t element = 0; element < count; ++element) {
+					const std::string name = count > 1 ? resource.name + "[" + std::to_string(element) + "]" : resource.name;
+					const auto unit = static_cast<GLuint>(base) + element;
+					switch (resource.kind) {
+					case SpirvResourceKind::UniformBuffer:
+						if (const GLuint index = glGetProgramResourceIndex(program, GL_UNIFORM_BLOCK, name.c_str()); index != GL_INVALID_INDEX) {
+							glUniformBlockBinding(program, index, unit);
+						}
+						break;
+					case SpirvResourceKind::StorageBuffer:
+						if (const GLuint index = glGetProgramResourceIndex(program, GL_SHADER_STORAGE_BLOCK, name.c_str()); index != GL_INVALID_INDEX) {
+							glShaderStorageBlockBinding(program, index, unit);
+						}
+						break;
+					case SpirvResourceKind::Texture:
+					case SpirvResourceKind::StorageImage:
+						if (const GLint location = glGetUniformLocation(program, name.c_str()); location >= 0) {
+							glProgramUniform1i(program, location, static_cast<GLint>(unit));
+						}
+						break;
+					default:
+						break;
+					}
+				}
+			}
+			if (!mod->pushBlock.empty()) {
+				if (const GLuint index = glGetProgramResourceIndex(program, GL_UNIFORM_BLOCK, mod->pushBlock.c_str()); index != GL_INVALID_INDEX) {
+					glUniformBlockBinding(program, index, m_pushConstantPos);
+				}
+			}
+		}
+
+		// What the program has that its stages' SPIR-V does not use (a block only a function no one calls reads: the driver
+		// may keep it, the SPIR-V compiler does not): no set gives it, and it would sit at the text's place holder
+		// (sfe.glsl), unit 0, on one a set gives. It goes to the unit of its kind past the layout's, where it reads none of
+		// them; the pixel cost view's block is the RHI's own (kPixelCostBinding). One the stages do use is a layout
+		// mismatch, said above.
+		const auto baseName = [](std::string name) {
+			if (const auto open = name.find('['); open != std::string::npos) {
+				name.resize(open);
+			}
+			return name;
+		};
+		const auto spare = [&](const Kind kind, const char* name) -> int32_t {
+			if (next[kind] < limits[kind]) {
+				return next[kind];
+			}
+			RhiLog::error("OpenGLRHI: %s: %s, which no set gives, has no %s unit past the layout's to go to", label, name,
+				kindNames[kind]);
+			return -1;
+		};
+		for (const GLenum blockKind : { GL_UNIFORM_BLOCK, GL_SHADER_STORAGE_BLOCK }) {
+			GLint count = 0;
+			glGetProgramInterfaceiv(program, blockKind, GL_ACTIVE_RESOURCES, &count);
+			for (GLint index = 0; index < count; ++index) {
+				char name[256] = {};
+				glGetProgramResourceName(program, blockKind, static_cast<GLuint>(index), sizeof(name), nullptr, name);
+				const GLenum property = GL_BUFFER_BINDING;
+				GLint binding = -1;
+				glGetProgramResourceiv(program, blockKind, static_cast<GLuint>(index), 1, &property, 1, nullptr, &binding);
+				if (placed.contains(baseName(name))
+					|| (blockKind == GL_SHADER_STORAGE_BLOCK && binding == static_cast<GLint>(kPixelCostBinding))) {
+					continue;
+				}
+				if (const int32_t unit = spare(blockKind == GL_UNIFORM_BLOCK ? Uniform : Storage, name); unit >= 0) {
+					if (blockKind == GL_UNIFORM_BLOCK) {
+						glUniformBlockBinding(program, static_cast<GLuint>(index), static_cast<GLuint>(unit));
+					}
+					else {
+						glShaderStorageBlockBinding(program, static_cast<GLuint>(index), static_cast<GLuint>(unit));
+					}
+				}
+			}
+		}
+		{
+			GLint count = 0;
+			glGetProgramInterfaceiv(program, GL_UNIFORM, GL_ACTIVE_RESOURCES, &count);
+			for (GLint index = 0; index < count; ++index) {
+				const GLenum properties[4] = { GL_TYPE, GL_BLOCK_INDEX, GL_LOCATION, GL_ARRAY_SIZE };
+				GLint values[4] = {};
+				glGetProgramResourceiv(program, GL_UNIFORM, static_cast<GLuint>(index), 4, properties, 4, nullptr, values);
+				const int kindOfUniform = unitKindOfType(static_cast<GLenum>(values[0]));
+				if (values[1] != -1 || kindOfUniform == 0 || values[2] < 0) {
+					continue;
+				}
+				char name[256] = {};
+				glGetProgramResourceName(program, GL_UNIFORM, static_cast<GLuint>(index), sizeof(name), nullptr, name);
+				if (placed.contains(baseName(name))) {
+					continue;
+				}
+				if (const int32_t unit = spare(kindOfUniform == 1 ? Texture : Image, name); unit >= 0) {
+					const std::vector<GLint> units(static_cast<size_t>((std::max)(1, values[3])), unit);
+					glProgramUniform1iv(program, values[2], static_cast<GLsizei>(units.size()), units.data());
+				}
+			}
+		}
+		return true;
+	}
+
+	void OpenGLRHI::reflectModule(GLShaderModule& module) const
+	{
+		const RhiHost* h = host();
+		const auto code = compileSpirv(module.desc.stage, module.desc.name, module.desc.source, h ? h->shaderCacheDir() : std::filesystem::path{});
+		auto reflection = reflectSpirv(code);
+		module.resources = std::move(reflection.resources);
+		module.pushBlock = std::move(reflection.pushBlock);
 	}
 
 	GLuint OpenGLRHI::linkProgram(const std::vector<ShaderModuleHandle>& modules, const bool compute)
@@ -2059,7 +2452,7 @@ namespace SFE::Render
 			glDeleteProgram(program);
 			return 0;
 		}
-		// Every block where its shader declares it (layout(binding)), as on every backend: none moved by its name.
+		// Its blocks and textures are moved to the pipeline's units by bindUnits.
 		for (const GLuint shader : attached) {
 			glDetachShader(program, shader);
 		}
@@ -2101,6 +2494,7 @@ namespace SFE::Render
 			glDeleteShader(shader.id);
 			shader.id = fresh;
 			shader.desc.source = std::move(source);
+			reflectModule(shader);
 			remade.push_back(id); // its handle's id, generation and all, as the pipelines hold it
 		});
 		if (remade.empty()) {
@@ -2116,17 +2510,25 @@ namespace SFE::Render
 			if (!affected) {
 				return;
 			}
-			const GLuint program = pipeline.isCompute ? linkProgram({ pipeline.computeShader }, true)
-				: linkProgram({ shaders.vertex, shaders.fragment, shaders.geometry, shaders.tessControl, shaders.tessEval }, false);
+			const std::vector<ShaderModuleHandle> modules = pipeline.isCompute ? std::vector<ShaderModuleHandle>{ pipeline.computeShader }
+				: std::vector<ShaderModuleHandle>{ shaders.vertex, shaders.fragment, shaders.geometry, shaders.tessControl, shaders.tessEval };
+			const GLuint program = linkProgram(modules, pipeline.isCompute);
 			if (program == 0) {
 				return;
 			}
-			glDeleteProgram(pipeline.programId);
+			const GLuint old = pipeline.programId;
 			pipeline.programId = program;
+			if (!bindUnits(pipeline, modules)) {
+				glDeleteProgram(program);
+				pipeline.programId = old;
+				return;
+			}
+			glDeleteProgram(old);
 			pipeline.uniformLocations.clear();
 		});
-		// Whatever was bound is bound again by name at the next draw.
-		m_currentPipeline = {};
+		// Whatever was bound is put on again at the next draw, its sets at the units its program now has.
+		m_appliedPipeline = {};
+		m_unitsPipeline = {};
 		glUseProgram(0);
 		return remade.size();
 	}
@@ -2144,8 +2546,17 @@ namespace SFE::Render
 			return;
 		}
 
-		if (m_currentPipeline.id == pipeline.id) {
-			m_currentPipeline = {};
+		for (auto& point : m_points) {
+			if (point.pipeline.id == pipeline.id) {
+				point.pipeline = {};
+			}
+		}
+		if (m_unitsPipeline.id == pipeline.id) {
+			m_unitsPipeline = {};
+		}
+		if (m_appliedPipeline.id == pipeline.id) {
+			m_appliedPipeline = {};
+			m_vertexInputVao = 0;
 			glUseProgram(0);
 			glBindVertexArray(0);
 		}
@@ -2231,6 +2642,11 @@ namespace SFE::Render
 				m_shaderClock = name && std::strcmp(name, "GL_ARB_shader_clock") == 0;
 			}
 		}
+		glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &m_maxUniformUnits);
+		glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &m_maxStorageUnits);
+		glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &m_maxTextureUnits);
+		glGetIntegerv(GL_MAX_IMAGE_UNITS, &m_maxImageUnits);
+		m_pushConstantPos = static_cast<GLuint>((std::max)(0, m_maxUniformUnits - 1));
 		m_inited = true;
 
 		// The driver's diagnostics only when asked for, as Vulkan's validation layer (STELFORGE_VALIDATION=1):
@@ -2386,7 +2802,8 @@ namespace SFE::Render
 			}
 			// Freed with every other buffer below.
 			m_transientBuffer = {};
-			m_transientData.clear();
+			m_transientCapacity = 0;
+			m_transientPieces.clear();
 			m_transientUsed = 0;
 			m_transientOverflow.clear();
 			m_pendingBufferDestroys.clear();
@@ -2445,7 +2862,8 @@ namespace SFE::Render
 		m_descriptorSetLayouts.clear();
 		m_commandLists.clear();
 
-		m_currentPipeline = {};
+		m_points = {};
+		m_appliedPipeline = {};
 		m_prevFramebuffer = 0;
 		m_inited = false;
 	}
@@ -2747,6 +3165,8 @@ namespace SFE::Render
 		}
 		GLShaderModule module{};
 		module.desc = desc;
+		// On the thread that asks: no GL in it.
+		reflectModule(module);
 		ShaderModuleHandle handle;
 		if (onDeviceThread()) {
 			SFE_GL_CONTEXT_HERE("createShaderModule");
@@ -3068,17 +3488,17 @@ namespace SFE::Render
 			return false;
 		}
 
+		// By the filter's three parts (filterLinear, filterMips, filterMipLinear); magnification by its within-level one.
 		auto toGlFilter = [](FilterMode f, bool isMin) -> GLint
 		{
-			switch (f) {
-			case FilterMode::Nearest:
-				return isMin ? GL_NEAREST : GL_NEAREST;
-			case FilterMode::LinearMipmapLinear:
-				return isMin ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR;
-			case FilterMode::Linear:
-			default:
-				return isMin ? GL_LINEAR : GL_LINEAR;
+			const bool linear = filterLinear(f);
+			if (!isMin || !filterMips(f)) {
+				return linear ? GL_LINEAR : GL_NEAREST;
 			}
+			if (filterMipLinear(f)) {
+				return linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
+			}
+			return linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
 		};
 
 		auto toGlAddress = [](AddressMode m) -> GLint
@@ -3185,9 +3605,23 @@ namespace SFE::Render
 
 	void OpenGLRHI::cmdBlit(CommandListHandle cmd, FramebufferHandle src, FramebufferHandle dst, BlitMask mask, BlitFilter filter)
 	{
-		if (GLCommandList* list = recordingList(cmd)) {
-			list->commands.emplace_back(CmdBlit{ src, dst, mask, filter });
+		GLCommandList* list = recordingList(cmd);
+		if (!list) {
+			return;
 		}
+		const GLFramebuffer* srcFb = getLive(framebuffers, src.id);
+		if (!srcFb || (dst && !getLive(framebuffers, dst.id))) {
+			RhiLog::error("OpenGLRHI: cmdBlit refused: the %s framebuffer is not live", srcFb ? "destination" : "source");
+			return;
+		}
+		if (!dst) {
+			// What present() puts on the window, as every backend takes a blit into nothing.
+			if ((mask & BlitMask::Color) && !srcFb->desc.colorAttachments.empty()) {
+				setPresentBlitSource(srcFb->desc.colorAttachments[0].texture, {});
+			}
+			return;
+		}
+		list->commands.emplace_back(CmdBlit{ src, dst, mask, filter });
 	}
 
 	void OpenGLRHI::cmdSetScissor(CommandListHandle cmd, int32_t x, int32_t y, uint32_t width, uint32_t height)
@@ -3241,15 +3675,12 @@ namespace SFE::Render
 
 	void OpenGLRHI::execBlit(FramebufferHandle src, FramebufferHandle dst, BlitMask mask, BlitFilter filter)
 	{
+		if (m_passActive) {
+			// A copy between framebuffers is a transfer, outside any pass, on every backend.
+			RhiLog::error("OpenGLRHI: cmdBlit inside a render pass; refused");
+			return;
+		}
 		auto resolveFb = [this](FramebufferHandle handle, int& w, int& h) -> GLuint {
-			if (!handle) {
-				const RhiSurface surface = hostSurface();
-				if (surface.window) {
-					w = surface.backbufferWidth > 0 ? surface.backbufferWidth : surface.renderWidth;
-					h = surface.backbufferHeight > 0 ? surface.backbufferHeight : surface.renderHeight;
-				}
-				return 0;
-			}
 			const auto* fb = getLive(framebuffers, handle.id);
 			if (!fb) {
 				w = 0;
@@ -3269,14 +3700,9 @@ namespace SFE::Render
 		}
 		glDisable(GL_SCISSOR_TEST);
 
-		const GLFramebuffer* srcFb = src ? getLive(framebuffers, src.id) : nullptr;
-		const GLFramebuffer* dstFb = dst ? getLive(framebuffers, dst.id) : nullptr;
+		const GLFramebuffer* srcFb = getLive(framebuffers, src.id);
+		const GLFramebuffer* dstFb = getLive(framebuffers, dst.id);
 		if (!srcFb || !dstFb) {
-			// Onto the window.
-			glBindFramebuffer(GL_READ_FRAMEBUFFER, srcId);
-			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dstId);
-			glBlitFramebuffer(0, 0, srcW, srcH, 0, 0, dstW, dstH, ToGLMask(mask), ToGLFilter(filter));
-			glBindFramebuffer(GL_FRAMEBUFFER, 0);
 			return;
 		}
 
@@ -3497,6 +3923,10 @@ namespace SFE::Render
 			return;
 		}
 
+		if (glb->writing) {
+			giveBack(glb->writing);
+			glb->writing = {};
+		}
 		if (glb->id != 0)
 		{
 			glDeleteBuffers(1, &glb->id);
@@ -3616,37 +4046,70 @@ namespace SFE::Render
 			BufferDesc desc;
 			desc.size = capacity;
 			desc.usage = BufferUsage::Uniform | BufferUsage::Storage | BufferUsage::Vertex | BufferUsage::Index;
-			desc.cpuAccess = CpuAccess::Write;
 			desc.debugName = "Transient";
 			m_transientBuffer = createBuffer(desc, nullptr);
-			m_transientData.assign(m_transientBuffer ? capacity : 0, 0);
+			m_transientCapacity = m_transientBuffer ? capacity : 0;
 			m_transientUsed = 0;
+		}
+		if (!m_uploads) {
+			return {};
 		}
 
 		const size_t offset = (m_transientUsed + m_transientAlign - 1) & ~(m_transientAlign - 1);
 		m_transientPeak = (std::max)(m_transientPeak, offset + size);
-		if (offset + size > m_transientData.size()) {
+		if (offset + size > m_transientCapacity) {
 			BufferDesc desc;
 			desc.size = size;
 			desc.usage = BufferUsage::Uniform | BufferUsage::Storage | BufferUsage::Vertex | BufferUsage::Index;
-			desc.cpuAccess = CpuAccess::Write;
 			desc.debugName = "Transient overflow";
 			auto& overflow = m_transientOverflow.emplace_back();
 			overflow.buffer = createBuffer(desc, nullptr);
-			overflow.data.assign(size, 0);
-			return { overflow.buffer, 0, overflow.data.data() };
+			overflow.slice = m_uploads->take(size, 16);
+			if (!overflow.buffer || !overflow.slice) {
+				RhiLog::error("OpenGLRHI: allocTransient: no memory for %zu bytes", size);
+				return {};
+			}
+			return { overflow.buffer, 0, overflow.slice.data };
 		}
+		// The upload piece laid over [offset, offset + size): the last one where it reaches that far, else a new one laid
+		// from here (what the last left over goes unused).
+		if (m_transientPieces.empty() || offset + size > m_transientPieces.back().at + m_transientPieces.back().slice.size) {
+			const size_t pieceSize = (std::min)((std::max)(size, kTransientPiece), m_transientCapacity - offset);
+			TransientPiece piece;
+			piece.slice = m_uploads->take(pieceSize, 16);
+			piece.at = offset;
+			if (!piece.slice) {
+				RhiLog::error("OpenGLRHI: allocTransient: no upload memory for %zu bytes", pieceSize);
+				return {};
+			}
+			m_transientPieces.push_back(piece);
+		}
+		auto& piece = m_transientPieces.back();
+		piece.used = offset + size - piece.at;
 		m_transientUsed = offset + size;
-		return { m_transientBuffer, static_cast<uint32_t>(offset), m_transientData.data() + offset };
+		return { m_transientBuffer, static_cast<uint32_t>(offset), piece.slice.data + (offset - piece.at) };
 	}
 
 	void OpenGLRHI::uploadTransient()
 	{
-		if (m_transientUsed > 0) {
-			execUpdateBuffer(m_transientBuffer, 0, m_transientUsed, m_transientData.data());
+		// Copied on the GPU, after the draws of the lists before that read the same region.
+		if (const GLBuffer* transient = getLive(m_buffers, m_transientBuffer.id)) {
+			for (const auto& piece : m_transientPieces) {
+				glCopyNamedBufferSubData(chunkBuffer(piece.slice), transient->id, static_cast<GLintptr>(piece.slice.offset),
+					static_cast<GLintptr>(piece.at), static_cast<GLsizeiptr>(piece.used));
+			}
 		}
-		for (const auto& overflow : m_transientOverflow) {
-			execUpdateBuffer(overflow.buffer, 0, overflow.data.size(), overflow.data.data());
+		for (const auto& piece : m_transientPieces) {
+			giveBack(piece.slice);
+		}
+		m_transientPieces.clear();
+		for (auto& overflow : m_transientOverflow) {
+			if (const GLBuffer* buffer = getLive(m_buffers, overflow.buffer.id); buffer && overflow.slice) {
+				glCopyNamedBufferSubData(chunkBuffer(overflow.slice), buffer->id, static_cast<GLintptr>(overflow.slice.offset), 0,
+					static_cast<GLsizeiptr>(overflow.slice.size));
+			}
+			giveBack(overflow.slice);
+			overflow.slice = {};
 		}
 	}
 
@@ -3657,7 +4120,7 @@ namespace SFE::Render
 			releaseBuffer(overflow.buffer);
 		}
 		m_transientOverflow.clear();
-		if (m_transientBuffer && m_transientPeak > m_transientData.size()) {
+		if (m_transientBuffer && m_transientPeak > m_transientCapacity) {
 			// Too small for the list just replayed: the next allocation makes one sized to the peak.
 			releaseBuffer(m_transientBuffer);
 			m_transientBuffer = {};
@@ -3680,6 +4143,20 @@ namespace SFE::Render
 		if (glb->mapped) {
 			// Read back by the CPU: mapped for good (makeBuffer), what a finished frame wrote there already.
 			return glb->mapped;
+		}
+		if (mode == MapMode::Write) {
+			// By the single-copy rule: the whole buffer written once into upload memory, copied into it on the GPU as it
+			// is unmapped (what was there is gone, RenderHardwareInterface::mapBuffer).
+			if (glb->writing) {
+				RhiLog::error("OpenGLRHI: a buffer mapped for writing twice");
+				return nullptr;
+			}
+			glb->writing = m_uploads ? m_uploads->take(static_cast<size_t>(glb->desc.size), 16) : UploadArena::Slice{};
+			if (!glb->writing) {
+				RhiLog::error("OpenGLRHI: no upload memory to map %zu bytes for writing", static_cast<size_t>(glb->desc.size));
+				return nullptr;
+			}
+			return glb->writing.data;
 		}
 
 		glBindBuffer(glb->target, glb->id);
@@ -3708,6 +4185,13 @@ namespace SFE::Render
 		SFE_GL_CONTEXT_HERE("unmapBuffer");
 		GLBuffer* glb = getLive(m_buffers, handle.id);
 		if (!glb || glb->id == 0 || glb->mapped) {
+			return;
+		}
+		if (glb->writing) {
+			glCopyNamedBufferSubData(chunkBuffer(glb->writing), glb->id, static_cast<GLintptr>(glb->writing.offset), 0,
+				static_cast<GLsizeiptr>(glb->desc.size));
+			giveBack(glb->writing);
+			glb->writing = {};
 			return;
 		}
 

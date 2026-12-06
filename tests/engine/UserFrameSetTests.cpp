@@ -80,7 +80,6 @@ namespace SFE::EngineTests {
 
 			FramebufferHandle createFramebuffer(const FramebufferDesc&) override { return { make() }; }
 			void destroyFramebuffer(FramebufferHandle framebuffer) override { release(framebuffer.id); }
-			FramebufferHandle getBackbufferFramebuffer() override { ++calls; return {}; }
 
 			BufferHandle createBuffer(const BufferDesc&, const void* = nullptr) override { return { make() }; }
 			void destroyBuffer(BufferHandle buffer) override { release(buffer.id); }
@@ -173,10 +172,6 @@ namespace SFE::EngineTests {
 				ids.push_back(layout.id);
 			}
 			return ids;
-		}
-
-		size_t breaksIn(const std::string_view glsl) {
-			return UserFrameSet::ruleBreaks("test.glsl", glsl).size();
 		}
 	}
 
@@ -519,36 +514,9 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(set.writtenId(0, 40), kNone);
 	}
 
-	// 40-63 are set 3's and set 3 has those alone; an array takes a binding an element, a block's members none.
-	TEST(ShaderBindingRule, RuleBreaksOnText) {
-		EXPECT_EQ(breaksIn("layout(SFE_SET(3, 39)) uniform sampler2D a;"), 1u);
-		EXPECT_EQ(breaksIn("layout(SFE_SET(0, 40)) uniform sampler2D a;"), 1u);
-		EXPECT_EQ(breaksIn("layout(SFE_SET(3, 64)) uniform sampler2D a;"), 1u);
-		EXPECT_EQ(breaksIn("layout(SFE_SET(3, 40)) uniform sampler2D a;"), 0u);
-		EXPECT_EQ(breaksIn("layout(SFE_SET(3, 63), std140) uniform B { vec4 v; } b;"), 0u);
-		EXPECT_EQ(breaksIn("layout(SFE_SET(0, 37), std430) readonly buffer W { uvec4 w[]; };"), 0u);
-		EXPECT_EQ(breaksIn("#define SFE_SET(setIdx, bindingIdx) set = setIdx, binding = bindingIdx"), 0u);
-
-		EXPECT_EQ(breaksIn("SFE_SET(0, 36)) uniform sampler2D x[8];"), 1u) << "37-43 reach 40-43";
-		EXPECT_EQ(breaksIn("SFE_SET(0, 30)) uniform sampler2D x[8];"), 0u);
-		EXPECT_EQ(breaksIn("layout(SFE_SET(3, 60)) uniform sampler2D x[8];"), 1u) << "61-67 run past 63";
-		EXPECT_EQ(breaksIn("SFE_SET(0, 38), std430) buffer B { T t[16]; };"), 0u) << "a block's array takes 38 alone";
-
-		EXPECT_EQ(breaksIn("layout(binding = 41) uniform sampler2D a;"), 1u) << "set 0 without a set";
-		EXPECT_EQ(breaksIn("layout(set = 3, binding = 41) uniform sampler2D a;"), 0u);
-		EXPECT_EQ(breaksIn("layout(std140, binding = 15) uniform Push { vec4 v; };"), 0u);
-
-		EXPECT_EQ(breaksIn("// layout(SFE_SET(0, 40)) uniform sampler2D a;\n/* SFE_SET(0, 41) */"), 0u) << "commented out";
-		EXPECT_EQ(breaksIn("#define SFE_X SFE_SET(0, 41)\nlayout(SFE_X) uniform sampler2D a[4];"), 1u) << "a macro's declaration, once";
-
-		const auto lines = UserFrameSet::ruleBreaks("a.fs", "\n\nlayout(SFE_SET(0, 40)) uniform sampler2D a;");
-		ASSERT_EQ(lines.size(), 1u);
-		EXPECT_EQ(lines[0].rfind("a.fs:3: SFE_SET(0, 40)", 0), 0u) << lines[0];
-	}
-
-	// The engine's own shaders keep the rule, and leave set 3 to the application but for the bindings the engine declares
-	// itself for its decals (Decals.h), which every pipeline that compiles a surface already lays out and binds.
-	TEST(ShaderBindingRule, EngineShadersKeepTheUserSetToItself) {
+	// The engine's own shaders leave set 3 to the application but for the bindings the engine declares itself for its
+	// decals (Decals.h), which every pipeline that compiles a surface already lays out and binds.
+	TEST(ShaderBindingRule, EngineShadersLeaveTheUserSetToTheApplication) {
 		const auto folder = FileSystem::root() / "shaders";
 		ASSERT_TRUE(std::filesystem::is_directory(folder)) << folder.string();
 		const std::regex inSetThree(R"(SFE_SET\s*\(\s*3\s*,\s*(\d+)|\bset\s*=\s*3\b)");
@@ -561,7 +529,6 @@ namespace SFE::EngineTests {
 			return false;
 		};
 		size_t read = 0;
-		std::string breaks;
 		std::string setThree;
 		for (const auto& entry : std::filesystem::directory_iterator(folder)) {
 			if (!entry.is_regular_file()) {
@@ -574,15 +541,11 @@ namespace SFE::EngineTests {
 			std::ifstream in(entry.path(), std::ios::binary);
 			const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 			++read;
-			for (const auto& line : UserFrameSet::ruleBreaks(entry.path().filename().string(), text)) {
-				breaks += line + "\n";
-			}
 			if (takesTheApplications(text)) {
 				setThree += entry.path().filename().string() + "\n";
 			}
 		}
 		EXPECT_GT(read, 50u) << "the engine's shaders were not found in " << folder.string();
-		EXPECT_TRUE(breaks.empty()) << breaks;
 		EXPECT_TRUE(setThree.empty()) << "declare in set 3:\n" << setThree;
 	}
 

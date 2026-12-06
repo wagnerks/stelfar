@@ -320,9 +320,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 			return;
 		}
 		m->createFixedObjects();
-		d11::Framebuffer backbuffer;
-		backbuffer.backbuffer = true;
-		m->backbuffer.id = m->framebuffers.store(std::move(backbuffer));
 		m->drainMessages();
 	}
 

@@ -29,7 +29,6 @@ namespace SFE::Render::Tests {
 		add(rhi->allocateDescriptorSet(layout).id);
 		add(rhi->createComputePipeline(ComputePipelineDesc{}).id);
 		add(rhi->createGraphicsPipeline(GraphicsPipelineDesc{}).id);
-		EXPECT_TRUE(rhi->getBackbufferFramebuffer());
 
 		rhi->cleanup();
 	}

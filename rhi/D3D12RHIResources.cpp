@@ -1039,7 +1039,7 @@ namespace SFE::Render {
 		D3DCommon::borderColor(desc.borderColor, sd.BorderColor);
 		sd.MinLOD = 0.f;
 		// Without mip filtering only the first level, as on the other backends.
-		sd.MaxLOD = desc.minFilter == FilterMode::LinearMipmapLinear ? D3D12_FLOAT32_MAX : 0.f;
+		sd.MaxLOD = filterMips(desc.minFilter) ? D3D12_FLOAT32_MAX : 0.f;
 		d12::Sampler sampler;
 		sampler.desc = desc;
 		sampler.cpu = m->cpuSamplers.alloc();
@@ -1171,9 +1171,6 @@ namespace SFE::Render {
 	}
 
 	void D3D12RHI::destroyFramebuffer(const FramebufferHandle framebuffer) {
-		if (framebuffer.id == m->backbuffer.id) {
-			return;
-		}
 		m->onDevice([impl = m.get(), id = framebuffer.id] {
 			if (auto* fb = impl->framebuffers.get(id)) {
 				for (const auto& rtv : fb->rtvs) {
@@ -1185,10 +1182,6 @@ namespace SFE::Render {
 				impl->framebuffers.recycle(id);
 			}
 		});
-	}
-
-	FramebufferHandle D3D12RHI::getBackbufferFramebuffer() {
-		return m->backbuffer;
 	}
 
 	// ---- Passes and descriptor sets: as recorded ----

@@ -77,7 +77,6 @@ namespace SFE::Render {
 
 		FramebufferHandle createFramebuffer(const FramebufferDesc& desc) override;
 		void destroyFramebuffer(FramebufferHandle framebuffer) override;
-		FramebufferHandle getBackbufferFramebuffer() override;
 
 		BufferHandle createBuffer(const BufferDesc& desc, const void* initialData = nullptr) override;
 		void destroyBuffer(BufferHandle handle) override;

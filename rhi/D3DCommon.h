@@ -328,9 +328,11 @@ namespace SFE::Render::D3DCommon {
 		if (anisotropic) {
 			return compare ? 0xD5 : 0x55;
 		}
-		const int min = desc.minFilter == FilterMode::Nearest ? 0 : 1;
-		const int mag = desc.magFilter == FilterMode::Nearest ? 0 : 1;
-		const int mip = desc.minFilter == FilterMode::LinearMipmapLinear ? 1 : 0;
+		// By parts, as every backend: the texel filter each way, and how between two mips (filterMips: whether they are read,
+		// the sampler's MaxLOD).
+		const int min = filterLinear(desc.minFilter) ? 1 : 0;
+		const int mag = filterLinear(desc.magFilter) ? 1 : 0;
+		const int mip = filterMipLinear(desc.minFilter) ? 1 : 0;
 		return (min << 4) | (mag << 2) | mip | (compare ? 0x80 : 0);
 	}
 

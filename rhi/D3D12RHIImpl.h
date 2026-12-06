@@ -179,7 +179,6 @@ namespace SFE::Render::D3D12Detail {
 		std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> rtvs;
 		D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
 		bool hasDsv = false;
-		bool backbuffer = false;
 		uint32_t generation = 0;
 		bool live = false;
 	};
@@ -344,7 +343,6 @@ namespace SFE::Render {
 		HandlePool<d12::Framebuffer> framebuffers;
 		HandlePool<d12::Pipeline> pipelines;
 		D3DCommon::Recorder rec;
-		FramebufferHandle backbuffer;
 		std::atomic<uint32_t> samplerSerial{ 0 };
 
 		// Names are resolved when a list is replayed: what is destroyed while one is open stays until its submit.
@@ -429,6 +427,10 @@ namespace SFE::Render {
 			bool vertexDirty = true;
 			bool inPass = false;
 			uint32_t framebuffer = UINT32_MAX;
+			// The pass begun's render pass, and the area it covers (whole: all of the framebuffer).
+			RenderPassHandle renderPass{};
+			D3D12_RECT passArea{};
+			bool passWhole = true;
 			int passWidth = 1;
 			int passHeight = 1;
 			D3D12_RECT scissor{};
@@ -544,6 +546,14 @@ namespace SFE::Render {
 		void execBlit(const D3DCommon::CmdBlit& cmd);
 		void execDrawIndirect(const D3DCommon::CmdDrawIndirect& cmd);
 		void execDispatch(const D3DCommon::CmdDispatch& cmd);
+		// Whether a draw can run: a live graphics pipeline bound, inside a pass; said and dropped where not.
+		bool drawReady(const char* command);
+		// False, said, where the index buffer is bound at an offset: an indexed indirect draw takes indices from the
+		// buffer's start on every backend (cmdBindIndexBuffer).
+		bool indexedIndirectAllowed(const char* command) const;
+		// The pass's attachments it does not care about (AttachmentLoadOp/StoreOp::DontCare) let go of: at its start those
+		// it does not load, at its end those it does not keep.
+		void discardAttachments(bool atEnd);
 		void execCopyBuffer(const D3DCommon::CmdCopyBuffer& cmd);
 		void resetReplayState();
 		UINT subresource(const d12::Texture& texture, uint32_t level, uint32_t layer, uint32_t plane = 0) const {

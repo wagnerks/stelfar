@@ -127,9 +127,14 @@ namespace SFE::Render
 		std::vector<VkDescriptorSet> boundSets;
 		// The sets bound at each bind point as Vulkan keeps them, by handle id: what the draw check reads.
 		std::array<BoundSets, 2> bound; // graphics, compute
-		uint32_t boundPipeline = BoundSets::kNone;
-		// Set once the bound pipeline's draw check has run; a pipeline or a set bound since clears it.
-		bool drawChecked = false;
+		uint32_t boundPipeline = BoundSets::kNone; // the pipeline bound last, at either point: whose layout a bind with none takes
+		// The pipeline bound at each point (graphics, compute), by handle id: what a draw or a dispatch runs with. A list
+		// starts with none; a pipeline that is not live, bound, leaves none at either.
+		std::array<uint32_t, 2> pointPipeline{ BoundSets::kNone, BoundSets::kNone };
+		// The offset the index buffer is bound at: an indexed indirect draw refuses any but 0 (cmdBindIndexBuffer).
+		uint32_t indexOffset = 0;
+		// Set once each point's pipeline's draw check has run; a pipeline or a set bound there since clears it.
+		std::array<bool, 2> drawChecked{};
 		// A render pass begun with `parts` (beginParts): the list's own command buffer while it is open, `cmd` being a
 		// secondary one its own commands go into between the parts; the secondaries run at the pass's end, in order; the
 		// parts' lists, let go then; and what each secondary inherits and starts from.
@@ -201,7 +206,6 @@ namespace SFE::Render
 		// Views onto a single array layer, created when an attachment pins one. The texture's own
 		// view covers the whole array, so rendering through it would ignore the requested layer.
 		std::vector<VkImageView> ownedViews;
-		bool swapchainTarget = false;
 		uint32_t generation = 0;
 		bool live = false;
 	};
@@ -238,7 +242,6 @@ namespace SFE::Render
 		void destroyShaderModule(ShaderModuleHandle handle) override;
 		FramebufferHandle createFramebuffer(const FramebufferDesc& desc) override;
 		void destroyFramebuffer(FramebufferHandle framebuffer) override;
-		FramebufferHandle getBackbufferFramebuffer() override;
 		BufferHandle createBuffer(const BufferDesc& desc, const void* initialData = nullptr) override;
 		void destroyBuffer(BufferHandle handle) override;
 		void updateBuffer(BufferHandle handle, size_t offset = 0, size_t size = 0, const void* data = nullptr) override;
@@ -370,7 +373,9 @@ namespace SFE::Render
 		void generateMipmaps(VkCommandBuffer cmd, VkTextureResource& texture);
 		void copyBufferToImage(VkCommandBuffer cmd, VkBuffer buffer, VkImage image, uint32_t width, uint32_t height, uint32_t layer = 0, uint32_t mip = 0);
 		void blitToSwapchain(VkCommandBuffer cmd, VkTextureResource& src);
-		void ensureBackbufferHandle();
+		// False, said, where the index buffer is bound at an offset: an indexed indirect draw takes indices from the buffer's
+		// start on every backend (cmdBindIndexBuffer).
+		static bool indexedIndirectAllowed(const VkRecordedCommandList& list, const char* command);
 		// What was made and not yet sent (sendInits), then `fn` recorded into a one-off command buffer and waited for on the
 		// graphics queue (a readback). The device's thread.
 		void executeImmediate(const std::function<void(VkCommandBuffer)>& fn);
@@ -562,7 +567,6 @@ namespace SFE::Render
 		bool m_presentedThisFrame = false;
 		bool m_swapchainBlitted = false;
 		bool m_frameWaited = false;
-		FramebufferHandle m_backbufferHandle{};
 		std::vector<VkImageLayout> m_swapchainLayouts;
 
 		static constexpr int kMaxFramesInFlight = 2;

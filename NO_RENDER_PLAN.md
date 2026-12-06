@@ -13,7 +13,7 @@ Approach: a third RHI backend, `None`, the same way as Unreal `-nullrhi` and God
 ## 1. Null RHI backend (`engine/rhi`)
 - [x] `GraphicsBackend::None`. `parseName` accepts `none`/`null`, and `graphicsBackendName` prints `None`. An unknown name is an error, not a silent switch to OpenGL.
 - [x] `NullRHI` implements every pure virtual as a no-op and overrides `backend()`:
-  - every `create*` / `allocate*` / `beginCommandList` / `getBackbufferFramebuffer` returns a unique valid id, because callers key caches on `.id`;
+  - every `create*` / `allocate*` / `beginCommandList` returns a unique valid id, because callers key caches on `.id`;
   - `framesInFlight()` returns 1 and `frameInFlight()` returns 0;
   - `readbackTexture` returns false;
   - `runOnWorkerThread` runs the work.

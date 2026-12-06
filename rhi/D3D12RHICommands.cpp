@@ -370,9 +370,11 @@ namespace SFE::Render {
 		auto& ds = p.depth;
 		ds = {};
 		// As on OpenGL and Vulkan, depth is written only where it is tested.
-		ds.DepthEnable = desc.depthStencilState.depthTest ? TRUE : FALSE;
-		ds.DepthWriteMask = desc.depthStencilState.depthWrite ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-		ds.DepthFunc = static_cast<D3D12_COMPARISON_FUNC>(D3DCommon::compareFunc(desc.depthStencilState.depthCompareOp));
+		// By the rule every backend keeps (depthRule): a depth written with no test is a test that always passes.
+		const DepthRule depth = depthRule(desc.depthStencilState);
+		ds.DepthEnable = depth.test ? TRUE : FALSE;
+		ds.DepthWriteMask = depth.write ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+		ds.DepthFunc = static_cast<D3D12_COMPARISON_FUNC>(D3DCommon::compareFunc(depth.compare));
 		const auto& stencil = desc.depthStencilState.stencil;
 		ds.StencilEnable = stencil.enabled ? TRUE : FALSE;
 		ds.StencilReadMask = stencil.compareMask;
@@ -632,8 +634,19 @@ namespace SFE::Render {
 	void D3D12RHI::cmdBindDescriptorSets(const CommandListHandle cmd, const PipelineHandle layout, const uint32_t firstSet,
 		const DescriptorSetHandle* sets, const uint32_t setCount, const uint32_t* dynamicOffsets, const uint32_t dynamicOffsetCount)
 	{
+		if (!m->rec.recording(cmd)) {
+			return;
+		}
+		// At the point of the pipeline whose layout they are bound with: the one given, else the one bound last.
 		const auto* pipeline = live(m->pipelines, layout.id);
-		m->rec.bindSets(cmd, pipeline && pipeline->compute, firstSet, sets, setCount, dynamicOffsets, dynamicOffsetCount);
+		if (!pipeline) {
+			pipeline = live(m->pipelines, m->rec.lastPipeline(cmd).id);
+		}
+		if (!pipeline) {
+			RhiLog::error("D3D12RHI: cmdBindDescriptorSets with no pipeline to take the layout of; nothing bound");
+			return;
+		}
+		m->rec.bindSets(cmd, pipeline->compute, firstSet, sets, setCount, dynamicOffsets, dynamicOffsetCount);
 	}
 
 	void D3D12RHI::cmdPushConstants(const CommandListHandle cmd, PipelineHandle, ShaderStage, const void* data, const uint32_t size) {
@@ -857,9 +870,69 @@ namespace SFE::Render {
 	}
 
 	void D3D12RHI::Impl::endPass() {
+		if (r.inPass) {
+			discardAttachments(true);
+		}
 		r.inPass = false;
 		r.attachments.clear();
 		r.framebuffer = UINT32_MAX;
+	}
+
+	bool D3D12RHI::Impl::drawReady(const char* command) {
+		if (!bound(false)) {
+			RhiLog::error("D3D12RHI: %s with no live graphics pipeline bound, dropped", command);
+			return false;
+		}
+		if (!r.inPass) {
+			RhiLog::error("D3D12RHI: %s outside a render pass, dropped", command);
+			return false;
+		}
+		return true;
+	}
+
+	bool D3D12RHI::Impl::indexedIndirectAllowed(const char* command) const {
+		if (r.indexOffset == 0) {
+			return true;
+		}
+		RhiLog::error("D3D12RHI: %s with the index buffer bound at offset %u, dropped: an indexed indirect draw takes indices from "
+			"the buffer's start on every backend (cmdBindIndexBuffer)", command, r.indexOffset);
+		return false;
+	}
+
+	void D3D12RHI::Impl::discardAttachments(const bool atEnd) {
+		const auto* pass = rec.pass(r.renderPass);
+		auto* fb = live(framebuffers, r.framebuffer);
+		if (!pass || !fb) {
+			return;
+		}
+		// Each subresource the pass draws into, as it put them in their states (execBeginPass); a depth's depth plane.
+		const auto discard = [&](const FramebufferAttachmentDesc& attachment, const bool depth) {
+			auto* texture = live(textures, attachment.texture.id);
+			// A depth is let go of whole or not at all.
+			if (!texture || !texture->resource || (depth && !r.passWhole)) {
+				return;
+			}
+			const bool all = attachment.layer == UINT32_MAX || texture->desc.dimension == TextureDimension::Tex3D;
+			const uint32_t firstLayer = all ? 0u : attachment.layer;
+			const uint32_t layerCount = all ? texture->layers : 1u;
+			for (uint32_t layer = firstLayer; layer < firstLayer + layerCount && layer < texture->layers; ++layer) {
+				const D3D12_DISCARD_REGION region{ r.passWhole ? 0u : 1u, r.passWhole ? nullptr : &r.passArea,
+					subresource(*texture, attachment.mipLevel, layer), 1 };
+				list->DiscardResource(texture->resource.Get(), &region);
+			}
+		};
+		for (uint32_t i = 0; i < pass->desc.colorAttachmentCount && i < fb->desc.colorAttachments.size(); ++i) {
+			const auto& attachment = pass->desc.colorAttachments[i];
+			if (atEnd ? attachment.storeOp == AttachmentStoreOp::DontCare : attachment.loadOp == AttachmentLoadOp::DontCare) {
+				discard(fb->desc.colorAttachments[i], false);
+			}
+		}
+		if (pass->desc.hasDepthStencil && fb->hasDsv && fb->desc.depthStencilAttachment) {
+			const auto& attachment = pass->desc.depthAttachment;
+			if (atEnd ? attachment.storeOp == AttachmentStoreOp::DontCare : attachment.loadOp == AttachmentLoadOp::DontCare) {
+				discard(*fb->desc.depthStencilAttachment, true);
+			}
+		}
 	}
 
 	bool D3D12RHI::Impl::applyBinds(const bool compute) {
@@ -1168,9 +1241,9 @@ namespace SFE::Render {
 		endPass();
 		const auto* pass = rec.pass(cmd.info.renderPass);
 		auto* fb = live(framebuffers, cmd.info.framebuffer.id);
-		if (!pass || !fb || fb->backbuffer) {
-			RhiLog::error("D3D12RHI: cmdBeginRenderPass rejected: %s",
-				fb && fb->backbuffer ? "the backbuffer cannot be a render pass target" : "invalid render pass or framebuffer");
+		if (!pass || !fb) {
+			// The window is never a pass's target: a pass draws into a framebuffer made for it, blitted to the window.
+			RhiLog::error("D3D12RHI: cmdBeginRenderPass: %s is not live; refused", !pass ? "the render pass" : "the framebuffer");
 			return;
 		}
 		d12::PsoKey target{};
@@ -1226,7 +1299,7 @@ namespace SFE::Render {
 			if (pass->desc.colorAttachments[i].loadOp != AttachmentLoadOp::Clear || !rtvs[i].ptr) {
 				continue;
 			}
-			const RhiVec4 c = cmd.overrideColors ? cmd.clearColors[i] : pass->desc.colorAttachments[i].clearColor;
+			const RhiVec4 c = i < cmd.overrideColorCount ? cmd.clearColors[i] : pass->desc.colorAttachments[i].clearColor;
 			const float color[4] = { c.x, c.y, c.z, c.w };
 			list->ClearRenderTargetView(rtvs[i], color, whole ? 0u : 1u, whole ? nullptr : &area);
 		}
@@ -1246,23 +1319,32 @@ namespace SFE::Render {
 		r.passHeight = height;
 		r.target = target;
 		r.framebuffer = cmd.info.framebuffer.id;
+		r.renderPass = cmd.info.renderPass;
+		r.passArea = area;
+		r.passWhole = whole;
 		r.inPass = true;
+		discardAttachments(false);
 	}
 
 	void D3D12RHI::Impl::execBlit(const D3DCommon::CmdBlit& cmd) {
+		// By the rule every backend keeps: a framebuffer that is not live refused aloud; no destination, the source shown in
+		// the window at present; a copy between framebuffers outside any pass.
 		auto* src = live(framebuffers, cmd.src.id);
-		if (!src) {
+		auto* dst = cmd.dst ? live(framebuffers, cmd.dst.id) : nullptr;
+		if (!src || (cmd.dst && !dst)) {
+			RhiLog::error("D3D12RHI: cmdBlit: the %s framebuffer is not live; refused", !src ? "source" : "destination");
 			return;
 		}
-		auto* dst = live(framebuffers, cmd.dst.id);
-		if (!dst || dst->backbuffer) {
-			// Onto the window: what present() puts there.
+		if (!dst) {
 			if ((cmd.mask & BlitMask::Color) && !src->desc.colorAttachments.empty()) {
 				rhi.m_presentSource = src->desc.colorAttachments[0].texture;
 			}
 			return;
 		}
-		endPass();
+		if (r.inPass) {
+			RhiLog::error("D3D12RHI: cmdBlit inside a render pass; refused");
+			return;
+		}
 		const uint32_t srcW = (std::max)(1u, src->desc.width);
 		const uint32_t srcH = (std::max)(1u, src->desc.height);
 		const uint32_t dstW = (std::max)(1u, dst->desc.width);
@@ -1372,9 +1454,13 @@ namespace SFE::Render {
 	}
 
 	void D3D12RHI::Impl::execDrawIndirect(const D3DCommon::CmdDrawIndirect& cmd) {
+		const char* name = !cmd.indexed ? "cmdDrawIndirect" : cmd.countBuffer ? "cmdDrawIndexedIndirectCount" : "cmdDrawIndexedIndirect";
+		if (!drawReady(name) || (cmd.indexed && !indexedIndirectAllowed(name))) {
+			return;
+		}
 		auto* p = bound(false);
 		auto* args = live(buffers, cmd.buffer.id);
-		if (!p || !args || !args->resource || !r.inPass) {
+		if (!p || !args || !args->resource) {
 			return;
 		}
 		auto* countBuffer = cmd.countBuffer ? live(buffers, cmd.countBuffer.id) : nullptr;
@@ -1493,6 +1579,7 @@ namespace SFE::Render {
 	void D3D12RHI::Impl::execDispatch(const D3DCommon::CmdDispatch& cmd) {
 		auto* p = bound(true);
 		if (!p || !p->computePso) {
+			RhiLog::error("D3D12RHI: cmdDispatch with no live compute pipeline bound, dropped");
 			return;
 		}
 		auto& point = r.point[1];
@@ -1590,7 +1677,7 @@ namespace SFE::Render {
 
 		for (const auto& command : commands.commands) {
 			if (const auto* c = std::get_if<D3DCommon::CmdDraw>(&command)) {
-				if (!prepareDraw()) {
+				if (!drawReady("cmdDraw") || !prepareDraw()) {
 					continue;
 				}
 				applyVertexInfo(kVertexIdHasFirstVertex ? 0 : static_cast<int32_t>(c->firstVertex), c->firstInstance);
@@ -1600,7 +1687,7 @@ namespace SFE::Render {
 				}
 			}
 			else if (const auto* c = std::get_if<D3DCommon::CmdDrawIndexed>(&command)) {
-				if (!prepareDraw()) {
+				if (!drawReady("cmdDrawIndexed") || !prepareDraw()) {
 					continue;
 				}
 				applyVertexInfo(c->vertexOffset, c->firstInstance);
@@ -1625,6 +1712,11 @@ namespace SFE::Render {
 			else if (const auto* c = std::get_if<D3DCommon::CmdBindPipeline>(&command)) {
 				const auto* pipeline = live(pipelines, c->pipeline.id);
 				if (!pipeline) {
+					// Never the pipeline bound before it, at either point.
+					RhiLog::error("D3D12RHI: cmdBindPipeline: the pipeline is not live; what is drawn or dispatched after it is dropped");
+					for (auto& point : r.point) {
+						point.pipeline = UINT32_MAX;
+					}
 					continue;
 				}
 				auto& point = r.point[pipeline->compute ? 1 : 0];

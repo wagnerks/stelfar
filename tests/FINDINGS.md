@@ -578,3 +578,52 @@ shared-edge ownership, bilinear sampling at sub-texel positions, depth array lay
 Open: an intermittent run-to-run difference of one whole character on both backends (engine timing,
 see the determinism notes above) still lands in single cross-backend comparisons and has to be
 separated by repeated runs.
+
+## One rule for what a list binds, 12-06 (`RhiRulesTests.cpp`, `RhiRenderPassTests.cpp`)
+
+Closed, each on all four backends; the bullets above that name them are history:
+
+- OpenGL put every set of a point on its units again after a dispatch, each by the layout it was bound with: a set
+  bound for the pipeline before, past the new one's sets, landed over its units (the sky cover rays' shadow map took
+  another set's sampler, buffers took others'; the GPU hung, the driver reset it, at last a bugcheck). A draw reads the
+  sets by its own pipeline's layout and only those it has, again at every change of pipeline
+  (`ASetBoundForThePipelineBeforeTakesNothingOfTheNextOne`). A block the driver keeps that the SPIR-V drops (grass.vs's
+  `SfeMaterials`, read only by a function it never calls) sat at unit 0: now at a unit past the layout's.
+
+- Set indices on OpenGL ("Descriptor *set* indices exist on Vulkan and nowhere on OpenGL", "Binding 15 is reserved on
+  OpenGL only"): OpenGL lays each pipeline's units out by its sets (`OpenGLRHI::bindUnits`) and moves every resource of
+  the program to its unit by its SPIR-V name; the push block sits at the device's last uniform buffer unit
+  (`SetsWithTheSameBindingNumberReachTheirOwnBuffers`, `ADescriptorAtBindingFifteenAndThePushConstantsAreApart`). The
+  text rule on the engine's shaders (`UserFrameSet::ruleBreaks`) and its two tests went with it.
+- "Both OpenGL bind paths need the pipeline first" and the `slot` as an index: vertex and index buffers by binding
+  number, kept across pipelines, put on the pipeline's vertex array as a draw runs, as Direct3D 11 does
+  (`AVertexBufferBoundBeforeThePipelineStaysAcrossPipelines`).
+- "`OpenGLRHI::execDrawIndexedIndirect` ignores `m_currentIndexOffset`": the interface takes indices from the buffer's
+  start for an indexed indirect draw; one with the buffer bound at an offset is refused aloud everywhere
+  (`AnIndexedIndirectDrawWithTheIndexBufferAtAnOffsetIsRefusedAloud`).
+- "Drawing with a genuinely dead pipeline handle diverges", "`VulkanRHI::cmdBindDescriptorSets` returns early": a
+  pipeline that is not live is refused aloud and leaves none at either point; a set that is not live refuses the whole
+  bind aloud; a draw or a dispatch with no live pipeline of its kind is dropped aloud
+  (`ABoundPipelineThatIsNotLiveDropsTheDrawsAfterIt`, `ASetThatIsNotLiveRefusesTheWholeBind`,
+  `ADrawOrADispatchWithNoPipelineOfItsKindIsDroppedAloud`). OpenGL keeps a pipeline and sets a bind point as the others
+  do (`ADispatchBetweenPassesLeavesTheGraphicsPipelineAndSets`); sets bound with no layout take the pipeline bound
+  last's, at its point (Direct3D took graphics always).
+- "`CompareOp::None` means opposite things", "`DepthStencilStateDesc{ depthTest = false, depthWrite = true }`":
+  `depthRule` -- no depth written with its test off, as every API takes it (a depth written for every fragment is a
+  test by Always), `None` there is Always (`DepthWriteOffLeavesTheStoredDepthAloneOnBothBackends`, all four backends).
+  The GUI pass asks `{ false, false }` now, not `{ false }`.
+- "`SamplerDesc` has no mip-filter field": `FilterMode` names the four mip modes; each backend reads the filter by parts
+  (`EveryMipFilterReadsTheLevelAskedAndNoneReadsLevelZero`).
+- "`AttachmentStoreOp` never reaches the OpenGL backend": `DontCare` is let go of on OpenGL and Direct3D at a pass's
+  start and end, its contents after undefined (Direct3D 11 hands back other bytes; `AttachmentsNotCaredAboutPassValidation`,
+  `AttachmentStoreOpStoreKeepsWhatThePassDrewAndDontCareRuns`).
+- A map for writing leaves what was not written undefined (OpenGL copies an upload slice over the whole buffer).
+- "`overrideClearColors` has no length": a span, the attachments past it take the pass's own clear
+  (`PerBeginClearOverridesBeatTheValuesBakedIntoTheRenderPass`).
+- "`getBackbufferFramebuffer` returns opposite things", "Drawing into the backbuffer faults on Vulkan", "a blit into the
+  backbuffer is a latch": the call is gone, the window is no framebuffer; a blit into none names what present() shows, a
+  pass with none, a framebuffer let go of and a blit inside a pass are refused aloud
+  (`TheWindowIsReachedByABlitIntoNoFramebufferAndNoPassDrawsIntoIt`,
+  `FramebuffersThatAreNotLiveAndBlitsInsideAPassAreRefusedAloud`). Direct3D ended a pass a blit was recorded in.
+- OpenGL's map for writing and its transient buffer write once into upload memory, copied on the GPU
+  (`ABufferMappedForWritingHoldsWhatWasWritten`).

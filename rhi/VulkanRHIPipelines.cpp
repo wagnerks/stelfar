@@ -56,6 +56,16 @@ namespace SFE::Render::VulkanVkUtil {
 		return getStatistics ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0;
 	}
 
+	namespace {
+		thread_local const char* beingMade = nullptr;
+	}
+	void setPipelineBeingMade(const char* label) {
+		beingMade = label;
+	}
+	const char* pipelineBeingMade() {
+		return beingMade;
+	}
+
 	void pipelineStatisticsWrite(VkDevice device, VkPipeline pipeline, const char* name) {
 		if (!getStatistics || pipeline == VK_NULL_HANDLE) {
 			return;
@@ -193,7 +203,7 @@ void main() {
 	}
 
 	void VulkanRHI::bindPixelCost(VkRecordedCommandList& list) {
-		const auto* gp = getLive(m_pipelines, list.boundPipeline);
+		const auto* gp = getLive(m_pipelines, list.pointPipeline[0]);
 		if (!gp || !gp->pixelCost || (list.pixelCostLayout == gp->layout && list.pixelCostCmd == list.cmd)) {
 			return;
 		}
@@ -349,21 +359,6 @@ void main() {
 			1, &blit, VK_FILTER_NEAREST);
 		ensureTextureLayout(cmd, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 		m_swapchainBlitted = true;
-	}
-
-	void VulkanRHI::ensureBackbufferHandle() {
-		if (auto* fb = m_backbufferHandle ? getLive(m_framebuffers, m_backbufferHandle.id) : nullptr) {
-			fb->swapchainTarget = true;
-			fb->desc.width = m_swapchainExtent.width;
-			fb->desc.height = m_swapchainExtent.height;
-			return;
-		}
-		VkFramebufferResource fb{};
-		fb.live = true;
-		fb.swapchainTarget = true;
-		fb.desc.width = m_swapchainExtent.width;
-		fb.desc.height = m_swapchainExtent.height;
-		m_backbufferHandle.id = storeResource(m_framebuffers, std::move(fb));
 	}
 
 	void VulkanRHI::createSceneCommandPool() {
@@ -682,15 +677,14 @@ void main() {
 	}
 
 	void VulkanRHI::checkDraw(VkRecordedCommandList& list, const bool compute) {
-		if (list.drawChecked) {
+		if (list.drawChecked[compute ? 1 : 0]) {
 			return;
 		}
-		auto* gp = getLive(m_pipelines, list.boundPipeline);
-		// The pipeline bound last is of the other bind point: this one's is checked once it is bound again.
-		if (!gp || gp->isCompute != compute) {
+		auto* gp = getLive(m_pipelines, list.pointPipeline[compute ? 1 : 0]);
+		if (!gp) {
 			return;
 		}
-		list.drawChecked = true;
+		list.drawChecked[compute ? 1 : 0] = true;
 		if (gp->warnedDraw) {
 			return;
 		}
@@ -756,9 +750,6 @@ void main() {
 	}
 
 	bool VulkanRHI::realizeFramebuffer(VkFramebufferResource& resource, VkRenderPass vkPass) {
-		if (resource.swapchainTarget) {
-			return false;
-		}
 		if (resource.framebuffer != VK_NULL_HANDLE) {
 			return true;
 		}
@@ -1160,10 +1151,6 @@ void main() {
 		}
 	}
 
-	FramebufferHandle VulkanRHI::getBackbufferFramebuffer() {
-		return m_backbufferHandle;
-	}
-
 	PipelineHandle VulkanRHI::createGraphicsPipeline(const GraphicsPipelineDesc& desc) {
 		std::shared_lock made(m_pipelinesMutex);
 		VkGraphicsPipelineResource resource{};
@@ -1327,9 +1314,11 @@ void main() {
 
 		VkPipelineDepthStencilStateCreateInfo depthStencil{};
 		depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-		depthStencil.depthTestEnable = toVkBool(desc.depthStencilState.depthTest);
-		depthStencil.depthWriteEnable = toVkBool(desc.depthStencilState.depthWrite);
-		depthStencil.depthCompareOp = toVkCompareOp(desc.depthStencilState.depthCompareOp);
+		// By the rule every backend keeps (depthRule): a depth written with no test is a test that always passes.
+		const DepthRule depth = depthRule(desc.depthStencilState);
+		depthStencil.depthTestEnable = toVkBool(depth.test);
+		depthStencil.depthWriteEnable = toVkBool(depth.write);
+		depthStencil.depthCompareOp = toVkCompareOp(depth.compare);
 		if (const auto& stencil = desc.depthStencilState.stencil; stencil.enabled) {
 			depthStencil.stencilTestEnable = VK_TRUE;
 			depthStencil.front.failOp = toVkStencilOp(stencil.failOp);
@@ -1455,7 +1444,10 @@ void main() {
 		out.complete.fill(BoundSets::kNone);
 		out.live = true;
 		pipelineInfo.flags |= VulkanVkUtil::pipelineStatisticsFlags();
-		if (vkCreateGraphicsPipelines(m_device, m_pipelineCache, 1, &pipelineInfo, nullptr, &out.pipeline) != VK_SUCCESS) {
+		VulkanVkUtil::setPipelineBeingMade(out.label);
+		const VkResult made = vkCreateGraphicsPipelines(m_device, m_pipelineCache, 1, &pipelineInfo, nullptr, &out.pipeline);
+		VulkanVkUtil::setPipelineBeingMade(nullptr);
+		if (made != VK_SUCCESS) {
 			vkDestroyPipelineLayout(m_device, pipelineLayout, nullptr);
 			if (ownedRp) {
 				destroyRenderPass(ownedRp);
@@ -1538,7 +1530,10 @@ void main() {
 		out.complete.fill(BoundSets::kNone);
 		out.live = true;
 		pipelineInfo.flags |= VulkanVkUtil::pipelineStatisticsFlags();
-		if (vkCreateComputePipelines(m_device, m_pipelineCache, 1, &pipelineInfo, nullptr, &out.pipeline) != VK_SUCCESS) {
+		VulkanVkUtil::setPipelineBeingMade(out.label);
+		const VkResult made = vkCreateComputePipelines(m_device, m_pipelineCache, 1, &pipelineInfo, nullptr, &out.pipeline);
+		VulkanVkUtil::setPipelineBeingMade(nullptr);
+		if (made != VK_SUCCESS) {
 			vkDestroyPipelineLayout(m_device, pipelineLayout, nullptr);
 			RhiLog::fatal("VulkanRHI: vkCreateComputePipelines failed");
 			return false;
@@ -1654,9 +1649,9 @@ void main() {
 		if (!list) {
 			return;
 		}
-		if (!pass || !fb || fb->swapchainTarget) {
-			RhiLog::error("VulkanRHI: cmdBeginRenderPass rejected: %s",
-				fb && fb->swapchainTarget ? "the backbuffer cannot be a render pass target" : "invalid render pass or framebuffer");
+		if (!pass || !fb) {
+			// The window is never a pass's target: a pass draws into a framebuffer made for it, blitted to the window.
+			RhiLog::error("VulkanRHI: cmdBeginRenderPass: %s is not live; refused", !pass ? "the render pass" : "the framebuffer");
 			return;
 		}
 		if (!fb->framebuffer && !realizeFramebuffer(*fb, pass->renderPass)) {
@@ -1694,7 +1689,7 @@ void main() {
 		std::array<VkClearValue, std::size(RenderPassDesc{}.colorAttachments) + 1> clearValues{};
 		uint32_t clearCount = 0;
 		for (uint32_t i = 0; i < pass->desc.colorAttachmentCount && clearCount < clearValues.size(); ++i) {
-			const RhiVec4 color = beginInfo.overrideClearColors ? beginInfo.overrideClearColors[i] : pass->desc.colorAttachments[i].clearColor;
+			const RhiVec4 color = i < beginInfo.overrideClearColors.size() ? beginInfo.overrideClearColors[i] : pass->desc.colorAttachments[i].clearColor;
 			clearValues[clearCount++].color = { { color.x, color.y, color.z, color.w } };
 		}
 		if (pass->desc.hasDepthStencil) {
@@ -1957,8 +1952,16 @@ void main() {
 
 	void VulkanRHI::cmdBindPipeline(const CommandListHandle cmd, const PipelineHandle pipeline) {
 		auto* list = getLive(m_commandLists, cmd.id);
+		if (!list) {
+			return;
+		}
 		const auto* gp = getLive(m_pipelines, pipeline.id);
-		if (!list || !gp) {
+		if (!gp) {
+			// Never the pipeline bound before it, at either point.
+			RhiLog::error("VulkanRHI: cmdBindPipeline: the pipeline is not live; what is drawn or dispatched after it is dropped");
+			list->pointPipeline = { BoundSets::kNone, BoundSets::kNone };
+			list->boundPipeline = BoundSets::kNone;
+			list->boundLayout = VK_NULL_HANDLE;
 			return;
 		}
 		pipelineBound(cmd, gp->label);
@@ -1967,7 +1970,8 @@ void main() {
 		vkCmdBindPipeline(list->cmd, list->boundBindPoint, gp->pipeline);
 		// Its first draw is checked against what is bound by then.
 		list->boundPipeline = pipeline.id;
-		list->drawChecked = false;
+		list->pointPipeline[gp->isCompute ? 1 : 0] = pipeline.id;
+		list->drawChecked[gp->isCompute ? 1 : 0] = false;
 	}
 
 	void VulkanRHI::cmdBindVertexBuffer(const CommandListHandle cmd, const uint32_t slot, const BufferHandle handle, const uint32_t offset) {
@@ -1981,11 +1985,12 @@ void main() {
 	}
 
 	void VulkanRHI::cmdBindIndexBuffer(const CommandListHandle cmd, const BufferHandle handle, const IndexType type, const uint32_t offset) {
-		const auto* list = getLive(m_commandLists, cmd.id);
+		auto* list = getLive(m_commandLists, cmd.id);
 		const auto* buffer = getLive(m_buffers, handle.id);
 		if (!list || !buffer) {
 			return;
 		}
+		list->indexOffset = offset;
 		vkCmdBindIndexBuffer(list->cmd, buffer->buffer, offset,
 			type == IndexType::Uint16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
 	}
@@ -2034,6 +2039,8 @@ void main() {
 		for (uint32_t i = 0; i < setCount; ++i) {
 			const auto* set = getLive(m_descriptorSets, sets[i].id);
 			if (!set) {
+				// The whole bind, as every backend: none of its sets bound, what was bound before kept.
+				RhiLog::error("VulkanRHI: cmdBindDescriptorSets: set %u is not live; nothing bound", firstSet + i);
 				return;
 			}
 			vkSets[i] = set->set;
@@ -2051,8 +2058,8 @@ void main() {
 		list->pixelCostLayout = VK_NULL_HANDLE;
 		if (gp) {
 			list->bound[gp->isCompute ? 1 : 0].bind(gp->compat, firstSet, setIds.data(), setCount);
+			list->drawChecked[gp->isCompute ? 1 : 0] = false;
 		}
-		list->drawChecked = false;
 	}
 
 	void VulkanRHI::cmdPushConstants(const CommandListHandle cmd, const PipelineHandle pipeline, const ShaderStage stages, const void* data, const uint32_t size) {
@@ -2073,9 +2080,22 @@ void main() {
 			RhiLog::error("VulkanRHI: %s outside a render pass, dropped", command);
 			return nullptr;
 		}
+		if (!getLive(m_pipelines, list->pointPipeline[0])) {
+			RhiLog::error("VulkanRHI: %s with no live graphics pipeline bound, dropped", command);
+			return nullptr;
+		}
 		checkDraw(*list, false);
 		bindPixelCost(*list);
 		return list;
+	}
+
+	bool VulkanRHI::indexedIndirectAllowed(const VkRecordedCommandList& list, const char* command) {
+		if (list.indexOffset == 0) {
+			return true;
+		}
+		RhiLog::error("VulkanRHI: %s with the index buffer bound at offset %u, dropped: an indexed indirect draw takes indices from "
+			"the buffer's start on every backend (cmdBindIndexBuffer)", command, list.indexOffset);
+		return false;
 	}
 
 	void VulkanRHI::cmdDraw(const CommandListHandle cmd, const uint32_t vertexCount, const uint32_t instanceCount, const uint32_t firstVertex, const uint32_t firstInstance) {
@@ -2107,7 +2127,7 @@ void main() {
 	{
 		auto* list = listInPass(cmd, "cmdDrawIndexedIndirect");
 		const auto* buf = getLive(m_buffers, buffer.id);
-		if (!list || !buf || drawCount == 0) {
+		if (!list || !buf || drawCount == 0 || !indexedIndirectAllowed(*list, "cmdDrawIndexedIndirect")) {
 			return;
 		}
 		vkCmdDrawIndexedIndirect(list->cmd, buf->buffer, offset, drawCount, stride ? stride : 20u);
@@ -2119,7 +2139,7 @@ void main() {
 		auto* list = listInPass(cmd, "cmdDrawIndexedIndirectCount");
 		const auto* buf = getLive(m_buffers, buffer.id);
 		const auto* countBuf = getLive(m_buffers, countBuffer.id);
-		if (!list || !buf || !countBuf || maxDrawCount == 0) {
+		if (!list || !buf || !countBuf || maxDrawCount == 0 || !indexedIndirectAllowed(*list, "cmdDrawIndexedIndirectCount")) {
 			return;
 		}
 		vkCmdDrawIndexedIndirectCount(list->cmd, buf->buffer, offset, countBuf->buffer, countOffset, maxDrawCount, stride ? stride : 20u);
@@ -2127,7 +2147,11 @@ void main() {
 
 	void VulkanRHI::cmdDispatch(const CommandListHandle cmd, const uint32_t groupCountX, const uint32_t groupCountY, const uint32_t groupCountZ) {
 		auto* list = getLive(m_commandLists, cmd.id);
-		if (!list) {
+		if (!list || !list->recording) {
+			return;
+		}
+		if (!getLive(m_pipelines, list->pointPipeline[1])) {
+			RhiLog::error("VulkanRHI: cmdDispatch with no live compute pipeline bound, dropped");
 			return;
 		}
 		checkDraw(*list, true);
@@ -2263,8 +2287,9 @@ void main() {
 		// NGX bound pipelines, sets and constants of its own: nothing the list thinks bound is.
 		list->boundLayout = VK_NULL_HANDLE;
 		list->boundPipeline = BoundSets::kNone;
+		list->pointPipeline = { BoundSets::kNone, BoundSets::kNone };
 		list->bound = {};
-		list->drawChecked = false;
+		list->drawChecked = {};
 		list->pixelCostLayout = VK_NULL_HANDLE;
 		list->pixelCostCmd = VK_NULL_HANDLE;
 		return drawn;
@@ -2274,13 +2299,18 @@ void main() {
 		const BlitMask mask, const BlitFilter filter)
 	{
 		auto* list = getLive(m_commandLists, cmd.id);
-		const auto* srcFb = getLive(m_framebuffers, src.id);
-		if (!list || !list->recording || !srcFb) {
+		if (!list || !list->recording) {
 			return;
 		}
-
+		// By the rule every backend keeps: a framebuffer that is not live refused aloud; no destination, the source
+		// shown in the window at present.
+		const auto* srcFb = getLive(m_framebuffers, src.id);
 		auto* dstFb = dst ? getLive(m_framebuffers, dst.id) : nullptr;
-		if (!dstFb || dstFb->swapchainTarget) {
+		if (!srcFb || (dst && !dstFb)) {
+			RhiLog::error("VulkanRHI: cmdBlit: the %s framebuffer is not live; refused", !srcFb ? "source" : "destination");
+			return;
+		}
+		if (!dstFb) {
 			if ((mask & BlitMask::Color) && !srcFb->desc.colorAttachments.empty()) {
 				if (auto* srcTex = getLive(m_textures, srcFb->desc.colorAttachments[0].texture.id)) {
 					if (m_swapchainTransferDst) {
@@ -2295,6 +2325,11 @@ void main() {
 			return;
 		}
 
+		if (list->activeFramebuffer) {
+			// A copy between framebuffers is a transfer, outside any pass, on every backend.
+			RhiLog::error("VulkanRHI: cmdBlit inside a render pass; refused");
+			return;
+		}
 		const uint32_t srcW = (std::max)(1u, srcFb->desc.width);
 		const uint32_t srcH = (std::max)(1u, srcFb->desc.height);
 		const uint32_t dstW = (std::max)(1u, dstFb->desc.width);

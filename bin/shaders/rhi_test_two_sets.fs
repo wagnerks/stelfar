@@ -3,10 +3,9 @@
 
 layout(location = 0) out vec4 fragColor;
 
-// Two descriptor sets read by one draw, each at its own binding number. On Vulkan the set index is
-// half of the address and both are honoured; on OpenGL SFE_SET drops the set index entirely, so the
-// two blocks are told apart by their binding numbers alone. Distinct binding numbers are therefore
-// the only shape both backends can express. std140 for the reason rhi_test_uniform.fs gives.
+// Two descriptor sets read by one draw, each at its own binding number: a set and a binding name a
+// descriptor on every backend (rhi_test_same_bindings.fs has the two at one binding number). std140
+// for the reason rhi_test_uniform.fs gives.
 layout(SFE_SET(0, 0), std140) uniform TestSetZeroBlock {
     vec4 color;
 } setZero;

@@ -259,16 +259,11 @@ namespace SFE::Render::Tests {
 	}
 
 	// storeOp is the one attachment field whose Store side is a promise and whose DontCare side is only
-	// a permission: after a DontCare pass the attachment's contents are undefined, so no value read back
-	// here is owed by either backend. The expectations below are therefore *measured*, not guaranteed --
-	// they say what these two backends do on a desktop GPU, where neither has a reason to throw the
-	// pixels away: OpenGL never reads the field at all, and Vulkan hands VK_ATTACHMENT_STORE_OP_DONT_CARE
-	// to an immediate renderer that has nowhere cheaper to put them than the image they are already in.
-	// A tiled GPU would be within its rights to return anything, and the answer there is to widen this
-	// expectation, not to call it a regression. The Store half of the test is the real contract, and it
-	// is what makes the DontCare half readable: without a control saying the draw definitely lands, "the
-	// colour is still there" would not distinguish a kept attachment from a pass that did nothing.
-	TEST_P(RhiBackendTest, AttachmentStoreOpDontCareLeavesTheSameContentsAsStore) {
+	// a permission: after a DontCare pass the attachment's contents are undefined, and every backend lets
+	// them go (Vulkan's own store op, OpenGL's invalidate, Direct3D's discard: Direct3D 11 hands back other
+	// bytes). So the Store pass is read back and the DontCare pass only run: drawn and ended under every
+	// validation layer.
+	TEST_P(RhiBackendTest, AttachmentStoreOpStoreKeepsWhatThePassDrewAndDontCareRuns) {
 		const auto storeTarget = makeTarget(rhi());
 		ASSERT_TRUE(storeTarget);
 		const auto dontCareTarget = makeTarget(rhi());
@@ -305,20 +300,6 @@ namespace SFE::Render::Tests {
 		}
 
 		ASSERT_TRUE(runPass(rhi(), dontCarePass, dontCareFb, { { dontCarePipeline, topHalf(kStoreOpDraw) } }));
-		{
-			const auto pixels = readTarget(rhi(), dontCareTarget);
-			ASSERT_FALSE(pixels.empty());
-			for (int y = 0; y < kSize; ++y) {
-				const Rgba expected = y < kTopRows
-					? Rgba{ 76, 92, 108, 124 }
-					: Rgba{ 12, 28, 44, 60 };
-				for (int x = 0; x < kSize; ++x) {
-					EXPECT_EQ(pixelAt(pixels, x, y), expected)
-						<< "the DontCare pass left something other than the measured contents at "
-						<< x << "," << y;
-				}
-			}
-		}
 
 		rhi().destroyFramebuffer(dontCareFb);
 		rhi().destroyFramebuffer(storeFb);
@@ -485,8 +466,6 @@ namespace SFE::Render::Tests {
 		};
 
 		// What sits past the entries a caller meant to supply. See the short-array half of the test.
-		const Math::Vec4 kTailSentinel{ unorm(100), unorm(104), unorm(108), unorm(112) };
-		const Rgba kTailExpected{ 100, 104, 108, 112 };
 
 		// readbackTexture quantises depth to 16 bits and packs it as R=high, G=low, B=high, A=255, so
 		// 0.25 is 0x4000 and 0.75 is 0xBFFF. Both are far from a quantisation boundary, which matters
@@ -548,7 +527,7 @@ namespace SFE::Render::Tests {
 		}
 
 		void runClearOnlyPass(RenderHardwareInterface& rhi, RenderPassHandle pass, FramebufferHandle fb,
-			const RhiVec4* overrideColors, const float* overrideDepth) {
+			std::span<const RhiVec4> overrideColors, const float* overrideDepth) {
 			rhi.beginFrame();
 			const auto cmd = rhi.beginCommandList(CommandListType::Graphics);
 			RenderPassBeginInfo begin;
@@ -588,29 +567,16 @@ namespace SFE::Render::Tests {
 	// has three halves, all pinned here with no draw at all -- the clear is the entire write, so
 	// nothing about a pipeline, a depth compare or a fragment output can reach the value under test.
 	//
-	// The first is precedence: with the pointers null the baked values land, with them set the
-	// overridden ones do.
+	// The first is precedence: with no override the baked values land, with one the overridden ones do.
 	//
-	// The second is scope. Both backends read the pointers only while recording the begin -- OpenGL
-	// copies the values into the recorded command at cmdBeginRenderPass (OpenGLRHI.cpp:1352-1373),
-	// Vulkan builds its VkClearValue array there and hands it straight to vkCmdBeginRenderPass
-	// (VulkanRHIPipelines.cpp:1342-1355) -- so an override binds to one begin and the next begin
-	// without one must fall back to the pass. A backend that instead wrote the override into the
-	// pass object would leave every later user of that pass clearing to someone else's colour, and
-	// no single-begin test could see it.
+	// The second is scope. Every backend reads the overrides only while recording the begin, so an
+	// override binds to one begin and the next begin without one falls back to the pass. A backend that
+	// instead wrote the override into the pass object would leave every later user of that pass clearing
+	// to someone else's colour, and no single-begin test could see it.
 	//
-	// The third is the array's length, and it is the sharp edge. The field is documented as
-	// "size >= colorAttachmentCount" and both backends take that literally: OpenGL copies
-	// colorAttachmentCount entries out of it (OpenGLRHI.cpp:1359-1363) and Vulkan reads
-	// overrideClearColors[i] for every i in the same range (VulkanRHIPipelines.cpp:1346). Neither
-	// has a per-entry fallback and neither is told how long the array actually is, so supplying
-	// fewer entries than the pass has attachments is an out-of-bounds read, not a partial override.
-	// The third begin below measures exactly that, without committing the test to undefined
-	// behaviour: the array is full length, but only entry 0 is a value a caller would have meant to
-	// supply and entries 1 and 2 hold a sentinel standing in for whatever memory follows a short
-	// array. The attachments coming back as the sentinel rather than as their baked clears is the
-	// finding -- there is no "supplies fewer entries" behaviour to rely on, and a caller who tries
-	// it reads past the end of their own buffer on both backends.
+	// The third is the colours' length: the span says how many it gives, and the attachments past it
+	// take the pass's own clear, on every backend. A colour past the span is never read -- the third
+	// begin gives one where the pass has four.
 	TEST_P(RhiBackendTest, PerBeginClearOverridesBeatTheValuesBakedIntoTheRenderPass) {
 		TextureHandle targets[kMrtCount]{};
 		for (auto& target : targets) {
@@ -625,7 +591,7 @@ namespace SFE::Render::Tests {
 		const auto fb = makeOverrideFramebuffer(rhi(), pass, targets, depthTarget);
 		ASSERT_TRUE(fb);
 
-		runClearOnlyPass(rhi(), pass, fb, nullptr, nullptr);
+		runClearOnlyPass(rhi(), pass, fb, {}, nullptr);
 		for (uint32_t i = 0; i < kMrtCount; ++i) {
 			ASSERT_NO_FATAL_FAILURE(expectUniform(rhi(), targets[i], kBakedExpected[i],
 				"no override: attachment " + std::to_string(i) + " did not get the pass's baked clear colour"));
@@ -643,15 +609,13 @@ namespace SFE::Render::Tests {
 			"override: the depth attachment kept the baked clearDepth instead of taking the one this "
 			"begin supplied"));
 
-		const RhiVec4 shortArray[kMrtCount] = { kOverrideClears[0], kTailSentinel, kTailSentinel, kTailSentinel };
-		runClearOnlyPass(rhi(), pass, fb, shortArray, nullptr);
+		runClearOnlyPass(rhi(), pass, fb, std::span<const RhiVec4>(kOverrideClears, 1), nullptr);
 		ASSERT_NO_FATAL_FAILURE(expectUniform(rhi(), targets[0], kOverrideExpected[0],
 			"short array: attachment 0, the one entry actually supplied, did not take its override"));
 		for (uint32_t i = 1; i < kMrtCount; ++i) {
-			ASSERT_NO_FATAL_FAILURE(expectUniform(rhi(), targets[i], kTailExpected,
-				"short array: attachment " + std::to_string(i) + " answered with something other than "
-				"the memory past the supplied entries â€” if it fell back to the baked clear instead, a "
-				"backend has grown a per-entry fallback and this test should become that contract"));
+			ASSERT_NO_FATAL_FAILURE(expectUniform(rhi(), targets[i], kBakedExpected[i],
+				"short array: attachment " + std::to_string(i) + ", past the colours given, did not take the "
+				"pass's own clear"));
 		}
 		// The depth pointer was null this time while the colour one was not, so this also pins that
 		// the two overrides are independent.
@@ -659,7 +623,7 @@ namespace SFE::Render::Tests {
 			"short array: a null overrideClearDepth alongside a non-null overrideClearColors did not "
 			"fall back to the baked clearDepth"));
 
-		runClearOnlyPass(rhi(), pass, fb, nullptr, nullptr);
+		runClearOnlyPass(rhi(), pass, fb, {}, nullptr);
 		for (uint32_t i = 0; i < kMrtCount; ++i) {
 			ASSERT_NO_FATAL_FAILURE(expectUniform(rhi(), targets[i], kBakedExpected[i],
 				"after an override: attachment " + std::to_string(i) + " did not fall back to the "
@@ -1153,48 +1117,18 @@ namespace SFE::Render::Tests {
 		const Rgba kAfterDrawExpected{ 129, 139, 149, 159 };
 	}
 
-	// getBackbufferFramebuffer is the one handle a caller does not own: the present path asks for it to
-	// put the finished frame on the screen. A headless host -- the editor rendering into a texture it
-	// hands to ImGui, and this whole suite -- never gets a screen, so what the call answers with then is
-	// a contract in its own right, and the two backends do not answer the same way.
-	//
-	// OpenGL returns a *null* handle, unconditionally: the body is `return {}` and nothing else
-	// (OpenGLRHI.cpp:1721-1724). Null is not an error value there -- it is how the backend spells "the
-	// default framebuffer", and both call sites read it that way, binding FBO 0 in execBeginRenderPass
-	// (OpenGLRHI.cpp:1404-1413) and resolving to GL framebuffer 0 sized from the window in execBlit
-	// (OpenGLRHI.cpp:2714-2733). So on a hidden window the calls land on that window's real default
-	// framebuffer.
-	//
-	// Vulkan returns a *valid* handle (VulkanRHIPipelines.cpp:1028-1030) to a framebuffer built in init
-	// whether or not anything will ever be presented -- a resource with swapchainTarget set, no
-	// VkFramebuffer and no attachments (VulkanRHIPipelines.cpp:278-291, VulkanRHI.cpp:281). Both call
-	// sites test that flag instead of the handle: cmdBeginRenderPass returns without recording anything
-	// (VulkanRHIPipelines.cpp:1317-1319) and cmdBlit diverts into the present path
-	// (VulkanRHIPipelines.cpp:1572-1586).
-	//
-	// That difference is the finding, and it is not papered over below: a caller cannot ask "did I get a
-	// backbuffer?" and get a portable answer, because `if (rhi.getBackbufferFramebuffer())` is false on
-	// one backend and true on the other for the identical headless host. Nothing here asserts either
-	// value.
-	//
-	// There is no draw inside the backbuffer pass, and that is deliberate rather than caution. Vulkan's
-	// cmdBeginRenderPass rejects the handle *silently*, so the cmdBindPipeline and cmdDraw that follow
-	// are recorded outside any render pass instance; the measured result is an access violation inside
-	// the draw, not a validation message. Calling it here would only be testing whether the process
-	// happens to survive. It is reported as a defect instead.
-	//
-	// What is left is what both backends do agree on, and it is what a caller actually needs: the handle
-	// is stable, it is never one of the caller's own framebuffers, a pass and a blit aimed at it complete,
-	// the blit's source is not disturbed, and -- the real assertion -- an ordinary offscreen pass
-	// afterwards still lands exactly. The last one matters most on Vulkan, where the blit is not a copy
-	// at all but a latch: it stores the source texture as the present source
-	// (VulkanRHIPipelines.cpp:1582), so every later present in the test takes the present-blit path
-	// rather than the clear path it took before.
-	TEST_P(RhiBackendTest, TakingTheHeadlessBackbufferFramebufferLeavesTheDeviceUsable) {
-		const auto backbuffer = rhi().getBackbufferFramebuffer();
-		EXPECT_EQ(rhi().getBackbufferFramebuffer().id, backbuffer.id)
-			<< "two calls in a row answered with different handles";
-
+	// The window is no framebuffer: nothing hands one out, and no pass draws into it. A frame reaches it by a blit into no
+	// framebuffer, which on every backend names the source present() shows (a latch, not a copy), and a pass begun with no
+	// framebuffer, or one let go of, is refused aloud. What a caller needs of that is pinned here: the refusal is said, the
+	// blit disturbs neither its source nor anything after it, and an ordinary offscreen pass afterwards -- each present now
+	// taking the present-blit path rather than the clear path it took before -- still lands exactly.
+	TEST_P(RhiBackendTest, TheWindowIsReachedByABlitIntoNoFramebufferAndNoPassDrawsIntoIt) {
+		const auto said = [](const char* part) {
+			auto& capture = rhiLogCapture();
+			std::lock_guard lock(capture.mutex);
+			return std::any_of(capture.messages.begin(), capture.messages.end(),
+				[part](const auto& message) { return message.second.find(part) != std::string::npos; });
+		};
 		const auto pass = makeClearPass(rhi(), kBackbufferClear);
 		ASSERT_TRUE(pass);
 		const auto pipeline = makePipeline(rhi(), pass);
@@ -1203,17 +1137,15 @@ namespace SFE::Render::Tests {
 		ASSERT_TRUE(source);
 		const auto sourceFb = makeSizedColorFramebuffer(rhi(), pass, kSize, kSize, source);
 		ASSERT_TRUE(sourceFb);
-		EXPECT_NE(sourceFb.id, backbuffer.id)
-			<< "the backbuffer is a handle the caller could have been given by createFramebuffer, so "
-			   "destroying their own framebuffer would take the backbuffer with it";
 
 		ASSERT_TRUE(runPass(rhi(), pass, sourceFb, { { pipeline, fullScreen(kBackbufferDraw) } }));
 
-		runClearOnlyPass(rhi(), pass, backbuffer, nullptr, nullptr);
-		runBlit(rhi(), sourceFb, backbuffer, BlitMask::Color, BlitFilter::Nearest);
+		runClearOnlyPass(rhi(), pass, FramebufferHandle{}, {}, nullptr);
+		EXPECT_TRUE(said("cmdBeginRenderPass")) << "a pass begun with no framebuffer was not refused aloud";
+		runBlit(rhi(), sourceFb, FramebufferHandle{}, BlitMask::Color, BlitFilter::Nearest);
 
 		ASSERT_NO_FATAL_FAILURE(expectUniform(rhi(), source, kBackbufferDrawExpected,
-			"the blit into the backbuffer disturbed its own source"));
+			"the blit into the window disturbed its own source"));
 
 		const auto afterTarget = makeTarget(rhi());
 		ASSERT_TRUE(afterTarget);
@@ -1228,14 +1160,14 @@ namespace SFE::Render::Tests {
 		{
 			const auto pixels = readTarget(rhi(), afterTarget);
 			ASSERT_FALSE(pixels.empty())
-				<< "an ordinary offscreen target stopped reading back once the backbuffer had been used";
+				<< "an ordinary offscreen target stopped reading back once a frame had been blitted to the window";
 			for (int y = 0; y < kSize; ++y) {
 				const Rgba expected = y < kTopRows ? kAfterDrawExpected : kAfterClearExpected;
 				for (int x = 0; x < kSize; ++x) {
 					EXPECT_EQ(pixelAt(pixels, x, y), expected)
 						<< (y < kTopRows
-							? "an ordinary offscreen draw after the backbuffer was used did not land at "
-							: "an ordinary offscreen clear after the backbuffer was used did not land at ")
+							? "an ordinary offscreen draw after the blit to the window did not land at "
+							: "an ordinary offscreen clear after the blit to the window did not land at ")
 						<< x << "," << y;
 				}
 			}

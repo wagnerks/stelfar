@@ -13,8 +13,10 @@
 #define SFE_MESH_VERTEX_ID (gl_VertexIndex - gl_BaseVertexARB)
 #else
 #extension GL_ARB_shader_draw_parameters : require
-#define SFE_SET(setIdx, bindingIdx) binding = bindingIdx
-#define SFE_PUSH_BLOCK layout(std140, binding = 15) uniform
+// OpenGL's program finds each descriptor by its name and the pipeline gives it its unit by its set and binding, as every
+// backend reads them (OpenGLRHI::bindUnits): what the text says here is only a place holder, the same for all.
+#define SFE_SET(setIdx, bindingIdx) binding = 0
+#define SFE_PUSH_BLOCK layout(std140) uniform
 // gl_InstanceID starts at 0 whatever firstInstance is; gl_InstanceIndex on Vulkan includes it.
 #define SFE_INSTANCE_ID (gl_InstanceID + gl_BaseInstanceARB)
 #define SFE_VERTEX_ID gl_VertexID
