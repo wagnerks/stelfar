@@ -292,6 +292,10 @@ namespace SFE::Render
 
 
 		GLuint m_prevFramebuffer = 0; // для сохранения/восстановления FBO в begin/endRenderPass
+		// What a texture is read with where no sampler is given (DescriptorImageInfo::sampler): linear between texels and
+		// levels, clamped to the edge; an integer texture, which no device filters, by its nearest texel.
+		GLuint m_defaultSampler = 0;
+		GLuint m_defaultIntegerSampler = 0;
 		GLuint m_pushConstantUBO = 0; // constant buffer for push constants emulation
 		GLuint m_pushConstantPos = 15; // binding point for push constants emulation
 		int m_currentPassHeight = 0;

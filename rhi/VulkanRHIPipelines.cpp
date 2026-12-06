@@ -435,8 +435,11 @@ void main() {
 		samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 		samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 		samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-		if (vkCreateSampler(m_device, &samplerInfo, nullptr, &m_blitDefaultSampler) != VK_SUCCESS) {
-			RhiLog::fatal("VulkanRHI: blit sampler failed");
+		// What a texture is read with where no sampler is given (DescriptorImageInfo::sampler): every level read.
+		samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+		samplerInfo.maxLod = VK_LOD_CLAMP_NONE;
+		if (vkCreateSampler(m_device, &samplerInfo, nullptr, &m_defaultSampler) != VK_SUCCESS) {
+			RhiLog::fatal("VulkanRHI: default sampler failed");
 		}
 
 		VkDescriptorSetAllocateInfo allocInfo{};
@@ -529,9 +532,9 @@ void main() {
 			vkDestroyDescriptorSetLayout(m_device, m_blitSetLayout, nullptr);
 			m_blitSetLayout = VK_NULL_HANDLE;
 		}
-		if (m_blitDefaultSampler != VK_NULL_HANDLE) {
-			vkDestroySampler(m_device, m_blitDefaultSampler, nullptr);
-			m_blitDefaultSampler = VK_NULL_HANDLE;
+		if (m_defaultSampler != VK_NULL_HANDLE) {
+			vkDestroySampler(m_device, m_defaultSampler, nullptr);
+			m_defaultSampler = VK_NULL_HANDLE;
 		}
 		for (auto& set : m_blitDescriptorSets) {
 			set = VK_NULL_HANDLE;
@@ -585,7 +588,7 @@ void main() {
 		}
 
 		auto* samplerRes = getLive(m_samplers, m_presentBlitSampler.id);
-		VkSampler sampler = samplerRes ? samplerRes->sampler : m_blitDefaultSampler;
+		VkSampler sampler = samplerRes ? samplerRes->sampler : m_defaultSampler;
 
 		VkDescriptorImageInfo imageInfo{};
 		imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -896,6 +899,8 @@ void main() {
 			RhiLog::error("VulkanRHI: cannot read the bindings of %s", desc.name.c_str());
 		}
 		resource.resources = std::move(reflection.resources);
+		resource.inputLocations = std::move(reflection.inputLocations);
+		resource.inputsKnown = reflection.ok;
 
 		ShaderModuleHandle handle{};
 		handle.id = storeResource(m_shaders, std::move(resource));
@@ -1257,13 +1262,20 @@ void main() {
 				? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX;
 		}
 
-		std::vector<VkVertexInputAttributeDescription> attributes(desc.layout.attributes.size());
-		for (size_t i = 0; i < desc.layout.attributes.size(); ++i) {
-			const auto& attr = desc.layout.attributes[i];
-			attributes[i].location = attr.location;
-			attributes[i].binding = attr.binding;
-			attributes[i].format = vertexFormatToVk(attr.format);
-			attributes[i].offset = attr.offset;
+		// The attributes the vertex shader reads: one the layout names past them is left out, as OpenGL and Direct3D
+		// leave it unread (a shared vertex layout, a shader that needs fewer of its streams).
+		std::vector<VkVertexInputAttributeDescription> attributes;
+		attributes.reserve(desc.layout.attributes.size());
+		for (const auto& attr : desc.layout.attributes) {
+			if (vert->inputsKnown && !std::binary_search(vert->inputLocations.begin(), vert->inputLocations.end(), attr.location)) {
+				continue;
+			}
+			VkVertexInputAttributeDescription attribute{};
+			attribute.location = attr.location;
+			attribute.binding = attr.binding;
+			attribute.format = vertexFormatToVk(attr.format);
+			attribute.offset = attr.offset;
+			attributes.push_back(attribute);
 		}
 
 		VkPipelineVertexInputStateCreateInfo vertexInput{};
@@ -1568,6 +1580,8 @@ void main() {
 				RhiLog::error("VulkanRHI: cannot read the bindings of %s", shader.desc.name.c_str());
 			}
 			shader.resources = std::move(reflection.resources);
+			shader.inputLocations = std::move(reflection.inputLocations);
+			shader.inputsKnown = reflection.ok;
 		});
 		if (fresh.empty()) {
 			return 0;

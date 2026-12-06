@@ -346,6 +346,19 @@ namespace SFE::Render
 	// for one, or for a multisampled texture, are refused with an error and the texture is made as without them.
 	bool takesTexelsAtCreation(const TextureDesc& desc, const void* data);
 
+	struct WriteDescriptor;
+	struct DescriptorSetLayoutBinding;
+	// Whether a write's elements, from its arrayElement, fall within its binding's array; said aloud where not.
+	bool writeFits(const WriteDescriptor& write, const DescriptorSetLayoutBinding& declared);
+	// A write's elements put into what a binding keeps, from `first`: the vector grown to them, the others kept.
+	template<class T>
+	void placeElements(std::vector<T>& kept, const uint32_t first, const std::vector<T>& given) {
+		if (kept.size() < first + given.size()) {
+			kept.resize(first + given.size());
+		}
+		std::copy(given.begin(), given.end(), kept.begin() + first);
+	}
+
 	// The order readbackTexture hands rows in. Image: the top of the picture first, as an image file holds it -- a
 	// render target read upright on every backend (they all store row 0 at clip Y -1, the bottom). Texture: row 0 first,
 	// as the texture holds it -- what an upload's first row was, so a texture written and read back is unchanged.
@@ -688,7 +701,7 @@ namespace SFE::Render
 
 	struct DescriptorImageInfo {
 		TextureHandle  texture;
-		SamplerHandle  sampler;
+		SamplerHandle  sampler;       // none: linear between texels and levels, clamped to the edge, every level read
 		uint32_t       mipLevel = 0; // the level a storage image is (StorageImage); a sampled one reads them all
 	};
 
@@ -713,6 +726,10 @@ namespace SFE::Render
 
 		std::vector<DescriptorBufferInfo> buffers;
 		std::vector<DescriptorImageInfo>  images;
+		// The binding's array element the first of `buffers` or `images` goes to, the rest after it; the elements outside
+		// keep what they had. A write past the array's end (the layout's count) is refused aloud (writeFits). Last, so a
+		// write made by its fields in order needs none.
+		uint32_t            arrayElement = 0;
 	};
 
 	struct DescriptorSetLayoutBinding {
@@ -811,7 +828,10 @@ namespace SFE::Render
 		// once and while the device's thread records, none of them waiting for the GPU or for that thread: what is made is
 		// there for any list recorded after the call returns, its contents included, and a write or a release asked for off
 		// the device's thread is done by it before the next list it begins (beginFrame, beginCommandList), in the order
-		// asked. A resource is let go of, or written, only by whoever owns it, as on one thread. Where not (OpenGL: its
+		// asked. A write's bytes asked off the device's thread are copied once, by the thread that asks it, into memory the
+		// GPU copies from (an upload chunk, D3D11's staging resource): the device's thread records the copy and touches no
+		// byte of it (D3D11's buffer that is only uniform alone excepted: its bytes are kept on the CPU, in what a map hands
+		// out). A resource is let go of, or written, only by whoever owns it, as on one thread. Where not (OpenGL: its
 		// objects are its context's thread's), those calls are the device's thread's too, or runOnWorkerThread's.
 		virtual bool anyThread() const = 0;
 		// The calling thread made the device's (the engine's render thread as it starts, its main one as it stops).

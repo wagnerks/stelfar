@@ -138,8 +138,8 @@ becomes a contract the passes rely on by accident.
   OpenGL loops over the elements using `binding + i` as the unit or buffer point, Vulkan writes the
   whole array in one `VkWriteDescriptorSet` over a contiguous info span. That also removed a latent
   dangling pointer on the Vulkan side, which took `&infos.back()` while the vector could still grow.
-  `WriteDescriptor` still has no `dstArrayElement`, so only whole-array writes from element 0 are
-  expressible.
+  `WriteDescriptor::arrayElement` (since 12-06) writes from any element, the others kept, and a write past the
+  array's end is refused aloud on every backend (`DescriptorWriteFromAnArrayElementReplacesOnlyItsOwn`).
 - Rewriting a descriptor set that is bound into a *recording* command buffer is invalid on Vulkan
   (the command buffer is invalidated unless the set is UPDATE_AFTER_BIND, which this RHI never uses)
   and harmless on OpenGL, which snapshots the bindings at record time. A test was doing it and passing;
@@ -336,8 +336,8 @@ becomes a contract the passes rely on by accident.
 - Vulkan validation reports timestamp queries used without a reset (8 per suite run). `beginCommandList`
   writes its timestamp to `m_currentFrame * kTimestampsPerFrame`, so a second list in the same frame
   reuses the slot. Likely introduced by the suite now submitting several lists per frame; not traced.
-- `lastGpuMs` on Vulkan stays 0 forever on a device without a usable timestamp period, timestamp bits or
-  host query reset: the timestamp pool is not created (`VulkanRHI.cpp:853`), with no signal to the caller.
+- `lastGpuMs` on Vulkan stays 0 forever on a device without a usable timestamp period or timestamp bits
+  (host query reset is no longer needed, 12-06): the timestamp pool is not created (`VulkanRHI.cpp:853`), with no signal to the caller.
   The lag also differs: OpenGL reports the previous submit, Vulkan the frame `framesInFlight()` ago.
 - The capability flags are dead. `supportsFullPipeline`, `supportsGpuResources`, `supportsGeometryPass`
   and `supportsRenderPass` are true on both backends, so every reduced-pipeline path never runs:
@@ -426,31 +426,41 @@ Read-only review of both backends by area. Ordered by effect on the engine's cur
 range claim from the review ("Vulkan stores z_ndc unconverted") is wrong: the convention tests pin
 identical depth on both backends (Vulkan uses depth-clip-control with [-1,1]).
 
-Affects the current frame:
-- OpenGL overrides sampler texture units by GLSL name after linking (`OpenGLRHI.cpp:1706-1732`,
-  `glProgramUniform1i` from a fixed table), while descriptor binds use unit = binding. Shaders whose names
-  sit at other bindings read the wrong texture on OpenGL only: `taa.fs` worldPos (binding 2, forced to 1
-  = historyColor), `ssao_blur.fs` gPosition (1, forced to 0 = ssaoInput), `contact_gi.fs` gNormal (3,
-  forced to 1), `volumetric.fs` worldPos (0, forced to 1, nothing bound). Matches the stage comparison:
-  SSAO blur diverged 8.6% while raw SSAO matched.
-- Seamless cube filtering is off on OpenGL (no `GL_TEXTURE_CUBE_MAP_SEAMLESS`), always on in Vulkan: seams
-  in IBL irradiance/prefilter lookups and point-light cube shadows on OpenGL.
-- `DEPTH_COMPONENT24`/`32` are unsigned-normalised on OpenGL (`OpenGLRHI.cpp:111-112,294-295`) and both
-  `VK_FORMAT_D32_SFLOAT` on Vulkan (`VulkanRHIVkUtil.h:22-23`): different depth precision in the G-buffer
-  (24) and the CSM and point shadow maps (32).
-- `GL_DITHER` is left at its default (on); Vulkan has no dithering. Driver-dependent.
-
-Latent (no current engine caller):
-- A missing sampler leaves the previous unit's sampler bound on OpenGL.
-- Vulkan keeps running the old `.spv` when shaderc rejects a changed shader (`VulkanRHIPipelines.cpp:19-21`);
-  OpenGL compiles the current text. No such failure in the current log.
-- OpenGL `capturePublishedFrame` downscales to 1280 wide with a linear blit; Vulkan returns full size.
+Every item it found is fixed, each in the list below: the sampler units and uniform blocks OpenGL rebound by name,
+seamless cube filtering, the depth formats' precision, `GL_DITHER` and the sampler left bound where none is given. Two
+it listed went with the code they were in: Vulkan running an old `.spv` (shaders are compiled from their text on every
+backend) and OpenGL's `capturePublishedFrame`.
 
 ## RHI divergences fixed from the review, each pinned by a test
 
 - OpenGL sampler unit overridden by GLSL name after link (`DescriptorSamplerUnitFollowsBindingNotName`):
   table removed, `layout(binding)` decides the unit as on Vulkan. SSAO blur diff 8.6% -> 0.07%.
 - OpenGL seamless cube filtering (`CubeLinearSampleAtAFaceEdgeBlendsTheAdjacentFace`): enabled at init.
+- A texture written with no sampler (`ATextureWrittenWithNoSamplerIsReadLinearClampedOverEveryLevel`): OpenGL left the
+  unit's last sampler bound and Vulkan wrote a null one; every backend now reads it linear between texels and levels,
+  clamped to the edge (OpenGL an integer texture by its nearest texel, which no device filters).
+- `GL_DITHER`, on by default in OpenGL alone: off at init.
+- A write asked off the device's thread was copied twice, into a vector by the asking thread and again by the device's
+  thread (Vulkan, D3D11, D3D12): now once, by the asking thread, into upload memory (`UploadArena`; D3D11 a staging
+  resource), the device's thread recording only the GPU's copy (`WritesFromManyThreadsAtOnceLandAsAsked`). D3D11's
+  buffer that is only uniform keeps its posted copy: its bytes live on the CPU, in what a map hands out.
+- The game under every validation layer on all four backends (start, lake shore, stream, bog), 12-06: Vulkan reset its
+  frame's end timestamp from the host while a list sent before (the frame's present, a shot's list after it) could still
+  write it (VUID-vkResetQueryPool-firstQuery-02741): reset in the list now. Then the slot's reset from the host at its
+  wait tripped the same check (the layer refuses a host reset while any list naming the pool may run, the other slot's
+  too): no query is reset from the host now, a slot's timestamps, marks and pass counts are reset in its first list after
+  its wait (`m_queriesToReset`), and the device's host query reset is no longer asked for. Vulkan was given vertex
+  attributes its shader does not read (a warning): left out by the shader's inputs now. One warning stays, legal by the
+  layer's own words: the grass's shadow pipeline shares grass_clump.vs, whose shade its fragment shader does not read.
+  OpenGL's driver output was never on (the call commented out): on with STELFORGE_VALIDATION; no error. Its speed advice
+  is a warning now, not an error: storage and indirect buffers the CPU never touches were hinted STATIC_DRAW and the
+  driver moved them (~150 notes a run): DYNAMIC_COPY now, a read-back buffer DYNAMIC_READ. Left: ~790 notes a run
+  "pixel transfer is synchronized with 3D rendering", OpenGL's texture writes going from client memory straight into a
+  texture the frame may use; the cure is the single-copy rule's upload memory (a pixel unpack buffer ring) on OpenGL too.
+  D3D11 and D3D12: nothing. D3D11's FXC refusing the ground's first round
+  (a discard after a write to a buffer, gradients after) is the documented case GeometryPass draws in one round.
+- Handle ids never repeat past a slot's generation range on any backend (`HandleIdsNeverRepeatPastTheGenerationRange`,
+  run on all four now; it was skipped off Vulkan after the others stopped repeating).
 - OpenGL uniform blocks rebound by name after link (`DescriptorUniformBlockFollowsBindingNotName`): table removed,
   `layout(binding)` decides as on Vulkan; the sun-shadow mask had read its cascades from other buffers.
 - OpenGL integer textures made with `GL_RGBA` pixels (`UnsignedIntegerTargetTakesADrawAndIsFetched`): no storage, an

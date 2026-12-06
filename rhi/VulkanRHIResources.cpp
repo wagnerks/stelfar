@@ -221,6 +221,11 @@ namespace SFE::Render {
 			vmaDestroyBuffer(m_allocator, retired.buffer, retired.allocation);
 			return true;
 		});
+		// The off-thread writes' staging, by the same count of waits.
+		++m_slotWaits;
+		if (m_offThreadUploads) {
+			m_offThreadUploads->collect(m_slotWaits);
+		}
 		// The framebuffers among these before the images under them.
 		std::erase_if(m_retiredObjects, [](RetiredObject& retired) {
 			if (--retired.waitsLeft > 0) {
@@ -238,15 +243,10 @@ namespace SFE::Render {
 		});
 		// After the retired buffers: what this retires must wait its own full round.
 		resetTransient();
-		if (m_timestampPool != VK_NULL_HANDLE) {
-			vkResetQueryPool(m_device, m_timestampPool, m_currentFrame * kTimestampsPerFrame, kTimestampsPerFrame);
-			m_timestampStartWritten[m_currentFrame] = false;
-			m_timestampEndWritten[m_currentFrame] = false;
-		}
-		if (m_markPool != VK_NULL_HANDLE) {
-			vkResetQueryPool(m_device, m_markPool, m_currentFrame * kMaxGpuMarks, kMaxGpuMarks);
-			m_markCount[m_currentFrame] = 0;
-		}
+		m_timestampStartWritten[m_currentFrame] = false;
+		m_timestampEndWritten[m_currentFrame] = false;
+		m_markCount[m_currentFrame] = 0;
+		m_queriesToReset[m_currentFrame] = true;
 		m_uploadRingUsed = 0;
 		m_uploadOps.clear();
 		m_lateUploadOps.clear();
@@ -368,6 +368,56 @@ namespace SFE::Render {
 			m_retiredBuffers.push_back({ op.source, stagingMemory, kMaxFramesInFlight });
 		}
 		(m_uploadsFlushed ? m_lateTextureUploadOps : m_textureUploadOps).push_back(op);
+	}
+
+	UploadArena::Slice VulkanRHI::stageOffThread(const void* data, const size_t size) {
+		auto slice = m_offThreadUploads ? m_offThreadUploads->take(size, 16) : UploadArena::Slice{};
+		if (!slice) {
+			RhiLog::error("VulkanRHI: no staging memory for a write of %zu bytes off the device's thread", size);
+			return {};
+		}
+		std::memcpy(slice.data, data, size);
+		vmaFlushAllocation(m_allocator, static_cast<VmaAllocation>(slice.allocation), slice.offset, size);
+		return slice;
+	}
+
+	void VulkanRHI::queueBufferCopy(const uint32_t bufferId, const VkDeviceSize offset, const UploadArena::Slice& slice) {
+		auto* buffer = getLive(m_buffers, bufferId);
+		if (buffer && buffer->buffer) {
+			waitForInFlightFrame();
+			buffer = getLive(m_buffers, bufferId);
+		}
+		if (buffer && buffer->buffer) {
+			if (buffer->mapped) {
+				// Mapped by its owner on this thread meanwhile (mapBuffer): written as a write on this thread is.
+				std::memcpy(static_cast<uint8_t*>(buffer->mapped) + offset, slice.data, slice.size);
+				if (buffer->allocation != VK_NULL_HANDLE) {
+					vmaFlushAllocation(m_allocator, buffer->allocation, offset, slice.size);
+				}
+			}
+			else {
+				PendingBufferUpload op{ bufferId, offset, static_cast<VkDeviceSize>(slice.offset), static_cast<VkDeviceSize>(slice.size),
+					static_cast<VkBuffer>(slice.native) };
+				(m_uploadsFlushed ? m_lateUploadOps : m_uploadOps).push_back(op);
+			}
+		}
+		giveBackOffThread(slice);
+	}
+
+	void VulkanRHI::queueTextureCopy(const uint32_t textureId, const uint32_t x, const uint32_t y, const uint32_t w, const uint32_t h,
+		const uint32_t mip, const uint32_t layer, const UploadArena::Slice& slice, const VkDeviceSize within)
+	{
+		if (getLive(m_textures, textureId)) {
+			waitForInFlightFrame();
+			PendingTextureUpload op{ textureId, static_cast<VkDeviceSize>(slice.offset) + within, x, y, w, h, mip, layer };
+			op.source = static_cast<VkBuffer>(slice.native);
+			(m_uploadsFlushed ? m_lateTextureUploadOps : m_textureUploadOps).push_back(op);
+		}
+	}
+
+	void VulkanRHI::giveBackOffThread(const UploadArena::Slice& slice) {
+		waitForInFlightFrame();
+		m_offThreadUploads->giveBack(slice, m_slotWaits + kMaxFramesInFlight);
 	}
 
 	// The texture writes waiting in the ring recorded into `cmd`, ahead of whatever comes after them: at the start of
@@ -808,10 +858,14 @@ namespace SFE::Render {
 			return;
 		}
 		if (!onDeviceThread()) {
-			const auto* bytes = static_cast<const uint8_t*>(data);
-			post([this, handle, offset, copy = std::vector<uint8_t>(bytes, bytes + size)] {
-				updateBuffer(handle, offset, copy.size(), copy.data());
-			});
+			if (offset + size > buffer->desc.size) {
+				RhiLog::error("VulkanRHI: updateBuffer OOB offset=%zu size=%zu cap=%zu",
+					offset, size, static_cast<size_t>(buffer->desc.size));
+				return;
+			}
+			if (const auto slice = stageOffThread(data, size)) {
+				post([this, id = handle.id, offset, slice] { queueBufferCopy(id, offset, slice); });
+			}
 			return;
 		}
 		drainPosted();
@@ -1551,10 +1605,12 @@ namespace SFE::Render {
 			return;
 		}
 		if (!onDeviceThread()) {
-			const auto* bytes = static_cast<const uint8_t*>(data);
-			post([=, this, copy = std::vector<uint8_t>(bytes, bytes + imageBytes(texture->desc.format, w, h))] {
-				updateTexture(tex, x, y, w, h, TextureFormat{}, copy.data(), mip, layer);
-			});
+			if (const auto slice = stageOffThread(data, imageBytes(texture->desc.format, w, h))) {
+				post([=, this] {
+					queueTextureCopy(tex.id, x, y, w, h, mip, layer, slice, 0);
+					giveBackOffThread(slice);
+				});
+			}
 			return;
 		}
 		drainPosted();
@@ -1570,10 +1626,12 @@ namespace SFE::Render {
 		const uint32_t w = (std::max)(texture->desc.width >> mip, 1u);
 		const uint32_t h = (std::max)(texture->desc.height >> mip, 1u);
 		if (!onDeviceThread()) {
-			const auto* bytes = static_cast<const uint8_t*>(data);
-			post([=, this, copy = std::vector<uint8_t>(bytes, bytes + static_cast<size_t>(w) * h * bytesPerPixel(texture->desc.format))] {
-				updateCubeFace(tex, face, mip, copy.data());
-			});
+			if (const auto slice = stageOffThread(data, static_cast<size_t>(w) * h * bytesPerPixel(texture->desc.format))) {
+				post([=, this] {
+					queueTextureCopy(tex.id, 0, 0, w, h, mip, face, slice, 0);
+					giveBackOffThread(slice);
+				});
+			}
 			return;
 		}
 		drainPosted();
@@ -1585,14 +1643,21 @@ namespace SFE::Render {
 		if (!texture || !packed6Faces || faceBytes == 0 || texture->desc.dimension != TextureDimension::Cube) {
 			return;
 		}
+		const uint32_t w = (std::max)(texture->desc.width >> mip, 1u);
+		const uint32_t h = (std::max)(texture->desc.height >> mip, 1u);
 		if (!onDeviceThread()) {
-			const auto* bytes = static_cast<const uint8_t*>(packed6Faces);
-			post([=, this, copy = std::vector<uint8_t>(bytes, bytes + faceBytes * 6)] { updateCubeMip(tex, mip, copy.data(), faceBytes); });
+			// One slice for the six faces, each face's copy from its part.
+			if (const auto slice = stageOffThread(packed6Faces, faceBytes * 6)) {
+				post([=, this] {
+					for (uint32_t face = 0; face < 6; ++face) {
+						queueTextureCopy(tex.id, 0, 0, w, h, mip, face, slice, static_cast<VkDeviceSize>(face * faceBytes));
+					}
+					giveBackOffThread(slice);
+				});
+			}
 			return;
 		}
 		drainPosted();
-		const uint32_t w = (std::max)(texture->desc.width >> mip, 1u);
-		const uint32_t h = (std::max)(texture->desc.height >> mip, 1u);
 		for (uint32_t face = 0; face < 6; ++face) {
 			queueTextureUpload(tex.id, 0, 0, w, h, mip, face, static_cast<const uint8_t*>(packed6Faces) + face * faceBytes, faceBytes);
 		}
@@ -1854,6 +1919,9 @@ namespace SFE::Render {
 				RhiLog::error("updateDescriptorSets: set has no binding %u", write.binding);
 				continue;
 			}
+			if (!writeFits(write, *declared)) {
+				continue;
+			}
 			const DescriptorType type = declared->type;
 
 			std::vector<uint64_t> contents;
@@ -1876,9 +1944,13 @@ namespace SFE::Render {
 					contents.push_back(buf.range);
 				}
 			}
+			// Kept a fixed stride an element, so a write from an array element compares and replaces only its own.
+			const size_t stride = type == DescriptorType::CombinedImageSampler || type == DescriptorType::StorageImage ? 2 : 3;
+			const size_t from = static_cast<size_t>(write.arrayElement) * stride;
 			auto written = std::find_if(setObj->written.begin(), setObj->written.end(),
 				[&](const auto& entry) { return entry.first == write.binding; });
-			if (written != setObj->written.end() && written->second == contents) {
+			if (written != setObj->written.end() && written->second.size() >= from + contents.size()
+				&& std::equal(contents.begin(), contents.end(), written->second.begin() + static_cast<std::ptrdiff_t>(from))) {
 				continue;
 			}
 
@@ -1890,14 +1962,12 @@ namespace SFE::Render {
 			vkWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 			vkWrite.dstSet = setObj->set;
 			vkWrite.dstBinding = write.binding;
+			vkWrite.dstArrayElement = write.arrayElement;
 			vkWrite.descriptorType = toVkDescriptorType(type);
 
-
-			// The whole array in one write, element 0 upwards -- WriteDescriptor has no
-			// dstArrayElement, so a partial update is not expressible. A dead handle anywhere rejects
-			// the write rather than shortening it, since a short array would silently shift every
-			// element after the gap and leave the tail never written, which is a device loss on the
-			// first draw that reads it.
+			// The elements given in one write, from arrayElement upwards. A dead handle anywhere rejects the write rather
+			// than shortening it, since a short write would leave an element after the gap never written, which is a
+			// device loss on the first draw that reads it.
 			if (type == DescriptorType::CombinedImageSampler) {
 				if (write.images.empty()) {
 					continue;
@@ -1914,7 +1984,7 @@ namespace SFE::Render {
 					VkDescriptorImageInfo info{};
 					info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 					info.imageView = tex->sampledView ? tex->sampledView : tex->view;
-					info.sampler = samp ? samp->sampler : VK_NULL_HANDLE;
+					info.sampler = samp ? samp->sampler : m_defaultSampler;
 					imageInfos.push_back(info);
 				}
 				if (!ok) {
@@ -1983,15 +2053,17 @@ namespace SFE::Render {
 				spans.push_back({ first, false });
 			}
 			vkWrites.push_back(vkWrite);
-			if (written != setObj->written.end()) {
-				written->second = std::move(contents);
-			}
-			else {
-				setObj->written.emplace_back(write.binding, std::move(contents));
+			if (written == setObj->written.end()) {
+				setObj->written.emplace_back(write.binding, std::vector<uint64_t>{});
+				written = std::prev(setObj->written.end());
 				if (write.binding < 64) {
 					setObj->writtenMask |= uint64_t{ 1 } << write.binding;
 				}
 			}
+			if (written->second.size() < from + contents.size()) {
+				written->second.resize(from + contents.size(), UINT64_MAX);
+			}
+			std::copy(contents.begin(), contents.end(), written->second.begin() + static_cast<std::ptrdiff_t>(from));
 		}
 
 		for (size_t i = 0; i < vkWrites.size(); ++i) {
@@ -2046,6 +2118,19 @@ namespace SFE::Render {
 			RhiLog::fatal("VulkanRHI: vkBeginCommandBuffer failed");
 		}
 		flushBufferUploads(list.cmd);
+		if (m_queriesToReset[m_currentFrame]) {
+			// In the queue, after every earlier list's use of these queries in its order.
+			if (m_timestampPool != VK_NULL_HANDLE) {
+				vkCmdResetQueryPool(list.cmd, m_timestampPool, m_currentFrame * kTimestampsPerFrame, kTimestampsPerFrame);
+			}
+			if (m_markPool != VK_NULL_HANDLE) {
+				vkCmdResetQueryPool(list.cmd, m_markPool, m_currentFrame * kMaxGpuMarks, kMaxGpuMarks);
+			}
+			if (gPassCounts.pool != VK_NULL_HANDLE) {
+				vkCmdResetQueryPool(list.cmd, gPassCounts.pool, m_currentFrame * PassCounts::kQueries, PassCounts::kQueries);
+			}
+			m_queriesToReset[m_currentFrame] = false;
+		}
 		if (m_timestampPool != VK_NULL_HANDLE && !m_timestampStartWritten[m_currentFrame]) {
 			vkCmdWriteTimestamp(list.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 				m_timestampPool, m_currentFrame * kTimestampsPerFrame);
@@ -2117,10 +2202,11 @@ namespace SFE::Render {
 					gPassCounts.end(list->cmd, m_currentFrame);
 				}
 				if (m_timestampPool != VK_NULL_HANDLE) {
-					// A query already written this frame must be reset before it is written again; the
-					// earlier list has finished, because beginCommandList waits for it.
+					// A query already written this frame is reset before it is written again, in the list, after the
+					// earlier list's write in the queue's order: that list may still run (a list begun after the frame's
+					// present, a shot's, waits for nothing), so a reset from the host raced it.
 					if (m_timestampEndWritten[m_currentFrame]) {
-						vkResetQueryPool(m_device, m_timestampPool, m_currentFrame * kTimestampsPerFrame + 1, 1);
+						vkCmdResetQueryPool(list->cmd, m_timestampPool, m_currentFrame * kTimestampsPerFrame + 1, 1);
 					}
 					m_timestampEndWritten[m_currentFrame] = true;
 					vkCmdWriteTimestamp(list->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
@@ -2232,7 +2318,7 @@ namespace SFE::Render {
 
 	void VulkanRHI::collectPassCounts() {
 		auto& counts = gPassCounts;
-		if (!counts.path || !m_pipelineStatistics || !m_hostQueryReset) {
+		if (!counts.path || !m_pipelineStatistics) {
 			return;
 		}
 		static_assert(kMaxFramesInFlight == 2, "PassCounts keeps two frame slots");
@@ -2244,9 +2330,7 @@ namespace SFE::Render {
 			info.pipelineStatistics = PassCounts::kFlags;
 			if (vkCreateQueryPool(m_device, &info, nullptr, &counts.pool) != VK_SUCCESS) {
 				counts.path = nullptr;
-				return;
 			}
-			vkResetQueryPool(m_device, counts.pool, 0, info.queryCount);
 			return;
 		}
 		const uint32_t slot = m_currentFrame;
@@ -2272,9 +2356,6 @@ namespace SFE::Render {
 					counts.frames = 0;
 				}
 			}
-		}
-		if (counts.begun[slot] > 0) {
-			vkResetQueryPool(m_device, counts.pool, slot * PassCounts::kQueries, counts.begun[slot]);
 		}
 		counts.begun[slot] = 0;
 		counts.open[slot] = false;

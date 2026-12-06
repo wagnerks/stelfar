@@ -113,6 +113,16 @@ namespace SFE::Render {
 		return taken;
 	}
 
+	bool writeFits(const WriteDescriptor& write, const DescriptorSetLayoutBinding& declared) {
+		const size_t count = (std::max)(write.buffers.size(), write.images.size());
+		if (static_cast<size_t>(write.arrayElement) + count <= (std::max)(1u, declared.count)) {
+			return true;
+		}
+		RhiLog::error("updateDescriptorSets: binding %u: %zu elements from %u past its %u", write.binding, count, write.arrayElement,
+			(std::max)(1u, declared.count));
+		return false;
+	}
+
 	BlitKind blitKind(const TextureDesc& src, const uint32_t srcWidth, const uint32_t srcHeight, const TextureDesc& dst,
 		const uint32_t dstWidth, const uint32_t dstHeight, const bool depth)
 	{

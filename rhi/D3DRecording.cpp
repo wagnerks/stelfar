@@ -103,6 +103,9 @@ namespace SFE::Render::D3DCommon {
 				RhiLog::error("updateDescriptorSets: set has no binding %u", write.binding);
 				continue;
 			}
+			if (!writeFits(write, *declared)) {
+				continue;
+			}
 			if (set->bindings.use_count() > 1) {
 				set->bindings = std::make_shared<Bindings>(*set->bindings);
 			}
@@ -124,15 +127,15 @@ namespace SFE::Render::D3DCommon {
 					RhiLog::error("updateDescriptorSets: dynamic binding %u needs a range", write.binding);
 					break;
 				}
-				slot->buffers = write.buffers;
+				placeElements(slot->buffers, write.arrayElement, write.buffers);
 				break;
 			case DescriptorType::UniformBuffer:
 			case DescriptorType::StorageBuffer:
-				slot->buffers = write.buffers;
+				placeElements(slot->buffers, write.arrayElement, write.buffers);
 				break;
 			case DescriptorType::CombinedImageSampler:
 			case DescriptorType::StorageImage:
-				slot->images = write.images;
+				placeElements(slot->images, write.arrayElement, write.images);
 				break;
 			}
 		}

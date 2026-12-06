@@ -155,6 +155,21 @@ void main() { color = pc.tint * texture(tinted, vec2(0.5)); }
 		EXPECT_TRUE(reflection.resources[0].used);
 	}
 
+	// A vertex shader's inputs by the locations they take: a matrix a column each, an array an element each, built-ins
+	// none; what the Vulkan backend gives a pipeline of the layout's attributes.
+	TEST(SpirvReflect, InputLocationsAreEveryLocationTheInputsTake) {
+		const auto code = compiled(ShaderStage::Vertex, R"(#version 450
+layout(location = 0) in vec3 position;
+layout(location = 2) in vec2 uv;
+layout(location = 4) in mat4 model;
+layout(location = 9) in vec4 extra[2];
+void main() { gl_Position = model * vec4(position, 1.0) + vec4(uv, 0.0, 0.0) + extra[1] * float(gl_VertexIndex); }
+)");
+		const auto reflection = reflectSpirv(code);
+		ASSERT_TRUE(reflection.ok);
+		EXPECT_EQ(reflection.inputLocations, (std::vector<uint32_t>{ 0, 2, 4, 5, 6, 7, 9, 10 }));
+	}
+
 	// Words that are not SPIR-V, or a module cut off inside an instruction, are refused without reading past them.
 	TEST(SpirvReflect, NotSpirvIsRefused) {
 		EXPECT_FALSE(reflectSpirv(nullptr, 0).ok);

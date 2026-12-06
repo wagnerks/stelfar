@@ -417,6 +417,12 @@ namespace SFE::Render {
 		bool makeTexture(const TextureDesc& desc, const std::vector<const void*>& texels, bool mipsFromLevel0, d11::Texture& out) const;
 		void uploadImage(d11::Texture& texture, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t slices,
 			const void* data);
+		// A write asked off the device's thread, its bytes copied once, by the thread that asks it: into a staging resource
+		// the device makes with them (any thread), the device's thread then recording only the copy from it.
+		Microsoft::WRL::ComPtr<ID3D11Resource> stageImage(const d11::Texture& texture, uint32_t w, uint32_t h, const void* data) const;
+		void copyImageFrom(d11::Texture& texture, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, ID3D11Resource* staging);
+		Microsoft::WRL::ComPtr<ID3D11Buffer> stageBuffer(size_t size, const void* data) const;
+		void copyBufferFrom(d11::Buffer& buffer, size_t offset, size_t size, ID3D11Buffer* staging);
 		void clearTexture(d11::Texture& texture);
 		// The device's thread: what a buffer made with no contents, or a texture drawn into, needs of the context.
 		void prepareBuffer(d11::Buffer& buffer, bool zero);

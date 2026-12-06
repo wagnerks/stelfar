@@ -284,10 +284,32 @@ namespace SFE::Render {
 			return;
 		}
 		if (!onDeviceThread()) {
+			const auto* buffer = live(m->buffers, handle.id);
+			if (!buffer) {
+				return;
+			}
+			if (offset + size > buffer->desc.size) {
+				RhiLog::error("D3D11RHI: a write of %zu bytes at %zu past a buffer of %zu", size, offset, buffer->desc.size);
+				return;
+			}
+			if (buffer->buffer) {
+				auto staging = m->stageBuffer(size, data);
+				if (!staging) {
+					return;
+				}
+				m->mailbox.post([impl = m.get(), id = handle.id, offset, size, staging = std::move(staging)] {
+					if (auto* made = impl->buffers.get(id)) {
+						impl->copyBufferFrom(*made, offset, size, staging.Get());
+					}
+				});
+				return;
+			}
+			// A buffer that is only uniform keeps its bytes in the shadow a map hands out, which only the device's thread
+			// writes: D3D11's one write still copied twice.
 			const auto* bytes = static_cast<const uint8_t*>(data);
 			m->mailbox.post([impl = m.get(), id = handle.id, offset, copy = std::vector<uint8_t>(bytes, bytes + size)] {
-				if (auto* buffer = impl->buffers.get(id)) {
-					impl->writeBuffer(*buffer, offset, copy.size(), copy.data());
+				if (auto* made = impl->buffers.get(id)) {
+					impl->writeBuffer(*made, offset, copy.size(), copy.data());
 				}
 			});
 			return;
@@ -608,6 +630,78 @@ namespace SFE::Render {
 		ctx->UpdateSubresource(texture.resource.Get(), subresource, &box, texels, static_cast<UINT>(row), static_cast<UINT>(row * rowsOf(texture, h)));
 	}
 
+	ComPtr<ID3D11Resource> D3D11RHI::Impl::stageImage(const d11::Texture& texture, const uint32_t w, const uint32_t h, const void* data) const {
+		std::vector<uint8_t> scratch;
+		const void* texels = converted(texture, data, w, h, 1, scratch);
+		// Whole blocks for a compressed image, as the box uploadImage writes.
+		const uint32_t block = isBlockCompressed(texture.desc.format) && !texture.grey ? 4u : 1u;
+		const size_t row = keptRowBytes(texture, w);
+		const D3D11_SUBRESOURCE_DATA sub{ texels, static_cast<UINT>(row), static_cast<UINT>(row * rowsOf(texture, h)) };
+		HRESULT hr = S_OK;
+		ComPtr<ID3D11Resource> out;
+		if (texture.desc.dimension == TextureDimension::Tex3D) {
+			D3D11_TEXTURE3D_DESC td{};
+			td.Width = static_cast<UINT>(d11::roundUp(w, block));
+			td.Height = static_cast<UINT>(d11::roundUp(h, block));
+			td.Depth = 1;
+			td.MipLevels = 1;
+			td.Format = texture.info.resource;
+			td.Usage = D3D11_USAGE_STAGING;
+			td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+			ComPtr<ID3D11Texture3D> made;
+			hr = device->CreateTexture3D(&td, &sub, &made);
+			out = made;
+		}
+		else {
+			D3D11_TEXTURE2D_DESC td{};
+			td.Width = static_cast<UINT>(d11::roundUp(w, block));
+			td.Height = static_cast<UINT>(d11::roundUp(h, block));
+			td.MipLevels = 1;
+			td.ArraySize = 1;
+			td.Format = texture.info.resource;
+			td.SampleDesc.Count = 1;
+			td.Usage = D3D11_USAGE_STAGING;
+			td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+			ComPtr<ID3D11Texture2D> made;
+			hr = device->CreateTexture2D(&td, &sub, &made);
+			out = made;
+		}
+		if (FAILED(hr)) {
+			RhiLog::error("D3D11RHI: a %ux%u write's staging texture could not be made (0x%08lX)", w, h, static_cast<unsigned long>(hr));
+			return nullptr;
+		}
+		return out;
+	}
+
+	void D3D11RHI::Impl::copyImageFrom(d11::Texture& texture, const uint32_t level, const uint32_t layer, const uint32_t x, const uint32_t y,
+		ID3D11Resource* staging)
+	{
+		const bool volume = texture.desc.dimension == TextureDimension::Tex3D;
+		const UINT subresource = volume ? level : D3D11CalcSubresource(level, layer, texture.levels);
+		ctx->CopySubresourceRegion(texture.resource.Get(), subresource, x, y, volume ? layer : 0u, staging, 0, nullptr);
+	}
+
+	ComPtr<ID3D11Buffer> D3D11RHI::Impl::stageBuffer(const size_t size, const void* data) const {
+		D3D11_BUFFER_DESC bd{};
+		bd.ByteWidth = static_cast<UINT>(size);
+		bd.Usage = D3D11_USAGE_STAGING;
+		bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+		const D3D11_SUBRESOURCE_DATA sub{ data, 0, 0 };
+		ComPtr<ID3D11Buffer> out;
+		if (FAILED(device->CreateBuffer(&bd, &sub, &out))) {
+			RhiLog::error("D3D11RHI: a %zu-byte write's staging buffer could not be made", size);
+			return nullptr;
+		}
+		return out;
+	}
+
+	void D3D11RHI::Impl::copyBufferFrom(d11::Buffer& buffer, const size_t offset, const size_t size, ID3D11Buffer* staging) {
+		const D3D11_BOX box{ 0, 0, 0, static_cast<UINT>(size), 1, 1 };
+		ctx->CopySubresourceRegion(buffer.buffer.Get(), 0, static_cast<UINT>(offset), 0, 0, staging, 0, &box);
+		buffer.constantsStale = buffer.constants != nullptr;
+		buffer.stagingStale = true;
+	}
+
 	void D3D11RHI::Impl::clearTexture(d11::Texture& texture) {
 		// Zero, as the other backends make it: a pass reading it before anything is drawn there reads the same.
 		const auto& desc = texture.desc;
@@ -795,10 +889,13 @@ namespace SFE::Render {
 			return;
 		}
 		if (!onDeviceThread()) {
-			const auto* bytes = static_cast<const uint8_t*>(data);
-			m->mailbox.post([=, impl = m.get(), copy = std::vector<uint8_t>(bytes, bytes + imageBytes(texture->desc.format, w, h))] {
+			auto staging = m->stageImage(*texture, w, h, data);
+			if (!staging) {
+				return;
+			}
+			m->mailbox.post([=, impl = m.get(), staging = std::move(staging)] {
 				if (auto* made = impl->textures.get(tex.id)) {
-					impl->uploadImage(*made, mip, layer, x, y, w, h, 1, copy.data());
+					impl->copyImageFrom(*made, mip, layer, x, y, staging.Get());
 				}
 			});
 			return;
@@ -817,10 +914,13 @@ namespace SFE::Render {
 		const uint32_t w = (std::max)(1u, texture->desc.width >> mip);
 		const uint32_t h = (std::max)(1u, texture->desc.height >> mip);
 		if (!onDeviceThread()) {
-			const auto* bytes = static_cast<const uint8_t*>(data);
-			m->mailbox.post([=, impl = m.get(), copy = std::vector<uint8_t>(bytes, bytes + imageBytes(texture->desc.format, w, h))] {
+			auto staging = m->stageImage(*texture, w, h, data);
+			if (!staging) {
+				return;
+			}
+			m->mailbox.post([=, impl = m.get(), staging = std::move(staging)] {
 				if (auto* made = impl->textures.get(tex.id)) {
-					impl->uploadImage(*made, mip, face, 0, 0, w, h, 1, copy.data());
+					impl->copyImageFrom(*made, mip, face, 0, 0, staging.Get());
 				}
 			});
 			return;

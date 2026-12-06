@@ -51,12 +51,9 @@ namespace SFE::Render::Tests {
 		rhi().destroyBuffer(secondBuffer);
 	}
 
-	// Past the generation counter's range (4096) on one slot: an id must still never repeat on Vulkan, or a
-	// cache keyed by id would take a new buffer for the one it wrote long ago.
+	// Past the generation counter's range (4096) on one slot: an id must still never repeat on any backend, or a cache
+	// keyed by id (Vulkan's written sets, a list replayed by id) would take a new buffer for the one it held long ago.
 	TEST_P(RhiBackendTest, HandleIdsNeverRepeatPastTheGenerationRange) {
-		if (GetParam() != GraphicsBackend::Vulkan) {
-			GTEST_SKIP() << "OpenGL and the Direct3D backends resolve ids when a list is replayed, so a reused id reads the new resource";
-		}
 		BufferDesc desc;
 		desc.size = 16;
 		desc.usage = BufferUsage::Uniform;

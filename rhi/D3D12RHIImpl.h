@@ -30,6 +30,7 @@
 #include "rhi/DeviceMailbox.h"
 #include "rhi/HandlePool.h"
 #include "rhi/RhiLog.h"
+#include "rhi/UploadArena.h"
 
 namespace SFE::Render::D3D12Detail {
 	using Microsoft::WRL::ComPtr;
@@ -331,6 +332,9 @@ namespace SFE::Render {
 		d12::UploadBuffer upload;
 		d12::Ring uploadRing;
 		std::vector<d12::ComPtr<ID3D12Resource>> retireWithNext; // buffers of their own read by the next list executed
+		// Writes asked off the device's thread, copied once into it by the thread asking (stageOffThread): 4 MB chunks of
+		// upload memory, a slice given back with the next fence value once its copy is recorded.
+		std::unique_ptr<UploadArena> offThreadUploads;
 		std::deque<d12::Retired> graveyard;
 
 		HandlePool<d12::Texture> textures;
@@ -498,6 +502,15 @@ namespace SFE::Render {
 		// Texels of w x h at (x, y) of a level and layer (a volume's `slices` from `layer`): staged and copied there.
 		void uploadImage(d12::Texture& texture, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
 			uint32_t slices, const void* data);
+		// The copy of texels laid out by `footprint` at `offset` of `source` into a level and layer, recorded.
+		void copyImage(d12::Texture& texture, uint32_t level, uint32_t layer, uint32_t x, uint32_t y,
+			const D3D12_SUBRESOURCE_FOOTPRINT& footprint, ID3D12Resource* source, uint64_t offset);
+		// Off the device's thread: `size` bytes at `align` of the arena, empty when there is no memory for them (said).
+		UploadArena::Slice stageOffThread(size_t size, size_t align);
+		// The device's thread: the copies of a write asked off it, from its slice, recorded; the slice given back.
+		void copyBufferFrom(uint32_t id, size_t offset, const UploadArena::Slice& slice);
+		void copyImageFrom(uint32_t id, uint32_t level, uint32_t layer, uint32_t x, uint32_t y,
+			const D3D12_SUBRESOURCE_FOOTPRINT& footprint, const UploadArena::Slice& slice);
 		// The footprint of w x h x slices texels of the texture as Direct3D copies them, and its bytes.
 		D3D12_SUBRESOURCE_FOOTPRINT footprintOf(const d12::Texture& texture, uint32_t w, uint32_t h, uint32_t slices) const;
 		void writeTexels(const d12::Texture& texture, const void* data, uint32_t w, uint32_t h, uint32_t slices,

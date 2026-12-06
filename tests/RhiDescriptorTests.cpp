@@ -1066,9 +1066,9 @@ namespace SFE::Render::Tests {
 		const auto set = rhi().allocateDescriptorSet(layout);
 		ASSERT_TRUE(set);
 
-		// One write per binding, carrying the whole array from element 0 upwards: WriteDescriptor has
-		// no dstArrayElement, so that is the only shape the interface can express, and the order of
-		// this vector is the array order the shader indexes.
+		// One write per binding, carrying the whole array from element 0 upwards (arrayElement left at 0;
+		// DescriptorWriteFromAnArrayElementReplacesOnlyItsOwn writes from another): the order of this
+		// vector is the array order the shader indexes.
 		WriteDescriptor images{};
 		images.set = set;
 		images.binding = 0;
@@ -1808,5 +1808,138 @@ namespace SFE::Render::Tests {
 		rhi().destroyFramebuffer(valuesFb);
 		rhi().destroyRenderPass(valuesPass);
 		rhi().destroyTexture(values);
+	}
+
+	// A texture written into a set with no sampler is read linear between texels and levels, clamped to the edge, its every
+	// level reachable (DescriptorImageInfo::sampler), on every backend -- also on a unit that had a sampler bound before.
+	TEST_P(RhiBackendTest, ATextureWrittenWithNoSamplerIsReadLinearClampedOverEveryLevel) {
+		constexpr uint8_t kDark = 64;
+		constexpr uint8_t kLight = 192;
+		constexpr uint8_t kSecond = 32;
+		const std::vector<uint8_t> first = {
+			kDark, kDark, kDark, 255,   kLight, kLight, kLight, 255,
+			kDark, kDark, kDark, 255,   kLight, kLight, kLight, 255,
+		};
+		const std::vector<uint8_t> second = { kSecond, kSecond, kSecond, 255 };
+		TextureDesc texDesc;
+		texDesc.width = 2;
+		texDesc.height = 2;
+		texDesc.mipLevels = 2;
+		texDesc.format = TextureFormat::RGBA8;
+		texDesc.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
+		const auto texture = rhi().createTextureLevels(texDesc, { first.data(), second.data() });
+		ASSERT_TRUE(texture);
+
+		SamplerDesc repeatDesc;
+		repeatDesc.minFilter = FilterMode::Nearest;
+		repeatDesc.magFilter = FilterMode::Nearest;
+		repeatDesc.addressU = repeatDesc.addressV = repeatDesc.addressW = AddressMode::Repeat;
+		const auto nearestRepeat = rhi().createSampler(repeatDesc);
+		ASSERT_TRUE(nearestRepeat);
+
+		const auto target = makeTarget(rhi());
+		ASSERT_TRUE(target);
+		const auto pass = makePass(rhi(), { 0.f, 1.f, 0.f, 1.f });
+		ASSERT_TRUE(pass);
+		DescriptorSetLayoutDesc layoutDesc;
+		layoutDesc.bindings.push_back({ 0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment });
+		layoutDesc.bindings.push_back({ 1, DescriptorType::UniformBuffer, ShaderStage::Fragment });
+		const auto layout = rhi().createDescriptorSetLayout(layoutDesc);
+		ASSERT_TRUE(layout);
+		const auto pipeline = makeDescriptorPipeline(rhi(), pass, "shaders/rhi_test_sampler_lod.fs", { layout });
+		ASSERT_TRUE(pipeline) << "pipeline creation failed";
+
+		const auto sampleAt = [&](SamplerHandle sampler, float u, float lod) -> int {
+			const auto set = rhi().allocateDescriptorSet(layout);
+			EXPECT_TRUE(set);
+			const auto uvBuffer = makeUniformBuffer(rhi(), { u, 0.5f, lod, 0.f });
+			WriteDescriptor image{};
+			image.set = set;
+			image.binding = 0;
+			image.images.push_back({ texture, sampler });
+			WriteDescriptor uv{};
+			uv.set = set;
+			uv.binding = 1;
+			uv.buffers.push_back({ uvBuffer, 0, 0 });
+			rhi().updateDescriptorSets({ image, uv });
+			const auto pixels = drawWithSets(rhi(), target, pass, pipeline, &set, 1);
+			EXPECT_FALSE(pixels.empty()) << "readback failed";
+			rhi().destroyBuffer(uvBuffer);
+			rhi().freeDescriptorSet(set);
+			const Rgba got = pixelAt(pixels, 0, 0);
+			EXPECT_EQ(got.g, got.r) << "not grey: the draw did not run";
+			return got.r;
+		};
+
+		// The unit first given a sampler that snaps and wraps, so one left bound there would answer below.
+		EXPECT_EQ(sampleAt(nearestRepeat, 1.25f, 0.f), kDark);
+		EXPECT_EQ(sampleAt({}, 0.5f, 0.f), 128) << "no sampler did not blend the two texels on their boundary";
+		EXPECT_EQ(sampleAt({}, 1.25f, 0.f), kLight) << "no sampler did not clamp to the edge past it";
+		EXPECT_EQ(sampleAt({}, 0.5f, 1.f), kSecond) << "no sampler did not read the second level";
+		EXPECT_NEAR(sampleAt({}, 0.5f, 0.5f), (128 + kSecond) / 2, 1) << "no sampler did not blend between levels";
+
+		rhi().destroyGraphicsPipeline(pipeline);
+		rhi().destroyDescriptorSetLayout(layout);
+		rhi().destroySampler(nearestRepeat);
+		rhi().destroyTexture(texture);
+		rhi().destroyRenderPass(pass);
+		rhi().destroyTexture(target);
+	}
+
+	// WriteDescriptor::arrayElement: a write from an element replaces those it carries and keeps the rest; one running
+	// past the array's end is refused whole, leaving the set as it was.
+	TEST_P(RhiBackendTest, DescriptorWriteFromAnArrayElementReplacesOnlyItsOwn) {
+		constexpr uint8_t kBytes[3] = { 32, 96, 160 };
+		std::vector<TextureHandle> textures;
+		for (const uint8_t value : kBytes) {
+			const std::vector<uint8_t> texels(2 * 2 * 4, value);
+			TextureDesc texDesc;
+			texDesc.width = 2;
+			texDesc.height = 2;
+			texDesc.format = TextureFormat::RGBA8;
+			texDesc.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
+			textures.push_back(rhi().createTexture(texDesc, texels.data()));
+			ASSERT_TRUE(textures.back());
+		}
+		const auto target = makeTarget(rhi());
+		ASSERT_TRUE(target);
+		const auto pass = makePass(rhi(), { 1.f, 0.f, 1.f, 1.f });
+		ASSERT_TRUE(pass);
+		DescriptorSetLayoutDesc layoutDesc;
+		layoutDesc.bindings.push_back({ 0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment, 3 });
+		const auto layout = rhi().createDescriptorSetLayout(layoutDesc);
+		ASSERT_TRUE(layout);
+		const auto set = rhi().allocateDescriptorSet(layout);
+		ASSERT_TRUE(set);
+		const auto pipeline = makeDescriptorPipeline(rhi(), pass, "shaders/rhi_test_sampler_array.fs", { layout });
+		ASSERT_TRUE(pipeline) << "pipeline creation failed";
+
+		const auto write = [&](uint32_t element, std::initializer_list<uint32_t> which) {
+			WriteDescriptor images{};
+			images.set = set;
+			images.binding = 0;
+			images.arrayElement = element;
+			for (const uint32_t i : which) {
+				images.images.push_back({ textures[i], {} });
+			}
+			rhi().updateDescriptorSets({ images });
+		};
+		const auto drawn = [&] { return pixelAt(drawWithSets(rhi(), target, pass, pipeline, &set, 1), 1, 1); };
+
+		write(0, { 0, 1, 2 });
+		EXPECT_EQ(drawn(), (Rgba{ kBytes[0], kBytes[1], kBytes[2], 255 }));
+		write(1, { 2 });
+		EXPECT_EQ(drawn(), (Rgba{ kBytes[0], kBytes[2], kBytes[2], 255 })) << "the write from element 1 did not replace it alone";
+		write(2, { 0, 1 });
+		EXPECT_EQ(drawn(), (Rgba{ kBytes[0], kBytes[2], kBytes[2], 255 })) << "a write past the array's end was taken";
+
+		rhi().destroyGraphicsPipeline(pipeline);
+		rhi().freeDescriptorSet(set);
+		rhi().destroyDescriptorSetLayout(layout);
+		for (const auto texture : textures) {
+			rhi().destroyTexture(texture);
+		}
+		rhi().destroyRenderPass(pass);
+		rhi().destroyTexture(target);
 	}
 }

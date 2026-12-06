@@ -328,6 +328,18 @@ void main(uint3 id : SV_DispatchThreadID) {
 			RhiLog::fatal("D3D12RHI: no upload memory");
 		}
 		uploadRing.reset(upload.capacity);
+		offThreadUploads = std::make_unique<UploadArena>(4u << 20,
+			[this](const size_t size, UploadArena::Chunk& out) {
+				d12::UploadBuffer own;
+				if (!makeUpload(size, own)) {
+					return false;
+				}
+				out.data = own.data;
+				out.size = own.capacity;
+				out.native = own.resource.Detach();
+				return true;
+			},
+			[](UploadArena::Chunk& chunk) { static_cast<ID3D12Resource*>(chunk.native)->Release(); });
 
 		// The blits: a texture, its sampler and four constants.
 		{
@@ -560,6 +572,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 		uploadRing.retire(done);
 		viewRing.retire(done);
 		transientRing.retire(done);
+		if (offThreadUploads) {
+			offThreadUploads->collect(done);
+		}
 	}
 
 	void D3D12RHI::Impl::retire(ComPtr<IUnknown> object) {
@@ -598,6 +613,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 			m->waitIdle();
 			m->drainMessages();
 			m->graveyard.clear();
+			m->offThreadUploads.reset();
 			if (m->fenceEvent) {
 				CloseHandle(m->fenceEvent);
 				m->fenceEvent = nullptr;

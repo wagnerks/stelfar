@@ -277,7 +277,8 @@ namespace SFE::Render::Tests {
 			auto& capture = rhiLogCapture();
 			std::lock_guard lock(capture.mutex);
 			for (const auto& [level, message] : capture.messages) {
-				if (level == RhiLogLevel::Fatal && (message.rfind("Vulkan validation", 0) == 0 || message.rfind("D3D validation", 0) == 0)) {
+				if (level == RhiLogLevel::Fatal && (message.rfind("Vulkan validation", 0) == 0 || message.rfind("D3D validation", 0) == 0
+					|| message.rfind("OpenGL validation", 0) == 0)) {
 					ADD_FAILURE() << message;
 				}
 			}

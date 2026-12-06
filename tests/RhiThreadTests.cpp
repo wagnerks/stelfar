@@ -236,6 +236,114 @@ namespace SFE::Render::Tests {
 		rhi().destroyBuffer(buffer);
 	}
 
+	// Writes asked on many threads at once, each copied once by its own thread (RenderHardwareInterface's thread rule):
+	// buffers past the size a write gets upload memory of its own for, small writes over them, regions of textures, a
+	// cube's faces and a compressed texture's levels smaller than a block, in two rounds with frames between, so upload
+	// memory is taken again after the GPU is done with it. Each reads back as the last write left it.
+	TEST_P(RhiBackendTest, WritesFromManyThreadsAtOnceLandAsAsked) {
+		if (!rhi().anyThread()) {
+			GTEST_SKIP() << "the backend writes its objects on the device's thread only";
+		}
+		constexpr uint32_t kThreads = 6;
+		constexpr size_t kWords = (3u << 20) / sizeof(uint32_t);
+		constexpr uint32_t kTex = 64;
+		constexpr uint32_t kTile = 16;
+
+		std::vector<BufferHandle> buffers(kThreads);
+		std::vector<TextureHandle> textures(kThreads);
+		for (uint32_t t = 0; t < kThreads; ++t) {
+			BufferDesc desc;
+			desc.size = kWords * sizeof(uint32_t);
+			desc.usage = BufferUsage::Storage;
+			desc.cpuAccess = CpuAccess::None;
+			buffers[t] = rhi().createBuffer(desc);
+			textures[t] = rhi().createTexture(colourDesc(kTex));
+			ASSERT_TRUE(buffers[t]);
+			ASSERT_TRUE(textures[t]);
+		}
+		TextureDesc cubeDesc = colourDesc(4);
+		cubeDesc.dimension = TextureDimension::Cube;
+		cubeDesc.arrayLayers = 6;
+		const auto cube = rhi().createTexture(cubeDesc);
+		ASSERT_TRUE(cube);
+		TextureDesc packedDesc;
+		packedDesc.width = 8;
+		packedDesc.height = 8;
+		packedDesc.mipLevels = 4;
+		packedDesc.format = TextureFormat::BC7_UNORM;
+		packedDesc.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
+		const auto packed = rhi().createTexture(packedDesc);
+		ASSERT_TRUE(packed);
+
+		std::vector<std::vector<uint32_t>> wantWords(kThreads);
+		std::vector<std::vector<uint8_t>> wantTexels(kThreads, std::vector<uint8_t>(size_t(kTex) * kTex * 4u));
+		const auto tileColour = [](uint32_t t, uint32_t round, uint32_t tile) {
+			return Rgba{ static_cast<uint8_t>(40 * t + 1), static_cast<uint8_t>(100 * round + 7), static_cast<uint8_t>(tile * 15), 255 };
+		};
+		for (uint32_t round = 0; round < 2; ++round) {
+			std::vector<std::thread> threads;
+			for (uint32_t t = 0; t < kThreads; ++t) {
+				threads.emplace_back([&, t, round] {
+					auto words = counting(kWords, (t << 24) | (round << 20));
+					rhi().updateBuffer(buffers[t], 0, kWords * sizeof(uint32_t), words.data());
+					for (uint32_t i = 0; i < 64; ++i) {
+						const size_t at = (static_cast<size_t>(i) * 4099u + t * 131u) % (kWords - 64);
+						const auto piece = counting(64, 0xA0000000u | (t << 16) | (round << 12) | (i << 6));
+						rhi().updateBuffer(buffers[t], at * sizeof(uint32_t), piece.size() * sizeof(uint32_t), piece.data());
+						std::copy(piece.begin(), piece.end(), words.begin() + static_cast<std::ptrdiff_t>(at));
+					}
+					wantWords[t] = std::move(words);
+					for (uint32_t tile = 0; tile < (kTex / kTile) * (kTex / kTile); ++tile) {
+						const uint32_t x = (tile % (kTex / kTile)) * kTile;
+						const uint32_t y = (tile / (kTex / kTile)) * kTile;
+						const Rgba c = tileColour(t, round, tile);
+						const auto texels = solid(kTile, c);
+						rhi().updateTexture(textures[t], x, y, kTile, kTile, TextureFormat::RGBA8, texels.data());
+						for (uint32_t row = y; row < y + kTile; ++row) {
+							for (uint32_t col = x; col < x + kTile; ++col) {
+								std::memcpy(wantTexels[t].data() + (size_t(row) * kTex + col) * 4u, &c, 4);
+							}
+						}
+					}
+					const auto face = solid(4, tileColour(t, round, 1));
+					rhi().updateCubeFace(cube, t, 0, face.data());
+					const uint32_t level = t % 4;
+					const uint32_t side = (std::max)(1u, 8u >> level);
+					const std::vector<uint8_t> blocks(imageBytes(TextureFormat::BC7_UNORM, side, side), static_cast<uint8_t>(t));
+					rhi().updateTexture(packed, 0, 0, side, side, TextureFormat::BC7_UNORM, blocks.data(), level);
+				});
+			}
+			for (auto& thread : threads) {
+				thread.join();
+			}
+			for (uint32_t t = 0; t < kThreads; ++t) {
+				EXPECT_EQ(copyOut(rhi(), buffers[t], kWords), wantWords[t]) << "thread " << t << " round " << round;
+				std::vector<uint8_t> pixels;
+				int w = 0;
+				int h = 0;
+				ASSERT_TRUE(rhi().readbackTexture(textures[t], pixels, w, h));
+				ASSERT_EQ(pixels.size(), wantTexels[t].size());
+				const size_t rowBytes = size_t(kTex) * 4u;
+				for (uint32_t row = 0; row < kTex; ++row) {
+					// Rows come back bottom up (TextureMadeWithItsLevelsHoldsTheFirst).
+					EXPECT_EQ(0, std::memcmp(pixels.data() + row * rowBytes, wantTexels[t].data() + (kTex - 1 - row) * rowBytes, rowBytes))
+						<< "thread " << t << " round " << round << " row " << row;
+				}
+				Rgba got;
+				ASSERT_TRUE(readPixel(rhi(), cube, t, got));
+				EXPECT_TRUE(got == tileColour(t, round, 1)) << "cube face " << t << " round " << round;
+			}
+		}
+
+		for (uint32_t t = 0; t < kThreads; ++t) {
+			rhi().destroyBuffer(buffers[t]);
+			rhi().destroyTexture(textures[t]);
+		}
+		rhi().destroyTexture(cube);
+		rhi().destroyTexture(packed);
+		rhi().waitIdle();
+	}
+
 	// RenderHardwareInterface::createTextureLevels: a texture made with each of its levels' texels has them; the first
 	// reads back as it was given (rows bottom up, as every upload).
 	TEST_P(RhiBackendTest, TextureMadeWithItsLevelsHoldsTheFirst) {

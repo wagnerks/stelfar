@@ -503,12 +503,13 @@ namespace SFE::Render
 
 	GLenum OpenGLRHI::toGLAccessFlags(CpuAccess access) const
 	{
-		// Используется как hint для glBufferData (usage)
+		// glBufferData's hint: who writes the buffer and who reads it (createBuffer). One the CPU reads back the GPU writes
+		// again and again: DYNAMIC_READ.
 		switch (access)
 		{
 		case CpuAccess::None:      return GL_STATIC_DRAW;
 		case CpuAccess::Write:     return GL_DYNAMIC_DRAW;
-		case CpuAccess::Read:      return GL_STATIC_READ;
+		case CpuAccess::Read:      return GL_DYNAMIC_READ;
 		case CpuAccess::ReadWrite: return GL_DYNAMIC_READ;
 		default:                   return GL_DYNAMIC_DRAW;
 		}
@@ -1573,6 +1574,9 @@ namespace SFE::Render
 				RhiLog::error("updateDescriptorSets: set has no binding %u", w.binding);
 				continue;
 			}
+			if (!writeFits(w, *declared)) {
+				continue;
+			}
 			const DescriptorType type = declared->type;
 
 			if (set->bindings.use_count() > 1) {
@@ -1599,17 +1603,17 @@ namespace SFE::Render
 					RhiLog::error("updateDescriptorSets: dynamic binding %u needs a range", w.binding);
 					break;
 				}
-				slot->buffers = w.buffers;
+				placeElements(slot->buffers, w.arrayElement, w.buffers);
 				break;
 
 			case DescriptorType::UniformBuffer:
 			case DescriptorType::StorageBuffer:
-				slot->buffers = w.buffers;
+				placeElements(slot->buffers, w.arrayElement, w.buffers);
 				break;
 
 			case DescriptorType::CombinedImageSampler:
 			case DescriptorType::StorageImage:
-				slot->images = w.images;
+				placeElements(slot->images, w.arrayElement, w.images);
 				break;
 			}
 		}
@@ -1730,8 +1734,8 @@ namespace SFE::Render
 						glActiveTexture(GL_TEXTURE0 + unit);
 						glBindTexture(ToOpenglTargetType(t->desc.dimension), t->id);
 
-						if (const auto* samp = getLive(samplers, img.sampler.id))
-							glBindSampler(unit, samp->id);
+						const auto* samp = getLive(samplers, img.sampler.id);
+						glBindSampler(unit, samp ? samp->id : isIntegerFormat(t->desc.format) ? m_defaultIntegerSampler : m_defaultSampler);
 					}
 				}
 				break;
@@ -2029,11 +2033,22 @@ namespace SFE::Render
 		const GLchar* message, const void* userParam)
 	{
 		// Notifications are chatty driver bookkeeping ("buffer will use VIDEO memory"), and this
-		// logger routes errors to sfe_fatal.log -- only report things worth reading.
+		// logger routes errors to sfe_fatal.log -- only report things worth reading. An error is as
+		// Vulkan's validation layer and Direct3D's debug layer name theirs: fatal; undefined behaviour and what other
+		// drivers may refuse an error; the driver's advice on speed (a hint, a transfer waiting for drawing) a warning.
 		if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) {
 			return;
 		}
-		RhiLog::error("GL DEBUG: %s", message);
+		if (type == GL_DEBUG_TYPE_ERROR) {
+			RhiLog::fatal("OpenGL validation: %s", message);
+		}
+		else if (type == GL_DEBUG_TYPE_PERFORMANCE || type == GL_DEBUG_TYPE_OTHER || type == GL_DEBUG_TYPE_MARKER
+			|| type == GL_DEBUG_TYPE_PUSH_GROUP || type == GL_DEBUG_TYPE_POP_GROUP) {
+			RhiLog::warning("OpenGL validation: %s", message);
+		}
+		else {
+			RhiLog::error("OpenGL validation: %s", message);
+		}
 	}
 
 	void InitGLDebug()
@@ -2087,10 +2102,12 @@ namespace SFE::Render
 		}
 		m_inited = true;
 
-		// Off by default: GL_DEBUG_OUTPUT_SYNCHRONOUS costs real frame time. Uncomment to get
-		// driver diagnostics. It must stay below GLAD -- the entry points are null until then,
-		// which is why calling it any earlier crashed on the first glEnable.
-		//InitGLDebug();
+		// The driver's diagnostics only when asked for, as Vulkan's validation layer (STELFORGE_VALIDATION=1):
+		// GL_DEBUG_OUTPUT_SYNCHRONOUS costs real frame time. It must stay below GLAD -- the entry points are null until
+		// then, which is why calling it any earlier crashed on the first glEnable. The main context's alone.
+		if (std::getenv("STELFORGE_VALIDATION")) {
+			InitGLDebug();
+		}
 
 
 		glViewport(0, 0, surface.renderWidth, surface.renderHeight);
@@ -2102,6 +2119,17 @@ namespace SFE::Render
 		// Vulkan cube sampling is always seamless; without this a linear sample near a face edge filters
 		// inside one face on OpenGL.
 		glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+		// On by default in OpenGL alone: a colour drawn into a target of fewer bits than it may be dithered, which no
+		// other backend does.
+		glDisable(GL_DITHER);
+		for (auto [sampler, integer] : { std::pair{ &m_defaultSampler, false }, std::pair{ &m_defaultIntegerSampler, true } }) {
+			glGenSamplers(1, sampler);
+			glSamplerParameteri(*sampler, GL_TEXTURE_MIN_FILTER, integer ? GL_NEAREST_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR);
+			glSamplerParameteri(*sampler, GL_TEXTURE_MAG_FILTER, integer ? GL_NEAREST : GL_LINEAR);
+			for (const GLenum wrap : { GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_TEXTURE_WRAP_R }) {
+				glSamplerParameteri(*sampler, wrap, GL_CLAMP_TO_EDGE);
+			}
+		}
 		glGenQueries(kGpuTimeQueries, mGpuTimeQueries);
 		glGenQueries(kGpuTimeQueries * kMaxGpuMarks, &mGpuMarkQueries[0][0]);
 	}
@@ -2137,6 +2165,12 @@ namespace SFE::Render
 			if (mGpuMarkQueries[0][0]) {
 				glDeleteQueries(kGpuTimeQueries * kMaxGpuMarks, &mGpuMarkQueries[0][0]);
 				std::fill(&mGpuMarkQueries[0][0], &mGpuMarkQueries[0][0] + kGpuTimeQueries * kMaxGpuMarks, 0u);
+			}
+			for (GLuint* sampler : { &m_defaultSampler, &m_defaultIntegerSampler }) {
+				if (*sampler) {
+					glDeleteSamplers(1, sampler);
+					*sampler = 0;
+				}
 			}
 			// Freed with every other buffer below.
 			m_transientBuffer = {};
@@ -3034,6 +3068,11 @@ namespace SFE::Render
 
 		glBindBuffer(glb.target, glb.id);
 		GLenum usage = toGLAccessFlags(desc.cpuAccess);
+		// One the CPU never touches that the GPU may write (a storage or indirect buffer) is the GPU's own: COPY. Told it was
+		// STATIC_DRAW, NVIDIA's driver watched it written by the GPU, said so in the debug output and moved it about.
+		if (desc.cpuAccess == CpuAccess::None && (desc.usage & (BufferUsage::Storage | BufferUsage::Indirect))) {
+			usage = GL_DYNAMIC_COPY;
+		}
 		glBufferData(glb.target, static_cast<GLsizeiptr>(desc.size), initialData, usage);
 		// Without data, zeros (RenderHardwareInterface::createBuffer): glBufferData leaves the store undefined. Cleared by
 		// the GPU rather than uploaded from a block of zeros, as a mesh pool is hundreds of MB; one made on the worker

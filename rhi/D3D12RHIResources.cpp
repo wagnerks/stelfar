@@ -379,12 +379,23 @@ namespace SFE::Render {
 			return;
 		}
 		if (!onDeviceThread()) {
-			const auto* bytes = static_cast<const uint8_t*>(data);
-			m->mailbox.post([impl = m.get(), id = handle.id, offset, copy = std::vector<uint8_t>(bytes, bytes + size)] {
-				if (auto* buffer = impl->buffers.get(id)) {
-					impl->writeBuffer(*buffer, offset, copy.size(), copy.data());
-				}
-			});
+			const auto* buffer = live(m->buffers, handle.id);
+			if (!buffer) {
+				return;
+			}
+			if (offset + size > buffer->desc.size) {
+				RhiLog::error("D3D12RHI: a write of %zu bytes at %zu past a buffer of %zu", size, offset, buffer->desc.size);
+				return;
+			}
+			// Upload memory is written here from any thread, as it is by its owner on one (Vulkan's mapped buffers alike).
+			if (buffer->upload) {
+				std::memcpy(buffer->upload + offset, data, size);
+				return;
+			}
+			if (const auto slice = m->stageOffThread(size, 16)) {
+				std::memcpy(slice.data, data, size);
+				m->mailbox.post([impl = m.get(), id = handle.id, offset, slice] { impl->copyBufferFrom(id, offset, slice); });
+			}
 			return;
 		}
 		m->mailbox.drain();
@@ -660,6 +671,13 @@ namespace SFE::Render {
 			return;
 		}
 		writeTexels(texture, data, w, h, slices, footprint, staged.data);
+		copyImage(texture, level, layer, x, y, footprint, staged.resource, staged.offset);
+	}
+
+	void D3D12RHI::Impl::copyImage(d12::Texture& texture, const uint32_t level, const uint32_t layer, const uint32_t x, const uint32_t y,
+		const D3D12_SUBRESOURCE_FOOTPRINT& footprint, ID3D12Resource* const source, const uint64_t offset)
+	{
+		const bool volume = texture.desc.dimension == TextureDimension::Tex3D;
 		beginList();
 		if (volume) {
 			textureState(texture, D3D12_RESOURCE_STATE_COPY_DEST, level, 1);
@@ -673,11 +691,40 @@ namespace SFE::Render {
 		dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 		dst.SubresourceIndex = volume ? level : subresource(texture, level, layer);
 		D3D12_TEXTURE_COPY_LOCATION src{};
-		src.pResource = staged.resource;
+		src.pResource = source;
 		src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-		src.PlacedFootprint.Offset = staged.offset;
+		src.PlacedFootprint.Offset = offset;
 		src.PlacedFootprint.Footprint = footprint;
 		list->CopyTextureRegion(&dst, x, y, volume ? layer : 0u, &src, nullptr);
+	}
+
+	UploadArena::Slice D3D12RHI::Impl::stageOffThread(const size_t size, const size_t align) {
+		auto slice = offThreadUploads ? offThreadUploads->take(size, align) : UploadArena::Slice{};
+		if (!slice) {
+			RhiLog::error("D3D12RHI: no upload memory for a write of %zu bytes off the device's thread", size);
+		}
+		return slice;
+	}
+
+	void D3D12RHI::Impl::copyBufferFrom(const uint32_t id, const size_t offset, const UploadArena::Slice& slice) {
+		if (auto* buffer = live(buffers, id)) {
+			beginList();
+			bufferState(*buffer, D3D12_RESOURCE_STATE_COPY_DEST);
+			flushBarriers();
+			list->CopyBufferRegion(buffer->resource.Get(), offset, static_cast<ID3D12Resource*>(slice.native), slice.offset, slice.size);
+			buffer->readbackStale = true;
+		}
+		// The next list executed is signalled past everything recorded so far.
+		offThreadUploads->giveBack(slice, fenceValue + 1);
+	}
+
+	void D3D12RHI::Impl::copyImageFrom(const uint32_t id, const uint32_t level, const uint32_t layer, const uint32_t x, const uint32_t y,
+		const D3D12_SUBRESOURCE_FOOTPRINT& footprint, const UploadArena::Slice& slice)
+	{
+		if (auto* texture = live(textures, id)) {
+			copyImage(*texture, level, layer, x, y, footprint, static_cast<ID3D12Resource*>(slice.native), slice.offset);
+		}
+		offThreadUploads->giveBack(slice, fenceValue + 1);
 	}
 
 	void D3D12RHI::Impl::initTexture(d12::Texture& texture) {
@@ -932,12 +979,13 @@ namespace SFE::Render {
 			return;
 		}
 		if (!onDeviceThread()) {
-			const auto* bytes = static_cast<const uint8_t*>(data);
-			m->mailbox.post([=, impl = m.get(), copy = std::vector<uint8_t>(bytes, bytes + imageBytes(texture->desc.format, w, h))] {
-				if (auto* made = impl->textures.get(tex.id)) {
-					impl->uploadImage(*made, mip, layer, x, y, w, h, 1, copy.data());
-				}
-			});
+			// Laid out as Direct3D copies them by the thread asking, straight into the upload memory.
+			const auto footprint = m->footprintOf(*texture, w, h, 1);
+			const size_t bytes = static_cast<size_t>(footprint.RowPitch) * rowsOf(*texture, h);
+			if (const auto slice = m->stageOffThread(bytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT)) {
+				m->writeTexels(*texture, data, w, h, 1, footprint, slice.data);
+				m->mailbox.post([=, impl = m.get()] { impl->copyImageFrom(tex.id, mip, layer, x, y, footprint, slice); });
+			}
 			return;
 		}
 		m->mailbox.drain();
@@ -954,12 +1002,12 @@ namespace SFE::Render {
 		const uint32_t w = (std::max)(1u, texture->desc.width >> mip);
 		const uint32_t h = (std::max)(1u, texture->desc.height >> mip);
 		if (!onDeviceThread()) {
-			const auto* bytes = static_cast<const uint8_t*>(data);
-			m->mailbox.post([=, impl = m.get(), copy = std::vector<uint8_t>(bytes, bytes + imageBytes(texture->desc.format, w, h))] {
-				if (auto* made = impl->textures.get(tex.id)) {
-					impl->uploadImage(*made, mip, face, 0, 0, w, h, 1, copy.data());
-				}
-			});
+			const auto footprint = m->footprintOf(*texture, w, h, 1);
+			const size_t bytes = static_cast<size_t>(footprint.RowPitch) * rowsOf(*texture, h);
+			if (const auto slice = m->stageOffThread(bytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT)) {
+				m->writeTexels(*texture, data, w, h, 1, footprint, slice.data);
+				m->mailbox.post([=, impl = m.get()] { impl->copyImageFrom(tex.id, mip, face, 0, 0, footprint, slice); });
+			}
 			return;
 		}
 		m->mailbox.drain();

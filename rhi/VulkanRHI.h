@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <atomic>
@@ -22,6 +23,7 @@
 #include "rhi/HandlePool.h"
 #include "rhi/RenderHardwareInterface.h"
 #include "rhi/SpirvReflect.h"
+#include "rhi/UploadArena.h"
 #include "rhi/VulkanUpscaler.h"
 
 namespace SFE::Render
@@ -152,6 +154,10 @@ namespace SFE::Render
 		uint32_t refs = 0;
 		// What its SPIR-V binds and whether its entry point uses each (reflectSpirv): the layout and draw checks'.
 		std::vector<SpirvResource> resources;
+		// The locations its inputs take (SpirvReflection::inputLocations): a vertex shader's, the attributes a pipeline
+		// with it is given -- one the layout names that it does not read is left out.
+		std::vector<uint32_t> inputLocations;
+		bool inputsKnown = false;
 		uint32_t generation = 0;
 		bool live = false;
 	};
@@ -405,6 +411,17 @@ namespace SFE::Render
 		void queueBufferUpload(uint32_t bufferId, size_t offset, size_t size, const void* data);
 		void queueTextureUpload(uint32_t textureId, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t mip, uint32_t layer,
 			const void* data, size_t size);
+		// A write asked off the device's thread, its bytes copied by the asking thread into `slice` of m_offThreadUploads
+		// (at `within` for a texture's region): the copy queued as queueBufferUpload's and queueTextureUpload's are. The
+		// device's thread copies none of its bytes. queueBufferCopy gives the slice back; a texture's writer does, by
+		// giveBackOffThread, once every region of the slice is queued.
+		void queueBufferCopy(uint32_t bufferId, VkDeviceSize offset, const UploadArena::Slice& slice);
+		void queueTextureCopy(uint32_t textureId, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t mip, uint32_t layer,
+			const UploadArena::Slice& slice, VkDeviceSize within);
+		void giveBackOffThread(const UploadArena::Slice& slice);
+		// The asking thread's half: `size` bytes of `data` into a slice of m_offThreadUploads, flushed. Empty when there is
+		// no memory for it (said).
+		UploadArena::Slice stageOffThread(const void* data, size_t size);
 		// `ops` recorded into `cmd` and cleared.
 		void recordTextureUploads(VkCommandBuffer cmd, std::vector<PendingTextureUpload>& ops);
 		void flushBufferUploads(VkCommandBuffer cmd);
@@ -460,7 +477,6 @@ namespace SFE::Render
 		float m_maxAnisotropy = 1.f;
 		bool m_fillModeNonSolid = false;
 		bool m_depthBiasClamp = false;
-		bool m_hostQueryReset = false;
 		bool m_pipelineStatistics = false; // the device counts a pipeline's work (pipelineStatisticsQuery)
 		bool m_negativeOneToOneDepth = false;
 		// VK_KHR_fragment_shading_rate's pipeline and attachment rates, a rate image's texel this many pixels a side; 0 without.
@@ -532,7 +548,7 @@ namespace SFE::Render
 		VkDescriptorSetLayout m_blitSetLayout = VK_NULL_HANDLE;
 		// One per frame slot: the other slot's present can still be pending while this one is rewritten.
 		VkDescriptorSet m_blitDescriptorSets[2]{};
-		VkSampler m_blitDefaultSampler = VK_NULL_HANDLE;
+		VkSampler m_defaultSampler = VK_NULL_HANDLE;
 		TextureHandle m_presentBlitTexture{};
 		SamplerHandle m_presentBlitSampler{};
 		// The frame's list submitted with no fence of its own, when it presents on no screen: present() hands it to its slot
@@ -589,6 +605,11 @@ namespace SFE::Render
 			int waitsLeft = 0;
 		};
 		std::vector<RetiredBuffer> m_retiredBuffers;
+		// Writes asked off the device's thread (stageOffThread), in 4 MB chunks of mapped staging memory; m_slotWaits counts
+		// the waits on frame slots (waitForInFlightFrame), the marks its slices are given back with: a copy recorded after
+		// the wait counted W is done once W + kMaxFramesInFlight have been, as a retired buffer is.
+		std::unique_ptr<UploadArena> m_offThreadUploads;
+		uint64_t m_slotWaits = 0;
 		// Destroyed textures, the same way: a set an in-flight frame binds may still hold the image.
 		struct RetiredTexture {
 			VkTextureResource texture;
@@ -631,6 +652,9 @@ namespace SFE::Render
 		// Several lists can run in one frame; the frame keeps the first list's start and the last one's end.
 		bool m_timestampStartWritten[kMaxFramesInFlight]{};
 		bool m_timestampEndWritten[kMaxFramesInFlight]{};
+		// A slot's queries (its timestamps, marks and pass counts) are reset in its first list after the slot's wait, in the
+		// queue, never from the host: a host reset is refused while any list naming the pool may still run.
+		bool m_queriesToReset[kMaxFramesInFlight]{};
 		double mLastGpuMs = 0.0;
 		VkBuffer m_uploadRing[kMaxFramesInFlight]{};
 		VmaAllocation m_uploadRingAlloc[kMaxFramesInFlight]{};

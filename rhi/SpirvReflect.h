@@ -23,6 +23,9 @@ namespace SFE::Render {
 	struct SpirvReflection {
 		bool ok = false;                      // false: not SPIR-V, or cut short
 		std::vector<SpirvResource> resources; // in the module's order
+		// Every location the module's inputs take (built-ins left out), a matrix one a column, an array one an element:
+		// the vertex attributes a vertex shader reads. Sorted, each once.
+		std::vector<uint32_t> inputLocations;
 	};
 	SpirvReflection reflectSpirv(const uint32_t* words, size_t count);
 	inline SpirvReflection reflectSpirv(const std::vector<uint32_t>& code) { return reflectSpirv(code.data(), code.size()); }

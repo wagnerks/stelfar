@@ -13,6 +13,7 @@ namespace SFE::Render {
 		// The opcodes, decorations and storage classes read here, as the SPIR-V specification numbers them.
 		enum Op : uint32_t {
 			OpEntryPoint = 15,
+			OpTypeMatrix = 24,
 			OpTypeImage = 25,
 			OpTypeSampler = 26,
 			OpTypeSampledImage = 27,
@@ -41,8 +42,9 @@ namespace SFE::Render {
 			OpAtomicStore = 228,
 			OpAtomicXor = 242,
 		};
-		enum Decoration : uint32_t { DecorationBlock = 2, DecorationBufferBlock = 3, DecorationBinding = 33, DecorationDescriptorSet = 34 };
-		enum StorageClass : uint32_t { StorageUniformConstant = 0, StorageUniform = 2, StorageStorageBuffer = 12 };
+		enum Decoration : uint32_t { DecorationBlock = 2, DecorationBufferBlock = 3, DecorationBuiltIn = 11, DecorationLocation = 30,
+			DecorationBinding = 33, DecorationDescriptorSet = 34 };
+		enum StorageClass : uint32_t { StorageUniformConstant = 0, StorageInput = 1, StorageUniform = 2, StorageStorageBuffer = 12 };
 
 		struct FunctionUses {
 			std::vector<uint32_t> named; // the ids its instructions may name a resource by
@@ -118,6 +120,8 @@ namespace SFE::Render {
 		std::unordered_map<uint32_t, uint32_t> bindings;
 		std::unordered_set<uint32_t> blocks;
 		std::unordered_set<uint32_t> bufferBlocks;
+		std::unordered_map<uint32_t, uint32_t> locations;                      // an input or output -> its location
+		std::unordered_map<uint32_t, uint32_t> columns;                        // matrix type -> its columns
 		std::unordered_map<uint32_t, uint32_t> pointees;                       // pointer type -> what it points at
 		std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> arrays;    // array type -> element, length constant
 		std::unordered_map<uint32_t, uint32_t> runtimeArrays;                  // runtime array type -> element
@@ -160,6 +164,9 @@ namespace SFE::Render {
 					else if (w[2] == DecorationDescriptorSet && length >= 4) {
 						sets[w[1]] = w[3];
 					}
+					else if (w[2] == DecorationLocation && length >= 4) {
+						locations[w[1]] = w[3];
+					}
 				}
 				break;
 			case OpTypeImage:
@@ -176,6 +183,11 @@ namespace SFE::Render {
 			case OpTypeArray:
 				if (length >= 4) {
 					arrays[w[1]] = { w[2], w[3] };
+				}
+				break;
+			case OpTypeMatrix:
+				if (length >= 4) {
+					columns[w[1]] = w[3];
 				}
 				break;
 			case OpTypeRuntimeArray:
@@ -264,7 +276,35 @@ namespace SFE::Render {
 
 		SpirvReflection reflection;
 		reflection.ok = true;
+		// The locations a type takes as an input: a column of a matrix each, an element of an array each.
+		const auto span = [&](uint32_t type) {
+			uint32_t taken = 1;
+			while (true) {
+				if (const auto array = arrays.find(type); array != arrays.end()) {
+					const auto length = constants.find(array->second.second);
+					taken *= length != constants.end() ? length->second : 1u;
+					type = array->second.first;
+				}
+				else if (const auto matrix = columns.find(type); matrix != columns.end()) {
+					return taken * matrix->second;
+				}
+				else {
+					return taken;
+				}
+			}
+		};
 		for (const auto& variable : variables) {
+			if (variable.storage == StorageInput) {
+				// A built-in has no location decoration.
+				if (const auto location = locations.find(variable.id); location != locations.end()) {
+					const auto pointee = pointees.find(variable.type);
+					const uint32_t taken = pointee != pointees.end() ? span(pointee->second) : 1u;
+					for (uint32_t k = 0; k < taken; ++k) {
+						reflection.inputLocations.push_back(location->second + k);
+					}
+				}
+				continue;
+			}
 			const auto binding = bindings.find(variable.id);
 			if (binding == bindings.end()) {
 				continue;
@@ -306,6 +346,9 @@ namespace SFE::Render {
 			}
 			reflection.resources.push_back(resource);
 		}
+		std::sort(reflection.inputLocations.begin(), reflection.inputLocations.end());
+		reflection.inputLocations.erase(std::unique(reflection.inputLocations.begin(), reflection.inputLocations.end()),
+			reflection.inputLocations.end());
 		return reflection;
 	}
 

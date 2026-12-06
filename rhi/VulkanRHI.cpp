@@ -669,8 +669,7 @@ namespace SFE::Render {
 		VkPhysicalDeviceDepthClipControlFeaturesEXT depthClipControl{
 			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT
 		};
-		// The 1.2 aggregate rather than the individual promoted structs: hostQueryReset lives in it,
-		// and so does samplerMirrorClampToEdge, which AddressMode::MirrorClampToEdge requires and which
+		// The 1.2 aggregate rather than the individual promoted structs: samplerMirrorClampToEdge lives in it, which AddressMode::MirrorClampToEdge requires and which
 		// was previously used without being enabled. Chaining both the aggregate and a struct it
 		// promotes is illegal, so it has to be one or the other.
 		VkPhysicalDeviceVulkan12Features supported12{
@@ -827,13 +826,11 @@ namespace SFE::Render {
 			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES
 		};
 		enabled12.pNext = &depthClipControl;
-		enabled12.hostQueryReset = supported12.hostQueryReset;
 		enabled12.samplerMirrorClampToEdge = supported12.samplerMirrorClampToEdge;
 		enabled12.drawIndirectCount = VK_TRUE;
 		enabled12.shaderOutputLayer = VK_TRUE;
 		// NGX reads its own buffers by their addresses.
 		enabled12.bufferDeviceAddress = m_upscalerDevice ? supported12.bufferDeviceAddress : VK_FALSE;
-		m_hostQueryReset = supported12.hostQueryReset == VK_TRUE;
 		VkPhysicalDeviceVulkan11Features enabled11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
 		enabled11.shaderDrawParameters = VK_TRUE;
 		enabled11.pNext = &enabled12;
@@ -878,9 +875,40 @@ namespace SFE::Render {
 		if (vmaCreateAllocator(&info, &m_allocator) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vmaCreateAllocator failed");
 		}
+		// Chunks of staging memory, mapped for good, made and let go of from any thread (VMA is).
+		m_offThreadUploads = std::make_unique<UploadArena>(4u << 20,
+			[this](const size_t size, UploadArena::Chunk& out) {
+				VkBufferCreateInfo bufferInfo{};
+				bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+				bufferInfo.size = (std::max)(size, size_t{ 16 });
+				bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+				bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+				VmaAllocationCreateInfo allocInfo{};
+				allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+				allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+				VkBuffer buffer = VK_NULL_HANDLE;
+				VmaAllocation allocation = VK_NULL_HANDLE;
+				VmaAllocationInfo mapped{};
+				if (vmaCreateBuffer(m_allocator, &bufferInfo, &allocInfo, &buffer, &allocation, &mapped) != VK_SUCCESS || !mapped.pMappedData) {
+					if (buffer != VK_NULL_HANDLE) {
+						vmaDestroyBuffer(m_allocator, buffer, allocation);
+					}
+					return false;
+				}
+				out.native = buffer;
+				out.allocation = allocation;
+				out.data = static_cast<uint8_t*>(mapped.pMappedData);
+				out.size = static_cast<size_t>(bufferInfo.size);
+				return true;
+			},
+			[this](UploadArena::Chunk& chunk) {
+				vmaDestroyBuffer(m_allocator, static_cast<VkBuffer>(chunk.native), static_cast<VmaAllocation>(chunk.allocation));
+			});
 	}
 
 	void VulkanRHI::destroyAllocator() {
+		// The device idle by now: every chunk let go of before the allocator they are in.
+		m_offThreadUploads.reset();
 		if (m_allocator != VK_NULL_HANDLE) {
 			vmaDestroyAllocator(m_allocator);
 			m_allocator = VK_NULL_HANDLE;
@@ -1072,7 +1100,7 @@ namespace SFE::Render {
 		if (m_graphicsQueueFamily < familyCount) {
 			m_timestampValidBits = families[m_graphicsQueueFamily].timestampValidBits;
 		}
-		if (m_timestampPeriod <= 0.f || m_timestampValidBits == 0 || !m_hostQueryReset) {
+		if (m_timestampPeriod <= 0.f || m_timestampValidBits == 0) {
 			return;
 		}
 
