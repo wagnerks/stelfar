@@ -52,23 +52,12 @@ namespace {
 		SFE::Render::Rounds::state(desc, fragmentShader, SFE::Render::Rounds::declaredBy(fragmentShader.substr(0, fragmentShader.find('?'))));
 	}
 
-	// The pipelines a material of `rounds` is drawn with (Rounds::shaders), each made by `make`. Where the device can't
-	// make one of its rounds' (Direct3D 11's compiler takes no discard after a write to a buffer where gradients follow,
-	// as a round leaves a pixel, sfe_rounds.glsl), its shader as it is, in one round: the rounds share its work out
-	// and add nothing to the picture.
+	// The pipelines a material of `rounds` is drawn with (Rounds::shaders), each made by `make`.
 	template <typename Make>
 	std::vector<SFE::Render::PipelineHandle> roundPipelines(const std::string& fragment, const uint32_t rounds, Make&& make) {
 		std::vector<SFE::Render::PipelineHandle> pipelines;
 		for (const auto& shader : SFE::Render::Rounds::shaders(fragment, rounds)) {
 			pipelines.push_back(make(shader));
-		}
-		if (pipelines.size() > 1 && std::ranges::any_of(pipelines, [](const SFE::Render::PipelineHandle pipeline) { return !pipeline; })) {
-			static std::string told;
-			if (told != fragment) {
-				told = fragment;
-				SFE::LogsModule::Logger::LOG_WARNING("GBuffer: %s drawn in one round, the device can't make its rounds", fragment.c_str());
-			}
-			pipelines.assign(1, make(fragment));
 		}
 		return pipelines;
 	}
@@ -240,11 +229,20 @@ void GeometryPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 	if (!rhi || !renderSystem) {
 		return;
 	}
-	// As many words as the most rounds take at the render's size; grown, never shrunk, the old destroyed (the RHI keeps
-	// it while frames in flight still bind it).
+	// As many words as the rounds of the scene's materials take at the render's size (the most any declares, Rounds::
+	// declaredBy, read before this frame draws one); grown, never shrunk, the old destroyed (the RHI keeps it while frames
+	// in flight still bind it). A word a pixel a plane: sized for the most a shader may declare, a picture 4K across took
+	// 100 MB for rounds no material is drawn in.
+	uint32_t rounds = 1;
+	for (const auto& group : renderSystem->scene().groups(GpuScene::List::GBuffer)) {
+		if (group.batchCount > 0) {
+			rounds = (std::max)(rounds, Rounds::declaredBy(group.fragmentShader).rounds);
+		}
+	}
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	const uint32_t words = Rounds::leftWords(static_cast<uint32_t>((std::max)(1, screen.renderW)),
-		static_cast<uint32_t>((std::max)(1, screen.renderH)), Rounds::kMostRounds);
+	// A word at least: the frame set's binding always holds a buffer.
+	const uint32_t words = (std::max)(1u, Rounds::leftWords(static_cast<uint32_t>((std::max)(1, screen.renderW)),
+		static_cast<uint32_t>((std::max)(1, screen.renderH)), rounds));
 	if (!mRoundsLeft || words > mRoundsLeftWords) {
 		if (mRoundsLeft) {
 			rhi->destroyBuffer(mRoundsLeft);
@@ -666,7 +664,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		// which is put out of sight under it. Its vertex shaders hand on no words (g_buffer_ground.vs, .tese).
 		const uint32_t rounds = entry.resolved->rounds;
 		if (drawPatch && patch.square.z > 0.f) {
-			// In as many rounds as the group, which falls back to one where the device can't make them (roundPipelines).
+			// In as many rounds as the group.
 			patchPipelines = roundPipelines(GpuScene::fragmentVariant(group.fragmentShader, !wordless, false),
 				rounds > 1 ? Rounds::declaredBy(group.fragmentShader).rounds : 1u,
 				[&](const std::string& shader) { return groundPatchPipeline(fillMode, shader); });

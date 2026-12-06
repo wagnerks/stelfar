@@ -354,6 +354,129 @@ namespace SFE::Render::Tests {
 		rhi().destroyBuffer(destination);
 	}
 
+	// cmdCopyBuffer is where it is in its list, as every command: after a dispatch recorded before it in the same list, it
+	// copies what the dispatch wrote. OpenGL once copied as the call was recorded -- before the list was replayed, so
+	// before the dispatch ran -- and the destination got the source as it was before the frame.
+	TEST_P(RhiBackendTest, CopyBufferAfterADispatchInTheSameListCopiesWhatItWrote) {
+		const auto source = makeStorageBuffer(rhi(), std::vector<uint32_t>(kCount, kSentinel));
+		const auto destination = makeStorageBuffer(rhi(), std::vector<uint32_t>(kCount, 0u));
+		ASSERT_TRUE(source);
+		ASSERT_TRUE(destination);
+		const auto layout = makeStorageLayout(rhi());
+		ASSERT_TRUE(layout);
+		const auto writeSet = rhi().allocateDescriptorSet(layout);
+		const auto readSet = rhi().allocateDescriptorSet(layout);
+		ASSERT_TRUE(writeSet);
+		ASSERT_TRUE(readSet);
+		WriteDescriptor write{};
+		write.set = writeSet;
+		write.binding = 0;
+		write.buffers.push_back({ source, 0, 0 });
+		WriteDescriptor read{};
+		read.set = readSet;
+		read.binding = 0;
+		read.buffers.push_back({ destination, 0, 0 });
+		rhi().updateDescriptorSets({ write, read });
+		const auto pipeline = makeComputePipeline(rhi(), layout, "shaders/rhi_test_compute.cs");
+		ASSERT_TRUE(pipeline);
+
+		rhi().beginFrame();
+		const auto cmd = rhi().beginCommandList(CommandListType::Graphics);
+		rhi().cmdBindPipeline(cmd, pipeline);
+		rhi().cmdBindDescriptorSets(cmd, pipeline, 0, &writeSet, 1);
+		rhi().cmdDispatch(cmd, kGroupCount);
+		rhi().cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Transfer, AccessMask::ShaderWrite, AccessMask::TransferRead });
+		rhi().cmdCopyBuffer(cmd, source, destination, 0, 0, kCount * sizeof(uint32_t));
+		rhi().cmdPipelineBarrier(cmd, { PipelineStage::Transfer, PipelineStage::FragmentShader, AccessMask::TransferWrite, AccessMask::ShaderRead });
+		rhi().endCommandList(cmd);
+		rhi().submit(cmd);
+		rhi().present();
+		rhi().waitIdle();
+
+		const auto copied = readStorageBuffer(rhi(), layout, readSet, kCount);
+		ASSERT_EQ(copied.size(), kCount) << "readback failed";
+		for (uint32_t i = 0; i < kCount; ++i) {
+			EXPECT_EQ(copied[i], i < kWritten ? expectedValue(i) : kSentinel)
+				<< "element " << i << (copied[i] == kSentinel && i < kWritten ? ": the copy ran before the dispatch" : "");
+		}
+
+		rhi().destroyGraphicsPipeline(pipeline);
+		rhi().freeDescriptorSet(writeSet);
+		rhi().freeDescriptorSet(readSet);
+		rhi().destroyDescriptorSetLayout(layout);
+		rhi().destroyBuffer(source);
+		rhi().destroyBuffer(destination);
+	}
+
+	// A buffer the CPU reads back (CpuAccess::Read), copied into by a frame, holds what that frame wrote once its slot
+	// comes round (beginFrame), with no waitIdle: how the engine reads the GPU's counts (the grass's, the particles'). On
+	// OpenGL it was read in step with drawing, the frame the only one in flight; its slot is waited for now as elsewhere.
+	TEST_P(RhiBackendTest, AReadBackBufferHoldsWhatItsFrameWroteWhenItsSlotComesRound) {
+		const auto source = makeStorageBuffer(rhi(), std::vector<uint32_t>(kCount, kSentinel));
+		ASSERT_TRUE(source);
+		BufferDesc backDesc;
+		backDesc.size = kCount * sizeof(uint32_t);
+		backDesc.usage = BufferUsage::None;
+		backDesc.cpuAccess = CpuAccess::Read;
+		backDesc.debugName = "rhi_test_read_back";
+		const auto back = rhi().createBuffer(backDesc);
+		ASSERT_TRUE(back);
+		const auto layout = makeStorageLayout(rhi());
+		ASSERT_TRUE(layout);
+		const auto set = rhi().allocateDescriptorSet(layout);
+		ASSERT_TRUE(set);
+		WriteDescriptor write{};
+		write.set = set;
+		write.binding = 0;
+		write.buffers.push_back({ source, 0, 0 });
+		rhi().updateDescriptorSets({ write });
+		const auto pipeline = makeComputePipeline(rhi(), layout, "shaders/rhi_test_compute.cs");
+		ASSERT_TRUE(pipeline);
+
+		const uint32_t frames = rhi().framesInFlight();
+		ASSERT_GE(frames, 1u);
+		rhi().beginFrame();
+		const uint32_t slot = rhi().frameInFlight();
+		auto cmd = rhi().beginCommandList(CommandListType::Graphics);
+		rhi().cmdBindPipeline(cmd, pipeline);
+		rhi().cmdBindDescriptorSets(cmd, pipeline, 0, &set, 1);
+		rhi().cmdDispatch(cmd, kGroupCount);
+		rhi().cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Transfer, AccessMask::ShaderWrite, AccessMask::TransferRead });
+		rhi().cmdCopyBuffer(cmd, source, back, 0, 0, kCount * sizeof(uint32_t));
+		rhi().endCommandList(cmd);
+		rhi().submit(cmd);
+		rhi().present();
+		// The frames after it, nothing in them, until its slot comes round.
+		for (uint32_t i = 1; i < frames; ++i) {
+			rhi().beginFrame();
+			cmd = rhi().beginCommandList(CommandListType::Graphics);
+			rhi().endCommandList(cmd);
+			rhi().submit(cmd);
+			rhi().present();
+		}
+		rhi().beginFrame();
+		EXPECT_EQ(rhi().frameInFlight(), slot) << "framesInFlight() frames on, the slot is not the first's";
+
+		const auto* words = static_cast<const uint32_t*>(rhi().mapBuffer(back, MapMode::Read));
+		ASSERT_NE(words, nullptr) << "a read-back buffer did not map";
+		for (uint32_t i = 0; i < kCount; ++i) {
+			EXPECT_EQ(words[i], i < kWritten ? expectedValue(i) : kSentinel) << "element " << i;
+		}
+		rhi().unmapBuffer(back);
+		// The frame begun above, closed: the fixture's own frames go on from here.
+		cmd = rhi().beginCommandList(CommandListType::Graphics);
+		rhi().endCommandList(cmd);
+		rhi().submit(cmd);
+		rhi().present();
+		rhi().waitIdle();
+
+		rhi().destroyGraphicsPipeline(pipeline);
+		rhi().freeDescriptorSet(set);
+		rhi().destroyDescriptorSetLayout(layout);
+		rhi().destroyBuffer(source);
+		rhi().destroyBuffer(back);
+	}
+
 	// One buffer bound at several bindings of one dispatch, two of them writable and one read-only: a pass
 	// that hands a single small buffer to every input a view has no use for (GpuScene's cull hands its empty
 	// buffer to a shadow cascade's last-visible, screen box and depth pyramid). Every API this interface wraps

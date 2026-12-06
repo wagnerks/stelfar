@@ -34,6 +34,8 @@ namespace SFE::Debug::Profiler {
 		constexpr const char* kByGpu = "GPU";
 		constexpr const char* kByCpu = "CPU";
 		constexpr const char* kByFpsLimit = "fps limit";
+		// The device has no timestamps (RenderHardwareInterface::timesGpu): GPU or CPU cannot be told.
+		constexpr const char* kByUntimed = "GPU or the CPU: the GPU is not timed here";
 
 		double toMs(int64_t ticks) {
 			return std::chrono::duration<double, std::milli>(Clock::duration(ticks)).count();
@@ -144,6 +146,7 @@ namespace SFE::Debug::Profiler {
 			float gpuMs = 0.f;
 			float mainZonedMs = 0.f; // what the main thread's outermost zones cover
 			int zones = 0;
+			bool gpuTimed = true;    // the device timed it (RenderDebugInfo::gpuTimed)
 		};
 
 		struct PointerHash {
@@ -288,6 +291,7 @@ namespace SFE::Debug::Profiler {
 			double workMs = 0.0;    // the main thread's own work: the frame less its waits
 			double cpuBusy = 0.0;   // the part of the frame the main thread works
 			const char* bound = kByCpu;
+			bool gpuTimed = true;   // false: a frame the device could not time, so gpuMs and gpuBusy mean nothing
 			double zones = 0.0;
 			double drainMs = 0.0;
 			double costMs = 0.0;
@@ -304,6 +308,7 @@ namespace SFE::Debug::Profiler {
 				o.seconds += ms / 1000.0;
 				o.frameMs += ms;
 				o.worstMs = (std::max)(o.worstMs, ms);
+				o.gpuTimed = o.gpuTimed && frame.gpuTimed;
 				o.gpuMs += frame.gpuMs;
 				o.gpuWorstMs = (std::max)(o.gpuWorstMs, static_cast<double>(frame.gpuMs));
 				o.unzonedMs += ms - frame.mainZonedMs;
@@ -337,7 +342,7 @@ namespace SFE::Debug::Profiler {
 			o.gpuBusy = o.frameMs > 0.0 ? o.gpuMs / o.frameMs : 0.0;
 			o.workMs = (std::max)(o.frameMs - o.waitGpuMs - o.presentMs - o.idleMs, 0.0);
 			o.cpuBusy = o.frameMs > 0.0 ? o.workMs / o.frameMs : 0.0;
-			o.bound = o.idleMs >= 0.1 * o.frameMs ? kByFpsLimit : o.gpuBusy >= 0.9 ? kByGpu : kByCpu;
+			o.bound = o.idleMs >= 0.1 * o.frameMs ? kByFpsLimit : !o.gpuTimed ? kByUntimed : o.gpuBusy >= 0.9 ? kByGpu : kByCpu;
 			o.costMs = o.zones * zoneNs() * 1e-6 + o.drainMs;
 			return o;
 		}
@@ -388,7 +393,12 @@ namespace SFE::Debug::Profiler {
 				return text;
 			}
 			put("Frame  %.2f ms, worst %.2f (%.0f fps)\n", o.frameMs, o.worstMs, o.frameMs > 0.0 ? 1000.0 / o.frameMs : 0.0);
-			put("GPU    %.2f ms, worst %.2f: busy %.0f%% of the frame\n", o.gpuMs, o.gpuWorstMs, o.gpuBusy * 100.0);
+			if (o.gpuTimed) {
+				put("GPU    %.2f ms, worst %.2f: busy %.0f%% of the frame\n", o.gpuMs, o.gpuWorstMs, o.gpuBusy * 100.0);
+			}
+			else {
+				put("GPU    not timed: the device has no timestamps\n");
+			}
 			put("Main   works %.2f ms: busy %.0f%% of the frame\n", o.workMs, o.cpuBusy * 100.0);
 			put("Main   waits for the GPU %.2f ms, on present %.2f, for the fps limit %.2f; in no zone %.2f\n", o.waitGpuMs,
 				o.presentMs, o.idleMs, o.unzonedMs);
@@ -728,7 +738,7 @@ namespace SFE::Debug::Profiler {
 				++stat.frameCalls;
 			}
 			const int slot = static_cast<int>(s.counted % kKept);
-			s.frames[slot] = { frameBegin, began, info->gpuMs, static_cast<float>(toMs(mainZoned)), zones };
+			s.frames[slot] = { frameBegin, began, info->gpuMs, static_cast<float>(toMs(mainZoned)), zones, info->gpuTimed };
 			for (auto& stat : s.stats) {
 				stat->total[slot] = static_cast<float>(std::exchange(stat->frameTotal, 0.0));
 				stat->own[slot] = static_cast<float>(std::exchange(stat->frameOwn, 0.0));
@@ -780,7 +790,12 @@ namespace SFE::Debug::Profiler {
 			const auto gpu = rows(s, n, true);
 			const auto o = overview(s, n, cpu);
 			ImGui::Text("Frame %.2f ms, worst %.2f (%.0f fps)", o.frameMs, o.worstMs, o.frameMs > 0.0 ? 1000.0 / o.frameMs : 0.0);
-			ImGui::Text("GPU %.2f ms, worst %.2f, busy %.0f%% of the frame", o.gpuMs, o.gpuWorstMs, o.gpuBusy * 100.0);
+			if (o.gpuTimed) {
+				ImGui::Text("GPU %.2f ms, worst %.2f, busy %.0f%% of the frame", o.gpuMs, o.gpuWorstMs, o.gpuBusy * 100.0);
+			}
+			else {
+				ImGui::TextDisabled("GPU not timed: the device has no timestamps");
+			}
 			ImGui::Text("Main thread %.2f ms, busy %.0f%% of the frame", o.workMs, o.cpuBusy * 100.0);
 			ImGui::Text("Main thread waits: GPU %.2f ms, present %.2f, fps limit %.2f", o.waitGpuMs, o.presentMs, o.idleMs);
 			ImGui::TextColored(o.bound == kByGpu ? ImVec4(1.f, 0.6f, 0.3f, 1.f) : o.bound == kByCpu ? ImVec4(0.4f, 0.8f, 1.f, 1.f)
@@ -841,9 +856,11 @@ namespace SFE::Debug::Profiler {
 		out["frameMs"]["mean"] = o.frameMs;
 		out["frameMs"]["worst"] = o.worstMs;
 		out["fps"] = o.frameMs > 0.0 ? 1000.0 / o.frameMs : 0.0;
-		out["gpuMs"]["mean"] = o.gpuMs;
-		out["gpuMs"]["worst"] = o.gpuWorstMs;
-		out["gpuMs"]["busyPercent"] = o.gpuBusy * 100.0;
+		// Null where the device cannot time: never a GPU that took no time.
+		out["gpuTimed"] = o.gpuTimed;
+		out["gpuMs"]["mean"] = o.gpuTimed ? Json::Value(o.gpuMs) : Json::Value();
+		out["gpuMs"]["worst"] = o.gpuTimed ? Json::Value(o.gpuWorstMs) : Json::Value();
+		out["gpuMs"]["busyPercent"] = o.gpuTimed ? Json::Value(o.gpuBusy * 100.0) : Json::Value();
 		auto& main = out["main"];
 		main["workMs"] = o.workMs;
 		main["busyPercent"] = o.cpuBusy * 100.0;
@@ -907,7 +924,7 @@ namespace SFE::Debug::Profiler {
 				const int slot = slotOf(s, back);
 				Json::Value frame;
 				frame["ms"] = ms;
-				frame["gpuMs"] = s.frames[slot].gpuMs;
+				frame["gpuMs"] = s.frames[slot].gpuTimed ? Json::Value(s.frames[slot].gpuMs) : Json::Value();
 				frame["framesAgo"] = back;
 				std::vector<std::pair<double, const Row*>> over;
 				for (const auto& row : cpu) {

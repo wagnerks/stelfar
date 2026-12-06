@@ -85,11 +85,13 @@ namespace SFE::EngineTests {
 
 	// What a round leaves the next (sfe_rounds.glsl): a bit a pixel, a plane of them a round but the last, 32 pixels a
 	// word; a shader that says more rounds than kMostRounds is drawn in that many.
-	TEST(MaterialRounds, EachRoundButTheLastLeavesTheNextABitAPixel) {
+	// A word a pixel, not a bit: a plain store needs no atomic, which Direct3D 11's shader model 5.0 refuses before the
+	// gradients a round's material reads after it (FXC X3662).
+	TEST(MaterialRounds, EachRoundButTheLastLeavesTheNextAWordAPixel) {
 		EXPECT_EQ(Rounds::leftWords(3840, 2160, 1), 0u);
-		EXPECT_EQ(Rounds::leftWords(3840, 2160, 2), 3840u * 2160u / 32u);
-		EXPECT_EQ(Rounds::leftWords(5, 7, 3), 2u * 2u) << "35 pixels: two words a plane";
-		EXPECT_EQ(Rounds::leftWords(32, 1, 9), Rounds::kMostRounds - 1);
+		EXPECT_EQ(Rounds::leftWords(3840, 2160, 2), 3840u * 2160u);
+		EXPECT_EQ(Rounds::leftWords(5, 7, 3), 2u * 35u) << "35 pixels: a plane of 35 words a round but the last";
+		EXPECT_EQ(Rounds::leftWords(1, 1, 9), Rounds::kMostRounds - 1);
 		EXPECT_EQ(Rounds::declaredIn("#define SFE_ROUNDS 9\nvoid main() {}\n").rounds, Rounds::kMostRounds);
 	}
 

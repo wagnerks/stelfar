@@ -1,6 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
-// The bits the rounds of a material drawn in rounds leave each other (sfe_rounds.glsl), cleared before the first round
+// The words the rounds of a material drawn in rounds leave each other (sfe_rounds.glsl), cleared before the first round
 // of a frame (GeometryPass::shadeGround): the words of the planes the frame's rounds use, nought.
 layout(local_size_x = 256) in;
 

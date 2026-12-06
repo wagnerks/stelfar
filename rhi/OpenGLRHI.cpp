@@ -503,8 +503,8 @@ namespace SFE::Render
 
 	GLenum OpenGLRHI::toGLAccessFlags(CpuAccess access) const
 	{
-		// glBufferData's hint: who writes the buffer and who reads it (createBuffer). One the CPU reads back the GPU writes
-		// again and again: DYNAMIC_READ.
+		// glBufferData's hint: who writes the buffer and who reads it (createBuffer). One the CPU reads back is not made
+		// with a hint at all: it lives in the host's memory, mapped for good (makeBuffer).
 		switch (access)
 		{
 		case CpuAccess::None:      return GL_STATIC_DRAW;
@@ -1000,11 +1000,12 @@ namespace SFE::Render
 
 	void OpenGLRHI::destroyRenderPass(RenderPassHandle renderPass)
 	{
-		m_renderPasses.recycle(renderPass.id);
+		onDevice([this, id = renderPass.id] { m_renderPasses.recycle(id); });
 	}
 
 	CommandListHandle OpenGLRHI::beginCommandList(CommandListType type)
 	{
+		drainAsked();
 		if (m_openCommandList) {
 			RhiLog::error("beginCommandList: the previous command list was never submitted");
 		}
@@ -1084,12 +1085,15 @@ namespace SFE::Render
 				execPipelineBarrier(recorded.barrier);
 			}
 			else if constexpr (std::is_same_v<T, CmdGpuMark>) {
-				auto& count = mGpuMarkCount[mGpuMarkWrite];
-				if (count < (recorded.endsPass ? kMaxGpuMarks : kGpuShaderMarks)) {
-					glQueryCounter(mGpuMarkQueries[mGpuMarkWrite][count], GL_TIMESTAMP);
-					mGpuMarkLabels[mGpuMarkWrite][count] = { recorded.label, recorded.endsPass };
-					++count;
+				auto& frame = mGpuFrames[mGpuFrameWrite];
+				if (mGpuFrameOpen && frame.markCount < (recorded.endsPass ? kMaxGpuMarks : kGpuShaderMarks)) {
+					glQueryCounter(frame.marks[frame.markCount], GL_TIMESTAMP);
+					frame.labels[frame.markCount] = { recorded.label, recorded.endsPass };
+					++frame.markCount;
 				}
+			}
+			else if constexpr (std::is_same_v<T, CmdCopyBuffer>) {
+				execCopyBuffer(recorded);
 			}
 		}, command);
 	}
@@ -1097,6 +1101,8 @@ namespace SFE::Render
 	void OpenGLRHI::submit(CommandListHandle handle)
 	{
 		SFE_GL_CONTEXT_HERE("submit");
+		// What other threads asked, before the list is replayed: its buffers let go of wait for it (destroyBuffer).
+		drainAsked();
 		if (handle.id == m_openCommandList.id) {
 			m_openCommandList = {};
 		}
@@ -1105,8 +1111,12 @@ namespace SFE::Render
 			return;
 		}
 
-		if (mGpuTimeQueries[0]) {
-			glBeginQuery(GL_TIME_ELAPSED, mGpuTimeQueries[mGpuQueryWrite]);
+		if (mGpuFrames[0].start && !mGpuFrameOpen) {
+			auto& frame = mGpuFrames[mGpuFrameWrite];
+			glQueryCounter(frame.start, GL_TIMESTAMP);
+			frame.markCount = 0;
+			frame.issued = false;
+			mGpuFrameOpen = true;
 		}
 
 		list->recording = false;
@@ -1124,50 +1134,145 @@ namespace SFE::Render
 		m_sparePushData.swap(list->pushData);
 		m_commandLists.recycle(handle.id);
 		for (const auto id : std::exchange(m_pendingBufferDestroys, {})) {
-			destroyBuffer({ id });
+			releaseBuffer({ id });
 		}
 
-		if (mGpuTimeQueries[0]) {
-			glEndQuery(GL_TIME_ELAPSED);
-			// The oldest query in the ring, which the GPU has had every submit since to finish. Never waited on:
-			// an unfinished one leaves the last reading in place.
-			if (mGpuQueriesIssued >= kGpuTimeQueries) {
-				const int oldest = (mGpuQueryWrite + 1) % kGpuTimeQueries;
-				GLuint available = 0;
-				glGetQueryObjectuiv(mGpuTimeQueries[oldest], GL_QUERY_RESULT_AVAILABLE, &available);
-				if (available) {
-					GLuint64 ns = 0;
-					glGetQueryObjectui64v(mGpuTimeQueries[oldest], GL_QUERY_RESULT, &ns);
-					mLastGpuMs = static_cast<double>(ns) / 1'000'000.0;
-				}
-			}
-			else {
-				++mGpuQueriesIssued;
-			}
-			mGpuQueryWrite = (mGpuQueryWrite + 1) % kGpuTimeQueries;
+		if (mGpuFrameOpen) {
+			glQueryCounter(mGpuFrames[mGpuFrameWrite].end, GL_TIMESTAMP);
 		}
-		// A submit that marked moves the marks' ring on, to the oldest slot: read, if the GPU is done with it, before
-		// it is written again. Never waited on either.
-		if (mGpuMarkCount[mGpuMarkWrite] > 0) {
-			mGpuMarkWrite = (mGpuMarkWrite + 1) % kGpuTimeQueries;
-			auto& count = mGpuMarkCount[mGpuMarkWrite];
+		fenceUploads();
+	}
+
+	void OpenGLRHI::closeGpuFrame()
+	{
+		if (!mGpuFrames[0].start) {
+			return;
+		}
+		if (mGpuFrameOpen) {
+			mGpuFrames[mGpuFrameWrite].issued = true;
+			mGpuFrameWrite = (mGpuFrameWrite + 1) % kGpuFrames;
+			mGpuFrameOpen = false;
+		}
+		// Oldest first, from the slot written next: each frame the GPU is past is read, the latest of them the time; one not
+		// finished ends the walk, as the ones after it are not either. Never waited for.
+		for (int i = 0; i < kGpuFrames; ++i) {
+			auto& frame = mGpuFrames[(mGpuFrameWrite + i) % kGpuFrames];
+			if (!frame.issued) {
+				continue;
+			}
 			GLuint available = 0;
-			if (count > 1) {
-				glGetQueryObjectuiv(mGpuMarkQueries[mGpuMarkWrite][count - 1], GL_QUERY_RESULT_AVAILABLE, &available);
+			glGetQueryObjectuiv(frame.end, GL_QUERY_RESULT_AVAILABLE, &available);
+			if (!available) {
+				break;
 			}
-			GLuint64 first = 0;
-			double atMs[kMaxGpuMarks]{};
-			for (uint32_t mark = 0; available && mark < count; ++mark) {
-				GLuint64 ns = 0;
-				glGetQueryObjectui64v(mGpuMarkQueries[mGpuMarkWrite][mark], GL_QUERY_RESULT, &ns);
-				first = mark == 0 ? ns : first;
-				atMs[mark] = static_cast<double>(ns - first) / 1'000'000.0;
+			frame.issued = false;
+			GLuint64 start = 0;
+			GLuint64 end = 0;
+			glGetQueryObjectui64v(frame.start, GL_QUERY_RESULT, &start);
+			glGetQueryObjectui64v(frame.end, GL_QUERY_RESULT, &end);
+			if (end > start) {
+				mLastGpuMs = static_cast<double>(end - start) / 1'000'000.0;
 			}
-			if (available) {
-				publishGpuSpans(mGpuMarkLabels[mGpuMarkWrite], atMs, count);
+			// Its marks are before its end on the GPU, so done with it.
+			if (frame.markCount > 1) {
+				GLuint64 first = 0;
+				double atMs[kMaxGpuMarks]{};
+				for (uint32_t mark = 0; mark < frame.markCount; ++mark) {
+					GLuint64 ns = 0;
+					glGetQueryObjectui64v(frame.marks[mark], GL_QUERY_RESULT, &ns);
+					first = mark == 0 ? ns : first;
+					atMs[mark] = static_cast<double>(ns - first) / 1'000'000.0;
+				}
+				publishGpuSpans(frame.labels, atMs, frame.markCount);
 			}
-			count = 0;
 		}
+	}
+
+	void OpenGLRHI::beginFrame()
+	{
+		drainAsked();
+		waitFrameSlot();
+		fenceUploads();
+	}
+
+	void OpenGLRHI::waitFrameSlot()
+	{
+		auto& fence = mFrameFences[mFrameSlot];
+		if (fence) {
+			glClientWaitSync(static_cast<GLsync>(fence), GL_SYNC_FLUSH_COMMANDS_BIT, UINT64_MAX);
+			glDeleteSync(static_cast<GLsync>(fence));
+			fence = nullptr;
+		}
+	}
+
+	void OpenGLRHI::drainAsked()
+	{
+		m_mailbox.drain();
+		if (m_uploadsGiven) {
+			fenceUploads();
+		}
+	}
+
+	void OpenGLRHI::onDevice(std::function<void()> call)
+	{
+		if (onDeviceThread()) {
+			drainAsked();
+			call();
+			return;
+		}
+		m_mailbox.post(std::move(call));
+	}
+
+	UploadArena::Slice OpenGLRHI::stage(const void* bytes, const size_t size, const char* what)
+	{
+		if (!m_uploads || !bytes || size == 0) {
+			return {};
+		}
+		// 16: a texel offset into the unpack buffer is a multiple of its type's size, a buffer copy's of nothing.
+		auto slice = m_uploads->take(size, 16);
+		if (!slice) {
+			RhiLog::error("OpenGLRHI::%s: no upload memory for %zu bytes; nothing written", what, size);
+			return {};
+		}
+		std::memcpy(slice.data, bytes, size);
+		return slice;
+	}
+
+	void OpenGLRHI::giveBack(const UploadArena::Slice& slice)
+	{
+		if (slice && m_uploads) {
+			m_uploads->giveBack(slice, m_uploadMarks + 1);
+			m_uploadsGiven = true;
+		}
+	}
+
+	void OpenGLRHI::fenceUploads()
+	{
+		if (!m_uploads) {
+			return;
+		}
+		if (m_uploadsGiven) {
+			++m_uploadMarks;
+			m_uploadFences.push_back({ m_uploadMarks, glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) });
+			m_uploadsGiven = false;
+		}
+		uint64_t done = 0;
+		size_t passed = 0;
+		for (; passed < m_uploadFences.size(); ++passed) {
+			const auto sync = static_cast<GLsync>(m_uploadFences[passed].sync);
+			// Flushed, or a fence the driver still holds is never passed where nothing else flushes (the load).
+			const GLenum state = glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+			if (state != GL_ALREADY_SIGNALED && state != GL_CONDITION_SATISFIED) {
+				break;
+			}
+			done = m_uploadFences[passed].mark;
+			glDeleteSync(sync);
+		}
+		if (passed == 0) {
+			return;
+		}
+		m_uploadFences.erase(m_uploadFences.begin(), m_uploadFences.begin() + static_cast<std::ptrdiff_t>(passed));
+		m_uploads->collect(done);
 	}
 
 	void OpenGLRHI::setPresentBlitSource(TextureHandle texture, SamplerHandle)
@@ -1184,6 +1289,7 @@ namespace SFE::Render
 	bool OpenGLRHI::readTexture(TextureHandle handle, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer)
 	{
 		SFE_GL_CONTEXT_HERE("readTexture");
+		drainAsked();
 		const GLTexture* tex = getLive(textures, handle.id);
 		if (!tex) {
 			return false;
@@ -1242,6 +1348,8 @@ namespace SFE::Render
 	void OpenGLRHI::present()
 	{
 		SFE_GL_CONTEXT_HERE("present");
+		closeGpuFrame();
+		fenceUploads();
 		const RhiSurface surface = hostSurface();
 		if (!surface.window) {
 			return;
@@ -1273,33 +1381,13 @@ namespace SFE::Render
 		glFlush();
 		if (hostPresentsToScreen() && surface.visible) {
 			glfwSwapBuffers(surface.window);
-			return;
 		}
-		// Hidden, nothing swaps, and nothing else held the CPU back: it ran on ahead of the GPU by as many frames as the
-		// driver would queue, so a frame's time said little of what it cost and the GPU's timings never came back. The
-		// frame kHiddenFrames back is waited for instead, as a swap would wait.
-		auto& fence = mHiddenFrames[mHiddenFrame];
-		if (fence) {
-			glClientWaitSync(static_cast<GLsync>(fence), GL_SYNC_FLUSH_COMMANDS_BIT, 1'000'000'000);
-			glDeleteSync(static_cast<GLsync>(fence));
-		}
-		fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-		mHiddenFrame = (mHiddenFrame + 1) % kHiddenFrames;
-	}
-
-	void OpenGLRHI::runOnWorkerThread(const std::function<void()>& work)
-	{
-		std::lock_guard lock(m_workerContextMutex);
-		if (!m_workerContext) {
-			RhiLog::error("OpenGLRHI: no worker context; running on the calling thread without one");
-			work();
-			return;
-		}
-		glfwMakeContextCurrent(m_workerContext);
-		work();
-		// Objects made here are used by the main context next; finish before handing them over.
-		glFinish();
-		glfwMakeContextCurrent(nullptr);
+		// The frame's fence, its slot then the next: waited for as that slot's frame begins. A hidden window, which nothing
+		// swaps, ran on ahead of the GPU by as many frames as the driver would queue before (a frame's time said little of
+		// what it cost, and the GPU's timings never came back); a slot's frame begun is now as far ahead as any backend.
+		waitFrameSlot();
+		mFrameFences[mFrameSlot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+		mFrameSlot = (mFrameSlot + 1) % kFramesInFlight;
 	}
 
 	void OpenGLRHI::cmdBeginRenderPass(CommandListHandle cmd, const RenderPassBeginInfo& beginInfo)
@@ -1517,7 +1605,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::destroyDescriptorSetLayout(DescriptorSetLayoutHandle layout)
 	{
-		m_descriptorSetLayouts.recycle(layout.id);
+		onDevice([this, id = layout.id] { m_descriptorSetLayouts.recycle(id); });
 	}
 
 	DescriptorSetHandle OpenGLRHI::allocateDescriptorSet(DescriptorSetLayoutHandle layout)
@@ -1545,10 +1633,21 @@ namespace SFE::Render
 
 	void OpenGLRHI::freeDescriptorSet(DescriptorSetHandle set)
 	{
-		m_descriptorSets.recycle(set.id);
+		onDevice([this, id = set.id] { m_descriptorSets.recycle(id); });
 	}
 
 	void OpenGLRHI::updateDescriptorSets(const std::vector<WriteDescriptor>& writes)
+	{
+		// A set's contents are read as the device's thread records a bind: written there, as every write off it is.
+		if (onDeviceThread()) {
+			drainAsked();
+			writeDescriptors(writes);
+			return;
+		}
+		m_mailbox.post([this, writes] { writeDescriptors(writes); });
+	}
+
+	void OpenGLRHI::writeDescriptors(const std::vector<WriteDescriptor>& writes)
 	{
 		for (const auto& w : writes)
 		{
@@ -1768,24 +1867,45 @@ namespace SFE::Render
 
 	PipelineHandle OpenGLRHI::createGraphicsPipeline(const GraphicsPipelineDesc& desc)
 	{
-		SFE_GL_CONTEXT_HERE("createGraphicsPipeline");
 		if (desc.shaders.vertex.id == UINT32_MAX ||
 			desc.shaders.fragment.id == UINT32_MAX)
 		{
 			RhiLog::fatal("OpenGLRHI::createGraphicsPipeline: vertex/fragment shader is required");
 			return {};
 		}
+		GLGraphicsPipeline pipeline{};
+		pipeline.desc = desc;
+		const auto* vertex = getLive(m_shaders, desc.shaders.vertex.id);
+		const auto* fragment = getLive(m_shaders, desc.shaders.fragment.id);
+		pipeline.label = pipelineLabel(vertex ? vertex->desc.name : std::string(), fragment ? fragment->desc.name : std::string());
+		PipelineHandle handle;
+		if (onDeviceThread()) {
+			SFE_GL_CONTEXT_HERE("createGraphicsPipeline");
+			drainAsked();
+			if (!makeGraphicsPipeline(pipeline)) {
+				return {};
+			}
+			handle.id = m_pipelines.store(std::move(pipeline));
+			return handle;
+		}
+		handle.id = m_pipelines.store(std::move(pipeline));
+		m_mailbox.post([this, id = handle.id] {
+			if (GLGraphicsPipeline* made = getLive(m_pipelines, id)) {
+				makeGraphicsPipeline(*made);
+			}
+		});
+		return handle;
+	}
 
+	bool OpenGLRHI::makeGraphicsPipeline(GLGraphicsPipeline& gp)
+	{
+		const GraphicsPipelineDesc& desc = gp.desc;
 		const GLuint program = linkProgram({ desc.shaders.vertex, desc.shaders.fragment, desc.shaders.geometry,
 			desc.shaders.tessControl, desc.shaders.tessEval }, false);
 		if (program == 0) {
-			return {};
+			return false;
 		}
-
-		// Заполняем GLGraphicsPipeline
-		GLGraphicsPipeline gp{};
 		gp.programId = program;
-		gp.desc = desc;
 
 		gp.primitiveGL = ToGLTopology(desc.topology);
 		gp.cullModeGL = ToGLCullMode(desc.cullMode);
@@ -1863,47 +1983,52 @@ namespace SFE::Render
 			}
 		}
 		glBindVertexArray(0);
-
-		// -----------------------------------------------------------------
-
-		PipelineHandle handle;
-		gp.live = true;
-		const auto* vertex = getLive(m_shaders, desc.shaders.vertex.id);
-		const auto* fragment = getLive(m_shaders, desc.shaders.fragment.id);
-		gp.label = pipelineLabel(vertex ? vertex->desc.name : std::string(), fragment ? fragment->desc.name : std::string());
-		handle.id = m_pipelines.store(std::move(gp));
-
-		return handle;
+		return true;
 	}
 
 	PipelineHandle OpenGLRHI::createComputePipeline(const ComputePipelineDesc& desc)
 	{
-		SFE_GL_CONTEXT_HERE("createComputePipeline");
 		if (desc.compute.id == UINT32_MAX) {
 			RhiLog::fatal("OpenGLRHI::createComputePipeline: compute shader is required");
 			return {};
 		}
-
 		const GLShaderModule* mod = getLive(m_shaders, desc.compute.id);
-		if (!mod || mod->id == 0) {
+		if (!mod) {
 			RhiLog::fatal("OpenGLRHI::createComputePipeline: invalid compute shader");
 			return {};
 		}
-		const GLuint program = linkProgram({ desc.compute }, true);
-		if (program == 0) {
-			return {};
-		}
-
-		GLGraphicsPipeline gp{};
-		gp.programId = program;
-		gp.isCompute = true;
-		gp.computeShader = desc.compute;
-		gp.label = pipelineLabel(mod->desc.name);
-		gp.live = true;
-
+		GLGraphicsPipeline pipeline{};
+		pipeline.isCompute = true;
+		pipeline.computeShader = desc.compute;
+		pipeline.label = pipelineLabel(mod->desc.name);
 		PipelineHandle handle;
-		handle.id = m_pipelines.store(std::move(gp));
+		if (onDeviceThread()) {
+			SFE_GL_CONTEXT_HERE("createComputePipeline");
+			drainAsked();
+			if (!makeComputePipeline(pipeline)) {
+				return {};
+			}
+			handle.id = m_pipelines.store(std::move(pipeline));
+			return handle;
+		}
+		handle.id = m_pipelines.store(std::move(pipeline));
+		m_mailbox.post([this, id = handle.id] {
+			if (GLGraphicsPipeline* made = getLive(m_pipelines, id)) {
+				makeComputePipeline(*made);
+			}
+		});
 		return handle;
+	}
+
+	bool OpenGLRHI::makeComputePipeline(GLGraphicsPipeline& pipeline)
+	{
+		const GLShaderModule* mod = getLive(m_shaders, pipeline.computeShader.id);
+		if (!mod || mod->id == 0) {
+			RhiLog::fatal("OpenGLRHI::createComputePipeline: invalid compute shader");
+			return false;
+		}
+		pipeline.programId = linkProgram({ pipeline.computeShader }, true);
+		return pipeline.programId != 0;
 	}
 
 	GLuint OpenGLRHI::linkProgram(const std::vector<ShaderModuleHandle>& modules, const bool compute)
@@ -1944,6 +2069,7 @@ namespace SFE::Render
 	size_t OpenGLRHI::reloadShaders()
 	{
 		SFE_GL_CONTEXT_HERE("reloadShaders");
+		drainAsked();
 		const RhiHost* h = host();
 		if (!h) {
 			return 0;
@@ -2006,6 +2132,11 @@ namespace SFE::Render
 	}
 
 	void OpenGLRHI::destroyGraphicsPipeline(PipelineHandle pipeline)
+	{
+		onDevice([this, pipeline] { releasePipeline(pipeline); });
+	}
+
+	void OpenGLRHI::releasePipeline(PipelineHandle pipeline)
 	{
 		SFE_GL_CONTEXT_HERE("destroyGraphicsPipeline");
 		GLGraphicsPipeline* gp = getLive(m_pipelines, pipeline.id);
@@ -2074,11 +2205,11 @@ namespace SFE::Render
 		glfwMakeContextCurrent(surface.window);
 		// Created here, on the thread that owns the window: GLFW creates windows on that thread only.
 		glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-		m_workerContext = glfwCreateWindow(1, 1, "rhi worker context", nullptr, surface.window);
+		m_uploadContext = glfwCreateWindow(1, 1, "rhi upload context", nullptr, surface.window);
 		glfwDefaultWindowHints();
 		glfwMakeContextCurrent(surface.window);
-		if (!m_workerContext) {
-			RhiLog::error("OpenGLRHI: failed to create the shared worker context");
+		if (!m_uploadContext) {
+			RhiLog::error("OpenGLRHI: failed to create the shared upload context: writes off the device's thread will fail");
 		}
 		RhiLog::check(gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress)), "Failed to initialize GLAD");
 		// GPU-driven rendering draws through glMultiDrawElementsIndirectCount, which is core only from 4.6.
@@ -2130,41 +2261,122 @@ namespace SFE::Render
 				glSamplerParameteri(*sampler, wrap, GL_CLAMP_TO_EDGE);
 			}
 		}
-		glGenQueries(kGpuTimeQueries, mGpuTimeQueries);
-		glGenQueries(kGpuTimeQueries * kMaxGpuMarks, &mGpuMarkQueries[0][0]);
+		for (auto& frame : mGpuFrames) {
+			glGenQueries(1, &frame.start);
+			glGenQueries(1, &frame.end);
+			glGenQueries(kMaxGpuMarks, frame.marks);
+		}
+		// 4 MB chunks, as Vulkan's and Direct3D 12's: a level of a 2K map in one.
+		m_uploads = std::make_unique<UploadArena>(4u << 20,
+			[this](const size_t size, UploadArena::Chunk& out) { return makeUploadChunk(size, out); },
+			[this](UploadArena::Chunk& chunk) { freeUploadChunk(chunk); });
+	}
+
+	bool OpenGLRHI::makeUploadChunk(const size_t size, UploadArena::Chunk& out)
+	{
+		// A buffer mapped for good, written by any thread and copied from by the device's. Made off the device's thread
+		// on the upload context, which shares objects with the device's, and finished there before the device's uses it.
+		const bool device = onDeviceThread();
+		std::unique_lock lock(m_uploadContextMutex, std::defer_lock);
+		if (!device) {
+			if (!m_uploadContext) {
+				return false;
+			}
+			lock.lock();
+			glfwMakeContextCurrent(m_uploadContext);
+			if (!m_uploadContextDebug && std::getenv("STELFORGE_VALIDATION")) {
+				InitGLDebug();
+				m_uploadContextDebug = true;
+			}
+		}
+		const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+		GLuint buffer = 0;
+		glCreateBuffers(1, &buffer);
+		void* data = nullptr;
+		if (buffer != 0) {
+			glNamedBufferStorage(buffer, static_cast<GLsizeiptr>(size), nullptr, flags);
+			data = glMapNamedBufferRange(buffer, 0, static_cast<GLsizeiptr>(size), flags);
+			if (!data) {
+				glDeleteBuffers(1, &buffer);
+			}
+		}
+		if (!device) {
+			glFinish();
+			glfwMakeContextCurrent(nullptr);
+		}
+		if (!data) {
+			return false;
+		}
+		out.native = reinterpret_cast<void*>(static_cast<uintptr_t>(buffer));
+		out.data = static_cast<uint8_t*>(data);
+		out.size = size;
+		return true;
+	}
+
+	void OpenGLRHI::freeUploadChunk(UploadArena::Chunk& chunk)
+	{
+		// The device's thread's (collect, cleanup): deleting a buffer unmaps it.
+		const auto buffer = static_cast<GLuint>(reinterpret_cast<uintptr_t>(chunk.native));
+		if (buffer != 0) {
+			glDeleteBuffers(1, &buffer);
+		}
+		chunk = {};
 	}
 
 	void OpenGLRHI::waitIdle()
 	{
 		SFE_GL_CONTEXT_HERE("waitIdle");
-		if (m_inited) {
-			glFinish();
+		if (!m_inited) {
+			return;
+		}
+		drainAsked();
+		glFinish();
+		// Every frame and every copy issued is done.
+		for (auto& fence : mFrameFences) {
+			if (fence) {
+				glDeleteSync(static_cast<GLsync>(fence));
+				fence = nullptr;
+			}
+		}
+		for (const auto& fence : m_uploadFences) {
+			glDeleteSync(static_cast<GLsync>(fence.sync));
+		}
+		m_uploadFences.clear();
+		m_uploadsGiven = false;
+		if (m_uploads) {
+			m_uploads->collect(UINT64_MAX);
 		}
 	}
 
 	void OpenGLRHI::cleanup()
 	{
 		if (m_inited) {
-			if (m_workerContext) {
-				std::lock_guard lock(m_workerContextMutex);
-				glfwDestroyWindow(m_workerContext);
-				m_workerContext = nullptr;
+			// What was asked and not done is dropped, the upload chunks let go of while the device's context is current.
+			m_mailbox.clear();
+			for (const auto& fence : m_uploadFences) {
+				glDeleteSync(static_cast<GLsync>(fence.sync));
 			}
-			if (mGpuTimeQueries[0]) {
-				glDeleteQueries(kGpuTimeQueries, mGpuTimeQueries);
-				for (auto& query : mGpuTimeQueries) {
-					query = 0;
+			m_uploadFences.clear();
+			m_uploads.reset();
+			if (m_uploadContext) {
+				std::lock_guard lock(m_uploadContextMutex);
+				glfwDestroyWindow(m_uploadContext);
+				m_uploadContext = nullptr;
+			}
+			for (auto& frame : mGpuFrames) {
+				if (frame.start) {
+					glDeleteQueries(1, &frame.start);
+					glDeleteQueries(1, &frame.end);
+					glDeleteQueries(kMaxGpuMarks, frame.marks);
 				}
+				frame = {};
 			}
-			for (auto& fence : mHiddenFrames) {
+			mGpuFrameOpen = false;
+			for (auto& fence : mFrameFences) {
 				if (fence) {
 					glDeleteSync(static_cast<GLsync>(fence));
 					fence = nullptr;
 				}
-			}
-			if (mGpuMarkQueries[0][0]) {
-				glDeleteQueries(kGpuTimeQueries * kMaxGpuMarks, &mGpuMarkQueries[0][0]);
-				std::fill(&mGpuMarkQueries[0][0], &mGpuMarkQueries[0][0] + kGpuTimeQueries * kMaxGpuMarks, 0u);
 			}
 			for (GLuint* sampler : { &m_defaultSampler, &m_defaultIntegerSampler }) {
 				if (*sampler) {
@@ -2240,7 +2452,30 @@ namespace SFE::Render
 
 	FramebufferHandle OpenGLRHI::createFramebuffer(const FramebufferDesc& desc)
 	{
-		SFE_GL_CONTEXT_HERE("createFramebuffer");
+		GLFramebuffer framebuffer{};
+		framebuffer.desc = desc;
+		FramebufferHandle handle;
+		if (onDeviceThread()) {
+			SFE_GL_CONTEXT_HERE("createFramebuffer");
+			drainAsked();
+			if (!makeFramebuffer(framebuffer)) {
+				return {};
+			}
+			handle.id = framebuffers.store(std::move(framebuffer));
+			return handle;
+		}
+		handle.id = framebuffers.store(std::move(framebuffer));
+		m_mailbox.post([this, id = handle.id] {
+			if (GLFramebuffer* made = getLive(framebuffers, id)) {
+				makeFramebuffer(*made);
+			}
+		});
+		return handle;
+	}
+
+	bool OpenGLRHI::makeFramebuffer(GLFramebuffer& framebuffer)
+	{
+		const FramebufferDesc& desc = framebuffer.desc;
 		GLuint fbo = 0;
 		glGenFramebuffers(1, &fbo);
 		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -2258,7 +2493,7 @@ namespace SFE::Render
 				RhiLog::fatal("Failed to create framebuffer object!");
 				glBindFramebuffer(GL_FRAMEBUFFER, 0);
 				glDeleteFramebuffers(1, &fbo);
-				return {};
+				return false;
 			}
 
 			GLenum attachment = GL_COLOR_ATTACHMENT0 + i;
@@ -2302,7 +2537,7 @@ namespace SFE::Render
 				RhiLog::fatal("Failed to create framebuffer object!");
 				glBindFramebuffer(GL_FRAMEBUFFER, 0);
 				glDeleteFramebuffers(1, &fbo);
-				return {};
+				return false;
 			}
 
 			switch (tex->desc.dimension) {
@@ -2353,22 +2588,20 @@ namespace SFE::Render
 
 			glBindFramebuffer(GL_FRAMEBUFFER, 0);
 			glDeleteFramebuffers(1, &fbo);
-			return {};
+			return false;
 		}
 
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-		GLFramebuffer glfb{};
-		glfb.id = fbo;
-		glfb.desc = desc;
-		glfb.live = true;
-
-		FramebufferHandle handle;
-		handle.id = framebuffers.store(std::move(glfb));
-		return handle;
+		framebuffer.id = fbo;
+		return true;
 	}
 
 	void OpenGLRHI::destroyFramebuffer(FramebufferHandle framebuffer)
+	{
+		onDevice([this, framebuffer] { releaseFramebuffer(framebuffer); });
+	}
+
+	void OpenGLRHI::releaseFramebuffer(FramebufferHandle framebuffer)
 	{
 		SFE_GL_CONTEXT_HERE("destroyFramebuffer");
 		GLFramebuffer* fb = getLive(framebuffers, framebuffer.id);
@@ -2390,6 +2623,22 @@ namespace SFE::Render
 		return t ? t->id : 0;
 	}
 
+	namespace {
+		// An upload chunk's GL buffer (OpenGLRHI::makeUploadChunk).
+		GLuint chunkBuffer(const UploadArena::Slice& slice) {
+			return static_cast<GLuint>(reinterpret_cast<uintptr_t>(slice.native));
+		}
+
+		// `call` given the texels of `slice` as GL takes them from the unpack buffer: an offset where a pointer goes. The
+		// buffer is bound around that call alone, as every other pointer GL is given (nullptr: none) is the CPU's.
+		template <typename Call>
+		void fromUploadSlice(const UploadArena::Slice& slice, Call&& call) {
+			glBindBuffer(GL_PIXEL_UNPACK_BUFFER, chunkBuffer(slice));
+			call(reinterpret_cast<const void*>(static_cast<uintptr_t>(slice.offset)));
+			glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+		}
+	}
+
 	void OpenGLRHI::updateTexture(
 		TextureHandle tex,
 		uint32_t x, uint32_t y,
@@ -2399,94 +2648,137 @@ namespace SFE::Render
 		uint32_t mip,
 		uint32_t layer)
 	{
-		SFE_GL_CONTEXT_HERE("updateTexture");
 		const GLTexture* t = getLive(textures, tex.id);
 		if (!data || !t) {
 			return;
 		}
-		
-		GLenum target = ToOpenglTargetType(t->desc.dimension);
+		// Blocks in the texture's own format, texels in the one given.
+		const auto texels = stage(data, static_cast<size_t>(imageBytes(isBlockCompressed(t->desc.format) ? t->desc.format : fmt, w, h)),
+			"updateTexture");
+		if (!texels) {
+			return;
+		}
+		if (onDeviceThread()) {
+			SFE_GL_CONTEXT_HERE("updateTexture");
+			drainAsked();
+			writeTexture(tex, x, y, w, h, fmt, texels, mip, layer);
+			return;
+		}
+		m_mailbox.post([=, this] { writeTexture(tex, x, y, w, h, fmt, texels, mip, layer); });
+	}
 
+	void OpenGLRHI::writeTexture(TextureHandle tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, TextureFormat fmt,
+		const UploadArena::Slice& texels, uint32_t mip, uint32_t layer)
+	{
+		const GLTexture* t = getLive(textures, tex.id);
+		if (!t || t->id == 0) {
+			giveBack(texels);
+			return;
+		}
+		const GLenum target = ToOpenglTargetType(t->desc.dimension);
 		glBindTexture(target, t->id);
-
 		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-
-		if (isBlockCompressed(t->desc.format)) {
-			const GLenum internal = static_cast<GLenum>(ToGLInternalFormat(t->desc.format));
-			const auto bytes = static_cast<GLsizei>(imageBytes(t->desc.format, w, h));
-			if (t->desc.dimension == TextureDimension::Array) {
-				glCompressedTexSubImage3D(target, static_cast<GLint>(mip), x, y, static_cast<GLint>(layer), w, h, 1, internal, bytes, data);
+		fromUploadSlice(texels, [&](const void* data) {
+			if (isBlockCompressed(t->desc.format)) {
+				const GLenum internal = static_cast<GLenum>(ToGLInternalFormat(t->desc.format));
+				const auto bytes = static_cast<GLsizei>(texels.size);
+				if (t->desc.dimension == TextureDimension::Array) {
+					glCompressedTexSubImage3D(target, static_cast<GLint>(mip), x, y, static_cast<GLint>(layer), w, h, 1, internal, bytes, data);
+				}
+				else {
+					glCompressedTexSubImage2D(target, static_cast<GLint>(mip), x, y, w, h, internal, bytes, data);
+				}
+			}
+			else if (t->desc.dimension == TextureDimension::Array) {
+				glTexSubImage3D(target, static_cast<GLint>(mip), x, y, static_cast<GLint>(layer), w, h, 1, ToGLFormat(fmt), ToGLType(fmt), data);
 			}
 			else {
-				glCompressedTexSubImage2D(target, static_cast<GLint>(mip), x, y, w, h, internal, bytes, data);
+				glTexSubImage2D(target, static_cast<GLint>(mip), x, y, w, h, ToGLFormat(fmt), ToGLType(fmt), data);
 			}
-			return;
-		}
-		if (t->desc.dimension == TextureDimension::Array) {
-			glTexSubImage3D(target, static_cast<GLint>(mip), x, y, static_cast<GLint>(layer), w, h, 1, ToGLFormat(fmt), ToGLType(fmt), data);
-			return;
-		}
-		glTexSubImage2D(
-			target,
-			static_cast<GLint>(mip),
-			x, y,
-			w, h,
-			ToGLFormat(fmt),
-			ToGLType(fmt),
-			data);
+		});
+		giveBack(texels);
 	}
 
 	void OpenGLRHI::updateCubeFace(TextureHandle tex, uint32_t face, uint32_t mip, const void* data)
 	{
-		SFE_GL_CONTEXT_HERE("updateCubeFace");
 		const GLTexture* t = getLive(textures, tex.id);
 		if (!data || !t || t->desc.dimension != TextureDimension::Cube || face > 5) {
 			return;
 		}
-
-		uint32_t w = t->desc.width >> mip;
-		uint32_t h = t->desc.height >> mip;
-		if (w < 1) {
-			w = 1;
+		const uint32_t w = (std::max)(1u, t->desc.width >> mip);
+		const uint32_t h = (std::max)(1u, t->desc.height >> mip);
+		const auto texels = stage(data, static_cast<size_t>(imageBytes(t->desc.format, w, h)), "updateCubeFace");
+		if (!texels) {
+			return;
 		}
-		if (h < 1) {
-			h = 1;
+		if (onDeviceThread()) {
+			SFE_GL_CONTEXT_HERE("updateCubeFace");
+			drainAsked();
+			writeCubeFace(tex, face, mip, texels);
+			return;
 		}
+		m_mailbox.post([=, this] { writeCubeFace(tex, face, mip, texels); });
+	}
 
+	void OpenGLRHI::writeCubeFace(TextureHandle tex, uint32_t face, uint32_t mip, const UploadArena::Slice& texels)
+	{
+		const GLTexture* t = getLive(textures, tex.id);
+		if (!t || t->id == 0) {
+			giveBack(texels);
+			return;
+		}
+		const auto w = static_cast<GLsizei>((std::max)(1u, t->desc.width >> mip));
+		const auto h = static_cast<GLsizei>((std::max)(1u, t->desc.height >> mip));
 		glBindTexture(GL_TEXTURE_CUBE_MAP, t->id);
 		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-		glTexSubImage2D(
-			GL_TEXTURE_CUBE_MAP_POSITIVE_X + static_cast<GLint>(face),
-			static_cast<GLint>(mip),
-			0, 0,
-			static_cast<GLsizei>(w),
-			static_cast<GLsizei>(h),
-			ToGLFormat(t->desc.format),
-			ToGLType(t->desc.format),
-			data);
+		fromUploadSlice(texels, [&](const void* data) {
+			glTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + static_cast<GLint>(face), static_cast<GLint>(mip), 0, 0, w, h,
+				ToGLFormat(t->desc.format), ToGLType(t->desc.format), data);
+		});
+		giveBack(texels);
 	}
 
 
 	ShaderModuleHandle OpenGLRHI::createShaderModule(const ShaderModuleDesc& desc)
 	{
-		SFE_GL_CONTEXT_HERE("createShaderModule");
-		GLenum glStage = toGLShaderStage(desc.stage);
-		if (glStage == 0) {
+		if (toGLShaderStage(desc.stage) == 0) {
 			RhiLog::fatal("OpenGLRHI: Unsupported shader stage");
 			return {};
 		}
+		GLShaderModule module{};
+		module.desc = desc;
+		ShaderModuleHandle handle;
+		if (onDeviceThread()) {
+			SFE_GL_CONTEXT_HERE("createShaderModule");
+			drainAsked();
+			if (!makeShaderModule(module)) {
+				return {};
+			}
+			handle.id = m_shaders.store(std::move(module));
+			return handle;
+		}
+		handle.id = m_shaders.store(std::move(module));
+		m_mailbox.post([this, id = handle.id] {
+			if (GLShaderModule* made = getLive(m_shaders, id)) {
+				makeShaderModule(*made);
+			}
+		});
+		return handle;
+	}
 
-		GLuint shader = glCreateShader(glStage);
+	bool OpenGLRHI::makeShaderModule(GLShaderModule& module)
+	{
+		const ShaderModuleDesc& desc = module.desc;
+		GLuint shader = glCreateShader(toGLShaderStage(desc.stage));
 		if (shader == 0) {
 			RhiLog::fatal("OpenGLRHI: glCreateShader failed");
-			return {};
+			return false;
 		}
 
 		const char* src = desc.source.c_str();
 		glShaderSource(shader, 1, &src, nullptr);
 		glCompileShader(shader);
 
-		// Проверка ошибок компиляции
 		GLint success = 0;
 		glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
 		if (!success)
@@ -2504,21 +2796,18 @@ namespace SFE::Render
 			);
 
 			glDeleteShader(shader);
-			return {};
+			return false;
 		}
-
-		// Создаем handle
-		GLShaderModule mod{};
-		mod.id = shader;
-		mod.desc = desc;
-		mod.live = true;
-
-		ShaderModuleHandle handle;
-		handle.id = m_shaders.store(std::move(mod));
-		return handle;
+		module.id = shader;
+		return true;
 	}
 
 	void OpenGLRHI::destroyShaderModule(ShaderModuleHandle handle)
+	{
+		onDevice([this, handle] { releaseShaderModule(handle); });
+	}
+
+	void OpenGLRHI::releaseShaderModule(ShaderModuleHandle handle)
 	{
 		SFE_GL_CONTEXT_HERE("destroyShaderModule");
 		GLShaderModule* mod = getLive(m_shaders, handle.id);
@@ -2560,15 +2849,49 @@ namespace SFE::Render
 
 	TextureHandle OpenGLRHI::createTexture(const TextureDesc& asked, const void* given)
 	{
-		SFE_GL_CONTEXT_HERE("createTexture");
 		// The levels every backend makes (madeMipLevels): a volume asked for a chain had levels past the first left empty,
 		// and was sampled as incomplete.
 		TextureDesc desc = asked;
 		desc.mipLevels = madeMipLevels(asked);
-		// The texels every backend takes (takesTexelsAtCreation): an array's were taken here alone.
-		const void* data = takesTexelsAtCreation(desc, given) ? given : nullptr;
+		// The texels every backend takes (takesTexelsAtCreation): an array's were taken here alone. A 2D texture's first
+		// level or a volume's slices.
+		UploadArena::Slice texels;
+		if (takesTexelsAtCreation(desc, given)) {
+			const uint64_t slices = desc.dimension == TextureDimension::Tex3D ? (std::max)(1u, desc.depth) : 1u;
+			texels = stage(given, static_cast<size_t>(imageBytes(desc.format, desc.width, desc.height) * slices), "createTexture");
+			if (!texels) {
+				return {};
+			}
+		}
+		GLTexture texture{};
+		texture.desc = desc;
+		trackTextureMemory(desc, true);
+		TextureHandle handle;
+		if (onDeviceThread()) {
+			SFE_GL_CONTEXT_HERE("createTexture");
+			drainAsked();
+			makeTexture(texture, texels);
+			handle.id = textures.store(std::move(texture));
+			return handle;
+		}
+		handle.id = textures.store(std::move(texture));
+		m_mailbox.post([this, id = handle.id, texels] {
+			if (GLTexture* made = getLive(textures, id)) {
+				makeTexture(*made, texels);
+			}
+			else {
+				giveBack(texels);
+			}
+		});
+		return handle;
+	}
+
+	void OpenGLRHI::makeTexture(GLTexture& texture, const UploadArena::Slice& texels)
+	{
+		const TextureDesc& desc = texture.desc;
+		const bool given = static_cast<bool>(texels);
 		GLuint tex;
-		
+
 		const bool msaa = desc.sampleCount > 1 && desc.dimension == TextureDimension::Tex2D;
 		auto target = msaa ? GL_TEXTURE_2D_MULTISAMPLE : ToOpenglTargetType(desc.dimension);
 
@@ -2590,21 +2913,24 @@ namespace SFE::Render
 			// Every level made at once; updateTexture writes them as blocks.
 			glTexStorage2D(target, static_cast<GLsizei>((std::max)(1u, desc.mipLevels)), static_cast<GLenum>(ToGLInternalFormat(desc.format)),
 				static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height));
-			if (data) {
-				glCompressedTexSubImage2D(target, 0, 0, 0, static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height),
-					static_cast<GLenum>(ToGLInternalFormat(desc.format)), static_cast<GLsizei>(imageBytes(desc.format, desc.width, desc.height)), data);
+			if (given) {
+				fromUploadSlice(texels, [&](const void* data) {
+					glCompressedTexSubImage2D(target, 0, 0, 0, static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height),
+						static_cast<GLenum>(ToGLInternalFormat(desc.format)), static_cast<GLsizei>(texels.size), data);
+				});
 			}
 		}
 		else if (desc.dimension == TextureDimension::Tex2D) {
-			glTexImage2D(target,
-				0,
-				ToGLInternalFormat(desc.format),
-				static_cast<GLsizei>(desc.width),
-				static_cast<GLsizei>(desc.height),
-				0,
-				ToGLFormat(desc.format),
-				ToGLType(desc.format),
-				data);
+			const auto level0 = [&](const void* data) {
+				glTexImage2D(target, 0, ToGLInternalFormat(desc.format), static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height), 0,
+					ToGLFormat(desc.format), ToGLType(desc.format), data);
+			};
+			if (given) {
+				fromUploadSlice(texels, level0);
+			}
+			else {
+				level0(nullptr);
+			}
 			// Every level made: built from the texels where the format allows (buildsMipChain), zero otherwise (below). An
 			// integer texture given texels had its first level alone, and was sampled as incomplete.
 			for (uint32_t mip = 1; mip < desc.mipLevels; ++mip) {
@@ -2613,32 +2939,18 @@ namespace SFE::Render
 				glTexImage2D(target, static_cast<GLint>(mip), ToGLInternalFormat(desc.format), mw, mh, 0,
 					ToGLFormat(desc.format), ToGLType(desc.format), nullptr);
 			}
-			if (data && desc.mipLevels > 1 && buildsMipChain(desc.format)) {
+			if (given && desc.mipLevels > 1 && buildsMipChain(desc.format)) {
 				glGenerateMipmap(target);
 			}
 		}
 		else if (desc.dimension == TextureDimension::Cube) {
 			const int levels = desc.mipLevels > 0 ? static_cast<int>(desc.mipLevels) : 1;
 			for (int mip = 0; mip < levels; ++mip) {
-				GLsizei w = static_cast<GLsizei>(desc.width >> mip);
-				GLsizei h = static_cast<GLsizei>(desc.height >> mip);
-				if (w < 1) {
-					w = 1;
-				}
-				if (h < 1) {
-					h = 1;
-				}
+				const auto w = static_cast<GLsizei>((std::max)(1u, desc.width >> mip));
+				const auto h = static_cast<GLsizei>((std::max)(1u, desc.height >> mip));
 				for (int face = 0; face < 6; ++face) {
-					glTexImage2D(
-						GL_TEXTURE_CUBE_MAP_POSITIVE_X + face,
-						mip,
-						ToGLInternalFormat(desc.format),
-						w, h,
-						0,
-						ToGLFormat(desc.format),
-						ToGLType(desc.format),
-						nullptr
-					);
+					glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, mip, ToGLInternalFormat(desc.format), w, h, 0,
+						ToGLFormat(desc.format), ToGLType(desc.format), nullptr);
 				}
 			}
 		}
@@ -2652,24 +2964,24 @@ namespace SFE::Render
 				layers);
 		}
 		else {
-			glTexImage3D(target,
-				0,
-				ToGLInternalFormat(desc.format),
-				static_cast<GLsizei>(desc.width),
-				static_cast<GLsizei>(desc.height),
-				static_cast<GLsizei>(desc.depth),
-				0,
-				ToGLFormat(desc.format),
-				ToGLType(desc.format),
-				data);
+			const auto slices = [&](const void* data) {
+				glTexImage3D(target, 0, ToGLInternalFormat(desc.format), static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height),
+					static_cast<GLsizei>(desc.depth), 0, ToGLFormat(desc.format), ToGLType(desc.format), data);
+			};
+			if (given) {
+				fromUploadSlice(texels, slices);
+			}
+			else {
+				slices(nullptr);
+			}
 		}
 
 		// Zero where nothing was given, as on every backend: every level without texels, the levels past the first where
 		// they are not built from them. glTexImage leaves them undefined. A block compressed texture made without texels has
 		// each level written by its caller (createTextureLevels).
-		if (!msaa && (data || !isBlockCompressed(desc.format))) {
-			const bool built = data && desc.dimension == TextureDimension::Tex2D && buildsMipChain(desc.format);
-			for (uint32_t mip = data ? 1u : 0u; !built && mip < desc.mipLevels; ++mip) {
+		if (!msaa && (given || !isBlockCompressed(desc.format))) {
+			const bool built = given && desc.dimension == TextureDimension::Tex2D && buildsMipChain(desc.format);
+			for (uint32_t mip = given ? 1u : 0u; !built && mip < desc.mipLevels; ++mip) {
 				zeroTextureLevel(tex, desc, mip);
 			}
 		}
@@ -2681,7 +2993,7 @@ namespace SFE::Render
 
 		if (!msaa) {
 			GLint maxLevel = desc.mipLevels > 1 ? static_cast<GLint>(desc.mipLevels - 1) : 0;
-			const bool colorMap = data != nullptr && desc.dimension == TextureDimension::Tex2D;
+			const bool colorMap = given && desc.dimension == TextureDimension::Tex2D;
 			glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0);
 			glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, maxLevel);
 			glTexParameteri(target, GL_TEXTURE_MIN_FILTER, maxLevel > 0 ? GL_LINEAR_MIPMAP_LINEAR : (colorMap ? GL_LINEAR : GL_NEAREST));
@@ -2696,19 +3008,16 @@ namespace SFE::Render
 		}
 
 		glBindTexture(target, 0);
-
-		GLTexture glt{};
-		glt.id = tex;
-		glt.desc = desc;
-		glt.live = true;
-		trackTextureMemory(desc, true);
-
-		TextureHandle handle;
-		handle.id = textures.store(std::move(glt));
-		return handle;
+		texture.id = tex;
+		giveBack(texels);
 	}
 
 	void OpenGLRHI::destroyTexture(TextureHandle texture)
+	{
+		onDevice([this, texture] { releaseTexture(texture); });
+	}
+
+	void OpenGLRHI::releaseTexture(TextureHandle texture)
 	{
 		SFE_GL_CONTEXT_HERE("destroyTexture");
 		GLTexture* t = getLive(textures, texture.id);
@@ -2729,11 +3038,34 @@ namespace SFE::Render
 
 	SamplerHandle OpenGLRHI::createSampler(const SamplerDesc& desc)
 	{
-		SFE_GL_CONTEXT_HERE("createSampler");
+		GLSampler sampler{};
+		sampler.desc = desc;
+		SamplerHandle handle;
+		if (onDeviceThread()) {
+			SFE_GL_CONTEXT_HERE("createSampler");
+			drainAsked();
+			if (!makeSampler(sampler)) {
+				return {};
+			}
+			handle.id = samplers.store(std::move(sampler));
+			return handle;
+		}
+		handle.id = samplers.store(std::move(sampler));
+		m_mailbox.post([this, id = handle.id] {
+			if (GLSampler* made = getLive(samplers, id)) {
+				makeSampler(*made);
+			}
+		});
+		return handle;
+	}
+
+	bool OpenGLRHI::makeSampler(GLSampler& sampler)
+	{
+		const SamplerDesc& desc = sampler.desc;
 		GLuint samplerId;
 		glGenSamplers(1, &samplerId);
 		if (samplerId == 0) {
-			return {};
+			return false;
 		}
 
 		auto toGlFilter = [](FilterMode f, bool isMin) -> GLint
@@ -2809,17 +3141,16 @@ namespace SFE::Render
 			desc.borderColor == BorderColor::TransparentBlack ? 0.f : 1.f,
 		};
 		glSamplerParameterfv(samplerId, GL_TEXTURE_BORDER_COLOR, border);
-
-		SamplerHandle handle;
-		GLSampler gls{};
-		gls.id = samplerId;
-		gls.desc = desc;
-		gls.live = true;
-		handle.id = samplers.store(std::move(gls));
-		return handle;
+		sampler.id = samplerId;
+		return true;
 	}
 
 	void OpenGLRHI::destroySampler(SamplerHandle sampler)
+	{
+		onDevice([this, sampler] { releaseSampler(sampler); });
+	}
+
+	void OpenGLRHI::releaseSampler(SamplerHandle sampler)
 	{
 		SFE_GL_CONTEXT_HERE("destroySampler");
 		GLSampler* s = getLive(samplers, sampler.id);
@@ -3038,7 +3369,7 @@ namespace SFE::Render
 
 	void OpenGLRHI::writeGpuMark(CommandListHandle cmd, const char* label, const bool endsPass)
 	{
-		if (GLCommandList* list = recordingList(cmd); list && mGpuMarkQueries[0][0]) {
+		if (GLCommandList* list = recordingList(cmd); list && mGpuFrames[0].start) {
 			list->commands.emplace_back(CmdGpuMark{ label, endsPass });
 		}
 	}
@@ -3054,43 +3385,103 @@ namespace SFE::Render
 
 	BufferHandle OpenGLRHI::createBuffer(const BufferDesc& desc, const void* initialData)
 	{
-		SFE_GL_CONTEXT_HERE("createBuffer");
-		GLBuffer glb{};
-		glb.desc = desc;
-		glb.target = toGLBufferTarget(desc.usage);
-
-		glGenBuffers(1, &glb.id);
-		if (glb.id == 0)
-		{
-			BufferHandle invalid{};
-			return invalid;
-		}
-
-		glBindBuffer(glb.target, glb.id);
-		GLenum usage = toGLAccessFlags(desc.cpuAccess);
-		// One the CPU never touches that the GPU may write (a storage or indirect buffer) is the GPU's own: COPY. Told it was
-		// STATIC_DRAW, NVIDIA's driver watched it written by the GPU, said so in the debug output and moved it about.
-		if (desc.cpuAccess == CpuAccess::None && (desc.usage & (BufferUsage::Storage | BufferUsage::Indirect))) {
-			usage = GL_DYNAMIC_COPY;
-		}
-		glBufferData(glb.target, static_cast<GLsizeiptr>(desc.size), initialData, usage);
-		// Without data, zeros (RenderHardwareInterface::createBuffer): glBufferData leaves the store undefined. Cleared by
-		// the GPU rather than uploaded from a block of zeros, as a mesh pool is hundreds of MB; one made on the worker
-		// context is cleared before the main one sees it (runOnWorkerThread finishes), and a map waits for the clear.
-		if (!initialData && desc.size > 0) {
-			glClearBufferData(glb.target, GL_R8UI, GL_RED_INTEGER, GL_UNSIGNED_BYTE, nullptr);
-		}
-		glBindBuffer(glb.target, 0);
-
-		glb.live = true;
-		trackBufferMemory(desc, true);
-
+		GLBuffer buffer{};
+		buffer.desc = desc;
+		buffer.target = toGLBufferTarget(desc.usage);
 		BufferHandle handle;
-		handle.id = m_buffers.store(std::move(glb));
+		if (onDeviceThread()) {
+			SFE_GL_CONTEXT_HERE("createBuffer");
+			drainAsked();
+			makeBuffer(buffer, initialData, {});
+			if (buffer.id == 0) {
+				return {};
+			}
+			trackBufferMemory(desc, true);
+			handle.id = m_buffers.store(std::move(buffer));
+			return handle;
+		}
+		UploadArena::Slice staged;
+		if (initialData && desc.size > 0) {
+			staged = stage(initialData, desc.size, "createBuffer");
+			if (!staged) {
+				return {};
+			}
+		}
+		trackBufferMemory(desc, true);
+		handle.id = m_buffers.store(std::move(buffer));
+		m_mailbox.post([this, id = handle.id, staged] {
+			if (GLBuffer* made = getLive(m_buffers, id)) {
+				makeBuffer(*made, nullptr, staged);
+			}
+			else {
+				giveBack(staged);
+			}
+		});
 		return handle;
 	}
 
+	void OpenGLRHI::makeBuffer(GLBuffer& glb, const void* initialData, const UploadArena::Slice& staged)
+	{
+		const BufferDesc& desc = glb.desc;
+		glGenBuffers(1, &glb.id);
+		if (glb.id == 0) {
+			giveBack(staged);
+			return;
+		}
+
+		glBindBuffer(glb.target, glb.id);
+		if (desc.cpuAccess == CpuAccess::Read || desc.cpuAccess == CpuAccess::ReadWrite) {
+			// Read back by the CPU: in the host's memory for good, mapped once, as Vulkan's and Direct3D's read-back memory.
+			// Made by glBufferData with a DYNAMIC_READ hint it lived in video memory while the GPU wrote it, and each map
+			// moved it to the host's in step with drawing (the driver's "pixel transfer is synchronized with 3D rendering"
+			// and "copied/moved from VIDEO memory to HOST memory", a pair a frame for each such buffer). What the GPU
+			// wrote is the CPU's once the frame that wrote it has finished: its slot comes round (framesInFlight).
+			// Written by the CPU straight into its mapping (its first contents, updateBuffer), as Vulkan writes its host
+			// memory: what a map reads at once, with no GPU command to wait for.
+			constexpr GLbitfield kMapped = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+			glNamedBufferStorage(glb.id, static_cast<GLsizeiptr>(desc.size), nullptr, kMapped | GL_CLIENT_STORAGE_BIT);
+			glb.mapped = glMapNamedBufferRange(glb.id, 0, static_cast<GLsizeiptr>(desc.size), kMapped);
+			if (glb.mapped) {
+				const void* first = staged ? static_cast<const void*>(staged.data) : initialData;
+				if (first) {
+					std::memcpy(glb.mapped, first, desc.size);
+				}
+				else {
+					std::memset(glb.mapped, 0, desc.size);
+				}
+			}
+			giveBack(staged);
+			glBindBuffer(glb.target, 0);
+			return;
+		}
+		GLenum usage = toGLAccessFlags(desc.cpuAccess);
+		// One the CPU never maps is written by the GPU alone: its bytes come by a copy from upload memory, or a shader
+		// writes it. COPY, never DRAW: told STATIC_DRAW, NVIDIA's driver watched it written by the GPU, said so in the debug
+		// output and moved it about (a mesh pool filled by copies included). DYNAMIC where a shader may write it again and
+		// again (a storage or indirect buffer), STATIC where only copies fill it.
+		if (desc.cpuAccess == CpuAccess::None) {
+			usage = (desc.usage & (BufferUsage::Storage | BufferUsage::Indirect)) ? GL_DYNAMIC_COPY : GL_STATIC_COPY;
+		}
+		glBufferData(glb.target, static_cast<GLsizeiptr>(desc.size), initialData, usage);
+		if (staged) {
+			// Its contents asked off the device's thread: copied from their upload slice.
+			glCopyNamedBufferSubData(chunkBuffer(staged), glb.id, static_cast<GLintptr>(staged.offset), 0, static_cast<GLsizeiptr>(desc.size));
+			giveBack(staged);
+		}
+		else if (!initialData && desc.size > 0) {
+			// Without data, zeros (RenderHardwareInterface::createBuffer): glBufferData leaves the store undefined. Cleared by
+			// the GPU rather than uploaded from a block of zeros, as a mesh pool is hundreds of MB; a map waits for the clear.
+			glClearBufferData(glb.target, GL_R8UI, GL_RED_INTEGER, GL_UNSIGNED_BYTE, nullptr);
+		}
+		glBindBuffer(glb.target, 0);
+	}
+
 	void OpenGLRHI::destroyBuffer(BufferHandle handle)
+	{
+		onDevice([this, handle] { releaseBuffer(handle); });
+	}
+
+	void OpenGLRHI::releaseBuffer(BufferHandle handle)
 	{
 		SFE_GL_CONTEXT_HERE("destroyBuffer");
 		GLBuffer* glb = getLive(m_buffers, handle.id);
@@ -3116,8 +3507,35 @@ namespace SFE::Render
 
 	void OpenGLRHI::updateBuffer(BufferHandle handle, size_t offset, size_t size, const void* data)
 	{
-		SFE_GL_CONTEXT_HERE("updateBuffer");
-		execUpdateBuffer(handle, offset, size, data);
+		if (onDeviceThread()) {
+			SFE_GL_CONTEXT_HERE("updateBuffer");
+			drainAsked();
+			execUpdateBuffer(handle, offset, size, data);
+			return;
+		}
+		const GLBuffer* glb = getLive(m_buffers, handle.id);
+		if (!glb || !data || size == 0) {
+			return;
+		}
+		if (offset + size > glb->desc.size) {
+			RhiLog::error("OpenGLRHI: updateBuffer past the buffer's end: %zu + %zu of %zu", offset, size, static_cast<size_t>(glb->desc.size));
+			return;
+		}
+		const auto staged = stage(data, size, "updateBuffer");
+		if (!staged) {
+			return;
+		}
+		m_mailbox.post([this, handle, offset, staged] {
+			const GLBuffer* glb = getLive(m_buffers, handle.id);
+			if (glb && glb->mapped) {
+				std::memcpy(static_cast<uint8_t*>(glb->mapped) + offset, staged.data, staged.size);
+			}
+			else if (glb && glb->id != 0) {
+				glCopyNamedBufferSubData(chunkBuffer(staged), glb->id, static_cast<GLintptr>(staged.offset), static_cast<GLintptr>(offset),
+					static_cast<GLsizeiptr>(staged.size));
+			}
+			giveBack(staged);
+		});
 	}
 
 	void OpenGLRHI::cmdUpdateBuffer(CommandListHandle cmd, BufferHandle handle, size_t offset, size_t size, const void* data)
@@ -3131,7 +3549,8 @@ namespace SFE::Render
 	void OpenGLRHI::cmdCopyBuffer(CommandListHandle cmd, BufferHandle src, BufferHandle dst,
 		size_t srcOffset, size_t dstOffset, size_t size)
 	{
-		if (!recordingList(cmd) || size == 0) {
+		GLCommandList* list = recordingList(cmd);
+		if (!list || size == 0) {
 			return;
 		}
 		const GLBuffer* s = getLive(m_buffers, src.id);
@@ -3143,18 +3562,33 @@ namespace SFE::Render
 			RhiLog::error("OpenGLRHI: cmdCopyBuffer OOB src=%zu dst=%zu size=%zu", srcOffset, dstOffset, size);
 			return;
 		}
-		glBindBuffer(GL_COPY_READ_BUFFER, s->id);
-		glBindBuffer(GL_COPY_WRITE_BUFFER, d->id);
-		glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER,
-			static_cast<GLintptr>(srcOffset), static_cast<GLintptr>(dstOffset), static_cast<GLsizeiptr>(size));
-		glBindBuffer(GL_COPY_READ_BUFFER, 0);
-		glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+		// Where it is in the list, as on every backend: it was done as it was recorded, before the list's earlier
+		// dispatches had run, and took what they were to write before they wrote it.
+		list->commands.emplace_back(CmdCopyBuffer{ src, dst, srcOffset, dstOffset, size });
+	}
+
+	void OpenGLRHI::execCopyBuffer(const CmdCopyBuffer& copy)
+	{
+		const GLBuffer* s = getLive(m_buffers, copy.src.id);
+		const GLBuffer* d = getLive(m_buffers, copy.dst.id);
+		if (!s || !d || s->id == 0 || d->id == 0) {
+			return;
+		}
+		glCopyNamedBufferSubData(s->id, d->id, static_cast<GLintptr>(copy.srcOffset), static_cast<GLintptr>(copy.dstOffset),
+			static_cast<GLsizeiptr>(copy.size));
 	}
 
 	void OpenGLRHI::execUpdateBuffer(BufferHandle handle, size_t offset, size_t size, const void* data)
 	{
 		GLBuffer* glb = getLive(m_buffers, handle.id);
 		if (!glb || glb->id == 0 || data == nullptr || size == 0) {
+			return;
+		}
+		if (glb->mapped) {
+			// Read back by the CPU: written into its mapping (makeBuffer).
+			if (offset + size <= glb->desc.size) {
+				std::memcpy(static_cast<uint8_t*>(glb->mapped) + offset, data, size);
+			}
 			return;
 		}
 
@@ -3220,12 +3654,12 @@ namespace SFE::Render
 	{
 		m_transientUsed = 0;
 		for (const auto& overflow : m_transientOverflow) {
-			destroyBuffer(overflow.buffer);
+			releaseBuffer(overflow.buffer);
 		}
 		m_transientOverflow.clear();
 		if (m_transientBuffer && m_transientPeak > m_transientData.size()) {
 			// Too small for the list just replayed: the next allocation makes one sized to the peak.
-			destroyBuffer(m_transientBuffer);
+			releaseBuffer(m_transientBuffer);
 			m_transientBuffer = {};
 		}
 	}
@@ -3238,9 +3672,14 @@ namespace SFE::Render
 			return nullptr;
 		}
 		SFE_GL_CONTEXT_HERE("mapBuffer");
+		drainAsked();
 		GLBuffer* glb = getLive(m_buffers, handle.id);
 		if (!glb || glb->id == 0) {
 			return nullptr;
+		}
+		if (glb->mapped) {
+			// Read back by the CPU: mapped for good (makeBuffer), what a finished frame wrote there already.
+			return glb->mapped;
 		}
 
 		glBindBuffer(glb->target, glb->id);
@@ -3268,7 +3707,7 @@ namespace SFE::Render
 		}
 		SFE_GL_CONTEXT_HERE("unmapBuffer");
 		GLBuffer* glb = getLive(m_buffers, handle.id);
-		if (!glb || glb->id == 0) {
+		if (!glb || glb->id == 0 || glb->mapped) {
 			return;
 		}
 

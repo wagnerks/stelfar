@@ -44,10 +44,6 @@ namespace SFE::Render::Tests {
 		std::memset(mapped, 0xAB, 32);
 		rhi->unmapBuffer(buffer);
 
-		bool ran = false;
-		rhi->runOnWorkerThread([&] { ran = true; });
-		EXPECT_TRUE(ran);
-
 		rhi->beginFrame();
 		const auto cmd = rhi->beginCommandList(CommandListType::Graphics);
 		EXPECT_TRUE(cmd);

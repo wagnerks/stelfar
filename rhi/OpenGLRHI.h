@@ -12,7 +12,9 @@
 #include <vector>
 
 #include <rhi/RenderHardwareInterface.h>
+#include <rhi/DeviceMailbox.h>
 #include <rhi/HandlePool.h>
+#include <rhi/UploadArena.h>
 
 namespace SFE::Render
 {
@@ -24,7 +26,8 @@ namespace SFE::Render
 	struct GLTexture { unsigned id = 0; TextureDesc desc{}; uint32_t generation = 0; bool live = false; };
 	struct GLSampler { unsigned id = 0; SamplerDesc desc{}; uint32_t generation = 0; bool live = false; };
 	struct GLFramebuffer { unsigned id = 0; FramebufferDesc desc{}; uint32_t generation = 0; bool live = false; };
-	struct GLBuffer { unsigned id = 0; GLenum target = 0; BufferDesc desc{}; uint32_t generation = 0; bool live = false; };
+	// mapped: one the CPU reads back (CpuAccess Read or ReadWrite) lives in the host's memory, mapped for good.
+	struct GLBuffer { unsigned id = 0; GLenum target = 0; BufferDesc desc{}; uint32_t generation = 0; bool live = false; void* mapped = nullptr; };
 	struct GLShaderModule { GLuint id = 0; ShaderModuleDesc desc{}; uint32_t generation = 0; bool live = false; };
 	struct GLRenderPass
 	{
@@ -126,6 +129,7 @@ namespace SFE::Render
 	struct CmdSetDepthBias { float constant = 0.f, slope = 0.f, clamp = 0.f; };
 	struct CmdPipelineBarrier { PipelineBarrier barrier; };
 	struct CmdGpuMark { const char* label = nullptr; bool endsPass = false; };
+	struct CmdCopyBuffer { BufferHandle src; BufferHandle dst; size_t srcOffset = 0, dstOffset = 0, size = 0; };
 
 	using GLCommand = std::variant<
 		CmdBeginRenderPass,
@@ -145,7 +149,8 @@ namespace SFE::Render
 		CmdSetScissor,
 		CmdSetDepthBias,
 		CmdPipelineBarrier,
-		CmdGpuMark
+		CmdGpuMark,
+		CmdCopyBuffer
 	>;
 
 	struct GLCommandList
@@ -165,12 +170,11 @@ namespace SFE::Render
 		void cleanup() override;
 		void waitIdle() override;
 		GraphicsBackend backend() const override { return GraphicsBackend::OpenGL; }
-		// The context's thread only: GL has no other.
-		bool anyThread() const override { return false; }
-		// Nothing to wait for: the driver holds back a frame's writes until the GPU is done with what they replace.
-		void beginFrame() override {}
-		uint32_t frameInFlight() const override { return 0; }
-		uint32_t framesInFlight() const override { return 1; }
+		// What other threads asked done; nothing to wait for: the driver holds back a frame's writes until the GPU is done
+		// with what they replace.
+		void beginFrame() override;
+		uint32_t frameInFlight() const override { return mFrameSlot; }
+		uint32_t framesInFlight() const override { return kFramesInFlight; }
 
 		void updateTexture(TextureHandle tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, TextureFormat fmt, const void* data, uint32_t mip, uint32_t layer) override;
 		void updateCubeFace(TextureHandle tex, uint32_t face, uint32_t mip, const void* data) override;
@@ -230,6 +234,50 @@ namespace SFE::Render
 		HandlePool<GLCommandList> m_commandLists;
 		CommandListHandle m_openCommandList{};
 
+		// The thread rule (RenderHardwareInterface, "Threads"): GL is its context's, and the context the device's thread's,
+		// so what another thread asks is done there -- made, written, let go of -- in the order asked, before the next list
+		// it begins. An object is stored at once, its GL name 0 until then. A write's bytes go once into an upload chunk, a
+		// buffer mapped for good, by the thread that asks; the device's thread copies from it on the GPU. Texels written on
+		// the device's thread go the same way: from the CPU's memory GL copies them in step with drawing.
+		DeviceMailbox m_mailbox;
+		std::unique_ptr<UploadArena> m_uploads;
+		// Each chunk given back is done with once the GPU is past the fence after its copies: the marks' fences in order.
+		struct UploadFence { uint64_t mark = 0; void* sync = nullptr; };
+		std::vector<UploadFence> m_uploadFences;
+		uint64_t m_uploadMarks = 0;
+		bool m_uploadsGiven = false; // given back since the last fence
+		// `call` done on the device's thread: here, after what was asked before, or asked of it.
+		void onDevice(std::function<void()> call);
+		// `bytes` copied into an upload slice; an empty one where none could be had (said).
+		UploadArena::Slice stage(const void* bytes, size_t size, const char* what);
+		// A slice's copies issued: let go of once the GPU is past the next fence.
+		void giveBack(const UploadArena::Slice& slice);
+		// A fence after what was given back; chunks the GPU is done with taken from again.
+		void fenceUploads();
+		// What other threads asked done, and a fence after its copies: also where no frame is (the load), so upload chunks
+		// are taken again there too.
+		void drainAsked();
+		bool makeUploadChunk(size_t size, UploadArena::Chunk& out);
+		void freeUploadChunk(UploadArena::Chunk& chunk);
+		// What createTexture, a write and a buffer made off the device's thread do there.
+		void makeTexture(GLTexture& texture, const UploadArena::Slice& texels);
+		void writeTexture(TextureHandle handle, uint32_t x, uint32_t y, uint32_t w, uint32_t h, TextureFormat fmt,
+			const UploadArena::Slice& texels, uint32_t mip, uint32_t layer);
+		void writeCubeFace(TextureHandle handle, uint32_t face, uint32_t mip, const UploadArena::Slice& texels);
+		void makeBuffer(GLBuffer& buffer, const void* data, const UploadArena::Slice& staged);
+		bool makeSampler(GLSampler& sampler);
+		bool makeShaderModule(GLShaderModule& module);
+		bool makeGraphicsPipeline(GLGraphicsPipeline& pipeline);
+		bool makeComputePipeline(GLGraphicsPipeline& pipeline);
+		bool makeFramebuffer(GLFramebuffer& framebuffer);
+		void releaseTexture(TextureHandle texture);
+		void releaseSampler(SamplerHandle sampler);
+		void releaseShaderModule(ShaderModuleHandle handle);
+		void releasePipeline(PipelineHandle pipeline);
+		void releaseFramebuffer(FramebufferHandle framebuffer);
+		void releaseBuffer(BufferHandle handle);
+		void writeDescriptors(const std::vector<WriteDescriptor>& writes);
+
 		// allocTransient: the data is kept on the CPU and uploaded before the list that reads it is replayed.
 		// A replayed list has issued its commands, and GL commands see a buffer as it was when issued, so the
 		// region is reused from the start after every submit. The vector is only resized between submits, so
@@ -263,29 +311,37 @@ namespace SFE::Render
 
 		bool m_inited = false;
 		std::string m_deviceName;
-		// A ring, not a pair: the driver runs frames behind -- as many as it queues while the GPU is the slower -- so a
-		// query ended a few submits ago is not finished yet, and polling it came back unavailable, which left the GPU
-		// time reading zero, or stale at whatever it last read.
-		static constexpr int kGpuTimeQueries = 8;
-		GLuint mGpuTimeQueries[kGpuTimeQueries]{};
-		int mGpuQueryWrite = 0;
-		int mGpuQueriesIssued = 0;
+		// The GPU's time by frames, as every backend's (lastGpuMs): a timestamp as the frame's first list starts and one
+		// as each ends, the frame closed by present. A ring of frames, not a pair: the driver runs frames behind -- as many
+		// as it queues while the GPU is the slower -- so a frame is read once the GPU is past it, never waited for.
+		// cmdGpuMark's timestamps go with their frame's.
+		static constexpr int kGpuFrames = 8;
+		struct GpuFrame {
+			GLuint start = 0;
+			GLuint end = 0;
+			GLuint marks[kMaxGpuMarks]{};
+			GpuMarkLabel labels[kMaxGpuMarks]{};
+			uint32_t markCount = 0;
+			bool issued = false; // closed, not read yet
+		};
+		GpuFrame mGpuFrames[kGpuFrames]{};
+		int mGpuFrameWrite = 0;
+		bool mGpuFrameOpen = false;
 		double mLastGpuMs = 0.0;
-		// cmdGpuMark's timestamps the same way: kMaxGpuMarks a submit that marks, kGpuTimeQueries such submits round,
-		// read as the oldest comes to be written again; and what each mark ends.
-		GLuint mGpuMarkQueries[kGpuTimeQueries][kMaxGpuMarks]{};
-		uint32_t mGpuMarkCount[kGpuTimeQueries]{};
-		int mGpuMarkWrite = 0;
-		GpuMarkLabel mGpuMarkLabels[kGpuTimeQueries][kMaxGpuMarks]{};
+		void closeGpuFrame();
 		TextureHandle m_presentBlitTexture{};
-		// A hidden window's frames, which nothing swaps: the fences (GLsync) of the last few presented, the oldest
-		// waited for.
-		static constexpr int kHiddenFrames = 2;
-		void* mHiddenFrames[kHiddenFrames]{};
-		int mHiddenFrame = 0;
-		// A hidden window whose context shares objects with the main one, for runOnWorkerThread.
-		GLFWwindow* m_workerContext = nullptr;
-		std::mutex m_workerContextMutex;
+		// Frames in flight, as on every other backend: a fence (GLsync) after each presented frame, the one of the slot
+		// waited for as its frame begins (beginFrame; by present where no frame was begun). So what a frame wrote is done
+		// when its slot comes round, a buffer read back included, and the CPU runs no further ahead of the GPU, a hidden
+		// window's included, which nothing swaps.
+		static constexpr uint32_t kFramesInFlight = 2;
+		void* mFrameFences[kFramesInFlight]{};
+		uint32_t mFrameSlot = 0;
+		void waitFrameSlot();
+		// A hidden window whose context shares objects with the main one: upload chunks made off the device's thread.
+		GLFWwindow* m_uploadContext = nullptr;
+		std::mutex m_uploadContextMutex;
+		bool m_uploadContextDebug = false;
 		GLuint m_presentReadGlFbo = 0;
 		uint32_t m_presentReadTexId = UINT32_MAX;
 
@@ -325,6 +381,7 @@ namespace SFE::Render
 		void execSetDepthBias(float constant, float slope, float clamp);
 		void execBindDescriptorSets(const CmdBindDescriptorSets& bind);
 		void execUpdateBuffer(BufferHandle handle, size_t offset, size_t size, const void* data);
+		void execCopyBuffer(const CmdCopyBuffer& copy);
 		void execPipelineBarrier(const PipelineBarrier& barrier);
 
 	public:
@@ -335,11 +392,11 @@ namespace SFE::Render
 		void endCommandList(CommandListHandle cmd) override;
 		void submit(CommandListHandle list) override;
 		void present() override;
-		void runOnWorkerThread(const std::function<void()>& work) override;
 		void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) override;
 		void setPixelCost(BufferHandle buffer, const std::vector<PixelCostRegion>& regions) override;
 		bool shaderClock() const override { return m_shaderClock; }
 		double lastGpuMs() const override { return mLastGpuMs; }
+		bool timesGpu() const override { return mGpuFrames[0].start != 0; }
 		void writeGpuMark(CommandListHandle cmd, const char* label, bool endsPass) override;
 		const char* deviceName() const override { return m_deviceName.c_str(); }
 		TextureHandle presentSourceTexture() const override { return m_presentBlitTexture; }

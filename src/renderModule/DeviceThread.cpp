@@ -91,15 +91,6 @@ namespace SFE::Render::DeviceThread {
 		queued.wait();
 	}
 
-	void make(Tasks::Work work, const char* label) {
-		const auto* rhi = Engine::instance()->rhi();
-		if (rhi && rhi->anyThread()) {
-			work();
-			return;
-		}
-		run(std::move(work), label);
-	}
-
 	Tasks::Handle post(Tasks::Work work, const char* label) {
 		if (here()) {
 			work();

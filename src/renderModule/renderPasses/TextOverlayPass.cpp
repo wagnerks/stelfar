@@ -35,15 +35,22 @@ namespace SFE::Render::RenderPasses {
 		// The GPU's work and the main thread's own (its waits for the GPU and the screen left out), and the share of the
 		// frame each takes: the one near 100% holds the frame back.
 		const auto load = SFE::Debug::Profiler::load();
+		// Never a GPU that took no time where the device cannot time.
+		char gpuText[48];
+		if (rhi->timesGpu()) {
+			std::snprintf(gpuText, sizeof(gpuText), "GPU: %.1f ms %.0f%%", static_cast<double>(load.gpuMs), static_cast<double>(load.gpu) * 100.0);
+		}
+		else {
+			std::snprintf(gpuText, sizeof(gpuText), "GPU: not timed");
+		}
 		std::snprintf(
 			mOverlayText,
 			sizeof(mOverlayText),
-			"%s | %s\nFPS: %d\nGPU: %.1f ms %.0f%%  CPU: %.1f ms %.0f%%",
+			"%s | %s\nFPS: %d\n%s  CPU: %.1f ms %.0f%%",
 			graphicsBackendName(activeGraphicsBackend()),
 			rhi->deviceName(),
 			Engine::instance()->getFPS(),
-			static_cast<double>(load.gpuMs),
-			static_cast<double>(load.gpu) * 100.0,
+			gpuText,
 			static_cast<double>(load.cpuMs),
 			static_cast<double>(load.cpu) * 100.0
 		);

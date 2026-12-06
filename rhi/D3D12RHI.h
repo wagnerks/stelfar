@@ -24,9 +24,7 @@ namespace SFE::Render {
 		void cleanup() override;
 		void waitIdle() override;
 		GraphicsBackend backend() const override { return GraphicsBackend::D3D12; }
-		// Any thread, no lock: handles looked up in HandlePools, what only the device's thread may do queued for it in a
-		// DeviceMailbox.
-		bool anyThread() const override { return true; }
+		// Threads: handles looked up in HandlePools, what only the device's thread may do queued for it in a DeviceMailbox.
 		const char* deviceName() const override { return m_deviceName.c_str(); }
 		// What other threads queued done; the frame's slot is waited for where present() moves to it.
 		void beginFrame() override;
@@ -98,6 +96,7 @@ namespace SFE::Render {
 		void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) override;
 		TextureHandle presentSourceTexture() const override { return m_presentSource; }
 		double lastGpuMs() const override { return m_lastGpuMs; }
+		bool timesGpu() const override;
 
 		void updateTexture(TextureHandle tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, TextureFormat fmt, const void* data, uint32_t mip = 0, uint32_t layer = 0) override;
 		void updateCubeFace(TextureHandle tex, uint32_t face, uint32_t mip, const void* data) override;

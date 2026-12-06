@@ -249,6 +249,14 @@ namespace SFE::Render {
 					RhiLog::error("D3D11RHI: %s has an array without a length at set %u binding %u", stages[s]->desc.name.c_str(), res.set, res.binding);
 					return false;
 				}
+				// The API's limit, not the backend's: shader model 5.0 has no array of constant buffers (ConstantBuffer<T>[]
+				// is 5.1, Direct3D 12's), and FXC refused one with an error that named no binding.
+				if (res.kind == D3DShader::ResourceKind::UniformBuffer && res.count > 1) {
+					RhiLog::error("D3D11RHI: %s reads an array of %u uniform blocks at set %u binding %u: Direct3D 11's shader model 5.0 "
+						"has none (5.1, Direct3D 12's, has); a block a binding, or a storage buffer", stages[s]->desc.name.c_str(), res.count,
+						res.set, res.binding);
+					return false;
+				}
 				auto& bind = bindOf(res.set, res.binding);
 				bind.kind = res.kind;
 				bind.count = (std::max)(bind.count, res.count);

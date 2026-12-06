@@ -1,5 +1,8 @@
 #include "RhiTestFixture.h"
 
+#include <string>
+#include <thread>
+
 #include <bc7enc.h>
 #include <rgbcx.h>
 #include <cstdlib>
@@ -1664,7 +1667,8 @@ namespace SFE::Render::Tests {
 	// OpenGL and Vulkan sample the same texels -- their own generated chains differ, which the test above
 	// measures. Solid colours, one per level, and none of them a blend of any other pair: a level that came
 	// from the driver's filter instead of from the upload reads as a mixture and names itself. The same for
-	// the block compressed formats TextureHandler keeps the textures read from files in.
+	// the block compressed formats TextureHandler keeps the textures read from files in. Each written once on the device's
+	// thread and once from another, as TextureHandler's loaders write them (the bytes through upload memory then).
 	TEST_P(RhiBackendTest, UploadedMipLevelsAreTheOnesSampledBack) {
 		constexpr uint32_t kBase = 64;
 		constexpr uint32_t kLevels = 7; // 64, 32, 16, 8, 4, 2, 1
@@ -1714,9 +1718,12 @@ namespace SFE::Render::Tests {
 			uint32_t h;
 			int tolerance;
 		};
-		for (const FormatCase fc : { FormatCase{ "RGBA8", TextureFormat::RGBA8, TextureSwizzle::None, kBase, kBase, 0 },
+		for (const bool offThread : { false, true })
+		for (FormatCase fc : { FormatCase{ "RGBA8", TextureFormat::RGBA8, TextureSwizzle::None, kBase, kBase, 0 },
 			FormatCase{ "BC7", TextureFormat::BC7_UNORM, TextureSwizzle::None, 20, 12, 2 },
 			FormatCase{ "BC4 grey", TextureFormat::BC4_UNORM, TextureSwizzle::Grey, 20, 12, 2 } }) {
+			const std::string name = std::string(fc.name) + (offThread ? " from another thread" : "");
+			fc.name = name.c_str();
 			TextureDesc desc;
 			desc.width = fc.w;
 			desc.height = fc.h;
@@ -1734,11 +1741,20 @@ namespace SFE::Render::Tests {
 				const Rgba& colour = kLevelColours[lod];
 				return fc.swizzle == TextureSwizzle::Grey ? Rgba{ colour.r, colour.r, colour.r, 255 } : colour;
 			};
-			for (uint32_t lod = 0; lod < desc.mipLevels; ++lod) {
-				const uint32_t w = (std::max)(1u, fc.w >> lod);
-				const uint32_t h = (std::max)(1u, fc.h >> lod);
-				const auto pixels = isBlockCompressed(fc.format) ? solidBlocks(fc.format, w, h, colourOf(lod)) : solid(w, h, colourOf(lod));
-				rhi().updateTexture(texture, 0, 0, w, h, fc.format, pixels.data(), lod);
+			const auto writeLevels = [&] {
+				for (uint32_t lod = 0; lod < desc.mipLevels; ++lod) {
+					const uint32_t w = (std::max)(1u, fc.w >> lod);
+					const uint32_t h = (std::max)(1u, fc.h >> lod);
+					const auto pixels = isBlockCompressed(fc.format) ? solidBlocks(fc.format, w, h, colourOf(lod)) : solid(w, h, colourOf(lod));
+					rhi().updateTexture(texture, 0, 0, w, h, fc.format, pixels.data(), lod);
+				}
+			};
+			if (offThread) {
+				std::thread writer(writeLevels);
+				writer.join();
+			}
+			else {
+				writeLevels();
 			}
 
 			for (uint32_t lod = 0; lod < desc.mipLevels; ++lod) {

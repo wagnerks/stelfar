@@ -575,6 +575,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 		frameOpen = true;
 	}
 
+	// Timestamp queries are in every Direct3D 11 device; a disjoint interval drops a frame, not the timing.
+	bool D3D11RHI::timesGpu() const {
+		return m && m->device;
+	}
+
 	void D3D11RHI::Impl::markGpu(const char* label, const bool endsPass) {
 		beginFrameTiming();
 		if (!frameOpen) {

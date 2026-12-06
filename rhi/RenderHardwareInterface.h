@@ -823,17 +823,16 @@ namespace SFE::Render
 
 		// Threads. One thread is the device's (bindDeviceThread; init binds the thread it is called on): it records the
 		// frame's lists and submits them, presents, reads back and reloads shaders, and every call not named below is its.
-		// Where anyThread(), any thread may also make, fill and let go of the device's objects -- create*, allocate*,
-		// createBuffer and createTexture with their contents, update*, destroy*, free*, updateDescriptorSets -- all at
-		// once and while the device's thread records, none of them waiting for the GPU or for that thread: what is made is
-		// there for any list recorded after the call returns, its contents included, and a write or a release asked for off
-		// the device's thread is done by it before the next list it begins (beginFrame, beginCommandList), in the order
-		// asked. A write's bytes asked off the device's thread are copied once, by the thread that asks it, into memory the
-		// GPU copies from (an upload chunk, D3D11's staging resource): the device's thread records the copy and touches no
-		// byte of it (D3D11's buffer that is only uniform alone excepted: its bytes are kept on the CPU, in what a map hands
-		// out). A resource is let go of, or written, only by whoever owns it, as on one thread. Where not (OpenGL: its
-		// objects are its context's thread's), those calls are the device's thread's too, or runOnWorkerThread's.
-		virtual bool anyThread() const = 0;
+		// Any thread may also make, fill and let go of the device's objects -- create*, allocate*, createBuffer and
+		// createTexture with their contents, update*, destroy*, free*, updateDescriptorSets -- all at once and while the
+		// device's thread records, none of them waiting for the GPU or for that thread: what is made is there for any list
+		// begun after the call returns, its contents included, and a write or a release asked for off the device's thread is
+		// done by it before the next list it begins (beginFrame, beginCommandList), in the order asked. A write's bytes asked
+		// off the device's thread are copied once, by the thread that asks it, into memory the GPU copies from (an upload
+		// chunk, D3D11's staging resource): the device's thread records the copy and touches no byte of it (D3D11's buffer
+		// that is only uniform alone excepted: its bytes are kept on the CPU, in what a map hands out). A resource is let go
+		// of, or written, only by whoever owns it, as on one thread. Every backend alike: OpenGL, whose objects are its
+		// context's, makes what another thread asks on the device's thread, from the same upload chunks.
 		// The calling thread made the device's (the engine's render thread as it starts, its main one as it stops).
 		void bindDeviceThread() { m_deviceThread.store(std::this_thread::get_id(), std::memory_order_release); }
 		bool onDeviceThread() const { return m_deviceThread.load(std::memory_order_acquire) == std::this_thread::get_id(); }
@@ -842,10 +841,6 @@ namespace SFE::Render
 		virtual void cleanup() = 0;
 		// The device's thread: everything asked for so far done by the GPU.
 		virtual void waitIdle() = 0;
-		// Runs `work` on the calling thread with the RHI usable there -- resource uploads from a loader thread -- and
-		// returns once what it made can be used by the device's thread. Calls are serialised. OpenGL makes a context shared
-		// with the main one current around it and waits for the GPU; a backend with anyThread() just runs it.
-		virtual void runOnWorkerThread(const std::function<void()>& work) { work(); }
 
 		virtual GraphicsBackend backend() const = 0;
 		// The texture present() puts on the window. The only presentation state the RHI keeps: streaming
@@ -860,7 +855,7 @@ namespace SFE::Render
 		// Whether a shader can read the GPU's clock (GL_ARB_shader_clock; on Vulkan VK_KHR_shader_clock, enabled where the
 		// device has it): what the pixel cost view times by.
 		virtual bool shaderClock() const { return false; }
-		// A frame's start, before its first list: what other threads asked of the device done (anyThread), the frame's slot
+		// A frame's start, before its first list: what other threads asked of the device done, the frame's slot
 		// waited for where the backend keeps frames in flight.
 		virtual void beginFrame() = 0;
 		// The slot of the frame being recorded, of framesInFlight: what a ring of per-frame resources is indexed by.
@@ -907,8 +902,8 @@ namespace SFE::Render
 		virtual void destroyBuffer(BufferHandle handle) = 0;
 		virtual void updateBuffer(BufferHandle handle, size_t offset = 0, size_t size = 0, const void* data = nullptr) = 0;
 
-		// The device's thread's on every backend, whatever anyThread() says (off it, refused: nullptr and an error); another
-		// thread writes a buffer by updateBuffer.
+		// The device's thread's on every backend (off it, refused: nullptr and an error); another thread writes a buffer by
+		// updateBuffer.
 		virtual void* mapBuffer(BufferHandle handle, MapMode mode) = 0;
 		virtual void  unmapBuffer(BufferHandle handle) = 0;
 
@@ -944,7 +939,7 @@ namespace SFE::Render
 		// ended by endPart on that thread before the pass ends. Their draws run where this is called, in the parts' order,
 		// after what `cmd` recorded before it and before what `cmd` records after. A part binds, pushes constants, sets
 		// dynamic state and draws, nothing else; and while any is open the device's thread makes, writes, uploads and frees
-		// nothing (other threads may, where anyThread()). False where they cannot be recorded at once -- lists recorded only in order, or a pass not begun with
+		// nothing (other threads may). False where they cannot be recorded at once -- lists recorded only in order, or a pass not begun with
 		// `parts` -- each part then `cmd` itself, to be recorded there one after another, on this thread.
 		virtual bool beginParts(CommandListHandle cmd, uint32_t count, CommandListHandle* parts) {
 			for (uint32_t part = 0; part < count; ++part) {
@@ -1013,7 +1008,13 @@ namespace SFE::Render
 		// frame into the same command buffer, so a second open list overwrites the first.
 		virtual void submit(CommandListHandle list) = 0;
 		virtual void present() = 0;
+		// The GPU's time for the latest frame it finished, by one rule on every backend: from the start of the frame's first
+		// list to the end of its last, present() closing a frame -- what the GPU took, the waits between lists among it.
+		// Read as the GPU gets past a frame, never waited for, so a frame or a few behind; 0 before the first.
 		virtual double lastGpuMs() const { return 0.0; }
+		// Whether lastGpuMs and gpuSpans measure anything: false where the device has no timestamps (or the backend none),
+		// lastGpuMs then 0 for good rather than a frame that cost nothing.
+		virtual bool timesGpu() const { return false; }
 		// GPU timestamps through a frame, each the end of a span of its work and the start of the next. A mark names the
 		// span it ends: a render pass when `endsPass`, nullptr the rest of a pass between what is named; the frame's first
 		// mark ends nothing. While gpuShaderMarks is on, a backend also marks each change of pipeline, the span before it

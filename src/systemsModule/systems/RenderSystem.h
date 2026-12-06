@@ -268,6 +268,8 @@ namespace SFE::SystemsModule {
 		float submitMs = 0.f;
 		float presentMs = 0.f;
 		float gpuMs = 0.f;
+		// false: the device has no timestamps (RenderHardwareInterface::timesGpu), so gpuMs and gpuTimes are no time.
+		bool gpuTimed = true;
 
 		// The last few seconds of frames, oldest at `historyCursor`, for the graph in the settings window.
 		static constexpr int kHistory = 240;

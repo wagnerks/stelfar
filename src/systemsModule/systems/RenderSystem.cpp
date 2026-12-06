@@ -1486,6 +1486,7 @@ namespace SFE::SystemsModule {
 		info->submitMs = ms(tSubmit, tSubmitted);
 		profile("Submit", tSubmit, tSubmitted);
 		info->gpuMs = static_cast<float>(rhi->lastGpuMs());
+		info->gpuTimed = rhi->timesGpu();
 		{
 			auto presentTex = mRenderData.frame.texture(Render::FrameId::Final);
 			auto presentSampler = mRenderData.frame.sampler(Render::FrameId::Final);

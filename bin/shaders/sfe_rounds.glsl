@@ -1,7 +1,9 @@
 #ifndef SFE_ROUNDS_GLSL
 #define SFE_ROUNDS_GLSL
-// A material drawn in rounds (renderModule/MaterialRounds.h): which pixels a round leaves to the next, a bit a pixel, a
+// A material drawn in rounds (renderModule/MaterialRounds.h): which pixels a round leaves to the next, a word a pixel, a
 // plane of them a round but the last (binding 39 of set 0, GeometryPass's, cleared before the first round of a frame).
+// A word, not a bit: a pixel writes its own, plainly, where 32 pixels sharing a word needed an atomic, which Direct3D 11's
+// compiler takes nowhere gradients follow (X3662), so the ground could not be drawn in rounds there.
 // A round that leaves a pixel calls sfeRoundLeave and discards it; before the next round GeometryPass puts the pixels
 // left it in the stencil (rounds_left.fs asks sfeRoundLeftHere), and the round is drawn on those alone. So each pixel is
 // shaded by the first round that keeps it, by no other, and no round writes the depth or the stencil. Each declares
@@ -17,28 +19,21 @@ layout(SFE_SET(0, 39), std430) buffer SfeRoundsLeft {
     uint sfeRoundsLeft[];
 };
 
-// The word of the pixel in the plane of the bits round `round` leaves, and its bit there: a plane is the picture's
-// pixels row by row, 32 a word.
-uint sfeRoundsWord(int round, out uint bit) {
+// The pixel's word in the plane of what round `round` leaves: a plane is the picture's pixels row by row.
+uint sfeRoundsWord(int round) {
     uvec2 size = uvec2(matrices.screen.xy);
     uvec2 at = min(uvec2(gl_FragCoord.xy), size - 1u);
-    uint pixel = at.y * size.x + at.x;
-    bit = 1u << (pixel & 31u);
-    return uint(round) * ((size.x * size.y + 31u) / 32u) + (pixel >> 5u);
+    return uint(round) * (size.x * size.y) + at.y * size.x + at.x;
 }
 
 // This pixel left to the next round: then discard it.
 void sfeRoundLeave() {
-    uint bit;
-    uint word = sfeRoundsWord(SFE_ROUND, bit);
-    atomicOr(sfeRoundsLeft[word], bit);
+    sfeRoundsLeft[sfeRoundsWord(SFE_ROUND)] = 1u;
 }
 
 // Whether the round before left this pixel to this one; never in the first.
 bool sfeRoundLeftHere() {
-    uint bit;
-    uint word = sfeRoundsWord(SFE_ROUND - 1, bit);
-    return (sfeRoundsLeft[word] & bit) != 0u;
+    return sfeRoundsLeft[sfeRoundsWord(SFE_ROUND - 1)] != 0u;
 }
 #endif
 #endif

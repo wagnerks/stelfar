@@ -123,11 +123,9 @@ namespace SFE::Render::Tests {
 	// target at the clear colour, a frame that executed against the wrong per-frame state leaves
 	// another frame's colour in the target, and a backend that cannot actually keep that many frames
 	// outstanding faults or hangs instead of reaching the readback. The number itself is only asserted
-	// to be at least one, because the two backends return different values for it and a per-backend
-	// expectation here would hide that rather than pin it: OpenGL never overrides framesInFlight() and
-	// takes the interface default of 1 (RenderHardwareInterface.h:496), Vulkan returns 2
-	// (VulkanRHI.h:129, from kMaxFramesInFlight at VulkanRHI.h:348). At 1 the test still says
-	// something: one frame, submitted and presented, survives with its own colour and nothing else's.
+	// to be at least one, so a backend that keeps more or fewer is still held to it (every backend keeps two
+	// now; OpenGL kept one until its frames had fences, 12-06). At 1 the test still says something: one
+	// frame, submitted and presented, survives with its own colour and nothing else's.
 	TEST_P(RhiBackendTest, FramesInFlightConsecutiveFramesEachKeepTheirOwnWrite) {
 		const uint32_t frames = rhi().framesInFlight();
 		ASSERT_GE(frames, 1u) << "framesInFlight() must name at least the frame the caller is inside";
@@ -576,19 +574,19 @@ namespace SFE::Render::Tests {
 }
 
 namespace SFE::Render::Tests {
-	// Both backends start at 0.0 and only ever overwrite it with a measured query result, so before
-	// the first frame the value is exactly 0. The result lags: OpenGL reads the previous submit's
-	// GL_TIME_ELAPSED query inside the next submit (OpenGLRHI.cpp:954-962), Vulkan reads a slot's
-	// timestamps in the beginFrame that reuses that slot, framesInFlight() frames later
-	// (VulkanRHIResources.cpp:105, VulkanRHI.cpp:876). waitIdle after each frame makes the OpenGL
-	// result available by the next submit instead of whenever the driver gets there. Many full-screen
-	// draws into a large target keep the measured span well clear of timer resolution.
+	// Every backend starts at 0.0 and only ever overwrites it with a measured frame, so before the first frame the value
+	// is exactly 0. The result lags: a frame is read once the GPU is past it, never waited for (lastGpuMs). Many
+	// full-screen draws into a large target keep the measured span well clear of timer resolution. A device with no
+	// timestamps says so (timesGpu) and stays at 0.
 	TEST_P(RhiBackendTest, LastGpuMsIsZeroBeforeAnyFrameAndPositiveAfterRealWork) {
 		constexpr uint32_t kBigSize = 1024;
 		constexpr int kDrawsPerFrame = 8;
 		constexpr int kMaxFrames = 10;
 
 		EXPECT_EQ(rhi().lastGpuMs(), 0.0) << "value before any frame";
+		if (!rhi().timesGpu()) {
+			GTEST_SKIP() << "the device has no timestamps";
+		}
 
 		const auto pass = makeClearPass(rhi(), kNeverDrawn);
 		ASSERT_TRUE(pass);

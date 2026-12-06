@@ -25,7 +25,6 @@ namespace SFE::Render {
 		void init() override { bindDeviceThread(); }
 		void cleanup() override {}
 		GraphicsBackend backend() const override { return GraphicsBackend::None; }
-		bool anyThread() const override { return true; }
 
 		PipelineHandle createGraphicsPipeline(const GraphicsPipelineDesc&) override { return { made(Kind::Pipeline) }; }
 		PipelineHandle createComputePipeline(const ComputePipelineDesc&) override { return { made(Kind::Pipeline) }; }

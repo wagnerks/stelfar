@@ -51,7 +51,6 @@ namespace SFE::EngineTests {
 			void init() override {}
 			void cleanup() override {}
 			GraphicsBackend backend() const override { return GraphicsBackend::None; }
-			bool anyThread() const override { return true; }
 			void waitIdle() override {}
 			uint32_t frameInFlight() const override { return frame; }
 			uint32_t framesInFlight() const override { return 2; }

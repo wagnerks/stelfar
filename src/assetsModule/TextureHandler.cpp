@@ -43,8 +43,8 @@ namespace {
 		void operator()(unsigned char* data) const { stbi_image_free(data); }
 	};
 
-	// A texture made from an image on the thread that read it (RenderHardwareInterface::anyThread): let go of with the
-	// image unless taken.
+	// A texture made from an image on the thread that read it (the RHI makes from any thread): let go of with the image
+	// unless taken.
 	class MadeTexture {
 	public:
 		MadeTexture() = default;
@@ -141,11 +141,11 @@ namespace {
 		return samplerDesc;
 	}
 
-	// Where the RHI can, the texture with its whole chain made right here, on whatever thread this is
-	// (RenderHardwareInterface::anyThread), and the pixels let go; otherwise nothing changes.
+	// The texture with its whole chain made right here, on whatever thread this is (the RHI makes from any thread), and
+	// the pixels let go.
 	void prepare(DecodedImage& image, const SFE::Render::TextureDesc& desc) {
 		auto* rhi = SFE::Engine::instance()->rhi();
-		if (image.made || !image.read() || !rhi->anyThread()) {
+		if (image.made || !image.read()) {
 			return;
 		}
 		std::vector<std::vector<unsigned char>> chain;
@@ -370,36 +370,16 @@ namespace {
 		SFE::Tasks::forEach(count, fn, 1, "Texture load");
 	}
 
-	// Runs `work` where the device may be used, and waits for it: right here on the device's thread
-	// (Render::DeviceThread) or where the RHI makes objects on any thread; from any other, on that thread between its
-	// frames -- or, on OpenGL, on the loading worker's shared context. At shutdown it may never run, so `work` owns
-	// whatever it needs.
-	void onDevice(std::function<void()> work) {
-		if (SFE::Render::DeviceThread::here() || SFE::Engine::instance()->rhi()->anyThread()) {
-			work();
-			return;
-		}
-		// Queued before the workers stop, it is run before they are gone; once they stop, none is queued.
-		if (SFE::Render::activeGraphicsBackend() == SFE::Render::GraphicsBackend::OpenGL) {
-			SFE::Tasks::run([work] { SFE::Engine::instance()->rhi()->runOnWorkerThread(work); }, SFE::Tasks::Priority::Background, "Texture upload").wait();
-		}
-		else {
-			SFE::Render::DeviceThread::run(std::move(work), "Texture upload");
-		}
-	}
-
-	// A decoded image made `texture`'s on the device: taken where it was made already (prepare), made here otherwise,
-	// with the whole chain, ours rather than the driver's (createTextureLevels; createTexture with data would build the
-	// levels itself, the part the backends disagree on). Waits for the device thread where it must (onDevice).
+	// A decoded image made `texture`'s on the device: taken where it was made already (prepare), made here otherwise, on
+	// whatever thread this is, with the whole chain, ours rather than the driver's (createTextureLevels; createTexture
+	// with data would build the levels itself, the part the backends disagree on).
 	void putOnDevice(Texture& texture, const SFE::Render::TextureDesc& desc, DecodedImage&& image) {
-		onDevice([&texture, desc, image = std::make_shared<DecodedImage>(std::move(image))] {
-			auto* rhi = SFE::Engine::instance()->rhi();
-			std::vector<std::vector<unsigned char>> chain;
-			texture.texture = image->made ? image->made.take() : rhi->createTextureLevels(desc, levelsOf(*image, chain));
-			if (!texture.sampler) {
-				texture.sampler = rhi->createSampler(fileSamplerDesc());
-			}
-		});
+		auto* rhi = SFE::Engine::instance()->rhi();
+		std::vector<std::vector<unsigned char>> chain;
+		texture.texture = image.made ? image.made.take() : rhi->createTextureLevels(desc, levelsOf(image, chain));
+		if (!texture.sampler) {
+			texture.sampler = rhi->createSampler(fileSamplerDesc());
+		}
 	}
 
 	// Textures releaseTexture let go of, each with whether a thread is reading it back now.
@@ -496,19 +476,17 @@ Texture* TextureHandler::loadTextureArray(const std::string& name, const std::ve
 	desc.depth = static_cast<uint32_t>(images.size());
 	desc.arrayLayers = desc.depth;
 	auto* texture = AssetsManager::instance()->createAsset<Texture>(name);
-	onDevice([texture, desc, images = std::make_shared<std::vector<DecodedImage>>(std::move(images))] {
-		auto* rhi = SFE::Engine::instance()->rhi();
-		texture->texture = rhi->createTexture(desc, nullptr);
-		for (uint32_t layer = 0; layer < desc.depth; ++layer) {
-			std::vector<std::vector<unsigned char>> chain;
-			const auto levels = levelsOf((*images)[layer], chain);
-			for (uint32_t level = 0; level < desc.mipLevels && level < levels.size(); ++level) {
-				rhi->updateTexture(texture->texture, 0, 0, (std::max)(1u, desc.width >> level), (std::max)(1u, desc.height >> level), desc.format,
-					levels[level], level, layer);
-			}
+	auto* rhi = SFE::Engine::instance()->rhi();
+	texture->texture = rhi->createTexture(desc, nullptr);
+	for (uint32_t layer = 0; layer < desc.depth; ++layer) {
+		std::vector<std::vector<unsigned char>> chain;
+		const auto levels = levelsOf(images[layer], chain);
+		for (uint32_t level = 0; level < desc.mipLevels && level < levels.size(); ++level) {
+			rhi->updateTexture(texture->texture, 0, 0, (std::max)(1u, desc.width >> level), (std::max)(1u, desc.height >> level), desc.format,
+				levels[level], level, layer);
 		}
-		texture->sampler = rhi->createSampler(fileSamplerDesc());
-	});
+	}
+	texture->sampler = rhi->createSampler(fileSamplerDesc());
 	return texture;
 }
 

@@ -26,8 +26,8 @@ namespace SFE::Render::Rounds {
 	constexpr uint32_t kMostRounds = 4;
 	// The binding of set 0 (the frame set) that holds which pixels each round leaves to the next (sfe_rounds.glsl).
 	constexpr uint32_t kLeftBinding = 39;
-	// The words those bits take for a picture of `width` by `height` and a material of `rounds`: a bit a pixel, a plane of
-	// them a round but the last, each plane its pixels row by row, 32 a word.
+	// The words what each round leaves takes for a picture of `width` by `height` and a material of `rounds`: a word a pixel
+	// (sfe_rounds.glsl), a plane of them a round but the last, each plane its pixels row by row.
 	uint32_t leftWords(uint32_t width, uint32_t height, uint32_t rounds);
 	// The stencil a pixel holds while round `round` is to shade it: a bit a round up to it, the first the depth round's
 	// (kToShade); the bit of each round after set where the one before left it the pixel (leftState).

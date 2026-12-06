@@ -77,7 +77,7 @@ namespace SFE::Render::Rounds {
 	}
 
 	uint32_t leftWords(const uint32_t width, const uint32_t height, const uint32_t rounds) {
-		const uint64_t plane = (static_cast<uint64_t>(width) * height + 31u) / 32u;
+		const uint64_t plane = static_cast<uint64_t>(width) * height;
 		return static_cast<uint32_t>(plane * (std::clamp(rounds, 1u, kMostRounds) - 1u));
 	}
 

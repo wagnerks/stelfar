@@ -213,7 +213,6 @@ namespace SFE::Render
 		~VulkanRHI() override;
 
 		GraphicsBackend backend() const override { return GraphicsBackend::Vulkan; }
-		bool anyThread() const override { return true; }
 		void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) override;
 		void setPixelCost(BufferHandle buffer, const std::vector<PixelCostRegion>& regions) override;
 		bool shaderClock() const override { return m_shaderClock; }
@@ -280,6 +279,7 @@ namespace SFE::Render
 		void submit(CommandListHandle list) override;
 		void present() override;
 		double lastGpuMs() const override { return mLastGpuMs; }
+		bool timesGpu() const override { return m_timestampPool != VK_NULL_HANDLE; }
 		void writeGpuMark(CommandListHandle cmd, const char* label, bool endsPass) override;
 		void cmdBeginRegion(CommandListHandle cmd, const char* name) override;
 		void cmdEndRegion(CommandListHandle cmd) override;
@@ -341,7 +341,7 @@ namespace SFE::Render
 		// A resource let go of (a texture's when `image`): its contents still pending dropped.
 		void dropInits(uint32_t id, bool image);
 
-		// The writes and releases asked for off the device's thread (anyThread), done by it before the next list it begins
+		// The writes and releases asked for off the device's thread, done by it before the next list it begins
 		// (drainPosted: beginFrame, beginCommandList, a readback, waitIdle) and before a write or release of its own, in
 		// the order asked.
 		DeviceMailbox m_mailbox;

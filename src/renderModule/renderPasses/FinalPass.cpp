@@ -317,18 +317,25 @@ void FinalPass::drawOverlay(const Render::CommandListHandle cmd, const int scree
 	const auto cameraRot = mCameraRot;
 	// The GPU's work and the main thread's own (its waits left out), each with its share of the frame.
 	const auto load = SFE::Debug::Profiler::load();
+	// Never a GPU that took no time where the device cannot time.
+	char gpuText[48];
+	if (rhi->timesGpu()) {
+		std::snprintf(gpuText, sizeof(gpuText), "gpu %.1f ms %.0f%%", static_cast<double>(load.gpuMs), static_cast<double>(load.gpu) * 100.0);
+	}
+	else {
+		std::snprintf(gpuText, sizeof(gpuText), "gpu not timed");
+	}
 	char overlay[512];
 	std::snprintf(
 		overlay,
 		sizeof(overlay),
-		"%s | %s\nframe %.1f ms (%.0f fps)  worst %.1f\ngpu %.1f ms %.0f%%  cpu %.1f ms %.0f%%\nram %.0f MB (committed %.0f)\nvram %.0f MB: targets %.0f  depth %.0f  textures %.0f  meshes %.0f  buffers %.0f\ncamera %.1f,%.1f,%.1f  rot %.1f,%.1f,%.1f",
+		"%s | %s\nframe %.1f ms (%.0f fps)  worst %.1f\n%s  cpu %.1f ms %.0f%%\nram %.0f MB (committed %.0f)\nvram %.0f MB: targets %.0f  depth %.0f  textures %.0f  meshes %.0f  buffers %.0f\ncamera %.1f,%.1f,%.1f  rot %.1f,%.1f,%.1f",
 		graphicsBackendName(activeGraphicsBackend()),
 		rhi->deviceName(),
 		static_cast<double>(average),
 		average > 0.f ? 1000.0 / static_cast<double>(average) : 0.0,
 		static_cast<double>(worst),
-		static_cast<double>(load.gpuMs),
-		static_cast<double>(load.gpu) * 100.0,
+		gpuText,
 		static_cast<double>(load.cpuMs),
 		static_cast<double>(load.cpu) * 100.0,
 		static_cast<double>(processMemory.inRam) / kMegabyte,

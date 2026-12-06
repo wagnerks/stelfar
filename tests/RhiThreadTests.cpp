@@ -6,10 +6,9 @@
 #include <unordered_set>
 #include <vector>
 
-// RenderHardwareInterface::anyThread: a backend that says so makes, fills, writes and lets go of its objects from any
-// thread, the device's own going on recording meanwhile. These hold it to that with threads that are not the device's
-// (the test's main thread is: init binds it). A backend that does not say so is skipped, except where the call is one
-// every backend has (createTextureLevels).
+// RenderHardwareInterface's thread rule: every backend makes, fills, writes and lets go of its objects from any thread,
+// the device's own going on recording meanwhile. These hold it to that with threads that are not the device's (the test's
+// main thread is: init binds it).
 
 namespace SFE::Render::Tests {
 	namespace {
@@ -69,9 +68,6 @@ namespace SFE::Render::Tests {
 	// Eight threads make textures with their texels at once and let every other one go again, as loaders do; what is
 	// kept reads back as each was made, every handle its own.
 	TEST_P(RhiBackendTest, TexturesMadeOnManyThreadsAtOnceReadBackAsMade) {
-		if (!rhi().anyThread()) {
-			GTEST_SKIP() << "the backend makes its objects on the device's thread only";
-		}
 		constexpr uint32_t kThreads = 8;
 		constexpr uint32_t kEach = 24;
 		auto colourOf = [](uint32_t thread, uint32_t i) {
@@ -125,9 +121,6 @@ namespace SFE::Render::Tests {
 
 	// Samplers and descriptor-set layouts made and let go of on many threads at once: none handed out twice, none lost.
 	TEST_P(RhiBackendTest, HandlesMadeOnManyThreadsAtOnceAreAllDistinct) {
-		if (!rhi().anyThread()) {
-			GTEST_SKIP() << "the backend makes its objects on the device's thread only";
-		}
 		constexpr uint32_t kThreads = 8;
 		constexpr uint32_t kEach = 200;
 		std::vector<std::vector<SamplerHandle>> samplers(kThreads);
@@ -167,9 +160,6 @@ namespace SFE::Render::Tests {
 	// A buffer in the GPU's own memory made on another thread with its contents, and one made there without: the first
 	// holds them, the second zeros, by the first list the device's thread sends after.
 	TEST_P(RhiBackendTest, DeviceBuffersMadeOnAnotherThreadHoldTheirContents) {
-		if (!rhi().anyThread()) {
-			GTEST_SKIP() << "the backend makes its objects on the device's thread only";
-		}
 		constexpr size_t kWords = (2u << 20) / sizeof(uint32_t); // past the size a storage buffer is kept in the GPU's memory
 		const auto contents = counting(kWords, 0x51000000u);
 		BufferHandle filled;
@@ -205,9 +195,6 @@ namespace SFE::Render::Tests {
 	// A texture and a buffer the device's thread made, written from another thread: the writes are in place by the next
 	// list (or readback) the device's thread makes.
 	TEST_P(RhiBackendTest, WritesFromAnotherThreadLandByTheNextList) {
-		if (!rhi().anyThread()) {
-			GTEST_SKIP() << "the backend makes its objects on the device's thread only";
-		}
 		const auto red = solid(4, { 255, 0, 0, 255 });
 		const auto tex = rhi().createTexture(colourDesc(4), red.data());
 		ASSERT_TRUE(tex);
@@ -241,9 +228,6 @@ namespace SFE::Render::Tests {
 	// cube's faces and a compressed texture's levels smaller than a block, in two rounds with frames between, so upload
 	// memory is taken again after the GPU is done with it. Each reads back as the last write left it.
 	TEST_P(RhiBackendTest, WritesFromManyThreadsAtOnceLandAsAsked) {
-		if (!rhi().anyThread()) {
-			GTEST_SKIP() << "the backend writes its objects on the device's thread only";
-		}
 		constexpr uint32_t kThreads = 6;
 		constexpr size_t kWords = (3u << 20) / sizeof(uint32_t);
 		constexpr uint32_t kTex = 64;

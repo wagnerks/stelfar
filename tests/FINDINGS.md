@@ -336,9 +336,13 @@ becomes a contract the passes rely on by accident.
 - Vulkan validation reports timestamp queries used without a reset (8 per suite run). `beginCommandList`
   writes its timestamp to `m_currentFrame * kTimestampsPerFrame`, so a second list in the same frame
   reuses the slot. Likely introduced by the suite now submitting several lists per frame; not traced.
-- `lastGpuMs` on Vulkan stays 0 forever on a device without a usable timestamp period or timestamp bits
-  (host query reset is no longer needed, 12-06): the timestamp pool is not created (`VulkanRHI.cpp:853`), with no signal to the caller.
-  The lag also differs: OpenGL reports the previous submit, Vulkan the frame `framesInFlight()` ago.
+- `lastGpuMs` stayed 0 on a device that cannot time (Vulkan without a usable timestamp period or bits made no
+  timestamp pool), with no signal to the caller, and the backends timed different things: OpenGL the previous submit,
+  Vulkan the frame `framesInFlight()` ago. Fixed (12-06), one rule: from the start of a frame's first list to the end of
+  its last, `present()` closing the frame, read once the GPU is past it and never waited for (OpenGL keeps a ring of
+  eight frames' timestamps); `timesGpu()` says whether the device can time at all, and where it cannot the render
+  system's `gpuTimed` is false, the profiler writes "GPU not timed" and null times, the overlays "gpu not timed"
+  (`LastGpuMsIsZeroBeforeAnyFrameAndPositiveAfterRealWork`, `Profiled.AFrameTheDeviceCouldNotTimeHasNoGpuTime`).
 - The capability flags are dead. `supportsFullPipeline`, `supportsGpuResources`, `supportsGeometryPass`
   and `supportsRenderPass` are true on both backends, so every reduced-pipeline path never runs:
   `RenderSystem.cpp:250-287` and `:682-735`, Vulkan's named-pass list at `VulkanRHIPipelines.cpp:193+`,
@@ -418,7 +422,9 @@ becomes a contract the passes rely on by accident.
   self-test has every stage identical, but its ordinary (non-dumping) final capture still differed by
   5 576 pixels on a second run; a Vulkan self-test differs in shadow cascades 1-2, where a whole caster
   is present in one run and absent in the other, plus 1-step TAA rounding. The pools are already idle at
-  every frame start (measured), so what remains is parallel work inside a frame or GPU-side. Open.
+  every frame start (measured), so what remains is parallel work inside a frame or GPU-side. Closed (12-06): not the
+  RHI. Two fresh games, the same view on Vulkan: 5 pixels of 2 073 600 differ on arrival, 0 thirty seconds later;
+  what differs between runs is what is still being streamed in when the shot is taken, not how a frame is drawn.
 
 ## RHI code review, backend against backend
 
@@ -454,11 +460,42 @@ backend) and OpenGL's `capturePublishedFrame`.
   layer's own words: the grass's shadow pipeline shares grass_clump.vs, whose shade its fragment shader does not read.
   OpenGL's driver output was never on (the call commented out): on with STELFORGE_VALIDATION; no error. Its speed advice
   is a warning now, not an error: storage and indirect buffers the CPU never touches were hinted STATIC_DRAW and the
-  driver moved them (~150 notes a run): DYNAMIC_COPY now, a read-back buffer DYNAMIC_READ. Left: ~790 notes a run
-  "pixel transfer is synchronized with 3D rendering", OpenGL's texture writes going from client memory straight into a
-  texture the frame may use; the cure is the single-copy rule's upload memory (a pixel unpack buffer ring) on OpenGL too.
-  D3D11 and D3D12: nothing. D3D11's FXC refusing the ground's first round
-  (a discard after a write to a buffer, gradients after) is the documented case GeometryPass draws in one round.
+  driver moved them (~150 notes a run): DYNAMIC_COPY now. The ~790 notes a run "pixel transfer is synchronized with 3D
+  rendering" were not texture writes, as first thought (the single-copy rule below left them as they were, 916 a run):
+  each came with "buffer copied/moved from VIDEO memory to HOST memory" for a buffer the CPU reads back, one pair a
+  frame for each (the grass's counts, the particles' catch). OpenGL made such a buffer by glBufferData with a
+  DYNAMIC_READ hint, so it lived in video memory while the GPU wrote it and each map moved it to the host's in step
+  with drawing, the frame the only one in flight. Fixed: OpenGL keeps two frames in flight with a fence each, as every
+  other backend (`beginFrame` waits for its slot, a hidden window paced by it too), and a buffer read back
+  (`CpuAccess::Read`/`ReadWrite`) lives in the host's memory, mapped for good (`AReadBackBufferHoldsWhatItsFrameWroteWhenItsSlotComesRound`).
+  The "pixel transfer is synchronized" notes stayed (917 a run) and were then traced to their cause: two `cmdBlit`s for
+  each note, every second of a run (the water's, the glass's and the particles' copy of the picture, each frame); a
+  copy of what the frame drew, in order with drawing, as on every backend: the driver's advice, not a fault. A vertex
+  or index buffer the CPU never maps was hinted STATIC_DRAW while copies from upload memory fill it (24 notes): every
+  such buffer is COPY now (STATIC, DYNAMIC where a shader writes it). Left (12-06, a run under validation): ~90 notes
+  "copied/moved from VIDEO memory to HOST memory" for buffers the CPU maps to write (`CpuAccess::Write`), at the load and
+  after a teleport, and one vertex shader the driver compiles again for a state. D3D11 and D3D12: nothing.
+- D3D11's FXC refused the ground's first round (X3662: a UAV atomic, then gradients after it in the same shader model 5.0
+  pixel shader), so GeometryPass drew the ground in one round there. The rounds no longer count by atomics: each pixel
+  left for the next round stores its own word (`sfe_rounds.glsl`, `rounds_clear.cs`, `rounds_left.fs`,
+  `MaterialRounds`), and FXC compiles every round; the ground is drawn in rounds on every backend
+  (`MaterialRounds.EachRoundButTheLastLeavesTheNextAWordAPixel`).
+- OpenGL was the one backend whose objects were the device's thread's alone (`anyThread()` false,
+  `runOnWorkerThread` for textures through a shared context, five thread tests skipped there). Every backend now takes
+  the one rule (`RenderHardwareInterface.h`, "Threads"): any thread makes, writes and lets go of objects; a write's bytes
+  are copied once into upload memory; the device's thread does what was posted before the next list it begins. OpenGL
+  posts what another thread asks to the device's thread (`DeviceMailbox`), the object stored at once with GL name 0;
+  the bytes go into an `UploadArena` of persistently mapped coherent chunks (made on a hidden shared context off the
+  device's thread), texels through `GL_PIXEL_UNPACK_BUFFER` on the device's thread too, buffers by
+  `glCopyNamedBufferSubData`; a chunk is taken again past a fence after its copies. `anyThread` and `runOnWorkerThread`
+  are gone; the five tests run on OpenGL; `UploadedMipLevelsAreTheOnesSampledBack` writes BC levels from another
+  thread as well.
+- OpenGL's `cmdCopyBuffer` copied as it was recorded, before the list was replayed, so after a dispatch in the same list
+  it copied the buffer as it was before the frame (`CopyBufferAfterADispatchInTheSameListCopiesWhatItWrote`); it is a
+  recorded command now, run in its place.
+- An array of uniform blocks at one binding: Direct3D 11's shader model 5.0 has none (5.1, Direct3D 12's, has), and
+  D3D11 bound the first block alone, silently. It refuses the draw aloud now, naming the set and binding; a block a
+  binding, or a storage buffer.
 - Handle ids never repeat past a slot's generation range on any backend (`HandleIdsNeverRepeatPastTheGenerationRange`,
   run on all four now; it was skipped off Vulkan after the others stopped repeating).
 - OpenGL uniform blocks rebound by name after link (`DescriptorUniformBlockFollowsBindingNotName`): table removed,

@@ -831,6 +831,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 
 	// ---- GPU timing ----
 
+	// Where the queue can time (its timestamp heap was made).
+	bool D3D12RHI::timesGpu() const {
+		return m && m->timestamps;
+	}
+
 	void D3D12RHI::Impl::beginFrameTiming() {
 		if (frameOpen || !timestamps) {
 			return;

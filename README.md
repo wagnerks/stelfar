@@ -411,10 +411,10 @@ is described in its header.
   object the device holds made, filled and let go of there (OpenGL's context is current on it alone). Before the start
   (the load) and after the engine stops, the main thread is it. What the application does with the device outside a pass
   goes through `DeviceThread::run` (done there, waited for) or `post` (queued); a pass's `init`, `prepare`, `render` and
-  `resize` run there already. Where the RHI says `anyThread()` (Vulkan, Direct3D 11 and 12, None; not OpenGL), its
-  objects are made, filled, written and let go of from any thread, the device's thread recording meanwhile: what only
-  makes or frees goes through `DeviceThread::make`, done where it is asked, nothing waiting for the device's thread
-  (`RenderHardwareInterface.h`, "Threads"; every backend's handles in `rhi/HandlePool.h`, slots that never move, looked
+  `resize` run there already. The RHI's objects, on every backend, are made, filled, written and let go of from any
+  thread, the device's thread recording meanwhile, nothing waiting for it: asked of the RHI where they are needed, not
+  through `DeviceThread` (`RenderHardwareInterface.h`, "Threads"; OpenGL does what other threads ask on the device's
+  thread, from the same upload memory; every backend's handles in `rhi/HandlePool.h`, slots that never move, looked
   up without a lock; contents sent with the next list the device's thread submits; a write or a release from another
   thread queued for its next list (`rhi/DeviceMailbox.h`), the device's thread doing what was queued before a write of
   its own). The frames overlap by one: `RenderSystem::update`

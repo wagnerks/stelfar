@@ -78,8 +78,8 @@ namespace SFE::Render::Tests {
 		SUCCEED();
 	}
 
-	// A loader thread creates a texture through runOnWorkerThread; the main thread then reads it. On
-	// OpenGL that is the shared worker context, and the texture must be complete when the call returns.
+	// A loader thread creates a texture with its texels; the device's thread then reads it (the thread rule: what is made
+	// is there, contents and all, for whatever the device's thread does after the call returns).
 	TEST_P(RhiBackendTest, TextureCreatedOnAWorkerThreadIsUsableOnTheMainThread) {
 		const std::vector<uint8_t> source = {
 			255,   0,   0, 255,    0, 255,   0, 255,
@@ -87,14 +87,12 @@ namespace SFE::Render::Tests {
 		};
 		TextureHandle tex;
 		std::thread loader([&] {
-			rhi().runOnWorkerThread([&] {
-				TextureDesc desc;
-				desc.width = 2;
-				desc.height = 2;
-				desc.format = TextureFormat::RGBA8;
-				desc.usage = TextureUsage::Sampled | TextureUsage::TransferSrc;
-				tex = rhi().createTexture(desc, source.data());
-			});
+			TextureDesc desc;
+			desc.width = 2;
+			desc.height = 2;
+			desc.format = TextureFormat::RGBA8;
+			desc.usage = TextureUsage::Sampled | TextureUsage::TransferSrc;
+			tex = rhi().createTexture(desc, source.data());
 		});
 		loader.join();
 		ASSERT_TRUE(tex);
