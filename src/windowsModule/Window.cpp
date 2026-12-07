@@ -161,6 +161,19 @@ namespace SFE::Render {
 		glfwSetKeyCallback(mWindow, [](GLFWwindow* window, int key, int scancode, int action, int mods) {
 			if (windows.contains(window)) {
 				if (const auto win = windows[window]) {
+					// Alt+Enter: the whole screen or a window again, the player's display turned (displayToggled). The
+					// same on every backend: Direct3D's own is turned off (DXGI_MWA_NO_ALT_ENTER). Not told to the
+					// application, press nor release: its Enter would choose in a menu.
+					const bool enter = key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER;
+					if (enter && action == GLFW_PRESS && (mods & GLFW_MOD_ALT) != 0 && win->mDisplayOwned) {
+						win->mEnterTaken = key;
+						win->setDisplay(displayToggled(win->mDisplay, win->mWindowedDisplay, win->mFullDisplay));
+						return;
+					}
+					if (enter && key == win->mEnterTaken) {
+						win->mEnterTaken = action == GLFW_RELEASE ? 0 : key;
+						return;
+					}
 					if (windows[window]->keyCallback) {
 						windows[window]->keyCallback(key, scancode, action, mods);
 					}
@@ -298,6 +311,16 @@ namespace SFE::Render {
 		return settings;
 	}
 
+	DisplaySettings displayToggled(const DisplaySettings& now, const std::optional<DisplaySettings>& windowed,
+		const std::optional<DisplaySettings>& full) {
+		const bool toFull = now.mode == DisplayMode::Windowed;
+		const DisplaySettings first{ .mode = toFull ? DisplayMode::Borderless : DisplayMode::Windowed, .width = now.width, .height = now.height };
+		auto next = (toFull ? full : windowed).value_or(first);
+		next.scale = now.scale;
+		next.frameInfo = now.frameInfo;
+		return next;
+	}
+
 	DisplaySettings loadDisplaySettings() {
 		Json::Value json;
 		std::error_code error;
@@ -373,6 +396,7 @@ namespace SFE::Render {
 			|| settings.height != mDisplay.height || settings.scale != mDisplay.scale;
 		mDisplay = settings;
 		mDisplayOwned = true;
+		(settings.mode == DisplayMode::Windowed ? mWindowedDisplay : mFullDisplay) = settings;
 	}
 
 	bool Window::applyDisplay() {

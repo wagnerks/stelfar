@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <functional>
 #include <map>
+#include <optional>
 #include <stack>
 #include <string>
 #include <unordered_map>
@@ -140,6 +141,11 @@ namespace SFE::Render {
 	void saveDisplaySettings(const DisplaySettings& settings);
 	// `settings` with what the json has of {"mode", "width", "height", "frameInfo"} put over it.
 	DisplaySettings displayFromJson(const Json::Value& json, DisplaySettings settings);
+	// What Alt+Enter turns `now` into: the whole screen from a window, a window from the whole screen -- each as the last
+	// display of its kind the window was set to had it (`windowed`, `full`), or, with none yet, borderless or a window
+	// at `now`'s size (setDisplay fits it to the monitor). The share of it drawn and the frame's timings stay as `now` has them.
+	DisplaySettings displayToggled(const DisplaySettings& now, const std::optional<DisplaySettings>& windowed,
+		const std::optional<DisplaySettings>& full);
 
 	class Window {
 	public:
@@ -191,7 +197,8 @@ namespace SFE::Render {
 
 		// The display the player set, for a game's own window: null until one is given. A size its mode does not have
 		// on the monitor becomes the mode's largest; a new mode or size is put on the screen by applyDisplay, at the
-		// start of the next frame (Engine::update).
+		// start of the next frame (Engine::update). Once one is given, Alt+Enter turns it to the whole screen or back
+		// to a window (displayToggled), on every backend, the keys not told to the application.
 		const DisplaySettings* display() const { return mDisplayOwned ? &mDisplay : nullptr; }
 		void setDisplay(DisplaySettings settings);
 		// The sizes the window's monitor has for the mode, largest first: its own modes, and for a framed window the
@@ -208,6 +215,11 @@ namespace SFE::Render {
 		DisplaySettings mDisplay;
 		bool mDisplayOwned = false;
 		bool mDisplayDirty = false;
+		// The last display of each kind set (setDisplay), for Alt+Enter to go back to; and the Enter key (GLFW's) whose
+		// press it took, its release not told either, 0 none.
+		std::optional<DisplaySettings> mWindowedDisplay;
+		std::optional<DisplaySettings> mFullDisplay;
+		int mEnterTaken = 0;
 
 		GLFWwindow* mWindow = nullptr;
 		std::string mTitle;
