@@ -434,7 +434,7 @@ namespace SFE::HotPatch {
 			s.settings = settings;
 		}
 		watchParam();
-		DebugPanels::add("Hot patch", drawPanel, { 360.f, 200.f });
+		DebugPanels::add("Engine", "Hot patch", drawPanel, { 360.f, 200.f });
 	}
 
 	void frame(GLFWwindow* window) {

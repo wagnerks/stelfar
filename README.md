@@ -382,8 +382,14 @@ is described in its header.
   `drawn`, `meshLods`, `pixelCost`, `press`, `profile`, `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`,
   `setTransform` and `tweak`, registered in `start()` after the application's (`addCommand`). A name registered twice
   is logged as a warning, and the later one stands.
-- **Debug UI** (`debugModule/DebugPanels.h`): the application's windows, and whether the debug UI is up at all
-  (`setShown`).
+- **Debug UI** (`debugModule/DebugPanels.h`): a bar of menus along the top of the screen and the windows opened from
+  it. The application puts a window under a menu (`add(menu, title, draw, size)`), or an item that is no window of the
+  list (`addSwitch`: the profiler, F2); menus go by name, a menu's items by name. Windows are closed until opened, and
+  which are open is kept in `imgui.ini` with their places. A window that opens goes where it was left unless that is off
+  the screen or over another window or over something drawn under the windows (`keepClear`: the frame's timings); then
+  into the first free place down the left edge, then column by column (`place`). The bar's menu "Windows" lays the open
+  ones out that way again (`arrange`) or closes them; Shift-drag docks one into another's tabs. Whether the debug UI is up at all:
+  `setShown`.
 - **Scene components** (`propertiesModule/ComponentSerializer.h`, `ComponentRegistry::add<T>()`): a component a scene
   file may carry, read and saved.
 - **LOD** (`renderModule/LodRule.h`): the rule of which level of a mesh's chain is drawn, the text of

@@ -210,6 +210,7 @@ namespace {
 	constexpr float kTextHeight = 156.f;
 	constexpr float kGraphHeight = 44.f;
 	constexpr float kGraphGap = 6.f;
+	constexpr float kPanelHeight = kTextHeight + 2.f * kGraphHeight + kGraphGap + 8.f;
 
 	const SFE::Math::Vec4 kPanelColor{ 0.f, 0.f, 0.f, 0.45f };
 	const SFE::Math::Vec4 kFrameColor{ 1.f, 0.92f, 0.2f, 1.f };
@@ -294,11 +295,16 @@ void FinalPass::drawOverlay(const Render::CommandListHandle cmd, const int scree
 	// a spike past four times it run off the top; the text still says how bad the worst frame was.
 	const float scale = (std::max)(8.f, (std::min)(worst, average * 4.f)) * 1.2f;
 
-	const Rect frameGraph{ kPanelX + 8.f, kPanelY + kTextHeight, kPanelWidth - 16.f, kGraphHeight };
+	// Below the debug UI's bar, which counts in the window's pixels: the picture here is drawn up or down to the window.
+	const auto& window = Engine::instance()->getWindow()->getScreenData();
+	const float toWindowY = window.height > 0 ? static_cast<float>(window.height) / mScreenHeight : 1.f;
+	const float panelY = kPanelY + DebugPanels::topInset() / toWindowY;
+	const Rect frameGraph{ kPanelX + 8.f, panelY + kTextHeight, kPanelWidth - 16.f, kGraphHeight };
 	const Rect gpuGraph{ frameGraph.x, frameGraph.y + kGraphHeight + kGraphGap, frameGraph.width, kGraphHeight };
+	const Rect panel{ kPanelX, panelY, kPanelWidth, kPanelHeight };
 
 	mOverlayVertices.clear();
-	addRect({ kPanelX, kPanelY, kPanelWidth, gpuGraph.y + gpuGraph.height + 8.f - kPanelY }, mOverlayVertices);
+	addRect(panel, mOverlayVertices);
 	drawShapes(cmd, mOverlayFillPipeline, mOverlayVertices, kPanelColor);
 
 	mOverlayVertices.clear();
@@ -349,7 +355,7 @@ void FinalPass::drawOverlay(const Render::CommandListHandle cmd, const int scree
 		static_cast<double>(cameraPos.x), static_cast<double>(cameraPos.y), static_cast<double>(cameraPos.z),
 		static_cast<double>(cameraRot.x), static_cast<double>(cameraRot.y), static_cast<double>(cameraRot.z)
 	);
-	TextRenderer::instance()->renderText(cmd, overlay, kPanelX + 8.f, kPanelY + 22.f, 1.f, Math::Vec3{ 1.f, 0.92f, 0.2f }, mOverlayFont);
+	TextRenderer::instance()->renderText(cmd, overlay, kPanelX + 8.f, panelY + 22.f, 1.f, Math::Vec3{ 1.f, 0.92f, 0.2f }, mOverlayFont);
 }
 
 void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render::CommandListHandle cmd, const TextureHandle src,
@@ -583,9 +589,17 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		rhi->cmdBindPipeline(cmd, mPostPipeline);
 		rhi->cmdBindDescriptorSets(cmd, mPostPipeline, 0, &mPostSet, 1, &post.offset, 1);
 		Utils::renderQuad(cmd);
-		// Unless the player turned the frame's timings off (Window::display).
+		// Unless the player turned the frame's timings off (Window::display). Where they show is kept clear of the debug UI's
+		// windows while they are on, the debug UI up or not, so the windows that open with it find them there (counted from
+		// under its bar, in the window's pixels: DebugPanels::keepClear).
 		const auto* display = Engine::instance()->getWindow()->display();
-		if (mOverlayFont && !SFE::Clocks::stillPicture() && SFE::DebugPanels::shown() && (!display || display->frameInfo)) {
+		const bool timings = mOverlayFont && (!display || display->frameInfo);
+		const float toWindowX = screen.postW > 0 ? static_cast<float>(screen.width) / static_cast<float>(screen.postW) : 1.f;
+		const float toWindowY = screen.postH > 0 ? static_cast<float>(screen.height) / static_cast<float>(screen.postH) : 1.f;
+		SFE::DebugPanels::keepClear("frame timings", timings
+			? SFE::DebugPanels::Box{ kPanelX * toWindowX, kPanelY * toWindowY, kPanelWidth * toWindowX, kPanelHeight * toWindowY }
+			: SFE::DebugPanels::Box{});
+		if (timings && !SFE::Clocks::stillPicture() && SFE::DebugPanels::shown()) {
 			drawOverlay(cmd, screen.postW, screen.postH);
 		}
 		rhi->cmdEndRenderPass(cmd);

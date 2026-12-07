@@ -21,6 +21,7 @@
 
 #include "core/Engine.h"
 #include "core/LoadTrace.h"
+#include "debugModule/DebugPanels.h"
 #include "imgui.h"
 #include "systemsModule/systems/RenderSystem.h"
 
@@ -755,17 +756,25 @@ namespace SFE::Debug::Profiler {
 
 	void drawWindow() {
 		auto& s = state();
+		// An item of the debug UI's menu too, beside its key.
+		static const bool listed = [] {
+			DebugPanels::addSwitch("Engine", "Profiler", "F2", [] { return state().open; }, [](const bool open) { state().open = open; });
+			return true;
+		}();
+		(void)listed;
 		if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
 			s.open = !s.open;
 		}
 		if (!s.open) {
 			return;
 		}
-		// The first time at the right edge, off the Graphics window at the left, and as tall as the screen.
+		// The first time at the right edge, off the debug UI's windows that fill from the left, and as tall as the screen
+		// under its bar.
 		const auto& io = ImGui::GetIO();
 		const float width = ImGui::GetFontSize() * 46.f;
-		ImGui::SetNextWindowPos(ImVec2((std::max)(io.DisplaySize.x - width - 20.f, 0.f), 20.f), ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowSize(ImVec2(width, (std::max)(io.DisplaySize.y - 40.f, 300.f)), ImGuiCond_FirstUseEver);
+		const float top = DebugPanels::topInset() + 20.f;
+		ImGui::SetNextWindowPos(ImVec2((std::max)(io.DisplaySize.x - width - 20.f, 0.f), top), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(width, (std::max)(io.DisplaySize.y - top - 20.f, 300.f)), ImGuiCond_FirstUseEver);
 		if (ImGui::Begin("Profiler (F2)", &s.open)) {
 			bool on = gOn.load(std::memory_order_relaxed);
 			if (ImGui::Checkbox("Record", &on)) {

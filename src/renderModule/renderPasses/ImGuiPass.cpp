@@ -96,6 +96,21 @@ namespace SFE::Render::RenderPasses {
 			ImGui::GetIO().IniFilename = nullptr;
 		}
 		Debug::applyDefaultImGuiStyle();
+		// Windows dock into each other's tabs when dragged with Shift held, and only then.
+		ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+		ImGui::GetIO().ConfigDockingWithShift = true;
+		// The engine's own windows in the debug UI's bar, and which of all are open kept with the window layout.
+		DebugPanels::add("Engine", "Graphics", [] {
+			// The settings as set, not the frame's copy of them: what is changed here reaches the next frame whole.
+			if (auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>()) {
+				SystemsModule::drawGraphicsSettings(renderSystem->graphicsSettings());
+			}
+		}, { 380.f, 560.f });
+		// Every number the engine and the application are tuned by (Params), one listing for both.
+		DebugPanels::add("Engine", "Tweaks", [] { Params::panel(); }, { 340.f, 170.f });
+		// A ball to look a material over on, its maps, relief and tiling set here (Debug::MaterialPreview).
+		DebugPanels::add("Engine", "Material preview", [] { Debug::MaterialPreview::panel(); }, { 380.f, 420.f });
+		DebugPanels::keepInIni();
 		// The fonts laid out here, on the thread that opens the frames: the first NewFrame (gather) comes before the first
 		// render, which only puts the atlas's pixels on the GPU. Draws before that take the fonts' set (ImGuiRHI).
 		ImGui::GetIO().Fonts->Build();
@@ -121,38 +136,8 @@ namespace SFE::Render::RenderPasses {
 		ImGui_ImplGlfw_NewFrame();
 		Debug::freezeImGuiForCapture();
 		ImGui::NewFrame();
-		if (DebugPanels::shown()) {
-			ImGui::SetNextWindowSize(ImVec2(380.f, 560.f), ImGuiCond_FirstUseEver);
-			ImGui::SetNextWindowSizeConstraints(ImVec2(280.f, 200.f), ImVec2(FLT_MAX, FLT_MAX));
-			// The settings as set, not the frame's copy of them: what is changed here reaches the next frame whole.
-			auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
-			if (ImGui::Begin("Graphics") && renderSystem) {
-				SystemsModule::drawGraphicsSettings(renderSystem->graphicsSettings());
-			}
-			ImGui::End();
-			// Every number the engine and the application are tuned by (Params), one listing for both.
-			ImGui::SetNextWindowSize(ImVec2(340.f, 170.f), ImGuiCond_FirstUseEver);
-			if (ImGui::Begin("Tweaks")) {
-				Params::panel();
-			}
-			ImGui::End();
-			// A ball to look a material over on, its maps, relief and tiling set here (Debug::MaterialPreview); folded at first.
-			ImGui::SetNextWindowSize(ImVec2(380.f, 420.f), ImGuiCond_FirstUseEver);
-			ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
-			if (ImGui::Begin("Material preview")) {
-				Debug::MaterialPreview::panel();
-			}
-			ImGui::End();
-			// Whatever windows the application added (DebugPanels), in the order added: the engine has none of its own past
-			// the graphics settings, the numbers and the material preview.
-			for (const auto& panel : DebugPanels::list()) {
-				ImGui::SetNextWindowSize(ImVec2(panel.size.x, panel.size.y), ImGuiCond_FirstUseEver);
-				if (ImGui::Begin(panel.title.c_str())) {
-					panel.draw();
-				}
-				ImGui::End();
-			}
-		}
+		// The bar and the windows open from it, the engine's and the application's; then the profiler, F2 with or without them.
+		DebugPanels::draw();
 		Debug::Profiler::drawWindow();
 		ImGui::Render();
 		mBuilt = true;
