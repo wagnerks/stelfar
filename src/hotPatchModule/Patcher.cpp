@@ -636,8 +636,10 @@ namespace SFE::HotPatch {
 			}
 		}
 
-		// Each object file's functions in their sections, sorted: where one ends, and the room it has.
+		// Each object file's functions in their sections, sorted: where one ends, and the room it has; and which symbol
+		// each is.
 		std::vector<std::unordered_map<size_t, std::vector<uint32_t>>> functionStarts(n);
+		std::vector<std::unordered_map<size_t, std::vector<std::pair<uint32_t, uint32_t>>>> functionSymbols(n);
 		// And each writable section's named symbols, for a reference through the section's own symbol; and where each
 		// read-only data symbol starts, for where one ends.
 		std::vector<std::unordered_map<size_t, std::vector<std::pair<uint32_t, uint32_t>>>> writableSymbols(n);
@@ -652,6 +654,7 @@ namespace SFE::HotPatch {
 				const auto& section = file.sections[sym.section - 1];
 				if (isCode(section) && sym.isFunction() && tabled(sym.name)) {
 					functionStarts[f][sym.section - 1].push_back(sym.value);
+					functionSymbols[f][sym.section - 1].emplace_back(sym.value, i);
 				}
 				if (isWritable(section) && !sym.name.empty()) {
 					writableSymbols[f][sym.section - 1].emplace_back(sym.value, i);
@@ -661,6 +664,9 @@ namespace SFE::HotPatch {
 				}
 			}
 			for (auto& [s, list] : functionStarts[f]) {
+				std::sort(list.begin(), list.end());
+			}
+			for (auto& [s, list] : functionSymbols[f]) {
 				std::sort(list.begin(), list.end());
 			}
 			for (auto& [s, list] : dataStarts[f]) {
@@ -681,12 +687,12 @@ namespace SFE::HotPatch {
 
 		// Each guard of statics made once (Guard::Once), with the static it guards: the last of the function's statics its
 		// code refers to after the guard's _Init_thread_header call and before its footer (what is made; others of the
-		// function its making reads come before it), or that static's destructor given to atexit; and where that call is,
-		// for the function it is in.
+		// function its making reads come before it), or that static's destructor given to atexit; and every place such a
+		// call is, for the functions they are in -- a static of an inline or template function is made wherever it was
+		// inlined.
 		struct Guarded {
 			int64_t object = -1; // the static's symbol, or its destructor's
-			size_t section = 0;
-			uint32_t at = 0; // the header call's offset in its section
+			std::vector<std::pair<size_t, uint32_t>> sites; // each header call: its section, its offset there
 		};
 		std::vector<std::unordered_map<uint32_t, Guarded>> guarded(n);
 		for (size_t f = 0; f < n; ++f) {
@@ -709,7 +715,7 @@ namespace SFE::HotPatch {
 					else if (name == "_Init_thread_header") {
 						open = last;
 						if (open >= 0) {
-							guarded[f].try_emplace(static_cast<uint32_t>(open), Guarded{ -1, s, r.offset });
+							guarded[f][static_cast<uint32_t>(open)].sites.emplace_back(s, r.offset);
 						}
 					}
 					else if (name == "_Init_thread_footer" || name == "_Init_thread_abort") {
@@ -725,22 +731,52 @@ namespace SFE::HotPatch {
 			const auto it = table.find(name);
 			return it != table.end() && !it->second.ambiguous ? it->second.address : 0;
 		};
-		// The program's function a patch's code at `at` of section `s` is in: the one of the name of the function there.
-		const auto programFunction = [&](size_t f, size_t s, uint32_t at) -> uintptr_t {
-			const auto& file = files[f];
-			int64_t best = -1;
-			for (uint32_t i = 0; i < file.symbols.size(); ++i) {
-				const auto& sym = file.symbols[i];
-				if (!sym.aux && sym.section == static_cast<int32_t>(s + 1) && sym.isFunction() && tabled(sym.name)
-					&& sym.value <= at && (best < 0 || sym.value > file.symbols[best].value)) {
-					best = i;
+		// A function of the program by its name, as the patch's object file `f` names it: an external, or one of the
+		// object file's own.
+		const auto programFunctionNamed = [&](size_t f, std::string_view name) -> uintptr_t {
+			for (const Table* table : { &st.globals, &st.statics[moduleOf[f]] }) {
+				const auto it = table->find(name);
+				if (it != table->end() && it->second.function && !it->second.ambiguous && it->second.address) {
+					return it->second.address;
 				}
 			}
-			if (best < 0) {
+			return 0;
+		};
+		// The program's function a patch's code at `at` of section `s` is in: the one of the name of the function there.
+		const auto programFunction = [&](size_t f, size_t s, uint32_t at) -> uintptr_t {
+			const auto list = functionSymbols[f].find(s);
+			if (list == functionSymbols[f].end()) {
 				return 0;
 			}
-			const auto& sym = file.symbols[best];
+			auto it = std::upper_bound(list->second.begin(), list->second.end(), std::make_pair(at, UINT32_MAX));
+			if (it == list->second.begin()) {
+				return 0;
+			}
+			// The first symbol of the last start at or before `at`.
+			it = std::lower_bound(list->second.begin(), it, std::make_pair(std::prev(it)->first, 0u));
+			const auto& sym = files[f].symbols[it->second];
 			return tableAddress(sym.storageClass == kClassExternal ? st.globals : st.statics[moduleOf[f]], sym.name);
+		};
+		// The program's function a static of a function is of, by the static's name, which has the function's in it:
+		// `?calls@?1??hotPatchLocal@@YAHXZ@4V...` is hotPatchLocal's (`?hotPatchLocal@@YAHXZ`), the static's type after
+		// it; which '@' ends the function's name the tables say. A static's destructor (`??__Fcalls@?1??...`) names it too.
+		// 0: none, or the program has it inlined everywhere.
+		const auto ownerOf = [&](size_t f, std::string_view object) -> uintptr_t {
+			const std::string name = startsWith(object, "??__F") ? "?" + std::string(object.substr(5)) : std::string(object);
+			if (!isLocalStatic(name)) {
+				return 0;
+			}
+			size_t begin = name.find("@?") + 2;
+			while (begin < name.size() && std::isdigit(static_cast<unsigned char>(name[begin]))) {
+				++begin;
+			}
+			++begin; // the '?' that ends the scope's number; the function's name starts at the next
+			for (size_t end = name.find('@', begin + 1); end != std::string::npos; end = name.find('@', end + 1)) {
+				if (const uintptr_t function = programFunctionNamed(f, std::string_view(name).substr(begin, end - begin))) {
+					return function;
+				}
+			}
+			return 0;
 		};
 		// Where a function of the program runs now: its newest patch's code, else its own.
 		const auto newest = [&](uintptr_t function) {
@@ -834,65 +870,102 @@ namespace SFE::HotPatch {
 			}
 			return false;
 		};
-		// Each guard of the patch's statics made once, as the program has it: the guard of the static it guards in the
-		// code its function runs now, when the program has that static; one of its own (0) for a new static. A guard
-		// whose making refers to no static of the function (one no code reads, made for what its making does, whose
-		// storage the compiler left out) takes the one guard of the program's left over, one to one; else its own.
-		// Guards not in here (their function not in the program on its own: inlined everywhere) go by their names.
+		// Each guard of the patch's statics made once, as the program has it. A static the program has is made by the
+		// program's guard of it, never one of the patch's own: a guard of its own would find it not made and make it
+		// again, over the value the program's code goes on reading (a type's number from a counter, given out anew, and
+		// what the program keeps by the old number is lost to the patch and to the program alike). That guard is found
+		// where the program makes the static: in the static's own function, when the program has it on its own, else in
+		// the program's of each function the patch makes it in (one object file inlines a template function where
+		// another calls it, so the program's function of a name the patch makes it in may only call the one that makes
+		// it). Not found there, an inline or template function's guard (external: every object file of the program
+		// has that one, by its name) is the program's of its name; a guard of one object file's own is numbered by the
+		// compiler's count over the file, so its name may be another static's, and a static the program makes with no
+		// guard (a constant there from its start) has none to take: the patch is refused, aloud.
+		// A new static: a guard of its own (0). A guard whose making refers to no static (one no code reads, made for
+		// what its making does, whose storage the compiler left out): an external one by its name; one of the object
+		// file's own takes the one guard of the program's function left over, one to one, else its own.
+		// Guards not in here (their making nowhere in the patch's code) go by their names.
 		std::vector<std::unordered_map<uint32_t, uintptr_t>> guardFrom(n);
+		std::unordered_map<uintptr_t, std::vector<Making>> madeIn;
+		const auto makingsIn = [&](uintptr_t function) -> const std::vector<Making>& {
+			auto [it, fresh] = madeIn.try_emplace(function);
+			if (fresh) {
+				it->second = makings(newest(function));
+			}
+			return it->second;
+		};
+		std::unordered_set<uintptr_t> claimed; // the program's guards taken
 		for (size_t f = 0; f < n; ++f) {
 			const auto& file = files[f];
-			std::unordered_map<uintptr_t, std::vector<uint32_t>> byFunction;
+			std::vector<uint32_t> guards;
 			for (const auto& [i, g] : guarded[f]) {
-				if (const uintptr_t function = programFunction(f, g.section, g.at)) {
-					byFunction[function].push_back(i);
-				}
+				guards.push_back(i);
 			}
-			for (auto& [function, guards] : byFunction) {
-				std::sort(guards.begin(), guards.end());
-				const std::vector<Making> made = makings(newest(function));
-				std::vector<uint8_t> claimed(made.size(), 0);
-				std::vector<uint32_t> unpaired;
-				for (const uint32_t i : guards) {
-					const Guarded& g = guarded[f].at(i);
-					if (g.object < 0) {
-						unpaired.push_back(i);
-						continue;
-					}
-					const auto& object = file.symbols[g.object];
-					const uintptr_t kept = tableAddress(object.storageClass == kClassExternal ? st.globals : st.statics[moduleOf[f]], object.name);
-					// A destructor is called by a patch's code where that patch has it: its new code, or its own copy of code
-					// that came out the same; every such place of it, the program's own among them.
-					std::vector<uintptr_t> places;
-					if (kept) {
-						places.push_back(kept);
-						const uintptr_t now = newest(kept);
-						places.push_back(now);
-						if (const auto older = st.older.find(now); older != st.older.end()) {
-							places.insert(places.end(), older->second.begin(), older->second.end());
+			std::sort(guards.begin(), guards.end());
+			std::unordered_map<uintptr_t, std::vector<uint32_t>> unpaired; // by the program's function of their first making
+			for (const uint32_t i : guards) {
+				const Guarded& g = guarded[f].at(i);
+				const bool external = file.symbols[i].storageClass == kClassExternal;
+				if (g.object < 0) {
+					if (!external) {
+						if (const uintptr_t function = programFunction(f, g.sites.front().first, g.sites.front().second)) {
+							unpaired[function].push_back(i);
 						}
 					}
-					uintptr_t from = 0;
-					for (size_t k = 0; kept && k < made.size(); ++k) {
-						if (!claimed[k] && std::any_of(places.begin(), places.end(), [&](uintptr_t at) { return refersTo(made[k], at); })) {
-							from = made[k].guard;
-							claimed[k] = 1;
+					continue;
+				}
+				const auto& object = file.symbols[g.object];
+				const uintptr_t kept = tableAddress(object.storageClass == kClassExternal ? st.globals : st.statics[moduleOf[f]], object.name);
+				if (!kept) {
+					guardFrom[f][i] = 0;
+					continue;
+				}
+				// A destructor is called by a patch's code where that patch has it: its new code, or its own copy of code
+				// that came out the same; every such place of it, the program's own among them.
+				std::vector<uintptr_t> places{ kept };
+				const uintptr_t now = newest(kept);
+				places.push_back(now);
+				if (const auto older = st.older.find(now); older != st.older.end()) {
+					places.insert(places.end(), older->second.begin(), older->second.end());
+				}
+				std::vector<uintptr_t> where;
+				const auto look = [&](uintptr_t function) {
+					if (function && std::find(where.begin(), where.end(), function) == where.end()) {
+						where.push_back(function);
+					}
+				};
+				look(ownerOf(f, object.name));
+				for (const auto& [s, at] : g.sites) {
+					look(programFunction(f, s, at));
+				}
+				uintptr_t from = 0;
+				for (size_t w = 0; w < where.size() && !from; ++w) {
+					for (const Making& making : makingsIn(where[w])) {
+						if (!claimed.count(making.guard)
+							&& std::any_of(places.begin(), places.end(), [&](uintptr_t at) { return refersTo(making, at); })) {
+							from = making.guard;
 							break;
 						}
 					}
-					if (kept && !from) {
-						report.warnings.push_back(plainName(object.name) + ": made again (the program's code makes it with no guard)");
-					}
+				}
+				if (from) {
+					claimed.insert(from);
 					guardFrom[f][i] = from;
 				}
+				else if (!external || !tableAddress(st.globals, file.symbols[i].name)) {
+					report.error(plainName(object.name) + ": no guard of the program's found where it makes it (or it makes it "
+						"with none), and one of the patch's own would make it again over what the program holds (restart for it)");
+				}
+			}
+			for (const auto& [function, list] : unpaired) {
 				std::vector<uintptr_t> left;
-				for (size_t k = 0; k < made.size(); ++k) {
-					if (!claimed[k]) {
-						left.push_back(made[k].guard);
+				for (const Making& making : makingsIn(function)) {
+					if (!claimed.count(making.guard)) {
+						left.push_back(making.guard);
 					}
 				}
-				for (const uint32_t i : unpaired) {
-					guardFrom[f][i] = unpaired.size() == 1 && left.size() == 1 ? left[0] : 0;
+				for (const uint32_t i : list) {
+					guardFrom[f][i] = list.size() == 1 && left.size() == 1 ? left[0] : 0;
 				}
 			}
 		}

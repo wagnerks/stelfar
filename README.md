@@ -465,9 +465,15 @@ rooting systems after the engine's, a `start()` of each system, a table of physi
   data) is the patch's own copy, so a changed one is seen. A guard of a function's statics goes with the static it
   guards, found in the code the program makes that static with, not by its name: the compiler numbers them by its own
   count, so a static added before another renumbers that one's guard, and by name the new static came out made already
-  and the old one made again over itself. Exceptions are thrown and caught across old and new code. The jumps are
-  written with every other thread held and none at the start of a function to change (else it tries again the next
-  frame).
+  and the old one made again over itself. That code is the static's own function where the program has it on its own,
+  else the program's of each function the patch makes it in: one object file inlines a template function where another
+  calls it (a system's type number, `ecss::SystemTypeCounter::type<T>`, made inside `getSystem<T>` in one and by a call
+  in the program's). Not found there, an inline or template function's guard, one name in every object file, is the
+  program's of that name; a static of one file's own function, or one the program makes with no guard (a constant),
+  is refused aloud, since a guard of the patch's own would make it again over what the program holds (a type number
+  given anew: every `getSystem<T>`, the program's too, found nothing). Exceptions are thrown and caught across old and
+  new code. The jumps are written with every other thread held and none at the start of a function to change (else it
+  tries again the next frame).
 - **When it crashes.** A patch is logged before it goes in, with the functions it gives new code to, so a crash report's
   last lines say what came with it; the report's stack names a patch's functions (`hot patch!<function>+0x..`) and walks
   on through them by their unwind data (`LogsModule::CrashReport::nameCode`).
