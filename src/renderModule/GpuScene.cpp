@@ -847,13 +847,18 @@ namespace SFE::Render {
 			}
 		});
 
-		// Outlined entities draw every submesh again into the outline list, with no material of their own.
+		// Outlined entities draw every submesh again into the outline list, with no material of their own: under every
+		// level of its chain, as the G-buffer's, since the cull draws an instance only from the batch of the level its size
+		// on screen asks for.
 		if (registry.hasComponent<OutlineComponent>(entity)) {
 			// The skin's variant (g_buffer_outlines.vs as it is): what is outlined is a few things.
 			const auto group = groupFor(List::Outline, "outline", DrawGroup{ .skinned = true });
 			for (const auto& node : meshComp->meshGraph) {
 				if (node.value && node.value.indexCount != 0) {
-					addInstance(refs, entity, List::Outline, group, node.value.meshId, { entity, node.value.meshId, materials.acquire(kNoMaterial), boneOffset });
+					for (uint32_t level = 0; level < (std::max)(1u, node.value.lodCount); ++level) {
+						const uint32_t levelMesh = node.value.meshId + level;
+						addInstance(refs, entity, List::Outline, group, levelMesh, { entity, levelMesh, materials.acquire(kNoMaterial), boneOffset });
+					}
 				}
 			}
 		}

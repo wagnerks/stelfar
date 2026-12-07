@@ -308,6 +308,48 @@ namespace SFE::EngineTests {
 		scene.trackUploads(false);
 	}
 
+	// An outlined mesh with levels of detail is in the outline list under every level of its chain, as in the G-buffer's:
+	// the cull draws an instance only from the batch of the level its size on screen asks for, so one under its first
+	// level alone went unseen as soon as it was a little way off (a vehicle's seat a step back from its door).
+	TEST(EngineTest, GpuSceneOutlinesEveryLevel) {
+		auto& registry = ECSHandler::registry();
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		ASSERT_NE(renderSystem, nullptr);
+		auto& scene = renderSystem->scene();
+		scene.trackUploads(true);
+
+		constexpr uint32_t kMesh = (1u << 22) + 11;
+		constexpr uint32_t kLevels = 3;
+		const auto id = registry.takeEntity();
+		registry.addComponent<TransformComponent>(id, id);
+		{
+			auto meshComp = registry.addComponent<MeshComponent>(id);
+			meshComp->meshGraph.root().value = { kMesh, 0, 0, 3, 3 };
+			meshComp->meshGraph.root().value.lodCount = kLevels;
+		}
+		SystemsModule::TasksManager::instance()->notify({ id, SystemsModule::MESH_UPDATED });
+		step(3);
+		ASSERT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh + kLevels - 1), 1u) << "the chain never reached the scene";
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::Outline, kMesh), 0u);
+
+		registry.addComponent<OutlineComponent>(id);
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		for (uint32_t level = 0; level < kLevels; ++level) {
+			EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::Outline, kMesh + level), 1u) << "level " << level;
+		}
+
+		registry.destroyComponent<OutlineComponent>(id);
+		step(2);
+		for (uint32_t level = 0; level < kLevels; ++level) {
+			EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::Outline, kMesh + level), 0u) << "level " << level;
+		}
+		ECSHandler::destroyEntity(id);
+		step(2);
+		EXPECT_TRUE(scene.validate());
+		scene.trackUploads(false);
+	}
+
 	// Copies of a shape placed without an entity's components (GpuScene::place) are drawn as an entity of the same mesh
 	// and material would be: in batches of their own mesh, moved, given another shape and taken out again, the layout
 	// staying whole, and the materials they held given back once the last copy is gone.
