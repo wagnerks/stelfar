@@ -38,8 +38,13 @@ HotPatchBase* hotPatchMake();
 int hotPatchVirtual(const HotPatchBase& object);
 std::function<int()> hotPatchLambda();
 const std::string& hotPatchThreadText();
+int hotPatchKindOf(int which);
+int hotPatchKindInlined();
+int hotPatchOwnKind();
 extern int gHotPatchTouched;
 extern int gHotPatchLocalsMade;
+extern int gHotPatchKinds;
+extern int gHotPatchOwnKinds;
 
 namespace {
 	using SFE::HotPatch::Patcher;
@@ -129,6 +134,19 @@ TEST(HotPatch, RefusesAnObjectAskingForAFunctionNowhere) {
 	EXPECT_EQ(hotPatchAnswer(), before);
 }
 
+TEST(HotPatch, RefusesToMakeAStaticOfTheProgramsAgain) {
+	Patcher& p = patcher();
+	ASSERT_TRUE(p.isOpen());
+	EXPECT_EQ(hotPatchOwnKind(), 7);
+	Report report;
+	auto patch = p.prepare({ { versionObject(5), subjectModule(p) } }, report);
+	EXPECT_FALSE(patch) << "a static of the program's whose guard is not found is not to be made again";
+	EXPECT_FALSE(report.ok);
+	EXPECT_NE(lines(report).find("ownKind"), std::string::npos) << lines(report);
+	EXPECT_EQ(hotPatchOwnKind(), 7);
+	EXPECT_EQ(gHotPatchOwnKinds, 0);
+}
+
 TEST(HotPatch, PutsNewCodeInAndKeepsWhatTheOldHeld) {
 	Patcher& p = patcher();
 	ASSERT_TRUE(p.isOpen());
@@ -157,6 +175,10 @@ TEST(HotPatch, PutsNewCodeInAndKeepsWhatTheOldHeld) {
 	EXPECT_EQ(hotPatchVirtual(*object), 11);
 	const std::function<int()> lambda = hotPatchLambda();
 	EXPECT_EQ(lambda(), 5);
+	EXPECT_EQ(hotPatchKindOf(0), 0);
+	EXPECT_EQ(hotPatchKindOf(1), 1);
+	EXPECT_EQ(hotPatchKindInlined(), 2);
+	EXPECT_EQ(gHotPatchKinds, 3);
 
 	// Another thread calling the patched functions all the while.
 	std::atomic<bool> stop{ false };
@@ -192,6 +214,12 @@ TEST(HotPatch, PutsNewCodeInAndKeepsWhatTheOldHeld) {
 		EXPECT_EQ(hotPatchVirtual(*object), 22) << "an object made before calls the new virtual";
 		EXPECT_EQ(lambda(), 10) << "a lambda kept before runs the new body";
 		EXPECT_EQ(hotPatchCatches(), 10);
+		EXPECT_EQ(hotPatchKindOf(0), 0) << "a template's static, made in the patch where the program calls the function "
+			"that makes it: the program's guard of it, the type's number not given anew" << lines(report);
+		EXPECT_EQ(hotPatchKindOf(1), 1);
+		EXPECT_EQ(hotPatchKindInlined(), 2) << "a template's static made in a function the program has not: its guard "
+			"found in the template function" << lines(report);
+		EXPECT_EQ(gHotPatchKinds, 3) << "no type's number given again";
 		bool caught = false;
 		try {
 			hotPatchThrows(1);
@@ -231,6 +259,10 @@ TEST(HotPatch, PutsNewCodeInAndKeepsWhatTheOldHeld) {
 		EXPECT_EQ(hotPatchVirtual(*object), 33);
 		EXPECT_EQ(lambda(), 15);
 		EXPECT_STREQ(hotPatchText(), "three");
+		EXPECT_EQ(hotPatchKindOf(0), 0);
+		EXPECT_EQ(hotPatchKindOf(1), 1);
+		EXPECT_EQ(hotPatchKindInlined(), 2);
+		EXPECT_EQ(gHotPatchKinds, 3);
 		// On from the first patch's code: what it left as it was, and what it made that the second makes the same.
 		EXPECT_TRUE(changed(second, "hotPatchAnswer"));
 		EXPECT_FALSE(changed(second, "hotPatchMake"));

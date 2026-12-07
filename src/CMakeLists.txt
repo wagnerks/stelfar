@@ -316,10 +316,10 @@ if(SFE_BUILD_ENGINE_TESTS)
 		# The hot patcher reads where each symbol went from the map beside the program (hotPatchModule/LinkerMap.h).
 		target_link_options(engine_tests PRIVATE "/MAP:$<TARGET_FILE_DIR:engine_tests>/engine_tests.map")
 	endif()
-	# What the hot patch test patches (tests/engine/hotPatch/Subject.cpp): in the tests as its version 1, and as 2, 3 and
-	# 4, object files of their own built with them, which the test links into itself as it runs (HotPatchTests.cpp).
+	# What the hot patch test patches (tests/engine/hotPatch/Subject.cpp): in the tests as its version 1, and as 2 to 5,
+	# object files of their own built with them, which the test links into itself as it runs (HotPatchTests.cpp).
 	target_sources(engine_tests PRIVATE "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
-	foreach(_version 2 3 4)
+	foreach(_version 2 3 4 5)
 		add_library(engine_tests_hot_patch_v${_version} OBJECT EXCLUDE_FROM_ALL "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
 		target_compile_definitions(engine_tests_hot_patch_v${_version} PRIVATE SFE_HOT_PATCH_VERSION=${_version})
 		set_target_properties(engine_tests_hot_patch_v${_version} PROPERTIES FOLDER Engine CXX_STANDARD 23)

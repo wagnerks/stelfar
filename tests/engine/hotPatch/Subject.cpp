@@ -1,5 +1,6 @@
 // What the hot patch test patches (HotPatchTests.cpp): built into engine_tests as version 1, and on its own as 2 and 3
-// (engine_tests_hot_patch_v2, _v3), which the test links into itself while it runs; 4 asks for a function nowhere.
+// (engine_tests_hot_patch_v2, _v3), which the test links into itself while it runs; 4 asks for a function nowhere, 5
+// makes a static of the program's where the program's guard of it is not found.
 // The same file each time, as a rebuild is: its anonymous namespace has one name in all of them.
 #include <functional>
 #include <stdexcept>
@@ -55,6 +56,72 @@ int hotPatchLocal() {
 	static std::vector<int> calls = (++gHotPatchLocalsMade, std::vector<int>{});
 	calls.push_back(V);
 	return static_cast<int>(calls.size()) * 100 + calls.back();
+}
+
+// Numbers handed to types from a counter, as ecss::SystemTypeCounter::type<T> hands systems theirs: a static of a
+// template function, made once. hotPatchGetKind<T> is as SystemManager::getSystem<T>: version 1 calls hotPatchTypeNumber
+// from it, version 2 has it inlined there, so the program's hotPatchGetKind<T> only calls the function that makes the
+// static and the patch's makes it itself. The compiler lays an object file's template functions out by their names, so
+// the patch's first making of the static is in hotPatchGetKind, as it was in getSystem, before type. The patch is to
+// take the program's guard, found in hotPatchTypeNumber, and the numbers stay what they are.
+int gHotPatchKinds = 0;
+struct HotPatchKindA {};
+struct HotPatchKindB {};
+struct HotPatchKindC {};
+template <class T>
+#if V == 1
+__declspec(noinline)
+#else
+__forceinline
+#endif
+int hotPatchTypeNumber() {
+	static const int kind = gHotPatchKinds++;
+	return kind;
+}
+template <class T>
+__declspec(noinline) int hotPatchGetKind() {
+	return hotPatchTypeNumber<T>();
+}
+int hotPatchKindOf(int which) {
+	return which == 0 ? hotPatchGetKind<HotPatchKindA>() : hotPatchGetKind<HotPatchKindB>();
+}
+
+// A template's static which version 2 makes in a function the program does not have: its guard found where the program
+// makes it in the template function itself (the compiler leaves that on its own whether or not its calls are inlined).
+template <class T>
+__forceinline int hotPatchKindInline() {
+	static const int kind = gHotPatchKinds++;
+	return kind;
+}
+#if V >= 2
+__declspec(noinline) int hotPatchKindVia() {
+	return hotPatchKindInline<HotPatchKindC>();
+}
+int hotPatchKindInlined() {
+	return hotPatchKindVia();
+}
+#else
+int hotPatchKindInlined() {
+	return hotPatchKindInline<HotPatchKindC>();
+}
+#endif
+
+// A static of a function of this file's own that the program has from its start (a constant, no guard) and version 5
+// makes from a counter: no guard of the program's makes it anywhere, and one of the patch's own would make it again over
+// what the program's code reads -- the patch is refused, aloud.
+int gHotPatchOwnKinds = 0;
+namespace {
+	int ownKind() {
+#if V == 5
+		static volatile int kind = ++gHotPatchOwnKinds;
+#else
+		static volatile int kind = 7;
+#endif
+		return kind;
+	}
+}
+int hotPatchOwnKind() {
+	return ownKind();
 }
 
 // A function in an anonymous namespace, its address taken before a patch.
