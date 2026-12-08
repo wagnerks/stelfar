@@ -27,6 +27,7 @@
 #include "core/Engine.h"
 #include "propertiesModule/SceneEvents.h"
 #include "systemsModule/TerrainCollider.h"
+#include "systemsModule/WakeReached.h"
 #include "logsModule/logger.h"
 #include "multithreading/Tasks.h"
 
@@ -341,6 +342,11 @@ namespace SFE::SystemsModule {
 			const double started = Engine::clockSeconds();
 			for (const auto& callback : mStepCallbacks) {
 				callback(kStep);
+			}
+			// What a body going fast reaches in the step, awake as the step begins, its joints with it (WakeReached.h).
+			{
+				SFE_PROFILE_ZONE("Physics wake reached");
+				wakeReached(*mWorld, kStep);
 			}
 			{
 				SFE_PROFILE_ZONE("Jolt step");
