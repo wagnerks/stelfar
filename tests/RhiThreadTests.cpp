@@ -1,7 +1,10 @@
 #include "RhiTestFixture.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <deque>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -354,5 +357,79 @@ namespace SFE::Render::Tests {
 			EXPECT_EQ(0, std::memcmp(pixels.data() + row * rowBytes, first.data() + (3 - row) * rowBytes, rowBytes)) << "row " << row;
 		}
 		rhi().destroyTexture(tex);
+	}
+
+	// RenderHardwareInterface::exchangeTextures on the device's thread while another thread makes textures fast enough to
+	// send what waits for the device itself (Vulkan sends its pending contents from the thread making more once they pass
+	// 64 MiB, sendInits): every pair traded reads back as the other of it was made, whichever list took its texels. A pair
+	// is of one size, so a trade landing in the middle of another thread's send gives wrong texels here, never a copy past
+	// an image's end -- what it gave in the game, with a whole chain traded for its few levels, was a lost device.
+	TEST_P(RhiBackendTest, TexturesExchangedWhileAnotherThreadSendsWhatWasMadeHoldEachOthers) {
+		constexpr uint32_t kBig = 1024;        // 4 MiB a texture
+		constexpr uint32_t kBigCount = 400;    // 1.6 GiB in all: ~25 sends of 64 MiB
+		constexpr size_t kBigKept = 24;        // each let go of once 24 more are made, sent by then or dropped unsent
+		constexpr uint32_t kPairsAtMost = 6000;
+		// Between making a pair and trading it: long enough for a send to begin in it with the pair's texels in, and for
+		// the trade to land while that send is recorded.
+		constexpr auto kGap = std::chrono::microseconds(100);
+
+		std::atomic<bool> making{ true };
+		std::thread maker([&] {
+			const auto texels = solid(kBig, { 9, 9, 9, 255 });
+			std::deque<TextureHandle> kept;
+			for (uint32_t i = 0; i < kBigCount; ++i) {
+				kept.push_back(rhi().createTexture(colourDesc(kBig), texels.data()));
+				if (kept.size() > kBigKept) {
+					rhi().destroyTexture(kept.front());
+					kept.pop_front();
+				}
+			}
+			for (const auto tex : kept) {
+				rhi().destroyTexture(tex);
+			}
+			making = false;
+		});
+
+		const auto colourOf = [](uint32_t pair, bool second) {
+			return Rgba{ static_cast<uint8_t>(pair), static_cast<uint8_t>(pair >> 8), static_cast<uint8_t>(second ? 200 : 100), 255 };
+		};
+		struct Pair {
+			TextureHandle first;
+			TextureHandle second;
+		};
+		std::vector<Pair> pairs;
+		pairs.reserve(kPairsAtMost);
+		while (making && pairs.size() < kPairsAtMost) {
+			const auto index = static_cast<uint32_t>(pairs.size());
+			const auto first = solid(2, colourOf(index, false));
+			const auto second = solid(2, colourOf(index, true));
+			const Pair pair{ rhi().createTexture(colourDesc(2), first.data()), rhi().createTexture(colourDesc(2), second.data()) };
+			const auto until = std::chrono::steady_clock::now() + kGap;
+			while (std::chrono::steady_clock::now() < until) {
+				std::this_thread::yield();
+			}
+			rhi().exchangeTextures(pair.first, pair.second);
+			pairs.push_back(pair);
+		}
+		maker.join();
+
+		uint32_t wrong = 0;
+		for (uint32_t i = 0; i < pairs.size(); ++i) {
+			Rgba first;
+			Rgba second;
+			ASSERT_TRUE(readPixel(rhi(), pairs[i].first, 0, first));
+			ASSERT_TRUE(readPixel(rhi(), pairs[i].second, 0, second));
+			if (!(first == colourOf(i, true)) || !(second == colourOf(i, false))) {
+				if (++wrong <= 4) {
+					ADD_FAILURE() << "pair " << i << " reads " << int(first.b) << " and " << int(second.b)
+						<< " instead of 200 and 100 (0: texels never written)";
+				}
+			}
+			rhi().destroyTexture(pairs[i].first);
+			rhi().destroyTexture(pairs[i].second);
+		}
+		EXPECT_EQ(wrong, 0u) << wrong << " of " << pairs.size() << " pairs traded hold other texels than each other's";
+		EXPECT_GT(pairs.size(), 100u) << "too few pairs traded while the other thread made its textures to tell";
+		rhi().waitIdle();
 	}
 }

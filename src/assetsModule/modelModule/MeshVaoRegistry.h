@@ -26,7 +26,10 @@ namespace SFE {
 		float lodErrors[kMaxLodErrors]{};
 		// And the widest piece of the full mesh each has none of left, the same share (Mesh::lodLost; 0 where it loses none).
 		float lodLost[kMaxLodErrors]{};
-		uint32_t pad[3]{};
+		// The metres one unit of its first UV spans on it, at its own scale: what a texture laid by it asks for at a
+		// distance (TextureStreaming); 0 where its UVs cover nothing. The same in every entry of the chain.
+		float uvMetres = 0.f;
+		uint32_t pad[2]{};
 	};
 
 	// Every mesh shares one set of vertex buffers and one index buffer, so a draw differs from the next only in

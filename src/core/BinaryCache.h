@@ -80,6 +80,8 @@ namespace SFE::BinaryCache {
 			s.resize(static_cast<size_t>(size));
 			read(s.data(), s.size());
 		}
+		// A vector of elements `elementSize` bytes each passed over unread; its element count returned.
+		uint64_t skipVector(size_t elementSize);
 
 	private:
 		void read(void* data, size_t bytes);

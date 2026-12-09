@@ -34,6 +34,7 @@
 #include "systemsModule/systems/RenderSystem.h"
 #include "windowsModule/Window.h"
 #include "assetsModule/TextureHandler.h"
+#include "assetsModule/TextureStreaming.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "assetsModule/modelModule/SurfaceBake.h"
@@ -341,6 +342,8 @@ namespace SFE {
 				writer["precisionType"] = "decimal";
 				return Json::writeString(writer, out);
 			});
+		bridge->addCommand("textures", AssetsModule::TextureStreaming::commandHelp(),
+			[](const Json::Value& args) { return AssetsModule::TextureStreaming::command(args); });
 		bridge->addCommand("pixelCost",
 			"What each pixel's fragment shaders cost, as heat over the picture (Render::PixelCost; OpenGL only): {\"on\": true | "
 			"false, \"only\": a part of a shader's path (\"\" all), \"least\", \"most\": the cycles shown coldest and hottest}, "

@@ -401,6 +401,118 @@ namespace SFE::Render::Tests {
 		rhi().destroyTexture(target);
 	}
 
+	// RenderHardwareInterface::exchangeTextures as TextureStreaming uses it: a texture holding a few coarse levels trades
+	// with one made that moment with the whole chain, its texels still on their way to the device. The set written with
+	// the first before reads the whole chain after, not written again; each handle reads back the size and texels it holds
+	// now; a write of the same again changes nothing; and letting go of the other (the few levels now) leaves the first's.
+	TEST_P(RhiBackendTest, ExchangedTexturesTradeWhatTheirHandlesHold) {
+		const auto levelDesc = [](uint32_t size, uint32_t levels) {
+			TextureDesc desc;
+			desc.width = size;
+			desc.height = size;
+			desc.depth = 1;
+			desc.arrayLayers = 1;
+			desc.mipLevels = levels;
+			desc.dimension = TextureDimension::Tex2D;
+			desc.format = TextureFormat::RGBA8;
+			desc.usage = TextureUsage::Sampled | TextureUsage::TransferSrc | TextureUsage::TransferDst;
+			return desc;
+		};
+		// One 2x2 level of a grey none of the three lod bytes is.
+		constexpr uint8_t kFewByte = 200;
+		const auto few = solid(2, 2, { kFewByte, kFewByte, kFewByte, 255 });
+		const auto texture = rhi().createTextureLevels(levelDesc(2, 1), { few.data() });
+		ASSERT_TRUE(texture);
+
+		SamplerDesc samplerDesc;
+		samplerDesc.minFilter = FilterMode::LinearMipmapLinear;
+		samplerDesc.magFilter = FilterMode::LinearMipmapLinear;
+		samplerDesc.addressU = AddressMode::ClampToEdge;
+		samplerDesc.addressV = AddressMode::ClampToEdge;
+		samplerDesc.addressW = AddressMode::ClampToEdge;
+		const auto sampler = rhi().createSampler(samplerDesc);
+		ASSERT_TRUE(sampler);
+		const auto target = makeLodTarget(rhi());
+		ASSERT_TRUE(target);
+		const auto pass = makeLodPass(rhi(), { 1.f, 0.f, 1.f, 1.f });
+		ASSERT_TRUE(pass);
+		DescriptorSetLayoutDesc layoutDesc;
+		layoutDesc.bindings.push_back({ 0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment });
+		layoutDesc.bindings.push_back({ 1, DescriptorType::UniformBuffer, ShaderStage::Fragment });
+		const auto layout = rhi().createDescriptorSetLayout(layoutDesc);
+		ASSERT_TRUE(layout);
+		const auto pipeline = makeLodPipeline(rhi(), pass, layout);
+		ASSERT_TRUE(pipeline) << "pipeline creation failed";
+		BufferDesc uvDesc;
+		uvDesc.size = sizeof(Math::Vec4);
+		uvDesc.usage = BufferUsage::Uniform;
+		uvDesc.cpuAccess = CpuAccess::Write;
+		uvDesc.debugName = "rhi_test_exchange_uv";
+		const Math::Vec4 uvValue{ kProbeUv, kProbeUv, 0.f, 0.f };
+		const auto uvBuffer = rhi().createBuffer(uvDesc, &uvValue);
+		ASSERT_TRUE(uvBuffer);
+
+		const auto set = rhi().allocateDescriptorSet(layout);
+		ASSERT_TRUE(set);
+		WriteDescriptor image{};
+		image.set = set;
+		image.binding = 0;
+		image.images.push_back({ texture, sampler });
+		WriteDescriptor uv{};
+		uv.set = set;
+		uv.binding = 1;
+		uv.buffers.push_back({ uvBuffer, 0, 0 });
+		rhi().updateDescriptorSets({ image, uv });
+		// Lods 0, 1 and 2 in the three channels (rhi_test_texture_lod.fs).
+		const auto probe = [&] {
+			const auto pixels = drawWithSet(rhi(), target, pass, pipeline, set);
+			EXPECT_FALSE(pixels.empty()) << "readback failed";
+			return pixels.empty() ? Rgba{} : pixelAt(pixels, 0, 0);
+		};
+		const Rgba fewSeen{ kFewByte, kFewByte, kFewByte, 255 };
+		const Rgba wholeSeen{ kLod0Byte, kLod1Byte, kLod2Byte, 255 };
+		ASSERT_EQ(probe(), fewSeen) << "the few levels were not what the set read before the trade";
+
+		const auto level0 = solid(4, 4, { kLod0Byte, kLod0Byte, kLod0Byte, 255 });
+		const auto level1 = solid(2, 2, { kLod1Byte, kLod1Byte, kLod1Byte, 255 });
+		const auto level2 = solid(1, 1, { kLod2Byte, kLod2Byte, kLod2Byte, 255 });
+		const auto whole = rhi().createTextureLevels(levelDesc(4, 3), { level0.data(), level1.data(), level2.data() });
+		ASSERT_TRUE(whole);
+		rhi().exchangeTextures(texture, whole);
+		EXPECT_EQ(probe(), wholeSeen) << "the set written with the texture before the trade did not read the whole chain "
+			"after it: a set holding what the handle held, or the chain's texels left with the other handle";
+
+		std::vector<uint8_t> pixels;
+		int w = 0;
+		int h = 0;
+		ASSERT_TRUE(rhi().readbackTexture(texture, pixels, w, h));
+		EXPECT_EQ(w, 4);
+		EXPECT_EQ(h, 4);
+		ASSERT_FALSE(pixels.empty());
+		EXPECT_EQ(pixels[0], kLod0Byte) << "the texture's handle did not read back the whole chain's first level";
+		ASSERT_TRUE(rhi().readbackTexture(whole, pixels, w, h));
+		EXPECT_EQ(w, 2);
+		EXPECT_EQ(h, 2);
+		ASSERT_FALSE(pixels.empty());
+		EXPECT_EQ(pixels[0], kFewByte) << "the other's handle did not read back the few levels";
+
+		// The same written again: the set already holds it.
+		rhi().updateDescriptorSets({ image, uv });
+		EXPECT_EQ(probe(), wholeSeen) << "writing the set again with what it holds changed what it reads";
+
+		rhi().destroyTexture(whole);
+		EXPECT_EQ(probe(), wholeSeen) << "letting go of the other took what the texture holds now";
+
+		rhi().freeDescriptorSet(set);
+		rhi().destroyGraphicsPipeline(pipeline);
+		rhi().destroyBuffer(uvBuffer);
+		rhi().destroyDescriptorSetLayout(layout);
+		rhi().destroySampler(sampler);
+		rhi().destroyTexture(texture);
+		rhi().destroyRenderPass(pass);
+		rhi().destroyTexture(target);
+	}
+
 	namespace {
 
 		// 2x2 faces, so level 0 is four texels of one colour and level 1 is a single texel. A linear

@@ -68,6 +68,7 @@ namespace SFE::EngineTests {
 				destroyedTextures.push_back(texture.id);
 				release(texture.id);
 			}
+			void exchangeTextures(TextureHandle, TextureHandle) override {}
 
 			SamplerHandle createSampler(const SamplerDesc&) override { return { make() }; }
 			void destroySampler(SamplerHandle sampler) override {

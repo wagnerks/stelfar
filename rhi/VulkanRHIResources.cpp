@@ -1597,6 +1597,112 @@ namespace SFE::Render {
 		}
 	}
 
+	// The images and their views traded under the two slots, what is still to be written into either following its image,
+	// and every set written with either written again: a set holds the view itself, not the handle.
+	void VulkanRHI::exchangeTextures(const TextureHandle texture, const TextureHandle other) {
+		if (!onDeviceThread()) {
+			post([this, texture, other] { exchangeTextures(texture, other); });
+			return;
+		}
+		drainPosted();
+		const auto traded = [&](const uint64_t id) {
+			return id == texture.id ? uint64_t{ other.id } : id == other.id ? uint64_t{ texture.id } : id;
+		};
+		{
+			// The images traded under the lock the pending contents are recorded under: a thread sending them (sendInits)
+			// finds each one's image by its handle, and an image traded halfway through its record took the other's
+			// copies -- a whole chain copied into the few levels it replaced, past their end, and the device lost.
+			std::lock_guard lock(m_initsMutex);
+			auto* a = getLive(m_textures, texture.id);
+			auto* b = getLive(m_textures, other.id);
+			if (!a || !b || a == b) {
+				return;
+			}
+			std::swap(a->image, b->image);
+			std::swap(a->allocation, b->allocation);
+			std::swap(a->view, b->view);
+			std::swap(a->sampledView, b->sampledView);
+			std::swap(a->storageViews, b->storageViews);
+			std::swap(a->format, b->format);
+			std::swap(a->layout, b->layout);
+			std::swap(a->desc, b->desc);
+			for (auto& init : m_inits) {
+				if (init.image()) {
+					init.id = static_cast<uint32_t>(traded(init.id));
+				}
+			}
+		}
+		for (auto* ops : { &m_textureUploadOps, &m_lateTextureUploadOps }) {
+			for (auto& op : *ops) {
+				op.dstId = static_cast<uint32_t>(traded(op.dstId));
+			}
+		}
+
+		std::vector<VkWriteDescriptorSet> writes;
+		std::vector<VkDescriptorImageInfo> infos;
+		std::vector<size_t> firsts;
+		m_descriptorSets.forEachLive([&](uint32_t, VkDescriptorSetResource& set) {
+			const auto* layout = getLive(m_descriptorSetLayouts, set.layoutHandle.id);
+			if (!layout) {
+				return;
+			}
+			bool detached = false;
+			for (const auto& [binding, contents] : set.written) {
+				const auto declared = std::find_if(layout->desc.bindings.begin(), layout->desc.bindings.end(),
+					[&](const DescriptorSetLayoutBinding& each) { return each.binding == binding; });
+				if (declared == layout->desc.bindings.end()
+					|| (declared->type != DescriptorType::CombinedImageSampler && declared->type != DescriptorType::StorageImage)) {
+					continue;
+				}
+				// Two words an element: the texture and its sampler, or the texture and the level written.
+				for (size_t element = 0; element + 1 < contents.size(); element += 2) {
+					if (contents[element] != texture.id && contents[element] != other.id) {
+						continue;
+					}
+					const auto* now = getLive(m_textures, static_cast<uint32_t>(contents[element]));
+					if (!now) {
+						continue;
+					}
+					VkDescriptorImageInfo info{};
+					if (declared->type == DescriptorType::CombinedImageSampler) {
+						const auto* sampler = getLive(m_samplers, static_cast<uint32_t>(contents[element + 1]));
+						info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+						info.imageView = now->sampledView ? now->sampledView : now->view;
+						info.sampler = sampler ? sampler->sampler : m_defaultSampler;
+					}
+					else {
+						if (contents[element + 1] >= now->storageViews.size()) {
+							continue;
+						}
+						info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+						info.imageView = now->storageViews[contents[element + 1]];
+					}
+					// Written once the frame that may still bind it has its own copy (detachBoundSet).
+					if (!detached && boundInUnfinishedList(set.set)) {
+						detachBoundSet(set, *layout);
+					}
+					detached = true;
+					VkWriteDescriptorSet write{};
+					write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+					write.dstSet = set.set;
+					write.dstBinding = binding;
+					write.dstArrayElement = static_cast<uint32_t>(element / 2);
+					write.descriptorCount = 1;
+					write.descriptorType = toVkDescriptorType(declared->type);
+					writes.push_back(write);
+					firsts.push_back(infos.size());
+					infos.push_back(info);
+				}
+			}
+		});
+		for (size_t i = 0; i < writes.size(); ++i) {
+			writes[i].pImageInfo = infos.data() + firsts[i];
+		}
+		if (!writes.empty()) {
+			vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+		}
+	}
+
 	void VulkanRHI::updateTexture(const TextureHandle tex, const uint32_t x, const uint32_t y,
 		const uint32_t w, const uint32_t h, const TextureFormat, const void* data, const uint32_t mip, const uint32_t layer)
 	{

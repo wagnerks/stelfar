@@ -31,6 +31,8 @@ namespace SFE::Render {
 		void destroyGraphicsPipeline(PipelineHandle pipeline) override { gone(Kind::Pipeline, pipeline.id); }
 		TextureHandle createTexture(const TextureDesc&, const void* = nullptr) override { return { made(Kind::Texture) }; }
 		void destroyTexture(TextureHandle texture) override { gone(Kind::Texture, texture.id); }
+		// Nothing held to trade: an id names only itself here.
+		void exchangeTextures(TextureHandle, TextureHandle) override {}
 
 		SamplerHandle createSampler(const SamplerDesc&) override { return { made(Kind::Sampler) }; }
 		void destroySampler(SamplerHandle sampler) override { gone(Kind::Sampler, sampler.id); }

@@ -21,12 +21,14 @@ namespace SFE::Render {
 		GpuMaterialTable();
 		~GpuMaterialTable();
 
-		// Any thread. Every acquire is matched by one release of the index it returned.
-		uint32_t acquire(const ComponentsModule::MaterialComponent& material);
-		void release(uint32_t index);
+		// Any thread. Every acquire is matched by one release of the index it returned. `scene`: the hold of the scene's
+		// culls (GpuScene), whose copies measure what their textures are asked for (TextureStreaming); a material held by
+		// anything else, drawn by a pass by itself, holds its textures whole. A release says whose hold it lets go of.
+		uint32_t acquire(const ComponentsModule::MaterialComponent& material, bool scene = false);
+		void release(uint32_t index, bool scene = false);
 		// Any thread. One more hold of an index already held, matched by one more release: what acquire does for a
 		// material its caller has the index of already, without working out its hash again.
-		void hold(uint32_t index);
+		void hold(uint32_t index, bool scene = false);
 		// Drops every entry, for a caller about to acquire everything again.
 		void reset();
 		// Main thread. Uploads entries changed since the last call and returns the buffer to bind.
@@ -46,6 +48,7 @@ namespace SFE::Render {
 		struct EntryState {
 			uint64_t hash = 0;
 			uint32_t refs = 0;
+			uint32_t sceneRefs = 0; // of refs, the scene's culls'
 			uint32_t glassSlot = 0; // 0: none
 		};
 

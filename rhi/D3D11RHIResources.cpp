@@ -876,6 +876,25 @@ namespace SFE::Render {
 		});
 	}
 
+	// The resources and their views traded: a list binds by the handle, looked up as it is replayed (applyBinds).
+	void D3D11RHI::exchangeTextures(const TextureHandle texture, const TextureHandle other) {
+		m->onDevice([impl = m.get(), a = texture.id, b = other.id] {
+			auto* x = impl->textures.get(a);
+			auto* y = impl->textures.get(b);
+			if (!x || !y || x == y) {
+				return;
+			}
+			std::swap(x->resource, y->resource);
+			std::swap(x->srv, y->srv);
+			std::swap(x->uavs, y->uavs);
+			std::swap(x->desc, y->desc);
+			std::swap(x->info, y->info);
+			std::swap(x->grey, y->grey);
+			std::swap(x->levels, y->levels);
+			std::swap(x->layers, y->layers);
+		});
+	}
+
 	void D3D11RHI::updateTexture(const TextureHandle tex, const uint32_t x, const uint32_t y, const uint32_t w, const uint32_t h, TextureFormat,
 		const void* data, const uint32_t mip, const uint32_t layer)
 	{

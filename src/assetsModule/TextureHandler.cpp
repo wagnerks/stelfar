@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "AssetsManager.h"
+#include "TextureStreaming.h"
 #include "assetsModule/modelModule/ModelRelease.h"
 #include "core/BinaryCache.h"
 #include "core/FileSystem.h"
@@ -87,6 +88,11 @@ namespace {
 		bool hasAlpha = false;
 		bool hasCutoutAlpha = false;
 		float fgMean = 0.f;
+		// A compressed one read from this level on (a model's texture streamed: TextureStreaming::firstMade): `blocks`
+		// start at it, `width` and `height` stay the whole picture's.
+		uint32_t first = 0;
+		// The cache file its levels are in, for TextureStreaming to read more of them; empty for one not kept there.
+		std::string cached;
 		// Where the RHI makes textures on any thread, the texture itself, and no pixels any more.
 		MadeTexture made;
 
@@ -95,11 +101,12 @@ namespace {
 
 	// A texture loaded from a file, in the image's format, with a full mip chain. Without the levels a distant
 	// character samples one texel of a full size texture per pixel: the armour sparkles, and TAA averages the sparkle
-	// into grey.
-	SFE::Render::TextureDesc fileTextureDesc(const DecodedImage& image) {
+	// into grey. The levels from the image's first on, the ones it was read with; `whole`: the whole chain's.
+	SFE::Render::TextureDesc fileTextureDesc(const DecodedImage& image, const bool whole = false) {
+		const uint32_t first = whole ? 0u : image.first;
 		SFE::Render::TextureDesc desc;
-		desc.width = static_cast<uint32_t>(image.width);
-		desc.height = static_cast<uint32_t>(image.height);
+		desc.width = (std::max)(1u, static_cast<uint32_t>(image.width) >> first);
+		desc.height = (std::max)(1u, static_cast<uint32_t>(image.height) >> first);
 		desc.format = image.format;
 		desc.swizzle = image.swizzle;
 		desc.dimension = SFE::Render::TextureDimension::Tex2D;
@@ -270,8 +277,16 @@ namespace {
 		float fgMean;
 	};
 
-	// A compressed image as the cache keeps one, every level: false when there is none whole there.
-	bool readCached(const std::string& cached, DecodedImage& image) {
+	// Which of a cached picture's levels to read: all of them, from a given one on, or from where a model's texture
+	// starts (TextureStreaming::firstMade, by its size, which the cache's header gives).
+	struct FromLevel {
+		uint32_t first = 0;
+		bool tail = false;
+	};
+
+	// A compressed image as the cache keeps one, its levels from `from` on, those before passed over unread: false when
+	// there are none whole there.
+	bool readCached(const std::string& cached, DecodedImage& image, const FromLevel from = {}) {
 		SFE::BinaryCache::Reader reader(cached);
 		if (!reader) {
 			return false;
@@ -279,15 +294,23 @@ namespace {
 		CompressedHeader header{};
 		reader.value(header);
 		image.format = static_cast<SFE::Render::TextureFormat>(header.format);
-		image.blocks.resize(SFE::Render::mipLevelsFor(header.width, header.height));
-		bool whole = SFE::Render::isBlockCompressed(image.format);
-		for (size_t level = 0; whole && level < image.blocks.size(); ++level) {
-			reader.vector(image.blocks[level]);
-			whole = reader && image.blocks[level].size() == SFE::Render::imageBytes(image.format,
-				(std::max)(1u, header.width >> level), (std::max)(1u, header.height >> level));
+		const uint32_t levels = SFE::Render::mipLevelsFor(header.width, header.height);
+		image.first = (std::min)(from.tail ? TextureStreaming::firstMade(header.width, header.height) : from.first, levels - 1);
+		image.blocks.resize(levels - image.first);
+		bool whole = reader && SFE::Render::isBlockCompressed(image.format);
+		for (uint32_t level = 0; whole && level < levels; ++level) {
+			const uint64_t bytes = SFE::Render::imageBytes(image.format, (std::max)(1u, header.width >> level), (std::max)(1u, header.height >> level));
+			if (level < image.first) {
+				whole = reader.skipVector(1) == bytes && reader;
+				continue;
+			}
+			auto& blocks = image.blocks[level - image.first];
+			reader.vector(blocks);
+			whole = reader && blocks.size() == bytes;
 		}
 		if (!whole) {
 			image.blocks.clear();
+			image.first = 0;
 			return false;
 		}
 		image.width = static_cast<int>(header.width);
@@ -299,14 +322,15 @@ namespace {
 		return true;
 	}
 
-	void writeCached(const std::string& cached, const DecodedImage& image) {
+	// Whether it is there now. Every level of the image, which has them all.
+	bool writeCached(const std::string& cached, const DecodedImage& image) {
 		SFE::BinaryCache::Writer writer(cached);
 		writer.value(CompressedHeader{ static_cast<uint32_t>(image.width), static_cast<uint32_t>(image.height),
 			static_cast<uint8_t>(image.format), static_cast<uint8_t>(image.swizzle), image.hasAlpha, image.hasCutoutAlpha, image.fgMean });
 		for (const auto& level : image.blocks) {
 			writer.vector(level);
 		}
-		writer.commit();
+		return writer.commit();
 	}
 
 	// Whether a picture this size can be block compressed on every backend: Direct3D takes a block-compressed texture only
@@ -316,11 +340,14 @@ namespace {
 	}
 
 	// An image file's bytes compressed (compress): from the cache, which knows the file by its contents, or encoded
-	// and kept there. A picture whose sides are not whole blocks (wholeBlocks) stays as its pixels.
-	DecodedImage readCompressed(const std::string& file, const bool flip) {
+	// and kept there. A picture whose sides are not whole blocks (wholeBlocks) stays as its pixels. `tail`: only the
+	// levels a model's texture starts with (TextureStreaming::firstMade), the rest left in the cache to be read as
+	// they are asked for.
+	DecodedImage readCompressed(const std::string& file, const bool flip, const bool tail) {
 		const uint64_t key = SFE::BinaryCache::hash(file, SFE::BinaryCache::hash(std::format("texture v{} flip {}", kCompressedVersion, flip)));
 		const auto cached = SFE::BinaryCache::path("texture", key);
-		if (DecodedImage image; readCached(cached, image) && wholeBlocks(image.width, image.height)) {
+		if (DecodedImage image; readCached(cached, image, { 0, tail }) && wholeBlocks(image.width, image.height)) {
+			image.cached = cached;
 			return image;
 		}
 		auto image = decodePixels(file, flip);
@@ -328,16 +355,24 @@ namespace {
 			return image;
 		}
 		compress(image);
-		writeCached(cached, image);
+		if (writeCached(cached, image)) {
+			image.cached = cached;
+			if (tail) {
+				const uint32_t first = (std::min)(TextureStreaming::firstMade(static_cast<uint32_t>(image.width), static_cast<uint32_t>(image.height)),
+					static_cast<uint32_t>(image.blocks.size() - 1));
+				image.blocks.erase(image.blocks.begin(), image.blocks.begin() + first);
+				image.first = first;
+			}
+		}
 		return image;
 	}
 
-	DecodedImage decodeImage(const std::string& path, const bool flip, const TextureStorage storage = TextureStorage::Raw) {
+	DecodedImage decodeImage(const std::string& path, const bool flip, const TextureStorage storage = TextureStorage::Raw, const bool tail = false) {
 		const auto file = readBytes(path);
 		if (file.empty()) {
 			return {};
 		}
-		return storage == TextureStorage::Compressed ? readCompressed(file, flip) : decodePixels(file, flip);
+		return storage == TextureStorage::Compressed ? readCompressed(file, flip, tail) : decodePixels(file, flip);
 	}
 
 	// Compressed images predecode read ahead, unflipped, waiting for loadTexture to take them.
@@ -373,13 +408,24 @@ namespace {
 	// A decoded image made `texture`'s on the device: taken where it was made already (prepare), made here otherwise, on
 	// whatever thread this is, with the whole chain, ours rather than the driver's (createTextureLevels; createTexture
 	// with data would build the levels itself, the part the backends disagree on).
-	void putOnDevice(Texture& texture, const SFE::Render::TextureDesc& desc, DecodedImage&& image) {
+	// What the device holds of it is told to TextureStreaming as `kind`.
+	void putOnDevice(Texture& texture, const SFE::Render::TextureDesc& desc, DecodedImage&& image, const TextureStreaming::Kind kind) {
 		auto* rhi = SFE::Engine::instance()->rhi();
 		std::vector<std::vector<unsigned char>> chain;
 		texture.texture = image.made ? image.made.take() : rhi->createTextureLevels(desc, levelsOf(image, chain));
 		if (!texture.sampler) {
 			texture.sampler = rhi->createSampler(fileSamplerDesc());
 		}
+		if (texture.texture) {
+			TextureStreaming::made(texture, image.first ? fileTextureDesc(image, true) : desc, kind, image.first, image.cached);
+		}
+	}
+
+	// A texture read from one file as TextureStreaming knows it: a model's material texture where it is kept block
+	// compressed (TextureStorage::Compressed, which only models' materials ask for), a whole picture otherwise.
+	TextureStreaming::Kind kindOf(const TextureStorage storage, const SFE::Render::TextureFormat format) {
+		return storage == TextureStorage::Compressed && SFE::Render::isBlockCompressed(format) ? TextureStreaming::Kind::Model
+			: TextureStreaming::Kind::Whole;
 	}
 
 	// Textures releaseTexture let go of, each with whether a thread is reading it back now.
@@ -412,11 +458,11 @@ namespace {
 		}
 		it->second = true;
 		lock.unlock();
-		auto image = decodeImage(texture.assetPath, texture.flip, texture.storage);
+		auto image = decodeImage(texture.assetPath, texture.flip, texture.storage, true);
 		if (image.read()) {
 			const auto desc = fileTextureDesc(image);
 			prepare(image, desc);
-			putOnDevice(texture, desc, std::move(image));
+			putOnDevice(texture, desc, std::move(image), kindOf(texture.storage, desc.format));
 		}
 		lock.lock();
 		gReleased.erase(&texture);
@@ -443,7 +489,7 @@ TextureHandler::Predecoded TextureHandler::predecode(const std::vector<std::stri
 		}
 	}
 	forEachOnWorkers(ahead.mPaths.size(), [&](const size_t i) {
-		auto image = decodeImage(ahead.mPaths[i], false, TextureStorage::Compressed);
+		auto image = decodeImage(ahead.mPaths[i], false, TextureStorage::Compressed, true);
 		if (!image.read()) {
 			return;
 		}
@@ -487,6 +533,9 @@ Texture* TextureHandler::loadTextureArray(const std::string& name, const std::ve
 		}
 	}
 	texture->sampler = rhi->createSampler(fileSamplerDesc());
+	if (texture->texture) {
+		TextureStreaming::made(*texture, desc, TextureStreaming::Kind::Array);
+	}
 	return texture;
 }
 
@@ -518,6 +567,14 @@ size_t TextureHandler::reloadChanged(std::string& unchanged) {
 		}
 		if (image.width != texture->width || image.height != texture->height || image.format != texture->format) {
 			unchanged += (unchanged.empty() ? "" : ", ") + texture->assetPath;
+			continue;
+		}
+		texture->hasAlpha = image.hasAlpha;
+		texture->hasCutoutAlpha = image.hasCutoutAlpha;
+		texture->fgMean = image.fgMean;
+		// A streamed one has only some of its levels: those it holds are read again from the new cache.
+		if (TextureStreaming::reread(*texture, image.cached)) {
+			++made;
 			continue;
 		}
 		std::vector<std::vector<unsigned char>> chain;
@@ -642,7 +699,7 @@ Texture* TextureHandler::loadTexture(const std::string& path, bool flip, Texture
 		}
 	}
 	if (!image.read()) {
-		image = decodeImage(path, flip, storage);
+		image = decodeImage(path, flip, storage, true);
 	}
 	if (!image.read()) {
 		SFE::LogsModule::Logger::LOG_ERROR("TextureHandler::can't load texture %s", path.c_str());
@@ -660,7 +717,7 @@ Texture* TextureHandler::loadTexture(const std::string& path, bool flip, Texture
 	texture->flip = flip;
 	texture->storage = storage;
 	texture->format = image.format;
-	putOnDevice(*texture, desc, std::move(image));
+	putOnDevice(*texture, desc, std::move(image), kindOf(storage, desc.format));
 	return texture;
 }
 
@@ -675,6 +732,7 @@ void AssetsModule::releaseTexture(Texture& texture) {
 	}
 	SFE::Engine::instance()->rhi()->destroyTexture(texture.texture);
 	texture.texture = {};
+	TextureStreaming::released(texture);
 	gReleased.emplace(&texture, false);
 }
 
@@ -773,6 +831,16 @@ Texture* AssetsModule::distantTexture(const std::string& path, const int most) {
 	texture->fgMean = image.fgMean;
 	texture->format = image.format;
 	// No width: not one read from a file as it is, so neither releaseTexture nor reloadChanged takes it.
-	putOnDevice(*texture, desc, std::move(image));
+	putOnDevice(*texture, desc, std::move(image), TextureStreaming::Kind::Distant);
 	return texture;
+}
+
+SFE::Render::TextureHandle AssetsModule::TextureStreaming::makeFromCache(const std::string& cached, const uint32_t first, SFE::Render::TextureDesc& desc) {
+	DecodedImage image;
+	if (!readCached(cached, image, { first, false }) || image.first != first || !wholeBlocks(image.width >> first, image.height >> first)) {
+		return {};
+	}
+	desc = fileTextureDesc(image, true);
+	std::vector<std::vector<unsigned char>> chain;
+	return SFE::Engine::instance()->rhi()->createTextureLevels(fileTextureDesc(image), levelsOf(image, chain));
 }

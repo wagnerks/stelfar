@@ -7,6 +7,7 @@
 #include "componentsModule/ModelComponent.h"
 #include "assetsModule/shaderModule/ShaderReloads.h"
 #include "assetsModule/TextureHandler.h"
+#include "assetsModule/TextureStreaming.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "assetsModule/modelModule/Vertex.h"
@@ -374,6 +375,16 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 	const auto materials = renderSystem->materials().upload();
 	auto& scene = renderSystem->scene();
+	// What the scene's materials' textures are asked for from here (TextureStreaming): the pixels a metre a metre away
+	// covers on the frame as it is drawn, before any upscale.
+	{
+		const float eye[3] = { renderDataHandle.mCameraPos.x, renderDataHandle.mCameraPos.y, renderDataHandle.mCameraPos.z };
+		const float pixelsPerMetre = static_cast<float>((std::max)(1, Engine::instance()->getWindow()->getScreenData().renderH)) * 0.5f
+			* renderDataHandle.current.projection[1][1];
+		// Called every frame, measuring or not, to read back what a slot measured as soon as it comes round.
+		const auto asked = AssetsModule::TextureStreaming::measure(eye, pixelsPerMetre);
+		scene.measureTextureNeed(cmd, renderDataHandle.mCameraPos, asked.pixelsPerMetre, asked.lead, asked.nearest, asked.materials);
+	}
 	const bool sceneVisible = scene.cullVisibleLastFrame(cmd, GpuScene::List::GBuffer, mCameraView, renderDataHandle.mCamFrustum);
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	const GpuScene::ScreenBox outlineScreen{ renderDataHandle.current.PV, static_cast<uint32_t>(screen.renderW), static_cast<uint32_t>(screen.renderH) };

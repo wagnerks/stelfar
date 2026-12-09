@@ -1,4 +1,5 @@
 #include "ImGuiPass.h"
+#include "assetsModule/TextureStreaming.h"
 #include "debugModule/DebugPanels.h"
 #include "debugModule/MaterialPreview.h"
 
@@ -110,6 +111,8 @@ namespace SFE::Render::RenderPasses {
 		DebugPanels::add("Engine", "Tweaks", [] { Params::panel(); }, { 340.f, 170.f });
 		// A ball to look a material over on, its maps, relief and tiling set here (Debug::MaterialPreview).
 		DebugPanels::add("Engine", "Material preview", [] { Debug::MaterialPreview::panel(); }, { 380.f, 420.f });
+		// The textures read from files on the device, each with its levels there and the models holding it.
+		DebugPanels::add("Engine", "Textures", [] { AssetsModule::TextureStreaming::panel(); }, { 720.f, 520.f });
 		DebugPanels::keepInIni();
 		// The fonts laid out here, on the thread that opens the frames: the first NewFrame (gather) comes before the first
 		// render, which only puts the atlas's pixels on the GPU. Draws before that take the fonts' set (ImGuiRHI).

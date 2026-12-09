@@ -911,6 +911,14 @@ namespace SFE::Render
 		// updateTexture a level otherwise.
 		virtual TextureHandle createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels);
 		virtual void destroyTexture(TextureHandle texture) = 0;
+		// What two sampled textures hold on the device traded, each handle keeping its id: whatever draws with `texture`
+		// from the next list on reads what `other` was made with, every descriptor set written with either reading the
+		// other's (a list recorded before keeps what it bound), and the reverse. Their descs go with what they hold. Any
+		// thread: done where the device is, after what this thread asked of it before (the other made, written). Neither
+		// an attachment of a framebuffer. What destroyTexture lets go of after is what the handle holds then: a texture
+		// given other levels (TextureStreaming) trades with the one made with them, and that one is let go of, once no
+		// frame in flight reads it. Nothing where either is not live.
+		virtual void exchangeTextures(TextureHandle texture, TextureHandle other) = 0;
 
 		virtual SamplerHandle createSampler(const SamplerDesc& desc) = 0;
 		virtual void destroySampler(SamplerHandle sampler) = 0;

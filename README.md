@@ -19,12 +19,13 @@ chooses the engine's systems and passes, puts its own among them and brings its 
   model` its model, 0 the device's own pick). It takes the
   render's picture, its reversed depth and every pixel's motion, the sky's by the camera's turn
   (`shaders/upscale_inputs.fs`), and the depth at the picture's size is drawn beside it for what is drawn over it after.
-- Assets: models through assimp, with a model cache and mesh LODs (meshoptimizer); textures compressed to BC7; scenes
-  in JSON (`propertiesModule/`).
+- Assets: models through assimp, with a model cache and mesh LODs (meshoptimizer); textures compressed to BC7, a
+  model's streamed level by level as the screen asks for them (below, "Textures streamed"); scenes in JSON
+  (`propertiesModule/`).
 - Physics on Jolt in two worlds (`PhysicsSystem`, and `LoosePhysicsSystem` ticked 60 times a second), audio on
   miniaudio with Steam Audio, a network on enet. The audio is heard only while the window is shown: a program run with
   its window hidden (a test, a capture, one served to tools) plays its sounds as ever, silent at the output.
-- The runtime bridge (`runtimeBridge/`), through which a running program takes commands, 18 of them the engine's own;
+- The runtime bridge (`runtimeBridge/`), through which a running program takes commands, 21 of them the engine's own;
   the ImGui debug UI and its windows; `SFE::Params`, the registry of tunable numbers.
 - Code patched while it runs (`hotPatchModule/`, Windows and MSVC): the application's libraries rebuilt, the running
   program links them into itself and goes on with the new code, its world and its statics as they were.
@@ -378,9 +379,10 @@ is described in its header.
   before any system is made; a session layer (the bridge's `tweak`, the command line) that is never saved. A reset goes
   back to the file's value, or the code's where the file has none. The engine's code defaults are neutral: a look is
   the file's.
-- **Bridge commands** (`runtimeBridge/RuntimeBridge.h`): the engine's own are `bakeSurface`, `debugTerm`, `display`,
-  `drawn`, `meshLods`, `pixelCost`, `press`, `profile`, `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`,
-  `setTransform` and `tweak`, registered in `start()` after the application's (`addCommand`). A name registered twice
+- **Bridge commands** (`runtimeBridge/RuntimeBridge.h`): the engine's own are `bakeSurface`, `debugTerm`, `decal`,
+  `display`, `drawn`, `hotPatch`, `materialPreview`, `meshLods`, `passes`, `pixelCost`, `press`, `profile`, `record`,
+  `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`, `setTransform`, `textures` and `tweak`,
+  registered in `start()` after the application's (`addCommand`). A name registered twice
   is logged as a warning, and the later one stands.
 - **Debug UI** (`debugModule/DebugPanels.h`): a bar of menus along the top of the screen and the windows opened from
   it. The application puts a window under a menu (`add(menu, title, draw, size)`), or an item that is no window of the
@@ -443,6 +445,44 @@ is described in its header.
 
 Deliberately not offered, since no second application asks for them: replacing an engine system with a subclass,
 rooting systems after the engine's, a `start()` of each system, a table of physics layers an application extends.
+
+## Textures streamed
+
+A model's material texture holds on the device only the levels of its chain the screen asks of it, inside a budget
+(`assetsModule/TextureStreaming.h`; the numbers are `SFE::Params` group `Textures`, the budget `budget MiB` in the
+application's numbers file).
+
+- **What is read when.** A model's texture is kept block compressed in the cache (`cache/texture_*.bin`, every level)
+  and made with its tail alone: the levels no larger than `tail texels`, which are always there. The finer ones are read
+  from the cache on a worker as they are asked for, made a texture there and traded with what the texture's handle holds
+  (`RenderHardwareInterface::exchangeTextures`, on every backend): whatever draws with the handle -- a descriptor set,
+  a bound material -- draws the new levels from the next frame it records, and the old ones are let go of once no frame
+  in flight reads them. Levels no longer asked for go the same way. A level is the first one held only where it is
+  whole 4x4 blocks (Direct3D's rule), so a picture whose sides are not multiples of 4 times a power of two streams fewer
+  levels, or none.
+- **What is asked.** Every few frames (`measure every`) a compute shader over the scene's copies drawn into the G-buffer
+  and as glass (`GpuScene::measureTextureNeed`, `shaders/gpu_texture_need.cs`) finds for each material the most pixels a
+  unit of its mesh's UV covers at the nearest any of its copies stands: the distance to the copy's box, less how far the
+  camera goes in `lead seconds` at its speed, and never under `nearest metres`. It is the same in every direction, so
+  turning the camera asks for nothing new. A mesh knows the metres a unit of its UV spans (`GpuMesh::uvMetres`), the
+  frame the pixels its metre covers on the picture as drawn, before an upscale. A texture asks for as many texels
+  across as the most of its materials do (`need scale` texels a pixel): a material repeated `uvScale` times a unit asks
+  for that many times less, a layer laid by the world's position (`triplanar`) for its metres' worth. Copies past their
+  reach, drawn as impostors, ask for nothing.
+- **The budget.** When what all the textures ask for is over it, every one is asked a level coarser, then two, as few
+  as fit (`TextureStreamingPlan.h`, apart from the device so the engine's tests try it); made finer again only once
+  that fits well inside. Levels are let go of first, those asked for longest ago first, and kept `keep seconds` while
+  there is room; the finer ones are read those most levels short first, at most `changes at once` under way.
+- **Held whole.** A material held by anything but the scene's culls (`GpuMaterialTable::acquire` without `scene`: a
+  pass that draws its copies itself) holds its textures whole, and so does a `TextureStreaming::Held` (a bake, which
+  waits for `ready()`). `stream` off holds every one whole, and a model's textures are then read whole as they load.
+- **Looking at it.** The bridge command `textures` and the debug window Engine/Textures: every texture read from a
+  file, the levels the device holds of it and the first one asked for, what it takes, the models holding it, sums by
+  kind and folder; the budget, what the streamed textures hold and ask for, the levels every need was made coarser by,
+  and the changes under way and still to make (`pending`, 0 once it has settled).
+- **What it does not hold.** Only a model's textures read through the cache stream. A texture made otherwise stays as
+  made: a far copy a pass makes of a model's (`ModelRelease`, `distantTexels`), a picture loaded raw (a pass's atlas,
+  RGBA8, never block compressed), an array, a pass's own targets. The window shows them by kind.
 
 ## Code patched while it runs
 

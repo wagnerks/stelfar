@@ -227,6 +227,14 @@ namespace SFE::Render {
 			const Math::Vec3& viewDir);
 		void drawSorted(CommandListHandle cmd, const View& view, uint32_t group) const;
 
+		// What the copies drawn into the G-buffer and as glass ask of their materials' textures (TextureStreaming), measured
+		// round `eye` in every direction (gpu_texture_need.cs): for the first `materials` entries of the material table, the
+		// most pixels a unit of a mesh's UV covers on a screen whose metre a metre away covers `pixelsPerMetre`, and the most
+		// a metre covers, every distance less `lead` metres and no less than `nearest`. Recorded into `cmd` outside a render
+		// pass; what a frame slot measured handed to TextureStreaming::measured as the slot comes round again. `materials` 0:
+		// nothing measured this frame, only that read back.
+		void measureTextureNeed(CommandListHandle cmd, const Math::Vec3& eye, float pixelsPerMetre, float lead, float nearest, uint32_t materials);
+
 		// The variant of a vertex shader that draws a group's meshes: as it is for meshes hanging from bones, SFE_RIGID
 		// for the rest (sfe_skin.glsl), which leaves the skin's code out, and with it the registers it holds.
 		static std::string vertexVariant(const std::string& shader, bool skinned);
@@ -466,5 +474,17 @@ namespace SFE::Render {
 		SamplerHandle mEmptySampler;
 		DescriptorSetLayoutHandle mGlassLayout;
 		PipelineHandle mGlassPipeline;
+		// measureTextureNeed's: per frame slot the buffer measured into, a material's two words, read back as the slot comes
+		// round, and its sets, one a list measured.
+		struct NeedSlot {
+			BufferHandle need;
+			size_t capacity = 0; // words
+			uint32_t words = 0;  // measured into it and not read yet; 0 none
+			std::array<DescriptorSetHandle, 2> sets{};
+			std::array<std::array<uint32_t, 6>, 2> boundIds{};
+		};
+		DescriptorSetLayoutHandle mNeedLayout;
+		PipelineHandle mNeedPipeline;
+		std::vector<NeedSlot> mNeedSlots;
 	};
 }

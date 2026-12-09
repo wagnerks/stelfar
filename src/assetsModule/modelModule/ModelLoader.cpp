@@ -15,6 +15,7 @@
 #include "ModelText.h"
 #include "logsModule/logger.h"
 #include "assetsModule/TextureHandler.h"
+#include "assetsModule/TextureStreaming.h"
 #include "componentsModule/ArmatureComponent.h"
 #include "core/Engine.h"
 #include "core/FileSystem.h"
@@ -136,6 +137,7 @@ namespace {
 
 	// A model whose textures were held (hold): their user, till releaseModel lets go of them.
 	void counted(const Model& model, std::vector<Texture*> textures) {
+		TextureStreaming::heldBy(model.assetPath, textures);
 		std::lock_guard lock(gResidencyMutex);
 		gReleased.erase(&model);
 		gHeld[&model] = std::move(textures);
@@ -855,6 +857,7 @@ void AssetsModule::releaseModel(const std::string& path, const int most) {
 			}
 		}
 	}
+	TextureStreaming::heldBy(path, {});
 	pointAtDistant(partsOf(*model), most);
 }
 

@@ -224,6 +224,7 @@ namespace SFE::Render
 
 		TextureHandle createTexture(const TextureDesc& desc, const void* data) override;
 		void destroyTexture(TextureHandle texture) override;
+		void exchangeTextures(TextureHandle texture, TextureHandle other) override;
 
 		SamplerHandle createSampler(const SamplerDesc& desc) override;
 		void destroySampler(SamplerHandle sampler) override;
