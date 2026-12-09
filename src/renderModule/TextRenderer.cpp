@@ -15,7 +15,9 @@ namespace SFE::Render {
 
 	void Font::putOnDevice(const TextureDesc& desc, const SamplerDesc& samplerDesc, const std::vector<unsigned char>& pixels) {
 		auto* rhi = Engine::instance()->rhi();
-		mAtlasTex = rhi->createTexture(desc);
+		auto named = desc;
+		named.debugName = "Font atlas";
+		mAtlasTex = rhi->createTexture(named);
 		mAtlasSampler = rhi->createSampler(samplerDesc);
 		rhi->updateTexture(mAtlasTex, 0, 0, desc.width, desc.height, TextureFormat::R8, pixels.data());
 	}

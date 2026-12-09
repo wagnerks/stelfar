@@ -14,8 +14,11 @@
 namespace AssetsModule {
 	// How a texture read from a file is kept on the device. Compressed takes a quarter of Raw's RGBA8 or less: BC4 of
 	// the red when the image is grey and opaque, read as grey in r, g and b, and BC7 otherwise. Encoding is slow, so
-	// the levels are kept in the cache, by the file's contents (BinaryCache).
-	enum class TextureStorage : uint8_t { Raw, Compressed };
+	// the levels are kept in the cache, by the file's contents (BinaryCache). Compressed is every level on the device (a
+	// pass's atlas, a picture drawn whole); Streamed is compressed as well, made with its tail alone and its finer
+	// levels read from the cache as the screen asks for them (TextureStreaming: a model's material texture, whose need
+	// the scene measures). A picture whose sides are not whole 4x4 blocks stays as Raw.
+	enum class TextureStorage : uint8_t { Raw, Compressed, Streamed };
 
 	class Texture : public Asset {
 	public:
@@ -50,7 +53,7 @@ namespace AssetsModule {
 		// Any thread; the texture is on the device when it returns. One that does not read is mDefaultTex, which is
 		// not isValid().
 		static Texture* loadTexture(const std::string& path, bool flip = false, TextureStorage storage = TextureStorage::Raw);
-		// Image files read ahead, in parallel, for loadTexture (unflipped, Compressed) to upload without reading them
+		// Image files read ahead, in parallel, for loadTexture (unflipped, Streamed) to upload without reading them
 		// again. Whatever it did not take is let go with this.
 		class Predecoded {
 		public:

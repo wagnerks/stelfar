@@ -19,12 +19,13 @@ chooses the engine's systems and passes, puts its own among them and brings its 
   model` its model, 0 the device's own pick). It takes the
   render's picture, its reversed depth and every pixel's motion, the sky's by the camera's turn
   (`shaders/upscale_inputs.fs`), and the depth at the picture's size is drawn beside it for what is drawn over it after.
-- Assets: models through assimp, with a model cache and mesh LODs (meshoptimizer); textures compressed to BC7; scenes
-  in JSON (`propertiesModule/`).
+- Assets: models through assimp, with a model cache and mesh LODs (meshoptimizer); textures compressed to BC7, a
+  model's streamed level by level as the screen asks for them (below, "Textures streamed"); scenes in JSON
+  (`propertiesModule/`).
 - Physics on Jolt in two worlds (`PhysicsSystem`, and `LoosePhysicsSystem` ticked 60 times a second), audio on
   miniaudio with Steam Audio, a network on enet. The audio is heard only while the window is shown: a program run with
   its window hidden (a test, a capture, one served to tools) plays its sounds as ever, silent at the output.
-- The runtime bridge (`runtimeBridge/`), through which a running program takes commands, 18 of them the engine's own;
+- The runtime bridge (`runtimeBridge/`), through which a running program takes commands, 21 of them the engine's own;
   the ImGui debug UI and its windows; `SFE::Params`, the registry of tunable numbers.
 - Code patched while it runs (`hotPatchModule/`, Windows and MSVC): the application's libraries rebuilt, the running
   program links them into itself and goes on with the new code, its world and its statics as they were.
@@ -378,9 +379,10 @@ is described in its header.
   before any system is made; a session layer (the bridge's `tweak`, the command line) that is never saved. A reset goes
   back to the file's value, or the code's where the file has none. The engine's code defaults are neutral: a look is
   the file's.
-- **Bridge commands** (`runtimeBridge/RuntimeBridge.h`): the engine's own are `bakeSurface`, `debugTerm`, `display`,
-  `drawn`, `meshLods`, `pixelCost`, `press`, `profile`, `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`,
-  `setTransform` and `tweak`, registered in `start()` after the application's (`addCommand`). A name registered twice
+- **Bridge commands** (`runtimeBridge/RuntimeBridge.h`): the engine's own are `bakeSurface`, `debugTerm`, `decal`,
+  `display`, `drawn`, `hotPatch`, `materialPreview`, `meshLods`, `passes`, `pixelCost`, `press`, `profile`, `record`,
+  `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`, `setTransform`, `textures` and `tweak`,
+  registered in `start()` after the application's (`addCommand`). A name registered twice
   is logged as a warning, and the later one stands.
 - **Debug UI** (`debugModule/DebugPanels.h`): a bar of menus along the top of the screen and the windows opened from
   it. The application puts a window under a menu (`add(menu, title, draw, size)`), or an item that is no window of the
@@ -443,6 +445,74 @@ is described in its header.
 
 Deliberately not offered, since no second application asks for them: replacing an engine system with a subclass,
 rooting systems after the engine's, a `start()` of each system, a table of physics layers an application extends.
+
+## Textures streamed
+
+A model's material texture holds on the device only the levels of its chain the screen asks of it, inside a budget
+(`assetsModule/TextureStreaming.h`; the numbers are `SFE::Params` group `Textures`, the budget `budget MiB` in the
+application's numbers file). So does a far copy of one (`distantTexture`), within its own levels.
+
+- **How a file is kept.** `TextureHandler::loadTexture` takes a `TextureStorage`: `Raw` (RGBA8 with its chain, the
+  default: a mask read as it is drawn, a font), `Compressed` (block compressed, BC7, or BC4 of a grey opaque picture,
+  kept in the cache by the file's contents, every level on the device: a pass's atlas, a surface drawn whole) and
+  `Streamed` (compressed the same way and streamed: what a model's materials are read as). A picture whose sides are not
+  whole 4x4 blocks stays `Raw` whatever is asked.
+
+- **What is read when.** A model's texture is kept block compressed in the cache (`cache/texture_*.bin`, every level)
+  and made with its tail alone: the levels no larger than `tail texels`, which are always there. A far copy is kept in a
+  cache file of its own, its levels no larger than its `most`, and streamed within them the same way. The finer ones are read
+  from the cache on a worker as they are asked for, made a texture there and traded with what the texture's handle holds
+  (`RenderHardwareInterface::exchangeTextures`, on every backend): whatever draws with the handle -- a descriptor set,
+  a bound material -- draws the new levels from the next frame it records, and the old ones are let go of once no frame
+  in flight reads them. Levels no longer asked for go the same way. A level is the first one held only where it is
+  whole 4x4 blocks (Direct3D's rule), so a picture whose sides are not multiples of 4 times a power of two streams fewer
+  levels, or none.
+- **What is asked.** Every few frames (`measure every`) a compute shader over the scene's copies drawn into the G-buffer
+  and as glass (`GpuScene::measureTextureNeed`, `shaders/gpu_texture_need.cs`) finds for each material the most pixels a
+  unit of its mesh's UV covers at the nearest any of its copies stands: the distance to the copy's box, less how far the
+  camera goes in `lead seconds` at its speed, and never under `nearest metres`. It is the same in every direction, so
+  turning the camera asks for nothing new. A mesh knows the metres a unit of its UV spans (`GpuMesh::uvMetres`), the
+  frame the pixels its metre covers on the picture the surfaces read their maps for: the one drawn, times what the
+  temporal resolve draws it up by where it does, as the surfaces then read their maps as many levels finer (the
+  camera block's texture bias). A texture asks for as many texels across as the most of its materials do (`need scale`
+  texels a pixel): a material repeated `uvScale` times a unit asks for that many times less, a layer laid by the
+  world's position (`triplanar`) for its metres' worth. Copies past their reach, drawn as impostors, ask for nothing.
+  Apart from that the same is measured of the copies the camera's view drew on its last frame, through its frustum
+  and occlusion (`lastVisible`; glass counts as seen): what is seen. Seen as the cull sees it, by each copy's box: one
+  whose box shows past what covers it counts, so from a car's seat its motor under the bonnet is seen too.
+- **Copies a pass draws itself.** A pass that draws copies of materials in runs of its own, not through the scene's
+  culls (small things laid by the thousand), holds them measured (`GpuMaterialTable::acquire(material, true)`) and tells of
+  them every few frames through a `TextureStreaming::Copies`: for each material and mesh, the nearest of its copies and
+  the nearest it drew on its last frame (`Copy`: metres from the eye to the copy's nearest point, its mesh's
+  `uvMetres`, its scale). They are asked for by the same rule as the scene's, on the last measure's screen and lead
+  (`pixelsPerUv`), and a texture asks for the most of the two. What a pass told holds until it tells again
+  (`due()` says when) or its `Copies` goes.
+- **The budget.** When what all the textures ask for is over it, what no seen copy asks for gives way first: each
+  texture is asked for the same share of what its unseen users ask, the largest that fits, down to none (what its seen
+  users ask, its tail where none is seen); only then the seen give way, by a share of theirs
+  (`TextureStreamingPlan.h`, apart from the device so the engine's tests try it). Within a share a texture whose need
+  is just over a level's texels gives that level up first, and the nearest, asking for more than they have, keep
+  theirs longest: not a level off every one, so a view a little over the budget loses a few levels it hardly needed.
+  From a car's seat what stands behind and beside it waits (the trailers by it, the bushes at its back), and the dash
+  keeps its levels. The shares are raised again only as far as fits well inside: back from a peak (`stream` turned
+  off and on, a bake holding its textures) they stop within 90% of the budget (`PlanSettings::lowerAt`). Levels are
+  let go of first, those asked for longest ago first, and kept `keep seconds` while there is room; the finer ones are
+  read those most levels short first, at most `changes at once` under way.
+- **Held whole.** A material held by anything that neither measures nor tells its copies (`GpuMaterialTable::acquire`
+  without `measured`) holds its textures whole, and so does a `TextureStreaming::Held` (a bake, which waits for
+  `ready()`). `stream` off holds every one whole, and a model's textures are then read whole as they load.
+- **Looking at it.** The bridge command `textures` and the debug window Engine/Textures: every texture read from a
+  file, the levels the device holds of it and the first one asked for, what it takes, the models holding it, sums by
+  kind and folder; each streamed one's need, all its users' and its seen ones' (`need`, `seen`, texels across); the
+  budget, what the streamed textures hold and ask for, the shares of the needs held (`fitSeen`, `fitUnseen`), and the
+  changes under way and still to make (`pending`: levels still to read, and levels kept unasked waiting their
+  `keep seconds`). And every texture on the device, the passes' own and their targets as well, by the name it was made
+  with (`TextureDesc::debugName`; `RenderHardwareInterface::textureGroups`, counted on every backend as it is made and
+  let go of): `byName` in the command, "Every texture on the device by name" in the window. Those read from files are
+  one name a kind ("Texture files", "Texture file arrays", "Far copies of texture files"); one made with no name is
+  counted by its size and format.
+- **What it does not hold.** Only textures read through the cache stream. A texture made otherwise stays as made: a
+  picture loaded `Raw` or `Compressed`, an array, a pass's own targets and maps.
 
 ## Code patched while it runs
 

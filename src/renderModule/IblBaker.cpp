@@ -362,6 +362,7 @@ namespace SFE::Render {
 			irrDesc.dimension = TextureDimension::Cube;
 			irrDesc.format = TextureFormat::RGBA32F;
 			irrDesc.mipLevels = 1;
+			irrDesc.debugName = "Sky light irradiance";
 			maps.irradiance = rhi->createTexture(irrDesc, nullptr);
 
 			TextureDesc preDesc;
@@ -370,12 +371,14 @@ namespace SFE::Render {
 			preDesc.dimension = TextureDimension::Cube;
 			preDesc.format = TextureFormat::RGBA32F;
 			preDesc.mipLevels = kPreMips;
+			preDesc.debugName = "Sky light reflections";
 			maps.prefilter = rhi->createTexture(preDesc, nullptr);
 
 			TextureDesc lutDesc;
 			lutDesc.width = kLutSize;
 			lutDesc.height = kLutSize;
 			lutDesc.format = TextureFormat::RGBA32F;
+			lutDesc.debugName = "Sky light BRDF table";
 			maps.brdfLut = rhi->createTexture(lutDesc, texels.brdfLut.data());
 
 			SamplerDesc cubeSamp;

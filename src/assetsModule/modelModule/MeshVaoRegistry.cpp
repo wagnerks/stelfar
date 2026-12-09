@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
@@ -14,6 +15,32 @@ namespace SFE {
 	namespace {
 		constexpr size_t kInitialVertices = 1u << 18;
 		constexpr size_t kInitialIndices = 1u << 20;
+
+		// The metres one unit of the mesh's first UV spans on it: the root of its triangles' area over their UVs' area,
+		// each summed over the mesh. 0 where its UVs cover nothing.
+		float uvMetres(const Mesh<Vertex3D>& mesh) {
+			double world = 0.0;
+			double uv = 0.0;
+			const auto& v = mesh.vertices;
+			for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+				const unsigned a = mesh.indices[i];
+				const unsigned b = mesh.indices[i + 1];
+				const unsigned c = mesh.indices[i + 2];
+				if (a >= v.size() || b >= v.size() || c >= v.size()) {
+					continue;
+				}
+				const double e1[3] = { v[b].position.x - v[a].position.x, v[b].position.y - v[a].position.y, v[b].position.z - v[a].position.z };
+				const double e2[3] = { v[c].position.x - v[a].position.x, v[c].position.y - v[a].position.y, v[c].position.z - v[a].position.z };
+				const double cross[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+				world += 0.5 * std::sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]);
+				const double u1 = v[b].texCoords.x - v[a].texCoords.x;
+				const double w1 = v[b].texCoords.y - v[a].texCoords.y;
+				const double u2 = v[c].texCoords.x - v[a].texCoords.x;
+				const double w2 = v[c].texCoords.y - v[a].texCoords.y;
+				uv += 0.5 * std::abs(u1 * w2 - w1 * u2);
+			}
+			return uv > 0.0 ? static_cast<float>(std::sqrt(world / uv)) : 0.f;
+		}
 	}
 
 	const RenderMeshData& MeshVaoRegistry::get(Mesh<Vertex3D>* mesh) {
@@ -197,6 +224,7 @@ namespace SFE {
 			}
 		}
 		entry.lodCount = data.lodCount;
+		entry.uvMetres = uvMetres(*mesh);
 		for (size_t level = 0; level < mesh->lodErrors.size() && level < GpuMesh::kMaxLodErrors; ++level) {
 			entry.lodErrors[level] = mesh->lodErrors[level];
 		}

@@ -134,6 +134,7 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 		desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
 		Target t;
 		t.size = size;
+		desc.debugName = "Exposure luminance";
 		t.texture = rhi->createTexture(desc);
 		FramebufferDesc fb;
 		fb.width = size;
@@ -193,10 +194,11 @@ void FinalPass::resize(SystemsModule::RenderData&) {
 	bloom.height = static_cast<uint32_t>((std::max)(1, screen.postH / 4));
 	bloom.format = TextureFormat::RGBA16F;
 	bloom.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::Storage;
+	bloom.debugName = "Bloom";
 	mBloomTex = rhi->createTexture(bloom);
 	// Half floats: the tonemapped colour is in 0..1, and 8 bits would round the neighbours the sharpening compares.
-	Utils::screenTarget(mToneTex, mToneFbo, mBloomPass, TextureFormat::RGBA16F, 1, true);
-	Utils::screenTarget(mDisplayTex, mDisplayFbo, mDisplayPass, TextureFormat::RGBA8, 1, true);
+	Utils::screenTarget("Tone mapped picture", mToneTex, mToneFbo, mBloomPass, TextureFormat::RGBA16F, 1, true);
+	Utils::screenTarget("Display picture", mDisplayTex, mDisplayFbo, mDisplayPass, TextureFormat::RGBA8, 1, true);
 	// What the screen shows until the next frame is drawn.
 	Engine::instance()->rhi()->setPresentBlitSource(mDisplayTex, mSampler);
 }

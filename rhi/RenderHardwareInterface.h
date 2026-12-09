@@ -5,7 +5,9 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -340,6 +342,9 @@ namespace SFE::Render
 		TextureUsage     usage = TextureUsage::Sampled;
 		uint32_t         sampleCount = 1; // 1, 2, 4, or 8
 		TextureSwizzle   swizzle = TextureSwizzle::None;
+		// What the texture is, as the device's memory is counted by (RenderHardwareInterface::textureGroups): textures of
+		// one name are one group. Any text the caller keeps or not: the RHI keeps its own copy. None: its size and format.
+		const char*      debugName = nullptr;
 	};
 
 	inline bool isBlockCompressed(TextureFormat format) {
@@ -857,6 +862,15 @@ namespace SFE::Render
 			const auto read = [this](const MemoryKind kind) { return static_cast<uint64_t>(m_memory[static_cast<size_t>(kind)].load(std::memory_order_relaxed)); };
 			return { read(MemoryKind::Targets), read(MemoryKind::Depth), read(MemoryKind::Textures), read(MemoryKind::Meshes), read(MemoryKind::Buffers) };
 		}
+		// The textures of gpuMemory by what they are: one group a name (TextureDesc::debugName) and use, the largest first.
+		enum class TextureRole : uint8_t { Target, Depth, Sampled }; // as gpuMemory's targets, depth and textures
+		struct TextureGroup {
+			std::string name;
+			TextureRole role = TextureRole::Sampled;
+			uint32_t count = 0;
+			uint64_t bytes = 0;
+		};
+		std::vector<TextureGroup> textureGroups() const;
 
 		// Threads. One thread is the device's (bindDeviceThread; init binds the thread it is called on): it records the
 		// frame's lists and submits them, presents, reads back and reloads shaders, and every call not named below is its.
@@ -911,6 +925,14 @@ namespace SFE::Render
 		// updateTexture a level otherwise.
 		virtual TextureHandle createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels);
 		virtual void destroyTexture(TextureHandle texture) = 0;
+		// What two sampled textures hold on the device traded, each handle keeping its id: whatever draws with `texture`
+		// from the next list on reads what `other` was made with, every descriptor set written with either reading the
+		// other's (a list recorded before keeps what it bound), and the reverse. Their descs go with what they hold. Any
+		// thread: done where the device is, after what this thread asked of it before (the other made, written). Neither
+		// an attachment of a framebuffer. What destroyTexture lets go of after is what the handle holds then: a texture
+		// given other levels (TextureStreaming) trades with the one made with them, and that one is let go of, once no
+		// frame in flight reads it. Nothing where either is not live.
+		virtual void exchangeTextures(TextureHandle texture, TextureHandle other) = 0;
 
 		virtual SamplerHandle createSampler(const SamplerDesc& desc) = 0;
 		virtual void destroySampler(SamplerHandle sampler) = 0;
@@ -1155,12 +1177,9 @@ namespace SFE::Render
 		static constexpr uint32_t kGpuShaderMarks = kMaxGpuMarks - 64;
 		// The spans of a frame the GPU finished, from its marks' labels and their times in ms.
 		void publishGpuSpans(const GpuMarkLabel* labels, const double* atMs, uint32_t count);
-		// Backends call these where a texture or buffer is created and where it is finally released.
-		void trackTextureMemory(const TextureDesc& desc, const bool created) {
-			const auto kind = (desc.usage & TextureUsage::DepthStencilAttachment) ? MemoryKind::Depth
-				: (desc.usage & TextureUsage::ColorAttachment) ? MemoryKind::Targets : MemoryKind::Textures;
-			track(kind, static_cast<int64_t>(textureBytes(desc)), created);
-		}
+		// Backends call these where a texture or buffer is created and where it is finally released. A texture's with the
+		// description it keeps: created, its debugName is pointed at the RHI's own copy of the text, which lasts for good.
+		void trackTextureMemory(TextureDesc& desc, bool created);
 		void trackBufferMemory(const BufferDesc& desc, const bool created) {
 			const auto kind = (desc.usage & (BufferUsage::Vertex | BufferUsage::Index)) ? MemoryKind::Meshes : MemoryKind::Buffers;
 			track(kind, static_cast<int64_t>(desc.size), created);
@@ -1172,6 +1191,13 @@ namespace SFE::Render
 			m_memory[static_cast<size_t>(kind)].fetch_add(created ? bytes : -bytes, std::memory_order_relaxed);
 		}
 		std::atomic<int64_t> m_memory[static_cast<size_t>(MemoryKind::Count)]{};
+		// textureGroups', by the kept name's text and the role.
+		struct TextureTally {
+			uint32_t count = 0;
+			uint64_t bytes = 0;
+		};
+		mutable std::mutex m_textureGroupsMutex;
+		std::map<std::pair<const char*, TextureRole>, TextureTally> m_textureGroups;
 
 	private:
 		RhiHost* m_host = nullptr;

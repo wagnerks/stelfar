@@ -163,6 +163,7 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData&) {
 	texDesc.dimension = TextureDimension::Array;
 	texDesc.format = TextureFormat::DEPTH_COMPONENT32;
 	texDesc.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
+	texDesc.debugName = "Point light shadows";
 	mLightDepthMaps = rhi->createTexture(texDesc);
 
 	SamplerDesc samplerDesc;

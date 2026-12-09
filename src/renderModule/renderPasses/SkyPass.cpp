@@ -159,13 +159,14 @@ void SkyPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	const uint32_t block = static_cast<uint32_t>(mMarchBlock);
 	mMarchedWidth = 2 * ((mCloudsWidth + block - 1) / block);
 	mMarchedHeight = 2 * ((mCloudsHeight + block - 1) / block);
-	const auto target = [&](Held<TextureHandle>& texture, Held<FramebufferHandle>& framebuffer, uint32_t width, uint32_t height) {
+	const auto target = [&](const char* name, Held<TextureHandle>& texture, Held<FramebufferHandle>& framebuffer, uint32_t width, uint32_t height) {
 		framebuffer.reset();
 		TextureDesc desc;
 		desc.width = width;
 		desc.height = height;
 		desc.format = TextureFormat::RGBA16F;
 		desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
+		desc.debugName = name;
 		texture = own(rhi->createTexture(desc));
 		FramebufferDesc fb;
 		fb.width = width;
@@ -175,9 +176,9 @@ void SkyPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		framebuffer = own(rhi->createFramebuffer(fb));
 	};
 	for (size_t i = 0; i < mClouds.size(); ++i) {
-		target(mClouds[i], mCloudFbos[i], mCloudsWidth, mCloudsHeight);
+		target("Clouds", mClouds[i], mCloudFbos[i], mCloudsWidth, mCloudsHeight);
 	}
-	target(mMarched, mMarchedFbo, mMarchedWidth, mMarchedHeight);
+	target("Clouds marched", mMarched, mMarchedFbo, mMarchedWidth, mMarchedHeight);
 	// What the targets held is not this size's: nothing carried over.
 	mCarried = false;
 }

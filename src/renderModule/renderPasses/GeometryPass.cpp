@@ -7,6 +7,7 @@
 #include "componentsModule/ModelComponent.h"
 #include "assetsModule/shaderModule/ShaderReloads.h"
 #include "assetsModule/TextureHandler.h"
+#include "assetsModule/TextureStreaming.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "assetsModule/modelModule/Vertex.h"
@@ -266,7 +267,7 @@ void GeometryPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	const auto target = [&](TextureHandle& texture, const TextureFormat format, const TextureUsage usage) {
+	const auto target = [&](const char* name, TextureHandle& texture, const TextureFormat format, const TextureUsage usage) {
 		if (texture) {
 			rhi->destroyTexture(texture);
 		}
@@ -275,6 +276,7 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		desc.height = screen.renderH;
 		desc.format = format;
 		desc.usage = usage;
+		desc.debugName = name;
 		texture = rhi->createTexture(desc);
 	};
 	const auto color = TextureUsage::Sampled | TextureUsage::ColorAttachment;
@@ -293,6 +295,7 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		rateDesc.height = mRateBlocks[1];
 		rateDesc.format = TextureFormat::R8UI;
 		rateDesc.usage = color | TextureUsage::ShadingRate | TextureUsage::Storage;
+		rateDesc.debugName = "Shading rates";
 		mRateImage = rhi->createTexture(rateDesc);
 		FramebufferDesc rateFbo;
 		rateFbo.width = mRateBlocks[0];
@@ -306,15 +309,15 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		if (slot.gFramebuffer) {
 			rhi->destroyFramebuffer(slot.gFramebuffer);
 		}
-		target(slot.materialBuffer, TextureFormat::RGBA8, color);
-		target(slot.normalBuffer, TextureFormat::RGBA16F, color);
-		target(slot.albedoBuffer, TextureFormat::RGBA16F, color);
+		target("G-buffer material", slot.materialBuffer, TextureFormat::RGBA8, color);
+		target("G-buffer normal", slot.normalBuffer, TextureFormat::RGBA16F, color);
+		target("G-buffer albedo", slot.albedoBuffer, TextureFormat::RGBA16F, color);
 		// Where each pixel was last frame, in UV. TAA reprojects its history by this instead of by the camera alone,
 		// which is what let a skinned character smear a trail of itself.
-		target(slot.velocityBuffer, TextureFormat::RGBA16F, color);
+		target("G-buffer velocity", slot.velocityBuffer, TextureFormat::RGBA16F, color);
 		// The light the surfaces give off themselves (MaterialComponent::emissive), added once they are lit.
-		target(slot.emissiveBuffer, TextureFormat::RGBA16F, color);
-		target(slot.depthsBuffer, kGBufferDepthFormat, TextureUsage::DepthStencilAttachment | TextureUsage::Sampled);
+		target("G-buffer emissive", slot.emissiveBuffer, TextureFormat::RGBA16F, color);
+		target("G-buffer depth", slot.depthsBuffer, kGBufferDepthFormat, TextureUsage::DepthStencilAttachment | TextureUsage::Sampled);
 		FramebufferDesc mainFboDesc;
 		mainFboDesc.width = screen.renderW;
 		mainFboDesc.height = screen.renderH;
@@ -326,9 +329,9 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		}
 		slot.gFramebuffer = rhi->createFramebuffer(mainFboDesc);
 	}
-	target(lightsBuffer, TextureFormat::RGBA8, color);
-	Utils::screenTarget(outlinesMask, outlineFramebuffer, outlineBufferRenderPass, TextureFormat::RGBA8);
-	Utils::screenTarget(outlinesBuffer, outlineResultFbo, outlineRenderPass, TextureFormat::RGBA8);
+	target("Light marks", lightsBuffer, TextureFormat::RGBA8, color);
+	Utils::screenTarget("Outline mask", outlinesMask, outlineFramebuffer, outlineBufferRenderPass, TextureFormat::RGBA8);
+	Utils::screenTarget("Outlines", outlinesBuffer, outlineResultFbo, outlineRenderPass, TextureFormat::RGBA8);
 	// The outline sets bind them again the next frame.
 	for (auto& textures : mTexSetsOutlines) {
 		textures.mask = {};
@@ -374,6 +377,20 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 	const auto materials = renderSystem->materials().upload();
 	auto& scene = renderSystem->scene();
+	// What the scene's materials' textures are asked for from here (TextureStreaming): the pixels a metre a metre away
+	// covers on the picture they are read for -- the frame as drawn, times what the temporal resolve draws it up by where it
+	// does, as the surfaces then read their maps as many levels finer (RenderSystem's texture bias, sfeMap); and which
+	// copies the camera's view drew on its last frame, culled again below.
+	{
+		const auto& screenData = Engine::instance()->getWindow()->getScreenData();
+		const float eye[3] = { renderDataHandle.mCameraPos.x, renderDataHandle.mCameraPos.y, renderDataHandle.mCameraPos.z };
+		const float up = screenData.postW > screenData.renderW
+			? static_cast<float>(screenData.postW) / static_cast<float>((std::max)(1, screenData.renderW)) : 1.f;
+		const float pixelsPerMetre = static_cast<float>((std::max)(1, screenData.renderH)) * 0.5f * up * renderDataHandle.current.projection[1][1];
+		// Called every frame, measuring or not, to read back what a slot measured as soon as it comes round.
+		const auto asked = AssetsModule::TextureStreaming::measure(eye, pixelsPerMetre);
+		scene.measureTextureNeed(cmd, mCameraView, renderDataHandle.mCameraPos, asked.pixelsPerMetre, asked.lead, asked.nearest, asked.materials);
+	}
 	const bool sceneVisible = scene.cullVisibleLastFrame(cmd, GpuScene::List::GBuffer, mCameraView, renderDataHandle.mCamFrustum);
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	const GpuScene::ScreenBox outlineScreen{ renderDataHandle.current.PV, static_cast<uint32_t>(screen.renderW), static_cast<uint32_t>(screen.renderH) };

@@ -105,4 +105,18 @@ namespace SFE::BinaryCache {
 		mOk = static_cast<bool>(mIn);
 		mRemaining -= bytes;
 	}
+
+	uint64_t Reader::skipVector(const size_t elementSize) {
+		uint64_t size = 0;
+		value(size);
+		if (!mOk || elementSize == 0 || size > mRemaining / elementSize) {
+			mOk = false;
+			return 0;
+		}
+		const uint64_t bytes = size * elementSize;
+		mIn.seekg(static_cast<std::streamoff>(bytes), std::ios::cur);
+		mOk = static_cast<bool>(mIn);
+		mRemaining -= bytes;
+		return size;
+	}
 }

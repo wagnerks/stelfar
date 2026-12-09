@@ -11,6 +11,7 @@
 
 #include <json/writer.h>
 
+#include "assetsModule/TextureStreaming.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "componentsModule/ModelComponent.h"
 #include "componentsModule/MeshComponent.h"
@@ -107,6 +108,19 @@ namespace SFE::Render {
 
 		constexpr uint32_t kLocalSize = 16;
 		constexpr uint32_t kGlassLocalSize = 64;
+		constexpr uint32_t kNeedLocalSize = 64;
+
+		// Mirrors NeedStep in gpu_texture_need.cs.
+		struct NeedStep {
+			float eye[4]{};
+			uint32_t batchCount = 0;
+			uint32_t words = 0;
+			uint32_t pass = 0;
+			float nearest = 0.f;
+			float lead = 0.f;
+			uint32_t seenKnown = 0;
+			uint32_t pad[2]{};
+		};
 		constexpr uint32_t kCommandStride = 20;
 
 		void retire(const BufferHandle buffer) {
@@ -369,6 +383,7 @@ namespace SFE::Render {
 		emptyDepth.height = 1;
 		emptyDepth.format = TextureFormat::DEPTH_COMPONENT32;
 		emptyDepth.usage = TextureUsage::Sampled | TextureUsage::DepthStencilAttachment;
+		emptyDepth.debugName = "Scene empty depth";
 		mEmptyDepth = rhi->createTexture(emptyDepth);
 		emptyDepth.dimension = TextureDimension::Array;
 		emptyDepth.arrayLayers = 1;
@@ -394,6 +409,23 @@ namespace SFE::Render {
 		glassDesc.descriptorSetLayouts = { mGlassLayout };
 		glassDesc.pushConstantSize = 24;
 		mGlassPipeline = rhi->createComputePipeline(glassDesc);
+
+		DescriptorSetLayoutDesc needLayout;
+		needLayout.bindings = {
+			{ 1, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 26, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 27, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 28, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 34, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 40, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 41, DescriptorType::StorageBuffer, ShaderStage::Compute },
+		};
+		mNeedLayout = rhi->createDescriptorSetLayout(needLayout);
+		ComputePipelineDesc needDesc;
+		needDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/gpu_texture_need.cs");
+		needDesc.descriptorSetLayouts = { mNeedLayout };
+		needDesc.pushConstantSize = sizeof(NeedStep);
+		mNeedPipeline = rhi->createComputePipeline(needDesc);
 	}
 
 	void GpuScene::update(GpuMaterialTable& materials) {
@@ -820,7 +852,7 @@ namespace SFE::Render {
 		meshComp->forEachDrawMesh(matComp.get(), [&](const RenderMeshData& mesh, const MaterialComponent* mat) {
 			const auto& material = mat ? *mat : kNoMaterial;
 			// One reference per instance, released when that instance is removed.
-			const auto materialIndex = [&] { return materials.acquire(material); };
+			const auto materialIndex = [&] { return materials.acquire(material, true); };
 
 			const auto& caster = casterOf(mesh, material);
 			if (const auto shadow = shadowGroupOf(caster, mesh, material); shadow != UINT32_MAX) {
@@ -857,7 +889,7 @@ namespace SFE::Render {
 				if (node.value && node.value.indexCount != 0) {
 					for (uint32_t level = 0; level < (std::max)(1u, node.value.lodCount); ++level) {
 						const uint32_t levelMesh = node.value.meshId + level;
-						addInstance(refs, entity, List::Outline, group, levelMesh, { entity, levelMesh, materials.acquire(kNoMaterial), boneOffset });
+						addInstance(refs, entity, List::Outline, group, levelMesh, { entity, levelMesh, materials.acquire(kNoMaterial, true), boneOffset });
 					}
 				}
 			}
@@ -962,7 +994,7 @@ namespace SFE::Render {
 			const auto& part = shape.parts[i];
 			auto& resolved = shape.resolved[i];
 			// The shape's own hold: an index its copies hold again, kept while the table is (rebuildAll resets both).
-			resolved.material = materials.acquire(part.material);
+			resolved.material = materials.acquire(part.material, true);
 			resolved.shadow = shadowGroupOf(casterOf(part.mesh, part.material), part.mesh, part.material);
 			if (part.mesh.indexCount == 0 || part.material.shadowOnly) {
 				continue;
@@ -987,7 +1019,7 @@ namespace SFE::Render {
 			const auto& mesh = shape.parts[i].mesh;
 			const auto& resolved = shape.resolved[i];
 			const auto add = [&](const List list, const uint32_t group, const uint32_t batchKey, const uint32_t levelMesh) {
-				materials.hold(resolved.material);
+				materials.hold(resolved.material, true);
 				addInstance(refs, id, list, group, batchKey, { id, levelMesh, resolved.material, 0 });
 			};
 			if (resolved.shadow != UINT32_MAX) {
@@ -1273,7 +1305,7 @@ namespace SFE::Render {
 		auto& state = data.batchStates[global];
 		const uint32_t last = batch.instanceCount - 1;
 		if (mMaterials) {
-			mMaterials->release(data.instanceMirror[batch.firstInstance + ref.slot].material);
+			mMaterials->release(data.instanceMirror[batch.firstInstance + ref.slot].material, true);
 		}
 		if (ref.slot != last) {
 			// The last instance fills the hole, and its owner is told where it went.
@@ -2011,4 +2043,92 @@ namespace SFE::Render {
 			Engine::instance()->rhi()->cmdDrawIndexedIndirect(cmd, view.commands, first * kCommandStride, group.batchCount, kCommandStride);
 		}
 	}
+
+	void GpuScene::measureTextureNeed(const CommandListHandle cmd, const View& seen, const Math::Vec3& eye, const float pixelsPerMetre,
+		const float lead, const float nearest, const uint32_t materials) {
+		auto* rhi = Engine::instance()->rhi();
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		const auto transforms = renderSystem ? renderSystem->transformsBuffer() : BufferHandle{};
+		if (!mNeedPipeline || !mMeshes || !transforms) {
+			return;
+		}
+		if (mNeedSlots.size() != frameSlots()) {
+			mNeedSlots.resize(frameSlots());
+		}
+		auto& slot = mNeedSlots[rhi->frameInFlight() % mNeedSlots.size()];
+		// What this slot measured a turn ago, done with now that the slot comes round again.
+		if (slot.words > 0) {
+			if (const auto* words = static_cast<const uint32_t*>(rhi->mapBuffer(slot.need, MapMode::Read))) {
+				AssetsModule::TextureStreaming::measured(words, slot.words);
+				rhi->unmapBuffer(slot.need);
+			}
+			slot.words = 0;
+		}
+		// Four words a material (gpu_texture_need.cs): all its copies' two, then its seen ones'.
+		const uint32_t words = materials * 4u;
+		if (words == 0) {
+			return;
+		}
+		if (!slot.need || slot.capacity < words) {
+			retire(slot.need);
+			slot.capacity = words + words / 2;
+			slot.need = createBuffer(slot.capacity * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::Read, nullptr, "GpuScene texture need");
+		}
+		const auto reach = mReachBuffer ? mReachBuffer : mEmptyBuffer;
+		constexpr std::array<List, 2> kMeasured = { List::GBuffer, List::Glass };
+		NeedStep step;
+		step.eye[0] = eye.x;
+		step.eye[1] = eye.y;
+		step.eye[2] = eye.z;
+		step.eye[3] = pixelsPerMetre;
+		step.words = words;
+		step.nearest = nearest;
+		step.lead = lead;
+		rhi->cmdBindPipeline(cmd, mNeedPipeline);
+		for (size_t i = 0; i < kMeasured.size(); ++i) {
+			const auto& data = mLists[static_cast<size_t>(kMeasured[i])];
+			if (!slot.sets[i]) {
+				slot.sets[i] = rhi->allocateDescriptorSet(mNeedLayout);
+			}
+			const auto instances = data.instances ? data.instances : mEmptyBuffer;
+			const auto batches = data.batches ? data.batches : mEmptyBuffer;
+			// The G-buffer's copies seen as its last frame's cull left them; glass, culled with no occlusion, all seen.
+			const bool known = kMeasured[i] == List::GBuffer && seen.list == List::GBuffer && seen.lastVisible;
+			const auto last = known ? seen.lastVisible : mEmptyBuffer;
+			const std::array<uint32_t, 7> ids = { transforms.id, mMeshes.id, instances.id, batches.id, reach.id, slot.need.id, last.id };
+			if (ids != slot.boundIds[i]) {
+				slot.boundIds[i] = ids;
+				rhi->updateDescriptorSets({
+					{ .set = slot.sets[i], .binding = 1, .buffers{ { transforms } } },
+					{ .set = slot.sets[i], .binding = 26, .buffers{ { mMeshes } } },
+					{ .set = slot.sets[i], .binding = 27, .buffers{ { instances } } },
+					{ .set = slot.sets[i], .binding = 28, .buffers{ { batches } } },
+					{ .set = slot.sets[i], .binding = 34, .buffers{ { reach } } },
+					{ .set = slot.sets[i], .binding = 40, .buffers{ { slot.need } } },
+					{ .set = slot.sets[i], .binding = 41, .buffers{ { last } } },
+				});
+			}
+			rhi->cmdBindDescriptorSets(cmd, mNeedPipeline, 0, &slot.sets[i], 1);
+			// Emptied first, by the first list's set: every set holds the same buffer.
+			if (i == 0) {
+				step.pass = 0;
+				rhi->cmdPushConstants(cmd, mNeedPipeline, ShaderStage::Compute, &step, sizeof(step));
+				rhi->cmdDispatch(cmd, (words + kNeedLocalSize - 1) / kNeedLocalSize, 1, 1);
+				rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
+			}
+			if (data.batchCount == 0) {
+				continue;
+			}
+			step.pass = 1;
+			step.batchCount = data.batchCount;
+			step.seenKnown = known ? 1u : 0u;
+			rhi->cmdPushConstants(cmd, mNeedPipeline, ShaderStage::Compute, &step, sizeof(step));
+			rhi->cmdDispatch(cmd, (data.batchCount + kNeedLocalSize - 1) / kNeedLocalSize, 1, 1);
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
+		}
+		// For the slot's next turn to read.
+		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Host, AccessMask::ShaderWrite, AccessMask::HostRead });
+		slot.words = words;
+	}
+
 }

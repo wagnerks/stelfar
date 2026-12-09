@@ -15,6 +15,7 @@
 #include "ModelText.h"
 #include "logsModule/logger.h"
 #include "assetsModule/TextureHandler.h"
+#include "assetsModule/TextureStreaming.h"
 #include "componentsModule/ArmatureComponent.h"
 #include "core/Engine.h"
 #include "core/FileSystem.h"
@@ -110,7 +111,7 @@ namespace {
 				}
 				const auto* cached = AssetsManager::instance()->getAsset<Texture>(slot.path);
 				auto* texture = TextureHandler::loadTexture(slot.path, cached ? cached->flip : false,
-					cached ? cached->storage : TextureStorage::Compressed);
+					cached ? cached->storage : TextureStorage::Streamed);
 				slot.texture = texture->texture;
 				if (texture != none && std::find(textures.begin(), textures.end(), texture) == textures.end()) {
 					std::lock_guard lock(gResidencyMutex);
@@ -136,6 +137,7 @@ namespace {
 
 	// A model whose textures were held (hold): their user, till releaseModel lets go of them.
 	void counted(const Model& model, std::vector<Texture*> textures) {
+		TextureStreaming::heldBy(model.assetPath, textures);
 		std::lock_guard lock(gResidencyMutex);
 		gReleased.erase(&model);
 		gHeld[&model] = std::move(textures);
@@ -395,7 +397,7 @@ namespace {
 				return;
 			}
 			const auto path = directory + "/" + *file;
-			auto* tex = fileThere(path) ? TextureHandler::loadTexture(path, false, TextureStorage::Compressed) : nullptr;
+			auto* tex = fileThere(path) ? TextureHandler::loadTexture(path, false, TextureStorage::Streamed) : nullptr;
 			if (tex && tex->isValid()) {
 				material[slot] = SFE::MaterialTexture{ tex->texture, slot, slot };
 				material[slot].path = tex->assetPath;
@@ -855,6 +857,7 @@ void AssetsModule::releaseModel(const std::string& path, const int most) {
 			}
 		}
 	}
+	TextureStreaming::heldBy(path, {});
 	pointAtDistant(partsOf(*model), most);
 }
 
@@ -1104,7 +1107,7 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 			if (!fileThere(path)) {
 				continue;
 			}
-			auto* tex = TextureHandler::loadTexture(path, false, TextureStorage::Compressed);
+			auto* tex = TextureHandler::loadTexture(path, false, TextureStorage::Streamed);
 			if (tex && tex->isValid()) {
 				if (!gltfPbr && type == SFE::METALLIC && !looksLikeMetalnessMap(tex)) {
 					continue;
@@ -1313,7 +1316,7 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 			&& thicknessFile.length > 0 && thicknessFile.C_Str()[0] != '*') {
 			auto* const fallback = &TextureHandler::instance()->mDefaultTex;
 			for (const auto& candidate : textureFileCandidates(thicknessFile.C_Str(), directory)) {
-				auto* const tex = fileThere(candidate) ? TextureHandler::loadTexture(candidate, false, TextureStorage::Compressed) : nullptr;
+				auto* const tex = fileThere(candidate) ? TextureHandler::loadTexture(candidate, false, TextureStorage::Streamed) : nullptr;
 				if (tex && tex != fallback && tex->isValid()) {
 					material[SFE::SUBSURFACE] = SFE::MaterialTexture{ tex->texture, SFE::SUBSURFACE, SFE::SUBSURFACE, static_cast<int>(thicknessUv) };
 					material[SFE::SUBSURFACE].path = tex->assetPath;
@@ -1497,7 +1500,7 @@ std::vector<Texture*> ModelLoader::loadMaterialTextures(aiMaterial* mat, aiTextu
 		if (path.empty() || !fileThere(path)) {
 			return nullptr;
 		}
-		auto* tex = TextureHandler::loadTexture(path, false, TextureStorage::Compressed);
+		auto* tex = TextureHandler::loadTexture(path, false, TextureStorage::Streamed);
 		if (tex && tex != defaultTex && tex->isValid()) {
 			return tex;
 		}

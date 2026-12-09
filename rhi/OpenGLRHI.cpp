@@ -3285,7 +3285,7 @@ namespace SFE::Render
 		}
 		GLTexture texture{};
 		texture.desc = desc;
-		trackTextureMemory(desc, true);
+		trackTextureMemory(texture.desc, true);
 		TextureHandle handle;
 		if (onDeviceThread()) {
 			SFE_GL_CONTEXT_HERE("createTexture");
@@ -3454,6 +3454,24 @@ namespace SFE::Render
 		if (texture.id == m_presentReadTexId) {
 			m_presentReadTexId = UINT32_MAX;
 		}
+	}
+
+	// The names traded: a set binds by the handle, looked up as it is applied (applySet), so nothing more holds them.
+	void OpenGLRHI::exchangeTextures(TextureHandle texture, TextureHandle other)
+	{
+		onDevice([this, texture, other] {
+			GLTexture* a = getLive(textures, texture.id);
+			GLTexture* b = getLive(textures, other.id);
+			if (!a || !b || a == b) {
+				return;
+			}
+			std::swap(a->id, b->id);
+			std::swap(a->desc, b->desc);
+			// The present's read framebuffer is made again for whichever it reads.
+			if (texture.id == m_presentReadTexId || other.id == m_presentReadTexId) {
+				m_presentReadTexId = UINT32_MAX;
+			}
+		});
 	}
 
 	SamplerHandle OpenGLRHI::createSampler(const SamplerDesc& desc)

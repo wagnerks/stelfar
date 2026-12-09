@@ -10,6 +10,7 @@ namespace SFE::Render {
 			desc.width = 1;
 			desc.height = 1;
 			desc.format = TextureFormat::RGBA8;
+			desc.debugName = "Material plain texel";
 			const uint8_t px[4] = { r, g, b, a };
 			return Engine::instance()->rhi()->createTexture(desc, px);
 		}

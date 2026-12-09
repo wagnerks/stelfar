@@ -236,6 +236,7 @@ namespace SFE::Render
 		TextureHandle createTexture(const TextureDesc& desc, const void* data = nullptr) override;
 		TextureHandle createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) override;
 		void destroyTexture(TextureHandle texture) override;
+		void exchangeTextures(TextureHandle texture, TextureHandle other) override;
 		SamplerHandle createSampler(const SamplerDesc& desc) override;
 		void destroySampler(SamplerHandle sampler) override;
 		ShaderModuleHandle createShaderModule(const ShaderModuleDesc& desc) override;

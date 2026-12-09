@@ -35,7 +35,8 @@ namespace AssetsModule {
 	// A copy of the texture read from `path` (unflipped, compressed) with only its levels `most` texels wide and high
 	// or smaller: a texture of its own, which releaseModel never lets go of, for what draws a model far off while the
 	// model's own textures may be let go of. Made once a path and size, kept in the cache by the file's size and time;
-	// any thread, as TextureHandler::loadTexture.
+	// any thread, as TextureHandler::loadTexture. Streamed within its levels as a model's texture is (TextureStreaming,
+	// Kind::Distant): made with its tail, the finer of its levels read from its cache as its copies come near.
 	Texture* distantTexture(const std::string& path, int most);
 	// The copies of all of `paths` made at once: their files read and made ready for the device side by side, then each
 	// put there as distantTexture puts it. One by one, the litter's far-off kinds' took seconds of a load.

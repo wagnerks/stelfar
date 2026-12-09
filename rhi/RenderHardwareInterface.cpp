@@ -52,6 +52,50 @@ namespace SFE::Render {
 		return kept->insert(std::move(label)).first->c_str();
 	}
 
+	void RenderHardwareInterface::trackTextureMemory(TextureDesc& desc, const bool created) {
+		const auto role = (desc.usage & TextureUsage::DepthStencilAttachment) ? TextureRole::Depth
+			: (desc.usage & TextureUsage::ColorAttachment) ? TextureRole::Target : TextureRole::Sampled;
+		const auto kind = role == TextureRole::Depth ? MemoryKind::Depth : role == TextureRole::Target ? MemoryKind::Targets : MemoryKind::Textures;
+		const auto bytes = textureBytes(desc);
+		track(kind, static_cast<int64_t>(bytes), created);
+		if (created) {
+			// Kept for good, a node each so the text stays where it is: a texture's description points at it while it lives,
+			// and the groups are keyed by it.
+			static std::mutex mutex;
+			static auto* kept = new std::unordered_set<std::string>;
+			std::string name = desc.debugName && *desc.debugName ? std::string(desc.debugName)
+				: "unnamed " + std::to_string(desc.width) + "x" + std::to_string(desc.height) + " format " + std::to_string(static_cast<int>(desc.format));
+			std::lock_guard lock(mutex);
+			desc.debugName = kept->insert(std::move(name)).first->c_str();
+		}
+		std::lock_guard lock(m_textureGroupsMutex);
+		const auto key = std::make_pair(desc.debugName, role);
+		auto& tally = m_textureGroups[key];
+		if (created) {
+			++tally.count;
+			tally.bytes += bytes;
+		}
+		else if (tally.count <= 1) {
+			m_textureGroups.erase(key);
+		}
+		else {
+			--tally.count;
+			tally.bytes -= (std::min)(tally.bytes, bytes);
+		}
+	}
+
+	std::vector<RenderHardwareInterface::TextureGroup> RenderHardwareInterface::textureGroups() const {
+		std::vector<TextureGroup> groups;
+		{
+			std::lock_guard lock(m_textureGroupsMutex);
+			for (const auto& [key, tally] : m_textureGroups) {
+				groups.push_back({ key.first ? key.first : "", key.second, tally.count, tally.bytes });
+			}
+		}
+		std::sort(groups.begin(), groups.end(), [](const TextureGroup& a, const TextureGroup& b) { return a.bytes > b.bytes; });
+		return groups;
+	}
+
 	void RenderHardwareInterface::publishGpuSpans(const GpuMarkLabel* labels, const double* atMs, const uint32_t count) {
 		mGpuSpans.clear();
 		for (uint32_t i = 1; i < count; ++i) {

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "assetsModule/TextureStreaming.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "logsModule/logger.h"
@@ -87,16 +88,58 @@ namespace SFE::Render {
 			}
 			return m;
 		}
+
+		// What each of its textures asks for per pixel measured (TextureStreaming): one laid by the mesh's first UV set
+		// as many texels across as the pixels one repeat covers, 1 over the times it repeats a unit; a layer laid by the
+		// world's position as many as its metres cover. A texture on the second set is taken as laid once a unit.
+		std::vector<AssetsModule::TextureStreaming::TextureUse> usesOf(const ComponentsModule::MaterialComponent& src) {
+			std::vector<AssetsModule::TextureStreaming::TextureUse> uses;
+			const float repeat = (std::min)(std::abs(src.uvScale.x), std::abs(src.uvScale.y));
+			for (uint8_t i = 0; i < src.materials.materialsCount; ++i) {
+				const auto& data = src.materials.material[i];
+				if (!data.texture) {
+					continue;
+				}
+				AssetsModule::TextureStreaming::TextureUse use{ data.texture.id };
+				switch (data.slot) {
+				case TRIPLANAR_ALBEDO:
+				case TRIPLANAR_NORMALS:
+					use.perMetre = src.triplanar[0].metres;
+					break;
+				case TRIPLANAR2_ALBEDO:
+				case TRIPLANAR2_NORMALS:
+					use.perMetre = src.triplanar[1].metres;
+					break;
+				default:
+					use.perUv = data.uvSet == 0 && repeat > 0.f ? 1.f / (std::max)(repeat, 1e-3f) : 1.f;
+					break;
+				}
+				uses.push_back(use);
+			}
+			return uses;
+		}
+
+		// TextureStreaming told of a hold that changed whether the entry is held, or whether by anything unmeasured.
+		void tellHeld(const uint32_t index, const uint32_t refs, const uint32_t measuredRefs, const uint32_t refsBefore, const uint32_t measuredBefore) {
+			if ((refs > 0) != (refsBefore > 0) || (refs > measuredRefs) != (refsBefore > measuredBefore)) {
+				AssetsModule::TextureStreaming::materialHeld(index, refs, measuredRefs);
+			}
+		}
 	}
 
 	GpuMaterialTable::GpuMaterialTable() = default;
 	GpuMaterialTable::~GpuMaterialTable() = default;
 
-	uint32_t GpuMaterialTable::acquire(const ComponentsModule::MaterialComponent& material) {
+	uint32_t GpuMaterialTable::acquire(const ComponentsModule::MaterialComponent& material, const bool measured) {
 		const auto hash = MaterialRules::materialHash(material);
 		std::lock_guard lock(mMutex);
 		if (const auto it = mIndexByHash.find(hash); it != mIndexByHash.end()) {
-			++mStates[it->second].refs;
+			auto& state = mStates[it->second];
+			const uint32_t refsBefore = state.refs;
+			const uint32_t measuredBefore = state.measuredRefs;
+			++state.refs;
+			state.measuredRefs += measured ? 1 : 0;
+			tellHeld(it->second, state.refs, state.measuredRefs, refsBefore, measuredBefore);
 			return it->second;
 		}
 
@@ -112,7 +155,9 @@ namespace SFE::Render {
 		}
 		auto entry = makeGpuMaterial(material);
 		auto& state = mStates[index];
-		state = { hash, 1, 0 };
+		state = { hash, 1, measured ? 1u : 0u, 0 };
+		AssetsModule::TextureStreaming::material(index, usesOf(material));
+		AssetsModule::TextureStreaming::materialHeld(index, state.refs, state.measuredRefs);
 		if (material.transparent) {
 			state.glassSlot = acquireGlassSlot(MaterialRules::diffuseTexture(material.materials));
 			entry.albedoSlot = static_cast<float>(state.glassSlot);
@@ -123,20 +168,30 @@ namespace SFE::Render {
 		return index;
 	}
 
-	void GpuMaterialTable::hold(const uint32_t index) {
+	void GpuMaterialTable::hold(const uint32_t index, const bool measured) {
 		std::lock_guard lock(mMutex);
 		if (index < mStates.size() && mStates[index].refs > 0) {
-			++mStates[index].refs;
+			auto& state = mStates[index];
+			const uint32_t refsBefore = state.refs;
+			const uint32_t measuredBefore = state.measuredRefs;
+			++state.refs;
+			state.measuredRefs += measured ? 1 : 0;
+			tellHeld(index, state.refs, state.measuredRefs, refsBefore, measuredBefore);
 		}
 	}
 
-	void GpuMaterialTable::release(const uint32_t index) {
+	void GpuMaterialTable::release(const uint32_t index, const bool measured) {
 		std::lock_guard lock(mMutex);
 		if (index >= mStates.size() || mStates[index].refs == 0) {
 			return;
 		}
 		auto& state = mStates[index];
-		if (--state.refs > 0) {
+		const uint32_t refsBefore = state.refs;
+		const uint32_t measuredBefore = state.measuredRefs;
+		--state.refs;
+		state.measuredRefs -= measured && state.measuredRefs > 0 ? 1 : 0;
+		tellHeld(index, state.refs, state.measuredRefs, refsBefore, measuredBefore);
+		if (state.refs > 0) {
 			return;
 		}
 		mIndexByHash.erase(state.hash);
@@ -147,6 +202,11 @@ namespace SFE::Render {
 
 	void GpuMaterialTable::reset() {
 		std::lock_guard lock(mMutex);
+		for (uint32_t index = 0; index < mStates.size(); ++index) {
+			if (mStates[index].refs > 0) {
+				AssetsModule::TextureStreaming::materialHeld(index, 0, 0);
+			}
+		}
 		mIndexByHash.clear();
 		mEntries.clear();
 		mStates.clear();

@@ -81,7 +81,8 @@ namespace SFE::Render {
 
 	Held<TextureHandle> Resources::target(const std::string& name, const TargetDesc& desc) {
 		auto* rhi = Engine::instance()->rhi();
-		const auto made = sized(desc);
+		auto made = sized(desc);
+		made.debugName = name.c_str();
 		auto& target = mTargets[name];
 		auto slot = target.slot.lock();
 		Held<TextureHandle> held;

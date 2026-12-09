@@ -14,7 +14,7 @@ struct GpuMesh {
     uint lodCount;
     float lodErrors[6]; // levels 1 on, a share of the mesh's extent
     float lodLost[6];   // and the widest piece each has none of left, the same share
-    uint _pad0;
+    float uvMetres;     // the metres a unit of its first UV spans on it (TextureStreaming); 0 where its UVs cover nothing
     uint _pad1;
     uint _pad2;
 };

@@ -139,6 +139,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 		dummyShadow.dimension = TextureDimension::Array;
 		dummyShadow.format = TextureFormat::DEPTH_COMPONENT32;
 		dummyShadow.usage = TextureUsage::Sampled;
+		dummyShadow.debugName = "Empty point shadows";
 		mDummyPointShadow = rhi->createTexture(dummyShadow);
 		SamplerDesc dummySamp;
 		dummySamp.minFilter = FilterMode::Nearest;
@@ -151,6 +152,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 		// The share of the sky's light the pixels that walked their own rays found (SkyCoverRaysPass::kOwn) while there is none.
 		dummyShadow.depth = 1;
 		dummyShadow.dimension = TextureDimension::Tex2D;
+		dummyShadow.debugName = "Empty sky cover";
 		mDummySkyCoverMap = rhi->createTexture(dummyShadow);
 		// Its rays (SkyCoverRaysPass) while there are none, read with texelFetch.
 		TextureDesc noRays;
@@ -158,6 +160,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 		noRays.height = 1;
 		noRays.format = TextureFormat::RGBA32UI;
 		noRays.usage = TextureUsage::Sampled;
+		noRays.debugName = "Empty sky rays";
 		mDummySkyCover = rhi->createTexture(noRays);
 		SamplerDesc nearest;
 		nearest.minFilter = FilterMode::Nearest;
@@ -255,7 +258,7 @@ void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
 
 void LightingPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	for (int i = 0; i < 2; ++i) {
-		Utils::screenTarget(mPresentTex[i], mPresentFbo[i], renderPass);
+		Utils::screenTarget("Lit picture", mPresentTex[i], mPresentFbo[i], renderPass);
 	}
 	renderDataHandle.frame.set(FrameId::Lit, { .texture = mPresentTex[0], .sampler = mPresentSampler });
 	renderDataHandle.frame.set(FrameId::Final, { .texture = mPresentTex[0], .sampler = mPresentSampler, .framebuffer = mPresentFbo[0] });

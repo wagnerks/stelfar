@@ -30,6 +30,7 @@ namespace SFE::Render {
 			desc.height = 1;
 			desc.format = TextureFormat::RGBA8;
 			desc.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
+			desc.debugName = "Frame data plain texel";
 			const uint8_t texel[4] = { value, value, value, value };
 			if (!array) {
 				return rhi.createTexture(desc, texel);

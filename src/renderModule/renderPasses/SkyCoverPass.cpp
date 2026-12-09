@@ -104,6 +104,7 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	depth.height = kResolution;
 	depth.format = TextureFormat::DEPTH_COMPONENT32;
 	depth.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
+	depth.debugName = "Sky cover depth";
 	mDepth = own(rhi->createTexture(depth));
 
 	// Compared and filtered: a lookup is the share of the four texels round it with nothing above the depth asked.
@@ -190,6 +191,7 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	eye.height = 1;
 	eye.format = TextureFormat::RGBA16F;
 	eye.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
+	eye.debugName = "Sky cover at the eye";
 	mEye = own(rhi->createTexture(eye));
 	RenderPassDesc eyePassDesc;
 	eyePassDesc.colorAttachmentCount = 1;

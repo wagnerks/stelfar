@@ -48,7 +48,7 @@ void SceneDepthPass::init(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void SceneDepthPass::resize(SystemsModule::RenderData&) {
-	Utils::screenTarget(mDepth, mFbo, mRenderPass, TextureFormat::R32F);
+	Utils::screenTarget("Scene depth", mDepth, mFbo, mRenderPass, TextureFormat::R32F);
 }
 
 void SceneDepthPass::render(SystemsModule::RenderData& renderDataHandle, CommandListHandle cmd) {
