@@ -18,9 +18,9 @@ namespace AssetsModule {
 	//
 	// What is asked: the scene's culls measure it on the GPU every few frames (GpuScene::measureTextureNeed): for each
 	// material, the most pixels a unit of its mesh's UV covers on screen at the nearest any of its copies stands, in every
-	// direction, less a lead for how fast the camera moves. A texture asks for as many texels across as the most of its
-	// materials do (TextureStreamingPlan.h); a material held by anything but the scene's culls (a pass drawing it by
-	// itself) holds its textures whole, as does a Held (a bake).
+	// direction, less a lead for how fast the camera moves. A pass drawing copies of materials by itself tells the same of
+	// them (Copies). A texture asks for as many texels across as the most of its materials do (TextureStreamingPlan.h); a
+	// material held by anything whose copies are not measured or told holds its textures whole, as does a Held (a bake).
 	//
 	// How levels change: the levels wanted are read from the cache on a worker, made a texture of their own there, and
 	// traded with what the texture's handle holds (RenderHardwareInterface::exchangeTextures), the old ones let go of once
@@ -31,8 +31,8 @@ namespace AssetsModule {
 		enum class Kind : uint8_t {
 			Whole,   // a picture that is no model's (a pass's, the interface's), every level
 			Array,   // a texture array (TextureHandler::loadTextureArray), every level of every layer
-			Distant, // a copy of a model's texture's small levels (distantTexture)
-			Model,   // a model's material texture, block compressed: streamed where it has a cache to read from
+			Distant, // a copy of a model's texture's small levels (distantTexture): streamed within them as a Model is
+			Model,   // a model's material texture (TextureStorage::Streamed): streamed where it has a cache to read from
 		};
 		const char* kindName(Kind kind);
 
@@ -51,9 +51,9 @@ namespace AssetsModule {
 		// levels it holds read again from there. False for one that is not streamed, reloaded as it was. Any thread.
 		bool reread(Texture& texture, const std::string& cached);
 		// Defined with the cache, whose format it reads (TextureHandler.cpp): the levels of `cached` from `first` down made a
-		// texture on the calling thread, `desc` set to the whole chain's as the file has it. Empty where the file is not
-		// whole that far.
-		SFE::Render::TextureHandle makeFromCache(const std::string& cached, uint32_t first, SFE::Render::TextureDesc& desc);
+		// texture on the calling thread, counted as `name` (TextureDesc::debugName), `desc` set to the whole chain's as the
+		// file has it. Empty where the file is not whole that far.
+		SFE::Render::TextureHandle makeFromCache(const std::string& cached, uint32_t first, const char* name, SFE::Render::TextureDesc& desc);
 
 		// What a material's texture asks for, per pixel of what is measured.
 		struct TextureUse {
@@ -63,9 +63,10 @@ namespace AssetsModule {
 		};
 		// GpuMaterialTable: entry `index` is a material of `uses` from now on. Any thread.
 		void material(uint32_t index, std::vector<TextureUse> uses);
-		// GpuMaterialTable: entry `index` held `refs` times, `sceneRefs` of them by the scene's culls, whose copies are
-		// measured: the others draw it by themselves, so it holds its textures whole. refs 0: let go of. Any thread.
-		void materialHeld(uint32_t index, uint32_t refs, uint32_t sceneRefs);
+		// GpuMaterialTable: entry `index` held `refs` times, `measuredRefs` of them by what measures or tells its copies (the
+		// scene's culls, a pass's Copies): the others draw it by themselves and tell nothing, so it holds its textures whole.
+		// refs 0: let go of. Any thread.
+		void materialHeld(uint32_t index, uint32_t refs, uint32_t measuredRefs);
 
 		// What GpuScene::measureTextureNeed is to measure this frame, from the camera at `eye` on a screen whose metre a metre
 		// away covers `pixelsPerMetre`: materials 0 for nothing (streaming off, or a frame between two measures). The lead
@@ -78,9 +79,39 @@ namespace AssetsModule {
 			uint32_t materials = 0;
 		};
 		Measure measure(const float eye[3], float pixelsPerMetre);
-		// GpuScene::measureTextureNeed: what a measure gave, two words a material as gpu_texture_need.cs writes them. Plans
+		// GpuScene::measureTextureNeed: what a measure gave, four words a material as gpu_texture_need.cs writes them. Plans
 		// what to read and let go of next, on a worker. The device's thread.
 		void measured(const uint32_t* words, uint32_t count);
+
+		// One material's copies a pass draws by itself, as Copies tells them: its GpuMaterialTable index, its mesh's metres a
+		// UV unit spans (GpuMesh::uvMetres) and the copy's scale, and the metres from the eye to the nearest point of the
+		// nearest copy, and of the nearest drawn on the last frame (under 0: none drawn).
+		struct Copy {
+			uint32_t material = 0;
+			float metresPerUv = 0.f;
+			float scale = 1.f;
+			float distance = 0.f;
+			float seen = -1.f;
+		};
+		// What a pass drawing copies of materials by itself, not through the scene's culls (small things drawn in runs of its
+		// own), tells of them, so their textures are asked for as a scene's copies there would ask (gpu_texture_need.cs's
+		// rule, on the last measure's screen and lead). The pass holds the materials measured (GpuMaterialTable::acquire);
+		// what it tells holds until it tells again or this goes. Any thread.
+		class Copies {
+		public:
+			Copies();
+			~Copies();
+			Copies(const Copies&) = delete;
+			Copies& operator=(const Copies&) = delete;
+			// Whether a tell is due: streaming on, and Params Textures/measure every frames since the last (measure's frames).
+			bool due() const;
+			// All its copies now, a Copy a material and mesh: those it told before and tells no more ask for nothing.
+			void tell(const std::vector<Copy>& copies);
+
+		private:
+			uint32_t mId = 0;
+			uint64_t mTold = 0; // the frame of the last tell; 0: never
+		};
 
 		// Textures a pass draws by itself, not through the scene's culls (an impostor's bake), held whole while this is:
 		// every level read in. Any thread.

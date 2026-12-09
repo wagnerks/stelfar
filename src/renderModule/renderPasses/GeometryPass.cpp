@@ -267,7 +267,7 @@ void GeometryPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	const auto target = [&](TextureHandle& texture, const TextureFormat format, const TextureUsage usage) {
+	const auto target = [&](const char* name, TextureHandle& texture, const TextureFormat format, const TextureUsage usage) {
 		if (texture) {
 			rhi->destroyTexture(texture);
 		}
@@ -276,6 +276,7 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		desc.height = screen.renderH;
 		desc.format = format;
 		desc.usage = usage;
+		desc.debugName = name;
 		texture = rhi->createTexture(desc);
 	};
 	const auto color = TextureUsage::Sampled | TextureUsage::ColorAttachment;
@@ -294,6 +295,7 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		rateDesc.height = mRateBlocks[1];
 		rateDesc.format = TextureFormat::R8UI;
 		rateDesc.usage = color | TextureUsage::ShadingRate | TextureUsage::Storage;
+		rateDesc.debugName = "Shading rates";
 		mRateImage = rhi->createTexture(rateDesc);
 		FramebufferDesc rateFbo;
 		rateFbo.width = mRateBlocks[0];
@@ -307,15 +309,15 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		if (slot.gFramebuffer) {
 			rhi->destroyFramebuffer(slot.gFramebuffer);
 		}
-		target(slot.materialBuffer, TextureFormat::RGBA8, color);
-		target(slot.normalBuffer, TextureFormat::RGBA16F, color);
-		target(slot.albedoBuffer, TextureFormat::RGBA16F, color);
+		target("G-buffer material", slot.materialBuffer, TextureFormat::RGBA8, color);
+		target("G-buffer normal", slot.normalBuffer, TextureFormat::RGBA16F, color);
+		target("G-buffer albedo", slot.albedoBuffer, TextureFormat::RGBA16F, color);
 		// Where each pixel was last frame, in UV. TAA reprojects its history by this instead of by the camera alone,
 		// which is what let a skinned character smear a trail of itself.
-		target(slot.velocityBuffer, TextureFormat::RGBA16F, color);
+		target("G-buffer velocity", slot.velocityBuffer, TextureFormat::RGBA16F, color);
 		// The light the surfaces give off themselves (MaterialComponent::emissive), added once they are lit.
-		target(slot.emissiveBuffer, TextureFormat::RGBA16F, color);
-		target(slot.depthsBuffer, kGBufferDepthFormat, TextureUsage::DepthStencilAttachment | TextureUsage::Sampled);
+		target("G-buffer emissive", slot.emissiveBuffer, TextureFormat::RGBA16F, color);
+		target("G-buffer depth", slot.depthsBuffer, kGBufferDepthFormat, TextureUsage::DepthStencilAttachment | TextureUsage::Sampled);
 		FramebufferDesc mainFboDesc;
 		mainFboDesc.width = screen.renderW;
 		mainFboDesc.height = screen.renderH;
@@ -327,9 +329,9 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		}
 		slot.gFramebuffer = rhi->createFramebuffer(mainFboDesc);
 	}
-	target(lightsBuffer, TextureFormat::RGBA8, color);
-	Utils::screenTarget(outlinesMask, outlineFramebuffer, outlineBufferRenderPass, TextureFormat::RGBA8);
-	Utils::screenTarget(outlinesBuffer, outlineResultFbo, outlineRenderPass, TextureFormat::RGBA8);
+	target("Light marks", lightsBuffer, TextureFormat::RGBA8, color);
+	Utils::screenTarget("Outline mask", outlinesMask, outlineFramebuffer, outlineBufferRenderPass, TextureFormat::RGBA8);
+	Utils::screenTarget("Outlines", outlinesBuffer, outlineResultFbo, outlineRenderPass, TextureFormat::RGBA8);
 	// The outline sets bind them again the next frame.
 	for (auto& textures : mTexSetsOutlines) {
 		textures.mask = {};

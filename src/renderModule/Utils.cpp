@@ -96,7 +96,7 @@ void Utils::renderQuad(CommandListHandle cmd) {
 	Engine::instance()->rhi()->cmdDraw(cmd, 6);
 }
 
-void Utils::screenTarget(TextureHandle& texture, FramebufferHandle& framebuffer, const RenderPassHandle renderPass,
+void Utils::screenTarget(const char* name, TextureHandle& texture, FramebufferHandle& framebuffer, const RenderPassHandle renderPass,
 	const TextureFormat format, const int divisor, const bool post) {
 	auto* rhi = Engine::instance()->rhi();
 	if (framebuffer) {
@@ -113,6 +113,7 @@ void Utils::screenTarget(TextureHandle& texture, FramebufferHandle& framebuffer,
 	desc.height = h;
 	desc.format = format;
 	desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
+	desc.debugName = name;
 	texture = rhi->createTexture(desc);
 	FramebufferDesc fb;
 	fb.width = w;

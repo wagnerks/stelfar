@@ -260,4 +260,66 @@ namespace SFE::Render::Tests {
 		EXPECT_GE(rhi().framesInFlight(), 1u);
 		EXPECT_LT(rhi().frameInFlight(), rhi().framesInFlight());
 	}
+
+	// RenderHardwareInterface::textureGroups: the textures counted by their names and uses, the name kept by the RHI
+	// though the caller's text is gone; two traded (exchangeTextures) still counted each by its own; a group gone once its
+	// last texture is let go of.
+	TEST_P(RhiBackendTest, TexturesAreCountedByTheirNames) {
+		const auto group = [&](const std::string& name, const RenderHardwareInterface::TextureRole role) {
+			for (const auto& one : rhi().textureGroups()) {
+				if (one.name == name && one.role == role) {
+					return one;
+				}
+			}
+			return RenderHardwareInterface::TextureGroup{};
+		};
+		const auto make = [&](const std::string& name, const uint32_t size, const TextureUsage usage) {
+			TextureDesc desc;
+			desc.width = size;
+			desc.height = size;
+			desc.format = TextureFormat::RGBA8;
+			desc.usage = usage;
+			const std::string text = name; // gone when this returns
+			desc.debugName = text.c_str();
+			return rhi().createTexture(desc);
+		};
+		const std::string sampled = "rhi_test_named_sampled";
+		const std::string drawn = "rhi_test_named_target";
+		const auto a = make(sampled, 8, TextureUsage::Sampled | TextureUsage::TransferDst);
+		const auto b = make(sampled, 16, TextureUsage::Sampled | TextureUsage::TransferDst);
+		const auto c = make(drawn, 8, TextureUsage::ColorAttachment | TextureUsage::Sampled);
+		ASSERT_TRUE(a && b && c);
+		const uint64_t bytes8 = 8 * 8 * 4;
+		const uint64_t bytes16 = 16 * 16 * 4;
+
+		const auto mine = group(sampled, RenderHardwareInterface::TextureRole::Sampled);
+		EXPECT_EQ(mine.count, 2u);
+		EXPECT_EQ(mine.bytes, bytes8 + bytes16);
+		const auto target = group(drawn, RenderHardwareInterface::TextureRole::Target);
+		EXPECT_EQ(target.count, 1u);
+		EXPECT_EQ(target.bytes, bytes8);
+
+		// Traded, each handle holds the other's and its name with it: the groups are as they were, and they come out even
+		// when the handles are let go of.
+		rhi().exchangeTextures(a, b);
+		EXPECT_EQ(group(sampled, RenderHardwareInterface::TextureRole::Sampled).bytes, bytes8 + bytes16);
+		rhi().destroyTexture(a);
+		rhi().destroyTexture(b);
+		rhi().destroyTexture(c);
+
+		// Let go of for good once no frame in flight may read them.
+		const auto frameTarget = makeColorArray(rhi(), 1);
+		const auto pass = makeClearPass(rhi(), { 0.f, 0.f, 0.f, 1.f });
+		const auto framebuffer = makeLayerFramebuffer(rhi(), pass, frameTarget, 0);
+		for (uint32_t frame = 0; frame < rhi().framesInFlight() + 2; ++frame) {
+			runClearPass(rhi(), pass, framebuffer);
+		}
+		EXPECT_EQ(group(sampled, RenderHardwareInterface::TextureRole::Sampled).count, 0u);
+		EXPECT_EQ(group(drawn, RenderHardwareInterface::TextureRole::Target).count, 0u);
+		const auto unnamed = group("unnamed 4x4 format " + std::to_string(static_cast<int>(TextureFormat::RGBA8)), RenderHardwareInterface::TextureRole::Target);
+		EXPECT_GE(unnamed.count, 1u) << "a texture made with no name is counted by its size and format";
+		rhi().destroyFramebuffer(framebuffer);
+		rhi().destroyRenderPass(pass);
+		rhi().destroyTexture(frameTarget);
+	}
 }

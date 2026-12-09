@@ -3285,7 +3285,7 @@ namespace SFE::Render
 		}
 		GLTexture texture{};
 		texture.desc = desc;
-		trackTextureMemory(desc, true);
+		trackTextureMemory(texture.desc, true);
 		TextureHandle handle;
 		if (onDeviceThread()) {
 			SFE_GL_CONTEXT_HERE("createTexture");

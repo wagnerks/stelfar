@@ -270,6 +270,7 @@ void CascadedShadowPass::initRender() {
 	depthSamp.addressW = AddressMode::ClampToEdge;
 	depthSamp.compareOp = CompareOp::None;
 
+	depthTex.debugName = "Sun shadow cascades";
 	lightDepthMa = Engine::instance()->rhi()->createTexture(depthTex);
 	lightSampler = Engine::instance()->rhi()->createSampler(shadowSamp);
 	lightDepthSampler = Engine::instance()->rhi()->createSampler(depthSamp);

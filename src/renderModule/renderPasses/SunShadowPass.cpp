@@ -108,7 +108,7 @@ void SunShadowPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	// screen 1080 lines high has. The lighting brings it back to each pixel by depth (deferred_shading.fs, upsampled).
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	const int pixels = static_cast<int>(LodRule::sfeFullSizePixels(static_cast<float>(screen.renderH)));
-	Utils::screenTarget(mMask, mMaskFbo, mMaskPass, TextureFormat::R8, pixels);
+	Utils::screenTarget("Sun shadow mask", mMask, mMaskFbo, mMaskPass, TextureFormat::R8, pixels);
 	// Written by the blur's compute shader; a framebuffer only to be cleared to lit where there is no sun.
 	auto* rhi = Engine::instance()->rhi();
 	if (mBlurredFbo) {
@@ -122,6 +122,7 @@ void SunShadowPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	blurred.height = static_cast<uint32_t>((std::max)(1, screen.renderH / pixels));
 	blurred.format = TextureFormat::RG16F;
 	blurred.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::Storage;
+	blurred.debugName = "Sun shadow blurred";
 	mBlurred = rhi->createTexture(blurred);
 	FramebufferDesc fb;
 	fb.width = blurred.width;

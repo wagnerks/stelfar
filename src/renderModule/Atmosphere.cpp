@@ -240,6 +240,7 @@ namespace SFE::Render::Atmosphere {
 			desc.dimension = TextureDimension::Tex3D;
 			desc.format = TextureFormat::RGBA8;
 			desc.usage = TextureUsage::Sampled;
+			desc.debugName = "Atmosphere volume";
 			volume.texture = rhi->createTexture(desc, texels.data());
 			SamplerDesc sampler;
 			sampler.addressU = AddressMode::Repeat;
@@ -510,6 +511,7 @@ namespace SFE::Render::Atmosphere {
 				desc.width = kSkyWidth;
 				desc.height = kSkyHeight;
 				desc.format = TextureFormat::RGBA32F;
+				desc.debugName = "Atmosphere sky";
 				ring[written] = rhi->createTexture(desc, texels.data());
 			}
 			sky.texture = ring[written];

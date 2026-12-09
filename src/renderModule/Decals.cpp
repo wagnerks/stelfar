@@ -262,6 +262,7 @@ namespace SFE::Render {
 			desc.dimension = TextureDimension::Array;
 			desc.format = TextureFormat::RGBA8;
 			desc.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
+			desc.debugName = "Decal pictures";
 			mPictureArray = rhi.createTexture(desc);
 			mUploaded = 0;
 		}

@@ -151,6 +151,7 @@ namespace SFE::Render {
 		texDesc.height = static_cast<uint32_t>(height);
 		texDesc.format = TextureFormat::RGBA8;
 		texDesc.usage = TextureUsage::Sampled;
+		texDesc.debugName = "Debug interface font";
 		mFontTex = mRhi->createTexture(texDesc, pixels);
 		mFontSet = mRhi->allocateDescriptorSet(mLayout);
 		mRhi->updateDescriptorSets({

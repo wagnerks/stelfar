@@ -44,6 +44,7 @@ namespace SFE::Render {
 		desc.height = 1;
 		desc.format = TextureFormat::R32F;
 		desc.usage = TextureUsage::Sampled;
+		desc.debugName = "Terrain level patch";
 		const float height = 0.f;
 		patch.flat = rhi.createTexture(desc, &height);
 		desc.format = TextureFormat::RGBA32F;

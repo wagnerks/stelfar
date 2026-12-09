@@ -88,14 +88,18 @@ namespace AssetsModule::TextureStreaming {
 			bool pinned = false;
 			uint32_t asked = 0;  // the first level the last plan asked of it
 
-			bool streamed() const { return kind == Kind::Model && !cached.empty() && tail > 0; }
+			bool streamed() const { return (kind == Kind::Model || kind == Kind::Distant) && !cached.empty() && tail > 0; }
 		};
 
 		struct MaterialUse {
 			std::vector<TextureUse> uses;
 			uint32_t refs = 0;
-			uint32_t sceneRefs = 0;
+			uint32_t measuredRefs = 0;
 		};
+
+		// The four numbers a measure gives a material (measured): all its copies' pixels a UV unit and a metre cover, then
+		// its seen ones'.
+		using Need = std::array<float, 4>;
 
 		std::mutex gMutex;
 		std::unordered_map<Texture*, Record> gRecords;
@@ -110,6 +114,12 @@ namespace AssetsModule::TextureStreaming {
 		std::vector<float> gPerMetre;
 		std::vector<float> gSeenPerUv;
 		std::vector<float> gSeenPerMetre;
+		// What each Copies told last, by its id: by material, as a measure gives it.
+		std::unordered_map<uint32_t, std::unordered_map<uint32_t, Need>> gTold;
+		uint32_t gCopiesMade = 0;
+		// The last measure's screen and lead, what Copies are told by; and measure's frames.
+		Measure gLastMeasure;
+		std::atomic<uint64_t> gFrame{ 0 };
 		// Textures held whole by a Held, by handle id, and how many times.
 		std::unordered_map<uint32_t, uint32_t> gHolds;
 		// The last plan's.
@@ -157,6 +167,7 @@ namespace AssetsModule::TextureStreaming {
 			uint64_t serial = 0;
 			std::string cached;
 			uint32_t first = 0;
+			const char* name = nullptr; // what the device counts it as (TextureDesc::debugName)
 		};
 
 		// A change of a texture's levels, on a worker: its levels from `first` read from the cache and made a texture there,
@@ -164,7 +175,7 @@ namespace AssetsModule::TextureStreaming {
 		void runJob(const Job& job) {
 			auto* rhi = SFE::Engine::instance()->rhi();
 			SFE::Render::TextureDesc desc;
-			const auto made = makeFromCache(job.cached, job.first, desc);
+			const auto made = makeFromCache(job.cached, job.first, job.name, desc);
 			std::lock_guard lock(gMutex);
 			const auto it = gRecords.find(job.texture);
 			const bool same = it != gRecords.end() && it->second.generation == job.generation;
@@ -203,17 +214,30 @@ namespace AssetsModule::TextureStreaming {
 				// By texture: what all its users ask for, and its seen ones.
 				std::unordered_map<uint32_t, std::pair<float, float>> needs;
 				std::unordered_set<uint32_t> pinned;
+				// What the passes told of the copies they draw themselves, the most of them all for each material.
+				std::unordered_map<uint32_t, Need> told;
+				for (const auto& [copies, materials] : gTold) {
+					for (const auto& [index, need] : materials) {
+						auto& most = told[index];
+						for (size_t i = 0; i < most.size(); ++i) {
+							most[i] = (std::max)(most[i], need[i]);
+						}
+					}
+				}
 				for (size_t index = 0; index < gMaterials.size(); ++index) {
 					const auto& material = gMaterials[index];
 					if (material.refs == 0) {
 						continue;
 					}
-					const bool pins = material.refs > material.sceneRefs;
-					const auto at = [index](const std::vector<float>& measured) { return index < measured.size() ? measured[index] : 0.f; };
-					const float perUv = at(gPerUv);
-					const float perMetre = at(gPerMetre);
-					const float seenPerUv = at(gSeenPerUv);
-					const float seenPerMetre = at(gSeenPerMetre);
+					const bool pins = material.refs > material.measuredRefs;
+					const auto byPass = told.find(static_cast<uint32_t>(index));
+					const auto at = [&](const std::vector<float>& measured, const size_t word) {
+						return (std::max)(index < measured.size() ? measured[index] : 0.f, byPass != told.end() ? byPass->second[word] : 0.f);
+					};
+					const float perUv = at(gPerUv, 0);
+					const float perMetre = at(gPerMetre, 1);
+					const float seenPerUv = at(gSeenPerUv, 2);
+					const float seenPerMetre = at(gSeenPerMetre, 3);
 					for (const auto& use : material.uses) {
 						if (pins) {
 							pinned.insert(use.texture);
@@ -268,7 +292,7 @@ namespace AssetsModule::TextureStreaming {
 					record.busy = true;
 					record.target = first;
 					record.reread = false;
-					jobs.push_back({ texture, record.generation, ++record.serial, record.cached, first });
+					jobs.push_back({ texture, record.generation, ++record.serial, record.cached, first, record.desc.debugName });
 				};
 				for (const auto& change : planned.changes) {
 					const auto& [texture, record] = records[change.texture];
@@ -332,6 +356,17 @@ namespace AssetsModule::TextureStreaming {
 
 		double mib(const uint64_t bytes) {
 			return static_cast<double>(bytes) / kMiB;
+		}
+
+		const char* roleName(const SFE::Render::RenderHardwareInterface::TextureRole role) {
+			using Role = SFE::Render::RenderHardwareInterface::TextureRole;
+			return role == Role::Target ? "target" : role == Role::Depth ? "depth" : "sampled";
+		}
+
+		// Every texture on the device by what it is (RenderHardwareInterface::textureGroups): none without an RHI.
+		std::vector<SFE::Render::RenderHardwareInterface::TextureGroup> groups() {
+			const auto* engine = SFE::Engine::instance();
+			return engine && engine->rhi() ? engine->rhi()->textureGroups() : std::vector<SFE::Render::RenderHardwareInterface::TextureGroup>{};
 		}
 
 		// A file's path as the content names it: under the content root or the engine's, from there; any other as it is.
@@ -444,7 +479,7 @@ namespace AssetsModule::TextureStreaming {
 		record.first = (std::min)(first, record.desc.mipLevels - 1);
 		record.generation = ++gGeneration;
 		record.wanted = seconds();
-		if (kind == Kind::Model && !cached.empty() && desc.dimension == SFE::Render::TextureDimension::Tex2D) {
+		if ((kind == Kind::Model || kind == Kind::Distant) && !cached.empty() && desc.dimension == SFE::Render::TextureDimension::Tex2D) {
 			record.cached = cached;
 			record.tail = (std::max)(record.first, (std::min)(tailOf(desc.width, desc.height), record.desc.mipLevels - 1));
 		}
@@ -497,21 +532,20 @@ namespace AssetsModule::TextureStreaming {
 		gMaterials[index].uses = std::move(uses);
 	}
 
-	void materialHeld(const uint32_t index, const uint32_t refs, const uint32_t sceneRefs) {
+	void materialHeld(const uint32_t index, const uint32_t refs, const uint32_t measuredRefs) {
 		std::lock_guard lock(gMutex);
 		if (index >= gMaterials.size()) {
 			gMaterials.resize(index + 1);
 		}
 		auto& material = gMaterials[index];
 		material.refs = refs;
-		material.sceneRefs = (std::min)(sceneRefs, refs);
+		material.measuredRefs = (std::min)(measuredRefs, refs);
 		if (refs == 0) {
 			material.uses.clear();
 		}
 	}
 
 	Measure measure(const float eye[3], const float pixelsPerMetre) {
-		static uint64_t frame = 0;
 		static std::array<float, 3> last{};
 		static double lastTime = -1.0;
 		static float speed = 0.f;
@@ -536,9 +570,13 @@ namespace AssetsModule::TextureStreaming {
 		out.pixelsPerMetre = pixelsPerMetre;
 		out.lead = speed * (std::max)(0.f, numbers.leadSeconds);
 		out.nearest = (std::max)(0.01f, numbers.nearest);
-		if (numbers.stream && ++frame % static_cast<uint64_t>((std::max)(1, numbers.measureEvery)) == 0) {
+		const uint64_t frame = ++gFrame;
+		{
 			std::lock_guard lock(gMutex);
-			out.materials = static_cast<uint32_t>(gMaterials.size());
+			gLastMeasure = out;
+			if (numbers.stream && frame % static_cast<uint64_t>((std::max)(1, numbers.measureEvery)) == 0) {
+				out.materials = static_cast<uint32_t>(gMaterials.size());
+			}
 		}
 		maybePlan();
 		return out;
@@ -556,6 +594,42 @@ namespace AssetsModule::TextureStreaming {
 			std::memcpy(&gPerMetre[i], &words[4 * i + 1], sizeof(float));
 			std::memcpy(&gSeenPerUv[i], &words[4 * i + 2], sizeof(float));
 			std::memcpy(&gSeenPerMetre[i], &words[4 * i + 3], sizeof(float));
+		}
+	}
+
+	Copies::Copies() {
+		std::lock_guard lock(gMutex);
+		mId = ++gCopiesMade;
+	}
+
+	Copies::~Copies() {
+		std::lock_guard lock(gMutex);
+		gTold.erase(mId);
+	}
+
+	bool Copies::due() const {
+		const auto& numbers = tuning();
+		return numbers.stream && (mTold == 0 || gFrame.load() >= mTold + static_cast<uint64_t>((std::max)(1, numbers.measureEvery)));
+	}
+
+	void Copies::tell(const std::vector<Copy>& copies) {
+		mTold = (std::max<uint64_t>)(1, gFrame.load());
+		std::lock_guard lock(gMutex);
+		auto& told = gTold[mId];
+		told.clear();
+		const auto& screen = gLastMeasure;
+		// As gpu_texture_need.cs has a scene's copy: nearer by the lead, never nearer than the nearest.
+		const auto pixels = [&](const float distance, const float metresPerUv, const float scale) {
+			return distance < 0.f || screen.pixelsPerMetre <= 0.f ? 0.f
+				: pixelsPerUv(distance - screen.lead, screen.nearest, screen.pixelsPerMetre, metresPerUv, scale);
+		};
+		for (const auto& copy : copies) {
+			const Need need{ pixels(copy.distance, copy.metresPerUv, copy.scale), pixels(copy.distance, 1.f, 1.f),
+				pixels(copy.seen, copy.metresPerUv, copy.scale), pixels(copy.seen, 1.f, 1.f) };
+			auto& most = told[copy.material];
+			for (size_t i = 0; i < most.size(); ++i) {
+				most[i] = (std::max)(most[i], std::isfinite(need[i]) ? need[i] : 0.f);
+			}
 		}
 	}
 
@@ -674,8 +748,11 @@ namespace AssetsModule::TextureStreaming {
 			"changes under way and those still to make), and \"textures\": each with its \"path\", \"kind\", \"size\", "
 			"\"format\", \"levels\" in its chain, \"first\" level on the device, \"wanted\" the first one asked for, \"need\" "
 			"and \"seen\" the texels across all its users and its seen ones ask for (streamed only), \"pinned\" held whole, "
-			"\"mib\" now and \"wholeMib\" with every level, and the \"models\" holding it. {\"top\": 40} how many textures (0 "
-			"all), {\"filter\": \"props\"} only those whose path has it.";
+			"\"mib\" now and \"wholeMib\" with every level, and the \"models\" holding it. And \"byName\": every texture on the "
+			"device, the passes' own and their targets too, by the name it was made with (TextureDesc::debugName; those read "
+			"from files under one name a kind), with its \"use\" (sampled, target, depth), \"count\" and \"mib\"; "
+			"\"targetsMiB\" and \"depthMiB\" the rest of the device's textures. {\"top\": 40} how many textures (0 all), "
+			"{\"filter\": \"props\"} only those whose path has it.";
 	}
 
 	std::string command(const Json::Value& args) {
@@ -707,6 +784,21 @@ namespace AssetsModule::TextureStreaming {
 		streaming["pinned"] = static_cast<Json::UInt64>(sums.pinnedCount);
 		streaming["busy"] = static_cast<Json::UInt64>(state.busy);
 		streaming["pending"] = static_cast<Json::UInt64>(state.pending);
+		auto& byName = out["byName"];
+		byName = Json::arrayValue;
+		for (const auto& group : groups()) {
+			Json::Value one;
+			one["name"] = group.name;
+			one["use"] = roleName(group.role);
+			one["count"] = group.count;
+			one["mib"] = mib(group.bytes);
+			byName.append(one);
+		}
+		if (const auto* engine = SFE::Engine::instance(); engine && engine->rhi()) {
+			const auto memory = engine->rhi()->gpuMemory();
+			out["targetsMiB"] = mib(memory.targets);
+			out["depthMiB"] = mib(memory.depth);
+		}
 		auto& folders = out["byFolder"];
 		folders = Json::arrayValue;
 		for (const auto& [name, bytes, count] : sums.byFolder) {
@@ -775,6 +867,11 @@ namespace AssetsModule::TextureStreaming {
 		if (ImGui::CollapsingHeader("By folder")) {
 			for (const auto& [name, bytes, count] : sums.byFolder) {
 				ImGui::Text("%8.1f MiB %5zu  %s", mib(bytes), count, name.c_str());
+			}
+		}
+		if (ImGui::CollapsingHeader("Every texture on the device by name")) {
+			for (const auto& group : groups()) {
+				ImGui::Text("%8.1f MiB %5u  %-7s %s", mib(group.bytes), group.count, roleName(group.role), group.name.c_str());
 			}
 		}
 		ImGui::InputText("filter", filter, sizeof(filter));

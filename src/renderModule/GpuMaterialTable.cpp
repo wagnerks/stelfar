@@ -119,10 +119,10 @@ namespace SFE::Render {
 			return uses;
 		}
 
-		// TextureStreaming told of a hold that changed whether the entry is held, or whether by anything but the scene.
-		void tellHeld(const uint32_t index, const uint32_t refs, const uint32_t sceneRefs, const uint32_t refsBefore, const uint32_t sceneBefore) {
-			if ((refs > 0) != (refsBefore > 0) || (refs > sceneRefs) != (refsBefore > sceneBefore)) {
-				AssetsModule::TextureStreaming::materialHeld(index, refs, sceneRefs);
+		// TextureStreaming told of a hold that changed whether the entry is held, or whether by anything unmeasured.
+		void tellHeld(const uint32_t index, const uint32_t refs, const uint32_t measuredRefs, const uint32_t refsBefore, const uint32_t measuredBefore) {
+			if ((refs > 0) != (refsBefore > 0) || (refs > measuredRefs) != (refsBefore > measuredBefore)) {
+				AssetsModule::TextureStreaming::materialHeld(index, refs, measuredRefs);
 			}
 		}
 	}
@@ -130,16 +130,16 @@ namespace SFE::Render {
 	GpuMaterialTable::GpuMaterialTable() = default;
 	GpuMaterialTable::~GpuMaterialTable() = default;
 
-	uint32_t GpuMaterialTable::acquire(const ComponentsModule::MaterialComponent& material, const bool scene) {
+	uint32_t GpuMaterialTable::acquire(const ComponentsModule::MaterialComponent& material, const bool measured) {
 		const auto hash = MaterialRules::materialHash(material);
 		std::lock_guard lock(mMutex);
 		if (const auto it = mIndexByHash.find(hash); it != mIndexByHash.end()) {
 			auto& state = mStates[it->second];
 			const uint32_t refsBefore = state.refs;
-			const uint32_t sceneBefore = state.sceneRefs;
+			const uint32_t measuredBefore = state.measuredRefs;
 			++state.refs;
-			state.sceneRefs += scene ? 1 : 0;
-			tellHeld(it->second, state.refs, state.sceneRefs, refsBefore, sceneBefore);
+			state.measuredRefs += measured ? 1 : 0;
+			tellHeld(it->second, state.refs, state.measuredRefs, refsBefore, measuredBefore);
 			return it->second;
 		}
 
@@ -155,9 +155,9 @@ namespace SFE::Render {
 		}
 		auto entry = makeGpuMaterial(material);
 		auto& state = mStates[index];
-		state = { hash, 1, scene ? 1u : 0u, 0 };
+		state = { hash, 1, measured ? 1u : 0u, 0 };
 		AssetsModule::TextureStreaming::material(index, usesOf(material));
-		AssetsModule::TextureStreaming::materialHeld(index, state.refs, state.sceneRefs);
+		AssetsModule::TextureStreaming::materialHeld(index, state.refs, state.measuredRefs);
 		if (material.transparent) {
 			state.glassSlot = acquireGlassSlot(MaterialRules::diffuseTexture(material.materials));
 			entry.albedoSlot = static_cast<float>(state.glassSlot);
@@ -168,29 +168,29 @@ namespace SFE::Render {
 		return index;
 	}
 
-	void GpuMaterialTable::hold(const uint32_t index, const bool scene) {
+	void GpuMaterialTable::hold(const uint32_t index, const bool measured) {
 		std::lock_guard lock(mMutex);
 		if (index < mStates.size() && mStates[index].refs > 0) {
 			auto& state = mStates[index];
 			const uint32_t refsBefore = state.refs;
-			const uint32_t sceneBefore = state.sceneRefs;
+			const uint32_t measuredBefore = state.measuredRefs;
 			++state.refs;
-			state.sceneRefs += scene ? 1 : 0;
-			tellHeld(index, state.refs, state.sceneRefs, refsBefore, sceneBefore);
+			state.measuredRefs += measured ? 1 : 0;
+			tellHeld(index, state.refs, state.measuredRefs, refsBefore, measuredBefore);
 		}
 	}
 
-	void GpuMaterialTable::release(const uint32_t index, const bool scene) {
+	void GpuMaterialTable::release(const uint32_t index, const bool measured) {
 		std::lock_guard lock(mMutex);
 		if (index >= mStates.size() || mStates[index].refs == 0) {
 			return;
 		}
 		auto& state = mStates[index];
 		const uint32_t refsBefore = state.refs;
-		const uint32_t sceneBefore = state.sceneRefs;
+		const uint32_t measuredBefore = state.measuredRefs;
 		--state.refs;
-		state.sceneRefs -= scene && state.sceneRefs > 0 ? 1 : 0;
-		tellHeld(index, state.refs, state.sceneRefs, refsBefore, sceneBefore);
+		state.measuredRefs -= measured && state.measuredRefs > 0 ? 1 : 0;
+		tellHeld(index, state.refs, state.measuredRefs, refsBefore, measuredBefore);
 		if (state.refs > 0) {
 			return;
 		}

@@ -383,6 +383,7 @@ namespace SFE::Render {
 		emptyDepth.height = 1;
 		emptyDepth.format = TextureFormat::DEPTH_COMPONENT32;
 		emptyDepth.usage = TextureUsage::Sampled | TextureUsage::DepthStencilAttachment;
+		emptyDepth.debugName = "Scene empty depth";
 		mEmptyDepth = rhi->createTexture(emptyDepth);
 		emptyDepth.dimension = TextureDimension::Array;
 		emptyDepth.arrayLayers = 1;
