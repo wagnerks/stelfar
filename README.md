@@ -13,8 +13,9 @@ chooses the engine's systems and passes, puts its own among them and brings its 
 - A GPU-driven deferred renderer (`renderModule/`, `RenderSystem`): culling and mesh LOD on the GPU, cascaded sun
   shadows, sky light from a procedural sky, SSAO, SSR, water (its wind's waves the same for what floats on it:
   `renderModule/WaterWaves.h`), mist, glass, particles, TAA and the rest of `Render::defaultPasses()`.
-- Assets: models through assimp, with a model cache and mesh LODs (meshoptimizer); textures compressed to BC7; scenes
-  in JSON (`propertiesModule/`).
+- Assets: models through assimp, with a model cache and mesh LODs (meshoptimizer); textures compressed to BC7, an
+  opaque grey one to BC4 (a texture array's layers all alike: a grey one among colour ones as colour); scenes in JSON
+  (`propertiesModule/`).
 - Physics on Jolt in two worlds (`PhysicsSystem`, and `LoosePhysicsSystem` ticked 60 times a second), audio on
   miniaudio with Steam Audio, a network on enet. The audio is heard only while the window is shown: a program run with
   its window hidden (a test, a capture, one served to tools) plays its sounds as ever, silent at the output.
