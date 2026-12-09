@@ -214,16 +214,17 @@ namespace {
 	}
 
 	// The image and its chain block compressed, in place of its pixels: BC4 of the red when it is grey and opaque, read
-	// as grey (TextureSwizzle::Grey), BC7 otherwise. Grey allows two levels between the channels, which a grey picture
-	// saved as colour -- a JPEG above all -- has.
-	void compress(DecodedImage& image) {
+	// as grey (TextureSwizzle::Grey), BC7 otherwise -- or BC7 whatever it is, `asColour`, for a layer of an array that
+	// has colour ones (loadTextureArray). Grey allows two levels between the channels, which a grey picture saved as
+	// colour -- a JPEG above all -- has.
+	void compress(DecodedImage& image, const bool asColour = false) {
 		static std::once_flag once;
 		std::call_once(once, [] {
 			bc7enc_compress_block_init();
 			rgbcx::init();
 		});
 		const size_t texels = static_cast<size_t>(image.width) * image.height;
-		bool grey = !image.hasAlpha;
+		bool grey = !image.hasAlpha && !asColour;
 		for (size_t i = 0; grey && i < texels; ++i) {
 			const unsigned char* px = image.data.get() + i * 4;
 			grey = std::abs(px[0] - px[1]) <= 2 && std::abs(px[0] - px[2]) <= 2;
@@ -356,12 +357,13 @@ namespace {
 		return width % 4 == 0 && height % 4 == 0;
 	}
 
-	// An image file's bytes compressed (compress): from the cache, which knows the file by its contents, or encoded
-	// and kept there. A picture whose sides are not whole blocks (wholeBlocks) stays as its pixels. `tail`: only the
-	// levels a model's texture starts with (TextureStreaming::firstMade), the rest left in the cache to be read as
-	// they are asked for.
-	DecodedImage readCompressed(const std::string& file, const bool flip, const bool tail) {
-		const uint64_t key = SFE::BinaryCache::hash(file, SFE::BinaryCache::hash(std::format("texture v{} flip {}", kCompressedVersion, flip)));
+	// An image file's bytes compressed (compress, `asColour` as there): from the cache, which knows the file by its
+	// contents, or encoded and kept there. A picture whose sides are not whole blocks (wholeBlocks) stays as its pixels.
+	// `tail`: only the levels a model's texture starts with (TextureStreaming::firstMade), the rest left in the cache to
+	// be read as they are asked for.
+	DecodedImage readCompressed(const std::string& file, const bool flip, const bool tail, const bool asColour = false) {
+		const uint64_t key = SFE::BinaryCache::hash(file, SFE::BinaryCache::hash(
+			std::format("texture v{} flip {}{}", kCompressedVersion, flip, asColour ? " colour" : "")));
 		const auto cached = SFE::BinaryCache::path("texture", key);
 		if (DecodedImage image; readCached(cached, image, { 0, tail }) && wholeBlocks(image.width, image.height)) {
 			image.cached = cached;
@@ -371,7 +373,7 @@ namespace {
 		if (!image.data || !wholeBlocks(image.width, image.height)) {
 			return image;
 		}
-		compress(image);
+		compress(image, asColour);
 		if (writeCached(cached, image)) {
 			image.cached = cached;
 			if (tail) {
@@ -524,6 +526,17 @@ Texture* TextureHandler::loadTextureArray(const std::string& name, const std::ve
 	forEachOnWorkers(paths.size(), [&](const size_t i) {
 		images[i] = decodeImage(paths[i], false, TextureStorage::Compressed);
 	});
+	// Its layers are sampled alike, so they are compressed alike: a grey one (BC4, which only a texture of its own
+	// reads as grey) among colour ones is compressed again as colour. An array of grey ones stays grey.
+	const auto isGrey = [](const DecodedImage& image) { return image.format == SFE::Render::TextureFormat::BC4_UNORM; };
+	if (std::any_of(images.begin(), images.end(), [&](const DecodedImage& image) { return image.read() && !isGrey(image); })) {
+		forEachOnWorkers(paths.size(), [&](const size_t i) {
+			if (images[i].read() && isGrey(images[i])) {
+				const auto file = readBytes(paths[i]);
+				images[i] = file.empty() ? DecodedImage{} : readCompressed(file, false, false, true);
+			}
+		});
+	}
 	for (size_t i = 0; i < images.size(); ++i) {
 		if (!images[i].read() || images[i].width != images.front().width || images[i].height != images.front().height
 			|| images[i].format != images.front().format) {
@@ -538,6 +551,7 @@ Texture* TextureHandler::loadTextureArray(const std::string& name, const std::ve
 	desc.depth = static_cast<uint32_t>(images.size());
 	desc.arrayLayers = desc.depth;
 	auto* texture = AssetsManager::instance()->createAsset<Texture>(name);
+	texture->format = desc.format;
 	auto* rhi = SFE::Engine::instance()->rhi();
 	texture->texture = rhi->createTexture(desc, nullptr);
 	for (uint32_t layer = 0; layer < desc.depth; ++layer) {

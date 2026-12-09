@@ -304,8 +304,9 @@ namespace SFE::ModelCacheTests {
 			std::filesystem::path mDir;
 		};
 
-		// A 4 x 4 opaque picture as an uncompressed TGA, rows from the top, which the texture reader reads as any image.
-		void writePicture(const std::filesystem::path& file) {
+		// A 4 x 4 opaque picture as an uncompressed TGA, rows from the top, which the texture reader reads as any image:
+		// in colour, or `grey`.
+		void writePicture(const std::filesystem::path& file, const bool grey = false) {
 			std::filesystem::create_directories(file.parent_path());
 			std::string bytes(18, '\0');
 			bytes[2] = 2;     // true colour, uncompressed
@@ -314,10 +315,26 @@ namespace SFE::ModelCacheTests {
 			bytes[16] = 32;   // bits a pixel, BGRA
 			bytes[17] = 0x28; // 8 bits of alpha, rows from the top
 			for (int i = 0; i < 16; ++i) {
-				bytes += { static_cast<char>(40 + 10 * i), static_cast<char>(200 - 5 * i), static_cast<char>(90), static_cast<char>(255) };
+				const auto level = static_cast<char>(40 + 10 * i);
+				bytes += { level, grey ? level : static_cast<char>(200 - 5 * i), grey ? level : static_cast<char>(90), static_cast<char>(255) };
 			}
 			std::ofstream(file, std::ios::binary | std::ios::trunc) << bytes;
 		}
+	}
+
+	// A texture array's layers are sampled alike, so they are compressed alike: a grey picture among colour ones is
+	// compressed as colour with them (were it BC4, as a grey texture of its own is, the layers would be of two formats
+	// and the array not made at all, its users drawing the default texture), and an array of grey ones stays grey.
+	TEST(TextureArray, AGreyLayerAmongColourOnesIsCompressedAsColour) {
+		const ScratchRoot root;
+		writePicture(root.dir() / "textures/array_colour.tga");
+		writePicture(root.dir() / "textures/array_grey.tga", true);
+		auto* mixed = TextureHandler::loadTextureArray("test: colour and grey", { "textures/array_colour.tga", "textures/array_grey.tga" });
+		ASSERT_NE(mixed, &TextureHandler::instance()->mDefaultTex) << "the array was not made";
+		EXPECT_EQ(mixed->format, Render::TextureFormat::BC7_UNORM);
+		auto* grey = TextureHandler::loadTextureArray("test: grey", { "textures/array_grey.tga", "textures/array_grey.tga" });
+		ASSERT_NE(grey, &TextureHandler::instance()->mDefaultTex) << "the grey array was not made";
+		EXPECT_EQ(grey->format, Render::TextureFormat::BC4_UNORM);
 	}
 
 	// A model's hold re-takes what its slots name and asks nothing: a texture read already, by whoever read it first and

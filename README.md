@@ -19,8 +19,9 @@ chooses the engine's systems and passes, puts its own among them and brings its 
   model` its model, 0 the device's own pick). It takes the
   render's picture, its reversed depth and every pixel's motion, the sky's by the camera's turn
   (`shaders/upscale_inputs.fs`), and the depth at the picture's size is drawn beside it for what is drawn over it after.
-- Assets: models through assimp, with a model cache and mesh LODs (meshoptimizer); textures compressed to BC7, a
-  model's streamed level by level as the screen asks for them (below, "Textures streamed"); scenes in JSON
+- Assets: models through assimp, with a model cache and mesh LODs (meshoptimizer); textures compressed to BC7, an
+  opaque grey one to BC4 (a texture array's layers all alike: a grey one among colour ones as colour), a model's
+  streamed level by level as the screen asks for them (below, "Textures streamed"); scenes in JSON
   (`propertiesModule/`).
 - Physics on Jolt in two worlds (`PhysicsSystem`, and `LoosePhysicsSystem` ticked 60 times a second), audio on
   miniaudio with Steam Audio, a network on enet. The audio is heard only while the window is shown: a program run with
