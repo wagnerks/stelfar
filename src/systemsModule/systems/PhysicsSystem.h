@@ -83,7 +83,12 @@ namespace SFE::SystemsModule {
 
 		// Called on the physics thread before every fixed step with its length: the place for anything that moves
 		// through the world with it, such as a character controller. Any thread: it joins at the start of the next update.
-		void addStepCallback(std::function<void(float)> callback);
+		// Those added InOrder are called in the order they were added; those added Last after all of them and after what
+		// the step wakes (wakeReached), in the order they were added, right before the world steps: the place for what must
+		// meet the bodies as the step begins with them -- which there are, where each is and in what shape, which are awake
+		// --, such as a constraint laid against them as they are then. Nothing moves, makes or takes away a body after them.
+		enum class StepTurn { InOrder, Last };
+		void addStepCallback(std::function<void(float)> callback, StepTurn turn = StepTurn::InOrder);
 		// Inside a step callback: the time the step brings the world to, on the simulation's clock (Clocks::simulation;
 		// the wall clock while the world runs in real time). Steps that run back to back in one update still get times a
 		// step apart, so what follows them can be eased smoothly.
@@ -133,9 +138,11 @@ namespace SFE::SystemsModule {
 		std::unique_ptr<JPH::TempAllocator> mTempAllocator;
 		std::unique_ptr<Tasks::JoltJobs> mJobs;
 		std::unique_ptr<JPH::PhysicsSystem> mWorld;
-		std::vector<std::function<void(float)>> mStepCallbacks; // the physics thread's
-		// Added since the last update, under the mutex: a system set up while the physics already ticks registers then.
-		std::vector<std::function<void(float)>> mNewStepCallbacks;
+		std::vector<std::function<void(float)>> mStepCallbacks;     // the physics thread's
+		std::vector<std::function<void(float)>> mLastStepCallbacks; // and those added Last
+		// Added since the last update, with their turn, under the mutex: a system set up while the physics already ticks
+		// registers then.
+		std::vector<std::pair<StepTurn, std::function<void(float)>>> mNewStepCallbacks;
 		std::mutex mStepCallbacksMutex;
 		std::vector<std::function<void(std::vector<StaticCapsule>&)>> mCapsuleSources; // the main thread's
 		// The static bodies of the heightfields and the props, by the entity each was made from, and the capsules': the

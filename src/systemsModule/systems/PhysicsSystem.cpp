@@ -306,9 +306,9 @@ namespace SFE::SystemsModule {
 		return mObjectPairs;
 	}
 
-	void PhysicsSystem::addStepCallback(std::function<void(float)> callback) {
+	void PhysicsSystem::addStepCallback(std::function<void(float)> callback, const StepTurn turn) {
 		std::lock_guard lock(mStepCallbacksMutex);
-		mNewStepCallbacks.push_back(std::move(callback));
+		mNewStepCallbacks.emplace_back(turn, std::move(callback));
 	}
 
 	void PhysicsSystem::update(float dt) {
@@ -328,8 +328,8 @@ namespace SFE::SystemsModule {
 		}
 		{
 			std::lock_guard lock(mStepCallbacksMutex);
-			for (auto& callback : mNewStepCallbacks) {
-				mStepCallbacks.push_back(std::move(callback));
+			for (auto& [turn, callback] : mNewStepCallbacks) {
+				(turn == StepTurn::Last ? mLastStepCallbacks : mStepCallbacks).push_back(std::move(callback));
 			}
 			mNewStepCallbacks.clear();
 		}
@@ -347,6 +347,10 @@ namespace SFE::SystemsModule {
 			{
 				SFE_PROFILE_ZONE("Physics wake reached");
 				wakeReached(*mWorld, kStep);
+			}
+			// What meets the bodies as the step begins with them, after all that moves, makes, takes away or wakes them.
+			for (const auto& callback : mLastStepCallbacks) {
+				callback(kStep);
 			}
 			{
 				SFE_PROFILE_ZONE("Jolt step");
