@@ -447,4 +447,51 @@ namespace SFE::EngineTests {
 		EXPECT_TRUE(there()) << "not in once there was room";
 		bodies.DestroyBodies(filler.data(), static_cast<int>(filler.size()));
 	}
+
+	// A step callback added Last is called after all the others, whatever order they were added in, and after what the
+	// step wakes (wakeReached), right before the world steps: it meets the bodies as the step begins with them -- one
+	// another callback put elsewhere outright where it was put, one another took out of the world gone, a thin bar asleep
+	// that a heavy box going 6.4 m/s 5 cm off (11 cm a step) is about to strike awake.
+	TEST(Physics, ALastStepCallbackMeetsTheBodiesAsTheStepBeginsWithThem) {
+		SystemsModule::PhysicsSystem made;
+		auto& bodies = made.world().GetBodyInterface();
+		const JPH::RVec3 at(8000.f, 50.f, 8000.f);
+		const auto add = [&](const JPH::Vec3 half, const JPH::RVec3 where, const JPH::Vec3 going, const bool awake) {
+			JPH::BodyCreationSettings settings(new JPH::BoxShape(half), where, JPH::Quat::sIdentity(), JPH::EMotionType::Dynamic,
+				SystemsModule::PhysicsSystem::kMoving);
+			settings.mLinearVelocity = going;
+			return bodies.CreateAndAddBody(settings, awake ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+		};
+		const auto bar = add(JPH::Vec3(1.f, 0.025f, 0.025f), at, JPH::Vec3::sZero(), false);
+		add(JPH::Vec3(0.9f, 0.7f, 2.f), at + JPH::Vec3(0.f, 0.f, 0.025f + 0.05f + 2.f), JPH::Vec3(0.f, 0.f, -6.4f), true);
+		const auto put = add(JPH::Vec3::sReplicate(0.3f), at + JPH::Vec3(20.f, 0.f, 0.f), JPH::Vec3::sZero(), true);
+		const auto gone = add(JPH::Vec3::sReplicate(0.3f), at + JPH::Vec3(40.f, 0.f, 0.f), JPH::Vec3::sZero(), true);
+		const JPH::RVec3 there = at + JPH::Vec3(60.f, 0.f, 0.f);
+		std::vector<int> called;
+		bool barAwake = false, goneThere = true;
+		JPH::RVec3 putAt = JPH::RVec3::sZero();
+		made.addStepCallback([&](float) {
+			called.push_back(1);
+			EXPECT_FALSE(bodies.IsActive(bar)) << "woken before the callbacks";
+		});
+		made.addStepCallback(
+			[&](float) {
+				called.push_back(3);
+				barAwake = bodies.IsActive(bar);
+				putAt = bodies.GetPosition(put);
+				goneThere = bodies.IsAdded(gone);
+			},
+			SystemsModule::PhysicsSystem::StepTurn::Last);
+		made.addStepCallback([&](float) {
+			called.push_back(2);
+			bodies.SetPosition(put, there, JPH::EActivation::Activate);
+			bodies.RemoveBody(gone);
+			bodies.DestroyBody(gone);
+		});
+		made.update(kFrameTime);
+		EXPECT_EQ(called, (std::vector<int>{ 1, 2, 3 }));
+		EXPECT_TRUE(barAwake) << "met before the step woke it";
+		EXPECT_LT(static_cast<float>((putAt - there).Length()), 1e-4f) << "met where it was before it was put";
+		EXPECT_FALSE(goneThere);
+	}
 }
