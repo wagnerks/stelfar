@@ -465,21 +465,34 @@ application's numbers file).
   unit of its mesh's UV covers at the nearest any of its copies stands: the distance to the copy's box, less how far the
   camera goes in `lead seconds` at its speed, and never under `nearest metres`. It is the same in every direction, so
   turning the camera asks for nothing new. A mesh knows the metres a unit of its UV spans (`GpuMesh::uvMetres`), the
-  frame the pixels its metre covers on the picture as drawn, before an upscale. A texture asks for as many texels
-  across as the most of its materials do (`need scale` texels a pixel): a material repeated `uvScale` times a unit asks
-  for that many times less, a layer laid by the world's position (`triplanar`) for its metres' worth. Copies past their
-  reach, drawn as impostors, ask for nothing.
-- **The budget.** When what all the textures ask for is over it, every one is asked a level coarser, then two, as few
-  as fit (`TextureStreamingPlan.h`, apart from the device so the engine's tests try it); made finer again only once
-  that fits well inside. Levels are let go of first, those asked for longest ago first, and kept `keep seconds` while
-  there is room; the finer ones are read those most levels short first, at most `changes at once` under way.
+  frame the pixels its metre covers on the picture the surfaces read their maps for: the one drawn, times what the
+  temporal resolve draws it up by where it does, as the surfaces then read their maps as many levels finer (the
+  camera block's texture bias). A texture asks for as many texels across as the most of its materials do (`need scale`
+  texels a pixel): a material repeated `uvScale` times a unit asks for that many times less, a layer laid by the
+  world's position (`triplanar`) for its metres' worth. Copies past their reach, drawn as impostors, ask for nothing.
+  Apart from that the same is measured of the copies the camera's view drew on its last frame, through its frustum
+  and occlusion (`lastVisible`; glass counts as seen): what is seen. Seen as the cull sees it, by each copy's box: one
+  whose box shows past what covers it counts, so from a car's seat its motor under the bonnet is seen too.
+- **The budget.** When what all the textures ask for is over it, what no seen copy asks for gives way first: each
+  texture is asked for the same share of what its unseen users ask, the largest that fits, down to none (what its seen
+  users ask, its tail where none is seen); only then the seen give way, by a share of theirs
+  (`TextureStreamingPlan.h`, apart from the device so the engine's tests try it). Within a share a texture whose need
+  is just over a level's texels gives that level up first, and the nearest, asking for more than they have, keep
+  theirs longest: not a level off every one, so a view a little over the budget loses a few levels it hardly needed.
+  From a car's seat what stands behind and beside it waits (the trailers by it, the bushes at its back), and the dash
+  keeps its levels. The shares are raised again only as far as fits well inside: back from a peak (`stream` turned
+  off and on, a bake holding its textures) they stop within 90% of the budget (`PlanSettings::lowerAt`). Levels are
+  let go of first, those asked for longest ago first, and kept `keep seconds` while there is room; the finer ones are
+  read those most levels short first, at most `changes at once` under way.
 - **Held whole.** A material held by anything but the scene's culls (`GpuMaterialTable::acquire` without `scene`: a
   pass that draws its copies itself) holds its textures whole, and so does a `TextureStreaming::Held` (a bake, which
   waits for `ready()`). `stream` off holds every one whole, and a model's textures are then read whole as they load.
 - **Looking at it.** The bridge command `textures` and the debug window Engine/Textures: every texture read from a
   file, the levels the device holds of it and the first one asked for, what it takes, the models holding it, sums by
-  kind and folder; the budget, what the streamed textures hold and ask for, the levels every need was made coarser by,
-  and the changes under way and still to make (`pending`, 0 once it has settled).
+  kind and folder; each streamed one's need, all its users' and its seen ones' (`need`, `seen`, texels across); the
+  budget, what the streamed textures hold and ask for, the shares of the needs held (`fitSeen`, `fitUnseen`), and the
+  changes under way and still to make (`pending`: levels still to read, and levels kept unasked waiting their
+  `keep seconds`).
 - **What it does not hold.** Only a model's textures read through the cache stream. A texture made otherwise stays as
   made: a far copy a pass makes of a model's (`ModelRelease`, `distantTexels`), a picture loaded raw (a pass's atlas,
   RGBA8, never block compressed), an array, a pass's own targets. The window shows them by kind.

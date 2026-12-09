@@ -376,14 +376,18 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	const auto materials = renderSystem->materials().upload();
 	auto& scene = renderSystem->scene();
 	// What the scene's materials' textures are asked for from here (TextureStreaming): the pixels a metre a metre away
-	// covers on the frame as it is drawn, before any upscale.
+	// covers on the picture they are read for -- the frame as drawn, times what the temporal resolve draws it up by where it
+	// does, as the surfaces then read their maps as many levels finer (RenderSystem's texture bias, sfeMap); and which
+	// copies the camera's view drew on its last frame, culled again below.
 	{
+		const auto& screenData = Engine::instance()->getWindow()->getScreenData();
 		const float eye[3] = { renderDataHandle.mCameraPos.x, renderDataHandle.mCameraPos.y, renderDataHandle.mCameraPos.z };
-		const float pixelsPerMetre = static_cast<float>((std::max)(1, Engine::instance()->getWindow()->getScreenData().renderH)) * 0.5f
-			* renderDataHandle.current.projection[1][1];
+		const float up = screenData.postW > screenData.renderW
+			? static_cast<float>(screenData.postW) / static_cast<float>((std::max)(1, screenData.renderW)) : 1.f;
+		const float pixelsPerMetre = static_cast<float>((std::max)(1, screenData.renderH)) * 0.5f * up * renderDataHandle.current.projection[1][1];
 		// Called every frame, measuring or not, to read back what a slot measured as soon as it comes round.
 		const auto asked = AssetsModule::TextureStreaming::measure(eye, pixelsPerMetre);
-		scene.measureTextureNeed(cmd, renderDataHandle.mCameraPos, asked.pixelsPerMetre, asked.lead, asked.nearest, asked.materials);
+		scene.measureTextureNeed(cmd, mCameraView, renderDataHandle.mCameraPos, asked.pixelsPerMetre, asked.lead, asked.nearest, asked.materials);
 	}
 	const bool sceneVisible = scene.cullVisibleLastFrame(cmd, GpuScene::List::GBuffer, mCameraView, renderDataHandle.mCamFrustum);
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();

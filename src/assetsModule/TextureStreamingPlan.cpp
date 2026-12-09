@@ -7,19 +7,34 @@ namespace AssetsModule::TextureStreaming {
 		return pixelsPerMetre / (std::max)(distance, nearest) * metresPerUv * scale;
 	}
 
-	uint32_t wantedLevel(const Streamed& texture, const uint32_t bias) {
+	namespace {
+		// The coarsest level of `texture` whose larger side still has `need` texels, never past its tail.
+		uint32_t levelFor(const Streamed& texture, const float need) {
+			if (!(need > 0.f)) {
+				return texture.tail;
+			}
+			const uint32_t side = (std::max)(texture.width, texture.height);
+			uint32_t level = 0;
+			while (level < texture.tail && static_cast<float>((std::max)(1u, side >> (level + 1))) >= need) {
+				++level;
+			}
+			return level;
+		}
+
+		// The two shares as one step, 0 to 2: from 2 down the unseen give way, from 1 down the seen.
+		Fit fitAt(const float step) {
+			return { std::clamp(step, 0.f, 1.f), std::clamp(step - 1.f, 0.f, 1.f) };
+		}
+		float stepOf(const Fit fit) {
+			return fit.seen < 1.f ? (std::max)(0.f, fit.seen) : 1.f + std::clamp(fit.unseen, 0.f, 1.f);
+		}
+	}
+
+	uint32_t wantedLevel(const Streamed& texture, const Fit fit) {
 		if (texture.pinned) {
 			return 0;
 		}
-		uint32_t level = texture.tail;
-		if (texture.need > 0.f) {
-			const uint32_t side = (std::max)(texture.width, texture.height);
-			level = 0;
-			while (level < texture.tail && static_cast<float>((std::max)(1u, side >> (level + 1))) >= texture.need) {
-				++level;
-			}
-		}
-		return (std::min)(texture.tail, level + bias);
+		return (std::min)(levelFor(texture, texture.need * fit.unseen), levelFor(texture, texture.seen * fit.seen));
 	}
 
 	uint64_t heldBytes(const Streamed& texture, const uint32_t first) {
@@ -30,11 +45,10 @@ namespace AssetsModule::TextureStreaming {
 		return bytes;
 	}
 
-	Plan plan(const std::vector<Streamed>& textures, const PlanSettings& settings, const uint32_t lastBias, const double now) {
+	Plan plan(const std::vector<Streamed>& textures, const PlanSettings& settings, const Fit last, const double now) {
 		Plan out;
-		// Each texture's bytes from each of its levels down, worked out once: the bias is tried at several.
+		// Each texture's bytes from each of its levels down, worked out once: the fit is tried at many.
 		std::vector<std::vector<uint64_t>> from(textures.size());
-		uint32_t most = 0;
 		for (size_t i = 0; i < textures.size(); ++i) {
 			const auto& texture = textures[i];
 			auto& bytes = from[i];
@@ -43,40 +57,43 @@ namespace AssetsModule::TextureStreaming {
 				bytes[level] = bytes[level + 1] + SFE::Render::imageBytes(texture.format, (std::max)(1u, texture.width >> level),
 					(std::max)(1u, texture.height >> level));
 			}
-			most = (std::max)(most, texture.tail);
 			out.held += bytes[(std::min)(texture.first, texture.levels)];
 		}
 		const auto held = [&](const size_t i, const uint32_t first) { return from[i][(std::min)(first, textures[i].levels)]; };
-		const auto asked = [&](const uint32_t bias) {
+		const auto asked = [&](const float step) {
+			const Fit fit = fitAt(step);
 			uint64_t bytes = 0;
 			for (size_t i = 0; i < textures.size(); ++i) {
-				bytes += held(i, wantedLevel(textures[i], bias));
+				bytes += held(i, wantedLevel(textures[i], fit));
 			}
 			return bytes;
 		};
-
-		// The finest bias whose asks fit, made finer than the last plan's only as far as that fits well inside (lowerAt).
-		uint32_t bias = 0;
-		uint64_t bytes = asked(0);
-		while (bytes > settings.budget && bias < most) {
-			bytes = asked(++bias);
-		}
-		if (bias < lastBias) {
-			uint32_t kept = (std::min)(lastBias, most);
-			uint64_t keptBytes = asked(kept);
-			while (kept > bias) {
-				const uint64_t finer = asked(kept - 1);
-				if (static_cast<double>(finer) > static_cast<double>(settings.budget) * settings.lowerAt) {
-					break;
-				}
-				--kept;
-				keptBytes = finer;
+		// The largest step whose asks are within `limit`: 2 where every need whole is, 0 where not even the tails are (the
+		// asks at 0: every tail, the pinned whole). Halved toward it, as the asks only grow with the step; 25 halvings put
+		// it within a texel in 16 million of a level's edge.
+		const auto stepWithin = [&](const uint64_t limit) {
+			if (asked(2.f) <= limit) {
+				return 2.f;
 			}
-			bias = kept;
-			bytes = keptBytes;
+			float low = 0.f;
+			float high = 2.f;
+			for (int halving = 0; halving < 25; ++halving) {
+				const float middle = 0.5f * (low + high);
+				(asked(middle) <= limit ? low : high) = middle;
+			}
+			return low;
+		};
+
+		// The largest step whose asks fit, raised past the last plan's only as far as that fits well inside (lowerAt).
+		const float lastStep = stepOf(last);
+		float step = stepWithin(settings.budget);
+		if (step > lastStep) {
+			const auto well = static_cast<uint64_t>(static_cast<double>(settings.budget) * settings.lowerAt);
+			step = (std::max)(lastStep, stepWithin(well));
 		}
-		out.bias = bias;
-		out.asked = bytes;
+		const Fit fit = fitAt(step);
+		out.fit = fit;
+		out.asked = asked(step);
 
 		size_t busy = 0;
 		std::vector<Change> finer;
@@ -87,7 +104,7 @@ namespace AssetsModule::TextureStreaming {
 				++busy;
 				continue;
 			}
-			const uint32_t want = wantedLevel(texture, bias);
+			const uint32_t want = wantedLevel(texture, fit);
 			if (want < texture.first) {
 				finer.push_back({ i, want });
 			}

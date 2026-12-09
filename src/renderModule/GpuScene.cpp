@@ -118,7 +118,8 @@ namespace SFE::Render {
 			uint32_t pass = 0;
 			float nearest = 0.f;
 			float lead = 0.f;
-			uint32_t pad[3]{};
+			uint32_t seenKnown = 0;
+			uint32_t pad[2]{};
 		};
 		constexpr uint32_t kCommandStride = 20;
 
@@ -416,6 +417,7 @@ namespace SFE::Render {
 			{ 28, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 34, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 40, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 41, DescriptorType::StorageBuffer, ShaderStage::Compute },
 		};
 		mNeedLayout = rhi->createDescriptorSetLayout(needLayout);
 		ComputePipelineDesc needDesc;
@@ -2041,8 +2043,8 @@ namespace SFE::Render {
 		}
 	}
 
-	void GpuScene::measureTextureNeed(const CommandListHandle cmd, const Math::Vec3& eye, const float pixelsPerMetre, const float lead,
-		const float nearest, const uint32_t materials) {
+	void GpuScene::measureTextureNeed(const CommandListHandle cmd, const View& seen, const Math::Vec3& eye, const float pixelsPerMetre,
+		const float lead, const float nearest, const uint32_t materials) {
 		auto* rhi = Engine::instance()->rhi();
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		const auto transforms = renderSystem ? renderSystem->transformsBuffer() : BufferHandle{};
@@ -2061,7 +2063,8 @@ namespace SFE::Render {
 			}
 			slot.words = 0;
 		}
-		const uint32_t words = materials * 2u;
+		// Four words a material (gpu_texture_need.cs): all its copies' two, then its seen ones'.
+		const uint32_t words = materials * 4u;
 		if (words == 0) {
 			return;
 		}
@@ -2088,7 +2091,10 @@ namespace SFE::Render {
 			}
 			const auto instances = data.instances ? data.instances : mEmptyBuffer;
 			const auto batches = data.batches ? data.batches : mEmptyBuffer;
-			const std::array<uint32_t, 6> ids = { transforms.id, mMeshes.id, instances.id, batches.id, reach.id, slot.need.id };
+			// The G-buffer's copies seen as its last frame's cull left them; glass, culled with no occlusion, all seen.
+			const bool known = kMeasured[i] == List::GBuffer && seen.list == List::GBuffer && seen.lastVisible;
+			const auto last = known ? seen.lastVisible : mEmptyBuffer;
+			const std::array<uint32_t, 7> ids = { transforms.id, mMeshes.id, instances.id, batches.id, reach.id, slot.need.id, last.id };
 			if (ids != slot.boundIds[i]) {
 				slot.boundIds[i] = ids;
 				rhi->updateDescriptorSets({
@@ -2098,6 +2104,7 @@ namespace SFE::Render {
 					{ .set = slot.sets[i], .binding = 28, .buffers{ { batches } } },
 					{ .set = slot.sets[i], .binding = 34, .buffers{ { reach } } },
 					{ .set = slot.sets[i], .binding = 40, .buffers{ { slot.need } } },
+					{ .set = slot.sets[i], .binding = 41, .buffers{ { last } } },
 				});
 			}
 			rhi->cmdBindDescriptorSets(cmd, mNeedPipeline, 0, &slot.sets[i], 1);
@@ -2113,6 +2120,7 @@ namespace SFE::Render {
 			}
 			step.pass = 1;
 			step.batchCount = data.batchCount;
+			step.seenKnown = known ? 1u : 0u;
 			rhi->cmdPushConstants(cmd, mNeedPipeline, ShaderStage::Compute, &step, sizeof(step));
 			rhi->cmdDispatch(cmd, (data.batchCount + kNeedLocalSize - 1) / kNeedLocalSize, 1, 1);
 			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });

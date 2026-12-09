@@ -114,6 +114,8 @@ namespace AssetsModule {
 			uint32_t levels = 0; // in its whole chain
 			uint32_t first = 0;  // the first of them on the device
 			uint32_t wanted = 0; // the first the screen asks for (streamed only)
+			float need = 0.f;    // the texels across its users ask for, all and those seen on the last frame (streamed only)
+			float seen = 0.f;
 			bool streamed = false;
 			bool pinned = false; // held whole by something that tells no need
 			SFE::Render::TextureFormat format = SFE::Render::TextureFormat::RGBA8;

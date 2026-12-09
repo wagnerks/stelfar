@@ -8,6 +8,7 @@
 
 namespace SFE::EngineTests {
 	using AssetsModule::TextureStreaming::Change;
+	using AssetsModule::TextureStreaming::Fit;
 	using AssetsModule::TextureStreaming::heldBytes;
 	using AssetsModule::TextureStreaming::pixelsPerUv;
 	using AssetsModule::TextureStreaming::plan;
@@ -18,8 +19,8 @@ namespace SFE::EngineTests {
 	namespace {
 		constexpr uint64_t kMiB = 1024ull * 1024ull;
 
-		// A 2048 x 2048 BC7 picture (a byte a texel), its tail from 128 texels: level 4.
-		Streamed picture(const uint32_t first, const float need, const double wanted = 0.0) {
+		// A 2048 x 2048 BC7 picture (a byte a texel), its tail from 128 texels: level 4; `seen` of its need asked by users seen.
+		Streamed picture(const uint32_t first, const float need, const double wanted = 0.0, const float seen = 0.f) {
 			Streamed texture;
 			texture.width = 2048;
 			texture.height = 2048;
@@ -28,20 +29,26 @@ namespace SFE::EngineTests {
 			texture.tail = 4;
 			texture.first = first;
 			texture.need = need;
+			texture.seen = seen;
 			texture.wanted = wanted;
 			return texture;
+		}
+
+		// Only the unseen's share below whole: what a texture no user of which was seen asks for.
+		Fit unseen(const float share) {
+			return { 1.f, share };
 		}
 
 		// The pixels a metre covers a metre away on a screen 1080 lines high, 60 degrees from top to bottom.
 		const float kPixelsPerMetre = 540.f / std::tan(3.14159265f / 6.f);
 
-		// The changes applied as if each were done at once, `rounds` plans in a row; the textures as they are left, `bias` the
+		// The changes applied as if each were done at once, `rounds` plans in a row; the textures as they are left, `fit` the
 		// last plan's.
-		std::vector<Streamed> settle(std::vector<Streamed> textures, const PlanSettings& settings, uint32_t& bias, const int rounds = 50) {
-			bias = 0;
+		std::vector<Streamed> settle(std::vector<Streamed> textures, const PlanSettings& settings, Fit& fit, const int rounds = 50) {
+			fit = {};
 			for (int round = 0; round < rounds; ++round) {
-				const auto next = plan(textures, settings, bias, 100.0 + round);
-				bias = next.bias;
+				const auto next = plan(textures, settings, fit, 100.0 + round);
+				fit = next.fit;
 				if (next.changes.empty()) {
 					break;
 				}
@@ -57,7 +64,7 @@ namespace SFE::EngineTests {
 	// levels asked for halve as the distance doubles, never past the tail, and the nearest asks for the whole.
 	TEST(TextureStreaming, LevelsAskedAtADistance) {
 		const auto levelAt = [](const float distance) {
-			return wantedLevel(picture(4, pixelsPerUv(distance, 0.1f, kPixelsPerMetre, 1.f, 1.f)), 0);
+			return wantedLevel(picture(4, pixelsPerUv(distance, 0.1f, kPixelsPerMetre, 1.f, 1.f)), Fit{});
 		};
 		EXPECT_EQ(levelAt(0.5f), 0u);  // 1870 pixels to the unit: only the whole has as many
 		EXPECT_EQ(levelAt(1.f), 1u);   // 935: 1024 texels are enough
@@ -65,41 +72,93 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(levelAt(16.f), 4u);  // 58: the tail's 128, never coarser
 		EXPECT_EQ(levelAt(500.f), 4u);
 		// A copy twice the size asks for a level finer; a texture repeated twice a unit a level coarser (the caller divides).
-		EXPECT_EQ(wantedLevel(picture(4, pixelsPerUv(4.f, 0.1f, kPixelsPerMetre, 1.f, 2.f)), 0), 2u);
-		EXPECT_EQ(wantedLevel(picture(4, pixelsPerUv(4.f, 0.1f, kPixelsPerMetre, 1.f, 1.f) / 2.f), 0), 4u);
-		// Nothing asking: the tail. Held whole: the whole, whatever the bias.
-		EXPECT_EQ(wantedLevel(picture(0, 0.f), 0), 4u);
+		EXPECT_EQ(wantedLevel(picture(4, pixelsPerUv(4.f, 0.1f, kPixelsPerMetre, 1.f, 2.f)), Fit{}), 2u);
+		EXPECT_EQ(wantedLevel(picture(4, pixelsPerUv(4.f, 0.1f, kPixelsPerMetre, 1.f, 1.f) / 2.f), Fit{}), 4u);
+		// Nothing asking: the tail. Held whole: the whole, whatever the fit.
+		EXPECT_EQ(wantedLevel(picture(0, 0.f), Fit{}), 4u);
 		auto pinned = picture(4, 0.f);
 		pinned.pinned = true;
-		EXPECT_EQ(wantedLevel(pinned, 3), 0u);
-		// A bias makes it coarser, never past the tail.
-		EXPECT_EQ(wantedLevel(picture(4, 2048.f), 2), 2u);
-		EXPECT_EQ(wantedLevel(picture(4, 2048.f), 9), 4u);
+		EXPECT_EQ(wantedLevel(pinned, Fit{ 0.1f, 0.f }), 0u);
+		// A share under 1 asks for that much of the need, never past the tail: a quarter two levels coarser, none the tail.
+		EXPECT_EQ(wantedLevel(picture(4, 2048.f), unseen(0.25f)), 2u);
+		EXPECT_EQ(wantedLevel(picture(4, 2048.f), unseen(0.f)), 4u);
+		// A need just over a level's texels gives that level up at a share just under 1; one twice over it only at a half.
+		EXPECT_EQ(wantedLevel(picture(4, 1100.f), unseen(0.9f)), 1u);
+		EXPECT_EQ(wantedLevel(picture(4, 2048.f), unseen(0.9f)), 0u);
+		// Seen: what its seen users ask for is held at the seen share, however little of the rest is.
+		EXPECT_EQ(wantedLevel(picture(4, 2048.f, 0.0, 1024.f), unseen(0.f)), 1u);
+		EXPECT_EQ(wantedLevel(picture(4, 2048.f, 0.0, 1024.f), Fit{ 0.5f, 0.f }), 2u);
+		EXPECT_EQ(wantedLevel(picture(4, 2048.f, 0.0, 1024.f), Fit{}), 0u);
 	}
 
-	// What all ask for past the budget: every want made coarser by the same levels, the fewest that fit.
-	TEST(TextureStreaming, BiasFitsTheBudget) {
+	// What all ask for past the budget: the largest share of every need that fits. Asking alike, they give up a level
+	// together.
+	TEST(TextureStreaming, FitFitsTheBudget) {
 		const std::vector<Streamed> textures{ picture(4, 2048.f), picture(4, 2048.f), picture(4, 2048.f) };
 		PlanSettings settings;
 		settings.budget = 5 * kMiB;
-		const auto made = plan(textures, settings, 0, 0.0);
-		EXPECT_EQ(made.bias, 1u);
+		const auto made = plan(textures, settings, Fit{}, 0.0);
+		EXPECT_FLOAT_EQ(made.fit.unseen, 0.5f);
+		EXPECT_FLOAT_EQ(made.fit.seen, 1.f);
 		EXPECT_EQ(made.asked, 3 * heldBytes(textures[0], 1));
 		EXPECT_LE(made.asked, settings.budget);
 		settings.budget = 20 * kMiB;
-		EXPECT_EQ(plan(textures, settings, 0, 0.0).bias, 0u);
+		EXPECT_FLOAT_EQ(plan(textures, settings, Fit{}, 0.0).fit.unseen, 1.f);
+		// Not even the tails fit: every one at its tail.
+		settings.budget = 1;
+		const auto none = plan(textures, settings, Fit{}, 0.0);
+		EXPECT_FLOAT_EQ(none.fit.unseen, 0.f);
+		EXPECT_FLOAT_EQ(none.fit.seen, 0.f);
+		EXPECT_EQ(none.asked, 3 * heldBytes(textures[0], 4));
 	}
 
-	// The bias made finer again only once that fits well inside the budget: no going back and forth on its edge.
-	TEST(TextureStreaming, BiasLowersOnlyWellInside) {
+	// Past the budget, what no seen user asks for gives way first, down to its tail, and what is seen keeps the whole; only
+	// once the unseen are at their tails does the seen give way.
+	TEST(TextureStreaming, UnseenGiveWayFirst) {
+		const std::vector<Streamed> textures{ picture(4, 2048.f, 0.0, 2048.f), picture(4, 2048.f) };
+		PlanSettings settings;
+		settings.budget = heldBytes(textures[0], 0) + heldBytes(textures[1], 2);
+		const auto made = plan(textures, settings, Fit{}, 0.0);
+		EXPECT_FLOAT_EQ(made.fit.seen, 1.f);
+		EXPECT_LT(made.fit.unseen, 1.f);
+		EXPECT_EQ(wantedLevel(textures[0], made.fit), 0u);
+		EXPECT_EQ(wantedLevel(textures[1], made.fit), 2u);
+		EXPECT_LE(made.asked, settings.budget);
+
+		settings.budget = heldBytes(textures[0], 1) + heldBytes(textures[1], 4);
+		const auto tight = plan(textures, settings, Fit{}, 0.0);
+		EXPECT_FLOAT_EQ(tight.fit.unseen, 0.f);
+		EXPECT_FLOAT_EQ(tight.fit.seen, 0.5f);
+		EXPECT_EQ(wantedLevel(textures[0], tight.fit), 1u);
+		EXPECT_EQ(wantedLevel(textures[1], tight.fit), 4u);
+	}
+
+	// Past the budget by a little, only the texture whose need is least over its level's texels gives that level up: the
+	// near one, asking for twice what the next level has, keeps the whole.
+	TEST(TextureStreaming, LeastOverGivesUpFirst) {
+		const std::vector<Streamed> textures{ picture(4, 4000.f), picture(4, 1100.f) };
+		PlanSettings settings;
+		settings.budget = heldBytes(textures[0], 0) + heldBytes(textures[1], 1) + kMiB / 4;
+		const auto made = plan(textures, settings, Fit{}, 0.0);
+		EXPECT_LT(made.fit.unseen, 1.f);
+		EXPECT_GT(made.fit.unseen, 0.9f);
+		EXPECT_EQ(wantedLevel(textures[0], made.fit), 0u);
+		EXPECT_EQ(wantedLevel(textures[1], made.fit), 1u);
+		EXPECT_LE(made.asked, settings.budget);
+	}
+
+	// The fit raised again only as far as fits well inside the budget: no going back and forth on its edge.
+	TEST(TextureStreaming, FitRisesOnlyWellInside) {
 		const std::vector<Streamed> textures{ picture(1, 2048.f) };
 		PlanSettings settings;
 		settings.lowerAt = 0.9f;
 		settings.budget = heldBytes(textures[0], 0) + heldBytes(textures[0], 0) / 20; // the whole is 95% of it
-		EXPECT_EQ(plan(textures, settings, 1, 0.0).bias, 1u);
-		EXPECT_EQ(plan(textures, settings, 0, 0.0).bias, 0u);
+		EXPECT_FLOAT_EQ(plan(textures, settings, unseen(0.5f), 0.0).fit.unseen, 0.5f);
+		EXPECT_FLOAT_EQ(plan(textures, settings, Fit{}, 0.0).fit.unseen, 1.f);
+		// From lower, as far as well inside: the level below the whole, not the whole on the edge.
+		EXPECT_FLOAT_EQ(plan(textures, settings, unseen(0.2f), 0.0).fit.unseen, 0.5f);
 		settings.budget = heldBytes(textures[0], 0) * 2; // half of it
-		EXPECT_EQ(plan(textures, settings, 1, 0.0).bias, 0u);
+		EXPECT_FLOAT_EQ(plan(textures, settings, unseen(0.5f), 0.0).fit.unseen, 1.f);
 	}
 
 	// Room made for a finer level by letting go of levels no longer asked for, the longest unasked first, and only as much
@@ -113,7 +172,7 @@ namespace SFE::EngineTests {
 		PlanSettings settings;
 		settings.keepSeconds = 60.0;
 		settings.budget = 12 * kMiB;
-		const auto made = plan(textures, settings, 0, 25.0);
+		const auto made = plan(textures, settings, Fit{}, 25.0);
 		ASSERT_EQ(made.changes.size(), 2u);
 		EXPECT_EQ(made.changes[0].texture, 0u);
 		EXPECT_EQ(made.changes[0].first, 4u);
@@ -123,7 +182,7 @@ namespace SFE::EngineTests {
 		// Less room: both let go of, the older first; with two changes at once the read waits.
 		settings.budget = 6 * kMiB;
 		settings.maxChanges = 2;
-		const auto tight = plan(textures, settings, 0, 25.0);
+		const auto tight = plan(textures, settings, Fit{}, 25.0);
 		ASSERT_EQ(tight.changes.size(), 2u);
 		EXPECT_EQ(tight.changes[0].texture, 0u);
 		EXPECT_EQ(tight.changes[1].texture, 1u);
@@ -135,7 +194,7 @@ namespace SFE::EngineTests {
 		PlanSettings settings;
 		settings.keepSeconds = 60.0;
 		settings.budget = 64 * kMiB;
-		const auto made = plan(textures, settings, 0, 100.0);
+		const auto made = plan(textures, settings, Fit{}, 100.0);
 		ASSERT_EQ(made.changes.size(), 1u);
 		EXPECT_EQ(made.changes[0].texture, 0u);
 		EXPECT_EQ(made.changes[0].first, 4u);
@@ -148,7 +207,7 @@ namespace SFE::EngineTests {
 		pinned.pinned = true;
 		PlanSettings settings;
 		settings.budget = kMiB;
-		const auto made = plan({ pinned }, settings, 0, 0.0);
+		const auto made = plan({ pinned }, settings, Fit{}, 0.0);
 		ASSERT_EQ(made.changes.size(), 1u);
 		EXPECT_EQ(made.changes[0].first, 0u);
 
@@ -157,14 +216,14 @@ namespace SFE::EngineTests {
 		many[1].busy = true;
 		settings.budget = 64 * kMiB;
 		settings.maxChanges = 4;
-		const auto some = plan(many, settings, 0, 0.0);
+		const auto some = plan(many, settings, Fit{}, 0.0);
 		ASSERT_EQ(some.changes.size(), 2u);
 		for (const auto& change : some.changes) {
 			EXPECT_GE(change.texture, 2u);
 		}
 	}
 
-	// Plans applied one after another settle: every texture at what is asked of it at the bias, the pool within the budget.
+	// Plans applied one after another settle: every texture at what is asked of it at the fit, the pool within the budget.
 	TEST(TextureStreaming, SettlesWithinTheBudget) {
 		std::vector<Streamed> textures;
 		for (int i = 0; i < 40; ++i) {
@@ -174,13 +233,13 @@ namespace SFE::EngineTests {
 		PlanSettings settings;
 		settings.budget = 24 * kMiB;
 		settings.keepSeconds = 1000.0;
-		uint32_t bias = 0;
-		const auto settled = settle(textures, settings, bias);
-		const auto last = plan(settled, settings, bias, 200.0);
+		Fit fit;
+		const auto settled = settle(textures, settings, fit);
+		const auto last = plan(settled, settings, fit, 200.0);
 		EXPECT_TRUE(last.changes.empty());
 		EXPECT_LE(last.held, settings.budget);
 		for (const auto& texture : settled) {
-			EXPECT_LE(texture.first, wantedLevel(texture, last.bias));
+			EXPECT_LE(texture.first, wantedLevel(texture, last.fit));
 		}
 	}
 }

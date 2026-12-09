@@ -20,6 +20,8 @@ namespace AssetsModule::TextureStreaming {
 		uint32_t first = 0;
 		// The texels across its larger side the nearest of its users drawn asks for: 0 when none asks for more than the tail.
 		float need = 0.f;
+		// Of that, what the nearest of the users seen on the last frame asks for (no more than `need`).
+		float seen = 0.f;
 		// Held whole whatever is asked: a user draws it that tells no need (a pass drawing it by itself).
 		bool pinned = false;
 		// Its levels being changed: left as they are until that is done.
@@ -34,9 +36,19 @@ namespace AssetsModule::TextureStreaming {
 	// across. gpu_texture_need.cs works it out the same way.
 	float pixelsPerUv(float distance, float nearest, float pixelsPerMetre, float metresPerUv, float scale);
 
-	// The first level of `texture` to hold: the coarsest whose larger side still has `need` texels, 0 when only the whole
-	// has, the tail when even that has more than is asked; then `bias` levels coarser, never past the tail. Pinned: 0.
-	uint32_t wantedLevel(const Streamed& texture, uint32_t bias);
+	// The shares of the textures' needs held so that what all ask for fits the budget: `unseen` of what all their users ask
+	// for, `seen` of what those seen on the last frame do. The unseen give way first, down to nothing (every texture at what
+	// its seen users ask, its tail where none is seen), and only then the seen; within each, a texture whose need is least
+	// over a level's texels gives that level up first, the nearest keeping theirs longest. Both 1: every need whole.
+	struct Fit {
+		float seen = 1.f;
+		float unseen = 1.f;
+	};
+
+	// The first level of `texture` to hold: the coarsest whose larger side still has `fit.unseen` of its `need`, or
+	// `fit.seen` of its `seen`, in texels; 0 when only the whole has, the tail when even that has more than is asked.
+	// Pinned: 0.
+	uint32_t wantedLevel(const Streamed& texture, Fit fit);
 	// The device's bytes of its levels from `first` down.
 	uint64_t heldBytes(const Streamed& texture, uint32_t first);
 
@@ -44,8 +56,8 @@ namespace AssetsModule::TextureStreaming {
 		uint64_t budget = 0;       // the bytes all the streamed textures may hold
 		uint32_t maxChanges = 4;   // changes under way at once, the busy ones among them
 		double keepSeconds = 60.0; // levels no longer asked for kept this long while there is room for them
-		// The bias made finer only where what that asks for fits in this share of the budget, so it does not go back and
-		// forth by a level on the budget's edge.
+		// The shares raised only as far as what that asks for fits in this share of the budget, so the levels do not go back
+		// and forth on the budget's edge.
 		float lowerAt = 0.9f;
 	};
 
@@ -55,9 +67,9 @@ namespace AssetsModule::TextureStreaming {
 	};
 
 	struct Plan {
-		// Levels every texture's need is made coarser by so that what they all ask for fits the budget.
-		uint32_t bias = 0;
-		// The bytes all of them ask for at that bias, the pinned whole.
+		// The shares of the needs held so that what they all ask for fits the budget.
+		Fit fit;
+		// The bytes all of them ask for at those, the pinned whole.
 		uint64_t asked = 0;
 		// The bytes they hold now.
 		uint64_t held = 0;
@@ -67,6 +79,6 @@ namespace AssetsModule::TextureStreaming {
 		std::vector<Change> changes;
 	};
 
-	// `lastBias` the bias of the plan before, `now` the clock `wanted` is on.
-	Plan plan(const std::vector<Streamed>& textures, const PlanSettings& settings, uint32_t lastBias, double now);
+	// `last` the fit of the plan before (a Fit as made for the first), `now` the clock `wanted` is on.
+	Plan plan(const std::vector<Streamed>& textures, const PlanSettings& settings, Fit last, double now);
 }

@@ -83,7 +83,8 @@ namespace AssetsModule::TextureStreaming {
 			uint32_t target = 0; // to start from this one
 			bool reread = false; // its file was written again: what it holds to be read again
 			double wanted = 0.0; // when all it held was last asked for
-			float need = 0.f;    // the texels across the last plan asked for, need scale in
+			float need = 0.f;    // the texels across the last plan asked for, need scale in: all its users', the seen ones'
+			float seen = 0.f;
 			bool pinned = false;
 			uint32_t asked = 0;  // the first level the last plan asked of it
 
@@ -103,13 +104,16 @@ namespace AssetsModule::TextureStreaming {
 		// The textures each model holds, by its path.
 		std::unordered_map<std::string, std::vector<Texture*>> gHeld;
 		std::vector<MaterialUse> gMaterials;
-		// What the last measure gave each material: the pixels a unit of its UV covers, and a metre covers, at its nearest.
+		// What the last measure gave each material: the pixels a unit of its UV covers, and a metre covers, at its nearest;
+		// all its copies' and those seen on the last frame.
 		std::vector<float> gPerUv;
 		std::vector<float> gPerMetre;
+		std::vector<float> gSeenPerUv;
+		std::vector<float> gSeenPerMetre;
 		// Textures held whole by a Held, by handle id, and how many times.
 		std::unordered_map<uint32_t, uint32_t> gHolds;
 		// The last plan's.
-		uint32_t gBias = 0;
+		Fit gFit;
 		uint64_t gAsked = 0;
 		uint64_t gStreamedHeld = 0;
 		std::atomic<bool> gPlanning{ false };
@@ -196,7 +200,8 @@ namespace AssetsModule::TextureStreaming {
 			std::vector<Job> jobs;
 			{
 				std::lock_guard lock(gMutex);
-				std::unordered_map<uint32_t, float> needs;
+				// By texture: what all its users ask for, and its seen ones.
+				std::unordered_map<uint32_t, std::pair<float, float>> needs;
 				std::unordered_set<uint32_t> pinned;
 				for (size_t index = 0; index < gMaterials.size(); ++index) {
 					const auto& material = gMaterials[index];
@@ -204,17 +209,22 @@ namespace AssetsModule::TextureStreaming {
 						continue;
 					}
 					const bool pins = material.refs > material.sceneRefs;
-					const float perUv = index < gPerUv.size() ? gPerUv[index] : 0.f;
-					const float perMetre = index < gPerMetre.size() ? gPerMetre[index] : 0.f;
+					const auto at = [index](const std::vector<float>& measured) { return index < measured.size() ? measured[index] : 0.f; };
+					const float perUv = at(gPerUv);
+					const float perMetre = at(gPerMetre);
+					const float seenPerUv = at(gSeenPerUv);
+					const float seenPerMetre = at(gSeenPerMetre);
 					for (const auto& use : material.uses) {
 						if (pins) {
 							pinned.insert(use.texture);
 							continue;
 						}
 						const float need = (std::max)(perUv * use.perUv, perMetre * use.perMetre) * numbers.needScale;
+						const float seen = (std::max)(seenPerUv * use.perUv, seenPerMetre * use.perMetre) * numbers.needScale;
 						if (std::isfinite(need) && need > 0.f) {
 							auto& most = needs[use.texture];
-							most = (std::max)(most, need);
+							most.first = (std::max)(most.first, need);
+							most.second = (std::max)(most.second, std::isfinite(seen) ? (std::min)(seen, need) : 0.f);
 						}
 					}
 				}
@@ -230,7 +240,8 @@ namespace AssetsModule::TextureStreaming {
 					}
 					auto s = streamedOf(record);
 					const auto need = needs.find(record.handle.id);
-					s.need = need != needs.end() ? need->second : 0.f;
+					s.need = need != needs.end() ? need->second.first : 0.f;
+					s.seen = need != needs.end() ? need->second.second : 0.f;
 					s.pinned = !numbers.stream || pinned.contains(record.handle.id);
 					records.emplace_back(texture, &record);
 					streamed.push_back(s);
@@ -239,15 +250,16 @@ namespace AssetsModule::TextureStreaming {
 				settings.budget = static_cast<uint64_t>((std::max)(0.f, numbers.budgetMiB) * kMiB);
 				settings.maxChanges = static_cast<uint32_t>((std::max)(1, numbers.changes));
 				settings.keepSeconds = numbers.keepSeconds;
-				const auto planned = plan(streamed, settings, gBias, now);
-				gBias = planned.bias;
+				const auto planned = plan(streamed, settings, gFit, now);
+				gFit = planned.fit;
 				gAsked = planned.asked;
 				gStreamedHeld = planned.held;
 				for (size_t i = 0; i < records.size(); ++i) {
 					auto& record = *records[i].second;
 					record.need = streamed[i].need;
+					record.seen = streamed[i].seen;
 					record.pinned = streamed[i].pinned;
-					record.asked = wantedLevel(streamed[i], planned.bias);
+					record.asked = wantedLevel(streamed[i], planned.fit);
 					if (record.asked <= streamed[i].first) {
 						record.wanted = now;
 					}
@@ -383,7 +395,7 @@ namespace AssetsModule::TextureStreaming {
 
 		struct Status {
 			bool on = false;
-			uint32_t bias = 0;
+			Fit fit;
 			uint64_t asked = 0;
 			uint64_t budget = 0;
 			size_t busy = 0;
@@ -395,7 +407,7 @@ namespace AssetsModule::TextureStreaming {
 			out.on = tuning().stream;
 			out.budget = static_cast<uint64_t>((std::max)(0.f, tuning().budgetMiB) * kMiB);
 			std::lock_guard lock(gMutex);
-			out.bias = gBias;
+			out.fit = gFit;
 			out.asked = gAsked;
 			for (const auto& [texture, record] : gRecords) {
 				if (!record.streamed()) {
@@ -534,12 +546,16 @@ namespace AssetsModule::TextureStreaming {
 
 	void measured(const uint32_t* words, const uint32_t count) {
 		std::lock_guard lock(gMutex);
-		const uint32_t materials = count / 2;
-		gPerUv.resize(materials);
-		gPerMetre.resize(materials);
+		// Four words a material (gpu_texture_need.cs): all its copies' pixels a UV unit and a metre cover, then its seen ones'.
+		const uint32_t materials = count / 4;
+		for (auto* measured : { &gPerUv, &gPerMetre, &gSeenPerUv, &gSeenPerMetre }) {
+			measured->resize(materials);
+		}
 		for (uint32_t i = 0; i < materials; ++i) {
-			std::memcpy(&gPerUv[i], &words[2 * i], sizeof(float));
-			std::memcpy(&gPerMetre[i], &words[2 * i + 1], sizeof(float));
+			std::memcpy(&gPerUv[i], &words[4 * i], sizeof(float));
+			std::memcpy(&gPerMetre[i], &words[4 * i + 1], sizeof(float));
+			std::memcpy(&gSeenPerUv[i], &words[4 * i + 2], sizeof(float));
+			std::memcpy(&gSeenPerMetre[i], &words[4 * i + 3], sizeof(float));
 		}
 	}
 
@@ -632,6 +648,8 @@ namespace AssetsModule::TextureStreaming {
 			row.first = record.first;
 			row.streamed = record.streamed();
 			row.wanted = row.streamed ? record.asked : 0;
+			row.need = row.streamed ? record.need : 0.f;
+			row.seen = row.streamed ? record.seen : 0.f;
 			row.pinned = row.streamed && record.pinned;
 			row.format = record.desc.format;
 			row.wholeBytes = SFE::Render::textureBytes(record.desc);
@@ -651,11 +669,13 @@ namespace AssetsModule::TextureStreaming {
 			"JSON: \"totalMiB\" what they take, \"wholeMiB\" what they would with every level, \"deviceMiB\" all the RHI's sampled "
 			"textures (the rest, \"otherMiB\", made by passes themselves), \"byKind\" (whole: no model's; array; distant: a model's "
 			"small levels' copy; model: a model's material texture), \"byFolder\" (the file's first two folders), \"streaming\" (on, "
-			"the budget and what the streamed textures hold and ask for, the bias every need is made coarser by to fit it, the "
-			"changes under way and those still to make), and \"textures\": each with its \"path\", \"kind\", \"size\", \"format\", "
-			"\"levels\" in its chain, \"first\" level on the device, \"wanted\" the first one asked for (streamed only), \"pinned\" "
-			"held whole, \"mib\" now and \"wholeMib\" with every level, and the \"models\" holding it. {\"top\": 40} how many "
-			"textures (0 all), {\"filter\": \"props\"} only those whose path has it.";
+			"the budget and what the streamed textures hold and ask for, the shares of the needs held to fit it (\"fitSeen\" "
+			"of what the users seen on the last frame ask for, \"fitUnseen\" of what all do: these give way first; 1 whole), the "
+			"changes under way and those still to make), and \"textures\": each with its \"path\", \"kind\", \"size\", "
+			"\"format\", \"levels\" in its chain, \"first\" level on the device, \"wanted\" the first one asked for, \"need\" "
+			"and \"seen\" the texels across all its users and its seen ones ask for (streamed only), \"pinned\" held whole, "
+			"\"mib\" now and \"wholeMib\" with every level, and the \"models\" holding it. {\"top\": 40} how many textures (0 "
+			"all), {\"filter\": \"props\"} only those whose path has it.";
 	}
 
 	std::string command(const Json::Value& args) {
@@ -681,7 +701,8 @@ namespace AssetsModule::TextureStreaming {
 		streaming["budgetMiB"] = mib(state.budget);
 		streaming["heldMiB"] = mib(sums.streamed);
 		streaming["askedMiB"] = mib(state.asked);
-		streaming["bias"] = state.bias;
+		streaming["fitSeen"] = state.fit.seen;
+		streaming["fitUnseen"] = state.fit.unseen;
 		streaming["textures"] = static_cast<Json::UInt64>(sums.streamedCount);
 		streaming["pinned"] = static_cast<Json::UInt64>(sums.pinnedCount);
 		streaming["busy"] = static_cast<Json::UInt64>(state.busy);
@@ -715,6 +736,10 @@ namespace AssetsModule::TextureStreaming {
 			one["first"] = row.first;
 			if (row.streamed) {
 				one["wanted"] = row.wanted;
+				if (row.streamed) {
+					one["need"] = row.need;
+					one["seen"] = row.seen;
+				}
 				one["pinned"] = row.pinned;
 			}
 			one["mib"] = mib(row.bytes);
@@ -741,9 +766,9 @@ namespace AssetsModule::TextureStreaming {
 		const auto state = status();
 		ImGui::Text("%zu textures from files: %.0f MiB (all levels %.0f); device textures %.0f MiB", all.size(), mib(sums.total),
 			mib(sums.whole), mib(sums.device));
-		ImGui::Text("Streaming %s: %zu textures hold %.0f MiB, ask %.0f of %.0f MiB, %u levels coarser; %zu pinned, %zu changing, %zu to change",
-			state.on ? "on" : "off", sums.streamedCount, mib(sums.streamed), mib(state.asked), mib(state.budget), state.bias, sums.pinnedCount,
-			state.busy, state.pending);
+		ImGui::Text("Streaming %s: %zu textures hold %.0f MiB, ask %.0f of %.0f MiB, needs held: seen %.0f%%, unseen %.0f%%; "
+			"%zu pinned, %zu changing, %zu to change", state.on ? "on" : "off", sums.streamedCount, mib(sums.streamed), mib(state.asked),
+			mib(state.budget), state.fit.seen * 100.f, state.fit.unseen * 100.f, sums.pinnedCount, state.busy, state.pending);
 		for (size_t kind = 0; kind < sums.byKind.size(); ++kind) {
 			ImGui::Text("  %-8s %5zu  %7.1f MiB", kindName(static_cast<Kind>(kind)), sums.countByKind[kind], mib(sums.byKind[kind]));
 		}
