@@ -4,6 +4,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "SceneTree.h"
@@ -58,6 +59,12 @@ namespace SFE::Render {
 	// aggregates of the cells under it: voxels made of voxels lose a little at every level, a wall's corners first. The
 	// light each piece stops is laid on the squares of the voxel's sides it covers, one piece behind another stopping what
 	// the first let through, so copies tiling a wall stay a wall and a wood stays as see-through as its trees are.
+	//
+	// A model's levels go down to half the finest cell's voxel in its own units (modelVoxelsForCells), which a copy
+	// stretched past its size does not reach: one such copy would make every cell over it err by more than its voxels. A
+	// model whose copies are stretched past what its levels hold is made finer for the cells on the workers, down to half
+	// the finest cell's voxel at its largest stretch (VoxelModel::finer), once for all its copies and again only when one
+	// is stretched further still; no cell is made meanwhile, and the cells over its copies are made again with it.
 	//
 	// Aggregates are made for the cells views want, not for every cell: a crown of trees is a volume of voxels, and a
 	// forest's every cell would not fit. A view's walk tells the cells it would have stopped at had they their aggregates
@@ -134,6 +141,10 @@ namespace SFE::Render {
 		// Cells wanted and not made as they are now.
 		size_t waiting() const;
 		size_t building() const { return mBuilding.size(); }
+		// Models being made finer for the cells.
+		size_t modelsBuilding() const { return mModelBuilding.size(); }
+		// The voxels the cells take of a model the copies are of: those it was made finer with for them, else its own.
+		std::shared_ptr<const VoxelModel> cellVoxelsOf(const std::shared_ptr<const VoxelModel>& voxels) const;
 
 		// Whether a cell's aggregate is as everything under it is now.
 		bool current(uint32_t node) const;
@@ -173,10 +184,22 @@ namespace SFE::Render {
 			uint64_t drawn = 0;    // the frame it was last drawn or made in
 			bool building = false;
 		};
+		// A model the copies are of.
+		struct ModelState {
+			std::shared_ptr<const VoxelModel> made;  // as the copies give it
+			std::shared_ptr<const VoxelModel> finer; // made finer for the cells, null while none is
+			size_t copies = 0;
+			float stretch = 0.f;  // the largest of its copies' since it had none
+			float asked = 0.f;    // the finest asked of it, in its units: none as fine is asked again
+			bool building = false;
+		};
 		struct Job;
 		struct Building;
+		struct ModelBuilding;
 
 		void grow();
+		void countModel(const Copy& copy, bool in);
+		bool wantsFiner(const ModelState& model) const;
 		void touch(uint32_t node);
 		void letGo(NodeState& state);
 		void keepToBudget();
@@ -192,5 +215,7 @@ namespace SFE::Render {
 		size_t mBytes = 0;
 		std::vector<Wanted> mWanted;       // the nearest first
 		std::vector<std::unique_ptr<Building>> mBuilding;
+		std::unordered_map<const VoxelModel*, ModelState> mModels;
+		std::vector<std::unique_ptr<ModelBuilding>> mModelBuilding;
 	};
 }

@@ -797,8 +797,21 @@ void main() {
 		EXPECT_FALSE(plain->voxels());
 		ASSERT_TRUE(voxelled->voxels());
 		std::string why;
-		EXPECT_TRUE(validateVoxelModel(*voxelled->voxels(), &why)) << why;
-		EXPECT_GT(voxelled->voxels()->levels.size(), 1u);
+		const VoxelModel& made = *voxelled->voxels();
+		EXPECT_TRUE(validateVoxelModel(made, &why)) << why;
+		EXPECT_GT(made.levels.size(), 1u);
+		// Finer for the scene's cells when asked, from the same parts: the levels a copy is drawn at by itself the same.
+		ASSERT_TRUE(made.finer);
+		const float finest = made.levels.front().edge * 0.5f;
+		const auto finer = made.finer(finest);
+		ASSERT_TRUE(finer && *finer);
+		EXPECT_TRUE(validateVoxelModel(*finer, &why)) << why;
+		EXPECT_LT(finer->levels.front().edge, made.levels.front().edge);
+		ASSERT_EQ(finer->levels.size() - finer->alone, made.levels.size() - made.alone);
+		for (size_t l = 0; l + made.alone < made.levels.size(); ++l) {
+			EXPECT_EQ(finer->levels[finer->alone + l].voxelCount, made.levels[made.alone + l].voxelCount) << "level " << l << " a copy is drawn at by itself";
+		}
+		std::printf("the loader's voxels down to %.4f, made finer when asked for %.4f down to %.4f\n", made.levels.front().edge, finest, finer->levels.front().edge);
 	}
 
 	// Not a check but a measure, run only when asked: SFE_VOXEL_MODELS, model files or folders of them separated by ';',

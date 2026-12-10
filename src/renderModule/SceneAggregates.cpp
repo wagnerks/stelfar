@@ -23,6 +23,16 @@ namespace SFE::Render {
 		constexpr uint32_t kMostAcross = 4;
 
 		// A copy under a cell, as its job holds it: in the cell itself (own), or in a cell under it.
+		// The most a copy's transform stretches its model: the longest of its axes.
+		float stretchOf(const Math::Mat4& transform) {
+			float stretch = 0.f;
+			for (int i = 0; i < 3; ++i) {
+				const auto& column = transform[i];
+				stretch = std::max(stretch, std::sqrt(column[0] * column[0] + column[1] * column[1] + column[2] * column[2]));
+			}
+			return stretch;
+		}
+
 		struct CellCopy {
 			uint32_t object = 0;
 			std::shared_ptr<const VoxelModel> voxels;
@@ -478,6 +488,11 @@ namespace SFE::Render {
 		Tasks::Future<std::shared_ptr<const CellAggregate>> result;
 	};
 
+	struct SceneAggregates::ModelBuilding {
+		const VoxelModel* model = nullptr;
+		Tasks::Future<std::shared_ptr<const VoxelModel>> result;
+	};
+
 	// The aggregate of a cell as its job holds it: Missing when it cannot stand in, else its voxels gathered from every copy
 	// under it (by their objects), the same bytes for the same copies whatever came before.
 	static std::shared_ptr<const CellAggregate> makeCellAggregate(const std::vector<CellCopy>& copiesIn, const float lo[3], const float hi[3], const float edge,
@@ -564,6 +579,9 @@ namespace SFE::Render {
 		for (const auto& b : mBuilding) {
 			b->result.wait();
 		}
+		for (const auto& b : mModelBuilding) {
+			b->result.wait();
+		}
 	}
 
 	float modelVoxelsForCells(const SceneTreeOptions& tree, const SceneAggregateOptions& options) {
@@ -587,6 +605,48 @@ namespace SFE::Render {
 			mBytes -= state.aggregate->bytes();
 			state.aggregate.reset();
 		}
+	}
+
+	void SceneAggregates::countModel(const Copy& copy, const bool in) {
+		const auto& voxels = copy.source.voxels;
+		if (!voxels || !*voxels) {
+			return;
+		}
+		if (in) {
+			ModelState& model = mModels[voxels.get()];
+			model.made = voxels;
+			++model.copies;
+			model.stretch = std::max(model.stretch, stretchOf(copy.source.transform));
+			return;
+		}
+		const auto it = mModels.find(voxels.get());
+		if (it == mModels.end() || --it->second.copies > 0) {
+			return;
+		}
+		if (it->second.building) {
+			it->second.stretch = 0.f;
+		}
+		else {
+			mModels.erase(it);
+		}
+	}
+
+	bool SceneAggregates::wantsFiner(const ModelState& model) const {
+		if (model.building || model.copies == 0 || !model.made->finer || model.made->levels.empty()) {
+			return false;
+		}
+		// What the finest cells take of a copy: voxels of half theirs, at its stretch.
+		const float floor = modelVoxelsForCells(mTree.options(), mOptions);
+		const VoxelModel& have = model.finer ? *model.finer : *model.made;
+		if (have.levels.front().edge * model.stretch <= floor * 1.0001f) {
+			return false;
+		}
+		return model.asked == 0.f || floor / model.stretch < model.asked;
+	}
+
+	std::shared_ptr<const VoxelModel> SceneAggregates::cellVoxelsOf(const std::shared_ptr<const VoxelModel>& voxels) const {
+		const auto it = voxels ? mModels.find(voxels.get()) : mModels.end();
+		return it != mModels.end() && it->second.finer ? it->second.finer : voxels;
 	}
 
 	void SceneAggregates::touch(uint32_t node) {
@@ -620,7 +680,10 @@ namespace SFE::Render {
 		}
 		for (size_t i = 0; i < count; ++i) {
 			if (objects[i] != SceneTree::kNone) {
+				// Its model counted out as it was and in as it is.
+				countModel(mCopies[objects[i]], false);
 				mCopies[objects[i]] = Copy{ items[i], sources[i] };
+				countModel(mCopies[objects[i]], true);
 			}
 		}
 		// A batch of its own: a cell freed by the change may be the very slot the tree gives a new cell, whose cells over it
@@ -640,6 +703,7 @@ namespace SFE::Render {
 		mTree.remove(objects);
 		for (const uint32_t object : objects) {
 			if (object < mCopies.size()) {
+				countModel(mCopies[object], false);
 				mCopies[object] = Copy{};
 			}
 		}
@@ -650,7 +714,12 @@ namespace SFE::Render {
 		for (const auto& b : mBuilding) {
 			b->result.wait();
 		}
+		for (const auto& b : mModelBuilding) {
+			b->result.wait();
+		}
 		mBuilding.clear();
+		mModelBuilding.clear();
+		mModels.clear();
 		mTree.clear();
 		mCopies.clear();
 		mStates.clear();
@@ -739,6 +808,22 @@ namespace SFE::Render {
 
 	void SceneAggregates::start(const size_t most) {
 		grow();
+		// The models wanted finer first; no cell is made while one is, as it would be made again once that is in.
+		for (auto& [key, model] : mModels) {
+			if (!wantsFiner(model)) {
+				continue;
+			}
+			model.asked = modelVoxelsForCells(mTree.options(), mOptions) / model.stretch;
+			model.building = true;
+			auto building = std::make_unique<ModelBuilding>();
+			building->model = key;
+			building->result = Tasks::async([made = model.made, finest = model.asked]() { return made->finer(finest); }, Tasks::Priority::Background,
+				"Scene: a model's voxels finer for the cells");
+			mModelBuilding.push_back(std::move(building));
+		}
+		if (!mModelBuilding.empty()) {
+			return;
+		}
 		const auto& nodes = mTree.nodes();
 		size_t launched = 0;
 		for (const Wanted& w : mWanted) {
@@ -768,7 +853,7 @@ namespace SFE::Render {
 				for (uint32_t slot = r.firstItem; slot < r.firstItem + r.itemCount; ++slot) {
 					const uint32_t object = mTree.items()[slot].object;
 					const Copy& copy = mCopies[object];
-					job->copies.push_back({ object, copy.source.voxels, copy.source.transform, copy.item.reach, copy.item.mask, n == node });
+					job->copies.push_back({ object, cellVoxelsOf(copy.source.voxels), copy.source.transform, copy.item.reach, copy.item.mask, n == node });
 				}
 				for (const uint32_t child : r.children) {
 					if (child != SceneTree::kNone) {
@@ -788,6 +873,46 @@ namespace SFE::Render {
 	}
 
 	size_t SceneAggregates::collect() {
+		// The models made finer: the cells over their copies let go of, to be made again with them.
+		std::vector<const VoxelModel*> finer;
+		std::vector<std::unique_ptr<ModelBuilding>> modelsLeft;
+		for (auto& b : mModelBuilding) {
+			if (b->result.valid() && !b->result.ready()) {
+				modelsLeft.push_back(std::move(b));
+				continue;
+			}
+			const bool taken = b->result.valid();
+			auto made = taken ? b->result.get() : nullptr;
+			const auto it = mModels.find(b->model);
+			if (it == mModels.end()) {
+				continue;
+			}
+			ModelState& model = it->second;
+			model.building = false;
+			if (!taken) {
+				// The workers did not take it (they were stopping): asked again while wanted.
+				model.asked = 0.f;
+			}
+			const VoxelModel& have = model.finer ? *model.finer : *model.made;
+			if (made && *made && made->levels.front().edge < have.levels.front().edge) {
+				model.finer = std::move(made);
+				finer.push_back(b->model);
+			}
+			if (model.copies == 0) {
+				mModels.erase(it);
+			}
+		}
+		mModelBuilding = std::move(modelsLeft);
+		if (!finer.empty()) {
+			++mBatch;
+			for (uint32_t object = 0; object < mCopies.size(); ++object) {
+				const VoxelModel* voxels = mCopies[object].source.voxels.get();
+				if (voxels && std::find(finer.begin(), finer.end(), voxels) != finer.end()) {
+					touch(mTree.nodeOf(object));
+				}
+			}
+		}
+
 		size_t installed = 0;
 		std::vector<std::unique_ptr<Building>> left;
 		for (auto& b : mBuilding) {
@@ -822,12 +947,16 @@ namespace SFE::Render {
 		size_t made = 0;
 		for (;;) {
 			start();
-			if (mBuilding.empty()) {
+			if (mBuilding.empty() && mModelBuilding.empty()) {
 				break;
 			}
 			// None taken at all is the workers stopping, when nothing is made; a making thrown away (its cell changed while it
-			// was made) is made again on the next round.
+			// was made) is made again on the next round, as are the cells over a model made finer.
 			size_t taken = 0;
+			for (const auto& b : mModelBuilding) {
+				b->result.wait();
+				taken += b->result.valid() ? 1 : 0;
+			}
 			for (const auto& b : mBuilding) {
 				b->result.wait();
 				taken += b->result.valid() ? 1 : 0;
@@ -915,11 +1044,7 @@ namespace SFE::Render {
 			return 0;
 		}
 		const uint32_t alone = std::min(model.alone, levels - 1);
-		float stretch = 0.f;
-		for (int i = 0; i < 3; ++i) {
-			const auto& column = copy.source.transform[i];
-			stretch = std::max(stretch, std::sqrt(column[0] * column[0] + column[1] * column[1] + column[2] * column[2]));
-		}
+		const float stretch = stretchOf(copy.source.transform);
 		using namespace SceneCullRule;
 		const auto& lo = copy.item.lo;
 		const auto& hi = copy.item.hi;
@@ -1010,6 +1135,28 @@ namespace SFE::Render {
 		}
 		if (held != mBytes) {
 			return fail("what the aggregates hold is counted as " + std::to_string(mBytes) + " bytes, not " + std::to_string(held));
+		}
+		// Every model the copies are of counted, with as many copies as are of it; none kept with none but while it is made.
+		std::unordered_map<const VoxelModel*, size_t> counted;
+		for (const Copy& copy : mCopies) {
+			if (copy.source.voxels && *copy.source.voxels) {
+				++counted[copy.source.voxels.get()];
+			}
+		}
+		for (const auto& [model, state] : mModels) {
+			const auto it = counted.find(model);
+			const size_t copies = it == counted.end() ? 0 : it->second;
+			if (copies != state.copies || (copies == 0 && !state.building)) {
+				return fail("a model counted with " + std::to_string(state.copies) + " copies, " + std::to_string(copies) + " of it there");
+			}
+			if (state.finer && state.finer->levels.front().edge >= state.made->levels.front().edge) {
+				return fail("a model made finer no finer than it was");
+			}
+		}
+		for (const auto& [model, copies] : counted) {
+			if (!mModels.contains(model)) {
+				return fail("a model " + std::to_string(copies) + " copies are of not counted");
+			}
 		}
 		return true;
 	}

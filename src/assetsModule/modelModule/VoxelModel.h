@@ -101,6 +101,11 @@ namespace SFE {
 		std::vector<VoxelLevel> levels; // the finest first
 		// The finest level a copy is drawn at by itself: those finer cost more than its triangles and are the cells' only.
 		uint32_t alone = 0;
+		// How to make it finer for the scene's cells, when its copies are stretched past what its levels hold
+		// (SceneAggregates): its levels down to the first no larger than `finest`, in its own units, made as these were or
+		// read from the cache. Null when none finer can be made. Set by whoever made it (ModelLoader), never kept in the
+		// cache; any thread.
+		std::function<std::shared_ptr<const VoxelModel>(float finest)> finer;
 		std::vector<VoxelBrick> bricks;
 		std::vector<Voxel> voxels;
 		VoxelModelStats stats;

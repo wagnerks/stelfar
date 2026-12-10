@@ -93,24 +93,14 @@ namespace {
 		SFE::buildModelClusters(parts);
 	}
 
-	// A model's far representation (VoxelModel), read from the cache or made, when the engine is told to: of its parts as
-	// they rest, so none for a model with an armature, whose shape is its pose. The levels a copy is drawn at by itself cost
-	// no more than its triangles at their coarsest: its clusters' roots, or a part's coarsest level, or the part whole; the
-	// scene's cells take finer ones, down to half the voxel of the finest cell. After clusterParts.
-	std::shared_ptr<const SFE::VoxelModel> voxelsOf(SFE::Tree<SFE::MeshObject3D>& meshes, const Armature& armature) {
-		static bool& wanted = SFE::Params::value("Geometry", "voxels", false,
-			{ "Each model gets its voxels (the far representation) as it loads, read from the cache or made; off: none are made" });
-		static float& finest = SFE::Params::value("Geometry", "voxelsFinest", SFE::Render::modelVoxelsForCells({}, {}),
-			{ .help = "The finest voxels a model is made with for the scene's cells, in its own units: half the voxel of the finest "
-				"cell's aggregate. Finer cells stand in nearer, and every model's voxels take about four times the memory a halving",
-				.min = 0.f, .max = 2.f });
-		if (!wanted || !armature.bones.empty()) {
-			return nullptr;
-		}
+	// A model's voxels from `meshes`, its parts as they rest, down to the first level no larger than `finest` (its own
+	// units), read from the cache or made. The levels a copy is drawn at by itself cost no more than its triangles at their
+	// coarsest: its clusters' roots, or a part's coarsest level, or the part whole. After clusterParts.
+	std::shared_ptr<SFE::VoxelModel> makeVoxels(const std::vector<SFE::MeshObject3D*>& meshes, const float finest) {
 		std::vector<SFE::VoxelPart> parts;
 		SFE::VoxelModelOptions options;
 		options.finest = finest;
-		for (auto* part : partsOf(meshes)) {
+		for (auto* part : meshes) {
 			parts.push_back({ &part->mesh, &part->material });
 			const auto& mesh = part->mesh;
 			const size_t indices = mesh.clusters && *mesh.clusters ? static_cast<size_t>(mesh.clusters->stats.rootTriangles) * 3
@@ -122,6 +112,31 @@ namespace {
 		}
 		auto voxels = std::make_shared<SFE::VoxelModel>(SFE::voxelModelOf(parts, SFE::VoxelTextures::files(), options));
 		return *voxels ? std::move(voxels) : nullptr;
+	}
+
+	// A model's far representation (VoxelModel), read from the cache or made, when the engine is told to: of its parts as
+	// they rest, so none for a model with an armature, whose shape is its pose. Down to half the voxel of the scene's
+	// finest cell for its copies as they are; finer for copies stretched past that when the scene's cells ask, from the
+	// model `path` names (VoxelModel::finer: assets live till the end, and the model is the one the path names then).
+	std::shared_ptr<const SFE::VoxelModel> voxelsOf(SFE::Tree<SFE::MeshObject3D>& meshes, const Armature& armature, const std::string& path) {
+		static bool& wanted = SFE::Params::value("Geometry", "voxels", false,
+			{ "Each model gets its voxels (the far representation) as it loads, read from the cache or made; off: none are made" });
+		static float& finest = SFE::Params::value("Geometry", "voxelsFinest", SFE::Render::modelVoxelsForCells({}, {}),
+			{ .help = "The finest voxels a model is made with for the scene's cells, in its own units: half the voxel of the finest "
+				"cell's aggregate. Finer cells stand in nearer, and every model's voxels take about four times the memory a halving. "
+				"A model whose copies are stretched is made finer still as the scene asks",
+				.min = 0.f, .max = 2.f });
+		if (!wanted || !armature.bones.empty()) {
+			return nullptr;
+		}
+		auto voxels = makeVoxels(partsOf(meshes), finest);
+		if (voxels) {
+			voxels->finer = [path](const float finer) -> std::shared_ptr<const SFE::VoxelModel> {
+				auto* model = AssetsManager::instance()->getAsset<Model>(path);
+				return model ? makeVoxels(partsOf(const_cast<SFE::Tree<SFE::MeshObject3D>&>(model->getMeshTree())), finer) : nullptr;
+			};
+		}
+		return voxels;
 	}
 
 	bool released(const Model* model) {
@@ -837,7 +852,7 @@ AssetsModule::Model* ModelLoader::reload(const std::string& path) {
 		return nullptr;
 	}
 	clusterParts(loaded.meshes);
-	auto voxels = voxelsOf(loaded.meshes, loaded.armature);
+	auto voxels = voxelsOf(loaded.meshes, loaded.armature, path);
 	auto textures = hold(partsOf(loaded.meshes));
 	auto* model = new Model(std::move(loaded.meshes), std::move(loaded.armature), std::move(loaded.animations), std::move(voxels));
 	counted(*model, std::move(textures));
@@ -857,7 +872,7 @@ AssetsModule::Model* ModelLoader::publish(const std::string& path, Loaded&& load
 		SFE::Render::Limbs::instance().attach(path, vertices);
 		clusterParts(loaded.meshes);
 	}
-	auto voxels = loaded.ok ? voxelsOf(loaded.meshes, loaded.armature) : nullptr;
+	auto voxels = loaded.ok ? voxelsOf(loaded.meshes, loaded.armature, path) : nullptr;
 	// Its textures held before anyone can see it, and outside the lock (hold may wait for the device thread): one let
 	// go of since it was read (releaseModel) is read back first.
 	auto textures = loaded.ok && !tDistantTexels ? hold(partsOf(loaded.meshes)) : std::vector<Texture*>{};

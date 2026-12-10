@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -27,6 +28,7 @@
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "assetsModule/modelModule/Vertex.h"
 #include "assetsModule/modelModule/VoxelModel.h"
+#include "core/Params.h"
 #include "mathModule/Quaternion.h"
 #include "mathModule/Utils.h"
 #include "renderModule/ClusterLodRule.h"
@@ -65,6 +67,7 @@ namespace SFE::SceneAggregatesTests {
 		std::shared_ptr<const VoxelModel> voxels;
 		float lo[3]{};
 		float hi[3]{};
+		std::atomic<int> finerMade{ 0 }; // how many times its voxels were made finer
 
 		std::vector<VoxelPart> voxelParts() const {
 			std::vector<VoxelPart> out;
@@ -86,8 +89,19 @@ namespace SFE::SceneAggregatesTests {
 			t.key = [](const std::string& path) { return static_cast<uint64_t>(std::hash<std::string>{}(path)); };
 			return t;
 		}
-		void make(const VoxelModelOptions& options) {
-			voxels = std::make_shared<VoxelModel>(buildVoxelModel(voxelParts(), textures(), options));
+		// Its voxels as a model loading makes them: finer when asked (VoxelModel::finer), from the same parts, unless `finer`
+		// is false.
+		void make(const VoxelModelOptions& options, const bool finer = true) {
+			auto made = std::make_shared<VoxelModel>(buildVoxelModel(voxelParts(), textures(), options));
+			if (finer) {
+				made->finer = [this, options](const float finest) {
+					++finerMade;
+					VoxelModelOptions asked = options;
+					asked.finest = finest;
+					return std::make_shared<const VoxelModel>(buildVoxelModel(voxelParts(), textures(), asked));
+				};
+			}
+			voxels = made;
 			std::memcpy(lo, voxels->lo, sizeof(lo));
 			std::memcpy(hi, voxels->hi, sizeof(hi));
 		}
@@ -698,20 +712,23 @@ namespace SFE::SceneAggregatesTests {
 	}
 
 	// A model's levels finer than a copy may cost by itself are the cells': a fine cell takes its copies at half its voxel
-	// from them, erring by no more than its own voxels, while a copy by itself is never drawn finer than its own finest
-	// (VoxelModel::alone), however near. Made with none finer, the cell errs by its copies' coarser voxels.
+	// from them -- made so as the model loads, or made finer when the scene asks --, erring by no more than its own voxels,
+	// while a copy by itself is never drawn finer than its own finest (VoxelModel::alone), however near. A model that cannot
+	// be made finer leaves the cell erring by its copies' coarser voxels.
 	TEST(SceneAggregates, ACellTakesItsCopiesFinerThanACopyByItself) {
 		const SceneTreeOptions treeOptions{ 8.f, 4 };
 		const SceneAggregateOptions options{ 16, 4 };
 		const float cellVoxel = treeOptions.cell / static_cast<float>(options.voxels);
-		for (const bool finer : { true, false }) {
+		enum class Made { AsItLoads, WhenAsked, NoFiner };
+		for (const Made made : { Made::AsItLoads, Made::WhenAsked, Made::NoFiner }) {
+			const bool finer = made != Made::NoFiner;
 			auto crown = crownShape(80, 7);
 			VoxelModelOptions modelOptions;
-			modelOptions.finest = finer ? Render::modelVoxelsForCells(treeOptions, options) : 0.f;
-			crown->make(modelOptions);
+			modelOptions.finest = made == Made::AsItLoads ? Render::modelVoxelsForCells(treeOptions, options) : 0.f;
+			crown->make(modelOptions, finer);
 			const VoxelModel& model = *crown->voxels;
 			ASSERT_GT(model.levels[model.alone].edge, cellVoxel) << "a copy by itself already as fine as the cells";
-			EXPECT_EQ(model.alone > 0, finer);
+			EXPECT_EQ(model.alone > 0, made == Made::AsItLoads);
 			std::vector<Copy> copies;
 			for (int i = 0; i < 4; ++i) {
 				copies.push_back({ crown.get(), placed({ 1.f + 1.5f * i, 0.f, 2.f + 0.5f * i }, 40.f * i, 0.f, 1.f), 0.f, 3u });
@@ -725,18 +742,78 @@ namespace SFE::SceneAggregatesTests {
 			const CellAggregate* a = aggregates.aggregateOf(cell);
 			ASSERT_TRUE(a && a->stands());
 			EXPECT_FLOAT_EQ(a->edge, cellVoxel);
+			EXPECT_EQ(crown->finerMade.load(), made == Made::WhenAsked ? 1 : 0) << "made finer when its levels already held its copies, or more than once";
 			if (finer) {
 				EXPECT_EQ(a->error, a->edge) << "a fine cell errs by more than its voxels";
 			}
 			else {
-				EXPECT_NEAR(a->error, model.levels[0].edge, 1e-5f * model.levels[0].edge) << "made with none finer, a cell errs by its copies' finest";
+				EXPECT_NEAR(a->error, model.levels[0].edge, 1e-5f * model.levels[0].edge) << "with none finer, a cell errs by its copies' finest";
 			}
 			for (const float distance : { 0.5f, 2.f, 8.f, 30.f, 120.f, 500.f, 2000.f }) {
 				const auto view = cameraView(Math::Vec3(copies[0].transform[3]) + Math::Vec3{ 0.f, 1.5f, distance }, { 0.f, 0.f, -1.f }, 60.f, 1080.f, 1.f);
 				EXPECT_GE(aggregates.levelOf(view, 0), model.alone) << "a copy by itself drawn finer than its own at " << distance;
 			}
-			std::printf("%s: a copy by itself from voxels of %.3f, the cell's aggregate errs by %.3f (its voxels %.3f)\n", finer ? "finer for the cells" : "none finer",
-				model.levels[model.alone].edge, a->error, a->edge);
+			std::string why;
+			EXPECT_TRUE(aggregates.validate(&why)) << why;
+			const char* names[] = { "made fine as it loads", "made finer when asked", "none finer" };
+			std::printf("%s: a copy by itself from voxels of %.3f, the cells take them of %.3f, the cell's aggregate errs by %.3f (its voxels %.3f)\n",
+				names[static_cast<int>(made)], model.levels[model.alone].edge, aggregates.cellVoxelsOf(crown->voxels)->levels.front().edge, a->error, a->edge);
+		}
+	}
+
+	// A copy stretched past what its model's levels hold has the model made finer for the cells, once for all its copies
+	// and again only when one is stretched further still, the cells over them made again with it: the cell over it errs by
+	// its own voxels. One that cannot be made finer leaves the cell erring by its voxels stretched. The models no copy is of
+	// any longer are let go of.
+	TEST(SceneAggregates, StretchedCopiesHaveTheirModelMadeFinerForTheCells) {
+		const SceneTreeOptions treeOptions{ 8.f, 4 };
+		const SceneAggregateOptions options{ 16, 4 };
+		const float floor = Render::modelVoxelsForCells(treeOptions, options);
+		for (const bool finer : { true, false }) {
+			// A sheet of 1 m, made as a model loads: down to half the finest cell's voxel in its own units.
+			auto sheet = wallShape(1.f, 1.f);
+			VoxelModelOptions modelOptions;
+			modelOptions.finest = floor;
+			sheet->make(modelOptions, finer);
+			ASSERT_LE(sheet->voxels->levels.front().edge, floor);
+			SceneTree tree(treeOptions);
+			SceneAggregates aggregates(tree, options);
+			std::vector<Copy> copies;
+			std::string why;
+			float most = 0.f; // the largest stretch in the cell
+			const auto add = [&](const float stretch, const int asked) {
+				most = (std::max)(most, stretch);
+				const auto object = static_cast<uint32_t>(copies.size());
+				copies.push_back({ sheet.get(), placed({ 1.f + static_cast<float>(object), 0.5f, 3.f }, 0.f, 0.f, stretch), 0.f, 3u });
+				tell(aggregates, { object }, copies);
+				makeAll(aggregates);
+				EXPECT_EQ(aggregates.modelsBuilding(), 0u);
+				EXPECT_TRUE(aggregates.validate(&why)) << why;
+				const std::string what = "a copy stretched " + std::to_string(stretch) + (finer ? "" : ", none finer");
+				EXPECT_EQ(sheet->finerMade.load(), finer ? asked : 0) << what << ": made finer so many times";
+				const CellAggregate* a = aggregates.aggregateOf(tree.nodeOf(object));
+				ASSERT_TRUE(a && a->stands()) << what;
+				const float cellsTake = aggregates.cellVoxelsOf(sheet->voxels)->levels.front().edge;
+				ASSERT_EQ(tree.nodeOf(object), tree.nodeOf(0)) << "the copies in one cell";
+				if (finer || sheet->voxels->levels.front().edge * most <= floor) {
+					EXPECT_EQ(a->error, a->edge) << what << ": the cell errs by more than its voxels";
+					EXPECT_LE(cellsTake * most, floor * 1.0001f) << what;
+				}
+				else {
+					EXPECT_NEAR(a->error, sheet->voxels->levels.front().edge * most, 1e-5f) << what << ": the cell errs by other than its copies' voxels stretched";
+				}
+				std::printf("%s: the cells take voxels of %.4f, the cell errs by %.3f (its voxels %.3f)\n", what.c_str(), cellsTake, a->error, a->edge);
+			};
+			add(1.f, 0);
+			add(3.f, 1);
+			add(2.5f, 1);
+			add(6.f, 2);
+			std::vector<uint32_t> all(copies.size());
+			std::iota(all.begin(), all.end(), 0u);
+			aggregates.remove(all);
+			makeAll(aggregates);
+			EXPECT_EQ(aggregates.cellVoxelsOf(sheet->voxels), sheet->voxels) << "a model no copy is of kept made finer";
+			EXPECT_TRUE(aggregates.validate(&why)) << why;
 		}
 	}
 
@@ -1020,9 +1097,13 @@ namespace SFE::SceneAggregatesTests {
 		in.read(reinterpret_cast<char*>(fileCopies.data()), static_cast<std::streamsize>(fileCopies.size() * sizeof(FileCopy)));
 		ASSERT_TRUE(in) << "a short file";
 
-		// Each model's voxels as the loader makes them, finer for the cells down to half the finest cell's voxel.
+		// Each model's voxels as the loader gives them (Params Geometry/voxels): for the cells down to half the finest cell's
+		// voxel in its own units, and finer when the cells ask for copies stretched past that.
 		const SceneTreeOptions treeOptions{ 32.f, 10 };
 		const SceneAggregateOptions cellOptions;
+		bool& voxelsWanted = Params::value("Geometry", "voxels", false);
+		const bool voxelsWere = voxelsWanted;
+		voxelsWanted = true;
 		const auto voxelStart = std::chrono::steady_clock::now();
 		std::vector<std::shared_ptr<const VoxelModel>> voxels(modelCount);
 		std::vector<std::pair<Math::Vec3, Math::Vec3>> boxes(modelCount, { Math::Vec3{ 0.f }, Math::Vec3{ 0.f } });
@@ -1035,32 +1116,22 @@ namespace SFE::SceneAggregatesTests {
 			}
 			Math::Vec3 lo{ 3.0e38f };
 			Math::Vec3 hi{ -3.0e38f };
-			std::vector<VoxelPart> parts;
-			VoxelModelOptions options;
-			options.finest = Render::modelVoxelsForCells(treeOptions, cellOptions);
 			for (const auto* part : model->getLODs()->front().meshes) {
 				lo = { (std::min)(lo.x, part->aabb.center.x - part->aabb.extents.x), (std::min)(lo.y, part->aabb.center.y - part->aabb.extents.y),
 					(std::min)(lo.z, part->aabb.center.z - part->aabb.extents.z) };
 				hi = { (std::max)(hi.x, part->aabb.center.x + part->aabb.extents.x), (std::max)(hi.y, part->aabb.center.y + part->aabb.extents.y),
 					(std::max)(hi.z, part->aabb.center.z + part->aabb.extents.z) };
-				parts.push_back({ &part->mesh, &part->material });
-				const auto& mesh = part->mesh;
-				const size_t indices = mesh.clusters && *mesh.clusters ? static_cast<size_t>(mesh.clusters->stats.rootTriangles) * 3
-					: !mesh.lodIndices.empty() ? mesh.lodIndices.back().size() : mesh.indices.size();
-				options.triangles += static_cast<uint32_t>(indices / 3);
 			}
 			if (lo.x <= hi.x) {
 				boxes[m] = { (lo + hi) * 0.5f, (hi - lo) * 0.5f };
 			}
-			if (model->getArmature().bones.empty()) {
-				auto made = std::make_shared<VoxelModel>(voxelModelOf(parts, VoxelTextures::files(), options));
-				if (*made) {
-					voxelBytes += made->bricks.size() * sizeof(VoxelBrick) + made->voxels.size() * sizeof(Voxel);
-					voxelCount += made->voxels.size();
-					voxels[m] = std::move(made);
-				}
+			if (const auto& made = model->voxels()) {
+				voxelBytes += made->bricks.size() * sizeof(VoxelBrick) + made->voxels.size() * sizeof(Voxel);
+				voxelCount += made->voxels.size();
+				voxels[m] = made;
 			}
 		}
+		voxelsWanted = voxelsWere;
 		const double voxelSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - voxelStart).count();
 		size_t withVoxels = 0;
 		for (const auto& v : voxels) {
@@ -1142,18 +1213,19 @@ namespace SFE::SceneAggregatesTests {
 			return stretch;
 		};
 		const auto voxelOf = [&](const uint32_t level) { return std::ldexp(treeOptions.cell, static_cast<int>(level)) / static_cast<float>(cellOptions.voxels); };
-		const auto copyError = [&](const uint32_t copy, const float cellVoxel) {
-			const auto& v = sources[copy].voxels;
+		// What a copy makes a cell err by, of the voxels the cell takes of its model (`aggregates`' made finer, or as loaded).
+		const auto copyError = [&](const SceneAggregates* aggregates, const uint32_t copy, const float cellVoxel) {
+			const auto v = aggregates ? aggregates->cellVoxelsOf(sources[copy].voxels) : sources[copy].voxels;
 			const float stretch = stretchOf(sources[copy].transform);
 			return v && !v->levels.empty() ? v->levels[v->levelFor(cellVoxel * 0.5f, stretch)].edge * stretch : 0.f;
 		};
 		{
-			// Copies whose voxels, stretched, go no finer than a cell of the finest level takes: such a cell errs by more than
-			// its own voxels. The models most of them are of.
+			// Copies whose voxels as loaded, stretched, go no finer than a cell of the finest level takes: such a cell errs by
+			// more than its own voxels unless their model is made finer. The models most of them are of.
 			std::map<uint32_t, size_t> coarse;
 			size_t coarseCopies = 0;
 			for (uint32_t i = 0; i < copyCount; ++i) {
-				if (copyError(i, voxelOf(0)) > voxelOf(0) * 1.0001f) {
+				if (copyError(nullptr, i, voxelOf(0)) > voxelOf(0) * 1.0001f) {
 					++coarse[fileCopies[i].model];
 					++coarseCopies;
 				}
@@ -1174,7 +1246,7 @@ namespace SFE::SceneAggregatesTests {
 			}
 		}
 		std::map<uint32_t, std::pair<float, uint32_t>> cellErrors; // node -> what it errs by, the model setting it
-		const auto cellError = [&](const SceneTree& tree, const uint32_t node) {
+		const auto cellError = [&](const SceneAggregates& aggregates, const SceneTree& tree, const uint32_t node) {
 			const auto found = cellErrors.find(node);
 			if (found != cellErrors.end()) {
 				return found->second;
@@ -1184,7 +1256,7 @@ namespace SFE::SceneAggregatesTests {
 			std::vector<uint32_t> objects;
 			under(tree, node, objects);
 			for (const uint32_t o : objects) {
-				const float e = copyError(o, cellVoxel);
+				const float e = copyError(&aggregates, o, cellVoxel);
 				if (e > worst.first) {
 					worst = { e, fileCopies[o].model };
 				}
@@ -1277,7 +1349,7 @@ namespace SFE::SceneAggregatesTests {
 						tooNear += 1.0;
 						continue;
 					}
-					const auto [error, model] = cellError(tree, node);
+					const auto [error, model] = cellError(aggregates, tree, node);
 					const float ratio = error / voxelOf(record.level);
 					byRatio[ratio <= 1.5f ? 0 : ratio <= 2.f ? 1 : ratio <= 4.f ? 2 : 3] += 1.0;
 					if (model != ~0u) {
@@ -1287,6 +1359,31 @@ namespace SFE::SceneAggregatesTests {
 			}
 			std::string why;
 			EXPECT_TRUE(aggregates.validate(&why)) << why;
+			{
+				// The models made finer for their copies' stretch, and what their voxels hold.
+				size_t finer = 0;
+				size_t finerBytes = 0;
+				std::vector<std::pair<size_t, uint32_t>> largest;
+				for (uint32_t m = 0; m < modelCount; ++m) {
+					const auto cells = aggregates.cellVoxelsOf(voxels[m]);
+					if (cells && cells != voxels[m]) {
+						++finer;
+						const size_t bytes = cells->bricks.size() * sizeof(VoxelBrick) + cells->voxels.size() * sizeof(Voxel);
+						finerBytes += bytes;
+						largest.push_back({ bytes, m });
+					}
+				}
+				std::sort(largest.rbegin(), largest.rend());
+				std::string most;
+				for (size_t k = 0; k < (std::min)(largest.size(), size_t{ 4 }); ++k) {
+					const uint32_t m = largest[k].second;
+					char text[160];
+					std::snprintf(text, sizeof(text), "%s%s %.1f MB down to %.4f", k ? "; " : "", std::filesystem::path(paths[m]).filename().string().c_str(),
+						largest[k].first / 1048576.0, aggregates.cellVoxelsOf(voxels[m])->levels.front().edge);
+					most += text;
+				}
+				std::printf("  %zu models made finer for their copies' stretch, %.1f MB (the largest: %s)\n", finer, finerBytes / 1048576.0, most.c_str());
+			}
 			std::string levels;
 			for (const auto& [level, count] : madeByLevel) {
 				levels += " " + std::to_string(level) + ":" + std::to_string(count);
