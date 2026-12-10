@@ -14,6 +14,7 @@
 #include "ModelCache.h"
 #include "ModelRelease.h"
 #include "ModelText.h"
+#include "VoxelModel.h"
 #include "logsModule/logger.h"
 #include "assetsModule/TextureHandler.h"
 #include "assetsModule/TextureStreaming.h"
@@ -89,6 +90,31 @@ namespace {
 			parts.push_back(&part->mesh);
 		}
 		SFE::buildModelClusters(parts);
+	}
+
+	// A model's far representation (VoxelModel), read from the cache or made, when the engine is told to: of its parts as
+	// they rest, so none for a model with an armature, whose shape is its pose. Its voxels cost no more than its triangles
+	// at their coarsest: its clusters' roots, or a part's coarsest level, or the part whole. After clusterParts.
+	std::shared_ptr<const SFE::VoxelModel> voxelsOf(SFE::Tree<SFE::MeshObject3D>& meshes, const Armature& armature) {
+		static bool& wanted = SFE::Params::value("Geometry", "voxels", false,
+			{ "Each model gets its voxels (the far representation) as it loads, read from the cache or made; off: none are made" });
+		if (!wanted || !armature.bones.empty()) {
+			return nullptr;
+		}
+		std::vector<SFE::VoxelPart> parts;
+		SFE::VoxelModelOptions options;
+		for (auto* part : partsOf(meshes)) {
+			parts.push_back({ &part->mesh, &part->material });
+			const auto& mesh = part->mesh;
+			const size_t indices = mesh.clusters && *mesh.clusters ? static_cast<size_t>(mesh.clusters->stats.rootTriangles) * 3
+				: !mesh.lodIndices.empty() ? mesh.lodIndices.back().size() : mesh.indices.size();
+			options.triangles += static_cast<uint32_t>(indices / 3);
+		}
+		if (parts.empty()) {
+			return nullptr;
+		}
+		auto voxels = std::make_shared<SFE::VoxelModel>(SFE::voxelModelOf(parts, SFE::VoxelTextures::files(), options));
+		return *voxels ? std::move(voxels) : nullptr;
 	}
 
 	bool released(const Model* model) {
@@ -804,8 +830,9 @@ AssetsModule::Model* ModelLoader::reload(const std::string& path) {
 		return nullptr;
 	}
 	clusterParts(loaded.meshes);
+	auto voxels = voxelsOf(loaded.meshes, loaded.armature);
 	auto textures = hold(partsOf(loaded.meshes));
-	auto* model = new Model(std::move(loaded.meshes), std::move(loaded.armature), std::move(loaded.animations));
+	auto* model = new Model(std::move(loaded.meshes), std::move(loaded.armature), std::move(loaded.animations), std::move(voxels));
 	counted(*model, std::move(textures));
 	std::lock_guard lock(mtx);
 	AssetsManager::instance()->replaceAsset(path, model);
@@ -823,6 +850,7 @@ AssetsModule::Model* ModelLoader::publish(const std::string& path, Loaded&& load
 		SFE::Render::Limbs::instance().attach(path, vertices);
 		clusterParts(loaded.meshes);
 	}
+	auto voxels = loaded.ok ? voxelsOf(loaded.meshes, loaded.armature) : nullptr;
 	// Its textures held before anyone can see it, and outside the lock (hold may wait for the device thread): one let
 	// go of since it was read (releaseModel) is read back first.
 	auto textures = loaded.ok && !tDistantTexels ? hold(partsOf(loaded.meshes)) : std::vector<Texture*>{};
@@ -832,7 +860,7 @@ AssetsModule::Model* ModelLoader::publish(const std::string& path, Loaded&& load
 	// Made outside the lock too: made on a worker, the model waits on the main thread to bind its meshes, and the main
 	// thread may be in here meanwhile with a model of its own (a web's veil) -- each waited on the other for good.
 	AssetsModule::Model* asset = loaded.ok
-		? AssetsManager::instance()->createAsset<Model>(path, std::move(loaded.meshes), std::move(loaded.armature), std::move(loaded.animations))
+		? AssetsManager::instance()->createAsset<Model>(path, std::move(loaded.meshes), std::move(loaded.armature), std::move(loaded.animations), std::move(voxels))
 		: nullptr;
 	if (asset && tDistantTexels) {
 		uncounted(*asset);

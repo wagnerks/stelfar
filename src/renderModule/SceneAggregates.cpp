@@ -1,0 +1,948 @@
+#include "SceneAggregates.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <unordered_map>
+
+#include "ClusterLodRule.h"
+#include "SceneCullRule.h"
+#include "VoxelRule.h"
+#include "assetsModule/modelModule/VoxelGather.h"
+#include "multithreading/Tasks.h"
+
+namespace SFE::Render {
+	namespace {
+		// What an aggregate that does not stand in errs by: it never shows within any threshold.
+		constexpr float kNever = 3.0e38f;
+		constexpr uint16_t kManySources = 65535;
+		// A cell whose box is this many times its voxels across on an axis is past what its voxels hold (a copy's box past
+		// the world): its aggregate is not made.
+		constexpr uint32_t kMostAcross = 4;
+
+		// A copy under a cell, as its job holds it: in the cell itself (own), or in a cell under it.
+		struct CellCopy {
+			uint32_t object = 0;
+			std::shared_ptr<const VoxelModel> voxels;
+			Math::Mat4 transform{ 1.f };
+			float reach = 0.f;
+			uint32_t mask = 0;
+			bool own = true;
+		};
+
+		void cross(const float a[3], const float b[3], float out[3]) {
+			out[0] = a[1] * b[2] - a[2] * b[1];
+			out[1] = a[2] * b[0] - a[0] * b[2];
+			out[2] = a[0] * b[1] - a[1] * b[0];
+		}
+
+		// A source's voxels as boxes in the world, the same for all of a source's level: its own axes a voxel's edge long,
+		// the outline each pair of its sides makes across each world axis (|that side's area vector . the axis|) and all of
+		// it, half its extent along each world axis, and where its own normals go (the cofactors of its axes, turned back
+		// where they mirror: a normal goes as the inverse transpose).
+		struct Frame {
+			float axes[3][3]{};    // [its own axis][world axis]
+			float side[3][3]{};    // [world axis][its own axis]
+			float outline[3]{};
+			float half[3]{};
+			float normals[3][3]{}; // [its own axis][world axis]
+		};
+
+		// `axes` the world vectors of the source's own unit axes (a model's turned and stretched by its copy), `edge` its voxels'.
+		Frame frameOf(const float axes[3][3], const float edge) {
+			Frame f;
+			for (int i = 0; i < 3; ++i) {
+				for (int k = 0; k < 3; ++k) {
+					f.axes[i][k] = axes[i][k] * edge;
+				}
+			}
+			float sides[3][3];
+			cross(f.axes[1], f.axes[2], sides[0]);
+			cross(f.axes[2], f.axes[0], sides[1]);
+			cross(f.axes[0], f.axes[1], sides[2]);
+			for (int w = 0; w < 3; ++w) {
+				for (int i = 0; i < 3; ++i) {
+					f.side[w][i] = std::fabs(sides[i][w]);
+					f.outline[w] += f.side[w][i];
+					f.half[w] += std::fabs(f.axes[i][w]) * 0.5f;
+				}
+			}
+			float cof[3][3];
+			cross(axes[1], axes[2], cof[0]);
+			cross(axes[2], axes[0], cof[1]);
+			cross(axes[0], axes[1], cof[2]);
+			const float det = axes[0][0] * cof[0][0] + axes[0][1] * cof[0][1] + axes[0][2] * cof[0][2];
+			const float sign = det < 0.f ? -1.f : 1.f;
+			for (int i = 0; i < 3; ++i) {
+				for (int k = 0; k < 3; ++k) {
+					f.normals[i][k] = cof[i][k] * sign;
+				}
+			}
+			return f;
+		}
+
+		// A source voxel as it is drawn (sfe_voxel.glsl): its covers along its own axes, its normal there, and whether it is a
+		// sheet -- then its plane's offset from the centre in edges and how opaque the sheet is.
+		struct Drawn {
+			float cover[3]{};
+			float normal[3]{};
+			float agreement = 0.f;
+			float offset = 0.f;
+			bool sheet = false;
+			float alpha = 0.f;
+		};
+
+		Drawn drawnOf(const Voxel& voxel) {
+			using namespace VoxelRule;
+			Drawn d;
+			for (int k = 0; k < 3; ++k) {
+				d.cover[k] = voxel.cover[k] / 255.f;
+			}
+			voxelNormal(voxel, d.normal[0], d.normal[1], d.normal[2]);
+			d.agreement = static_cast<float>(voxel.spread & 127u) / 127.f;
+			d.offset = sfeVoxelPlaneOffset(voxel.plane);
+			d.sheet = sfeVoxelIsSheet(d.cover[0], d.cover[1], d.cover[2], d.normal[0], d.normal[1], d.normal[2], d.agreement);
+			if (d.sheet) {
+				d.alpha = sfeVoxelSheetAlpha(d.cover[0], d.cover[1], d.cover[2], d.normal[0], d.normal[1], d.normal[2], d.offset);
+			}
+			return d;
+		}
+
+		// The piece of a sheet voxel's plane inside its box, in the box's own frame (a unit box centred on 0), its corners in
+		// order round it: up to six, where the plane crosses the box's edges.
+		size_t sheetPiece(const Drawn& d, float out[6][3]) {
+			float points[12][3];
+			size_t count = 0;
+			for (int a = 0; a < 3; ++a) {
+				const int b = (a + 1) % 3;
+				const int c = (a + 2) % 3;
+				if (std::fabs(d.normal[a]) < 1e-7f) {
+					continue;
+				}
+				for (int sb = 0; sb < 2; ++sb) {
+					for (int sc = 0; sc < 2; ++sc) {
+						const float yb = sb ? 0.5f : -0.5f;
+						const float yc = sc ? 0.5f : -0.5f;
+						const float x = (d.offset - d.normal[b] * yb - d.normal[c] * yc) / d.normal[a];
+						if (x >= -0.5f && x <= 0.5f && count < 12) {
+							points[count][a] = x;
+							points[count][b] = yb;
+							points[count][c] = yc;
+							++count;
+						}
+					}
+				}
+			}
+			if (count < 3) {
+				return 0;
+			}
+			float mid[3]{};
+			for (size_t p = 0; p < count; ++p) {
+				for (int k = 0; k < 3; ++k) {
+					mid[k] += points[p][k] / static_cast<float>(count);
+				}
+			}
+			// Round the normal: by the angle in the plane from a line across it.
+			float t1[3];
+			const float helper[3] = { std::fabs(d.normal[0]) < 0.9f ? 1.f : 0.f, std::fabs(d.normal[0]) < 0.9f ? 0.f : 1.f, 0.f };
+			cross(d.normal, helper, t1);
+			float t2[3];
+			cross(d.normal, t1, t2);
+			std::array<std::pair<float, size_t>, 12> order;
+			for (size_t p = 0; p < count; ++p) {
+				float r[3];
+				for (int k = 0; k < 3; ++k) {
+					r[k] = points[p][k] - mid[k];
+				}
+				order[p] = { std::atan2(r[0] * t2[0] + r[1] * t2[1] + r[2] * t2[2], r[0] * t1[0] + r[1] * t1[1] + r[2] * t1[2]), p };
+			}
+			std::sort(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(count));
+			// Corners met twice (where the plane runs through a corner of the box) once.
+			size_t kept = 0;
+			for (size_t p = 0; p < count && kept < 6; ++p) {
+				const float* q = points[order[p].second];
+				if (kept > 0 && std::fabs(q[0] - out[kept - 1][0]) + std::fabs(q[1] - out[kept - 1][1]) + std::fabs(q[2] - out[kept - 1][2]) < 1e-6f) {
+					continue;
+				}
+				std::memcpy(out[kept++], q, sizeof(float) * 3);
+			}
+			while (kept > 1 && std::fabs(out[0][0] - out[kept - 1][0]) + std::fabs(out[0][1] - out[kept - 1][1]) + std::fabs(out[0][2] - out[kept - 1][2]) < 1e-6f) {
+				--kept;
+			}
+			return kept >= 3 ? kept : 0;
+		}
+
+		// The aggregate's voxels as they are gathered.
+		struct Target {
+			explicit Target(const uint32_t samples) : grid(samples) {}
+			VoxelGather::Grid grid;
+			float origin[3]{};
+			uint32_t dims[3]{};
+			float edge = 0.f;
+		};
+
+		uint32_t indexAlong(const float t, const float origin, const float step, const uint32_t count) {
+			const float v = std::floor((t - origin) / step);
+			if (!(v >= 0.f)) {
+				return 0;
+			}
+			return std::min(static_cast<uint32_t>(std::min(v, 4.0e9f)), count - 1);
+		}
+
+		// The squares of the target's voxels' sides across world axis w whose middles lie within [lo, hi] along the two
+		// other axes: from, to (inclusive) along each; false when none.
+		bool squaresWithin(const Target& t, const uint32_t w, const float lo[2], const float hi[2], int32_t from[2], int32_t to[2]) {
+			const uint32_t K = t.grid.samples();
+			const float q = t.edge / static_cast<float>(K);
+			for (int a = 0; a < 2; ++a) {
+				const uint32_t axis = (w + 1 + a) % 3;
+				const int32_t count = static_cast<int32_t>(t.dims[axis] * K);
+				from[a] = std::max(0, static_cast<int32_t>(std::ceil((lo[a] - t.origin[axis]) / q - 0.5f)));
+				to[a] = std::min(count - 1, static_cast<int32_t>(std::floor((hi[a] - t.origin[axis]) / q - 0.5f)));
+				if (from[a] > to[a]) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		// Lays a source voxel on the target's voxels as it is drawn: along each world axis, every square of the far voxel's
+		// sides whose middle its drawing covers -- a sheet's piece of plane, or the box's outline -- lets through what it
+		// does not stop, as opaque as the sheet, or as the box seen along that axis (sfeVoxelOpacity across its sides); in
+		// the voxel the sheet lies in there, or the box's middle. So pieces of one wall meet with no square between them, as
+		// they are drawn, and what is stopped is what is drawn. A sheet's piece of plane is added to each voxel it passes
+		// through as the part of it inside, by its area (VoxelGather::eachClipped), however small; a box's look to each voxel
+		// by what it stops there.
+		void deposit(Target& t, const Frame& f, const float centre[3], const Drawn& d, VoxelGather::Piece piece) {
+			const uint32_t K = t.grid.samples();
+			const float q = t.edge / static_cast<float>(K);
+			struct Touched {
+				uint32_t voxel;
+				double weight;
+			};
+			std::array<Touched, 48> touched{};
+			size_t count = 0;
+			const auto addTo = [&](const uint32_t voxel, const double weight) {
+				for (size_t k = 0; k < count; ++k) {
+					if (touched[k].voxel == voxel) {
+						touched[k].weight += weight;
+						return;
+					}
+				}
+				if (count < touched.size()) {
+					touched[count++] = { voxel, weight };
+					return;
+				}
+				piece.weight = weight;
+				VoxelGather::add(t.grid.sum(voxel), piece);
+			};
+			const auto stop = [&](const uint32_t w, const int32_t u, const int32_t v, const float depth, const float alpha) {
+				const uint32_t b = (w + 1) % 3;
+				const uint32_t c = (w + 2) % 3;
+				int32_t place[3];
+				place[w] = static_cast<int32_t>(indexAlong(depth, t.origin[w], t.edge, t.dims[w]));
+				place[b] = u / static_cast<int32_t>(K);
+				place[c] = v / static_cast<int32_t>(K);
+				const uint32_t voxel = t.grid.at(place[0], place[1], place[2]);
+				t.grid.through(voxel, w)[static_cast<uint32_t>(u) % K + K * (static_cast<uint32_t>(v) % K)] *= 1.f - alpha;
+				return voxel;
+			};
+
+			if (d.sheet) {
+				if (!(d.alpha > 0.f)) {
+					return;
+				}
+				float own[6][3];
+				const size_t corners = sheetPiece(d, own);
+				if (corners == 0) {
+					return;
+				}
+				float world[6][3];
+				for (size_t p = 0; p < corners; ++p) {
+					for (int k = 0; k < 3; ++k) {
+						world[p][k] = centre[k] + f.axes[0][k] * own[p][0] + f.axes[1][k] * own[p][1] + f.axes[2][k] * own[p][2];
+					}
+				}
+				float normal[3];
+				for (int k = 0; k < 3; ++k) {
+					normal[k] = f.normals[0][k] * d.normal[0] + f.normals[1][k] * d.normal[1] + f.normals[2][k] * d.normal[2];
+				}
+				for (uint32_t w = 0; w < 3; ++w) {
+					const uint32_t b = (w + 1) % 3;
+					const uint32_t c = (w + 2) % 3;
+					float lo[2] = { world[0][b], world[0][c] };
+					float hi[2] = { world[0][b], world[0][c] };
+					float area = 0.f;
+					for (size_t p = 0; p < corners; ++p) {
+						const size_t n = (p + 1) % corners;
+						lo[0] = std::min(lo[0], world[p][b]);
+						hi[0] = std::max(hi[0], world[p][b]);
+						lo[1] = std::min(lo[1], world[p][c]);
+						hi[1] = std::max(hi[1], world[p][c]);
+						area += world[p][b] * world[n][c] - world[n][b] * world[p][c];
+					}
+					int32_t from[2];
+					int32_t to[2];
+					if (std::fabs(area) <= 0.f || !squaresWithin(t, w, lo, hi, from, to)) {
+						continue;
+					}
+					const float turn = area > 0.f ? 1.f : -1.f;
+					for (int32_t v = from[1]; v <= to[1]; ++v) {
+						const float y = t.origin[c] + (static_cast<float>(v) + 0.5f) * q;
+						for (int32_t u = from[0]; u <= to[0]; ++u) {
+							const float x = t.origin[b] + (static_cast<float>(u) + 0.5f) * q;
+							bool inside = true;
+							for (size_t p = 0; p < corners && inside; ++p) {
+								const size_t n = (p + 1) % corners;
+								const float side = (world[n][b] - world[p][b]) * (y - world[p][c]) - (world[n][c] - world[p][c]) * (x - world[p][b]);
+								inside = side * turn >= 0.f;
+							}
+							if (!inside) {
+								continue;
+							}
+							// Where along w the plane is there, within the box.
+							float depth = centre[w];
+							if (std::fabs(normal[w]) > 1e-12f) {
+								depth = piece.point[w] - (normal[b] * (x - piece.point[b]) + normal[c] * (y - piece.point[c])) / normal[w];
+								depth = std::clamp(depth, centre[w] - f.half[w], centre[w] + f.half[w]);
+							}
+							stop(w, u, v, depth, d.alpha);
+						}
+					}
+				}
+				VoxelGather::Polygon polygon;
+				polygon.count = corners;
+				std::memcpy(polygon.p, world, sizeof(float) * 3 * corners);
+				const double seen = std::fabs(piece.normal[0]) + std::fabs(piece.normal[1]) + std::fabs(piece.normal[2]);
+				VoxelGather::eachClipped(polygon, t.origin, t.edge, t.dims, 0, 0, t.dims[0],
+					[&](const int32_t i, const int32_t j, const int32_t k, const VoxelGather::Polygon&, const double area, const float middle[3]) {
+						VoxelGather::Piece p = piece;
+						p.weight = area * d.alpha * seen;
+						p.sheet = area * d.alpha;
+						std::memcpy(p.point, middle, sizeof(p.point));
+						VoxelGather::add(t.grid.sum(t.grid.at(i, j, k)), p);
+					});
+			}
+			else {
+				for (uint32_t w = 0; w < 3; ++w) {
+					const float outline = f.outline[w];
+					if (!(outline > 0.f)) {
+						continue;
+					}
+					// Seen along w its box is the medium seen along w in its own frame: the inverse of its axes on w, which
+					// is where its normals' frame takes w.
+					const float alpha = VoxelRule::sfeVoxelOpacity(d.cover[0], d.cover[1], d.cover[2], f.normals[0][w], f.normals[1][w], f.normals[2][w]);
+					if (!(alpha > 0.f)) {
+						continue;
+					}
+					const uint32_t b = (w + 1) % 3;
+					const uint32_t c = (w + 2) % 3;
+					// The box's outline across w: the hexagon its three edges sweep, the band across each edge's direction
+					// as wide as the three edges reach along it.
+					float across[3][2];
+					float reach[3];
+					for (int i = 0; i < 3; ++i) {
+						across[i][0] = -f.axes[i][c];
+						across[i][1] = f.axes[i][b];
+					}
+					for (int i = 0; i < 3; ++i) {
+						reach[i] = 0.f;
+						for (int k = 0; k < 3; ++k) {
+							reach[i] += std::fabs(across[i][0] * f.axes[k][b] + across[i][1] * f.axes[k][c]) * 0.5f;
+						}
+					}
+					const float lo[2] = { centre[b] - f.half[b], centre[c] - f.half[c] };
+					const float hi[2] = { centre[b] + f.half[b], centre[c] + f.half[c] };
+					int32_t from[2];
+					int32_t to[2];
+					if (!squaresWithin(t, w, lo, hi, from, to)) {
+						continue;
+					}
+					for (int32_t v = from[1]; v <= to[1]; ++v) {
+						const float y = t.origin[c] + (static_cast<float>(v) + 0.5f) * q - centre[c];
+						for (int32_t u = from[0]; u <= to[0]; ++u) {
+							const float x = t.origin[b] + (static_cast<float>(u) + 0.5f) * q - centre[b];
+							bool inside = true;
+							for (int i = 0; i < 3 && inside; ++i) {
+								if (across[i][0] != 0.f || across[i][1] != 0.f) {
+									inside = std::fabs(across[i][0] * x + across[i][1] * y) <= reach[i];
+								}
+							}
+							if (inside) {
+								addTo(stop(w, u, v, centre[w], alpha), static_cast<double>(alpha) * q * q);
+							}
+						}
+					}
+				}
+			}
+			for (size_t k = 0; k < count; ++k) {
+				piece.weight = touched[k].weight;
+				VoxelGather::add(t.grid.sum(touched[k].voxel), piece);
+			}
+		}
+
+		// A source voxel's surface, but for its weight: its colour, occlusion, roughness, metalness; its normal turned into
+		// the world and how much its normals agree; where its surface lies; whose it is.
+		VoxelGather::Piece pieceOf(const Voxel& voxel, const Drawn& d, const Frame& f, const float centre[3], const float height, const uint64_t owner) {
+			VoxelGather::Piece piece;
+			for (int c = 0; c < 3; ++c) {
+				piece.albedo[c] = voxelLinear(voxel.albedo[c]);
+			}
+			piece.occlusion = voxel.occlusion / 255.f;
+			piece.roughness = static_cast<float>(voxel.surface >> 4) / 15.f;
+			piece.metallic = static_cast<float>(voxel.surface & 15u) / 15.f;
+			float world[3];
+			for (int k = 0; k < 3; ++k) {
+				world[k] = f.normals[0][k] * d.normal[0] + f.normals[1][k] * d.normal[1] + f.normals[2][k] * d.normal[2];
+			}
+			const float length = std::sqrt(world[0] * world[0] + world[1] * world[1] + world[2] * world[2]);
+			for (int k = 0; k < 3; ++k) {
+				piece.normal[k] = length > 1e-20f ? world[k] / length : (k == 1 ? 1.f : 0.f);
+			}
+			piece.agreement = d.agreement;
+			piece.twoSided = (voxel.spread & 128u) != 0;
+			// Its surface's point: from the box's centre along its own normal, in edges, then into the world.
+			for (int k = 0; k < 3; ++k) {
+				piece.point[k] = centre[k] + (f.axes[0][k] * d.normal[0] + f.axes[1][k] * d.normal[1] + f.axes[2][k] * d.normal[2]) * d.offset;
+			}
+			piece.height = height;
+			piece.owner = owner;
+			return piece;
+		}
+
+		// Every voxel of a level, with its centre in the world: `place` the level's origin and edge, `axes` and `root` how
+		// its frame sits in the world (unit axes and the origin).
+		template<class Visit>
+		void eachVoxel(const std::vector<VoxelBrick>& bricks, const uint32_t firstBrick, const uint32_t brickCount, const std::vector<Voxel>& voxels,
+			const float origin[3], const float edge, const float axes[3][3], const float root[3], Visit&& visit) {
+			for (uint32_t b = firstBrick; b < firstBrick + brickCount; ++b) {
+				const VoxelBrick& brick = bricks[b];
+				uint32_t index = brick.firstVoxel;
+				for (uint32_t bit = 0; bit < 64; ++bit) {
+					if (!(brick.occupied[bit >> 5] & (1u << (bit & 31u)))) {
+						continue;
+					}
+					const Voxel& voxel = voxels[index++];
+					int32_t place[3];
+					voxelPlace(brick, bit, place[0], place[1], place[2]);
+					float local[3];
+					for (int k = 0; k < 3; ++k) {
+						local[k] = origin[k] + (static_cast<float>(place[k]) + 0.5f) * edge;
+					}
+					float centre[3];
+					for (int k = 0; k < 3; ++k) {
+						centre[k] = axes[0][k] * local[0] + axes[1][k] * local[1] + axes[2][k] * local[2] + root[k];
+					}
+					visit(voxel, centre);
+				}
+			}
+		}
+
+		void depositCopy(Target& t, const CellCopy& copy, float& error) {
+			const VoxelModel& model = *copy.voxels;
+			float axes[3][3];
+			float stretch = 0.f;
+			for (int i = 0; i < 3; ++i) {
+				for (int k = 0; k < 3; ++k) {
+					axes[i][k] = copy.transform[i][k];
+				}
+				stretch = std::max(stretch, std::sqrt(axes[i][0] * axes[i][0] + axes[i][1] * axes[i][1] + axes[i][2] * axes[i][2]));
+			}
+			const float root[3] = { copy.transform[3][0], copy.transform[3][1], copy.transform[3][2] };
+			const VoxelLevel& level = model.levels[model.levelFor(t.edge * 0.5f, stretch)];
+			error = std::max(error, level.edge * stretch);
+			const Frame f = frameOf(axes, level.edge);
+			eachVoxel(model.bricks, level.firstBrick, level.brickCount, model.voxels, level.origin, level.edge, axes, root, [&](const Voxel& voxel, const float centre[3]) {
+				const Drawn d = drawnOf(voxel);
+				const uint64_t owner = (static_cast<uint64_t>(copy.object) << 8) | voxel.part;
+				deposit(t, f, centre, d, pieceOf(voxel, d, f, centre, centre[1] - root[1], owner));
+			});
+		}
+	}
+
+	struct SceneAggregates::Job {
+		uint32_t node = 0;
+		float lo[3]{};
+		float hi[3]{};
+		float edge = 0.f;
+		uint32_t samples = 4;
+		uint32_t voxels = 64;
+		std::vector<CellCopy> copies; // every copy under the cell
+	};
+
+	struct SceneAggregates::Building {
+		uint32_t node = 0;
+		uint64_t version = 0;
+		Tasks::Future<std::shared_ptr<const CellAggregate>> result;
+	};
+
+	// The aggregate of a cell as its job holds it: Missing when it cannot stand in, else its voxels gathered from every copy
+	// under it (by their objects), the same bytes for the same copies whatever came before.
+	static std::shared_ptr<const CellAggregate> makeCellAggregate(const std::vector<CellCopy>& copiesIn, const float lo[3], const float hi[3], const float edge,
+		const uint32_t samples, const uint32_t voxelsAcross) {
+		const auto start = std::chrono::steady_clock::now();
+		auto a = std::make_shared<CellAggregate>();
+		a->edge = edge;
+		a->kinds = ~0u;
+		// Why it cannot stand in: its own copy's reason first, else that one under it cannot.
+		bool below = false;
+		for (const CellCopy& copy : copiesIn) {
+			a->kinds &= copy.mask;
+			++a->copies;
+			const bool cannot = copy.reach > 0.f || !copy.voxels || !*copy.voxels;
+			if (cannot && !copy.own) {
+				below = true;
+			}
+			if (cannot && copy.own && a->missing == CellAggregate::Missing::None) {
+				a->missing = copy.reach > 0.f ? CellAggregate::Missing::Reach : CellAggregate::Missing::Voxels;
+			}
+		}
+		if (below && a->missing == CellAggregate::Missing::None) {
+			a->missing = CellAggregate::Missing::Below;
+		}
+		for (int k = 0; k < 3 && a->missing == CellAggregate::Missing::None; ++k) {
+			a->origin[k] = (std::floor(lo[k] / edge) - 1.f) * edge;
+			const float across = std::ceil((hi[k] - a->origin[k]) / edge) + 1.f;
+			if (!(across <= static_cast<float>(kMostAcross * voxelsAcross + 4))) {
+				a->missing = CellAggregate::Missing::Voxels;
+				break;
+			}
+			a->dims[k] = std::max(1u, static_cast<uint32_t>(across));
+		}
+		if (a->missing != CellAggregate::Missing::None) {
+			a->error = kNever;
+			return a;
+		}
+
+		Target t(samples);
+		std::memcpy(t.origin, a->origin, sizeof(t.origin));
+		std::memcpy(t.dims, a->dims, sizeof(t.dims));
+		t.edge = edge;
+		float error = edge;
+		std::vector<const CellCopy*> copies;
+		for (const CellCopy& copy : copiesIn) {
+			copies.push_back(&copy);
+		}
+		std::sort(copies.begin(), copies.end(), [](const CellCopy* x, const CellCopy* y) { return x->object < y->object; });
+		for (const CellCopy* copy : copies) {
+			depositCopy(t, *copy, error);
+		}
+		std::vector<VoxelGather::Placed> placed;
+		VoxelGather::finish(t.grid, t.origin, edge, placed);
+		VoxelGather::pack(placed, a->bricks, a->voxels);
+		// Each voxel's source by its place in the sources, as they are first met in the voxels' order.
+		std::unordered_map<uint32_t, uint16_t> sourceIndex;
+		for (size_t k = 0; k < placed.size(); ++k) {
+			const uint32_t source = placed[k].source;
+			uint16_t index = kManySources;
+			if (source != UINT32_MAX) {
+				const auto it = sourceIndex.find(source);
+				if (it != sourceIndex.end()) {
+					index = it->second;
+				}
+				else if (a->sources.size() < kManySources) {
+					index = static_cast<uint16_t>(a->sources.size());
+					sourceIndex.emplace(source, index);
+					a->sources.push_back(source);
+				}
+			}
+			a->voxels[k].source = index;
+		}
+		a->error = error;
+		a->buildMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+		return a;
+	}
+
+	SceneAggregates::SceneAggregates(SceneTree& tree, const SceneAggregateOptions& options) : mTree(tree), mOptions(options) {
+		mOptions.voxels = std::max(1u, mOptions.voxels);
+		mOptions.samples = std::clamp(mOptions.samples, 1u, VoxelGather::kMostSamples);
+	}
+
+	SceneAggregates::~SceneAggregates() {
+		for (const auto& b : mBuilding) {
+			b->result.wait();
+		}
+	}
+
+	float SceneAggregates::cellEdge(const uint32_t level) const {
+		return std::ldexp(mTree.options().cell, static_cast<int>(level));
+	}
+
+	void SceneAggregates::grow() {
+		const size_t count = mTree.nodes().size();
+		if (mStates.size() < count) {
+			mStates.resize(count);
+			mStamp.resize(count, 0);
+		}
+	}
+
+	void SceneAggregates::touch(uint32_t node) {
+		while (node != SceneTree::kNone) {
+			grow();
+			if (mStamp[node] == mBatch) {
+				return;
+			}
+			mStamp[node] = mBatch;
+			NodeState& state = mStates[node];
+			++state.version;
+			if (!state.listed) {
+				state.listed = true;
+				mStale.push_back(node);
+			}
+			node = mTree.parentOf(node);
+		}
+	}
+
+	void SceneAggregates::set(const std::span<const uint32_t> objects, const std::span<const SceneTree::Item> items, const std::span<const Source> sources) {
+		const size_t count = std::min({ objects.size(), items.size(), sources.size() });
+		++mBatch;
+		for (size_t i = 0; i < count; ++i) {
+			touch(mTree.nodeOf(objects[i]));
+		}
+		mTree.set(objects.first(count), items.first(count));
+		uint32_t most = 0;
+		for (size_t i = 0; i < count; ++i) {
+			most = std::max(most, objects[i] == SceneTree::kNone ? 0u : objects[i]);
+		}
+		if (count > 0 && mCopies.size() <= most) {
+			mCopies.resize(static_cast<size_t>(most) + 1);
+		}
+		for (size_t i = 0; i < count; ++i) {
+			if (objects[i] != SceneTree::kNone) {
+				mCopies[objects[i]] = Copy{ items[i], sources[i] };
+			}
+		}
+		// A batch of its own: a cell freed by the change may be the very slot the tree gives a new cell, whose cells over it
+		// are then to be marked too.
+		++mBatch;
+		for (size_t i = 0; i < count; ++i) {
+			touch(mTree.nodeOf(objects[i]));
+		}
+		grow();
+		// A cell the tree let go of keeps nothing.
+		for (const uint32_t node : mStale) {
+			if (mTree.nodes()[node].level == SceneTree::kNone) {
+				mStates[node].aggregate.reset();
+			}
+		}
+	}
+
+	void SceneAggregates::remove(const std::span<const uint32_t> objects) {
+		++mBatch;
+		for (const uint32_t object : objects) {
+			touch(mTree.nodeOf(object));
+		}
+		mTree.remove(objects);
+		for (const uint32_t object : objects) {
+			if (object < mCopies.size()) {
+				mCopies[object] = Copy{};
+			}
+		}
+		grow();
+		for (const uint32_t node : mStale) {
+			if (mTree.nodes()[node].level == SceneTree::kNone) {
+				mStates[node].aggregate.reset();
+			}
+		}
+	}
+
+	void SceneAggregates::clear() {
+		for (const auto& b : mBuilding) {
+			b->result.wait();
+		}
+		mBuilding.clear();
+		mTree.clear();
+		mCopies.clear();
+		mStates.clear();
+		mStamp.clear();
+		mStale.clear();
+	}
+
+	bool SceneAggregates::current(const uint32_t node) const {
+		if (node >= mStates.size() || node >= mTree.nodes().size() || mTree.nodes()[node].level == SceneTree::kNone) {
+			return false;
+		}
+		const NodeState& state = mStates[node];
+		return state.aggregate && state.built == state.version;
+	}
+
+	const CellAggregate* SceneAggregates::aggregateOf(const uint32_t node) const {
+		return current(node) ? mStates[node].aggregate.get() : nullptr;
+	}
+
+	size_t SceneAggregates::stale() const {
+		size_t count = 0;
+		for (const uint32_t node : mStale) {
+			if (mTree.nodes()[node].level != SceneTree::kNone && !current(node)) {
+				++count;
+			}
+		}
+		return count;
+	}
+
+	void SceneAggregates::start(const size_t most) {
+		grow();
+		const auto& nodes = mTree.nodes();
+		std::vector<uint32_t> waiting;
+		for (const uint32_t node : mStale) {
+			if (nodes[node].level == SceneTree::kNone || current(node)) {
+				mStates[node].listed = false;
+				continue;
+			}
+			waiting.push_back(node);
+		}
+		std::sort(waiting.begin(), waiting.end(), [&](const uint32_t a, const uint32_t b) {
+			return nodes[a].level != nodes[b].level ? nodes[a].level < nodes[b].level : a < b;
+		});
+		mStale = waiting;
+		size_t launched = 0;
+		for (const uint32_t node : waiting) {
+			if (launched >= most) {
+				break;
+			}
+			NodeState& state = mStates[node];
+			if (state.building) {
+				continue;
+			}
+			const SceneTree::NodeRecord& record = nodes[node];
+			auto job = std::make_shared<Job>();
+			job->node = node;
+			std::memcpy(job->lo, record.lo, sizeof(job->lo));
+			std::memcpy(job->hi, record.hi, sizeof(job->hi));
+			job->edge = cellEdge(record.level) / static_cast<float>(mOptions.voxels);
+			job->samples = mOptions.samples;
+			job->voxels = mOptions.voxels;
+			// Every copy under it, its own and its cells': each is laid once, from its own voxels, never from a cell's
+			// aggregate under it -- voxels made of voxels lose a little more at every level.
+			std::vector<uint32_t> stack{ node };
+			while (!stack.empty()) {
+				const uint32_t n = stack.back();
+				stack.pop_back();
+				const SceneTree::NodeRecord& r = nodes[n];
+				for (uint32_t slot = r.firstItem; slot < r.firstItem + r.itemCount; ++slot) {
+					const uint32_t object = mTree.items()[slot].object;
+					const Copy& copy = mCopies[object];
+					job->copies.push_back({ object, copy.source.voxels, copy.source.transform, copy.item.reach, copy.item.mask, n == node });
+				}
+				for (const uint32_t child : r.children) {
+					if (child != SceneTree::kNone) {
+						stack.push_back(child);
+					}
+				}
+			}
+			state.building = true;
+			auto building = std::make_unique<Building>();
+			building->node = node;
+			building->version = state.version;
+			building->result = Tasks::async([job]() { return makeCellAggregate(job->copies, job->lo, job->hi, job->edge, job->samples, job->voxels); },
+				Tasks::Priority::Background, "Scene: a cell's aggregate");
+			mBuilding.push_back(std::move(building));
+			++launched;
+		}
+	}
+
+	size_t SceneAggregates::collect() {
+		size_t installed = 0;
+		std::vector<std::unique_ptr<Building>> left;
+		for (auto& b : mBuilding) {
+			if (b->result.valid() && !b->result.ready()) {
+				left.push_back(std::move(b));
+				continue;
+			}
+			// One the workers did not take (they were stopping) is made again when they are back.
+			auto made = b->result.valid() ? b->result.get() : nullptr;
+			grow();
+			NodeState& state = mStates[b->node];
+			state.building = false;
+			const bool alive = mTree.nodes()[b->node].level != SceneTree::kNone;
+			if (made && alive && state.version == b->version) {
+				state.aggregate = std::move(made);
+				state.built = state.version;
+				++installed;
+			}
+			else if (alive && !state.listed) {
+				state.listed = true;
+				mStale.push_back(b->node);
+			}
+		}
+		mBuilding = std::move(left);
+		return installed;
+	}
+
+	size_t SceneAggregates::build() {
+		size_t made = 0;
+		for (;;) {
+			start();
+			if (mBuilding.empty()) {
+				break;
+			}
+			// A making thrown away (its cell changed while it was made) frees its cell to be made again on the next round;
+			// none taken at all is the workers stopping, when nothing is made.
+			size_t taken = 0;
+			for (const auto& b : mBuilding) {
+				b->result.wait();
+				taken += b->result.valid() ? 1 : 0;
+			}
+			made += collect();
+			if (taken == 0) {
+				break;
+			}
+		}
+		return made;
+	}
+
+	void SceneAggregates::walk(const View& view, std::vector<uint32_t>& copies, std::vector<uint32_t>& cells, WalkStats* stats) const {
+		WalkStats counted;
+		const auto& nodes = mTree.nodes();
+		const auto& items = mTree.items();
+		std::vector<uint32_t> stack(mTree.roots().rbegin(), mTree.roots().rend());
+		while (!stack.empty()) {
+			const uint32_t node = stack.back();
+			stack.pop_back();
+			++counted.nodes;
+			const SceneTree::NodeRecord& record = nodes[node];
+			if (!SceneTree::cellTaken(view.cull, record)) {
+				continue;
+			}
+			++counted.nodesTaken;
+			if (const CellAggregate* a = aggregateOf(node); a && a->stands()) {
+				using namespace SceneCullRule;
+				const float depth = sfeSceneNearestDepth(sfeSceneMid(record.lo[0], record.hi[0]), sfeSceneMid(record.lo[1], record.hi[1]), sfeSceneMid(record.lo[2], record.hi[2]),
+					sfeSceneHalf(record.lo[0], record.hi[0]), sfeSceneHalf(record.lo[1], record.hi[1]), sfeSceneHalf(record.lo[2], record.hi[2]),
+					view.eye.x, view.eye.y, view.eye.z, view.forward.x, view.forward.y, view.forward.z);
+				const float pixels = ClusterLodRule::sfeClusterPixels(a->error, depth, view.pixelsPerUnit, view.perspective ? 1u : 0u, view.nearPlane);
+				if (sfeSceneStandsIn(pixels, view.threshold, a->kinds, view.cull.mask)) {
+					cells.push_back(node);
+					++counted.cells;
+					continue;
+				}
+			}
+			for (uint32_t slot = record.firstItem; slot < record.firstItem + record.itemCount; ++slot) {
+				++counted.items;
+				const uint32_t object = items[slot].object;
+				if (SceneTree::takes(view.cull, mCopies[object].item)) {
+					++counted.itemsTaken;
+					copies.push_back(object);
+				}
+			}
+			for (int c = 7; c >= 0; --c) {
+				if (record.children[c] != SceneTree::kNone) {
+					stack.push_back(record.children[c]);
+				}
+			}
+		}
+		if (stats) {
+			*stats = counted;
+		}
+	}
+
+	uint32_t SceneAggregates::levelOf(const View& view, const uint32_t object) const {
+		if (object >= mCopies.size() || !mCopies[object].source.voxels) {
+			return 0;
+		}
+		const Copy& copy = mCopies[object];
+		const VoxelModel& model = *copy.source.voxels;
+		const uint32_t levels = static_cast<uint32_t>(model.levels.size());
+		if (levels == 0) {
+			return 0;
+		}
+		float stretch = 0.f;
+		for (int i = 0; i < 3; ++i) {
+			const auto& column = copy.source.transform[i];
+			stretch = std::max(stretch, std::sqrt(column[0] * column[0] + column[1] * column[1] + column[2] * column[2]));
+		}
+		using namespace SceneCullRule;
+		const auto& lo = copy.item.lo;
+		const auto& hi = copy.item.hi;
+		const float depth = sfeSceneNearestDepth(sfeSceneMid(lo.x, hi.x), sfeSceneMid(lo.y, hi.y), sfeSceneMid(lo.z, hi.z), sfeSceneHalf(lo.x, hi.x), sfeSceneHalf(lo.y, hi.y),
+			sfeSceneHalf(lo.z, hi.z), view.eye.x, view.eye.y, view.eye.z, view.forward.x, view.forward.y, view.forward.z);
+		const float pixels = ClusterLodRule::sfeClusterPixels(model.levels[0].edge * stretch, depth, view.pixelsPerUnit, view.perspective ? 1u : 0u, view.nearPlane);
+		return VoxelRule::sfeVoxelLevel(pixels, view.threshold, levels);
+	}
+
+	size_t SceneAggregates::bytes() const {
+		size_t total = 0;
+		for (const NodeState& state : mStates) {
+			if (state.aggregate) {
+				total += state.aggregate->bytes();
+			}
+		}
+		return total;
+	}
+
+	bool SceneAggregates::validate(std::string* why) const {
+		const auto fail = [why](const std::string& what) {
+			if (why) {
+				*why = what;
+			}
+			return false;
+		};
+		const auto& nodes = mTree.nodes();
+		const auto& items = mTree.items();
+		for (uint32_t node = 0; node < mStates.size(); ++node) {
+			const NodeState& state = mStates[node];
+			const bool alive = node < nodes.size() && nodes[node].level != SceneTree::kNone;
+			const std::string at = "cell " + std::to_string(node);
+			if (!alive) {
+				if (state.aggregate && !state.building) {
+					return fail(at + ": let go of, and keeps an aggregate");
+				}
+				continue;
+			}
+			if (!current(node)) {
+				if (!state.listed && !state.building) {
+					return fail(at + ": not current, and not waiting");
+				}
+				continue;
+			}
+			const CellAggregate& a = *state.aggregate;
+			// Every copy under it.
+			uint32_t copies = 0;
+			uint32_t kinds = ~0u;
+			bool reach = false;
+			bool none = false;
+			std::vector<uint32_t> stack{ node };
+			while (!stack.empty()) {
+				const uint32_t n = stack.back();
+				stack.pop_back();
+				const SceneTree::NodeRecord& record = nodes[n];
+				for (uint32_t slot = record.firstItem; slot < record.firstItem + record.itemCount; ++slot) {
+					const Copy& copy = mCopies[items[slot].object];
+					++copies;
+					kinds &= copy.item.mask;
+					reach = reach || copy.item.reach > 0.f;
+					none = none || !copy.source.voxels || !*copy.source.voxels;
+				}
+				for (const uint32_t child : record.children) {
+					if (child != SceneTree::kNone) {
+						stack.push_back(child);
+					}
+				}
+			}
+			if (a.copies != copies || a.kinds != kinds) {
+				return fail(at + ": its aggregate does not stand for what is under it (" + std::to_string(a.copies) + " copies, " + std::to_string(copies) + " there)");
+			}
+			if (a.stands() && (reach || none)) {
+				return fail(at + ": stands in for a copy drawn within a reach, or one with no voxels");
+			}
+			if (!a.stands()) {
+				if (a.error != kNever) {
+					return fail(at + ": does not stand in, and shows within a threshold");
+				}
+				continue;
+			}
+			if (!(a.error >= a.edge) || !(a.error < kNever)) {
+				return fail(at + ": errs by less than its voxels");
+			}
+			for (const uint32_t child : nodes[node].children) {
+				const CellAggregate* below = child == SceneTree::kNone ? nullptr : aggregateOf(child);
+				if (below && (!below->stands() || below->error > a.error)) {
+					return fail(at + ": a cell under it does not stand in, or errs by more");
+				}
+			}
+		}
+		return true;
+	}
+}

@@ -74,4 +74,21 @@ SFE_SCENE_FN bool sfeSceneWanted(uint mask, uint viewMask) {
     return (mask & viewMask) != 0u;
 }
 
+// The depth along a view's axis (fx, fy, fz, a unit vector) of a box's nearest point to the eye at (px, py, pz), the box's
+// centre c and half extents e: what sfeClusterPixels (sfe_cluster_lod.glsl) takes as the depth a cell's or a copy's error
+// shows at. Every point of the box lies at least this deep, so what is drawn of it is judged where it shows the largest.
+SFE_SCENE_FN float sfeSceneNearestDepth(float cx, float cy, float cz, float ex, float ey, float ez, float px, float py, float pz,
+                                        float fx, float fy, float fz) {
+    return (cx - px) * fx + (cy - py) * fy + (cz - pz) * fz - (ex * abs(fx) + ey * abs(fy) + ez * abs(fz));
+}
+
+// Whether a cell's aggregate (SceneAggregates: everything under it as voxels of one size) is drawn in a view in place of
+// everything under it, the walk stopping there: its error shows within `threshold` (`pixels`, sfeClusterPixels of the
+// aggregate's error at the cell's nearest point), and every copy under it is wanted by the view -- `everyKinds` the kinds
+// all of them are drawn into, one of which the view draws. A cell holding another, with no less an error, never shows as
+// less: of a walk down from the roots, the first cell that stands in is the coarsest, and nothing under it is drawn too.
+SFE_SCENE_FN bool sfeSceneStandsIn(float pixels, float threshold, uint everyKinds, uint viewMask) {
+    return pixels <= threshold && (everyKinds & viewMask) != 0u;
+}
+
 #endif

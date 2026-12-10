@@ -141,9 +141,13 @@ namespace SFE::Render {
 		// Whether `view` takes a copy told of as `item`: the rule the walk applies to each copy it reaches, for trying
 		// every copy against it.
 		static bool takes(const View& view, const Item& item);
+		// Whether `view` walks into a cell: the rule the walk applies to each cell it reaches.
+		static bool cellTaken(const View& view, const NodeRecord& record);
 
 		// The cell `object` lies in; kNone for one not in.
 		uint32_t nodeOf(uint32_t object) const { return contains(object) ? mWhere[object].node : kNone; }
+		// The cell a level over `node`; kNone for a root or a cell not there.
+		uint32_t parentOf(uint32_t node) const { return node < mInfo.size() ? mInfo[node].parent : kNone; }
 		// Whether everything holds together as said above, each cell's aggregate exact; `why` says what does not.
 		bool validate(std::string* why = nullptr) const;
 

@@ -135,6 +135,11 @@ namespace SFE::Render {
 			&& sfeSceneLargeEnough(radiusOf(record.lo, record.hi), view.texelsPerMetre, view.minTexels) && boxSeen(view, record.lo, record.hi);
 	}
 
+	bool SceneTree::cellTaken(const View& view, const NodeRecord& record) {
+		return sfeSceneWanted(record.mask, view.mask) && sfeSceneCellInReach(record.reach[0], record.reach[1], record.reach[2], record.reach[3], view.from.x, view.from.y)
+			&& sfeSceneLargeEnough(record.largest, view.texelsPerMetre, view.minTexels) && boxSeen(view, record.lo, record.hi);
+	}
+
 	bool SceneTree::takes(const View& view, const Item& item) {
 		const Item s = sane(item);
 		ItemRecord record;
@@ -694,8 +699,7 @@ namespace SFE::Render {
 			stack.pop_back();
 			++counted.nodes;
 			const NodeRecord& record = mNodes[node];
-			if (!sfeSceneWanted(record.mask, view.mask) || !sfeSceneCellInReach(record.reach[0], record.reach[1], record.reach[2], record.reach[3], view.from.x, view.from.y)
-				|| !sfeSceneLargeEnough(record.largest, view.texelsPerMetre, view.minTexels) || !boxSeen(view, record.lo, record.hi)) {
+			if (!cellTaken(view, record)) {
 				continue;
 			}
 			++counted.nodesTaken;

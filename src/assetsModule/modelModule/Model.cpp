@@ -5,7 +5,8 @@
 #include "MeshVaoRegistry.h"
 
 namespace AssetsModule {
-	Model::Model(SFE::Tree<SFE::MeshObject3D> model, Armature armature, std::vector<Animation> animations) : mArmature(std::move(armature)), mAnimations(std::move(animations)), mMeshTree(std::move(model)) {
+	Model::Model(SFE::Tree<SFE::MeshObject3D> model, Armature armature, std::vector<Animation> animations, std::shared_ptr<const SFE::VoxelModel> voxels)
+		: mArmature(std::move(armature)), mAnimations(std::move(animations)), mMeshTree(std::move(model)), mVoxels(std::move(voxels)) {
 		if (!mArmature.bones.empty()) {
 			measurePoseBounds();
 		}
