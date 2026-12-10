@@ -148,8 +148,24 @@ namespace SFE::Render {
 
 		// Whether a cell's aggregate is as everything under it is now.
 		bool current(uint32_t node) const;
+		// What is known of a cell as everything under it is now: what its aggregate errs by and the kinds of every copy under
+		// it, and whether it stands in, when it was made as it is now (held still or let go of since); else unknown.
+		struct Known {
+			bool known = false;
+			float error = 0.f;
+			uint32_t kinds = 0;
+			bool stands = false;
+		};
+		Known knownOf(uint32_t node) const;
+		// The cells whose aggregate was put in or let go of, or whose known error changed, since the last call, ascending: what
+		// a copy of them elsewhere (the GPU's) takes again. Every cell after clear().
+		std::vector<uint32_t> takeChanged();
+		// Whether clear() was called since the last takeChanged.
+		bool clearedSinceTaken() const { return mCleared; }
 		// Its aggregate when current, standing in or not; null when not.
 		const CellAggregate* aggregateOf(uint32_t node) const;
+		// The same, held: for a copy of it elsewhere (the GPU's) to keep while it is used, past its being let go of here.
+		std::shared_ptr<const CellAggregate> heldOf(uint32_t node) const;
 
 		// What `view` draws: the copies it takes one by one, appended to `copies`, and the cells it draws as their
 		// aggregates, appended to `cells` -- every copy the tree's walk takes either in `copies` or under one of `cells`,
@@ -178,9 +194,10 @@ namespace SFE::Render {
 			uint64_t version = 1;  // raised by every change under it
 			uint64_t built = 0;    // the version its aggregate was made at
 			std::shared_ptr<const CellAggregate> aggregate; // held only while current
-			uint64_t measured = 0; // the version `error` and `kinds` were last made at, kept when the aggregate is let go of
+			uint64_t measured = 0; // the version `error`, `kinds` and `stands` were last made at, kept when the aggregate is let go of
 			float error = 0.f;
 			uint32_t kinds = 0;
+			bool stands = false;
 			uint64_t drawn = 0;    // the frame it was last drawn or made in
 			bool building = false;
 		};
@@ -202,6 +219,7 @@ namespace SFE::Render {
 		bool wantsFiner(const ModelState& model) const;
 		void touch(uint32_t node);
 		void letGo(NodeState& state);
+		void changed(uint32_t node) { mChanged.push_back(node); }
 		void keepToBudget();
 		float cellEdge(uint32_t level) const;
 
@@ -217,5 +235,7 @@ namespace SFE::Render {
 		std::vector<std::unique_ptr<Building>> mBuilding;
 		std::unordered_map<const VoxelModel*, ModelState> mModels;
 		std::vector<std::unique_ptr<ModelBuilding>> mModelBuilding;
+		std::vector<uint32_t> mChanged;    // takeChanged's, unsorted
+		bool mCleared = false;
 	};
 }

@@ -160,6 +160,7 @@ namespace SFE::Render
 	struct CmdDrawIndexedIndirect { BufferHandle buffer; size_t offset = 0; uint32_t drawCount = 1; uint32_t stride = 20; };
 	struct CmdDrawIndexedIndirectCount { BufferHandle buffer; size_t offset = 0; BufferHandle countBuffer; size_t countOffset = 0; uint32_t maxDrawCount = 0; uint32_t stride = 20; };
 	struct CmdDispatch { uint32_t groupCountX = 1, groupCountY = 1, groupCountZ = 1; };
+	struct CmdDispatchIndirect { BufferHandle buffer; size_t offset = 0; };
 	struct CmdBlit { FramebufferHandle src; FramebufferHandle dst; BlitMask mask = BlitMask::Color; BlitFilter filter = BlitFilter::Nearest; };
 	struct CmdSetScissor { int32_t x = 0, y = 0; uint32_t width = 0, height = 0; };
 	struct CmdSetDepthBias { float constant = 0.f, slope = 0.f, clamp = 0.f; };
@@ -181,6 +182,7 @@ namespace SFE::Render
 		CmdDrawIndexedIndirect,
 		CmdDrawIndexedIndirectCount,
 		CmdDispatch,
+		CmdDispatchIndirect,
 		CmdBlit,
 		CmdSetScissor,
 		CmdSetDepthBias,
@@ -471,6 +473,7 @@ namespace SFE::Render
 		void execDrawIndexedIndirect(BufferHandle buffer, size_t offset, uint32_t drawCount, uint32_t stride);
 		void execDrawIndexedIndirectCount(BufferHandle buffer, size_t offset, BufferHandle countBuffer, size_t countOffset, uint32_t maxDrawCount, uint32_t stride);
 		void execDispatch(uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ);
+		void execDispatchIndirect(BufferHandle buffer, size_t offset);
 		void execPushConstants(const void* data, uint32_t size);
 		void execBlit(FramebufferHandle src, FramebufferHandle dst, BlitMask mask, BlitFilter filter);
 		void execSetScissor(int32_t x, int32_t y, uint32_t width, uint32_t height);
@@ -507,6 +510,7 @@ namespace SFE::Render
 		void cmdDrawIndexedIndirect(CommandListHandle cmd, BufferHandle buffer, size_t offset, uint32_t drawCount, uint32_t stride) override;
 		void cmdDrawIndexedIndirectCount(CommandListHandle cmd, BufferHandle buffer, size_t offset, BufferHandle countBuffer, size_t countOffset, uint32_t maxDrawCount, uint32_t stride) override;
 		void cmdDispatch(CommandListHandle cmd, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ) override;
+		void cmdDispatchIndirect(CommandListHandle cmd, BufferHandle buffer, size_t offset) override;
 		void cmdPushConstants(CommandListHandle cmd, PipelineHandle pipeline, ShaderStage stages, const void* data,	uint32_t size) override;
 		void cmdBlit(CommandListHandle cmd, FramebufferHandle src, FramebufferHandle dst, BlitMask mask, BlitFilter filter) override;
 		void cmdSetScissor(CommandListHandle cmd, int32_t x, int32_t y, uint32_t width, uint32_t height) override;

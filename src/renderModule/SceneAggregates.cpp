@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <utility>
 
 #include "ClusterLodRule.h"
 #include "SceneCullRule.h"
@@ -658,6 +659,7 @@ namespace SFE::Render {
 			mStamp[node] = mBatch;
 			NodeState& state = mStates[node];
 			++state.version;
+			changed(node);
 			// What it held is of what was under it before: never drawn again.
 			letGo(state);
 			node = mTree.parentOf(node);
@@ -726,6 +728,27 @@ namespace SFE::Render {
 		mStamp.clear();
 		mWanted.clear();
 		mBytes = 0;
+		mChanged.clear();
+		mCleared = true;
+	}
+
+	SceneAggregates::Known SceneAggregates::knownOf(const uint32_t node) const {
+		if (node >= mStates.size()) {
+			return {};
+		}
+		const NodeState& state = mStates[node];
+		if (state.measured != state.version) {
+			return {};
+		}
+		return { true, state.error, state.kinds, state.stands };
+	}
+
+	std::vector<uint32_t> SceneAggregates::takeChanged() {
+		std::vector<uint32_t> changed = std::exchange(mChanged, {});
+		std::sort(changed.begin(), changed.end());
+		changed.erase(std::unique(changed.begin(), changed.end()), changed.end());
+		mCleared = false;
+		return changed;
 	}
 
 	bool SceneAggregates::current(const uint32_t node) const {
@@ -738,6 +761,10 @@ namespace SFE::Render {
 
 	const CellAggregate* SceneAggregates::aggregateOf(const uint32_t node) const {
 		return current(node) ? mStates[node].aggregate.get() : nullptr;
+	}
+
+	std::shared_ptr<const CellAggregate> SceneAggregates::heldOf(const uint32_t node) const {
+		return current(node) ? mStates[node].aggregate : nullptr;
 	}
 
 	size_t SceneAggregates::waiting() const {
@@ -803,6 +830,7 @@ namespace SFE::Render {
 				break;
 			}
 			letGo(mStates[node]);
+			changed(node);
 		}
 	}
 
@@ -932,7 +960,9 @@ namespace SFE::Render {
 				state.measured = state.version;
 				state.error = made->error;
 				state.kinds = made->kinds;
+				state.stands = made->stands();
 				state.aggregate = std::move(made);
+				changed(b->node);
 				state.built = state.version;
 				state.drawn = mFrame; // as if drawn: not let go of before a view has had it
 				++installed;
@@ -1001,13 +1031,13 @@ namespace SFE::Render {
 				continue;
 			}
 			bool wants = false;
-			if (!a && !wantedOver && wanted) {
+			const Known known = knownOf(node);
+			// One known not to stand in is not made again to find that out once more.
+			if (!a && !wantedOver && wanted && (!known.known || known.stands)) {
 				// As it is known to err: by what it erred by when last made as it is now, else by its voxels' edge, the least
 				// it can; its kinds, unknown, as those of anything under it.
-				const NodeState* state = node < mStates.size() ? &mStates[node] : nullptr;
-				const bool known = state && state->measured == state->version;
-				const float error = known ? state->error : cellEdge(record.level) / static_cast<float>(mOptions.voxels);
-				const uint32_t kinds = known ? state->kinds : record.mask;
+				const float error = known.known ? known.error : cellEdge(record.level) / static_cast<float>(mOptions.voxels);
+				const uint32_t kinds = known.known ? known.kinds : record.mask;
 				if (sfeSceneStandsIn(pixelsOf(error, depth), view.threshold, kinds, view.cull.mask)) {
 					wanted->push_back({ node, depth });
 					++counted.wanted;
@@ -1085,7 +1115,7 @@ namespace SFE::Render {
 				continue;
 			}
 			const CellAggregate& a = *state.aggregate;
-			if (state.measured != state.version || state.error != a.error || state.kinds != a.kinds) {
+			if (state.measured != state.version || state.error != a.error || state.kinds != a.kinds || state.stands != a.stands()) {
 				return fail(at + ": does not know what its aggregate errs by");
 			}
 			// Every copy under it.

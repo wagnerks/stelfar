@@ -213,6 +213,7 @@ namespace SFE::Render {
 			// Floor halves of the cell's place, negative ones too (arithmetic shifts).
 			const uint32_t parent = nodeAt(Key{ key.x >> 1, key.y >> 1, key.z >> 1, key.level + 1 });
 			mInfo[node].parent = parent;
+			mNodes[node].parent = parent;
 			mNodes[parent].children[slotOf(key)] = node;
 			dirtyNode(parent);
 		}
@@ -745,6 +746,9 @@ namespace SFE::Render {
 			const auto at = mByKey.find(info.key);
 			if (at == mByKey.end() || at->second != node || info.key.level != record.level) {
 				return fail("cell " + std::to_string(node) + " is not where its key says");
+			}
+			if (record.parent != info.parent) {
+				return fail("cell " + std::to_string(node) + " tells the GPU another parent than its own");
 			}
 			if (info.queued) {
 				return fail("cell " + std::to_string(node) + " left to be measured");

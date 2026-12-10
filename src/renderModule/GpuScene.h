@@ -2,8 +2,10 @@
 
 #include <array>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -13,8 +15,14 @@
 #include "componentsModule/MaterialComponent.h"
 #include "rhi/RenderHardwareInterface.h"
 
+namespace SFE {
+	struct VoxelModel;
+}
+
 namespace SFE::Render {
 	class GpuMaterialTable;
+	class SceneCopies;
+	struct SceneCopiesView;
 
 	// What the GPU needs to cull and draw the scene without the CPU touching it per frame: every drawable
 	// submesh as an instance. One draw group is one indirect call and one batch (a mesh inside a group) is
@@ -111,6 +119,9 @@ namespace SFE::Render {
 			// parameters, and the last one's: least x and y, most x and y as uints, then the screen's width and height.
 			std::vector<BufferHandle> screenBoxes;
 			BufferHandle screenBox;
+
+			// The walk of the copies in the scene's tree (SceneCopies) for this view: its lists and sets.
+			std::shared_ptr<SceneCopiesView> tree;
 		};
 		// The output of culling one list for one view, drawn from the same frame's command list. Its buffers and sets,
 		// which the culls make as they need them, go with it: a pass's views go with the pass. Moved, not copied.
@@ -125,6 +136,11 @@ namespace SFE::Render {
 		private:
 			void release();
 		};
+
+		GpuScene();
+		~GpuScene();
+		GpuScene(const GpuScene&) = delete;
+		GpuScene& operator=(const GpuScene&) = delete;
 
 		void init();
 		// Any thread. Rebuilds every list from the registry on the next update.
@@ -141,17 +157,25 @@ namespace SFE::Render {
 		// with those materials would be, for a small part of an entity's cost to put in and take away. A shape is the
 		// model's meshes and their materials, taken once; a copy is a shape, a transform, and how far from the player's
 		// camera it is drawn.
+		//
+		// A copy drawn at any distance (reach 0) with no glass part goes in the scene's tree instead (SceneCopies), not in
+		// the lists: walked by the GPU for every view a cell at a time, drawn as its model's voxels or its cell's where those
+		// show within the screen's error, else by its triangles, each part in a bin of the group it would be in -- a batch of
+		// that group the walk writes the command of. Params Geometry/tree off puts them in the lists as the rest.
 		struct ShapePart {
 			RenderMeshData mesh;
 			ComponentsModule::MaterialComponent material;
 		};
 		// Main thread. A shape of `parts` (one whose material is hidden left out, as an entity's), `boundsMin` and
-		// `boundsMax` the box round all of them in the model's own space: its number, for place.
-		uint32_t addShape(std::vector<ShapePart> parts, const Math::Vec3& boundsMin, const Math::Vec3& boundsMax);
+		// `boundsMax` the box round all of them in the model's own space: its number, for place. `voxels`: its model's far
+		// representation (Model::voxels), its parts numbered as `parts` are given (Voxel::part); null for none.
+		uint32_t addShape(std::vector<ShapePart> parts, const Math::Vec3& boundsMin, const Math::Vec3& boundsMax,
+			std::shared_ptr<const VoxelModel> voxels = nullptr);
 		// Main thread. A copy of `shape` at `transform`, drawn while the player's camera is no farther than `reach` metres
-		// from its origin across the ground (x and z alone; 0 at any distance) -- the rule a pass drawing a stand-in past
-		// it takes too, so one of the two draws it in every frame. Its id, its own until unplace; drawn from the frame
-		// whose scene update takes it, its transform with it.
+		// from its origin across the ground (x and z alone); with 0 at any distance, the scene's tree drawing it as far as
+		// it shows, by its triangles near and as its model's voxels or its cell's further (README, "Copies drawn at any
+		// distance"). Its id, its own until unplace; drawn from the frame whose scene update takes it, its transform with
+		// it.
 		ecss::EntityId place(uint32_t shape, const Math::Mat4& transform, float reach);
 		// Main thread. The copy taken away with the next update; its id is given to a later copy after that.
 		void unplace(ecss::EntityId id);
@@ -275,6 +299,18 @@ namespace SFE::Render {
 		// The group's indirect call. Pipeline, descriptor sets and the shared vertex and index buffers are the
 		// caller's.
 		void draw(CommandListHandle cmd, const View& view, const DrawGroup& group, bool secondPhase = false) const;
+		// The voxels the view's last cull listed of the copies in the scene's tree (its second phase's with occlusion), drawn
+		// by `pipeline`: voxel.vs and voxel.fs, or their variants for a depth map; its set 0 the pass's, bound already, its
+		// set 1 voxelLayout(). Outside the cull, after its barrier, in the pass's render pass.
+		void drawVoxels(CommandListHandle cmd, const View& view, PipelineHandle pipeline) const;
+		DescriptorSetLayoutHandle voxelLayout() const;
+		// The pipeline a pass draws the scene's voxels with, made from its own (its render pass, depth, push constants):
+		// voxel.vs and voxel.fs with `variant` defined (SFE_VOXEL_CASCADE, SFE_VOXEL_POINT; empty for the G-buffer), set 0
+		// `passSet`, the pass's, set 1 voxelLayout(), set 3 the application's (UserFrameSet); no vertex buffer, both sides.
+		// Null where any of them is missing.
+		PipelineHandle voxelPipeline(GraphicsPipelineDesc desc, DescriptorSetLayoutHandle passSet, std::string_view variant) const;
+		// The copies in the scene's tree.
+		const SceneCopies& copies() const { return *mCopies; }
 
 		static constexpr uint32_t kMaxSpheres = 16;
 		// Instances per batch before another batch of the same mesh is started. Glass stays one batch: it is sorted as one.
@@ -352,6 +388,19 @@ namespace SFE::Render {
 			// What was uploaded, when tracking.
 			std::vector<InstanceRecord> uploadedInstances;
 			std::vector<BatchRecord> uploadedBatches;
+
+			// The bins of the copies in the scene's tree: a batch each (BatchRecord::pad 1), a group's batch `local` drawing
+			// `mesh`, whole chains of a mesh's levels side by side; by (group, chain's first mesh) the chain's first. `layout`
+			// is raised by whatever moves batches (growGroup, compact) or adds bins: the tree is told their places again.
+			struct BinPlace {
+				uint32_t group = 0;
+				uint32_t local = 0;
+				uint32_t mesh = 0;
+			};
+			std::vector<BinPlace> bins;
+			std::unordered_map<uint64_t, uint32_t> binByKey;
+			uint64_t layout = 0;
+			uint64_t layoutSent = UINT64_MAX;
 		};
 
 		// A shape as place took it, and what its parts resolve to in the lists as they are now (forgotten by a rebuild, which
@@ -360,6 +409,15 @@ namespace SFE::Render {
 			std::vector<ShapePart> parts;
 			Math::Vec3 boundsMin;
 			Math::Vec3 boundsMax;
+			// Its model's voxels, and for each part as they number them (the order addShape was given) its index in `parts`;
+			// UINT32_MAX for one left out.
+			std::shared_ptr<const VoxelModel> voxels;
+			std::vector<uint32_t> voxelParts;
+			// As resolved: whether a part is glass, and the lists its parts are drawn into (1 << List each); whether its
+			// parts' bins are made and the tree told of them (SceneCopies::setShape).
+			bool glass = false;
+			uint32_t kinds = 0;
+			bool binned = false;
 			struct Resolved {
 				uint32_t material = 0;
 				uint32_t shadow = UINT32_MAX; // its group in the shadow list, UINT32_MAX for none
@@ -371,6 +429,7 @@ namespace SFE::Render {
 		struct Placed {
 			uint32_t shape = 0;
 			float reach = 0.f;
+			bool inTree = false; // in the scene's tree, not the lists
 			Math::Mat4 transform{ 1.f };
 			Math::Vec3 centre;  // the world box round it, for the near fade
 			Math::Vec3 half;
@@ -391,6 +450,17 @@ namespace SFE::Render {
 		void resolveShape(Shape& shape, GpuMaterialTable& materials);
 		void addPlaced(ecss::EntityId id, const Placed& placed, GpuMaterialTable& materials);
 		void applyPlacedChanges(GpuMaterialTable& materials);
+		// Whether a copy goes in the scene's tree: drawn at any distance, no part of it glass, the tree on.
+		bool treeWanted(const Placed& placed, GpuMaterialTable& materials);
+		// The first of a chain of `levels` bins in `group` of `list` drawing `mesh` and the levels after it: made the first
+		// time it is asked for.
+		uint32_t binChain(List list, uint32_t group, uint32_t mesh, uint32_t levels);
+		// A shape's parts' bins made and the tree told of them, once while its groups stand.
+		void binShape(uint32_t shape, GpuMaterialTable& materials);
+		// The copies put in, moved in or taken out of the tree since (mTreeTouched) told to it.
+		void flushTree();
+		// The bins' batches told to the tree where a list laid its batches out anew.
+		void sendBins();
 		void boundPlaced(Placed& placed) const;
 		void setReachOf(ecss::EntityId id, float reach);
 		void uploadReach();
@@ -440,6 +510,11 @@ namespace SFE::Render {
 		// The entities near the camera, sorted: drawn by the near fade's groups (DrawGroup::nearFade, nearFadeEntities).
 		std::vector<ecss::EntityId> mNearFade;
 		RenderMeshData mGlassShadowProxy;
+
+		// The copies in the scene's tree, and those whose place in it changed this update.
+		std::unique_ptr<SceneCopies> mCopies;
+		std::vector<ecss::EntityId> mTreeTouched;
+		bool mTreeOn = true; // Params Geometry/tree as the lists were last built
 
 		// The copies placed without an entity (place).
 		std::vector<Shape> mShapes;

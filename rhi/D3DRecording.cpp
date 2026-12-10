@@ -334,6 +334,12 @@ namespace SFE::Render::D3DCommon {
 		}
 	}
 
+	void Recorder::dispatchIndirect(const CommandListHandle cmd, const BufferHandle buffer, const size_t offset) {
+		if (auto* list = recording(cmd); list && buffer) {
+			list->commands.emplace_back(CmdDispatch{ 0, 0, 0, buffer, offset });
+		}
+	}
+
 	void Recorder::blit(const CommandListHandle cmd, const FramebufferHandle src, const FramebufferHandle dst, const BlitMask mask,
 		const BlitFilter filter)
 	{

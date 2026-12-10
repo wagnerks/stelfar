@@ -176,13 +176,13 @@ void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 		}
 	});
 
-	initRender();
+	initRender(renderDataHandle.scene);
 	renderDataHandle.frame.setData(FrameId::Csm, &mData);
 	renderDataHandle.frame.set(FrameId::ShadowCsm, { .texture = lightDepthMa, .sampler = lightSampler });
 	renderDataHandle.frame.set(FrameId::ShadowCsmDepth, { .texture = lightDepthMa, .sampler = lightDepthSampler });
 }
 
-void CascadedShadowPass::initRender() {
+void CascadedShadowPass::initRender(GpuScene* scene) {
 	auto cmp = ECSHandler::registry().pinComponent<CascadeShadowComponent>(mShadowSource);
 	auto& cameraProjection = ECSHandler::registry().pinComponent<const CameraComponent>(ECSHandler::getSystem<SFE::SystemsModule::CameraSystem>()->getCurrentCamera())->getProjection();
 
@@ -403,6 +403,11 @@ void CascadedShadowPass::initRender() {
 	}
 	else {
 		LogsModule::Logger::LOG_WARNING("CascadedShadowPass: a displaced relief's shadow shaders missing; its casters are drawn untessellated");
+	}
+	// Its push block in both stages, as the casters' (sfe_cascade_push.glsl).
+	pipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
+	if (scene) {
+		pipelineVoxels = scene->voxelPipeline(pipelineDesc, mBufferLayout, "SFE_VOXEL_CASCADE");
 	}
 }
 
@@ -717,16 +722,20 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		rhi->cmdBeginRenderPass(cmd, begin);
 		const bool marks = rhi->gpuShaderMarks.load(std::memory_order_relaxed);
 
+		// sfe_cascade_push.glsl's, the casters' and the voxels'.
+		struct ShadowPush {
+			int cascadeLayer = 0;
+			float leafLight = 0.f;
+			float nearOnly = 0.f; // 1: the cascade holds only what stands near it, clipped at its near plane
+			float pad = 0.f;
+		} push;
+		push.cascadeLayer = static_cast<int>(layer);
+		push.leafLight = renderDataHandle.graphics.shadowLeafLight;
+		push.nearOnly = layer < mData.firstWhole ? 1.f : 0.f;
+		const float depthBiasMost = layer < mCascadesNow.size()
+			? renderDataHandle.graphics.shadowSlopeBiasMost / (std::max)(mCascadesNow[layer].depthRange, 1e-4f) : 0.f;
+
 		const auto drawCasters = [&]() {
-			struct ShadowPush {
-				int cascadeLayer = 0;
-				float leafLight = 0.f;
-				float nearOnly = 0.f; // 1: the cascade holds only what stands near it, clipped at its near plane
-				float pad = 0.f;
-			} push;
-			push.cascadeLayer = static_cast<int>(layer);
-			push.leafLight = renderDataHandle.graphics.shadowLeafLight;
-			push.nearOnly = layer < mData.firstWhole ? 1.f : 0.f;
 
 			// In a coarse cascade a leaf card's cut-out outline hardly reads in the shadow, only its coverage: drawn solid
 			// there, without the texture fetch the cut-out takes (cut out to 50 m the floor of a forest looked much the same,
@@ -765,7 +774,6 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				return step.relief ? (step.group->cutout ? "relief cut-out" : "relief")
 					: !step.group->cutout ? "opaque" : solidCutouts ? "cut-out solid" : "cut-out";
 			};
-			const float depthBiasMost = renderDataHandle.graphics.shadowSlopeBiasMost / (std::max)(mCascadesNow[layer].depthRange, 1e-4f);
 			recordParts(cmd, parts, [&](const uint32_t part, const CommandListHandle list) {
 				// The mask's set bound last with the pipeline bound now (set 1); the cascade's (0) and the application's
 				// (UserFrameSet) go with each pipeline bound, and stay for its groups, whose layouts are the same.
@@ -805,6 +813,15 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 
 		if (visible) {
 			drawCasters();
+			// The scene's voxels the cascade's walk listed, after its casters (on this list: after the parts).
+			if (pipelineVoxels) {
+				rhi->cmdBindPipeline(cmd, pipelineVoxels);
+				rhi->cmdPushConstants(cmd, pipelineVoxels, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
+				rhi->cmdSetDepthBias(cmd, 0.f, renderDataHandle.graphics.shadowSlopeBias, depthBiasMost);
+				rhi->cmdBindDescriptorSets(cmd, pipelineVoxels, 0, &cascade.set, 1, &matrices.offset, 1);
+				UserFrameSet::instance().bind(cmd, pipelineVoxels);
+				scene.drawVoxels(cmd, cascade.view, pipelineVoxels);
+			}
 		}
 		if (!skip[layer] && layer < mData.lightSpaceMatrices.size()) {
 			const ShadowCascade shadow{ renderDataHandle, cmd, mData.lightSpaceMatrices[layer], frustum,

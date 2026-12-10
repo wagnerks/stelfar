@@ -408,6 +408,69 @@ namespace SFE::Render::Tests {
 		rhi().destroyBuffer(destination);
 	}
 
+	// cmdDispatchIndirect takes its counts from what the GPU wrote before it, at the offset given: a dispatch writes (4, 1,
+	// 1) at word 4 and a decoy of 99 groups at word 0, and the dispatch reading word 4 covers kWritten elements, no more.
+	TEST_P(RhiBackendTest, ADispatchTakesItsCountsFromWhatAnEarlierDispatchWrote) {
+		const auto values = makeStorageBuffer(rhi(), std::vector<uint32_t>(kCount, kSentinel));
+		ASSERT_TRUE(values);
+		BufferDesc countsDesc;
+		countsDesc.size = 8 * sizeof(uint32_t);
+		countsDesc.usage = BufferUsage::Storage | BufferUsage::Indirect;
+		countsDesc.cpuAccess = CpuAccess::Write;
+		countsDesc.debugName = "rhi_test_dispatch_counts";
+		const std::vector<uint32_t> zeros(8, 0u);
+		const auto counts = rhi().createBuffer(countsDesc, zeros.data());
+		ASSERT_TRUE(counts);
+		const auto layout = makeStorageLayout(rhi());
+		ASSERT_TRUE(layout);
+		const auto countsSet = rhi().allocateDescriptorSet(layout);
+		const auto valuesSet = rhi().allocateDescriptorSet(layout);
+		ASSERT_TRUE(countsSet);
+		ASSERT_TRUE(valuesSet);
+		WriteDescriptor countsWrite{};
+		countsWrite.set = countsSet;
+		countsWrite.binding = 0;
+		countsWrite.buffers.push_back({ counts, 0, 0 });
+		WriteDescriptor valuesWrite{};
+		valuesWrite.set = valuesSet;
+		valuesWrite.binding = 0;
+		valuesWrite.buffers.push_back({ values, 0, 0 });
+		rhi().updateDescriptorSets({ countsWrite, valuesWrite });
+		const auto countsPipeline = makeComputePipeline(rhi(), layout, "shaders/rhi_test_dispatch_counts.cs");
+		const auto pipeline = makeComputePipeline(rhi(), layout, "shaders/rhi_test_compute.cs");
+		ASSERT_TRUE(countsPipeline);
+		ASSERT_TRUE(pipeline);
+
+		rhi().beginFrame();
+		const auto cmd = rhi().beginCommandList(CommandListType::Graphics);
+		rhi().cmdBindPipeline(cmd, countsPipeline);
+		rhi().cmdBindDescriptorSets(cmd, countsPipeline, 0, &countsSet, 1);
+		rhi().cmdDispatch(cmd, 1);
+		rhi().cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::DrawIndirect, AccessMask::ShaderWrite, AccessMask::IndirectCommandRead });
+		rhi().cmdBindPipeline(cmd, pipeline);
+		rhi().cmdBindDescriptorSets(cmd, pipeline, 0, &valuesSet, 1);
+		rhi().cmdDispatchIndirect(cmd, counts, 4 * sizeof(uint32_t));
+		rhi().cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::FragmentShader, AccessMask::ShaderWrite, AccessMask::ShaderRead });
+		rhi().endCommandList(cmd);
+		rhi().submit(cmd);
+		rhi().present();
+		rhi().waitIdle();
+
+		const auto written = readStorageBuffer(rhi(), layout, valuesSet, kCount);
+		ASSERT_EQ(written.size(), kCount) << "readback failed";
+		for (uint32_t i = 0; i < kCount; ++i) {
+			EXPECT_EQ(written[i], i < kWritten ? expectedValue(i) : kSentinel) << "element " << i;
+		}
+
+		rhi().destroyGraphicsPipeline(countsPipeline);
+		rhi().destroyGraphicsPipeline(pipeline);
+		rhi().freeDescriptorSet(countsSet);
+		rhi().freeDescriptorSet(valuesSet);
+		rhi().destroyDescriptorSetLayout(layout);
+		rhi().destroyBuffer(counts);
+		rhi().destroyBuffer(values);
+	}
+
 	// A buffer the CPU reads back (CpuAccess::Read), copied into by a frame, holds what that frame wrote once its slot
 	// comes round (beginFrame), with no waitIdle: how the engine reads the GPU's counts (the grass's, the particles'). On
 	// OpenGL it was read in step with drawing, the frame the only one in flight; its slot is waited for now as elsewhere.

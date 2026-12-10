@@ -80,7 +80,8 @@ namespace SFE::Render::D3DCommon {
 		BufferHandle countBuffer; // the count's, for cmdDrawIndexedIndirectCount
 		size_t countOffset = 0;
 	};
-	struct CmdDispatch { uint32_t x = 1, y = 1, z = 1; };
+	// With `indirect` the counts are read on the GPU from it at `offset` (cmdDispatchIndirect), x, y and z unused.
+	struct CmdDispatch { uint32_t x = 1, y = 1, z = 1; BufferHandle indirect; size_t offset = 0; };
 	struct CmdBlit { FramebufferHandle src; FramebufferHandle dst; BlitMask mask = BlitMask::Color; BlitFilter filter = BlitFilter::Nearest; };
 	struct CmdScissor { int32_t x = 0, y = 0; uint32_t width = 0, height = 0; };
 	struct CmdDepthBias { float constant = 0.f, slope = 0.f, clamp = 0.f; };
@@ -141,6 +142,7 @@ namespace SFE::Render::D3DCommon {
 			uint32_t firstInstance);
 		void drawIndirect(CommandListHandle cmd, const CmdDrawIndirect& draw);
 		void dispatch(CommandListHandle cmd, uint32_t x, uint32_t y, uint32_t z);
+		void dispatchIndirect(CommandListHandle cmd, BufferHandle buffer, size_t offset);
 		void blit(CommandListHandle cmd, FramebufferHandle src, FramebufferHandle dst, BlitMask mask, BlitFilter filter);
 		void scissor(CommandListHandle cmd, int32_t x, int32_t y, uint32_t width, uint32_t height);
 		void depthBias(CommandListHandle cmd, float constant, float slope, float clamp);

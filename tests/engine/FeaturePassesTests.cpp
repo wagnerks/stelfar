@@ -21,6 +21,9 @@
 #include "systemsModule/TasksManager.h"
 #include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
+#include "renderModule/renderPasses/CascadedShadowPass.h"
+// Last: it brings <windows.h>, whose near/far macros no header after it may meet.
+#include "renderModule/renderPasses/GeometryPass.h"
 
 // The renderer's features (PassEntry::on): a pass exists while its setting is on or the scene has what it draws, and
 // going it lets go of everything it made. Counted on the None backend by kind (NullRHI::live). The engine is one for
@@ -354,5 +357,27 @@ namespace SFE::EngineTests {
 		EXPECT_FALSE(renderSystem.passOn("ParticleClearLiquid"));
 		EXPECT_TRUE(renderSystem.passOn("Particles"));
 		EXPECT_TRUE(renderSystem.passOn("ParticleLiquid"));
+	}
+
+	// The passes the renderer makes as it is made itself -- before it is among the systems, where ECSHandler::getSystem
+	// finds none -- still draw the scene's voxels: the G-buffer's and the sun's maps take the scene from the render data.
+	// Made without it, the far copies the scene's tree lists as voxels and cells were drawn by nothing.
+	TEST(ScenePasses, ThePassesMadeWithTheRendererDrawTheScenesVoxels) {
+		auto& renderSystem = renderer();
+		EXPECT_EQ(renderSystem.getRenderData().scene, &renderSystem.scene());
+		bool geometry = false;
+		bool sun = false;
+		for (const auto& pass : renderSystem.renderPasses()) {
+			if (const auto* g = dynamic_cast<const Render::RenderPasses::GeometryPass*>(pass.get())) {
+				geometry = true;
+				EXPECT_TRUE(static_cast<bool>(g->mVoxelPipeline)) << "the G-buffer draws no voxels";
+			}
+			if (const auto* c = dynamic_cast<const Render::RenderPasses::CascadedShadowPass*>(pass.get())) {
+				sun = true;
+				EXPECT_TRUE(c->drawsVoxels()) << "the sun's maps take no voxels";
+			}
+		}
+		EXPECT_TRUE(geometry) << "no G-buffer pass made";
+		EXPECT_TRUE(sun) << "no sun's shadow pass made";
 	}
 }

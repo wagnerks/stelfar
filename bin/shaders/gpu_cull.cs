@@ -25,7 +25,7 @@ struct Batch {
     uint firstInstance;
     uint instanceCount;
     uint mesh;
-    uint _pad;
+    uint _pad; // 1: a bin of the scene's tree, whose command the tree's walk writes
 };
 layout(SFE_SET(0, 28), std430) readonly buffer Batches {
     Batch batches[];
@@ -232,6 +232,12 @@ void main() {
         return;
     }
     Batch batch = batches[b];
+    // A bin of the scene's tree (_pad 1, SceneCopies): its command is the tree's walk's (scene_bins.cs), which runs after this
+    // and writes it again; none drawn where no walk does.
+    if (batch._pad != 0u) {
+        commands[view.occlusion == 2u ? view.batchCount + b : b] = DrawCommand(0u, 0u, 0u, 0, 0u);
+        return;
+    }
     GpuMesh mesh = meshes[batch.mesh];
     vec3 meshCenter = (mesh.boundsMin + mesh.boundsMax) * 0.5;
     vec3 meshExtents = (mesh.boundsMax - mesh.boundsMin) * 0.5;

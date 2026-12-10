@@ -274,6 +274,7 @@ namespace SFE::Render
 		void cmdDrawIndexedIndirect(CommandListHandle cmd, BufferHandle buffer, size_t offset = 0, uint32_t drawCount = 1, uint32_t stride = 20) override;
 		void cmdDrawIndexedIndirectCount(CommandListHandle cmd, BufferHandle buffer, size_t offset, BufferHandle countBuffer, size_t countOffset, uint32_t maxDrawCount, uint32_t stride = 20) override;
 		void cmdDispatch(CommandListHandle cmd, uint32_t groupCountX, uint32_t groupCountY = 1, uint32_t groupCountZ = 1) override;
+		void cmdDispatchIndirect(CommandListHandle cmd, BufferHandle buffer, size_t offset = 0) override;
 		void cmdBlit(CommandListHandle cmd, FramebufferHandle src, FramebufferHandle dst, BlitMask mask = BlitMask::Color, BlitFilter filter = BlitFilter::Nearest) override;
 		void cmdSetScissor(CommandListHandle cmd, int32_t x, int32_t y, uint32_t width, uint32_t height) override;
 		void cmdSetDepthBias(CommandListHandle cmd, float constant, float slope, float clamp) override;
@@ -396,6 +397,10 @@ namespace SFE::Render
 		// At the first draw or dispatch after a pipeline or a set was bound: what the bound pipeline uses that the list
 		// has not bound compatibly, or bound unwritten (BoundSets::missing), said once a pipeline.
 		void checkDraw(VkRecordedCommandList& list, bool compute);
+		// A dispatch, of the counts given or (`indirect` not null) of those the GPU reads from it at `offset`: the storage
+		// images the bound sets write taken to be written and given back after, as every dispatch is.
+		void dispatchWith(CommandListHandle cmd, const char* name, VkBuffer indirect, VkDeviceSize offset, uint32_t groupCountX,
+			uint32_t groupCountY, uint32_t groupCountZ);
 		// What it writes on a pipeline, from the threads parts are recorded on.
 		std::mutex m_drawCheckMutex;
 		uint32_t inferFramebufferLayers(const FramebufferDesc& desc) const;

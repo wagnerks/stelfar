@@ -706,6 +706,10 @@ namespace SFE::Render {
 		m->rec.dispatch(cmd, groupCountX, groupCountY, groupCountZ);
 	}
 
+	void D3D12RHI::cmdDispatchIndirect(const CommandListHandle cmd, const BufferHandle buffer, const size_t offset) {
+		m->rec.dispatchIndirect(cmd, buffer, offset);
+	}
+
 	void D3D12RHI::cmdBlit(const CommandListHandle cmd, const FramebufferHandle src, const FramebufferHandle dst, const BlitMask mask,
 		const BlitFilter filter)
 	{
@@ -1605,6 +1609,34 @@ namespace SFE::Render {
 			}
 		}
 		point.pushDirty = false;
+		if (cmd.indirect) {
+			// Its counts read on the GPU (cmdDispatchIndirect), by Direct3D's own signature for a dispatch.
+			auto* args = live(buffers, cmd.indirect.id);
+			if (!args || !args->resource) {
+				return;
+			}
+			if (p->workgroupsParam >= 0) {
+				RhiLog::error("D3D12RHI: cmdDispatchIndirect of a shader that reads gl_NumWorkGroups, dropped");
+				return;
+			}
+			auto& signature = plainSignatures[(uint64_t{ 1 } << 63) | sizeof(D3D12_DISPATCH_ARGUMENTS)];
+			if (!signature) {
+				D3D12_INDIRECT_ARGUMENT_DESC argument{};
+				argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+				const D3D12_COMMAND_SIGNATURE_DESC desc{ sizeof(D3D12_DISPATCH_ARGUMENTS), 1, &argument, 0 };
+				checkHr(device->CreateCommandSignature(&desc, nullptr, IID_PPV_ARGS(&signature)), "an indirect dispatch's signature");
+				if (!signature) {
+					return;
+				}
+			}
+			bufferState(*args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+			flushBarriers();
+			list->ExecuteIndirect(signature.Get(), 1, args->resource.Get(), cmd.offset, nullptr, 0);
+			if (point.writes) {
+				uavPending = true;
+			}
+			return;
+		}
 		if (p->workgroupsParam >= 0) {
 			const UINT counts[3] = { cmd.x, cmd.y, cmd.z };
 			list->SetComputeRoot32BitConstants(static_cast<UINT>(p->workgroupsParam), 3, counts, 0);

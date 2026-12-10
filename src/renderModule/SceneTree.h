@@ -73,7 +73,7 @@ namespace SFE::Render {
 			uint32_t mask = 0;       // the kinds of everything under it, together
 			float largest = 0.f;     // the radius of the largest thing under it (sfeSceneRadius)
 			uint32_t level = kNone;
-			uint32_t pad = 0;
+			uint32_t parent = kNone; // the cell a level over it; kNone for a root
 			uint32_t children[8]{ kNone, kNone, kNone, kNone, kNone, kNone, kNone, kNone }; // the eight cells a level under it, kNone where none is
 		};
 		static_assert(sizeof(NodeRecord) == 96);

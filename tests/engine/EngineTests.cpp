@@ -17,6 +17,7 @@
 #include "mathModule/Utils.h"
 #include "ecss/Registry.h"
 #include "propertiesModule/PropertiesSystem.h"
+#include "renderModule/SceneCopies.h"
 #include "systemsModule/TasksManager.h"
 #include "systemsModule/systems/RenderSystem.h"
 
@@ -358,6 +359,9 @@ namespace SFE::EngineTests {
 		ASSERT_NE(renderSystem, nullptr);
 		auto& scene = renderSystem->scene();
 		scene.trackUploads(true);
+		// The copies drawn at any distance in the scene's tree, the rest in the lists.
+		bool& tree = SFE::Params::value("Geometry", "tree", true);
+		tree = true;
 
 		constexpr uint32_t kMesh = (1u << 21) + 23;
 		constexpr uint32_t kBare = (1u << 21) + 29;
@@ -378,7 +382,8 @@ namespace SFE::EngineTests {
 		step(2);
 		ASSERT_TRUE(scene.validate());
 		EXPECT_EQ(scene.placedCount(), ids.size());
-		EXPECT_GE(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), ids.size() / Render::GpuScene::kMaxBatchInstances);
+		EXPECT_EQ(scene.copies().size(), ids.size() / 2) << "the copies drawn at any distance are the tree's";
+		EXPECT_GE(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), ids.size() / 2 / Render::GpuScene::kMaxBatchInstances);
 		ASSERT_NE(scene.placedTransform(ids[51]), nullptr);
 		EXPECT_FLOAT_EQ((*scene.placedTransform(ids[51]))[3][0], 3.f);
 
@@ -395,6 +400,10 @@ namespace SFE::EngineTests {
 		ASSERT_TRUE(scene.validate());
 		EXPECT_FLOAT_EQ((*scene.placedTransform(ids[4]))[3][0], 500.f);
 		EXPECT_GE(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kBare), 1u);
+		// Moved, still the tree's; given a reach, the lists'.
+		EXPECT_TRUE(scene.copies().contains(static_cast<uint32_t>(ids[4])));
+		EXPECT_FALSE(scene.copies().contains(static_cast<uint32_t>(ids[2])));
+		EXPECT_EQ(scene.copies().size(), ids.size() / 4);
 
 		// Out half of them, then in again as many: the ids given back are taken anew, nothing doubled.
 		for (size_t i = 0; i < ids.size(); i += 2) {
@@ -403,6 +412,7 @@ namespace SFE::EngineTests {
 		step(2);
 		ASSERT_TRUE(scene.validate());
 		EXPECT_EQ(scene.placedCount(), ids.size() / 2);
+		EXPECT_EQ(scene.copies().size(), 0u);
 		for (size_t i = 0; i < ids.size(); i += 2) {
 			ids[i] = scene.place(whole, Math::Mat4{ 1.f }, 10.f);
 		}
@@ -420,6 +430,70 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kBare), 0u);
 		// The copies' holds given back; each shape keeps its own, one material each, for its next copy.
 		EXPECT_EQ(renderSystem->materials().liveEntries(), materialsBefore + 2) << "materials outlived every copy using them";
+		EXPECT_EQ(scene.copies().size(), 0u);
+		scene.trackUploads(false);
+	}
+
+	// The copies drawn at any distance go in the scene's tree, its walk drawing their parts in bins of their groups: none of
+	// their instances in the lists, the bins made once a chain. Geometry/tree off puts every one in the lists, on takes
+	// them back.
+	TEST(EngineTest, GpuSceneTreeHoldsTheCopiesDrawnAtAnyDistance) {
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		ASSERT_NE(renderSystem, nullptr);
+		auto& scene = renderSystem->scene();
+		scene.trackUploads(true);
+		bool& tree = SFE::Params::value("Geometry", "tree", true);
+		tree = true;
+
+		constexpr uint32_t kMesh = (1u << 21) + 37;
+		ComponentsModule::MaterialComponent material;
+		material.roughness = 0.4f;
+		const auto shape = scene.addShape({ { RenderMeshData{ kMesh, 0, 0, 3, 3 }, material } }, Math::Vec3{ -1.f }, Math::Vec3{ 1.f });
+		std::vector<ecss::EntityId> ids;
+		for (int i = 0; i < 300; ++i) {
+			const auto at = Math::translate(Math::Mat4{ 1.f }, Math::Vec3{ static_cast<float>(i % 20) * 4.f, 0.f, static_cast<float>(i / 20) * 4.f });
+			ids.push_back(scene.place(shape, at, 0.f));
+		}
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_EQ(scene.copies().size(), ids.size());
+		for (const auto id : ids) {
+			EXPECT_TRUE(scene.copies().contains(static_cast<uint32_t>(id)));
+		}
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 0u) << "a copy of the tree holds no instance";
+		// The G-buffer's chain with the near fade and without, the shadows' one.
+		const uint32_t gbufferBins = scene.copies().binCount(Render::SceneCopies::kGBuffer);
+		const uint32_t shadowBins = scene.copies().binCount(Render::SceneCopies::kShadow);
+		EXPECT_GE(gbufferBins, 2u);
+		EXPECT_GE(shadowBins, 1u);
+		// More of the same shape: no more bins.
+		for (int i = 0; i < 50; ++i) {
+			ids.push_back(scene.place(shape, Math::translate(Math::Mat4{ 1.f }, Math::Vec3{ 200.f + static_cast<float>(i), 0.f, 0.f }), 0.f));
+		}
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_EQ(scene.copies().size(), ids.size());
+		EXPECT_EQ(scene.copies().binCount(Render::SceneCopies::kGBuffer), gbufferBins);
+		EXPECT_EQ(scene.copies().binCount(Render::SceneCopies::kShadow), shadowBins);
+
+		tree = false;
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_EQ(scene.copies().size(), 0u);
+		EXPECT_GE(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), ids.size() / Render::GpuScene::kMaxBatchInstances);
+
+		tree = true;
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_EQ(scene.copies().size(), ids.size());
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 0u);
+
+		for (const auto id : ids) {
+			scene.unplace(id);
+		}
+		step(2);
+		EXPECT_TRUE(scene.validate());
+		EXPECT_EQ(scene.copies().size(), 0u);
 		scene.trackUploads(false);
 	}
 

@@ -784,14 +784,16 @@ void main() {
 		EXPECT_FALSE(Render::compileSpirv(Render::ShaderStage::Compute, "voxel_rule_test", source, std::filesystem::path{}).empty());
 	}
 
-	// The loader gives a model its voxels when told to, none to one with an armature, and keeps them in the cache.
+	// The loader gives a model its voxels when told to, none to one with an armature, and keeps them in the cache. Each
+	// read from its file anew (reload), whatever another test loaded it with before.
 	TEST(VoxelModel, TheLoaderGivesAModelItsVoxelsWhenAsked) {
-		bool& wanted = Params::value("Geometry", "voxels", false);
+		// The loader's own number: registered with its initial (true), or it is another number of the same name.
+		bool& wanted = Params::value("Geometry", "voxels", true);
 		const bool was = wanted;
 		wanted = false;
-		auto* plain = AssetsModule::ModelLoader::instance()->load("../tests/data/models/gas-tank/Gas Tank.dae");
+		auto* plain = AssetsModule::ModelLoader::instance()->reload("../tests/data/models/gas-tank/Gas Tank.dae");
 		wanted = true;
-		auto* voxelled = AssetsModule::ModelLoader::instance()->load("../tests/data/models/gas-tank/Gas Tank.obj");
+		auto* voxelled = AssetsModule::ModelLoader::instance()->reload("../tests/data/models/gas-tank/Gas Tank.obj");
 		wanted = was;
 		ASSERT_TRUE(plain && voxelled);
 		EXPECT_FALSE(plain->voxels());

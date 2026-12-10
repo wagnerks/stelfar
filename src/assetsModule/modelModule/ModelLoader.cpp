@@ -119,8 +119,9 @@ namespace {
 	// finest cell for its copies as they are; finer for copies stretched past that when the scene's cells ask, from the
 	// model `path` names (VoxelModel::finer: assets live till the end, and the model is the one the path names then).
 	std::shared_ptr<const SFE::VoxelModel> voxelsOf(SFE::Tree<SFE::MeshObject3D>& meshes, const Armature& armature, const std::string& path) {
-		static bool& wanted = SFE::Params::value("Geometry", "voxels", false,
-			{ "Each model gets its voxels (the far representation) as it loads, read from the cache or made; off: none are made" });
+		static bool& wanted = SFE::Params::value("Geometry", "voxels", true,
+			{ "Each model gets its voxels (the far representation) as it loads, read from the cache or made; off: none are made, "
+				"and the scene's copies drawn at any distance are drawn by their triangles however far" });
 		static float& finest = SFE::Params::value("Geometry", "voxelsFinest", SFE::Render::modelVoxelsForCells({}, {}),
 			{ .help = "The finest voxels a model is made with for the scene's cells, in its own units: half the voxel of the finest "
 				"cell's aggregate. Finer cells stand in nearer, and every model's voxels take about four times the memory a halving. "

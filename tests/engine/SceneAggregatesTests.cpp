@@ -679,6 +679,60 @@ namespace SFE::SceneAggregatesTests {
 		EXPECT_EQ(aggregates.waiting(), 0u);
 	}
 
+	// What a copy elsewhere (the GPU's, SceneCopies) keeps of the cells: every cell made or let go of told once, ascending, as
+	// knownOf has it then; one held (heldOf) outlives its being let go of here, and clear() is told as such, every cell after.
+	TEST(SceneAggregates, WhatChangedIsToldOnceAndAHeldAggregateOutlivesItsCell) {
+		World w = randomWorld(400, 41);
+		SceneTree tree(SceneTreeOptions{ 8.f, 9 });
+		SceneAggregates aggregates(tree, SceneAggregateOptions{ 16, 4 });
+		std::vector<uint32_t> all(w.copies.size());
+		std::iota(all.begin(), all.end(), 0u);
+		tell(aggregates, all, w.copies);
+		aggregates.takeChanged();
+		makeAll(aggregates);
+		const auto changed = aggregates.takeChanged();
+		ASSERT_FALSE(changed.empty());
+		EXPECT_TRUE(std::is_sorted(changed.begin(), changed.end()));
+		EXPECT_EQ(std::adjacent_find(changed.begin(), changed.end()), changed.end()) << "a cell told twice";
+		EXPECT_TRUE(aggregates.takeChanged().empty()) << "told again with nothing changed";
+		uint32_t kept = SceneTree::kNone;
+		for (const uint32_t n : changed) {
+			const auto known = aggregates.knownOf(n);
+			EXPECT_TRUE(known.known) << "cell " << n;
+			const auto held = aggregates.heldOf(n);
+			ASSERT_EQ(held.get(), aggregates.aggregateOf(n)) << "cell " << n;
+			EXPECT_EQ(known.stands, held && held->stands()) << "cell " << n;
+			if (held && held->stands() && kept == SceneTree::kNone) {
+				kept = n;
+			}
+		}
+		ASSERT_NE(kept, SceneTree::kNone);
+		const auto held = aggregates.heldOf(kept);
+		const size_t voxels = held->voxels.size();
+		// A copy under it moved: the cell stale, its own aggregate let go of, and told.
+		uint32_t under = SceneTree::kNone;
+		for (uint32_t object = 0; object < w.copies.size() && under == SceneTree::kNone; ++object) {
+			for (uint32_t n = tree.nodeOf(object); n != SceneTree::kNone; n = tree.parentOf(n)) {
+				if (n == kept) {
+					under = object;
+					break;
+				}
+			}
+		}
+		ASSERT_NE(under, SceneTree::kNone);
+		w.copies[under].transform = placed(Math::Vec3(w.copies[under].transform[3]) + Math::Vec3{ 0.5f, 0.f, 0.f }, 20.f, 0.f, 1.f);
+		tell(aggregates, { under }, w.copies);
+		EXPECT_EQ(aggregates.heldOf(kept), nullptr);
+		const auto after = aggregates.takeChanged();
+		EXPECT_TRUE(std::binary_search(after.begin(), after.end(), kept));
+		EXPECT_EQ(held->voxels.size(), voxels) << "what was held changed under its holder";
+		EXPECT_FALSE(aggregates.clearedSinceTaken());
+		aggregates.clear();
+		EXPECT_TRUE(aggregates.clearedSinceTaken());
+		aggregates.takeChanged();
+		EXPECT_FALSE(aggregates.clearedSinceTaken());
+	}
+
 	// A cell does not stand in for a copy drawn only within a reach, nor for one with no voxels, and the cells over it do
 	// not either; with them gone it does.
 	TEST(SceneAggregates, ACellThatCannotStandInSaysWhy) {
@@ -1101,7 +1155,8 @@ namespace SFE::SceneAggregatesTests {
 		// voxel in its own units, and finer when the cells ask for copies stretched past that.
 		const SceneTreeOptions treeOptions{ 32.f, 10 };
 		const SceneAggregateOptions cellOptions;
-		bool& voxelsWanted = Params::value("Geometry", "voxels", false);
+		// The loader's own number: registered with its initial (true), or it is another number of the same name.
+		bool& voxelsWanted = Params::value("Geometry", "voxels", true);
 		const bool voxelsWere = voxelsWanted;
 		voxelsWanted = true;
 		const auto voxelStart = std::chrono::steady_clock::now();

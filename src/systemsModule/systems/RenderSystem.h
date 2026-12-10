@@ -219,6 +219,9 @@ namespace SFE::SystemsModule {
 
 		// The screen targets the passes hold, by name (Render::Resources): RenderSystem's.
 		Render::Resources* resources = nullptr;
+		// The scene the passes draw (RenderSystem's). What a pass makes of it in its init it takes from here: while the
+		// render system makes its passes it is not yet among the systems, and ECSHandler::getSystem finds none.
+		Render::GpuScene* scene = nullptr;
 		// Counts up whenever the set of the frame's targets may have changed -- the picture drawn at a new size, a pass
 		// made or let go -- so what a pass builds over them and keeps by their ids is built again rather than taken for a
 		// texture that has gone. The framebuffers over the lit picture (FinalDepthTargets) the renderer lets go of itself,

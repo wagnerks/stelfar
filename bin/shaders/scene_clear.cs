@@ -1,0 +1,32 @@
+#version 450 core
+#include "sfe.glsl"
+// The walk's counters and its bins emptied (sfe_scene_walk.glsl): mode 0 at a view's start, everything; mode 1 at the start
+// of its second phase, what that phase counts again -- its copies' parts and bins, its bricks -- leaving the cells reached,
+// the voxel items and the slots given out to the first phase. The frame's first walk empties the feedback too.
+layout(local_size_x = 64) in;
+#include "sfe_scene_walk.glsl"
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i < walk.binCount * 2u) {
+        sfeTreeBinCounts[i] = 0u;
+    }
+    if (i == 0u) {
+        if (step.mode == 0u) {
+            counters.reached = 0u;
+            counters.voxelItems = 0u;
+            counters.copies = 0u;
+        }
+        counters.pending = 0u;
+        counters.bricks = 0u;
+        counters.drawArgs[0] = 0u;
+        counters.drawArgs[1] = 1u;
+        counters.drawArgs[2] = 0u;
+        counters.drawArgs[3] = 0u;
+        if (step.first != 0u) {
+            feedback.drawn = 0u;
+            feedback.wanted = 0u;
+            feedback.capacity = step.capacity;
+        }
+    }
+}

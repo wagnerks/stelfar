@@ -28,6 +28,8 @@
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/LodRule.h"
 #include "renderModule/MaterialRules.h"
+#include "renderModule/SceneCopies.h"
+#include "renderModule/UserFrameSet.h"
 #include "renderModule/TerrainPatch.h"
 #include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -43,6 +45,24 @@ namespace SFE::Render {
 		float& kShadowLodLostPixels = Params::value("Shadows", "lod lost pixels", 1.f, { .help = "The widest a piece of a "
 			"model may be in the sun's shadow and the other shadow views, in the texels of Shadows/lod pixels, for a coarser "
 			"level that has none of it left to be drawn: smaller keeps thin branches' shadows further.", .min = 0.05f, .max = 16.f });
+		bool& kTree = Params::value("Geometry", "tree", true, { .help = "Whether the copies drawn at any distance with no glass "
+			"part (GpuScene::place, reach 0) go in the scene's tree, walked by the GPU a cell at a time and drawn as their voxels "
+			"where those show within the error: off, in the lists as the rest, culled one by one." });
+		float& kVoxelPixels = Params::value("Geometry", "voxelPixels", 2.f, { .help = "The pixels, on a screen 1080 lines high, "
+			"the scene's voxels may err by: a copy or a cell of the scene's tree is drawn as voxels from where its voxels' edge "
+			"shows no larger. Smaller keeps the triangles further.", .min = 0.25f, .max = 16.f });
+		float& kVoxelTexels = Params::value("Geometry", "voxelTexels", 2.f, { .help = "The same in a shadow map's texels: a "
+			"caster is drawn into a cascade as voxels from where their edge covers no more texels.", .min = 0.25f, .max = 16.f });
+
+		// How far round the player's camera the near fade (sfeNearFaded) reaches what is drawn: SFE_NEAR_FADE (sfe.glsl) of
+		// the near distance past the near plane, along the view, times the frustum's corner (at most 120 degrees each way),
+		// and a margin for bounds a frame behind and what moves.
+		float nearFadeReach(const float cameraNear) {
+			constexpr float kNearFade = 0.2f;
+			constexpr float kCorner = 2.5f;
+			constexpr float kNearFadeMargin = 0.25f;
+			return (1.f + kNearFade) * cameraNear * kCorner + kNearFadeMargin;
+		}
 	}
 
 	// Mirrors CullView in shaders/gpu_cull.cs; gpu_glass.cs reads the part up to the shapes.
@@ -286,6 +306,10 @@ namespace SFE::Render {
 		return Json::writeString(writer, out);
 	}
 
+	GpuScene::GpuScene() : mCopies(std::make_unique<SceneCopies>()) {}
+
+	GpuScene::~GpuScene() = default;
+
 	GpuScene::View::~View() {
 		release();
 	}
@@ -426,10 +450,16 @@ namespace SFE::Render {
 		needDesc.descriptorSetLayouts = { mNeedLayout };
 		needDesc.pushConstantSize = sizeof(NeedStep);
 		mNeedPipeline = rhi->createComputePipeline(needDesc);
+		mCopies->init();
 	}
 
 	void GpuScene::update(GpuMaterialTable& materials) {
 		mMaterials = &materials;
+		// The tree turned on or off: every copy built again where it goes now.
+		if (kTree != mTreeOn) {
+			mTreeOn = kTree;
+			markDirty();
+		}
 		{
 			// The census (DrawCensus.h): a frame's culls taken whole, from this update to the next.
 			auto& c = census();
@@ -537,10 +567,17 @@ namespace SFE::Render {
 			for (const auto& [entity, refs] : mEntityRefs) {
 				mAdded.push_back(entity);
 			}
+			// And every copy placed, those in the tree too, which hold no instances: each one's transform goes up again.
+			for (const auto& [id, placed] : mPlaced) {
+				mAdded.push_back(id);
+			}
 		}
 		// The placed copies came first: sorted, as RenderSystem stages them by runs of ids.
 		std::sort(mAdded.begin(), mAdded.end());
 		mAdded.erase(std::unique(mAdded.begin(), mAdded.end()), mAdded.end());
+		// The tree: its bins where the lists lay them now, and what its views told of.
+		sendBins();
+		mCopies->update();
 		// Each batch's draws go nearest the player's camera first, ordered by the cull itself (gpu_cull.cs) in every frame.
 	}
 
@@ -553,6 +590,7 @@ namespace SFE::Render {
 		// After the lists: every mesh an instance refers to already exists by then.
 		uploadMeshes();
 		uploadReach();
+		mCopies->upload();
 	}
 
 	void GpuScene::uploadMeshes() {
@@ -592,8 +630,14 @@ namespace SFE::Render {
 		materials.reset();
 		for (auto& shape : mShapes) {
 			shape.resolved.clear();
+			shape.binned = false;
 		}
+		// The tree's bins were the groups' batches: its shapes are told of their new ones as their copies are added below.
+		mCopies->clearShapes();
 		for (auto& data : mLists) {
+			data.bins.clear();
+			data.binByKey.clear();
+			++data.layout;
 			data.groups.clear();
 			data.groupStates.clear();
 			data.groupByKey.clear();
@@ -613,9 +657,15 @@ namespace SFE::Render {
 				addEntity(entity, materials);
 			}
 		}
-		for (const auto& [id, placed] : mPlaced) {
+		// Each copy where it goes now: in the tree or in the lists.
+		for (auto& [id, placed] : mPlaced) {
+			if (const bool want = treeWanted(placed, materials); want != placed.inTree) {
+				placed.inTree = want;
+				mTreeTouched.push_back(id);
+			}
 			addPlaced(id, placed, materials);
 		}
+		flushTree();
 		// Adding one at a time grew every batch by doubling; lay them out again at the size they ended up.
 		for (auto& data : mLists) {
 			compact(data);
@@ -705,6 +755,7 @@ namespace SFE::Render {
 
 	void GpuScene::compact(ListData& data) {
 		++mCompactions;
+		++data.layout;
 		// Groups back to back and their batches with them, each with a quarter spare. References hold a group,
 		// a batch inside it and a slot inside that, so none of them moves.
 		std::vector<InstanceRecord> packed;
@@ -724,7 +775,8 @@ namespace SFE::Render {
 				auto& state = data.batchStates[draw.firstBatch + i];
 				const auto start = static_cast<uint32_t>(packed.size());
 				packed.insert(packed.end(), data.instanceMirror.begin() + batch.firstInstance, data.instanceMirror.begin() + batch.firstInstance + batch.instanceCount);
-				state.capacity = batch.instanceCount + batch.instanceCount / 4 + 4;
+				// A bin of the tree (pad 1) holds none: the walk puts its copies in the view's region.
+				state.capacity = batch.pad != 0 ? 0u : batch.instanceCount + batch.instanceCount / 4 + 4;
 				packed.resize(start + state.capacity);
 				batch.firstInstance = start;
 				data.ownedInstances += state.capacity;
@@ -913,14 +965,21 @@ namespace SFE::Render {
 		}
 	}
 
-	uint32_t GpuScene::addShape(std::vector<ShapePart> parts, const Math::Vec3& boundsMin, const Math::Vec3& boundsMax) {
+	uint32_t GpuScene::addShape(std::vector<ShapePart> parts, const Math::Vec3& boundsMin, const Math::Vec3& boundsMax,
+		std::shared_ptr<const VoxelModel> voxels) {
 		Shape shape;
-		// Drawn as an entity's would be: a hidden part not at all; a rigid model's alone, as a copy has no bones.
+		// Drawn as an entity's would be: a hidden part not at all; a rigid model's alone, as a copy has no bones. Its voxels
+		// number the parts as they were given.
 		for (auto& part : parts) {
 			if (!part.material.hidden && part.mesh && !part.mesh.skinned) {
+				shape.voxelParts.push_back(static_cast<uint32_t>(shape.parts.size()));
 				shape.parts.push_back(std::move(part));
 			}
+			else {
+				shape.voxelParts.push_back(UINT32_MAX);
+			}
 		}
+		shape.voxels = voxels && *voxels ? std::move(voxels) : nullptr;
 		shape.boundsMin = boundsMin;
 		shape.boundsMax = boundsMax;
 		mShapes.push_back(std::move(shape));
@@ -990,21 +1049,29 @@ namespace SFE::Render {
 
 	void GpuScene::resolveShape(Shape& shape, GpuMaterialTable& materials) {
 		shape.resolved.assign(shape.parts.size(), {});
+		shape.glass = false;
+		shape.kinds = 0;
+		shape.binned = false;
 		for (size_t i = 0; i < shape.parts.size(); ++i) {
 			const auto& part = shape.parts[i];
 			auto& resolved = shape.resolved[i];
 			// The shape's own hold: an index its copies hold again, kept while the table is (rebuildAll resets both).
 			resolved.material = materials.acquire(part.material, true);
 			resolved.shadow = shadowGroupOf(casterOf(part.mesh, part.material), part.mesh, part.material);
+			if (resolved.shadow != UINT32_MAX) {
+				shape.kinds |= 1u << static_cast<uint32_t>(List::Shadow);
+			}
 			if (part.mesh.indexCount == 0 || part.material.shadowOnly) {
 				continue;
 			}
 			if (part.material.transparent) {
 				resolved.glass = glassGroupOf(part.material);
+				shape.glass = true;
 				continue;
 			}
 			resolved.gbuffer[0] = gbufferGroupOf(part.mesh, part.material, false, false);
 			resolved.gbuffer[1] = gbufferGroupOf(part.mesh, part.material, false, true);
+			shape.kinds |= 1u << static_cast<uint32_t>(List::GBuffer);
 		}
 	}
 
@@ -1012,6 +1079,12 @@ namespace SFE::Render {
 		auto& shape = mShapes[placed.shape];
 		if (shape.resolved.size() != shape.parts.size()) {
 			resolveShape(shape, materials);
+		}
+		// In the tree: no instances, its shape's bins.
+		if (placed.inTree) {
+			binShape(placed.shape, materials);
+			mMaxEntity = (std::max)(mMaxEntity, id);
+			return;
 		}
 		const bool nearFade = std::binary_search(mNearFade.begin(), mNearFade.end(), id);
 		auto& refs = mEntityRefs[id];
@@ -1080,16 +1153,23 @@ namespace SFE::Render {
 				placed.reach = change.reach;
 				placed.transform = change.transform;
 				boundPlaced(placed);
+				placed.inTree = treeWanted(placed, materials);
 				auto& stored = mPlaced[change.id] = placed;
 				mPlacedCells[cellOf(stored)].push_back(change.id);
 				removeEntity(change.id);
 				addPlaced(change.id, stored, materials);
 				setReachOf(change.id, change.reach);
 				mAdded.push_back(change.id);
+				if (stored.inTree) {
+					mTreeTouched.push_back(change.id);
+				}
 				break;
 			}
 			case PlacedChange::Kind::Unplace:
 				if (found != mPlaced.end()) {
+					if (found->second.inTree) {
+						mTreeTouched.push_back(change.id);
+					}
 					leaveCell(change.id, found->second);
 					mPlaced.erase(found);
 					removeEntity(change.id);
@@ -1105,12 +1185,20 @@ namespace SFE::Render {
 					boundPlaced(found->second);
 					mPlacedCells[cellOf(found->second)].push_back(change.id);
 					mMoved.push_back(change.id);
+					if (found->second.inTree) {
+						mTreeTouched.push_back(change.id);
+					}
 				}
 				break;
 			case PlacedChange::Kind::Reshape:
 				if (found != mPlaced.end() && found->second.shape != change.shape) {
+					const bool wasInTree = found->second.inTree;
 					found->second.shape = change.shape;
 					boundPlaced(found->second);
+					found->second.inTree = treeWanted(found->second, materials);
+					if (wasInTree || found->second.inTree) {
+						mTreeTouched.push_back(change.id);
+					}
 					removeEntity(change.id);
 					addPlaced(change.id, found->second, materials);
 				}
@@ -1119,14 +1207,139 @@ namespace SFE::Render {
 				if (found != mPlaced.end()) {
 					found->second.reach = change.reach;
 					setReachOf(change.id, change.reach);
+					// Into the tree or out of it: its instances taken away or given.
+					if (const bool want = treeWanted(found->second, materials); want != found->second.inTree) {
+						found->second.inTree = want;
+						mTreeTouched.push_back(change.id);
+						removeEntity(change.id);
+						addPlaced(change.id, found->second, materials);
+					}
 				}
 				break;
 			}
 		}
+		flushTree();
 		// Placed and moved in one update: its transform goes up once, as a placed one's.
 		if (!mMoved.empty()) {
 			std::sort(mMoved.begin(), mMoved.end());
 			mMoved.erase(std::unique(mMoved.begin(), mMoved.end()), mMoved.end());
+		}
+	}
+
+	bool GpuScene::treeWanted(const Placed& placed, GpuMaterialTable& materials) {
+		if (!mTreeOn || placed.reach != 0.f || placed.shape >= mShapes.size()) {
+			return false;
+		}
+		auto& shape = mShapes[placed.shape];
+		if (shape.resolved.size() != shape.parts.size()) {
+			resolveShape(shape, materials);
+		}
+		return !shape.glass && shape.kinds != 0;
+	}
+
+	uint32_t GpuScene::binChain(const List list, const uint32_t group, const uint32_t mesh, const uint32_t levels) {
+		auto& data = mLists[static_cast<size_t>(list)];
+		const uint64_t key = (uint64_t{ group } << 32) | mesh;
+		if (const auto it = data.binByKey.find(key); it != data.binByKey.end()) {
+			return it->second;
+		}
+		const auto first = static_cast<uint32_t>(data.bins.size());
+		for (uint32_t level = 0; level < levels; ++level) {
+			// A batch of the group of its own, which no instance joins (not in batchesByKey) and the flat cull leaves.
+			if (data.groups[group].batchCount == data.groupStates[group].batchCapacity) {
+				growGroup(data, group, data.groupStates[group].batchCapacity * 2);
+			}
+			const uint32_t local = data.groups[group].batchCount++;
+			const uint32_t global = data.groups[group].firstBatch + local;
+			data.batchMirror[global] = { static_cast<uint32_t>(data.instanceMirror.size()), 0, mesh + level, 1 };
+			data.batchStates[global] = {};
+			data.batchDirty.add(global, global + 1);
+			data.bins.push_back({ group, local, mesh + level });
+		}
+		data.binByKey.emplace(key, first);
+		++data.layout;
+		return first;
+	}
+
+	void GpuScene::binShape(const uint32_t shapeIndex, GpuMaterialTable& materials) {
+		auto& shape = mShapes[shapeIndex];
+		if (shape.resolved.size() != shape.parts.size()) {
+			resolveShape(shape, materials);
+		}
+		if (shape.binned) {
+			return;
+		}
+		shape.binned = true;
+		// By its voxels' numbering of the parts: one left out has no bins and the default material.
+		std::vector<SceneCopies::PartRecord> records(shape.voxelParts.size());
+		for (size_t v = 0; v < shape.voxelParts.size(); ++v) {
+			const uint32_t i = shape.voxelParts[v];
+			if (i == UINT32_MAX) {
+				continue;
+			}
+			const auto& mesh = shape.parts[i].mesh;
+			const auto& resolved = shape.resolved[i];
+			auto& record = records[v];
+			record.material = resolved.material;
+			record.mesh = mesh.meshId;
+			record.lodCount = (std::max)(1u, mesh.lodCount);
+			if (resolved.gbuffer[0] != UINT32_MAX) {
+				record.binPlain = binChain(List::GBuffer, resolved.gbuffer[0], mesh.meshId, record.lodCount);
+			}
+			if (resolved.gbuffer[1] != UINT32_MAX) {
+				record.binNear = binChain(List::GBuffer, resolved.gbuffer[1], mesh.meshId, record.lodCount);
+			}
+			// No glass in the tree: a part casts with its own mesh (casterOf).
+			if (resolved.shadow != UINT32_MAX) {
+				record.binShadow = binChain(List::Shadow, resolved.shadow, mesh.meshId, record.lodCount);
+			}
+		}
+		mCopies->setShape(shapeIndex, records, shape.voxels);
+	}
+
+	void GpuScene::flushTree() {
+		if (mTreeTouched.empty()) {
+			return;
+		}
+		std::sort(mTreeTouched.begin(), mTreeTouched.end());
+		mTreeTouched.erase(std::unique(mTreeTouched.begin(), mTreeTouched.end()), mTreeTouched.end());
+		std::vector<SceneCopies::Placement> placements;
+		std::vector<uint32_t> removals;
+		for (const auto id : mTreeTouched) {
+			const auto it = mPlaced.find(id);
+			if (it != mPlaced.end() && it->second.inTree) {
+				const auto& placed = it->second;
+				SceneCopies::Placement placement;
+				placement.object = static_cast<uint32_t>(id);
+				placement.shape = placed.shape;
+				placement.transform = placed.transform;
+				placement.lo = placed.centre - placed.half;
+				placement.hi = placed.centre + placed.half;
+				placement.kinds = mShapes[placed.shape].kinds;
+				placements.push_back(placement);
+			}
+			else if (mCopies->contains(static_cast<uint32_t>(id))) {
+				removals.push_back(static_cast<uint32_t>(id));
+			}
+		}
+		mTreeTouched.clear();
+		mCopies->remove(removals);
+		mCopies->place(placements);
+	}
+
+	void GpuScene::sendBins() {
+		for (const List list : { List::GBuffer, List::Shadow }) {
+			auto& data = mLists[static_cast<size_t>(list)];
+			if (data.layout == data.layoutSent) {
+				continue;
+			}
+			data.layoutSent = data.layout;
+			std::vector<SceneCopies::BinRecord> bins;
+			bins.reserve(data.bins.size());
+			for (const auto& bin : data.bins) {
+				bins.push_back({ data.groups[bin.group].firstBatch + bin.local, bin.mesh });
+			}
+			mCopies->setBins(static_cast<uint32_t>(list), std::move(bins));
 		}
 	}
 
@@ -1183,13 +1396,7 @@ namespace SFE::Render {
 	}
 
 	std::vector<ecss::EntityId> GpuScene::nearFadeEntities(const Math::Vec3& camera, const float cameraNear) const {
-		// The fade reaches SFE_NEAR_FADE (sfe.glsl) of the near distance past the near plane, along the view: within that
-		// of the eye times the frustum's corner (at most 120 degrees each way), and kNearFadeMargin more for bounds a frame
-		// behind and what moves.
-		constexpr float kNearFade = 0.2f;
-		constexpr float kCorner = 2.5f;
-		constexpr float kNearFadeMargin = 0.25f;
-		const float reach = (1.f + kNearFade) * cameraNear * kCorner + kNearFadeMargin;
+		const float reach = nearFadeReach(cameraNear);
 		const float keep = 2.f * reach;
 		std::vector<ecss::EntityId> near;
 		auto* octrees = ECSHandler::getSystem<SystemsModule::OcTreeSystem>();
@@ -1335,6 +1542,7 @@ namespace SFE::Render {
 	}
 
 	void GpuScene::growGroup(ListData& data, const uint32_t group, const uint32_t capacity) {
+		++data.layout;
 		auto& draw = data.groups[group];
 		const uint32_t first = static_cast<uint32_t>(data.batchMirror.size());
 		data.batchMirror.resize(first + capacity);
@@ -1747,7 +1955,13 @@ namespace SFE::Render {
 		}
 		view.secondPhaseOffset = data.batchCount;
 		const uint32_t commands = occlusion ? data.batchCount * 2 : data.batchCount;
-		const uint32_t slot = prepareView(view, data.instanceCount, commands, params);
+		// The copies in the scene's tree after the lists' instances in the visible ones, as many as its walks of this view
+		// asked room for.
+		const uint32_t treeList = list == List::GBuffer ? SceneCopies::kGBuffer : list == List::Shadow ? SceneCopies::kShadow : SceneCopies::kNone;
+		const bool walks = treeList != SceneCopies::kNone && mCopies->binCount(treeList) > 0;
+		const uint32_t treeSlot = rhi->frameInFlight() % frameSlots() * 2 + (params.occlusion == 2 ? 1u : 0u);
+		const uint32_t region = walks ? mCopies->prepare(view.tree, treeSlot) : 0u;
+		const uint32_t slot = prepareView(view, data.instanceCount + region, commands, params);
 		if (!view.culled || view.culledCapacity < commands) {
 			retire(view.culled);
 			view.culledCapacity = commands + commands / 2;
@@ -1799,6 +2013,41 @@ namespace SFE::Render {
 		rhi->cmdBindDescriptorSets(cmd, mCullPipeline, 0, &view.sets[slot], 1);
 		rhi->cmdDispatch(cmd, (data.batchCount + kLocalSize - 1) / kLocalSize, 1, 1);
 		view.list = list;
+
+		// The tree's walk of the same view: its bins' commands written after the cull's, its copies into the region.
+		if (walks && renderSystem) {
+			const auto& render = renderSystem->getRenderData();
+			SceneCopies::CullInputs in;
+			in.list = treeList;
+			in.slot = treeSlot;
+			in.occlusion = params.occlusion;
+			in.transforms = transforms;
+			in.meshes = mMeshes;
+			in.cullView = view.params[slot];
+			in.pyramid = pyramid;
+			in.visible = view.visible;
+			in.commands = view.culled;
+			in.region = data.instanceCount;
+			in.cull.spheres = params.mode == 1;
+			in.cull.shapeCount = (std::min)(params.shapeCount, static_cast<uint32_t>(in.cull.shapes.size()));
+			for (uint32_t i = 0; i < in.cull.shapeCount; ++i) {
+				in.cull.shapes[i] = { params.shapes[i * 4], params.shapes[i * 4 + 1], params.shapes[i * 4 + 2], params.shapes[i * 4 + 3] };
+			}
+			in.cull.mask = 1u << treeList;
+			in.cull.from = { params.lodOrigin[0], params.lodOrigin[2] };
+			in.cull.texelsPerMetre = params.texelsPerMetre;
+			in.cull.minTexels = params.minTexels;
+			in.eye = { params.lodOrigin[0], params.lodOrigin[1], params.lodOrigin[2] };
+			const auto& viewMatrix = render.current.view;
+			in.forward = -Math::Vec3{ viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2] };
+			in.nearPlane = render.cameraProjection.getNear();
+			// A shadow map measures its voxels in its texels, every other view in the pixels of the player's camera.
+			in.perspective = params.texelsPerMetre == 0.f;
+			in.pixelsPerUnit = in.perspective ? params.lodOrigin[3] : params.texelsPerMetre;
+			in.threshold = (in.perspective ? kVoxelPixels : kVoxelTexels) * std::exp2(static_cast<float>(params.lodBias));
+			in.nearFade = list == List::GBuffer ? nearFadeReach(in.nearPlane) : 0.f;
+			mCopies->cull(cmd, view.tree, in);
+		}
 
 		// The census (DrawCensus.h): this cull's commands copied out with what each batch draws. An occlusion cull's first
 		// phase is taken with its second, whose commands follow its own in the same buffer.
@@ -2044,6 +2293,36 @@ namespace SFE::Render {
 		}
 	}
 
+	void GpuScene::drawVoxels(const CommandListHandle cmd, const View& view, const PipelineHandle pipeline) const {
+		mCopies->drawVoxels(cmd, view.tree, pipeline);
+	}
+
+	DescriptorSetLayoutHandle GpuScene::voxelLayout() const {
+		return mCopies->voxelLayout();
+	}
+
+	PipelineHandle GpuScene::voxelPipeline(GraphicsPipelineDesc desc, const DescriptorSetLayoutHandle passSet, const std::string_view variant) const {
+		auto* rhi = Engine::instance()->rhi();
+		const auto voxels = voxelLayout();
+		if (!passSet || !voxels) {
+			return {};
+		}
+		desc.layout = {};
+		desc.topology = PrimitiveTopology::Triangles;
+		// Only the faces towards the eye are made (voxel.vs), wound whichever way.
+		desc.cullMode = CullMode::None;
+		desc.shaders = {};
+		desc.descriptorSetLayouts = { passSet, voxels };
+		UserFrameSet::instance().extend(desc);
+		const auto named = [&](const std::string& shader) { return variant.empty() ? shader : withDefine(shader, variant); };
+		desc.shaders.vertex = mCopies->shader(ShaderStage::Vertex, named("shaders/voxel.vs"));
+		desc.shaders.fragment = mCopies->shader(ShaderStage::Fragment, named("shaders/voxel.fs"));
+		if (!desc.shaders.vertex || !desc.shaders.fragment) {
+			return {};
+		}
+		return rhi->createGraphicsPipeline(desc);
+	}
+
 	void GpuScene::measureTextureNeed(const CommandListHandle cmd, const View& seen, const Math::Vec3& eye, const float pixelsPerMetre,
 		const float lead, const float nearest, const uint32_t materials) {
 		auto* rhi = Engine::instance()->rhi();
@@ -2126,6 +2405,17 @@ namespace SFE::Render {
 			rhi->cmdDispatch(cmd, (data.batchCount + kNeedLocalSize - 1) / kNeedLocalSize, 1, 1);
 			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
 		}
+		// The copies in the scene's tree, seen as the G-buffer's walk left them.
+		SceneCopies::NeedInputs tree;
+		tree.transforms = transforms;
+		tree.meshes = mMeshes;
+		tree.need = slot.need;
+		tree.words = words;
+		tree.eye = eye;
+		tree.pixelsPerMetre = pixelsPerMetre;
+		tree.nearest = nearest;
+		tree.lead = lead;
+		mCopies->measureNeed(cmd, seen.list == List::GBuffer ? seen.tree : nullptr, tree);
 		// For the slot's next turn to read.
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Host, AccessMask::ShaderWrite, AccessMask::HostRead });
 		slot.words = words;

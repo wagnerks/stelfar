@@ -24,7 +24,10 @@ namespace SFE::Render::RenderPasses {
 		CascadedShadowPass();
 		~CascadedShadowPass() override;
 		void init(SystemsModule::RenderData& renderDataHandle) override;
-		void initRender();
+		// Its targets and pipelines; the scene's voxels' with `scene`'s layout (RenderData::scene), none without one.
+		void initRender(GpuScene* scene);
+		// Whether it draws the scene's voxels into its maps (GpuScene::drawVoxels).
+		bool drawsVoxels() const { return static_cast<bool>(pipelineVoxels); }
 
 		// The sun placed for the time of day (or the moon), its light, the cascades' matrices fitted to this frame's view:
 		// the shadow source's components, on the main thread.
@@ -79,6 +82,8 @@ namespace SFE::Render::RenderPasses {
 		// fragment shader with discard, which costs early-Z, so it gets its own pipeline.
 		// Each a pair: for the casters that hang from no bone and for those that do (GpuScene::vertexVariant).
 		PipelineHandle pipelineOpaque[2];
+		// The scene's voxels, after each cascade's casters (GpuScene::drawVoxels).
+		PipelineHandle pipelineVoxels;
 		PipelineHandle pipelineCutout[2];
 		PipelineHandle pipelineCutoutSolid[2]; // a cut-out caster drawn solid in the far cascades
 		// The three again for a displaced relief (GpuScene::DrawGroup::tessellated): cut and moved by its heights as the

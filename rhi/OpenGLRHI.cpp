@@ -1117,6 +1117,31 @@ namespace SFE::Render
 		}
 	}
 
+	void OpenGLRHI::cmdDispatchIndirect(CommandListHandle cmd, BufferHandle buffer, size_t offset)
+	{
+		if (GLCommandList* list = recordingList(cmd)) {
+			list->commands.emplace_back(CmdDispatchIndirect{ buffer, offset });
+		}
+	}
+
+	void OpenGLRHI::execDispatchIndirect(BufferHandle buffer, size_t offset)
+	{
+		if (!drawPipeline("cmdDispatchIndirect", true)) {
+			return;
+		}
+		const GLBuffer* buf = getLive(m_buffers, buffer.id);
+		if (!buf) {
+			return;
+		}
+		glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, buf->id);
+		glDispatchComputeIndirect(static_cast<GLintptr>(offset));
+		glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
+		if (m_storageImagesBound) {
+			glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT
+				| GL_TEXTURE_UPDATE_BARRIER_BIT | GL_PIXEL_BUFFER_BARRIER_BIT);
+		}
+	}
+
 	void OpenGLRHI::execDispatch(uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
 	{
 		if (!drawPipeline("cmdDispatch", true)) {
@@ -1220,6 +1245,9 @@ namespace SFE::Render
 			}
 			else if constexpr (std::is_same_v<T, CmdDispatch>) {
 				execDispatch(recorded.groupCountX, recorded.groupCountY, recorded.groupCountZ);
+			}
+			else if constexpr (std::is_same_v<T, CmdDispatchIndirect>) {
+				execDispatchIndirect(recorded.buffer, recorded.offset);
 			}
 			else if constexpr (std::is_same_v<T, CmdBlit>) {
 				execBlit(recorded.src, recorded.dst, recorded.mask, recorded.filter);

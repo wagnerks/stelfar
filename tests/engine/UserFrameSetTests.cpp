@@ -132,6 +132,7 @@ namespace SFE::EngineTests {
 			void cmdDrawIndexedIndirect(CommandListHandle, BufferHandle, size_t = 0, uint32_t = 1, uint32_t = 20) override { ++calls; }
 			void cmdDrawIndexedIndirectCount(CommandListHandle, BufferHandle, size_t, BufferHandle, size_t, uint32_t, uint32_t = 20) override { ++calls; }
 			void cmdDispatch(CommandListHandle, uint32_t, uint32_t = 1, uint32_t = 1) override { ++calls; }
+			void cmdDispatchIndirect(CommandListHandle, BufferHandle, size_t = 0) override { ++calls; }
 
 			void cmdBlit(CommandListHandle, FramebufferHandle, FramebufferHandle, BlitMask = BlitMask::Color, BlitFilter = BlitFilter::Nearest) override { ++calls; }
 			void cmdPipelineBarrier(CommandListHandle, const PipelineBarrier&) override { ++calls; }

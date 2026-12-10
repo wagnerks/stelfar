@@ -477,7 +477,7 @@ application's numbers file). So does a far copy of one (`distantTexture`), withi
   temporal resolve draws it up by where it does, as the surfaces then read their maps as many levels finer (the
   camera block's texture bias). A texture asks for as many texels across as the most of its materials do (`need scale`
   texels a pixel): a material repeated `uvScale` times a unit asks for that many times less, a layer laid by the
-  world's position (`triplanar`) for its metres' worth. Copies past their reach, drawn as impostors, ask for nothing.
+  world's position (`triplanar`) for its metres' worth. Copies past their reach, not drawn, ask for nothing.
   Apart from that the same is measured of the copies the camera's view drew on its last frame, through its frustum
   and occlusion (`lastVisible`; glass counts as seen): what is seen. Seen as the cull sees it, by each copy's box: one
   whose box shows past what covers it counts, so from a car's seat its motor under the bonnet is seen too.
@@ -514,6 +514,47 @@ application's numbers file). So does a far copy of one (`distantTexture`), withi
   counted by its size and format.
 - **What it does not hold.** Only textures read through the cache stream. A texture made otherwise stays as made: a
   picture loaded `Raw` or `Compressed`, an array, a pass's own targets and maps.
+
+## Copies drawn at any distance
+
+An application gives the scene models and copies of them; how far each is drawn, and as what, the engine decides, view
+by view -- the camera's, each cascade of the sun's shadow, the sky's cover and each face of a point light.
+
+- **What the application gives.** A shape of a model's parts (`GpuScene::addShape`, its model's voxels with it,
+  `Model::voxels`) and its copies (`GpuScene::place(shape, transform, reach)`), moved, reshaped or taken out between
+  frames (`movePlaced`, `reshapePlaced`, `unplace`). A copy with a reach is drawn by its triangles within it of the
+  player's camera and not past it; one with none (0), and no glass, goes into the scene's tree and is drawn however
+  far it shows. An application draws nothing of its own past a copy's reach: no impostors, no far pass.
+- **The tree.** The copies drawn at any distance in a tree of cells (`SceneTree`, `Geometry/tree`, on): each view
+  walks it on the GPU (`SceneCopies::cull`: `scene_clear.cs`, `scene_nodes.cs`, `scene_copies.cs`, `scene_args.cs`,
+  `scene_bins.cs`, `scene_scatter.cs`, `scene_bricks.cs`, the dispatches after the first sized by what the one before
+  counted, `cmdDispatchIndirect`), taking or passing over a cell as a whole -- its frustum, a cascade's texels, and in
+  the camera's second phase the depth pyramid of what its first drew. The rules are the CPU's own, one text for GLSL and
+  C++ (`sfe_scene_cull.glsl`, `sfe_voxel.glsl`, `sfe_lod.glsl`), and `Geometry/treeCheck` reads one walk of every view
+  back and logs where it differs from the CPU's (`SceneAggregates::walk`).
+- **The far representation.** Each model's voxels, made as it loads and kept in the model cache (`VoxelModel`,
+  `Geometry/voxels`, on): levels each half as fine as the last, a voxel the colour, normal and cover of what is in it,
+  a sheet's piece of plane where its triangles lie in one. And each cell's aggregate of everything under it, made from
+  its copies' voxels on the workers as the views' walks ask for it, nearest first (`SceneAggregates`, `Geometry/
+  cellsBuilding`), within a budget of 512 MB, those drawn longest ago let go of. A walk stops at the first cell whose
+  aggregate shows within the screen's error (`Geometry/voxelPixels` on a screen 1080 lines high, `voxelTexels` in a
+  shadow map) and draws it in place of everything under it; under the rest each copy is drawn as its model's voxels
+  where a level of them shows within it, else by its triangles at its level of detail. A model whose copies are
+  stretched past its finest level is made finer for the cells (`VoxelModel::finer`, `Geometry/voxelsFinest`).
+- **How they are drawn.** The triangles: each part of a copy in a bin, a batch of the draw group its material belongs
+  to whose command the walk writes, so the group draws it with the rest of the scene's instances. The voxels
+  (`voxel.vs`, `voxel.fs`, `GpuScene::drawVoxels`): each brick of 4x4x4 the three faces towards the eye, the eye's ray
+  walked through its voxels, each crossed stopping it as often as it is opaque, by noise of its own -- the light through a
+  crown what its voxels let through. They sway in the wind as their copy's parts do, and write the G-buffer, the sun's
+  maps (their leaves' holes as the triangles'), the sky's cover and the point lights' maps.
+- **Measured** on the game's map at 2560x1600 (RTX 5080), the tree against every such copy culled one by one
+  (`Geometry/tree` off): the frame's GPU time 6.3 against 7.0 ms in the forest and the bog, 11.1 against 11.3 on the
+  meadow, and the frame rate 146 against 102, 78 against 69; from 300-700 m above the forest 89 against 77 fps and 55
+  against 46. The voxels against the same copies by their triangles (`Geometry/voxelsDrawn` off) cost the same on the
+  GPU within 0.5 ms either way: at the default error a copy turns to voxels only where its triangles are as small.
+- **What it does not do yet.** Grass is still the application's own pass. A copy with glass or an armature is never in
+  the tree. Moved copies are told one by one (`movePlaced`). The voxels' cost is their fragments: a brick's faces are
+  walked voxel by voxel, and with the error raised past a few pixels their coverage shows as a still grain.
 
 ## Code patched while it runs
 

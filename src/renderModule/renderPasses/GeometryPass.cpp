@@ -161,6 +161,9 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 
 	geometryPipeline = Engine::instance()->rhi()->createGraphicsPipeline(pipelineDesc);
 	mGBufferPipelineDesc = pipelineDesc;
+	if (renderDataHandle.scene && frameLayout) {
+		mVoxelPipeline = renderDataHandle.scene->voxelPipeline(pipelineDesc, frameLayout, {});
+	}
 	mGBufferPipelines.emplace(std::string(ComponentsModule::DefaultGBufferVS) + "|" + ComponentsModule::DefaultGBufferFS, geometryPipeline);
 
 	RenderPassDesc gbrp;
@@ -426,6 +429,14 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	rhi->cmdBeginRenderPass(cmd, geometryPassBegin);
 	if (occludedVisible) {
 		drawGBuffer(cmd, mCameraView, renderSystem->frameSetHandle(), materials, fillMode, true);
+		// The scene's voxels the walk listed with this phase, tested against the pyramid as the rest.
+		if (mVoxelPipeline) {
+			const auto frameSet = renderSystem->frameSetHandle();
+			rhi->cmdBindPipeline(cmd, mVoxelPipeline);
+			rhi->cmdBindDescriptorSets(cmd, mVoxelPipeline, 0, &frameSet, 1);
+			UserFrameSet::instance().bind(cmd, mVoxelPipeline);
+			scene.drawVoxels(cmd, mCameraView, mVoxelPipeline);
+		}
 	}
 	// The grid keeps its own pipeline, so it stays filled in wireframe mode -- which is what it
 	// already did, since binding a pipeline reset the polygon mode on OpenGL anyway.

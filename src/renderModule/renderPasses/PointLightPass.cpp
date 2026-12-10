@@ -148,7 +148,7 @@ void PointLightPass::init(SystemsModule::RenderData&) {
 	mInited = true;
 }
 
-void PointLightPass::ensureGpu(SystemsModule::RenderData&) {
+void PointLightPass::ensureGpu(SystemsModule::RenderData& renderDataHandle) {
 	if (mGpuReady) {
 		return;
 	}
@@ -243,6 +243,9 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData&) {
 	make(pipeline);
 	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs");
 	make(pipelineOpaque);
+	if (renderDataHandle.scene) {
+		pipelineVoxels = renderDataHandle.scene->voxelPipeline(pipelineDesc, mBufferLayout, "SFE_VOXEL_POINT");
+	}
 }
 
 void PointLightPass::publish(SystemsModule::RenderData& renderDataHandle) {
@@ -350,6 +353,14 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 				// The application's frame data, after the pass's own sets (UserFrameSet::bind).
 				UserFrameSet::instance().bind(cmd, drawn);
 				scene.draw(cmd, mViews[face].view, group);
+			}
+			// The scene's voxels the face's walk listed.
+			if (pipelineVoxels) {
+				rhi->cmdBindPipeline(cmd, pipelineVoxels);
+				rhi->cmdPushConstants(cmd, pipelineVoxels, ShaderStage::Vertex, &push, sizeof(push));
+				rhi->cmdBindDescriptorSets(cmd, pipelineVoxels, 0, &mViews[face].set, 1, &matricesBlock.offset, 1);
+				UserFrameSet::instance().bind(cmd, pipelineVoxels);
+				scene.drawVoxels(cmd, mViews[face].view, pipelineVoxels);
 			}
 		}
 	}

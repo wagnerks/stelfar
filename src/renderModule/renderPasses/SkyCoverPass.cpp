@@ -184,6 +184,9 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	// The leaves cut out, never drawn solid: a crown's sky comes through its gaps.
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap.fs"));
 	make(mCutout);
+	if (renderDataHandle.scene) {
+		mVoxels = own(renderDataHandle.scene->voxelPipeline(pipelineDesc, mBufferLayout, "SFE_VOXEL_CASCADE"));
+	}
 
 	// The eye's texel.
 	TextureDesc eye;
@@ -332,6 +335,15 @@ void SkyCoverPass::drawMap(SystemsModule::RenderData& renderDataHandle, const Co
 				UserFrameSet::instance().bind(cmd, pipeline);
 				scene.draw(cmd, mView, group);
 			}
+		}
+		// The scene's voxels its walk listed: the cover of a far forest is its voxels'.
+		if (const PipelineHandle voxels = mVoxels; voxels) {
+			const DescriptorSetHandle set = mSet;
+			rhi->cmdBindPipeline(cmd, voxels);
+			rhi->cmdPushConstants(cmd, voxels, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
+			rhi->cmdBindDescriptorSets(cmd, voxels, 0, &set, 1, &matrices.offset, 1);
+			UserFrameSet::instance().bind(cmd, voxels);
+			scene.drawVoxels(cmd, mView, voxels);
 		}
 	}
 	// And what draws casters of its own, as into a cascade past the last: what casts only into the near ones (low plants,

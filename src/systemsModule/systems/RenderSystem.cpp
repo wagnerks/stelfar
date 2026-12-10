@@ -357,6 +357,7 @@ namespace SFE::SystemsModule {
 		mBoneCapacity = 4096;
 		makeBoneBuffers(mBoneCapacity);
 		mScene.init();
+		mRenderData.scene = &mScene;
 		for (uint32_t slot = 0; slot < mGpuFrames; ++slot) {
 			createGpuFrameResources(slot);
 		}

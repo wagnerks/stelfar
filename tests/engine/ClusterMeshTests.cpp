@@ -568,14 +568,15 @@ namespace SFE::ClusterMeshTests {
 		EXPECT_EQ(shared[1], (std::vector<uint8_t>{ 1, 0, 0 }));
 	}
 
-	// A model's meshes get their clusters as it loads when the engine is told to make them, and none when it is not.
+	// A model's meshes get their clusters as it loads when the engine is told to make them, and none when it is not. Each
+	// read from its file anew (reload), whatever another test loaded it with before.
 	TEST(ClusterMesh, TheLoaderGivesAModelsMeshesClustersWhenAsked) {
 		bool& wanted = Params::value("Geometry", "clusters", false);
 		const bool was = wanted;
 		wanted = false;
-		auto* plain = AssetsModule::ModelLoader::instance()->load("../tests/data/models/gas-tank/Gas Tank.dae");
+		auto* plain = AssetsModule::ModelLoader::instance()->reload("../tests/data/models/gas-tank/Gas Tank.dae");
 		wanted = true;
-		auto* clustered = AssetsModule::ModelLoader::instance()->load("../tests/data/models/gas-tank/Gas Tank.fbx");
+		auto* clustered = AssetsModule::ModelLoader::instance()->reload("../tests/data/models/gas-tank/Gas Tank.fbx");
 		wanted = was;
 		ASSERT_TRUE(plain && clustered);
 		for (const auto* part : plain->getLODs()->front().meshes) {

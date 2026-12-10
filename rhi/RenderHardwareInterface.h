@@ -1037,6 +1037,12 @@ namespace SFE::Render
 		// how many draws there are without a readback.
 		virtual void cmdDrawIndexedIndirectCount(CommandListHandle cmd, BufferHandle buffer, size_t offset, BufferHandle countBuffer, size_t countOffset, uint32_t maxDrawCount, uint32_t stride = 20) = 0;
 		virtual void cmdDispatch(CommandListHandle cmd, uint32_t groupCountX, uint32_t groupCountY = 1, uint32_t groupCountZ = 1) = 0;
+		// A dispatch of as many workgroups as the three uint32 at `offset` in `buffer` say along x, y and z, written there by
+		// the GPU (BufferUsage::Indirect, a barrier from their writer to IndirectCommandRead between): what an earlier pass
+		// found, without a readback. None along any axis dispatches nothing. Its shader does not read gl_NumWorkGroups,
+		// which the Direct3D backends hand only to a dispatch whose counts the CPU gives: such a shader's dispatch is dropped
+		// there, with an error.
+		virtual void cmdDispatchIndirect(CommandListHandle cmd, BufferHandle buffer, size_t offset = 0) = 0;
 
 		// One framebuffer's attachments into another's, outside a render pass, by one rule on every backend:
 		// - Color: each colour attachment of src into the one at its index in dst, as many as both have. Depth or Stencil:

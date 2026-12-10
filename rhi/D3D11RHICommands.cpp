@@ -687,6 +687,10 @@ namespace SFE::Render {
 		m->rec.dispatch(cmd, groupCountX, groupCountY, groupCountZ);
 	}
 
+	void D3D11RHI::cmdDispatchIndirect(const CommandListHandle cmd, const BufferHandle buffer, const size_t offset) {
+		m->rec.dispatchIndirect(cmd, buffer, offset);
+	}
+
 	void D3D11RHI::cmdBlit(const CommandListHandle cmd, const FramebufferHandle src, const FramebufferHandle dst, const BlitMask mask,
 		const BlitFilter filter)
 	{
@@ -1672,6 +1676,14 @@ namespace SFE::Render {
 			ctx->IASetIndexBuffer(nullptr, DXGI_FORMAT_R16_UINT, 0);
 			r.vertexDirty = true;
 		}
+		auto* args = cmd.indirect ? live(buffers, cmd.indirect.id) : nullptr;
+		if (cmd.indirect && (!args || !args->buffer)) {
+			return;
+		}
+		if (args && p->usesWorkgroups) {
+			RhiLog::error("D3D11RHI: cmdDispatchIndirect of a shader that reads gl_NumWorkGroups, dropped");
+			return;
+		}
 		ctx->CSSetShader(p->cs.Get(), nullptr, 0);
 		applyBinds(true);
 		applyPush(true);
@@ -1685,7 +1697,12 @@ namespace SFE::Render {
 			ID3D11Buffer* cb = workgroups.Get();
 			ctx->CSSetConstantBuffers(d11::kWorkgroupsRegister, 1, &cb);
 		}
-		ctx->Dispatch(cmd.x, cmd.y, cmd.z);
+		if (args) {
+			ctx->DispatchIndirect(args->buffer.Get(), static_cast<UINT>(cmd.offset));
+		}
+		else {
+			ctx->Dispatch(cmd.x, cmd.y, cmd.z);
+		}
 		settleStandIns(true);
 		if (r.computeUavs > 0) {
 			static ID3D11UnorderedAccessView* const noUavs[d11::kUavs] = {};

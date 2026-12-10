@@ -429,7 +429,10 @@ namespace SFE {
 					Render::armDrawCensus();
 					return "taking the next frame";
 				}
-				return Render::readDrawCensus();
+				// Its copies read on the device's thread, where buffers are mapped.
+				std::string said;
+				Render::DeviceThread::run([&said] { said = Render::readDrawCensus(); }, "Draw census read");
+				return said;
 			});
 		bridge->addCommand("reloadScene",
 			"The scene file read again, and what changed in it taken up: an entity moved, turned or scaled, a model "

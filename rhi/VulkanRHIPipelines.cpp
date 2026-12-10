@@ -2146,12 +2146,26 @@ void main() {
 	}
 
 	void VulkanRHI::cmdDispatch(const CommandListHandle cmd, const uint32_t groupCountX, const uint32_t groupCountY, const uint32_t groupCountZ) {
+		dispatchWith(cmd, "cmdDispatch", VK_NULL_HANDLE, 0, groupCountX, groupCountY, groupCountZ);
+	}
+
+	void VulkanRHI::cmdDispatchIndirect(const CommandListHandle cmd, const BufferHandle buffer, const size_t offset) {
+		const auto* buf = getLive(m_buffers, buffer.id);
+		if (!buf) {
+			return;
+		}
+		dispatchWith(cmd, "cmdDispatchIndirect", buf->buffer, offset, 0, 0, 0);
+	}
+
+	void VulkanRHI::dispatchWith(const CommandListHandle cmd, const char* name, const VkBuffer indirect, const VkDeviceSize offset,
+		const uint32_t groupCountX, const uint32_t groupCountY, const uint32_t groupCountZ)
+	{
 		auto* list = getLive(m_commandLists, cmd.id);
 		if (!list || !list->recording) {
 			return;
 		}
 		if (!getLive(m_pipelines, list->pointPipeline[1])) {
-			RhiLog::error("VulkanRHI: cmdDispatch with no live compute pipeline bound, dropped");
+			RhiLog::error("VulkanRHI: %s with no live compute pipeline bound, dropped", name);
 			return;
 		}
 		checkDraw(*list, true);
@@ -2211,7 +2225,12 @@ void main() {
 			vkCmdPipelineBarrier(list->cmd, readers, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
 				static_cast<uint32_t>(toWrite.size()), toWrite.data());
 		}
-		vkCmdDispatch(list->cmd, groupCountX, groupCountY, groupCountZ);
+		if (indirect != VK_NULL_HANDLE) {
+			vkCmdDispatchIndirect(list->cmd, indirect, offset);
+		}
+		else {
+			vkCmdDispatch(list->cmd, groupCountX, groupCountY, groupCountZ);
+		}
 		if (!toWrite.empty()) {
 			for (auto& barrier : toWrite) {
 				barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;

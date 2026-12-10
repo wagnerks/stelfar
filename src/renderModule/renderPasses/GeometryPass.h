@@ -34,6 +34,8 @@ namespace SFE::Render::RenderPasses {
 		RenderPassHandle geometryPass;
 		RenderPassHandle mGeometryLoadPass;
 		PipelineHandle geometryPipeline;
+		// The scene's voxels, after the second phase's draws (GpuScene::drawVoxels).
+		PipelineHandle mVoxelPipeline;
 
 		PipelineHandle gBufferOutlinePipeline;
 		RenderPassHandle outlineBufferRenderPass;
