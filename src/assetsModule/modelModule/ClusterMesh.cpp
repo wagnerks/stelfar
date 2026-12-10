@@ -33,7 +33,9 @@ namespace SFE {
 					word(w);
 				}
 				uint64_t tail = 0;
-				std::memcpy(&tail, at, left);
+				if (left) {
+					std::memcpy(&tail, at, left);
+				}
 				word(tail);
 				word(size);
 			}
@@ -224,8 +226,6 @@ namespace SFE {
 	}
 
 	uint64_t clusterMeshKey(const Mesh<Vertex3D>& mesh, const ClusterMeshOptions& options) {
-		static_assert(sizeof(Vertex3D) == sizeof(float) * (3 + 2 + 3 + 3 + 3 + 4 + 4 + 2) + sizeof(int) * MAX_BONE_INFLUENCE,
-			"Vertex3D has padding, whose bytes would key the cache by chance");
 		Hasher h;
 		h.value(ClusterMesh::kVersion);
 		h.value(options.maxTriangles);
@@ -235,7 +235,15 @@ namespace SFE {
 		h.vector(options.kept);
 		h.value(static_cast<uint32_t>(mesh.oneSided));
 		h.vector(mesh.indices);
-		h.vector(mesh.vertices);
+		h.value(mesh.vertices.size());
+		// A vertex's fields one by one, each of whole floats and ints: no byte of padding keys it by chance.
+		for (const auto& v : mesh.vertices) {
+			h.value(v.position);
+			h.value(v.texCoords);
+			h.value(v.normal);
+			h.value(v.boneIDs);
+			h.value(v.weights);
+		}
 		return h.result();
 	}
 

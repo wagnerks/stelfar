@@ -19,6 +19,7 @@
 #include "assetsModule/modelModule/Model.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "core/FileSystem.h"
+#include "core/Params.h"
 #include "mathModule/Utils.h"
 #include "renderModule/ClusterLodRule.h"
 #include "renderModule/ClusterSelect.h"
@@ -284,10 +285,19 @@ namespace SFE::ClusterMeshTests {
 		size_t mostTriangles = 0;
 	};
 
-	// One view's cut checked: the walk finds what the rule picks, what is drawn covers the mesh once, its edge is the mesh's
-	// own, and no group shows its error as less than one under it. False, said why, at the first that does not hold.
+	// What the edge of a cut must be. Made with the mesh's whole open border kept (keptPlace empty): the mesh's own, all
+	// round. Made with only some places kept: the mesh's own wherever both ends of an edge of it are kept, and nowhere off
+	// the mesh's open border -- the rest of that border may be simplified, but nothing inside opens.
+	struct EdgeRule {
+		std::map<std::pair<unsigned, unsigned>, int> edge; // the mesh's own
+		std::vector<uint8_t> keptPlace;                    // by place
+		std::set<unsigned> border;                         // the places on the mesh's open border
+	};
+
+	// One view's cut checked: the walk finds what the rule picks, what is drawn covers the mesh once, its edge is as the
+	// rule says, and no group shows its error as less than one under it. False, said why, at the first that does not hold.
 	bool checkCut(const ClusterMesh& c, const Mesh<Vertex3D>& mesh, const std::vector<unsigned>& place, const std::vector<double>& share,
-		const std::map<std::pair<unsigned, unsigned>, int>& edge, const ClusterView& view, Checked& checked, const std::string& said) {
+		const EdgeRule& rule, const ClusterView& view, Checked& checked, const std::string& said) {
 		const auto chosen = Render::selectClusters(c, view);
 		if (chosen != Render::walkClusters(c, view)) {
 			ADD_FAILURE() << said << ": the walk finds other clusters than the rule";
@@ -307,9 +317,30 @@ namespace SFE::ClusterMeshTests {
 		}
 		const auto triangles = trianglesOf(c, chosen);
 		const auto drawnEdge = edgeOf(triangles, place);
-		if (drawnEdge != edge) {
-			ADD_FAILURE() << said << ": what is drawn has an edge the mesh has not, " << edgesApart(mesh, edge, drawnEdge);
+		if (rule.keptPlace.empty() && drawnEdge != rule.edge) {
+			ADD_FAILURE() << said << ": what is drawn has an edge the mesh has not, " << edgesApart(mesh, rule.edge, drawnEdge);
 			return false;
+		}
+		if (!rule.keptPlace.empty()) {
+			for (const auto& [e, n] : drawnEdge) {
+				if (!rule.border.contains(e.first) || !rule.border.contains(e.second)) {
+					ADD_FAILURE() << said << ": what is drawn opens inside, " << edgesApart(mesh, rule.edge, drawnEdge);
+					return false;
+				}
+			}
+			for (const auto& [e, n] : rule.edge) {
+				const auto at = drawnEdge.find(e);
+				if (rule.keptPlace[e.first] && rule.keptPlace[e.second] && (at == drawnEdge.end() || at->second != n)) {
+					// Whether its ends are drawn at all, by any triangle: a piece gone whole, or an edge redrawn.
+					std::set<unsigned> drawnPlaces;
+					for (const unsigned v : triangles) {
+						drawnPlaces.insert(place[v]);
+					}
+					ADD_FAILURE() << said << ": the edge kept " << e.first << " - " << e.second << " is not drawn as it is; its ends drawn: "
+						<< drawnPlaces.contains(e.first) << " " << drawnPlaces.contains(e.second) << "; " << edgesApart(mesh, rule.edge, drawnEdge);
+					return false;
+				}
+			}
 		}
 		for (const auto& g : c.groups) {
 			const float pixels = Render::clusterGroupPixels(c, static_cast<uint32_t>(&g - c.groups.data()), view);
@@ -352,11 +383,23 @@ namespace SFE::ClusterMeshTests {
 	}
 
 	// Views from all round at every distance from inside the mesh to far past it, at two fields of view, two screens and
-	// two thresholds, and orthographic ones at a run of resolutions: every one's cut checked.
-	Checked sweep(const ClusterMesh& c, const Mesh<Vertex3D>& mesh, const std::string& name) {
+	// two thresholds, and orthographic ones at a run of resolutions: every one's cut checked. `kept`: the vertices the
+	// graph was made keeping (ClusterMeshOptions::kept); empty, the mesh's whole open border.
+	Checked sweep(const ClusterMesh& c, const Mesh<Vertex3D>& mesh, const std::string& name, const std::vector<uint8_t>& kept = {}) {
 		const auto place = placesOf(mesh);
 		const auto share = sharesOf(c, mesh);
-		const auto edge = edgeOf(coveringOf(mesh, place), place);
+		EdgeRule edge;
+		edge.edge = edgeOf(coveringOf(mesh, place), place);
+		if (!kept.empty()) {
+			edge.keptPlace.assign(mesh.vertices.size(), 0);
+			for (size_t v = 0; v < kept.size(); ++v) {
+				edge.keptPlace[place[v]] = edge.keptPlace[place[v]] || kept[v];
+			}
+			for (const auto& [e, n] : edge.edge) {
+				edge.border.insert(e.first);
+				edge.border.insert(e.second);
+			}
+		}
 		const auto [centre, radius] = extentOf(mesh);
 		const Math::Vec3 ways[] = { { 1.f, 0.f, 0.f }, { -1.f, 0.f, 0.f }, { 0.f, 1.f, 0.f }, { 0.f, -1.f, 0.f }, { 0.f, 0.f, 1.f },
 			{ 0.577f, 0.577f, -0.577f } };
@@ -439,30 +482,113 @@ namespace SFE::ClusterMeshTests {
 
 	// Two sections of a model meeting along a line, each its own mesh and graph: whatever either is drawn at, the edge of
 	// what each draws runs along the line by the very same edges.
+	// The edges a mesh's cut draws along the line x = 5, by where along it each starts and ends.
+	std::set<std::pair<float, float>> lineOf(const ClusterMesh& c, const Mesh<Vertex3D>& mesh, const ClusterView& view) {
+		std::set<std::pair<float, float>> line;
+		for (const auto& [e, n] : edgeOf(trianglesOf(c, Render::selectClusters(c, view)), placesOf(mesh))) {
+			const auto& p = mesh.vertices[e.first].position;
+			const auto& q = mesh.vertices[e.second].position;
+			if (p[0] == 5.f && q[0] == 5.f) {
+				line.insert({ (std::min)(p[2], q[2]), (std::max)(p[2], q[2]) });
+			}
+		}
+		return line;
+	}
+
+	// Each drawn at its own distance from far off to near, two meshes meet along the same edges of the line x = 5.
+	void expectMeetAlongTheLine(const ClusterMesh& a, const Mesh<Vertex3D>& left, const ClusterMesh& b, const Mesh<Vertex3D>& right) {
+		for (const float near : { 1.f, 8.f, 30.f, 200.f, 5000.f }) {
+			for (const float far : { 1.f, 8.f, 30.f, 200.f, 5000.f }) {
+				const auto va = perspective({ 2.5f, near, 5.f }, { 2.5f, 0.f, 5.f }, 60.f, 1080.f, 1.f);
+				const auto vb = perspective({ 7.5f, far, 5.f }, { 7.5f, 0.f, 5.f }, 60.f, 1080.f, 1.f);
+				const auto line = lineOf(a, left, va);
+				EXPECT_EQ(line.size(), 64u) << near << " and " << far;
+				EXPECT_EQ(line, lineOf(b, right, vb)) << near << " and " << far;
+			}
+		}
+	}
+
 	TEST(ClusterMesh, SectionsMeetAtEveryDetail) {
 		const auto left = sheet(64, 10.f, 0.f, 0.f, 32);
 		const auto right = sheet(64, 10.f, 0.f, 5.f, 32);
 		const auto a = buildClusterMesh(left);
 		const auto b = buildClusterMesh(right);
 		ASSERT_TRUE(a && b);
-		const auto lineOf = [](const ClusterMesh& c, const Mesh<Vertex3D>& mesh, const ClusterView& view) {
-			std::set<std::pair<float, float>> line; // the edges along it, by where along it they start and end
-			for (const auto& [e, n] : edgeOf(trianglesOf(c, Render::selectClusters(c, view)), placesOf(mesh))) {
-				const auto& p = mesh.vertices[e.first].position;
-				const auto& q = mesh.vertices[e.second].position;
-				if (p[0] == 5.f && q[0] == 5.f) {
-					line.insert({ (std::min)(p[2], q[2]), (std::max)(p[2], q[2]) });
-				}
-			}
-			return line;
-		};
-		for (const float near : { 1.f, 8.f, 30.f, 200.f, 5000.f }) {
-			for (const float far : { 1.f, 8.f, 30.f, 200.f, 5000.f }) {
-				const auto va = perspective({ 2.5f, near, 5.f }, { 2.5f, 0.f, 5.f }, 60.f, 1080.f, 1.f);
-				const auto vb = perspective({ 7.5f, far, 5.f }, { 7.5f, 0.f, 5.f }, 60.f, 1080.f, 1.f);
-				EXPECT_EQ(lineOf(a, left, va), lineOf(b, right, vb)) << near << " and " << far;
-			}
+		expectMeetAlongTheLine(a, left, b, right);
+	}
+
+	// Two parts of one model meeting along a line, given their clusters together: the line is all they keep, so they
+	// meet along its very edges whatever either is drawn at, while the rest of their borders is let go -- coarser than
+	// each made alone, and no view opens either inside.
+	TEST(ClusterMesh, PartsOfAModelKeepOnlyWhereTheyMeet) {
+		auto left = sheet(64, 10.f, 0.f, 0.f, 32);
+		auto right = sheet(64, 10.f, 0.f, 5.f, 32);
+		const auto shared = sharedVertices({ &left, &right });
+		ASSERT_EQ(shared.size(), 2u);
+		for (size_t v = 0; v < left.vertices.size(); ++v) {
+			EXPECT_EQ(shared[0][v] != 0, left.vertices[v].position[0] == 5.f) << v;
+			EXPECT_EQ(shared[1][v] != 0, right.vertices[v].position[0] == 5.f) << v;
 		}
+		ClusterMeshOptions leftOptions;
+		leftOptions.kept = shared[0];
+		ClusterMeshOptions rightOptions;
+		rightOptions.kept = shared[1];
+		const auto a = buildClusterMesh(left, leftOptions);
+		const auto b = buildClusterMesh(right, rightOptions);
+		ASSERT_TRUE(a && b);
+		expectValid(a, left);
+		EXPECT_LT(a.stats.rootTriangles, buildClusterMesh(left).stats.rootTriangles);
+		expectMeetAlongTheLine(a, left, b, right);
+		sweep(a, left, "left part", shared[0]);
+		sweep(b, right, "right part", shared[1]);
+
+		// Made together through the cache: the same graphs, put on the meshes.
+		const auto keyA = clusterMeshKey(left, leftOptions);
+		const auto keyB = clusterMeshKey(right, rightOptions);
+		std::filesystem::remove(clusterMeshFile(keyA));
+		std::filesystem::remove(clusterMeshFile(keyB));
+		buildModelClusters({ &left, &right });
+		ASSERT_TRUE(left.clusters && right.clusters);
+		EXPECT_EQ(left.clusters->clusters.size(), a.clusters.size());
+		EXPECT_EQ(right.clusters->stats.rootTriangles, b.stats.rootTriangles);
+		std::filesystem::remove(clusterMeshFile(keyA));
+		std::filesystem::remove(clusterMeshFile(keyB));
+	}
+
+	// A place is where a vertex is, whatever the sign of a zero: -0 in one part and +0 in another meet.
+	TEST(ClusterMesh, MinusZeroIsThePlaceOfZero) {
+		Mesh<Vertex3D> one;
+		one.vertices = { vertexAt(-0.f, 0.f, -0.f), vertexAt(1.f, 0.f, 0.f), vertexAt(0.f, 0.f, 1.f) };
+		one.indices = { 0, 1, 2 };
+		Mesh<Vertex3D> other;
+		other.vertices = { vertexAt(0.f, -0.f, 0.f), vertexAt(-1.f, 0.f, 0.f), vertexAt(0.f, 0.f, -1.f) };
+		other.indices = { 0, 2, 1 };
+		const auto shared = sharedVertices({ &one, &other });
+		EXPECT_EQ(shared[0], (std::vector<uint8_t>{ 1, 0, 0 }));
+		EXPECT_EQ(shared[1], (std::vector<uint8_t>{ 1, 0, 0 }));
+	}
+
+	// A model's meshes get their clusters as it loads when the engine is told to make them, and none when it is not.
+	TEST(ClusterMesh, TheLoaderGivesAModelsMeshesClustersWhenAsked) {
+		bool& wanted = Params::value("Geometry", "clusters", false);
+		const bool was = wanted;
+		wanted = false;
+		auto* plain = AssetsModule::ModelLoader::instance()->load("../tests/data/models/gas-tank/Gas Tank.dae");
+		wanted = true;
+		auto* clustered = AssetsModule::ModelLoader::instance()->load("../tests/data/models/gas-tank/Gas Tank.fbx");
+		wanted = was;
+		ASSERT_TRUE(plain && clustered);
+		for (const auto* part : plain->getLODs()->front().meshes) {
+			EXPECT_FALSE(part->mesh.clusters) << part->nodeName;
+		}
+		size_t cut = 0;
+		for (const auto* part : clustered->getLODs()->front().meshes) {
+			ASSERT_TRUE(part->mesh.clusters) << part->nodeName;
+			std::string why;
+			EXPECT_TRUE(validateClusterMesh(*part->mesh.clusters, part->mesh.vertices.size(), &why)) << part->nodeName << ": " << why;
+			cut += *part->mesh.clusters ? 1 : 0;
+		}
+		EXPECT_GT(cut, 0u);
 	}
 
 	// Told which vertices to keep, a mesh lets the rest of its border go: the coarsest is coarser, and still no view draws
@@ -670,6 +796,27 @@ namespace SFE::ClusterMeshTests {
 		auto oneSided = mesh;
 		oneSided.oneSided = true;
 		EXPECT_NE(key, clusterMeshKey(oneSided, options));
+		ClusterMeshOptions keeping;
+		keeping.kept.assign(mesh.vertices.size(), 0);
+		EXPECT_NE(key, clusterMeshKey(mesh, keeping));
+		// What the making reads of a vertex keys it; what else it carries does not.
+		for (const int field : { 0, 1, 2, 3 }) {
+			auto changed = mesh;
+			auto& v = changed.vertices[7];
+			if (field == 0) { v.texCoords[0] += 0.01f; }
+			if (field == 1) { v.normal[2] += 0.01f; }
+			if (field == 2) { v.boneIDs[0] = 3; }
+			if (field == 3) { v.weights[1] = 0.5f; }
+			EXPECT_NE(key, clusterMeshKey(changed, options)) << field;
+		}
+		auto carried = mesh;
+		for (auto& v : carried.vertices) {
+			v.tangent = { 1.f, 2.f, 3.f };
+			v.biTangent = { 3.f, 2.f, 1.f };
+			v.color = { 0.5f, 0.5f, 0.5f, 1.f };
+			v.texCoords1 = { 0.25f, 0.75f };
+		}
+		EXPECT_EQ(key, clusterMeshKey(carried, options));
 
 		const std::string path = clusterMeshFile(key);
 		std::filesystem::remove(path);
@@ -742,7 +889,8 @@ void main() {
 	}
 
 	// Not a check but a measure, run only when asked: SFE_CLUSTER_MODELS, model files or folders of them separated by ';',
-	// each mesh clustered at 128 and at 64 triangles a cluster and its cuts checked from all round; a line a mesh.
+	// each mesh clustered alone (its whole open border kept) and as its model makes it (sharedVertices), each graph's cuts
+	// checked from all round; a line a mesh.
 	TEST(ClusterMeshReport, Models) {
 		std::string all;
 #ifdef _WIN32
@@ -780,52 +928,58 @@ void main() {
 			}
 		}
 		std::sort(files.begin(), files.end());
-		std::printf("%-46s %-22s %8s | %6s %6s %5s %8s %6s %8s | %6s %8s %8s | %9s\n", "model", "mesh", "tris", "kind", "clus", "lvls", "roots",
-			"stuck", "ms", "kind64", "roots64", "ms64", "rootsFree");
-		double ms128 = 0.0;
-		double ms64 = 0.0;
+		std::printf("%-46s %-22s %8s | %6s %6s %5s %8s %6s %8s | %6s %8s %6s %8s\n", "model", "mesh", "tris", "kind", "clus", "lvls", "roots",
+			"stuck", "ms", "model", "roots", "stuck", "ms");
+		double msAlone = 0.0;
+		double msModel = 0.0;
 		size_t triangles = 0;
-		size_t roots128 = 0;
-		size_t rootsFree = 0;
+		size_t rootsAlone = 0;
+		size_t rootsModel = 0;
 		size_t clustered = 0;
 		const char* kinds[] = { "yes", "small", "nogain", "bad" };
+		// A mesh drawn whole is its own coarsest.
+		const auto rootsOf = [](const ClusterMesh& c) { return c ? c.stats.rootTriangles : c.stats.triangles; };
 		for (const auto& file : files) {
 			auto* model = AssetsModule::ModelLoader::instance()->load(file.string());
 			if (!model || model->getLODs()->empty()) {
 				std::printf("%-46s did not read\n", file.filename().string().c_str());
 				continue;
 			}
+			std::vector<Mesh<Vertex3D>*> meshes;
 			for (auto* object : model->getLODs()->front().meshes) {
-				const auto& mesh = object->mesh;
-				ClusterMeshOptions small;
-				small.maxTriangles = 64;
-				small.maxVertices = 64;
-				const auto a = buildClusterMesh(mesh);
-				const auto b = buildClusterMesh(mesh, small);
-				// Its open border let go, as a part that meets no other could be.
-				ClusterMeshOptions free;
-				free.kept.assign(mesh.vertices.size(), 0);
-				const auto f = buildClusterMesh(mesh, free);
-				const uint32_t freeRoots = f ? f.stats.rootTriangles : f.stats.triangles;
+				meshes.push_back(&object->mesh);
+			}
+			const auto shared = sharedVertices(meshes);
+			for (size_t m = 0; m < meshes.size(); ++m) {
+				const auto& mesh = *meshes[m];
+				const std::string name = file.filename().string() + " mesh " + std::to_string(m) + " " + model->getLODs()->front().meshes[m]->nodeName;
+				// Alone, its whole open border kept; and as the model makes it, keeping only where it meets its other meshes.
+				const auto alone = buildClusterMesh(mesh);
+				ClusterMeshOptions inModel;
+				inModel.kept = shared[m];
+				const auto made = buildClusterMesh(mesh, inModel);
 				std::string why;
-				const bool valid = validateClusterMesh(a, mesh.vertices.size(), &why) && validateClusterMesh(b, mesh.vertices.size(), &why);
-				EXPECT_TRUE(valid) << file << " " << object->nodeName << ": " << why;
-				if (a) {
-					sweep(a, mesh, file.filename().string() + " " + object->nodeName);
-					++clustered;
-					roots128 += a.stats.rootTriangles;
-					rootsFree += freeRoots;
+				EXPECT_TRUE(validateClusterMesh(alone, mesh.vertices.size(), &why)) << name << ": " << why;
+				EXPECT_TRUE(validateClusterMesh(made, mesh.vertices.size(), &why)) << name << ": " << why;
+				if (alone) {
+					sweep(alone, mesh, name + " alone");
 				}
+				if (made) {
+					sweep(made, mesh, name + " in its model", shared[m]);
+				}
+				clustered += alone ? 1 : 0;
 				triangles += mesh.indices.size() / 3;
-				ms128 += a.stats.buildMs;
-				ms64 += b.stats.buildMs;
-				std::printf("%-46s %-22s %8zu | %6s %6zu %5u %8u %6u %8.1f | %6s %8u %8.1f | %9u\n", file.filename().string().substr(0, 46).c_str(),
-					object->nodeName.substr(0, 22).c_str(), mesh.indices.size() / 3, kinds[static_cast<int>(a.kind)], a.clusters.size(),
-					a.stats.levels, a.stats.rootTriangles, a.stats.stuckGroups, a.stats.buildMs, kinds[static_cast<int>(b.kind)],
-					b.stats.rootTriangles, b.stats.buildMs, freeRoots);
+				rootsAlone += rootsOf(alone);
+				rootsModel += rootsOf(made);
+				msAlone += alone.stats.buildMs;
+				msModel += made.stats.buildMs;
+				std::printf("%-46s %-22s %8zu | %6s %6zu %5u %8u %6u %8.1f | %6s %8u %6u %8.1f\n", file.filename().string().substr(0, 46).c_str(),
+					model->getLODs()->front().meshes[m]->nodeName.substr(0, 22).c_str(), mesh.indices.size() / 3,
+					kinds[static_cast<int>(alone.kind)], alone.clusters.size(), alone.stats.levels, rootsOf(alone), alone.stats.stuckGroups,
+					alone.stats.buildMs, kinds[static_cast<int>(made.kind)], rootsOf(made), made.stats.stuckGroups, made.stats.buildMs);
 			}
 		}
-		std::printf("total: %zu triangles, %zu meshes clustered, roots %zu triangles (%zu with open borders let go); built in %.0f ms at "
-			"128, %.0f ms at 64\n", triangles, clustered, roots128, rootsFree, ms128, ms64);
+		std::printf("total: %zu triangles, %zu meshes clustered; the coarsest %zu triangles alone, %zu in their models; built in %.0f ms "
+			"alone, %.0f ms in their models\n", triangles, clustered, rootsAlone, rootsModel, msAlone, msModel);
 	}
 }

@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -147,8 +149,8 @@ namespace SFE {
 			return place;
 		}
 
-		// The places on the mesh's open border: an edge walked once, twice the same way, or more than twice.
-		std::vector<uint8_t> openBorder(const Indices& indices, const std::vector<unsigned int>& place) {
+		// The edges of the mesh's open border, by place: an edge walked once, twice the same way, or more than twice.
+		std::vector<std::pair<unsigned int, unsigned int>> openBorder(const Indices& indices, const std::vector<unsigned int>& place) {
 			struct Edge {
 				uint64_t key; // the lower place high, the higher low
 				int way;      // +1 walked from the lower, -1 from the higher
@@ -163,7 +165,7 @@ namespace SFE {
 				}
 			}
 			std::sort(edges.begin(), edges.end(), [](const Edge& x, const Edge& y) { return x.key < y.key; });
-			std::vector<uint8_t> border(place.size(), 0);
+			std::vector<std::pair<unsigned int, unsigned int>> border;
 			for (size_t i = 0; i < edges.size();) {
 				size_t j = i;
 				int ways = 0;
@@ -171,8 +173,7 @@ namespace SFE {
 					ways += edges[j++].way;
 				}
 				if (j - i != 2 || ways != 0) {
-					border[static_cast<size_t>(edges[i].key >> 32)] = 1;
-					border[static_cast<size_t>(edges[i].key & 0xffffffffu)] = 1;
+					border.emplace_back(static_cast<unsigned int>(edges[i].key >> 32), static_cast<unsigned int>(edges[i].key & 0xffffffffu));
 				}
 				i = j;
 			}
@@ -554,8 +555,11 @@ namespace SFE {
 
 		// What stays where it is at every level, by place, so the copies of a vertex a seam keeps apart stay together.
 		std::vector<uint8_t> keptPlace(mesh.vertices.size(), 0);
+		const auto border = openBorder(indices, place);
 		if (options.kept.empty()) {
-			keptPlace = openBorder(indices, place);
+			for (const auto [a, b] : border) {
+				keptPlace[a] = keptPlace[b] = 1;
+			}
 		}
 		else {
 			for (size_t v = 0; v < mesh.vertices.size(); ++v) {
@@ -563,6 +567,17 @@ namespace SFE {
 					keptPlace[place[v]] = 1;
 				}
 			}
+			// And a kept place's neighbours along the open border: a vertex held where it is is still dropped when every
+			// triangle round it folds, as its free neighbours there are pulled together, and a hole opens where another
+			// part meets it. With both neighbours held the last triangle round it can never fold, so it is drawn at every
+			// level, and the border edges between kept places with it, as they are.
+			std::vector<uint8_t> neighbours = keptPlace;
+			for (const auto [a, b] : border) {
+				if (keptPlace[a] || keptPlace[b]) {
+					neighbours[a] = neighbours[b] = 1;
+				}
+			}
+			keptPlace = std::move(neighbours);
 		}
 		const SimplifyAttributes attributes = simplifyAttributes(mesh);
 
@@ -807,5 +822,62 @@ namespace SFE {
 			put(groupOutputs[g], result.outputs, group.firstOutput, group.outputCount);
 		}
 		return finish(ClusterMeshKind::Clustered);
+	}
+
+	std::vector<std::vector<uint8_t>> sharedVertices(const std::vector<Mesh<Vertex3D>*>& meshes) {
+		// A place by its bits, -0 made +0 (Positions): the same for every mesh that has a vertex there.
+		struct Place {
+			uint32_t x = 0, y = 0, z = 0;
+			bool operator==(const Place&) const = default;
+		};
+		struct PlaceHash {
+			size_t operator()(const Place& p) const {
+				uint64_t h = p.x * 0x9E3779B97F4A7C15ull;
+				h = (h ^ (h >> 29)) + p.y * 0xC2B2AE3D27D4EB4Full;
+				h = (h ^ (h >> 31)) + p.z * 0x165667B19E3779F9ull;
+				return static_cast<size_t>(h ^ (h >> 32));
+			}
+		};
+		std::vector<Positions> positions(meshes.size());
+		Tasks::forEach(meshes.size(), [&](const size_t m) { positions[m] = positionsOf(*meshes[m]); }, 1, "Model cluster places");
+		const auto placeOf = [&](const size_t m, const size_t v) {
+			Place p;
+			std::memcpy(&p, positions[m].at(static_cast<unsigned int>(v)), sizeof(p));
+			return p;
+		};
+
+		// Each place and the one mesh it is in, or kShared for more than one.
+		constexpr uint32_t kShared = UINT32_MAX;
+		size_t total = 0;
+		for (const auto* mesh : meshes) {
+			total += mesh->vertices.size();
+		}
+		std::unordered_map<Place, uint32_t, PlaceHash> owner;
+		owner.reserve(total);
+		for (uint32_t m = 0; m < meshes.size(); ++m) {
+			for (size_t v = 0; v < positions[m].count(); ++v) {
+				const auto [it, fresh] = owner.try_emplace(placeOf(m, v), m);
+				if (!fresh && it->second != m) {
+					it->second = kShared;
+				}
+			}
+		}
+		std::vector<std::vector<uint8_t>> shared(meshes.size());
+		for (size_t m = 0; m < meshes.size(); ++m) {
+			shared[m].resize(positions[m].count());
+			for (size_t v = 0; v < shared[m].size(); ++v) {
+				shared[m][v] = owner.find(placeOf(m, v))->second == kShared ? 1 : 0;
+			}
+		}
+		return shared;
+	}
+
+	void buildModelClusters(const std::vector<Mesh<Vertex3D>*>& meshes, const ClusterMeshOptions& options) {
+		auto shared = sharedVertices(meshes);
+		Tasks::forEach(meshes.size(), [&](const size_t m) {
+			ClusterMeshOptions own = options;
+			own.kept = std::move(shared[m]);
+			meshes[m]->clusters = std::make_shared<const ClusterMesh>(clusterMeshOf(*meshes[m], own));
+		}, 1, "Model clusters");
 	}
 }

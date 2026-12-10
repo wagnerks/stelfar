@@ -7,6 +7,7 @@
 #include <assimp/scene.h>
 
 #include "Animation.h"
+#include "ClusterMesh.h"
 #include "MeshUtils.h"
 #include "MeshLod.h"
 #include "MeshVaoRegistry.h"
@@ -20,6 +21,7 @@
 #include "core/Engine.h"
 #include "core/FileSystem.h"
 #include "core/LoadTrace.h"
+#include "core/Params.h"
 #include "multithreading/Tasks.h"
 #include "renderModule/Limbs.h"
 #include "mathModule/VectorOperations.h"
@@ -72,6 +74,21 @@ namespace {
 			}
 		}
 		return parts;
+	}
+
+	// A model's meshes given their clusters, together (buildModelClusters), when the engine is told to: read from the
+	// cache or made. After everything else the loader does to the vertices, before anyone sees the model.
+	void clusterParts(SFE::Tree<SFE::MeshObject3D>& meshes) {
+		static bool& wanted = SFE::Params::value("Geometry", "clusters", false,
+			{ "Each model's meshes get their clusters as it loads, read from the cache or made (virtualized geometry); off: none are made" });
+		if (!wanted) {
+			return;
+		}
+		std::vector<SFE::Mesh<SFE::Vertex3D>*> parts;
+		for (auto* part : partsOf(meshes)) {
+			parts.push_back(&part->mesh);
+		}
+		SFE::buildModelClusters(parts);
 	}
 
 	bool released(const Model* model) {
@@ -786,6 +803,7 @@ AssetsModule::Model* ModelLoader::reload(const std::string& path) {
 	if (!loaded.ok) {
 		return nullptr;
 	}
+	clusterParts(loaded.meshes);
 	auto textures = hold(partsOf(loaded.meshes));
 	auto* model = new Model(std::move(loaded.meshes), std::move(loaded.armature), std::move(loaded.animations));
 	counted(*model, std::move(textures));
@@ -803,6 +821,7 @@ AssetsModule::Model* ModelLoader::publish(const std::string& path, Loaded&& load
 			vertices.push_back(&part->mesh.vertices);
 		}
 		SFE::Render::Limbs::instance().attach(path, vertices);
+		clusterParts(loaded.meshes);
 	}
 	// Its textures held before anyone can see it, and outside the lock (hold may wait for the device thread): one let
 	// go of since it was read (releaseModel) is read back first.

@@ -107,7 +107,7 @@ namespace SFE {
 
 	struct ClusterMesh {
 		// Raised with every change to what is made or how it is kept: a cache of another version is made again.
-		static constexpr uint32_t kVersion = 1;
+		static constexpr uint32_t kVersion = 2; // 2: a kept place's neighbours along the open border kept with it
 		static constexpr uint32_t kNoGroup = UINT32_MAX;
 		// What nothing replaces errs by (sfe_cluster_lod.glsl's kSfeClusterNever).
 		static constexpr float kNever = 3.0e38f;
@@ -140,7 +140,8 @@ namespace SFE {
 		// A mesh with fewer triangles is drawn whole: cutting it gains nothing.
 		uint32_t minTriangles = 256;
 		// The vertices that stay where they are at every level, one byte a vertex of the mesh: where it meets another
-		// section of its model, which is drawn by its own clusters. Empty: every vertex of its open border.
+		// section of its model, which is drawn by its own clusters (sharedVertices). Their neighbours along the open border
+		// are kept with them, so none of them is ever dropped. Empty: every vertex of its open border.
 		std::vector<uint8_t> kept;
 	};
 
@@ -151,7 +152,19 @@ namespace SFE {
 	// Read from the cache when it holds them for this very mesh and these options, else made and kept there.
 	ClusterMesh clusterMeshOf(const Mesh<Vertex3D>& mesh, const ClusterMeshOptions& options = {});
 
-	// What the cache is keyed by: every vertex and index, the options, and kVersion.
+	// The clusters of a model's meshes, made side by side, each read from the cache when it is there (clusterMeshOf), put
+	// in each mesh's `clusters`. A place one mesh shares with another of the model -- where two parts meet -- stays where it
+	// is at every level, so the parts meet at any detail; the rest of each one's open border is simplified with it, an edge
+	// nothing meets. The meshes are in one space, the model's (the loader bakes each part's node into it). options.kept is
+	// not read: what is kept is found here (sharedVertices). Any thread.
+	void buildModelClusters(const std::vector<Mesh<Vertex3D>*>& meshes, const ClusterMeshOptions& options = {});
+	// For each of a model's meshes, one byte a vertex: whether another of the meshes has a vertex at its place (-0 and +0
+	// one place). What buildModelClusters keeps; the meshes are not changed.
+	std::vector<std::vector<uint8_t>> sharedVertices(const std::vector<Mesh<Vertex3D>*>& meshes);
+
+	// What the cache is keyed by: what the making reads of a mesh -- every index, each vertex's position, texture
+	// coordinates, normal and bones, whether it is one-sided --, the options and kVersion. What else a vertex carries (its
+	// tangents, colour, second coordinates, what an application writes there after it loads) does not change its clusters.
 	uint64_t clusterMeshKey(const Mesh<Vertex3D>& mesh, const ClusterMeshOptions& options);
 	// The cache file for a key (BinaryCache::path).
 	std::string clusterMeshFile(uint64_t key);

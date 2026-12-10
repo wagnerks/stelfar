@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,8 @@
 #include "BoundingVolume.h"
 
 namespace SFE {
+	struct ClusterMesh;
+
 	template<class VertexType>
 	struct Mesh {
 		Mesh() = default;
@@ -33,6 +36,10 @@ namespace SFE {
 		// whose thin walls cross -- the outer sheet of a tin bucket dipping behind the inner one -- still shows the side
 		// that faces the eye, not the other sheet's inside.
 		bool oneSided = false;
+		// Its clusters and the graph of the coarser groups that replace them (ClusterMesh), made for a model's meshes
+		// together when it loads (buildModelClusters) and shared by every copy of the mesh: what a view draws of it is
+		// chosen cluster by cluster. Null where none were made; one that says it is not clustered is drawn whole.
+		std::shared_ptr<const ClusterMesh> clusters;
 	};
 
 	using Mesh3D = Mesh<Vertex3D>;
