@@ -19,6 +19,24 @@ namespace SFE {
 		bool lockBorder = false;
 	};
 
+	// What the simplifier weighs besides where the vertices are (meshopt_simplifyWithAttributes): their texture coordinates
+	// and normals, and a skinned mesh's bones -- the same for every simplification of a mesh, its levels of detail and its
+	// clusters' (ClusterMesh). `data` points into the mesh or, for a skinned one, into `skin`: moved, never copied.
+	struct SimplifyAttributes {
+		SimplifyAttributes() = default;
+		SimplifyAttributes(SimplifyAttributes&&) = default;
+		SimplifyAttributes& operator=(SimplifyAttributes&&) = default;
+		SimplifyAttributes(const SimplifyAttributes&) = delete;
+		SimplifyAttributes& operator=(const SimplifyAttributes&) = delete;
+
+		const float* data = nullptr;
+		size_t stride = 0;
+		const float* weights = nullptr;
+		size_t count = 0;
+		std::vector<float> skin;
+	};
+	SimplifyAttributes simplifyAttributes(const Mesh<Vertex3D>& mesh);
+
 	// Fills mesh.lodIndices with coarser index sets over the mesh's own vertices. Index only: a vertex is
 	// either kept with everything it carries -- bone weights included -- or no longer referenced. A vertex
 	// merged away goes where the bones of those left round it take it, so a skinned mesh's error counts what

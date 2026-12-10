@@ -802,6 +802,20 @@ namespace SFE {
 		}
 	}
 
+	SimplifyAttributes simplifyAttributes(const Mesh<Vertex3D>& mesh) {
+		SimplifyAttributes out;
+		if (mesh.vertices.empty()) {
+			return out;
+		}
+		out.skin = skinnedAttributes(mesh);
+		const bool skinned = !out.skin.empty();
+		out.data = skinned ? out.skin.data() : &mesh.vertices[0].texCoords[0];
+		out.stride = skinned ? kSkinnedCount * sizeof(float) : sizeof(Vertex3D);
+		out.weights = skinned ? kSkinnedWeights : kAttributeWeights;
+		out.count = skinned ? kSkinnedCount : kAttributeCount;
+		return out;
+	}
+
 	void buildMeshLods(Mesh<Vertex3D>& mesh, const MeshLodOptions& options) {
 		mesh.lodIndices.clear();
 		mesh.lodErrors.clear();
@@ -809,11 +823,12 @@ namespace SFE {
 		if (mesh.indices.size() < kMinIndices * 2 || mesh.vertices.empty()) {
 			return;
 		}
-		const auto skin = skinnedAttributes(mesh);
-		const float* attributes = skin.empty() ? &mesh.vertices[0].texCoords[0] : skin.data();
-		const size_t attributeStride = skin.empty() ? sizeof(Vertex3D) : kSkinnedCount * sizeof(float);
-		const float* attributeWeights = skin.empty() ? kAttributeWeights : kSkinnedWeights;
-		const size_t attributeCount = skin.empty() ? kAttributeCount : kSkinnedCount;
+		const auto attributesOf = simplifyAttributes(mesh);
+		const auto& skin = attributesOf.skin;
+		const float* attributes = attributesOf.data;
+		const size_t attributeStride = attributesOf.stride;
+		const float* attributeWeights = attributesOf.weights;
+		const size_t attributeCount = attributesOf.count;
 
 		// The simplifier's errors are shares of this: the longest side of the box round the vertices.
 		const float extent = (std::max)(meshopt_simplifyScale(&mesh.vertices[0].position[0], mesh.vertices.size(), sizeof(Vertex3D)), 1e-6f);
