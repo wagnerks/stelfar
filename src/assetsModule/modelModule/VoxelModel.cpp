@@ -1457,8 +1457,9 @@ namespace SFE {
 		std::memcpy(model.lo, lo, sizeof(lo));
 		std::memcpy(model.hi, hi, sizeof(hi));
 
-		// Levels from about the model's size down, each made from the triangles, while their voxels cost no more than the
-		// triangles do.
+		// Levels from about the model's size down, each made from the triangles: while their voxels cost no more than the
+		// triangles do -- what a copy is drawn at by itself --, and on past that, for the scene's cells only, while the level
+		// over is coarser than `finest`. None holds more than the most voxels.
 		const double budget = options.triangles > 0 ? options.triangles : model.stats.triangles;
 		const double cost = std::max(options.voxelCost, 1e-6f);
 		float top = 0.f;
@@ -1471,12 +1472,23 @@ namespace SFE {
 		std::vector<std::pair<LevelGrid, std::vector<VoxelGather::Placed>>> made;
 		float edge = top;
 		size_t before = 0;
+		size_t alone = 0; // how many of the levels made, the coarsest first, a copy is drawn at by itself
+		bool pastCost = false;
 		for (int round = 0; round < kMostLevels; ++round) {
+			const bool forCells = round > 0 && options.finest > 0.f && made.back().first.edge > options.finest;
 			if (round > 0) {
-				// A surface's voxels about four times as many at half the edge: one plainly past what it may cost is not made.
+				// A surface's voxels about four times as many at half the edge: one plainly past what it may hold is not made,
+				// and one plainly past what it may cost is the cells' only -- so a copy is drawn by itself at the same levels
+				// whether or not the cells want finer.
 				const double expected = static_cast<double>(before) * 4.0;
-				if (expected * cost > budget * 2.0 || expected > options.mostVoxels * 2.0) {
+				if (expected > options.mostVoxels * 2.0) {
 					break;
+				}
+				if (pastCost || expected * cost > budget * 2.0) {
+					if (!forCells) {
+						break;
+					}
+					pastCost = true;
 				}
 			}
 			LevelGrid g;
@@ -1486,13 +1498,23 @@ namespace SFE {
 				g.dims[a] = std::max(1u, static_cast<uint32_t>(std::ceil((hi[a] - lo[a]) / edge)));
 			}
 			auto placed = gatherLevel(g, triangles, looks, options.samples);
-			if (round > 0 && (static_cast<double>(placed.size()) * cost > budget || placed.size() > options.mostVoxels)) {
-				break;
+			if (round > 0) {
+				if (placed.size() > options.mostVoxels) {
+					break;
+				}
+				if (pastCost || static_cast<double>(placed.size()) * cost > budget) {
+					if (!forCells) {
+						break;
+					}
+					pastCost = true;
+				}
 			}
 			before = placed.size();
 			made.emplace_back(g, std::move(placed));
+			alone += pastCost ? 0 : 1;
 			edge *= 0.5f;
 		}
+		model.alone = static_cast<uint32_t>(made.size() - alone);
 		for (size_t m = made.size(); m-- > 0;) {
 			auto& [g, placed] = made[m];
 			VoxelLevel level;
@@ -1520,6 +1542,7 @@ namespace SFE {
 		h.value(options.voxelCost);
 		h.value(options.samples);
 		h.value(options.mostVoxels);
+		h.value(options.finest);
 		h.value(static_cast<uint64_t>(parts.size()));
 		for (const VoxelPart& part : parts) {
 			if (!part.mesh || !part.material) {
@@ -1571,6 +1594,7 @@ namespace SFE {
 			ContentHash h;
 			h.value(model.lo);
 			h.value(model.hi);
+			h.value(model.alone);
 			h.vector(model.levels);
 			h.vector(model.bricks);
 			h.vector(model.voxels);
@@ -1586,6 +1610,7 @@ namespace SFE {
 		out.value(model.lo);
 		out.value(model.hi);
 		out.value(model.stats);
+		out.value(model.alone);
 		out.vector(model.levels);
 		out.vector(model.bricks);
 		out.vector(model.voxels);
@@ -1607,6 +1632,7 @@ namespace SFE {
 		in.value(model.lo);
 		in.value(model.hi);
 		in.value(model.stats);
+		in.value(model.alone);
 		in.vector(model.levels);
 		in.vector(model.bricks);
 		in.vector(model.voxels);
@@ -1684,6 +1710,9 @@ namespace SFE {
 		}
 		if (bricksSeen != model.bricks.size() || voxelsSeen != model.voxels.size()) {
 			return fail("bricks or voxels no level holds");
+		}
+		if (!model.levels.empty() && model.alone >= model.levels.size()) {
+			return fail("no level a copy is drawn at by itself");
 		}
 		return true;
 	}

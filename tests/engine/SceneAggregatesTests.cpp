@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -34,11 +35,13 @@
 
 // The cells of the scene's tree each with an aggregate of everything under it (SceneAggregates): a view's walk draws every
 // copy it takes once -- by itself, or as part of the one cell over it it stops at --, stopping at the first cell whose
-// aggregate shows within the threshold and never at one under a cell that does; a change makes the cells over it stale at
-// once, the walk going past them to what is there now, until they are made again on the workers, and a making overtaken by
-// a change is thrown away; a cell says why it does not stand in; an aggregate stops the light its copies' triangles stop,
-// and a wall of copies at a slant across its voxels stays whole; the same copies make the same aggregates whatever came
-// before.
+// aggregate shows within the threshold and never at one under a cell that does; a view has made just the cells it stops
+// at, and draws what it would with every cell made; past the budget what was drawn longest ago is let go of, and made
+// again only where a view comes back to it; a change makes the cells over it stale at once, the walk going past them to
+// what is there now, until they are made again on the workers, and a making overtaken by a change is thrown away; a cell
+// says why it does not stand in, and takes its copies finer than a copy by itself is drawn; an aggregate stops the light
+// its copies' triangles stop, and a wall of copies at a slant across its voxels stays whole; the same copies make the same
+// aggregates whatever came before.
 namespace SFE::SceneAggregatesTests {
 	using Render::CellAggregate;
 	using Render::SceneAggregateOptions;
@@ -264,6 +267,12 @@ namespace SFE::SceneAggregatesTests {
 		aggregates.set(objects, items, sources);
 	}
 
+	// Every cell made, as a load does before it shows.
+	size_t makeAll(SceneAggregates& aggregates) {
+		aggregates.wantAll();
+		return aggregates.build();
+	}
+
 	// A right-handed camera at `eye` looking along `forward`.
 	Math::Mat4 lookAlong(const Math::Vec3& eye, const Math::Vec3& forward) {
 		const Math::Vec3 f = Math::normalize(forward);
@@ -421,8 +430,8 @@ namespace SFE::SceneAggregatesTests {
 		std::vector<uint32_t> all(w.copies.size());
 		std::iota(all.begin(), all.end(), 0u);
 		tell(aggregates, all, w.copies);
-		EXPECT_GT(aggregates.build(), 0u);
-		EXPECT_EQ(aggregates.stale(), 0u);
+		EXPECT_GT(makeAll(aggregates), 0u);
+		EXPECT_EQ(aggregates.waiting(), 0u);
 		std::string why;
 		EXPECT_TRUE(aggregates.validate(&why)) << why;
 		EXPECT_TRUE(tree.validate(&why)) << why;
@@ -443,6 +452,148 @@ namespace SFE::SceneAggregatesTests {
 			aggregates.bytes() / 1048576.0);
 	}
 
+	// A view's walk until it wants nothing more, each round's wanted told of and made: the cells it then draws, each as the
+	// copies under it (sorted), and the copies it draws by themselves (sorted); `made` counts the cells made.
+	struct Settled {
+		std::set<std::vector<uint32_t>> cells;
+		std::vector<uint32_t> nodes;
+		std::vector<uint32_t> copies;
+		size_t made = 0;
+		int rounds = 0;
+	};
+	Settled settle(SceneAggregates& aggregates, const SceneAggregates::View& view, const std::string& what) {
+		Settled out;
+		for (;; ++out.rounds) {
+			std::vector<uint32_t> copies;
+			std::vector<uint32_t> cells;
+			std::vector<SceneAggregates::Wanted> wanted;
+			aggregates.walk(view, copies, cells, &wanted);
+			// Only the first cell on each way down is wanted, and none that is made as it is now.
+			std::set<uint32_t> wantedSet;
+			for (const auto& w : wanted) {
+				EXPECT_FALSE(aggregates.current(w.node)) << what << ": cell " << w.node << " wanted and made";
+				EXPECT_TRUE(wantedSet.insert(w.node).second) << what << ": cell " << w.node << " wanted twice";
+			}
+			for (const uint32_t node : wantedSet) {
+				for (uint32_t over = aggregates.tree().parentOf(node); over != SceneTree::kNone; over = aggregates.tree().parentOf(over)) {
+					EXPECT_FALSE(wantedSet.contains(over)) << what << ": cell " << node << " wanted under a cell wanted";
+				}
+			}
+			drawsEachOnce(aggregates, view, what);
+			aggregates.frame(cells, wanted);
+			std::string why;
+			EXPECT_TRUE(aggregates.validate(&why)) << what << ": " << why;
+			if (wanted.empty() || out.rounds >= 40) {
+				EXPECT_TRUE(wanted.empty()) << what << ": still wanting after " << out.rounds << " rounds";
+				const SceneTree& tree = aggregates.tree();
+				for (const uint32_t cell : cells) {
+					std::vector<uint32_t> objects;
+					under(tree, cell, objects);
+					std::sort(objects.begin(), objects.end());
+					out.cells.insert(objects);
+				}
+				out.nodes = cells;
+				std::sort(copies.begin(), copies.end());
+				out.copies = copies;
+				return out;
+			}
+			out.made += aggregates.build();
+		}
+	}
+
+	// A view's walk wants made only the cells it would have stopped at had they their aggregates -- the first on each way
+	// down --, and once those are made, and in turn the cells under any that turned out too coarse, it draws just what it
+	// draws with every cell made: an aggregate errs by no less than its voxels, as the walk takes a cell not yet made to.
+	TEST(SceneAggregates, AViewHasMadeJustTheCellsItStopsAt) {
+		World w = randomWorld(3000, 21);
+		std::vector<uint32_t> all(w.copies.size());
+		std::iota(all.begin(), all.end(), 0u);
+		SceneTree everyTree(SceneTreeOptions{ 8.f, 9 });
+		SceneAggregates every(everyTree, SceneAggregateOptions{ 16, 4, 0 });
+		tell(every, all, w.copies);
+		makeAll(every);
+		SceneTree askedTree(SceneTreeOptions{ 8.f, 9 });
+		SceneAggregates asked(askedTree, SceneAggregateOptions{ 16, 4, 0 });
+		tell(asked, all, w.copies);
+		std::mt19937 rng(5);
+		size_t made = 0;
+		size_t drawnCells = 0;
+		for (const auto& view : randomViews(rng, w, 30)) {
+			const Settled got = settle(asked, view, "a view asking");
+			std::vector<uint32_t> copies;
+			std::vector<uint32_t> cells;
+			every.walk(view, copies, cells);
+			std::set<std::vector<uint32_t>> expected;
+			for (const uint32_t cell : cells) {
+				std::vector<uint32_t> objects;
+				under(everyTree, cell, objects);
+				std::sort(objects.begin(), objects.end());
+				expected.insert(objects);
+			}
+			std::sort(copies.begin(), copies.end());
+			EXPECT_EQ(got.cells, expected) << "the cells drawn: " << got.cells.size() << " against " << expected.size() << " with every cell made";
+			EXPECT_EQ(got.copies, copies) << "the copies drawn by themselves: " << got.copies.size() << " against " << copies.size();
+			made += got.made;
+			drawnCells += got.cells.size();
+		}
+		size_t cellCount = 0;
+		for (const auto& record : askedTree.nodes()) {
+			cellCount += record.level != SceneTree::kNone ? 1 : 0;
+		}
+		EXPECT_GT(drawnCells, 0u);
+		EXPECT_LT(made, cellCount) << "every cell made";
+		std::printf("30 views had %zu of %zu cells made, drawing %zu; %.1f MB held against %.1f MB of every cell\n", made, cellCount, drawnCells, asked.bytes() / 1048576.0,
+			every.bytes() / 1048576.0);
+	}
+
+	// Past the budget the aggregates drawn longest ago are let go of, never what the last frame drew: a view looking
+	// elsewhere keeps only its own cells. Back again, it wants made again just the cells it drew before and lost -- what
+	// each erred by is kept, so none it found too coarse is made again --, and draws the same.
+	TEST(SceneAggregates, TheBudgetLetsGoOfWhatWasDrawnLongestAgo) {
+		World w = randomWorld(3000, 21);
+		std::vector<uint32_t> all(w.copies.size());
+		std::iota(all.begin(), all.end(), 0u);
+		SceneTree tree(SceneTreeOptions{ 8.f, 9 });
+		SceneAggregates aggregates(tree, SceneAggregateOptions{ 16, 4, 1 });
+		tell(aggregates, all, w.copies);
+		// Above two clumps far apart (copies 0 and 3 lie about clumps 0 and 3), looking down.
+		const auto above = [&](const uint32_t copy) {
+			return cameraView(Math::Vec3(w.copies[copy].transform[3]) + Math::Vec3{ 0.f, 300.f, 0.f }, { 0.f, -1.f, 0.f }, 60.f, 1080.f, 4.f);
+		};
+		const Settled a = settle(aggregates, above(0), "above the first clump");
+		const Settled b = settle(aggregates, above(3), "above the other clump");
+		ASSERT_FALSE(a.cells.empty());
+		ASSERT_FALSE(b.cells.empty());
+		std::set<uint32_t> held;
+		for (uint32_t n = 0; n < tree.nodes().size(); ++n) {
+			if (aggregates.aggregateOf(n)) {
+				held.insert(n);
+			}
+		}
+		EXPECT_EQ(held, std::set<uint32_t>(b.nodes.begin(), b.nodes.end())) << "held besides what the last frame drew";
+		std::set<uint32_t> lost;
+		for (const uint32_t n : a.nodes) {
+			if (!held.contains(n)) {
+				lost.insert(n);
+			}
+		}
+		EXPECT_FALSE(lost.empty());
+		std::vector<uint32_t> copies;
+		std::vector<uint32_t> cells;
+		std::vector<SceneAggregates::Wanted> wanted;
+		aggregates.walk(above(0), copies, cells, &wanted);
+		std::set<uint32_t> wantedSet;
+		for (const auto& want : wanted) {
+			wantedSet.insert(want.node);
+		}
+		EXPECT_EQ(wantedSet, lost) << "back again, wanted besides what it lost";
+		const Settled again = settle(aggregates, above(0), "back above the first clump");
+		EXPECT_EQ(again.cells, a.cells);
+		EXPECT_EQ(again.copies, a.copies);
+		EXPECT_EQ(again.made, lost.size());
+		std::printf("a view drew %zu cells, the other %zu; back again %zu made anew\n", a.cells.size(), b.cells.size(), again.made);
+	}
+
 	// A copy changed makes its cell and every cell over it stale at once, the rest current; the walk goes past the stale ones;
 	// made on the workers they are current again; one changed while it was being made is made again, its first making
 	// thrown away.
@@ -453,7 +604,7 @@ namespace SFE::SceneAggregatesTests {
 		std::vector<uint32_t> all(w.copies.size());
 		std::iota(all.begin(), all.end(), 0u);
 		tell(aggregates, all, w.copies);
-		aggregates.build();
+		makeAll(aggregates);
 		std::mt19937 rng(9);
 		std::uniform_real_distribution<float> unit(0.f, 1.f);
 		for (int round = 0; round < 6; ++round) {
@@ -483,8 +634,9 @@ namespace SFE::SceneAggregatesTests {
 			if (round % 2 == 0) {
 				// Made on the workers, a frame at a time: a frame starts what is ready and puts in what is made, waiting on
 				// nothing. Ten seconds is past what the workers take by far.
+				aggregates.wantAll();
 				const auto begun = std::chrono::steady_clock::now();
-				while (aggregates.stale() > 0 && std::chrono::steady_clock::now() - begun < std::chrono::seconds(10)) {
+				while (aggregates.waiting() > 0 && std::chrono::steady_clock::now() - begun < std::chrono::seconds(10)) {
 					aggregates.start();
 					aggregates.collect();
 					std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -492,24 +644,25 @@ namespace SFE::SceneAggregatesTests {
 			}
 			else {
 				// Changed again while being made: what was being made is not put in, and the cell is made again.
+				aggregates.wantAll();
 				aggregates.start();
 				const size_t building = aggregates.building();
 				EXPECT_GT(building, 0u);
 				w.copies[moved].transform = placed(Math::Vec3(w.copies[moved].transform[3]) + Math::Vec3{ 1.f, 0.f, 0.f }, 10.f, 0.f, 1.f);
 				tell(aggregates, { moved }, w.copies);
-				aggregates.build();
+				makeAll(aggregates);
 			}
-			EXPECT_EQ(aggregates.stale(), 0u) << "round " << round;
+			EXPECT_EQ(aggregates.waiting(), 0u) << "round " << round;
 			EXPECT_TRUE(aggregates.validate(&why)) << why;
 		}
 		// Taken out, the cells over it made again; cleared, nothing left.
 		aggregates.remove(std::vector<uint32_t>{ 0u, 1u, 2u });
-		aggregates.build();
+		makeAll(aggregates);
 		std::string why;
 		EXPECT_TRUE(aggregates.validate(&why)) << why;
 		aggregates.clear();
 		EXPECT_EQ(aggregates.bytes(), 0u);
-		EXPECT_EQ(aggregates.stale(), 0u);
+		EXPECT_EQ(aggregates.waiting(), 0u);
 	}
 
 	// A cell does not stand in for a copy drawn only within a reach, nor for one with no voxels, and the cells over it do
@@ -527,7 +680,7 @@ namespace SFE::SceneAggregatesTests {
 		SceneTree tree(SceneTreeOptions{ 8.f, 6 });
 		SceneAggregates aggregates(tree);
 		tell(aggregates, { 0u, 1u, 2u }, copies);
-		aggregates.build();
+		makeAll(aggregates);
 		const auto missing = [&](const uint32_t object) { return aggregates.aggregateOf(tree.nodeOf(object))->missing; };
 		EXPECT_EQ(missing(1), CellAggregate::Missing::Reach);
 		EXPECT_EQ(missing(2), CellAggregate::Missing::Voxels);
@@ -535,13 +688,56 @@ namespace SFE::SceneAggregatesTests {
 		EXPECT_EQ(aggregates.aggregateOf(root)->missing, CellAggregate::Missing::Below);
 		EXPECT_EQ(aggregates.aggregateOf(root)->copies, 3u);
 		aggregates.remove(std::vector<uint32_t>{ 1u, 2u });
-		aggregates.build();
+		makeAll(aggregates);
 		for (uint32_t n = tree.nodeOf(0); n != SceneTree::kNone; n = tree.parentOf(n)) {
 			ASSERT_TRUE(aggregates.aggregateOf(n));
 			EXPECT_TRUE(aggregates.aggregateOf(n)->stands());
 		}
 		std::string why;
 		EXPECT_TRUE(aggregates.validate(&why)) << why;
+	}
+
+	// A model's levels finer than a copy may cost by itself are the cells': a fine cell takes its copies at half its voxel
+	// from them, erring by no more than its own voxels, while a copy by itself is never drawn finer than its own finest
+	// (VoxelModel::alone), however near. Made with none finer, the cell errs by its copies' coarser voxels.
+	TEST(SceneAggregates, ACellTakesItsCopiesFinerThanACopyByItself) {
+		const SceneTreeOptions treeOptions{ 8.f, 4 };
+		const SceneAggregateOptions options{ 16, 4 };
+		const float cellVoxel = treeOptions.cell / static_cast<float>(options.voxels);
+		for (const bool finer : { true, false }) {
+			auto crown = crownShape(80, 7);
+			VoxelModelOptions modelOptions;
+			modelOptions.finest = finer ? Render::modelVoxelsForCells(treeOptions, options) : 0.f;
+			crown->make(modelOptions);
+			const VoxelModel& model = *crown->voxels;
+			ASSERT_GT(model.levels[model.alone].edge, cellVoxel) << "a copy by itself already as fine as the cells";
+			EXPECT_EQ(model.alone > 0, finer);
+			std::vector<Copy> copies;
+			for (int i = 0; i < 4; ++i) {
+				copies.push_back({ crown.get(), placed({ 1.f + 1.5f * i, 0.f, 2.f + 0.5f * i }, 40.f * i, 0.f, 1.f), 0.f, 3u });
+			}
+			SceneTree tree(treeOptions);
+			SceneAggregates aggregates(tree, options);
+			tell(aggregates, { 0u, 1u, 2u, 3u }, copies);
+			makeAll(aggregates);
+			const uint32_t cell = tree.nodeOf(0);
+			ASSERT_EQ(tree.nodes()[cell].level, 0u);
+			const CellAggregate* a = aggregates.aggregateOf(cell);
+			ASSERT_TRUE(a && a->stands());
+			EXPECT_FLOAT_EQ(a->edge, cellVoxel);
+			if (finer) {
+				EXPECT_EQ(a->error, a->edge) << "a fine cell errs by more than its voxels";
+			}
+			else {
+				EXPECT_NEAR(a->error, model.levels[0].edge, 1e-5f * model.levels[0].edge) << "made with none finer, a cell errs by its copies' finest";
+			}
+			for (const float distance : { 0.5f, 2.f, 8.f, 30.f, 120.f, 500.f, 2000.f }) {
+				const auto view = cameraView(Math::Vec3(copies[0].transform[3]) + Math::Vec3{ 0.f, 1.5f, distance }, { 0.f, 0.f, -1.f }, 60.f, 1080.f, 1.f);
+				EXPECT_GE(aggregates.levelOf(view, 0), model.alone) << "a copy by itself drawn finer than its own at " << distance;
+			}
+			std::printf("%s: a copy by itself from voxels of %.3f, the cell's aggregate errs by %.3f (its voxels %.3f)\n", finer ? "finer for the cells" : "none finer",
+				model.levels[model.alone].edge, a->error, a->edge);
+		}
 	}
 
 	// An aggregate's voxels, drawn by the rule, against its copies' triangles from all round, held to what a model's levels
@@ -614,7 +810,7 @@ namespace SFE::SceneAggregatesTests {
 		std::vector<uint32_t> all(w.copies.size());
 		std::iota(all.begin(), all.end(), 0u);
 		tell(aggregates, all, w.copies);
-		aggregates.build();
+		makeAll(aggregates);
 		// The coarsest cells, and a cell a level under them.
 		for (const uint32_t root : tree.roots()) {
 			aggregateStopsAsTriangles(aggregates, root, w.copies, 0.06, "a cell of " + std::to_string(tree.nodes()[root].level));
@@ -654,7 +850,7 @@ namespace SFE::SceneAggregatesTests {
 			std::vector<uint32_t> all(copies.size());
 			std::iota(all.begin(), all.end(), 0u);
 			tell(aggregates, all, copies);
-			aggregates.build();
+			makeAll(aggregates);
 			for (const uint32_t root : tree.roots()) {
 				const CellAggregate* a = aggregates.aggregateOf(root);
 				ASSERT_TRUE(a && a->stands());
@@ -725,19 +921,20 @@ namespace SFE::SceneAggregatesTests {
 				}
 				const std::vector<uint32_t> first(order.begin(), order.begin() + order.size() / 2);
 				tell(*aggregates, first, elsewhere);
-				aggregates->build();
+				makeAll(*aggregates);
 				aggregates->remove(std::vector<uint32_t>(first.begin(), first.begin() + first.size() / 3));
-				aggregates->build();
+				makeAll(*aggregates);
 			}
 			for (size_t from = 0; from < order.size(); from += 97) {
 				const std::vector<uint32_t> batch(order.begin() + from, order.begin() + (std::min)(order.size(), from + 97));
 				tell(*aggregates, batch, w.copies);
 				if (roundabout) {
+					aggregates->wantAll();
 					aggregates->start();
 					aggregates->collect();
 				}
 			}
-			aggregates->build();
+			makeAll(*aggregates);
 			// Each cell's aggregate by the cell: its level and the copies under it.
 			std::map<std::pair<uint32_t, std::vector<uint32_t>>, std::shared_ptr<CellAggregate>> byCell;
 			for (uint32_t n = 0; n < tree->nodes().size(); ++n) {
@@ -775,9 +972,10 @@ namespace SFE::SceneAggregatesTests {
 	}
 
 	// Not a check alone but a measure, run only when asked: SFE_SCENE_COPIES, a file of copies of models (as SceneTreeReport):
-	// each model's voxels made as the loader makes them, the copies, their reach dropped, put into a tree with aggregates at
-	// several sizes of voxels; what the aggregates cost to make and hold, and what cameras among the copies draw at several
-	// thresholds -- cells, copies by themselves, voxels -- against the copies the tree alone takes.
+	// each model's voxels made as the loader makes them, the copies, their reach dropped, put into a tree whose cells are made
+	// as cameras among the copies want them, one camera after another within the budget, at several thresholds; what the
+	// cells cost to make and hold, and what the cameras draw -- cells, copies by themselves, voxels -- against the copies the
+	// tree alone takes.
 	TEST(SceneAggregatesReport, Copies) {
 		std::string file;
 #ifdef _WIN32
@@ -822,7 +1020,9 @@ namespace SFE::SceneAggregatesTests {
 		in.read(reinterpret_cast<char*>(fileCopies.data()), static_cast<std::streamsize>(fileCopies.size() * sizeof(FileCopy)));
 		ASSERT_TRUE(in) << "a short file";
 
-		// Each model's voxels as the loader makes them.
+		// Each model's voxels as the loader makes them, finer for the cells down to half the finest cell's voxel.
+		const SceneTreeOptions treeOptions{ 32.f, 10 };
+		const SceneAggregateOptions cellOptions;
 		const auto voxelStart = std::chrono::steady_clock::now();
 		std::vector<std::shared_ptr<const VoxelModel>> voxels(modelCount);
 		std::vector<std::pair<Math::Vec3, Math::Vec3>> boxes(modelCount, { Math::Vec3{ 0.f }, Math::Vec3{ 0.f } });
@@ -837,6 +1037,7 @@ namespace SFE::SceneAggregatesTests {
 			Math::Vec3 hi{ -3.0e38f };
 			std::vector<VoxelPart> parts;
 			VoxelModelOptions options;
+			options.finest = Render::modelVoxelsForCells(treeOptions, cellOptions);
 			for (const auto* part : model->getLODs()->front().meshes) {
 				lo = { (std::min)(lo.x, part->aabb.center.x - part->aabb.extents.x), (std::min)(lo.y, part->aabb.center.y - part->aabb.extents.y),
 					(std::min)(lo.z, part->aabb.center.z - part->aabb.extents.z) };
@@ -868,16 +1069,26 @@ namespace SFE::SceneAggregatesTests {
 		std::printf("%u models, %zu with voxels: %zu voxels, %.1f MB, %.1f s (read from the cache where they were made before)\n", modelCount, withVoxels, voxelCount,
 			voxelBytes / 1048576.0, voxelSeconds);
 		{
-			// How fine each model's voxels go, against its size: no aggregate errs by less than the voxels it is made of.
+			// How fine each model's voxels go, against its size: no aggregate errs by less than the voxels it is made of; and
+			// how fine a copy by itself goes, and what the cells' levels below it hold.
 			std::vector<float> finest;
 			std::vector<float> share;
 			std::vector<float> levels;
+			std::vector<float> ownFinest;
+			std::vector<float> cellsOnly;
+			size_t cellsBytes = 0;
 			for (uint32_t m = 0; m < modelCount; ++m) {
 				if (voxels[m] && !voxels[m]->levels.empty()) {
+					const VoxelModel& v = *voxels[m];
 					const float size = 2.f * (std::max)({ boxes[m].second.x, boxes[m].second.y, boxes[m].second.z });
-					finest.push_back(voxels[m]->levels.front().edge);
-					share.push_back(size > 0.f ? voxels[m]->levels.front().edge / size : 0.f);
-					levels.push_back(static_cast<float>(voxels[m]->levels.size()));
+					finest.push_back(v.levels.front().edge);
+					share.push_back(size > 0.f ? v.levels.front().edge / size : 0.f);
+					levels.push_back(static_cast<float>(v.levels.size()));
+					ownFinest.push_back(v.levels[v.alone].edge);
+					cellsOnly.push_back(static_cast<float>(v.alone));
+					for (uint32_t l = 0; l < v.alone; ++l) {
+						cellsBytes += v.levels[l].voxelCount * sizeof(Voxel) + v.levels[l].brickCount * sizeof(VoxelBrick);
+					}
 				}
 			}
 			const auto spread = [](std::vector<float> v) {
@@ -888,6 +1099,8 @@ namespace SFE::SceneAggregatesTests {
 			};
 			std::printf("the finest voxels (least, median, most): an edge of %s m, %s of the model's size; %s levels\n", spread(finest).c_str(), spread(share).c_str(),
 				spread(levels).c_str());
+			std::printf("a copy by itself down to voxels of %s m; %s levels the cells' only, %.1f MB of them\n", spread(ownFinest).c_str(), spread(cellsOnly).c_str(),
+				cellsBytes / 1048576.0);
 		}
 
 		// The copies with their shapes, drawn at any distance: what a copy's reach holds back past it is what the far
@@ -919,6 +1132,67 @@ namespace SFE::SceneAggregatesTests {
 		std::printf("%zu copies, drawn at any distance (%zu of them within a reach in the file)\n", ids.size(), near);
 		ASSERT_FALSE(feet.empty());
 
+		// What a cell of `level` errs by, as its aggregate is made (the coarsest voxels it takes of a copy under it, or its
+		// own), and the model whose copy sets it.
+		const auto stretchOf = [](const Math::Mat4& m) {
+			float stretch = 0.f;
+			for (int i = 0; i < 3; ++i) {
+				stretch = (std::max)(stretch, std::sqrt(m[i][0] * m[i][0] + m[i][1] * m[i][1] + m[i][2] * m[i][2]));
+			}
+			return stretch;
+		};
+		const auto voxelOf = [&](const uint32_t level) { return std::ldexp(treeOptions.cell, static_cast<int>(level)) / static_cast<float>(cellOptions.voxels); };
+		const auto copyError = [&](const uint32_t copy, const float cellVoxel) {
+			const auto& v = sources[copy].voxels;
+			const float stretch = stretchOf(sources[copy].transform);
+			return v && !v->levels.empty() ? v->levels[v->levelFor(cellVoxel * 0.5f, stretch)].edge * stretch : 0.f;
+		};
+		{
+			// Copies whose voxels, stretched, go no finer than a cell of the finest level takes: such a cell errs by more than
+			// its own voxels. The models most of them are of.
+			std::map<uint32_t, size_t> coarse;
+			size_t coarseCopies = 0;
+			for (uint32_t i = 0; i < copyCount; ++i) {
+				if (copyError(i, voxelOf(0)) > voxelOf(0) * 1.0001f) {
+					++coarse[fileCopies[i].model];
+					++coarseCopies;
+				}
+			}
+			std::vector<std::pair<size_t, uint32_t>> worst;
+			for (const auto& [model, count] : coarse) {
+				worst.push_back({ count, model });
+			}
+			std::sort(worst.rbegin(), worst.rend());
+			std::printf("%zu copies (%.1f%%) of %zu models err by more than a finest cell's voxels (%.3f m):\n", coarseCopies, 100.0 * coarseCopies / copyCount, coarse.size(), voxelOf(0));
+			for (size_t k = 0; k < (std::min)(worst.size(), size_t{ 8 }); ++k) {
+				const uint32_t m = worst[k].second;
+				const VoxelModel& v = *voxels[m];
+				const float size = 2.f * (std::max)({ boxes[m].second.x, boxes[m].second.y, boxes[m].second.z });
+				std::printf("  %-44s %7zu copies, %6.1f m, the finest voxels %.3f m (%u of them), %zu levels, %u the cells' only\n",
+					std::filesystem::path(paths[m]).filename().string().substr(0, 44).c_str(), worst[k].first, size, v.levels.front().edge, v.levels.front().voxelCount,
+					v.levels.size(), v.alone);
+			}
+		}
+		std::map<uint32_t, std::pair<float, uint32_t>> cellErrors; // node -> what it errs by, the model setting it
+		const auto cellError = [&](const SceneTree& tree, const uint32_t node) {
+			const auto found = cellErrors.find(node);
+			if (found != cellErrors.end()) {
+				return found->second;
+			}
+			const float cellVoxel = voxelOf(tree.nodes()[node].level);
+			std::pair<float, uint32_t> worst{ cellVoxel, ~0u };
+			std::vector<uint32_t> objects;
+			under(tree, node, objects);
+			for (const uint32_t o : objects) {
+				const float e = copyError(o, cellVoxel);
+				if (e > worst.first) {
+					worst = { e, fileCopies[o].model };
+				}
+			}
+			cellErrors.emplace(node, worst);
+			return worst;
+		};
+
 		std::mt19937 rng(99);
 		std::uniform_real_distribution<float> unit(0.f, 1.f);
 		std::vector<std::pair<Math::Vec3, Math::Vec3>> cameras;
@@ -929,67 +1203,112 @@ namespace SFE::SceneAggregatesTests {
 			cameras.push_back({ foot + Math::Vec3{ 1.5f, 1.7f, 1.5f }, Math::Vec3{ std::cos(pitch) * std::sin(yaw), std::sin(pitch), -std::cos(pitch) * std::cos(yaw) } });
 		}
 
-		for (const uint32_t across : { 32u, 64u, 128u }) {
-			SceneTree tree(SceneTreeOptions{ 32.f, 10 });
-			SceneAggregates aggregates(tree, SceneAggregateOptions{ across, 4 });
-			const auto start = std::chrono::steady_clock::now();
+		// On demand, as a game would have them made: each camera's walk tells what it wants, made on the workers, until it
+		// wants nothing more; the cameras one after another, what is held kept within the budget.
+		for (const float threshold : { 1.f, 2.f, 4.f }) {
+			SceneTree tree(treeOptions);
+			SceneAggregates aggregates(tree, cellOptions);
 			aggregates.set(ids, items, sources);
-			const size_t made = aggregates.build();
-			const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+			size_t made = 0;
+			size_t rounds = 0;
+			size_t mostHeld = 0;
+			double settleSeconds = 0.0;
+			double slowestSettle = 0.0;
+			double cells = 0.0;
+			double alone = 0.0;
+			double drawnVoxels = 0.0;
+			double plain = 0.0;
+			double byTriangles = 0.0;
+			double walkMs = 0.0;
+			std::map<uint32_t, size_t> madeByLevel;
+			cellErrors.clear();
+			// Why each copy drawn by itself is: the cell it lies in is too near even for its own voxels, or it errs by more
+			// than them -- by how much, and the models setting it.
+			double tooNear = 0.0;
+			double byRatio[4]{}; // up to 1.5, 2, 4 times its voxels, more
+			std::map<uint32_t, double> settingModels;
+			for (const auto& [eye, forward] : cameras) {
+				const auto view = cameraView(eye, forward, 60.f, 1440.f, threshold);
+				std::vector<uint32_t> copies;
+				std::vector<uint32_t> drawnCells;
+				const auto settleStart = std::chrono::steady_clock::now();
+				for (;;) {
+					copies.clear();
+					drawnCells.clear();
+					std::vector<SceneAggregates::Wanted> wanted;
+					const auto walkStart = std::chrono::steady_clock::now();
+					aggregates.walk(view, copies, drawnCells, &wanted);
+					const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - walkStart).count();
+					aggregates.frame(drawnCells, wanted);
+					if (wanted.empty()) {
+						walkMs += ms;
+						break;
+					}
+					for (const auto& w : wanted) {
+						++madeByLevel[tree.nodes()[w.node].level];
+					}
+					made += aggregates.build();
+					mostHeld = (std::max)(mostHeld, aggregates.bytes());
+					++rounds;
+				}
+				const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - settleStart).count();
+				settleSeconds += seconds;
+				slowestSettle = (std::max)(slowestSettle, seconds);
+				std::vector<uint32_t> taken;
+				tree.walk(view.cull, taken);
+				cells += static_cast<double>(drawnCells.size());
+				alone += static_cast<double>(copies.size());
+				for (const uint32_t c : copies) {
+					const auto& v = sources[c].voxels;
+					byTriangles += !v || aggregates.levelOf(view, c) >= v->levels.size() ? 1.0 : 0.0;
+				}
+				plain += static_cast<double>(taken.size());
+				for (const uint32_t c : drawnCells) {
+					drawnVoxels += static_cast<double>(aggregates.aggregateOf(c)->voxels.size());
+				}
+				for (const uint32_t c : copies) {
+					const uint32_t node = tree.nodeOf(c);
+					const auto& record = tree.nodes()[node];
+					const float depth = depthOf(view, record.lo, record.hi);
+					const auto pixelsOf = [&](const float error) {
+						return Render::ClusterLodRule::sfeClusterPixels(error, depth, view.pixelsPerUnit, view.perspective ? 1u : 0u, view.nearPlane);
+					};
+					if (pixelsOf(voxelOf(record.level)) > threshold) {
+						tooNear += 1.0;
+						continue;
+					}
+					const auto [error, model] = cellError(tree, node);
+					const float ratio = error / voxelOf(record.level);
+					byRatio[ratio <= 1.5f ? 0 : ratio <= 2.f ? 1 : ratio <= 4.f ? 2 : 3] += 1.0;
+					if (model != ~0u) {
+						settingModels[model] += 1.0;
+					}
+				}
+			}
 			std::string why;
 			EXPECT_TRUE(aggregates.validate(&why)) << why;
-			size_t standing = 0;
-			size_t aggregateVoxels = 0;
-			double cpuMs = 0.0;
-			double slowest = 0.0;
-			std::map<uint32_t, std::pair<size_t, size_t>> byLevel; // cells, voxels
-			for (uint32_t n = 0; n < tree.nodes().size(); ++n) {
-				if (const auto* a = aggregates.aggregateOf(n)) {
-					standing += a->stands() ? 1 : 0;
-					aggregateVoxels += a->voxels.size();
-					cpuMs += a->buildMs;
-					slowest = (std::max)(slowest, static_cast<double>(a->buildMs));
-					auto& level = byLevel[tree.nodes()[n].level];
-					++level.first;
-					level.second += a->voxels.size();
-				}
-			}
 			std::string levels;
-			for (const auto& [level, counts] : byLevel) {
-				levels += " " + std::to_string(level) + ":" + std::to_string(counts.first) + "/" + std::to_string(counts.second);
+			for (const auto& [level, count] : madeByLevel) {
+				levels += " " + std::to_string(level) + ":" + std::to_string(count);
 			}
-			std::printf("voxels %u a cell across: %zu aggregates made in %.1f s (%.1f s of work, the slowest %.0f ms), %zu stand in; %zu voxels, %.1f MB; cells/voxels by level%s\n",
-				across, made, seconds, cpuMs / 1000.0, slowest, standing, aggregateVoxels, aggregates.bytes() / 1048576.0, levels.c_str());
-			for (const float threshold : { 1.f, 2.f, 4.f }) {
-				double cells = 0.0;
-				double alone = 0.0;
-				double drawnVoxels = 0.0;
-				double plain = 0.0;
-				double byTriangles = 0.0;
-				double walkMs = 0.0;
-				for (const auto& [eye, forward] : cameras) {
-					const auto view = cameraView(eye, forward, 60.f, 1440.f, threshold);
-					std::vector<uint32_t> copies;
-					std::vector<uint32_t> drawnCells;
-					const auto walkStart = std::chrono::steady_clock::now();
-					aggregates.walk(view, copies, drawnCells);
-					walkMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - walkStart).count();
-					std::vector<uint32_t> taken;
-					tree.walk(view.cull, taken);
-					cells += static_cast<double>(drawnCells.size());
-					alone += static_cast<double>(copies.size());
-					for (const uint32_t c : copies) {
-						const auto& v = sources[c].voxels;
-						byTriangles += !v || aggregates.levelOf(view, c) >= v->levels.size() ? 1.0 : 0.0;
-					}
-					plain += static_cast<double>(taken.size());
-					for (const uint32_t c : drawnCells) {
-						drawnVoxels += static_cast<double>(aggregates.aggregateOf(c)->voxels.size());
-					}
-				}
-				const double n = static_cast<double>(cameras.size());
-				std::printf("  threshold %.0f px: a camera draws %.0f cells (%.0f voxels) and %.0f copies by themselves (%.0f by their triangles), against %.0f copies with no aggregates; walk %.2f ms\n",
-					threshold, cells / n, drawnVoxels / n, alone / n, byTriangles / n, plain / n, walkMs / n);
+			const double n = static_cast<double>(cameras.size());
+			std::printf("threshold %.0f px, %u voxels a cell across: %zu cells made for %zu cameras (by level%s) in %.1f s, %.1f rounds and %.1f s a camera, the slowest %.1f s; "
+				"held at most %.1f MB, %.1f MB at the end\n",
+				threshold, cellOptions.voxels, made, cameras.size(), levels.c_str(), settleSeconds, rounds / n, settleSeconds / n, slowestSettle, mostHeld / 1048576.0,
+				aggregates.bytes() / 1048576.0);
+			std::printf("  a camera draws %.0f cells (%.0f voxels) and %.0f copies by themselves (%.0f by their triangles), against %.0f copies with no aggregates; walk %.2f ms\n",
+				cells / n, drawnVoxels / n, alone / n, byTriangles / n, plain / n, walkMs / n);
+			std::printf("  of the copies by themselves a camera: %.0f in cells too near even for their own voxels; in cells erring by up to 1.5, 2, 4 times their voxels and more: %.0f, %.0f, %.0f, %.0f\n",
+				tooNear / n, byRatio[0] / n, byRatio[1] / n, byRatio[2] / n, byRatio[3] / n);
+			std::vector<std::pair<double, uint32_t>> setting;
+			for (const auto& [model, count] : settingModels) {
+				setting.push_back({ count, model });
+			}
+			std::sort(setting.rbegin(), setting.rend());
+			for (size_t k = 0; k < (std::min)(setting.size(), size_t{ 6 }); ++k) {
+				const uint32_t m = setting[k].second;
+				std::printf("    %-44s sets the error over %.0f of them a camera (its finest voxels %.3f m)\n", std::filesystem::path(paths[m]).filename().string().substr(0, 44).c_str(),
+					setting[k].first / n, voxels[m]->levels.front().edge);
 			}
 		}
 	}

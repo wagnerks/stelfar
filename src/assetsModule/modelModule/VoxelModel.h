@@ -79,9 +79,10 @@ namespace SFE {
 
 	// A model's far representation, made from its triangles and its materials' textures in the model's own space: voxels
 	// of several sizes, each twice the edge of the one before, down from one about the whole model's size to the finest
-	// worth drawing in place of its triangles. A copy shown far enough off that a level's voxels show within the screen's
-	// error is drawn as those (sfe_voxel.glsl's sfeVoxelLevel); a cell of the scene's tree makes its aggregate from its
-	// copies' (SceneAggregates). Shared by every copy of the model.
+	// worth drawing in place of its triangles, and on past that, for the scene's cells only, to the finest a cell's
+	// aggregate takes (VoxelModelOptions::finest). A copy shown far enough off that a level's voxels show within the
+	// screen's error is drawn as those, never finer than `alone` (sfe_voxel.glsl's sfeVoxelLevel); a cell of the scene's
+	// tree makes its aggregate from its copies' at any level (SceneAggregates). Shared by every copy of the model.
 	//
 	// Each level is made from the triangles themselves, never from the level under it: light is sent through every voxel
 	// along each axis in a few rays a side (VoxelModelOptions::samples), each ray as wide as its share of the side, and what
@@ -93,11 +94,13 @@ namespace SFE {
 	// between two voxels; the body's inside is kept one voxel deep, what lies deeper being hidden by that.
 	struct VoxelModel {
 		// Raised with every change to what is made or how it is kept: a cache of another version is made again.
-		static constexpr uint32_t kVersion = 1;
+		static constexpr uint32_t kVersion = 2;
 
 		float lo[3]{}; // the box round the triangles
 		float hi[3]{};
 		std::vector<VoxelLevel> levels; // the finest first
+		// The finest level a copy is drawn at by itself: those finer cost more than its triangles and are the cells' only.
+		uint32_t alone = 0;
 		std::vector<VoxelBrick> bricks;
 		std::vector<Voxel> voxels;
 		VoxelModelStats stats;
@@ -140,6 +143,10 @@ namespace SFE {
 		uint32_t samples = 4;
 		// The most voxels a level is made with: a finer one is not made.
 		uint32_t mostVoxels = 65536;
+		// The finest edge made for the scene's cells, in the model's units: levels go on past what a copy by itself may
+		// cost down to the first no larger than this, as a cell's aggregate takes its copies' levels at half its own voxel
+		// (SceneAggregates' modelVoxelsForCells). 0: none past what a copy may cost.
+		float finest = 0.f;
 	};
 
 	// The model's voxels, made anew. Any thread; a level's voxels are made in slabs on the engine's workers (Tasks), the

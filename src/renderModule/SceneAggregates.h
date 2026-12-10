@@ -18,7 +18,14 @@ namespace SFE::Render {
 		// Squares along a voxel's side the light through it is gathered in, this many by this many: copies side by side
 		// across a voxel are told from copies one behind another, so a wall of them stays a wall.
 		uint32_t samples = 4;
+		// The most the aggregates hold, in bytes: past it those drawn longest ago are let go of -- never one drawn or made
+		// in the frame last told of (SceneAggregates::frame) --, each made again when a view wants it back. 0: no limit.
+		size_t budget = size_t{ 512 } << 20;
 	};
+
+	// The finest voxels a model is made with for the cells of a tree of `tree` and `options` (VoxelModelOptions::finest):
+	// half the voxel of its finest cells, as a cell takes its copies' voxels at half its own.
+	float modelVoxelsForCells(const SceneTreeOptions& tree, const SceneAggregateOptions& options);
 
 	// One cell's aggregate: everything under it -- its own copies and its cells' --, as voxels of one size in the world, made
 	// from the voxels of their models (VoxelModel).
@@ -47,16 +54,23 @@ namespace SFE::Render {
 	// however many copies lie far off, a view draws a few cells of them (sfe_scene_cull.glsl's sfeSceneStandsIn).
 	//
 	// A cell's aggregate is made from the voxels of every copy under it -- each copy's model at its coarsest level no
-	// larger than half the cell's voxel --, never from the aggregates of the cells under it: voxels made of voxels lose a
-	// little at every level, a wall's corners first. The light each piece stops is laid on the squares of the voxel's sides
-	// it covers, one piece behind another stopping what the first let through, so copies tiling a wall stay a wall and a
-	// wood stays as see-through as its trees are.
+	// larger than half the cell's voxel, finer than a copy is drawn at by itself where it takes that --, never from the
+	// aggregates of the cells under it: voxels made of voxels lose a little at every level, a wall's corners first. The
+	// light each piece stops is laid on the squares of the voxel's sides it covers, one piece behind another stopping what
+	// the first let through, so copies tiling a wall stay a wall and a wood stays as see-through as its trees are.
 	//
-	// A change to a copy -- put in, moved, taken out, its shape changed -- makes the aggregates of its cell and every cell
-	// over it stale at once: the walk goes down past a stale cell as if it had none, to the cells under it and the copies
-	// themselves, so what is drawn is always as the copies are, never a ghost of where they were nor two of one. The stale
-	// cells are made again on the background workers, the finest first (start, collect); one changed again while it was
-	// being made is made again.
+	// Aggregates are made for the cells views want, not for every cell: a crown of trees is a volume of voxels, and a
+	// forest's every cell would not fit. A view's walk tells the cells it would have stopped at had they their aggregates
+	// (walk's `wanted`: the first on each way down that shows within the threshold as it is known to err -- by what it erred
+	// by when last made as it is now, else by its voxels' edge, the least it can), and a frame told of them (frame) has them
+	// made on the background workers, the nearest first (start, collect); the walk meanwhile goes on down past them to the
+	// cells and copies under them. What the aggregates hold is kept within a budget, those drawn longest ago let go of; a
+	// cell let go of keeps what it erred by, so a view wants it again only where it would stand in.
+	//
+	// A change to a copy -- put in, moved, taken out, its shape changed -- lets go of the aggregates of its cell and every
+	// cell over it at once: the walk goes down past them to the cells under them and the copies themselves, so what is
+	// drawn is always as the copies are, never a ghost of where they were nor two of one, until a view wants them made
+	// again. One changed while it was being made is not put in, and is made again if still wanted.
 	//
 	// The tree is the aggregates' own: it starts empty and is changed only through this, every copy told of with its
 	// shape. Main thread, as the tree.
@@ -85,6 +99,13 @@ namespace SFE::Render {
 			size_t items = 0;       // copies tried
 			size_t itemsTaken = 0;
 			size_t cells = 0;       // drawn as their aggregates
+			size_t wanted = 0;      // wanted made
+		};
+		// A cell a view would have stopped at had it its aggregate, and how deep its nearest point lies: the nearest are
+		// made first.
+		struct Wanted {
+			uint32_t node = 0;
+			float depth = 0.f;
 		};
 
 		explicit SceneAggregates(SceneTree& tree, const SceneAggregateOptions& options = {});
@@ -97,13 +118,21 @@ namespace SFE::Render {
 		void remove(std::span<const uint32_t> objects);
 		void clear();
 
-		// Up to `most` stale cells whose cells under them are done set to be made on the background workers.
+		// A frame's walks told of: the cells they drew are kept, and while the aggregates are past their budget those drawn
+		// longest ago let go of; the cells they wanted are the ones made next, the nearest first, in place of those wanted
+		// before.
+		void frame(std::span<const uint32_t> drawn, std::span<const Wanted> wanted);
+		// Every cell wanted, the finest first: what a measure or a check does to have them all.
+		void wantAll();
+		// Up to `most` of the cells wanted and not made as they are now set to be made on the background workers.
 		void start(size_t most = SIZE_MAX);
-		// The aggregates made since, each put in its cell unless the cell changed meanwhile. How many were put in.
+		// The aggregates made since, each put in its cell unless the cell changed meanwhile; then what is past the budget
+		// let go of. How many were put in.
 		size_t collect();
-		// Every stale cell made, waiting for them: what a load does before it shows. How many were made.
+		// Every cell wanted made, waiting for them: what a load does before it shows. How many were made.
 		size_t build();
-		size_t stale() const;
+		// Cells wanted and not made as they are now.
+		size_t waiting() const;
 		size_t building() const { return mBuilding.size(); }
 
 		// Whether a cell's aggregate is as everything under it is now.
@@ -112,18 +141,21 @@ namespace SFE::Render {
 		const CellAggregate* aggregateOf(uint32_t node) const;
 
 		// What `view` draws: the copies it takes one by one, appended to `copies`, and the cells it draws as their
-		// aggregates, appended to `cells` -- every copy the tree's walk takes either in `copies` or under one of `cells`, once.
-		void walk(const View& view, std::vector<uint32_t>& copies, std::vector<uint32_t>& cells, WalkStats* stats = nullptr) const;
-		// Which of a copy's voxel levels `view` draws it at (sfe_voxel.glsl's sfeVoxelLevel): its model's count of levels
-		// when by its triangles, and for a copy with no voxels.
+		// aggregates, appended to `cells` -- every copy the tree's walk takes either in `copies` or under one of `cells`,
+		// once --; and the cells it would have stopped at had they their aggregates, appended to `wanted`.
+		void walk(const View& view, std::vector<uint32_t>& copies, std::vector<uint32_t>& cells, std::vector<Wanted>* wanted = nullptr,
+			WalkStats* stats = nullptr) const;
+		// Which of a copy's voxel levels `view` draws it at by itself (sfe_voxel.glsl's sfeVoxelLevel), none finer than its
+		// model's `alone`: its model's count of levels when by its triangles, and for a copy with no voxels.
 		uint32_t levelOf(const View& view, uint32_t object) const;
 
 		const SceneTree& tree() const { return mTree; }
 		const SceneAggregateOptions& options() const { return mOptions; }
 		// What the aggregates hold, bytes.
-		size_t bytes() const;
-		// Whether each current aggregate is what its cell holds -- its copies, its kinds, its error no less than its edge or
-		// its cells', its standing in --, no freed cell keeps one, and every cell not current is waiting or being made.
+		size_t bytes() const { return mBytes; }
+		// Whether each aggregate held is current and is what its cell holds -- its copies, its kinds, its error no less than
+		// its edge or its cells', its standing in --, no freed cell keeps one, and what they hold is counted right and within
+		// the budget but for what the last frame drew and made.
 		bool validate(std::string* why = nullptr) const;
 
 	private:
@@ -134,15 +166,20 @@ namespace SFE::Render {
 		struct NodeState {
 			uint64_t version = 1;  // raised by every change under it
 			uint64_t built = 0;    // the version its aggregate was made at
-			std::shared_ptr<const CellAggregate> aggregate;
+			std::shared_ptr<const CellAggregate> aggregate; // held only while current
+			uint64_t measured = 0; // the version `error` and `kinds` were last made at, kept when the aggregate is let go of
+			float error = 0.f;
+			uint32_t kinds = 0;
+			uint64_t drawn = 0;    // the frame it was last drawn or made in
 			bool building = false;
-			bool listed = false;   // in mStale
 		};
 		struct Job;
 		struct Building;
 
 		void grow();
 		void touch(uint32_t node);
+		void letGo(NodeState& state);
+		void keepToBudget();
 		float cellEdge(uint32_t level) const;
 
 		SceneTree& mTree;
@@ -151,7 +188,9 @@ namespace SFE::Render {
 		std::vector<NodeState> mStates;    // by node
 		std::vector<uint64_t> mStamp;      // by node: the batch that last touched it
 		uint64_t mBatch = 0;
-		std::vector<uint32_t> mStale;
+		uint64_t mFrame = 1;
+		size_t mBytes = 0;
+		std::vector<Wanted> mWanted;       // the nearest first
 		std::vector<std::unique_ptr<Building>> mBuilding;
 	};
 }

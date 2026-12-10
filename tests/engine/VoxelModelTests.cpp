@@ -558,8 +558,55 @@ namespace SFE::VoxelModelTests {
 		ASSERT_EQ(one.levels.size(), 1u) << "the model's own size is always made";
 	}
 
+	// Asked for finer voxels for the scene's cells, the levels go on past what a copy by itself may cost, down to the first
+	// no larger than asked: those a copy is drawn at by itself are the very ones made when none finer is asked for, and each
+	// finer one -- the cells' only -- costs more than the triangles, holds no more than the most voxels and halves the edge.
+	TEST(VoxelModel, LevelsPastWhatACopyMayCostAreTheCellsOnly) {
+		const auto leaves = leavesContent();
+		VoxelModelOptions plain;
+		plain.triangles = 2000;
+		plain.mostVoxels = 200000;
+		const VoxelModel own = buildVoxelModel(leaves->voxelParts(), leaves->textures(), plain);
+		ASSERT_TRUE(own);
+		EXPECT_EQ(own.alone, 0u);
+		for (const float share : { 0.5f, 0.25f, 0.125f }) {
+			VoxelModelOptions options = plain;
+			options.finest = own.levels[0].edge * share;
+			const VoxelModel model = buildVoxelModel(leaves->voxelParts(), leaves->textures(), options);
+			ASSERT_TRUE(model);
+			std::string why;
+			EXPECT_TRUE(validateVoxelModel(model, &why)) << why;
+			ASSERT_EQ(model.levels.size() - model.alone, own.levels.size()) << "finest " << options.finest;
+			for (size_t l = 0; l < own.levels.size(); ++l) {
+				const VoxelLevel& a = own.levels[l];
+				const VoxelLevel& b = model.levels[model.alone + l];
+				EXPECT_FLOAT_EQ(a.edge, b.edge);
+				ASSERT_EQ(a.voxelCount, b.voxelCount) << "level " << l;
+				EXPECT_EQ(std::memcmp(&own.voxels[a.firstVoxel], &model.voxels[b.firstVoxel], a.voxelCount * sizeof(Voxel)), 0) << "level " << l;
+			}
+			EXPECT_LE(model.levels[0].edge, options.finest);
+			EXPECT_GT(model.levels[1].edge, options.finest) << "a level finer than asked for";
+			for (uint32_t l = 0; l < model.alone; ++l) {
+				EXPECT_FLOAT_EQ(model.levels[l + 1].edge, model.levels[l].edge * 2.f);
+				EXPECT_GT(static_cast<double>(model.levels[l].voxelCount) * options.voxelCost, options.triangles) << "level " << l;
+				EXPECT_LE(model.levels[l].voxelCount, options.mostVoxels) << "level " << l;
+			}
+			std::printf("finest %.4f: %u levels for the cells only, the finest %u voxels; a copy by itself from %.4f\n", options.finest, model.alone,
+				model.levels[0].voxelCount, model.levels[model.alone].edge);
+		}
+		// The most voxels hold even against the finest asked for.
+		VoxelModelOptions tight = plain;
+		tight.mostVoxels = own.levels[0].voxelCount * 3;
+		tight.finest = own.levels[0].edge / 64.f;
+		const VoxelModel held = buildVoxelModel(leaves->voxelParts(), leaves->textures(), tight);
+		for (const auto& level : held.levels) {
+			EXPECT_LE(level.voxelCount, tight.mostVoxels);
+		}
+		EXPECT_GT(held.levels[0].edge, tight.finest);
+	}
+
 	bool sameBytes(const VoxelModel& a, const VoxelModel& b) {
-		if (a.levels.size() != b.levels.size() || a.bricks.size() != b.bricks.size() || a.voxels.size() != b.voxels.size()) {
+		if (a.levels.size() != b.levels.size() || a.bricks.size() != b.bricks.size() || a.voxels.size() != b.voxels.size() || a.alone != b.alone) {
 			return false;
 		}
 		return std::memcmp(a.levels.data(), b.levels.data(), a.levels.size() * sizeof(VoxelLevel)) == 0
@@ -585,6 +632,9 @@ namespace SFE::VoxelModelTests {
 		{
 			auto options = unlimited();
 			options.samples = 3;
+			EXPECT_NE(key, voxelModelKey(leaves->voxelParts(), leaves->textures(), options));
+			options = unlimited();
+			options.finest = 0.01f;
 			EXPECT_NE(key, voxelModelKey(leaves->voxelParts(), leaves->textures(), options));
 		}
 		leaves->parts[0]->material.alphaCutoff = 0.4f;

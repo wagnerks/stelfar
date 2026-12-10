@@ -137,11 +137,12 @@ SFE_VOXEL_FN float sfeVoxelPlaneOffset(uint plane) {
     return (float(plane) - 128.0f) / 127.0f * kSfeVoxelHalfDiagonal;
 }
 
-// Which of a copy's voxel levels a view draws, each level's voxels twice the edge of the one before (VoxelModel::levels):
-// `pixels` what a voxel of its finest level shows as (sfeClusterPixels of its edge times the copy's largest stretch, at
-// the copy's nearest point), `levels` how many it has. The coarsest whose voxels show within `threshold`; `levels` when
-// not even the finest does, the copy then drawn by its triangles. Doubled step by step, as the GPU and the CPU both double
-// a float exactly, so the two never part at a level's edge.
+// Which of a copy's voxel levels a view draws it at by itself, each level's voxels twice the edge of the one before
+// (VoxelModel::levels), counted from the finest it is drawn at by itself (VoxelModel::alone: those finer are the cells'
+// only): `pixels` what a voxel of that level shows as (sfeClusterPixels of its edge times the copy's largest stretch, at
+// the copy's nearest point), `levels` how many there are from it. The coarsest whose voxels show within `threshold`;
+// `levels` when not even the finest does, the copy then drawn by its triangles. Doubled step by step, as the GPU and the
+// CPU both double a float exactly, so the two never part at a level's edge.
 SFE_VOXEL_FN uint sfeVoxelLevel(float pixels, float threshold, uint levels) {
     if (levels == 0u || !(pixels <= threshold)) {
         return levels;

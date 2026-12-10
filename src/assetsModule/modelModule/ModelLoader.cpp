@@ -25,6 +25,7 @@
 #include "core/Params.h"
 #include "multithreading/Tasks.h"
 #include "renderModule/Limbs.h"
+#include "renderModule/SceneAggregates.h"
 #include "mathModule/VectorOperations.h"
 
 #include <algorithm>
@@ -93,16 +94,22 @@ namespace {
 	}
 
 	// A model's far representation (VoxelModel), read from the cache or made, when the engine is told to: of its parts as
-	// they rest, so none for a model with an armature, whose shape is its pose. Its voxels cost no more than its triangles
-	// at their coarsest: its clusters' roots, or a part's coarsest level, or the part whole. After clusterParts.
+	// they rest, so none for a model with an armature, whose shape is its pose. The levels a copy is drawn at by itself cost
+	// no more than its triangles at their coarsest: its clusters' roots, or a part's coarsest level, or the part whole; the
+	// scene's cells take finer ones, down to half the voxel of the finest cell. After clusterParts.
 	std::shared_ptr<const SFE::VoxelModel> voxelsOf(SFE::Tree<SFE::MeshObject3D>& meshes, const Armature& armature) {
 		static bool& wanted = SFE::Params::value("Geometry", "voxels", false,
 			{ "Each model gets its voxels (the far representation) as it loads, read from the cache or made; off: none are made" });
+		static float& finest = SFE::Params::value("Geometry", "voxelsFinest", SFE::Render::modelVoxelsForCells({}, {}),
+			{ .help = "The finest voxels a model is made with for the scene's cells, in its own units: half the voxel of the finest "
+				"cell's aggregate. Finer cells stand in nearer, and every model's voxels take about four times the memory a halving",
+				.min = 0.f, .max = 2.f });
 		if (!wanted || !armature.bones.empty()) {
 			return nullptr;
 		}
 		std::vector<SFE::VoxelPart> parts;
 		SFE::VoxelModelOptions options;
+		options.finest = finest;
 		for (auto* part : partsOf(meshes)) {
 			parts.push_back({ &part->mesh, &part->material });
 			const auto& mesh = part->mesh;

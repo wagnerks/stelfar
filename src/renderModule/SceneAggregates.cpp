@@ -566,6 +566,10 @@ namespace SFE::Render {
 		}
 	}
 
+	float modelVoxelsForCells(const SceneTreeOptions& tree, const SceneAggregateOptions& options) {
+		return tree.cell / static_cast<float>(std::max(1u, options.voxels)) * 0.5f;
+	}
+
 	float SceneAggregates::cellEdge(const uint32_t level) const {
 		return std::ldexp(mTree.options().cell, static_cast<int>(level));
 	}
@@ -578,6 +582,13 @@ namespace SFE::Render {
 		}
 	}
 
+	void SceneAggregates::letGo(NodeState& state) {
+		if (state.aggregate) {
+			mBytes -= state.aggregate->bytes();
+			state.aggregate.reset();
+		}
+	}
+
 	void SceneAggregates::touch(uint32_t node) {
 		while (node != SceneTree::kNone) {
 			grow();
@@ -587,10 +598,8 @@ namespace SFE::Render {
 			mStamp[node] = mBatch;
 			NodeState& state = mStates[node];
 			++state.version;
-			if (!state.listed) {
-				state.listed = true;
-				mStale.push_back(node);
-			}
+			// What it held is of what was under it before: never drawn again.
+			letGo(state);
 			node = mTree.parentOf(node);
 		}
 	}
@@ -621,12 +630,6 @@ namespace SFE::Render {
 			touch(mTree.nodeOf(objects[i]));
 		}
 		grow();
-		// A cell the tree let go of keeps nothing.
-		for (const uint32_t node : mStale) {
-			if (mTree.nodes()[node].level == SceneTree::kNone) {
-				mStates[node].aggregate.reset();
-			}
-		}
 	}
 
 	void SceneAggregates::remove(const std::span<const uint32_t> objects) {
@@ -641,11 +644,6 @@ namespace SFE::Render {
 			}
 		}
 		grow();
-		for (const uint32_t node : mStale) {
-			if (mTree.nodes()[node].level == SceneTree::kNone) {
-				mStates[node].aggregate.reset();
-			}
-		}
 	}
 
 	void SceneAggregates::clear() {
@@ -657,7 +655,8 @@ namespace SFE::Render {
 		mCopies.clear();
 		mStates.clear();
 		mStamp.clear();
-		mStale.clear();
+		mWanted.clear();
+		mBytes = 0;
 	}
 
 	bool SceneAggregates::current(const uint32_t node) const {
@@ -672,40 +671,85 @@ namespace SFE::Render {
 		return current(node) ? mStates[node].aggregate.get() : nullptr;
 	}
 
-	size_t SceneAggregates::stale() const {
+	size_t SceneAggregates::waiting() const {
 		size_t count = 0;
-		for (const uint32_t node : mStale) {
-			if (mTree.nodes()[node].level != SceneTree::kNone && !current(node)) {
+		for (const Wanted& w : mWanted) {
+			if (w.node < mTree.nodes().size() && mTree.nodes()[w.node].level != SceneTree::kNone && !current(w.node)) {
 				++count;
 			}
 		}
 		return count;
 	}
 
+	void SceneAggregates::frame(const std::span<const uint32_t> drawn, const std::span<const Wanted> wanted) {
+		++mFrame;
+		grow();
+		for (const uint32_t node : drawn) {
+			if (node < mStates.size()) {
+				mStates[node].drawn = mFrame;
+			}
+		}
+		// Each cell once, at its nearest; the nearest first.
+		mWanted.assign(wanted.begin(), wanted.end());
+		std::sort(mWanted.begin(), mWanted.end(), [](const Wanted& a, const Wanted& b) { return a.node != b.node ? a.node < b.node : a.depth < b.depth; });
+		mWanted.erase(std::unique(mWanted.begin(), mWanted.end(), [](const Wanted& a, const Wanted& b) { return a.node == b.node; }), mWanted.end());
+		std::sort(mWanted.begin(), mWanted.end(), [](const Wanted& a, const Wanted& b) { return a.depth != b.depth ? a.depth < b.depth : a.node < b.node; });
+		keepToBudget();
+	}
+
+	void SceneAggregates::wantAll() {
+		mWanted.clear();
+		const auto& nodes = mTree.nodes();
+		for (uint32_t node = 0; node < nodes.size(); ++node) {
+			if (nodes[node].level != SceneTree::kNone) {
+				mWanted.push_back({ node, static_cast<float>(nodes[node].level) });
+			}
+		}
+		std::stable_sort(mWanted.begin(), mWanted.end(), [](const Wanted& a, const Wanted& b) { return a.depth < b.depth; });
+	}
+
+	void SceneAggregates::keepToBudget() {
+		if (mOptions.budget == 0 || mBytes <= mOptions.budget) {
+			return;
+		}
+		std::vector<uint32_t> held;
+		for (uint32_t node = 0; node < mStates.size(); ++node) {
+			if (mStates[node].aggregate && mStates[node].drawn < mFrame) {
+				held.push_back(node);
+			}
+		}
+		// Drawn longest ago first; of those drawn as long ago, the largest.
+		std::sort(held.begin(), held.end(), [this](const uint32_t a, const uint32_t b) {
+			const NodeState& x = mStates[a];
+			const NodeState& y = mStates[b];
+			if (x.drawn != y.drawn) {
+				return x.drawn < y.drawn;
+			}
+			const size_t bx = x.aggregate->bytes();
+			const size_t by = y.aggregate->bytes();
+			return bx != by ? bx > by : a < b;
+		});
+		for (const uint32_t node : held) {
+			if (mBytes <= mOptions.budget) {
+				break;
+			}
+			letGo(mStates[node]);
+		}
+	}
+
 	void SceneAggregates::start(const size_t most) {
 		grow();
 		const auto& nodes = mTree.nodes();
-		std::vector<uint32_t> waiting;
-		for (const uint32_t node : mStale) {
-			if (nodes[node].level == SceneTree::kNone || current(node)) {
-				mStates[node].listed = false;
-				continue;
-			}
-			waiting.push_back(node);
-		}
-		std::sort(waiting.begin(), waiting.end(), [&](const uint32_t a, const uint32_t b) {
-			return nodes[a].level != nodes[b].level ? nodes[a].level < nodes[b].level : a < b;
-		});
-		mStale = waiting;
 		size_t launched = 0;
-		for (const uint32_t node : waiting) {
+		for (const Wanted& w : mWanted) {
 			if (launched >= most) {
 				break;
 			}
-			NodeState& state = mStates[node];
-			if (state.building) {
+			const uint32_t node = w.node;
+			if (node >= nodes.size() || nodes[node].level == SceneTree::kNone || current(node) || mStates[node].building) {
 				continue;
 			}
+			NodeState& state = mStates[node];
 			const SceneTree::NodeRecord& record = nodes[node];
 			auto job = std::make_shared<Job>();
 			job->node = node;
@@ -751,23 +795,26 @@ namespace SFE::Render {
 				left.push_back(std::move(b));
 				continue;
 			}
-			// One the workers did not take (they were stopping) is made again when they are back.
+			// One the workers did not take (they were stopping) is made again while it is wanted.
 			auto made = b->result.valid() ? b->result.get() : nullptr;
 			grow();
 			NodeState& state = mStates[b->node];
 			state.building = false;
 			const bool alive = mTree.nodes()[b->node].level != SceneTree::kNone;
 			if (made && alive && state.version == b->version) {
+				letGo(state);
+				mBytes += made->bytes();
+				state.measured = state.version;
+				state.error = made->error;
+				state.kinds = made->kinds;
 				state.aggregate = std::move(made);
 				state.built = state.version;
+				state.drawn = mFrame; // as if drawn: not let go of before a view has had it
 				++installed;
-			}
-			else if (alive && !state.listed) {
-				state.listed = true;
-				mStale.push_back(b->node);
 			}
 		}
 		mBuilding = std::move(left);
+		keepToBudget();
 		return installed;
 	}
 
@@ -778,8 +825,8 @@ namespace SFE::Render {
 			if (mBuilding.empty()) {
 				break;
 			}
-			// A making thrown away (its cell changed while it was made) frees its cell to be made again on the next round;
-			// none taken at all is the workers stopping, when nothing is made.
+			// None taken at all is the workers stopping, when nothing is made; a making thrown away (its cell changed while it
+			// was made) is made again on the next round.
 			size_t taken = 0;
 			for (const auto& b : mBuilding) {
 				b->result.wait();
@@ -793,13 +840,21 @@ namespace SFE::Render {
 		return made;
 	}
 
-	void SceneAggregates::walk(const View& view, std::vector<uint32_t>& copies, std::vector<uint32_t>& cells, WalkStats* stats) const {
+	void SceneAggregates::walk(const View& view, std::vector<uint32_t>& copies, std::vector<uint32_t>& cells, std::vector<Wanted>* wanted, WalkStats* stats) const {
+		using namespace SceneCullRule;
 		WalkStats counted;
 		const auto& nodes = mTree.nodes();
 		const auto& items = mTree.items();
-		std::vector<uint32_t> stack(mTree.roots().rbegin(), mTree.roots().rend());
+		const auto pixelsOf = [&view](const float error, const float depth) {
+			return ClusterLodRule::sfeClusterPixels(error, depth, view.pixelsPerUnit, view.perspective ? 1u : 0u, view.nearPlane);
+		};
+		// Each cell with whether one over it is wanted: only the first on each way down is.
+		std::vector<std::pair<uint32_t, bool>> stack;
+		for (auto root = mTree.roots().rbegin(); root != mTree.roots().rend(); ++root) {
+			stack.push_back({ *root, false });
+		}
 		while (!stack.empty()) {
-			const uint32_t node = stack.back();
+			const auto [node, wantedOver] = stack.back();
 			stack.pop_back();
 			++counted.nodes;
 			const SceneTree::NodeRecord& record = nodes[node];
@@ -807,16 +862,27 @@ namespace SFE::Render {
 				continue;
 			}
 			++counted.nodesTaken;
-			if (const CellAggregate* a = aggregateOf(node); a && a->stands()) {
-				using namespace SceneCullRule;
-				const float depth = sfeSceneNearestDepth(sfeSceneMid(record.lo[0], record.hi[0]), sfeSceneMid(record.lo[1], record.hi[1]), sfeSceneMid(record.lo[2], record.hi[2]),
-					sfeSceneHalf(record.lo[0], record.hi[0]), sfeSceneHalf(record.lo[1], record.hi[1]), sfeSceneHalf(record.lo[2], record.hi[2]),
-					view.eye.x, view.eye.y, view.eye.z, view.forward.x, view.forward.y, view.forward.z);
-				const float pixels = ClusterLodRule::sfeClusterPixels(a->error, depth, view.pixelsPerUnit, view.perspective ? 1u : 0u, view.nearPlane);
-				if (sfeSceneStandsIn(pixels, view.threshold, a->kinds, view.cull.mask)) {
-					cells.push_back(node);
-					++counted.cells;
-					continue;
+			const float depth = sfeSceneNearestDepth(sfeSceneMid(record.lo[0], record.hi[0]), sfeSceneMid(record.lo[1], record.hi[1]), sfeSceneMid(record.lo[2], record.hi[2]),
+				sfeSceneHalf(record.lo[0], record.hi[0]), sfeSceneHalf(record.lo[1], record.hi[1]), sfeSceneHalf(record.lo[2], record.hi[2]),
+				view.eye.x, view.eye.y, view.eye.z, view.forward.x, view.forward.y, view.forward.z);
+			const CellAggregate* a = aggregateOf(node);
+			if (a && a->stands() && sfeSceneStandsIn(pixelsOf(a->error, depth), view.threshold, a->kinds, view.cull.mask)) {
+				cells.push_back(node);
+				++counted.cells;
+				continue;
+			}
+			bool wants = false;
+			if (!a && !wantedOver && wanted) {
+				// As it is known to err: by what it erred by when last made as it is now, else by its voxels' edge, the least
+				// it can; its kinds, unknown, as those of anything under it.
+				const NodeState* state = node < mStates.size() ? &mStates[node] : nullptr;
+				const bool known = state && state->measured == state->version;
+				const float error = known ? state->error : cellEdge(record.level) / static_cast<float>(mOptions.voxels);
+				const uint32_t kinds = known ? state->kinds : record.mask;
+				if (sfeSceneStandsIn(pixelsOf(error, depth), view.threshold, kinds, view.cull.mask)) {
+					wanted->push_back({ node, depth });
+					++counted.wanted;
+					wants = true;
 				}
 			}
 			for (uint32_t slot = record.firstItem; slot < record.firstItem + record.itemCount; ++slot) {
@@ -829,7 +895,7 @@ namespace SFE::Render {
 			}
 			for (int c = 7; c >= 0; --c) {
 				if (record.children[c] != SceneTree::kNone) {
-					stack.push_back(record.children[c]);
+					stack.push_back({ record.children[c], wantedOver || wants });
 				}
 			}
 		}
@@ -848,6 +914,7 @@ namespace SFE::Render {
 		if (levels == 0) {
 			return 0;
 		}
+		const uint32_t alone = std::min(model.alone, levels - 1);
 		float stretch = 0.f;
 		for (int i = 0; i < 3; ++i) {
 			const auto& column = copy.source.transform[i];
@@ -858,18 +925,8 @@ namespace SFE::Render {
 		const auto& hi = copy.item.hi;
 		const float depth = sfeSceneNearestDepth(sfeSceneMid(lo.x, hi.x), sfeSceneMid(lo.y, hi.y), sfeSceneMid(lo.z, hi.z), sfeSceneHalf(lo.x, hi.x), sfeSceneHalf(lo.y, hi.y),
 			sfeSceneHalf(lo.z, hi.z), view.eye.x, view.eye.y, view.eye.z, view.forward.x, view.forward.y, view.forward.z);
-		const float pixels = ClusterLodRule::sfeClusterPixels(model.levels[0].edge * stretch, depth, view.pixelsPerUnit, view.perspective ? 1u : 0u, view.nearPlane);
-		return VoxelRule::sfeVoxelLevel(pixels, view.threshold, levels);
-	}
-
-	size_t SceneAggregates::bytes() const {
-		size_t total = 0;
-		for (const NodeState& state : mStates) {
-			if (state.aggregate) {
-				total += state.aggregate->bytes();
-			}
-		}
-		return total;
+		const float pixels = ClusterLodRule::sfeClusterPixels(model.levels[alone].edge * stretch, depth, view.pixelsPerUnit, view.perspective ? 1u : 0u, view.nearPlane);
+		return alone + VoxelRule::sfeVoxelLevel(pixels, view.threshold, levels - alone);
 	}
 
 	bool SceneAggregates::validate(std::string* why) const {
@@ -881,23 +938,31 @@ namespace SFE::Render {
 		};
 		const auto& nodes = mTree.nodes();
 		const auto& items = mTree.items();
+		const bool pastBudget = mOptions.budget > 0 && mBytes > mOptions.budget;
+		size_t held = 0;
 		for (uint32_t node = 0; node < mStates.size(); ++node) {
 			const NodeState& state = mStates[node];
 			const bool alive = node < nodes.size() && nodes[node].level != SceneTree::kNone;
 			const std::string at = "cell " + std::to_string(node);
-			if (!alive) {
-				if (state.aggregate && !state.building) {
+			if (state.aggregate) {
+				held += state.aggregate->bytes();
+				if (!alive) {
 					return fail(at + ": let go of, and keeps an aggregate");
 				}
-				continue;
-			}
-			if (!current(node)) {
-				if (!state.listed && !state.building) {
-					return fail(at + ": not current, and not waiting");
+				if (state.built != state.version) {
+					return fail(at + ": keeps an aggregate of what was under it before");
 				}
+				if (pastBudget && state.drawn < mFrame) {
+					return fail(at + ": kept past the budget, and neither drawn nor made in the last frame");
+				}
+			}
+			if (!alive || !current(node)) {
 				continue;
 			}
 			const CellAggregate& a = *state.aggregate;
+			if (state.measured != state.version || state.error != a.error || state.kinds != a.kinds) {
+				return fail(at + ": does not know what its aggregate errs by");
+			}
 			// Every copy under it.
 			uint32_t copies = 0;
 			uint32_t kinds = ~0u;
@@ -942,6 +1007,9 @@ namespace SFE::Render {
 					return fail(at + ": a cell under it does not stand in, or errs by more");
 				}
 			}
+		}
+		if (held != mBytes) {
+			return fail("what the aggregates hold is counted as " + std::to_string(mBytes) + " bytes, not " + std::to_string(held));
 		}
 		return true;
 	}
