@@ -822,6 +822,11 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				rhi->cmdBindDescriptorSets(cmd, pipelineVoxels, 0, &cascade.set, 1, &matrices.offset, 1);
 				UserFrameSet::instance().bind(cmd, pipelineVoxels);
 				scene.drawVoxels(cmd, cascade.view, pipelineVoxels);
+				// Each after its own draws, as the parts' are: without them their time went to the mark after them, the
+				// first caster pass's ("cascade 5 GrassPass" was the far cascades' voxels and impostors).
+				if (marks) {
+					rhi->cmdGpuMark(cmd, partMark(layer, "voxels"), false);
+				}
 			}
 			// And the copies it listed as their impostors.
 			if (pipelineImpostors) {
@@ -830,6 +835,9 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				rhi->cmdSetDepthBias(cmd, 0.f, renderDataHandle.graphics.shadowSlopeBias, depthBiasMost);
 				rhi->cmdBindDescriptorSets(cmd, pipelineImpostors, 0, &cascade.set, 1, &matrices.offset, 1);
 				scene.drawImpostors(cmd, cascade.view, pipelineImpostors);
+				if (marks) {
+					rhi->cmdGpuMark(cmd, partMark(layer, "impostors"), false);
+				}
 			}
 		}
 		if (!skip[layer] && layer < mData.lightSpaceMatrices.size()) {

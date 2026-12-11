@@ -482,8 +482,8 @@ void main() {
 		agree(bound, layouts.p, false); // the lower sets another layout's
 	}
 
-	// Every shader the engine has for Vulkan (#version 450; what is older is left from the OpenGL renderer) compiles as the
-	// Vulkan backend compiles it, its includes in: one that does not, its pipeline is never made, and its pass draws
+	// Every shader the engine has for Vulkan (#version 450; what is older is left from the OpenGL renderer), its
+	// tessellation's too, compiles as the Vulkan backend compiles it, its includes in: one that does not, its pipeline is never made, and its pass draws
 	// nothing (the liquid drops' g-buffer, a name left behind when its depth went to gl_FragDepth).
 	TEST(Shaders, EveryEngineShaderCompiles) {
 		// The tests run in the engine's bin, where its shaders are.
@@ -493,7 +493,7 @@ void main() {
 		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
 			const auto ext = entry.path().extension().string();
 			const ShaderStage stage = ext == ".vs" ? ShaderStage::Vertex : ext == ".fs" ? ShaderStage::Fragment : ext == ".cs" ? ShaderStage::Compute
-				: ShaderStage{};
+				: ext == ".tesc" ? ShaderStage::TessControl : ext == ".tese" ? ShaderStage::TessEval : ShaderStage{};
 			if (stage == ShaderStage{}) {
 				continue;
 			}

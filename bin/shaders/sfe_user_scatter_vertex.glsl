@@ -1,0 +1,17 @@
+#ifndef SFE_USER_SCATTER_VERTEX_GLSL
+#define SFE_USER_SCATTER_VERTEX_GLSL
+// A hook of scatter.vs (Render::Scatter): a vertex of a thing as its pose moves it, into the G-buffer and into the
+// shadow maps alike. An application stands in for this file with one of the same name in its content's shaders/. It is
+// included at file scope after sfe.glsl, sfe_scatter.glsl and the shared matrices (`matrices`, set 0 binding 5), so a
+// body here reads its arguments, those, and its own frame data in the user frame set, set 3, bindings 40-63
+// (UserFrameSet.h), which the pipeline compiling this hook lays out and binds.
+//
+// sfeUserScatterVertex is given the thing's pose (sfeUserScatterPose's), whether its shape is solid (a surface, its
+// material single-sided) or cards, and the vertex: metres from where it stands, scaled and turned; its normal, turned;
+// how far aside it is pushed besides the wind (away, metres along x and z); its colour (the pose's look.rgb). After it
+// the engine leans it by the wind -- the higher up the further, by its height squared, as much as its kind's sway.
+//
+// The engine's own: as it is.
+void sfeUserScatterVertex(SfeScatterPose pose, bool solid, inout vec3 local, inout vec3 normal, inout vec2 away, inout vec3 colour) {
+}
+#endif

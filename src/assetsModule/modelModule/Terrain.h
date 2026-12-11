@@ -6,6 +6,7 @@
 
 namespace SFE { struct Material; }
 namespace SFE::ComponentsModule { struct HeightfieldComponent; }
+namespace SFE::Render { struct TextureHandle; }
 
 namespace AssetsModule {
 	class Model;
@@ -37,6 +38,12 @@ namespace AssetsModule {
 	// fewer heights than samples squared.
 	Model* heightfieldModel(const SFE::ComponentsModule::HeightfieldComponent& field, const SFE::Material& material,
 		const std::string& assetPath);
+
+	// The field's heights as an R32F texture, a texel a sample, row by row along z as HeightfieldComponent holds them: what
+	// a shader reads the ground's height from (exact at the samples, the cell's triangle between them its own to split).
+	// Kept as an asset by the field's key, made the first time it is asked for, on the device's thread or before the
+	// renderer. Empty for a field with fewer heights than samples squared.
+	SFE::Render::TextureHandle heightfieldHeightsTexture(const SFE::ComponentsModule::HeightfieldComponent& field);
 
 	// The field's shifts and diagonals as a texture's RGBA32F texels, a texel a sample: x, y, z its shift, w 1 where the
 	// cell it is the first corner of is split across (HeightfieldComponent::diagonals); what TerrainPatch::shifts holds.

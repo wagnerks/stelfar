@@ -1,0 +1,159 @@
+#ifndef SFE_SCATTER_GLSL
+#define SFE_SCATTER_GLSL
+// What ScatterPass hands its shaders (Render::Scatter): the field the things grow on, the tables of their models and
+// the shapes those are drawn by, the things as they are placed and each one's pose as it is drawn. Include after sfe.glsl.
+
+// Mirrors ScatterPass::Block. std140.
+layout(SFE_SET(0, 16), std140) uniform ScatterBlock {
+    vec4 field; // xyz the field's world position (its middle), w its size, metres
+    vec4 grid;  // x its samples a side, y metres between them, z its lowest height, w its highest
+    vec4 eye;   // xyz the camera; w pixels a metre a metre away on a screen 1080 lines high
+} scatter;
+
+// The field's heights, a texel a sample, row by row along z (AssetsModule::heightfieldHeightsTexture).
+layout(SFE_SET(0, 17)) uniform sampler2D scatterHeights;
+
+// The field's height at `local` (x/z from its middle), on the very triangle drawn there (AssetsModule::heightfieldHeight:
+// each cell split from its +x corner to its +z one), and how steep it is there (1 - the normal's y).
+float sfeScatterGround(vec2 local, out float slope) {
+    int n = int(scatter.grid.x + 0.5);
+    float step = scatter.grid.y;
+    float halfSize = scatter.field.w * 0.5;
+    vec2 g = clamp((local + halfSize) / step, vec2(0.0), vec2(float(n - 1) - 1e-3));
+    ivec2 c = ivec2(floor(g));
+    vec2 f = g - vec2(c);
+    float a = texelFetch(scatterHeights, c, 0).r;
+    float b = texelFetch(scatterHeights, c + ivec2(1, 0), 0).r;
+    float d = texelFetch(scatterHeights, c + ivec2(0, 1), 0).r;
+    float e = texelFetch(scatterHeights, c + ivec2(1, 1), 0).r;
+    float h;
+    vec2 gradient;
+    if (f.x + f.y <= 1.0) {
+        h = a + (b - a) * f.x + (d - a) * f.y;
+        gradient = vec2(b - a, d - a) / step;
+    } else {
+        h = e + (d - e) * (1.0 - f.x) + (b - e) * (1.0 - f.y);
+        gradient = vec2(e - d, e - b) / step;
+    }
+    slope = 1.0 - normalize(vec3(-gradient.x, 1.0, -gradient.y)).y;
+    return h;
+}
+
+// A thing as it is placed, in a slot of the pool (ScatterPass::Placed). std430.
+struct SfeScatterPlaced {
+    vec4 posScale; // xyz where it is rooted, w its scale
+    vec4 more;     // x its yaw, radians; y its shade; z its lot, 0..1 (which of them the thinning keeps, and its sway's phase); w its bits
+};
+// A model (ScatterPass::ModelRow): its kind's numbers, its size, its shapes. std430.
+struct SfeScatterModel {
+    vec4 seen;    // x metres it is seen as (Scatter::Kind::size), y how far out it stands (stands), z the most it is grown (mostGrown), w its sway
+    vec4 measure; // x metres it stands at scale 1, y metres from halfway up it to its farthest point
+    uvec4 more;   // x its first shape, y how many, z its kind's word, w its layer
+};
+// A shape: one mesh of a model, drawn by its own draws (ScatterPass::ShapeRow). std430.
+struct SfeScatterShape {
+    vec4 shape;       // x metres it stands at scale 1, y metres from halfway up it to its farthest point, z 1 solid, w its model
+    uvec4 firstIndex; // by level (every card, the biggest, the fewest); w its first vertex
+    uvec4 indexCount; // by level; w the shape drawn at this place in the draw order (the solid ones after the cards)
+    uvec4 textures;   // x its colour's slot of scatterTextures; y its heights', z its normals' (kSfeScatterNone none); w the heights' channel
+    vec4 relief;      // x depth, metres (0 none); y where on it the mesh lies, 0..1; z edge pixels; w metres it is displaced to
+    vec4 relief2;     // x the parallax's steps, y how much of the sun its heights shut out, z its roughness, w its specular
+    vec4 tint;        // rgb its material's colour factor, multiplying its colour's texture (linear)
+};
+// Each thing's pose as it is drawn this frame (ScatterPass::kPoseBytes), the engine's and the application's
+// (sfeUserScatterPose).
+struct SfeScatterPose {
+    vec4 rootScale; // xyz where it stands, w its scale as it is drawn
+    vec4 turn;      // xy the cosine and sine of its yaw; zw of its phase: its own way across the ground
+    vec4 lean;      // xy the wind's lean on it a metre up (a point h up leans by it times h squared), zw the frame before's
+    vec4 look;      // rgb its colour is multiplied by; w its zone (Scatter/zones), 0 none
+    vec4 user[2];   // the application's
+};
+// A thing as the application's hooks see it.
+struct SfeScatterThing {
+    vec3 root;
+    float scale;
+    float yaw;
+    float shade;
+    float lot;    // 0..1, its own
+    float phase;  // radians, its own: lot * 2 pi
+    uint model;
+    uint word;     // the application's, as sfeScatterPut was given it
+    uint kindWord; // its kind's (Scatter::Kind::word)
+    uint layer;
+};
+
+const uint kSfeScatterNone = 0xffffffffu;
+// The most textures the models of all layers bring (ScatterPass::kTextures).
+const int kSfeScatterTextures = 16;
+
+// The models' textures, as each shape's slots name them (ScatterPass::kTextures): one slot for the whole of a draw.
+#define SFE_SCATTER_TEXTURES layout(SFE_SET(0, 22)) uniform sampler2D scatterTextures[kSfeScatterTextures];
+
+// Whether a shape is drawn by its relief: solid, with heights and a depth.
+bool sfeScatterRelief(SfeScatterShape shape) {
+    return shape.shape.z > 0.5 && shape.textures.y != kSfeScatterNone && shape.relief.x > 0.0;
+}
+
+// Mirrors ScatterPass::DrawParams: a light's view into its shadow map, or the eye's.
+#define SFE_SCATTER_DRAW \
+    SFE_PUSH_BLOCK ScatterDraw { \
+        mat4 viewProj; /* a light's, into a shadow map */ \
+        vec4 params;   /* x 1 into a light's view; y into a shadow map the pieces a metre a relief is cut into at most (0 the eye's cut alone); z 1 the relief displaced by the tessellation */ \
+    } draw;
+
+SfeScatterThing sfeScatterThingOf(SfeScatterPlaced placed, SfeScatterModel model) {
+    uint bits = floatBitsToUint(placed.more.w);
+    SfeScatterThing thing;
+    thing.root = placed.posScale.xyz;
+    thing.scale = placed.posScale.w;
+    thing.yaw = placed.more.x;
+    thing.shade = placed.more.y;
+    thing.lot = placed.more.z;
+    thing.phase = placed.more.z * 6.2831853;
+    thing.model = bits & 0xffffu;
+    thing.word = bits >> 16u;
+    thing.kindWord = model.more.z;
+    thing.layer = model.more.w;
+    return thing;
+}
+
+// ScatterRules::cellHash and cellRandom.
+uint sfeScatterCellHash(int x, int z, uint salt) {
+    uint h = uint(x) * 73856093u ^ uint(z) * 19349663u ^ salt * 83492791u;
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return h;
+}
+float sfeScatterCellRandom(int x, int z, uint salt) {
+    return float(sfeScatterCellHash(x, z, salt) >> 8) / 16777216.0;
+}
+// A random number 0..1 of a thing's own, by its lot and `salt`: the same each frame.
+float sfeScatterRandom(SfeScatterThing thing, uint salt) {
+    return sfeScatterCellRandom(int(floatBitsToUint(thing.lot)), int(floatBitsToUint(thing.root.x)), salt);
+}
+
+// ScatterRules::thinned.
+float sfeScatterThinned(float lot, float d2, float full, float most) {
+    if (d2 <= full * full) {
+        return 1.0;
+    }
+    float keep = full * full / d2;
+    float kept = keep * 1.33;
+    if (lot > kept) {
+        return 0.0;
+    }
+    return min(1.0 / sqrt(keep), most) * (1.0 - smoothstep(0.75 * kept, kept, lot));
+}
+
+// A thin card's normal on the side the eye sees it from (`toEye` towards it): mirrored over the card's edge-on plane
+// into the eye's half, the same where the eye's ray runs along it and turned round only seen square on from behind.
+// Turned round as soon as it was seen from behind, every blade of a field the wind bends one way flipped at once where
+// the eye's rays ran along them: a straight line across the field, lit on one side of it and shaded on the other.
+vec3 sfeScatterSeenSide(vec3 N, vec3 toEye) {
+    vec3 V = normalize(toEye);
+    return normalize(N - 2.0 * min(dot(N, V), 0.0) * V);
+}
+
+#endif

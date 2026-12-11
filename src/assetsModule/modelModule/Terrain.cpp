@@ -9,10 +9,12 @@
 #include <vector>
 
 #include "assetsModule/AssetsManager.h"
+#include "assetsModule/TextureHandler.h"
 #include "assetsModule/modelModule/MeshLod.h"
 #include "assetsModule/modelModule/Model.h"
 #include "componentsModule/HeightfieldComponent.h"
 #include "core/BinaryCache.h"
+#include "core/Engine.h"
 #include "logsModule/logger.h"
 #include "multithreading/Tasks.h"
 
@@ -258,6 +260,27 @@ namespace AssetsModule {
 			tree.addChild(std::move(chunk));
 		}
 		return assets->createAsset<Model>(assetPath, std::move(tree), Armature{}, std::vector<Animation>{});
+	}
+
+	SFE::Render::TextureHandle heightfieldHeightsTexture(const SFE::ComponentsModule::HeightfieldComponent& field) {
+		const std::string name = "builtin:heightfield:heights:" + std::to_string(field.key);
+		auto* assets = AssetsManager::instance();
+		if (auto* texture = assets->getAsset<Texture>(name)) {
+			return texture->texture;
+		}
+		const auto n = static_cast<size_t>((std::max)(field.samples, 0));
+		if (!field.heights || n < 2 || field.heights->size() < n * n) {
+			return {};
+		}
+		SFE::Render::TextureDesc desc;
+		desc.width = static_cast<uint32_t>(n);
+		desc.height = static_cast<uint32_t>(n);
+		desc.format = SFE::Render::TextureFormat::R32F;
+		desc.usage = SFE::Render::TextureUsage::Sampled;
+		desc.debugName = "Heightfield heights";
+		auto* texture = assets->createAsset<Texture>(name);
+		texture->texture = SFE::Engine::instance()->rhi()->createTexture(desc, field.heights->data());
+		return texture->texture;
 	}
 
 	std::vector<float> heightfieldShiftTexels(const SFE::ComponentsModule::HeightfieldComponent& field) {

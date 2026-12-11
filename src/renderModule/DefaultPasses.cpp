@@ -23,6 +23,7 @@
 #include "renderModule/renderPasses/MistPass.h"
 #include "renderModule/renderPasses/ParticlePass.h"
 #include "renderModule/renderPasses/PointLightPass.h"
+#include "renderModule/renderPasses/ScatterPass.h"
 #include "renderModule/renderPasses/SceneDepthPass.h"
 #include "renderModule/renderPasses/SkyCoverPass.h"
 #include "renderModule/renderPasses/SkyCoverRaysPass.h"
@@ -98,8 +99,11 @@ namespace SFE::Render {
 		list.append(PassEntry::feature<SkyCoverPass>("SkyCover", skyCovered, { SkyCoverPass::kMap, SkyCoverPass::kEye }));
 		list.append(PassEntry::of<PointLightPass>("PointLight"));
 		list.append(PassEntry::of<GeometryPass>("Geometry"));
-		// The ground Geometry drew in rounds, shaded where what is drawn into the G-buffer after Geometry (an
-		// application's passes put right after it: grass, litter) leaves it in sight; before the particles, which read it.
+		// The scatter's things (Render::Scatter: grass, flowers, reeds), into the G-buffer over the scene's opaque meshes
+		// and into the sun's cascades; nothing drawn where no application declared a layer.
+		list.append(PassEntry::of<ScatterPass>("Scatter"));
+		// The ground Geometry drew in rounds, shaded where what is drawn into the G-buffer after Geometry (the scatter, an
+		// application's passes put right after it) leaves it in sight; before the particles, which read it.
 		list.append(PassEntry::of<GroundShadePass>("GroundShade"));
 		list.append(madeAhead<ParticlePass>("Particles", particlesLetGo, { FrameId::ParticleBuffer }));
 		list.append(madeAhead<ParticleLiquidPass>("ParticleLiquid", dropsLetGo, liquid, { FrameId::ParticleBuffer }));
