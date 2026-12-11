@@ -1,6 +1,7 @@
 ﻿#include "GpuScene.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -53,6 +54,16 @@ namespace SFE::Render {
 			"shows no larger. Smaller keeps the triangles further.", .min = 0.25f, .max = 16.f });
 		float& kVoxelTexels = Params::value("Geometry", "voxelTexels", 2.f, { .help = "The same in a shadow map's texels: a "
 			"caster is drawn into a cascade as voxels from where their edge covers no more texels.", .min = 0.25f, .max = 16.f });
+		// The error budget (GeometryBudget): off by default, the errors then the ones set above, as every comparison wants.
+		float& kBudgetMs = Params::value("Geometry", "budgetMs", 0.f, { .help = "The GPU's milliseconds the passes drawing "
+			"the scene's views (Geometry, CascadedShadow, SkyCover, PointLight) may take: over it every error they pick their "
+			"levels and voxels by grows, under it shrinks back to its own. 0: off, the errors as set.", .min = 0.f, .max = 50.f });
+		float& kBudgetMost = Params::value("Geometry", "budgetMost", 4.f, { .help = "The most the error budget grows the "
+			"errors to, times their own: the floor of the look.", .min = 1.f, .max = 16.f });
+		float& kBudgetDeadZone = Params::value("Geometry", "budgetDeadZone", 0.1f, { .help = "A share of Geometry/budgetMs "
+			"either way the errors hold in, neither grown nor shrunk.", .min = 0.f, .max = 0.5f });
+		float& kBudgetRate = Params::value("Geometry", "budgetRate", 1.f, { .help = "Octaves a second the error budget moves "
+			"the errors by at most.", .min = 0.05f, .max = 8.f });
 
 		// How far round the player's camera the near fade (sfeNearFaded) reaches what is drawn: SFE_NEAR_FADE (sfe.glsl) of
 		// the near distance past the near plane, along the view, times the frustum's corner (at most 120 degrees each way),
@@ -591,6 +602,13 @@ namespace SFE::Render {
 		uploadMeshes();
 		uploadReach();
 		mCopies->upload();
+	}
+
+	void GpuScene::stepBudget(const float ms) {
+		const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		const float seconds = mBudgetAt < 0.0 ? 0.f : static_cast<float>(now - mBudgetAt);
+		mBudgetAt = now;
+		mBudget.step(ms, seconds, { .budgetMs = kBudgetMs, .most = kBudgetMost, .deadZone = kBudgetDeadZone, .rate = kBudgetRate });
 	}
 
 	void GpuScene::uploadMeshes() {
@@ -1938,6 +1956,9 @@ namespace SFE::Render {
 			params.lodPixels = (std::max)(kShadowLodPixels, 0.01f);
 			params.lodLostPixels = (std::max)(kShadowLodLostPixels, 0.01f);
 		}
+		// Grown as the error budget asks: the levels' errors here, the voxels' with the tree's walk below.
+		params.lodPixels *= mBudget.scale();
+		params.lodLostPixels *= mBudget.scale();
 		// The G-buffer only: the shadow views draw the ground a level or two coarser already.
 		if (list == List::GBuffer) {
 			for (const auto& group : data.groups) {
@@ -2044,7 +2065,7 @@ namespace SFE::Render {
 			// A shadow map measures its voxels in its texels, every other view in the pixels of the player's camera.
 			in.perspective = params.texelsPerMetre == 0.f;
 			in.pixelsPerUnit = in.perspective ? params.lodOrigin[3] : params.texelsPerMetre;
-			in.threshold = (in.perspective ? kVoxelPixels : kVoxelTexels) * std::exp2(static_cast<float>(params.lodBias));
+			in.threshold = (in.perspective ? kVoxelPixels : kVoxelTexels) * std::exp2(static_cast<float>(params.lodBias)) * mBudget.scale();
 			in.nearFade = list == List::GBuffer ? nearFadeReach(in.nearPlane) : 0.f;
 			mCopies->cull(cmd, view.tree, in);
 		}

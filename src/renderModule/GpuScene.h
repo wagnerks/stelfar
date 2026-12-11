@@ -13,6 +13,7 @@
 #include "assetsModule/RenderMeshData.h"
 #include "assetsModule/modelModule/BoundingVolume.h"
 #include "componentsModule/MaterialComponent.h"
+#include "renderModule/GeometryBudget.h"
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE {
@@ -309,6 +310,11 @@ namespace SFE::Render {
 		// `passSet`, the pass's, set 1 voxelLayout(), set 3 the application's (UserFrameSet); no vertex buffer, both sides.
 		// Null where any of them is missing.
 		PipelineHandle voxelPipeline(GraphicsPipelineDesc desc, DescriptorSetLayoutHandle passSet, std::string_view variant) const;
+		// The device's thread, once a frame before its culls: the GPU's milliseconds over the passes that draw the scene's
+		// views as last measured (negative for none), for the error budget (GeometryBudget, Params Geometry/budget*), which
+		// every error the views pick their levels and voxels by is then multiplied by.
+		void stepBudget(float ms);
+		const GeometryBudget& budget() const { return mBudget; }
 		// The copies in the scene's tree.
 		const SceneCopies& copies() const { return *mCopies; }
 
@@ -498,6 +504,8 @@ namespace SFE::Render {
 		std::array<ListData, static_cast<size_t>(List::Count)> mLists;
 		std::unordered_map<ecss::EntityId, std::vector<InstanceRef>> mEntityRefs;
 		std::vector<ecss::EntityId> mAdded;
+		GeometryBudget mBudget;
+		double mBudgetAt = -1.0; // seconds, when it was last stepped
 		ecss::EntityId mMaxEntity = 0;
 		uint64_t mCompactions = 0;
 		// The table instances hold references in, for removals; set by update.

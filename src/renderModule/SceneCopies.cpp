@@ -37,7 +37,7 @@ namespace SFE::Render {
 			uint32_t brickCapacity = 0;
 			uint32_t feedbackCapacity = 0;
 			uint32_t nearBins = 0;
-			uint32_t pad = 0;
+			uint32_t show = 0;
 		};
 		static_assert(sizeof(WalkParams) == 112);
 
@@ -96,6 +96,9 @@ namespace SFE::Render {
 			"triangles, to compare. Needs the models' voxels (Geometry/voxels)." });
 		int& kCellsBuilding = Params::value("Geometry", "cellsBuilding", 8, { .help = "The most cells' aggregates made on the "
 			"workers at once, the nearest wanted first.", .min = 1, .max = 64 });
+		bool& kShowVoxels = Params::value("Geometry", "showVoxels", false, { .help = "The scene's voxels drawn in flat colours "
+			"by what they are, lit as the rest: a copy's own blue, a cell's orange, every other level darker; the copies drawn "
+			"by their triangles as they are. What the scene's tree draws as what, at a look." });
 		bool& kTreeCheck = Params::value("Geometry", "treeCheck", false, { .help = "The next walk of a view without occlusion "
 			"(a shadow cascade) read back and compared with the CPU's walk of the same view, the differences logged; then off." });
 
@@ -859,6 +862,7 @@ namespace SFE::Render {
 		params.brickCapacity = view.brickCapacity;
 		params.feedbackCapacity = feedback.capacity;
 		params.nearBins = in.list == kGBuffer ? 1u : 0u;
+		params.show = kShowVoxels && in.list == kGBuffer ? 1u : 0u;
 		rhi->updateBuffer(view.walks[in.slot], 0, sizeof(params), &params);
 
 		const auto or_ = [this](const BufferHandle buffer) { return buffer ? buffer : mEmpty; };

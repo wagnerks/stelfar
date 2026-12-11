@@ -273,6 +273,11 @@ namespace SFE::SystemsModule {
 		float gpuMs = 0.f;
 		// false: the device has no timestamps (RenderHardwareInterface::timesGpu), so gpuMs and gpuTimes are no time.
 		bool gpuTimed = true;
+		// The scene's error budget (GeometryBudget): the GPU's time over the passes that draw the scene's views as it judges
+		// it (negative before any), what every error they pick by is multiplied by, and whether it gave growth back.
+		float geometryMs = -1.f;
+		float errorScale = 1.f;
+		bool errorHeld = false;
 
 		// The last few seconds of frames, oldest at `historyCursor`, for the graph in the settings window.
 		static constexpr int kHistory = 240;

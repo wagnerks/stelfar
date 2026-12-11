@@ -870,6 +870,11 @@ namespace SFE::Debug::Profiler {
 		out["gpuMs"]["mean"] = o.gpuTimed ? Json::Value(o.gpuMs) : Json::Value();
 		out["gpuMs"]["worst"] = o.gpuTimed ? Json::Value(o.gpuWorstMs) : Json::Value();
 		out["gpuMs"]["busyPercent"] = o.gpuTimed ? Json::Value(o.gpuBusy * 100.0) : Json::Value();
+		// The scene's error budget as the latest frame shown left it (Params Geometry/budget*).
+		const auto& shown = SystemsModule::RenderDebugInfo::shown();
+		out["errorBudget"]["geometryMs"] = shown.geometryMs;
+		out["errorBudget"]["scale"] = shown.errorScale;
+		out["errorBudget"]["held"] = shown.errorHeld;
 		auto& main = out["main"];
 		main["workMs"] = o.workMs;
 		main["busyPercent"] = o.cpuBusy * 100.0;

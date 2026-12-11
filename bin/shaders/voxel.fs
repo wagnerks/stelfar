@@ -59,6 +59,7 @@ uint sfeVoxelMaterial(uint object, uint part) {
 }
 
 // A number for each voxel, the same in every frame and every view: which of its pixels it stops, and whether it is gone.
+// Of its place in its pool and the brick's owner word (vOwner.y), so that copies sharing their model's voxels differ.
 uint sfeVoxelKey(uint voxel, uint owner) {
     uvec3 v = uvec3(voxel, owner, 0x9E3779B9u);
     v = v * 1664525u + 1013904223u;
@@ -97,42 +98,41 @@ void main() {
         if (sfeTreeBrickHas(vBrick.yz, bit)) {
             uint index = vBrick.x + sfeTreeBrickRank(vBrick.yz, bit);
             SfeTreeVoxel v = sfeTreeVoxelOf(vOwner.x == 0u ? sfeTreeModelVoxels[index] : sfeTreeCellVoxels[index]);
-            uint owner = sfeVoxelOwner(v);
-            uint key = sfeVoxelKey(index, owner);
-            uint mat = sfeVoxelMaterial(owner, v.part);
-            SfeMaterial m = sfeMaterials[mat];
-            bool gone = false;
-            // Its part going bare: gone with the pieces under the share, or kept in the colour the application gives it.
-            if (m.alphaCutoff > 0.0 && float(key >> 8u) / 16777216.0 < m.dissolve) {
-                vec3 linear = pow(v.albedo, vec3(2.2));
-                if (sfeUserDissolveKeeps(linear)) {
-                    v.albedo = pow(sfeUserDissolved(linear), vec3(1.0 / 2.2));
-                }
-                else {
-                    gone = true;
-                }
-            }
-            if (!gone) {
-                vec3 centre = vec3(cell) + 0.5;
-                float alpha = 0.0;
-                float at = entered;
-                if (sfeVoxelIsSheet(v.cover.x, v.cover.y, v.cover.z, v.normal.x, v.normal.y, v.normal.z, v.agreement)) {
-                    float offset = sfeVoxelPlaneOffset(v.plane);
-                    float nd = dot(v.normal, d);
-                    if (abs(nd) > 1e-6) {
-                        float t = (offset - dot(v.normal, vVoxel - centre)) / nd;
-                        vec3 q = vVoxel + d * t - centre;
-                        if (sfeVoxelSheetHolds(q.x, q.y, q.z)) {
-                            alpha = sfeVoxelSheetAlpha(v.cover.x, v.cover.y, v.cover.z, v.normal.x, v.normal.y, v.normal.z, offset);
-                            at = max(t, 0.0);
-                        }
+            uint key = sfeVoxelKey(index, vOwner.y);
+            vec3 centre = vec3(cell) + 0.5;
+            float alpha = 0.0;
+            float at = entered;
+            if (sfeVoxelIsSheet(v.cover.x, v.cover.y, v.cover.z, v.normal.x, v.normal.y, v.normal.z, v.agreement)) {
+                float offset = sfeVoxelPlaneOffset(v.plane);
+                float nd = dot(v.normal, d);
+                if (abs(nd) > 1e-6) {
+                    float t = (offset - dot(v.normal, vVoxel - centre)) / nd;
+                    vec3 q = vVoxel + d * t - centre;
+                    if (sfeVoxelSheetHolds(q.x, q.y, q.z)) {
+                        alpha = sfeVoxelSheetAlpha(v.cover.x, v.cover.y, v.cover.z, v.normal.x, v.normal.y, v.normal.z, offset);
+                        at = max(t, 0.0);
                     }
                 }
-                else {
-                    alpha = sfeVoxelOpacity(v.cover.x, v.cover.y, v.cover.z, d.x, d.y, d.z);
+            }
+            else {
+                alpha = sfeVoxelOpacity(v.cover.x, v.cover.y, v.cover.z, d.x, d.y, d.z);
+            }
+            // Its own share of the noise: one voxel's pixels are not the next one's. Whose it is and its material only for
+            // one that stops the ray: most it crosses do not.
+            if (alpha > fract(noise + float(key >> 8u) / 16777216.0)) {
+                uint mat = sfeVoxelMaterial(sfeVoxelOwner(v), v.part);
+                bool gone = false;
+                // Its part going bare: gone with the pieces under the share, or kept in the colour the application gives it.
+                if (sfeMaterials[mat].alphaCutoff > 0.0 && float(key >> 8u) / 16777216.0 < sfeMaterials[mat].dissolve) {
+                    vec3 linear = pow(v.albedo, vec3(2.2));
+                    if (sfeUserDissolveKeeps(linear)) {
+                        v.albedo = pow(sfeUserDissolved(linear), vec3(1.0 / 2.2));
+                    }
+                    else {
+                        gone = true;
+                    }
                 }
-                // Its own share of the noise: one voxel's pixels are not the next one's.
-                if (alpha > fract(noise + float(key >> 8u) / 16777216.0)) {
+                if (!gone) {
                     hit = true;
                     hitAt = at;
                     voxel = v;
@@ -188,6 +188,13 @@ void main() {
     gMaterial = sfeGBufferMaterial(metallic, cutout ? min(m.specFactor, 0.18) : m.specFactor, 0.0, lastChannel);
     gNormal = vec4(N, (1.0 - gl_FragDepth) * clip.w);
     gAlbedoSpec = vec4(pow(voxel.albedo, vec3(2.2)), clamp(roughness, 0.04, 1.0));
+    // What it is, at a look (Params Geometry/showVoxels): a copy's own voxels blue, a cell's orange, every other level of
+    // them (by the voxels' edge, in octaves) darker.
+    if (vOwner.z != 0u) {
+        vec3 tint = vOwner.x == 0u ? vec3(0.08, 0.25, 0.9) : vec3(0.9, 0.35, 0.05);
+        int octave = int(floor(log2(max(uintBitsToFloat(vOwner.w), 1e-6)) + 0.5));
+        gAlbedoSpec.rgb = tint * ((octave & 1) == 0 ? 1.0 : 0.45);
+    }
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - voxel.occlusion);
     gEmissive = vec4(0.0);
 #endif

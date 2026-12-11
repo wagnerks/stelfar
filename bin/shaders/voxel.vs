@@ -47,7 +47,8 @@ layout(SFE_SET(0, 8), std430) readonly buffer prevModelMatrices {
 layout(location = 0) out vec3 vVoxel;        // the vertex in the brick's voxels
 layout(location = 1) flat out vec4 vEye;     // the eye in the same (w 1), or the way the view looks there (w 0, flat views)
 layout(location = 2) flat out uvec4 vBrick;  // x its first voxel in its pool, y and z its voxels' bits, w its box (sfeTreeBoxOf)
-layout(location = 3) flat out uvec4 vOwner;  // x 1 for a cell's, y its copy's object or its cell's first source
+layout(location = 3) flat out uvec4 vOwner;  // x 1 for a cell's, y its copy's object or its cell's first source, z 1 to
+                                             // draw it in a flat colour (the brick's w), w then its voxels' edge's bits
 layout(location = 4) flat out mat4 vToClip;  // its voxels to the view's clip space
 layout(location = 8) flat out mat4 vToWorld; // its voxels to the world
 #if !defined(SFE_VOXEL_CASCADE) && !defined(SFE_VOXEL_POINT)
@@ -197,7 +198,7 @@ void main() {
     vVoxel = p;
     vEye = eyeVoxels;
     vBrick = uvec4(voxelBase + brick.firstVoxel, brick.occupied, entry.z);
-    vOwner = uvec4(cell ? 1u : 0u, cell ? sourceBase : item.y, 0u, 0u);
+    vOwner = uvec4(cell ? 1u : 0u, cell ? sourceBase : item.y, entry.w, floatBitsToUint(edge));
 #if defined(SFE_VOXEL_CASCADE) || defined(SFE_VOXEL_POINT)
     vToClip = viewProj * toWorld;
 #else

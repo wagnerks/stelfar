@@ -84,7 +84,7 @@ layout(SFE_SET(0, 51), std430) readonly buffer TreeWalk {
     uint brickCapacity;
     uint feedbackCapacity;
     uint nearBins;       // 1: the G-buffer's list, its bins with the near fade and without
-    uint pad;
+    uint show;           // 1: its voxels drawn in flat colours by what they are (Params Geometry/showVoxels)
 } walk;
 
 // The walk's counters, and the dispatches and the draw they make. Each list's counted past its capacity: what the view's

@@ -134,7 +134,8 @@ layout(SFE_SET(SFE_TREE_SET, 64), std430) readonly buffer TreeCellSources {
 layout(SFE_SET(SFE_TREE_SET, 54), std430) SFE_TREE_OUT buffer TreeVoxelItems {
     uvec4 sfeTreeVoxelItems[];
 };
-// The view's bricks to draw: x its voxel item, y its brick in its pool, z its occupied sub-box (sfeTreeBoxOf), w unused.
+// The view's bricks to draw: x its voxel item, y its brick in its pool, z its occupied sub-box (sfeTreeBoxOf), w 1 to draw
+// it in a flat colour by what it is (the walk's show).
 layout(SFE_SET(SFE_TREE_SET, 59), std430) SFE_TREE_OUT buffer TreeBricks {
     uvec4 sfeTreeBricks[];
 };

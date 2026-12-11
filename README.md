@@ -547,11 +547,23 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   walked through its voxels, each crossed stopping it as often as it is opaque, by noise of its own -- the light through a
   crown what its voxels let through. They sway in the wind as their copy's parts do, and write the G-buffer, the sun's
   maps (their leaves' holes as the triangles'), the sky's cover and the point lights' maps.
+- **The error budget.** `Geometry/budgetMs` (0, off: the errors as set, the mode every comparison is made in) is the
+  GPU's milliseconds the passes drawing the scene's views (Geometry, CascadedShadow, SkyCover, PointLight) may take.
+  Over it every error the views pick their levels and voxels by grows, under it shrinks back to its own
+  (`GeometryBudget`): smoothed, at most `budgetRate` octaves a second and slower near the budget, holding within
+  `budgetDeadZone` of it, never past `budgetMost` times its own. Each octave grown is judged once the time has settled
+  after it: one that took less than 3% off is given back and held (a frame held back by what no error moves costs no
+  look). Its state is in the profile command's report (`errorBudget`) and `RenderDebugInfo`.
+- **Looking at it.** `Geometry/showVoxels` draws the voxels in flat colours, lit: a copy's own blue, a cell's orange,
+  every other level darker. `Geometry/treeCheck` compares one walk of every view with the CPU's; the bridge's `drawn`
+  counts what each view drew.
 - **Measured** on the game's map at 2560x1600 (RTX 5080), the tree against every such copy culled one by one
   (`Geometry/tree` off): the frame's GPU time 6.3 against 7.0 ms in the forest and the bog, 11.1 against 11.3 on the
   meadow, and the frame rate 146 against 102, 78 against 69; from 300-700 m above the forest 89 against 77 fps and 55
   against 46. The voxels against the same copies by their triangles (`Geometry/voxelsDrawn` off) cost the same on the
   GPU within 0.5 ms either way: at the default error a copy turns to voxels only where its triangles are as small.
+  Their cost is the ray's walk through a brick's voxels (from 700 m above the forest 7.5 of the G-buffer's 10.9 ms, the
+  bricks' faces alone 1.3), and it falls with the error: at 4 pixels the frame there takes 10.1 ms of GPU against 15.2.
 - **What it does not do yet.** Grass is still the application's own pass. A copy with glass or an armature is never in
   the tree. Moved copies are told one by one (`movePlaced`). The voxels' cost is their fragments: a brick's faces are
   walked voxel by voxel, and with the error raised past a few pixels their coverage shows as a still grain.

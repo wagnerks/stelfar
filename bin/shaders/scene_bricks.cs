@@ -54,6 +54,6 @@ void main() {
         if (at >= walk.brickCapacity) {
             continue;
         }
-        sfeTreeBricks[at] = uvec4(it, index, box, 0u);
+        sfeTreeBricks[at] = uvec4(it, index, box, walk.show);
     }
 }

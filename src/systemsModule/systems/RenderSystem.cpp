@@ -1380,6 +1380,20 @@ namespace SFE::SystemsModule {
 		auto rhi = Engine::instance()->rhi();
 		info->takeGpuSpans(rhi->gpuSpans());
 		profile("GPU spans", tFrame, Clock::now());
+		// The scene's error budget stepped by the GPU's time over the passes that draw its views, before any of them culls.
+		{
+			float ms = -1.f;
+			if (info->gpuTimed && !info->gpuTimes.empty()) {
+				ms = 0.f;
+				for (const char* pass : { "Geometry", "CascadedShadow", "SkyCover", "PointLight" }) {
+					ms += info->gpuMsOf(pass);
+				}
+			}
+			mScene.stepBudget(ms);
+			info->geometryMs = mScene.budget().smoothed();
+			info->errorScale = mScene.budget().scale();
+			info->errorHeld = mScene.budget().held();
+		}
 
 		// One diagnostic frame can snapshot every pass in turn. That needs each pass submitted on
 		// its own so the GPU has actually produced the image before it is read back, which is far
@@ -1570,7 +1584,8 @@ namespace SFE::SystemsModule {
 
 	float RenderDebugInfo::gpuMsOf(const char* pass) const {
 		for (const auto& time : gpuTimes) {
-			if (!time.shader && time.pass == pass) {
+			// By name: a pass's zone name is not the only pointer to its text.
+			if (!time.shader && (time.pass == pass || std::strcmp(time.pass, pass) == 0)) {
 				return time.ms;
 			}
 		}
