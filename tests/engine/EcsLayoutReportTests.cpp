@@ -101,6 +101,15 @@ TEST(EcsLayoutReport, Iteration) {
 			}
 			sink = sink + s;
 		});
+		// The same through the view's each(), which walks its chunks as plain arrays where it can.
+		const auto viewEach = measure(count, [&] {
+			float s = 0.f;
+			apart.view<const TransformComponent>().each([&](const TransformComponent& t) {
+				const auto& m = t.getTransform();
+				s += m[3][0] + m[3][1] + m[3][2];
+			});
+			sink = sink + s;
+		});
 		const auto vectorWhole = measure(count, [&] {
 			float s = 0.f;
 			for (const auto& t : whole) {
@@ -134,6 +143,11 @@ TEST(EcsLayoutReport, Iteration) {
 				m->mTransform = t->getTransform();
 			}
 		});
+		const auto pairGroupedEach = measure(count, [&] {
+			grouped.view<TransformMatComp, const TransformComponent>().each([](TransformMatComp& m, const TransformComponent& t) {
+				m.mTransform = t.getTransform();
+			});
+		});
 		std::vector<SFE::Math::Mat4> sent(count);
 		const auto pairVectors = measure(count, [&] {
 			for (size_t i = 0; i < count; ++i) {
@@ -151,11 +165,13 @@ TEST(EcsLayoutReport, Iteration) {
 			}
 			sink = sink + s;
 		});
-		std::printf("%8zu entities: read the position -- ecss view %.2f / %.2f, a vector of the components %.2f / %.2f, "
-			"of their matrices %.2f / %.2f, three float arrays %.2f / %.2f; copy the matrix to the GPU's -- two arrays "
-			"joined %.2f / %.2f, one grouped array %.2f / %.2f, vectors %.2f / %.2f; looked up by id, shuffled %.2f / %.2f\n",
-			count, view.first, view.second, vectorWhole.first, vectorWhole.second, vectorMatrices.first, vectorMatrices.second,
-			fields.first, fields.second, pairApart.first, pairApart.second, pairGrouped.first, pairGrouped.second,
-			pairVectors.first, pairVectors.second, lookups.first, lookups.second);
+		std::printf("%8zu entities: read the position -- ecss view %.2f / %.2f, its each() %.2f / %.2f, a vector of the "
+			"components %.2f / %.2f, of their matrices %.2f / %.2f, three float arrays %.2f / %.2f; copy the matrix to the "
+			"GPU's -- two arrays joined %.2f / %.2f, one grouped array %.2f / %.2f, its each() %.2f / %.2f, vectors %.2f / "
+			"%.2f; looked up by id, shuffled %.2f / %.2f\n",
+			count, view.first, view.second, viewEach.first, viewEach.second, vectorWhole.first, vectorWhole.second,
+			vectorMatrices.first, vectorMatrices.second, fields.first, fields.second, pairApart.first, pairApart.second,
+			pairGrouped.first, pairGrouped.second, pairGroupedEach.first, pairGroupedEach.second, pairVectors.first,
+			pairVectors.second, lookups.first, lookups.second);
 	}
 }
