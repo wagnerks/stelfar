@@ -525,6 +525,13 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   frames (`movePlaced`, `reshapePlaced`, `unplace`). A copy with a reach is drawn by its triangles within it of the
   player's camera and not past it; one with none (0), and no glass, goes into the scene's tree and is drawn however
   far it shows. An application draws nothing of its own past a copy's reach: no impostors, no far pass.
+- **The application's look on it, near and far.** Its surface hook (`sfe_user_surface.glsl`) is called on every surface
+  the G-buffer has: the default one, a cut-out's (`g_buffer_masked.fs`, leaves and cards, after its cut) and the voxels'
+  -- a voxel a surface with no maps (`SFE_SURFACE_UNMAPPED`; the hook's file says what each is given) -- its frame data
+  (`UserFrameSet`) bound for each. Words it writes for a copy's id (`EntityUser::set`, as for an entity)
+  are the copy's own at every distance: its triangles drawn by its parts' bins for groups that read words (made the
+  first time a copy of the shape has any), its voxels -- a copy's own and those it put in a cell -- reading them by the
+  copy they are of (`voxel.fs`, `SceneCopies::setWorded`); they go with the copy (`unplace`).
 - **The tree.** The copies drawn at any distance in a tree of cells (`SceneTree`, `Geometry/tree`, on): each view
   walks it on the GPU (`SceneCopies::cull`: `scene_clear.cs`, `scene_nodes.cs`, `scene_copies.cs`, `scene_args.cs`,
   `scene_bins.cs`, `scene_scatter.cs`, `scene_bricks.cs`, the dispatches after the first sized by what the one before
@@ -565,7 +572,7 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   Their cost is the ray's walk through a brick's voxels (from 700 m above the forest 7.5 of the G-buffer's 10.9 ms, the
   bricks' faces alone 1.3), and it falls with the error: at 4 pixels the frame there takes 10.1 ms of GPU against 15.2.
 - **What it does not do yet.** Grass is still the application's own pass. A copy with glass or an armature is never in
-  the tree. Moved copies are told one by one (`movePlaced`). The voxels' cost is their fragments: a brick's faces are
+  the tree. A voxel takes no decals, and its hook has no texture coordinates or maps of the material. Moved copies are told one by one (`movePlaced`). The voxels' cost is their fragments: a brick's faces are
   walked voxel by voxel, and with the error raised past a few pixels their coverage shows as a still grain.
 
 ## Code patched while it runs

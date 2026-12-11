@@ -17,6 +17,7 @@
 #include "mathModule/Utils.h"
 #include "ecss/Registry.h"
 #include "propertiesModule/PropertiesSystem.h"
+#include "renderModule/EntityUser.h"
 #include "renderModule/SceneCopies.h"
 #include "systemsModule/TasksManager.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -495,6 +496,92 @@ namespace SFE::EngineTests {
 		EXPECT_TRUE(scene.validate());
 		EXPECT_EQ(scene.copies().size(), 0u);
 		scene.trackUploads(false);
+	}
+
+	// Words an application writes for a placed copy (EntityUser) are its own as an entity's are: a copy in the lists is drawn
+	// by the groups whose shaders read them, a copy in the scene's tree by its parts' bins for them (made the first time a
+	// copy of the shape has words, none before) and marked for its voxels; back to the plain ones when they go, and gone
+	// with the copy when it is taken away.
+	TEST(EngineTest, GpuScenePlacedCopiesHaveWordsOfTheirOwn) {
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		ASSERT_NE(renderSystem, nullptr);
+		auto& scene = renderSystem->scene();
+		auto& words = Render::EntityUser::instance();
+		bool& tree = SFE::Params::value("Geometry", "tree", true);
+		tree = true;
+
+		constexpr uint32_t kMesh = (1u << 21) + 43;
+		ComponentsModule::MaterialComponent material;
+		material.roughness = 0.35f;
+		const auto shape = scene.addShape({ { RenderMeshData{ kMesh, 0, 0, 3, 3 }, material } }, Math::Vec3{ -1.f }, Math::Vec3{ 1.f });
+		const auto at = [](const float x) { return Math::translate(Math::Mat4{ 1.f }, Math::Vec3{ x, 0.f, 0.f }); };
+		// Two in the lists (a reach), two in the tree.
+		const auto listPlain = scene.place(shape, at(0.f), 40.f);
+		const auto listWorded = scene.place(shape, at(3.f), 40.f);
+		const auto treePlain = scene.place(shape, at(6.f), 0.f);
+		const auto treeWorded = scene.place(shape, at(9.f), 0.f);
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		ASSERT_TRUE(scene.copies().contains(static_cast<uint32_t>(treeWorded)));
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 1u);
+		const auto partsBefore = scene.copies().partsOf(shape);
+		ASSERT_EQ(partsBefore.size(), 1u);
+		EXPECT_NE(partsBefore[0].binPlain, Render::SceneCopies::kNone);
+		EXPECT_EQ(partsBefore[0].binPlainWorded, Render::SceneCopies::kNone) << "bins for words made with no copy having any";
+		EXPECT_EQ(partsBefore[0].binNearWorded, Render::SceneCopies::kNone);
+
+		Render::EntityUser::Words its{};
+		its[0] = 5;
+		its[Render::EntityUser::kKind] = 11;
+		words.set(listWorded, its);
+		words.set(treeWorded, its);
+		for (int frame = 0; frame < 300 && scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh) != 2; ++frame) {
+			step();
+		}
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 2u) << "the copy with words drawn with the one without";
+		bool wordedGroup = false;
+		for (const auto& group : scene.groups(Render::GpuScene::List::GBuffer)) {
+			if (group.batchCount != 0 && group.worded && group.fragmentShader == ComponentsModule::DefaultGBufferSolidFS) {
+				wordedGroup = true;
+			}
+		}
+		EXPECT_TRUE(wordedGroup) << "no group that reads words drawing the copy that has them";
+		const auto parts = scene.copies().partsOf(shape);
+		ASSERT_EQ(parts.size(), 1u);
+		EXPECT_NE(parts[0].binPlainWorded, Render::SceneCopies::kNone);
+		EXPECT_NE(parts[0].binNearWorded, Render::SceneCopies::kNone);
+		EXPECT_NE(parts[0].binPlainWorded, parts[0].binPlain);
+		EXPECT_TRUE(scene.copies().worded(static_cast<uint32_t>(treeWorded)));
+		EXPECT_FALSE(scene.copies().worded(static_cast<uint32_t>(treePlain)));
+		EXPECT_EQ(scene.copies().shapeOf(static_cast<uint32_t>(treeWorded)), shape) << "the mark spoilt the shape it is read by";
+
+		// Their words gone: drawn plain again.
+		words.clear(listWorded);
+		words.clear(treeWorded);
+		for (int frame = 0; frame < 300 && scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh) != 1; ++frame) {
+			step();
+		}
+		step(2);
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 1u);
+		EXPECT_FALSE(scene.copies().worded(static_cast<uint32_t>(treeWorded)));
+
+		// Taken away with words: they go with it, and the id taken again starts with none.
+		words.set(treeWorded, its);
+		step(2);
+		EXPECT_TRUE(scene.copies().worded(static_cast<uint32_t>(treeWorded)));
+		scene.unplace(treeWorded);
+		step(2);
+		EXPECT_EQ(words.get(treeWorded)[Render::EntityUser::kKind], 0u) << "a copy taken away kept its words";
+		EXPECT_FALSE(scene.copies().worded(static_cast<uint32_t>(treeWorded)));
+
+		for (const auto id : { listPlain, listWorded, treePlain }) {
+			scene.unplace(id);
+		}
+		step(2);
+		EXPECT_TRUE(scene.validate());
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 0u);
 	}
 
 	// An entity destroyed a frame or two after it was spawned, the way spawnModel builds one, leaves no instance

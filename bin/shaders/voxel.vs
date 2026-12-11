@@ -58,7 +58,7 @@ layout(location = 13) out vec4 vPrevClip;
 
 // The material of a copy's part (Voxel::part): the copy's shape's.
 uint sfeVoxelMaterial(uint object, uint part) {
-    uint shape = sfeTreeShapeOf[object];
+    uint shape = sfeTreeShapeOf(object);
     if (shape == kSfeTreeNone) {
         return 0u;
     }

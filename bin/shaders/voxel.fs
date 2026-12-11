@@ -13,7 +13,8 @@
 // depth is the hit's, never nearer than the face drawn: the depth test before the shader still holds.
 //
 // A voxel of a dissolving part (SfeMaterial::dissolve, a plant going bare) goes where its key is under it, as its triangles'
-// pieces do, unless the application keeps its colour (sfe_user_dissolve.glsl).
+// pieces do, unless the application keeps its colour (sfe_user_dissolve.glsl). In the G-buffer the application has its
+// say over the surface as over the triangles' (sfe_user_surface.glsl), a surface with no maps.
 
 layout(location = 0) in vec3 vVoxel;
 layout(location = 1) flat in vec4 vEye;
@@ -50,7 +51,7 @@ uint sfeVoxelOwner(SfeTreeVoxel voxel) {
     return voxel.source < 65535u ? sfeTreeCellSources[vOwner.y + voxel.source] : kSfeTreeNone;
 }
 uint sfeVoxelMaterial(uint object, uint part) {
-    uint shape = object == kSfeTreeNone ? kSfeTreeNone : sfeTreeShapeOf[object];
+    uint shape = object == kSfeTreeNone ? kSfeTreeNone : sfeTreeShapeOf(object);
     if (shape == kSfeTreeNone) {
         return 0u;
     }
@@ -70,6 +71,29 @@ uint sfeVoxelKey(uint voxel, uint owner) {
     v.x += v.y * v.z;
     return v.x;
 }
+
+#if !defined(SFE_VOXEL_CASCADE) && !defined(SFE_VOXEL_POINT)
+// Each copy's words by its id (EntityUser, binding 37 of the frame's set, as sfe_gbuffer_vertex.glsl reads them): those of
+// the copy a voxel is of, set at the hit (sfe_words.glsl) for the application's hook.
+layout(SFE_SET(0, 37), std430) readonly buffer SfeEntityWords {
+    uvec4 sfeEntityWords[];
+};
+#define SFE_WORDS_SET
+#include "sfe_words.glsl"
+// The application's say over the surface (sfe_user_surface.glsl, which says what each of these is for a surface with no
+// maps), its inputs set at the hit before the calls.
+#define SFE_SURFACE_UNMAPPED
+vec3 FragPos;
+mat3 TBN;
+vec3 vSurface;
+vec3 vRest;
+vec3 vRestNormal;
+float vPiece;
+float sfeSurfaceOcclusion;
+uint sfeSurfaceMaterial;
+#define pc sfeMaterials[sfeSurfaceMaterial]
+#include "sfe_user_surface.glsl"
+#endif
 
 void main() {
     // The ray through the brick's voxels: from the face's point, away from the eye.
@@ -93,6 +117,7 @@ void main() {
     float hitAt = 0.0;
     SfeTreeVoxel voxel;
     uint material = 0u;
+    float piece = 0.0;
     for (int s = 0; s < 12; ++s) {
         uint bit = uint(cell.x) + 4u * uint(cell.y) + 16u * uint(cell.z);
         if (sfeTreeBrickHas(vBrick.yz, bit)) {
@@ -137,6 +162,7 @@ void main() {
                     hitAt = at;
                     voxel = v;
                     material = mat;
+                    piece = float(key >> 8u) / 16777216.0;
                     break;
                 }
             }
@@ -180,14 +206,42 @@ void main() {
     }
     vec3 N = sfeTreeNormalToWorld(vToWorld, n);
     bool cutout = m.alphaCutoff > 0.0;
-    float roughness = cutout ? max(voxel.roughness, 0.78) : voxel.roughness;
-    float metallic = cutout ? 0.0 : voxel.metalness;
+    // The application's look over it, as over the triangles' surface: the colour, the normal, the roughness and the
+    // metalness as the voxel has them, a cut-out keeping its own normal and floored at its roughness after.
+    FragPos = (vToWorld * vec4(point, 1.0)).xyz;
+    vSurface = FragPos;
+    vRest = FragPos;
+    vRestNormal = gl_FrontFacing ? N : -N;
+    vec3 T = normalize(cross(abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), N));
+    TBN = mat3(T, cross(N, T), N);
+    vPiece = piece;
+    uint owner = sfeVoxelOwner(voxel);
+    bool worded = owner != kSfeTreeNone && sfeTreeWorded(owner) && 2u * owner + 1u < uint(sfeEntityWords.length());
+    vWords = worded ? sfeEntityWords[2u * owner] : uvec4(0u);
+    vWordsMore = worded ? sfeEntityWords[2u * owner + 1u] : uvec4(0u);
+    sfeSurfaceOcclusion = voxel.occlusion;
+    sfeSurfaceMaterial = material;
+    vec3 linAlb = pow(voxel.albedo, vec3(2.2));
+    vec3 Nw = N;
+    float roughness = voxel.roughness;
+    float metallic = voxel.metalness;
+    sfeUserSurface(linAlb, Nw, roughness, metallic);
+    if (cutout) {
+        Nw = N;
+        metallic = 0.0;
+    }
+    float specF = cutout ? min(m.specFactor, 0.18) : m.specFactor;
+    float coat = 0.0;
+    sfeUserSurfaceLate(roughness, metallic, specF, coat);
+    if (cutout) {
+        roughness = max(roughness, 0.78);
+    }
     uint maps = uint(m.mapMask + 0.5);
     float lastChannel = cutout && m.clearcoat < 0.01 ? ((maps & 256u) == 0u ? kSfeTranslucentFoliage : sfeBodyThrough(0.0))
         : clamp(m.clearcoatRough, 0.04, 1.0);
-    gMaterial = sfeGBufferMaterial(metallic, cutout ? min(m.specFactor, 0.18) : m.specFactor, 0.0, lastChannel);
-    gNormal = vec4(N, (1.0 - gl_FragDepth) * clip.w);
-    gAlbedoSpec = vec4(pow(voxel.albedo, vec3(2.2)), clamp(roughness, 0.04, 1.0));
+    gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(coat, 0.0, 1.0), lastChannel);
+    gNormal = vec4(Nw, (1.0 - gl_FragDepth) * clip.w);
+    gAlbedoSpec = vec4(linAlb, clamp(roughness, 0.04, 1.0));
     // What it is, at a look (Params Geometry/showVoxels): a copy's own voxels blue, a cell's orange, every other level of
     // them (by the voxels' edge, in octaves) darker.
     if (vOwner.z != 0u) {

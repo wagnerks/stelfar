@@ -22,7 +22,7 @@ void main() {
             continue;
         }
         uint object = item.object;
-        uint shapeIndex = sfeTreeShapeOf[object];
+        uint shapeIndex = sfeTreeShapeOf(object);
         if (shapeIndex == kSfeTreeNone) {
             continue;
         }
@@ -68,12 +68,18 @@ void main() {
         }
 
         // By its triangles: the G-buffer's near the camera by the groups that keep the near fade (GpuScene::nearFadeEntities'
-        // reach), the rest by those without.
+        // reach), the rest by those without; a copy with words of its own by the groups that read them.
         vec3 out_ = max(abs(walk.camera.xyz - c) - e, vec3(0.0));
         bool near = walk.camera.w > 0.0 && dot(out_, out_) <= walk.camera.w * walk.camera.w;
+        bool worded = sfeTreeWorded(object);
         for (uint p = 0u; p < shape.partCount; ++p) {
             SfeTreePart part = sfeTreeParts[shape.firstPart + p];
-            uint bin = walk.nearBins != 0u ? (near ? part.binNear : part.binPlain) : part.binShadow;
+            uint bin = part.binShadow;
+            if (walk.nearBins != 0u) {
+                uint plain = near ? part.binNear : part.binPlain;
+                uint words = near ? part.binNearWorded : part.binPlainWorded;
+                bin = worded && words != kSfeTreeNone ? words : plain;
+            }
             if (bin == kSfeTreeNone) {
                 continue;
             }

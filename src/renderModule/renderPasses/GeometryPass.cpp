@@ -434,7 +434,6 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 			const auto frameSet = renderSystem->frameSetHandle();
 			rhi->cmdBindPipeline(cmd, mVoxelPipeline);
 			rhi->cmdBindDescriptorSets(cmd, mVoxelPipeline, 0, &frameSet, 1);
-			UserFrameSet::instance().bind(cmd, mVoxelPipeline);
 			scene.drawVoxels(cmd, mCameraView, mVoxelPipeline);
 		}
 	}
@@ -1003,13 +1002,18 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 	resolved.reloads = reloads;
 	resolved.pipelines.clear();
 	const auto vertex = GpuScene::vertexVariant(group.vertexShader, group.skinned);
+	// Whether it reads words and fades near the eye, as the group's own shader would: the pre-pass and the surface over it
+	// the same variant, so they cut alike.
+	const bool readsWords = group.worded || !wordless;
 	if (laid) {
 		resolved.rounds = 1;
-		resolved.pipelines.push_back(getGBufferPipeline(vertex, kMaskedDepthFS, fillMode, cullBack, group.tessellated));
-		resolved.pipelines.push_back(getGBufferPipeline(vertex, kMaskedEarlyFS, fillMode, cullBack, group.tessellated));
+		resolved.pipelines.push_back(getGBufferPipeline(vertex, GpuScene::fragmentVariant(kMaskedDepthFS, readsWords, group.nearFade), fillMode,
+			cullBack, group.tessellated));
+		resolved.pipelines.push_back(getGBufferPipeline(vertex, GpuScene::fragmentVariant(kMaskedEarlyFS, readsWords, group.nearFade), fillMode,
+			cullBack, group.tessellated));
 		return resolved;
 	}
-	const auto fragment = GpuScene::fragmentVariant(group.fragmentShader, group.worded || !wordless, group.nearFade);
+	const auto fragment = GpuScene::fragmentVariant(group.fragmentShader, readsWords, group.nearFade);
 	resolved.pipelines = roundPipelines(fragment, Rounds::declaredBy(group.fragmentShader).rounds, [&](const std::string& shader) {
 		return getGBufferPipeline(vertex, shader, fillMode, cullBack, group.tessellated);
 	});
@@ -1065,11 +1069,13 @@ SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& 
 		desc.cullMode = CullMode::Back;
 	}
 	// The foliage pre-pass (drawGBuffer): the cut into the depth alone; then the leaves shaded over it where it is
-	// exactly theirs, tested before they are shaded (g_buffer_masked_early.fs), the depth left as it is.
-	if (fs == kMaskedDepthFS) {
+	// exactly theirs, tested before they are shaded (g_buffer_masked_early.fs), the depth left as it is. Either in any of
+	// its variants (GpuScene::fragmentVariant: the shader's name, then its defines after '?').
+	const std::string_view fsFile = std::string_view(fs).substr(0, fs.find('?'));
+	if (fsFile == kMaskedDepthFS) {
 		desc.colorWrite = false;
 	}
-	else if (fs == kMaskedEarlyFS) {
+	else if (fsFile == kMaskedEarlyFS) {
 		desc.depthStencilState.depthWrite = false;
 		desc.depthStencilState.depthCompareOp = CompareOp::Equal;
 	}

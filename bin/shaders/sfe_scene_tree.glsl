@@ -61,7 +61,8 @@ struct SfeTreeShape {
 };
 
 // A part of a shape: its material's entry, its mesh (its chain's first level), its bins -- the G-buffer's without the near
-// fade and with it, the shadows' -- each its chain's first level's, the rest after it (kSfeTreeNone none).
+// fade and with it, the shadows', and the G-buffer's two for a copy with words of its own -- each its chain's first
+// level's, the rest after it (kSfeTreeNone none).
 struct SfeTreePart {
     uint material;
     uint mesh;
@@ -69,8 +70,8 @@ struct SfeTreePart {
     uint binPlain;
     uint binNear;
     uint binShadow;
-    uint pad0;
-    uint pad1;
+    uint binPlainWorded;
+    uint binNearWorded;
 };
 
 // A model's voxels (VoxelModel) in the models' pools: its levels' records from firstLevel, finest first.
@@ -96,10 +97,20 @@ const uint kSfeTreeItemCell = 1u;
 layout(SFE_SET(SFE_TREE_SET, 42), std430) readonly buffer TreeCells {
     SfeTreeCell sfeTreeCells[];
 };
-// By object: the shape it is drawn as (kSfeTreeNone for none).
+// By object: the shape it is drawn as (kSfeTreeNone for none), with kSfeTreeWorded above it where it has words of its own
+// (EntityUser, SceneCopies::setWorded). Read through sfeTreeShapeOf and sfeTreeWorded.
+const uint kSfeTreeWorded = 0x80000000u;
 layout(SFE_SET(SFE_TREE_SET, 43), std430) readonly buffer TreeShapeOf {
-    uint sfeTreeShapeOf[];
+    uint sfeTreeShapeWords[];
 };
+uint sfeTreeShapeOf(uint object) {
+    uint word = sfeTreeShapeWords[object];
+    return word == kSfeTreeNone ? kSfeTreeNone : word & ~kSfeTreeWorded;
+}
+bool sfeTreeWorded(uint object) {
+    uint word = sfeTreeShapeWords[object];
+    return word != kSfeTreeNone && (word & kSfeTreeWorded) != 0u;
+}
 layout(SFE_SET(SFE_TREE_SET, 44), std430) readonly buffer TreeShapes {
     SfeTreeShape sfeTreeShapes[];
 };

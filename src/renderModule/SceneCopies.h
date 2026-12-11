@@ -42,9 +42,14 @@ namespace SFE::Render {
 		static constexpr uint32_t kShadow = 1;
 		static constexpr uint32_t kLists = 2;
 
+		// A copy with words of its own (EntityUser), in the word the walk reads its shape by (sfe_scene_tree.glsl's
+		// kSfeTreeWorded): above any shape's number.
+		static constexpr uint32_t kWorded = 0x80000000u;
+
 		// A shape's part as its model's voxels number them (Voxel::part): its material, its mesh's chain, its bins -- the
-		// G-buffer's without the near fade and with it, the shadows' --, each the chain's first level's, the rest after it.
-		// The layout the walk reads (sfe_scene_tree.glsl), std430.
+		// G-buffer's without the near fade and with it, the shadows', and the G-buffer's two for a copy with words (drawn
+		// by the variant of its shaders that reads them, GpuScene::fragmentVariant; kNone while no copy of the shape has
+		// any) --, each the chain's first level's, the rest after it. The layout the walk reads (sfe_scene_tree.glsl), std430.
 		struct PartRecord {
 			uint32_t material = 0;
 			uint32_t mesh = 0;
@@ -52,7 +57,8 @@ namespace SFE::Render {
 			uint32_t binPlain = kNone;
 			uint32_t binNear = kNone;
 			uint32_t binShadow = kNone;
-			uint32_t pad[2]{};
+			uint32_t binPlainWorded = kNone;
+			uint32_t binNearWorded = kNone;
 		};
 		static_assert(sizeof(PartRecord) == 32);
 		// A bin of a list: the batch whose command its copies are drawn by, as the list lays its batches out now, and the
@@ -113,6 +119,16 @@ namespace SFE::Render {
 		void place(std::span<const Placement> copies);
 		void remove(std::span<const uint32_t> objects);
 		bool contains(uint32_t object) const { return mTree.contains(object); }
+		// Whether a copy has words of its own (EntityUser): its triangles drawn by its parts' bins for them, and its voxels
+		// in the G-buffer read them (voxel.fs). Kept for an object whether it is placed or not, until told otherwise.
+		void setWorded(uint32_t object, bool worded);
+		bool worded(uint32_t object) const { return object < mWorded.size() && mWorded[object] != 0; }
+		// The shape a copy is drawn as, kNone for one not placed.
+		uint32_t shapeOf(uint32_t object) const {
+			return object < mShapeOf.size() && mShapeOf[object] != kNone ? mShapeOf[object] & ~kWorded : kNone;
+		}
+		// A shape's parts as told (setShape); empty for one never told of.
+		std::span<const PartRecord> partsOf(uint32_t shape) const;
 		size_t size() const { return mTree.size(); }
 		// A list's bins, by the numbers the parts name them by.
 		void setBins(uint32_t list, std::vector<BinRecord> bins);
@@ -235,6 +251,7 @@ namespace SFE::Render {
 		// Main thread: what the upload takes.
 		std::vector<ShapeRecord> mShapes;
 		std::vector<PartRecord> mParts;
+		std::vector<uint8_t> mWorded;       // by object: 1 where it has words of its own (setWorded)
 		std::vector<std::shared_ptr<const VoxelModel>> mShapeVoxels; // by shape
 		std::vector<uint32_t> mShapeOf;     // by object
 		std::vector<std::pair<uint32_t, uint32_t>> mShapeOfDirty;

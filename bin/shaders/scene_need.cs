@@ -47,7 +47,7 @@ void main() {
         return;
     }
     uint object = item.object;
-    uint shapeIndex = sfeTreeShapeOf[object];
+    uint shapeIndex = sfeTreeShapeOf(object);
     if (shapeIndex == kSfeTreeNone) {
         return;
     }

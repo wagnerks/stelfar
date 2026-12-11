@@ -4,7 +4,8 @@
 // (GeometryPass, GraphicsSettings::foliagePrepass) g_buffer_masked_depth.fs defines SFE_GBUFFER_PREPASS and keeps the
 // cut alone, to lay the depth, and g_buffer_masked_early.fs shades the surface where that depth is its own. One text
 // for the three, so the pre-pass cuts exactly where the surface does: anywhere else a pixel would keep a leaf's depth
-// with nothing shaded at it, or lose the leaf.
+// with nothing shaded at it, or lose the leaf. The application has its say over the surface as over the default one
+// (sfe_user_surface.glsl), after the cut: the pre-pass never calls it.
 #include "sfe.glsl"
 #include "sfe_material.glsl"
 // Which texels of a dissolving piece stay, and in what colour: the application's (sfe_user_dissolve.glsl). Included
@@ -17,7 +18,9 @@ layout(location = 5) in vec2 TexCoords1;
 layout(location = 6) flat in uint vMaterial;
 layout(location = 7) in vec4 vClip;
 layout(location = 8) in vec4 vPrevClip;
+layout(location = 9) in vec3 vSurface;
 layout(location = 12) flat in float vPiece;
+layout(location = 14) in vec3 vRest;
 
 #ifndef SFE_GBUFFER_PREPASS
 layout(location = 0) out vec4 gMaterial;
@@ -47,6 +50,12 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 vec2 uvOf(uint bit) {
     return ((uint(pc.uvSel + 0.5) & bit) != 0u) ? TexCoords1 : TexCoords * pc.uvScale;
 }
+
+#ifndef SFE_GBUFFER_PREPASS
+// The application's own say over the surface (sfe_user_surface.glsl), as over the default one: included after the
+// inputs, the material's textures, its entry pc and uvOf, which its body may read.
+#include "sfe_user_surface.glsl"
+#endif
 
 // Crossed cards that fade turned edge-on (bit 512, MaterialComponent::edgeFade): a card is gone where it faces the eye
 // less than kSfeEdgeGone (the cosine between its face and the way to the eye), whole from kSfeEdgeWhole, dithered between.
@@ -140,7 +149,6 @@ void main() {
             geomN = normalize(mapped);
         }
     }
-    float sss = 0.0;
     gNormal.xyz = geomN;
 #endif
 
@@ -154,27 +162,33 @@ void main() {
     }
     // The pre-pass stops at the last cut: what follows only shades the surface.
 #ifndef SFE_GBUFFER_PREPASS
-    gAlbedoSpec.rgb = linAlb;
-
     float roughness = pc.matRoughness;
     if ((maps & 1u) != 0u) {
         roughness = sfeChannel(pc.channels, texture(texture_roughness, uvRough, matrices.patchDeepest.w), kSfeRoughnessChannel);
     } else if ((maps & 4u) != 0u) {
         roughness = 1.0 - sfeChannel(pc.channels, texture(texture_specular1, uvSpec, matrices.patchDeepest.w), kSfeSpecularChannel);
     }
-    roughness = max(roughness, 0.78);
     float metallic = 0.0;
+    // The application's look over the leaf (sfe_user_surface.glsl), as over the default surface's cut-out: it keeps its
+    // own normal, no metal, its specular capped and its roughness floored after.
+    vec3 userN = geomN;
+    sfeUserSurface(linAlb, userN, roughness, metallic);
+    gAlbedoSpec.rgb = linAlb;
+    metallic = 0.0;
 
     float specF = pc.specFactor;
     if ((maps & 1u) != 0u && (maps & 4u) != 0u) {
         specF *= sfeChannel(pc.channels, texture(texture_specular1, uvSpec, matrices.patchDeepest.w), kSfeSpecularChannel);
     }
     specF = min(specF, 0.18);
+    float coat = pc.clearcoat;
+    sfeUserSurfaceLate(roughness, metallic, specF, coat);
+    roughness = max(roughness, 0.78);
 
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(geomN, roughness, normalLen), 0.04, 1.0);
     // Leaves let the sun through, a body of needles (bit 256) a little less, and none where it is thick (sfeBodyThrough).
     const float through = (maps & 256u) == 0u ? kSfeTranslucentFoliage : sfeBodyThrough(texture(texture_subsurface, uvSss, matrices.patchDeepest.w).g);
-    gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(pc.clearcoat, 0.0, 1.0), pc.clearcoat < 0.01 ? through : clamp(pc.clearcoatRough, 0.04, 1.0));
+    gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(coat, 0.0, 1.0), pc.clearcoat < 0.01 ? through : clamp(pc.clearcoatRough, 0.04, 1.0));
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, texture(texture_occlusion, uvAo, matrices.patchDeepest.w), kSfeOcclusionChannel));
     // A body's inside (bit 256 seen from behind) lies in its own shade: none of the light its outside gives off.
     const bool inside = (maps & 256u) != 0u && !gl_FrontFacing;

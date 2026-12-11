@@ -12,6 +12,7 @@
 #include "core/Params.h"
 #include "debugModule/Profiler.h"
 #include "logsModule/logger.h"
+#include "renderModule/UserFrameSet.h"
 
 namespace SFE::Render {
 	namespace {
@@ -444,6 +445,13 @@ namespace SFE::Render {
 		mShapesDirty = true;
 	}
 
+	std::span<const SceneCopies::PartRecord> SceneCopies::partsOf(const uint32_t shape) const {
+		if (shape >= mShapes.size() || size_t{ mShapes[shape].firstPart } + mShapes[shape].partCount > mParts.size()) {
+			return {};
+		}
+		return std::span<const PartRecord>(mParts).subspan(mShapes[shape].firstPart, mShapes[shape].partCount);
+	}
+
 	void SceneCopies::clearShapes() {
 		// Their parts' bins are the old groups': none drawn until told of again. Their voxels stay theirs.
 		for (auto& shape : mShapes) {
@@ -478,12 +486,32 @@ namespace SFE::Render {
 				mShapeOf.resize(roomFor(size_t{ copy.object } + 1, 1024), kNone);
 				mShapeOfDirty.emplace_back(0u, static_cast<uint32_t>(mShapeOf.size()));
 			}
-			if (mShapeOf[copy.object] != copy.shape) {
-				mShapeOf[copy.object] = copy.shape;
+			// Its shape, with whether it has words of its own above it.
+			const uint32_t word = copy.shape | (worded(copy.object) ? kWorded : 0u);
+			if (mShapeOf[copy.object] != word) {
+				mShapeOf[copy.object] = word;
 				mShapeOfDirty.emplace_back(copy.object, copy.object + 1);
 			}
 		}
 		mAggregates.set(objects, items, sources);
+	}
+
+	void SceneCopies::setWorded(const uint32_t object, const bool worded) {
+		if (object >= mWorded.size()) {
+			if (!worded) {
+				return;
+			}
+			mWorded.resize(roomFor(size_t{ object } + 1, 1024), 0);
+		}
+		mWorded[object] = worded ? 1 : 0;
+		// A copy placed has its word made again; one not placed takes it when it is.
+		if (object < mShapeOf.size() && mShapeOf[object] != kNone) {
+			const uint32_t word = (mShapeOf[object] & ~kWorded) | (worded ? kWorded : 0u);
+			if (mShapeOf[object] != word) {
+				mShapeOf[object] = word;
+				mShapeOfDirty.emplace_back(object, object + 1);
+			}
+		}
 	}
 
 	void SceneCopies::remove(const std::span<const uint32_t> objects) {
@@ -1010,7 +1038,7 @@ namespace SFE::Render {
 				check->about = about;
 			}
 			for (const uint32_t object : copies) {
-				const uint32_t shape = object < mShapeOf.size() ? mShapeOf[object] : kNone;
+				const uint32_t shape = shapeOf(object);
 				const uint32_t model = shape < mShapes.size() ? mShapes[shape].model : kNone;
 				const uint32_t level = mAggregates.levelOf(cpu, object);
 				if (kVoxelsDrawn && model != kNone && level < mModelRecords[model].levelCount) {
@@ -1202,6 +1230,9 @@ namespace SFE::Render {
 		}
 		auto* rhi = device();
 		rhi->cmdBindDescriptorSets(cmd, pipeline, 1, &state->drawSets[state->drawSlot], 1);
+		// The application's frame data after the sets below it (UserFrameSet::bind): every voxel pipeline lays it out
+		// (GpuScene::voxelPipeline), and the G-buffer's reads it in the application's surface hook.
+		UserFrameSet::instance().bind(cmd, pipeline);
 		rhi->cmdDrawIndirect(cmd, state->counters, kDrawArgs, 1, 16);
 	}
 }

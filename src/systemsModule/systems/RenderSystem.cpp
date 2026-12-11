@@ -335,8 +335,9 @@ namespace SFE::SystemsModule {
 				{ 35, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Vertex },
 				// And how far each of its vertices is moved sideways: its producer's, or a texel of none.
 				{ 36, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Vertex },
-				// Each entity's words (EntityUser): eight an entity, an application's for its shaders.
-				{ 37, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
+				// Each entity's words (EntityUser): eight an entity, an application's for its shaders. Fragment too: the
+				// scene's voxels read those of the copy each is of (voxel.fs).
+				{ 37, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment },
 				// Every plant's limbs (Limbs), what of it sways in the wind about where it hangs.
 				{ 38, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
 				// Which pixels each round of a material drawn in rounds leaves the next (GeometryPass, sfe_rounds.glsl).

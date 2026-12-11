@@ -4,7 +4,11 @@
 // them (0: nobody). g_buffer.vs reads them by the entity's id from binding 37 of set 0 and hands them on flat; a
 // fragment shader drawn after it reads them here. A vertex shader that stands in for g_buffer.vs writes the same two
 // outputs at the same locations under the same names (0s for an entity without words).
-#ifdef SFE_NO_WORDS
+#if defined(SFE_WORDS_SET)
+// A shader that finds the words itself sets them before anything reads them (voxel.fs: those of the copy a voxel is of).
+uvec4 vWords = uvec4(0u);
+uvec4 vWordsMore = uvec4(0u);
+#elif defined(SFE_NO_WORDS)
 // The variant drawn for the entities none reach (GpuScene::fragmentVariant: no words of their own, and the engine's
 // vertex shader, which hands on no others): 0s, so the compiler leaves out whatever reads them, as it has to -- kept,
 // an application's code for the kinds it writes holds its registers for every surface even where none is of them (the

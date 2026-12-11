@@ -176,9 +176,11 @@ namespace SFE::Render {
 		// from its origin across the ground (x and z alone); with 0 at any distance, the scene's tree drawing it as far as
 		// it shows, by its triangles near and as its model's voxels or its cell's further (README, "Copies drawn at any
 		// distance"). Its id, its own until unplace; drawn from the frame whose scene update takes it, its transform with
-		// it.
+		// it. Words an application writes for the id (EntityUser) are the copy's own as an entity's are: read by its
+		// shaders near and far, its voxels' included.
 		ecss::EntityId place(uint32_t shape, const Math::Mat4& transform, float reach);
-		// Main thread. The copy taken away with the next update; its id is given to a later copy after that.
+		// Main thread. The copy taken away with the next update, its words with it (as an entity's go when it does); its id
+		// is given to a later copy after that.
 		void unplace(ecss::EntityId id);
 		// Main thread. The copy moved: its transform from the next frame, the last frame's as it was (the motion's).
 		void movePlaced(ecss::EntityId id, const Math::Mat4& transform);
@@ -302,7 +304,8 @@ namespace SFE::Render {
 		void draw(CommandListHandle cmd, const View& view, const DrawGroup& group, bool secondPhase = false) const;
 		// The voxels the view's last cull listed of the copies in the scene's tree (its second phase's with occlusion), drawn
 		// by `pipeline`: voxel.vs and voxel.fs, or their variants for a depth map; its set 0 the pass's, bound already, its
-		// set 1 voxelLayout(). Outside the cull, after its barrier, in the pass's render pass.
+		// set 1 voxelLayout() and set 3 the application's (UserFrameSet) bound here. Outside the cull, after its barrier, in
+		// the pass's render pass.
 		void drawVoxels(CommandListHandle cmd, const View& view, PipelineHandle pipeline) const;
 		DescriptorSetLayoutHandle voxelLayout() const;
 		// The pipeline a pass draws the scene's voxels with, made from its own (its render pass, depth, push constants):
@@ -420,15 +423,19 @@ namespace SFE::Render {
 			std::shared_ptr<const VoxelModel> voxels;
 			std::vector<uint32_t> voxelParts;
 			// As resolved: whether a part is glass, and the lists its parts are drawn into (1 << List each); whether its
-			// parts' bins are made and the tree told of them (SceneCopies::setShape).
+			// parts' bins are made and the tree told of them (SceneCopies::setShape). Whether a copy of it has had words of
+			// its own (EntityUser): its parts' groups that read them made too, kept from then on.
 			bool glass = false;
 			uint32_t kinds = 0;
 			bool binned = false;
+			bool worded = false;
 			struct Resolved {
 				uint32_t material = 0;
 				uint32_t shadow = UINT32_MAX; // its group in the shadow list, UINT32_MAX for none
 				uint32_t glass = UINT32_MAX;  // its group in the glass list, for a transparent one
-				uint32_t gbuffer[2]{ UINT32_MAX, UINT32_MAX }; // in the G-buffer's, without the near fade and with it
+				// In the G-buffer's, at 2 x worded + near fade: without the near fade and with it, then the two that read
+				// the copy's words (UINT32_MAX until the shape is worded).
+				uint32_t gbuffer[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
 			};
 			std::vector<Resolved> resolved; // empty until resolved
 		};

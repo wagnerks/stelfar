@@ -1089,6 +1089,10 @@ namespace SFE::Render {
 			}
 			resolved.gbuffer[0] = gbufferGroupOf(part.mesh, part.material, false, false);
 			resolved.gbuffer[1] = gbufferGroupOf(part.mesh, part.material, false, true);
+			if (shape.worded) {
+				resolved.gbuffer[2] = gbufferGroupOf(part.mesh, part.material, true, false);
+				resolved.gbuffer[3] = gbufferGroupOf(part.mesh, part.material, true, true);
+			}
 			shape.kinds |= 1u << static_cast<uint32_t>(List::GBuffer);
 		}
 	}
@@ -1098,9 +1102,24 @@ namespace SFE::Render {
 		if (shape.resolved.size() != shape.parts.size()) {
 			resolveShape(shape, materials);
 		}
-		// In the tree: no instances, its shape's bins.
+		// Its words (EntityUser), read again when they come or go (RenderSystem, EntityUser::takeKindChanges): drawn by
+		// the groups that read them, its shape's made the first time a copy of it has any (its bins made again with them).
+		const bool worded = EntityUser::instance().get(id)[EntityUser::kKind] != 0;
+		if (worded && !shape.worded) {
+			shape.worded = true;
+			for (size_t i = 0; i < shape.parts.size(); ++i) {
+				auto& resolved = shape.resolved[i];
+				if (resolved.gbuffer[0] != UINT32_MAX) {
+					resolved.gbuffer[2] = gbufferGroupOf(shape.parts[i].mesh, shape.parts[i].material, true, false);
+					resolved.gbuffer[3] = gbufferGroupOf(shape.parts[i].mesh, shape.parts[i].material, true, true);
+				}
+			}
+			shape.binned = false;
+		}
+		// In the tree: no instances, its shape's bins; whether it reads words, the walk's to tell.
 		if (placed.inTree) {
 			binShape(placed.shape, materials);
+			mCopies->setWorded(static_cast<uint32_t>(id), worded);
 			mMaxEntity = (std::max)(mMaxEntity, id);
 			return;
 		}
@@ -1122,7 +1141,7 @@ namespace SFE::Render {
 			if (resolved.glass != UINT32_MAX) {
 				add(List::Glass, resolved.glass, 0, mesh.meshId);
 			}
-			if (const auto group = resolved.gbuffer[nearFade ? 1 : 0]; group != UINT32_MAX) {
+			if (const auto group = resolved.gbuffer[(worded ? 2 : 0) + (nearFade ? 1 : 0)]; group != UINT32_MAX) {
 				for (uint32_t level = 0; level < (std::max)(1u, mesh.lodCount); ++level) {
 					add(List::GBuffer, group, mesh.meshId + level, mesh.meshId + level);
 				}
@@ -1192,6 +1211,9 @@ namespace SFE::Render {
 					mPlaced.erase(found);
 					removeEntity(change.id);
 					setReachOf(change.id, 0.f);
+					// Its words go with it, as an entity's do, before its id is taken again.
+					EntityUser::instance().clear(change.id);
+					mCopies->setWorded(static_cast<uint32_t>(change.id), false);
 					std::lock_guard lock(mFreedMutex);
 					mFreed.push_back(change.id);
 				}
@@ -1306,6 +1328,12 @@ namespace SFE::Render {
 			}
 			if (resolved.gbuffer[1] != UINT32_MAX) {
 				record.binNear = binChain(List::GBuffer, resolved.gbuffer[1], mesh.meshId, record.lodCount);
+			}
+			if (resolved.gbuffer[2] != UINT32_MAX) {
+				record.binPlainWorded = binChain(List::GBuffer, resolved.gbuffer[2], mesh.meshId, record.lodCount);
+			}
+			if (resolved.gbuffer[3] != UINT32_MAX) {
+				record.binNearWorded = binChain(List::GBuffer, resolved.gbuffer[3], mesh.meshId, record.lodCount);
 			}
 			// No glass in the tree: a part casts with its own mesh (casterOf).
 			if (resolved.shadow != UINT32_MAX) {
