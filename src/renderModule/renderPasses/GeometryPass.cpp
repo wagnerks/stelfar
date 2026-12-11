@@ -398,6 +398,9 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	const GpuScene::ScreenBox outlineScreen{ renderDataHandle.current.PV, static_cast<uint32_t>(screen.renderW), static_cast<uint32_t>(screen.renderH) };
 	const bool outlineVisible = scene.cullFrustum(cmd, GpuScene::List::Outline, mOutlineView, renderDataHandle.mCamFrustum, outlineScreen);
+	// The pass's parts, each its span of the GPU's time in a profile (RenderHardwareInterface::cmdGpuMark): the views'
+	// walks and culls, what was seen last frame, the depth's pyramid, the walk against it, what it let through, the voxels.
+	rhi->cmdGpuMark(cmd, "walk, seen last frame", false);
 
 	updateShadingRate(renderDataHandle, cmd);
 	// The ground drawn in rounds left to GroundShade to shade, after what is drawn over it, while the list has one
@@ -419,22 +422,27 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		drawGBuffer(cmd, mCameraView, renderSystem->frameSetHandle(), materials, fillMode, false);
 	}
 	rhi->cmdEndRenderPass(cmd);
+	rhi->cmdGpuMark(cmd, "drawn, seen last frame", false);
 
 	// What was visible last frame is in the depth now: everything else is drawn only where it is not behind it.
 	if (sceneVisible) {
 		scene.buildDepthPyramid(cmd, mCameraView, slot.depthsBuffer, mSampler, geometryPassBegin.width, geometryPassBegin.height);
+		rhi->cmdGpuMark(cmd, "depth pyramid", false);
 	}
 	const bool occludedVisible = sceneVisible && scene.cullOccluded(cmd, GpuScene::List::GBuffer, mCameraView, renderDataHandle.mCamFrustum, renderDataHandle.current.PV);
+	rhi->cmdGpuMark(cmd, "walk, occluded", false);
 	geometryPassBegin.renderPass = mGeometryLoadPass;
 	rhi->cmdBeginRenderPass(cmd, geometryPassBegin);
 	if (occludedVisible) {
 		drawGBuffer(cmd, mCameraView, renderSystem->frameSetHandle(), materials, fillMode, true);
+		rhi->cmdGpuMark(cmd, "drawn, occluded", false);
 		// The scene's voxels the walk listed with this phase, tested against the pyramid as the rest.
 		if (mVoxelPipeline) {
 			const auto frameSet = renderSystem->frameSetHandle();
 			rhi->cmdBindPipeline(cmd, mVoxelPipeline);
 			rhi->cmdBindDescriptorSets(cmd, mVoxelPipeline, 0, &frameSet, 1);
 			scene.drawVoxels(cmd, mCameraView, mVoxelPipeline);
+			rhi->cmdGpuMark(cmd, "voxels", false);
 		}
 	}
 	// The grid keeps its own pipeline, so it stays filled in wireframe mode -- which is what it
