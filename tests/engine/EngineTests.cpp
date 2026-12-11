@@ -388,6 +388,10 @@ namespace SFE::EngineTests {
 		ASSERT_NE(scene.placedTransform(ids[51]), nullptr);
 		EXPECT_FLOAT_EQ((*scene.placedTransform(ids[51]))[3][0], 3.f);
 
+		// A moved copy is the lists' till it has lain still (GpuSceneMovingCopiesLeaveTheTreeTillTheyLieStill): long here.
+		float& still = SFE::Params::value("Geometry", "stillSeconds", 1.f);
+		const float stillWas = still;
+		still = 1000.f;
 		for (size_t i = 0; i < ids.size(); i += 4) {
 			scene.movePlaced(ids[i], Math::translate(Math::Mat4{ 1.f }, Math::Vec3{ 500.f, 1.f, static_cast<float>(i) }));
 		}
@@ -401,10 +405,17 @@ namespace SFE::EngineTests {
 		ASSERT_TRUE(scene.validate());
 		EXPECT_FLOAT_EQ((*scene.placedTransform(ids[4]))[3][0], 500.f);
 		EXPECT_GE(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kBare), 1u);
-		// Moved, still the tree's; given a reach, the lists'.
-		EXPECT_TRUE(scene.copies().contains(static_cast<uint32_t>(ids[4])));
+		// Moved, the lists' while it moves, the tree's again once it lies still; given a reach, the lists'.
+		EXPECT_FALSE(scene.copies().contains(static_cast<uint32_t>(ids[4])));
 		EXPECT_FALSE(scene.copies().contains(static_cast<uint32_t>(ids[2])));
+		EXPECT_EQ(scene.copies().size(), 0u);
+		still = 0.f;
+		step(1);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_TRUE(scene.copies().contains(static_cast<uint32_t>(ids[4])));
+		EXPECT_FLOAT_EQ((*scene.placedTransform(ids[4]))[3][0], 500.f);
 		EXPECT_EQ(scene.copies().size(), ids.size() / 4);
+		still = stillWas;
 
 		// Out half of them, then in again as many: the ids given back are taken anew, nothing doubled.
 		for (size_t i = 0; i < ids.size(); i += 2) {
@@ -432,6 +443,130 @@ namespace SFE::EngineTests {
 		// The copies' holds given back; each shape keeps its own, one material each, for its next copy.
 		EXPECT_EQ(renderSystem->materials().liveEntries(), materialsBefore + 2) << "materials outlived every copy using them";
 		EXPECT_EQ(scene.copies().size(), 0u);
+		scene.trackUploads(false);
+	}
+
+	// A copy of the tree that moves is the lists' while it moves, the tree's cells not made again under it every frame, its
+	// transform going up as an entity's; the tree's again once it has lain still for Geometry/stillSeconds.
+	TEST(EngineTest, GpuSceneMovingCopiesLeaveTheTreeTillTheyLieStill) {
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		ASSERT_NE(renderSystem, nullptr);
+		auto& scene = renderSystem->scene();
+		scene.trackUploads(true);
+		bool& tree = SFE::Params::value("Geometry", "tree", true);
+		tree = true;
+		float& still = SFE::Params::value("Geometry", "stillSeconds", 1.f);
+		const float stillWas = still;
+
+		constexpr uint32_t kMesh = (1u << 21) + 39;
+		ComponentsModule::MaterialComponent material;
+		material.roughness = 0.45f;
+		const auto shape = scene.addShape({ { RenderMeshData{ kMesh, 0, 0, 3, 3 }, material } }, Math::Vec3{ -1.f }, Math::Vec3{ 1.f });
+		std::vector<ecss::EntityId> ids;
+		for (int i = 0; i < 10; ++i) {
+			ids.push_back(scene.place(shape, Math::translate(Math::Mat4{ 1.f }, Math::Vec3{ static_cast<float>(i) * 4.f, 0.f, 0.f }), 0.f));
+		}
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_EQ(scene.copies().size(), ids.size());
+
+		still = 1000.f;
+		for (int frame = 1; frame <= 3; ++frame) {
+			scene.movePlaced(ids[0], Math::translate(Math::Mat4{ 1.f }, Math::Vec3{ 0.f, static_cast<float>(frame), 0.f }));
+			scene.movePlaced(ids[1], Math::translate(Math::Mat4{ 1.f }, Math::Vec3{ 4.f, 0.f, static_cast<float>(frame) }));
+			step(1);
+			ASSERT_TRUE(scene.validate());
+			EXPECT_FALSE(scene.copies().contains(static_cast<uint32_t>(ids[0]))) << "frame " << frame;
+			EXPECT_FALSE(scene.copies().contains(static_cast<uint32_t>(ids[1]))) << "frame " << frame;
+			EXPECT_TRUE(scene.copies().contains(static_cast<uint32_t>(ids[2]))) << "frame " << frame;
+			EXPECT_EQ(scene.copies().size(), ids.size() - 2);
+			EXPECT_GE(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 1u) << "the two moving copies' batches";
+			EXPECT_FLOAT_EQ((*scene.placedTransform(ids[0]))[3][1], static_cast<float>(frame));
+		}
+		// Lain still: back in the tree, no instance left in the lists.
+		still = 0.f;
+		step(1);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_EQ(scene.copies().size(), ids.size());
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 0u);
+		EXPECT_FLOAT_EQ((*scene.placedTransform(ids[1]))[3][2], 3.f);
+
+		still = stillWas;
+		for (const auto id : ids) {
+			scene.unplace(id);
+		}
+		step(2);
+		EXPECT_TRUE(scene.validate());
+		EXPECT_EQ(scene.copies().size(), 0u);
+		scene.trackUploads(false);
+	}
+
+	// A placed copy posed by bones of its own (GpuScene::posePlaced): its parts hung from bones drawn by the lists from room of
+	// its own in the bones' buffer, never by the tree; without a pose those parts are left out, its rigid ones the tree's. A
+	// pose of another count takes room anew; the pose taken away, the copy is the tree's again and its room given back.
+	TEST(EngineTest, GpuScenePosedCopiesHaveBonesOfTheirOwn) {
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		ASSERT_NE(renderSystem, nullptr);
+		auto& scene = renderSystem->scene();
+		scene.trackUploads(true);
+		bool& tree = SFE::Params::value("Geometry", "tree", true);
+		tree = true;
+
+		constexpr uint32_t kRigid = (1u << 21) + 41;
+		constexpr uint32_t kSkin = (1u << 21) + 43;
+		ComponentsModule::MaterialComponent material;
+		material.roughness = 0.65f;
+		RenderMeshData skin{ kSkin, 0, 0, 3, 3 };
+		skin.skinned = true;
+		const auto shape = scene.addShape({ { RenderMeshData{ kRigid, 0, 0, 3, 3 }, material }, { skin, material } }, Math::Vec3{ -1.f },
+			Math::Vec3{ 1.f });
+		const auto id = scene.place(shape, Math::Mat4{ 1.f }, 0.f);
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_TRUE(scene.copies().contains(static_cast<uint32_t>(id))) << "unposed, its rigid part is the tree's";
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kSkin), 0u) << "with no bones its skinned part is not drawn";
+		EXPECT_EQ(scene.placedPose(id), nullptr);
+
+		std::vector<Math::Mat4> bones(3, Math::Mat4{ 1.f });
+		bones[1] = Math::translate(Math::Mat4{ 1.f }, Math::Vec3{ 0.f, 0.5f, 0.f });
+		scene.posePlaced(id, bones);
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_FALSE(scene.copies().contains(static_cast<uint32_t>(id))) << "posed, the lists'";
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kSkin), 1u);
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kRigid), 1u);
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::Shadow, kSkin), 1u);
+		ASSERT_NE(scene.placedPose(id), nullptr);
+		EXPECT_EQ(scene.placedPose(id)->size(), 3u);
+		EXPECT_EQ(renderSystem->boneRange(id).count, 3u);
+
+		// The same count posed again: the same room.
+		const auto offset = renderSystem->boneRange(id).offset;
+		bones[2] = Math::translate(Math::Mat4{ 1.f }, Math::Vec3{ 0.2f, 0.f, 0.f });
+		scene.posePlaced(id, bones);
+		step(1);
+		EXPECT_EQ(renderSystem->boneRange(id).offset, offset);
+		// Another count: room for it.
+		bones.resize(5, Math::Mat4{ 1.f });
+		scene.posePlaced(id, bones);
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_EQ(renderSystem->boneRange(id).count, 5u);
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kSkin), 1u);
+
+		scene.posePlaced(id, {});
+		step(2);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_EQ(scene.placedPose(id), nullptr);
+		EXPECT_TRUE(scene.copies().contains(static_cast<uint32_t>(id)));
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kSkin), 0u);
+		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kRigid), 0u);
+		EXPECT_EQ(renderSystem->boneRange(id).count, 0u) << "its room given back, none taken for a copy with no pose";
+
+		scene.unplace(id);
+		step(2);
+		EXPECT_TRUE(scene.validate());
+		EXPECT_EQ(scene.placedCount(), 0u);
 		scene.trackUploads(false);
 	}
 

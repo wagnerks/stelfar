@@ -49,6 +49,9 @@ namespace SFE::Render {
 		bool& kTree = Params::value("Geometry", "tree", true, { .help = "Whether the copies drawn at any distance with no glass "
 			"part (GpuScene::place, reach 0) go in the scene's tree, walked by the GPU a cell at a time and drawn as their voxels "
 			"where those show within the error: off, in the lists as the rest, culled one by one." });
+		float& kStillSeconds = Params::value("Geometry", "stillSeconds", 1.f, { .help = "Seconds a placed copy drawn at any "
+			"distance lies still after it moved before it goes back in the scene's tree: while it moves it is the lists', culled "
+			"one by one, and the tree's cells are not made again under it every frame.", .min = 0.f, .max = 30.f });
 		float& kVoxelPixels = Params::value("Geometry", "voxelPixels", 2.f, { .help = "The pixels, on a screen 1080 lines high, "
 			"the scene's voxels may err by: a copy or a cell of the scene's tree is drawn as voxels from where its voxels' edge "
 			"shows no larger. Smaller keeps the triangles further.", .min = 0.25f, .max = 16.f });
@@ -986,16 +989,23 @@ namespace SFE::Render {
 	uint32_t GpuScene::addShape(std::vector<ShapePart> parts, const Math::Vec3& boundsMin, const Math::Vec3& boundsMax,
 		std::shared_ptr<const VoxelModel> voxels) {
 		Shape shape;
-		// Drawn as an entity's would be: a hidden part not at all; a rigid model's alone, as a copy has no bones. Its voxels
-		// number the parts as they were given.
+		// Drawn as an entity's would be: a hidden part not at all; one hung from bones only by a copy posed by bones of its
+		// own (posePlaced), with no voxels. Its voxels number the parts as they were given.
 		for (auto& part : parts) {
-			if (!part.material.hidden && part.mesh && !part.mesh.skinned) {
-				shape.voxelParts.push_back(static_cast<uint32_t>(shape.parts.size()));
-				shape.parts.push_back(std::move(part));
+			if (part.material.hidden || !part.mesh) {
+				shape.voxelParts.push_back(UINT32_MAX);
+				continue;
+			}
+			if (part.mesh.skinned) {
+				shape.voxelParts.push_back(UINT32_MAX);
+				if (const auto entry = MeshVaoRegistry::instance()->meshEntry(part.mesh.meshId); entry.skinned >= 2u) {
+					shape.poseBounds = (std::max)(shape.poseBounds, entry.skinned - 1u);
+				}
 			}
 			else {
-				shape.voxelParts.push_back(UINT32_MAX);
+				shape.voxelParts.push_back(static_cast<uint32_t>(shape.parts.size()));
 			}
+			shape.parts.push_back(std::move(part));
 		}
 		shape.voxels = voxels && *voxels ? std::move(voxels) : nullptr;
 		shape.boundsMin = boundsMin;
@@ -1028,6 +1038,22 @@ namespace SFE::Render {
 
 	void GpuScene::movePlaced(const ecss::EntityId id, const Math::Mat4& transform) {
 		mPlacedChanges.push_back({ PlacedChange::Kind::Move, id, 0, 0.f, transform });
+	}
+
+	void GpuScene::posePlaced(const ecss::EntityId id, std::vector<Math::Mat4> bones) {
+		PlacedChange change{ PlacedChange::Kind::Pose, id };
+		change.bones = std::move(bones);
+		mPlacedChanges.push_back(std::move(change));
+	}
+
+	const std::vector<Math::Mat4>* GpuScene::placedPose(const ecss::EntityId id) const {
+		const auto it = mPoses.find(id);
+		return it == mPoses.end() ? nullptr : &it->second;
+	}
+
+	uint32_t GpuScene::placedPoseBounds(const ecss::EntityId id) const {
+		const auto it = mPlaced.find(id);
+		return it == mPlaced.end() || it->second.shape >= mShapes.size() ? 0u : mShapes[it->second.shape].poseBounds;
 	}
 
 	void GpuScene::reshapePlaced(const ecss::EntityId id, const uint32_t shape) {
@@ -1124,13 +1150,24 @@ namespace SFE::Render {
 			return;
 		}
 		const bool nearFade = std::binary_search(mNearFade.begin(), mNearFade.end(), id);
+		// Posed by bones of its own: its parts hung from bones drawn by them, from where its range in the bones' buffer is
+		// (RenderSystem::boneRange, the room for its parts' pose boxes before it); without a pose, those parts left out.
+		uint32_t boneOffset = 0;
+		if (placed.posed) {
+			if (auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>()) {
+				boneOffset = renderSystem->boneRange(id).offset;
+			}
+		}
 		auto& refs = mEntityRefs[id];
 		for (size_t i = 0; i < shape.parts.size(); ++i) {
 			const auto& mesh = shape.parts[i].mesh;
+			if (mesh.skinned && !placed.posed) {
+				continue;
+			}
 			const auto& resolved = shape.resolved[i];
 			const auto add = [&](const List list, const uint32_t group, const uint32_t batchKey, const uint32_t levelMesh) {
 				materials.hold(resolved.material, true);
-				addInstance(refs, id, list, group, batchKey, { id, levelMesh, resolved.material, 0 });
+				addInstance(refs, id, list, group, batchKey, { id, levelMesh, resolved.material, boneOffset });
 			};
 			if (resolved.shadow != UINT32_MAX) {
 				const auto& caster = casterOf(mesh, shape.parts[i].material);
@@ -1180,8 +1217,26 @@ namespace SFE::Render {
 				}
 			}
 		};
+		// Where a copy goes now, in the tree or the lists: its instances taken away and given again when that changes, or
+		// when `again` (its parts drawn otherwise: posed, unposed, its bones' room taken anew).
+		const auto rehome = [&](const ecss::EntityId id, Placed& placed, const bool again) {
+			const bool want = treeWanted(placed, materials);
+			if (want == placed.inTree && !again) {
+				return;
+			}
+			if (want != placed.inTree) {
+				mTreeTouched.push_back(id);
+			}
+			placed.inTree = want;
+			removeEntity(id);
+			addPlaced(id, placed, materials);
+		};
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		mPosed.clear();
+		mUnposed.clear();
 		auto changes = std::exchange(mPlacedChanges, {});
-		for (const auto& change : changes) {
+		for (auto& change : changes) {
 			const auto found = mPlaced.find(change.id);
 			switch (change.kind) {
 			case PlacedChange::Kind::Place: {
@@ -1211,6 +1266,12 @@ namespace SFE::Render {
 					mPlaced.erase(found);
 					removeEntity(change.id);
 					setReachOf(change.id, 0.f);
+					mMoving.erase(change.id);
+					// Its pose's room given back (RenderSystem, unposed), before its id is taken again.
+					if (mPoses.erase(change.id) != 0) {
+						std::erase(mPosed, change.id);
+						mUnposed.push_back(change.id);
+					}
 					// Its words go with it, as an entity's do, before its id is taken again.
 					EntityUser::instance().clear(change.id);
 					mCopies->setWorded(static_cast<uint32_t>(change.id), false);
@@ -1225,6 +1286,12 @@ namespace SFE::Render {
 					boundPlaced(found->second);
 					mPlacedCells[cellOf(found->second)].push_back(change.id);
 					mMoved.push_back(change.id);
+					// The lists' while it moves: out of the tree at its first move, back once it has lain still (below).
+					mMoving[change.id] = now;
+					if (!found->second.moving) {
+						found->second.moving = true;
+						rehome(change.id, found->second, false);
+					}
 					if (found->second.inTree) {
 						mTreeTouched.push_back(change.id);
 					}
@@ -1239,6 +1306,11 @@ namespace SFE::Render {
 					if (wasInTree || found->second.inTree) {
 						mTreeTouched.push_back(change.id);
 					}
+					// Posed, its bones' room taken anew with the room its new shape's pose boxes want.
+					if (found->second.posed && renderSystem) {
+						renderSystem->forgetBones(change.id);
+						mPosed.push_back(change.id);
+					}
 					removeEntity(change.id);
 					addPlaced(change.id, found->second, materials);
 				}
@@ -1248,26 +1320,57 @@ namespace SFE::Render {
 					found->second.reach = change.reach;
 					setReachOf(change.id, change.reach);
 					// Into the tree or out of it: its instances taken away or given.
-					if (const bool want = treeWanted(found->second, materials); want != found->second.inTree) {
-						found->second.inTree = want;
-						mTreeTouched.push_back(change.id);
-						removeEntity(change.id);
-						addPlaced(change.id, found->second, materials);
+					rehome(change.id, found->second, false);
+				}
+				break;
+			case PlacedChange::Kind::Pose:
+				if (found != mPlaced.end()) {
+					const auto had = mPoses.find(change.id);
+					const bool wasPosed = had != mPoses.end();
+					const bool posed = !change.bones.empty();
+					// Another count of bones: room for them taken anew, at an offset its instances are given again with.
+					const bool resized = wasPosed && posed && had->second.size() != change.bones.size();
+					if (resized && renderSystem) {
+						renderSystem->forgetBones(change.id);
 					}
+					if (posed) {
+						mPoses[change.id] = std::move(change.bones);
+						std::erase(mUnposed, change.id);
+						mPosed.push_back(change.id);
+					}
+					else if (wasPosed) {
+						mPoses.erase(had);
+						std::erase(mPosed, change.id);
+						mUnposed.push_back(change.id);
+					}
+					found->second.posed = posed;
+					rehome(change.id, found->second, wasPosed != posed || resized);
 				}
 				break;
 			}
 		}
+		// The copies that have lain still since they last moved: back where they go (the tree, for most).
+		for (auto it = mMoving.begin(); it != mMoving.end();) {
+			if (now - it->second < kStillSeconds) {
+				++it;
+				continue;
+			}
+			if (const auto placed = mPlaced.find(it->first); placed != mPlaced.end()) {
+				placed->second.moving = false;
+				rehome(it->first, placed->second, false);
+			}
+			it = mMoving.erase(it);
+		}
 		flushTree();
 		// Placed and moved in one update: its transform goes up once, as a placed one's.
-		if (!mMoved.empty()) {
-			std::sort(mMoved.begin(), mMoved.end());
-			mMoved.erase(std::unique(mMoved.begin(), mMoved.end()), mMoved.end());
+		for (auto* ids : { &mMoved, &mPosed, &mUnposed }) {
+			std::sort(ids->begin(), ids->end());
+			ids->erase(std::unique(ids->begin(), ids->end()), ids->end());
 		}
 	}
 
 	bool GpuScene::treeWanted(const Placed& placed, GpuMaterialTable& materials) {
-		if (!mTreeOn || placed.reach != 0.f || placed.shape >= mShapes.size()) {
+		if (!mTreeOn || placed.reach != 0.f || placed.moving || placed.posed || placed.shape >= mShapes.size()) {
 			return false;
 		}
 		auto& shape = mShapes[placed.shape];

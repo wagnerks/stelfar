@@ -55,6 +55,8 @@ namespace SFE {
 		// Indexed by meshId; entry 0 is unused. Grows only, so its size doubles as a version.
 		// Entries from `first` on. An entry never changes once added: offsets survive a grow.
 		std::vector<GpuMesh> meshTable(size_t first = 0);
+		// The entry of mesh `id` alone; an empty one (rigid, no levels) for an id it has none of.
+		GpuMesh meshEntry(size_t id);
 		size_t meshCount();
 
 	private:

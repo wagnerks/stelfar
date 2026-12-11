@@ -255,6 +255,11 @@ namespace SFE {
 		return { mMeshTable.begin() + static_cast<std::ptrdiff_t>(first), mMeshTable.end() };
 	}
 
+	GpuMesh MeshVaoRegistry::meshEntry(const size_t id) {
+		std::lock_guard lock(mMutex);
+		return id < mMeshTable.size() ? mMeshTable[id] : GpuMesh{};
+	}
+
 	size_t MeshVaoRegistry::meshCount() {
 		std::lock_guard lock(mMutex);
 		return mMeshTable.size();

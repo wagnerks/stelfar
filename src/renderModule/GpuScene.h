@@ -163,13 +163,19 @@ namespace SFE::Render {
 		// the lists: walked by the GPU for every view a cell at a time, drawn as its model's voxels or its cell's where those
 		// show within the screen's error, else by its triangles, each part in a bin of the group it would be in -- a batch of
 		// that group the walk writes the command of. Params Geometry/tree off puts them in the lists as the rest.
+		//
+		// Two kinds of copy are the lists' while they are so, back in the tree after: one posed by bones of its own
+		// (posePlaced: its parts hung from bones drawn by them, which the tree's walk has none of), and one that moves
+		// (movePlaced), until it has lain still for Params Geometry/stillSeconds -- the tree's cells are not made again
+		// under it every frame, the lists taking its transform as an entity's.
 		struct ShapePart {
 			RenderMeshData mesh;
 			ComponentsModule::MaterialComponent material;
 		};
 		// Main thread. A shape of `parts` (one whose material is hidden left out, as an entity's), `boundsMin` and
 		// `boundsMax` the box round all of them in the model's own space: its number, for place. `voxels`: its model's far
-		// representation (Model::voxels), its parts numbered as `parts` are given (Voxel::part); null for none.
+		// representation (Model::voxels), its parts numbered as `parts` are given (Voxel::part); null for none. A part hung
+		// from bones (RenderMeshData::skinned) is drawn only by a copy with a pose of its own (posePlaced), and has no voxels.
 		uint32_t addShape(std::vector<ShapePart> parts, const Math::Vec3& boundsMin, const Math::Vec3& boundsMax,
 			std::shared_ptr<const VoxelModel> voxels = nullptr);
 		// Main thread. A copy of `shape` at `transform`, drawn while the player's camera is no farther than `reach` metres
@@ -182,8 +188,13 @@ namespace SFE::Render {
 		// Main thread. The copy taken away with the next update, its words with it (as an entity's go when it does); its id
 		// is given to a later copy after that.
 		void unplace(ecss::EntityId id);
-		// Main thread. The copy moved: its transform from the next frame, the last frame's as it was (the motion's).
+		// Main thread. The copy moved: its transform from the next frame, the last frame's as it was (the motion's). Many
+		// moved at once (a heap's pieces tumbling) go up together with the next update, the transforms in runs of ids.
 		void movePlaced(ecss::EntityId id, const Math::Mat4& transform);
+		// Main thread. The copy posed by bones of its own from the next frame: `bones` its shape's skin's, in its model's
+		// space, as an ArmatureBonesComponent's are; its parts hung from bones drawn by them. Empty takes the pose away, and
+		// with it those parts. A pose of another count of bones takes room for them anew.
+		void posePlaced(ecss::EntityId id, std::vector<Math::Mat4> bones);
 		// Main thread. The copy drawn as another shape, or out to another reach.
 		void reshapePlaced(ecss::EntityId id, uint32_t shape);
 		void setPlacedReach(ecss::EntityId id, float reach);
@@ -193,6 +204,14 @@ namespace SFE::Render {
 		std::vector<ecss::EntityId> placedIds() const;
 		const std::vector<ecss::EntityId>& moved() const { return mMoved; }
 		size_t placedCount() const { return mPlaced.size(); }
+		// RenderSystem: a copy's pose as the last update left it, nullptr for none; and the room before its bones the cull
+		// reads its parts' pose boxes from (MeshVaoRegistry's skinned - 1, its shape's most). Those whose pose the last
+		// update gave or changed, sorted, for their bones to go up with this frame, and those whose pose it took away,
+		// their room to be given back.
+		const std::vector<Math::Mat4>* placedPose(ecss::EntityId id) const;
+		uint32_t placedPoseBounds(ecss::EntityId id) const;
+		const std::vector<ecss::EntityId>& posed() const { return mPosed; }
+		const std::vector<ecss::EntityId>& unposed() const { return mUnposed; }
 
 		// Transparent casters draw this mesh into the cascades instead of their own.
 		void setGlassShadowProxy(const RenderMeshData& mesh) { mGlassShadowProxy = mesh; markDirty(); }
@@ -422,6 +441,9 @@ namespace SFE::Render {
 			// UINT32_MAX for one left out.
 			std::shared_ptr<const VoxelModel> voxels;
 			std::vector<uint32_t> voxelParts;
+			// The most room before a posed copy's bones its parts hung from bones read their pose boxes from (MeshVaoRegistry's
+			// skinned - 1); 0 for none.
+			uint32_t poseBounds = 0;
 			// As resolved: whether a part is glass, and the lists its parts are drawn into (1 << List each); whether its
 			// parts' bins are made and the tree told of them (SceneCopies::setShape). Whether a copy of it has had words of
 			// its own (EntityUser): its parts' groups that read them made too, kept from then on.
@@ -443,16 +465,19 @@ namespace SFE::Render {
 			uint32_t shape = 0;
 			float reach = 0.f;
 			bool inTree = false; // in the scene's tree, not the lists
+			bool moving = false; // moved within Geometry/stillSeconds: the lists'
+			bool posed = false;  // with bones of its own (posePlaced): the lists'
 			Math::Mat4 transform{ 1.f };
 			Math::Vec3 centre;  // the world box round it, for the near fade
 			Math::Vec3 half;
 		};
 		struct PlacedChange {
-			enum class Kind : uint8_t { Place, Unplace, Move, Reshape, Reach } kind = Kind::Place;
+			enum class Kind : uint8_t { Place, Unplace, Move, Reshape, Reach, Pose } kind = Kind::Place;
 			ecss::EntityId id = 0;
 			uint32_t shape = 0;
 			float reach = 0.f;
 			Math::Mat4 transform{ 1.f };
+			std::vector<Math::Mat4> bones; // a pose's
 		};
 		// The groups a mesh of `material` is drawn in, as addEntity and resolveShape both put it: into the cascades (none:
 		// UINT32_MAX), as glass, into the G-buffer. `caster` the mesh it casts with (the glass proxy for glass that has one).
@@ -536,6 +561,12 @@ namespace SFE::Render {
 		std::unordered_map<ecss::EntityId, Placed> mPlaced;
 		std::vector<PlacedChange> mPlacedChanges; // main thread, applied by update
 		std::vector<ecss::EntityId> mMoved;
+		// The copies' poses (posePlaced), and those the last update gave or took away.
+		std::unordered_map<ecss::EntityId, std::vector<Math::Mat4>> mPoses;
+		std::vector<ecss::EntityId> mPosed;
+		std::vector<ecss::EntityId> mUnposed;
+		// When each copy that moves last moved, steady seconds: the lists' until it has lain still (Placed::moving).
+		std::unordered_map<ecss::EntityId, double> mMoving;
 		// Ids unplaced by an update, taken again by later copies (place).
 		std::vector<ecss::EntityId> mFreed;
 		std::mutex mFreedMutex;

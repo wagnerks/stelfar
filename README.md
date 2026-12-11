@@ -525,6 +525,13 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   frames (`movePlaced`, `reshapePlaced`, `unplace`). A copy with a reach is drawn by its triangles within it of the
   player's camera and not past it; one with none (0), and no glass, goes into the scene's tree and is drawn however
   far it shows. An application draws nothing of its own past a copy's reach: no impostors, no far pass.
+- **Copies that move, and copies with a pose.** Many moved at once (a heap's pieces tumbling) are taken together by the
+  next scene update, their transforms sent up in runs of ids. A copy of the tree that moves is the lists' while it does,
+  culled one by one, and back in the tree once it has lain still for `Geometry/stillSeconds` (1): the tree's cells are
+  not made again under it every frame. A copy posed by bones of its own (`GpuScene::posePlaced(id, bones)`, its shape's
+  skin's in its model's space, as an `ArmatureBonesComponent`'s) has its parts hung from bones drawn by them, from room
+  of its own in the bones' buffer (`RenderSystem::boneRange`), by the lists; without a pose those parts are left out and
+  the rest is the tree's.
 - **The application's look on it, near and far.** Its surface hook (`sfe_user_surface.glsl`) is called on every surface
   the G-buffer has: the default one, a cut-out's (`g_buffer_masked.fs`, leaves and cards, after its cut) and the voxels'
   -- a voxel a surface with no maps (`SFE_SURFACE_UNMAPPED`; the hook's file says what each is given) -- its frame data
@@ -571,9 +578,10 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   GPU within 0.5 ms either way: at the default error a copy turns to voxels only where its triangles are as small.
   Their cost is the ray's walk through a brick's voxels (from 700 m above the forest 7.5 of the G-buffer's 10.9 ms, the
   bricks' faces alone 1.3), and it falls with the error: at 4 pixels the frame there takes 10.1 ms of GPU against 15.2.
-- **What it does not do yet.** Grass is still the application's own pass. A copy with glass or an armature is never in
-  the tree. A voxel takes no decals, and its hook has no texture coordinates or maps of the material. Moved copies are told one by one (`movePlaced`). The voxels' cost is their fragments: a brick's faces are
-  walked voxel by voxel, and with the error raised past a few pixels their coverage shows as a still grain.
+- **What it does not do yet.** Grass is still the application's own pass, and there are no pictures of a model (impostors)
+  beside its voxels. A copy with glass, a pose of its own or still moving is never in the tree. A voxel takes no decals,
+  and its hook has no texture coordinates or maps of the material. The voxels' cost is their fragments: a brick's faces
+  are walked voxel by voxel, and with the error raised past a few pixels their coverage shows as a still grain.
 
 ## Code patched while it runs
 

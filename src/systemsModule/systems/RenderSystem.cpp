@@ -652,6 +652,12 @@ namespace SFE::SystemsModule {
 				mScene.markEntity(entity);
 			}
 			mScene.update(mMaterials);
+			// The placed copies' poses: the room of those taken away given back, those given or changed sent up with this
+			// frame, as their instances are.
+			for (const auto id : mScene.unposed()) {
+				releaseBones(id);
+			}
+			stageBones(mScene.posed());
 		}
 		SFE_PROFILE_ZONE("Render added");
 		// An entity can join the scene after this frame's dirty transforms were taken, its id past the
@@ -896,6 +902,14 @@ namespace SFE::SystemsModule {
 			}
 		}
 		if (count == 0) {
+			// A copy placed without an entity, posed by bones of its own (GpuScene::posePlaced): room for its shape's pose
+			// boxes, which it has none of (the cull keeps to its parts' bind boxes, grown as a skin's).
+			if (const auto* pose = mScene.placedPose(entity)) {
+				count = static_cast<uint32_t>(pose->size());
+				bounds = mScene.placedPoseBounds(entity);
+			}
+		}
+		if (count == 0) {
 			return {};
 		}
 
@@ -1060,12 +1074,14 @@ namespace SFE::SystemsModule {
 	void RenderSystem::stageBones(const std::vector<ecss::EntityId>& sortedIds) {
 		auto& registry = ECSHandler::registry();
 		for (const auto id : sortedIds) {
+			// An entity's pose, or a placed copy's (GpuScene::posePlaced).
 			const auto armature = registry.pinComponent<const ComponentsModule::ArmatureBonesComponent>(id);
-			if (!armature || armature->boneMatrices.empty()) {
+			const auto* matrices = armature ? &armature->boneMatrices : mScene.placedPose(id);
+			if (!matrices || matrices->empty()) {
 				continue;
 			}
 			const auto range = boneRange(id);
-			const size_t boneCount = (std::min)(armature->boneMatrices.size(), static_cast<size_t>(range.count));
+			const size_t boneCount = (std::min)(matrices->size(), static_cast<size_t>(range.count));
 			if (boneCount == 0) {
 				continue;
 			}
@@ -1082,8 +1098,8 @@ namespace SFE::SystemsModule {
 				slots[i][1] = Math::Vec4(-1.f);
 			}
 			if (!animated) {
-				std::copy_n(armature->boneMatrices.begin(), boneCount, slots.begin() + range.bounds);
-				growPoseBounds(id, armature->boneMatrices, boneCount, range.bounds, slots);
+				std::copy_n(matrices->begin(), boneCount, slots.begin() + range.bounds);
+				growPoseBounds(id, *matrices, boneCount, range.bounds, slots);
 			}
 			if (!slots.empty()) {
 				// What the bones were last frame, for the motion vectors. A pose written here and left alone does not
