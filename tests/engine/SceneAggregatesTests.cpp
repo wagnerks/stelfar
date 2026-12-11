@@ -331,8 +331,12 @@ namespace SFE::SceneAggregatesTests {
 			return false;
 		}
 		const auto& record = aggregates.tree().nodes()[node];
-		const float pixels = Render::ClusterLodRule::sfeClusterPixels(a->error, depthOf(view, record.lo, record.hi), view.pixelsPerUnit, view.perspective ? 1u : 0u, view.nearPlane);
-		return Render::SceneCullRule::sfeSceneStandsIn(pixels, view.threshold, a->kinds, view.cull.mask);
+		const float depth = depthOf(view, record.lo, record.hi);
+		const auto pixelsOf = [&](const float error) {
+			return Render::ClusterLodRule::sfeClusterPixels(error, depth, view.pixelsPerUnit, view.perspective ? 1u : 0u, view.nearPlane);
+		};
+		return Render::SceneCullRule::sfeSceneStandsIn(pixelsOf(a->error), view.threshold, a->kinds, view.cull.mask, pixelsOf(record.largest),
+			view.copyPixels);
 	}
 
 	// Every object under a cell.
@@ -464,6 +468,51 @@ namespace SFE::SceneAggregatesTests {
 		EXPECT_GT(copiesDrawn, 0u);
 		std::printf("40 views drew %zu cells and %zu copies by themselves; %zu cells, %.1f MB of aggregates\n", cellsDrawn, copiesDrawn, tree.nodes().size(),
 			aggregates.bytes() / 1048576.0);
+	}
+
+	// A cell's aggregate stands in for its copies only while the largest of them shows no larger than the view's copyPixels
+	// (sfeSceneStandsIn): every cell drawn has its largest copy within them, each copy drawn once still; with none allowed
+	// no cell is drawn at all, every copy by itself.
+	TEST(SceneAggregates, ACellStandsInOnlyForCopiesNoLargerThanTheViewAllows) {
+		World w = randomWorld(3000, 21);
+		SceneTree tree(SceneTreeOptions{ 8.f, 9 });
+		SceneAggregates aggregates(tree, SceneAggregateOptions{ 16, 4 });
+		std::vector<uint32_t> all(w.copies.size());
+		std::iota(all.begin(), all.end(), 0u);
+		tell(aggregates, all, w.copies);
+		EXPECT_GT(makeAll(aggregates), 0u);
+		std::mt19937 rng(5);
+		size_t unlimited = 0;
+		size_t limited = 0;
+		size_t none = 0;
+		for (auto view : randomViews(rng, w, 30)) {
+			std::vector<uint32_t> copies;
+			std::vector<uint32_t> cells;
+			aggregates.walk(view, copies, cells);
+			unlimited += cells.size();
+			view.copyPixels = 4.f;
+			drawsEachOnce(aggregates, view, "copies of 4 pixels at most");
+			copies.clear();
+			cells.clear();
+			aggregates.walk(view, copies, cells);
+			limited += cells.size();
+			for (const uint32_t cell : cells) {
+				const auto& record = tree.nodes()[cell];
+				const float largest = Render::ClusterLodRule::sfeClusterPixels(record.largest, depthOf(view, record.lo, record.hi), view.pixelsPerUnit,
+					view.perspective ? 1u : 0u, view.nearPlane);
+				EXPECT_LE(largest, view.copyPixels) << "cell " << cell << " drawn for a copy larger than the view allows";
+			}
+			view.copyPixels = 0.f;
+			drawsEachOnce(aggregates, view, "no copy allowed");
+			copies.clear();
+			cells.clear();
+			aggregates.walk(view, copies, cells);
+			none += cells.size();
+		}
+		EXPECT_GT(unlimited, 0u);
+		EXPECT_EQ(none, 0u);
+		std::printf("30 views drew %zu cells with no limit on their copies, %zu with copies of 4 pixels at most, %zu with none\n", unlimited, limited,
+			none);
 	}
 
 	// A view's walk until it wants nothing more, each round's wanted told of and made: the cells it then draws, each as the

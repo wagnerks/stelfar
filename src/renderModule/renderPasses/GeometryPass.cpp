@@ -163,6 +163,9 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mGBufferPipelineDesc = pipelineDesc;
 	if (renderDataHandle.scene && frameLayout) {
 		mVoxelPipeline = renderDataHandle.scene->voxelPipeline(pipelineDesc, frameLayout, {});
+		mImpostorPipeline = renderDataHandle.scene->impostorPipeline(pipelineDesc, frameLayout, {});
+		mVoxelPlainPipeline = renderDataHandle.scene->voxelPipeline(pipelineDesc, frameLayout, "SFE_NO_WORDS");
+		mImpostorPlainPipeline = renderDataHandle.scene->impostorPipeline(pipelineDesc, frameLayout, "SFE_NO_WORDS");
 	}
 	mGBufferPipelines.emplace(std::string(ComponentsModule::DefaultGBufferVS) + "|" + ComponentsModule::DefaultGBufferFS, geometryPipeline);
 
@@ -436,14 +439,28 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	if (occludedVisible) {
 		drawGBuffer(cmd, mCameraView, renderSystem->frameSetHandle(), materials, fillMode, true);
 		rhi->cmdGpuMark(cmd, "drawn, occluded", false);
-		// The scene's voxels the walk listed with this phase, tested against the pyramid as the rest.
-		if (mVoxelPipeline) {
-			const auto frameSet = renderSystem->frameSetHandle();
-			rhi->cmdBindPipeline(cmd, mVoxelPipeline);
-			rhi->cmdBindDescriptorSets(cmd, mVoxelPipeline, 0, &frameSet, 1);
-			scene.drawVoxels(cmd, mCameraView, mVoxelPipeline);
-			rhi->cmdGpuMark(cmd, "voxels", false);
-		}
+		// The scene's voxels the walk listed with this phase, tested against the pyramid as the rest, and the copies it listed
+		// as their impostors: those of copies with no words of their own by the variants that read none, then the rest.
+		const auto frameSet = renderSystem->frameSetHandle();
+		const auto far_ = [&](const PipelineHandle pipeline, const bool worded, const bool voxels) {
+			if (!pipeline) {
+				return;
+			}
+			rhi->cmdBindPipeline(cmd, pipeline);
+			rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &frameSet, 1);
+			if (voxels) {
+				scene.drawVoxels(cmd, mCameraView, pipeline, worded);
+			}
+			else {
+				scene.drawImpostors(cmd, mCameraView, pipeline, worded);
+			}
+		};
+		far_(mVoxelPlainPipeline, false, true);
+		far_(mVoxelPipeline, true, true);
+		rhi->cmdGpuMark(cmd, "voxels", false);
+		far_(mImpostorPlainPipeline, false, false);
+		far_(mImpostorPipeline, true, false);
+		rhi->cmdGpuMark(cmd, "impostors", false);
 	}
 	// The grid keeps its own pipeline, so it stays filled in wireframe mode -- which is what it
 	// already did, since binding a pipeline reset the polygon mode on OpenGL anyway.

@@ -1,0 +1,1043 @@
+#include "SceneImpostors.h"
+#include "ImpostorShare.h"
+
+#include <algorithm>
+#include <cmath>
+#include <array>
+#include <queue>
+#include <cstring>
+
+#include "assetsModule/TextureStreaming.h"
+#include "assetsModule/modelModule/MeshVaoRegistry.h"
+#include "assetsModule/modelModule/VertexStreams.h"
+#include "core/ECSHandler.h"
+#include "core/Engine.h"
+#include "core/Params.h"
+#include "debugModule/Profiler.h"
+#include "logsModule/logger.h"
+#include "renderModule/ImpostorRule.h"
+#include "renderModule/LodRule.h"
+#include "renderModule/MaterialRules.h"
+#include "renderModule/MaterialTextures.h"
+#include "renderModule/UserFrameSet.h"
+#include "systemsModule/systems/RenderSystem.h"
+
+namespace SFE::Render {
+	namespace {
+		constexpr uint32_t kGrid = ImpostorRule::kSfeImpostorFrames;
+		constexpr uint32_t kFrames = kGrid * kGrid;
+		constexpr uint32_t kTexels = ImpostorRule::kSfeImpostorTexels;
+		constexpr uint32_t kLevels = ImpostorRule::kSfeImpostorLevels;
+		constexpr uint32_t kAtlasSide = kGrid * kTexels;
+		constexpr uint32_t kSizes = ImpostorRule::kSfeImpostorSizes;
+		constexpr uint32_t kCells = ImpostorRule::kSfeImpostorCells;
+		constexpr uint32_t kCellTexels = kAtlasSide / kCells;
+		// A frame's texels along a side in the bake: twice the atlas's finest, so even its finest level is each texel the
+		// coverage of four of the bake's.
+		constexpr uint32_t kBakeTexels = 2 * kTexels;
+		// A shape's copies stand upright when their up is within this of the world's (cos 30 degrees).
+		constexpr float kUpright = 0.866f;
+		// The places are shared out again (SceneImpostors::plan) every so many frames.
+		constexpr uint64_t kPlanFrames = 30;
+		// A place whose shape was wanted within these frames is not given to another: the walks' word of it comes back a
+		// few frames late.
+		constexpr uint64_t kKeepFrames = 12;
+		// A shape whose textures went before it was made is not tried again for these frames.
+		constexpr uint64_t kRetryFrames = 240;
+
+		float& kParallax = Params::value("Geometry", "impostorParallax", 0.1f, { .help = "The share of the shape's radius, times "
+			"the angle between two of its impostor's frames, that an impostor drawn from the three frames nearest the eye strays "
+			"from the shape by (sfeImpostorError; a texel of its frames if more). Less: copies drawn as their impostors only "
+			"further off.", .min = 0.01f, .max = 1.f });
+		int& kTriangles = Params::value("Geometry", "impostorTriangles", 0, { .help = "A shape whose coarsest level has no "
+			"more triangles than this has no impostor, its triangles drawn as far as they show (0: every shape has one -- a few "
+			"hundred triangles of a crown's cut-out cards far off cost more than its impostor).", .min = 0, .max = 5000 });
+		int& kLayers = Params::value("Geometry", "impostorLayers", 128, { .help = "The impostors' atlas's layers, 4 MB each, "
+			"16 cells a layer, shared out by the drawing each cell saves: a shape's place a whole layer, a quarter or a "
+			"sixteenth. Changed: every impostor made again.", .min = 4, .max = 256 });
+		int& kBakes = Params::value("Geometry", "impostorBakes", 2, { .help = "Impostors made a frame at most, those whose "
+			"place saves most drawing first, each as soon as its shape's textures are on the device whole.", .min = 1, .max = 16 });
+
+		RenderHardwareInterface* device() {
+			return Engine::instance()->rhi();
+		}
+
+
+		// What each part's bake draw is pushed (impostor_bake.vs and .fs's ImpostorBake).
+		struct BakePush {
+			float sphere[4]{};
+			uint32_t flags = 0;
+			uint32_t material = 0;
+			uint32_t part = 0;
+			uint32_t pad = 0;
+		};
+		static_assert(sizeof(BakePush) == 32);
+		// impostor_pack.fs's ImpostorPack.
+		struct PackPush {
+			uint32_t level = 0;
+			uint32_t bakeTexels = kBakeTexels;
+			uint32_t first = 0; // the place's first texel at the level: x, and y above 16 bits
+			uint32_t frameTexels = 0;
+		};
+
+		// The sphere round a box: its middle and half its diagonal.
+		void sphereOf(const Math::Vec3& lo, const Math::Vec3& hi, Math::Vec3& centre, float& radius) {
+			centre = (lo + hi) * 0.5f;
+			radius = Math::length(hi - lo) * 0.5f;
+		}
+
+		uint64_t keyOf(const SceneImpostors::Source& source) {
+			uint64_t key = 1469598103934665603ull;
+			const auto mix = [&key](const uint64_t v) {
+				key ^= v;
+				key *= 1099511628211ull;
+			};
+			for (const auto& part : source.parts) {
+				mix(part.mesh.meshId);
+				mix(part.part);
+				mix(MaterialRules::materialHash(part.material));
+			}
+			for (const float v : { source.lo.x, source.lo.y, source.lo.z, source.hi.x, source.hi.y, source.hi.z }) {
+				uint32_t bits = 0;
+				std::memcpy(&bits, &v, sizeof(bits));
+				mix(bits);
+			}
+			return key;
+		}
+	}
+
+	struct SceneImpostors::ShapeState {
+		Source source;
+		uint64_t key = 0;
+		bool bound = false;        // told of since the groups were last made anew
+		bool eligible = false;     // has parts, and more triangles at its coarsest than Geometry/impostorTriangles
+		uint32_t triangles = 0;    // at its coarsest: what a copy costs to draw otherwise far off
+		uint32_t sway = kNone;     // the material its cards sway as
+		bool hemi = true;          // every copy of it stood upright so far
+		Slot made;                 // the place holding its frames, none (no layer) while none does
+		Slot pending;              // the place it is being made in, till made
+		bool waiting = false;      // that place taken, its textures held till they are whole
+		uint64_t wanted = 0;       // the frame a walk last wanted it in
+		uint32_t need = kSizes;    // the size of place wanted then (kSizes: none)
+		std::array<uint32_t, kSizes> copiesAt{}; // the copies that wanted it then, by the coarsest size of place that would do
+		uint32_t share = kSizes;   // the size of place it is to have (plan), kSizes for none
+		float depth = 0.f;         // the nearest it was wanted at then
+		uint64_t failed = 0;       // the frame its textures were found gone, 0 never
+		AssetsModule::TextureStreaming::Held held;
+	};
+
+	// A shape's impostor to be made on the device: its parts as drawn into the bake.
+	struct SceneImpostors::Job {
+		uint32_t shape = 0;
+		Slot slot;
+		BakePush push;
+		struct Part {
+			uint32_t firstIndex = 0;
+			uint32_t indexCount = 0;
+			int32_t firstVertex = 0;
+			uint32_t entry = 0;
+			uint32_t part = 0;
+			ComponentsModule::Materials materials;
+		};
+		std::vector<Part> parts;
+	};
+
+	SceneImpostors::SceneImpostors() = default;
+
+	SceneImpostors::~SceneImpostors() {
+		auto* rhi = Singleton<Engine>::isAlive() ? Engine::instance()->rhi() : nullptr;
+		if (!rhi) {
+			return;
+		}
+		dropAtlas();
+		for (const auto texture : { mBakeColour, mBakeShape, mBakeSurface, mBakeDepth }) {
+			if (texture) {
+				rhi->destroyTexture(texture);
+			}
+		}
+		if (mBakeTarget) {
+			rhi->destroyFramebuffer(mBakeTarget);
+		}
+		for (const auto& [frame, set] : mSpentSets) {
+			rhi->freeDescriptorSet(set);
+		}
+		if (mPackSet) {
+			rhi->freeDescriptorSet(mPackSet);
+		}
+		for (const auto pipeline : { mBakePipeline, mPackPipeline }) {
+			if (pipeline) {
+				rhi->destroyGraphicsPipeline(pipeline);
+			}
+		}
+		for (const auto pass : { mBakePass, mPackPass }) {
+			if (pass) {
+				rhi->destroyRenderPass(pass);
+			}
+		}
+		for (const auto layout : { mTextureLayout, mPackLayout }) {
+			if (layout) {
+				rhi->destroyDescriptorSetLayout(layout);
+			}
+		}
+		if (mRecordBuffer) {
+			rhi->destroyBuffer(mRecordBuffer);
+		}
+		for (const auto sampler : { mSampler, mPackSampler }) {
+			if (sampler) {
+				rhi->destroySampler(sampler);
+			}
+		}
+	}
+
+	void SceneImpostors::init() {
+		auto* rhi = device();
+		// The bake's targets: a layer a frame, each frame's picture whole.
+		const auto bakeTexture = [&](const TextureFormat format, const TextureUsage usage, const char* name) {
+			TextureDesc desc;
+			desc.width = kBakeTexels;
+			desc.height = kBakeTexels;
+			desc.depth = kFrames;
+			desc.dimension = TextureDimension::Array;
+			desc.format = format;
+			desc.usage = usage;
+			desc.debugName = name;
+			return rhi->createTexture(desc);
+		};
+		mBakeColour = bakeTexture(TextureFormat::SRGB8_ALPHA8, TextureUsage::Sampled | TextureUsage::ColorAttachment, "Impostor bake");
+		mBakeShape = bakeTexture(TextureFormat::RGBA16F, TextureUsage::Sampled | TextureUsage::ColorAttachment, "Impostor bake");
+		mBakeSurface = bakeTexture(TextureFormat::RGBA8, TextureUsage::Sampled | TextureUsage::ColorAttachment, "Impostor bake");
+		mBakeDepth = bakeTexture(TextureFormat::DEPTH_COMPONENT32F, TextureUsage::DepthStencilAttachment, "Impostor bake");
+
+		RenderPassDesc bake;
+		bake.colorAttachmentCount = 3;
+		const TextureFormat bakeFormats[3] = { TextureFormat::SRGB8_ALPHA8, TextureFormat::RGBA16F, TextureFormat::RGBA8 };
+		for (uint32_t i = 0; i < 3; ++i) {
+			bake.colorAttachments[i].loadOp = AttachmentLoadOp::Clear;
+			bake.colorAttachments[i].storeOp = AttachmentStoreOp::Store;
+			bake.colorAttachments[i].clearColor = RhiVec4{ 0.f, 0.f, 0.f, 0.f };
+			bake.colorAttachments[i].format = bakeFormats[i];
+		}
+		bake.hasDepthStencil = true;
+		bake.depthAttachment.loadOp = AttachmentLoadOp::Clear;
+		bake.depthAttachment.storeOp = AttachmentStoreOp::DontCare;
+		bake.depthAttachment.clearDepth = 1.f;
+		bake.depthAttachment.format = TextureFormat::DEPTH_COMPONENT32F;
+		mBakePass = rhi->createRenderPass(bake);
+		FramebufferDesc target;
+		target.width = kBakeTexels;
+		target.height = kBakeTexels;
+		target.layers = kFrames;
+		target.renderPass = mBakePass;
+		for (const auto texture : { mBakeColour, mBakeShape, mBakeSurface }) {
+			target.colorAttachments.push_back({ texture, 0, UINT32_MAX });
+		}
+		target.depthStencilAttachment = FramebufferAttachmentDesc{ mBakeDepth, 0, UINT32_MAX };
+		mBakeTarget = rhi->createFramebuffer(target);
+
+		// Into a place of a layer whose other places are other shapes': what is there kept, the place's texels each written.
+		RenderPassDesc pack;
+		pack.colorAttachmentCount = 3;
+		const TextureFormat atlasFormats[3] = { TextureFormat::SRGB8_ALPHA8, TextureFormat::RGBA8, TextureFormat::RGBA8 };
+		for (uint32_t i = 0; i < 3; ++i) {
+			pack.colorAttachments[i].loadOp = AttachmentLoadOp::Load;
+			pack.colorAttachments[i].storeOp = AttachmentStoreOp::Store;
+			pack.colorAttachments[i].clearColor = RhiVec4{ 0.f, 0.f, 0.f, 0.f };
+			pack.colorAttachments[i].format = atlasFormats[i];
+		}
+		mPackPass = rhi->createRenderPass(pack);
+
+		DescriptorSetLayoutDesc packLayout;
+		for (uint32_t binding = 0; binding < 3; ++binding) {
+			packLayout.bindings.push_back({ binding, DescriptorType::CombinedImageSampler, ShaderStage::Fragment });
+		}
+		mPackLayout = rhi->createDescriptorSetLayout(packLayout);
+		mTextureLayout = rhi->createDescriptorSetLayout(materialTextureLayout());
+
+		SamplerDesc nearest;
+		nearest.minFilter = FilterMode::Nearest;
+		nearest.magFilter = FilterMode::Nearest;
+		mPackSampler = rhi->createSampler(nearest);
+		SamplerDesc linear;
+		linear.minFilter = FilterMode::LinearMipmapLinear;
+		linear.magFilter = FilterMode::Linear;
+		mSampler = rhi->createSampler(linear);
+		mPackSet = rhi->allocateDescriptorSet(mPackLayout);
+		std::vector<WriteDescriptor> writes;
+		uint32_t binding = 0;
+		for (const auto texture : { mBakeColour, mBakeShape, mBakeSurface }) {
+			WriteDescriptor write;
+			write.set = mPackSet;
+			write.binding = binding++;
+			write.images = { DescriptorImageInfo{ texture, mPackSampler } };
+			writes.push_back(write);
+		}
+		rhi->updateDescriptorSets(writes);
+
+		GraphicsPipelineDesc packDesc;
+		packDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/impostor_pack.vs");
+		packDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/impostor_pack.fs");
+		packDesc.cullMode = CullMode::None;
+		packDesc.depthStencilState.depthTest = false;
+		packDesc.depthStencilState.depthWrite = false;
+		packDesc.renderPass = mPackPass;
+		packDesc.descriptorSetLayouts = { mPackLayout };
+		packDesc.pushConstantSize = sizeof(PackPush);
+		packDesc.pushConstantStages = ShaderStage::Fragment;
+		if (packDesc.shaders.vertex && packDesc.shaders.fragment) {
+			mPackPipeline = rhi->createGraphicsPipeline(packDesc);
+		}
+		// The atlas from the start, a layer at least: the draws' sets bind it whether any is made or not.
+		makeAtlas(1);
+		mReady = mPackPipeline && mBakeTarget;
+		if (!mReady) {
+			LogsModule::Logger::LOG_WARNING("SceneImpostors: the pack's pipeline or the bake's targets were not made; no impostors");
+		}
+	}
+
+	bool SceneImpostors::bakePipeline() {
+		if (mBakePipeline) {
+			return true;
+		}
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		if (!renderSystem || !renderSystem->frameSetLayoutHandle() || !mBakePass) {
+			return false;
+		}
+		auto* rhi = device();
+		GraphicsPipelineDesc desc;
+		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/impostor_bake.vs");
+		desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/impostor_bake.fs");
+		if (!desc.shaders.vertex || !desc.shaders.fragment) {
+			mReady = false;
+			return false;
+		}
+		desc.layout = VertexStreams::layout();
+		desc.cullMode = CullMode::None;
+		desc.depthStencilState.depthTest = true;
+		desc.depthStencilState.depthWrite = true;
+		desc.depthStencilState.depthCompareOp = CompareOp::Less;
+		desc.renderPass = mBakePass;
+		desc.descriptorSetLayouts = { renderSystem->frameSetLayoutHandle(), mTextureLayout };
+		// The application's frame data, for its dissolve hook (sfe_user_dissolve.glsl) and the decals laid on a model.
+		UserFrameSet::instance().extend(desc);
+		desc.pushConstantSize = sizeof(BakePush);
+		mBakePipeline = rhi->createGraphicsPipeline(desc);
+		if (!mBakePipeline) {
+			mReady = false;
+		}
+		return static_cast<bool>(mBakePipeline);
+	}
+
+	void SceneImpostors::dropAtlas() {
+		auto* rhi = device();
+		for (const auto framebuffer : mPackTargets) {
+			if (framebuffer) {
+				rhi->destroyFramebuffer(framebuffer);
+			}
+		}
+		mPackTargets.clear();
+		for (auto* texture : { &mColour, &mShape, &mSurface }) {
+			if (*texture) {
+				rhi->destroyTexture(*texture);
+				*texture = {};
+			}
+		}
+		mAtlasLayers = 0;
+	}
+
+	void SceneImpostors::makeAtlas(const uint32_t layers) {
+		dropAtlas();
+		auto* rhi = device();
+		const auto atlas = [&](const TextureFormat format) {
+			TextureDesc desc;
+			desc.width = kAtlasSide;
+			desc.height = kAtlasSide;
+			desc.depth = (std::max)(layers, 1u);
+			desc.mipLevels = kLevels;
+			desc.dimension = TextureDimension::Array;
+			desc.format = format;
+			desc.usage = TextureUsage::Sampled | TextureUsage::ColorAttachment;
+			desc.debugName = "Impostors";
+			return rhi->createTexture(desc);
+		};
+		mColour = atlas(TextureFormat::SRGB8_ALPHA8);
+		mShape = atlas(TextureFormat::RGBA8);
+		mSurface = atlas(TextureFormat::RGBA8);
+		mAtlasLayers = (std::max)(layers, 1u);
+		mPackTargets.assign(size_t{ mAtlasLayers } * kLevels, FramebufferHandle{});
+	}
+
+	void SceneImpostors::setShape(const uint32_t shape, Source source) {
+		if (shape >= mShapes.size()) {
+			mShapes.resize(shape + 1);
+			mRecords.resize(shape + 1);
+			mAllDirty = true;
+		}
+		if (!mShapes[shape]) {
+			mShapes[shape] = std::make_unique<ShapeState>();
+		}
+		auto& state = *mShapes[shape];
+		const uint64_t key = keyOf(source);
+		// Made of other parts or materials now: its frames are no longer it.
+		if (key != state.key) {
+			dropSlots(shape);
+			state.key = key;
+			state.failed = 0;
+		}
+		state.source = std::move(source);
+		state.bound = true;
+		state.sway = kNone;
+		for (const auto& part : state.source.parts) {
+			if (part.material.sway != ComponentsModule::Sway::None) {
+				state.sway = part.entry;
+				break;
+			}
+		}
+		judge(shape);
+		refresh(shape);
+	}
+
+	void SceneImpostors::judge(const uint32_t shape) {
+		auto& state = *mShapes[shape];
+		auto* meshes = MeshVaoRegistry::instance();
+		uint64_t triangles = 0;
+		for (const auto& part : state.source.parts) {
+			const uint32_t coarsest = part.mesh.meshId + (std::max)(part.mesh.lodCount, 1u) - 1u;
+			triangles += meshes->meshEntry(coarsest).indexCount / 3u;
+		}
+		Math::Vec3 centre;
+		float radius = 0.f;
+		sphereOf(state.source.lo, state.source.hi, centre, radius);
+		state.eligible = !state.source.parts.empty() && radius > 0.f && triangles > static_cast<uint64_t>((std::max)(kTriangles, 0));
+		state.triangles = static_cast<uint32_t>((std::min)(triangles, uint64_t{ UINT32_MAX }));
+	}
+
+	void SceneImpostors::clearShapes() {
+		// Their parts are told again with their first copies: till then none is drawn as its impostor. Their frames stay.
+		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
+			if (mShapes[shape]) {
+				mShapes[shape]->bound = false;
+				refresh(shape);
+			}
+		}
+	}
+
+	void SceneImpostors::placed(const uint32_t shape, const Math::Mat4& transform) {
+		if (shape >= mShapes.size() || !mShapes[shape]) {
+			return;
+		}
+		auto& state = *mShapes[shape];
+		if (!state.hemi) {
+			return;
+		}
+		const Math::Vec3 up(transform[1]);
+		const float size = Math::length(up);
+		// Lying any other way up: its frames over the whole sphere from now on, made again.
+		if (size > 0.f && up.y / size < kUpright) {
+			state.hemi = false;
+			dropSlots(shape);
+			refresh(shape);
+		}
+	}
+
+	void SceneImpostors::mark(const Slot& slot, const uint32_t shape) {
+		const uint32_t side = kCells >> slot.size;
+		for (uint32_t y = slot.y; y < slot.y + side; ++y) {
+			for (uint32_t x = slot.x; x < slot.x + side; ++x) {
+				mCells[(size_t{ slot.layer } * kCells + y) * kCells + x] = shape;
+			}
+		}
+	}
+
+	void SceneImpostors::dropSlots(const uint32_t shape) {
+		auto& state = *mShapes[shape];
+		for (auto* slot : { &state.made, &state.pending }) {
+			if (slot->layer != kNone && slot->layer < mLayerCount) {
+				mark(*slot, kNone);
+			}
+			*slot = Slot{};
+		}
+		state.waiting = false;
+		state.held = {};
+		std::erase_if(mJobs, [shape](const Job& job) { return job.shape == shape; });
+	}
+
+	void SceneImpostors::refresh(const uint32_t shape) {
+		const auto& state = *mShapes[shape];
+		Record record;
+		Math::Vec3 centre;
+		float radius = 0.f;
+		sphereOf(state.source.lo, state.source.hi, centre, radius);
+		record.centre[0] = centre.x;
+		record.centre[1] = centre.y;
+		record.centre[2] = centre.z;
+		record.radius = radius;
+		record.lo[0] = state.source.lo.x;
+		record.lo[1] = state.source.lo.y;
+		record.lo[2] = state.source.lo.z;
+		record.hi[0] = state.source.hi.x;
+		record.hi[1] = state.source.hi.y;
+		record.hi[2] = state.source.hi.z;
+		record.flags = state.hemi ? ImpostorRule::kSfeImpostorHemi : 0u;
+		record.best = state.eligible && state.bound && mReady ? ImpostorRule::sfeImpostorError(radius, state.hemi, kParallax) : 0.f;
+		if (state.made.layer != kNone && state.bound && record.best > 0.f) {
+			record.layer = state.made.layer;
+			record.place = ImpostorRule::sfeImpostorPlace(state.made.size, state.made.x, state.made.y);
+			record.error = ImpostorRule::sfeImpostorErrorAt(record.best, radius, state.made.size);
+		}
+		record.sway = state.sway;
+		if (std::memcmp(&record, &mRecords[shape], sizeof(Record)) != 0) {
+			mRecords[shape] = record;
+			mDirty.emplace_back(shape, shape + 1);
+		}
+	}
+
+	SceneImpostors::Slot SceneImpostors::takeSlot(const uint32_t size) {
+		const uint32_t side = kCells >> size;
+		const auto at = [&](const uint32_t layer, const uint32_t x, const uint32_t y) { return mCells[(size_t{ layer } * kCells + y) * kCells + x]; };
+		// A free one, in the layer most taken and in it the quarter most taken: whole layers and quarters are kept for the
+		// shapes that want them.
+		Slot best;
+		int bestScore = -1;
+		for (uint32_t layer = 0; layer < mLayerCount; ++layer) {
+			int taken = 0;
+			for (uint32_t c = 0; c < kCells * kCells; ++c) {
+				taken += mCells[size_t{ layer } * kCells * kCells + c] != kNone ? 1 : 0;
+			}
+			if (taken + side * side > kCells * kCells) {
+				continue;
+			}
+			for (uint32_t y = 0; y < kCells; y += side) {
+				for (uint32_t x = 0; x < kCells; x += side) {
+					bool free = true;
+					for (uint32_t v = y; v < y + side && free; ++v) {
+						for (uint32_t u = x; u < x + side && free; ++u) {
+							free = at(layer, u, v) == kNone;
+						}
+					}
+					if (!free) {
+						continue;
+					}
+					int quarter = 0;
+					const uint32_t qx = x / 2 * 2;
+					const uint32_t qy = y / 2 * 2;
+					for (uint32_t v = qy; v < qy + 2; ++v) {
+						for (uint32_t u = qx; u < qx + 2; ++u) {
+							quarter += at(layer, u, v) != kNone ? 1 : 0;
+						}
+					}
+					const int score = taken * 8 + quarter;
+					if (score > bestScore) {
+						bestScore = score;
+						best = Slot{ layer, size, x, y };
+					}
+				}
+			}
+		}
+		if (best.layer != kNone) {
+			return best;
+		}
+		// Else one whose shapes were all wanted longest ago, none of them lately and none being made there; else, failing
+		// that, one whose shapes are made finer than their share now (plan) or not wanted lately.
+		const auto pendingAt = [&](const ShapeState& state, const uint32_t layer, const uint32_t x, const uint32_t y) {
+			const auto& p = state.pending;
+			const uint32_t pSide = kCells >> p.size;
+			return p.layer == layer && x >= p.x && x < p.x + pSide && y >= p.y && y < p.y + pSide;
+		};
+		const auto overShare = [](const ShapeState& state) {
+			return state.made.layer != kNone && (state.share >= kSizes || state.made.size < state.share);
+		};
+		uint64_t oldest = UINT64_MAX;
+		for (uint32_t layer = 0; layer < mLayerCount; ++layer) {
+			for (uint32_t y = 0; y < kCells; y += side) {
+				for (uint32_t x = 0; x < kCells; x += side) {
+					uint64_t newest = 0;
+					bool free = true;
+					for (uint32_t v = y; v < y + side && free; ++v) {
+						for (uint32_t u = x; u < x + side && free; ++u) {
+							const uint32_t shape = at(layer, u, v);
+							if (shape == kNone) {
+								continue;
+							}
+							const auto& state = *mShapes[shape];
+							const bool stale = state.wanted + kKeepFrames < mFrame;
+							free = !pendingAt(state, layer, u, v) && (stale || overShare(state));
+							// One made finer than its share comes after every one not wanted lately.
+							newest = (std::max)(newest, stale ? state.wanted : mFrame + state.wanted);
+						}
+					}
+					if (free && newest < oldest) {
+						oldest = newest;
+						best = Slot{ layer, size, x, y };
+					}
+				}
+			}
+		}
+		if (best.layer == kNone) {
+			return best;
+		}
+		// Those shapes' places let go of whole, which may be more than the one taken.
+		for (uint32_t v = best.y; v < best.y + side; ++v) {
+			for (uint32_t u = best.x; u < best.x + side; ++u) {
+				const uint32_t shape = at(best.layer, u, v);
+				if (shape == kNone) {
+					continue;
+				}
+				auto& state = *mShapes[shape];
+				mark(state.made, kNone);
+				state.made = Slot{};
+				refresh(shape);
+			}
+		}
+		return best;
+	}
+
+	namespace ImpostorShare {
+		static_assert(kSizes == ImpostorRule::kSfeImpostorSizes, "the sizes of place are the GPU's");
+
+		uint64_t cellsOf(const uint32_t size) {
+			return size < kSizes ? uint64_t{ kCells >> size } * (kCells >> size) : 0u;
+		}
+
+		uint64_t servedAt(const Demand& demand, const uint32_t size) {
+			uint64_t served = 0;
+			for (uint32_t s = size; s < kSizes; ++s) {
+				served += demand.copiesAt[s];
+			}
+			return served;
+		}
+
+		uint64_t savedAt(const Demand& demand, const uint32_t size) {
+			return servedAt(demand, size) * (std::max)(demand.weight, 1u);
+		}
+
+		std::vector<uint32_t> share(const std::span<const Demand> demands, const uint64_t cells) {
+			std::vector<uint32_t> shares(demands.size(), kSizes);
+			struct Step {
+				double worth = 0.0;
+				uint32_t shape = 0;
+				uint32_t from = kSizes;
+				uint32_t to = kSizes;
+			};
+			const auto lesser = [](const Step& a, const Step& b) { return a.worth != b.worth ? a.worth < b.worth : a.shape > b.shape; };
+			std::priority_queue<Step, std::vector<Step>, decltype(lesser)> steps(lesser);
+			// A shape's best step finer than `from` costing no more than `most` cells.
+			const auto push = [&](const uint32_t shape, const uint32_t from, const uint64_t most) {
+				const auto& demand = demands[shape];
+				const uint64_t had = savedAt(demand, from);
+				Step best;
+				for (uint32_t to = 0; to < from; ++to) {
+					const uint64_t cost = cellsOf(to) - cellsOf(from);
+					const uint64_t more = savedAt(demand, to) - had;
+					if (cost > most || more == 0) {
+						continue;
+					}
+					const double worth = static_cast<double>(more) / (static_cast<double>(cost) * (demand.made == to ? 0.75 : 1.0));
+					if (worth > best.worth) {
+						best = Step{ worth, shape, from, to };
+					}
+				}
+				if (best.to < kSizes) {
+					steps.push(best);
+				}
+			};
+			for (uint32_t shape = 0; shape < demands.size(); ++shape) {
+				push(shape, kSizes, cells);
+			}
+			uint64_t left = cells;
+			while (!steps.empty()) {
+				const Step step = steps.top();
+				steps.pop();
+				const uint64_t cost = cellsOf(step.to) - cellsOf(step.from);
+				if (cost > left) {
+					// No room for it: a smaller step may still fit.
+					push(step.shape, step.from, left);
+					continue;
+				}
+				left -= cost;
+				shares[step.shape] = step.to;
+				push(step.shape, step.to, left);
+			}
+			// The cells left once all drawing that can be saved is: places a size finer, the most copies made sharper a cell
+			// first -- those that want the place as it is, whose texels show up to the threshold wide, there up to half of it
+			// (a thin trunk a texel of three pixels holds is a faint dotted line). A size further no copy shows sharper.
+			std::priority_queue<Step, std::vector<Step>, decltype(lesser)> finer(lesser);
+			for (uint32_t shape = 0; shape < demands.size(); ++shape) {
+				const uint32_t from = shares[shape];
+				if (from == 0 || from >= kSizes) {
+					continue;
+				}
+				const auto& demand = demands[shape];
+				const uint32_t to = from - 1;
+				const uint64_t cost = cellsOf(to) - cellsOf(from);
+				const uint64_t sharper = uint64_t{ demand.copiesAt[from] } * (std::max)(demand.weight, 1u);
+				if (sharper > 0) {
+					finer.push(Step{ static_cast<double>(sharper) / (static_cast<double>(cost) * (demand.made == to ? 0.75 : 1.0)), shape, from, to });
+				}
+			}
+			for (; !finer.empty(); finer.pop()) {
+				const Step& step = finer.top();
+				const uint64_t cost = cellsOf(step.to) - cellsOf(step.from);
+				if (cost <= left) {
+					left -= cost;
+					shares[step.shape] = step.to;
+				}
+			}
+			return shares;
+		}
+	}
+
+	void SceneImpostors::plan() {
+		mPlanned = mFrame;
+		std::vector<ImpostorShare::Demand> demands(mShapes.size());
+		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
+			const auto* state = mShapes[shape].get();
+			if (state && state->bound && state->eligible && state->need < kSizes && state->wanted > 0 && state->wanted + kKeepFrames >= mFrame) {
+				demands[shape].copiesAt = state->copiesAt;
+				demands[shape].weight = state->triangles;
+				demands[shape].made = state->made.layer != kNone ? state->made.size : kSizes;
+			}
+		}
+		const auto shares = ImpostorShare::share(demands, uint64_t{ mLayerCount } * kCells * kCells);
+		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
+			if (mShapes[shape]) {
+				mShapes[shape]->share = shares[shape];
+			}
+		}
+	}
+
+	void SceneImpostors::frame() {
+		SFE_PROFILE_ZONE("Scene impostors");
+		++mFrame;
+		// The numbers changed: every shape judged again; the layers' count, every impostor made again.
+		const uint32_t layers = static_cast<uint32_t>(std::clamp(kLayers, 1, 1024));
+		if (layers != mLayerCount) {
+			for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
+				if (mShapes[shape]) {
+					dropSlots(shape);
+				}
+			}
+			mCells.assign(size_t{ layers } * kCells * kCells, kNone);
+			mLayerCount = layers;
+			mJobs.clear();
+			mMade.clear();
+		}
+		const bool rejudge = kParallax != mParallax || kTriangles != mTriangles;
+		mParallax = kParallax;
+		mTriangles = kTriangles;
+		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
+			if (mShapes[shape]) {
+				if (rejudge) {
+					judge(shape);
+				}
+				refresh(shape);
+			}
+		}
+		// Those the device made since: in their new place, their old one let go of.
+		for (const auto& [shape, slot] : mMade) {
+			if (shape < mShapes.size() && mShapes[shape] && mShapes[shape]->pending == slot && slot.layer != kNone) {
+				auto& state = *mShapes[shape];
+				if (state.made.layer != kNone) {
+					mark(state.made, kNone);
+				}
+				state.made = slot;
+				state.pending = Slot{};
+				refresh(shape);
+			}
+		}
+		mMade.clear();
+		// What the walks told of last: each shape wanted, the size of place wanted and the nearest it was wanted at.
+		if (mTold) {
+			mTold = false;
+			const size_t count = (std::min)(mWords.size(), mShapes.size());
+			for (size_t shape = 0; shape < count; ++shape) {
+				const uint32_t size = ImpostorRule::sfeImpostorWantedSize(mWords[shape]);
+				if (size >= kSizes || !mShapes[shape]) {
+					continue;
+				}
+				auto& state = *mShapes[shape];
+				state.wanted = mFrame;
+				state.need = size;
+				for (uint32_t s = 0; s < kSizes; ++s) {
+					const size_t at = size_t{ shape } * kSizes + s;
+					state.copiesAt[s] = at < mCounts.size() ? mCounts[at] : 0u;
+				}
+				const uint32_t bits = ImpostorRule::sfeImpostorWantedDepthBits(mWords[shape]);
+				std::memcpy(&state.depth, &bits, sizeof(float));
+			}
+		}
+		if (!mReady) {
+			return;
+		}
+
+		// Those whose textures are whole now are made, the nearest first, as many a frame as allowed.
+		const size_t most = static_cast<size_t>(std::clamp(kBakes, 1, 64));
+		std::vector<uint32_t> waiting;
+		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
+			if (mShapes[shape] && mShapes[shape]->waiting) {
+				waiting.push_back(shape);
+			}
+		}
+		std::sort(waiting.begin(), waiting.end(), [&](const uint32_t a, const uint32_t b) { return mShapes[a]->depth < mShapes[b]->depth; });
+		size_t started = 0;
+		for (const uint32_t shape : waiting) {
+			if (started >= most) {
+				break;
+			}
+			auto& state = *mShapes[shape];
+			if (!state.held.ready()) {
+				continue;
+			}
+			bool live = true;
+			for (const auto& part : state.source.parts) {
+				live = live && texturesLive(part.material.materials);
+			}
+			if (!live) {
+				mark(state.pending, kNone);
+				state.pending = Slot{};
+				state.waiting = false;
+				state.held = {};
+				state.failed = mFrame;
+				continue;
+			}
+			mJobs.push_back(jobOf(shape));
+			state.waiting = false;
+			++started;
+		}
+
+		if (mPlanned == 0 || mFrame >= mPlanned + kPlanFrames) {
+			plan();
+		}
+
+		// Those wanted finer than they are made: a place of their share each, their textures held, those whose share saves
+		// most drawing first, then the nearest.
+		std::vector<uint32_t> wanted;
+		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
+			const auto* state = mShapes[shape].get();
+			if (state && state->bound && state->eligible && state->pending.layer == kNone && state->share < kSizes
+				&& (state->made.layer == kNone || state->made.size > state->share) && state->wanted + 2 >= mFrame && state->wanted > 0
+				&& (state->failed == 0 || state->failed + kRetryFrames < mFrame)) {
+				wanted.push_back(shape);
+			}
+		}
+		std::sort(wanted.begin(), wanted.end(), [&](const uint32_t a, const uint32_t b) {
+			const uint64_t x = ImpostorShare::savedAt({ mShapes[a]->copiesAt, mShapes[a]->triangles }, mShapes[a]->share);
+			const uint64_t y = ImpostorShare::savedAt({ mShapes[b]->copiesAt, mShapes[b]->triangles }, mShapes[b]->share);
+			return x != y ? x > y : mShapes[a]->depth < mShapes[b]->depth;
+		});
+		const size_t room = most * 4 > waiting.size() ? most * 4 - waiting.size() : 0;
+		size_t given = 0;
+		// A size none was found of stays so for the rest of the frame: what is free or let go of changes only by what is
+		// given here.
+		std::array<bool, kSizes> full{};
+		for (size_t i = 0; i < wanted.size() && given < room; ++i) {
+			auto& state = *mShapes[wanted[i]];
+			// Its share, else as fine a place as is left, coarser than its share but finer than it has.
+			Slot slot;
+			const uint32_t has = state.made.layer != kNone ? state.made.size : kSizes;
+			for (uint32_t size = state.share; size < has && slot.layer == kNone; ++size) {
+				if (!full[size]) {
+					slot = takeSlot(size);
+					full[size] = slot.layer == kNone;
+				}
+			}
+			if (std::all_of(full.begin(), full.end(), [](const bool f) { return f; })) {
+				break;
+			}
+			if (slot.layer == kNone) {
+				continue;
+			}
+			mark(slot, wanted[i]);
+			state.pending = slot;
+			state.waiting = true;
+			++given;
+			std::vector<TextureHandle> textures;
+			for (const auto& part : state.source.parts) {
+				const auto& materials = part.material.materials;
+				for (uint8_t m = 0; m < materials.materialsCount; ++m) {
+					if (materials.material[m].texture) {
+						textures.push_back(materials.material[m].texture);
+					}
+				}
+			}
+			state.held = AssetsModule::TextureStreaming::Held(textures);
+		}
+	}
+
+	SceneImpostors::Job SceneImpostors::jobOf(const uint32_t shape) const {
+		const auto& state = *mShapes[shape];
+		Job job;
+		job.shape = shape;
+		job.slot = state.pending;
+		Math::Vec3 centre;
+		float radius = 0.f;
+		sphereOf(state.source.lo, state.source.hi, centre, radius);
+		job.push.sphere[0] = centre.x;
+		job.push.sphere[1] = centre.y;
+		job.push.sphere[2] = centre.z;
+		job.push.sphere[3] = radius;
+		job.push.flags = state.hemi ? ImpostorRule::kSfeImpostorHemi : 0u;
+		auto* meshes = MeshVaoRegistry::instance();
+		// Each part at the coarsest level that strays from it by no more than half a texel of the bake.
+		const float texel = 2.f * radius / static_cast<float>(kBakeTexels);
+		for (const auto& part : state.source.parts) {
+			const auto first = meshes->meshEntry(part.mesh.meshId);
+			const float extent = Math::length(Math::Vec3(first.boundsMax[0], first.boundsMax[1], first.boundsMax[2])
+				- Math::Vec3(first.boundsMin[0], first.boundsMin[1], first.boundsMin[2]));
+			const uint32_t count = (std::min)((std::max)(part.mesh.lodCount, 1u), static_cast<uint32_t>(GpuMesh::kMaxLodErrors) + 1u);
+			const float allowed = extent > 0.f ? 0.5f * texel / extent : 0.f;
+			const uint32_t level = LodRule::sfeLodLevel(first.lodErrors, first.lodLost, count, allowed, allowed);
+			const auto entry = meshes->meshEntry(part.mesh.meshId + level);
+			Job::Part out;
+			out.firstIndex = entry.firstIndex;
+			out.indexCount = entry.indexCount;
+			out.firstVertex = static_cast<int32_t>(entry.firstVertex);
+			out.entry = part.entry;
+			out.part = part.part;
+			out.materials = part.material.materials;
+			if (out.indexCount > 0) {
+				job.parts.push_back(std::move(out));
+			}
+		}
+		return job;
+	}
+
+	void SceneImpostors::told(const std::span<const uint32_t> words, const std::span<const uint32_t> counts) {
+		mWords.assign(words.begin(), words.end());
+		mCounts.assign(counts.begin(), counts.end());
+		mTold = true;
+	}
+
+	void SceneImpostors::upload() {
+		auto* rhi = device();
+		// The atlas as many layers as are given out.
+		const auto layers = (std::max)(mLayerCount, 1u);
+		if (mReady && layers != mAtlasLayers) {
+			makeAtlas(layers);
+		}
+		const size_t count = mRecords.size();
+		bool all = mAllDirty;
+		if (!mRecordBuffer || count > mRecordCapacity) {
+			if (mRecordBuffer) {
+				rhi->destroyBuffer(mRecordBuffer);
+			}
+			mRecordCapacity = (std::max)(count + count / 4, size_t{ 64 });
+			BufferDesc desc;
+			desc.size = mRecordCapacity * sizeof(Record);
+			desc.usage = BufferUsage::Storage;
+			desc.debugName = "Scene impostors";
+			mRecordBuffer = rhi->createBuffer(desc);
+			all = true;
+		}
+		if (all) {
+			if (count > 0) {
+				rhi->updateBuffer(mRecordBuffer, 0, count * sizeof(Record), mRecords.data());
+			}
+		}
+		else {
+			std::sort(mDirty.begin(), mDirty.end());
+			for (const auto& [first, last] : mDirty) {
+				if (first < count) {
+					const size_t end = (std::min)(static_cast<size_t>(last), count);
+					rhi->updateBuffer(mRecordBuffer, first * sizeof(Record), (end - first) * sizeof(Record), &mRecords[first]);
+				}
+			}
+		}
+		mDirty.clear();
+		mAllDirty = false;
+		mSent = mRecords;
+	}
+
+	void SceneImpostors::bake(const CommandListHandle cmd) {
+		auto* rhi = device();
+		// The sets of the parts made a few frames ago, done with.
+		const uint64_t slots = (std::max)(1u, rhi->framesInFlight());
+		++mDeviceFrame;
+		while (!mSpentSets.empty() && mSpentSets.front().first + slots + 1 <= mDeviceFrame) {
+			rhi->freeDescriptorSet(mSpentSets.front().second);
+			mSpentSets.erase(mSpentSets.begin());
+		}
+		if (mJobs.empty() || !mReady || !bakePipeline()) {
+			return;
+		}
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		const auto frameSet = renderSystem ? renderSystem->frameSetHandle() : DescriptorSetHandle{};
+		if (!frameSet) {
+			return;
+		}
+		SFE_PROFILE_ZONE("Impostors made");
+		rhi->cmdBeginRegion(cmd, "Impostors made");
+		auto* meshes = MeshVaoRegistry::instance();
+		for (const auto& job : mJobs) {
+			if (job.slot.layer >= mAtlasLayers) {
+				continue;
+			}
+			// What the last frames drew from the atlas and the bake read, before either is written again.
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::FragmentShader, PipelineStage::ColorAttachmentOutput, AccessMask::ShaderRead,
+				AccessMask::ColorAttachmentWrite });
+			RenderPassBeginInfo begin;
+			begin.renderPass = mBakePass;
+			begin.framebuffer = mBakeTarget;
+			begin.width = static_cast<int>(kBakeTexels);
+			begin.height = static_cast<int>(kBakeTexels);
+			rhi->cmdBeginRenderPass(cmd, begin);
+			rhi->cmdBindPipeline(cmd, mBakePipeline);
+			meshes->bindVertexBuffers(cmd);
+			rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
+			for (const auto& part : job.parts) {
+				const auto set = rhi->allocateDescriptorSet(mTextureLayout);
+				rhi->updateDescriptorSets(materialTextureWrites(set, part.materials));
+				mSpentSets.emplace_back(mDeviceFrame, set);
+				const std::array<DescriptorSetHandle, 2> sets = { frameSet, set };
+				rhi->cmdBindDescriptorSets(cmd, mBakePipeline, 0, sets.data(), 2);
+				UserFrameSet::instance().bind(cmd, mBakePipeline);
+				BakePush push = job.push;
+				push.material = part.entry;
+				push.part = part.part;
+				rhi->cmdPushConstants(cmd, mBakePipeline, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
+				rhi->cmdDrawIndexed(cmd, part.indexCount, kFrames, part.firstIndex, part.firstVertex, 0);
+			}
+			rhi->cmdEndRenderPass(cmd);
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::ColorAttachmentOutput, PipelineStage::FragmentShader, AccessMask::ColorAttachmentWrite,
+				AccessMask::ShaderRead });
+			// Each of its place's levels from the bake, over that place alone.
+			const Slot& slot = job.slot;
+			for (uint32_t level = 0; level + slot.size < kLevels; ++level) {
+				auto& framebuffer = mPackTargets[size_t{ slot.layer } * kLevels + level];
+				if (!framebuffer) {
+					FramebufferDesc desc;
+					desc.width = kAtlasSide >> level;
+					desc.height = kAtlasSide >> level;
+					desc.renderPass = mPackPass;
+					for (const auto texture : { mColour, mShape, mSurface }) {
+						desc.colorAttachments.push_back({ texture, level, slot.layer });
+					}
+					framebuffer = rhi->createFramebuffer(desc);
+				}
+				const uint32_t cell = kCellTexels >> level;
+				const uint32_t side = (kAtlasSide >> slot.size) >> level;
+				RenderPassBeginInfo packBegin;
+				packBegin.renderPass = mPackPass;
+				packBegin.framebuffer = framebuffer;
+				packBegin.x = static_cast<int>(slot.x * cell);
+				packBegin.y = static_cast<int>(slot.y * cell);
+				packBegin.width = static_cast<int>(side);
+				packBegin.height = static_cast<int>(side);
+				rhi->cmdBeginRenderPass(cmd, packBegin);
+				rhi->cmdBindPipeline(cmd, mPackPipeline);
+				rhi->cmdBindDescriptorSets(cmd, mPackPipeline, 0, &mPackSet, 1);
+				PackPush push;
+				push.level = level;
+				push.first = (slot.x * cell) | ((slot.y * cell) << 16u);
+				push.frameTexels = (kTexels >> slot.size) >> level;
+				rhi->cmdPushConstants(cmd, mPackPipeline, ShaderStage::Fragment, &push, sizeof(push));
+				rhi->cmdDraw(cmd, 3);
+				rhi->cmdEndRenderPass(cmd);
+			}
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::ColorAttachmentOutput, PipelineStage::FragmentShader, AccessMask::ColorAttachmentWrite,
+				AccessMask::ShaderRead });
+			mMade.emplace_back(job.shape, job.slot);
+		}
+		rhi->cmdEndRegion(cmd);
+		mJobs.clear();
+	}
+}

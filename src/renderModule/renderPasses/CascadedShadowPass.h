@@ -82,8 +82,9 @@ namespace SFE::Render::RenderPasses {
 		// fragment shader with discard, which costs early-Z, so it gets its own pipeline.
 		// Each a pair: for the casters that hang from no bone and for those that do (GpuScene::vertexVariant).
 		PipelineHandle pipelineOpaque[2];
-		// The scene's voxels, after each cascade's casters (GpuScene::drawVoxels).
+		// The scene's voxels and impostors, after each cascade's casters (GpuScene::drawVoxels, drawImpostors).
 		PipelineHandle pipelineVoxels;
+		PipelineHandle pipelineImpostors;
 		PipelineHandle pipelineCutout[2];
 		PipelineHandle pipelineCutoutSolid[2]; // a cut-out caster drawn solid in the far cascades
 		// The three again for a displaced relief (GpuScene::DrawGroup::tessellated): cut and moved by its heights as the

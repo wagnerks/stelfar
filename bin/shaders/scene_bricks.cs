@@ -2,7 +2,8 @@
 #include "sfe.glsl"
 // The bricks of the view's voxel items (scene_nodes.cs's cells, scene_copies.cs's copies), a workgroup an item: each brick's
 // occupied box, grown by what wind may move it, in the view and -- the occlusion's second phase -- not behind the depth
-// pyramid, listed for the voxels' draw (voxel.vs).
+// pyramid, listed for the voxels' draw (voxel.vs): in the list's first part those of copies with no words of their own, in
+// its second those of copies with (sfe_scene_tree.glsl's TreeBricks).
 layout(local_size_x = 64) in;
 #include "sfe_scene_walk.glsl"
 
@@ -18,8 +19,10 @@ void main() {
     float edge;
     vec3 origin;
     mat4 m = mat4(1.0);
+    bool worded;
     if (cell) {
         SfeTreeCell c = sfeTreeCells[item.y];
+        worded = (c.flags & kSfeTreeCellWorded) != 0u;
         first = c.firstBrick;
         count = (c.flags & kSfeTreeCellHeld) != 0u ? c.brickCount : 0u;
         edge = c.edge;
@@ -32,6 +35,7 @@ void main() {
         edge = level.edge;
         origin = level.origin;
         m = model[item.y];
+        worded = sfeTreeWorded(item.y);
     }
     for (uint i = gl_LocalInvocationID.x; i < count; i += 64u) {
         uint index = first + i;
@@ -50,10 +54,18 @@ void main() {
         if (view.occlusion == 2u && sfeTreeOccluded(center, extents)) {
             continue;
         }
-        uint at = atomicAdd(counters.bricks, 1u);
-        if (at >= walk.brickCapacity) {
-            continue;
+        uvec4 entry = uvec4(it, index, box, walk.show);
+        if (worded) {
+            uint at = atomicAdd(counters.bricksWorded, 1u);
+            if (at < walk.brickWordedCapacity) {
+                sfeTreeBricks[walk.brickCapacity + at] = entry;
+            }
         }
-        sfeTreeBricks[at] = uvec4(it, index, box, walk.show);
+        else {
+            uint at = atomicAdd(counters.bricks, 1u);
+            if (at < walk.brickCapacity) {
+                sfeTreeBricks[at] = entry;
+            }
+        }
     }
 }

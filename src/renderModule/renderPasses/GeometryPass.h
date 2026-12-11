@@ -34,8 +34,12 @@ namespace SFE::Render::RenderPasses {
 		RenderPassHandle geometryPass;
 		RenderPassHandle mGeometryLoadPass;
 		PipelineHandle geometryPipeline;
-		// The scene's voxels, after the second phase's draws (GpuScene::drawVoxels).
+		// The scene's voxels and impostors, after the second phase's draws (GpuScene::drawVoxels, drawImpostors).
 		PipelineHandle mVoxelPipeline;
+		PipelineHandle mImpostorPipeline;
+		// Those of copies with no words of their own, by the variants that read none (SFE_NO_WORDS).
+		PipelineHandle mVoxelPlainPipeline;
+		PipelineHandle mImpostorPlainPipeline;
 
 		PipelineHandle gBufferOutlinePipeline;
 		RenderPassHandle outlineBufferRenderPass;

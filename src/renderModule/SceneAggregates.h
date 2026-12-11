@@ -90,7 +90,8 @@ namespace SFE::Render {
 		};
 		// A view as the walk takes it: what the tree's walk takes, and how its errors show -- the eye, the unit axis it looks
 		// along, the pixels a unit shows as a unit deep (a shadow map's texels a unit, with perspective false), the near
-		// plane -- and the pixels an error may show as.
+		// plane -- and the pixels an error may show as; and the most the largest copy under a cell may show as for the cell
+		// to stand in (sfeSceneStandsIn), by default any.
 		struct View {
 			SceneTree::View cull;
 			Math::Vec3 eye{ 0.f };
@@ -99,6 +100,7 @@ namespace SFE::Render {
 			bool perspective = true;
 			float nearPlane = 0.1f;
 			float threshold = 1.f;
+			float copyPixels = 3.0e38f;
 		};
 		struct WalkStats {
 			size_t nodes = 0;       // cells tried
@@ -175,6 +177,9 @@ namespace SFE::Render {
 		// Which of a copy's voxel levels `view` draws it at by itself (sfe_voxel.glsl's sfeVoxelLevel), none finer than its
 		// model's `alone`: its model's count of levels when by its triangles, and for a copy with no voxels.
 		uint32_t levelOf(const View& view, uint32_t object) const;
+		// The pixels `length` on a copy's model (in its units, its transform's largest scale on them) shows as at its box's
+		// nearest depth from `view` (the walk's measure, sfe_scene_walk.glsl's sfeTreePixels); 0 for an object not in it.
+		float pixelsOf(const View& view, uint32_t object, float length) const;
 
 		const SceneTree& tree() const { return mTree; }
 		const SceneAggregateOptions& options() const { return mOptions; }

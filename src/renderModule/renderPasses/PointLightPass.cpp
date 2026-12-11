@@ -245,6 +245,7 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData& renderDataHandle) {
 	make(pipelineOpaque);
 	if (renderDataHandle.scene) {
 		pipelineVoxels = renderDataHandle.scene->voxelPipeline(pipelineDesc, mBufferLayout, "SFE_VOXEL_POINT");
+		pipelineImpostors = renderDataHandle.scene->impostorPipeline(pipelineDesc, mBufferLayout, "SFE_IMPOSTOR_POINT");
 	}
 }
 
@@ -361,6 +362,13 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 				rhi->cmdBindDescriptorSets(cmd, pipelineVoxels, 0, &mViews[face].set, 1, &matricesBlock.offset, 1);
 				UserFrameSet::instance().bind(cmd, pipelineVoxels);
 				scene.drawVoxels(cmd, mViews[face].view, pipelineVoxels);
+			}
+			// And the copies it listed as their impostors.
+			if (pipelineImpostors) {
+				rhi->cmdBindPipeline(cmd, pipelineImpostors);
+				rhi->cmdPushConstants(cmd, pipelineImpostors, ShaderStage::Vertex, &push, sizeof(push));
+				rhi->cmdBindDescriptorSets(cmd, pipelineImpostors, 0, &mViews[face].set, 1, &matricesBlock.offset, 1);
+				scene.drawImpostors(cmd, mViews[face].view, pipelineImpostors);
 			}
 		}
 	}

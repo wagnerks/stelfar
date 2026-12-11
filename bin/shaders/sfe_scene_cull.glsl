@@ -84,11 +84,14 @@ SFE_SCENE_FN float sfeSceneNearestDepth(float cx, float cy, float cz, float ex, 
 
 // Whether a cell's aggregate (SceneAggregates: everything under it as voxels of one size) is drawn in a view in place of
 // everything under it, the walk stopping there: its error shows within `threshold` (`pixels`, sfeClusterPixels of the
-// aggregate's error at the cell's nearest point), and every copy under it is wanted by the view -- `everyKinds` the kinds
-// all of them are drawn into, one of which the view draws. A cell holding another, with no less an error, never shows as
-// less: of a walk down from the roots, the first cell that stands in is the coarsest, and nothing under it is drawn too.
-SFE_SCENE_FN bool sfeSceneStandsIn(float pixels, float threshold, uint everyKinds, uint viewMask) {
-    return pixels <= threshold && (everyKinds & viewMask) != 0u;
+// aggregate's error at the cell's nearest point), every copy under it is wanted by the view -- `everyKinds` the kinds all
+// of them are drawn into, one of which the view draws --, and the largest of them shows no larger than `copyPixels`
+// (`largestPixels`, sfeClusterPixels of its radius there): a cell's voxels cost the more the more of the screen they
+// cover, where its copies, each its impostor or its own voxels, cost little; so a cell stands in only for copies too small
+// to be worth drawing one by one. A cell holding another, with no less an error and no smaller a largest copy, never shows
+// as less: of a walk down from the roots, the first cell that stands in is the coarsest, and nothing under it is drawn too.
+SFE_SCENE_FN bool sfeSceneStandsIn(float pixels, float threshold, uint everyKinds, uint viewMask, float largestPixels, float copyPixels) {
+    return pixels <= threshold && largestPixels <= copyPixels && (everyKinds & viewMask) != 0u;
 }
 
 #endif

@@ -31,14 +31,15 @@
 // either call, so a body that discards a fragment of a cut-out leaves that depth with nothing written at it.
 //
 // A surface with no maps defines SFE_SURFACE_UNMAPPED before it includes this file: a voxel of the scene's copies drawn
-// far (voxel.fs), its colour, normal, roughness and metalness the voxel's, worked out from the model's maps when its
-// voxels were made. Its inputs are then values it sets at the point it hit before the calls, not interpolated: FragPos
+// far (voxel.fs), or a texel of a copy's impostor (impostor.fs), its colour, normal, roughness and metalness the voxel's
+// or the impostor's frames', worked out from the model's maps when they were made. Its inputs are then values it sets at the point it hit before the calls, not interpolated: FragPos
 // the point in the world, TBN a frame round the normal (its third column), vRestNormal the normal as gl_FrontFacing
 // turns it (so `gl_FrontFacing ? vRestNormal : -vRestNormal` is the normal, already toward the eye), vRest and vSurface
-// the point in the world (a voxel of a cell stands for many copies, so no copy's own space), vPiece the voxel's share of
-// the way a dissolve goes, pc its material's entry, and sfeSurfaceOcclusion the occlusion its maps gave it (1 open, as an
+// the point in the world (a voxel of a cell stands for many copies, so no copy's own space), vPiece the voxel's (the
+// impostor's copy's) share of the way a dissolve goes, pc its material's entry, and sfeSurfaceOcclusion the occlusion its maps gave it (1 open, as an
 // occlusion map's channel reads). It has no texture coordinates, no uvOf and none of the material's textures: a body
-// reads none of them under SFE_SURFACE_UNMAPPED. Its words (sfe_words.glsl) are those of the copy the voxel is of. It calls
+// reads none of them under SFE_SURFACE_UNMAPPED. Its words (sfe_words.glsl) are those of the copy the voxel or the
+// impostor is of. It calls
 // both and writes as the triangles' surface does: a cut-out keeps its own normal and is floored at its roughness after.
 //
 // The engine's own: the surface as its material and maps give it.

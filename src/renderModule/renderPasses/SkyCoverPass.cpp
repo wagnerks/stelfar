@@ -186,6 +186,7 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	make(mCutout);
 	if (renderDataHandle.scene) {
 		mVoxels = own(renderDataHandle.scene->voxelPipeline(pipelineDesc, mBufferLayout, "SFE_VOXEL_CASCADE"));
+		mImpostors = own(renderDataHandle.scene->impostorPipeline(pipelineDesc, mBufferLayout, "SFE_IMPOSTOR_CASCADE"));
 	}
 
 	// The eye's texel.
@@ -344,6 +345,14 @@ void SkyCoverPass::drawMap(SystemsModule::RenderData& renderDataHandle, const Co
 			rhi->cmdBindDescriptorSets(cmd, voxels, 0, &set, 1, &matrices.offset, 1);
 			UserFrameSet::instance().bind(cmd, voxels);
 			scene.drawVoxels(cmd, mView, voxels);
+		}
+		// And its impostors: a far forest's cover drawn so where its copies are.
+		if (const PipelineHandle impostors = mImpostors; impostors) {
+			const DescriptorSetHandle set = mSet;
+			rhi->cmdBindPipeline(cmd, impostors);
+			rhi->cmdPushConstants(cmd, impostors, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
+			rhi->cmdBindDescriptorSets(cmd, impostors, 0, &set, 1, &matrices.offset, 1);
+			scene.drawImpostors(cmd, mView, impostors);
 		}
 	}
 	// And what draws casters of its own, as into a cascade past the last: what casts only into the near ones (low plants,

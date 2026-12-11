@@ -1443,7 +1443,17 @@ namespace SFE::Render {
 				record.binShadow = binChain(List::Shadow, resolved.shadow, mesh.meshId, record.lodCount);
 			}
 		}
-		mCopies->setShape(shapeIndex, records, shape.voxels);
+		// Its impostor of the parts the G-buffer draws, numbered as its voxels number them.
+		SceneImpostors::Source impostor;
+		impostor.lo = shape.boundsMin;
+		impostor.hi = shape.boundsMax;
+		for (size_t v = 0; v < shape.voxelParts.size(); ++v) {
+			const uint32_t i = shape.voxelParts[v];
+			if (i != UINT32_MAX && shape.resolved[i].gbuffer[0] != UINT32_MAX) {
+				impostor.parts.push_back({ shape.parts[i].mesh, shape.parts[i].material, shape.resolved[i].material, static_cast<uint32_t>(v) });
+			}
+		}
+		mCopies->setShape(shapeIndex, records, shape.voxels, std::move(impostor));
 	}
 
 	void GpuScene::flushTree() {
@@ -1812,6 +1822,8 @@ namespace SFE::Render {
 			return false;
 		}
 		std::vector<int> slots(cascades.size());
+		// The cascades' walks of the scene's tree recorded together (SceneCopies::beginWalks).
+		mCopies->beginWalks();
 		for (size_t i = 0; i < cascades.size(); ++i) {
 			const auto& cascade = cascades[i];
 			auto params = frustumParams(cascade.volume);
@@ -1845,9 +1857,11 @@ namespace SFE::Render {
 			params.minTexels = 0.5f;
 			slots[i] = dispatchCull(cmd, List::Shadow, *cascade.view, params);
 			if (slots[i] < 0) {
+				mCopies->endWalks(cmd);
 				return false;
 			}
 		}
+		mCopies->endWalks(cmd);
 		auto* rhi = Engine::instance()->rhi();
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
 		std::vector<std::pair<View*, uint32_t>> packed;
@@ -2021,13 +2035,17 @@ namespace SFE::Render {
 		const std::vector<FrustumModule::Frustum>& frusta) {
 		const size_t count = (std::min)(views.size(), frusta.size());
 		std::vector<int> slots(count);
+		// The views' walks of the scene's tree recorded together (SceneCopies::beginWalks).
+		mCopies->beginWalks();
 		for (size_t i = 0; i < count; ++i) {
 			auto params = frustumParams(frusta[i]);
 			slots[i] = dispatchCull(cmd, list, *views[i], params);
 			if (slots[i] < 0) {
+				mCopies->endWalks(cmd);
 				return false;
 			}
 		}
+		mCopies->endWalks(cmd);
 		if (count == 0) {
 			return false;
 		}
@@ -2449,30 +2467,55 @@ namespace SFE::Render {
 		mCopies->drawVoxels(cmd, view.tree, pipeline);
 	}
 
+	void GpuScene::drawVoxels(const CommandListHandle cmd, const View& view, const PipelineHandle pipeline, const bool worded) const {
+		mCopies->drawVoxels(cmd, view.tree, pipeline, worded ? SceneCopies::kWithWords : SceneCopies::kWithoutWords);
+	}
+
 	DescriptorSetLayoutHandle GpuScene::voxelLayout() const {
 		return mCopies->voxelLayout();
 	}
 
 	PipelineHandle GpuScene::voxelPipeline(GraphicsPipelineDesc desc, const DescriptorSetLayoutHandle passSet, const std::string_view variant) const {
+		return treePipeline(std::move(desc), passSet, variant, "shaders/voxel");
+	}
+
+	PipelineHandle GpuScene::impostorPipeline(GraphicsPipelineDesc desc, const DescriptorSetLayoutHandle passSet, const std::string_view variant) const {
+		return treePipeline(std::move(desc), passSet, variant, "shaders/impostor");
+	}
+
+	PipelineHandle GpuScene::treePipeline(GraphicsPipelineDesc desc, const DescriptorSetLayoutHandle passSet, const std::string_view variant,
+		const std::string& shaders) const {
 		auto* rhi = Engine::instance()->rhi();
-		const auto voxels = voxelLayout();
-		if (!passSet || !voxels) {
+		const auto sets = voxelLayout();
+		if (!passSet || !sets) {
 			return {};
 		}
 		desc.layout = {};
 		desc.topology = PrimitiveTopology::Triangles;
-		// Only the faces towards the eye are made (voxel.vs), wound whichever way.
+		// Only the faces towards the eye are made (voxel.vs), and a card faces it (impostor.vs), wound whichever way.
 		desc.cullMode = CullMode::None;
 		desc.shaders = {};
-		desc.descriptorSetLayouts = { passSet, voxels };
+		desc.descriptorSetLayouts = { passSet, sets };
 		UserFrameSet::instance().extend(desc);
 		const auto named = [&](const std::string& shader) { return variant.empty() ? shader : withDefine(shader, variant); };
-		desc.shaders.vertex = mCopies->shader(ShaderStage::Vertex, named("shaders/voxel.vs"));
-		desc.shaders.fragment = mCopies->shader(ShaderStage::Fragment, named("shaders/voxel.fs"));
+		desc.shaders.vertex = mCopies->shader(ShaderStage::Vertex, named(shaders + ".vs"));
+		desc.shaders.fragment = mCopies->shader(ShaderStage::Fragment, named(shaders + ".fs"));
 		if (!desc.shaders.vertex || !desc.shaders.fragment) {
 			return {};
 		}
 		return rhi->createGraphicsPipeline(desc);
+	}
+
+	void GpuScene::drawImpostors(const CommandListHandle cmd, const View& view, const PipelineHandle pipeline) const {
+		mCopies->drawImpostors(cmd, view.tree, pipeline);
+	}
+
+	void GpuScene::drawImpostors(const CommandListHandle cmd, const View& view, const PipelineHandle pipeline, const bool worded) const {
+		mCopies->drawImpostors(cmd, view.tree, pipeline, worded ? SceneCopies::kWithWords : SceneCopies::kWithoutWords);
+	}
+
+	void GpuScene::bakeImpostors(const CommandListHandle cmd) {
+		mCopies->bakeImpostors(cmd);
 	}
 
 	void GpuScene::measureTextureNeed(const CommandListHandle cmd, const View& seen, const Math::Vec3& eye, const float pixelsPerMetre,

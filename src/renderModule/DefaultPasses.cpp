@@ -17,6 +17,7 @@
 #include "renderModule/renderPasses/GeometryPass.h"
 #include "renderModule/renderPasses/GlassPass.h"
 #include "renderModule/renderPasses/GUIPass.h"
+#include "renderModule/renderPasses/ImpostorBakePass.h"
 #include "renderModule/renderPasses/ImGuiPass.h"
 #include "renderModule/renderPasses/LightingPass.h"
 #include "renderModule/renderPasses/MistPass.h"
@@ -91,6 +92,8 @@ namespace SFE::Render {
 		const std::vector<std::string> liquid{ FrameId::LiquidHow, FrameId::LiquidWhere, FrameId::LiquidFacing };
 		PassList list;
 		list.append(PassEntry::of<AnimationComputePass>("AnimationCompute"));
+		// The scene's impostors wanted made, before any view draws them.
+		list.append(PassEntry::of<ImpostorBakePass>("ImpostorBake"));
 		list.append(PassEntry::of<CascadedShadowPass>("CascadedShadow"));
 		list.append(PassEntry::feature<SkyCoverPass>("SkyCover", skyCovered, { SkyCoverPass::kMap, SkyCoverPass::kEye }));
 		list.append(PassEntry::of<PointLightPass>("PointLight"));

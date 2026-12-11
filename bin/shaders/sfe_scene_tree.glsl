@@ -2,7 +2,7 @@
 #define SFE_SCENE_TREE_GLSL
 // The scene's copies in their tree on the GPU (renderModule/SceneCopies.h): what the walk of a view reads (scene_*.cs) and
 // what draws the voxels it finds (voxel.vs, voxel.fs). Every layout mirrors SceneCopies' records field for field, std430.
-// Included after sfe.glsl. The walk binds these in set 0 with the rest of its own; the voxels' draw in set 1
+// Included after sfe.glsl. The walk binds these in set 0 with the rest of its own; the voxels' and impostors' draw in set 1
 // (SFE_TREE_SET), read only (SFE_TREE_OUT readonly), the pass's frame set being its set 0.
 #ifndef SFE_TREE_SET
 #define SFE_TREE_SET 0
@@ -40,6 +40,7 @@ struct SfeTreeItem {
 const uint kSfeTreeCellKnown = 1u;    // error and kinds are of the cell as it is now
 const uint kSfeTreeCellStands = 2u;   // and it stands in for what is under it
 const uint kSfeTreeCellHeld = 4u;     // its bricks are in the pools
+const uint kSfeTreeCellWorded = 8u;   // a copy its voxels are of has words of its own (SceneCopies::setWorded)
 struct SfeTreeCell {
     float error;
     uint kinds;
@@ -146,9 +147,40 @@ layout(SFE_SET(SFE_TREE_SET, 54), std430) SFE_TREE_OUT buffer TreeVoxelItems {
     uvec4 sfeTreeVoxelItems[];
 };
 // The view's bricks to draw: x its voxel item, y its brick in its pool, z its occupied sub-box (sfeTreeBoxOf), w 1 to draw
-// it in a flat colour by what it is (the walk's show).
+// it in a flat colour by what it is (the walk's show). Those of copies with no words of their own first, from 0, those of
+// copies with words (a copy's, or a cell's with kSfeTreeCellWorded) after walk.brickCapacity: each drawn by its own variant
+// of the fragment shader, the first by the one that reads no words (SFE_NO_WORDS).
 layout(SFE_SET(SFE_TREE_SET, 59), std430) SFE_TREE_OUT buffer TreeBricks {
     uvec4 sfeTreeBricks[];
+};
+
+// A shape's impostor (SceneImpostors, sfe_impostor.glsl), by shape: the sphere its frames are pictures of, in the shape's
+// own space; the box round its parts, which its cards are cut to; its layer of the impostors' pictures (kSfeTreeNone while
+// it has none) and its place in it (sfeImpostorPlace); its kind (kSfeImpostorHemi); what the one made strays from the
+// shape by, in its units (sfeImpostorErrorAt of its place's size; 0 while none is), and what its finest would
+// (sfeImpostorError; 0 for a shape that has no impostor); and the material its cards sway as (kSfeTreeNone: they stand
+// still).
+struct SfeTreeImpostor {
+    vec3 centre;
+    float radius;
+    vec3 lo;
+    uint layer;
+    vec3 hi;
+    uint flags;
+    float error;
+    uint sway;
+    float best;
+    uint place;
+};
+layout(SFE_SET(SFE_TREE_SET, 66), std430) readonly buffer TreeImpostors {
+    SfeTreeImpostor sfeTreeImpostors[];
+};
+// The view's copies drawn as their impostors: x the copy's object, y its shape, with kSfeTreeShown above it to draw it in a
+// flat colour (the walk's show). Those with no words of their own first, from 0, those with after walk.impostorCapacity,
+// as the bricks.
+const uint kSfeTreeShown = 0x80000000u;
+layout(SFE_SET(SFE_TREE_SET, 67), std430) SFE_TREE_OUT buffer TreeImpostorItems {
+    uvec2 sfeTreeImpostorItems[];
 };
 
 // A brick read from a pool (VoxelBrick): its place among its level's bricks, its voxels' bits and the first of them.
@@ -284,4 +316,33 @@ vec3 sfeTreeNormalToWorld(mat4 m, vec3 n) {
 
 // The most a brick of a swaying copy moves away from where it stands, metres: what its box is grown by where it is culled.
 const float kSfeTreeSwayReach = 1.0;
+
+// Where a view's eye is, from its matrix: the point its x, y and w all vanish at (rows 0, 1 and 3); none for a flat view,
+// whose rows 0 and 1 do not meet row 3, and then the way it looks, along its depth (row 2), with w 0. What the voxels'
+// rays and the impostors' cards are worked out from (voxel.vs, impostor.vs).
+vec4 sfeViewEye(mat4 m) {
+    vec3 r0 = vec3(m[0][0], m[1][0], m[2][0]);
+    vec3 r1 = vec3(m[0][1], m[1][1], m[2][1]);
+    vec3 r3 = vec3(m[0][3], m[1][3], m[2][3]);
+    float det = dot(r0, cross(r1, r3));
+    if (abs(det) < 1e-12 || dot(r3, r3) < 1e-12) {
+        return vec4(normalize(vec3(m[0][2], m[1][2], m[2][2])), 0.0);
+    }
+    vec3 b = -vec3(m[3][0], m[3][1], m[3][3]);
+    // Cramer's rule on the rows.
+    vec3 c0 = vec3(r0.x, r1.x, r3.x);
+    vec3 c1 = vec3(r0.y, r1.y, r3.y);
+    vec3 c2 = vec3(r0.z, r1.z, r3.z);
+    float d = dot(c0, cross(c1, c2));
+    return vec4(dot(b, cross(c1, c2)) / d, dot(c0, cross(b, c2)) / d, dot(c0, cross(c1, b)) / d, 1.0);
+}
+// The eye of sfeViewEye in a copy's own space (transform m, rotated and scaled): a point, or for a flat view the unit way
+// it looks there.
+vec4 sfeTreeEyeIn(mat4 m, vec4 eye) {
+    if (eye.w > 0.5) {
+        return vec4(sfeTreeToModel(m, eye.xyz), 1.0);
+    }
+    return vec4(normalize(vec3(dot(eye.xyz, m[0].xyz) / dot(m[0].xyz, m[0].xyz), dot(eye.xyz, m[1].xyz) / dot(m[1].xyz, m[1].xyz),
+        dot(eye.xyz, m[2].xyz) / dot(m[2].xyz, m[2].xyz))), 0.0);
+}
 #endif

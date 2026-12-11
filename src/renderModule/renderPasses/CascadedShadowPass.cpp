@@ -408,6 +408,7 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	pipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
 	if (scene) {
 		pipelineVoxels = scene->voxelPipeline(pipelineDesc, mBufferLayout, "SFE_VOXEL_CASCADE");
+		pipelineImpostors = scene->impostorPipeline(pipelineDesc, mBufferLayout, "SFE_IMPOSTOR_CASCADE");
 	}
 }
 
@@ -821,6 +822,14 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				rhi->cmdBindDescriptorSets(cmd, pipelineVoxels, 0, &cascade.set, 1, &matrices.offset, 1);
 				UserFrameSet::instance().bind(cmd, pipelineVoxels);
 				scene.drawVoxels(cmd, cascade.view, pipelineVoxels);
+			}
+			// And the copies it listed as their impostors.
+			if (pipelineImpostors) {
+				rhi->cmdBindPipeline(cmd, pipelineImpostors);
+				rhi->cmdPushConstants(cmd, pipelineImpostors, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
+				rhi->cmdSetDepthBias(cmd, 0.f, renderDataHandle.graphics.shadowSlopeBias, depthBiasMost);
+				rhi->cmdBindDescriptorSets(cmd, pipelineImpostors, 0, &cascade.set, 1, &matrices.offset, 1);
+				scene.drawImpostors(cmd, cascade.view, pipelineImpostors);
 			}
 		}
 		if (!skip[layer] && layer < mData.lightSpaceMatrices.size()) {

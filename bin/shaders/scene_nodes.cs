@@ -26,14 +26,14 @@ void main() {
             return;
         }
         float depth = sfeTreeDepth(above.lo, above.hi);
-        if (sfeTreeStands(up, depth)) {
+        if (sfeTreeStands(up, above, depth)) {
             return;
         }
         wantedOver = wantedOver || sfeTreeWants(up, above, depth);
         up = above.parent;
     }
     float depth = sfeTreeDepth(node.lo, node.hi);
-    if (sfeTreeStands(n, depth)) {
+    if (sfeTreeStands(n, node, depth)) {
         uint at = atomicAdd(counters.voxelItems, 1u);
         if (at < walk.itemCapacity) {
             sfeTreeVoxelItems[at] = uvec4(kSfeTreeItemCell, n, 0u, 0u);

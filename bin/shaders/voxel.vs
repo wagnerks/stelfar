@@ -66,25 +66,6 @@ uint sfeVoxelMaterial(uint object, uint part) {
     return sfeTreeParts[s.firstPart + min(part, max(s.partCount, 1u) - 1u)].material;
 }
 
-// Where a view's eye is, from its matrix: the point its x, y and w all vanish at (rows 0, 1 and 3); none for a flat view,
-// whose rows 0 and 1 do not meet row 3, and then the way it looks, along its depth (row 2), with w 0.
-vec4 sfeVoxelEye(mat4 m) {
-    vec3 r0 = vec3(m[0][0], m[1][0], m[2][0]);
-    vec3 r1 = vec3(m[0][1], m[1][1], m[2][1]);
-    vec3 r3 = vec3(m[0][3], m[1][3], m[2][3]);
-    float det = dot(r0, cross(r1, r3));
-    if (abs(det) < 1e-12 || dot(r3, r3) < 1e-12) {
-        return vec4(normalize(vec3(m[0][2], m[1][2], m[2][2])), 0.0);
-    }
-    vec3 b = -vec3(m[3][0], m[3][1], m[3][3]);
-    // Cramer's rule on the rows.
-    vec3 c0 = vec3(r0.x, r1.x, r3.x);
-    vec3 c1 = vec3(r0.y, r1.y, r3.y);
-    vec3 c2 = vec3(r0.z, r1.z, r3.z);
-    float d = dot(c0, cross(c1, c2));
-    return vec4(dot(b, cross(c1, c2)) / d, dot(c0, cross(b, c2)) / d, dot(c0, cross(c1, b)) / d, 1.0);
-}
-
 void main() {
     uint slot = uint(SFE_VERTEX_ID) / 18u;
     uint corner = uint(SFE_VERTEX_ID) % 18u;
@@ -142,12 +123,8 @@ void main() {
 #else
     mat4 viewProj = matrices.PV;
 #endif
-    vec4 eye = sfeVoxelEye(viewProj);
     // The eye in its voxels: toWorld is a copy's transform (rotated and scaled) times a scale and a move.
-    vec4 eyeVoxels = eye.w > 0.5 ? vec4(sfeTreeToModel(toWorld, eye.xyz), 1.0)
-        : vec4(normalize(vec3(dot(eye.xyz, toWorld[0].xyz) / dot(toWorld[0].xyz, toWorld[0].xyz),
-            dot(eye.xyz, toWorld[1].xyz) / dot(toWorld[1].xyz, toWorld[1].xyz),
-            dot(eye.xyz, toWorld[2].xyz) / dot(toWorld[2].xyz, toWorld[2].xyz))), 0.0);
+    vec4 eyeVoxels = sfeTreeEyeIn(toWorld, sfeViewEye(viewProj));
 
     // Face `axis` of the three: its low side when the eye is below it (or looks along it), its high one above (or looking
     // against it); none when the eye is level with it.

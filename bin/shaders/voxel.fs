@@ -75,10 +75,14 @@ uint sfeVoxelKey(uint voxel, uint owner) {
 #if !defined(SFE_VOXEL_CASCADE) && !defined(SFE_VOXEL_POINT)
 // Each copy's words by its id (EntityUser, binding 37 of the frame's set, as sfe_gbuffer_vertex.glsl reads them): those of
 // the copy a voxel is of, set at the hit (sfe_words.glsl) for the application's hook.
+// In the variant drawn for the bricks of copies with no words of their own (SFE_NO_WORDS: the bricks' list's first part,
+// sfe_scene_tree.glsl's TreeBricks) they are 0s, and the hook's code for the kinds that write them is left out.
+#if !defined(SFE_NO_WORDS)
 layout(SFE_SET(0, 37), std430) readonly buffer SfeEntityWords {
     uvec4 sfeEntityWords[];
 };
 #define SFE_WORDS_SET
+#endif
 #include "sfe_words.glsl"
 // The application's say over the surface (sfe_user_surface.glsl, which says what each of these is for a surface with no
 // maps), its inputs set at the hit before the calls.
@@ -216,9 +220,11 @@ void main() {
     TBN = mat3(T, cross(N, T), N);
     vPiece = piece;
     uint owner = sfeVoxelOwner(voxel);
+#if !defined(SFE_NO_WORDS)
     bool worded = owner != kSfeTreeNone && sfeTreeWorded(owner) && 2u * owner + 1u < uint(sfeEntityWords.length());
     vWords = worded ? sfeEntityWords[2u * owner] : uvec4(0u);
     vWordsMore = worded ? sfeEntityWords[2u * owner + 1u] : uvec4(0u);
+#endif
     sfeSurfaceOcclusion = voxel.occlusion;
     sfeSurfaceMaterial = material;
     vec3 linAlb = pow(voxel.albedo, vec3(2.2));

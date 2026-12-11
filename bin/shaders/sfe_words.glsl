@@ -10,7 +10,7 @@ uvec4 vWords = uvec4(0u);
 uvec4 vWordsMore = uvec4(0u);
 #elif defined(SFE_NO_WORDS)
 // The variant drawn for the entities none reach (GpuScene::fragmentVariant: no words of their own, and the engine's
-// vertex shader, which hands on no others): 0s, so the compiler leaves out whatever reads them, as it has to -- kept,
+// vertex shader, which hands on no others; and the far copies with none, SceneCopies::kWithoutWords): 0s, so the compiler leaves out whatever reads them, as it has to -- kept,
 // an application's code for the kinds it writes holds its registers for every surface even where none is of them (the
 // game's surface hook, the solid surface's 96 of them for 80 and 305 KB of code for 28).
 const uvec4 vWords = uvec4(0u);

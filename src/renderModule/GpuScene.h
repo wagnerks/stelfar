@@ -326,12 +326,25 @@ namespace SFE::Render {
 		// set 1 voxelLayout() and set 3 the application's (UserFrameSet) bound here. Outside the cull, after its barrier, in
 		// the pass's render pass.
 		void drawVoxels(CommandListHandle cmd, const View& view, PipelineHandle pipeline) const;
+		// Those of copies with words of their own (`worded`), or of those without: the G-buffer draws each part by its own
+		// variant of voxel.fs, those without by SFE_NO_WORDS (SceneCopies::kWithoutWords), as the triangles' bins are.
+		void drawVoxels(CommandListHandle cmd, const View& view, PipelineHandle pipeline, bool worded) const;
 		DescriptorSetLayoutHandle voxelLayout() const;
 		// The pipeline a pass draws the scene's voxels with, made from its own (its render pass, depth, push constants):
 		// voxel.vs and voxel.fs with `variant` defined (SFE_VOXEL_CASCADE, SFE_VOXEL_POINT; empty for the G-buffer), set 0
 		// `passSet`, the pass's, set 1 voxelLayout(), set 3 the application's (UserFrameSet); no vertex buffer, both sides.
 		// Null where any of them is missing.
 		PipelineHandle voxelPipeline(GraphicsPipelineDesc desc, DescriptorSetLayoutHandle passSet, std::string_view variant) const;
+		// The copies the view's last cull listed as their shapes' impostors (SceneImpostors), drawn by `pipeline` as
+		// drawVoxels draws the voxels, with the same sets; and the pipeline a pass draws them with, as voxelPipeline's:
+		// impostor.vs and impostor.fs with `variant` defined (SFE_IMPOSTOR_CASCADE, SFE_IMPOSTOR_POINT; empty for the
+		// G-buffer).
+		void drawImpostors(CommandListHandle cmd, const View& view, PipelineHandle pipeline) const;
+		void drawImpostors(CommandListHandle cmd, const View& view, PipelineHandle pipeline, bool worded) const;
+		PipelineHandle impostorPipeline(GraphicsPipelineDesc desc, DescriptorSetLayoutHandle passSet, std::string_view variant) const;
+		// The device's thread, once a frame before any view is drawn, outside any render pass: the impostors set to be made
+		// this frame, made (ImpostorBakePass).
+		void bakeImpostors(CommandListHandle cmd);
 		// The device's thread, once a frame before its culls: the GPU's milliseconds over the passes that draw the scene's
 		// views as last measured (negative for none), for the error budget (GeometryBudget, Params Geometry/budget*), which
 		// every error the views pick their levels and voxels by is then multiplied by.
@@ -495,6 +508,9 @@ namespace SFE::Render {
 		uint32_t binChain(List list, uint32_t group, uint32_t mesh, uint32_t levels);
 		// A shape's parts' bins made and the tree told of them, once while its groups stand.
 		void binShape(uint32_t shape, GpuMaterialTable& materials);
+		// voxelPipeline's and impostorPipeline's: `shaders` (a path with no extension) .vs and .fs.
+		PipelineHandle treePipeline(GraphicsPipelineDesc desc, DescriptorSetLayoutHandle passSet, std::string_view variant,
+			const std::string& shaders) const;
 		// The copies put in, moved in or taken out of the tree since (mTreeTouched) told to it.
 		void flushTree();
 		// The bins' batches told to the tree where a list laid its batches out anew.

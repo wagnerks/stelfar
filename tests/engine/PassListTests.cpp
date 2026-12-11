@@ -41,7 +41,7 @@ namespace SFE::EngineTests {
 		}
 
 		// The engine's passes in draw order, as the renderer drew them before the list was its own (the old table).
-		const Names kTodays = { "AnimationCompute", "CascadedShadow", "SkyCover", "PointLight", "Geometry", "GroundShade",
+		const Names kTodays = { "AnimationCompute", "ImpostorBake", "CascadedShadow", "SkyCover", "PointLight", "Geometry", "GroundShade",
 			"Particles", "ParticleLiquid", "SceneDepth", "SSAO", "SunShadow", "SkyCoverRays", "Lighting", "Sky", "SSS", "ContactGI", "SSR",
 			"Water", "Mist", "Glass", "Volumetric", "Underwater", "TAA", "ParticleClearLiquid", "ParticleSprites", "DoF", "Final",
 			"PixelCost", "GUI", "Debug", "ImGui" };
@@ -250,7 +250,7 @@ namespace SFE::EngineTests {
 		// The particles' two are made with the renderer, run from the first particle and drop let go: made the frame play
 		// first wants them, they held it for all they make.
 		const Names madeAhead = { "Particles", "ParticleLiquid" };
-		const Names core = { "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "GroundShade", "SceneDepth", "SunShadow",
+		const Names core = { "AnimationCompute", "ImpostorBake", "CascadedShadow", "PointLight", "Geometry", "GroundShade", "SceneDepth", "SunShadow",
 			"Lighting", "Final", "GUI", "Debug", "TextOverlay", "ImGui", "Particles", "ParticleLiquid" };
 		for (const auto& entry : passes.entries()) {
 			const bool ahead = std::find(madeAhead.begin(), madeAhead.end(), entry.name) != madeAhead.end();

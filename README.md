@@ -552,15 +552,45 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   its copies' voxels on the workers as the views' walks ask for it, nearest first (`SceneAggregates`, `Geometry/
   cellsBuilding`), within a budget of 512 MB, those drawn longest ago let go of. A walk stops at the first cell whose
   aggregate shows within the screen's error (`Geometry/voxelPixels` on a screen 1080 lines high, `voxelTexels` in a
-  shadow map) and draws it in place of everything under it; under the rest each copy is drawn as its model's voxels
-  where a level of them shows within it, else by its triangles at its level of detail. A model whose copies are
-  stretched past its finest level is made finer for the cells (`VoxelModel::finer`, `Geometry/voxelsFinest`).
+  shadow map) and whose largest copy shows no larger than `Geometry/copyPixels` (6): a cell stands in for copies too
+  small to draw one by one, never for a forest's trees, whose own far forms cost less. It draws it in place of
+  everything under it; under the rest each copy is drawn as its shape's impostor where that shows within the error, else
+  as its model's voxels where a level of them does, else by its triangles at its level of detail. A model whose copies
+  are stretched past its finest level is made finer for the cells (`VoxelModel::finer`, `Geometry/voxelsFinest`).
+- **Impostors.** Every shape (of more than `Geometry/impostorTriangles` triangles at its coarsest level, 0: a few
+  hundred triangles of a crown's cut-out cards far off cost more than its impostor) has pictures of itself from 64
+  ways (`SceneImpostors`, `sfe_impostor.glsl`; `Geometry/impostors`, on): an 8x8 octahedral grid of frames, its upper
+  half only (`hemi`, the frames closer together) while every copy of it stands upright, each texel its colour, normal,
+  depth, roughness, metal, occlusion and part. They are made on the GPU when a view wants them (`ImpostorBakePass`,
+  before any view: the shape's parts drawn into 64 layers at once by its default surface -- maps, cut-outs, the
+  material's decals, the application's dissolve hook -- and packed into its place in the atlas), `Geometry/impostorBakes`
+  (2) a frame. The atlas is `impostorLayers` (128, 512 MB) layers of 512x512, 16 cells each; a shape's place is a whole
+  layer (64 texels a frame, 5 levels), a quarter (32) or a sixteenth (16). The walks tell, for each shape, how many
+  copies wanted it whose coarsest place that would do is each size, and the cells are shared out by the drawing they
+  save, a copy served saving the triangles of its shape's coarsest level (`ImpostorShare`): the step that makes some
+  shape's place finer for the most drawing saved a cell is taken, then the next, while cells are left
+  (`SceneImpostors::plan`, every 30 frames) -- a large tree many copies want near and far gets a whole layer, a small
+  piece a few want far off a sixteenth. The cells left then make places a size finer, the most copies made sharper a
+  cell first: a texel showing up to the error wide spreads what is thinner than it (a dead tree's trunk a dotted faint
+  line), half that is about the screen's own pixel. One wanted finer is made again in a larger place, keeping the old till then; places of shapes not
+  wanted lately, then of those made finer than their share, go to the next. What one strays by is a texel of its frames
+  or its parallax between them (`impostorParallax`, 0.1, what the draw's step along each frame's depths leaves of it),
+  whichever is more; a copy is drawn as its impostor where that shows within the view's error, as voxels are, else by
+  its voxels or its triangles. A shape is made again when its meshes, parts or materials change
+  (`MaterialRules::materialHash`).
 - **How they are drawn.** The triangles: each part of a copy in a bin, a batch of the draw group its material belongs
   to whose command the walk writes, so the group draws it with the rest of the scene's instances. The voxels
   (`voxel.vs`, `voxel.fs`, `GpuScene::drawVoxels`): each brick of 4x4x4 the three faces towards the eye, the eye's ray
   walked through its voxels, each crossed stopping it as often as it is opaque, by noise of its own -- the light through a
   crown what its voxels let through. They sway in the wind as their copy's parts do, and write the G-buffer, the sun's
-  maps (their leaves' holes as the triangles'), the sky's cover and the point lights' maps.
+  maps (their leaves' holes as the triangles'), the sky's cover and the point lights' maps. The impostors (`impostor.vs`,
+  `impostor.fs`, `GpuScene::drawImpostors`): a card before the copy's box facing the eye, cut to the box's corners on
+  it, its texels taken from the three frames the eye's way falls between, each stepped once along its depths, blended by
+  their weights and covered by noise; its depth no nearer than the card. In the same passes as the voxels, swaying as
+  they do, the application's surface hook called on them as on a voxel. In the G-buffer the voxels and the impostors of
+  copies with no words of their own are drawn by their shaders' `SFE_NO_WORDS` variants, as the triangles' bins are
+  (the application's code for the kinds that write words left out: on far trees it held half the impostors' time), those
+  with by the variants that read them -- a cell's voxels so where a copy its voxels are of has words.
 - **The error budget.** `Geometry/budgetMs` (0, off: the errors as set, the mode every comparison is made in) is the
   GPU's milliseconds the passes drawing the scene's views (Geometry, CascadedShadow, SkyCover, PointLight) may take.
   Over it every error the views pick their levels and voxels by grows, under it shrinks back to its own
@@ -578,8 +608,7 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   GPU within 0.5 ms either way: at the default error a copy turns to voxels only where its triangles are as small.
   Their cost is the ray's walk through a brick's voxels (from 700 m above the forest 7.5 of the G-buffer's 10.9 ms, the
   bricks' faces alone 1.3), and it falls with the error: at 4 pixels the frame there takes 10.1 ms of GPU against 15.2.
-- **What it does not do yet.** Grass is still the application's own pass, and there are no pictures of a model (impostors)
-  beside its voxels. A copy with glass, a pose of its own or still moving is never in the tree. A voxel takes no decals,
+- **What it does not do yet.** Grass is still the application's own pass. A copy with glass, a pose of its own or still moving is never in the tree. A voxel takes no decals,
   and its hook has no texture coordinates or maps of the material. The voxels' cost is their fragments: a brick's faces
   are walked voxel by voxel, and with the error raised past a few pixels their coverage shows as a still grain.
 

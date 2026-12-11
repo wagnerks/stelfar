@@ -31,6 +31,7 @@ namespace SFE::Render::RenderPasses {
 		// Opaque casters, depth only: a discard anywhere in a fragment shader takes its pipeline off the early depth test.
 		PipelineHandle pipelineOpaque[2];
 		PipelineHandle pipelineVoxels; // the scene's voxels (GpuScene::drawVoxels)
+		PipelineHandle pipelineImpostors; // and its impostors (GpuScene::drawImpostors)
 		Render::DescriptorSetLayoutHandle mBufferLayout{};
 		Render::DescriptorSetLayoutHandle mTextureLayout{};
 		SingleTextureSets mMaskSets;

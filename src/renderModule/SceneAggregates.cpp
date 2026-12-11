@@ -1025,7 +1025,8 @@ namespace SFE::Render {
 				sfeSceneHalf(record.lo[0], record.hi[0]), sfeSceneHalf(record.lo[1], record.hi[1]), sfeSceneHalf(record.lo[2], record.hi[2]),
 				view.eye.x, view.eye.y, view.eye.z, view.forward.x, view.forward.y, view.forward.z);
 			const CellAggregate* a = aggregateOf(node);
-			if (a && a->stands() && sfeSceneStandsIn(pixelsOf(a->error, depth), view.threshold, a->kinds, view.cull.mask)) {
+			const float largest = pixelsOf(record.largest, depth);
+			if (a && a->stands() && sfeSceneStandsIn(pixelsOf(a->error, depth), view.threshold, a->kinds, view.cull.mask, largest, view.copyPixels)) {
 				cells.push_back(node);
 				++counted.cells;
 				continue;
@@ -1038,7 +1039,7 @@ namespace SFE::Render {
 				// it can; its kinds, unknown, as those of anything under it.
 				const float error = known.known ? known.error : cellEdge(record.level) / static_cast<float>(mOptions.voxels);
 				const uint32_t kinds = known.known ? known.kinds : record.mask;
-				if (sfeSceneStandsIn(pixelsOf(error, depth), view.threshold, kinds, view.cull.mask)) {
+				if (sfeSceneStandsIn(pixelsOf(error, depth), view.threshold, kinds, view.cull.mask, largest, view.copyPixels)) {
 					wanted->push_back({ node, depth });
 					++counted.wanted;
 					wants = true;
@@ -1074,14 +1075,21 @@ namespace SFE::Render {
 			return 0;
 		}
 		const uint32_t alone = std::min(model.alone, levels - 1);
+		return alone + VoxelRule::sfeVoxelLevel(pixelsOf(view, object, model.levels[alone].edge), view.threshold, levels - alone);
+	}
+
+	float SceneAggregates::pixelsOf(const View& view, const uint32_t object, const float length) const {
+		if (object >= mCopies.size()) {
+			return 0.f;
+		}
+		const Copy& copy = mCopies[object];
 		const float stretch = stretchOf(copy.source.transform);
 		using namespace SceneCullRule;
 		const auto& lo = copy.item.lo;
 		const auto& hi = copy.item.hi;
 		const float depth = sfeSceneNearestDepth(sfeSceneMid(lo.x, hi.x), sfeSceneMid(lo.y, hi.y), sfeSceneMid(lo.z, hi.z), sfeSceneHalf(lo.x, hi.x), sfeSceneHalf(lo.y, hi.y),
 			sfeSceneHalf(lo.z, hi.z), view.eye.x, view.eye.y, view.eye.z, view.forward.x, view.forward.y, view.forward.z);
-		const float pixels = ClusterLodRule::sfeClusterPixels(model.levels[alone].edge * stretch, depth, view.pixelsPerUnit, view.perspective ? 1u : 0u, view.nearPlane);
-		return alone + VoxelRule::sfeVoxelLevel(pixels, view.threshold, levels - alone);
+		return ClusterLodRule::sfeClusterPixels(length * stretch, depth, view.pixelsPerUnit, view.perspective ? 1u : 0u, view.nearPlane);
 	}
 
 	bool SceneAggregates::validate(std::string* why) const {

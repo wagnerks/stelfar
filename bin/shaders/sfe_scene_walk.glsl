@@ -9,6 +9,7 @@
 #include "sfe_scene_cull.glsl"
 #include "sfe_cluster_lod.glsl"
 #include "sfe_voxel.glsl"
+#include "sfe_impostor.glsl"
 #include "sfe_scene_tree.glsl"
 
 layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
@@ -85,6 +86,14 @@ layout(SFE_SET(0, 51), std430) readonly buffer TreeWalk {
     uint feedbackCapacity;
     uint nearBins;       // 1: the G-buffer's list, its bins with the near fade and without
     uint show;           // 1: its voxels drawn in flat colours by what they are (Params Geometry/showVoxels)
+    uint impostors;      // 1: what shows within the threshold as its impostor is drawn so (Params Geometry/impostors)
+    uint shapeCount;     // the shapes' impostor records, and their words in the feedback
+    uint impostorCapacity;
+    float copyPixels;    // the most pixels the largest copy under a cell may show as for the cell to stand in for it
+    uint brickWordedCapacity;    // the bricks of copies with words, after brickCapacity of those without
+    uint impostorWordedCapacity; // the impostors of copies with words, after impostorCapacity of those without
+    uint walkPad0;
+    uint walkPad1;
 } walk;
 
 // The walk's counters, and the dispatches and the draw they make. Each list's counted past its capacity: what the view's
@@ -95,13 +104,16 @@ layout(SFE_SET(0, 52), std430) buffer TreeCounters {
     uint voxelItems;
     uint bricks;
     uint copies;         // slots of the region given out, both phases
-    uint pad5;
-    uint pad6;
-    uint pad7;
+    uint impostors;      // copies drawn as their impostors, with no words of their own
+    uint bricksWorded;   // bricks of copies with words
+    uint impostorsWorded; // copies with words drawn as their impostors
     uint copiesArgs[4];  // a workgroup a reached cell
     uint scatterArgs[4]; // a workgroup 64 parts
     uint bricksArgs[4];  // a workgroup a voxel item
     uint drawArgs[4];    // the voxels' draw: vertex count, instance count, first vertex, first instance
+    uint impostorArgs[4]; // the impostors' draw, the same
+    uint drawWordedArgs[4];     // the voxels' of copies with words, from walk.brickCapacity's bricks
+    uint impostorWordedArgs[4]; // the impostors' of copies with words, from walk.impostorCapacity's
 } counters;
 
 layout(SFE_SET(0, 53), std430) buffer TreeReached {
@@ -140,14 +152,29 @@ layout(SFE_SET(0, 60), std430) buffer TreeLastSeen {
     uint lastSeen[];
 };
 // The frame's feedback, every view's (SceneCopies::Feedback): the cells drawn as their aggregates, and those wanted made,
-// each with its nearest depth. Counted past the capacity, which the next frame's is made as large as.
+// each with its nearest depth, counted past the capacity, which the next frame's is made as large as; then a word a shape,
+// the size of place its copies want and the nearest depth any view would draw one as its impostor at (sfeImpostorWanted,
+// the least by atomicMin), none at all 0xFFFFFFFF; then kSfeImpostorSizes words a shape, how many copies the views wanted
+// it for whose coarsest place that would do is each size (as many as walk.shapeCount of each, the same in every walk of a
+// frame).
 layout(SFE_SET(0, 61), std430) buffer TreeFeedback {
     uint drawn;
     uint wanted;
     uint capacity;
     uint pad;
-    uint entries[]; // drawn cells [0, capacity), then wanted cells and their depths, two words each
+    uint entries[]; // drawn cells [0, capacity), then wanted cells and their depths, two words each, then the shapes'
 } feedback;
+// Where a shape's word starts in the feedback's entries, and its count of copies whose coarsest place that would do is
+// `size`.
+uint sfeTreeShapeWord(uint shape) {
+    return 3u * feedback.capacity + shape;
+}
+uint sfeTreeShapeCount(uint shape, uint size) {
+    return 3u * feedback.capacity + walk.shapeCount + shape * kSfeImpostorSizes + size;
+}
+// The depth a flat view (a shadow cascade's) tells of for a copy it would draw as its impostor: far, so the camera's own
+// wants are made first, but kept while it draws them.
+const float kSfeTreeFlatWanted = 1.0e6;
 
 // What a pass does (each its own), and for the frame's first walk the feedback emptied with its capacity.
 SFE_PUSH_BLOCK TreeStep {
@@ -205,11 +232,12 @@ float sfeTreePixels(float error, float depth) {
 
 // SceneAggregates::walk's two questions of a cell: whether its aggregate stands in for all under it (it is held), and
 // whether it is wanted made -- not held, not known not to stand in, and showing within the threshold as it is known to err,
-// else as its voxels' edge, the least it can.
-bool sfeTreeStands(uint n, float depth) {
+// else as its voxels' edge, the least it can; either only where its largest copy shows small enough (walk.copyPixels).
+bool sfeTreeStands(uint n, SfeTreeNode node, float depth) {
     SfeTreeCell cell = sfeTreeCells[n];
     const uint need = kSfeTreeCellKnown | kSfeTreeCellStands | kSfeTreeCellHeld;
-    return walk.voxels != 0u && (cell.flags & need) == need && sfeSceneStandsIn(sfeTreePixels(cell.error, depth), walk.threshold, cell.kinds, walk.viewMask);
+    return walk.voxels != 0u && (cell.flags & need) == need && sfeSceneStandsIn(sfeTreePixels(cell.error, depth), walk.threshold, cell.kinds,
+        walk.viewMask, sfeTreePixels(node.largest, depth), walk.copyPixels);
 }
 bool sfeTreeWants(uint n, SfeTreeNode node, float depth) {
     SfeTreeCell cell = sfeTreeCells[n];
@@ -221,7 +249,8 @@ bool sfeTreeWants(uint n, SfeTreeNode node, float depth) {
         return false;
     }
     float error = known ? cell.error : walk.finestEdge * exp2(float(node.level)) / walk.cellVoxels;
-    return sfeSceneStandsIn(sfeTreePixels(error, depth), walk.threshold, known ? cell.kinds : node.mask, walk.viewMask);
+    return sfeSceneStandsIn(sfeTreePixels(error, depth), walk.threshold, known ? cell.kinds : node.mask, walk.viewMask, sfeTreePixels(node.largest, depth),
+        walk.copyPixels);
 }
 
 // Whether a box lies wholly behind the depth pyramid (gpu_cull.cs's occluded).

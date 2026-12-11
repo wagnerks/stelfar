@@ -1,0 +1,195 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include "assetsModule/RenderMeshData.h"
+#include "componentsModule/MaterialComponent.h"
+#include "mathModule/Forward.h"
+#include "rhi/RenderHardwareInterface.h"
+
+namespace SFE::Render {
+	// The impostors of the shapes the scene's copies are of (SceneCopies): for a shape, pictures of it from
+	// kSfeImpostorFrames x kSfeImpostorFrames ways round it (sfe_impostor.glsl) -- over the upper half of the sphere for a
+	// shape every copy of which stands upright, else over all of it --, each a frame of one layer of three pictures: the
+	// albedo and how much is covered, the normal and the depth towards the frame's eye, the roughness, the metalness, the
+	// occlusion map's openness and the part. Made on the GPU from the shape's parts as the G-buffer's default surface draws
+	// them at rest (impostor_bake.vs and .fs, then impostor_pack.fs a level at a time), with nothing of a copy's or a
+	// moment's in them: the application's own look goes over them where they are drawn (impostor.fs), as over a voxel.
+	//
+	// A copy is drawn as its shape's impostor where what the impostor strays from the shape by shows within the screen's
+	// error (sfeImpostorErrorAt, sfeImpostorShows): a texel of its frames, or what is left of the parallax between the
+	// frames it is drawn from, whichever is more. A shape whose coarsest triangles are no more than Params
+	// Geometry/impostorTriangles has none: drawing them is as cheap. A shape's place in the atlas is a whole layer, a
+	// quarter of one or a sixteenth (kSfeImpostorSizes), its frames as fine as the place is large: the walks tell, a shape a
+	// word, the finest any copy of it wants -- the coarsest whose error shows within the threshold there -- and the nearest
+	// any view would draw one at, and how many copies wanted it whose coarsest place that would do is each size (SceneCopies'
+	// feedback). The atlas's cells (Geometry/impostorLayers layers of 4 x 4) are shared out by the drawing they save, a
+	// copy served saving the triangles of its shape's coarsest level (ImpostorShare): every shape wanted lately starts with
+	// none, and the step that makes some shape's place finer for the most drawing saved a cell is taken, and the next,
+	// while the atlas has cells for it -- so a large tree many copies want far off and near has a whole layer, a small
+	// piece a few want far off a sixteenth, one no copy wants none (a step to the size a shape has made counted a little
+	// cheaper, so it is not made again for a few copies come or gone). Shared out again every 30 frames.
+	// Those wanted finer than they are made are made so, those whose share saves most first, then the nearest, a few a
+	// frame (Geometry/impostorBakes), once their textures are on the device whole, each in a free place of its size -- in
+	// the layer most taken, so whole layers are left for the shapes that need them --, else in one whose shapes were wanted
+	// longest ago, none of them in the last few frames, else in one of a shape's made finer than its share. A shape keeps
+	// what it has till the finer one is made; while it has none fine enough, its copies are drawn as they would be without
+	// (their voxels, their triangles).
+	//
+	// Main thread: setShape, clearShapes, placed, frame. Device's thread: init, told, upload, bake, and what the draws
+	// bind. The two one after the other, as SceneCopies' own.
+	class SceneImpostors {
+	public:
+		static constexpr uint32_t kNone = UINT32_MAX;
+
+		// A shape's part as its impostor is made of it: its mesh (its chain's first level), its material and that
+		// material's entry in the material table, and its number as the shape's voxels number its parts.
+		struct Part {
+			RenderMeshData mesh;
+			ComponentsModule::MaterialComponent material;
+			uint32_t entry = 0;
+			uint32_t part = 0;
+		};
+		// What a shape's impostor is made of: the parts the G-buffer draws of it (none hung from bones, hidden, or drawn only
+		// into the shadows) and the box round all of them, in the shape's own space.
+		struct Source {
+			std::vector<Part> parts;
+			Math::Vec3 lo{ 0.f };
+			Math::Vec3 hi{ 0.f };
+		};
+		// A shape's impostor as the GPU reads it (sfe_scene_tree.glsl's SfeTreeImpostor), std430.
+		struct Record {
+			float centre[3]{};
+			float radius = 0.f;
+			float lo[3]{};
+			uint32_t layer = kNone;
+			float hi[3]{};
+			uint32_t flags = 0;
+			float error = 0.f; // the one made (sfeImpostorErrorAt of its place's size), 0 while none is
+			uint32_t sway = kNone;
+			float best = 0.f;  // its finest's (sfeImpostorError), 0 for a shape with none
+			uint32_t place = 0; // sfeImpostorPlace
+		};
+		static_assert(sizeof(Record) == 64);
+
+		SceneImpostors();
+		~SceneImpostors();
+		SceneImpostors(const SceneImpostors&) = delete;
+		SceneImpostors& operator=(const SceneImpostors&) = delete;
+
+		// Device's thread, once: the atlas (a layer to begin with), the bake's targets, the pack's pipeline. The bake's
+		// pipeline is made with the first impostor made, the frame's set being there by then.
+		void init();
+
+		// Main thread.
+		// A shape's impostor's source, as its parts are now: what was made of other parts or materials let go of.
+		void setShape(uint32_t shape, Source source);
+		// Every shape's parts forgotten (the groups made anew): none drawn as its impostor till told of again. What was
+		// made of them is kept for when they are, of the same parts.
+		void clearShapes();
+		// A copy of `shape` placed at `transform`: a shape all of whose copies have stood upright is made over the upper half
+		// of the sphere alone; one copy that does not, and it is made again over all of it.
+		void placed(uint32_t shape, const Math::Mat4& transform);
+		// What the walks told of last (told) taken, and what the device made since: those wanted finer than made given a place
+		// of the size wanted and their textures held, the nearest first; those whose textures are whole set to be made (bake).
+		void frame();
+
+		// Device's thread.
+		// The feedback's words of the shapes, a word a shape (sfe_scene_walk.glsl's TreeFeedback): the size of place its
+		// copies want and the nearest depth a view would draw one as its impostor at (sfeImpostorWanted), 0xFFFFFFFF for none;
+		// and, kSfeImpostorSizes words a shape, how many copies the views wanted it for whose coarsest place that would do is
+		// each size.
+		void told(std::span<const uint32_t> words, std::span<const uint32_t> counts);
+		// The records as they changed, and the atlas as many layers as Geometry/impostorLayers.
+		void upload();
+		// The impostors set to be made, made: outside any render pass, before the frame's views draw.
+		void bake(CommandListHandle cmd);
+		uint32_t shapeCount() const { return static_cast<uint32_t>(mSent.size()); }
+		BufferHandle records() const { return mRecordBuffer; }
+		// The atlas's three pictures (impostor.fs's sfeImpostorColour, sfeImpostorShape, sfeImpostorSurface) and the sampler
+		// they are read with.
+		TextureHandle colour() const { return mColour; }
+		TextureHandle shape() const { return mShape; }
+		TextureHandle surface() const { return mSurface; }
+		SamplerHandle sampler() const { return mSampler; }
+		// The records as last uploaded: what the walks of this frame read (the CPU's check of them).
+		const std::vector<Record>& sent() const { return mSent; }
+
+	private:
+		struct ShapeState;
+		struct Job;
+		// A place in the atlas: its layer (kNone: none), its size (kSfeImpostorSizes) and its first cell along x and y of
+		// the layer's kSfeImpostorCells x kSfeImpostorCells.
+		struct Slot {
+			uint32_t layer = kNone;
+			uint32_t size = 0;
+			uint32_t x = 0;
+			uint32_t y = 0;
+			bool operator==(const Slot&) const = default;
+		};
+
+		void judge(uint32_t shape);
+		void refresh(uint32_t shape);
+		// Each shape wanted lately given the size of place it is to have (its share), as the class says.
+		void plan();
+		// Its places let go of, and its job if it has one.
+		void dropSlots(uint32_t shape);
+		// A place of `size` taken, as the class says; a slot of no layer where none can be.
+		Slot takeSlot(uint32_t size);
+		void mark(const Slot& slot, uint32_t shape);
+		Job jobOf(uint32_t shape) const;
+		bool bakePipeline();
+		void makeAtlas(uint32_t layers);
+		void dropAtlas();
+
+		// Main thread.
+		std::vector<std::unique_ptr<ShapeState>> mShapes;
+		std::vector<Record> mRecords;
+		std::vector<std::pair<uint32_t, uint32_t>> mDirty;
+		bool mAllDirty = true;
+		std::vector<uint32_t> mCells; // by layer, its cells' shapes, row by row; kNone free
+		uint32_t mLayerCount = 0;
+		uint64_t mFrame = 0;
+		float mParallax = -1.f;
+		int mTriangles = -1;
+		// Handed between the two threads.
+		std::vector<uint32_t> mWords; // as told last, taken by frame
+		std::vector<uint32_t> mCounts; // the copies that wanted each by size, the same
+		uint64_t mPlanned = 0; // the frame the places were last shared out at (plan)
+		bool mTold = false;
+		std::vector<Job> mJobs;       // set to be made, made by bake
+		std::vector<std::pair<uint32_t, Slot>> mMade; // shape, place: made by bake, taken by frame
+		std::vector<Record> mSent;
+
+		// Device's thread.
+		BufferHandle mRecordBuffer;
+		size_t mRecordCapacity = 0;
+		TextureHandle mColour;
+		TextureHandle mShape;
+		TextureHandle mSurface;
+		SamplerHandle mSampler;
+		uint32_t mAtlasLayers = 0;
+		std::vector<FramebufferHandle> mPackTargets; // a layer's level each, made as needed
+		TextureHandle mBakeColour;
+		TextureHandle mBakeShape;
+		TextureHandle mBakeSurface;
+		TextureHandle mBakeDepth;
+		FramebufferHandle mBakeTarget;
+		RenderPassHandle mBakePass;
+		RenderPassHandle mPackPass;
+		DescriptorSetLayoutHandle mTextureLayout;
+		DescriptorSetLayoutHandle mPackLayout;
+		DescriptorSetHandle mPackSet;
+		SamplerHandle mPackSampler;
+		PipelineHandle mBakePipeline;
+		PipelineHandle mPackPipeline;
+		// The parts' texture sets of the frames made lately, freed once no frame in flight reads them.
+		std::vector<std::pair<uint64_t, DescriptorSetHandle>> mSpentSets;
+		uint64_t mDeviceFrame = 0;
+		bool mReady = false;
+	};
+}

@@ -50,6 +50,7 @@ namespace SFE::Render::RenderPasses {
 		// Each a pair: for the casters that hang from no bone and for those that do (GpuScene::vertexVariant).
 		Held<PipelineHandle> mOpaque[2];
 		Held<PipelineHandle> mVoxels; // the scene's voxels (GpuScene::drawVoxels)
+		Held<PipelineHandle> mImpostors; // and its impostors (GpuScene::drawImpostors)
 		Held<PipelineHandle> mCutout[2];
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 		Held<DescriptorSetHandle> mSet;

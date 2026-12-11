@@ -1,10 +1,13 @@
 #include "SceneCopies.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <map>
+#include <set>
 #include <string>
 #include <type_traits>
 
@@ -12,6 +15,7 @@
 #include "core/Params.h"
 #include "debugModule/Profiler.h"
 #include "logsModule/logger.h"
+#include "renderModule/ImpostorRule.h"
 #include "renderModule/UserFrameSet.h"
 
 namespace SFE::Render {
@@ -39,8 +43,15 @@ namespace SFE::Render {
 			uint32_t feedbackCapacity = 0;
 			uint32_t nearBins = 0;
 			uint32_t show = 0;
+			uint32_t impostors = 0;
+			uint32_t shapeCount = 0;
+			uint32_t impostorCapacity = 0;
+			float copyPixels = 3.0e38f;
+			uint32_t brickWordedCapacity = 0;
+			uint32_t impostorWordedCapacity = 0;
+			uint32_t pad[2]{};
 		};
-		static_assert(sizeof(WalkParams) == 112);
+		static_assert(sizeof(WalkParams) == 144);
 
 		// sfe_scene_walk.glsl's TreeCounters: the lists' counts, then the dispatches' and the draw's arguments.
 		struct Counters {
@@ -49,13 +60,18 @@ namespace SFE::Render {
 			uint32_t voxelItems = 0;
 			uint32_t bricks = 0;
 			uint32_t copies = 0;
-			uint32_t pad[3]{};
+			uint32_t impostors = 0;
+			uint32_t bricksWorded = 0;
+			uint32_t impostorsWorded = 0;
 		};
-		constexpr size_t kCountersSize = 96;
+		constexpr size_t kCountersSize = 144;
 		constexpr size_t kCopiesArgs = 32;
 		constexpr size_t kScatterArgs = 48;
 		constexpr size_t kBricksArgs = 64;
 		constexpr size_t kDrawArgs = 80;
+		constexpr size_t kImpostorArgs = 96;
+		constexpr size_t kDrawWordedArgs = 112;
+		constexpr size_t kImpostorWordedArgs = 128;
 
 		// scene_need.cs's SceneNeedStep.
 		struct NeedStep {
@@ -69,7 +85,7 @@ namespace SFE::Render {
 		};
 		static_assert(sizeof(NeedStep) == 48);
 		// What it reads, then the rest of the tree's (sfe_scene_tree.glsl declares them all), then what it writes.
-		constexpr std::array<uint32_t, 18> kNeedBindings = { 1, 26, 41, 43, 44, 45, 60, 42, 47, 48, 49, 50, 54, 59, 62, 63, 64, 65 };
+		constexpr std::array<uint32_t, 20> kNeedBindings = { 1, 26, 41, 43, 44, 45, 60, 42, 47, 48, 49, 50, 54, 59, 62, 63, 64, 66, 67, 65 };
 
 		// TreeStep, the passes' push constants.
 		struct Step {
@@ -86,11 +102,17 @@ namespace SFE::Render {
 		constexpr uint32_t kFirstItems = 1u << 12;
 		constexpr uint32_t kFirstBricks = 1u << 16;
 		constexpr uint32_t kFirstRegion = 1u << 15;
+		constexpr uint32_t kFirstImpostors = 1u << 12;
+		// Those of copies with words of their own (their lists' second parts): few, litter and such.
+		constexpr uint32_t kFirstWordedBricks = 1u << 12;
+		constexpr uint32_t kFirstWordedImpostors = 1u << 8;
 
-		// The walk's bindings (sfe_scene_walk.glsl, sfe_scene_tree.glsl), and the voxels' draw's (its set 1).
-		constexpr std::array<uint32_t, 29> kWalkBindings = { 1, 26, 31, 33, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
-			58, 59, 60, 61, 62, 63, 64 };
-		constexpr std::array<uint32_t, 13> kDrawBindings = { 42, 43, 44, 45, 47, 48, 49, 50, 54, 59, 62, 63, 64 };
+		// The walk's bindings (sfe_scene_walk.glsl, sfe_scene_tree.glsl), and the voxels' and the impostors' draws' (their
+		// set 1): its buffers, then the impostors' three pictures.
+		constexpr std::array<uint32_t, 31> kWalkBindings = { 1, 26, 31, 33, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
+			58, 59, 60, 61, 62, 63, 64, 66, 67 };
+		constexpr std::array<uint32_t, 15> kDrawBindings = { 42, 43, 44, 45, 47, 48, 49, 50, 54, 59, 62, 63, 64, 66, 67 };
+		constexpr std::array<uint32_t, 3> kDrawImages = { 70, 71, 72 };
 
 		bool& kVoxelsDrawn = Params::value("Geometry", "voxelsDrawn", true, { .help = "Whether the scene's copies are drawn as "
 			"their voxels and their cells' where those show within the error (Geometry/voxelPixels): off, every copy by its "
@@ -100,6 +122,14 @@ namespace SFE::Render {
 		bool& kShowVoxels = Params::value("Geometry", "showVoxels", false, { .help = "The scene's voxels drawn in flat colours "
 			"by what they are, lit as the rest: a copy's own blue, a cell's orange, every other level darker; the copies drawn "
 			"by their triangles as they are. What the scene's tree draws as what, at a look." });
+		bool& kImpostorsDrawn = Params::value("Geometry", "impostors", true, { .help = "Whether the scene's copies are drawn as "
+			"their shapes' impostors where those show within the error (Geometry/voxelPixels): pictures of the shape from 64 "
+			"ways round it, made on the GPU as its copies are first wanted so (Geometry/impostorLayers, impostorBakes). Off: "
+			"as their voxels or their triangles. Only with Geometry/voxelsDrawn." });
+		float& kCopyPixels = Params::value("Geometry", "copyPixels", 6.f, { .help = "The most pixels the largest copy under a "
+			"cell may show as (its radius) for the cell's aggregate to stand in for its copies: larger, each drawn by itself, "
+			"as its impostor or its voxels -- a cell's aggregate costs more to draw than its copies' impostors, while they "
+			"show.", .min = 0.5f, .max = 64.f });
 		bool& kTreeCheck = Params::value("Geometry", "treeCheck", false, { .help = "The next walk of a view without occlusion "
 			"(a shadow cascade) read back and compared with the CPU's walk of the same view, the differences logged; then off." });
 
@@ -204,8 +234,13 @@ namespace SFE::Render {
 		size_t binCapacity = 0;
 		BufferHandle bricks;
 		uint32_t brickCapacity = kFirstBricks;
+		uint32_t brickWordedCapacity = kFirstWordedBricks;
 		size_t bricksMade = 0;
 		uint32_t regionCapacity = kFirstRegion;
+		BufferHandle impostorItems;
+		uint32_t impostorCapacity = kFirstImpostors;
+		uint32_t impostorWordedCapacity = kFirstWordedImpostors;
+		size_t impostorsMade = 0;
 		BufferHandle lastSeen;
 		size_t lastSeenCapacity = 0;
 		// By slot (GpuScene's: frame slot and phase): the walk's numbers, its counters read back as it left them, its sets.
@@ -237,7 +272,7 @@ namespace SFE::Render {
 			if (!rhi) {
 				return;
 			}
-			for (const auto buffer : { counters, reached, items, pending, binCounts, bricks, lastSeen }) {
+			for (const auto buffer : { counters, reached, items, pending, binCounts, bricks, impostorItems, lastSeen }) {
 				if (buffer) {
 					rhi->destroyBuffer(buffer);
 				}
@@ -269,6 +304,17 @@ namespace SFE::Render {
 		std::vector<uint32_t> cells;
 		std::vector<std::pair<uint32_t, uint32_t>> voxelCopies; // object, its level's record
 		std::vector<uint32_t> triangleCopies;
+		std::vector<uint32_t> impostorCopies;
+		uint32_t impostorCapacity = 0;
+		uint32_t impostorWordedCapacity = 0;
+		// Why the CPU's walk drew a copy otherwise than as its impostor: its shape has none (too few triangles, not bound,
+		// none made at all), none fine enough is made yet, even its finest would still show; and by how far each way was drawn,
+		// by its nearest point: under 50, 100, 200, 400 m and further.
+		size_t noImpostor = 0;
+		size_t notMade = 0;
+		size_t wouldShow = 0;
+		std::set<uint32_t> shapesNotMade;
+		std::array<std::array<size_t, 5>, 3> farByWay{}; // impostors, voxels, triangles
 		size_t wanted = 0;
 		std::string view;
 		std::string about; // the tree and the view as the walk took them
@@ -320,7 +366,7 @@ namespace SFE::Render {
 		}
 	}
 
-	SceneCopies::SceneCopies() : mAggregates(mTree) {
+	SceneCopies::SceneCopies() : mAggregates(mTree), mImpostors(std::make_unique<SceneImpostors>()) {
 		mCellBricks.stride = sizeof(VoxelBrick);
 		mCellVoxels.stride = sizeof(Voxel);
 		mCellSources.stride = sizeof(uint32_t);
@@ -372,6 +418,9 @@ namespace SFE::Render {
 		for (const uint32_t binding : kDrawBindings) {
 			draw.bindings.push_back({ binding, DescriptorType::StorageBuffer, ShaderStage::Vertex | ShaderStage::Fragment });
 		}
+		for (const uint32_t binding : kDrawImages) {
+			draw.bindings.push_back({ binding, DescriptorType::CombinedImageSampler, ShaderStage::Fragment });
+		}
 		mDrawLayout = rhi->createDescriptorSetLayout(draw);
 		const auto pipeline = [&](const char* shader) {
 			ComputePipelineDesc desc;
@@ -398,6 +447,7 @@ namespace SFE::Render {
 		needDesc.pushConstantSize = sizeof(NeedStep);
 		mNeedPipeline = rhi->createComputePipeline(needDesc);
 		mEmpty = makeBuffer(16, BufferUsage::Storage, CpuAccess::None, nullptr, "Scene copies empty");
+		mImpostors->init();
 	}
 
 	uint32_t SceneCopies::modelOf(const std::shared_ptr<const VoxelModel>& voxels) {
@@ -430,7 +480,8 @@ namespace SFE::Render {
 		return index;
 	}
 
-	void SceneCopies::setShape(const uint32_t shape, const std::span<const PartRecord> parts, std::shared_ptr<const VoxelModel> voxels) {
+	void SceneCopies::setShape(const uint32_t shape, const std::span<const PartRecord> parts, std::shared_ptr<const VoxelModel> voxels,
+		SceneImpostors::Source impostor) {
 		if (shape >= mShapes.size()) {
 			mShapes.resize(shape + 1);
 			mShapeVoxels.resize(shape + 1);
@@ -443,6 +494,7 @@ namespace SFE::Render {
 		mShapes[shape] = record;
 		mShapeVoxels[shape] = std::move(voxels);
 		mShapesDirty = true;
+		mImpostors->setShape(shape, std::move(impostor));
 	}
 
 	std::span<const SceneCopies::PartRecord> SceneCopies::partsOf(const uint32_t shape) const {
@@ -460,6 +512,7 @@ namespace SFE::Render {
 		}
 		mParts.clear();
 		mShapesDirty = true;
+		mImpostors->clearShapes();
 	}
 
 	void SceneCopies::place(const std::span<const Placement> copies) {
@@ -482,6 +535,7 @@ namespace SFE::Render {
 			item.mask = copy.kinds;
 			items.push_back(item);
 			sources.push_back({ copy.shape < mShapeVoxels.size() ? mShapeVoxels[copy.shape] : nullptr, copy.transform });
+			mImpostors->placed(copy.shape, copy.transform);
 			if (copy.object >= mShapeOf.size()) {
 				mShapeOf.resize(roomFor(size_t{ copy.object } + 1, 1024), kNone);
 				mShapeOfDirty.emplace_back(0u, static_cast<uint32_t>(mShapeOf.size()));
@@ -496,6 +550,10 @@ namespace SFE::Render {
 		mAggregates.set(objects, items, sources);
 	}
 
+	bool SceneCopies::cellWorded(const CellAggregate& aggregate) const {
+		return std::any_of(aggregate.sources.begin(), aggregate.sources.end(), [this](const uint32_t object) { return worded(object); });
+	}
+
 	void SceneCopies::setWorded(const uint32_t object, const bool worded) {
 		if (object >= mWorded.size()) {
 			if (!worded) {
@@ -503,7 +561,16 @@ namespace SFE::Render {
 			}
 			mWorded.resize(roomFor(size_t{ object } + 1, 1024), 0);
 		}
+		const bool was = mWorded[object] != 0;
 		mWorded[object] = worded ? 1 : 0;
+		// The cells over it whose voxels are its: theirs made again with the next upload.
+		if (was != worded) {
+			for (uint32_t node = mTree.nodeOf(object); node != kNone; node = mTree.parentOf(node)) {
+				if (node < mHeld.size() && mHeld[node].aggregate) {
+					mCellsReworded.push_back(node);
+				}
+			}
+		}
 		// A copy placed has its word made again; one not placed takes it when it is.
 		if (object < mShapeOf.size() && mShapeOf[object] != kNone) {
 			const uint32_t word = (mShapeOf[object] & ~kWorded) | (worded ? kWorded : 0u);
@@ -565,6 +632,7 @@ namespace SFE::Render {
 		mTreeDirty.nodes.insert(mTreeDirty.nodes.end(), dirty.nodes.begin(), dirty.nodes.end());
 		mTreeDirty.items.insert(mTreeDirty.items.end(), dirty.items.begin(), dirty.items.end());
 		mTreeDirty.roots = mTreeDirty.roots || dirty.roots;
+		mImpostors->frame();
 	}
 
 	void SceneCopies::upload() {
@@ -648,12 +716,24 @@ namespace SFE::Render {
 				record.firstSource = static_cast<uint32_t>(held.firstSource);
 				record.edge = aggregate->edge;
 				std::memcpy(record.origin, aggregate->origin, sizeof(aggregate->origin));
+				record.flags |= cellWorded(*aggregate) ? 8u : 0u;
 				taken.push_back(change->node);
 			}
 			mCellRecords[change->node] = record;
 			addRun(cellRuns, change->node, change->node + 1);
 		}
 		mCellChanges.clear();
+		// Those whose copies' words came or went.
+		for (const uint32_t node : mCellsReworded) {
+			if (node < mCellRecords.size() && node < mHeld.size() && mHeld[node].aggregate && (mCellRecords[node].flags & 4u) != 0) {
+				const uint32_t flags = (mCellRecords[node].flags & ~8u) | (cellWorded(*mHeld[node].aggregate) ? 8u : 0u);
+				if (flags != mCellRecords[node].flags) {
+					mCellRecords[node].flags = flags;
+					addRun(cellRuns, node, node + 1);
+				}
+			}
+		}
+		mCellsReworded.clear();
 		sendRuns(mCells, mCellCapacity, mCellRecords.data(), mCellRecords.size(), sizeof(CellRecord), merged(std::move(cellRuns)), cellsAll,
 			"Scene cells");
 		// The pools: one made anew larger has every cell it holds put back; else only those put in now.
@@ -738,6 +818,7 @@ namespace SFE::Render {
 			}
 			mModelsUp = mModels.size();
 		}
+		mImpostors->upload();
 	}
 
 	void SceneCopies::readBack(const uint32_t frameSlot) {
@@ -758,6 +839,10 @@ namespace SFE::Render {
 					mWantedBack.push_back({ pairs[2 * i], depth });
 				}
 				mBack = true;
+				// The shapes' words: the impostors wanted, how finely and how near, and by how many copies at each size.
+				const uint32_t* shapeWords = words + kFeedbackHead + size_t{ capacity } * 3;
+				mImpostors->told(std::span<const uint32_t>(shapeWords, feedback.told),
+					std::span<const uint32_t>(shapeWords + feedback.told, size_t{ feedback.told } * ImpostorRule::kSfeImpostorSizes));
 				// Past its room: the next one as large as was asked.
 				const uint32_t asked = (std::max)(words[0], words[1]);
 				if (asked > mFeedbackCapacity) {
@@ -799,7 +884,10 @@ namespace SFE::Render {
 				grow(view.pendingCapacity, counts->pending);
 				grow(view.itemCapacity, counts->voxelItems);
 				grow(view.brickCapacity, counts->bricks);
+				grow(view.brickWordedCapacity, counts->bricksWorded);
 				grow(view.regionCapacity, counts->copies);
+				grow(view.impostorCapacity, counts->impostors);
+				grow(view.impostorWordedCapacity, counts->impostorsWorded);
 				rhi->unmapBuffer(view.countsBack[slot]);
 			}
 		}
@@ -825,14 +913,25 @@ namespace SFE::Render {
 			mFeedbackUpload = mUploads;
 		}
 		auto& feedback = mFeedback[frameSlot];
-		if (first && (!feedback.buffer || feedback.capacity < mFeedbackCapacity)) {
+		const uint32_t shapes = mImpostors->shapeCount();
+		if (first && shapes > mFeedbackShapes) {
+			mFeedbackShapes = static_cast<uint32_t>(roomFor(size_t{ shapes } + shapes / 4, 1024));
+		}
+		if (first && (!feedback.buffer || feedback.capacity < mFeedbackCapacity || feedback.shapes < mFeedbackShapes)) {
 			retire(feedback.buffer);
 			feedback.capacity = mFeedbackCapacity;
-			feedback.buffer = makeBuffer((kFeedbackHead + size_t{ feedback.capacity } * 3) * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::Read,
-				nullptr, "Scene copies feedback");
+			feedback.shapes = mFeedbackShapes;
+			feedback.buffer = makeBuffer((kFeedbackHead + size_t{ feedback.capacity } * 3 + size_t{ feedback.shapes } * (1 + ImpostorRule::kSfeImpostorSizes))
+				* sizeof(uint32_t), BufferUsage::Storage,
+				CpuAccess::Read, nullptr, "Scene copies feedback");
 		}
 		if (!feedback.buffer) {
 			return false;
+		}
+		// The shapes the walks of the frame tell of: as many as its first walk emptied the words of.
+		const uint32_t told = (std::min)(shapes, feedback.shapes);
+		if (first) {
+			feedback.told = told;
 		}
 		feedback.written = true;
 
@@ -853,7 +952,11 @@ namespace SFE::Render {
 		room(view.items, view.itemsMade, view.itemCapacity, 4 * sizeof(uint32_t), BufferUsage::Storage, "Scene walk voxel items");
 		room(view.pending, view.pendingMade, view.pendingCapacity, 4 * sizeof(uint32_t), BufferUsage::Storage, "Scene walk parts");
 		room(view.binCounts, view.binCapacity, roomFor(bins, 256), 2 * sizeof(uint32_t), BufferUsage::Storage, "Scene walk bins");
-		room(view.bricks, view.bricksMade, view.brickCapacity, 4 * sizeof(uint32_t), BufferUsage::Storage, "Scene walk bricks");
+		// The bricks and the impostors of copies with no words of their own, then of those with.
+		room(view.bricks, view.bricksMade, size_t{ view.brickCapacity } + view.brickWordedCapacity, 4 * sizeof(uint32_t), BufferUsage::Storage,
+			"Scene walk bricks");
+		room(view.impostorItems, view.impostorsMade, size_t{ view.impostorCapacity } + view.impostorWordedCapacity, 2 * sizeof(uint32_t),
+			BufferUsage::Storage, "Scene walk impostors");
 		room(view.lastSeen, view.lastSeenCapacity, roomFor(objects, 1024), sizeof(uint32_t), BufferUsage::Storage, "Scene walk last seen");
 		if (!view.walks[in.slot]) {
 			view.walks[in.slot] = makeBuffer(sizeof(WalkParams), BufferUsage::Storage, CpuAccess::Write, nullptr, "Scene walk");
@@ -891,13 +994,20 @@ namespace SFE::Render {
 		params.feedbackCapacity = feedback.capacity;
 		params.nearBins = in.list == kGBuffer ? 1u : 0u;
 		params.show = kShowVoxels && in.list == kGBuffer ? 1u : 0u;
+		params.impostors = kImpostorsDrawn && mImpostors->records() ? 1u : 0u;
+		params.shapeCount = (std::min)(feedback.told, shapes);
+		params.impostorCapacity = view.impostorCapacity;
+		params.copyPixels = kCopyPixels;
+		params.brickWordedCapacity = view.brickWordedCapacity;
+		params.impostorWordedCapacity = view.impostorWordedCapacity;
 		rhi->updateBuffer(view.walks[in.slot], 0, sizeof(params), &params);
 
 		const auto or_ = [this](const BufferHandle buffer) { return buffer ? buffer : mEmpty; };
 		const std::array<BufferHandle, kWalkBindings.size()> walkBuffers = { in.transforms, in.meshes, in.cullView, or_(in.pyramid), mNodes, mItems, mCells,
 			mShapeOfBuffer, or_(mShapeBuffer), or_(mPartBuffer), mBinBuffers[in.list], or_(mModelBuffer), or_(mLevelBuffer), or_(mModelBrickBuffer),
 			or_(mCellBricks.buffer), view.walks[in.slot], view.counters, view.reached, view.items, view.pending, view.binCounts, in.visible, in.commands,
-			view.bricks, view.lastSeen, feedback.buffer, or_(mModelVoxelBuffer), or_(mCellVoxels.buffer), or_(mCellSources.buffer) };
+			view.bricks, view.lastSeen, feedback.buffer, or_(mModelVoxelBuffer), or_(mCellVoxels.buffer), or_(mCellSources.buffer),
+			or_(mImpostors->records()), view.impostorItems };
 		const auto write = [&](DescriptorSetHandle& set, std::vector<uint32_t>& bound, const DescriptorSetLayoutHandle layout, const auto& bindings,
 			const auto& buffers) {
 			if (!set) {
@@ -919,145 +1029,310 @@ namespace SFE::Render {
 		};
 		write(view.walkSets[in.slot], view.walkIds[in.slot], mWalkLayout, kWalkBindings, walkBuffers);
 
-		const auto run = [&](const PipelineHandle pipeline, const Step& step) {
+		Walk walk;
+		walk.state = state;
+		walk.in = in;
+		walk.bins = bins;
+		walk.frameSlot = frameSlot;
+		walk.first = first;
+		walk.feedbackCapacity = feedback.capacity;
+		walk.params.voxels = params.voxels;
+		walk.params.impostors = params.impostors;
+		walk.params.shapeCount = params.shapeCount;
+		if (mBatching) {
+			mWalks.push_back(std::move(walk));
+			return true;
+		}
+		record(cmd, std::span<Walk>(&walk, 1));
+		return true;
+	}
+
+	void SceneCopies::beginWalks() {
+		mBatching = true;
+	}
+
+	void SceneCopies::endWalks(const CommandListHandle cmd) {
+		mBatching = false;
+		if (!mWalks.empty()) {
+			record(cmd, mWalks);
+			mWalks.clear();
+		}
+	}
+
+	void SceneCopies::record(const CommandListHandle cmd, const std::span<Walk> walks) {
+		auto* rhi = device();
+		const auto or_ = [this](const BufferHandle buffer) { return buffer ? buffer : mEmpty; };
+		const auto run = [&](const Walk& walk, const PipelineHandle pipeline, const Step& step) {
 			rhi->cmdBindPipeline(cmd, pipeline);
-			rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &view.walkSets[in.slot], 1);
+			rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &walk.state->walkSets[walk.in.slot], 1);
 			rhi->cmdPushConstants(cmd, pipeline, ShaderStage::Compute, &step, sizeof(step));
 		};
-		Step clear;
-		clear.mode = in.occlusion == 2 ? 1u : 0u;
-		clear.first = first ? 1u : 0u;
-		clear.capacity = feedback.capacity;
-		run(mClearPipeline, clear);
-		rhi->cmdDispatch(cmd, (bins * 2 + kLocalSize - 1) / kLocalSize, 1, 1);
+		// Each step for every walk, then one barrier for them all: the walks of independent views wait on each other's
+		// steps, not each on its own.
+		const auto each = [&](const auto& pick, const auto& body) {
+			for (auto& walk : walks) {
+				if (pick(walk.in)) {
+					body(walk, *walk.state, walk.in);
+				}
+			}
+		};
+		const auto all = [](const CullInputs&) { return true; };
+		const auto cells = [](const CullInputs& in) { return in.occlusion != 2; };
+		const auto bricks = [](const CullInputs& in) { return in.occlusion != 1; };
+		const bool anyCells = std::any_of(walks.begin(), walks.end(), [&](const Walk& walk) { return cells(walk.in); });
+		const bool anyBricks = std::any_of(walks.begin(), walks.end(), [&](const Walk& walk) { return bricks(walk.in); });
+		each(all, [&](const Walk& walk, SceneCopiesView&, const CullInputs& in) {
+			Step clear;
+			clear.mode = in.occlusion == 2 ? 1u : 0u;
+			clear.first = walk.first ? 1u : 0u;
+			clear.capacity = walk.feedbackCapacity;
+			run(walk, mClearPipeline, clear);
+			rhi->cmdDispatch(cmd, ((std::max)(walk.bins * 2, walk.params.shapeCount) + kLocalSize - 1) / kLocalSize, 1, 1);
+		});
 		rhi->cmdPipelineBarrier(cmd, kComputeToCompute);
 		// The cells once a frame: the second phase takes the copies of those the first reached.
-		if (in.occlusion != 2) {
-			run(mNodesPipeline, {});
-			rhi->cmdDispatch(cmd, ((std::max)(mNodeSlots, 1u) + kLocalSize - 1) / kLocalSize, 1, 1);
+		if (anyCells) {
+			each(cells, [&](const Walk& walk, SceneCopiesView&, const CullInputs&) {
+				run(walk, mNodesPipeline, {});
+				rhi->cmdDispatch(cmd, ((std::max)(mNodeSlots, 1u) + kLocalSize - 1) / kLocalSize, 1, 1);
+			});
 			rhi->cmdPipelineBarrier(cmd, kComputeToCompute);
-			run(mArgsPipeline, Step{ 0 });
-			rhi->cmdDispatch(cmd, 1, 1, 1);
+			each(cells, [&](const Walk& walk, SceneCopiesView&, const CullInputs&) {
+				run(walk, mArgsPipeline, Step{ 0 });
+				rhi->cmdDispatch(cmd, 1, 1, 1);
+			});
 			rhi->cmdPipelineBarrier(cmd, kComputeToIndirect);
 		}
-		run(mCopiesPipeline, {});
-		rhi->cmdDispatchIndirect(cmd, view.counters, kCopiesArgs);
+		each(all, [&](const Walk& walk, SceneCopiesView& view, const CullInputs&) {
+			run(walk, mCopiesPipeline, {});
+			rhi->cmdDispatchIndirect(cmd, view.counters, kCopiesArgs);
+		});
 		rhi->cmdPipelineBarrier(cmd, kComputeToCompute);
-		run(mArgsPipeline, Step{ 1 });
-		rhi->cmdDispatch(cmd, 1, 1, 1);
+		// The bins, and the next step's dispatches from what the copies counted (at least one workgroup for them).
+		each(all, [&](const Walk& walk, SceneCopiesView&, const CullInputs&) {
+			run(walk, mBinsPipeline, {});
+			rhi->cmdDispatch(cmd, (std::max)((walk.bins + kLocalSize - 1) / kLocalSize, 1u), 1, 1);
+		});
 		rhi->cmdPipelineBarrier(cmd, kComputeToIndirect);
-		run(mBinsPipeline, {});
-		rhi->cmdDispatch(cmd, (bins + kLocalSize - 1) / kLocalSize, 1, 1);
-		rhi->cmdPipelineBarrier(cmd, kComputeToCompute);
-		run(mScatterPipeline, {});
-		rhi->cmdDispatchIndirect(cmd, view.counters, kScatterArgs);
 		// The voxels in the second phase, against the pyramid of what the first drew, or in a view's one.
-		if (in.occlusion != 1) {
-			run(mBricksPipeline, {});
-			rhi->cmdDispatchIndirect(cmd, view.counters, kBricksArgs);
+		each(all, [&](const Walk& walk, SceneCopiesView& view, const CullInputs& in) {
+			run(walk, mScatterPipeline, {});
+			rhi->cmdDispatchIndirect(cmd, view.counters, kScatterArgs);
+			if (bricks(in)) {
+				run(walk, mBricksPipeline, {});
+				rhi->cmdDispatchIndirect(cmd, view.counters, kBricksArgs);
+			}
+		});
+		if (anyBricks) {
 			rhi->cmdPipelineBarrier(cmd, kComputeToCompute);
-			run(mArgsPipeline, Step{ 2 });
-			rhi->cmdDispatch(cmd, 1, 1, 1);
+			each(bricks, [&](const Walk& walk, SceneCopiesView& view, const CullInputs& in) {
+				run(walk, mArgsPipeline, Step{ 2 });
+				rhi->cmdDispatch(cmd, 1, 1, 1);
 			const std::array<BufferHandle, kDrawBindings.size()> drawBuffers = { mCells, mShapeOfBuffer, or_(mShapeBuffer), or_(mPartBuffer),
 				or_(mModelBuffer), or_(mLevelBuffer), or_(mModelBrickBuffer), or_(mCellBricks.buffer), view.items, view.bricks, or_(mModelVoxelBuffer),
-				or_(mCellVoxels.buffer), or_(mCellSources.buffer) };
-			write(view.drawSets[in.slot], view.drawIds[in.slot], mDrawLayout, kDrawBindings, drawBuffers);
+				or_(mCellVoxels.buffer), or_(mCellSources.buffer), or_(mImpostors->records()), view.impostorItems };
+			const std::array<TextureHandle, kDrawImages.size()> drawImages = { mImpostors->colour(), mImpostors->shape(), mImpostors->surface() };
+			// Written only when a buffer or a picture was replaced, as the walk's.
+			auto& set = view.drawSets[in.slot];
+			if (!set) {
+				set = rhi->allocateDescriptorSet(mDrawLayout);
+			}
+			std::vector<uint32_t> ids;
+			for (const auto buffer : drawBuffers) {
+				ids.push_back(buffer.id);
+			}
+			for (const auto texture : drawImages) {
+				ids.push_back(texture.id);
+			}
+			if (ids != view.drawIds[in.slot]) {
+				view.drawIds[in.slot] = std::move(ids);
+				std::vector<WriteDescriptor> writes;
+				for (size_t i = 0; i < kDrawBindings.size(); ++i) {
+					writes.push_back({ .set = set, .binding = kDrawBindings[i], .buffers{ { drawBuffers[i] } } });
+				}
+				for (size_t i = 0; i < kDrawImages.size(); ++i) {
+					WriteDescriptor image;
+					image.set = set;
+					image.binding = kDrawImages[i];
+					image.images = { DescriptorImageInfo{ drawImages[i], mImpostors->sampler() } };
+					writes.push_back(image);
+				}
+				rhi->updateDescriptorSets(writes);
+			}
 			view.drawSlot = in.slot;
+			});
 		}
-		// Its counters, for its lists' room when this slot comes round; the feedback for the host.
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Transfer | PipelineStage::Host, AccessMask::ShaderWrite,
 			AccessMask::TransferRead | AccessMask::HostRead });
-		rhi->cmdCopyBuffer(cmd, view.counters, view.countsBack[in.slot], 0, 0, kCountersSize);
-		view.countsWritten[in.slot] = 1;
+		for (auto& walk : walks) {
+			auto& view = *walk.state;
+			const auto& in = walk.in;
+			const auto& params = walk.params;
+			// Its counters, for its lists' room when this slot comes round; the feedback for the host.
+			rhi->cmdCopyBuffer(cmd, view.counters, view.countsBack[in.slot], 0, 0, kCountersSize);
+			view.countsWritten[in.slot] = 1;
 
-		// The check: this walk's lists copied out, and the CPU's walk of the same view as everything stands now. Every view
-		// that walks the cells in the frame it is asked in, each once; a first phase's walk against the last frame's depth,
-		// which the CPU's walk has not (copies hidden behind it the CPU's alone).
-		const bool checkingFrame = std::any_of(mChecks.begin(), mChecks.end(), [&](const auto& c) { return c->upload == mUploads; });
-		// A second phase in the frame checked: its counters and its first bricks, what its voxels' draw takes.
-		if (in.occlusion == 2 && checkingFrame) {
-			auto check = std::make_unique<Check>();
-			check->upload = mUploads;
-			check->frameSlot = frameSlot;
-			check->countsOnly = true;
-			check->brickCapacity = view.brickCapacity;
-			check->view = "G-buffer, second phase";
-			check->copy = makeBuffer(kCountersSize + 64 * 16, BufferUsage::None, CpuAccess::Read, nullptr, "Scene walk check");
-			rhi->cmdCopyBuffer(cmd, view.counters, check->copy, 0, 0, kCountersSize);
-			rhi->cmdCopyBuffer(cmd, view.bricks, check->copy, 0, kCountersSize, (std::min<size_t>)(size_t{ view.brickCapacity }, 64) * 16);
-			mChecks.push_back(std::move(check));
-		}
-		const bool checking = in.occlusion != 2 && (kTreeCheck || checkingFrame);
-		if (checking) {
-			kTreeCheck = false;
-			auto check = std::make_unique<Check>();
-			check->upload = mUploads;
-			check->frameSlot = frameSlot;
-			check->itemCapacity = view.itemCapacity;
-			check->pendingCapacity = view.pendingCapacity;
-			const size_t itemsBytes = size_t{ view.itemCapacity } * 16;
-			const size_t pendingBytes = size_t{ view.pendingCapacity } * 16;
-			check->copy = makeBuffer(kCountersSize + itemsBytes + pendingBytes, BufferUsage::None, CpuAccess::Read, nullptr, "Scene walk check");
-			rhi->cmdCopyBuffer(cmd, view.counters, check->copy, 0, 0, kCountersSize);
-			rhi->cmdCopyBuffer(cmd, view.items, check->copy, 0, kCountersSize, itemsBytes);
-			rhi->cmdCopyBuffer(cmd, view.pending, check->copy, 0, kCountersSize + itemsBytes, pendingBytes);
-			check->bins = mBins[in.list];
-			check->region = in.region;
-			check->regionCapacity = view.regionCapacity;
-			{
-				const size_t binsBytes = check->bins.size() * 8;
-				const size_t commandsBytes = check->bins.size() * 20;
-				const size_t visibleBytes = size_t{ view.regionCapacity } * 16;
-				check->draws = makeBuffer(binsBytes + commandsBytes + visibleBytes, BufferUsage::None, CpuAccess::Read, nullptr, "Scene walk check draws");
-				rhi->cmdCopyBuffer(cmd, view.binCounts, check->draws, 0, 0, binsBytes);
-				for (size_t b = 0; b < check->bins.size(); ++b) {
-					rhi->cmdCopyBuffer(cmd, in.commands, check->draws, size_t{ check->bins[b].batch } * 20, binsBytes + b * 20, 20);
+			// The check: this walk's lists copied out, and the CPU's walk of the same view as everything stands now. Every view
+			// that walks the cells in the frame it is asked in, each once; a first phase's walk against the last frame's depth,
+			// which the CPU's walk has not (copies hidden behind it the CPU's alone).
+			const bool checkingFrame = std::any_of(mChecks.begin(), mChecks.end(), [&](const auto& c) { return c->upload == mUploads; });
+			// A second phase in the frame checked: its counters and its first bricks, what its voxels' draw takes.
+			if (in.occlusion == 2 && checkingFrame) {
+				auto check = std::make_unique<Check>();
+				check->upload = mUploads;
+				check->frameSlot = walk.frameSlot;
+				check->countsOnly = true;
+				check->brickCapacity = view.brickCapacity;
+				check->view = "G-buffer, second phase";
+				check->copy = makeBuffer(kCountersSize + 64 * 16, BufferUsage::None, CpuAccess::Read, nullptr, "Scene walk check");
+				rhi->cmdCopyBuffer(cmd, view.counters, check->copy, 0, 0, kCountersSize);
+				rhi->cmdCopyBuffer(cmd, view.bricks, check->copy, 0, kCountersSize, (std::min<size_t>)(size_t{ view.brickCapacity }, 64) * 16);
+				mChecks.push_back(std::move(check));
+			}
+			const bool checking = in.occlusion != 2 && (kTreeCheck || checkingFrame);
+			if (checking) {
+				kTreeCheck = false;
+				auto check = std::make_unique<Check>();
+				check->upload = mUploads;
+				check->frameSlot = walk.frameSlot;
+				check->itemCapacity = view.itemCapacity;
+				check->pendingCapacity = view.pendingCapacity;
+				check->impostorCapacity = view.impostorCapacity;
+				check->impostorWordedCapacity = view.impostorWordedCapacity;
+				const size_t itemsBytes = size_t{ view.itemCapacity } * 16;
+				const size_t pendingBytes = size_t{ view.pendingCapacity } * 16;
+				const size_t impostorBytes = (size_t{ view.impostorCapacity } + view.impostorWordedCapacity) * 8;
+				check->copy = makeBuffer(kCountersSize + itemsBytes + pendingBytes + impostorBytes, BufferUsage::None, CpuAccess::Read, nullptr,
+					"Scene walk check");
+				rhi->cmdCopyBuffer(cmd, view.counters, check->copy, 0, 0, kCountersSize);
+				rhi->cmdCopyBuffer(cmd, view.items, check->copy, 0, kCountersSize, itemsBytes);
+				rhi->cmdCopyBuffer(cmd, view.pending, check->copy, 0, kCountersSize + itemsBytes, pendingBytes);
+				rhi->cmdCopyBuffer(cmd, view.impostorItems, check->copy, 0, kCountersSize + itemsBytes + pendingBytes, impostorBytes);
+				check->bins = mBins[in.list];
+				check->region = in.region;
+				check->regionCapacity = view.regionCapacity;
+				{
+					const size_t binsBytes = check->bins.size() * 8;
+					const size_t commandsBytes = check->bins.size() * 20;
+					const size_t visibleBytes = size_t{ view.regionCapacity } * 16;
+					check->draws = makeBuffer(binsBytes + commandsBytes + visibleBytes, BufferUsage::None, CpuAccess::Read, nullptr, "Scene walk check draws");
+					rhi->cmdCopyBuffer(cmd, view.binCounts, check->draws, 0, 0, binsBytes);
+					for (size_t b = 0; b < check->bins.size(); ++b) {
+						rhi->cmdCopyBuffer(cmd, in.commands, check->draws, size_t{ check->bins[b].batch } * 20, binsBytes + b * 20, 20);
+					}
+					rhi->cmdCopyBuffer(cmd, in.visible, check->draws, size_t{ in.region } * 16, binsBytes + commandsBytes, visibleBytes);
 				}
-				rhi->cmdCopyBuffer(cmd, in.visible, check->draws, size_t{ in.region } * 16, binsBytes + commandsBytes, visibleBytes);
-			}
-			SceneAggregates::View cpu;
-			cpu.cull = in.cull;
-			cpu.eye = in.eye;
-			cpu.forward = in.forward;
-			cpu.pixelsPerUnit = in.pixelsPerUnit;
-			cpu.perspective = in.perspective;
-			cpu.nearPlane = in.nearPlane;
-			cpu.threshold = in.threshold;
-			std::vector<uint32_t> copies;
-			std::vector<SceneAggregates::Wanted> wanted;
-			mAggregates.walk(cpu, copies, check->cells, &wanted);
-			check->wanted = wanted.size();
-			{
-				char about[512];
-				const auto& near = in.cull.shapes[0];
-				std::snprintf(about, sizeof(about), "the tree %zu copies in %zu cells, %u cells sent; the view %u %s (the first %.3f %.3f %.3f %.1f), "
-					"mask %u, from %.1f %.1f, %.3f texels a metre (at least %.2f), eye %.1f %.1f %.1f, the CPU's walk %zu copies",
-					mTree.size(), mTree.nodes().size(), mNodeSlots, in.cull.shapeCount, in.cull.spheres ? "spheres" : "planes", near.x, near.y, near.z,
-					near.w, in.cull.mask, in.cull.from.x, in.cull.from.y, in.cull.texelsPerMetre, in.cull.minTexels, in.eye.x, in.eye.y, in.eye.z,
-					copies.size());
-				check->about = about;
-			}
-			for (const uint32_t object : copies) {
-				const uint32_t shape = shapeOf(object);
-				const uint32_t model = shape < mShapes.size() ? mShapes[shape].model : kNone;
-				const uint32_t level = mAggregates.levelOf(cpu, object);
-				if (kVoxelsDrawn && model != kNone && level < mModelRecords[model].levelCount) {
-					check->voxelCopies.emplace_back(object, mModelRecords[model].firstLevel + level);
+				SceneAggregates::View cpu;
+				cpu.copyPixels = kCopyPixels;
+				cpu.cull = in.cull;
+				cpu.eye = in.eye;
+				cpu.forward = in.forward;
+				cpu.pixelsPerUnit = in.pixelsPerUnit;
+				cpu.perspective = in.perspective;
+				cpu.nearPlane = in.nearPlane;
+				cpu.threshold = in.threshold;
+				std::vector<uint32_t> copies;
+				std::vector<SceneAggregates::Wanted> wanted;
+				mAggregates.walk(cpu, copies, check->cells, &wanted);
+				check->wanted = wanted.size();
+				{
+					char about[512];
+					const auto& near = in.cull.shapes[0];
+					std::snprintf(about, sizeof(about), "the tree %zu copies in %zu cells, %u cells sent; the view %u %s (the first %.3f %.3f %.3f %.1f), "
+						"mask %u, from %.1f %.1f, %.3f texels a metre (at least %.2f), eye %.1f %.1f %.1f, the CPU's walk %zu copies",
+						mTree.size(), mTree.nodes().size(), mNodeSlots, in.cull.shapeCount, in.cull.spheres ? "spheres" : "planes", near.x, near.y, near.z,
+						near.w, in.cull.mask, in.cull.from.x, in.cull.from.y, in.cull.texelsPerMetre, in.cull.minTexels, in.eye.x, in.eye.y, in.eye.z,
+						copies.size());
+					check->about = about;
 				}
-				else {
-					check->triangleCopies.push_back(object);
+				// A copy's impostor first, where it is made and shows within the threshold (scene_copies.cs).
+				const auto& impostors = mImpostors->sent();
+				const auto bandOf = [&](const uint32_t object) {
+					const float perMetre = mAggregates.pixelsOf(cpu, object, 1.f);
+					const float far = perMetre > 0.f ? cpu.pixelsPerUnit / perMetre : 1e9f;
+					return far < 50.f ? 0 : far < 100.f ? 1 : far < 200.f ? 2 : far < 400.f ? 3 : 4;
+				};
+				for (const uint32_t object : copies) {
+					const uint32_t shape = shapeOf(object);
+					if (params.voxels != 0u && params.impostors != 0u && shape < params.shapeCount && shape < impostors.size()) {
+						const auto& impostor = impostors[shape];
+						const bool wanted = impostor.best > 0.f
+							&& ImpostorRule::sfeImpostorShows(mAggregates.pixelsOf(cpu, object, impostor.best), cpu.threshold);
+						if (wanted && impostor.layer != SceneImpostors::kNone && impostor.error > 0.f
+							&& ImpostorRule::sfeImpostorShows(mAggregates.pixelsOf(cpu, object, impostor.error), cpu.threshold)) {
+							check->impostorCopies.push_back(object);
+							++check->farByWay[0][bandOf(object)];
+							continue;
+						}
+						if (impostor.best <= 0.f) {
+							++check->noImpostor;
+						}
+						else if (!wanted) {
+							++check->wouldShow;
+						}
+						else {
+							++check->notMade;
+							check->shapesNotMade.insert(shape);
+						}
+					}
+					const uint32_t model = shape < mShapes.size() ? mShapes[shape].model : kNone;
+					const uint32_t level = mAggregates.levelOf(cpu, object);
+					if (kVoxelsDrawn && model != kNone && level < mModelRecords[model].levelCount) {
+						check->voxelCopies.emplace_back(object, mModelRecords[model].firstLevel + level);
+						++check->farByWay[1][bandOf(object)];
+					}
+					else {
+						check->triangleCopies.push_back(object);
+						++check->farByWay[2][bandOf(object)];
+					}
 				}
+				// The shapes most drawn by their triangles 200 m off and further: how large, whether they have an impostor or voxels.
+				{
+					std::map<uint32_t, uint32_t> byShape;
+					for (const uint32_t object : check->triangleCopies) {
+						if (bandOf(object) >= 3) {
+							++byShape[shapeOf(object)];
+						}
+					}
+					std::vector<std::pair<uint32_t, uint32_t>> most(byShape.begin(), byShape.end());
+					std::sort(most.begin(), most.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+					std::string list;
+					for (size_t i = 0; i < most.size() && i < 10; ++i) {
+						const uint32_t shape = most[i].first;
+						const auto* impostor = shape < impostors.size() ? &impostors[shape] : nullptr;
+						const uint32_t model = shape < mShapes.size() ? mShapes[shape].model : kNone;
+						// Its alone level's edge and the finest's, and the size of its impostor's place (9 none).
+						float aloneEdge = -1.f;
+						float finestEdge = -1.f;
+						uint32_t alone = 0;
+						if (model != kNone && mModelRecords[model].levelCount > 0) {
+							const auto& rec = mModelRecords[model];
+							alone = (std::min)(rec.alone, rec.levelCount - 1);
+							aloneEdge = mLevelRecords[rec.firstLevel + alone].edge;
+							finestEdge = mLevelRecords[rec.firstLevel].edge;
+						}
+						const uint32_t placeSize = impostor && impostor->layer != SceneImpostors::kNone ? ImpostorRule::sfeImpostorPlaceSize(impostor->place) : 9u;
+						char one[320];
+						std::snprintf(one, sizeof(one), " [shape %u: %u copies, radius %.2f, impostor %.3f made %u err %.3f, voxel levels %d alone %u edge %.3f finest %.3f, parts %u]",
+							shape, most[i].second, impostor ? impostor->radius : -1.f, impostor ? impostor->best : -1.f, placeSize, impostor ? impostor->error : -1.f,
+							model != kNone ? static_cast<int>(mModelRecords[model].levelCount) : -1, alone, aloneEdge, finestEdge,
+							shape < mShapes.size() ? mShapes[shape].partCount : 0u);
+						list += one;
+					}
+					if (!list.empty()) {
+						LogsModule::Logger::LOG_INFO("Scene walk check: drawn by triangles 200 m off and further, by shape:%s", list.c_str());
+					}
+				}
+				if (!kVoxelsDrawn) {
+					check->cells.clear();
+				}
+				check->view = in.list == kGBuffer ? (in.occlusion == 1 ? "G-buffer, first phase" : "G-buffer") : in.perspective ? "shadow (by the camera)"
+					: "shadow cascade";
+				mChecks.push_back(std::move(check));
 			}
-			if (!kVoxelsDrawn) {
-				check->cells.clear();
-			}
-			check->view = in.list == kGBuffer ? (in.occlusion == 1 ? "G-buffer, first phase" : "G-buffer") : in.perspective ? "shadow (by the camera)"
-				: "shadow cascade";
-			mChecks.push_back(std::move(check));
 		}
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Transfer, PipelineStage::Compute | PipelineStage::Host, AccessMask::TransferRead
 			| AccessMask::TransferWrite, AccessMask::ShaderWrite | AccessMask::HostRead });
-		return true;
 	}
 
 	void SceneCopies::compare(Check& check) {
@@ -1104,6 +1379,19 @@ namespace SFE::Render {
 			uint32_t part[4];
 			std::memcpy(part, bytes + pendingAt + size_t{ i } * 16, sizeof(part));
 			triangleCopies.push_back(part[2]);
+		}
+		std::vector<uint32_t> impostorCopies;
+		const size_t impostorsAt = pendingAt + size_t{ check.pendingCapacity } * 16;
+		// Those with no words of their own, then those with.
+		for (uint32_t i = 0; i < (std::min)(counters.impostors, check.impostorCapacity); ++i) {
+			uint32_t item[2];
+			std::memcpy(item, bytes + impostorsAt + size_t{ i } * 8, sizeof(item));
+			impostorCopies.push_back(item[0]);
+		}
+		for (uint32_t i = 0; i < (std::min)(counters.impostorsWorded, check.impostorWordedCapacity); ++i) {
+			uint32_t item[2];
+			std::memcpy(item, bytes + impostorsAt + (size_t{ check.impostorCapacity } + i) * 8, sizeof(item));
+			impostorCopies.push_back(item[0]);
 		}
 		rhi->unmapBuffer(check.copy);
 		// The bins' commands: each with its copies drawn from its place in the region, the region's instances named.
@@ -1158,6 +1446,8 @@ namespace SFE::Render {
 		sorted(check.cells);
 		sorted(check.voxelCopies);
 		sorted(check.triangleCopies);
+		sorted(impostorCopies);
+		sorted(check.impostorCopies);
 		const auto apart = [](const auto& a, const auto& b) {
 			std::remove_cvref_t<decltype(a)> out;
 			std::set_difference(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(out));
@@ -1166,7 +1456,8 @@ namespace SFE::Render {
 		// A copy's parts each culled by its own box may leave a copy the CPU takes with none drawn: counted, not a fault.
 		const size_t trianglesOnlyGpu = apart(triangleCopies, check.triangleCopies);
 		const bool same = apart(cells, check.cells) == 0 && apart(check.cells, cells) == 0 && apart(voxelCopies, check.voxelCopies) == 0
-			&& apart(check.voxelCopies, voxelCopies) == 0 && trianglesOnlyGpu == 0;
+			&& apart(check.voxelCopies, voxelCopies) == 0 && apart(impostorCopies, check.impostorCopies) == 0
+			&& apart(check.impostorCopies, impostorCopies) == 0 && trianglesOnlyGpu == 0;
 		LogsModule::Logger::LOG_INFO("Scene walk check: %s", check.about.c_str());
 		LogsModule::Logger::LOG_INFO("Scene walk check (%s view): %s. Cells drawn: GPU %zu, CPU %zu, only GPU %zu, only CPU %zu. Copies as voxels: "
 			"GPU %zu, CPU %zu, only GPU %zu, only CPU %zu. Copies by triangles: GPU %zu, CPU %zu, only GPU %zu, only CPU %zu (all their parts out of "
@@ -1175,6 +1466,16 @@ namespace SFE::Render {
 			apart(voxelCopies, check.voxelCopies), apart(check.voxelCopies, voxelCopies), triangleCopies.size(), check.triangleCopies.size(),
 			trianglesOnlyGpu, apart(check.triangleCopies, triangleCopies), check.wanted, counters.voxelItems, check.itemCapacity, counters.pending,
 			check.pendingCapacity);
+		LogsModule::Logger::LOG_INFO("Scene walk check (%s view): copies as impostors: GPU %zu, CPU %zu, only GPU %zu, only CPU %zu; %u of %u listed.",
+			check.view.c_str(), impostorCopies.size(), check.impostorCopies.size(), apart(impostorCopies, check.impostorCopies),
+			apart(check.impostorCopies, impostorCopies), counters.impostors + counters.impostorsWorded, check.impostorCapacity + check.impostorWordedCapacity);
+		const auto bands = [](const std::array<size_t, 5>& b) {
+			return std::to_string(b[0]) + "/" + std::to_string(b[1]) + "/" + std::to_string(b[2]) + "/" + std::to_string(b[3]) + "/" + std::to_string(b[4]);
+		};
+		LogsModule::Logger::LOG_INFO("Scene walk check (%s view): not as impostors on the CPU: %zu with none, %zu not made (%zu shapes), %zu would show; "
+			"by distance (50/100/200/400 m/further): impostors %s, voxels %s, triangles %s.", check.view.c_str(), check.noImpostor, check.notMade,
+			check.shapesNotMade.size(), check.wouldShow, bands(check.farByWay[0]).c_str(), bands(check.farByWay[1]).c_str(),
+			bands(check.farByWay[2]).c_str());
 	}
 
 	void SceneCopies::measureNeed(const CommandListHandle cmd, const std::shared_ptr<SceneCopiesView>& seen, const NeedInputs& in) {
@@ -1192,7 +1493,7 @@ namespace SFE::Render {
 		const bool known = seen && seen->lastSeen;
 		const std::array<BufferHandle, kNeedBindings.size()> buffers = { in.transforms, in.meshes, mItems, mShapeOfBuffer, mShapeBuffer ? mShapeBuffer : mEmpty,
 			mPartBuffer ? mPartBuffer : mEmpty, known ? seen->lastSeen : mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty,
-			mEmpty, in.need };
+			mEmpty, mEmpty, mEmpty, in.need };
 		if (!mNeedSets[slot]) {
 			mNeedSets[slot] = rhi->allocateDescriptorSet(mNeedLayout);
 		}
@@ -1224,7 +1525,8 @@ namespace SFE::Render {
 		rhi->cmdDispatch(cmd, (items + kLocalSize - 1) / kLocalSize, 1, 1);
 	}
 
-	void SceneCopies::drawVoxels(const CommandListHandle cmd, const std::shared_ptr<SceneCopiesView>& state, const PipelineHandle pipeline) const {
+	void SceneCopies::drawVoxels(const CommandListHandle cmd, const std::shared_ptr<SceneCopiesView>& state, const PipelineHandle pipeline,
+		const uint32_t parts) const {
 		if (!state || state->drawSlot == UINT32_MAX || !state->drawSets[state->drawSlot] || !kVoxelsDrawn) {
 			return;
 		}
@@ -1233,6 +1535,31 @@ namespace SFE::Render {
 		// The application's frame data after the sets below it (UserFrameSet::bind): every voxel pipeline lays it out
 		// (GpuScene::voxelPipeline), and the G-buffer's reads it in the application's surface hook.
 		UserFrameSet::instance().bind(cmd, pipeline);
-		rhi->cmdDrawIndirect(cmd, state->counters, kDrawArgs, 1, 16);
+		if ((parts & kWithoutWords) != 0) {
+			rhi->cmdDrawIndirect(cmd, state->counters, kDrawArgs, 1, 16);
+		}
+		if ((parts & kWithWords) != 0) {
+			rhi->cmdDrawIndirect(cmd, state->counters, kDrawWordedArgs, 1, 16);
+		}
+	}
+
+	void SceneCopies::drawImpostors(const CommandListHandle cmd, const std::shared_ptr<SceneCopiesView>& state, const PipelineHandle pipeline,
+		const uint32_t parts) const {
+		if (!state || state->drawSlot == UINT32_MAX || !state->drawSets[state->drawSlot] || !kVoxelsDrawn || !kImpostorsDrawn) {
+			return;
+		}
+		auto* rhi = device();
+		rhi->cmdBindDescriptorSets(cmd, pipeline, 1, &state->drawSets[state->drawSlot], 1);
+		UserFrameSet::instance().bind(cmd, pipeline);
+		if ((parts & kWithoutWords) != 0) {
+			rhi->cmdDrawIndirect(cmd, state->counters, kImpostorArgs, 1, 16);
+		}
+		if ((parts & kWithWords) != 0) {
+			rhi->cmdDrawIndirect(cmd, state->counters, kImpostorWordedArgs, 1, 16);
+		}
+	}
+
+	void SceneCopies::bakeImpostors(const CommandListHandle cmd) {
+		mImpostors->bake(cmd);
 	}
 }

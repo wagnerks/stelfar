@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "SceneAggregates.h"
+#include "SceneImpostors.h"
 #include "SceneTree.h"
 #include "rhi/RenderHardwareInterface.h"
 
@@ -18,12 +19,13 @@ namespace SFE::Render {
 
 	// The scene's copies drawn at any distance, many of a few shapes (a forest's trees), in a tree of cells (SceneTree) with
 	// each cell's far representation (SceneAggregates), and the GPU's walk of it for every view: each cell taken or passed
-	// over as a whole, those whose aggregate shows within the screen's error drawn as their voxels in place of everything
-	// under them, the rest's copies each drawn as its model's voxels where a level of them shows within it, else by its
-	// triangles -- each part in a bin of the draw group it belongs to, a batch of that group whose command the walk writes,
-	// so the groups' draws take them with the scene's other instances (GpuScene). The rules are the CPU's, shared
-	// (sfe_scene_cull.glsl, sfe_voxel.glsl, sfe_cluster_lod.glsl, sfe_lod.glsl): what the GPU's walk draws is what
-	// SceneAggregates::walk does (checked in the running game by Params Geometry/treeCheck).
+	// over as a whole, those whose aggregate shows within the screen's error and whose largest copy shows no larger than
+	// Params Geometry/copyPixels drawn as their voxels in place of everything under them, the rest's copies each drawn as
+	// its shape's impostor where that shows within it (SceneImpostors), else as its model's voxels where a level of them
+	// does, else by its triangles -- each part in a bin of the draw group it belongs to, a batch of that group whose command
+	// the walk writes, so the groups' draws take them with the scene's other instances (GpuScene). The rules are the CPU's,
+	// shared (sfe_scene_cull.glsl, sfe_voxel.glsl, sfe_impostor.glsl, sfe_cluster_lod.glsl, sfe_lod.glsl): what the GPU's
+	// walk draws is what SceneAggregates::walk does (checked in the running game by Params Geometry/treeCheck).
 	//
 	// What the views' walks drew as cells and wanted made comes back a few frames later (each frame slot's feedback): the
 	// cells wanted are made on the workers, the nearest first, those drawn kept, within the aggregates' budget; each made or
@@ -35,6 +37,11 @@ namespace SFE::Render {
 	class SceneCopies {
 	public:
 		static constexpr uint32_t kNone = UINT32_MAX;
+		// The parts of a view's far copies (voxels, impostors) a draw takes: those with no words of their own, drawn by a
+		// fragment shader's SFE_NO_WORDS variant, which leaves out the application's code for the kinds that write them --
+		// most of the far copies, trees and the like -- and those with (a cell's voxels with them where a copy of its has).
+		static constexpr uint32_t kWithoutWords = 1;
+		static constexpr uint32_t kWithWords = 2;
 
 		// The lists the copies are drawn into, each a kind of the tree (SceneTree::Item::mask): the G-buffer's and the
 		// shadows', GpuScene::List's numbers.
@@ -107,20 +114,22 @@ namespace SFE::Render {
 		SceneCopies(const SceneCopies&) = delete;
 		SceneCopies& operator=(const SceneCopies&) = delete;
 
-		// Device's thread, once: the walk's pipelines.
+		// Device's thread, once: the walk's pipelines, the impostors' atlas.
 		void init();
 
 		// Main thread.
-		// A shape's parts as its model's voxels number them, and those voxels (null for none). The same shape again: its
-		// parts as they are now (its groups made anew).
-		void setShape(uint32_t shape, std::span<const PartRecord> parts, std::shared_ptr<const VoxelModel> voxels);
+		// A shape's parts as its model's voxels number them, those voxels (null for none), and what its impostor is made of
+		// (SceneImpostors::setShape). The same shape again: its parts as they are now (its groups made anew).
+		void setShape(uint32_t shape, std::span<const PartRecord> parts, std::shared_ptr<const VoxelModel> voxels,
+			SceneImpostors::Source impostor);
 		// Every shape forgotten (the groups made anew): each is told of again before a copy of it is drawn.
 		void clearShapes();
 		void place(std::span<const Placement> copies);
 		void remove(std::span<const uint32_t> objects);
 		bool contains(uint32_t object) const { return mTree.contains(object); }
-		// Whether a copy has words of its own (EntityUser): its triangles drawn by its parts' bins for them, and its voxels
-		// in the G-buffer read them (voxel.fs). Kept for an object whether it is placed or not, until told otherwise.
+		// Whether a copy has words of its own (EntityUser): its triangles drawn by its parts' bins for them, its voxels and
+		// its impostor in the G-buffer by the variant that reads them (voxel.fs, impostor.fs), and the voxels of a cell that
+		// holds its so (CellRecord's flag 8). Kept for an object whether it is placed or not, until told otherwise.
 		void setWorded(uint32_t object, bool worded);
 		bool worded(uint32_t object) const { return object < mWorded.size() && mWorded[object] != 0; }
 		// The shape a copy is drawn as, kNone for one not placed.
@@ -149,9 +158,23 @@ namespace SFE::Render {
 		// written, and in the second phase or a view without occlusion the voxels it draws listed. False when the list has
 		// no bins: nothing recorded.
 		bool cull(CommandListHandle cmd, std::shared_ptr<SceneCopiesView>& state, const CullInputs& in);
-		// The voxels the view's last walk listed, drawn with `pipeline` (voxel.vs and voxel.fs; voxelLayout() its set 1), the
-		// pass's own set 0 bound already and its pipeline. Nothing for a view never walked.
-		void drawVoxels(CommandListHandle cmd, const std::shared_ptr<SceneCopiesView>& state, PipelineHandle pipeline) const;
+		// Walks recorded together: from beginWalks each view's cull is set up at once and its steps recorded with the others'
+		// at endWalks, a barrier a step for them all where each would wait on its own every step -- views whose walks do not
+		// read each other's, a light's cascades, a point light's faces.
+		void beginWalks();
+		void endWalks(CommandListHandle cmd);
+		// The voxels the view's last walk listed, of `parts` (kWithoutWords, kWithWords), drawn with `pipeline` (voxel.vs and
+		// voxel.fs; voxelLayout() its set 1), the pass's own set 0 bound already and its pipeline. Nothing for a view never
+		// walked.
+		void drawVoxels(CommandListHandle cmd, const std::shared_ptr<SceneCopiesView>& state, PipelineHandle pipeline,
+			uint32_t parts = kWithoutWords | kWithWords) const;
+		// The copies the view's last walk listed as their impostors, drawn with `pipeline` (impostor.vs and impostor.fs, the
+		// same set 1), as drawVoxels draws its voxels.
+		void drawImpostors(CommandListHandle cmd, const std::shared_ptr<SceneCopiesView>& state, PipelineHandle pipeline,
+			uint32_t parts = kWithoutWords | kWithWords) const;
+		// The impostors set to be made this frame, made (SceneImpostors::bake): outside any render pass, before the views.
+		void bakeImpostors(CommandListHandle cmd);
+		// Set 1 of the voxels' and the impostors' draws.
 		DescriptorSetLayoutHandle voxelLayout() const { return mDrawLayout; }
 		// The module `path` names (a variant's name with its define, as loadShader takes it), loaded once and kept while the
 		// scene lives: the passes' voxel pipelines made again (a feature switched off and on, a pass remade) load none anew.
@@ -183,7 +206,7 @@ namespace SFE::Render {
 		struct CellRecord {
 			float error = 0.f;
 			uint32_t kinds = 0;
-			uint32_t flags = 0; // 1 known, 2 stands in, 4 held in the pools
+			uint32_t flags = 0; // 1 known, 2 stands in, 4 held in the pools, 8 a copy its voxels are of has words of its own
 			uint32_t brickCount = 0;
 			uint32_t firstBrick = 0;
 			uint32_t firstVoxel = 0;
@@ -242,11 +265,29 @@ namespace SFE::Render {
 		struct Check;
 
 		uint32_t modelOf(const std::shared_ptr<const VoxelModel>& voxels);
+		// A view's walk set up by cull, its steps recorded by record.
+		struct Walk {
+			std::shared_ptr<SceneCopiesView> state;
+			CullInputs in;
+			uint32_t bins = 0;
+			uint32_t frameSlot = 0;
+			bool first = false; // the frame's first: it empties the feedback
+			uint32_t feedbackCapacity = 0;
+			struct {
+				uint32_t voxels = 0;
+				uint32_t impostors = 0;
+				uint32_t shapeCount = 0;
+			} params; // what its WalkParams said
+		};
+		void record(CommandListHandle cmd, std::span<Walk> walks);
+		// Whether a copy an aggregate's voxels are of has words of its own.
+		bool cellWorded(const CellAggregate& aggregate) const;
 		void readBack(uint32_t frameSlot);
 		void compare(Check& check);
 
 		SceneTree mTree;
 		SceneAggregates mAggregates;
+		std::unique_ptr<SceneImpostors> mImpostors;
 
 		// Main thread: what the upload takes.
 		std::vector<ShapeRecord> mShapes;
@@ -260,6 +301,10 @@ namespace SFE::Render {
 		std::array<uint32_t, kLists> mBinCounts{};
 		std::array<bool, kLists> mBinsDirty{};
 		std::vector<CellChange> mCellChanges;
+		std::vector<Walk> mWalks; // set up since beginWalks
+		bool mBatching = false;
+		// The cells holding a copy whose words came or went since the last upload: their flag 8 made again.
+		std::vector<uint32_t> mCellsReworded;
 		bool mCellsCleared = true;
 		SceneTree::Dirty mTreeDirty;
 		bool mTreeAll = true;
@@ -311,10 +356,13 @@ namespace SFE::Render {
 		struct Feedback {
 			BufferHandle buffer;
 			uint32_t capacity = 0; // entries of each of its two lists
+			uint32_t shapes = 0;   // the shapes' words after them
+			uint32_t told = 0;     // of which the walks of its frame wrote
 			bool written = false;
 		};
 		std::vector<Feedback> mFeedback;
 		uint32_t mFeedbackCapacity = 4096;
+		uint32_t mFeedbackShapes = 1024;
 		uint64_t mUploads = 0;        // one a frame
 		uint64_t mFeedbackUpload = 0; // the upload whose frame emptied its slot's feedback
 		std::vector<std::unique_ptr<Check>> mChecks;
