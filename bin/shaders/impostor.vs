@@ -54,6 +54,10 @@ layout(location = 4) flat out vec4 vWeights;  // and how much of each
 layout(location = 5) flat out mat4 vToWorld;  // the copy's transform
 layout(location = 9) flat out mat4 vToClip;   // the shape's space to the view's clip space
 layout(location = 13) out vec4 vSwayClip;     // what the wind moved the card's point by, in clip space (w 0)
+#if defined(SFE_IMPOSTOR_CASCADE)
+layout(location = 14) flat out vec3 vLightX;  // the light's ways across its map, in the world: where a leaf's holes are
+layout(location = 15) flat out vec3 vLightY;
+#endif
 #if !defined(SFE_IMPOSTOR_CASCADE) && !defined(SFE_IMPOSTOR_POINT)
 layout(location = 14) out vec4 vClip;         // the card's point now and the frame before, for the motion
 layout(location = 15) out vec4 vPrevClip;
@@ -150,6 +154,8 @@ void main() {
     if (params.nearOnly < 0.5) {
         gl_Position.z = max(gl_Position.z, -gl_Position.w);
     }
+    vLightX = normalize(vec3(viewProj[0][0], viewProj[1][0], viewProj[2][0]));
+    vLightY = normalize(vec3(viewProj[0][1], viewProj[1][1], viewProj[2][1]));
 #elif defined(SFE_IMPOSTOR_POINT)
     gl_Layer = pc.face;
 #else

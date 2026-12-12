@@ -5,13 +5,14 @@
 #define SFE_TREE_SET 1
 #define SFE_TREE_OUT readonly
 #include "sfe_scene_tree.glsl"
-// A copy drawn as its shape's impostor (impostor.vs): the eye's ray through the card's point looked along into each of the
-// three frames the way to the eye falls between -- met where it crosses the frame's plane through the shape's centre,
-// then once more where it crosses the depth the frame holds there, so what the frame saw lands where it is --, the three
-// blended by their weights and by how much of each is there (the roughness, the metalness and the openness, of little
-// detail, the most covering frame's alone). What is there stops the ray as often as it covers, by noise
-// (as a voxel does): the light through a crown's edge is what its frames let through. The depth is the hit's, never nearer
-// than the card: the depth test before the shader still holds.
+// A copy drawn as its shape's impostor (impostor.vs): the eye's ray through the card's point met with the shape where
+// the frame the way to the eye falls nearest says -- where the ray crosses that frame's plane through the shape's centre,
+// then once more where it crosses the depth the frame holds there --, and the three frames the way falls between read
+// at that point, so what each saw lands where it is, blended by their weights and by how much of each is there (the
+// roughness, the metalness and the openness, of little detail, the most covering frame's alone). One frame finds the
+// depth: each finding its own read each twice more, for a point the nearest already places. What is there stops the ray
+// as often as it covers, by noise (as a voxel does): the light through a crown's edge is what its frames let through.
+// The depth is the hit's, never nearer than the card: the depth test before the shader still holds.
 //
 // The frames hold what the shape's surface was at rest with nothing of the application's over it (SceneImpostors' bake);
 // in the G-buffer the application has its say over it here, a surface with no maps, as over a voxel (voxel.fs).
@@ -24,6 +25,10 @@ layout(location = 4) flat in vec4 vWeights;
 layout(location = 5) flat in mat4 vToWorld;
 layout(location = 9) flat in mat4 vToClip;
 layout(location = 13) in vec4 vSwayClip;
+#if defined(SFE_IMPOSTOR_CASCADE)
+layout(location = 14) flat in vec3 vLightX;   // the light's ways across its map, in the world (impostor.vs)
+layout(location = 15) flat in vec3 vLightY;
+#endif
 
 // The impostors' pictures (SceneImpostors), a layer a shape, kSfeImpostorFrames x kSfeImpostorFrames frames a layer, each
 // level a frame's half: the albedo (linear, its sRGB format's) and how much of the texel is covered, every value but the
@@ -108,10 +113,37 @@ void main() {
     d = normalize(d);
     vec3 from = vCard - impostor.centre;
 
+    // Where the ray meets the shape, by the frame the way to the eye falls nearest: where it crosses that frame's plane
+    // through the centre, then the depth the frame holds there (none there: that plane).
+    uint near = vWeights.y > vWeights.x ? (vWeights.z > vWeights.y ? 2u : 1u) : (vWeights.z > vWeights.x ? 2u : 0u);
+    vec3 p = from - d * dot(from, d);
+    {
+        uint frame = vFrames[near];
+        vec3 D;
+        sfeImpostorDecode(sfeImpostorFramePlace(frame % kSfeImpostorFrames), sfeImpostorFramePlace(frame / kSfeImpostorFrames), hemi, D.x, D.y, D.z);
+        vec3 R;
+        vec3 U;
+        sfeImpostorAxes(D.x, D.y, D.z, R.x, R.y, R.z, U.x, U.y, U.z);
+        float facing = dot(d, D);
+        if (facing < -0.05) {
+            p = from - d * (dot(from, D) / facing);
+            vec2 uv = vec2(dot(p, R), dot(p, U)) / span + 0.5;
+            if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
+                vec3 at = sfeImpostorAt(impostor.layer, impostor.place, texels, frame, uv, lod);
+                float here = textureLod(sfeImpostorColour, at, lod).a;
+                // All a frame holds is times its coverage.
+                if (here > 1.0 / 255.0) {
+                    float depth = (textureLod(sfeImpostorShape, at, lod).a / here * 2.0 - 1.0) * impostor.radius;
+                    p = from + d * ((depth - dot(from, D)) / facing);
+                }
+            }
+        }
+    }
+    // The three frames read at that one point, blended by their weights and by how much of each is there (the
+    // roughness, the metalness and the openness, of little detail, the most covering frame's alone).
     float covered = 0.0;
     vec3 albedo = vec3(0.0);
     vec4 shape = vec4(0.0);
-    vec3 hit = vec3(0.0);
     float most = 0.0;
     float mostCover = 1.0;
     vec3 mostAt = vec3(0.0);
@@ -126,38 +158,20 @@ void main() {
         vec3 R;
         vec3 U;
         sfeImpostorAxes(D.x, D.y, D.z, R.x, R.y, R.z, U.x, U.y, U.z);
-        // How the ray goes against the way to the frame's eye: one along the frame's plane sees nothing of it.
-        float facing = dot(d, D);
-        if (facing > -0.05) {
+        // A ray along the frame's plane sees nothing of it.
+        if (dot(d, D) > -0.05) {
             continue;
         }
-        // Where it crosses the frame's plane, then the depth the frame holds there.
-        float t = -dot(from, D) / facing;
-        vec3 p = from + d * t;
         vec2 uv = vec2(dot(p, R), dot(p, U)) / span + 0.5;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
             continue;
         }
         vec3 at = sfeImpostorAt(impostor.layer, impostor.place, texels, frame, uv, lod);
-        float here = textureLod(sfeImpostorColour, at, lod).a;
-        // Nothing of the shape where it crosses the plane: the frame adds nothing (all it holds is times its coverage).
-        if (here <= 1.0 / 255.0) {
-            continue;
-        }
-        float depth = (textureLod(sfeImpostorShape, at, lod).a / here * 2.0 - 1.0) * impostor.radius;
-        t = (depth - dot(from, D)) / facing;
-        p = from + d * t;
-        uv = vec2(dot(p, R), dot(p, U)) / span + 0.5;
-        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-            continue;
-        }
-        at = sfeImpostorAt(impostor.layer, impostor.place, texels, frame, uv, lod);
         vec4 colour = textureLod(sfeImpostorColour, at, lod);
         float share = weight * colour.a;
         covered += share;
         albedo += weight * colour.rgb;
         shape += weight * textureLod(sfeImpostorShape, at, lod);
-        hit += share * p;
         if (share > most) {
             most = share;
             mostCover = colour.a;
@@ -169,12 +183,12 @@ void main() {
         discard;
     }
     float own = 1.0 / covered;
-    vec3 point = hit * own + impostor.centre;
+    vec3 point = p + impostor.centre;
     // The part most of the texel is, from the frame most of it comes from, and its material.
     int level = int(floor(lod));
     ivec2 texel = ivec2(mostAt.xy * vec2(textureSize(sfeImpostorSurface, level).xy));
     uint part = uint(texelFetch(sfeImpostorSurface, ivec3(texel, int(mostAt.z)), level).a * 255.0 + 0.5);
-    // The roughness, the metalness and the openness, of little detail: the same frame's alone.
+    // The roughness, the metalness and the openness: the same frame's alone.
     vec3 surface = textureLod(sfeImpostorSurface, mostAt, lod).rgb / max(mostCover, 1.0 / 255.0);
     SfeTreeShape s = sfeTreeShapes[vIds.y];
     uint material = sfeTreeParts[s.firstPart + min(part, max(s.partCount, 1u) - 1u)].material;
@@ -188,8 +202,7 @@ void main() {
     gl_FragDepth = clamp(max(z * 0.5 + 0.5, gl_FragCoord.z), 0.0, 1.0);
     // Its leaves' holes in the sun's map, at the hit's place across the light (cascadeShadowMap_csm.vs's vAcross).
     vec3 world = (vToWorld * vec4(point, 1.0)).xyz;
-    mat4 light = vToClip * inverse(vToWorld);
-    vec2 across = vec2(dot(world, normalize(vec3(light[0][0], light[1][0], light[2][0]))), dot(world, normalize(vec3(light[0][1], light[1][1], light[2][1]))));
+    vec2 across = vec2(dot(world, vLightX), dot(world, vLightY));
     if (sfeLeafHole(sfeMaterials[material].mapMask, across, params.leafLight)) {
         discard;
     }
