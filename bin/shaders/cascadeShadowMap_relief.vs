@@ -9,13 +9,8 @@
 // placed as cascadeShadowMap_csm.vs places it, skinned and swayed, and left in the world with its normal, for the
 // tessellation to cut and move by the heights as the surface's own is (g_buffer_relief.tese), the cascade's matrix
 // applied after that.
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec3 aNormal;
-layout(location = 2) in vec2 aTexCoords;
-layout(location = 5) in ivec4 aBoneIds;
-layout(location = 6) in vec4 aWeights;
-layout(location = 7) in vec2 aTexCoords1;
-layout(location = 8) in uint aLimb; // the limb of a plant its vertex hangs on, see sfe_gbuffer_vertex.glsl
+// Its vertex, from the streams or a visible cluster's (SFE_CLUSTERED); aLimb the limb of a plant it hangs on.
+#include "sfe_vertex_input.glsl"
 
 layout(location = 0) out vec3 vWorld;
 layout(location = 1) out vec2 TexCoords;
@@ -37,6 +32,7 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 } matrices;
 
 void main() {
+    SFE_FETCH_VERTEX();
     SfeInstance instance = sfeInstances[SFE_INSTANCE_ID];
     uint index = instance.entity;
     vMaterial = instance.material;

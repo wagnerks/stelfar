@@ -13,6 +13,7 @@
 #include <unordered_map>
 
 #include "core/Clocks.h"
+#include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "renderModule/Atmosphere.h"
 #include "renderModule/EntityUser.h"
 #include "renderModule/Limbs.h"
@@ -344,6 +345,8 @@ namespace SFE::SystemsModule {
 				// Which pixels each round of a material drawn in rounds leaves the next (GeometryPass, sfe_rounds.glsl).
 				{ Render::Rounds::kLeftBinding, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Fragment },
 			};
+			// A clustered group's vertices, pulled (MeshVaoRegistry::bindPull).
+			MeshVaoRegistry::addPullBindings(frameLayout);
 			frameSetLayout = rhi->createDescriptorSetLayout(frameLayout);
 			mRenderData.frameSetLayout = frameSetLayout;
 		}
@@ -1459,6 +1462,7 @@ namespace SFE::SystemsModule {
 		// buffer is replaced.
 		Render::Limbs::instance().upload();
 		Render::Limbs::instance().bind(*Engine::instance()->rhi(), frameSet);
+		MeshVaoRegistry::instance()->bindPull(*Engine::instance()->rhi(), frameSet);
 		Render::Decals::instance().prepare(*Engine::instance()->rhi());
 		Render::UserFrameSet::instance().write();
 		const auto tBegin = Clock::now();

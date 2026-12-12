@@ -605,6 +605,46 @@ namespace SFE::VoxelModelTests {
 		EXPECT_GT(held.levels[0].edge, tight.finest);
 	}
 
+	// Each level a copy is drawn at by itself is measured against its triangles: it errs by no less than its edge nor a
+	// finer level, by about its edge where its voxels draw what the triangles do (a closed box, a sheet), and a level moved
+	// off its place by a few of its voxels is measured to stray by about as far.
+	TEST(VoxelModel, EachLevelIsMeasuredAgainstItsTriangles) {
+		for (const auto& content : { boxContent(), sheetContent(), leavesContent() }) {
+			const VoxelModel model = buildVoxelModel(content->voxelParts(), content->textures(), unlimited());
+			ASSERT_TRUE(model) << content->name;
+			std::string why;
+			EXPECT_TRUE(validateVoxelModel(model, &why)) << content->name << ": " << why;
+			std::printf("%s, measured in %.1f of %.1f ms:", content->name.c_str(), model.stats.measureMs, model.stats.buildMs);
+			for (uint32_t l = 0; l < model.levels.size(); ++l) {
+				const VoxelLevel& level = model.levels[l];
+				EXPECT_GE(level.error, level.edge) << content->name << ", level " << l;
+				if (l > 0) {
+					EXPECT_GE(level.error, model.levels[l - 1].error) << content->name << ", level " << l;
+				}
+				if (content->name != "a cloud of cut-out leaves") {
+					EXPECT_LE(level.error, 2.f * level.edge) << content->name << ", level " << l << " of " << level.edge;
+				}
+				std::printf(" %.3f by %.3f", level.edge, level.error);
+			}
+			std::printf("\n");
+		}
+		const auto box = boxContent();
+		const VoxelModel model = buildVoxelModel(box->voxelParts(), box->textures(), unlimited());
+		ASSERT_GT(model.levels.size(), 3u);
+		const uint32_t l = static_cast<uint32_t>(model.levels.size()) / 2;
+		const float edge = model.levels[l].edge;
+		const float own = measureVoxelLevel(model, l, box->voxelParts(), box->textures());
+		EXPECT_LE(own, 2.f * edge);
+		for (const float moved : { 1.5f, 3.f }) {
+			VoxelModel off = model;
+			off.levels[l].origin[1] += moved * edge;
+			const float strays = measureVoxelLevel(off, l, box->voxelParts(), box->textures());
+			EXPECT_GE(strays, 0.5f * moved * edge) << "moved by " << moved << " voxels of " << edge;
+			EXPECT_LE(strays, 1.5f * moved * edge + own) << "moved by " << moved << " voxels of " << edge;
+			std::printf("level %u of %.3f, its own %.3f, moved by %.1f of its voxels: measured %.3f\n", l, edge, own, moved, strays);
+		}
+	}
+
 	bool sameBytes(const VoxelModel& a, const VoxelModel& b) {
 		if (a.levels.size() != b.levels.size() || a.bricks.size() != b.bricks.size() || a.voxels.size() != b.voxels.size() || a.alone != b.alone) {
 			return false;
@@ -647,6 +687,16 @@ namespace SFE::VoxelModelTests {
 		leaves->pictures["leaf"].rgba[4 * 2000 + 3] ^= 0xFF;
 		EXPECT_NE(key, voxelModelKey(leaves->voxelParts(), leaves->textures(), unlimited()));
 		leaves->pictures["leaf"].rgba[4 * 2000 + 3] ^= 0xFF;
+		{
+			// The share two pictures may differ by, which the levels' errors are measured with: its own number, registered
+			// with its initial.
+			float& share = Params::value("Geometry", "measureShare", 0.25f);
+			const float was = share;
+			share = was * 0.5f;
+			EXPECT_NE(key, voxelModelKey(leaves->voxelParts(), leaves->textures(), unlimited()));
+			share = was;
+			EXPECT_EQ(key, voxelModelKey(leaves->voxelParts(), leaves->textures(), unlimited()));
+		}
 
 		const VoxelModel made = buildVoxelModel(leaves->voxelParts(), leaves->textures(), unlimited());
 		const auto file = (std::filesystem::temp_directory_path() / "sfe_voxel_model_test.bin").string();
@@ -726,8 +776,8 @@ namespace SFE::VoxelModelTests {
 
 	// A box seen along an axis stops its cover there; a full one stops everything from every way; a thin one as thick
 	// every way -- a few leaves turned every way -- stops as much light from every way, its outline wider aslant and as
-	// much the less opaque (a thick one stops more aslant, its outline wider: a medium as dense would). A sheet is one whose normals agree and that stops light along its normal. The level is the coarsest within
-	// the threshold, triangles past it.
+	// much the less opaque (a thick one stops more aslant, its outline wider: a medium as dense would). A sheet is one whose normals agree and that stops light along its normal. A level shows where
+	// its error does within the threshold.
 	TEST(VoxelRule, TheRuleSaysWhatItSays) {
 		EXPECT_NEAR(sfeVoxelOpacity(0.3f, 0.6f, 0.9f, 0.f, -2.f, 0.f), 0.6f, 1e-6f);
 		EXPECT_NEAR(sfeVoxelOpacity(0.3f, 0.6f, 0.9f, 0.f, 0.f, 0.5f), 0.9f, 1e-6f);
@@ -758,12 +808,9 @@ namespace SFE::VoxelModelTests {
 		EXPECT_TRUE(sfeVoxelSheetHolds(0.5f + kSfeVoxelSheetReach, 0.f, -0.5f));
 		EXPECT_FALSE(sfeVoxelSheetHolds(0.f, -0.5f - kSfeVoxelSheetReach - 1e-4f, 0.f));
 
-		EXPECT_EQ(sfeVoxelLevel(0.3f, 1.f, 5u), 1u);
-		EXPECT_EQ(sfeVoxelLevel(0.24f, 1.f, 5u), 2u);
-		EXPECT_EQ(sfeVoxelLevel(0.001f, 1.f, 5u), 4u);
-		EXPECT_EQ(sfeVoxelLevel(1.f, 1.f, 5u), 0u);
-		EXPECT_EQ(sfeVoxelLevel(1.01f, 1.f, 5u), 5u);
-		EXPECT_EQ(sfeVoxelLevel(0.1f, 1.f, 0u), 0u);
+		EXPECT_TRUE(sfeVoxelShows(0.3f, 1.f));
+		EXPECT_TRUE(sfeVoxelShows(1.f, 1.f));
+		EXPECT_FALSE(sfeVoxelShows(1.01f, 1.f));
 	}
 
 	// The rule's text compiles as a compute shader, as the GPU will take it.
@@ -774,7 +821,7 @@ namespace SFE::VoxelModelTests {
 layout(set = 0, binding = 0, std430) buffer Out { float values[]; };
 void main() {
     values[0] = sfeVoxelOpacity(values[1], values[2], values[3], values[4], values[5], values[6]);
-    values[7] = float(sfeVoxelLevel(values[8], values[9], uint(values[10])));
+    values[7] = sfeVoxelShows(values[8], values[9]) ? 1.0 : 0.0;
     values[11] = sfeVoxelSheetArea(values[12], values[13], values[14], values[15]);
     values[16] = sfeVoxelIsSheet(values[1], values[2], values[3], values[12], values[13], values[14], values[17]) ? 1.0 : 0.0;
     values[18] = sfeVoxelSheetAlpha(values[1], values[2], values[3], values[12], values[13], values[14], sfeVoxelPlaneOffset(uint(values[19])));
@@ -855,7 +902,7 @@ void main() {
 			}
 		}
 		std::sort(files.begin(), files.end());
-		std::printf("%-48s %8s %7s %6s %9s %10s %8s %8s\n", "model", "tris", "budget", "levels", "finest", "voxels", "KB", "ms");
+		std::printf("%-48s %8s %7s %6s %9s %10s %8s %8s %8s %7s\n", "model", "tris", "budget", "levels", "finest", "voxels", "KB", "ms", "measure", "alone");
 		double ms = 0.0;
 		size_t bytes = 0;
 		size_t made = 0;
@@ -878,8 +925,10 @@ void main() {
 			std::string why;
 			EXPECT_TRUE(validateVoxelModel(voxels, &why)) << file.string() << ": " << why;
 			const size_t size = voxels.bricks.size() * sizeof(VoxelBrick) + voxels.voxels.size() * sizeof(Voxel) + voxels.levels.size() * sizeof(VoxelLevel);
-			std::printf("%-48s %8u %7u %6zu %9.4f %10zu %8.1f %8.1f%s\n", file.filename().string().substr(0, 48).c_str(), voxels.stats.triangles, options.triangles,
-				voxels.levels.size(), voxels.levels.empty() ? 0.f : voxels.levels[0].edge, voxels.voxels.size(), size / 1024.0, voxels.stats.buildMs,
+			// The level a copy is drawn at by itself first: its error over its edge.
+			const float alone = voxels.alone < voxels.levels.size() ? voxels.levels[voxels.alone].error / voxels.levels[voxels.alone].edge : 0.f;
+			std::printf("%-48s %8u %7u %6zu %9.4f %10zu %8.1f %8.1f %8.1f %7.2f%s\n", file.filename().string().substr(0, 48).c_str(), voxels.stats.triangles, options.triangles,
+				voxels.levels.size(), voxels.levels.empty() ? 0.f : voxels.levels[0].edge, voxels.voxels.size(), size / 1024.0, voxels.stats.buildMs, voxels.stats.measureMs, alone,
 				voxels.stats.missingPictures ? (" (" + std::to_string(voxels.stats.missingPictures) + " pictures not read)").c_str() : "");
 			ms += voxels.stats.buildMs;
 			bytes += size;

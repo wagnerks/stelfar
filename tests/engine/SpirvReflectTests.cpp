@@ -508,6 +508,44 @@ void main() {
 		EXPECT_GT(compiledCount, 100);
 	}
 
+	// A clustered group's vertex shaders (GpuScene::VertexKind::Clustered: SFE_RIGID with SFE_CLUSTERED) compile, read no
+	// vertex input -- their pipelines have none -- and pull their vertices from the cluster pool's lists and the streams at
+	// MeshVaoRegistry::kPullBindings; the same shaders drawing from the streams read their attributes, and none of those.
+	// A skinned clustered group's (ClusteredSkinned: SFE_CLUSTERED alone) pull the skin stream's bones and weights too, and
+	// the copies' bones; a rigid one's no skin.
+	TEST(Shaders, ClusteredVertexShadersPullTheirVertices) {
+		const auto reflected = [](const std::string& name) {
+			const auto code = compileSpirv(ShaderStage::Vertex, name, ShaderModule::ShaderBase::loadShaderCode(name), std::filesystem::path{});
+			EXPECT_FALSE(code.empty()) << name << " did not compile";
+			return reflectSpirv(code);
+		};
+		for (const std::string shader : { "shaders/g_buffer.vs", "shaders/cascadeShadowMap_csm.vs", "shaders/pointLightMap.vs" }) {
+			const auto pulled = reflected(shader + "?SFE_RIGID&SFE_CLUSTERED");
+			ASSERT_TRUE(pulled.ok) << shader;
+			EXPECT_TRUE(pulled.inputLocations.empty()) << shader;
+			const auto streamed = reflected(shader + "?SFE_RIGID");
+			ASSERT_TRUE(streamed.ok) << shader;
+			EXPECT_FALSE(streamed.inputLocations.empty()) << shader;
+			for (const uint32_t binding : { 80u, 81u, 82u }) {
+				const auto* read = resourceAt(pulled, 0, binding);
+				ASSERT_NE(read, nullptr) << shader << " binding " << binding;
+				EXPECT_TRUE(read->used) << shader << " binding " << binding;
+				EXPECT_EQ(read->kind, SpirvResourceKind::StorageBuffer) << shader << " binding " << binding;
+				EXPECT_EQ(resourceAt(streamed, 0, binding), nullptr) << shader << " binding " << binding;
+			}
+			EXPECT_EQ(resourceAt(pulled, 0, 83), nullptr) << shader << " pulls a skin";
+			const auto skinned = reflected(shader + "?SFE_CLUSTERED");
+			ASSERT_TRUE(skinned.ok) << shader;
+			EXPECT_TRUE(skinned.inputLocations.empty()) << shader;
+			for (const uint32_t binding : { 80u, 81u, 82u, 83u, 2u }) {
+				const auto* read = resourceAt(skinned, 0, binding);
+				ASSERT_NE(read, nullptr) << shader << " skinned, binding " << binding;
+				EXPECT_TRUE(read->used) << shader << " skinned, binding " << binding;
+				EXPECT_EQ(read->kind, SpirvResourceKind::StorageBuffer) << shader << " skinned, binding " << binding;
+			}
+		}
+	}
+
 	// Two variants of one file (ShaderBase::loadShaderCode's "x.fs?NAME=VALUE") are cached apart, each under a name a file
 	// may have, and each read back as it was compiled.
 	TEST(SpirvCache, VariantsOfOneFileAreCachedApart) {

@@ -137,22 +137,12 @@ SFE_VOXEL_FN float sfeVoxelPlaneOffset(uint plane) {
     return (float(plane) - 128.0f) / 127.0f * kSfeVoxelHalfDiagonal;
 }
 
-// Which of a copy's voxel levels a view draws it at by itself, each level's voxels twice the edge of the one before
-// (VoxelModel::levels), counted from the finest it is drawn at by itself (VoxelModel::alone: those finer are the cells'
-// only): `pixels` what a voxel of that level shows as (sfeClusterPixels of its edge times the copy's largest stretch, at
-// the copy's nearest point), `levels` how many there are from it. The coarsest whose voxels show within `threshold`;
-// `levels` when not even the finest does, the copy then drawn by its triangles. Doubled step by step, as the GPU and the
-// CPU both double a float exactly, so the two never part at a level's edge.
-SFE_VOXEL_FN uint sfeVoxelLevel(float pixels, float threshold, uint levels) {
-    if (levels == 0u || !(pixels <= threshold)) {
-        return levels;
-    }
-    uint level = 0u;
-    float shown = pixels;
-    while (level + 1u < levels && shown * 2.0f <= threshold) {
-        shown = shown * 2.0f;
-        level = level + 1u;
-    }
-    return level;
+// Whether a view may draw a copy at one of its voxel levels: what the level strays by (VoxelLevel::error, a voxel's edge
+// or what it was measured to stray by, stretched as the copy is) shows within the threshold (`pixels`, sfeClusterPixels
+// of it at the copy's nearest point). A copy is drawn by itself at the coarsest that may, from the finest it is drawn at
+// by itself (VoxelModel::alone) -- each level erring no less than the one before, the first that may not ends them --,
+// and by its triangles where not even that one may.
+SFE_VOXEL_FN bool sfeVoxelShows(float pixels, float threshold) {
+    return pixels <= threshold;
 }
 #endif

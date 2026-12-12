@@ -3,11 +3,8 @@
 #include "sfe.glsl"
 #include "sfe_skin.glsl"
 #include "sfe_scene.glsl"
-layout(location = 0) in vec3 aPos;
-layout(location = 2) in vec2 aTexCoords;
-layout(location = 5) in ivec4 aBoneIds;
-layout(location = 6) in vec4 aWeights;
-layout(location = 7) in vec2 aTexCoords1;
+// Its vertex, from the streams or a visible cluster's (SFE_CLUSTERED).
+#include "sfe_vertex_input.glsl"
 
 // The caster's mask is read with these in pointLightMap.fs.
 layout(location = 1) out vec2 TexCoords;
@@ -35,6 +32,7 @@ SFE_PUSH_BLOCK Push {
 } pc;
 
 void main() {
+    SFE_FETCH_VERTEX();
     SfeInstance instance = sfeInstances[SFE_INSTANCE_ID];
     uint index = instance.entity;
     vMaterial = instance.material;

@@ -5,7 +5,8 @@
 // A shape's impostor's frames (SceneImpostors' bake): a part's mesh drawn once a frame, an instance a frame, into the
 // frame's layer of the bake's targets -- looked at from the frame's way round the shape (sfeImpostorDecode of its place on
 // the grid), straight along it, over the sphere round the shape, its depth towards the frame's eye. At rest: no copy, no
-// wind, no bones.
+// wind, no bones. Past the frames, the same from each way it is measured from (kSfeImpostorTests, sfeImpostorTestPlace),
+// an instance and a layer each: the triangles' own pictures its frames are measured against (impostor_measure.cs).
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aTexCoords;
@@ -33,9 +34,12 @@ layout(location = 7) flat out float vPiece;
 
 void main() {
     uint frame = uint(SFE_INSTANCE_ID);
+    uint frames = kSfeImpostorFrames * kSfeImpostorFrames;
+    uint test = frame - frames;
+    float u = frame < frames ? sfeImpostorFramePlace(frame % kSfeImpostorFrames) : sfeImpostorTestPlace(test % (kSfeImpostorFrames - 1u));
+    float v = frame < frames ? sfeImpostorFramePlace(frame / kSfeImpostorFrames) : sfeImpostorTestPlace(test / (kSfeImpostorFrames - 1u));
     vec3 D;
-    sfeImpostorDecode(sfeImpostorFramePlace(frame % kSfeImpostorFrames), sfeImpostorFramePlace(frame / kSfeImpostorFrames),
-        (bake.flags & kSfeImpostorHemi) != 0u, D.x, D.y, D.z);
+    sfeImpostorDecode(u, v, (bake.flags & kSfeImpostorHemi) != 0u, D.x, D.y, D.z);
     vec3 R;
     vec3 U;
     sfeImpostorAxes(D.x, D.y, D.z, R.x, R.y, R.z, U.x, U.y, U.z);

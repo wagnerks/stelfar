@@ -95,6 +95,19 @@ vec3 sfeImpostorAt(uint layer, uint place, float texels, uint frame, vec2 uv, fl
     return vec3(first + (cell + uv) / float(kSfeImpostorFrames) * share, float(layer));
 }
 
+// A frame of the shape's place read where sfeImpostorHit asks, at the level its texels show at: set before it is called.
+uint sfeHitLayer;
+uint sfeHitPlace;
+float sfeHitTexels;
+float sfeHitLod;
+vec4 sfeImpostorReadColour(uint frame, vec2 uv) {
+    return textureLod(sfeImpostorColour, sfeImpostorAt(sfeHitLayer, sfeHitPlace, sfeHitTexels, frame, uv, sfeHitLod), sfeHitLod);
+}
+vec4 sfeImpostorReadShape(uint frame, vec2 uv) {
+    return textureLod(sfeImpostorShape, sfeImpostorAt(sfeHitLayer, sfeHitPlace, sfeHitTexels, frame, uv, sfeHitLod), sfeHitLod);
+}
+#include "sfe_impostor_hit.glsl"
+
 void main() {
     SfeTreeImpostor impostor = sfeTreeImpostors[vIds.y];
     bool hemi = (impostor.flags & kSfeImpostorHemi) != 0u;
@@ -119,71 +132,18 @@ void main() {
     d = normalize(d);
     vec3 from = vCard - impostor.centre;
 
-    // Where the ray meets the shape, by the frame the way to the eye falls nearest: where it crosses that frame's plane
-    // through the centre, then the depth the frame holds there (none there: that plane).
-    uint near = vWeights.y > vWeights.x ? (vWeights.z > vWeights.y ? 2u : 1u) : (vWeights.z > vWeights.x ? 2u : 0u);
-    vec3 p = from - d * dot(from, d);
-    {
-        uint frame = vFrames[near];
-        vec3 D;
-        sfeImpostorDecode(sfeImpostorFramePlace(frame % kSfeImpostorFrames), sfeImpostorFramePlace(frame / kSfeImpostorFrames), hemi, D.x, D.y, D.z);
-        vec3 R;
-        vec3 U;
-        sfeImpostorAxes(D.x, D.y, D.z, R.x, R.y, R.z, U.x, U.y, U.z);
-        float facing = dot(d, D);
-        if (facing < -0.05) {
-            p = from - d * (dot(from, D) / facing);
-            vec2 uv = vec2(dot(p, R), dot(p, U)) / span + 0.5;
-            if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
-                vec3 at = sfeImpostorAt(impostor.layer, impostor.place, texels, frame, uv, lod);
-                float here = textureLod(sfeImpostorColour, at, lod).a;
-                // All a frame holds is times its coverage.
-                if (here > 1.0 / 255.0) {
-                    float depth = (textureLod(sfeImpostorShape, at, lod).a / here * 2.0 - 1.0) * impostor.radius;
-                    p = from + d * ((depth - dot(from, D)) / facing);
-                }
-            }
-        }
-    }
-    // The three frames read at that one point, blended by their weights and by how much of each is there (the
-    // roughness, the metalness and the openness, of little detail, the most covering frame's alone).
-    float covered = 0.0;
-    vec3 albedo = vec3(0.0);
-    vec4 shape = vec4(0.0);
-    float most = 0.0;
-    float mostCover = 1.0;
-    vec3 mostAt = vec3(0.0);
-    for (uint k = 0u; k < 3u; ++k) {
-        uint frame = vFrames[k];
-        float weight = vWeights[k];
-        if (weight <= 0.0) {
-            continue;
-        }
-        vec3 D;
-        sfeImpostorDecode(sfeImpostorFramePlace(frame % kSfeImpostorFrames), sfeImpostorFramePlace(frame / kSfeImpostorFrames), hemi, D.x, D.y, D.z);
-        vec3 R;
-        vec3 U;
-        sfeImpostorAxes(D.x, D.y, D.z, R.x, R.y, R.z, U.x, U.y, U.z);
-        // A ray along the frame's plane sees nothing of it.
-        if (dot(d, D) > -0.05) {
-            continue;
-        }
-        vec2 uv = vec2(dot(p, R), dot(p, U)) / span + 0.5;
-        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-            continue;
-        }
-        vec3 at = sfeImpostorAt(impostor.layer, impostor.place, texels, frame, uv, lod);
-        vec4 colour = textureLod(sfeImpostorColour, at, lod);
-        float share = weight * colour.a;
-        covered += share;
-        albedo += weight * colour.rgb;
-        shape += weight * textureLod(sfeImpostorShape, at, lod);
-        if (share > most) {
-            most = share;
-            mostCover = colour.a;
-            mostAt = at;
-        }
-    }
+    // Where the ray meets the shape and what the three frames show there (sfe_impostor_hit.glsl).
+    sfeHitLayer = impostor.layer;
+    sfeHitPlace = impostor.place;
+    sfeHitTexels = texels;
+    sfeHitLod = lod;
+    SfeImpostorHit hit = sfeImpostorHit(from, d, vFrames, vWeights, hemi, impostor.radius);
+    float covered = hit.covered;
+    vec3 albedo = hit.albedo;
+    vec4 shape = hit.shape;
+    vec3 p = hit.p;
+    vec3 mostAt = sfeImpostorAt(impostor.layer, impostor.place, texels, hit.mostFrame, hit.mostUv, lod);
+    float mostCover = hit.mostCover;
     // As often as it is covered, by noise: in the view's, turned each frame for the resolve (sfeResolvedNoise); in a
     // light's map, which no resolve puts together, a still one.
 #if defined(SFE_IMPOSTOR_CASCADE) || defined(SFE_IMPOSTOR_POINT)

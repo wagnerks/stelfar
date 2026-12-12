@@ -83,8 +83,10 @@ namespace SFE::Render::RenderPasses {
 		// RHI has no dynamic polygon mode -- Vulkan bakes it into the PSO and cannot override it. So is whether back faces
 		// are culled: a one-sided mesh, the ground. And whether it is tessellated, its mesh moved by its relief
 		// (DefaultGBufferReliefTCS and TES between the two).
+		// Its vertex input the kind's (GpuScene::vertexLayout): a clustered group's none, its vertices pulled.
 		Render::PipelineHandle getGBufferPipeline(const std::string& vertexShader, const std::string& fragmentShader,
-			Render::PolygonFillMode fillMode = Render::PolygonFillMode::Fill, bool cullBack = false, bool tessellated = false);
+			Render::PolygonFillMode fillMode = Render::PolygonFillMode::Fill, bool cullBack = false, bool tessellated = false,
+			GpuScene::VertexKind kind = GpuScene::VertexKind::Skinned);
 		// A G-buffer group's pipelines, by its place in the scene's list (GpuScene keeps a group where it was first put):
 		// its shaders' variant names put together and looked up once, not at every draw of every frame. Resolved again when
 		// what they come of changes: the group at that place, the fill mode, the wordless switch, whether it is laid by the

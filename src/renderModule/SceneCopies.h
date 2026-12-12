@@ -52,6 +52,9 @@ namespace SFE::Render {
 		// A copy with words of its own (EntityUser), in the word the walk reads its shape by (sfe_scene_tree.glsl's
 		// kSfeTreeWorded): above any shape's number.
 		static constexpr uint32_t kWorded = 0x80000000u;
+		// A part's bin of a group drawn by its clusters (GpuScene::DrawGroup::clustered), in the bin's number: a chain of its
+		// mesh's first level alone, drawn whatever the copy's size (sfe_scene_tree.glsl's kSfeTreeClusteredBin).
+		static constexpr uint32_t kClusteredBin = 0x40000000u;
 
 		// A shape's part as its model's voxels number them (Voxel::part): its material, its mesh's chain, its bins -- the
 		// G-buffer's without the near fade and with it, the shadows', and the G-buffer's two for a copy with words (drawn
@@ -228,7 +231,7 @@ namespace SFE::Render {
 			uint32_t firstBrick = 0; // in the models' brick pool
 			uint32_t brickCount = 0;
 			uint32_t firstVoxel = 0; // its model's first voxel in the models' voxel pool: its bricks' firstVoxel count from it
-			uint32_t pad = 0;
+			float error = 0.f;       // VoxelLevel::error
 		};
 		static_assert(sizeof(LevelRecord) == 32);
 

@@ -19,6 +19,7 @@
 #include "componentsModule/OcTreeComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/FileSystem.h"
+#include "core/Params.h"
 #include "ecss/Registry.h"
 #include "propertiesModule/ModelBinding.h"
 #include "propertiesModule/PropertiesSystem.h"
@@ -1119,6 +1120,80 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(GpuScene::vertexVariant("shaders/g_buffer.vs", true), "shaders/g_buffer.vs");
 		EXPECT_EQ(GpuScene::vertexVariant("shaders/g_buffer.vs", false), "shaders/g_buffer.vs?SFE_RIGID");
 		EXPECT_EQ(GpuScene::vertexVariant("shaders/x.vs?SFE_ROUND=1", false), "shaders/x.vs?SFE_ROUND=1&SFE_RIGID");
+		// By the kind of vertex: a clustered group's the rigid one pulling its vertices, a skinned clustered group's the one
+		// with the skin pulling them, their pipelines with no vertex input.
+		EXPECT_EQ(GpuScene::vertexVariant("shaders/g_buffer.vs", GpuScene::VertexKind::Rigid), "shaders/g_buffer.vs?SFE_RIGID");
+		EXPECT_EQ(GpuScene::vertexVariant("shaders/g_buffer.vs", GpuScene::VertexKind::Skinned), "shaders/g_buffer.vs");
+		EXPECT_EQ(GpuScene::vertexVariant("shaders/g_buffer.vs", GpuScene::VertexKind::Clustered), "shaders/g_buffer.vs?SFE_RIGID&SFE_CLUSTERED");
+		EXPECT_TRUE(GpuScene::vertexLayout(GpuScene::VertexKind::Clustered).bindings.empty());
+		EXPECT_TRUE(GpuScene::vertexLayout(GpuScene::VertexKind::Clustered).attributes.empty());
+		EXPECT_EQ(GpuScene::vertexVariant("shaders/g_buffer.vs", GpuScene::VertexKind::ClusteredSkinned), "shaders/g_buffer.vs?SFE_CLUSTERED");
+		EXPECT_TRUE(GpuScene::vertexLayout(GpuScene::VertexKind::ClusteredSkinned).attributes.empty());
+		EXPECT_FALSE(GpuScene::vertexLayout(GpuScene::VertexKind::Rigid).attributes.empty());
+		EXPECT_TRUE(scene.validate());
+	}
+
+	// A mesh with clusters in the registry's pool (RenderMeshData::clustered) is drawn by them: its G-buffer's and its casters'
+	// groups apart from the same mesh drawn whole, each with the one batch the cluster pass writes its command into, its
+	// copies under its first level alone (its clusters are its levels), where a mesh drawn whole is under each of its
+	// levels. With Params Geometry/clusterDraw off the lists are built again and it is drawn whole.
+	TEST(EngineTest, AMeshWithClustersIsDrawnByThem) {
+		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		ASSERT_NE(renderSystem, nullptr);
+		const auto& scene = renderSystem->scene();
+
+		constexpr uint32_t kWhole = (1u << 21) + 61;
+		constexpr uint32_t kClustered = (1u << 21) + 71;
+		const auto spawnLevels = [](const uint32_t mesh, const bool clustered) {
+			const MaterialComponent material;
+			const auto id = spawn(mesh, material);
+			auto& drawn = ECSHandler::registry().pinComponent<MeshComponent>(id)->meshGraph.root().value;
+			drawn.lodCount = 3;
+			drawn.clustered = clustered;
+			SystemsModule::TasksManager::instance()->notify({ id, SystemsModule::MESH_UPDATED });
+			return id;
+		};
+		const auto whole = spawnLevels(kWhole, false);
+		const auto clustered = spawnLevels(kClustered, true);
+		bool& on = Params::value("Geometry", "clusterDraw", true);
+		const bool wasOn = on;
+		on = true;
+		const Finally takeOut([whole, clustered, &on, wasOn] {
+			on = wasOn;
+			ECSHandler::destroyEntity(whole);
+			ECSHandler::destroyEntity(clustered);
+			step();
+		});
+		ASSERT_EQ(stepUntil(kWhole + 2, 1), 1u) << "the mesh drawn whole never reached the scene";
+		ASSERT_EQ(stepUntil(kClustered, 1), 1u) << "the clustered mesh never reached the scene";
+
+		EXPECT_EQ(scene.batchesOfMesh(GpuScene::List::GBuffer, kClustered + 1), 0u) << "a clustered copy under a coarser level";
+		EXPECT_EQ(scene.batchesOfMesh(GpuScene::List::Shadow, kClustered + 1), 0u) << "a clustered caster under a coarser level";
+		EXPECT_EQ(scene.batchesOfMesh(GpuScene::List::Shadow, kClustered), 1u);
+		for (const auto list : { GpuScene::List::GBuffer, GpuScene::List::Shadow }) {
+			const auto& groups = scene.groups(list);
+			const auto clusteredGroups = scene.groupsOf(list, clustered);
+			ASSERT_EQ(clusteredGroups.size(), 1u);
+			const auto& group = groups[clusteredGroups.front()];
+			EXPECT_TRUE(group.clustered);
+			EXPECT_FALSE(group.skinned);
+			ASSERT_LT(group.clusterBatch, group.batchCount) << "no batch for the cluster pass's command";
+			EXPECT_EQ(GpuScene::vertexKind(group), GpuScene::VertexKind::Clustered);
+			for (const auto index : scene.groupsOf(list, whole)) {
+				EXPECT_FALSE(groups[index].clustered);
+				EXPECT_NE(index, clusteredGroups.front()) << "drawn whole and by clusters in one group";
+			}
+		}
+		EXPECT_TRUE(scene.validate());
+
+		// Off: built again, drawn whole under each level.
+		on = false;
+		ASSERT_EQ(stepUntil(kClustered + 2, 1), 1u) << "with clusterDraw off the clustered mesh is not drawn under its levels";
+		for (const auto list : { GpuScene::List::GBuffer, GpuScene::List::Shadow }) {
+			for (const auto index : scene.groupsOf(list, clustered)) {
+				EXPECT_FALSE(scene.groups(list)[index].clustered);
+			}
+		}
 		EXPECT_TRUE(scene.validate());
 	}
 

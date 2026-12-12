@@ -7,17 +7,8 @@
 #include "sfe_lod.glsl"
 #define SFE_WIND_LIMBS
 #include "sfe_wind.glsl"
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec3 aNormal;
-layout(location = 2) in vec2 aTexCoords;
-layout(location = 3) in vec3 aTangents;
-layout(location = 4) in vec3 aBiTangents;
-layout(location = 5) in ivec4 aBoneIds;
-layout(location = 6) in vec4 aWeights;
-layout(location = 7) in vec2 aTexCoords1;
-// The limb a plant's vertex hangs on, where its model names its limbs, 0 for none (sfeOnLimb, Limbs::attach,
-// VertexStreams::Place::limb).
-layout(location = 8) in uint aLimb;
+// Its vertex, from the streams or a visible cluster's (SFE_CLUSTERED).
+#include "sfe_vertex_input.glsl"
 
 // invariant and `precise` on the skinning chain: otherwise the OpenGL driver and the SPIR-V path may
 // fuse multiply-adds differently, and the same skinned vertex lands a few ULPs apart per backend,
@@ -84,6 +75,7 @@ layout(location = 17) flat out float vFurHeight;
 #endif
 
 void main() {
+    SFE_FETCH_VERTEX();
     SfeInstance instance = sfeInstances[SFE_INSTANCE_ID];
     uint index = instance.entity;
     vMaterial = instance.material;

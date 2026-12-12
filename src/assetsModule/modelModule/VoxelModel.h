@@ -60,13 +60,16 @@ namespace SFE {
 
 	// One size of a model's voxels.
 	struct VoxelLevel {
-		float edge = 0.f;          // a voxel's edge in the model's units: what the level errs by
+		float edge = 0.f;          // a voxel's edge in the model's units
 		float origin[3]{};         // the low corner of voxel (0, 0, 0)
 		uint32_t dims[3]{};        // voxels along each axis
 		uint32_t firstBrick = 0;   // VoxelModel::bricks
 		uint32_t brickCount = 0;
 		uint32_t firstVoxel = 0;   // VoxelModel::voxels
 		uint32_t voxelCount = 0;
+		// What the level strays from the triangles by, in the model's units: its edge, or what it was measured to stray by
+		// if more (a level a copy is drawn at by itself, VoxelModel), and no less than a finer level's.
+		float error = 0.f;
 	};
 
 	struct VoxelModelStats {
@@ -75,14 +78,16 @@ namespace SFE {
 		uint32_t pictures = 0;     // textures read
 		uint32_t missingPictures = 0; // named by a material and not read: taken as plain
 		float buildMs = 0.f;
+		float measureMs = 0.f;     // of that, measuring the levels against the triangles
 	};
 
 	// A model's far representation, made from its triangles and its materials' textures in the model's own space: voxels
 	// of several sizes, each twice the edge of the one before, down from one about the whole model's size to the finest
 	// worth drawing in place of its triangles, and on past that, for the scene's cells only, to the finest a cell's
 	// aggregate takes (VoxelModelOptions::finest). A copy shown far enough off that a level's voxels show within the
-	// screen's error is drawn as those, never finer than `alone` (sfe_voxel.glsl's sfeVoxelLevel); a cell of the scene's
-	// tree makes its aggregate from its copies' at any level (SceneAggregates). Shared by every copy of the model.
+	// screen's error is drawn as those, never finer than `alone` (each level's error, sfe_voxel.glsl's sfeVoxelShows); a
+	// cell of the scene's tree makes its aggregate from its copies' at any level (SceneAggregates). Shared by every copy of
+	// the model.
 	//
 	// Each level is made from the triangles themselves, never from the level under it: light is sent through every voxel
 	// along each axis in a few rays a side (VoxelModelOptions::samples), each ray as wide as its share of the side, and what
@@ -92,9 +97,17 @@ namespace SFE {
 	// each by the light it stops seen along the three axes together (VoxelGather). A part that bounds a body (its triangles
 	// closed and facing out) is filled inside along each ray, so a body stays a body when its surface slips past the light
 	// between two voxels; the body's inside is kept one voxel deep, what lies deeper being hidden by that.
+	//
+	// Each level a copy is drawn at by itself is measured against the triangles as every far form is
+	// (renderModule/PictureMeasure.h): both drawn from the 26 ways round the model -- the axes, the edges' and the corners'
+	// diagonals --, a texel half a voxel's edge, the triangles each stopping what its material does where the ray meets it
+	// (its colour's picture read as wide as the ray), the voxels as the GPU draws them (VoxelRays), each picture what it
+	// covers and its colour; what the two part by is what the level strays by, where that is more than its edge. A level
+	// errs by no less than its edge whatever the measure says: a voxel's light is shaded by one normal, which the pictures'
+	// colours do not hold.
 	struct VoxelModel {
 		// Raised with every change to what is made or how it is kept: a cache of another version is made again.
-		static constexpr uint32_t kVersion = 2;
+		static constexpr uint32_t kVersion = 3;
 
 		float lo[3]{}; // the box round the triangles
 		float hi[3]{};
@@ -111,7 +124,8 @@ namespace SFE {
 		VoxelModelStats stats;
 
 		explicit operator bool() const { return !levels.empty(); }
-		// The coarsest level whose voxels, stretched by `stretch`, have an edge no larger than `edge`; the finest when none has.
+		// The coarsest level whose voxels, stretched by `stretch`, have an edge no larger than `edge`; the finest when none has:
+		// what a cell's aggregate of voxels `edge` takes a copy's voxels at.
 		uint32_t levelFor(float edge, float stretch) const;
 	};
 
@@ -160,9 +174,15 @@ namespace SFE {
 	// Read from the cache when it holds them for these very parts, textures and options, else made and kept there.
 	VoxelModel voxelModelOf(std::span<const VoxelPart> parts, const VoxelTextures& textures, const VoxelModelOptions& options = {});
 
+	// What a level of `model` strays from the triangles of `parts` -- the parts it was made from, or others -- by, in the
+	// model's units: measured as the making measures the levels a copy is drawn at by itself (VoxelModel), but for any
+	// level and not held to its edge.
+	float measureVoxelLevel(const VoxelModel& model, uint32_t level, std::span<const VoxelPart> parts, const VoxelTextures& textures);
+
 	// What the cache is keyed by: what the making reads -- each part's indices and its vertices' positions, texture
 	// coordinates and normals, its material's cut-out, opacity, colour, roughness, metalness and texture scale, its
-	// textures' slots and contents --, the options and kVersion.
+	// textures' slots and contents --, the options, the share two pictures may differ by (PictureMeasure::share) and
+	// kVersion.
 	uint64_t voxelModelKey(std::span<const VoxelPart> parts, const VoxelTextures& textures, const VoxelModelOptions& options);
 	// The cache file for a key (BinaryCache::path).
 	std::string voxelModelFile(uint64_t key);
@@ -171,8 +191,9 @@ namespace SFE {
 	// together (validateVoxelModel); then `model` is not to be used.
 	bool readVoxelModel(const std::string& path, uint64_t key, VoxelModel& model);
 
-	// Whether the levels hold together: the finest first, each twice the edge of the one before, every range inside what
-	// it refers to, every brick's voxels counted by its bits and inside its level. `why` the first thing that does not.
+	// Whether the levels hold together: the finest first, each twice the edge of the one before and erring by no less than
+	// its edge or the one before, every range inside what it refers to, every brick's voxels counted by its bits and inside
+	// its level. `why` the first thing that does not.
 	bool validateVoxelModel(const VoxelModel& model, std::string* why = nullptr);
 
 	// A voxel's place in its level, (i, j, k), from its brick and its bit.

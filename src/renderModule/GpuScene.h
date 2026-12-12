@@ -24,6 +24,8 @@ namespace SFE::Render {
 	class GpuMaterialTable;
 	class SceneCopies;
 	struct SceneCopiesView;
+	class SceneClusters;
+	struct SceneClustersView;
 
 	// What the GPU needs to cull and draw the scene without the CPU touching it per frame: every drawable
 	// submesh as an instance. One draw group is one indirect call and one batch (a mesh inside a group) is
@@ -52,6 +54,16 @@ namespace SFE::Render {
 			// Its meshes hang from bones (RenderMeshData::skinned): drawn by the vertex shaders' skinning variant, the
 			// rest by the one without it (vertexVariant). Glass and outlines always: one group whatever their meshes.
 			bool skinned = false;
+			// Drawn by its meshes' clusters (SceneClusters): each copy's clusters as many and as fine as its size on screen asks,
+			// cluster by cluster, those out of the view, facing away or hidden left out. Its batches' copies are the cluster
+			// pass's jobs, the batches left drawing nothing; its batch clusterBatch (inside it) draws them all, over the view's
+			// cluster indices (bindGeometry), its vertex shader the variant that pulls its vertices (VertexKind::Clustered,
+			// ClusteredSkinned: a skinned copy's clusters placed and skinned by its bones). Its meshes' clusters in the
+			// registry's pool (RenderMeshData::clustered), neither relief nor fur, the ground's own levels none of it, the
+			// engine's vertex shader (a material's own reads its vertices as it will); G-buffer and shadows, while Params
+			// Geometry/clusterDraw is on.
+			bool clustered = false;
+			uint32_t clusterBatch = UINT32_MAX;
 			// Words reach its fragment shader (sfe_words.glsl): its entities hold some (EntityUser), or its vertex shader
 			// is the material's own, which may make its own; the rest drawn by the variant that reads none
 			// (fragmentVariant). Any group but the G-buffer's as it is.
@@ -123,6 +135,12 @@ namespace SFE::Render {
 
 			// The walk of the copies in the scene's tree (SceneCopies) for this view: its lists and sets.
 			std::shared_ptr<SceneCopiesView> tree;
+			// The cluster pass of the view (SceneClusters): its lists, and the indices its clustered groups are drawn by. Its
+			// first phase tests the clusters against the pyramid the view kept (made from the last frame's first phase), by
+			// the matrix that frame's second phase was culled by, pyramidViewProj, set while pyramidKept.
+			std::shared_ptr<SceneClustersView> clusters;
+			bool pyramidKept = false;
+			float pyramidViewProj[16]{};
 		};
 		// The output of culling one list for one view, drawn from the same frame's command list. Its buffers and sets,
 		// which the culls make as they need them, go with it: a pass's views go with the pass. Moved, not copied.
@@ -233,9 +251,21 @@ namespace SFE::Render {
 		// drawn after it to read: a pass over them alone (g_outline.vs) rather than the whole screen. None in view leaves
 		// its least past its most; an instance reaching behind the eye covers the screen.
 		bool cullFrustum(CommandListHandle cmd, List list, View& view, const FrustumModule::Frustum& frustum, const ScreenBox& screen);
+		// The light a shadow view is seen from, where a closed caster (Mesh::oneSided) is drawn by its side away from the
+		// light alone: its clusters whose every triangle faces the light are left out before they are drawn (SceneClusters),
+		// as the cascades' opaque pipelines leave out a caster's faces facing the light (CascadedShadowPass). The light at a
+		// point (a point light's faces), or travelling along a way from afar (the sun's cascades); none, both sides drawn.
+		struct ShadowSide {
+			enum class Light : uint8_t { None, Point, Way };
+			Light light = Light::None;
+			Math::Vec3 at{}; // the point, or the way the light travels
+		};
+
 		// Several views each against its own frustum, as cullFrustum each, at once: the culls run side by side, then the
-		// packs, a barrier between and one after, where a view at a time waits twice on the GPU emptying.
-		bool cullFrusta(CommandListHandle cmd, List list, const std::vector<View*>& views, const std::vector<FrustumModule::Frustum>& frusta);
+		// packs, a barrier between and one after, where a view at a time waits twice on the GPU emptying. `sides`: each
+		// view's light, when they are shadows drawn by a closed caster's side away from it alone; none, both sides.
+		bool cullFrusta(CommandListHandle cmd, List list, const std::vector<View*>& views, const std::vector<FrustumModule::Frustum>& frusta,
+			const std::vector<ShadowSide>& sides = {});
 		// Visible when the bounds touch any sphere (xyz centre, w radius). At most kMaxSpheres.
 		bool cullSpheres(CommandListHandle cmd, List list, View& view, const std::vector<Math::Vec4>& spheres);
 
@@ -253,6 +283,9 @@ namespace SFE::Render {
 			FrustumModule::Frustum volume;
 			const FrustumModule::Frustum* camera = nullptr;
 			float texelsPerMetre = 0.f;
+			// A closed caster drawn by its side away from the light alone (ShadowSide): a view whose pipelines draw such a
+			// caster's back faces alone.
+			bool sideAway = false;
 		};
 		bool cullShadowCasters(CommandListHandle cmd, const std::vector<ShadowCasters>& cascades, const Math::Vec3& lightTravel);
 
@@ -286,6 +319,23 @@ namespace SFE::Render {
 		// The variant of a vertex shader that draws a group's meshes: as it is for meshes hanging from bones, SFE_RIGID
 		// for the rest (sfe_skin.glsl), which leaves the skin's code out, and with it the registers it holds.
 		static std::string vertexVariant(const std::string& shader, bool skinned);
+		// The kinds of vertex a group is drawn by, a pipeline each: from the streams, as they are (Rigid) or hung from bones
+		// (Skinned); or pulled by the cluster's record and the corner's number (sfe_vertex_input.glsl's SFE_CLUSTERED), no
+		// vertex input of the pipeline's, as they are (Clustered) or hung from the copy's bones (ClusteredSkinned).
+		enum class VertexKind : uint8_t { Rigid, Skinned, Clustered, ClusteredSkinned };
+		static constexpr size_t kVertexKinds = 4;
+		static VertexKind vertexKind(const DrawGroup& group) {
+			if (group.clustered) {
+				return group.skinned ? VertexKind::ClusteredSkinned : VertexKind::Clustered;
+			}
+			return group.skinned ? VertexKind::Skinned : VertexKind::Rigid;
+		}
+		static bool pulled(const VertexKind kind) {
+			return kind == VertexKind::Clustered || kind == VertexKind::ClusteredSkinned;
+		}
+		static std::string vertexVariant(const std::string& shader, VertexKind kind);
+		// The vertex input of a pipeline of the kind: the registry's streams (VertexStreams::layout), none for the clusters'.
+		static VertexLayoutDesc vertexLayout(VertexKind kind);
 		// The variant of a fragment shader that draws a group's entities: as it is where words reach it
 		// (DrawGroup::worded), SFE_NO_WORDS for the rest (sfe_words.glsl), which leaves out what reads them; and
 		// SFE_NO_NEAR_FADE where none of them comes near the camera (DrawGroup::nearFade), which leaves out the near
@@ -318,9 +368,13 @@ namespace SFE::Render {
 				data.batchDirty.all();
 			}
 		}
-		// The group's indirect call. Pipeline, descriptor sets and the shared vertex and index buffers are the
+		// The group's indirect call. Pipeline, descriptor sets and the vertex and index buffers (bindGeometry) are the
 		// caller's.
 		void draw(CommandListHandle cmd, const View& view, const DrawGroup& group, bool secondPhase = false) const;
+		// The vertex and index buffers the group's draws read, bound after its pipeline (OpenGL keeps them on the pipeline's
+		// vertex array): the registry's streams and indices, or a clustered group's the view's cluster indices alone (its
+		// vertices pulled). Rebound with each pipeline: a clustered group's pipeline is never another's.
+		void bindGeometry(CommandListHandle cmd, const View& view, const DrawGroup& group) const;
 		// The voxels the view's last cull listed of the copies in the scene's tree (its second phase's with occlusion), drawn
 		// by `pipeline`: voxel.vs and voxel.fs, or their variants for a depth map; its set 0 the pass's, bound already, its
 		// set 1 voxelLayout() and set 3 the application's (UserFrameSet) bound here. Outside the cull, after its barrier, in
@@ -442,6 +496,8 @@ namespace SFE::Render {
 			std::unordered_map<uint64_t, uint32_t> binByKey;
 			uint64_t layout = 0;
 			uint64_t layoutSent = UINT64_MAX;
+			// The cluster pass's tables as last sent (SceneClusters::setTables): sent again when the layout or a batch changed.
+			uint64_t clusterLayoutSent = UINT64_MAX;
 		};
 
 		// A shape as place took it, and what its parts resolve to in the lists as they are now (forgotten by a rebuild, which
@@ -539,7 +595,7 @@ namespace SFE::Render {
 		CullParams frustumParams(const FrustumModule::Frustum& frustum) const;
 		bool cull(CommandListHandle cmd, List list, View& view, CullParams& params);
 		// The cull's dispatch alone, without the pack after it: the slot of its params, or -1 when nothing is drawn.
-		int dispatchCull(CommandListHandle cmd, List list, View& view, CullParams& params);
+		int dispatchCull(CommandListHandle cmd, List list, View& view, CullParams& params, const ShadowSide& side = {});
 		// The cull's commands of one phase packed, a group's live ones first, for each view with the slot of its cull:
 		// every view's stretches counted, a barrier, then every view's written. After a barrier on the culls.
 		void pack(CommandListHandle cmd, const ListData& data, const std::vector<std::pair<View*, uint32_t>>& views, bool secondPhase);
@@ -571,6 +627,17 @@ namespace SFE::Render {
 		std::unique_ptr<SceneCopies> mCopies;
 		std::vector<ecss::EntityId> mTreeTouched;
 		bool mTreeOn = true; // Params Geometry/tree as the lists were last built
+
+		// The cluster pass (DrawGroup::clustered), and Params Geometry/clusterDraw as the lists were last built.
+		std::unique_ptr<SceneClusters> mClusters;
+		bool mClustersOn = true;
+		// Whether a group of the mesh, of the list, drawn by the material's shaders, is drawn by the mesh's clusters.
+		bool clusteredGroup(List list, const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) const;
+		// A mesh's levels a group puts copies under: its chain's, or its first alone for a clustered group (the clusters
+		// are its levels).
+		static uint32_t levelsIn(const DrawGroup& group, const RenderMeshData& mesh);
+		// The cluster pass's tables of the list, as its clustered groups' batches lie now.
+		void sendClusterTables(ListData& data, List list);
 
 		// The copies placed without an entity (place).
 		std::vector<Shape> mShapes;

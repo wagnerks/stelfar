@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <random>
@@ -13,9 +14,9 @@
 #include "rhi/SpirvCompiler.h"
 
 // A shape's impostor as the GPU takes it (sfe_impostor.glsl): a direction goes to its place on the frames' grid and back;
-// it falls between three frames whose weights sum to one, all of it on a frame where it is one; none of the three is
-// further from it than the spacing the error is reckoned by; a frame's axes are square to it; what an impostor strays by
-// is a texel of its frames or its parallax, whichever is more, a smaller place's texels coarser; a place and a walk's
+// it falls between three frames whose weights sum to one, all of it on a frame where it is one; the ways it is measured
+// from lie as far from the frames as any; a frame's axes are square to it; what an impostor strays by is a texel of its
+// frames or what it was measured to stray by, whichever is more, a smaller place's texels coarser; a place and a walk's
 // word go there and back, the word ordered finest first, then nearest; and the text is GLSL as well as C++.
 namespace SFE::ImpostorRuleTests {
 	using namespace Render::ImpostorRule;
@@ -92,11 +93,24 @@ namespace SFE::ImpostorRuleTests {
 		}
 	}
 
-	// The three frames a direction falls between: their weights none below 0 and summing to one, and none of them further
-	// from it than the spacing its error is reckoned by (sfeImpostorSpacing).
-	TEST(ImpostorRule, ADirectionFallsBetweenThreeNearFrames) {
+	// How far a direction lies from the frames it is drawn from, each by its weight.
+	float fromItsFrames(const Dir d, const bool hemi) {
+		float u = 0.f;
+		float v = 0.f;
+		sfeImpostorEncode(d.x, d.y, d.z, hemi, u, v);
+		uint f[3]{};
+		float w[3]{};
+		sfeImpostorFramesAt(u, v, f[0], f[1], f[2], w[0], w[1], w[2]);
+		float far = 0.f;
+		for (int k = 0; k < 3; ++k) {
+			far += w[k] * angle(d, frameWay(f[k], hemi));
+		}
+		return far;
+	}
+
+	// The three frames a direction falls between: their weights none below 0 and summing to one.
+	TEST(ImpostorRule, ADirectionFallsBetweenThreeFrames) {
 		for (const bool hemi : { false, true }) {
-			float worst = 0.f;
 			for (const Dir d : directions(hemi, 40000, hemi ? 11u : 12u)) {
 				float u = 0.f;
 				float v = 0.f;
@@ -105,19 +119,48 @@ namespace SFE::ImpostorRuleTests {
 				float w[3]{};
 				sfeImpostorFramesAt(u, v, f[0], f[1], f[2], w[0], w[1], w[2]);
 				float sum = 0.f;
-				float nearest = 10.f;
 				for (int k = 0; k < 3; ++k) {
 					EXPECT_LT(f[k], kSfeImpostorFrames * kSfeImpostorFrames);
 					EXPECT_GE(w[k], -1e-6f);
 					sum += w[k];
-					nearest = (std::min)(nearest, angle(d, frameWay(f[k], hemi)));
 				}
 				EXPECT_NEAR(sum, 1.f, 1e-5f);
-				worst = (std::max)(worst, nearest);
 			}
-			EXPECT_LE(worst, sfeImpostorSpacing(hemi)) << (hemi ? "hemi" : "full");
-			// And the spacing no looser than it need be.
-			EXPECT_GT(worst, sfeImpostorSpacing(hemi) * 0.9f) << (hemi ? "hemi" : "full");
+		}
+	}
+
+	// The ways an impostor is measured from: one in the middle of each cell of the grid, between the frames at its low
+	// corner and its high by half each; and no way over the sphere lies further from the frames it is drawn from than the
+	// furthest of them does, but for a hair (a picture's stray grows with that, so the measure misses none of it).
+	TEST(ImpostorRule, TheWaysMeasuredFromAreTheFurthestFromTheFrames) {
+		EXPECT_EQ(kSfeImpostorTests, (kSfeImpostorFrames - 1u) * (kSfeImpostorFrames - 1u));
+		for (const bool hemi : { false, true }) {
+			float tests = 0.f;
+			for (uint t = 0; t < kSfeImpostorTests; ++t) {
+				const uint i = t % (kSfeImpostorFrames - 1u);
+				const uint j = t / (kSfeImpostorFrames - 1u);
+				const float u = sfeImpostorTestPlace(i);
+				const float v = sfeImpostorTestPlace(j);
+				EXPECT_GT(u, sfeImpostorFramePlace(i));
+				EXPECT_LT(u, sfeImpostorFramePlace(i + 1u));
+				uint f[3]{};
+				float w[3]{};
+				sfeImpostorFramesAt(u, v, f[0], f[1], f[2], w[0], w[1], w[2]);
+				EXPECT_EQ(f[0], i + j * kSfeImpostorFrames);
+				EXPECT_EQ(f[2], i + 1u + (j + 1u) * kSfeImpostorFrames);
+				EXPECT_NEAR(w[0], 0.5f, 1e-5f);
+				EXPECT_NEAR(w[1], 0.f, 1e-5f);
+				EXPECT_NEAR(w[2], 0.5f, 1e-5f);
+				Dir d;
+				sfeImpostorDecode(u, v, hemi, d.x, d.y, d.z);
+				tests = (std::max)(tests, fromItsFrames(d, hemi));
+			}
+			float worst = 0.f;
+			for (const Dir d : directions(hemi, 200000, hemi ? 11u : 12u)) {
+				worst = (std::max)(worst, fromItsFrames(d, hemi));
+			}
+			EXPECT_LE(worst, tests * 1.01f) << (hemi ? "hemi" : "full");
+			std::printf("%s: the furthest way from its frames %.4f, the furthest measured from %.4f\n", hemi ? "hemi" : "full", worst, tests);
 		}
 	}
 
@@ -163,24 +206,25 @@ namespace SFE::ImpostorRuleTests {
 		}
 	}
 
-	// What an impostor strays by: a texel of its frames at their finest, or its parallax, whichever is more; and it shows
-	// within the threshold as a voxel's error does.
-	TEST(ImpostorRule, AnImpostorStraysByATexelOrItsParallax) {
+	// What an impostor strays by: a texel of its frames at their finest, or what it was measured to stray by, whichever is
+	// more; and it shows within the threshold as a voxel's error does.
+	TEST(ImpostorRule, AnImpostorStraysByATexelOrWhatItWasMeasuredBy) {
 		const float r = 10.f;
-		EXPECT_FLOAT_EQ(sfeImpostorError(r, false, 0.f), 2.f * r / static_cast<float>(kSfeImpostorTexels));
-		EXPECT_FLOAT_EQ(sfeImpostorError(r, false, 1.f), r * std::sin(sfeImpostorSpacing(false)));
-		EXPECT_LT(sfeImpostorError(r, true, 1.f), sfeImpostorError(r, false, 1.f)) << "a hemi impostor's frames are closer together";
-		EXPECT_FLOAT_EQ(sfeImpostorError(2.f * r, false, 0.1f), 2.f * sfeImpostorError(r, false, 0.1f));
+		const float texel = 2.f * r / static_cast<float>(kSfeImpostorTexels);
+		EXPECT_FLOAT_EQ(sfeImpostorError(r, 0.f), texel);
+		EXPECT_FLOAT_EQ(sfeImpostorError(r, texel * 0.5f), texel);
+		EXPECT_FLOAT_EQ(sfeImpostorError(r, 1.f), 1.f);
+		EXPECT_FLOAT_EQ(sfeImpostorError(2.f * r, 0.f), 2.f * sfeImpostorError(r, 0.f));
 		EXPECT_TRUE(sfeImpostorShows(1.f, 2.f));
 		EXPECT_TRUE(sfeImpostorShows(2.f, 2.f));
 		EXPECT_FALSE(sfeImpostorShows(2.5f, 2.f));
 	}
 
-	// A smaller place's frames are coarser by its size, and stray by their texel or the parallax, whichever is more.
+	// A smaller place's frames are coarser by its size, and stray by their texel or what was measured, whichever is more.
 	TEST(ImpostorRule, ASmallerPlaceStraysByItsCoarserTexel) {
 		const float r = 10.f;
-		for (const float parallax : { 0.f, 0.1f, 1.f }) {
-			const float best = sfeImpostorError(r, true, parallax);
+		for (const float measured : { 0.f, 0.5f, 3.f }) {
+			const float best = sfeImpostorError(r, measured);
 			EXPECT_FLOAT_EQ(sfeImpostorErrorAt(best, r, 0u), best);
 			for (uint size = 0; size < kSfeImpostorSizes; ++size) {
 				const float texel = 2.f * r * static_cast<float>(1u << size) / static_cast<float>(kSfeImpostorTexels);
@@ -262,7 +306,7 @@ void main() {
     float uz;
     sfeImpostorAxes(x, y, z, rx, ry, rz, ux, uy, uz);
     values[4] = float(f0 + f1 + f2) + w0 + w1 + w2 + rx + ry + rz + ux + uy + uz;
-    values[5] = sfeImpostorError(values[6], values[3] > 0.5, values[7]);
+    values[5] = sfeImpostorError(values[6], values[7]) + sfeImpostorTestPlace(uint(values[3]));
     values[8] = sfeImpostorShows(values[9], values[10]) ? 1.0 : 0.0;
     values[11] = sfeImpostorErrorAt(values[5], values[6], 2u);
     uint place = sfeImpostorPlace(1u, 2u, 0u);

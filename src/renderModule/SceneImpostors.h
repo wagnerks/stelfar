@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -9,6 +10,7 @@
 #include "assetsModule/RenderMeshData.h"
 #include "componentsModule/MaterialComponent.h"
 #include "mathModule/Forward.h"
+#include "renderModule/PictureMeasure.h"
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::Render {
@@ -21,8 +23,15 @@ namespace SFE::Render {
 	// moment's in them: the application's own look goes over them where they are drawn (impostor.fs), as over a voxel.
 	//
 	// A copy is drawn as its shape's impostor where what the impostor strays from the shape by shows within the screen's
-	// error (sfeImpostorErrorAt, sfeImpostorShows): a texel of its frames, or what is left of the parallax between the
-	// frames it is drawn from, whichever is more. A shape whose coarsest triangles are no more than Params
+	// error (sfeImpostorErrorAt, sfeImpostorShows): a texel of its frames, or what it was measured to stray by, whichever is
+	// more. Each impostor made is measured as it is made, against its shape's triangles from the middle of each cell of the
+	// frames' grid (kSfeImpostorTests), the ways furthest from the frames it is drawn from: the bake draws the triangles from
+	// there too, and impostor_measure.cs draws the impostor from there as impostor.fs does and finds how far the two parted
+	// (renderModule/PictureMeasure.h) -- what the parallax between its frames leaves, what a frame misses, a crown's depth
+	// a single frame cannot hold. What a shape's impostor was measured to is kept with it, so Params
+	// Geometry/measureShare changed judges it again at once; it is drawn from once measured, a few frames after it is made
+	// (the device's word comes back with its frame's slot), and till then its copies drawn as before. A shape whose
+	// coarsest triangles are no more than Params
 	// Geometry/impostorTriangles has none: drawing them is as cheap. A shape's place in the atlas is a whole layer, a
 	// quarter of one or a sixteenth (kSfeImpostorSizes), its frames as fine as the place is large: the walks tell, a shape a
 	// word, the finest any copy of it wants -- the coarsest whose error shows within the threshold there -- and the nearest
@@ -73,7 +82,7 @@ namespace SFE::Render {
 			uint32_t flags = 0;
 			float error = 0.f; // the one made (sfeImpostorErrorAt of its place's size), 0 while none is
 			uint32_t sway = kNone;
-			float best = 0.f;  // its finest's (sfeImpostorError), 0 for a shape with none
+			float best = 0.f;  // its finest's (sfeImpostorError of what it was measured to stray by), 0 for a shape with none
 			uint32_t place = 0; // sfeImpostorPlace
 		};
 		static_assert(sizeof(Record) == 64);
@@ -124,6 +133,24 @@ namespace SFE::Render {
 	private:
 		struct ShapeState;
 		struct Job;
+		// A job's impostor made and measured: the place it was made in, the job, and the most a square of its difference from
+		// the shape's triangles differs by at each scale over the ways measured from.
+		struct Measured {
+			uint32_t shape = 0;
+			uint32_t layer = kNone;
+			uint32_t size = 0;
+			uint32_t x = 0;
+			uint32_t y = 0;
+			uint64_t job = 0;
+			std::array<float, PictureMeasure::kScales> most{};
+		};
+		// A frame slot's measures, read when the slot comes round again: the buffer impostor_measure.cs writes, its set, and
+		// the jobs it holds, in order.
+		struct MeasureSlot {
+			BufferHandle buffer;
+			DescriptorSetHandle set;
+			std::vector<Measured> jobs;
+		};
 		// A place in the atlas: its layer (kNone: none), its size (kSfeImpostorSizes) and its first cell along x and y of
 		// the layer's kSfeImpostorCells x kSfeImpostorCells.
 		struct Slot {
@@ -156,7 +183,7 @@ namespace SFE::Render {
 		std::vector<uint32_t> mCells; // by layer, its cells' shapes, row by row; kNone free
 		uint32_t mLayerCount = 0;
 		uint64_t mFrame = 0;
-		float mParallax = -1.f;
+		uint64_t mJobIds = 0;
 		int mTriangles = -1;
 		// Handed between the two threads.
 		std::vector<uint32_t> mWords; // as told last, taken by frame
@@ -164,7 +191,7 @@ namespace SFE::Render {
 		uint64_t mPlanned = 0; // the frame the places were last shared out at (plan)
 		bool mTold = false;
 		std::vector<Job> mJobs;       // set to be made, made by bake
-		std::vector<std::pair<uint32_t, Slot>> mMade; // shape, place: made by bake, taken by frame
+		std::vector<Measured> mMade;  // made and measured, read back by bake, taken by frame
 		std::vector<Record> mSent;
 
 		// Device's thread.
@@ -189,6 +216,10 @@ namespace SFE::Render {
 		SamplerHandle mPackSampler;
 		PipelineHandle mBakePipeline;
 		PipelineHandle mPackPipeline;
+		DescriptorSetLayoutHandle mMeasureLayout;
+		SamplerHandle mMeasureSampler;
+		PipelineHandle mMeasurePipeline;
+		std::vector<MeasureSlot> mMeasureSlots;
 		// The parts' texture sets of the frames made lately, freed once no frame in flight reads them.
 		std::vector<std::pair<uint64_t, DescriptorSetHandle>> mSpentSets;
 		uint64_t mDeviceFrame = 0;

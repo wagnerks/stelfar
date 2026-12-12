@@ -20,11 +20,16 @@
 #define SFE_IMPOSTOR_OUT_UINT out uint
 #endif
 
-// Frames along each side of the grid, and a frame's texels along each side at their finest: a whole layer's.
-const uint kSfeImpostorFrames = 8u;
-const uint kSfeImpostorTexels = 64u;
-// The levels of a whole layer: its finest and four coarser, each half the last, down to 4 texels a frame.
-const uint kSfeImpostorLevels = 5u;
+// Frames along each side of the grid, and a frame's texels along each side at their finest: a whole layer's. An impostor
+// strays by a texel of its frames and by what its frames' ways apart leave between them (what it is measured to stray by),
+// so the layer's texels go to as many frames as keeps the two alike: drawn as impostor.fs draws them and measured as
+// SceneImpostors measures them, a box's impostor strays by 0.17-0.29 of its radius on 8 x 8 frames of 64 texels (a texel
+// 0.03), by 0.10-0.16 on 16 x 16 of 32 (a texel 0.06), by a texel of 0.125 on 32 x 32 of 16; an upright post's by 0.11,
+// 0.06 and 0.125.
+const uint kSfeImpostorFrames = 16u;
+const uint kSfeImpostorTexels = 32u;
+// The levels of a whole layer: its finest and three coarser, each half the last, down to 4 texels a frame.
+const uint kSfeImpostorLevels = 4u;
 // The sizes of a shape's place in the atlas: a whole layer (0), a quarter of one (1) or a sixteenth (2), each its frames
 // half as fine as the last and a level fewer -- a shape drawn only far off has a small place. A place is a block of the
 // layer's 4 x 4 cells, 4 >> size along each side, at a cell of its own size's grid (sfeImpostorPlace).
@@ -155,11 +160,14 @@ SFE_IMPOSTOR_FN void sfeImpostorAxes(float dx, float dy, float dz, SFE_IMPOSTOR_
     uz = dx * ry - dy * rx;
 }
 
-// The widest angle, radians, between a direction and the nearest of the three frames it falls between, for 8 frames a side:
-// measured over directions everywhere (ImpostorRuleTests holds them to it), the octahedron's map being densest at its pole
-// and sparsest half way down. A hemi impostor's frames, all over the upper half, lie closer.
-SFE_IMPOSTOR_FN float sfeImpostorSpacing(bool hemi) {
-    return hemi ? 0.33f : 0.39f;
+// The ways an impostor is measured from against its shape's triangles (SceneImpostors' measure, impostor_measure.cs): the
+// middle of each of the grid's cells, half way along its diagonal, between the frames at its low corner and its high by
+// half each -- on the grid the furthest of the cell's ways from the frames it is drawn from, and over the sphere no way
+// lies further from the frames it is drawn from, each by its weight, than the furthest of these. Test `i` along each side
+// of the grid.
+const uint kSfeImpostorTests = (kSfeImpostorFrames - 1u) * (kSfeImpostorFrames - 1u);
+SFE_IMPOSTOR_FN float sfeImpostorTestPlace(uint i) {
+    return (float(i) + 0.5f) / float(kSfeImpostorFrames - 1u);
 }
 
 // A texel of the frames of a place of `size` (0 the finest, sfeImpostorPlace) of a shape of `radius`: 2 radius over
@@ -168,17 +176,15 @@ SFE_IMPOSTOR_FN float sfeImpostorTexelError(float radius, uint size) {
     return 2.0f * radius * float(1u << size) / float(kSfeImpostorTexels);
 }
 
-// How far, in the shape's own units, its impostor strays from it: the larger of a texel of its frames at their finest
-// (sfeImpostorTexelError) and what is left of the parallax between the frames a direction is drawn from -- the shape's
-// depth, its radius, seen a spacing apart (sfeImpostorSpacing), of which the draw's step along each frame's depths leaves
-// `parallax`.
-SFE_IMPOSTOR_FN float sfeImpostorError(float radius, bool hemi, float parallax) {
-    float apart = radius * sin(sfeImpostorSpacing(hemi)) * parallax;
-    return max(sfeImpostorTexelError(radius, 0u), apart);
+// How far, in the shape's own units, its impostor strays from it at its finest: what it was measured to stray by from the
+// ways it is measured from (`measured`, renderModule/PictureMeasure.h: the parallax between the frames it is drawn from,
+// what its frames miss), or a texel of its frames at their finest if more.
+SFE_IMPOSTOR_FN float sfeImpostorError(float radius, float measured) {
+    return max(sfeImpostorTexelError(radius, 0u), measured);
 }
 
 // What an impostor of a place of `size` strays by, of a shape whose finest strays by `best` (sfeImpostorError): a texel of
-// its frames, or the parallax if more, which the finest's error already holds.
+// its frames, or what it was measured to stray by if more, which the finest's error already holds.
 SFE_IMPOSTOR_FN float sfeImpostorErrorAt(float best, float radius, uint size) {
     return max(best, sfeImpostorTexelError(radius, size));
 }

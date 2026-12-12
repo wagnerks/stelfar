@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -6,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <random>
 #include <set>
 #include <string>
 #include <tuple>
@@ -16,6 +18,7 @@
 
 #include "assetsModule/modelModule/ClusterMesh.h"
 #include "assetsModule/modelModule/MeshLod.h"
+#include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/Model.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "core/FileSystem.h"
@@ -147,6 +150,57 @@ namespace SFE::ClusterMeshTests {
 		return mesh;
 	}
 
+	// A crown of loose pieces as a model makes it (nothing kept, ClusterMeshOptions::kept all zero): `cardCount` open cards,
+	// each a square a twentieth to a half across, a metre apart; and `twigCount` twigs, each a closed box 0.8 long and 0.02
+	// to 0.1 thick -- strokes (MeshLod.h's pieceWidth) -- in rows past the cards. Each piece its own vertices, in order:
+	// the cards' four each, then the twigs' eight.
+	struct Crown {
+		Mesh<Vertex3D> mesh;
+		std::vector<float> width;      // each piece's: a card's side, a twig's thickness
+		std::vector<uint32_t> first;   // each piece's first vertex, and one past the last
+		uint32_t cards = 0;
+		uint32_t pieceOf(const unsigned v) const {
+			return static_cast<uint32_t>(std::upper_bound(first.begin(), first.end(), v) - first.begin()) - 1;
+		}
+	};
+	Crown crown(const int cardCount, const int twigCount) {
+		Crown out;
+		auto& mesh = out.mesh;
+		for (int c = 0; c < cardCount; ++c) {
+			const float side = 0.05f + 0.45f * static_cast<float>((c * 37) % cardCount) / static_cast<float>(cardCount);
+			const float x = static_cast<float>(c % 25);
+			const float z = static_cast<float>(c / 25);
+			const auto first = static_cast<unsigned>(mesh.vertices.size());
+			out.first.push_back(first);
+			out.width.push_back(side);
+			mesh.vertices.push_back(vertexAt(x, 0.f, z));
+			mesh.vertices.push_back(vertexAt(x + side, 0.f, z));
+			mesh.vertices.push_back(vertexAt(x + side, side, z));
+			mesh.vertices.push_back(vertexAt(x, side, z));
+			mesh.indices.insert(mesh.indices.end(), { first, first + 1, first + 2, first, first + 2, first + 3 });
+		}
+		out.cards = static_cast<uint32_t>(cardCount);
+		const float rows = std::ceil(static_cast<float>(cardCount) / 25.f) + 2.f;
+		for (int t = 0; t < twigCount; ++t) {
+			const float thick = 0.02f + 0.08f * static_cast<float>((t * 7) % twigCount) / static_cast<float>(twigCount);
+			const float x = static_cast<float>(t % 25);
+			const float z = rows + static_cast<float>(t / 25);
+			const auto first = static_cast<unsigned>(mesh.vertices.size());
+			out.first.push_back(first);
+			out.width.push_back(thick);
+			for (int corner = 0; corner < 8; ++corner) {
+				mesh.vertices.push_back(vertexAt(x + ((corner & 1) ? 0.8f : 0.f), (corner & 2) ? thick : 0.f, z + ((corner & 4) ? thick : 0.f)));
+			}
+			// The box's six faces, two triangles each, facing out.
+			const unsigned faces[6][4] = { { 0, 2, 3, 1 }, { 4, 5, 7, 6 }, { 0, 1, 5, 4 }, { 2, 6, 7, 3 }, { 0, 4, 6, 2 }, { 1, 3, 7, 5 } };
+			for (const auto& f : faces) {
+				mesh.indices.insert(mesh.indices.end(), { first + f[0], first + f[1], first + f[2], first + f[0], first + f[2], first + f[3] });
+			}
+		}
+		out.first.push_back(static_cast<uint32_t>(mesh.vertices.size()));
+		return out;
+	}
+
 	// Every vertex's place: the first vertex at its position.
 	std::vector<unsigned> placesOf(const Mesh<Vertex3D>& mesh) {
 		std::map<std::tuple<float, float, float>, unsigned> first;
@@ -159,6 +213,42 @@ namespace SFE::ClusterMeshTests {
 	}
 
 	using Triangles = std::vector<unsigned>; // three a triangle, the mesh's vertex ids
+
+	// Each place's loose piece: places joined by a triangle are one piece. A triangle with two corners at one place covers
+	// nothing and joins nothing: the graph leaves it out (ClusterMeshStats::dropped), and a piece hung on another by one alone
+	// goes on its own.
+	std::vector<unsigned> piecesOf(const Mesh<Vertex3D>& mesh, const std::vector<unsigned>& place) {
+		std::vector<unsigned> parent(mesh.vertices.size());
+		for (unsigned p = 0; p < parent.size(); ++p) {
+			parent[p] = p;
+		}
+		const auto root = [&](unsigned p) {
+			while (parent[p] != p) {
+				p = parent[p] = parent[parent[p]];
+			}
+			return p;
+		};
+		for (size_t t = 0; t < mesh.indices.size(); t += 3) {
+			const unsigned p0 = place[mesh.indices[t]];
+			const unsigned p1 = place[mesh.indices[t + 1]];
+			const unsigned p2 = place[mesh.indices[t + 2]];
+			if (p0 == p1 || p1 == p2 || p0 == p2) {
+				continue;
+			}
+			unsigned a = root(p0);
+			for (size_t k = 1; k < 3; ++k) {
+				const unsigned b = root(place[mesh.indices[t + k]]);
+				if (a != b) {
+					parent[(std::max)(a, b)] = (std::min)(a, b);
+					a = (std::min)(a, b);
+				}
+			}
+		}
+		for (unsigned p = 0; p < parent.size(); ++p) {
+			parent[p] = root(p);
+		}
+		return parent;
+	}
 
 	Triangles trianglesOf(const ClusterMesh& c, const std::vector<uint32_t>& ids) {
 		Triangles out;
@@ -251,13 +341,23 @@ namespace SFE::ClusterMeshTests {
 	}
 
 	// Each cluster's share of the mesh: a cluster of the mesh as it is the area it covers, and a group's outputs share what
-	// its members held by their own areas. Clusters drawn that cover the mesh once add up to the whole; a part drawn twice
-	// or left out does not.
-	std::vector<double> sharesOf(const ClusterMesh& c, const Mesh<Vertex3D>& mesh) {
-		std::vector<double> share(c.clusters.size(), 0.0);
+	// its members held by their own areas; a group with none (a loose piece taken out whole) keeps what they held as gone.
+	// Clusters drawn that cover the mesh once add up to the whole with the groups gone in the view; a part drawn twice or
+	// left out does not.
+	struct Shares {
+		std::vector<double> cluster;
+		std::vector<double> gone; // by group
+		double whole = 0.0;
+	};
+	Shares sharesOf(const ClusterMesh& c, const Mesh<Vertex3D>& mesh) {
+		Shares out;
+		auto& share = out.cluster;
+		share.assign(c.clusters.size(), 0.0);
+		out.gone.assign(c.groups.size(), 0.0);
 		for (uint32_t i = 0; i < c.clusters.size(); ++i) {
 			if (c.clusters[i].self == ClusterMesh::kNoGroup) {
 				share[i] = areaOf(mesh, trianglesOf(c, { i }));
+				out.whole += share[i];
 			}
 		}
 		// A group's members are made by groups before it.
@@ -265,6 +365,9 @@ namespace SFE::ClusterMeshTests {
 			double held = 0.0;
 			for (uint32_t k = 0; k < g.memberCount; ++k) {
 				held += share[c.members[g.firstMember + k]];
+			}
+			if (g.outputCount == 0) {
+				out.gone[static_cast<size_t>(&g - c.groups.data())] = held;
 			}
 			double area = 0.0;
 			std::vector<double> own(g.outputCount);
@@ -276,7 +379,23 @@ namespace SFE::ClusterMeshTests {
 				share[c.outputs[g.firstOutput + k]] = held * own[k] / area;
 			}
 		}
-		return share;
+		return out;
+	}
+
+	// The share of the mesh a view's clusters cover, and the groups with no outputs that pass in it, gone: 1 for a cut that
+	// covers the mesh once.
+	double coverOf(const ClusterMesh& c, const Shares& shares, const std::vector<uint32_t>& chosen, const ClusterView& view) {
+		double covered = 0.0;
+		for (const uint32_t i : chosen) {
+			covered += shares.cluster[i];
+		}
+		for (uint32_t g = 0; g < c.groups.size(); ++g) {
+			if (c.groups[g].outputCount == 0 && Render::ClusterLodRule::sfeClusterPasses(Render::clusterGroupPixels(c, g, view),
+					Render::clusterGroupLostPixels(c, g, view), view.threshold, view.lostThreshold)) {
+				covered += shares.gone[g];
+			}
+		}
+		return covered / shares.whole;
 	}
 
 	struct Checked {
@@ -288,37 +407,67 @@ namespace SFE::ClusterMeshTests {
 	// What the edge of a cut must be. Made with the mesh's whole open border kept (keptPlace empty): the mesh's own, all
 	// round. Made with only some places kept: the mesh's own wherever both ends of an edge of it are kept, and nowhere off
 	// the mesh's open border -- the rest of that border may be simplified, but nothing inside opens.
+	// A loose piece gone whole takes its edges with it, kept or not: the rule holds for the pieces drawn.
 	struct EdgeRule {
 		std::map<std::pair<unsigned, unsigned>, int> edge; // the mesh's own
 		std::vector<uint8_t> keptPlace;                    // by place
 		std::set<unsigned> border;                         // the places on the mesh's open border
+		std::vector<unsigned> piece;                       // by place, its loose piece
 	};
 
 	// One view's cut checked: the walk finds what the rule picks, what is drawn covers the mesh once, its edge is as the
 	// rule says, and no group shows its error as less than one under it. False, said why, at the first that does not hold.
-	bool checkCut(const ClusterMesh& c, const Mesh<Vertex3D>& mesh, const std::vector<unsigned>& place, const std::vector<double>& share,
+	bool checkCut(const ClusterMesh& c, const Mesh<Vertex3D>& mesh, const std::vector<unsigned>& place, const Shares& share,
 		const EdgeRule& rule, const ClusterView& view, Checked& checked, const std::string& said) {
 		const auto chosen = Render::selectClusters(c, view);
 		if (chosen != Render::walkClusters(c, view)) {
 			ADD_FAILURE() << said << ": the walk finds other clusters than the rule";
 			return false;
 		}
-		double whole = 0.0;
-		double drawn = 0.0;
-		for (uint32_t i = 0; i < c.clusters.size(); ++i) {
-			whole += c.clusters[i].self == ClusterMesh::kNoGroup ? share[i] : 0.0;
-		}
-		for (const uint32_t i : chosen) {
-			drawn += share[i];
-		}
-		if (std::abs(drawn / whole - 1.0) > 1e-6) {
-			ADD_FAILURE() << said << ": the mesh is not covered once but " << drawn / whole << " times";
+		const double covered = coverOf(c, share, chosen, view);
+		if (std::abs(covered - 1.0) > 1e-6) {
+			ADD_FAILURE() << said << ": the mesh is not covered once but " << covered << " times";
 			return false;
 		}
 		const auto triangles = trianglesOf(c, chosen);
 		const auto drawnEdge = edgeOf(triangles, place);
-		if (rule.keptPlace.empty() && drawnEdge != rule.edge) {
-			ADD_FAILURE() << said << ": what is drawn has an edge the mesh has not, " << edgesApart(mesh, rule.edge, drawnEdge);
+		std::set<unsigned> drawnPieces;
+		for (const unsigned v : triangles) {
+			drawnPieces.insert(rule.piece[place[v]]);
+		}
+		std::map<std::pair<unsigned, unsigned>, int> edge;
+		for (const auto& [e, n] : rule.edge) {
+			if (drawnPieces.contains(rule.piece[e.first])) {
+				edge.emplace(e, n);
+			}
+		}
+		if (rule.keptPlace.empty() && drawnEdge != edge) {
+			// The first edge apart: how much of its piece is drawn, and whether its ends are, by any triangle.
+			std::string first;
+			for (const auto& [e, n] : edge) {
+				const auto at = drawnEdge.find(e);
+				if (at != drawnEdge.end() && at->second == n) {
+					continue;
+				}
+				const unsigned piece = rule.piece[e.first];
+				size_t whole = 0;
+				for (size_t t = 0; t < mesh.indices.size(); t += 3) {
+					whole += rule.piece[place[mesh.indices[t]]] == piece ? 1 : 0;
+				}
+				size_t drawnOf = 0;
+				bool ends[2] = { false, false };
+				for (size_t t = 0; t < triangles.size(); t += 3) {
+					drawnOf += rule.piece[place[triangles[t]]] == piece ? 1 : 0;
+					for (size_t k = 0; k < 3; ++k) {
+						ends[0] = ends[0] || place[triangles[t + k]] == e.first;
+						ends[1] = ends[1] || place[triangles[t + k]] == e.second;
+					}
+				}
+				first = "; its piece's triangles drawn " + std::to_string(drawnOf) + " of " + std::to_string(whole) + ", its ends drawn "
+					+ std::to_string(ends[0]) + " " + std::to_string(ends[1]);
+				break;
+			}
+			ADD_FAILURE() << said << ": what is drawn has an edge the mesh has not" << first << ", " << edgesApart(mesh, edge, drawnEdge);
 			return false;
 		}
 		if (!rule.keptPlace.empty()) {
@@ -328,7 +477,7 @@ namespace SFE::ClusterMeshTests {
 					return false;
 				}
 			}
-			for (const auto& [e, n] : rule.edge) {
+			for (const auto& [e, n] : edge) {
 				const auto at = drawnEdge.find(e);
 				if (rule.keptPlace[e.first] && rule.keptPlace[e.second] && (at == drawnEdge.end() || at->second != n)) {
 					// Whether its ends are drawn at all, by any triangle: a piece gone whole, or an edge redrawn.
@@ -343,10 +492,12 @@ namespace SFE::ClusterMeshTests {
 			}
 		}
 		for (const auto& g : c.groups) {
-			const float pixels = Render::clusterGroupPixels(c, static_cast<uint32_t>(&g - c.groups.data()), view);
+			const auto id = static_cast<uint32_t>(&g - c.groups.data());
+			const float pixels = Render::clusterGroupPixels(c, id, view);
+			const float lost = Render::clusterGroupLostPixels(c, id, view);
 			for (uint32_t k = 0; k < g.memberCount; ++k) {
 				const uint32_t below = c.clusters[c.members[g.firstMember + k]].self;
-				if (Render::clusterGroupPixels(c, below, view) > pixels) {
+				if (Render::clusterGroupPixels(c, below, view) > pixels || Render::clusterGroupLostPixels(c, below, view) > lost) {
 					ADD_FAILURE() << said << ": a group shows as less than one under it";
 					return false;
 				}
@@ -372,24 +523,35 @@ namespace SFE::ClusterMeshTests {
 		return { centre, Math::length(hi - centre) };
 	}
 
-	ClusterView perspective(const Math::Vec3& eye, const Math::Vec3& at, const float fovDegrees, const float lines, const float threshold) {
+	// A camera at `eye`: the rule measures by the distance, so where it looks does not matter.
+	ClusterView camera(const Math::Vec3& eye, const float fovDegrees, const float lines, const float threshold) {
 		ClusterView view;
 		view.eye = eye;
-		view.forward = Math::normalize(at - eye);
 		view.pixelsPerUnit = Render::clusterPixelsPerUnit(1.f / std::tan(fovDegrees * kPi / 360.f), lines);
 		view.nearPlane = 0.05f;
 		view.threshold = threshold;
 		return view;
 	}
 
+	// A shadow map's view where the camera asks for everything (its near plane past the mesh): the map's texels alone decide.
+	ClusterView shadowMap(const float texelsPerMetre) {
+		ClusterView view;
+		view.nearPlane = 1e30f;
+		view.texelsPerMetre = texelsPerMetre;
+		return view;
+	}
+
 	// Views from all round at every distance from inside the mesh to far past it, at two fields of view, two screens and
-	// two thresholds, and orthographic ones at a run of resolutions: every one's cut checked. `kept`: the vertices the
-	// graph was made keeping (ClusterMeshOptions::kept); empty, the mesh's whole open border.
-	Checked sweep(const ClusterMesh& c, const Mesh<Vertex3D>& mesh, const std::string& name, const std::vector<uint8_t>& kept = {}) {
+	// two thresholds, and a shadow map's at a run of resolutions: every one's cut checked. `kept`: the vertices the
+	// graph was made keeping (ClusterMeshOptions::kept); empty, the mesh's whole open border. `pose`: a skinned mesh's
+	// bones, every view of a copy in that pose (ClusterView::pose).
+	Checked sweep(const ClusterMesh& c, const Mesh<Vertex3D>& mesh, const std::string& name, const std::vector<uint8_t>& kept = {},
+		const std::vector<Math::Mat4>* pose = nullptr) {
 		const auto place = placesOf(mesh);
 		const auto share = sharesOf(c, mesh);
 		EdgeRule edge;
 		edge.edge = edgeOf(coveringOf(mesh, place), place);
+		edge.piece = piecesOf(mesh, place);
 		if (!kept.empty()) {
 			edge.keptPlace.assign(mesh.vertices.size(), 0);
 			for (size_t v = 0; v < kept.size(); ++v) {
@@ -409,7 +571,8 @@ namespace SFE::ClusterMeshTests {
 				for (const float fov : { 30.f, 90.f }) {
 					for (const float lines : { 1080.f, 2160.f }) {
 						for (const float threshold : { 1.f, 4.f }) {
-							const auto view = perspective(centre + way * (distance * radius), centre, fov, lines, threshold);
+							auto view = camera(centre + way * (distance * radius), fov, lines, threshold);
+							view.pose = pose;
 							const bool held = checkCut(c, mesh, place, share, edge, view, checked, name + " at " + std::to_string(distance) + " radii, fov "
 								+ std::to_string(fov) + ", " + std::to_string(lines) + " lines, threshold " + std::to_string(threshold));
 							if (!held) {
@@ -421,10 +584,10 @@ namespace SFE::ClusterMeshTests {
 			}
 		}
 		for (const float pixelsPerUnit : { 0.01f, 0.1f, 1.f, 10.f, 100.f, 1e4f }) {
-			ClusterView view;
-			view.perspective = false;
-			view.pixelsPerUnit = pixelsPerUnit;
-			const bool held = checkCut(c, mesh, place, share, edge, view, checked, name + " orthographic at " + std::to_string(pixelsPerUnit) + " pixels a unit");
+			auto view = shadowMap(pixelsPerUnit);
+			view.pose = pose;
+			const bool held = checkCut(c, mesh, place, share, edge, view, checked,
+				name + " shadow map at " + std::to_string(pixelsPerUnit) + " texels a unit");
 			if (!held) {
 				return checked;
 			}
@@ -499,8 +662,8 @@ namespace SFE::ClusterMeshTests {
 	void expectMeetAlongTheLine(const ClusterMesh& a, const Mesh<Vertex3D>& left, const ClusterMesh& b, const Mesh<Vertex3D>& right) {
 		for (const float near : { 1.f, 8.f, 30.f, 200.f, 5000.f }) {
 			for (const float far : { 1.f, 8.f, 30.f, 200.f, 5000.f }) {
-				const auto va = perspective({ 2.5f, near, 5.f }, { 2.5f, 0.f, 5.f }, 60.f, 1080.f, 1.f);
-				const auto vb = perspective({ 7.5f, far, 5.f }, { 7.5f, 0.f, 5.f }, 60.f, 1080.f, 1.f);
+				const auto va = camera({ 2.5f, near, 5.f }, 60.f, 1080.f, 1.f);
+				const auto vb = camera({ 7.5f, far, 5.f }, 60.f, 1080.f, 1.f);
 				const auto line = lineOf(a, left, va);
 				EXPECT_EQ(line.size(), 64u) << near << " and " << far;
 				EXPECT_EQ(line, lineOf(b, right, vb)) << near << " and " << far;
@@ -612,21 +775,13 @@ namespace SFE::ClusterMeshTests {
 		const auto share = sharesOf(c, mesh);
 		const auto [centre, radius] = extentOf(mesh);
 		for (const float distance : { 0.5f, 2.f, 8.f, 30.f, 200.f, 1e5f }) {
-			const auto view = perspective(centre + Math::Vec3{ 0.f, distance * radius, 0.f }, centre, 60.f, 1080.f, 1.f);
+			const auto view = camera(centre + Math::Vec3{ 0.f, distance * radius, 0.f }, 60.f, 1080.f, 1.f);
 			const auto chosen = Render::selectClusters(c, view);
 			EXPECT_EQ(chosen, Render::walkClusters(c, view));
 			for (const auto& [e, n] : edgeOf(trianglesOf(c, chosen), place)) {
 				EXPECT_TRUE(border.contains(e.first) && border.contains(e.second)) << "an edge inside the sheet at " << distance;
 			}
-			double drawn = 0.0;
-			double whole = 0.0;
-			for (const uint32_t i : chosen) {
-				drawn += share[i];
-			}
-			for (uint32_t i = 0; i < c.clusters.size(); ++i) {
-				whole += c.clusters[i].self == ClusterMesh::kNoGroup ? share[i] : 0.0;
-			}
-			EXPECT_NEAR(drawn / whole, 1.0, 1e-6);
+			EXPECT_NEAR(coverOf(c, share, chosen, view), 1.0, 1e-6);
 		}
 	}
 
@@ -647,6 +802,205 @@ namespace SFE::ClusterMeshTests {
 		sweep(c, mesh, "skinned sheet");
 	}
 
+	// A sheet hung from a chain of four bones along x, each blended into the next over a metre round its joint, and a
+	// strip of it along the far edge from none.
+	constexpr float kJoints[] = { 2.5f, 5.f, 7.5f };
+	Mesh<Vertex3D> chainSheet() {
+		auto mesh = sheet(64);
+		for (auto& v : mesh.vertices) {
+			const float x = v.position[0];
+			if (v.position[2] > 9.f) {
+				continue;
+			}
+			int bone = 0;
+			while (bone < 3 && x > kJoints[bone]) {
+				++bone;
+			}
+			// Blended with the bone across the nearest joint, half and half at it.
+			const int other = bone > 0 && (bone == 3 || x - kJoints[bone - 1] < kJoints[bone] - x) ? bone - 1 : bone + 1;
+			const float joint = kJoints[(std::min)(bone, other)];
+			const float across = std::clamp(0.5f - std::abs(x - joint), 0.f, 0.5f);
+			v.boneIDs[0] = bone;
+			v.weights[0] = 1.f - across;
+			v.boneIDs[1] = other;
+			v.weights[1] = across;
+		}
+		return mesh;
+	}
+
+	// The chain's bones in a pose: the first turned and moved anywhere, each next turned about its joint (the line along
+	// z through it) by up to `bend` radians and about a random way through it by a little more.
+	std::vector<Math::Mat4> chainPose(std::mt19937& random, const float bend) {
+		std::uniform_real_distribution<float> unit(-1.f, 1.f);
+		const auto turnAbout = [](const Math::Vec3& at, Math::Vec3 axis, const float angle) {
+			axis = axis / Math::length(axis);
+			const float c = std::cos(angle);
+			const float s = std::sin(angle);
+			const float t = 1.f - c;
+			Math::Mat4 m{ 1.f };
+			m[0] = Math::Vec4(t * axis[0] * axis[0] + c, t * axis[0] * axis[1] + s * axis[2], t * axis[0] * axis[2] - s * axis[1], 0.f);
+			m[1] = Math::Vec4(t * axis[0] * axis[1] - s * axis[2], t * axis[1] * axis[1] + c, t * axis[1] * axis[2] + s * axis[0], 0.f);
+			m[2] = Math::Vec4(t * axis[0] * axis[2] + s * axis[1], t * axis[1] * axis[2] - s * axis[0], t * axis[2] * axis[2] + c, 0.f);
+			const Math::Vec3 moved = Math::Vec3(m * Math::Vec4(at[0], at[1], at[2], 1.f));
+			m[3] = Math::Vec4(at[0] - moved[0], at[1] - moved[1], at[2] - moved[2], 1.f);
+			return m;
+		};
+		std::vector<Math::Mat4> pose(4);
+		pose[0] = turnAbout({ 5.f, 0.f, 5.f }, { unit(random), unit(random), unit(random) + 2.f }, kPi * unit(random));
+		pose[0][3] += Math::Vec4(20.f * unit(random), 5.f * unit(random), 20.f * unit(random), 0.f);
+		for (int k = 1; k < 4; ++k) {
+			const Math::Vec3 joint{ kJoints[k - 1], 0.f, 5.f };
+			pose[k] = pose[k - 1] * turnAbout(joint, { 0.f, 0.f, 1.f }, bend * unit(random))
+				* turnAbout(joint, { unit(random), unit(random), unit(random) + 0.01f }, 0.5f * bend * unit(random));
+		}
+		return pose;
+	}
+
+	// A vertex where the vertex shader skins it in a pose of rigid bones (sfe_skin.glsl's dual quaternions), in the mesh's space.
+	Math::Vec3 skinnedAt(const Vertex3D& v, const std::vector<Math::Mat4>& pose) {
+		using Quat = std::array<float, 4>; // x, y, z, w
+		const auto mul = [](const Quat& a, const Quat& b) -> Quat {
+			return { a[3] * b[0] + b[3] * a[0] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] + b[3] * a[1] + a[2] * b[0] - a[0] * b[2],
+				a[3] * b[2] + b[3] * a[2] + a[0] * b[1] - a[1] * b[0], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2] };
+		};
+		const auto quatOf = [](const Math::Mat4& m) -> Quat {
+			const float t = m[0][0] + m[1][1] + m[2][2];
+			if (t > 0.f) {
+				const float s = std::sqrt(t + 1.f) * 2.f;
+				return { (m[1][2] - m[2][1]) / s, (m[2][0] - m[0][2]) / s, (m[0][1] - m[1][0]) / s, 0.25f * s };
+			}
+			if (m[0][0] > m[1][1] && m[0][0] > m[2][2]) {
+				const float s = std::sqrt(1.f + m[0][0] - m[1][1] - m[2][2]) * 2.f;
+				return { 0.25f * s, (m[1][0] + m[0][1]) / s, (m[2][0] + m[0][2]) / s, (m[1][2] - m[2][1]) / s };
+			}
+			if (m[1][1] > m[2][2]) {
+				const float s = std::sqrt(1.f + m[1][1] - m[0][0] - m[2][2]) * 2.f;
+				return { (m[1][0] + m[0][1]) / s, 0.25f * s, (m[2][1] + m[1][2]) / s, (m[2][0] - m[0][2]) / s };
+			}
+			const float s = std::sqrt(1.f + m[2][2] - m[0][0] - m[1][1]) * 2.f;
+			return { (m[2][0] + m[0][2]) / s, (m[2][1] + m[1][2]) / s, 0.25f * s, (m[0][1] - m[1][0]) / s };
+		};
+		Quat real{}, dual{}, pivot{};
+		float weight = 0.f;
+		for (int k = 0; k < 4; ++k) {
+			if (v.weights[k] <= 0.f || v.boneIDs[k] < 0) {
+				continue;
+			}
+			const Math::Mat4& bone = pose[static_cast<size_t>(v.boneIDs[k])];
+			Quat turn = quatOf(bone);
+			if (weight <= 0.f) {
+				pivot = turn;
+			}
+			else if (turn[0] * pivot[0] + turn[1] * pivot[1] + turn[2] * pivot[2] + turn[3] * pivot[3] < 0.f) {
+				turn = { -turn[0], -turn[1], -turn[2], -turn[3] };
+			}
+			const Quat move = mul({ bone[3][0], bone[3][1], bone[3][2], 0.f }, turn);
+			for (int i = 0; i < 4; ++i) {
+				real[i] += turn[i] * v.weights[k];
+				dual[i] += 0.5f * move[i] * v.weights[k];
+			}
+			weight += v.weights[k];
+		}
+		const Math::Vec3 p{ v.position[0], v.position[1], v.position[2] };
+		const float size = std::sqrt(real[0] * real[0] + real[1] * real[1] + real[2] * real[2] + real[3] * real[3]);
+		if (weight <= 0.f || size < 1e-6f) {
+			return p;
+		}
+		for (int i = 0; i < 4; ++i) {
+			real[i] /= size;
+			dual[i] /= size;
+		}
+		const Quat turned = mul(mul(real, { p[0], p[1], p[2], 0.f }), { -real[0], -real[1], -real[2], real[3] });
+		const Quat moved = mul(dual, { -real[0], -real[1], -real[2], real[3] });
+		return { turned[0] + 2.f * moved[0], turned[1] + 2.f * moved[1], turned[2] + 2.f * moved[2] };
+	}
+
+	// A skinned mesh's clusters, groups and nodes name the bones that move them, a vertex no bone moves by kNoBone, every
+	// group all its members' and those under them (validate). In any pose of its bones, from every view of the sweep,
+	// what is drawn covers it once, the walk finds what the rule picks and no group shows as less than one under it; in
+	// its rest pose it is drawn as without one.
+	TEST(ClusterMesh, ASkinnedMeshIsDrawnOnceInAnyPose) {
+		const auto mesh = chainSheet();
+		const auto c = buildClusterMesh(mesh);
+		ASSERT_EQ(c.kind, ClusterMeshKind::Clustered);
+		ASSERT_TRUE(c.skinned);
+		expectValid(c, mesh);
+		EXPECT_EQ(std::set<uint32_t>(c.bones.begin(), c.bones.end()), (std::set<uint32_t>{ 0, 1, 2, 3, ClusterMesh::kNoBone }));
+		size_t oneBone = 0;
+		for (const auto& cluster : c.clusters) {
+			oneBone += cluster.bones.count == 1 ? 1 : 0;
+		}
+		EXPECT_GT(oneBone, 0u) << "no cluster on one bone";
+		EXPECT_LT(oneBone, c.clusters.size()) << "no cluster on more than one";
+
+		const std::vector<Math::Mat4> rest(4, Math::Mat4{ 1.f });
+		for (const float distance : { 1.f, 8.f, 40.f, 300.f }) {
+			auto view = camera({ 5.f + distance, 3.f, 5.f }, 60.f, 1080.f, 1.f);
+			const auto without = Render::selectClusters(c, view);
+			view.pose = &rest;
+			EXPECT_EQ(Render::selectClusters(c, view), without) << distance;
+		}
+		std::mt19937 random(309);
+		for (int k = 0; k < 6; ++k) {
+			const auto pose = chainPose(random, 0.3f * static_cast<float>(k));
+			sweep(c, mesh, "chain in pose " + std::to_string(k), {}, &pose);
+		}
+	}
+
+	// In any pose every vertex of a skinned mesh, skinned as the vertex shader skins it, lies inside the sphere the walk
+	// culls its cluster by, and inside each node's above it: the walk never culls what is in view.
+	TEST(ClusterMesh, ASkinnedClusterIsCulledWhereItsVerticesAre) {
+		const auto mesh = chainSheet();
+		const auto c = buildClusterMesh(mesh);
+		ASSERT_EQ(c.kind, ClusterMeshKind::Clustered);
+		// The clusters under each node.
+		std::vector<std::vector<uint32_t>> under(c.nodes.size());
+		for (size_t n = c.nodes.size(); n-- > 0;) {
+			const auto& node = c.nodes[n];
+			for (uint32_t k = node.first; k < node.first + node.count; ++k) {
+				if (node.leaf) {
+					under[n].push_back(k);
+				}
+				else {
+					under[n].insert(under[n].end(), under[k].begin(), under[k].end());
+				}
+			}
+		}
+		std::mt19937 random(2309);
+		for (int k = 0; k < 8; ++k) {
+			const auto pose = chainPose(random, 0.25f * static_cast<float>(k));
+			ClusterView view;
+			view.pose = &pose;
+			view.model[0] *= 1.5f;
+			view.model[1] *= 1.5f;
+			view.model[2] *= 1.5f;
+			view.model[3] = Math::Vec4(3.f, -2.f, 7.f, 1.f);
+			std::vector<Math::Vec3> skinned(mesh.vertices.size());
+			for (size_t v = 0; v < mesh.vertices.size(); ++v) {
+				const Math::Vec3 at = skinnedAt(mesh.vertices[v], pose);
+				skinned[v] = Math::Vec3(view.model * Math::Vec4(at[0], at[1], at[2], 1.f));
+			}
+			const auto holds = [&](const Math::Vec4& sphere, const uint32_t cluster) {
+				const auto& made = c.clusters[cluster];
+				float out = 0.f;
+				for (uint32_t i = made.firstVertex; i < made.firstVertex + made.vertexCount; ++i) {
+					out = (std::max)(out, Math::length(skinned[c.vertices[i]] - Math::Vec3(sphere)) - sphere[3]);
+				}
+				return out;
+			};
+			for (uint32_t i = 0; i < c.clusters.size(); ++i) {
+				EXPECT_LE(holds(Render::clusterWorldSphere(c, i, view), i), 1e-4f * (1.f + Render::clusterWorldSphere(c, i, view)[3]))
+					<< "pose " << k << ", cluster " << i;
+			}
+			for (uint32_t n = 0; n < c.nodes.size(); ++n) {
+				const auto sphere = Render::clusterNodeWorldSphere(c, n, view);
+				for (const uint32_t i : under[n]) {
+					EXPECT_LE(holds(sphere, i), 1e-4f * (1.f + sphere[3])) << "pose " << k << ", node " << n << ", cluster " << i;
+				}
+			}
+		}
+	}
+
 	// Farther off, never more triangles; inside the near plane the mesh as it is; past every error, its roots alone.
 	TEST(ClusterMeshCut, CoarserFartherFromTheMeshAsItIsToItsRoots) {
 		const auto mesh = ball(48, 96);
@@ -654,12 +1008,12 @@ namespace SFE::ClusterMeshTests {
 		ASSERT_TRUE(c);
 		size_t last = SIZE_MAX;
 		for (float distance = 4.f; distance < 1e5f; distance *= 1.3f) {
-			const auto view = perspective({ distance, 0.f, 0.f }, { 0.f, 0.f, 0.f }, 60.f, 1080.f, 1.f);
+			const auto view = camera({ distance, 0.f, 0.f }, 60.f, 1080.f, 1.f);
 			const size_t drawn = trianglesOf(c, Render::selectClusters(c, view)).size() / 3;
 			EXPECT_LE(drawn, last) << distance;
 			last = drawn;
 		}
-		auto inside = perspective({ 10.f, 0.f, 0.f }, { 0.f, 0.f, 0.f }, 60.f, 1080.f, 1.f);
+		auto inside = camera({ 10.f, 0.f, 0.f }, 60.f, 1080.f, 1.f);
 		inside.nearPlane = 1e6f;
 		std::vector<uint32_t> own;
 		std::vector<uint32_t> roots;
@@ -672,35 +1026,41 @@ namespace SFE::ClusterMeshTests {
 			}
 		}
 		EXPECT_EQ(Render::selectClusters(c, inside), own);
-		EXPECT_EQ(Render::selectClusters(c, perspective({ 1e9f, 0.f, 0.f }, { 0.f, 0.f, 0.f }, 60.f, 1080.f, 1.f)), roots);
+		EXPECT_EQ(Render::selectClusters(c, camera({ 1e9f, 0.f, 0.f }, 60.f, 1080.f, 1.f)), roots);
 	}
 
 	// Twice as large seen from twice as far is the same cut; more lines, a narrower field of view, a lower threshold or more
-	// of an orthographic view's pixels a unit, never fewer triangles.
+	// of a shadow map's texels a unit, never fewer triangles.
 	TEST(ClusterMeshCut, ScaleLinesFieldOfViewAndProjection) {
 		const auto mesh = ball(48, 96);
 		const auto c = buildClusterMesh(mesh);
 		ASSERT_TRUE(c);
 		const auto count = [&](const ClusterView& view) { return trianglesOf(c, Render::selectClusters(c, view)).size() / 3; };
 		for (const float distance : { 6.f, 20.f, 60.f, 200.f }) {
-			const auto near = perspective({ distance, 1.f, 2.f }, { 0.f, 0.f, 0.f }, 60.f, 1080.f, 1.f);
-			auto doubled = perspective({ 2.f * distance, 2.f, 4.f }, { 0.f, 0.f, 0.f }, 60.f, 1080.f, 1.f);
+			const auto near = camera({ distance, 1.f, 2.f }, 60.f, 1080.f, 1.f);
+			auto doubled = camera({ 2.f * distance, 2.f, 4.f }, 60.f, 1080.f, 1.f);
 			doubled.model = Math::Mat4{ 1.f };
 			for (int a = 0; a < 3; ++a) {
 				doubled.model[a][a] = 2.f;
 			}
 			doubled.nearPlane = 2.f * near.nearPlane;
 			EXPECT_EQ(Render::selectClusters(c, near), Render::selectClusters(c, doubled)) << distance;
-			EXPECT_GE(count(perspective({ distance, 0.f, 0.f }, {}, 60.f, 2160.f, 1.f)), count(perspective({ distance, 0.f, 0.f }, {}, 60.f, 1080.f, 1.f)));
-			EXPECT_GE(count(perspective({ distance, 0.f, 0.f }, {}, 20.f, 1080.f, 1.f)), count(perspective({ distance, 0.f, 0.f }, {}, 60.f, 1080.f, 1.f)));
-			EXPECT_GE(count(perspective({ distance, 0.f, 0.f }, {}, 60.f, 1080.f, 0.5f)), count(perspective({ distance, 0.f, 0.f }, {}, 60.f, 1080.f, 2.f)));
+			const auto plain = camera({ distance, 0.f, 0.f }, 60.f, 1080.f, 1.f);
+			EXPECT_GE(count(camera({ distance, 0.f, 0.f }, 60.f, 2160.f, 1.f)), count(plain));
+			EXPECT_GE(count(camera({ distance, 0.f, 0.f }, 20.f, 1080.f, 1.f)), count(plain));
+			EXPECT_GE(count(camera({ distance, 0.f, 0.f }, 60.f, 1080.f, 0.5f)), count(camera({ distance, 0.f, 0.f }, 60.f, 1080.f, 2.f)));
+			// Each step of bias as half the lines; where the eye looks, nothing.
+			auto biased = plain;
+			biased.bias = 1;
+			EXPECT_EQ(Render::selectClusters(c, biased), Render::selectClusters(c, camera({ distance, 0.f, 0.f }, 60.f, 540.f, 1.f))) << distance;
+			// A shadow map's texels never show an error as more than the camera does: never more triangles than the camera's.
+			auto shadow = plain;
+			shadow.texelsPerMetre = 50.f;
+			EXPECT_LE(count(shadow), count(plain)) << distance;
 		}
 		size_t last = 0;
 		for (float pixelsPerUnit = 0.01f; pixelsPerUnit < 1e5f; pixelsPerUnit *= 2.f) {
-			ClusterView view;
-			view.perspective = false;
-			view.pixelsPerUnit = pixelsPerUnit;
-			const size_t drawn = count(view);
+			const size_t drawn = count(shadowMap(pixelsPerUnit));
 			EXPECT_GE(drawn, last) << pixelsPerUnit;
 			last = drawn;
 		}
@@ -718,7 +1078,7 @@ namespace SFE::ClusterMeshTests {
 				Math::Mat4 viewMatrix{ 1.f };
 				viewMatrix[3] = Math::Vec4(-eye[0], -eye[1], -eye[2], 1.f);
 				const auto frustum = FrustumModule::createFrustum(Math::perspectiveRH_NO(40.f * kPi / 180.f, 1.f, 0.05f, 500.f) * viewMatrix);
-				auto view = perspective(eye, eye + Math::Vec3{ 0.f, 0.f, -1.f }, 40.f, 1080.f, 1.f);
+				auto view = camera(eye, 40.f, 1080.f, 1.f);
 				view.frustum = &frustum;
 				const auto chosen = Render::selectClusters(c, view);
 				EXPECT_EQ(chosen, Render::walkClusters(c, view)) << x << ", " << height;
@@ -728,12 +1088,290 @@ namespace SFE::ClusterMeshTests {
 		}
 	}
 
-	// What cannot be cut is said so: a small mesh, loose cards, and what is no mesh at all.
+	// The walk of the cluster pass (cluster_walk.cs) over a mesh's part of the registry's pool, by its rule
+	// (sfe_clusters.glsl's sfeClusterSpherePixels): the root first, a tier at a time, a node gone into while any cluster under
+	// it may be drawn, a leaf's clusters tried one by one. Its clusters as the part numbers them, ascending; the widest tier
+	// it took.
+	std::pair<std::vector<uint32_t>, size_t> poolWalk(const ClusterPoolPart& part, const uint32_t firstCluster, const uint32_t firstNode,
+		const ClusterView& view) {
+		using namespace Render::ClusterLodRule;
+		const auto pixels = [&](const float error, const float (&sphere)[4]) {
+			if (error <= 0.f || error >= kSfeClusterNever) {
+				return error <= 0.f ? 0.f : kSfeClusterNever;
+			}
+			const Math::Vec3 centre{ sphere[0], sphere[1], sphere[2] };
+			const float depth = Math::length(centre - view.eye) - sphere[3];
+			return sfeClusterViewPixels(error, depth, view.pixelsPerUnit, view.nearPlane, view.bias, view.texelsPerMetre);
+		};
+		std::vector<uint32_t> drawn;
+		size_t widest = 0;
+		std::vector<uint32_t> tier{ firstNode };
+		while (!tier.empty()) {
+			widest = (std::max)(widest, tier.size());
+			std::vector<uint32_t> next;
+			for (const uint32_t id : tier) {
+				const auto& node = part.nodes[id - firstNode];
+				if (!sfeClusterNodeNeeded(pixels(node.parentError, node.lodBounds), pixels(node.parentLost, node.lodBounds), view.threshold,
+						view.lostThreshold)) {
+					continue;
+				}
+				for (uint32_t c = node.first; c < node.first + node.count; ++c) {
+					if (!node.leaf) {
+						next.push_back(c);
+						continue;
+					}
+					const auto& cluster = part.clusters[c - firstCluster];
+					if (sfeClusterDrawn(pixels(cluster.selfError, cluster.lodSelf), pixels(cluster.selfLost, cluster.lodSelf),
+							pixels(cluster.parentError, cluster.lodParent), pixels(cluster.parentLost, cluster.lodParent), view.threshold,
+							view.lostThreshold)) {
+						drawn.push_back(c - firstCluster);
+					}
+				}
+			}
+			tier = std::move(next);
+		}
+		std::sort(drawn.begin(), drawn.end());
+		return { drawn, widest };
+	}
+
+	// A mesh's clusters in the registry's pool (clusterPoolPart) keep their own as they were made, every id the pool's from
+	// where the mesh's part starts in each of its lists, the triangles' corners a byte each; and the walk the cluster pass
+	// takes over them picks from every view what the CPU's walk does (walkClusters), its tiers no wider than the pass holds.
+	TEST(ClusterPool, APartIsTheMeshsClustersInThePoolsIds) {
+		auto mesh = ball(48, 96);
+		markOneSided(mesh);
+		const auto c = buildClusterMesh(mesh);
+		ASSERT_TRUE(c);
+		constexpr uint32_t kMesh = 7, kCluster = 100, kNode = 50, kVertex = 1000, kTriangle = 2000;
+		const auto part = clusterPoolPart(c, kMesh, kCluster, kNode, kVertex, kTriangle);
+		ASSERT_EQ(part.clusters.size(), c.clusters.size());
+		ASSERT_EQ(part.nodes.size(), c.nodes.size());
+		EXPECT_EQ(part.vertices, c.vertices);
+		ASSERT_EQ(part.triangles.size() * 3, c.triangles.size());
+		for (size_t t = 0; t < part.triangles.size(); ++t) {
+			for (uint32_t corner = 0; corner < 3; ++corner) {
+				ASSERT_EQ((part.triangles[t] >> (8 * corner)) & 0xFFu, c.triangles[3 * t + corner]) << t;
+			}
+		}
+		for (size_t i = 0; i < c.clusters.size(); ++i) {
+			const auto& made = c.clusters[i];
+			const auto& kept = part.clusters[i];
+			EXPECT_EQ(kept.firstVertex, kVertex + made.firstVertex);
+			EXPECT_EQ(kept.firstTriangle, kTriangle + made.firstTriangle);
+			EXPECT_EQ(kept.triangleCount, made.triangleCount);
+			EXPECT_EQ(kept.mesh, kMesh);
+			EXPECT_EQ(kept.bounds[3], made.bounds.radius);
+			EXPECT_EQ(kept.cone[3], made.coneCutoff);
+			EXPECT_EQ(kept.selfError, made.self == ClusterMesh::kNoGroup ? 0.f : c.groups[made.self].error);
+			EXPECT_EQ(kept.parentError, made.parent == ClusterMesh::kNoGroup ? ClusterMesh::kNever : c.groups[made.parent].error);
+			EXPECT_EQ(kept.selfLost, made.self == ClusterMesh::kNoGroup ? 0.f : c.groups[made.self].lost);
+			EXPECT_EQ(kept.parentLost, made.parent == ClusterMesh::kNoGroup ? ClusterMesh::kNever : c.groups[made.parent].lost);
+		}
+		for (size_t n = 0; n < c.nodes.size(); ++n) {
+			EXPECT_EQ(part.nodes[n].first, (c.nodes[n].leaf ? kCluster : kNode) + c.nodes[n].first) << n;
+			EXPECT_EQ(part.nodes[n].count, c.nodes[n].count);
+			EXPECT_EQ(part.nodes[n].parentError, c.nodes[n].parentError);
+			EXPECT_EQ(part.nodes[n].parentLost, c.nodes[n].parentLost);
+		}
+		EXPECT_GE(part.widestTier, 1u);
+		EXPECT_LE(part.widestTier, kClusterTier);
+		EXPECT_TRUE(part.skins.empty()) << "a rigid mesh's part with skin words";
+		EXPECT_EQ(part.clusterSkin, 0u);
+
+		size_t widest = 0;
+		for (const float distance : { 0.5f, 4.f, 12.f, 40.f, 150.f, 600.f }) {
+			for (const auto& way : { Math::Vec3{ 1.f, 0.f, 0.f }, Math::Vec3{ 0.f, 0.6f, 0.8f }, Math::Vec3{ -0.36f, -0.48f, 0.8f } }) {
+				for (const auto& view : { camera(way * (3.f + distance), 60.f, 1080.f, 1.f), camera(way * (3.f + distance), 60.f, 2160.f, 2.f),
+						shadowMap(distance) }) {
+					const auto [drawn, tier] = poolWalk(part, kCluster, kNode, view);
+					EXPECT_EQ(drawn, Render::walkClusters(c, view)) << distance << " away";
+					widest = (std::max)(widest, tier);
+				}
+			}
+		}
+		EXPECT_LE(widest, part.widestTier);
+	}
+
+	// A skinned mesh's part says which bones move each cluster: a record of four words a cluster, where its mesh's entry
+	// (clusterSkin) says, its lists among the pool's skin words as the mesh's runs; each node its own two; and each vertex
+	// list begins with where the mesh's vertices start in the streams.
+	TEST(ClusterPool, ASkinnedPartSaysWhichBonesMoveEachCluster) {
+		const auto mesh = chainSheet();
+		const auto c = buildClusterMesh(mesh);
+		ASSERT_TRUE(c.skinned);
+		constexpr uint32_t kMesh = 3, kCluster = 100, kNode = 50, kVertex = 1000, kTriangle = 2000, kSkin = 40, kBase = 5000;
+		const auto part = clusterPoolPart(c, kMesh, kCluster, kNode, kVertex, kTriangle, kSkin, kBase);
+		ASSERT_EQ(part.clusters.size(), c.clusters.size());
+		ASSERT_GE(part.skins.size(), 4 * c.clusters.size());
+		EXPECT_EQ(part.clusterSkin + 4u * kCluster, kSkin);
+		const auto listAt = [&](const uint32_t at) {
+			std::vector<uint32_t> out;
+			if (at == 0) {
+				return out;
+			}
+			EXPECT_GE(at, kSkin + 4 * c.clusters.size());
+			const size_t i = at - kSkin;
+			if (i >= part.skins.size() || i + 1 + part.skins[i] > part.skins.size()) {
+				ADD_FAILURE() << "a list past the part's words: " << at;
+				return out;
+			}
+			out.assign(part.skins.begin() + static_cast<ptrdiff_t>(i) + 1, part.skins.begin() + static_cast<ptrdiff_t>(i + 1 + part.skins[i]));
+			return out;
+		};
+		const auto runOf = [&](const ClusterBones& run) {
+			return std::vector<uint32_t>(c.bones.begin() + run.first, c.bones.begin() + run.first + run.count);
+		};
+		for (uint32_t i = 0; i < c.clusters.size(); ++i) {
+			const auto& made = c.clusters[i];
+			const uint32_t* record = part.skins.data() + (part.clusterSkin + 4u * (kCluster + i) - kSkin);
+			EXPECT_EQ(listAt(record[0]), runOf(made.bones)) << i;
+			EXPECT_EQ(listAt(record[1]), made.self == ClusterMesh::kNoGroup ? runOf(made.bones) : runOf(c.groups[made.self].bones)) << i;
+			EXPECT_EQ(listAt(record[2]), made.parent == ClusterMesh::kNoGroup ? std::vector<uint32_t>{} : runOf(c.groups[made.parent].bones)) << i;
+			EXPECT_EQ(record[3], made.bones.count == 1 ? 1u : 0u) << i;
+			const uint32_t list = part.clusters[i].firstVertex - kVertex;
+			ASSERT_LT(list + made.vertexCount, part.vertices.size() + 1);
+			EXPECT_EQ(part.vertices[list], kBase) << i;
+			EXPECT_TRUE(std::equal(c.vertices.begin() + made.firstVertex, c.vertices.begin() + made.firstVertex + made.vertexCount,
+				part.vertices.begin() + list + 1)) << i;
+		}
+		for (size_t n = 0; n < c.nodes.size(); ++n) {
+			EXPECT_EQ(listAt(part.nodes[n].bones), runOf(c.nodes[n].bones)) << n;
+			EXPECT_EQ(listAt(part.nodes[n].lodBones), runOf(c.nodes[n].lodBones)) << n;
+		}
+	}
+
+	// A crown of loose pieces as a model makes it goes down as its levels of detail do (buildMeshLods): a group drops its
+	// narrowest pieces whole, the mesh's widest few never. A piece gone counts in its group's error by its width, so from
+	// any view a piece is gone only where its width shows within the threshold at its own distance; a twig gone counts in
+	// what the group has lost too, held to its own budget, and a view that allows nothing lost draws every twig however far
+	// off while the cards still go. The walk finds what the rule picks.
+	// Where another section of the model meets a loose piece -- needles held at a twig's end -- the piece keeps those places
+	// where they are while it is drawn, and still goes whole, the places with it: they hold its shape, not the piece.
+	TEST(ClusterMesh, LoosePiecesGoWithTheirKeptPlaces) {
+		const Crown made = crown(600, 60);
+		const auto& mesh = made.mesh;
+		ClusterMeshOptions options;
+		options.kept.assign(mesh.vertices.size(), 0);
+		for (size_t p = 0; p < made.width.size(); ++p) {
+			options.kept[made.first[p]] = options.kept[made.first[p] + 1] = 1;
+		}
+		const auto c = buildClusterMesh(mesh, options);
+		ASSERT_TRUE(c) << static_cast<int>(c.kind) << " " << c.why;
+		expectValid(c, mesh);
+		EXPECT_GT(c.stats.piecesGone, 0u);
+		EXPECT_LT(c.stats.rootTriangles * 3, c.stats.triangles);
+		sweep(c, mesh, "crown held at its ends", options.kept);
+	}
+
+	// A mesh of loose cards alike, each as wide as the widest: from far enough every one of them goes, and the graph has
+	// no root -- what replaces the last groups is nothing, drawn where the cards' width no longer shows.
+	TEST(ClusterMesh, AMeshOfLoosePiecesMayGoWhole) {
+		const auto mesh = cards(600);
+		ClusterMeshOptions options;
+		options.kept.assign(mesh.vertices.size(), 0);
+		const auto c = buildClusterMesh(mesh, options);
+		ASSERT_TRUE(c) << static_cast<int>(c.kind) << " " << c.why;
+		expectValid(c, mesh);
+		EXPECT_EQ(c.stats.rootTriangles, 0u);
+		sweep(c, mesh, "cards gone whole", options.kept);
+		const auto [centre, radius] = extentOf(mesh);
+		const auto near = camera(centre + Math::Vec3{ 0.f, 1.f, 0.f } * (2.f * radius), 60.f, 1080.f, 1.f);
+		EXPECT_FALSE(Render::walkClusters(c, near).empty());
+		const auto far = camera(centre + Math::Vec3{ 0.f, 1.f, 0.f } * (1e5f * radius), 60.f, 1080.f, 1.f);
+		EXPECT_TRUE(Render::walkClusters(c, far).empty());
+		EXPECT_TRUE(Render::selectClusters(c, far).empty());
+	}
+
+	TEST(ClusterMesh, LoosePiecesGoNarrowestFirst) {
+		const Crown made = crown(600, 60);
+		const auto& mesh = made.mesh;
+		ClusterMeshOptions options;
+		options.kept.assign(mesh.vertices.size(), 0);
+		const auto c = buildClusterMesh(mesh, options);
+		ASSERT_TRUE(c) << static_cast<int>(c.kind) << " " << c.why;
+		expectValid(c, mesh);
+		EXPECT_GT(c.stats.piecesGone, 0u);
+		EXPECT_LT(c.stats.rootTriangles * 3, c.stats.triangles);
+		// Every cut covers it once with what went, and opens nothing inside.
+		sweep(c, mesh, "crown", options.kept);
+		const size_t pieces = made.width.size();
+
+		const auto [centre, radius] = extentOf(mesh);
+		const auto present = [&](const std::vector<uint32_t>& ids) {
+			std::vector<uint8_t> out(pieces, 0);
+			for (const unsigned v : trianglesOf(c, ids)) {
+				out[made.pieceOf(v)] = 1;
+			}
+			return out;
+		};
+		size_t goneSeen = 0;
+		for (const float distance : { 0.3f, 1.f, 2.f, 4.f, 8.f, 16.f, 40.f }) {
+			for (const auto& way : { Math::Vec3{ 0.f, 1.f, 0.f }, Math::Vec3{ 0.577f, 0.577f, -0.577f } }) {
+				for (const auto& [threshold, lostThreshold] : { std::pair{ 1.f, 0.25f }, std::pair{ 4.f, 1e30f } }) {
+					auto view = camera(centre + way * (distance * radius), 60.f, 1080.f, threshold);
+					view.lostThreshold = lostThreshold;
+					const auto chosen = Render::selectClusters(c, view);
+					ASSERT_EQ(chosen, Render::walkClusters(c, view)) << distance;
+					const auto drawn = present(chosen);
+					for (size_t p = 0; p < pieces; ++p) {
+						if (drawn[p]) {
+							continue;
+						}
+						++goneSeen;
+						float nearest = 1e30f;
+						for (uint32_t v = made.first[p]; v < made.first[p + 1]; ++v) {
+							const auto& at = mesh.vertices[v].position;
+							nearest = (std::min)(nearest, Math::length(Math::Vec3(at[0], at[1], at[2]) - view.eye));
+						}
+						const float shown = Render::ClusterLodRule::sfeClusterViewPixels(made.width[p], nearest, view.pixelsPerUnit,
+							view.nearPlane, 0u, 0.f);
+						const bool twig = p >= made.cards;
+						ASSERT_LE(shown, (twig ? (std::min)(threshold, lostThreshold) : threshold) * 1.001f)
+							<< (twig ? "twig " : "card ") << p << " gone at " << distance << " radii";
+					}
+				}
+			}
+		}
+		EXPECT_GT(goneSeen, 0u);
+
+		// From afar, the roots: the widest pieces still there; and with nothing allowed lost, every twig, but not every card.
+		auto far = camera(centre + Math::Vec3{ 0.f, 1.f, 0.f } * (1e4f * radius), 60.f, 1080.f, 1.f);
+		far.lostThreshold = 1e30f;
+		const auto roots = present(Render::walkClusters(c, far));
+		std::vector<uint32_t> widest(pieces);
+		for (uint32_t p = 0; p < pieces; ++p) {
+			widest[p] = p;
+		}
+		std::partial_sort(widest.begin(), widest.begin() + kLoosePiecesKept, widest.end(),
+			[&](const uint32_t a, const uint32_t b) { return made.width[a] > made.width[b]; });
+		for (size_t k = 0; k < kLoosePiecesKept; ++k) {
+			EXPECT_TRUE(roots[widest[k]]) << "the " << k << "th widest piece is gone";
+		}
+		far.lostThreshold = 1e-9f;
+		const auto chosen = Render::walkClusters(c, far);
+		EXPECT_EQ(chosen, Render::selectClusters(c, far));
+		const auto kept = present(chosen);
+		size_t cards = 0;
+		for (size_t p = 0; p < pieces; ++p) {
+			if (p >= made.cards) {
+				EXPECT_TRUE(kept[p]) << "twig " << p << " gone where nothing may be lost";
+			}
+			else {
+				cards += kept[p];
+			}
+		}
+		EXPECT_LT(cards, made.cards);
+	}
+
+	// What cannot be cut is said so: a small mesh, a sheet every vertex of which is kept, and what is no mesh at all.
 	TEST(ClusterMesh, WhatIsNotCutSaysWhy) {
 		EXPECT_EQ(buildClusterMesh(sheet(8)).kind, ClusterMeshKind::TooSmall);
-		const auto loose = buildClusterMesh(cards(600));
-		EXPECT_EQ(loose.kind, ClusterMeshKind::NoGain);
-		EXPECT_TRUE(loose.clusters.empty());
+		const auto held = sheet(32);
+		ClusterMeshOptions everyVertex;
+		everyVertex.kept.assign(held.vertices.size(), 1);
+		const auto still = buildClusterMesh(held, everyVertex);
+		EXPECT_EQ(still.kind, ClusterMeshKind::NoGain);
+		EXPECT_TRUE(still.clusters.empty());
 
 		auto past = sheet(32);
 		past.indices[7] = static_cast<unsigned>(past.vertices.size());
@@ -856,7 +1494,8 @@ namespace SFE::ClusterMeshTests {
 	}
 
 	// The rule in numbers: an error further off shows as less; nothing errs by nothing; a sphere at the near plane shows as
-	// the most there is; orthographic pixels do not fall off; drawn is fine enough itself and its replacement not.
+	// the most there is; orthographic pixels do not fall off; drawn is fine enough itself and its replacement not; a scene's
+	// view's bias and shadow map.
 	TEST(ClusterLodRule, PixelsOfAnError) {
 		using namespace Render::ClusterLodRule;
 		EXPECT_FLOAT_EQ(sfeClusterPixels(0.01f, 10.f, 540.f, 1u, 0.1f), 0.54f);
@@ -866,11 +1505,24 @@ namespace SFE::ClusterMeshTests {
 		EXPECT_EQ(sfeClusterPixels(0.01f, -3.f, 540.f, 1u, 0.1f), kSfeClusterNever);
 		EXPECT_EQ(sfeClusterPixels(kSfeClusterNever, 10.f, 540.f, 1u, 0.1f), kSfeClusterNever);
 		EXPECT_FLOAT_EQ(sfeClusterPixels(0.5f, -100.f, 4.f, 0u, 0.1f), 2.f);
-		EXPECT_TRUE(sfeClusterDrawn(0.5f, 2.f, 1.f));
-		EXPECT_FALSE(sfeClusterDrawn(1.5f, 2.f, 1.f));
-		EXPECT_FALSE(sfeClusterDrawn(0.5f, 1.f, 1.f));
-		EXPECT_TRUE(sfeClusterNodeNeeded(1.5f, 1.f));
-		EXPECT_FALSE(sfeClusterNodeNeeded(1.f, 1.f));
+		EXPECT_TRUE(sfeClusterDrawn(0.5f, 0.f, 2.f, 0.f, 1.f, 0.25f));
+		EXPECT_FALSE(sfeClusterDrawn(1.5f, 0.f, 2.f, 0.f, 1.f, 0.25f));
+		EXPECT_FALSE(sfeClusterDrawn(0.5f, 0.f, 1.f, 0.f, 1.f, 0.25f));
+		// What a group has lost holds it to a budget of its own: a replacement within the error's but past the lost one's
+		// does not pass, so what it replaces is drawn.
+		EXPECT_TRUE(sfeClusterDrawn(0.5f, 0.1f, 0.8f, 0.5f, 1.f, 0.25f));
+		EXPECT_FALSE(sfeClusterDrawn(0.5f, 0.5f, 0.8f, 0.6f, 1.f, 0.25f));
+		EXPECT_TRUE(sfeClusterNodeNeeded(1.5f, 0.f, 1.f, 0.25f));
+		EXPECT_TRUE(sfeClusterNodeNeeded(0.5f, 0.3f, 1.f, 0.25f));
+		EXPECT_FALSE(sfeClusterNodeNeeded(1.f, 0.25f, 1.f, 0.25f));
+		// A scene's view: each step of bias halves the camera's pixels, a shadow map's texels cap them, and at the eye the
+		// map's texels alone.
+		EXPECT_FLOAT_EQ(sfeClusterViewPixels(0.01f, 10.f, 540.f, 0.1f, 0u, 0.f), 0.54f);
+		EXPECT_FLOAT_EQ(sfeClusterViewPixels(0.01f, 10.f, 540.f, 0.1f, 2u, 0.f), 0.135f);
+		EXPECT_FLOAT_EQ(sfeClusterViewPixels(0.01f, 10.f, 540.f, 0.1f, 0u, 20.f), 0.2f);
+		EXPECT_FLOAT_EQ(sfeClusterViewPixels(0.01f, 10.f, 540.f, 0.1f, 0u, 100.f), 0.54f);
+		EXPECT_FLOAT_EQ(sfeClusterViewPixels(0.01f, 0.f, 540.f, 0.1f, 0u, 100.f), 1.f);
+		EXPECT_EQ(sfeClusterViewPixels(0.01f, 0.f, 540.f, 0.1f, 3u, 0.f), kSfeClusterNever);
 		EXPECT_EQ(ClusterMesh::kNever, kSfeClusterNever) << "ClusterMesh::kNever is not the shader's";
 	}
 
@@ -882,8 +1534,9 @@ namespace SFE::ClusterMeshTests {
 layout(set = 0, binding = 0, std430) buffer Out { float values[]; };
 void main() {
     values[0] = sfeClusterPixels(values[1], values[2], values[3], uint(values[4]), values[5]);
-    values[6] = sfeClusterDrawn(values[7], values[8], values[9]) ? 1.0 : 0.0;
-    values[10] = sfeClusterNodeNeeded(values[11], values[12]) ? 1.0 : 0.0;
+    values[6] = sfeClusterDrawn(values[7], values[8], values[9], values[20], values[21], values[22]) ? 1.0 : 0.0;
+    values[10] = sfeClusterNodeNeeded(values[11], values[12], values[23], values[24]) ? 1.0 : 0.0;
+    values[13] = sfeClusterViewPixels(values[14], values[15], values[16], values[17], uint(values[18]), values[19]);
 }
 )";
 		EXPECT_FALSE(Render::compileSpirv(Render::ShaderStage::Compute, "cluster_lod_test", source, std::filesystem::path{}).empty());
@@ -929,13 +1582,19 @@ void main() {
 			}
 		}
 		std::sort(files.begin(), files.end());
-		std::printf("%-46s %-22s %8s | %6s %6s %5s %8s %6s %8s | %6s %8s %6s %8s\n", "model", "mesh", "tris", "kind", "clus", "lvls", "roots",
-			"stuck", "ms", "model", "roots", "stuck", "ms");
+		// What a shadow map of each of these resolutions draws of the mesh in its model at the shadows' thresholds (2 texels
+		// moved, 1 lost), by its levels and by its clusters: the cut by the map's texels alone, where the camera asks for more.
+		constexpr float kMaps[] = { 7.f, 28.f, 112.f };
+		std::printf("%-46s %-22s %8s %8s | %6s %6s %5s %8s %6s %8s | %6s %8s %6s %6s %8s | %15s %15s %15s\n", "model", "mesh", "tris", "chain", "kind", "clus",
+			"lvls", "roots", "stuck", "ms", "model", "roots", "stuck", "gone", "ms", "7/m lvl clus", "28/m lvl clus", "112/m lvl clus");
+		size_t mapLevels[3]{};
+		size_t mapClusters[3]{};
 		double msAlone = 0.0;
 		double msModel = 0.0;
 		size_t triangles = 0;
 		size_t rootsAlone = 0;
 		size_t rootsModel = 0;
+		size_t chainCoarsest = 0;
 		size_t clustered = 0;
 		const char* kinds[] = { "yes", "small", "nogain", "bad" };
 		// A mesh drawn whole is its own coarsest.
@@ -972,15 +1631,55 @@ void main() {
 				triangles += mesh.indices.size() / 3;
 				rootsAlone += rootsOf(alone);
 				rootsModel += rootsOf(made);
+				// The mesh's own levels' coarsest (buildMeshLods), which the clusters' roots are held up to.
+				const size_t chain = (mesh.lodIndices.empty() ? mesh.indices.size() : mesh.lodIndices.back().size()) / 3;
+				chainCoarsest += chain;
 				msAlone += alone.stats.buildMs;
 				msModel += made.stats.buildMs;
-				std::printf("%-46s %-22s %8zu | %6s %6zu %5u %8u %6u %8.1f | %6s %8u %6u %8.1f\n", file.filename().string().substr(0, 46).c_str(),
-					model->getLODs()->front().meshes[m]->nodeName.substr(0, 22).c_str(), mesh.indices.size() / 3,
-					kinds[static_cast<int>(alone.kind)], alone.clusters.size(), alone.stats.levels, rootsOf(alone), alone.stats.stuckGroups,
-					alone.stats.buildMs, kinds[static_cast<int>(made.kind)], rootsOf(made), made.stats.stuckGroups, made.stats.buildMs);
+				std::string maps;
+				for (size_t k = 0; k < std::size(kMaps); ++k) {
+					// The mesh's levels' extent, as the cull takes it: its box's diagonal.
+					float lo[3] = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
+					float hi[3] = { std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest() };
+					for (const auto& v : mesh.vertices) {
+						for (int a = 0; a < 3; ++a) {
+							lo[a] = (std::min)(lo[a], v.position[a]);
+							hi[a] = (std::max)(hi[a], v.position[a]);
+						}
+					}
+					const float across = (std::max)(Math::length(Math::Vec3(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])), 1e-6f) * kMaps[k];
+					size_t level = 0;
+					for (size_t l = 1; l <= mesh.lodIndices.size() && l <= mesh.lodErrors.size(); ++l) {
+						const bool lostOk = mesh.lodLost.size() < l || mesh.lodLost[l - 1] <= 1.f / across;
+						if (mesh.lodErrors[l - 1] <= 2.f / across && lostOk) {
+							level = l;
+						}
+					}
+					const size_t byLevels = (level == 0 ? mesh.indices.size() : mesh.lodIndices[level - 1].size()) / 3;
+					size_t byClusters = byLevels;
+					if (made) {
+						auto view = shadowMap(kMaps[k]);
+						view.threshold = 2.f;
+						view.lostThreshold = 1.f;
+						byClusters = trianglesOf(made, Render::selectClusters(made, view)).size() / 3;
+					}
+					mapLevels[k] += byLevels;
+					mapClusters[k] += byClusters;
+					char cell[32];
+					std::snprintf(cell, sizeof(cell), " %7zu %7zu", byLevels, byClusters);
+					maps += cell;
+				}
+				std::printf("%-46s %-22s %8zu %8zu | %6s %6zu %5u %8u %6u %8.1f | %6s %8u %6u %6u %8.1f |%s\n",
+					file.filename().string().substr(0, 46).c_str(), model->getLODs()->front().meshes[m]->nodeName.substr(0, 22).c_str(),
+					mesh.indices.size() / 3, chain, kinds[static_cast<int>(alone.kind)], alone.clusters.size(), alone.stats.levels, rootsOf(alone),
+					alone.stats.stuckGroups, alone.stats.buildMs, kinds[static_cast<int>(made.kind)], rootsOf(made), made.stats.stuckGroups,
+					made.stats.piecesGone, made.stats.buildMs, maps.c_str());
 			}
 		}
-		std::printf("total: %zu triangles, %zu meshes clustered; the coarsest %zu triangles alone, %zu in their models; built in %.0f ms "
-			"alone, %.0f ms in their models\n", triangles, clustered, rootsAlone, rootsModel, msAlone, msModel);
+		std::printf("total: %zu triangles, %zu meshes clustered; the coarsest %zu triangles alone, %zu in their models, %zu by their levels; "
+			"built in %.0f ms alone, %.0f ms in their models\n", triangles, clustered, rootsAlone, rootsModel, chainCoarsest, msAlone, msModel);
+		for (size_t k = 0; k < std::size(kMaps); ++k) {
+			std::printf("a shadow map of %.0f texels a metre: %zu triangles by the levels, %zu by the clusters\n", kMaps[k], mapLevels[k], mapClusters[k]);
+		}
 	}
 }

@@ -146,6 +146,8 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	bufferLayoutDesc.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Vertex);
 	// cascadeShadowMap_csm.vs reads a plant's limbs (Limbs).
 	bufferLayoutDesc.bindings.emplace_back(38, DescriptorType::StorageBuffer, ShaderStage::Vertex);
+	// A clustered caster's vertices, pulled (MeshVaoRegistry::bindPull).
+	MeshVaoRegistry::addPullBindings(bufferLayoutDesc);
 	mBufferLayout = own(rhi->createDescriptorSetLayout(bufferLayoutDesc));
 	DescriptorSetLayoutDesc textureLayoutDesc;
 	textureLayoutDesc.bindings.emplace_back(4, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
@@ -164,21 +166,21 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	UserFrameSet::instance().extend(pipelineDesc);
 	pipelineDesc.pushConstantSize = sizeof(CasterPush);
 	pipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
-	// Each pipeline made twice, for the casters that hang from no bone and for those that do: the skin's code left out of
-	// the first (GpuScene::vertexVariant).
-	const ShaderModuleHandle vertex[2] = {
-		keep(mShaders, rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/cascadeShadowMap_csm.vs", false))),
-		keep(mShaders, rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/cascadeShadowMap_csm.vs", true))),
-	};
-	const auto make = [&](Held<PipelineHandle> (&pair)[2]) {
-		for (size_t skinned = 0; skinned < 2; ++skinned) {
-			pipelineDesc.shaders.vertex = vertex[skinned];
-			pair[skinned] = own(rhi->createGraphicsPipeline(pipelineDesc));
+	// Each pipeline made for each kind of vertex (GpuScene::VertexKind): the casters that hang from no bone, the skin's code
+	// left out (GpuScene::vertexVariant), those that do, and those drawn by their clusters, their vertices pulled and none of
+	// the streams' input (GpuScene::vertexLayout).
+	ShaderModuleHandle vertex[GpuScene::kVertexKinds];
+	for (size_t kind = 0; kind < GpuScene::kVertexKinds; ++kind) {
+		vertex[kind] = keep(mShaders, rhi->loadShader(ShaderStage::Vertex,
+			GpuScene::vertexVariant("shaders/cascadeShadowMap_csm.vs", static_cast<GpuScene::VertexKind>(kind))));
+	}
+	const auto make = [&](Held<PipelineHandle> (&made)[GpuScene::kVertexKinds]) {
+		for (size_t kind = 0; kind < GpuScene::kVertexKinds; ++kind) {
+			pipelineDesc.shaders.vertex = vertex[kind];
+			pipelineDesc.layout = GpuScene::vertexLayout(static_cast<GpuScene::VertexKind>(kind));
+			made[kind] = own(rhi->createGraphicsPipeline(pipelineDesc));
 		}
 	};
-	VertexLayoutDesc& layout = pipelineDesc.layout;
-	// A mesh of the registry, its vertices in streams (VertexStreams).
-	layout = SFE::VertexStreams::layout();
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs"));
 	make(mOpaque);
 	// The leaves cut out, never drawn solid: a crown's sky comes through its gaps.
@@ -291,6 +293,7 @@ void SkyCoverPass::drawMap(SystemsModule::RenderData& renderDataHandle, const Co
 			});
 		}
 		Limbs::instance().bind(*rhi, mSet);
+		MeshVaoRegistry::instance()->bindPull(*rhi, mSet);
 	}
 
 	RenderPassBeginInfo begin;
@@ -302,7 +305,6 @@ void SkyCoverPass::drawMap(SystemsModule::RenderData& renderDataHandle, const Co
 	if (visible) {
 		CasterPush push;
 		push.leafLight = renderDataHandle.graphics.shadowLeafLight;
-		const auto* meshes = SFE::MeshVaoRegistry::instance();
 		const auto maskSet = [&](TextureHandle texture) -> DescriptorSetHandle {
 			if (texture && rhi->getNativeTextureId(texture) == 0) {
 				texture = {};
@@ -322,13 +324,12 @@ void SkyCoverPass::drawMap(SystemsModule::RenderData& renderDataHandle, const Co
 				if (group.batchCount == 0 || group.cutout != cutoutPass) {
 					continue;
 				}
-				const PipelineHandle pipeline = (group.cutout ? mCutout : mOpaque)[group.skinned ? 1 : 0];
+				const PipelineHandle pipeline = (group.cutout ? mCutout : mOpaque)[static_cast<size_t>(GpuScene::vertexKind(group))];
 				if (pipeline.id != bound.id) {
 					bound = pipeline;
 					rhi->cmdBindPipeline(cmd, pipeline);
 					// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
-					meshes->bindVertexBuffers(cmd);
-					rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
+					scene.bindGeometry(cmd, mView, group);
 					rhi->cmdPushConstants(cmd, pipeline, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
 				}
 				const DescriptorSetHandle sets[] = { mSet, maskSet(group.maskTexture) };

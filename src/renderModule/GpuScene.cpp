@@ -14,6 +14,7 @@
 
 #include "assetsModule/TextureStreaming.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
+#include "assetsModule/modelModule/VertexStreams.h"
 #include "componentsModule/ModelComponent.h"
 #include "componentsModule/MeshComponent.h"
 #include "componentsModule/OcTreeComponent.h"
@@ -29,6 +30,7 @@
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/LodRule.h"
 #include "renderModule/MaterialRules.h"
+#include "renderModule/SceneClusters.h"
 #include "renderModule/SceneCopies.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/TerrainPatch.h"
@@ -49,9 +51,17 @@ namespace SFE::Render {
 		bool& kTree = Params::value("Geometry", "tree", true, { .help = "Whether the copies drawn at any distance with no glass "
 			"part (GpuScene::place, reach 0) go in the scene's tree, walked by the GPU a cell at a time and drawn as their voxels "
 			"where those show within the error: off, in the lists as the rest, culled one by one." });
+		bool& kClusterDraw = Params::value("Geometry", "clusterDraw", true, { .help = "Whether a group of meshes with clusters "
+			"(made at load where Geometry/clusters asks) is drawn by them, each copy's clusters as fine as its size on screen asks, "
+			"cluster by cluster, those out of the view, facing away or hidden left out (GpuScene::DrawGroup::clustered): off, "
+			"each copy by its mesh's level, as to compare." });
 		float& kStillSeconds = Params::value("Geometry", "stillSeconds", 1.f, { .help = "Seconds a placed copy drawn at any "
 			"distance lies still after it moved before it goes back in the scene's tree: while it moves it is the lists', culled "
 			"one by one, and the tree's cells are not made again under it every frame.", .min = 0.f, .max = 30.f });
+		float& kLeastPixels = Params::value("Geometry", "leastPixels", 2.f, { .help = "The fewest pixels of the picture a copy "
+			"drawn on its own -- a moving one, a skinned one, any not in the scene's tree -- spans across for the camera to draw "
+			"it: one smaller costs its whole mesh's vertices for a speck. Its shadow is the cascades' (Shadows/min texels); 0 "
+			"draws every one.", .min = 0.f, .max = 8.f });
 		float& kVoxelPixels = Params::value("Geometry", "voxelPixels", 2.f, { .help = "The pixels, on a screen 1080 lines high, "
 			"the scene's voxels may err by: a copy or a cell of the scene's tree is drawn as voxels from where its voxels' edge "
 			"shows no larger. Smaller keeps the triangles further.", .min = 0.25f, .max = 16.f });
@@ -112,7 +122,9 @@ namespace SFE::Render {
 		// The widest a piece may look, as many pixels or texels, for a level that has none of it left (GpuMesh::lodLost):
 		// the camera's (GraphicsSettings::lodLostPixels), the shadow views' their own (kShadowLodLostPixels).
 		float lodLostPixels = 1.f;
-		float groundPad = 0.f;
+		// The camera's views': a copy fewer pixels across than this, on a screen 1080 lines high, is not drawn (Params
+		// Geometry/leastPixels, there in the picture's own); 0 none, as in every other view.
+		float leastPixels = 0.f;
 		// The square the ground is drawn dense over near the camera (TerrainPatch::square: xy its least x and z, z its side; 0
 		// none): a ground chunk reaching into it is drawn at its full detail.
 		float groundSquare[4]{};
@@ -193,20 +205,46 @@ namespace SFE::Render {
 			uint32_t batchCount = 0;
 			uint32_t commands = 0; // both phases' for an occlusion cull: a batch's second at batchCount + its index
 			BufferHandle copy;
-			std::vector<uint32_t> mesh;              // a batch's mesh table entry
+			std::vector<uint32_t> mesh;              // a batch's mesh table entry; kCensusClusters a cluster pass's draw
 			std::vector<ecss::EntityId> entity;      // a batch's first instance's entity, for its model's name
 			std::vector<std::string> group;          // a batch's group: the shader it is drawn by, cut out or not
 		};
+		// A batch whose command the cluster pass writes (SceneClusters): its group's clusters drawn, of many meshes.
+		constexpr uint32_t kCensusClusters = UINT32_MAX;
 		struct Census {
+			// A cull's commands to be copied out once its views' cluster passes have written theirs.
+			struct Copy {
+				BufferHandle from;
+				BufferHandle to;
+				size_t size = 0;
+			};
 			std::mutex mutex;
 			bool armed = false;  // asked for: the next frame is taken
 			bool taking = false; // this frame's culls are
 			bool taken = false;  // a whole frame's were
 			std::vector<CensusTake> takes;
+			std::vector<Copy> copies;
 		};
 		Census& census() {
 			static Census one;
 			return one;
+		}
+
+		// The census's copies of the culls recorded since the last, after their cluster passes (SceneClusters::endViews).
+		void copyCensus(const CommandListHandle cmd) {
+			auto& c = census();
+			std::lock_guard lock(c.mutex);
+			if (c.copies.empty()) {
+				return;
+			}
+			auto* rhi = Engine::instance()->rhi();
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Transfer, AccessMask::ShaderWrite, AccessMask::TransferRead });
+			for (const auto& copy : c.copies) {
+				rhi->cmdCopyBuffer(cmd, copy.from, copy.to, 0, 0, copy.size);
+			}
+			// The next cull writing these buffers waits for the copies.
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Transfer, PipelineStage::Compute, AccessMask::TransferRead, AccessMask::ShaderWrite });
+			c.copies.clear();
 		}
 	}
 
@@ -264,6 +302,18 @@ namespace SFE::Render {
 				const uint32_t batch = i % take.batchCount;
 				const uint32_t* command = commands + size_t{ i } * (kCommandStride / sizeof(uint32_t));
 				const uint32_t drawn = command[1];
+				// A group's clusters: one draw a phase, the triangles of every copy's clusters it picked, each corner a vertex
+				// pulled.
+				if (drawn != 0 && take.mesh[batch] == kCensusClusters) {
+					auto& row = rows["clusters|" + take.group[batch]];
+					row.model = "clusters";
+					row.group = take.group[batch];
+					row.triangles += command[0] / 3;
+					row.instances = 1;
+					row.vertices += command[0];
+					triangles += command[0] / 3;
+					continue;
+				}
 				if (drawn == 0 || take.mesh[batch] >= table.size()) {
 					continue;
 				}
@@ -320,7 +370,7 @@ namespace SFE::Render {
 		return Json::writeString(writer, out);
 	}
 
-	GpuScene::GpuScene() : mCopies(std::make_unique<SceneCopies>()) {}
+	GpuScene::GpuScene() : mCopies(std::make_unique<SceneCopies>()), mClusters(std::make_unique<SceneClusters>()) {}
 
 	GpuScene::~GpuScene() = default;
 
@@ -465,6 +515,7 @@ namespace SFE::Render {
 		needDesc.pushConstantSize = sizeof(NeedStep);
 		mNeedPipeline = rhi->createComputePipeline(needDesc);
 		mCopies->init();
+		mClusters->init();
 	}
 
 	void GpuScene::update(GpuMaterialTable& materials) {
@@ -472,6 +523,11 @@ namespace SFE::Render {
 		// The tree turned on or off: every copy built again where it goes now.
 		if (kTree != mTreeOn) {
 			mTreeOn = kTree;
+			markDirty();
+		}
+		// The same for the groups drawn by their clusters.
+		if (kClusterDraw != mClustersOn) {
+			mClustersOn = kClusterDraw;
 			markDirty();
 		}
 		{
@@ -596,6 +652,13 @@ namespace SFE::Render {
 	}
 
 	void GpuScene::upload() {
+		// The cluster pass's tables before the lists' changes are sent and forgotten.
+		for (const List list : { List::GBuffer, List::Shadow }) {
+			auto& data = mLists[static_cast<size_t>(list)];
+			if (data.layout != data.clusterLayoutSent || !data.batchDirty.ranges.empty()) {
+				sendClusterTables(data, list);
+			}
+		}
 		uploadList(mLists[static_cast<size_t>(List::GBuffer)], "GpuScene gbuffer");
 		uploadList(mLists[static_cast<size_t>(List::Shadow)], "GpuScene shadow");
 		uploadList(mLists[static_cast<size_t>(List::Glass)], "GpuScene glass");
@@ -796,8 +859,9 @@ namespace SFE::Render {
 				auto& state = data.batchStates[draw.firstBatch + i];
 				const auto start = static_cast<uint32_t>(packed.size());
 				packed.insert(packed.end(), data.instanceMirror.begin() + batch.firstInstance, data.instanceMirror.begin() + batch.firstInstance + batch.instanceCount);
-				// A bin of the tree (pad 1) holds none: the walk puts its copies in the view's region.
-				state.capacity = batch.pad != 0 ? 0u : batch.instanceCount + batch.instanceCount / 4 + 4;
+				// A bin of the tree (pad 1) holds none: the walk puts its copies in the view's region; nor a clustered group's
+				// own (pad 3), whose clusters the cluster pass puts in its region.
+				state.capacity = batch.pad == 1 || batch.pad == 3 ? 0u : batch.instanceCount + batch.instanceCount / 4 + 4;
 				packed.resize(start + state.capacity);
 				batch.firstInstance = start;
 				data.ownedInstances += state.capacity;
@@ -834,6 +898,7 @@ namespace SFE::Render {
 		group.cutout = cutout;
 		group.transparent = material.transparent;
 		group.skinned = caster.skinned;
+		group.clustered = clusteredGroup(List::Shadow, caster, material);
 		// A displaced relief casts the shadow of its relief, cut and moved as the surface is: the one map its heights
 		// are read from goes with it.
 		group.tessellated = material.tessellated() && &caster == &mesh;
@@ -845,7 +910,8 @@ namespace SFE::Render {
 			}
 		}
 		const auto key = std::to_string(group.maskTexture.id) + (cutout ? "|c" : "|o") + (material.transparent ? "t" : "s")
-			+ (group.tessellated ? "|tess" + std::to_string(group.reliefTexture.id) : "") + (group.skinned ? "|skin" : "");
+			+ (group.tessellated ? "|tess" + std::to_string(group.reliefTexture.id) : "") + (group.skinned ? "|skin" : "")
+			+ (group.clustered ? "|clus" : "");
 		return groupFor(List::Shadow, key, std::move(group));
 	}
 
@@ -892,10 +958,12 @@ namespace SFE::Render {
 		group.tessellated = material.tessellated();
 		// Furred: its shells drawn after it, as many for the whole group (GeometryPass).
 		group.furShells = material.furred() ? static_cast<uint32_t>(std::clamp(material.fur.shells, 1.f, 64.f)) : 0u;
+		group.clustered = clusteredGroup(List::GBuffer, mesh, material);
 		const auto key = group.vertexShader + '|' + group.fragmentShader + '|' + std::to_string(group.textureKey)
 			+ (group.oneSided ? "|one" : "|two") + (group.drawClass == ComponentsModule::DrawClass::Ground ? "|ground" : "")
 			+ (group.tessellated ? "|tess" : "") + (group.furShells ? "|fur" + std::to_string(group.furShells) : "")
-			+ (group.skinned ? "|skin" : "") + (group.worded ? "|words" : "") + (group.nearFade ? "|near" : "");
+			+ (group.skinned ? "|skin" : "") + (group.worded ? "|words" : "") + (group.nearFade ? "|near" : "")
+			+ (group.clustered ? "|clus" : "");
 		return groupFor(List::GBuffer, key, std::move(group));
 	}
 
@@ -929,7 +997,8 @@ namespace SFE::Render {
 
 			const auto& caster = casterOf(mesh, material);
 			if (const auto shadow = shadowGroupOf(caster, mesh, material); shadow != UINT32_MAX) {
-				for (uint32_t level = 0; level < (std::max)(1u, caster.lodCount); ++level) {
+				const uint32_t levels = levelsIn(mLists[static_cast<size_t>(List::Shadow)].groups[shadow], caster);
+				for (uint32_t level = 0; level < levels; ++level) {
 					const uint32_t levelMesh = caster.meshId + level;
 					addInstance(refs, entity, List::Shadow, shadow, levelMesh, { entity, levelMesh, materialIndex(), boneOffset });
 				}
@@ -945,8 +1014,10 @@ namespace SFE::Render {
 			const auto index = gbufferGroupOf(mesh, material, hasWords, nearFade);
 			// Once under every level of the chain. The levels are consecutive mesh ids, they share the draw
 			// group, and the culling keeps the one whose level matches the size on screen, so this costs a
-			// slot per level and a draw whose instance count is zero for the levels not in use.
-			for (uint32_t level = 0; level < (std::max)(1u, mesh.lodCount); ++level) {
+			// slot per level and a draw whose instance count is zero for the levels not in use. A clustered group's under
+			// the first alone: its clusters are its levels.
+			const uint32_t levels = levelsIn(mLists[static_cast<size_t>(List::GBuffer)].groups[index], mesh);
+			for (uint32_t level = 0; level < levels; ++level) {
 				const uint32_t levelMesh = mesh.meshId + level;
 				addInstance(refs, entity, List::GBuffer, index, levelMesh, { entity, levelMesh, materialIndex(), boneOffset });
 			}
@@ -1171,7 +1242,8 @@ namespace SFE::Render {
 			};
 			if (resolved.shadow != UINT32_MAX) {
 				const auto& caster = casterOf(mesh, shape.parts[i].material);
-				for (uint32_t level = 0; level < (std::max)(1u, caster.lodCount); ++level) {
+				const uint32_t levels = levelsIn(mLists[static_cast<size_t>(List::Shadow)].groups[resolved.shadow], caster);
+				for (uint32_t level = 0; level < levels; ++level) {
 					add(List::Shadow, resolved.shadow, caster.meshId + level, caster.meshId + level);
 				}
 			}
@@ -1179,7 +1251,8 @@ namespace SFE::Render {
 				add(List::Glass, resolved.glass, 0, mesh.meshId);
 			}
 			if (const auto group = resolved.gbuffer[(worded ? 2 : 0) + (nearFade ? 1 : 0)]; group != UINT32_MAX) {
-				for (uint32_t level = 0; level < (std::max)(1u, mesh.lodCount); ++level) {
+				const uint32_t levels = levelsIn(mLists[static_cast<size_t>(List::GBuffer)].groups[group], mesh);
+				for (uint32_t level = 0; level < levels; ++level) {
 					add(List::GBuffer, group, mesh.meshId + level, mesh.meshId + level);
 				}
 			}
@@ -1426,21 +1499,26 @@ namespace SFE::Render {
 			record.material = resolved.material;
 			record.mesh = mesh.meshId;
 			record.lodCount = (std::max)(1u, mesh.lodCount);
+			// Each group's chain of the mesh's levels; a clustered group's of its first alone, marked (SceneCopies::kClusteredBin).
+			const auto chain = [&](const List list, const uint32_t group) {
+				const auto& drawn = mLists[static_cast<size_t>(list)].groups[group];
+				return binChain(list, group, mesh.meshId, levelsIn(drawn, mesh)) | (drawn.clustered ? SceneCopies::kClusteredBin : 0u);
+			};
 			if (resolved.gbuffer[0] != UINT32_MAX) {
-				record.binPlain = binChain(List::GBuffer, resolved.gbuffer[0], mesh.meshId, record.lodCount);
+				record.binPlain = chain(List::GBuffer, resolved.gbuffer[0]);
 			}
 			if (resolved.gbuffer[1] != UINT32_MAX) {
-				record.binNear = binChain(List::GBuffer, resolved.gbuffer[1], mesh.meshId, record.lodCount);
+				record.binNear = chain(List::GBuffer, resolved.gbuffer[1]);
 			}
 			if (resolved.gbuffer[2] != UINT32_MAX) {
-				record.binPlainWorded = binChain(List::GBuffer, resolved.gbuffer[2], mesh.meshId, record.lodCount);
+				record.binPlainWorded = chain(List::GBuffer, resolved.gbuffer[2]);
 			}
 			if (resolved.gbuffer[3] != UINT32_MAX) {
-				record.binNearWorded = binChain(List::GBuffer, resolved.gbuffer[3], mesh.meshId, record.lodCount);
+				record.binNearWorded = chain(List::GBuffer, resolved.gbuffer[3]);
 			}
 			// No glass in the tree: a part casts with its own mesh (casterOf).
 			if (resolved.shadow != UINT32_MAX) {
-				record.binShadow = binChain(List::Shadow, resolved.shadow, mesh.meshId, record.lodCount);
+				record.binShadow = chain(List::Shadow, resolved.shadow);
 			}
 		}
 		// Its impostor of the parts the G-buffer draws, numbered as its voxels number them.
@@ -1546,6 +1624,67 @@ namespace SFE::Render {
 		return skinned ? shader : withDefine(shader, "SFE_RIGID");
 	}
 
+	std::string GpuScene::vertexVariant(const std::string& shader, const VertexKind kind) {
+		const bool skinned = kind == VertexKind::Skinned || kind == VertexKind::ClusteredSkinned;
+		return pulled(kind) ? withDefine(vertexVariant(shader, skinned), "SFE_CLUSTERED") : vertexVariant(shader, skinned);
+	}
+
+	VertexLayoutDesc GpuScene::vertexLayout(const VertexKind kind) {
+		return pulled(kind) ? VertexLayoutDesc{} : VertexStreams::layout();
+	}
+
+	void GpuScene::bindGeometry(const CommandListHandle cmd, const View& view, const DrawGroup& group) const {
+		auto* rhi = Engine::instance()->rhi();
+		auto* meshes = MeshVaoRegistry::instance();
+		if (group.clustered) {
+			// Before the view's first cull it has none: the shared ones, which its command (none drawn) never reads.
+			const auto indices = SceneClusters::indices(view.clusters.get());
+			rhi->cmdBindIndexBuffer(cmd, indices ? indices : meshes->indexBuffer(), IndexType::Uint32, 0);
+			return;
+		}
+		meshes->bindVertexBuffers(cmd);
+		rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
+	}
+
+	bool GpuScene::clusteredGroup(const List list, const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) const {
+		if (!mClustersOn || !mClusters->ready() || !mesh.clustered || material.tessellated() || material.furred()
+			|| MaterialRules::drawClass(material) == ComponentsModule::DrawClass::Ground) {
+			return false;
+		}
+		// The G-buffer's by the engine's vertex shader alone: a material's own reads its vertices as it will. A caster's is
+		// the shadow pass's.
+		return list == List::Shadow || material.vertexShader.empty() || material.vertexShader == ComponentsModule::DefaultGBufferVS;
+	}
+
+	uint32_t GpuScene::levelsIn(const DrawGroup& group, const RenderMeshData& mesh) {
+		return group.clustered ? 1u : (std::max)(1u, mesh.lodCount);
+	}
+
+	void GpuScene::sendClusterTables(ListData& data, const List list) {
+		data.clusterLayoutSent = data.layout;
+		std::vector<SceneClusters::BatchRecord> batches;
+		std::vector<SceneClusters::DrawRecord> draws;
+		for (const auto& group : data.groups) {
+			if (!group.clustered || group.clusterBatch >= group.batchCount) {
+				continue;
+			}
+			const auto draw = static_cast<uint32_t>(draws.size());
+			// Its clusters left out by their cones where the group's meshes are one-sided: the G-buffer's seen from behind
+			// (DrawGroup::oneSided); a caster's wholly facing the light, where its side away from it alone is drawn (ShadowSide)
+			// -- an opaque caster's, a cut-out one's holes being those of the side facing the light. A caster group holds
+			// meshes of both kinds, and only a one-sided mesh's clusters have a cone (ClusterMesh): the rest cull nothing.
+			const bool cones = list == List::GBuffer ? group.oneSided : !group.cutout && !group.transparent;
+			draws.push_back({ group.firstBatch + group.clusterBatch, cones ? 1u : 0u });
+			for (uint32_t local = 0; local < group.batchCount; ++local) {
+				if (local != group.clusterBatch) {
+					const uint32_t batch = group.firstBatch + local;
+					batches.push_back({ batch, draw, data.batchMirror[batch].mesh, 0 });
+				}
+			}
+		}
+		mClusters->setTables(list == List::GBuffer ? SceneClusters::kGBuffer : SceneClusters::kShadow, batches, draws);
+	}
+
 	std::string GpuScene::fragmentVariant(const std::string& shader, const bool worded, const bool nearFade) {
 		if (shader.empty()) {
 			return shader;
@@ -1617,6 +1756,15 @@ namespace SFE::Render {
 			data.groups.push_back(std::move(prototype));
 			data.groupStates.push_back({});
 			growGroup(data, it->second, 4);
+			// A clustered group's batch the cluster pass writes its one command into (pad 3): no instance joins it, the flat
+			// cull leaves it.
+			if (auto& group = data.groups[it->second]; group.clustered) {
+				group.clusterBatch = group.batchCount++;
+				const uint32_t global = group.firstBatch + group.clusterBatch;
+				data.batchMirror[global] = { static_cast<uint32_t>(data.instanceMirror.size()), 0, 0, 3 };
+				data.batchStates[global] = {};
+				data.batchDirty.add(global, global + 1);
+			}
 		}
 		return it->second;
 	}
@@ -1643,7 +1791,8 @@ namespace SFE::Render {
 			local = data.groups[group].batchCount++;
 			keyBatches.push_back(local);
 			const uint32_t global = data.groups[group].firstBatch + local;
-			data.batchMirror[global] = { static_cast<uint32_t>(data.instanceMirror.size()), 0, record.mesh, 0 };
+			// A clustered group's (pad 2) culled as any, its copies then the cluster pass's jobs, none picked a level.
+			data.batchMirror[global] = { static_cast<uint32_t>(data.instanceMirror.size()), 0, record.mesh, data.groups[group].clustered ? 2u : 0u };
 			data.batchStates[global] = {};
 		}
 
@@ -1822,8 +1971,11 @@ namespace SFE::Render {
 			return false;
 		}
 		std::vector<int> slots(cascades.size());
-		// The cascades' walks of the scene's tree recorded together (SceneCopies::beginWalks).
+		const float travel = Math::length(lightTravel);
+		const ShadowSide away = travel > 0.f ? ShadowSide{ ShadowSide::Light::Way, lightTravel / travel } : ShadowSide{};
+		// The cascades' walks of the scene's tree recorded together (SceneCopies::beginWalks), and their cluster passes after.
 		mCopies->beginWalks();
+		mClusters->beginViews();
 		for (size_t i = 0; i < cascades.size(); ++i) {
 			const auto& cascade = cascades[i];
 			auto params = frustumParams(cascade.volume);
@@ -1855,13 +2007,17 @@ namespace SFE::Render {
 			// Half a texel across: a caster that small rarely covers a texel centre at all, so the map is the same
 			// without it.
 			params.minTexels = 0.5f;
-			slots[i] = dispatchCull(cmd, List::Shadow, *cascade.view, params);
+			slots[i] = dispatchCull(cmd, List::Shadow, *cascade.view, params, cascade.sideAway ? away : ShadowSide{});
 			if (slots[i] < 0) {
 				mCopies->endWalks(cmd);
+				mClusters->endViews(cmd);
+				copyCensus(cmd);
 				return false;
 			}
 		}
 		mCopies->endWalks(cmd);
+		mClusters->endViews(cmd);
+		copyCensus(cmd);
 		auto* rhi = Engine::instance()->rhi();
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
 		std::vector<std::pair<View*, uint32_t>> packed;
@@ -1869,11 +2025,12 @@ namespace SFE::Render {
 			packed.emplace_back(cascades[i].view, static_cast<uint32_t>(slots[i]));
 		}
 		pack(cmd, mLists[static_cast<size_t>(List::Shadow)], packed, false);
+		// The draws' commands and instances, and the cluster pass's indices (SceneClusters) read as a draw's.
 		rhi->cmdPipelineBarrier(cmd, {
 			PipelineStage::Compute,
-			PipelineStage::DrawIndirect | PipelineStage::VertexShader,
+			PipelineStage::DrawIndirect | PipelineStage::VertexInput | PipelineStage::VertexShader,
 			AccessMask::ShaderWrite,
-			AccessMask::IndirectCommandRead | AccessMask::ShaderRead,
+			AccessMask::IndirectCommandRead | AccessMask::IndexRead | AccessMask::ShaderRead,
 		});
 		return true;
 	}
@@ -1890,6 +2047,9 @@ namespace SFE::Render {
 		}
 		auto params = frustumParams(frustum);
 		std::memcpy(params.viewProj, &viewProj, sizeof(params.viewProj));
+		// The pyramid this phase is tested against is the next frame's first phase's, and so is its matrix.
+		std::memcpy(view.pyramidViewProj, &viewProj, sizeof(view.pyramidViewProj));
+		view.pyramidKept = true;
 		params.occlusion = 2;
 		params.depthWidth = view.depthWidth;
 		params.depthHeight = view.depthHeight;
@@ -2032,20 +2192,25 @@ namespace SFE::Render {
 	}
 
 	bool GpuScene::cullFrusta(const CommandListHandle cmd, const List list, const std::vector<View*>& views,
-		const std::vector<FrustumModule::Frustum>& frusta) {
+		const std::vector<FrustumModule::Frustum>& frusta, const std::vector<ShadowSide>& sides) {
 		const size_t count = (std::min)(views.size(), frusta.size());
 		std::vector<int> slots(count);
-		// The views' walks of the scene's tree recorded together (SceneCopies::beginWalks).
+		// The views' walks of the scene's tree recorded together (SceneCopies::beginWalks), and their cluster passes after.
 		mCopies->beginWalks();
+		mClusters->beginViews();
 		for (size_t i = 0; i < count; ++i) {
 			auto params = frustumParams(frusta[i]);
-			slots[i] = dispatchCull(cmd, list, *views[i], params);
+			slots[i] = dispatchCull(cmd, list, *views[i], params, i < sides.size() ? sides[i] : ShadowSide{});
 			if (slots[i] < 0) {
 				mCopies->endWalks(cmd);
+				mClusters->endViews(cmd);
+				copyCensus(cmd);
 				return false;
 			}
 		}
 		mCopies->endWalks(cmd);
+		mClusters->endViews(cmd);
+		copyCensus(cmd);
 		if (count == 0) {
 			return false;
 		}
@@ -2056,33 +2221,36 @@ namespace SFE::Render {
 			packed.emplace_back(views[i], static_cast<uint32_t>(slots[i]));
 		}
 		pack(cmd, mLists[static_cast<size_t>(list)], packed, false);
+		// The draws' commands and instances, and the cluster pass's indices (SceneClusters) read as a draw's.
 		rhi->cmdPipelineBarrier(cmd, {
 			PipelineStage::Compute,
-			PipelineStage::DrawIndirect | PipelineStage::VertexShader,
+			PipelineStage::DrawIndirect | PipelineStage::VertexInput | PipelineStage::VertexShader,
 			AccessMask::ShaderWrite,
-			AccessMask::IndirectCommandRead | AccessMask::ShaderRead,
+			AccessMask::IndirectCommandRead | AccessMask::IndexRead | AccessMask::ShaderRead,
 		});
 		return true;
 	}
 
 	bool GpuScene::cull(const CommandListHandle cmd, const List list, View& view, CullParams& params) {
 		const int slot = dispatchCull(cmd, list, view, params);
+		copyCensus(cmd);
 		if (slot < 0) {
 			return false;
 		}
 		auto* rhi = Engine::instance()->rhi();
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
 		pack(cmd, mLists[static_cast<size_t>(list)], { { &view, static_cast<uint32_t>(slot) } }, params.occlusion == 2);
+		// The draws' commands and instances, and the cluster pass's indices (SceneClusters) read as a draw's.
 		rhi->cmdPipelineBarrier(cmd, {
 			PipelineStage::Compute,
-			PipelineStage::DrawIndirect | PipelineStage::VertexShader,
+			PipelineStage::DrawIndirect | PipelineStage::VertexInput | PipelineStage::VertexShader,
 			AccessMask::ShaderWrite,
-			AccessMask::IndirectCommandRead | AccessMask::ShaderRead,
+			AccessMask::IndirectCommandRead | AccessMask::IndexRead | AccessMask::ShaderRead,
 		});
 		return true;
 	}
 
-	int GpuScene::dispatchCull(const CommandListHandle cmd, const List list, View& view, CullParams& params) {
+	int GpuScene::dispatchCull(const CommandListHandle cmd, const List list, View& view, CullParams& params, const ShadowSide& side) {
 		const auto& data = mLists[static_cast<size_t>(list)];
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		const auto transforms = renderSystem ? renderSystem->transformsBuffer() : BufferHandle{};
@@ -2108,6 +2276,12 @@ namespace SFE::Render {
 		// Grown as the error budget asks: the levels' errors here, the voxels' with the tree's walk below.
 		params.lodPixels *= mBudget.scale();
 		params.lodLostPixels *= mBudget.scale();
+		// The camera's views alone: a caster's speck is the cascades' (minTexels), and an outline is drawn whatever its size.
+		if (list == List::GBuffer || list == List::Glass) {
+			auto* window = Engine::instance()->getWindow();
+			const float lines = window ? static_cast<float>((std::max)(1, window->getScreenData().postH)) : 1080.f;
+			params.leastPixels = kLeastPixels * 1080.f / lines;
+		}
 		// The G-buffer only: the shadow views draw the ground a level or two coarser already.
 		if (list == List::GBuffer) {
 			for (const auto& group : data.groups) {
@@ -2130,8 +2304,13 @@ namespace SFE::Render {
 		const uint32_t treeList = list == List::GBuffer ? SceneCopies::kGBuffer : list == List::Shadow ? SceneCopies::kShadow : SceneCopies::kNone;
 		const bool walks = treeList != SceneCopies::kNone && mCopies->binCount(treeList) > 0;
 		const uint32_t treeSlot = rhi->frameInFlight() % frameSlots() * 2 + (params.occlusion == 2 ? 1u : 0u);
+		// The clusters of the clustered groups between the two, as many as its cluster passes asked room for (the same in
+		// both phases of a frame).
+		const bool clustered = treeList != SceneCopies::kNone && mClusters->drawCount(treeList) > 0;
+		const uint32_t clusterRegion = clustered
+			? mClusters->prepare(view.clusters, rhi->frameInFlight() % frameSlots(), params.occlusion != 2) : 0u;
 		const uint32_t region = walks ? mCopies->prepare(view.tree, treeSlot) : 0u;
-		const uint32_t slot = prepareView(view, data.instanceCount + region, commands, params);
+		const uint32_t slot = prepareView(view, data.instanceCount + clusterRegion + region, commands, params);
 		if (!view.culled || view.culledCapacity < commands) {
 			retire(view.culled);
 			view.culledCapacity = commands + commands / 2;
@@ -2197,7 +2376,7 @@ namespace SFE::Render {
 			in.pyramid = pyramid;
 			in.visible = view.visible;
 			in.commands = view.culled;
-			in.region = data.instanceCount;
+			in.region = data.instanceCount + clusterRegion;
 			in.cull.spheres = params.mode == 1;
 			in.cull.shapeCount = (std::min)(params.shapeCount, static_cast<uint32_t>(in.cull.shapes.size()));
 			for (uint32_t i = 0; i < in.cull.shapeCount; ++i) {
@@ -2226,6 +2405,54 @@ namespace SFE::Render {
 			mCopies->cull(cmd, view.tree, in);
 		}
 
+		// The cluster pass of the same view, after the cull and the walk: the clustered groups' copies, theirs, as clusters.
+		if (clustered && renderSystem) {
+			SceneClusters::CullInputs in;
+			in.list = treeList;
+			in.frameSlot = rhi->frameInFlight() % frameSlots();
+			in.phase = params.occlusion;
+			in.transforms = transforms;
+			in.meshes = mMeshes;
+			in.bones = bones;
+			in.cullView = view.params[slot];
+			in.visible = view.visible;
+			in.commands = view.culled;
+			in.region = data.instanceCount;
+			in.phaseOffset = params.occlusion == 2 ? view.secondPhaseOffset : 0u;
+			in.eye = { params.lodOrigin[0], params.lodOrigin[1], params.lodOrigin[2] };
+			in.pixelsPerUnit = params.lodOrigin[3];
+			in.nearPlane = renderSystem->getRenderData().cameraProjection.getNear();
+			// The levels' rule's numbers: the camera's pixels, a shadow view's own, each grown by the budget (above), and
+			// the same for what a level has lost.
+			in.threshold = params.lodPixels;
+			in.lostThreshold = params.lodLostPixels;
+			in.texelsPerMetre = params.texelsPerMetre;
+			in.lodBias = params.lodBias;
+			// A view of the camera's is one with occlusion: its eye the clusters seen from behind are told by. A shadow
+			// view's light the clusters wholly facing it are told by, where a closed caster is drawn by its side away
+			// from the light (ShadowSide).
+			if (params.occlusion != 0) {
+				in.cones = SceneClusters::Cones::FacingAway;
+				in.coneEye = in.eye;
+			}
+			else if (list == List::Shadow && side.light != ShadowSide::Light::None) {
+				in.cones = SceneClusters::Cones::FacingLight;
+				in.coneEye = side.at;
+				in.coneWay = side.light == ShadowSide::Light::Way;
+			}
+			// The first phase against the pyramid the view kept, by the matrix it was made by; the second against the one
+			// just made of the first's depth. A cluster hidden in the first is tried again in the second (sfeClusterSeen).
+			const bool kept = params.occlusion == 1 && view.pyramidKept && view.pyramid;
+			in.occlusion = params.occlusion == 2 || kept;
+			in.pyramid = in.occlusion ? view.pyramid : BufferHandle{};
+			std::memcpy(in.occlusionViewProj, params.occlusion == 2 ? params.viewProj : view.pyramidViewProj, sizeof(in.occlusionViewProj));
+			in.depthWidth = view.depthWidth;
+			in.depthHeight = view.depthHeight;
+			in.levels = view.levels;
+			in.levelOffsets = view.levelOffsets;
+			mClusters->cull(cmd, view.clusters, in);
+		}
+
 		// The census (DrawCensus.h): this cull's commands copied out with what each batch draws. An occlusion cull's first
 		// phase is taken with its second, whose commands follow its own in the same buffer.
 		auto& c = census();
@@ -2241,7 +2468,7 @@ namespace SFE::Render {
 			take.entity.resize(data.batchCount);
 			take.group.resize(data.batchCount);
 			for (uint32_t b = 0; b < data.batchCount && b < data.batchMirror.size(); ++b) {
-				take.mesh[b] = data.batchMirror[b].mesh;
+				take.mesh[b] = data.batchMirror[b].pad == 3 ? kCensusClusters : data.batchMirror[b].mesh;
 				take.entity[b] = b < data.batchStates.size() && !data.batchStates[b].owners.empty() ? data.batchStates[b].owners.front().entity : 0;
 			}
 			for (const auto& group : data.groups) {
@@ -2253,11 +2480,9 @@ namespace SFE::Render {
 				}
 			}
 			// Not Storage: a host buffer of a megabyte or more would be put in device memory (VulkanRHI::createBuffer).
+			// Copied once the cluster passes of the views culled with this one have written their commands (copyCensus).
 			take.copy = createBuffer(size_t{ commands } * kCommandStride, BufferUsage::None, CpuAccess::Read, nullptr, "GpuScene census");
-			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Transfer, AccessMask::ShaderWrite, AccessMask::TransferRead });
-			rhi->cmdCopyBuffer(cmd, view.culled, take.copy, 0, 0, size_t{ commands } * kCommandStride);
-			// The next cull writing this buffer waits for the copy.
-			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Transfer, PipelineStage::Compute, AccessMask::TransferRead, AccessMask::ShaderWrite });
+			c.copies.push_back({ view.culled, take.copy, size_t{ commands } * kCommandStride });
 			c.takes.push_back(std::move(take));
 		}
 		return static_cast<int>(slot);

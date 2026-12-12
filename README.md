@@ -50,7 +50,7 @@ order:
    chooses the graphics backend and reads the engine's flags -- `--fixed-dt`, `--capture[=]`, `--capture-frame[=]`,
    `--capture-every`, `--capture-count`, `--capture-passes[=]`, `--no-taa`, `--debug-term[=]`, `--number group/name=value`,
    `--content-dir[=]`,
-   `--scene`, `--camera`, `--camera-rot`, `--frames`, `--serve`, `--serve-port`, `--headless`, `--visible`, `--host`,
+   `--scene`, `--camera`, `--camera-rot`, `--frames`, `--max-fps`, `--serve`, `--serve-port`, `--headless`, `--visible`, `--host`,
    `--connect`, `--net-lag`, `--net-jitter`, `--net-loss`, `--players`, `--backend[=]` -- leaving the application's
    own in `rest`, in order. `apply(engineRootFallback)` then sets the roots (step 1) and the numbers held for the run,
    `engineConfig()` gives step 2's config but its numbers file, and `placeCamera()` the camera after the scene. A
@@ -557,15 +557,29 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   everything under it; under the rest each copy is drawn as its shape's impostor where that shows within the error, else
   as its model's voxels where a level of them does, else by its triangles at its level of detail. A model whose copies
   are stretched past its finest level is made finer for the cells (`VoxelModel::finer`, `Geometry/voxelsFinest`).
+  What a level strays by is its edge, or what it was measured to stray by if more: as the model is made, each level a
+  copy is drawn at by itself is drawn from the 26 ways round it, its triangles and its voxels both (`VoxelRays`, as
+  `voxel.fs` draws them), and how far the two pictures part found as every far form's is (`PictureMeasure`); a copy is
+  drawn at the coarsest level whose error shows within the view's (`sfeVoxelShows`), a cell's aggregate errs by its
+  voxels or by what the levels it takes of its copies err by, whichever is more.
+- **One measure for every far form** (`PictureMeasure`). A far form and its triangles drawn from the same way, each
+  texel what it covers and its colour (linear, times the cover); the difference looked at square by square at every
+  scale, a texel, two, four... to 128; a square whose mean differs by no more than `Geometry/measureShare` (0.25) of a
+  pixel shows as the same. So the form strays by the coarsest scale at which some square still differs by more, times
+  what it differs by there: an edge moved by d strays by d, a stroke lost w wide by w, a speck of noise by a texel. The
+  view's threshold judges that as it judges the triangles' own error. Normals are not in the pictures: a voxel's light
+  is shaded by one normal, so a level errs by no less than its edge whatever is measured.
 - **Impostors.** Every shape (of more than `Geometry/impostorTriangles` triangles at its coarsest level, 0: a few
-  hundred triangles of a crown's cut-out cards far off cost more than its impostor) has pictures of itself from 64
-  ways (`SceneImpostors`, `sfe_impostor.glsl`; `Geometry/impostors`, on): an 8x8 octahedral grid of frames, its upper
+  hundred triangles of a crown's cut-out cards far off cost more than its impostor) has pictures of itself from 256
+  ways (`SceneImpostors`, `sfe_impostor.glsl`; `Geometry/impostors`, on): a 16x16 octahedral grid of frames, its upper
   half only (`hemi`, the frames closer together) while every copy of it stands upright, each texel its colour, normal,
   depth, roughness, metal, occlusion and part. They are made on the GPU when a view wants them (`ImpostorBakePass`,
-  before any view: the shape's parts drawn into 64 layers at once by its default surface -- maps, cut-outs, the
-  material's decals, the application's dissolve hook -- and packed into its place in the atlas), `Geometry/impostorBakes`
-  (2) a frame. The atlas is `impostorLayers` (128, 512 MB) layers of 512x512, 16 cells each; a shape's place is a whole
-  layer (64 texels a frame, 5 levels), a quarter (32) or a sixteenth (16). The walks tell, for each shape, how many
+  before any view: the shape's parts drawn into 256 layers at once by its default surface -- maps, cut-outs, the
+  material's decals, the application's dissolve hook --, and into 225 more from the ways it is measured from, then packed
+  into its place in the atlas), `Geometry/impostorBakes` (2) a frame. The atlas is `impostorLayers` (128, 512 MB) layers of 512x512, 16 cells each; a shape's place is a whole
+  layer (32 texels a frame, 4 levels), a quarter (16) or a sixteenth (8). Frames and texels share the layer as the
+  measure finds they stray alike: 8x8 frames of 64 texels strayed 0.17-0.29 of a box's radius between the frames for a
+  texel of 0.03, 16x16 of 32 stray 0.10-0.16 for a texel of 0.06. The walks tell, for each shape, how many
   copies wanted it whose coarsest place that would do is each size, and the cells are shared out by the drawing they
   save, a copy served saving the triangles of its shape's coarsest level (`ImpostorShare`): the step that makes some
   shape's place finer for the most drawing saved a cell is taken, then the next, while cells are left
@@ -576,11 +590,16 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   surface's texture is read. A texel showing up to the error wide spreads what is thinner than it (a fence's pickets a
   grey band, a dead tree's trunk a dotted faint line): the error decides where a copy is its impostor and what that
   saves, the picture's pixel how sharp it is where the atlas has room (the atlas as shared out, and the cells every copy
-  as sharp would take: the bridge command `impostors`, the panel Engine > Impostors). One wanted finer is made again in a larger place, keeping the old till then; places of shapes not
+  as sharp would take: the bridge command `impostors`, the panel Engine > Impostors; the command also lists the shapes
+  measured to stray the most and those round the middle, each with what its difference's squares differ by at each
+  scale). One wanted finer is made again in a larger place, keeping the old till then; places of shapes not
   wanted lately, then of those made finer than their share, go to the next. What one strays by is a texel of its frames
-  or its parallax between them (`impostorParallax`, 0.1, what the draw's step along each frame's depths leaves of it),
-  whichever is more; a copy is drawn as its impostor where that shows within the view's error, as voxels are, else by
-  its voxels or its triangles. A shape is made again when its meshes, parts or materials change
+  or what it was measured to stray by, whichever is more: as it is made, the triangles are drawn from the middle of each
+  cell of the frames' grid too -- the ways furthest from the frames an impostor is drawn from --, the impostor drawn from
+  there as `impostor.fs` draws it (`impostor_measure.cs`, the same `sfe_impostor_hit.glsl`), and how far the two pictures
+  part found as every far form's is (`PictureMeasure`, below); it is drawn from once that comes back, a few frames on. A
+  copy is drawn as its impostor where that shows within the view's error, as voxels are, else by its voxels or its
+  triangles. A shape is made again when its meshes, parts or materials change
   (`MaterialRules::materialHash`).
 - **How they are drawn.** The triangles: each part of a copy in a bin, a batch of the draw group its material belongs
   to whose command the walk writes, so the group draws it with the rest of the scene's instances. The voxels
@@ -595,6 +614,41 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   copies with no words of their own are drawn by their shaders' `SFE_NO_WORDS` variants, as the triangles' bins are
   (the application's code for the kinds that write words left out: on far trees it held half the impostors' time), those
   with by the variants that read them -- a cell's voxels so where a copy its voxels are of has words.
+- **By clusters.** A model loaded with its clusters (`Geometry/clusters`: `ClusterMesh`, its meshes cut into clusters of
+  up to 128 triangles, groups of them simplified to half and cut again, up to one root) has them in the mesh registry's
+  pool (`MeshVaoRegistry::clusterBuffers`: the clusters, the walk's nodes, each cluster's vertex list and its triangles).
+  A mesh of loose pieces -- needle sprays, leaves, twigs, which the simplifier cannot collapse -- gets as coarse as its
+  levels of detail do: a group drops its narrowest pieces whole (those wholly in it, never the mesh's widest few; MeshLod.h's
+  `pieceWidth`), the places where another section of its model meets it with it, its error growing by the widest dropped;
+  a group of such pieces alone may leave nothing. What it has lost -- the widest stroke gone, a twig, not a
+  card -- is held to the levels' budget of its own (`lod lost pixels`) as its error is to theirs.
+  A skinned mesh is cut and simplified in its rest pose, each cluster, group and node naming the bones its vertices hang
+  from (`ClusterBones`; a group all its members' and those under them'), and a copy is walked in its pose: each sphere
+  placed by the copy's bones it names -- its detail at the nearest of them, stretched by the most stretched, so a group
+  never shows less than one under it; for culling round all of them and as far again as they spread, which holds a vertex
+  blended between them --, a cluster one bone carries culled by its cone turned with that bone, none on several
+  (`ClusterSelect`'s `pose`, `sfeClusterPosedPixels`, `sfeClusterPosedSphere`). A part of a vehicle hangs from one bone,
+  so its clusters are placed exactly. Its records hold the copy's bones for the vertex shader's skin.
+  A draw group of such meshes -- no relief or fur, the ground's levels apart, the engine's vertex
+  shader -- is drawn by them while `Geometry/clusterDraw` is on (`GpuScene::DrawGroup::clustered`): each copy's level of
+  detail chosen cluster by cluster, the side of a large mesh near the camera finer than its far side, a cluster out of
+  the view, facing away (its normals' cone, a one-sided group's in the camera's view) or hidden by the depth pyramid left
+  out. A shadow of the sun's cascades or of a point light draws a closed caster by its side away from the light alone
+  (`GpuScene::ShadowSide`): its clusters wholly facing the light are left out, the cascades' opaque pipelines leaving out
+  those faces anyway, a point light's map taking the far side's depth. The cluster pass (`SceneClusters`, `sfe_clusters.glsl`) runs for every view after its cull and its tree's walk:
+  the group's batches' copies -- the cull's and the walk's, a copy of the tree drawn by its triangles at its mesh's first
+  level -- taken as jobs and their commands emptied (`cluster_gather.cs`); each job's mesh walked down its nodes a tier at
+  a time, the clusters picked by the rule the CPU's walk has (`sfe_cluster_lod.glsl`, `ClusterSelect`; in the camera's
+  first phase those the last frame's depth hides kept for the second) and each given a record among the view's visible
+  instances (`cluster_walk.cs`); each group's one command written over a run of the view's indices (`cluster_draws.cs`),
+  whose indices are written then (`cluster_expand.cs`), each the record's slot over the corner of the cluster's vertex
+  list. Its vertex shaders' `SFE_CLUSTERED` variant pulls the vertex from the streams by them (`sfe_vertex_input.glsl`,
+  `GpuScene::VertexKind::Clustered`, a skinned group's `ClusteredSkinned` its bones and weights too; its pipelines have no
+  vertex input) and is otherwise the same shader: the material, the words, the wind, the skin. The draws stay indirect -- no mesh shaders, which Direct3D 11 has none of -- and as many as
+  before: a group's one command. The lists grow to what the views asked for a few frames back.
+- **Specks.** A copy the cull takes one by one -- a moving one, a skinned one, any not in the tree -- fewer than
+  `Geometry/leastPixels` (2) pixels of the picture across, from its nearest point, is not drawn in the camera's views
+  (`gpu_cull.cs`): it would cost its whole mesh's vertices for a speck. Its shadow is the cascades' (their `minTexels`).
 - **The error budget.** `Geometry/budgetMs` (0, off: the errors as set, the mode every comparison is made in) is the
   GPU's milliseconds the passes drawing the scene's views (Geometry, CascadedShadow, SkyCover, PointLight) may take.
   Over it every error the views pick their levels and voxels by grows, under it shrinks back to its own

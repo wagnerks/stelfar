@@ -27,9 +27,9 @@ namespace SFE::Render::RenderPasses {
 		SamplerHandle mLightDepthMapsSampler;
 		RenderPassHandle renderPass;
 		// Each a pair: for the casters that hang from no bone and for those that do (GpuScene::vertexVariant).
-		PipelineHandle pipeline[2];
+		PipelineHandle pipeline[GpuScene::kVertexKinds];
 		// Opaque casters, depth only: a discard anywhere in a fragment shader takes its pipeline off the early depth test.
-		PipelineHandle pipelineOpaque[2];
+		PipelineHandle pipelineOpaque[GpuScene::kVertexKinds];
 		PipelineHandle pipelineVoxels; // the scene's voxels (GpuScene::drawVoxels)
 		PipelineHandle pipelineImpostors; // and its impostors (GpuScene::drawImpostors)
 		Render::DescriptorSetLayoutHandle mBufferLayout{};
@@ -56,5 +56,6 @@ namespace SFE::Render::RenderPasses {
 		// This frame's faces to cull, kept so they do not allocate every frame.
 		std::vector<GpuScene::View*> mFaceViews;
 		std::vector<FrustumModule::Frustum> mFaceFrusta;
+		std::vector<GpuScene::ShadowSide> mFaceSides;
 	};
 }

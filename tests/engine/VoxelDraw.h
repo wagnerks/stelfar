@@ -8,152 +8,20 @@
 #include <vector>
 
 #include "assetsModule/modelModule/VoxelModel.h"
+#include "assetsModule/modelModule/VoxelRays.h"
 #include "renderModule/VoxelRule.h"
 
-// Voxels drawn as the GPU draws them (sfe_voxel.glsl): rays sent through a level's grid, each voxel it crosses stopping what
-// the rule says -- a sheet's piece of plane where the ray meets it inside the box (grown by the plane's reach), else the box
-// as seen along the ray --;
+// Voxels drawn as the GPU draws them (sfe_voxel.glsl): rays sent through a level's grid by the engine's VoxelRays, each
+// voxel it crosses stopping what the rule says -- a sheet's piece of plane where the ray meets it inside the box (grown by
+// the plane's reach), else the box as seen along the ray --;
 // and the same rays through triangles, each hit stopping what its material does there. The light a bundle of parallel rays
 // loses to each is what a far view sees of the two, compared by the tests of the voxels and of the scene's aggregates.
 namespace SFE::VoxelDraw {
-	// A grid of voxels the rays walk: an index into `voxels` for each place, -1 where none is.
-	struct Field {
-		double origin[3]{};
-		double edge = 1.0;
-		int dims[3]{};
-		std::vector<int32_t> at;
-		std::vector<Voxel> voxels;
-	};
-
-	inline Field fieldOf(const std::vector<VoxelBrick>& bricks, const uint32_t firstBrick, const uint32_t brickCount, const std::vector<Voxel>& voxels,
-		const float origin[3], const float edge, const uint32_t dims[3]) {
-		Field f;
-		for (int k = 0; k < 3; ++k) {
-			f.origin[k] = origin[k];
-			f.dims[k] = static_cast<int>(dims[k]);
-		}
-		f.edge = edge;
-		f.at.assign(static_cast<size_t>(f.dims[0]) * f.dims[1] * f.dims[2], -1);
-		for (uint32_t b = firstBrick; b < firstBrick + brickCount; ++b) {
-			const VoxelBrick& brick = bricks[b];
-			uint32_t index = brick.firstVoxel;
-			for (uint32_t bit = 0; bit < 64; ++bit) {
-				if (!(brick.occupied[bit >> 5] & (1u << (bit & 31u)))) {
-					continue;
-				}
-				int32_t i = 0;
-				int32_t j = 0;
-				int32_t k = 0;
-				voxelPlace(brick, bit, i, j, k);
-				if (i >= 0 && j >= 0 && k >= 0 && i < f.dims[0] && j < f.dims[1] && k < f.dims[2]) {
-					f.at[static_cast<size_t>(i) + static_cast<size_t>(f.dims[0]) * (static_cast<size_t>(j) + static_cast<size_t>(f.dims[1]) * k)] =
-						static_cast<int32_t>(f.voxels.size());
-				}
-				f.voxels.push_back(voxels[index++]);
-			}
-		}
-		return f;
-	}
-
-	inline Field fieldOf(const VoxelModel& model, const uint32_t level) {
-		const VoxelLevel& l = model.levels[level];
-		return fieldOf(model.bricks, l.firstBrick, l.brickCount, model.voxels, l.origin, l.edge, l.dims);
-	}
-
-	// What a voxel lets through of a ray along the unit `d` that crosses its box, `o` the ray's start in the voxel's own
-	// frame (its centre 0, its edge 1).
-	inline double voxelThrough(const Voxel& voxel, const double o[3], const double d[3]) {
-		using namespace Render::VoxelRule;
-		const float c[3] = { voxel.cover[0] / 255.f, voxel.cover[1] / 255.f, voxel.cover[2] / 255.f };
-		float n[3];
-		voxelNormal(voxel, n[0], n[1], n[2]);
-		const float agreement = static_cast<float>(voxel.spread & 127u) / 127.f;
-		if (sfeVoxelIsSheet(c[0], c[1], c[2], n[0], n[1], n[2], agreement)) {
-			const float offset = sfeVoxelPlaneOffset(voxel.plane);
-			const double nd = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
-			if (std::fabs(nd) < 1e-12) {
-				return 1.0;
-			}
-			const double t = (offset - (n[0] * o[0] + n[1] * o[1] + n[2] * o[2])) / nd;
-			if (!sfeVoxelSheetHolds(static_cast<float>(o[0] + t * d[0]), static_cast<float>(o[1] + t * d[1]), static_cast<float>(o[2] + t * d[2]))) {
-				return 1.0;
-			}
-			return 1.0 - sfeVoxelSheetAlpha(c[0], c[1], c[2], n[0], n[1], n[2], offset);
-		}
-		return 1.0 - sfeVoxelOpacity(c[0], c[1], c[2], static_cast<float>(d[0]), static_cast<float>(d[1]), static_cast<float>(d[2]));
-	}
-
-	// What the field lets through of the ray from `o` along the unit `d`: every voxel it crosses, in turn.
-	inline double through(const Field& f, const double o[3], const double d[3]) {
-		double tIn = 0.0;
-		double tOut = 1e300;
-		for (int k = 0; k < 3; ++k) {
-			const double lo = f.origin[k];
-			const double hi = f.origin[k] + f.dims[k] * f.edge;
-			if (std::fabs(d[k]) < 1e-15) {
-				if (o[k] < lo || o[k] > hi) {
-					return 1.0;
-				}
-				continue;
-			}
-			const double a = (lo - o[k]) / d[k];
-			const double b = (hi - o[k]) / d[k];
-			tIn = (std::max)(tIn, (std::min)(a, b));
-			tOut = (std::min)(tOut, (std::max)(a, b));
-		}
-		if (!(tIn < tOut)) {
-			return 1.0;
-		}
-		int cell[3];
-		int step[3];
-		double next[3];
-		double delta[3];
-		const double tMid = tIn + 1e-9 * f.edge;
-		for (int k = 0; k < 3; ++k) {
-			const double p = o[k] + d[k] * tMid;
-			cell[k] = std::clamp(static_cast<int>(std::floor((p - f.origin[k]) / f.edge)), 0, f.dims[k] - 1);
-			if (std::fabs(d[k]) < 1e-15) {
-				step[k] = 0;
-				next[k] = 1e300;
-				delta[k] = 1e300;
-				continue;
-			}
-			step[k] = d[k] > 0.0 ? 1 : -1;
-			const double boundary = f.origin[k] + (cell[k] + (d[k] > 0.0 ? 1 : 0)) * f.edge;
-			next[k] = (boundary - o[k]) / d[k];
-			delta[k] = f.edge / std::fabs(d[k]);
-		}
-		double let = 1.0;
-		for (;;) {
-			const int32_t index = f.at[static_cast<size_t>(cell[0]) + static_cast<size_t>(f.dims[0]) * (static_cast<size_t>(cell[1]) + static_cast<size_t>(f.dims[1]) * cell[2])];
-			if (index >= 0) {
-				double local[3];
-				for (int k = 0; k < 3; ++k) {
-					local[k] = (o[k] - (f.origin[k] + (cell[k] + 0.5) * f.edge)) / f.edge;
-				}
-				let *= voxelThrough(f.voxels[static_cast<size_t>(index)], local, d);
-				if (let <= 0.0) {
-					return 0.0;
-				}
-			}
-			int axis = 0;
-			if (next[1] < next[axis]) {
-				axis = 1;
-			}
-			if (next[2] < next[axis]) {
-				axis = 2;
-			}
-			if (next[axis] > tOut) {
-				break;
-			}
-			cell[axis] += step[axis];
-			if (cell[axis] < 0 || cell[axis] >= f.dims[axis]) {
-				break;
-			}
-			next[axis] += delta[axis];
-		}
-		return let;
-	}
+	// The voxels' rays are the engine's own (VoxelRays): what the voxels are measured by against their triangles.
+	using VoxelRays::Field;
+	using VoxelRays::fieldOf;
+	using VoxelRays::voxelThrough;
+	using VoxelRays::through;
 
 	// A triangle in the world as it stops light: opaque, or by its texture's alpha past a cutoff at the point hit.
 	struct Triangle {

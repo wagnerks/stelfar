@@ -1,10 +1,13 @@
 #include "ClusterMesh.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <span>
 #include <unordered_map>
@@ -31,6 +34,11 @@ namespace SFE {
 		constexpr float kGoOnAbove = 1.f / 3.f;
 		// No mesh needs more rounds: each halves it, and 2^40 triangles is no mesh.
 		constexpr uint32_t kMostRounds = 40;
+		// A group errs, and has lost, at least this much more than any group under it. Its sphere holds theirs, so with no
+		// less an error it never shows as fewer pixels -- but a view measures in floats, and at an error no larger, two
+		// spheres one round the other may round either way far off: a group passing where one under it does not, a part of
+		// the mesh drawn twice or not at all. A share well over a float's rounding, and under anything an eye tells.
+		constexpr float kGrows = 1.f + 1.f / 1024.f;
 		// The clusters of a one-sided mesh are cut keeping their normals near each other, so more of them are wholly seen
 		// from behind and culled by their cone.
 		constexpr float kConeWeight = 0.25f;
@@ -53,6 +61,7 @@ namespace SFE {
 			float selfError = 0.f;
 			float selfGeometric = 0.f;
 			float selfAppearance = 0.f;
+			float selfLost = 0.f;
 			uint32_t selfGroup = ClusterMesh::kNoGroup;
 			uint32_t parentGroup = ClusterMesh::kNoGroup;
 			uint32_t level = 0;
@@ -65,6 +74,9 @@ namespace SFE {
 			float error = 0.f;
 			float geometric = 0.f;
 			float appearance = 0.f;
+			// The most its members had lost; what it took out of the mesh is added once the round is done (buildClusterMesh).
+			float lost = 0.f;
+			std::vector<int> pieces; // the pieces of its members' triangles, ascending
 			std::vector<Indices> outputs;
 		};
 
@@ -180,6 +192,101 @@ namespace SFE {
 			return border;
 		}
 
+		// The mesh's loose pieces (MeshLod.h's kLoosePiecesLeast), by place: each place's piece and each piece's triangles
+		// in the mesh as it is; for a mesh of that many or more, each one's widths and the widest few, which are never
+		// dropped. A piece wholly in a group -- all the mesh has left of it among the group's members -- may be dropped there
+		// whole (simplifyGroup), its kept places with it; a group with only a part of it never takes that part out: a kept place holds a piece's shape where another mesh meets it, so the two
+		// stay together while both are drawn, not the piece itself, which goes as any other by its width.
+		struct LoosePieces {
+			std::vector<int> ofPlace;         // by a place's own id (placesOf), -1 for one of no triangle
+			std::vector<uint32_t> firstIndex; // each piece's run of `indices`, and one past the last
+			Indices indices;                  // the triangles, piece after piece
+			std::vector<PieceWidth> width;    // each piece's; none for a mesh of fewer pieces
+			std::vector<uint8_t> kept;        // of such a mesh, the widest few
+			size_t count() const { return firstIndex.size() - 1; }
+			bool drops() const { return !width.empty(); }
+		};
+
+		PieceWidth measurePiece(const LoosePieces& loose, const Positions& positions, const size_t piece) {
+			std::vector<std::array<float, 3>> corners;
+			corners.reserve(loose.firstIndex[piece + 1] - loose.firstIndex[piece]);
+			for (uint32_t k = loose.firstIndex[piece]; k < loose.firstIndex[piece + 1]; ++k) {
+				const float* p = positions.at(loose.indices[k]);
+				corners.push_back({ p[0], p[1], p[2] });
+			}
+			return pieceWidth(corners);
+		}
+
+		// A piece's widths: kept for a mesh that drops pieces, worked out for one gone from another.
+		PieceWidth widthOf(const LoosePieces& loose, const Positions& positions, const size_t piece) {
+			return loose.drops() ? loose.width[piece] : measurePiece(loose, positions, piece);
+		}
+
+		LoosePieces findLoose(const Positions& positions, const Indices& indices, const std::vector<unsigned int>& place) {
+			LoosePieces out;
+			std::vector<unsigned int> root(place.size());
+			for (unsigned int v = 0; v < root.size(); ++v) {
+				root[v] = v;
+			}
+			const auto find = [&](unsigned int v) {
+				while (root[v] != v) {
+					root[v] = root[root[v]];
+					v = root[v];
+				}
+				return v;
+			};
+			for (size_t t = 0; t < indices.size(); t += 3) {
+				const unsigned int a = find(place[indices[t]]);
+				root[find(place[indices[t + 1]])] = a;
+				root[find(place[indices[t + 2]])] = a;
+			}
+			std::vector<int> pieceOfRoot(place.size(), -1);
+			std::vector<int> pieceOfTriangle(indices.size() / 3);
+			out.ofPlace.assign(place.size(), -1);
+			std::vector<uint32_t> count;
+			for (size_t t = 0; t < indices.size(); t += 3) {
+				int& piece = pieceOfRoot[find(place[indices[t]])];
+				if (piece < 0) {
+					piece = static_cast<int>(count.size());
+					count.push_back(0);
+				}
+				count[static_cast<size_t>(piece)] += 3;
+				pieceOfTriangle[t / 3] = piece;
+				for (int k = 0; k < 3; ++k) {
+					out.ofPlace[place[indices[t + k]]] = piece;
+				}
+			}
+			out.firstIndex.assign(count.size() + 1, 0);
+			for (size_t p = 0; p < count.size(); ++p) {
+				out.firstIndex[p + 1] = out.firstIndex[p] + count[p];
+			}
+			out.indices.resize(indices.size());
+			std::vector<uint32_t> at(out.firstIndex.begin(), out.firstIndex.end() - 1);
+			for (size_t t = 0; t < indices.size(); t += 3) {
+				uint32_t& to = at[static_cast<size_t>(pieceOfTriangle[t / 3])];
+				for (int k = 0; k < 3; ++k) {
+					out.indices[to++] = indices[t + k];
+				}
+			}
+			if (count.size() >= kLoosePiecesLeast) {
+				std::vector<PieceWidth> widths(count.size());
+				Tasks::forEach(count.size(), [&](const size_t p) { widths[p] = measurePiece(out, positions, p); }, 16, "Cluster loose pieces");
+				out.width = std::move(widths);
+				std::vector<uint32_t> order(count.size());
+				for (uint32_t p = 0; p < order.size(); ++p) {
+					order[p] = p;
+				}
+				std::partial_sort(order.begin(), order.begin() + kLoosePiecesKept, order.end(), [&](const uint32_t a, const uint32_t b) {
+					return out.width[a].width > out.width[b].width || (out.width[a].width == out.width[b].width && a < b);
+				});
+				out.kept.assign(count.size(), 0);
+				for (size_t k = 0; k < kLoosePiecesKept; ++k) {
+					out.kept[order[k]] = 1;
+				}
+			}
+			return out;
+		}
+
 		// The triangles cut into clusters near each other and in one piece where they can be, each its triangles as the
 		// mesh's vertex ids, in the order the GPU takes best.
 		std::vector<Indices> cut(const Positions& positions, const Indices& indices, const ClusterMeshOptions& options, const bool cones) {
@@ -285,8 +392,10 @@ namespace SFE {
 		// How far the surface moved when `before` was simplified to `after`: the farthest any vertex `before` had and `after`
 		// has not lies from what `after` is. The vertices kept lie on it. A dropped vertex is first measured against the
 		// triangles of `after` round the vertices it had edges to, where it went; only one that is farther from those than the
-		// farthest so far is measured against all of them.
-		float strayed(const Positions& positions, const Indices& before, const Indices& after) {
+		// farthest so far is measured against all of them. Only the vertices `counted` says: one of a loose piece gone whole
+		// strays by the piece's width (pieceWidth), not by how far off the nearest piece left lies.
+		template <class Counted>
+		float strayed(const Positions& positions, const Indices& before, const Indices& after, const Counted& counted) {
 			if (after.empty()) {
 				return 0.f;
 			}
@@ -326,7 +435,7 @@ namespace SFE {
 				while (end < ring.size() && ring[end].first == v) {
 					++end;
 				}
-				if (!kept(v)) {
+				if (!kept(v) && counted(v)) {
 					float nearest = std::numeric_limits<float>::max();
 					for (size_t n = i; n < end; ++n) {
 						const unsigned int neighbour = ring[n].second;
@@ -349,53 +458,249 @@ namespace SFE {
 
 		// One group simplified to about half, its stand-in's sphere and errors grown from its members' own, and cut into
 		// clusters again; stuck when it does not get below kStuckAbove of its triangles.
+		//
+		// A mesh of loose pieces may get there straying less by dropping its narrowest pieces than by collapsing them, as
+		// its levels of detail do (buildMeshLods): a piece the simplifier cannot collapse any further it shortens instead,
+		// and strays by its length, where dropping it strays by its width (pieceWidth). So of the pieces that may go -- wholly
+		// in the group, not the mesh's widest few -- the group drops those narrower than the least `narrowest` for which that
+		// and collapsing the rest within it gets to half, when that strays less than collapsing alone, or collapsing alone
+		// does not get there. A piece gone -- dropped, or collapsed to nothing -- strays by its width where it went, whatever
+		// is left round it, and that from the mesh as it is: a piece goes once, so its width is not grown from what its
+		// group's members strayed, as what a simplification moves is. Such a mesh's group of pieces none held nor the mesh's widest may leave nothing: a twig on its
+		// own, gone whole where its width no longer shows, replaced by no cluster. `locked` is by vertex, what the simplifier
+		// leaves where it is; `leftOfPiece` by loose piece, its triangles the mesh has left this round, in every group.
 		Simplified simplifyGroup(const Positions& positions, const std::vector<Piece>& pieces, const std::vector<uint32_t>& members,
-			const std::vector<unsigned int>& place, const std::vector<uint8_t>& locked, const SimplifyAttributes& attributes,
-			const ClusterMeshOptions& options, const bool cones) {
+			const std::vector<unsigned int>& place, const std::vector<uint8_t>& locked, const std::vector<uint32_t>& leftOfPiece,
+			const LoosePieces& loose, const SimplifyAttributes& attributes, const ClusterMeshOptions& options, const bool cones) {
 			Simplified out;
 			Indices merged;
 			for (const uint32_t m : members) {
 				merged.insert(merged.end(), pieces[m].indices.begin(), pieces[m].indices.end());
 			}
 			const size_t target = static_cast<size_t>(static_cast<float>(merged.size() / 3) * kHalf) * 3;
-			Indices simplified(merged.size());
-			float error = 0.f;
-			simplified.resize(meshopt_simplifyWithAttributes(simplified.data(), merged.data(), merged.size(), positions.data(),
-				positions.count(), Positions::kStride, attributes.data, attributes.stride, attributes.weights, attributes.count,
-				locked.data(), target, std::numeric_limits<float>::max(), meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute, &error));
-			// Copies of a vertex a seam keeps apart are told apart by the simplifier, so it may leave a triangle between two
-			// of them: it covers nothing, and goes as the mesh's own such triangles went.
-			size_t kept = 0;
-			for (size_t t = 0; t < simplified.size(); t += 3) {
-				const unsigned int a = simplified[t];
-				const unsigned int b = simplified[t + 1];
-				const unsigned int c = simplified[t + 2];
-				if (place[a] != place[b] && place[b] != place[c] && place[a] != place[c]) {
-					simplified[kept++] = a;
-					simplified[kept++] = b;
-					simplified[kept++] = c;
-				}
-			}
-			simplified.resize(kept);
-			if (simplified.empty() || static_cast<float>(simplified.size()) > static_cast<float>(merged.size()) * kStuckAbove
-				|| !std::isfinite(error)) {
-				return out;
-			}
 			std::vector<ClusterSphere> selves;
 			selves.reserve(members.size());
 			float geometric = 0.f;
 			float appearance = 0.f;
+			float below = 0.f;
+			float lost = 0.f;
 			for (const uint32_t m : members) {
 				selves.push_back(pieces[m].self);
 				geometric = (std::max)(geometric, pieces[m].selfGeometric);
 				appearance = (std::max)(appearance, pieces[m].selfAppearance);
+				below = (std::max)(below, pieces[m].selfError);
+				lost = (std::max)(lost, pieces[m].selfLost);
+			}
+			// `from` collapsed toward the target, straying by no more than `limit`, how far it did in `error`, the vertices
+			// `held` marks where they are. Copies of a vertex a seam keeps apart are told apart by the simplifier, so it may
+			// leave a triangle between two of them: it covers nothing, and goes as the mesh's own such triangles went.
+			const auto collapse = [&](const Indices& from, const float limit, float& error, const std::vector<uint8_t>& lock) {
+				Indices simplified(from.size());
+				error = 0.f;
+				simplified.resize(meshopt_simplifyWithAttributes(simplified.data(), from.data(), from.size(), positions.data(),
+					positions.count(), Positions::kStride, attributes.data, attributes.stride, attributes.weights, attributes.count,
+					lock.data(), target, limit, meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute, &error));
+				size_t kept = 0;
+				for (size_t t = 0; t < simplified.size(); t += 3) {
+					const unsigned int a = simplified[t];
+					const unsigned int b = simplified[t + 1];
+					const unsigned int c = simplified[t + 2];
+					if (place[a] != place[b] && place[b] != place[c] && place[a] != place[c]) {
+						simplified[kept++] = a;
+						simplified[kept++] = b;
+						simplified[kept++] = c;
+					}
+				}
+				simplified.resize(kept);
+				return simplified;
+			};
+			float error = 0.f;
+			float limit = std::numeric_limits<float>::max();
+			Indices simplified = collapse(merged, limit, error, locked);
+			// What the simplification taken started from: the group's triangles, or those it kept of them.
+			Indices before;
+			const Indices* from = &merged;
+
+			// The group's pieces, ascending, each triangle's among them, and those held: the group has only a part of what the
+			// mesh has left of them (leftOfPiece), the rest in other groups or in parts its own no longer touch.
+			const size_t triangles = merged.size() / 3;
+			std::vector<int> present(triangles);
+			for (size_t t = 0; t < triangles; ++t) {
+				present[t] = loose.ofPlace[place[merged[3 * t]]];
+			}
+			std::vector<uint32_t> localOf(triangles);
+			{
+				std::vector<int> sorted = present;
+				std::sort(sorted.begin(), sorted.end());
+				sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+				for (size_t t = 0; t < triangles; ++t) {
+					localOf[t] = static_cast<uint32_t>(std::lower_bound(sorted.begin(), sorted.end(), present[t]) - sorted.begin());
+				}
+				present = std::move(sorted);
+			}
+			std::vector<uint32_t> here(present.size(), 0);
+			for (size_t t = 0; t < triangles; ++t) {
+				++here[localOf[t]];
+			}
+			std::vector<uint8_t> held(present.size(), 0);
+			for (size_t i = 0; i < present.size(); ++i) {
+				held[i] = here[i] < leftOfPiece[static_cast<size_t>(present[i])] ? 1 : 0;
+			}
+			// Of the group's own pieces, those `after` has none of left -- each by its place among `present` -- and the widest
+			// of them, as wide as it is in the mesh.
+			const auto localPiece = [&](const unsigned int v) {
+				return static_cast<size_t>(std::lower_bound(present.begin(), present.end(), loose.ofPlace[place[v]]) - present.begin());
+			};
+			struct Gone {
+				std::vector<uint8_t> piece;
+				float widest = 0.f;
+			};
+			const auto goneOf = [&](const Indices& after) {
+				Gone gone;
+				gone.piece.assign(present.size(), 1);
+				for (size_t t = 0; t < after.size(); t += 3) {
+					gone.piece[localPiece(after[t])] = 0;
+				}
+				for (size_t i = 0; i < present.size(); ++i) {
+					gone.piece[i] = gone.piece[i] && !held[i];
+					if (gone.piece[i]) {
+						gone.widest = (std::max)(gone.widest, widthOf(loose, positions, static_cast<size_t>(present[i])).width);
+					}
+				}
+				return gone;
+			};
+			// How far the group strays, `start` simplified to `after` with the simplifier's `err`: what the simplification
+			// moved of the pieces left on top of what its members had, or the widest piece gone, and the simplifier's own on
+			// top of theirs.
+			const auto movedBy = [&](const Indices& start, const Indices& after) {
+				const Gone gone = goneOf(after);
+				const auto counted = [&](const unsigned int v) { return !gone.piece[localPiece(v)]; };
+				return (std::max)(geometric + strayed(positions, start, after, counted), gone.widest);
+			};
+			const auto strays = [&](const Indices& start, const Indices& after, const float err) {
+				return (std::max)(movedBy(start, after), appearance + err);
+			};
+
+			if (loose.drops()) {
+				// The widths of the pieces that may go, ascending: candidate k drops those narrower than the k-th, the last
+				// all of them, and collapses the rest within that width.
+				std::vector<float> widths;
+				for (size_t i = 0; i < present.size(); ++i) {
+					const auto piece = static_cast<size_t>(present[i]);
+					if (!held[i] && !loose.kept[piece]) {
+						widths.push_back(loose.width[piece].width);
+					}
+				}
+				std::sort(widths.begin(), widths.end());
+				widths.erase(std::unique(widths.begin(), widths.end()), widths.end());
+				if (!widths.empty()) {
+					struct Mixed {
+						Indices kept;
+						Indices out;
+						float error = 0.f;
+						float limit = 0.f;
+					};
+					const auto mixed = [&](const size_t candidate) {
+						Mixed m;
+						const bool all = candidate >= widths.size();
+						const float narrowest = all ? std::numeric_limits<float>::max() : widths[candidate];
+						m.kept.reserve(merged.size());
+						for (size_t t = 0; t < triangles; ++t) {
+							const uint32_t i = localOf[t];
+							const auto piece = static_cast<size_t>(present[i]);
+							const float width = loose.width[piece].width;
+							if (held[i] || loose.kept[piece] || (!all && width >= narrowest)) {
+								m.kept.insert(m.kept.end(), { merged[3 * t], merged[3 * t + 1], merged[3 * t + 2] });
+							}
+						}
+						m.limit = narrowest;
+						m.out = collapse(m.kept, narrowest, m.error, locked);
+						return m;
+					};
+					Mixed best = mixed(widths.size());
+					if (best.out.size() <= target) {
+						// The least candidate that still gets there, between `fails` and `reaches`.
+						std::ptrdiff_t fails = -1;
+						std::ptrdiff_t reaches = static_cast<std::ptrdiff_t>(widths.size());
+						while (reaches - fails > 1) {
+							const std::ptrdiff_t mid = (fails + reaches) / 2;
+							Mixed m = mixed(static_cast<size_t>(mid));
+							if (m.out.size() <= target) {
+								reaches = mid;
+								best = std::move(m);
+							}
+							else {
+								fails = mid;
+							}
+						}
+						const bool better = simplified.size() > target || strays(best.kept, best.out, best.error) < strays(merged, simplified, error);
+						if (better) {
+							simplified = std::move(best.out);
+							error = best.error;
+							limit = best.limit;
+							before = std::move(best.kept);
+							from = &before;
+						}
+					}
+					else if (best.out.size() < simplified.size()) {
+						// Neither gets there: the one with fewer.
+						simplified = std::move(best.out);
+						error = best.error;
+						limit = best.limit;
+						before = std::move(best.kept);
+						from = &before;
+					}
+				}
+			}
+
+			// A piece goes whole, in the group that has all the mesh has left of it: where the simplification took the last of
+			// a held piece's part out of the group, the rest of the piece would be drawn without it (a twig's tip hanging in the
+			// air with its base gone), so the group is simplified again with that part where it is, until none goes.
+			for (std::vector<uint8_t> lock;;) {
+				std::vector<uint8_t> left(present.size(), 0);
+				for (size_t t = 0; t < simplified.size(); t += 3) {
+					left[localPiece(simplified[t])] = 1;
+				}
+				bool more = false;
+				for (size_t t = 0; t < from->size(); t += 3) {
+					const size_t i = localPiece((*from)[t]);
+					if (held[i] && !left[i]) {
+						if (lock.empty()) {
+							lock = locked;
+						}
+						for (size_t k = 0; k < 3; ++k) {
+							more = more || !lock[(*from)[t + k]];
+							lock[(*from)[t + k]] = 1;
+						}
+					}
+				}
+				if (!more) {
+					break;
+				}
+				simplified = collapse(*from, limit, error, lock);
+			}
+
+			bool anyHeld = false;
+			bool anyKept = false;
+			for (size_t i = 0; i < present.size(); ++i) {
+				anyHeld = anyHeld || held[i];
+				anyKept = anyKept || (loose.drops() && loose.kept[static_cast<size_t>(present[i])]);
+			}
+			const bool vanishes = simplified.empty() && loose.drops() && !anyHeld && !anyKept;
+			if ((simplified.empty() && !vanishes) || static_cast<float>(simplified.size()) > static_cast<float>(merged.size()) * kStuckAbove
+				|| !std::isfinite(error)) {
+				return out;
 			}
 			out.stuck = false;
 			out.lodBounds = enclose(selves);
-			out.geometric = geometric + strayed(positions, merged, simplified);
+			out.geometric = movedBy(*from, simplified);
+			out.pieces = std::move(present);
 			out.appearance = appearance + error;
-			out.error = (std::max)(out.geometric, out.appearance);
-			out.outputs = cut(positions, simplified, options, cones);
+			out.error = (std::max)({ out.geometric, out.appearance, below * kGrows });
+			out.lost = lost * kGrows;
+			if (!simplified.empty()) {
+				out.outputs = cut(positions, simplified, options, cones);
+			}
 			return out;
 		}
 
@@ -430,7 +735,80 @@ namespace SFE {
 			ClusterSphere bounds;
 			ClusterSphere lodBounds;
 			float parentError = 0.f;
+			float parentLost = 0.f;
 		};
+
+		// Each part of a skinned mesh given its bones (ClusterMesh's "A skinned mesh", ClusterBones): a cluster those its
+		// vertices hang from (by a weight above none; kNoBone for a vertex none moves), a group its members' and their own
+		// groups' -- the groups made in order, so a member's own is done before the one it goes into --, a node its clusters'
+		// and their parents' groups', or its children's. Each run kept once.
+		void giveBones(ClusterMesh& c, const Mesh<Vertex3D>& mesh) {
+			std::map<std::vector<uint32_t>, ClusterBones> runs;
+			const auto runOf = [&](std::vector<uint32_t>& set) {
+				std::sort(set.begin(), set.end());
+				set.erase(std::unique(set.begin(), set.end()), set.end());
+				const auto [it, fresh] = runs.try_emplace(set);
+				if (fresh) {
+					it->second = { static_cast<uint32_t>(c.bones.size()), static_cast<uint32_t>(set.size()) };
+					c.bones.insert(c.bones.end(), set.begin(), set.end());
+				}
+				return it->second;
+			};
+			const auto add = [&](std::vector<uint32_t>& into, const ClusterBones run) {
+				into.insert(into.end(), c.bones.begin() + run.first, c.bones.begin() + run.first + run.count);
+			};
+			std::vector<uint32_t> set;
+			for (auto& cluster : c.clusters) {
+				set.clear();
+				for (uint32_t k = 0; k < cluster.vertexCount; ++k) {
+					const Vertex3D& v = mesh.vertices[c.vertices[cluster.firstVertex + k]];
+					bool moved = false;
+					for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
+						if (v.boneIDs[i] >= 0 && v.weights[i] > 0.f) {
+							set.push_back(static_cast<uint32_t>(v.boneIDs[i]));
+							moved = true;
+						}
+					}
+					if (!moved) {
+						set.push_back(ClusterMesh::kNoBone);
+					}
+				}
+				cluster.bones = runOf(set);
+			}
+			for (auto& group : c.groups) {
+				set.clear();
+				for (uint32_t k = 0; k < group.memberCount; ++k) {
+					const Cluster& member = c.clusters[c.members[group.firstMember + k]];
+					add(set, member.bones);
+					if (member.self != ClusterMesh::kNoGroup) {
+						add(set, c.groups[member.self].bones);
+					}
+				}
+				group.bones = runOf(set);
+			}
+			// The nodes from the last: every node's children lie after it.
+			std::vector<uint32_t> lod;
+			for (size_t n = c.nodes.size(); n-- > 0;) {
+				auto& node = c.nodes[n];
+				set.clear();
+				lod.clear();
+				for (uint32_t k = node.first; k < node.first + node.count; ++k) {
+					if (node.leaf) {
+						const Cluster& cluster = c.clusters[k];
+						add(set, cluster.bones);
+						if (cluster.parent != ClusterMesh::kNoGroup) {
+							add(lod, c.groups[cluster.parent].bones);
+						}
+					}
+					else {
+						add(set, c.nodes[k].bones);
+						add(lod, c.nodes[k].lodBones);
+					}
+				}
+				node.bones = runOf(set);
+				node.lodBones = runOf(lod);
+			}
+		}
 
 		struct TreeMaker {
 			std::vector<Leaf>& leaves;
@@ -445,6 +823,7 @@ namespace SFE {
 					node.bounds = leaf.bounds;
 					node.lodBounds = leaf.lodBounds;
 					node.parentError = leaf.parentError;
+					node.parentLost = leaf.parentLost;
 					node.first = ids[0]; // the leaf's id until the clusters are numbered
 					node.leaf = 1;
 					nodes[slot] = node;
@@ -478,15 +857,18 @@ namespace SFE {
 				std::vector<ClusterSphere> bounds;
 				std::vector<ClusterSphere> lodBounds;
 				float parentError = 0.f;
+				float parentLost = 0.f;
 				for (uint32_t c = first; c < first + count; ++c) {
 					bounds.push_back(nodes[c].bounds);
 					lodBounds.push_back(nodes[c].lodBounds);
 					parentError = (std::max)(parentError, nodes[c].parentError);
+					parentLost = (std::max)(parentLost, nodes[c].parentLost);
 				}
 				ClusterNode node;
 				node.bounds = enclose(bounds);
 				node.lodBounds = enclose(lodBounds);
 				node.parentError = parentError;
+				node.parentLost = parentLost;
 				node.first = first;
 				node.count = count;
 				node.leaf = 0;
@@ -580,6 +962,7 @@ namespace SFE {
 			keptPlace = std::move(neighbours);
 		}
 		const SimplifyAttributes attributes = simplifyAttributes(mesh);
+		const LoosePieces loose = findLoose(positions, indices, place);
 
 		std::vector<Piece> pieces;
 		for (auto& cluster : cut(positions, indices, options, mesh.oneSided)) {
@@ -599,6 +982,7 @@ namespace SFE {
 			pending[i] = i;
 		}
 		std::vector<int> groupOfPlace(mesh.vertices.size());
+		std::vector<uint8_t> between(mesh.vertices.size());
 		std::vector<uint8_t> locked(mesh.vertices.size());
 		uint32_t round = 0;
 		while (pending.size() > 1 && round < kMostRounds) {
@@ -614,13 +998,66 @@ namespace SFE {
 					}
 				}
 			}
+			for (size_t p = 0; p < mesh.vertices.size(); ++p) {
+				between[p] = groupOfPlace[p] == -2 ? 1 : 0;
+			}
 			for (size_t v = 0; v < mesh.vertices.size(); ++v) {
-				locked[v] = (keptPlace[place[v]] || groupOfPlace[place[v]] == -2) ? 1 : 0;
+				locked[v] = (keptPlace[place[v]] || between[place[v]]) ? 1 : 0;
 			}
 
 			std::vector<Simplified> made(parts.size());
-			Tasks::forEach(parts.size(), [&](const size_t g) { made[g] = simplifyGroup(positions, pieces, parts[g], place, locked, attributes, options, mesh.oneSided); },
+			// How much of each loose piece the mesh has left this round: a group holds a piece wholly only with all of it.
+			std::vector<uint32_t> leftOfPiece(loose.count(), 0);
+			for (const auto& part : parts) {
+				for (const uint32_t m : part) {
+					for (size_t t = 0; t < pieces[m].indices.size(); t += 3) {
+						++leftOfPiece[static_cast<size_t>(loose.ofPlace[place[pieces[m].indices[t]]])];
+					}
+				}
+			}
+			Tasks::forEach(parts.size(), [&](const size_t g) { made[g] = simplifyGroup(positions, pieces, parts[g], place, locked, leftOfPiece, loose, attributes, options, mesh.oneSided); },
 				1, "Cluster groups");
+
+			// What the groups have lost: the widest stroke of the pieces the round took out of the mesh -- of its clusters
+			// none left in what it made or left stuck -- in every group that had some of it, grown from their members' own.
+			// A piece goes in the one group that has all of it, dropped whole or collapsed to nothing.
+			{
+				std::vector<uint8_t> left(loose.count(), 0);
+				const auto mark = [&](const Indices& triangles) {
+					for (size_t t = 0; t < triangles.size(); t += 3) {
+						left[static_cast<size_t>(loose.ofPlace[place[triangles[t]]])] = 1;
+					}
+				};
+				for (size_t g = 0; g < parts.size(); ++g) {
+					if (made[g].stuck) {
+						for (const uint32_t member : parts[g]) {
+							mark(pieces[member].indices);
+						}
+					}
+					else {
+						for (const auto& output : made[g].outputs) {
+							mark(output);
+						}
+					}
+				}
+				std::vector<float> goneLost(left.size(), -1.f);
+				for (auto& m : made) {
+					if (m.stuck) {
+						continue;
+					}
+					for (const int piece : m.pieces) {
+						const auto p = static_cast<size_t>(piece);
+						if (left[p]) {
+							continue;
+						}
+						if (goneLost[p] < 0.f) {
+							goneLost[p] = widthOf(loose, positions, p).lost;
+							++result.stats.piecesGone;
+						}
+						m.lost = (std::max)(m.lost, goneLost[p]);
+					}
+				}
+			}
 
 			pending.clear();
 			std::vector<uint32_t> retry;
@@ -644,6 +1081,7 @@ namespace SFE {
 				group.error = m.error;
 				group.geometric = m.geometric;
 				group.appearance = m.appearance;
+				group.lost = m.lost;
 				group.level = round;
 				groups.push_back(group);
 				uint32_t level = 0;
@@ -661,6 +1099,7 @@ namespace SFE {
 					piece.selfError = m.error;
 					piece.selfGeometric = m.geometric;
 					piece.selfAppearance = m.appearance;
+					piece.selfLost = m.lost;
 					piece.selfGroup = id;
 					piece.level = level;
 					newTriangles += piece.indices.size() / 3;
@@ -696,6 +1135,7 @@ namespace SFE {
 			leaf.bounds = enclose(bounds);
 			leaf.lodBounds = groups[g].lodBounds;
 			leaf.parentError = groups[g].error;
+			leaf.parentLost = groups[g].lost;
 			leaves.push_back(std::move(leaf));
 		}
 		std::vector<uint32_t> roots;
@@ -705,8 +1145,11 @@ namespace SFE {
 				result.stats.rootTriangles += static_cast<uint32_t>(pieces[p].indices.size() / 3);
 			}
 		}
+		// None where the groups took the last of the mesh out: every piece of it went where its width no longer shows.
 		std::vector<std::vector<uint32_t>> rootChunks;
-		chunk(roots, pieces, options.groupSize, rootChunks);
+		if (!roots.empty()) {
+			chunk(roots, pieces, options.groupSize, rootChunks);
+		}
 		for (auto& chunked : rootChunks) {
 			Leaf leaf;
 			leaf.pieces = std::move(chunked);
@@ -718,6 +1161,7 @@ namespace SFE {
 			leaf.bounds = enclose(bounds);
 			leaf.lodBounds = leaf.bounds;
 			leaf.parentError = ClusterMesh::kNever;
+			leaf.parentLost = ClusterMesh::kNever;
 			leaves.push_back(std::move(leaf));
 		}
 		std::vector<std::vector<uint32_t>> tiers(round + 1);
@@ -820,6 +1264,9 @@ namespace SFE {
 			};
 			put(groupMembers[g], result.members, group.firstMember, group.memberCount);
 			put(groupOutputs[g], result.outputs, group.firstOutput, group.outputCount);
+		}
+		if (result.skinned) {
+			giveBones(result, mesh);
 		}
 		return finish(ClusterMeshKind::Clustered);
 	}

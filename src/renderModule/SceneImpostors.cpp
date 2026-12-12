@@ -44,6 +44,15 @@ namespace SFE::Render {
 		// A frame's texels along a side in the bake: twice the atlas's finest, so even its finest level is each texel the
 		// coverage of four of the bake's.
 		constexpr uint32_t kBakeTexels = 2 * kTexels;
+		// The ways an impostor is measured from (sfeImpostorTestPlace), and the bake's layers: a frame each, then a way each.
+		constexpr uint32_t kTests = ImpostorRule::kSfeImpostorTests;
+		constexpr uint32_t kBakeLayers = kFrames + kTests;
+		constexpr uint32_t kScales = PictureMeasure::kScales;
+		static_assert(kBakeTexels % 16 == 0 && (kBakeTexels & (kBakeTexels - 1)) == 0 && kBakeTexels <= (1u << (kScales - 1)),
+			"impostor_measure.cs takes a bake's picture as 16 x 16 blocks, looked at a texel, 2, 4 ... the whole picture a side, "
+			"no more scales than PictureMeasure's");
+		// The most impostors made a frame (Geometry/impostorBakes' most): what a slot's measures have room for.
+		constexpr uint32_t kMostJobs = 16;
 		// A shape's copies stand upright when their up is within this of the world's (cos 30 degrees).
 		constexpr float kUpright = 0.866f;
 		// The atlas as last shared out (SceneImpostors::plan), told by the command "impostors" and the panel Engine >
@@ -60,6 +69,23 @@ namespace SFE::Render {
 			uint64_t sharpPixels = 0;
 			uint64_t sharpWanted = 0;
 			std::array<uint32_t, ImpostorRule::kSfeImpostorSizes + 1> shapes{};
+			// The shapes measured, by what they were measured to stray by in texels of their finest frames: within one, 1.5,
+			// 2, 3, 4, more.
+			uint32_t measured = 0;
+			std::array<uint32_t, 6> byTexels{};
+			// Those measured to stray the most, and those round the middle: what each strays by in texels of its finest
+			// frames, its radius, whether its frames are over its upper half alone, its triangles at its coarsest, and the
+			// most a square of its difference's differs by at each scale, a texel of the bake to its whole picture
+			// (renderModule/PictureMeasure.h).
+			struct Strayed {
+				float by = 0.f;
+				float radius = 0.f;
+				bool hemi = true;
+				uint32_t triangles = 0;
+				std::array<float, kScales> most{};
+			};
+			std::vector<Strayed> worst;
+			std::vector<Strayed> middle;
 
 			Json::Value json() {
 				std::lock_guard lock(mutex);
@@ -77,22 +103,46 @@ namespace SFE::Render {
 				by["quarter"] = shapes[1];
 				by["sixteenth"] = shapes[2];
 				by["none"] = shapes[3];
+				v["measured"] = measured;
+				Json::Value& texels = v["measuredByTexels"];
+				for (const uint32_t n : byTexels) {
+					texels.append(n);
+				}
+				const auto list = [](const std::vector<Strayed>& shapes) {
+					Json::Value out(Json::arrayValue);
+					for (const auto& shape : shapes) {
+						Json::Value s;
+						s["byTexels"] = shape.by;
+						s["radius"] = shape.radius;
+						s["hemi"] = shape.hemi;
+						s["triangles"] = shape.triangles;
+						for (const float m : shape.most) {
+							s["most"].append(m);
+						}
+						out.append(s);
+					}
+					return out;
+				};
+				v["worst"] = list(worst);
+				v["middle"] = list(middle);
 				return v;
 			}
 			std::string text() {
 				std::lock_guard lock(mutex);
-				char line[640];
+				char line[800];
 				std::snprintf(line, sizeof(line),
 					"Cells %llu (%u layers of 16), given %llu, holding made %llu\n"
 					"Every copy wanted shown: %llu cells\n"
 					"Every copy as sharp as the picture: %llu cells\n"
 					"Pixels sharp: %.1f%% of %llu\n"
-					"Shapes: whole %u, quarter %u, sixteenth %u, none %u",
+					"Shapes: whole %u, quarter %u, sixteenth %u, none %u\n"
+					"Measured %u, straying by texels of their finest: 1: %u, 1.5: %u, 2: %u, 3: %u, 4: %u, more: %u",
 					static_cast<unsigned long long>(cells), layers, static_cast<unsigned long long>(given),
 					static_cast<unsigned long long>(made), static_cast<unsigned long long>(allShown),
 					static_cast<unsigned long long>(allSharp),
 					sharpWanted ? 100.0 * static_cast<double>(sharpPixels) / static_cast<double>(sharpWanted) : 100.0,
-					static_cast<unsigned long long>(sharpWanted), shapes[0], shapes[1], shapes[2], shapes[3]);
+					static_cast<unsigned long long>(sharpWanted), shapes[0], shapes[1], shapes[2], shapes[3], measured, byTexels[0],
+					byTexels[1], byTexels[2], byTexels[3], byTexels[4], byTexels[5]);
 				return line;
 			}
 		};
@@ -106,10 +156,6 @@ namespace SFE::Render {
 		// A shape whose textures went before it was made is not tried again for these frames.
 		constexpr uint64_t kRetryFrames = 240;
 
-		float& kParallax = Params::value("Geometry", "impostorParallax", 0.1f, { .help = "The share of the shape's radius, times "
-			"the angle between two of its impostor's frames, that an impostor drawn from the three frames nearest the eye strays "
-			"from the shape by (sfeImpostorError; a texel of its frames if more). Less: copies drawn as their impostors only "
-			"further off.", .min = 0.01f, .max = 1.f });
 		int& kTriangles = Params::value("Geometry", "impostorTriangles", 0, { .help = "A shape whose coarsest level has no "
 			"more triangles than this has no impostor, its triangles drawn as far as they show (0: every shape has one -- a few "
 			"hundred triangles of a crown's cut-out cards far off cost more than its impostor).", .min = 0, .max = 5000 });
@@ -117,7 +163,8 @@ namespace SFE::Render {
 			"16 cells a layer, shared out by the drawing each cell saves: a shape's place a whole layer, a quarter or a "
 			"sixteenth. Changed: every impostor made again.", .min = 4, .max = 256 });
 		int& kBakes = Params::value("Geometry", "impostorBakes", 2, { .help = "Impostors made a frame at most, those whose "
-			"place saves most drawing first, each as soon as its shape's textures are on the device whole.", .min = 1, .max = 16 });
+			"place saves most drawing first, each as soon as its shape's textures are on the device whole.", .min = 1,
+			.max = static_cast<int>(kMostJobs) });
 
 		RenderHardwareInterface* device() {
 			return Engine::instance()->rhi();
@@ -133,6 +180,13 @@ namespace SFE::Render {
 			uint32_t pad = 0;
 		};
 		static_assert(sizeof(BakePush) == 32);
+		// impostor_measure.cs's ImpostorMeasure.
+		struct MeasurePush {
+			uint32_t first = 0;
+			uint32_t flags = 0;
+			uint32_t pad0 = 0;
+			uint32_t pad1 = 0;
+		};
 		// impostor_pack.fs's ImpostorPack.
 		struct PackPush {
 			uint32_t level = 0;
@@ -176,7 +230,10 @@ namespace SFE::Render {
 		uint32_t sway = kNone;     // the material its cards sway as
 		bool hemi = true;          // every copy of it stood upright so far
 		Slot made;                 // the place holding its frames, none (no layer) while none does
-		Slot pending;              // the place it is being made in, till made
+		Slot pending;              // the place it is being made in, till made and measured
+		uint64_t job = 0;          // the job last set to make it: only its measure makes the pending place its own
+		bool measured = false;     // what it was last made of measured (most): it strays by that, not a texel alone
+		std::array<float, kScales> most{};
 		bool waiting = false;      // that place taken, its textures held till they are whole
 		uint64_t wanted = 0;       // the frame a walk last wanted it in
 		uint32_t need = kSizes;    // the size of place wanted then (kSizes: none)
@@ -191,6 +248,7 @@ namespace SFE::Render {
 	// A shape's impostor to be made on the device: its parts as drawn into the bake.
 	struct SceneImpostors::Job {
 		uint32_t shape = 0;
+		uint64_t id = 0;
 		Slot slot;
 		BakePush push;
 		struct Part {
@@ -231,12 +289,23 @@ namespace SFE::Render {
 				rhi->destroyGraphicsPipeline(pipeline);
 			}
 		}
+		if (mMeasurePipeline) {
+			rhi->destroyGraphicsPipeline(mMeasurePipeline);
+		}
+		for (const auto& slot : mMeasureSlots) {
+			if (slot.set) {
+				rhi->freeDescriptorSet(slot.set);
+			}
+			if (slot.buffer) {
+				rhi->destroyBuffer(slot.buffer);
+			}
+		}
 		for (const auto pass : { mBakePass, mPackPass }) {
 			if (pass) {
 				rhi->destroyRenderPass(pass);
 			}
 		}
-		for (const auto layout : { mTextureLayout, mPackLayout }) {
+		for (const auto layout : { mTextureLayout, mPackLayout, mMeasureLayout }) {
 			if (layout) {
 				rhi->destroyDescriptorSetLayout(layout);
 			}
@@ -244,7 +313,7 @@ namespace SFE::Render {
 		if (mRecordBuffer) {
 			rhi->destroyBuffer(mRecordBuffer);
 		}
-		for (const auto sampler : { mSampler, mPackSampler }) {
+		for (const auto sampler : { mSampler, mPackSampler, mMeasureSampler }) {
 			if (sampler) {
 				rhi->destroySampler(sampler);
 			}
@@ -259,7 +328,8 @@ namespace SFE::Render {
 				"The impostors' atlas as last shared out, as JSON: its cells and those given, the cells holding impostors made, "
 				"the cells giving every copy wanted its place would take and every copy its place as sharp as the picture (a "
 				"texel no wider than a pixel), the pixels of the picture shown so of those that would be, the shapes by the size "
-				"of place given.",
+				"of place given, and the shapes whose impostors were measured, by what they stray by in texels of their finest "
+				"frames: within 1, 1.5, 2, 3, 4, more.",
 				[](const Json::Value&) -> std::string {
 					Json::StreamWriterBuilder writer;
 					writer["indentation"] = "";
@@ -268,12 +338,12 @@ namespace SFE::Render {
 			DebugPanels::add("Engine", "Impostors", [] { ImGui::TextUnformatted(gAtlas.text().c_str()); }, { 380.f, 150.f });
 		}
 		auto* rhi = device();
-		// The bake's targets: a layer a frame, each frame's picture whole.
+		// The bake's targets: a layer a frame, each frame's picture whole, and then a layer a way it is measured from.
 		const auto bakeTexture = [&](const TextureFormat format, const TextureUsage usage, const char* name) {
 			TextureDesc desc;
 			desc.width = kBakeTexels;
 			desc.height = kBakeTexels;
-			desc.depth = kFrames;
+			desc.depth = kBakeLayers;
 			desc.dimension = TextureDimension::Array;
 			desc.format = format;
 			desc.usage = usage;
@@ -303,7 +373,7 @@ namespace SFE::Render {
 		FramebufferDesc target;
 		target.width = kBakeTexels;
 		target.height = kBakeTexels;
-		target.layers = kFrames;
+		target.layers = kBakeLayers;
 		target.renderPass = mBakePass;
 		for (const auto texture : { mBakeColour, mBakeShape, mBakeSurface }) {
 			target.colorAttachments.push_back({ texture, 0, UINT32_MAX });
@@ -363,11 +433,29 @@ namespace SFE::Render {
 		if (packDesc.shaders.vertex && packDesc.shaders.fragment) {
 			mPackPipeline = rhi->createGraphicsPipeline(packDesc);
 		}
+		// The measure: the bake's colour and shape read between texels, never past a frame's edge, and a slot's buffer.
+		DescriptorSetLayoutDesc measureLayout;
+		measureLayout.bindings.push_back({ 0, DescriptorType::CombinedImageSampler, ShaderStage::Compute });
+		measureLayout.bindings.push_back({ 1, DescriptorType::CombinedImageSampler, ShaderStage::Compute });
+		measureLayout.bindings.push_back({ 2, DescriptorType::StorageBuffer, ShaderStage::Compute });
+		mMeasureLayout = rhi->createDescriptorSetLayout(measureLayout);
+		SamplerDesc between;
+		between.minFilter = FilterMode::Linear;
+		between.magFilter = FilterMode::Linear;
+		mMeasureSampler = rhi->createSampler(between);
+		ComputePipelineDesc measureDesc;
+		measureDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/impostor_measure.cs");
+		measureDesc.descriptorSetLayouts = { mMeasureLayout };
+		measureDesc.pushConstantSize = sizeof(MeasurePush);
+		if (measureDesc.compute) {
+			mMeasurePipeline = rhi->createComputePipeline(measureDesc);
+		}
 		// The atlas from the start, a layer at least: the draws' sets bind it whether any is made or not.
 		makeAtlas(1);
-		mReady = mPackPipeline && mBakeTarget;
+		mReady = mPackPipeline && mMeasurePipeline && mBakeTarget;
 		if (!mReady) {
-			LogsModule::Logger::LOG_WARNING("SceneImpostors: the pack's pipeline or the bake's targets were not made; no impostors");
+			LogsModule::Logger::LOG_WARNING("SceneImpostors: the pack's or the measure's pipeline or the bake's targets were not "
+				"made; no impostors");
 		}
 	}
 
@@ -459,6 +547,7 @@ namespace SFE::Render {
 			dropSlots(shape);
 			state.key = key;
 			state.failed = 0;
+			state.measured = false;
 		}
 		state.source = std::move(source);
 		state.bound = true;
@@ -511,6 +600,7 @@ namespace SFE::Render {
 		// Lying any other way up: its frames over the whole sphere from now on, made again.
 		if (size > 0.f && up.y / size < kUpright) {
 			state.hemi = false;
+			state.measured = false;
 			dropSlots(shape);
 			refresh(shape);
 		}
@@ -555,7 +645,11 @@ namespace SFE::Render {
 		record.hi[1] = state.source.hi.y;
 		record.hi[2] = state.source.hi.z;
 		record.flags = state.hemi ? ImpostorRule::kSfeImpostorHemi : 0u;
-		record.best = state.eligible && state.bound && mReady ? ImpostorRule::sfeImpostorError(radius, state.hemi, kParallax) : 0.f;
+		// What it was measured to stray by, the difference's scales in texels of the bake (renderModule/PictureMeasure.h);
+		// till it is, as little as a texel of its finest frames.
+		const float measured = state.measured ? PictureMeasure::straysBy(state.most, 2.f * radius / static_cast<float>(kBakeTexels),
+			PictureMeasure::share()) : 0.f;
+		record.best = state.eligible && state.bound && mReady ? ImpostorRule::sfeImpostorError(radius, measured) : 0.f;
 		if (state.made.layer != kNone && state.bound && record.best > 0.f) {
 			record.layer = state.made.layer;
 			record.place = ImpostorRule::sfeImpostorPlace(state.made.size, state.made.x, state.made.y);
@@ -786,6 +880,31 @@ namespace SFE::Render {
 		gAtlas.layers = mLayerCount;
 		gAtlas.given = gAtlas.made = gAtlas.allShown = gAtlas.allSharp = gAtlas.sharpPixels = gAtlas.sharpWanted = 0;
 		gAtlas.shapes = {};
+		gAtlas.measured = 0;
+		gAtlas.byTexels = {};
+		std::vector<AtlasReport::Strayed> strayed;
+		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
+			const auto* state = mShapes[shape].get();
+			if (!state || !state->measured || !state->bound) {
+				continue;
+			}
+			const float texel = ImpostorRule::sfeImpostorTexelError(mRecords[shape].radius, 0u);
+			const float by = texel > 0.f ? mRecords[shape].best / texel : 0.f;
+			const float bounds[5] = { 1.f, 1.5f, 2.f, 3.f, 4.f };
+			uint32_t bucket = 0;
+			while (bucket < 5 && by > bounds[bucket] * 1.0001f) {
+				++bucket;
+			}
+			++gAtlas.byTexels[bucket];
+			++gAtlas.measured;
+			strayed.push_back({ by, mRecords[shape].radius, state->hemi, state->triangles, state->most });
+		}
+		std::sort(strayed.begin(), strayed.end(), [](const auto& a, const auto& b) { return a.by > b.by; });
+		constexpr size_t kListed = 8;
+		gAtlas.worst.assign(strayed.begin(), strayed.begin() + static_cast<std::ptrdiff_t>((std::min)(kListed, strayed.size())));
+		const size_t middle = strayed.size() / 2 >= kListed / 2 ? strayed.size() / 2 - kListed / 2 : 0;
+		gAtlas.middle.assign(strayed.begin() + static_cast<std::ptrdiff_t>(middle),
+			strayed.begin() + static_cast<std::ptrdiff_t>((std::min)(middle + kListed, strayed.size())));
 		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
 			const auto& demand = demands[shape];
 			if (mShapes[shape] && mShapes[shape]->made.layer != kNone) {
@@ -825,8 +944,7 @@ namespace SFE::Render {
 			mJobs.clear();
 			mMade.clear();
 		}
-		const bool rejudge = kParallax != mParallax || kTriangles != mTriangles;
-		mParallax = kParallax;
+		const bool rejudge = kTriangles != mTriangles;
 		mTriangles = kTriangles;
 		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
 			if (mShapes[shape]) {
@@ -836,15 +954,21 @@ namespace SFE::Render {
 				refresh(shape);
 			}
 		}
-		// Those the device made since: in their new place, their old one let go of.
-		for (const auto& [shape, slot] : mMade) {
-			if (shape < mShapes.size() && mShapes[shape] && mShapes[shape]->pending == slot && slot.layer != kNone) {
+		// Those the device made and measured since: in their new place, their old one let go of, straying by what they were
+		// measured to. One made by a job since given up (its shape's parts changed, its place taken back) is no longer it.
+		for (const auto& made : mMade) {
+			const Slot slot{ made.layer, made.size, made.x, made.y };
+			const uint32_t shape = made.shape;
+			if (shape < mShapes.size() && mShapes[shape] && mShapes[shape]->pending == slot && mShapes[shape]->job == made.job
+				&& slot.layer != kNone) {
 				auto& state = *mShapes[shape];
 				if (state.made.layer != kNone) {
 					mark(state.made, kNone);
 				}
 				state.made = slot;
 				state.pending = Slot{};
+				state.measured = true;
+				state.most = made.most;
 				refresh(shape);
 			}
 		}
@@ -875,7 +999,7 @@ namespace SFE::Render {
 		}
 
 		// Those whose textures are whole now are made, the nearest first, as many a frame as allowed.
-		const size_t most = static_cast<size_t>(std::clamp(kBakes, 1, 64));
+		const size_t most = static_cast<size_t>(std::clamp(kBakes, 1, static_cast<int>(kMostJobs)));
 		std::vector<uint32_t> waiting;
 		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
 			if (mShapes[shape] && mShapes[shape]->waiting) {
@@ -904,7 +1028,10 @@ namespace SFE::Render {
 				state.failed = mFrame;
 				continue;
 			}
-			mJobs.push_back(jobOf(shape));
+			Job job = jobOf(shape);
+			job.id = ++mJobIds;
+			state.job = job.id;
+			mJobs.push_back(std::move(job));
 			state.waiting = false;
 			++started;
 		}
@@ -1055,11 +1182,33 @@ namespace SFE::Render {
 	void SceneImpostors::bake(const CommandListHandle cmd) {
 		auto* rhi = device();
 		// The sets of the parts made a few frames ago, done with.
-		const uint64_t slots = (std::max)(1u, rhi->framesInFlight());
+		const uint32_t slots = (std::max)(1u, rhi->framesInFlight());
 		++mDeviceFrame;
 		while (!mSpentSets.empty() && mSpentSets.front().first + slots + 1 <= mDeviceFrame) {
 			rhi->freeDescriptorSet(mSpentSets.front().second);
 			mSpentSets.erase(mSpentSets.begin());
+		}
+		// What this slot measured when it was last recorded, its frame done by now: those impostors made, each straying by the
+		// most of its ways.
+		if (mMeasureSlots.size() < slots) {
+			mMeasureSlots.resize(slots);
+		}
+		auto& measures = mMeasureSlots[rhi->frameInFlight() % slots];
+		if (!measures.jobs.empty()) {
+			if (const auto* words = static_cast<const float*>(rhi->mapBuffer(measures.buffer, MapMode::Read))) {
+				for (size_t j = 0; j < measures.jobs.size(); ++j) {
+					Measured made = measures.jobs[j];
+					for (uint32_t way = 0; way < kTests; ++way) {
+						for (uint32_t scale = 0; scale < kScales; ++scale) {
+							const float v = words[(j * kTests + way) * kScales + scale];
+							made.most[scale] = (std::max)(made.most[scale], std::isfinite(v) ? v : 1.f);
+						}
+					}
+					mMade.push_back(made);
+				}
+				rhi->unmapBuffer(measures.buffer);
+			}
+			measures.jobs.clear();
 		}
 		if (mJobs.empty() || !mReady || !bakePipeline()) {
 			return;
@@ -1069,16 +1218,39 @@ namespace SFE::Render {
 		if (!frameSet) {
 			return;
 		}
+		if (!measures.buffer) {
+			BufferDesc desc;
+			desc.size = size_t{ kMostJobs } * kTests * kScales * sizeof(float);
+			desc.usage = BufferUsage::Storage;
+			desc.cpuAccess = CpuAccess::Read;
+			desc.debugName = "Impostors measured";
+			measures.buffer = rhi->createBuffer(desc);
+			measures.set = rhi->allocateDescriptorSet(mMeasureLayout);
+			std::vector<WriteDescriptor> writes(3);
+			writes[0].set = measures.set;
+			writes[0].binding = 0;
+			writes[0].images = { DescriptorImageInfo{ mBakeColour, mMeasureSampler } };
+			writes[1].set = measures.set;
+			writes[1].binding = 1;
+			writes[1].images = { DescriptorImageInfo{ mBakeShape, mMeasureSampler } };
+			writes[2].set = measures.set;
+			writes[2].binding = 2;
+			writes[2].buffers = { DescriptorBufferInfo{ measures.buffer, 0, 0 } };
+			rhi->updateDescriptorSets(writes);
+		}
 		SFE_PROFILE_ZONE("Impostors made");
 		rhi->cmdBeginRegion(cmd, "Impostors made");
 		auto* meshes = MeshVaoRegistry::instance();
-		for (const auto& job : mJobs) {
+		// As many as a slot's measures have room for; the rest the next frame.
+		const size_t count = (std::min)(mJobs.size(), size_t{ kMostJobs });
+		for (size_t j = 0; j < count; ++j) {
+			const Job& job = mJobs[j];
 			if (job.slot.layer >= mAtlasLayers) {
 				continue;
 			}
 			// What the last frames drew from the atlas and the bake read, before either is written again.
-			rhi->cmdPipelineBarrier(cmd, { PipelineStage::FragmentShader, PipelineStage::ColorAttachmentOutput, AccessMask::ShaderRead,
-				AccessMask::ColorAttachmentWrite });
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::FragmentShader | PipelineStage::Compute, PipelineStage::ColorAttachmentOutput,
+				AccessMask::ShaderRead, AccessMask::ColorAttachmentWrite });
 			RenderPassBeginInfo begin;
 			begin.renderPass = mBakePass;
 			begin.framebuffer = mBakeTarget;
@@ -1099,11 +1271,29 @@ namespace SFE::Render {
 				push.material = part.entry;
 				push.part = part.part;
 				rhi->cmdPushConstants(cmd, mBakePipeline, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
-				rhi->cmdDrawIndexed(cmd, part.indexCount, kFrames, part.firstIndex, part.firstVertex, 0);
+				// Its frames, then the ways it is measured from.
+				rhi->cmdDrawIndexed(cmd, part.indexCount, kBakeLayers, part.firstIndex, part.firstVertex, 0);
 			}
 			rhi->cmdEndRenderPass(cmd);
-			rhi->cmdPipelineBarrier(cmd, { PipelineStage::ColorAttachmentOutput, PipelineStage::FragmentShader, AccessMask::ColorAttachmentWrite,
-				AccessMask::ShaderRead });
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::ColorAttachmentOutput, PipelineStage::FragmentShader | PipelineStage::Compute,
+				AccessMask::ColorAttachmentWrite, AccessMask::ShaderRead });
+			// Measured against its triangles from each way.
+			const uint32_t place = static_cast<uint32_t>(measures.jobs.size());
+			rhi->cmdBindPipeline(cmd, mMeasurePipeline);
+			rhi->cmdBindDescriptorSets(cmd, mMeasurePipeline, 0, &measures.set, 1);
+			MeasurePush measure;
+			measure.first = place * kTests * kScales;
+			measure.flags = job.push.flags;
+			rhi->cmdPushConstants(cmd, mMeasurePipeline, ShaderStage::Compute, &measure, sizeof(measure));
+			rhi->cmdDispatch(cmd, kTests, 1, 1);
+			Measured made;
+			made.shape = job.shape;
+			made.layer = job.slot.layer;
+			made.size = job.slot.size;
+			made.x = job.slot.x;
+			made.y = job.slot.y;
+			made.job = job.id;
+			measures.jobs.push_back(made);
 			// Each of its place's levels from the bake, over that place alone.
 			const Slot& slot = job.slot;
 			for (uint32_t level = 0; level + slot.size < kLevels; ++level) {
@@ -1140,9 +1330,10 @@ namespace SFE::Render {
 			}
 			rhi->cmdPipelineBarrier(cmd, { PipelineStage::ColorAttachmentOutput, PipelineStage::FragmentShader, AccessMask::ColorAttachmentWrite,
 				AccessMask::ShaderRead });
-			mMade.emplace_back(job.shape, job.slot);
 		}
+		// The measures for the CPU when this slot comes round.
+		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Host, AccessMask::ShaderWrite, AccessMask::HostRead });
 		rhi->cmdEndRegion(cmd);
-		mJobs.clear();
+		mJobs.erase(mJobs.begin(), mJobs.begin() + static_cast<std::ptrdiff_t>(count));
 	}
 }

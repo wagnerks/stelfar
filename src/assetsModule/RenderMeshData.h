@@ -25,5 +25,8 @@ namespace SFE {
 		// A vertex of it hangs from a bone (Vertex3D::boneIDs): drawn by its shaders' skinning variant, every other mesh
 		// by the one without the skin's code (GpuScene::vertexVariant).
 		bool skinned = false;
+		// Its clusters are in the registry's pool (MeshVaoRegistry, Mesh::clusters): a group of it may draw it by them
+		// (GpuScene::DrawGroup::clustered).
+		bool clustered = false;
 	};
 }

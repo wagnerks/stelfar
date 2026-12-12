@@ -47,12 +47,9 @@ namespace SFE {
 		// comes out so changes on at most this share of its pixels at full detail.
 		constexpr int kSideViewPixels = 96;
 		constexpr float kSideBackShare = 0.01f;
-		// A mesh of loose pieces -- a tree's needle sprays, a bush's leaves: cards of a few triangles each, every card's
-		// edge a border of the surface -- is one the simplifier cannot collapse: each card is already as simple as it
-		// goes. Its levels drop whole pieces instead (droppingPieces), fewer than this many pieces being no such mesh.
-		constexpr size_t kMinPieces = 16;
-		// ... and a level keeps at least this many of them.
-		constexpr size_t kKeptPieces = 4;
+		// A mesh of loose pieces drops whole ones (kLoosePiecesLeast, MeshLod.h); a level keeps at least the widest few.
+		constexpr size_t kMinPieces = kLoosePiecesLeast;
+		constexpr size_t kKeptPieces = kLoosePiecesKept;
 		// How far below the simplifier's limit a level looks for the narrowest a loose piece may be and stay, in halves of
 		// an octave (buildMeshLods): 16, down to a 256th of it.
 		constexpr int kNarrowSteps = 16;
@@ -582,9 +579,7 @@ namespace SFE {
 							}
 						}
 					}
-					bool solid = false;
-					const float across = strokeWidth(corners, &solid);
-					width[piece] = solid && sidesOf(corners)[2] >= kStrokeLength * across ? across : 0.f;
+					width[piece] = pieceWidth(corners).lost;
 				}
 				return width[piece];
 			};
@@ -653,6 +648,14 @@ namespace SFE {
 				}
 			}
 		}
+	}
+
+	PieceWidth pieceWidth(const std::vector<std::array<float, 3>>& corners) {
+		PieceWidth out;
+		bool solid = false;
+		out.width = strokeWidth(corners, &solid);
+		out.lost = solid && sidesOf(corners)[2] >= kStrokeLength * out.width ? out.width : 0.f;
+		return out;
 	}
 
 	namespace {

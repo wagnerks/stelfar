@@ -846,11 +846,17 @@ namespace SFE::SceneAggregatesTests {
 			ASSERT_TRUE(a && a->stands());
 			EXPECT_FLOAT_EQ(a->edge, cellVoxel);
 			EXPECT_EQ(crown->finerMade.load(), made == Made::WhenAsked ? 1 : 0) << "made finer when its levels already held its copies, or more than once";
+			// A cell errs by its voxels, or by what the level it takes of its copies' errs by where that is more.
+			const auto taken = aggregates.cellVoxelsOf(crown->voxels);
+			ASSERT_TRUE(taken && *taken);
+			const VoxelLevel& takenLevel = taken->levels[taken->levelFor(a->edge * 0.5f, 1.f)];
+			EXPECT_NEAR(a->error, (std::max)(a->edge, takenLevel.error), 1e-5f * a->error) << "a cell errs by other than its voxels or its copies'";
 			if (finer) {
+				EXPECT_EQ(takenLevel.error, takenLevel.edge) << "a level only the cells take measured";
 				EXPECT_EQ(a->error, a->edge) << "a fine cell errs by more than its voxels";
 			}
 			else {
-				EXPECT_NEAR(a->error, model.levels[0].edge, 1e-5f * model.levels[0].edge) << "with none finer, a cell errs by its copies' finest";
+				EXPECT_NEAR(a->error, (std::max)(a->edge, model.levels[0].error), 1e-5f * model.levels[0].error) << "with none finer, a cell errs by its copies' finest";
 			}
 			for (const float distance : { 0.5f, 2.f, 8.f, 30.f, 120.f, 500.f, 2000.f }) {
 				const auto view = cameraView(Math::Vec3(copies[0].transform[3]) + Math::Vec3{ 0.f, 1.5f, distance }, { 0.f, 0.f, -1.f }, 60.f, 1080.f, 1.f);
@@ -884,8 +890,10 @@ namespace SFE::SceneAggregatesTests {
 			std::vector<Copy> copies;
 			std::string why;
 			float most = 0.f; // the largest stretch in the cell
+			std::vector<float> stretches;
 			const auto add = [&](const float stretch, const int asked) {
 				most = (std::max)(most, stretch);
+				stretches.push_back(stretch);
 				const auto object = static_cast<uint32_t>(copies.size());
 				copies.push_back({ sheet.get(), placed({ 1.f + static_cast<float>(object), 0.5f, 3.f }, 0.f, 0.f, stretch), 0.f, 3u });
 				tell(aggregates, { object }, copies);
@@ -898,12 +906,18 @@ namespace SFE::SceneAggregatesTests {
 				ASSERT_TRUE(a && a->stands()) << what;
 				const float cellsTake = aggregates.cellVoxelsOf(sheet->voxels)->levels.front().edge;
 				ASSERT_EQ(tree.nodeOf(object), tree.nodeOf(0)) << "the copies in one cell";
+				// The cell errs by its voxels, or by what the level each copy is taken at errs by, stretched, where that is more.
+				const auto taken = aggregates.cellVoxelsOf(sheet->voxels);
+				float copiesErr = 0.f;
+				for (const float s : stretches) {
+					copiesErr = (std::max)(copiesErr, taken->levels[taken->levelFor(a->edge * 0.5f, s)].error * s);
+				}
+				EXPECT_NEAR(a->error, (std::max)(a->edge, copiesErr), 1e-5f) << what << ": the cell errs by other than its voxels or its copies'";
 				if (finer || sheet->voxels->levels.front().edge * most <= floor) {
-					EXPECT_EQ(a->error, a->edge) << what << ": the cell errs by more than its voxels";
 					EXPECT_LE(cellsTake * most, floor * 1.0001f) << what;
 				}
 				else {
-					EXPECT_NEAR(a->error, sheet->voxels->levels.front().edge * most, 1e-5f) << what << ": the cell errs by other than its copies' voxels stretched";
+					EXPECT_GE(a->error, sheet->voxels->levels.front().edge * most * 0.9999f) << what << ": the cell errs by less than its copies' voxels stretched";
 				}
 				std::printf("%s: the cells take voxels of %.4f, the cell errs by %.3f (its voxels %.3f)\n", what.c_str(), cellsTake, a->error, a->edge);
 			};
@@ -1321,7 +1335,7 @@ namespace SFE::SceneAggregatesTests {
 		const auto copyError = [&](const SceneAggregates* aggregates, const uint32_t copy, const float cellVoxel) {
 			const auto v = aggregates ? aggregates->cellVoxelsOf(sources[copy].voxels) : sources[copy].voxels;
 			const float stretch = stretchOf(sources[copy].transform);
-			return v && !v->levels.empty() ? v->levels[v->levelFor(cellVoxel * 0.5f, stretch)].edge * stretch : 0.f;
+			return v && !v->levels.empty() ? v->levels[v->levelFor(cellVoxel * 0.5f, stretch)].error * stretch : 0.f;
 		};
 		{
 			// Copies whose voxels as loaded, stretched, go no finer than a cell of the finest level takes: such a cell errs by

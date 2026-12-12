@@ -48,10 +48,10 @@ namespace SFE::Render::RenderPasses {
 		Held<DescriptorSetLayoutHandle> mBufferLayout;
 		Held<DescriptorSetLayoutHandle> mTextureLayout;
 		// Each a pair: for the casters that hang from no bone and for those that do (GpuScene::vertexVariant).
-		Held<PipelineHandle> mOpaque[2];
+		Held<PipelineHandle> mOpaque[GpuScene::kVertexKinds];
 		Held<PipelineHandle> mVoxels; // the scene's voxels (GpuScene::drawVoxels)
 		Held<PipelineHandle> mImpostors; // and its impostors (GpuScene::drawImpostors)
-		Held<PipelineHandle> mCutout[2];
+		Held<PipelineHandle> mCutout[GpuScene::kVertexKinds];
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 		Held<DescriptorSetHandle> mSet;
 		uint32_t mBoundIds[5]{};

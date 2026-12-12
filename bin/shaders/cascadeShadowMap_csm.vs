@@ -6,12 +6,8 @@
 #define SFE_WIND_LIMBS
 #include "sfe_wind.glsl"
 // Cascade casters only: the cascade matrix applied here, which is what let the cascade geometry shader go away.
-layout(location = 0) in vec3 aPos;
-layout(location = 2) in vec2 aTexCoords;
-layout(location = 5) in ivec4 aBoneIds;
-layout(location = 6) in vec4 aWeights;
-layout(location = 7) in vec2 aTexCoords1;
-layout(location = 8) in uint aLimb; // the limb of a plant its vertex hangs on, see sfe_gbuffer_vertex.glsl
+// Its vertex, from the streams or a visible cluster's (SFE_CLUSTERED); aLimb the limb of a plant it hangs on.
+#include "sfe_vertex_input.glsl"
 
 layout(location = 1) out vec2 TexCoords;
 layout(location = 2) out vec2 TexCoords1;
@@ -39,6 +35,7 @@ layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
 #include "sfe_cascade_push.glsl"
 
 void main() {
+    SFE_FETCH_VERTEX();
     SfeInstance instance = sfeInstances[SFE_INSTANCE_ID];
     uint index = instance.entity;
     vMaterial = instance.material;

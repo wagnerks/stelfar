@@ -133,6 +133,11 @@ namespace SFE {
 			else if (arg == "--frames" && valued(i)) {
 				o.frameLimit = std::atoi(argv[++i]);
 			}
+			// A run held to so many frames a second (EngineConfig::maxFps): one beside another program on the same GPU --
+			// a check run while someone plays -- taking only what it needs of it.
+			else if (arg == "--max-fps" && valued(i)) {
+				o.maxFps = (std::max)(1, std::atoi(argv[++i]));
+			}
 			else if (arg == "--fixed-dt" && valued(i)) {
 				o.fixedDeltaTime = static_cast<float>(std::atof(argv[++i]));
 			}

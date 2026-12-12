@@ -1,5 +1,6 @@
 #include "ClusterMesh.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -33,6 +34,7 @@ namespace SFE {
 			h.vector(c.nodes);
 			h.vector(c.vertices);
 			h.vector(c.triangles);
+			h.vector(c.bones);
 			return h.result();
 		}
 
@@ -45,6 +47,25 @@ namespace SFE {
 			const float d[3] = { outer.centre[0] - inner.centre[0], outer.centre[1] - inner.centre[1], outer.centre[2] - inner.centre[2] };
 			const float distance = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
 			return distance + inner.radius <= outer.radius * (1.f + kHoldSlack) + 1e-6f;
+		}
+
+		// Whether a run of a skinned mesh's bones lies inside them, sorted, each bone once.
+		bool runFits(const ClusterMesh& c, const ClusterBones& run) {
+			if (uint64_t{ run.first } + run.count > c.bones.size()) {
+				return false;
+			}
+			for (uint32_t k = 1; k < run.count; ++k) {
+				if (!(c.bones[run.first + k - 1] < c.bones[run.first + k])) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		// Whether every bone of `inner` is in `outer` (both runs that fit).
+		bool runHolds(const ClusterMesh& c, const ClusterBones& outer, const ClusterBones& inner) {
+			return std::includes(c.bones.begin() + outer.first, c.bones.begin() + outer.first + outer.count, c.bones.begin() + inner.first,
+				c.bones.begin() + inner.first + inner.count);
 		}
 	}
 
@@ -107,13 +128,17 @@ namespace SFE {
 		for (size_t g = 0; g < groupCount; ++g) {
 			const ClusterGroup& group = c.groups[g];
 			const std::string at = "group " + std::to_string(g);
+			// No outputs: a group that took the last of its pieces out of the mesh (ClusterGroup).
 			if (group.memberCount == 0 || uint64_t{ group.firstMember } + group.memberCount > c.members.size()
-				|| group.outputCount == 0 || uint64_t{ group.firstOutput } + group.outputCount > c.outputs.size()) {
+				|| uint64_t{ group.firstOutput } + group.outputCount > c.outputs.size()) {
 				return fail(at + ": its members or outputs are out of range");
 			}
 			if (!finite(group.lodBounds) || !std::isfinite(group.error) || group.error < 0.f
 				|| group.error < group.geometric || group.error < group.appearance) {
 				return fail(at + ": its error is not the most of its parts");
+			}
+			if (!std::isfinite(group.lost) || group.lost < 0.f) {
+				return fail(at + ": what it has lost is not finite");
 			}
 			for (uint32_t k = 0; k < group.memberCount; ++k) {
 				const uint32_t m = c.members[group.firstMember + k];
@@ -123,9 +148,13 @@ namespace SFE {
 				++asMember[m];
 				const Cluster& member = c.clusters[m];
 				const float below = member.self == none ? 0.f : c.groups[member.self].error;
+				const float lostBelow = member.self == none ? 0.f : c.groups[member.self].lost;
 				const ClusterSphere& sphere = member.self == none ? member.bounds : c.groups[member.self].lodBounds;
 				if (below > group.error) {
 					return fail(at + ": errs less than a group under it");
+				}
+				if (lostBelow > group.lost) {
+					return fail(at + ": has lost less than a group under it");
 				}
 				if (!holds(group.lodBounds, sphere)) {
 					return fail(at + ": its sphere does not hold a member's own");
@@ -151,7 +180,7 @@ namespace SFE {
 		for (size_t n = 0; n < c.nodes.size(); ++n) {
 			const ClusterNode& node = c.nodes[n];
 			const std::string at = "node " + std::to_string(n);
-			if (!finite(node.bounds) || !finite(node.lodBounds) || !(node.parentError >= 0.f)) {
+			if (!finite(node.bounds) || !finite(node.lodBounds) || !(node.parentError >= 0.f) || !(node.parentLost >= 0.f)) {
 				return fail(at + ": its spheres or error are not finite");
 			}
 			if (node.leaf) {
@@ -165,7 +194,9 @@ namespace SFE {
 						return fail(at + ": does not hold a cluster's bounds");
 					}
 					const float parentError = cl.parent == none ? ClusterMesh::kNever : c.groups[cl.parent].error;
-					if (parentError > node.parentError || (cl.parent != none && !holds(node.lodBounds, c.groups[cl.parent].lodBounds))) {
+					const float parentLost = cl.parent == none ? ClusterMesh::kNever : c.groups[cl.parent].lost;
+					if (parentError > node.parentError || parentLost > node.parentLost
+						|| (cl.parent != none && !holds(node.lodBounds, c.groups[cl.parent].lodBounds))) {
 						return fail(at + ": does not hold a cluster's replacement");
 					}
 				}
@@ -176,7 +207,8 @@ namespace SFE {
 			}
 			for (uint32_t k = node.first; k < node.first + node.count; ++k) {
 				const ClusterNode& child = c.nodes[k];
-				if (!holds(node.bounds, child.bounds) || !holds(node.lodBounds, child.lodBounds) || child.parentError > node.parentError) {
+				if (!holds(node.bounds, child.bounds) || !holds(node.lodBounds, child.lodBounds) || child.parentError > node.parentError
+					|| child.parentLost > node.parentLost) {
 					return fail(at + ": does not hold a child");
 				}
 			}
@@ -184,6 +216,51 @@ namespace SFE {
 		for (size_t i = 0; i < clusterCount; ++i) {
 			if (inLeaf[i] != 1) {
 				return fail("cluster " + std::to_string(i) + ": not in one leaf");
+			}
+		}
+
+		// A skinned mesh's bones: a group's holding what it was made of, a node's what is below it, so no posed sphere is
+		// nearer than one above it (ClusterMesh's "A skinned mesh"). A rigid mesh names none.
+		if (!c.skinned) {
+			const auto none = [](const ClusterBones& run) { return run.count == 0; };
+			const bool named = !c.bones.empty() || !std::all_of(c.clusters.begin(), c.clusters.end(), [&](const Cluster& cl) { return none(cl.bones); })
+				|| !std::all_of(c.groups.begin(), c.groups.end(), [&](const ClusterGroup& g) { return none(g.bones); })
+				|| !std::all_of(c.nodes.begin(), c.nodes.end(), [&](const ClusterNode& n) { return none(n.bones) && none(n.lodBones); });
+			return named ? fail("a rigid mesh names bones") : true;
+		}
+		for (size_t i = 0; i < clusterCount; ++i) {
+			if (!runFits(c, c.clusters[i].bones) || c.clusters[i].bones.count == 0) {
+				return fail("cluster " + std::to_string(i) + ": its bones are out of range");
+			}
+		}
+		for (size_t g = 0; g < groupCount; ++g) {
+			const ClusterGroup& group = c.groups[g];
+			if (!runFits(c, group.bones)) {
+				return fail("group " + std::to_string(g) + ": its bones are out of range");
+			}
+			for (uint32_t k = 0; k < group.memberCount; ++k) {
+				const Cluster& member = c.clusters[c.members[group.firstMember + k]];
+				if (!runHolds(c, group.bones, member.bones) || (member.self != none && !runHolds(c, group.bones, c.groups[member.self].bones))) {
+					return fail("group " + std::to_string(g) + ": its bones do not hold a member's");
+				}
+			}
+		}
+		for (size_t n = 0; n < c.nodes.size(); ++n) {
+			const ClusterNode& node = c.nodes[n];
+			const std::string at = "node " + std::to_string(n);
+			if (!runFits(c, node.bones) || !runFits(c, node.lodBones)) {
+				return fail(at + ": its bones are out of range");
+			}
+			for (uint32_t k = node.first; k < node.first + node.count; ++k) {
+				if (node.leaf) {
+					const Cluster& cl = c.clusters[k];
+					if (!runHolds(c, node.bones, cl.bones) || (cl.parent != none && !runHolds(c, node.lodBones, c.groups[cl.parent].bones))) {
+						return fail(at + ": its bones do not hold a cluster's");
+					}
+				}
+				else if (!runHolds(c, node.bones, c.nodes[k].bones) || !runHolds(c, node.lodBones, c.nodes[k].lodBones)) {
+					return fail(at + ": its bones do not hold a child's");
+				}
 			}
 		}
 		return true;
@@ -232,6 +309,7 @@ namespace SFE {
 		out.vector(c.nodes);
 		out.vector(c.vertices);
 		out.vector(c.triangles);
+		out.vector(c.bones);
 		out.value(checkOf(c));
 		return out.commit();
 	}
@@ -262,6 +340,7 @@ namespace SFE {
 		in.vector(c.nodes);
 		in.vector(c.vertices);
 		in.vector(c.triangles);
+		in.vector(c.bones);
 		uint64_t check = 0;
 		in.value(check);
 		if (!in || kind > static_cast<uint32_t>(ClusterMeshKind::Invalid)) {

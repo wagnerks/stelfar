@@ -1,6 +1,7 @@
 ﻿#include "CascadedShadowPass.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -317,6 +318,8 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	bufferLayoutDesc.bindings.emplace_back(5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Vertex | kTessellation);
 	// cascadeShadowMap_csm.vs reads a plant's limbs (Limbs).
 	bufferLayoutDesc.bindings.emplace_back(38, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex);
+	// A clustered caster's vertices, pulled (MeshVaoRegistry::bindPull).
+	MeshVaoRegistry::addPullBindings(bufferLayoutDesc);
 	mBufferLayout = rhi->createDescriptorSetLayout(bufferLayoutDesc);
 
 	Render::DescriptorSetLayoutDesc textureLayoutDesc;
@@ -342,24 +345,27 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	pipelineDesc.pushConstantSize = 16u;
 	// The vertex shader applies the cascade matrix now, so it needs the push block too.
 	pipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
-	// Every pipeline below made twice, for the casters that hang from no bone and for those that do: the skin's code left
-	// out of the first (GpuScene::vertexVariant).
-	const ShaderModuleHandle vertex[2] = {
-		rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/cascadeShadowMap_csm.vs", false)),
-		rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/cascadeShadowMap_csm.vs", true)),
+	// Every pipeline below made for each kind of vertex (GpuScene::VertexKind): the casters that hang from no bone, the skin's
+	// code left out (GpuScene::vertexVariant), those that do, and those drawn by their clusters, their vertices pulled and
+	// none of the streams' input (GpuScene::vertexLayout). The first `kinds` of them.
+	using Kinds = std::array<ShaderModuleHandle, GpuScene::kVertexKinds>;
+	const auto vertices = [&](const char* shader, const size_t kinds) {
+		Kinds out{};
+		for (size_t kind = 0; kind < kinds; ++kind) {
+			out[kind] = rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant(shader, static_cast<GpuScene::VertexKind>(kind)));
+		}
+		return out;
 	};
-	const auto make = [&](PipelineHandle (&pair)[2], const ShaderModuleHandle (&vertices)[2]) {
-		for (size_t skinned = 0; skinned < 2; ++skinned) {
-			pipelineDesc.shaders.vertex = vertices[skinned];
-			pair[skinned] = rhi->createGraphicsPipeline(pipelineDesc);
+	const Kinds vertex = vertices("shaders/cascadeShadowMap_csm.vs", GpuScene::kVertexKinds);
+	const auto make = [&](PipelineHandle (&made)[GpuScene::kVertexKinds], const Kinds& shaders) {
+		for (size_t kind = 0; kind < GpuScene::kVertexKinds; ++kind) {
+			if (shaders[kind]) {
+				pipelineDesc.shaders.vertex = shaders[kind];
+				pipelineDesc.layout = GpuScene::vertexLayout(static_cast<GpuScene::VertexKind>(kind));
+				made[kind] = rhi->createGraphicsPipeline(pipelineDesc);
+			}
 		}
 	};
-	
-	Render::VertexLayoutDesc vaoDesc;
-	// A mesh of the registry, its vertices in streams (VertexStreams).
-	vaoDesc = SFE::VertexStreams::layout();
-
-	pipelineDesc.layout = vaoDesc;
 
 	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs");
 	make(pipelineOpaque, vertex);
@@ -381,10 +387,7 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	reliefTextureLayoutDesc.bindings.emplace_back(4, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	reliefTextureLayoutDesc.bindings.emplace_back(6, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::TessEval);
 	mReliefTextureLayout = rhi->createDescriptorSetLayout(reliefTextureLayoutDesc);
-	const ShaderModuleHandle reliefVertex[2] = {
-		rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/cascadeShadowMap_relief.vs", false)),
-		rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/cascadeShadowMap_relief.vs", true)),
-	};
+	const Kinds reliefVertex = vertices("shaders/cascadeShadowMap_relief.vs", 2);
 	const auto reliefControl = rhi->loadShader(ShaderStage::TessControl, "shaders/cascadeShadowMap_relief.tesc");
 	const auto reliefEvaluation = rhi->loadShader(ShaderStage::TessEval, "shaders/cascadeShadowMap_relief.tese");
 	if (reliefVertex[0] && reliefVertex[1] && reliefControl && reliefEvaluation) {
@@ -606,7 +609,6 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		mProxyRegistered = true;
 	}
 	const auto materials = renderSystem->materials().upload();
-	const auto* meshes = SFE::MeshVaoRegistry::instance();
 	// Whatever else draws casters of its own -- grass, impostors, a game's own -- says so by implementing
 	// ShadowCasterPass; this pass does not know what they are.
 	std::vector<ShadowCasterPass*> casters;
@@ -656,8 +658,10 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		// In a coarse one a caster's own shading is too far off to show the coarser silhouette.
 		const bool fine = texelsPerMetre >= kFineTexelsPerMetre;
 		mCascades[layer].view.lodBias = fine ? 0u : 1u;
+		// Its opaque casters drawn by their back faces alone (CullMode::Front, below): a closed one's clusters wholly facing
+		// the sun are left out before they are drawn (GpuScene::ShadowSide).
 		if (!skip[layer] && layer < mCascadesNow.size()) {
-			culls.push_back({ &mCascades[layer].view, frustum, layer < firstFar ? &renderDataHandle.mCamFrustum : nullptr, texelsPerMetre });
+			culls.push_back({ &mCascades[layer].view, frustum, layer < firstFar ? &renderDataHandle.mCamFrustum : nullptr, texelsPerMetre, true });
 		}
 	}
 	const bool culled = scene.cullShadowCasters(cmd, culls, mData.lightDirection);
@@ -708,6 +712,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				});
 			}
 			Limbs::instance().bind(*rhi, cascade.set);
+			MeshVaoRegistry::instance()->bindPull(*rhi, cascade.set);
 		}
 
 		RenderPassBeginInfo begin;
@@ -759,11 +764,11 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 					continue;
 				}
 				// A displaced relief's on its own pipelines, when the device has them.
-				const size_t skinned = group.skinned ? 1 : 0;
-				const bool relief = group.tessellated && pipelineOpaqueRelief[skinned];
+				const auto kind = static_cast<size_t>(GpuScene::vertexKind(group));
+				const bool relief = group.tessellated && pipelineOpaqueRelief[kind];
 				const auto pipeline = relief
-					? (!group.cutout ? pipelineOpaqueRelief : solidCutouts ? pipelineCutoutSolidRelief : pipelineCutoutRelief)[skinned]
-					: (!group.cutout ? pipelineOpaque : solidCutouts ? pipelineCutoutSolid : pipelineCutout)[skinned];
+					? (!group.cutout ? pipelineOpaqueRelief : solidCutouts ? pipelineCutoutSolidRelief : pipelineCutoutRelief)[kind]
+					: (!group.cutout ? pipelineOpaque : solidCutouts ? pipelineCutoutSolid : pipelineCutout)[kind];
 				steps.push_back({ &group, pipeline, relief ? reliefSet(group.maskTexture, group.reliefTexture)
 					: mMaskSets.get(mTextureLayout, 4, group.maskTexture), relief });
 			}
@@ -788,8 +793,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 						bound = pipeline;
 						rhi->cmdBindPipeline(list, pipeline);
 						// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
-						meshes->bindVertexBuffers(list);
-						rhi->cmdBindIndexBuffer(list, meshes->indexBuffer(), IndexType::Uint32, 0);
+						scene.bindGeometry(list, cascade.view, *group);
 						rhi->cmdPushConstants(list, pipeline, relief ? kReliefPushStages : ShaderStage::Vertex | ShaderStage::Fragment,
 							&push, sizeof(push));
 						rhi->cmdSetDepthBias(list, 0.f, renderDataHandle.graphics.shadowSlopeBias, depthBiasMost);

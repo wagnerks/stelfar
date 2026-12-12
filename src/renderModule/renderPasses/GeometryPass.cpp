@@ -773,8 +773,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 					bound = pipeline;
 					rhi->cmdBindPipeline(list, pipeline);
 					// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
-					meshes->bindVertexBuffers(list);
-					rhi->cmdBindIndexBuffer(list, meshes->indexBuffer(), IndexType::Uint32, 0);
+					scene.bindGeometry(list, view, group);
 					rhi->cmdBindDescriptorSets(list, pipeline, 0, sets, 2);
 					// The application's frame data, after the pass's own sets (UserFrameSet::bind).
 					UserFrameSet::instance().bind(list, pipeline);
@@ -815,7 +814,6 @@ void GeometryPass::shadeGround(SystemsModule::RenderData& renderDataHandle, cons
 	auto& scene = renderSystem->scene();
 	const auto& groups = scene.groups(GpuScene::List::GBuffer);
 	const auto& slot = mFrames[rhi->frameInFlight() % mGpuFrames];
-	const auto* meshes = SFE::MeshVaoRegistry::instance();
 	const auto frameSet = renderSystem->frameSetHandle();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	RenderPassBeginInfo begin;
@@ -898,8 +896,7 @@ void GeometryPass::shadeGround(SystemsModule::RenderData& renderDataHandle, cons
 				if (pipeline.id != bound.id) {
 					bound = pipeline;
 					rhi->cmdBindPipeline(cmd, pipeline);
-					meshes->bindVertexBuffers(cmd);
-					rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
+					scene.bindGeometry(cmd, mCameraView, group);
 					rhi->cmdBindDescriptorSets(cmd, pipeline, 0, sets, 2);
 					UserFrameSet::instance().bind(cmd, pipeline);
 					boundTextures = later.textures;
@@ -1015,7 +1012,7 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 	const bool cullBack = group.oneSided || group.drawClass == ComponentsModule::DrawClass::Ground;
 	const uint32_t switches = (fillMode == PolygonFillMode::Line ? 1u : 0u) | (wordless ? 2u : 0u) | (laid ? 4u : 0u)
 		| (group.skinned ? 8u : 0u) | (group.worded ? 16u : 0u) | (cullBack ? 32u : 0u) | (group.tessellated ? 64u : 0u)
-		| (group.nearFade ? 128u : 0u);
+		| (group.nearFade ? 128u : 0u) | (group.clustered ? 256u : 0u);
 	const uint32_t reloads = SFE::ShaderModule::shaderReloads();
 	if (resolved.switches == switches && resolved.reloads == reloads && resolved.vertexShader == group.vertexShader
 		&& resolved.fragmentShader == group.fragmentShader) {
@@ -1026,28 +1023,29 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 	resolved.switches = switches;
 	resolved.reloads = reloads;
 	resolved.pipelines.clear();
-	const auto vertex = GpuScene::vertexVariant(group.vertexShader, group.skinned);
+	const auto kind = GpuScene::vertexKind(group);
+	const auto vertex = GpuScene::vertexVariant(group.vertexShader, kind);
 	// Whether it reads words and fades near the eye, as the group's own shader would: the pre-pass and the surface over it
 	// the same variant, so they cut alike.
 	const bool readsWords = group.worded || !wordless;
 	if (laid) {
 		resolved.rounds = 1;
 		resolved.pipelines.push_back(getGBufferPipeline(vertex, GpuScene::fragmentVariant(kMaskedDepthFS, readsWords, group.nearFade), fillMode,
-			cullBack, group.tessellated));
+			cullBack, group.tessellated, kind));
 		resolved.pipelines.push_back(getGBufferPipeline(vertex, GpuScene::fragmentVariant(kMaskedEarlyFS, readsWords, group.nearFade), fillMode,
-			cullBack, group.tessellated));
+			cullBack, group.tessellated, kind));
 		return resolved;
 	}
 	const auto fragment = GpuScene::fragmentVariant(group.fragmentShader, readsWords, group.nearFade);
 	resolved.pipelines = roundPipelines(fragment, Rounds::declaredBy(group.fragmentShader).rounds, [&](const std::string& shader) {
-		return getGBufferPipeline(vertex, shader, fillMode, cullBack, group.tessellated);
+		return getGBufferPipeline(vertex, shader, fillMode, cullBack, group.tessellated, kind);
 	});
 	resolved.rounds = static_cast<uint32_t>(resolved.pipelines.size());
 	return resolved;
 }
 
 SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& vertexShader, const std::string& fragmentShader,
-	const Render::PolygonFillMode fillMode, const bool cullBack, const bool tessellated) {
+	const Render::PolygonFillMode fillMode, const bool cullBack, const bool tessellated, const GpuScene::VertexKind kind) {
 	const std::string vs = vertexShader.empty() ? ComponentsModule::DefaultGBufferVS : vertexShader;
 	const std::string fs = fragmentShader.empty() ? ComponentsModule::DefaultGBufferFS : fragmentShader;
 	const auto key = vs + "|" + fs + (fillMode == PolygonFillMode::Line ? "|line" : "|fill") + (cullBack ? "|back" : "")
@@ -1070,6 +1068,8 @@ SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& 
 	desc.shaders.vertex = vert;
 	desc.shaders.fragment = frag;
 	desc.fillMode = fillMode;
+	// Its vertices from the streams, or a clustered group's pulled (the vertex shader's variant, which the key names).
+	desc.layout = GpuScene::vertexLayout(kind);
 	// A displaced relief: each triangle a patch, cut by its size on screen and moved by its heights. Without the
 	// device's tessellation (or its shaders), drawn as it is, its parallax alone.
 	if (tessellated) {

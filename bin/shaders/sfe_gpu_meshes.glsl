@@ -15,8 +15,8 @@ struct GpuMesh {
     float lodErrors[6]; // levels 1 on, a share of the mesh's extent
     float lodLost[6];   // and the widest piece each has none of left, the same share
     float uvMetres;     // the metres a unit of its first UV spans on it (TextureStreaming); 0 where its UVs cover nothing
-    uint _pad1;
-    uint _pad2;
+    uint clusterRoot;   // the root of its clusters' walk in the registry's pool (sfe_clusters.glsl), 0xFFFFFFFF for none
+    uint clusterSkin;   // a skinned one's: its clusters' records of bones at clusterSkin + 4 * the cluster's id (sfe_clusters.glsl)
 };
 layout(SFE_SET(0, 26), std430) readonly buffer Meshes {
     GpuMesh meshes[];

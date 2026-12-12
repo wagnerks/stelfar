@@ -16,11 +16,13 @@
 #include "Mesh.h"
 #include "Vertex.h"
 #include "VoxelGather.h"
+#include "VoxelRays.h"
 #include "assetsModule/TextureHandler.h"
 #include "core/BinaryCache.h"
 #include "core/ContentHash.h"
 #include "core/FileSystem.h"
 #include "multithreading/Tasks.h"
+#include "renderModule/PictureMeasure.h"
 #include "renderModule/VoxelRule.h"
 
 namespace SFE {
@@ -752,6 +754,35 @@ namespace SFE {
 			uint32_t part = 0;
 		};
 
+		// A triangle's coordinates of `set` where its corners weigh `l`.
+		void uvOf(const Triangle& tri, const float l[3], const uint32_t set, float& u, float& v) {
+			u = l[0] * tri.c[0].uv[set][0] + l[1] * tri.c[1].uv[set][0] + l[2] * tri.c[2].uv[set][0];
+			v = l[0] * tri.c[0].uv[set][1] + l[1] * tri.c[1].uv[set][1] + l[2] * tri.c[2].uv[set][1];
+		}
+
+		// How much of the light a triangle stops where its corners weigh `l`, and its colour there (linear), its colour's
+		// picture taken over `texels` of it across.
+		float stopsOf(const Triangle& tri, const Look& look, const float l[3], const float texels, float colour[3]) {
+			float stops = look.rule.of(1.f);
+			for (int k = 0; k < 3; ++k) {
+				colour[k] = look.base[k];
+			}
+			if (look.albedo) {
+				float u0;
+				float v0;
+				uvOf(tri, l, look.albedoSet, u0, v0);
+				float sample[4];
+				look.albedo->sample(u0, v0, texels, sample);
+				stops = sample[0];
+				if (stops > 1e-6f) {
+					for (int k = 0; k < 3; ++k) {
+						colour[k] *= sample[k + 1] / stops;
+					}
+				}
+			}
+			return std::min(stops, 1.f);
+		}
+
 		// A stretch of a ray inside a body: rays along `axis` at (u, w) on the grid's ray grid, voxels first..last along it.
 		struct Inside {
 			uint32_t axis;
@@ -1017,32 +1048,8 @@ namespace SFE {
 				for (const uint32_t ti : bins[slab]) {
 					const Triangle& tri = triangles[ti];
 					const Look& look = looks[tri.part];
-					const auto uvAt = [&](const float l[3], const uint32_t set, float& u0, float& v0) {
-						u0 = l[0] * tri.c[0].uv[set][0] + l[1] * tri.c[1].uv[set][0] + l[2] * tri.c[2].uv[set][0];
-						v0 = l[0] * tri.c[0].uv[set][1] + l[1] * tri.c[1].uv[set][1] + l[2] * tri.c[2].uv[set][1];
-					};
-					// How much of the light it stops where its corners weigh `l`, and its colour there, taken over `texels` of
-					// its colour's picture across.
-					const auto stopsAt = [&](const float l[3], const float texels, float colour[3]) {
-						float stops = look.rule.of(1.f);
-						for (int k = 0; k < 3; ++k) {
-							colour[k] = look.base[k];
-						}
-						if (look.albedo) {
-							float u0;
-							float v0;
-							uvAt(l, look.albedoSet, u0, v0);
-							float sample[4];
-							look.albedo->sample(u0, v0, texels, sample);
-							stops = sample[0];
-							if (stops > 1e-6f) {
-								for (int k = 0; k < 3; ++k) {
-									colour[k] *= sample[k + 1] / stops;
-								}
-							}
-						}
-						return std::min(stops, 1.f);
-					};
+					const auto uvAt = [&](const float l[3], const uint32_t set, float& u0, float& v0) { uvOf(tri, l, set, u0, v0); };
+					const auto stopsAt = [&](const float l[3], const float texels, float colour[3]) { return stopsOf(tri, look, l, texels, colour); };
 
 					// The light it stops: along each axis, every ray of the grid through it, in the voxel where it meets it.
 					for (uint32_t axis = 0; axis < 3; ++axis) {
@@ -1249,6 +1256,325 @@ namespace SFE {
 			return map;
 		}
 
+		// The triangles in a grid of cubic cells over their box, each cell listing those whose box (a hair larger) meets it:
+		// what a ray is sent through, cell by cell, nearest first.
+		struct TriangleGrid {
+			double origin[3]{};
+			double cell = 1.0;
+			int dims[3]{ 1, 1, 1 };
+			std::vector<uint32_t> first; // each cell's start in `list`, and one past the last cell's
+			std::vector<uint32_t> list;
+		};
+
+		TriangleGrid triangleGridOf(const std::vector<Triangle>& triangles, const float lo[3], const float hi[3]) {
+			TriangleGrid g;
+			double longest = 0.0;
+			for (int a = 0; a < 3; ++a) {
+				longest = std::max(longest, static_cast<double>(hi[a]) - lo[a]);
+			}
+			// About two cells along the longest side for each cube root of the triangles: a few triangles a cell.
+			const int along = std::clamp(static_cast<int>(std::lround(2.0 * std::cbrt(static_cast<double>(triangles.size())))), 1, 128);
+			g.cell = std::max(longest, 1e-6) / along;
+			for (int a = 0; a < 3; ++a) {
+				g.origin[a] = lo[a];
+				g.dims[a] = std::max(1, static_cast<int>(std::ceil((static_cast<double>(hi[a]) - lo[a]) / g.cell)));
+			}
+			const double hair = g.cell * 1e-4;
+			const auto range = [&](const Triangle& t, int from[3], int to[3]) {
+				for (int a = 0; a < 3; ++a) {
+					from[a] = std::clamp(static_cast<int>(std::floor((t.lo[a] - hair - g.origin[a]) / g.cell)), 0, g.dims[a] - 1);
+					to[a] = std::clamp(static_cast<int>(std::floor((t.hi[a] + hair - g.origin[a]) / g.cell)), 0, g.dims[a] - 1);
+				}
+			};
+			const size_t cells = static_cast<size_t>(g.dims[0]) * g.dims[1] * g.dims[2];
+			g.first.assign(cells + 1, 0);
+			const auto each = [&](const auto& visit) {
+				for (uint32_t t = 0; t < triangles.size(); ++t) {
+					int from[3];
+					int to[3];
+					range(triangles[t], from, to);
+					for (int k = from[2]; k <= to[2]; ++k) {
+						for (int j = from[1]; j <= to[1]; ++j) {
+							for (int i = from[0]; i <= to[0]; ++i) {
+								visit(static_cast<size_t>(i) + static_cast<size_t>(g.dims[0]) * (static_cast<size_t>(j) + static_cast<size_t>(g.dims[1]) * k), t);
+							}
+						}
+					}
+				}
+			};
+			each([&](const size_t cell, uint32_t) { ++g.first[cell + 1]; });
+			for (size_t c = 0; c < cells; ++c) {
+				g.first[c + 1] += g.first[c];
+			}
+			g.list.resize(g.first[cells]);
+			std::vector<uint32_t> filled(g.first.begin(), g.first.end() - 1);
+			each([&](const size_t cell, const uint32_t t) { g.list[filled[cell]++] = t; });
+			return g;
+		}
+
+		struct RayHit {
+			double t;
+			uint32_t triangle;
+			float l1;
+			float l2;
+		};
+
+		// What the triangles show of the ray from `o` along the unit `d`, `width` across: every one it meets, nearest first,
+		// each stopping what its material does where it meets it -- its colour's picture read as wide as the ray is across
+		// it -- of what the ones before let through. A one-sided part's triangle is not met from behind, as it is not drawn
+		// from there. `hits` is room for a cell's.
+		VoxelRays::Seen traceTriangles(const TriangleGrid& g, const std::vector<Triangle>& triangles, const std::vector<Look>& looks,
+			const double o[3], const double d[3], const double width, std::vector<RayHit>& hits) {
+			VoxelRays::Seen seen;
+			double tIn = 0.0;
+			double tOut = 1e300;
+			for (int k = 0; k < 3; ++k) {
+				const double lo = g.origin[k];
+				const double hi = g.origin[k] + g.dims[k] * g.cell;
+				if (std::fabs(d[k]) < 1e-15) {
+					if (o[k] < lo || o[k] > hi) {
+						return seen;
+					}
+					continue;
+				}
+				const double a = (lo - o[k]) / d[k];
+				const double b = (hi - o[k]) / d[k];
+				tIn = std::max(tIn, std::min(a, b));
+				tOut = std::min(tOut, std::max(a, b));
+			}
+			if (!(tIn < tOut)) {
+				return seen;
+			}
+			int cell[3];
+			int step[3];
+			double next[3];
+			double delta[3];
+			const double tMid = tIn + 1e-9 * g.cell;
+			for (int k = 0; k < 3; ++k) {
+				const double p = o[k] + d[k] * tMid;
+				cell[k] = std::clamp(static_cast<int>(std::floor((p - g.origin[k]) / g.cell)), 0, g.dims[k] - 1);
+				if (std::fabs(d[k]) < 1e-15) {
+					step[k] = 0;
+					next[k] = 1e300;
+					delta[k] = 1e300;
+					continue;
+				}
+				step[k] = d[k] > 0.0 ? 1 : -1;
+				const double boundary = g.origin[k] + (cell[k] + (d[k] > 0.0 ? 1 : 0)) * g.cell;
+				next[k] = (boundary - o[k]) / d[k];
+				delta[k] = g.cell / std::fabs(d[k]);
+			}
+			// A hit counts in the cell whose stretch of the ray holds it: one met in two cells is met once.
+			double from = 0.0;
+			for (;;) {
+				int axis = 0;
+				if (next[1] < next[axis]) {
+					axis = 1;
+				}
+				if (next[2] < next[axis]) {
+					axis = 2;
+				}
+				const bool last = next[axis] > tOut;
+				const double to = last ? 1e300 : next[axis];
+				const size_t index = static_cast<size_t>(cell[0]) + static_cast<size_t>(g.dims[0]) * (static_cast<size_t>(cell[1]) + static_cast<size_t>(g.dims[1]) * cell[2]);
+				hits.clear();
+				for (uint32_t i = g.first[index]; i < g.first[index + 1]; ++i) {
+					const uint32_t ti = g.list[i];
+					const Triangle& tri = triangles[ti];
+					const double facing = d[0] * tri.facing[0] + d[1] * tri.facing[1] + d[2] * tri.facing[2];
+					if (!looks[tri.part].twoSided && facing > 0.0) {
+						continue;
+					}
+					double e1[3];
+					double e2[3];
+					double tv[3];
+					for (int k = 0; k < 3; ++k) {
+						e1[k] = static_cast<double>(tri.c[1].p[k]) - tri.c[0].p[k];
+						e2[k] = static_cast<double>(tri.c[2].p[k]) - tri.c[0].p[k];
+						tv[k] = o[k] - tri.c[0].p[k];
+					}
+					const double pv[3] = { d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0] };
+					const double det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+					if (std::fabs(det) < 1e-30) {
+						continue;
+					}
+					const double inv = 1.0 / det;
+					const double u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * inv;
+					if (u < 0.0 || u > 1.0) {
+						continue;
+					}
+					const double qv[3] = { tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0] };
+					const double v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * inv;
+					if (v < 0.0 || u + v > 1.0) {
+						continue;
+					}
+					const double t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) * inv;
+					if (t >= from && t < to) {
+						hits.push_back({ t, ti, static_cast<float>(u), static_cast<float>(v) });
+					}
+				}
+				std::sort(hits.begin(), hits.end(), [](const RayHit& a, const RayHit& b) { return a.t != b.t ? a.t < b.t : a.triangle < b.triangle; });
+				for (const RayHit& hit : hits) {
+					const Triangle& tri = triangles[hit.triangle];
+					const float l[3] = { 1.f - hit.l1 - hit.l2, hit.l1, hit.l2 };
+					const double facing = std::fabs(d[0] * tri.facing[0] + d[1] * tri.facing[1] + d[2] * tri.facing[2]);
+					const float across = static_cast<float>(width / std::sqrt(std::max(facing, 0.05)) * tri.texels);
+					float colour[3];
+					const double stops = stopsOf(tri, looks[tri.part], l, across, colour);
+					if (!(stops > 0.0)) {
+						continue;
+					}
+					for (int c = 0; c < 3; ++c) {
+						seen.albedo[c] += seen.through * stops * colour[c];
+					}
+					seen.through *= 1.0 - stops;
+					if (seen.through <= 1e-4) {
+						seen.through = 0.0;
+						return seen;
+					}
+				}
+				if (last) {
+					break;
+				}
+				from = to;
+				cell[axis] += step[axis];
+				if (cell[axis] < 0 || cell[axis] >= g.dims[axis]) {
+					break;
+				}
+				next[axis] += delta[axis];
+			}
+			return seen;
+		}
+
+		// The ways a level is measured from: the 26 round a cube -- along its axes, its edges' diagonals and its corners'.
+		std::vector<std::array<double, 3>> measureWays() {
+			std::vector<std::array<double, 3>> ways;
+			for (int z = -1; z <= 1; ++z) {
+				for (int y = -1; y <= 1; ++y) {
+					for (int x = -1; x <= 1; ++x) {
+						if (x == 0 && y == 0 && z == 0) {
+							continue;
+						}
+						const double length = std::sqrt(static_cast<double>(x * x + y * y + z * z));
+						ways.push_back({ x / length, y / length, z / length });
+					}
+				}
+			}
+			return ways;
+		}
+
+		// The pictures of a level measured from, at most this many texels across: a texel half a voxel's edge, coarser for a
+		// model so finely made that would be more.
+		constexpr double kMeasureTexels = 256.0;
+		// How far round the model's box its pictures reach: two of a level's voxels, past all its grid and its sheets hold.
+		double measureMargin(const double edge) {
+			return 2.0 * edge;
+		}
+
+		// What each of `count` levels from `first` strays from the triangles by (VoxelModel), in the model's units, the
+		// pictures' texel the least it tells: the levels' pictures from every way at once.
+		std::vector<float> straysOf(const VoxelModel& model, const uint32_t first, const uint32_t count, const std::vector<Triangle>& triangles,
+			const std::vector<Look>& looks) {
+			std::vector<float> strays(count, 0.f);
+			if (count == 0 || triangles.empty()) {
+				return strays;
+			}
+			const TriangleGrid grid = triangleGridOf(triangles, model.lo, model.hi);
+			const auto ways = measureWays();
+			std::vector<VoxelRays::Field> fields;
+			std::vector<double> texels;
+			for (uint32_t l = first; l < first + count; ++l) {
+				fields.push_back(VoxelRays::fieldOf(model, l));
+				// Half a voxel's edge, or as coarse as keeps the box and the margin round it (measureMargin) within the
+				// pictures' most texels from every way: its diagonal no longer.
+				double diagonal = 0.0;
+				for (int a = 0; a < 3; ++a) {
+					const double extent = static_cast<double>(model.hi[a]) - model.lo[a] + 2.0 * measureMargin(model.levels[l].edge);
+					diagonal += extent * extent;
+				}
+				texels.push_back(std::max(model.levels[l].edge * 0.5, std::sqrt(diagonal) / kMeasureTexels));
+			}
+			std::vector<std::array<float, Render::PictureMeasure::kScales>> most(static_cast<size_t>(count) * ways.size());
+			Tasks::forEach(most.size(), [&](const size_t job) {
+				const size_t level = job / ways.size();
+				const auto& d = ways[job % ways.size()];
+				const double texel = texels[level];
+				const double margin = measureMargin(model.levels[first + level].edge);
+				// The picture's axes across the way, and the box's corners along them.
+				const double helper[3] = { std::fabs(d[0]) < 0.9 ? 1.0 : 0.0, std::fabs(d[0]) < 0.9 ? 0.0 : 1.0, 0.0 };
+				double u[3] = { d[1] * helper[2] - d[2] * helper[1], d[2] * helper[0] - d[0] * helper[2], d[0] * helper[1] - d[1] * helper[0] };
+				const double ul = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+				for (double& x : u) {
+					x /= ul;
+				}
+				const double v[3] = { d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0] };
+				double range[3][2] = { { 1e300, -1e300 }, { 1e300, -1e300 }, { 1e300, -1e300 } };
+				for (int corner = 0; corner < 8; ++corner) {
+					double p[3];
+					for (int a = 0; a < 3; ++a) {
+						p[a] = (corner >> a) & 1 ? model.hi[a] + margin : model.lo[a] - margin;
+					}
+					const double along[3] = { p[0] * u[0] + p[1] * u[1] + p[2] * u[2], p[0] * v[0] + p[1] * v[1] + p[2] * v[2], p[0] * d[0] + p[1] * d[1] + p[2] * d[2] };
+					for (int a = 0; a < 3; ++a) {
+						range[a][0] = std::min(range[a][0], along[a]);
+						range[a][1] = std::max(range[a][1], along[a]);
+					}
+				}
+				const int nu = std::max(1, static_cast<int>(std::ceil((range[0][1] - range[0][0]) / texel)));
+				const int nv = std::max(1, static_cast<int>(std::ceil((range[1][1] - range[1][0]) / texel)));
+				uint32_t side = 1;
+				while (side < static_cast<uint32_t>(std::max(nu, nv))) {
+					side *= 2;
+				}
+				std::vector<float> difference(static_cast<size_t>(side) * side * 4, 0.f);
+				std::vector<RayHit> hits;
+				for (int j = 0; j < nv; ++j) {
+					for (int i = 0; i < nu; ++i) {
+						double o[3];
+						for (int a = 0; a < 3; ++a) {
+							o[a] = u[a] * (range[0][0] + (i + 0.5) * texel) + v[a] * (range[1][0] + (j + 0.5) * texel) + d[a] * (range[2][0] - texel);
+						}
+						const VoxelRays::Seen drawn = VoxelRays::trace(fields[level], o, d.data());
+						const VoxelRays::Seen truth = traceTriangles(grid, triangles, looks, o, d.data(), texel, hits);
+						float* at = &difference[(static_cast<size_t>(j) * side + i) * 4];
+						at[0] = static_cast<float>(truth.through - drawn.through);
+						for (int c = 0; c < 3; ++c) {
+							at[1 + c] = static_cast<float>(drawn.albedo[c] - truth.albedo[c]);
+						}
+					}
+				}
+				most[job] = {};
+				Render::PictureMeasure::gather(difference, side, most[job]);
+			}, 1, "Voxels: measured");
+			const float share = Render::PictureMeasure::share();
+			for (uint32_t level = 0; level < count; ++level) {
+				std::array<float, Render::PictureMeasure::kScales> worst{};
+				for (size_t way = 0; way < ways.size(); ++way) {
+					for (uint32_t s = 0; s < Render::PictureMeasure::kScales; ++s) {
+						worst[s] = std::max(worst[s], most[level * ways.size() + way][s]);
+					}
+				}
+				const float measured = Render::PictureMeasure::straysBy(worst, static_cast<float>(texels[level]), share);
+				strays[level] = std::isfinite(measured) ? measured : 3.0e38f;
+			}
+			return strays;
+		}
+
+		// Each level a copy is drawn at by itself measured against the triangles, as VoxelModel says, and every level's error
+		// set: its edge, what it was measured to if more, no less than a finer level's.
+		void measureLevels(VoxelModel& model, const std::vector<Triangle>& triangles, const std::vector<Look>& looks) {
+			const uint32_t levels = static_cast<uint32_t>(model.levels.size());
+			const uint32_t alone = std::min(model.alone, levels);
+			const auto strays = straysOf(model, alone, levels - alone, triangles, looks);
+			for (uint32_t l = 0; l < levels; ++l) {
+				VoxelLevel& level = model.levels[l];
+				level.error = std::max(level.edge, l > 0 ? model.levels[l - 1].error : 0.f);
+				if (l >= alone) {
+					level.error = std::max(level.error, std::min(strays[l - alone], 3.0e38f));
+				}
+			}
+		}
+
 		constexpr MaterialType kRead[] = { DIFFUSE, OCCLUSION, ROUGHNESS, METALLIC };
 	}
 
@@ -1290,172 +1616,195 @@ namespace SFE {
 		return textures;
 	}
 
+	namespace {
+		// What the making reads of the parts: the pictures their materials name, each part's look, the triangles with the
+		// corners' attributes each is read by, and their box. Made in place: the looks point into the pictures.
+		struct Source {
+			std::map<std::string, std::unique_ptr<VoxelPicture>> pictures;
+			std::map<std::pair<const VoxelPicture*, Rule>, std::unique_ptr<Pyramid>> pyramids;
+			std::vector<Look> looks;
+			std::vector<Triangle> triangles;
+			float lo[3] = { 3.0e38f, 3.0e38f, 3.0e38f };
+			float hi[3] = { -3.0e38f, -3.0e38f, -3.0e38f };
+		};
+
+		void sourceOf(const std::span<const VoxelPart> parts, const VoxelTextures& textures, Source& source, VoxelModelStats& stats) {
+			// The textures the parts' materials name, each read once.
+			auto& pictures = source.pictures;
+			for (const VoxelPart& part : parts) {
+				if (!part.mesh || !part.material) {
+					continue;
+				}
+				for (const MaterialType type : kRead) {
+					const auto it = part.material->materialTextures.find(type);
+					if (it != part.material->materialTextures.end() && !it->second.path.empty()) {
+						pictures.try_emplace(it->second.path);
+					}
+				}
+			}
+			{
+				std::vector<std::pair<const std::string*, std::unique_ptr<VoxelPicture>*>> toRead;
+				for (auto& [path, picture] : pictures) {
+					toRead.emplace_back(&path, &picture);
+				}
+				Tasks::forEach(toRead.size(), [&](const size_t i) {
+					auto picture = std::make_unique<VoxelPicture>();
+					if (textures.read && textures.read(*toRead[i].first, *picture) && picture->width > 0 && picture->height > 0
+						&& picture->rgba.size() == static_cast<size_t>(picture->width) * picture->height * 4) {
+						*toRead[i].second = std::move(picture);
+					}
+				}, 1, "Voxels: textures read");
+				for (const auto& [path, picture] : pictures) {
+					++(picture ? stats.pictures : stats.missingPictures);
+				}
+			}
+
+			// Each part's look, its colour's picture as a pyramid for the way its material stops light.
+			auto& pyramids = source.pyramids;
+			auto& looks = source.looks;
+			looks.assign(parts.size(), Look{});
+			for (size_t p = 0; p < parts.size(); ++p) {
+				const VoxelPart& part = parts[p];
+				if (!part.mesh || !part.material) {
+					continue;
+				}
+				const Material& m = *part.material;
+				Look& look = looks[p];
+				look.rule = ruleOf(m);
+				for (int c = 0; c < 3; ++c) {
+					look.base[c] = m.baseColor[c];
+				}
+				look.roughness = m.roughness;
+				look.metallic = m.metallic;
+				look.twoSided = !part.mesh->oneSided;
+				if (const auto it = m.materialTextures.find(DIFFUSE); it != m.materialTextures.end() && !it->second.path.empty()) {
+					const auto picture = pictures.find(it->second.path);
+					if (picture != pictures.end() && picture->second) {
+						pyramids.try_emplace({ picture->second.get(), look.rule });
+						look.albedoSet = it->second.uvSet == 1 ? 1u : 0u;
+					}
+				}
+				look.occlusion = mapOf(m, OCCLUSION, 0, pictures);
+				look.roughnessMap = mapOf(m, ROUGHNESS, 1, pictures);
+				look.metallicMap = mapOf(m, METALLIC, 2, pictures);
+				bodyOf(*part.mesh, look.closed, look.inward);
+				stats.closedParts += look.closed ? 1u : 0u;
+			}
+			{
+				std::vector<std::pair<const std::pair<const VoxelPicture*, Rule>*, std::unique_ptr<Pyramid>*>> toMake;
+				for (auto& [key, pyramid] : pyramids) {
+					toMake.emplace_back(&key, &pyramid);
+				}
+				Tasks::forEach(toMake.size(), [&](const size_t i) {
+					*toMake[i].second = std::make_unique<Pyramid>(*toMake[i].first->first, toMake[i].first->second);
+				}, 1, "Voxels: pictures' levels");
+			}
+			for (size_t p = 0; p < parts.size(); ++p) {
+				if (!parts[p].mesh || !parts[p].material) {
+					continue;
+				}
+				const auto it = parts[p].material->materialTextures.find(DIFFUSE);
+				if (it == parts[p].material->materialTextures.end() || it->second.path.empty()) {
+					continue;
+				}
+				const auto picture = pictures.find(it->second.path);
+				if (picture != pictures.end() && picture->second) {
+					looks[p].albedo = pyramids.at({ picture->second.get(), looks[p].rule }).get();
+				}
+			}
+
+			// The triangles, each with the corners' attributes it is read by.
+			auto& triangles = source.triangles;
+			float* lo = source.lo;
+			float* hi = source.hi;
+			for (size_t p = 0; p < parts.size(); ++p) {
+				const VoxelPart& part = parts[p];
+				if (!part.mesh || !part.material) {
+					continue;
+				}
+				const Mesh<Vertex3D>& mesh = *part.mesh;
+				const Material& m = *part.material;
+				const VoxelPicture* colourPicture = nullptr;
+				if (looks[p].albedo) {
+					colourPicture = pictures.at(m.materialTextures.at(DIFFUSE).path).get();
+				}
+				for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+					Triangle tri;
+					tri.part = static_cast<uint32_t>(p);
+					bool bad = false;
+					for (int k = 0; k < 3; ++k) {
+						const uint32_t index = mesh.indices[t + k];
+						if (index >= mesh.vertices.size()) {
+							bad = true;
+							break;
+						}
+						const Vertex3D& v = mesh.vertices[index];
+						Corner& c = tri.c[k];
+						for (int a = 0; a < 3; ++a) {
+							c.p[a] = v.position[a];
+							c.n[a] = v.normal[a];
+						}
+						c.uv[0][0] = v.texCoords.x * m.uvScale.x;
+						c.uv[0][1] = v.texCoords.y * m.uvScale.y;
+						c.uv[1][0] = v.texCoords1.x;
+						c.uv[1][1] = v.texCoords1.y;
+						for (int a = 0; a < 3; ++a) {
+							bad = bad || !std::isfinite(c.p[a]);
+						}
+					}
+					if (bad) {
+						continue;
+					}
+					float e1[3];
+					float e2[3];
+					for (int a = 0; a < 3; ++a) {
+						e1[a] = tri.c[1].p[a] - tri.c[0].p[a];
+						e2[a] = tri.c[2].p[a] - tri.c[0].p[a];
+					}
+					const float cross[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+					const float doubled = std::sqrt(dot3(cross, cross));
+					if (!(doubled > 0.f)) {
+						continue;
+					}
+					for (int a = 0; a < 3; ++a) {
+						tri.facing[a] = cross[a] / doubled;
+						tri.lo[a] = std::min({ tri.c[0].p[a], tri.c[1].p[a], tri.c[2].p[a] });
+						tri.hi[a] = std::max({ tri.c[0].p[a], tri.c[1].p[a], tri.c[2].p[a] });
+						lo[a] = std::min(lo[a], tri.lo[a]);
+						hi[a] = std::max(hi[a], tri.hi[a]);
+					}
+					if (colourPicture) {
+						const uint32_t set = looks[p].albedoSet;
+						const float du1 = tri.c[1].uv[set][0] - tri.c[0].uv[set][0];
+						const float dv1 = tri.c[1].uv[set][1] - tri.c[0].uv[set][1];
+						const float du2 = tri.c[2].uv[set][0] - tri.c[0].uv[set][0];
+						const float dv2 = tri.c[2].uv[set][1] - tri.c[0].uv[set][1];
+						const double uvArea = std::fabs(static_cast<double>(du1) * dv2 - static_cast<double>(du2) * dv1) * colourPicture->width * colourPicture->height;
+						tri.texels = static_cast<float>(std::sqrt(uvArea / doubled));
+					}
+					triangles.push_back(tri);
+				}
+			}
+		}
+	}
+
 	VoxelModel buildVoxelModel(const std::span<const VoxelPart> parts, const VoxelTextures& textures, const VoxelModelOptions& options) {
 		const auto start = std::chrono::steady_clock::now();
 		VoxelModel model;
 
-		// The textures the parts' materials name, each read once.
-		std::map<std::string, std::unique_ptr<VoxelPicture>> pictures;
-		for (const VoxelPart& part : parts) {
-			if (!part.mesh || !part.material) {
-				continue;
-			}
-			for (const MaterialType type : kRead) {
-				const auto it = part.material->materialTextures.find(type);
-				if (it != part.material->materialTextures.end() && !it->second.path.empty()) {
-					pictures.try_emplace(it->second.path);
-				}
-			}
-		}
-		{
-			std::vector<std::pair<const std::string*, std::unique_ptr<VoxelPicture>*>> toRead;
-			for (auto& [path, picture] : pictures) {
-				toRead.emplace_back(&path, &picture);
-			}
-			Tasks::forEach(toRead.size(), [&](const size_t i) {
-				auto picture = std::make_unique<VoxelPicture>();
-				if (textures.read && textures.read(*toRead[i].first, *picture) && picture->width > 0 && picture->height > 0
-					&& picture->rgba.size() == static_cast<size_t>(picture->width) * picture->height * 4) {
-					*toRead[i].second = std::move(picture);
-				}
-			}, 1, "Voxels: textures read");
-			for (const auto& [path, picture] : pictures) {
-				++(picture ? model.stats.pictures : model.stats.missingPictures);
-			}
-		}
-
-		// Each part's look, its colour's picture as a pyramid for the way its material stops light.
-		std::map<std::pair<const VoxelPicture*, Rule>, std::unique_ptr<Pyramid>> pyramids;
-		std::vector<Look> looks(parts.size());
-		for (size_t p = 0; p < parts.size(); ++p) {
-			const VoxelPart& part = parts[p];
-			if (!part.mesh || !part.material) {
-				continue;
-			}
-			const Material& m = *part.material;
-			Look& look = looks[p];
-			look.rule = ruleOf(m);
-			for (int c = 0; c < 3; ++c) {
-				look.base[c] = m.baseColor[c];
-			}
-			look.roughness = m.roughness;
-			look.metallic = m.metallic;
-			look.twoSided = !part.mesh->oneSided;
-			if (const auto it = m.materialTextures.find(DIFFUSE); it != m.materialTextures.end() && !it->second.path.empty()) {
-				const auto picture = pictures.find(it->second.path);
-				if (picture != pictures.end() && picture->second) {
-					pyramids.try_emplace({ picture->second.get(), look.rule });
-					look.albedoSet = it->second.uvSet == 1 ? 1u : 0u;
-				}
-			}
-			look.occlusion = mapOf(m, OCCLUSION, 0, pictures);
-			look.roughnessMap = mapOf(m, ROUGHNESS, 1, pictures);
-			look.metallicMap = mapOf(m, METALLIC, 2, pictures);
-			bodyOf(*part.mesh, look.closed, look.inward);
-			model.stats.closedParts += look.closed ? 1u : 0u;
-		}
-		{
-			std::vector<std::pair<const std::pair<const VoxelPicture*, Rule>*, std::unique_ptr<Pyramid>*>> toMake;
-			for (auto& [key, pyramid] : pyramids) {
-				toMake.emplace_back(&key, &pyramid);
-			}
-			Tasks::forEach(toMake.size(), [&](const size_t i) {
-				*toMake[i].second = std::make_unique<Pyramid>(*toMake[i].first->first, toMake[i].first->second);
-			}, 1, "Voxels: pictures' levels");
-		}
-		for (size_t p = 0; p < parts.size(); ++p) {
-			if (!parts[p].mesh || !parts[p].material) {
-				continue;
-			}
-			const auto it = parts[p].material->materialTextures.find(DIFFUSE);
-			if (it == parts[p].material->materialTextures.end() || it->second.path.empty()) {
-				continue;
-			}
-			const auto picture = pictures.find(it->second.path);
-			if (picture != pictures.end() && picture->second) {
-				looks[p].albedo = pyramids.at({ picture->second.get(), looks[p].rule }).get();
-			}
-		}
-
-		// The triangles, each with the corners' attributes it is read by.
-		std::vector<Triangle> triangles;
-		float lo[3] = { 3.0e38f, 3.0e38f, 3.0e38f };
-		float hi[3] = { -3.0e38f, -3.0e38f, -3.0e38f };
-		for (size_t p = 0; p < parts.size(); ++p) {
-			const VoxelPart& part = parts[p];
-			if (!part.mesh || !part.material) {
-				continue;
-			}
-			const Mesh<Vertex3D>& mesh = *part.mesh;
-			const Material& m = *part.material;
-			const VoxelPicture* colourPicture = nullptr;
-			if (looks[p].albedo) {
-				colourPicture = pictures.at(m.materialTextures.at(DIFFUSE).path).get();
-			}
-			for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
-				Triangle tri;
-				tri.part = static_cast<uint32_t>(p);
-				bool bad = false;
-				for (int k = 0; k < 3; ++k) {
-					const uint32_t index = mesh.indices[t + k];
-					if (index >= mesh.vertices.size()) {
-						bad = true;
-						break;
-					}
-					const Vertex3D& v = mesh.vertices[index];
-					Corner& c = tri.c[k];
-					for (int a = 0; a < 3; ++a) {
-						c.p[a] = v.position[a];
-						c.n[a] = v.normal[a];
-					}
-					c.uv[0][0] = v.texCoords.x * m.uvScale.x;
-					c.uv[0][1] = v.texCoords.y * m.uvScale.y;
-					c.uv[1][0] = v.texCoords1.x;
-					c.uv[1][1] = v.texCoords1.y;
-					for (int a = 0; a < 3; ++a) {
-						bad = bad || !std::isfinite(c.p[a]);
-					}
-				}
-				if (bad) {
-					continue;
-				}
-				float e1[3];
-				float e2[3];
-				for (int a = 0; a < 3; ++a) {
-					e1[a] = tri.c[1].p[a] - tri.c[0].p[a];
-					e2[a] = tri.c[2].p[a] - tri.c[0].p[a];
-				}
-				const float cross[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
-				const float doubled = std::sqrt(dot3(cross, cross));
-				if (!(doubled > 0.f)) {
-					continue;
-				}
-				for (int a = 0; a < 3; ++a) {
-					tri.facing[a] = cross[a] / doubled;
-					tri.lo[a] = std::min({ tri.c[0].p[a], tri.c[1].p[a], tri.c[2].p[a] });
-					tri.hi[a] = std::max({ tri.c[0].p[a], tri.c[1].p[a], tri.c[2].p[a] });
-					lo[a] = std::min(lo[a], tri.lo[a]);
-					hi[a] = std::max(hi[a], tri.hi[a]);
-				}
-				if (colourPicture) {
-					const uint32_t set = looks[p].albedoSet;
-					const float du1 = tri.c[1].uv[set][0] - tri.c[0].uv[set][0];
-					const float dv1 = tri.c[1].uv[set][1] - tri.c[0].uv[set][1];
-					const float du2 = tri.c[2].uv[set][0] - tri.c[0].uv[set][0];
-					const float dv2 = tri.c[2].uv[set][1] - tri.c[0].uv[set][1];
-					const double uvArea = std::fabs(static_cast<double>(du1) * dv2 - static_cast<double>(du2) * dv1) * colourPicture->width * colourPicture->height;
-					tri.texels = static_cast<float>(std::sqrt(uvArea / doubled));
-				}
-				triangles.push_back(tri);
-			}
-		}
+		Source source;
+		sourceOf(parts, textures, source, model.stats);
+		const auto& triangles = source.triangles;
+		const auto& looks = source.looks;
+		const float* lo = source.lo;
+		const float* hi = source.hi;
 		model.stats.triangles = static_cast<uint32_t>(triangles.size());
 		if (triangles.empty()) {
 			model.stats.buildMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
 			return model;
 		}
-		std::memcpy(model.lo, lo, sizeof(lo));
-		std::memcpy(model.hi, hi, sizeof(hi));
+		std::memcpy(model.lo, source.lo, sizeof(source.lo));
+		std::memcpy(model.hi, source.hi, sizeof(source.hi));
 
 		// Levels from about the model's size down, each made from the triangles: while their voxels cost no more than the
 		// triangles do -- what a copy is drawn at by itself --, and on past that, for the scene's cells only, while the level
@@ -1531,13 +1880,28 @@ namespace SFE {
 			level.voxelCount = static_cast<uint32_t>(model.voxels.size()) - level.firstVoxel;
 			model.levels.push_back(level);
 		}
-		model.stats.buildMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+		const auto measuring = std::chrono::steady_clock::now();
+		measureLevels(model, triangles, looks);
+		const auto end = std::chrono::steady_clock::now();
+		model.stats.measureMs = std::chrono::duration<float, std::milli>(end - measuring).count();
+		model.stats.buildMs = std::chrono::duration<float, std::milli>(end - start).count();
 		return model;
+	}
+
+	float measureVoxelLevel(const VoxelModel& model, const uint32_t level, const std::span<const VoxelPart> parts, const VoxelTextures& textures) {
+		if (level >= model.levels.size()) {
+			return 0.f;
+		}
+		Source source;
+		VoxelModelStats stats;
+		sourceOf(parts, textures, source, stats);
+		return straysOf(model, level, 1, source.triangles, source.looks).front();
 	}
 
 	uint64_t voxelModelKey(const std::span<const VoxelPart> parts, const VoxelTextures& textures, const VoxelModelOptions& options) {
 		ContentHash h;
 		h.value(VoxelModel::kVersion);
+		h.value(Render::PictureMeasure::share());
 		h.value(options.triangles);
 		h.value(options.voxelCost);
 		h.value(options.samples);
@@ -1670,6 +2034,9 @@ namespace SFE {
 			}
 			if (l > 0 && level.edge != model.levels[l - 1].edge * 2.f) {
 				return fail(at + ": not twice the edge of the one before");
+			}
+			if (!(level.error >= level.edge) || !std::isfinite(level.error) || (l > 0 && level.error < model.levels[l - 1].error)) {
+				return fail(at + ": errs by less than its edge or the level before");
 			}
 			if (level.dims[0] == 0 || level.dims[1] == 0 || level.dims[2] == 0) {
 				return fail(at + ": no voxels across");

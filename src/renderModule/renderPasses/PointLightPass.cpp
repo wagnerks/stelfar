@@ -201,6 +201,8 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData& renderDataHandle) {
 	layoutDesc.bindings.emplace_back(2, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex);
 	layoutDesc.bindings.emplace_back(3, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex);
 	layoutDesc.bindings.emplace_back(7, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Fragment);
+	// A clustered caster's vertices, pulled (MeshVaoRegistry::bindPull).
+	MeshVaoRegistry::addPullBindings(layoutDesc);
 	mBufferLayout = rhi->createDescriptorSetLayout(layoutDesc);
 
 	Render::DescriptorSetLayoutDesc textureLayoutDesc;
@@ -222,22 +224,19 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData& renderDataHandle) {
 	UserFrameSet::instance().extend(pipelineDesc);
 	pipelineDesc.pushConstantSize = sizeof(PointShadowPush);
 	pipelineDesc.pushConstantStages = ShaderStage::Vertex;
-	// Each pipeline made twice, for the casters that hang from no bone and for those that do: the skin's code left out of
-	// the first (GpuScene::vertexVariant).
-	const ShaderModuleHandle vertex[2] = {
-		rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/pointLightMap.vs", false)),
-		rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/pointLightMap.vs", true)),
-	};
+	// Each pipeline made for each kind of vertex (GpuScene::VertexKind): the casters that hang from no bone, the skin's code
+	// left out (GpuScene::vertexVariant), those that do, and those drawn by their clusters, their vertices pulled and none of
+	// the streams' input (GpuScene::vertexLayout).
+	ShaderModuleHandle vertex[GpuScene::kVertexKinds];
+	for (size_t kind = 0; kind < GpuScene::kVertexKinds; ++kind) {
+		vertex[kind] = rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant("shaders/pointLightMap.vs", static_cast<GpuScene::VertexKind>(kind)));
+	}
 	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/pointLightMap.fs");
-
-	Render::VertexLayoutDesc vaoDesc;
-	// A mesh of the registry, its vertices in streams (VertexStreams).
-	vaoDesc = SFE::VertexStreams::layout();
-	pipelineDesc.layout = vaoDesc;
-	const auto make = [&](PipelineHandle (&pair)[2]) {
-		for (size_t skinned = 0; skinned < 2; ++skinned) {
-			pipelineDesc.shaders.vertex = vertex[skinned];
-			pair[skinned] = rhi->createGraphicsPipeline(pipelineDesc);
+	const auto make = [&](PipelineHandle (&made)[GpuScene::kVertexKinds]) {
+		for (size_t kind = 0; kind < GpuScene::kVertexKinds; ++kind) {
+			pipelineDesc.shaders.vertex = vertex[kind];
+			pipelineDesc.layout = GpuScene::vertexLayout(static_cast<GpuScene::VertexKind>(kind));
+			made[kind] = rhi->createGraphicsPipeline(pipelineDesc);
 		}
 	};
 	make(pipeline);
@@ -292,8 +291,16 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 		mFaceViews.push_back(&mViews[face].view);
 		mFaceFrusta.push_back(FrustumModule::createFrustum(matrices[face]));
 	}
+	// A closed caster drawn by its side away from the face's light alone (GpuScene::ShadowSide): the side facing it is
+	// hidden behind that side's own depth, so its depth is the light's to compare with, and half its triangles go.
+	mFaceSides.assign(faces, {});
+	for (const auto& light : data.lights) {
+		for (int face = light.firstFace; face >= 0 && face < light.firstFace + light.faces && static_cast<size_t>(face) < faces; ++face) {
+			mFaceSides[static_cast<size_t>(face)] = { GpuScene::ShadowSide::Light::Point, light.position };
+		}
+	}
 	rhi->cmdBeginRegion(cmd, "PointCull");
-	const bool culled = scene.cullFrusta(cmd, GpuScene::List::Shadow, mFaceViews, mFaceFrusta);
+	const bool culled = scene.cullFrusta(cmd, GpuScene::List::Shadow, mFaceViews, mFaceFrusta, mFaceSides);
 	rhi->cmdEndRegion(cmd);
 	// Nothing culled leaves nothing to draw, but the pass still runs: the maps are cleared, and on Vulkan they reach
 	// SHADER_READ_ONLY only through it.
@@ -315,6 +322,7 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 				{ .set = faceView.set, .binding = 11, .buffers{ { matricesBlock.buffer, 0, sizeof(Math::Mat4) * maxShadowFaces } } },
 			});
 		}
+		MeshVaoRegistry::instance()->bindPull(*rhi, faceView.set);
 	}
 
 	RenderPassBeginInfo begin;
@@ -327,7 +335,6 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 
 	rhi->cmdBeginRenderPass(cmd, begin);
 	{
-		const auto* meshes = SFE::MeshVaoRegistry::instance();
 		// The casters drawn again for each face, its layer picked in the vertex shader. The opaque ones first, depth only,
 		// so their depth is there to reject the cut-out ones behind them.
 		PointShadowPush push;
@@ -340,13 +347,12 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 				if (group.transparent || group.batchCount == 0 || group.cutout != cutoutPass) {
 					continue;
 				}
-				const auto drawn = (group.cutout ? pipeline : pipelineOpaque)[group.skinned ? 1 : 0];
+				const auto drawn = (group.cutout ? pipeline : pipelineOpaque)[static_cast<size_t>(GpuScene::vertexKind(group))];
 				if (drawn.id != bound.id) {
 					bound = drawn;
 					rhi->cmdBindPipeline(cmd, drawn);
 					// After the pipeline: OpenGL keeps the vertex and index buffers on the pipeline's VAO.
-					meshes->bindVertexBuffers(cmd);
-					rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
+					scene.bindGeometry(cmd, mViews[face].view, group);
 					rhi->cmdPushConstants(cmd, drawn, ShaderStage::Vertex, &push, sizeof(push));
 				}
 				const DescriptorSetHandle sets[] = { mViews[face].set, mMaskSets.get(mTextureLayout, 4, group.maskTexture) };

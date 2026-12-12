@@ -63,7 +63,9 @@ struct SfeTreeShape {
 
 // A part of a shape: its material's entry, its mesh (its chain's first level), its bins -- the G-buffer's without the near
 // fade and with it, the shadows', and the G-buffer's two for a copy with words of its own -- each its chain's first
-// level's, the rest after it (kSfeTreeNone none).
+// level's, the rest after it (kSfeTreeNone none); a bin of a group drawn by its clusters (GpuScene::DrawGroup::clustered)
+// its first level's alone, marked by kSfeTreeClusteredBin (SceneCopies::kClusteredBin).
+const uint kSfeTreeClusteredBin = 0x40000000u;
 struct SfeTreePart {
     uint material;
     uint mesh;
@@ -88,7 +90,7 @@ struct SfeTreeLevel {
     uint firstBrick;   // in the models' brick pool
     uint brickCount;
     uint firstVoxel;   // added to each brick's firstVoxel: in the models' voxel pool
-    uint pad;
+    float error;       // what the level strays from the triangles by, in the model's units (VoxelLevel::error)
 };
 
 // What a view draws as voxels: a copy at one of its model's levels, or a cell's aggregate.

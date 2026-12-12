@@ -74,17 +74,16 @@ void main() {
                     && sfeImpostorShows(sfeTreePixels(impostor.error * stretch, depth), walk.threshold);
             }
         }
-        // Else the level of its model's voxels it is drawn at, if one shows within the threshold.
+        // Else the coarsest level of its model's voxels whose error shows within the threshold (sfeVoxelShows), from the
+        // finest it is drawn at by itself.
         uint level = kSfeTreeNone;
         if (!asImpostor && walk.voxels != 0u && shape.model != kSfeTreeNone) {
             SfeTreeModel voxels = sfeTreeModels[shape.model];
-            if (voxels.levelCount > 0u) {
-                uint alone = min(voxels.alone, voxels.levelCount - 1u);
-                float pixels = sfeTreePixels(sfeTreeLevels[voxels.firstLevel + alone].edge * stretch, depth);
-                uint drawn = alone + sfeVoxelLevel(pixels, walk.threshold, voxels.levelCount - alone);
-                if (drawn < voxels.levelCount) {
-                    level = voxels.firstLevel + drawn;
+            for (uint l = min(voxels.alone, voxels.levelCount); l < voxels.levelCount; ++l) {
+                if (!sfeVoxelShows(sfeTreePixels(sfeTreeLevels[voxels.firstLevel + l].error * stretch, depth), walk.threshold)) {
+                    break;
                 }
+                level = voxels.firstLevel + l;
             }
         }
         bool asVoxels = level != kSfeTreeNone;
@@ -142,6 +141,9 @@ void main() {
             if (bin == kSfeTreeNone) {
                 continue;
             }
+            // A clustered group's: the mesh's first level, its clusters as fine as the copy's size asks (cluster_walk.cs).
+            bool clustered = (bin & kSfeTreeClusteredBin) != 0u;
+            bin &= ~kSfeTreeClusteredBin;
             GpuMesh mesh = meshes[part.mesh];
             vec3 meshCenter = (mesh.boundsMin + mesh.boundsMax) * 0.5;
             vec3 meshExtents = (mesh.boundsMax - mesh.boundsMin) * 0.5;
@@ -155,7 +157,7 @@ void main() {
                 continue;
             }
             uint lod = 0u;
-            if (part.lodCount > 1u) {
+            if (part.lodCount > 1u && !clustered) {
                 float distance = max(length(center - view.lodOrigin.xyz), 1e-3);
                 float allowed = sfeLodAllowed(view.lodPixels, view.lodBias, radius, view.lodOrigin.w, distance, view.texelsPerMetre);
                 float allowedLost = sfeLodAllowed(view.lodLostPixels, view.lodBias, radius, view.lodOrigin.w, distance, view.texelsPerMetre);

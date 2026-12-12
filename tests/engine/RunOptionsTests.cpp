@@ -117,6 +117,17 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(options.frameLimit, 9);
 	}
 
+	// A run beside another program's held to a few frames a second; never to none, which is no limit.
+	TEST(RunOptions, MaxFpsHoldsTheRun) {
+		CommandLine line{ "--max-fps", "10", "--fresh" };
+		const auto options = line.parse();
+		EXPECT_EQ(options.maxFps, 10);
+		EXPECT_EQ(options.engineConfig().maxFps, 10);
+		EXPECT_EQ(restOf(options), std::vector<std::string>{ "--fresh" });
+		CommandLine none{ "--max-fps", "0" };
+		EXPECT_EQ(none.parse().maxFps, 1);
+	}
+
 	TEST(RunOptions, AMissingValueIsIgnored) {
 		CommandLine line{ "--fixed-dt", "0.5", "--frames" };
 		const auto options = line.parse();

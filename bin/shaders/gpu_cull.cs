@@ -25,7 +25,10 @@ struct Batch {
     uint firstInstance;
     uint instanceCount;
     uint mesh;
-    uint _pad; // 1: a bin of the scene's tree, whose command the tree's walk writes
+    // 1: a bin of the scene's tree, whose command the tree's walk writes; 2: a batch of a clustered group, its copies at
+    // the mesh's own level, drawn by their clusters (sfe_clusters.glsl); 3: a clustered group's draw, whose command the
+    // cluster pass writes (GpuScene::DrawGroup::clustered).
+    uint _pad;
 };
 layout(SFE_SET(0, 28), std430) readonly buffer Batches {
     Batch batches[];
@@ -83,7 +86,8 @@ layout(SFE_SET(0, 31), std430) readonly buffer CullView {
     float lodPixels;
     // The widest a piece may look, as many pixels or texels, for a level that has none of it left.
     float lodLostPixels;
-    float groundPad1;
+    // The camera's views': a copy fewer pixels across than this, on a screen 1080 lines high, is not drawn; 0 none.
+    float leastPixels;
     // The square the ground is drawn dense over near the camera (TerrainPatch::square: xy its least x and z, z its side;
     // 0 none).
     vec4 groundSquare;
@@ -232,9 +236,10 @@ void main() {
         return;
     }
     Batch batch = batches[b];
-    // A bin of the scene's tree (_pad 1, SceneCopies): its command is the tree's walk's (scene_bins.cs), which runs after this
-    // and writes it again; none drawn where no walk does.
-    if (batch._pad != 0u) {
+    // A bin of the scene's tree (_pad 1, SceneCopies) or a clustered group's draw (3): its command is the tree's walk's
+    // (scene_bins.cs) or the cluster pass's (cluster_draws.cs), which run after this and write it again; none drawn where
+    // none does.
+    if (batch._pad == 1u || batch._pad == 3u) {
         commands[view.occlusion == 2u ? view.batchCount + b : b] = DrawCommand(0u, 0u, 0u, 0, 0u);
         return;
     }
@@ -278,7 +283,14 @@ void main() {
         if (view.texelsPerMetre > 0.0 && texels < view.minTexels) {
             draw = false;
         }
-        if (mesh.lodCount > 1u) {
+        // On the camera's views a copy a speck across, seen from its nearest point, is left out: it would cost its whole
+        // mesh's vertices for a pixel or two.
+        if (view.leastPixels > 0.0) {
+            float nearest = length(center - view.lodOrigin.xyz) - radius;
+            draw = draw && (nearest <= 0.0 || 2.0 * radius * view.lodOrigin.w >= view.leastPixels * nearest);
+        }
+        // A clustered group's copy is drawn at the mesh's own level: its clusters pick their detail (cluster_walk.cs).
+        if (mesh.lodCount > 1u && batch._pad != 2u) {
             float distance = max(length(center - view.lodOrigin.xyz), 1e-3);
             // A level is drawn once what it changes is under lodPixels, the player's pixels or a cascade's texels, and
             // what it has lost altogether under lodLostPixels (sfe_lod.glsl, the rule a pass drawing its own instances
