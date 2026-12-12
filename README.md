@@ -570,9 +570,13 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   save, a copy served saving the triangles of its shape's coarsest level (`ImpostorShare`): the step that makes some
   shape's place finer for the most drawing saved a cell is taken, then the next, while cells are left
   (`SceneImpostors::plan`, every 30 frames) -- a large tree many copies want near and far gets a whole layer, a small
-  piece a few want far off a sixteenth. The cells left then make places a size finer, the most copies made sharper a
-  cell first: a texel showing up to the error wide spreads what is thinner than it (a dead tree's trunk a dotted faint
-  line), half that is about the screen's own pixel. One wanted finer is made again in a larger place, keeping the old till then; places of shapes not
+  piece a few want far off a sixteenth. The cells left then make the places given finer, the most pixels of the picture
+  made as sharp as it a cell first, as many sizes as that takes: the walks tell too, for each copy, the coarsest size
+  whose texel shows no wider than a pixel of the picture (the resolve's output's, where it draws the render up), as a
+  surface's texture is read. A texel showing up to the error wide spreads what is thinner than it (a fence's pickets a
+  grey band, a dead tree's trunk a dotted faint line): the error decides where a copy is its impostor and what that
+  saves, the picture's pixel how sharp it is where the atlas has room (the atlas as shared out, and the cells every copy
+  as sharp would take: the bridge command `impostors`, the panel Engine > Impostors). One wanted finer is made again in a larger place, keeping the old till then; places of shapes not
   wanted lately, then of those made finer than their share, go to the next. What one strays by is a texel of its frames
   or its parallax between them (`impostorParallax`, 0.1, what the draw's step along each frame's depths leaves of it),
   whichever is more; a copy is drawn as its impostor where that shows within the view's error, as voxels are, else by

@@ -276,13 +276,19 @@ void main() {
 
 // The impostors' atlas shared out (ImpostorShare::share): while all fit, each shape has the place its nearest copies want
 // and no finer; where they do not, the cells go where they save most drawing a cell -- a copy served saving what it costs
-// drawn otherwise --, a shape's place made finer for its nearer copies only with room to spare; a place made holds against
-// a few copies more for another; and no more cells are given than there are, none to a shape for no copy.
+// drawn otherwise --, a shape's place made finer for its nearer copies only with room to spare; the room left makes places
+// finer for the most pixels of the picture made as sharp as it a cell, as many sizes as that takes; a place made holds
+// against a few copies more for another; and no more cells are given than there are, none to a shape for no copy.
 namespace SFE::ImpostorShareTests {
 	using namespace Render::ImpostorShare;
 
 	Demand demand(const uint32_t whole, const uint32_t quarter, const uint32_t sixteenth, const uint32_t made = kSizes, const uint32_t weight = 1) {
 		return Demand{ { whole, quarter, sixteenth }, weight, made };
+	}
+	// The same with its copies by the coarsest place as sharp as the picture.
+	Demand sharp(Demand d, const uint32_t whole, const uint32_t quarter, const uint32_t sixteenth) {
+		d.sharpAt = { whole, quarter, sixteenth };
+		return d;
 	}
 
 	TEST(ImpostorShare, WhileAllFitEachHasThePlaceItsNearestCopiesWant) {
@@ -290,20 +296,35 @@ namespace SFE::ImpostorShareTests {
 		EXPECT_EQ(share(demands, 37), (std::vector<uint32_t>{ 0, 1, 2, kSizes, 0 }));
 	}
 
-	// Room left over makes places a size finer, the most copies a cell first, and no more than a size.
-	TEST(ImpostorShare, RoomLeftMakesPlacesASizeFiner) {
-		const std::vector<Demand> demands{ demand(5, 0, 0), demand(0, 7, 0), demand(0, 0, 9), demand(0, 0, 0), demand(2, 0, 40) };
-		EXPECT_EQ(share(demands, 64), (std::vector<uint32_t>{ 0, 0, 1, kSizes, 0 }));
-		// Room for one of the two only: the one whose cells make more copies sharper.
-		EXPECT_EQ(share(std::vector<Demand>{ demand(0, 0, 9), demand(0, 0, 20) }, 5), (std::vector<uint32_t>{ 2, 1 }));
-		EXPECT_EQ(share(std::vector<Demand>{ demand(0, 0, 9) }, 64), (std::vector<uint32_t>{ 1 }));
+	// Room left over makes places finer as far as their copies are sharper for it -- as many sizes as that is --, the most
+	// pixels made sharp a cell first; none finer than any copy is sharper for, and none for a shape given no place.
+	TEST(ImpostorShare, RoomLeftMakesTheMostPixelsSharp) {
+		const std::vector<Demand> demands{ demand(5, 0, 0), sharp(demand(0, 7, 0), 7, 0, 0), sharp(demand(0, 0, 9), 0, 9, 0),
+			demand(0, 0, 0), sharp(demand(2, 0, 40), 2, 0, 40), sharp(demand(0, 0, 0), 4, 0, 0) };
+		EXPECT_EQ(share(demands, 64), (std::vector<uint32_t>{ 0, 0, 1, kSizes, 0, kSizes }));
+		// Sharp only at a whole layer: two sizes finer at once.
+		EXPECT_EQ(share(std::vector<Demand>{ sharp(demand(0, 0, 9), 9, 0, 0) }, 64), (std::vector<uint32_t>{ 0 }));
+		// No copy sharper for a finer place: as wanted, whatever the room.
+		EXPECT_EQ(share(std::vector<Demand>{ sharp(demand(0, 0, 9), 0, 0, 9) }, 64), (std::vector<uint32_t>{ 2 }));
+		EXPECT_EQ(share(std::vector<Demand>{ demand(0, 0, 9) }, 64), (std::vector<uint32_t>{ 2 }));
+		// Room for one of the two only: the one whose cells make more pixels sharp.
+		EXPECT_EQ(share(std::vector<Demand>{ sharp(demand(0, 0, 9), 0, 9, 0), sharp(demand(0, 0, 20), 0, 20, 0) }, 5),
+			(std::vector<uint32_t>{ 2, 1 }));
+	}
+
+	// Pixels made sharp decide, not copies: two copies near, each a whole layer's frames across on the picture, against
+	// twenty far off each a quarter's -- the quarter first for its cells, the whole layer once there is room for both.
+	TEST(ImpostorShare, PixelsMadeSharpDecideNotCopies) {
+		const std::vector<Demand> demands{ sharp(demand(0, 0, 2), 2, 0, 0), sharp(demand(0, 0, 20), 0, 20, 0) };
+		EXPECT_EQ(share(demands, 17), (std::vector<uint32_t>{ 2, 1 }));
+		EXPECT_EQ(share(demands, 20), (std::vector<uint32_t>{ 0, 1 }));
 	}
 
 	TEST(ImpostorShare, TheCellsGoWhereTheyServeMostCopiesACell) {
 		// A layer's 16 cells: ten shapes wanted far off by 20 copies each serve more a cell than one wanted near by 100.
 		std::vector<Demand> demands{ demand(100, 0, 0) };
 		for (int i = 0; i < 10; ++i) {
-			demands.push_back(demand(0, 0, 20));
+			demands.push_back(sharp(demand(0, 0, 20), 0, 20, 0));
 		}
 		const auto shares = share(demands, 16);
 		EXPECT_EQ(shares[0], kSizes);
@@ -319,10 +340,10 @@ namespace SFE::ImpostorShareTests {
 		const auto mixedShares = share(mixed, 32);
 		EXPECT_EQ(mixedShares[0], 0u);
 		EXPECT_EQ(std::count(mixedShares.begin() + 1, mixedShares.end(), 2u), 16);
-		// One wanted near by a few and far off by many: a sixteenth (a size finer in the room left), a whole layer only with
-		// room for it.
-		EXPECT_EQ(share(std::vector<Demand>{ demand(10, 0, 50) }, 8), (std::vector<uint32_t>{ 1 }));
-		EXPECT_EQ(share(std::vector<Demand>{ demand(10, 0, 50) }, 16), (std::vector<uint32_t>{ 0 }));
+		// One wanted near by a few and far off by many: a sixteenth (a quarter in the room left, its far copies sharp at it),
+		// a whole layer only with room for it.
+		EXPECT_EQ(share(std::vector<Demand>{ sharp(demand(10, 0, 50), 10, 50, 0) }, 8), (std::vector<uint32_t>{ 1 }));
+		EXPECT_EQ(share(std::vector<Demand>{ sharp(demand(10, 0, 50), 10, 50, 0) }, 16), (std::vector<uint32_t>{ 0 }));
 	}
 
 	TEST(ImpostorShare, APlaceMadeHoldsAgainstAFewCopiesMore) {
@@ -336,6 +357,9 @@ namespace SFE::ImpostorShareTests {
 			std::vector<Demand> demands(1 + random() % 300);
 			for (auto& d : demands) {
 				for (auto& copies : d.copiesAt) {
+					copies = random() % 3 == 0 ? 0u : random() % 2000;
+				}
+				for (auto& copies : d.sharpAt) {
 					copies = random() % 3 == 0 ? 0u : random() % 2000;
 				}
 				d.made = random() % (kSizes + 1);

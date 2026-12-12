@@ -42,7 +42,10 @@ void main() {
         float stretch = max(length(m[0].xyz), max(length(m[1].xyz), length(m[2].xyz)));
 
         // Its impostor, where its finest shows within the threshold: wanted made at the size of place its copy wants, and
-        // drawn where the one made shows within it.
+        // drawn where the one made shows within it. A view of the picture's tells too the coarsest size whose texel is no
+        // wider than a pixel of the picture (the finest, if none), never coarser than the one wanted: the atlas's room left
+        // over goes there, so what it can hold shows as sharp as the triangles would (SceneImpostors' share). A flat view's
+        // texel is no pixel of the picture: it tells none.
         bool asImpostor = false;
         if (walk.voxels != 0u && walk.impostors != 0u && shapeIndex < walk.shapeCount) {
             SfeTreeImpostor impostor = sfeTreeImpostors[shapeIndex];
@@ -54,9 +57,19 @@ void main() {
                         break;
                     }
                 }
+                uint sharp = 0u;
+                for (uint s = size; s > 0u; --s) {
+                    if (sfeTreePixels(sfeImpostorTexelError(impostor.radius, s) * stretch, depth) <= walk.sharp) {
+                        sharp = s;
+                        break;
+                    }
+                }
                 float told = walk.perspective != 0u ? max(depth, 0.0) : kSfeTreeFlatWanted;
                 atomicMin(feedback.entries[sfeTreeShapeWord(shapeIndex)], sfeImpostorWanted(size, floatBitsToUint(told)));
                 atomicAdd(feedback.entries[sfeTreeShapeCount(shapeIndex, size)], 1u);
+                if (walk.perspective != 0u) {
+                    atomicAdd(feedback.entries[sfeTreeShapeSharpCount(shapeIndex, sharp)], 1u);
+                }
                 asImpostor = impostor.layer != kSfeTreeNone && impostor.error > 0.0
                     && sfeImpostorShows(sfeTreePixels(impostor.error * stretch, depth), walk.threshold);
             }

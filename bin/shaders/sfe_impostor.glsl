@@ -29,6 +29,10 @@ const uint kSfeImpostorLevels = 5u;
 // half as fine as the last and a level fewer -- a shape drawn only far off has a small place. A place is a block of the
 // layer's 4 x 4 cells, 4 >> size along each side, at a cell of its own size's grid (sfeImpostorPlace).
 const uint kSfeImpostorSizes = 3u;
+// The words a shape has in a walk's feedback for its copies (sfe_scene_walk.glsl): how many wanted it by the coarsest size
+// of place that shows them within the threshold, then (the views of the picture) by the coarsest whose texel is no wider
+// than a pixel of the picture.
+const uint kSfeImpostorCounts = 2u * kSfeImpostorSizes;
 const uint kSfeImpostorCells = 4u;
 // A shape's impostor kind (SceneImpostors' record's flags): its frames over the upper half of the sphere.
 const uint kSfeImpostorHemi = 1u;

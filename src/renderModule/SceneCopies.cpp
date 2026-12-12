@@ -49,7 +49,8 @@ namespace SFE::Render {
 			float copyPixels = 3.0e38f;
 			uint32_t brickWordedCapacity = 0;
 			uint32_t impostorWordedCapacity = 0;
-			uint32_t pad[2]{};
+			float sharp = 1.f;
+			uint32_t pad = 0;
 		};
 		static_assert(sizeof(WalkParams) == 144);
 
@@ -842,7 +843,7 @@ namespace SFE::Render {
 				// The shapes' words: the impostors wanted, how finely and how near, and by how many copies at each size.
 				const uint32_t* shapeWords = words + kFeedbackHead + size_t{ capacity } * 3;
 				mImpostors->told(std::span<const uint32_t>(shapeWords, feedback.told),
-					std::span<const uint32_t>(shapeWords + feedback.told, size_t{ feedback.told } * ImpostorRule::kSfeImpostorSizes));
+					std::span<const uint32_t>(shapeWords + feedback.told, size_t{ feedback.told } * ImpostorRule::kSfeImpostorCounts));
 				// Past its room: the next one as large as was asked.
 				const uint32_t asked = (std::max)(words[0], words[1]);
 				if (asked > mFeedbackCapacity) {
@@ -921,7 +922,7 @@ namespace SFE::Render {
 			retire(feedback.buffer);
 			feedback.capacity = mFeedbackCapacity;
 			feedback.shapes = mFeedbackShapes;
-			feedback.buffer = makeBuffer((kFeedbackHead + size_t{ feedback.capacity } * 3 + size_t{ feedback.shapes } * (1 + ImpostorRule::kSfeImpostorSizes))
+			feedback.buffer = makeBuffer((kFeedbackHead + size_t{ feedback.capacity } * 3 + size_t{ feedback.shapes } * (1 + ImpostorRule::kSfeImpostorCounts))
 				* sizeof(uint32_t), BufferUsage::Storage,
 				CpuAccess::Read, nullptr, "Scene copies feedback");
 		}
@@ -980,6 +981,7 @@ namespace SFE::Render {
 		params.camera[3] = in.nearFade;
 		params.perspective = in.perspective ? 1u : 0u;
 		params.threshold = in.threshold;
+		params.sharp = in.sharp;
 		params.viewMask = 1u << in.list;
 		params.nodeCount = mNodeSlots;
 		params.finestEdge = mTree.options().cell;

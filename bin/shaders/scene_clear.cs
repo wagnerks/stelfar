@@ -14,8 +14,8 @@ void main() {
     }
     if (step.first != 0u && i < walk.shapeCount) {
         feedback.entries[3u * step.capacity + i] = 0xFFFFFFFFu;
-        for (uint size = 0u; size < kSfeImpostorSizes; ++size) {
-            feedback.entries[3u * step.capacity + walk.shapeCount + i * kSfeImpostorSizes + size] = 0u;
+        for (uint count = 0u; count < kSfeImpostorCounts; ++count) {
+            feedback.entries[3u * step.capacity + walk.shapeCount + i * kSfeImpostorCounts + count] = 0u;
         }
     }
     if (i == 0u) {

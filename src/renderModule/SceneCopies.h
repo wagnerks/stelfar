@@ -106,6 +106,7 @@ namespace SFE::Render {
 			bool perspective = true;
 			float nearPlane = 0.1f;
 			float threshold = 1.f;
+			float sharp = 1.f;          // the threshold's pixels a pixel of the picture is, an impostor's texel's most (flat: 0)
 			float nearFade = 0.f;       // the reach of the near fade round the eye; 0 none
 		};
 

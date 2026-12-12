@@ -2215,6 +2215,13 @@ namespace SFE::Render {
 			in.perspective = params.texelsPerMetre == 0.f;
 			in.pixelsPerUnit = in.perspective ? params.lodOrigin[3] : params.texelsPerMetre;
 			in.threshold = (in.perspective ? kVoxelPixels : kVoxelTexels) * std::exp2(static_cast<float>(params.lodBias)) * mBudget.scale();
+			// A pixel of the picture in the threshold's pixels, those of a screen 1080 lines high (a flat view's texel is none):
+			// the most an impostor's texel shows as to be as sharp as the triangles -- what the atlas's room left goes to. The
+			// picture's pixel as a surface's texture is read by: the resolve's output's where it draws the render up
+			// (ViewportData::postH, which the textures' finer reads follow, patchDeepest.w); none without a window.
+			auto* window = Engine::instance()->getWindow();
+			const float lines = window ? static_cast<float>((std::max)(1, window->getScreenData().postH)) : 1080.f;
+			in.sharp = in.perspective ? 1080.f / lines * std::exp2(static_cast<float>(params.lodBias)) : 0.f;
 			in.nearFade = list == List::GBuffer ? nearFadeReach(in.nearPlane) : 0.f;
 			mCopies->cull(cmd, view.tree, in);
 		}

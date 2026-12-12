@@ -6,6 +6,13 @@
 #include <array>
 #include <queue>
 #include <cstring>
+#include <cstdio>
+#include <mutex>
+#include <string>
+
+#include <imgui.h>
+#include <json/value.h>
+#include <json/writer.h>
 
 #include "assetsModule/TextureStreaming.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
@@ -13,6 +20,7 @@
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "core/Params.h"
+#include "debugModule/DebugPanels.h"
 #include "debugModule/Profiler.h"
 #include "logsModule/logger.h"
 #include "renderModule/ImpostorRule.h"
@@ -20,6 +28,7 @@
 #include "renderModule/MaterialRules.h"
 #include "renderModule/MaterialTextures.h"
 #include "renderModule/UserFrameSet.h"
+#include "runtimeBridge/RuntimeBridge.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::Render {
@@ -37,6 +46,58 @@ namespace SFE::Render {
 		constexpr uint32_t kBakeTexels = 2 * kTexels;
 		// A shape's copies stand upright when their up is within this of the world's (cos 30 degrees).
 		constexpr float kUpright = 0.866f;
+		// The atlas as last shared out (SceneImpostors::plan), told by the command "impostors" and the panel Engine >
+		// Impostors: its cells and those given, what giving every copy wanted its place would take and every copy its place
+		// as sharp as the picture, the pixels shown so of those that would be, and the shapes by the size they are given.
+		struct AtlasReport {
+			std::mutex mutex;
+			uint64_t cells = 0;
+			uint32_t layers = 0;
+			uint64_t given = 0;
+			uint64_t made = 0;
+			uint64_t allShown = 0;
+			uint64_t allSharp = 0;
+			uint64_t sharpPixels = 0;
+			uint64_t sharpWanted = 0;
+			std::array<uint32_t, ImpostorRule::kSfeImpostorSizes + 1> shapes{};
+
+			Json::Value json() {
+				std::lock_guard lock(mutex);
+				Json::Value v;
+				v["cells"] = Json::UInt64(cells);
+				v["layers"] = layers;
+				v["given"] = Json::UInt64(given);
+				v["made"] = Json::UInt64(made);
+				v["everyCopyShown"] = Json::UInt64(allShown);
+				v["everyCopySharp"] = Json::UInt64(allSharp);
+				v["sharpPixels"] = Json::UInt64(sharpPixels);
+				v["sharpWanted"] = Json::UInt64(sharpWanted);
+				Json::Value& by = v["shapes"];
+				by["whole"] = shapes[0];
+				by["quarter"] = shapes[1];
+				by["sixteenth"] = shapes[2];
+				by["none"] = shapes[3];
+				return v;
+			}
+			std::string text() {
+				std::lock_guard lock(mutex);
+				char line[640];
+				std::snprintf(line, sizeof(line),
+					"Cells %llu (%u layers of 16), given %llu, holding made %llu\n"
+					"Every copy wanted shown: %llu cells\n"
+					"Every copy as sharp as the picture: %llu cells\n"
+					"Pixels sharp: %.1f%% of %llu\n"
+					"Shapes: whole %u, quarter %u, sixteenth %u, none %u",
+					static_cast<unsigned long long>(cells), layers, static_cast<unsigned long long>(given),
+					static_cast<unsigned long long>(made), static_cast<unsigned long long>(allShown),
+					static_cast<unsigned long long>(allSharp),
+					sharpWanted ? 100.0 * static_cast<double>(sharpPixels) / static_cast<double>(sharpWanted) : 100.0,
+					static_cast<unsigned long long>(sharpWanted), shapes[0], shapes[1], shapes[2], shapes[3]);
+				return line;
+			}
+		};
+		AtlasReport gAtlas;
+
 		// The places are shared out again (SceneImpostors::plan) every so many frames.
 		constexpr uint64_t kPlanFrames = 30;
 		// A place whose shape was wanted within these frames is not given to another: the walks' word of it comes back a
@@ -120,6 +181,7 @@ namespace SFE::Render {
 		uint64_t wanted = 0;       // the frame a walk last wanted it in
 		uint32_t need = kSizes;    // the size of place wanted then (kSizes: none)
 		std::array<uint32_t, kSizes> copiesAt{}; // the copies that wanted it then, by the coarsest size of place that would do
+		std::array<uint32_t, kSizes> sharpAt{};  // the same, by the coarsest size of place as sharp as the picture
 		uint32_t share = kSizes;   // the size of place it is to have (plan), kSizes for none
 		float depth = 0.f;         // the nearest it was wanted at then
 		uint64_t failed = 0;       // the frame its textures were found gone, 0 never
@@ -190,6 +252,21 @@ namespace SFE::Render {
 	}
 
 	void SceneImpostors::init() {
+		static bool told = false;
+		if (!told) {
+			told = true;
+			RuntimeBridge::RuntimeBridge::instance()->addCommand("impostors",
+				"The impostors' atlas as last shared out, as JSON: its cells and those given, the cells holding impostors made, "
+				"the cells giving every copy wanted its place would take and every copy its place as sharp as the picture (a "
+				"texel no wider than a pixel), the pixels of the picture shown so of those that would be, the shapes by the size "
+				"of place given.",
+				[](const Json::Value&) -> std::string {
+					Json::StreamWriterBuilder writer;
+					writer["indentation"] = "";
+					return Json::writeString(writer, gAtlas.json());
+				});
+			DebugPanels::add("Engine", "Impostors", [] { ImGui::TextUnformatted(gAtlas.text().c_str()); }, { 380.f, 150.f });
+		}
 		auto* rhi = device();
 		// The bake's targets: a layer a frame, each frame's picture whole.
 		const auto bakeTexture = [&](const TextureFormat format, const TextureUsage usage, const char* name) {
@@ -610,6 +687,15 @@ namespace SFE::Render {
 			return servedAt(demand, size) * (std::max)(demand.weight, 1u);
 		}
 
+		uint64_t sharpPixelsAt(const Demand& demand, const uint32_t size) {
+			uint64_t pixels = 0;
+			for (uint32_t s = size; s < kSizes; ++s) {
+				const uint64_t across = ImpostorRule::kSfeImpostorTexels >> s;
+				pixels += uint64_t{ demand.sharpAt[s] } * across * across;
+			}
+			return pixels;
+		}
+
 		std::vector<uint32_t> share(const std::span<const Demand> demands, const uint64_t cells) {
 			std::vector<uint32_t> shares(demands.size(), kSizes);
 			struct Step {
@@ -619,69 +705,58 @@ namespace SFE::Render {
 				uint32_t to = kSizes;
 			};
 			const auto lesser = [](const Step& a, const Step& b) { return a.worth != b.worth ? a.worth < b.worth : a.shape > b.shape; };
-			std::priority_queue<Step, std::vector<Step>, decltype(lesser)> steps(lesser);
-			// A shape's best step finer than `from` costing no more than `most` cells.
-			const auto push = [&](const uint32_t shape, const uint32_t from, const uint64_t most) {
-				const auto& demand = demands[shape];
-				const uint64_t had = savedAt(demand, from);
-				Step best;
-				for (uint32_t to = 0; to < from; ++to) {
-					const uint64_t cost = cellsOf(to) - cellsOf(from);
-					const uint64_t more = savedAt(demand, to) - had;
-					if (cost > most || more == 0) {
+			// Steps finer by what each gains a cell, the best taken while it fits: a shape's best step finer than `from`
+			// costing no more than `most` cells, by `gain` -- `from`'s gain to its own -- queued; then taken, else its best
+			// smaller one, and the next of the shape's after it. `given`: only the shapes given a place already.
+			using Gain = uint64_t (*)(const Demand&, uint32_t);
+			const auto run = [&](const Gain gain, uint64_t& left, const bool given) {
+				std::priority_queue<Step, std::vector<Step>, decltype(lesser)> steps(lesser);
+				const auto push = [&](const uint32_t shape, const uint32_t from, const uint64_t most) {
+					const auto& demand = demands[shape];
+					const uint64_t had = gain(demand, from);
+					Step best;
+					for (uint32_t to = 0; to < from; ++to) {
+						const uint64_t cost = cellsOf(to) - cellsOf(from);
+						const uint64_t more = gain(demand, to) - had;
+						if (cost > most || more == 0) {
+							continue;
+						}
+						const double worth = static_cast<double>(more) / (static_cast<double>(cost) * (demand.made == to ? 0.75 : 1.0));
+						if (worth > best.worth) {
+							best = Step{ worth, shape, from, to };
+						}
+					}
+					if (best.to < kSizes) {
+						steps.push(best);
+					}
+				};
+				for (uint32_t shape = 0; shape < demands.size(); ++shape) {
+					if (!given || shares[shape] < kSizes) {
+						push(shape, shares[shape], left);
+					}
+				}
+				while (!steps.empty()) {
+					const Step step = steps.top();
+					steps.pop();
+					const uint64_t cost = cellsOf(step.to) - cellsOf(step.from);
+					if (cost > left) {
+						// No room for it: a smaller step may still fit.
+						push(step.shape, step.from, left);
 						continue;
 					}
-					const double worth = static_cast<double>(more) / (static_cast<double>(cost) * (demand.made == to ? 0.75 : 1.0));
-					if (worth > best.worth) {
-						best = Step{ worth, shape, from, to };
-					}
-				}
-				if (best.to < kSizes) {
-					steps.push(best);
-				}
-			};
-			for (uint32_t shape = 0; shape < demands.size(); ++shape) {
-				push(shape, kSizes, cells);
-			}
-			uint64_t left = cells;
-			while (!steps.empty()) {
-				const Step step = steps.top();
-				steps.pop();
-				const uint64_t cost = cellsOf(step.to) - cellsOf(step.from);
-				if (cost > left) {
-					// No room for it: a smaller step may still fit.
-					push(step.shape, step.from, left);
-					continue;
-				}
-				left -= cost;
-				shares[step.shape] = step.to;
-				push(step.shape, step.to, left);
-			}
-			// The cells left once all drawing that can be saved is: places a size finer, the most copies made sharper a cell
-			// first -- those that want the place as it is, whose texels show up to the threshold wide, there up to half of it
-			// (a thin trunk a texel of three pixels holds is a faint dotted line). A size further no copy shows sharper.
-			std::priority_queue<Step, std::vector<Step>, decltype(lesser)> finer(lesser);
-			for (uint32_t shape = 0; shape < demands.size(); ++shape) {
-				const uint32_t from = shares[shape];
-				if (from == 0 || from >= kSizes) {
-					continue;
-				}
-				const auto& demand = demands[shape];
-				const uint32_t to = from - 1;
-				const uint64_t cost = cellsOf(to) - cellsOf(from);
-				const uint64_t sharper = uint64_t{ demand.copiesAt[from] } * (std::max)(demand.weight, 1u);
-				if (sharper > 0) {
-					finer.push(Step{ static_cast<double>(sharper) / (static_cast<double>(cost) * (demand.made == to ? 0.75 : 1.0)), shape, from, to });
-				}
-			}
-			for (; !finer.empty(); finer.pop()) {
-				const Step& step = finer.top();
-				const uint64_t cost = cellsOf(step.to) - cellsOf(step.from);
-				if (cost <= left) {
 					left -= cost;
 					shares[step.shape] = step.to;
+					push(step.shape, step.to, left);
 				}
-			}
+			};
+			uint64_t left = cells;
+			// First the drawing saved: a copy served is one not drawn as its triangles.
+			run(&savedAt, left, false);
+			// The cells left once all drawing that can be saved is: places made finer for the pixels of the picture they make
+			// as sharp as it, the most a cell first. A copy whose texel shows wider than a pixel is a smear where its
+			// triangles had edges -- a fence's pickets 30 m off a grey band, two pixels a texel at 1080 lines, four at 2160.
+			// Only a place already given: a shape no drawing is saved by has none.
+			run(&sharpPixelsAt, left, true);
 			return shares;
 		}
 	}
@@ -693,6 +768,7 @@ namespace SFE::Render {
 			const auto* state = mShapes[shape].get();
 			if (state && state->bound && state->eligible && state->need < kSizes && state->wanted > 0 && state->wanted + kKeepFrames >= mFrame) {
 				demands[shape].copiesAt = state->copiesAt;
+				demands[shape].sharpAt = state->sharpAt;
 				demands[shape].weight = state->triangles;
 				demands[shape].made = state->made.layer != kNone ? state->made.size : kSizes;
 			}
@@ -702,6 +778,34 @@ namespace SFE::Render {
 			if (mShapes[shape]) {
 				mShapes[shape]->share = shares[shape];
 			}
+		}
+
+		// The report: the finest size any copy of a shape wants shown at, and the finest any wants for its sharpness.
+		std::lock_guard lock(gAtlas.mutex);
+		gAtlas.cells = uint64_t{ mLayerCount } * kCells * kCells;
+		gAtlas.layers = mLayerCount;
+		gAtlas.given = gAtlas.made = gAtlas.allShown = gAtlas.allSharp = gAtlas.sharpPixels = gAtlas.sharpWanted = 0;
+		gAtlas.shapes = {};
+		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
+			const auto& demand = demands[shape];
+			if (mShapes[shape] && mShapes[shape]->made.layer != kNone) {
+				gAtlas.made += ImpostorShare::cellsOf(mShapes[shape]->made.size);
+			}
+			uint32_t shown = kSizes;
+			uint32_t sharp = kSizes;
+			for (uint32_t s = kSizes; s-- > 0;) {
+				shown = demand.copiesAt[s] > 0 ? s : shown;
+				sharp = demand.sharpAt[s] > 0 ? s : sharp;
+			}
+			if (shown == kSizes) {
+				continue;
+			}
+			++gAtlas.shapes[shares[shape]];
+			gAtlas.given += ImpostorShare::cellsOf(shares[shape]);
+			gAtlas.allShown += ImpostorShare::cellsOf(shown);
+			gAtlas.allSharp += ImpostorShare::cellsOf((std::min)(shown, sharp));
+			gAtlas.sharpPixels += shares[shape] < kSizes ? ImpostorShare::sharpPixelsAt(demand, shares[shape]) : 0u;
+			gAtlas.sharpWanted += ImpostorShare::sharpPixelsAt(demand, 0);
 		}
 	}
 
@@ -758,8 +862,9 @@ namespace SFE::Render {
 				state.wanted = mFrame;
 				state.need = size;
 				for (uint32_t s = 0; s < kSizes; ++s) {
-					const size_t at = size_t{ shape } * kSizes + s;
+					const size_t at = size_t{ shape } * ImpostorRule::kSfeImpostorCounts + s;
 					state.copiesAt[s] = at < mCounts.size() ? mCounts[at] : 0u;
+					state.sharpAt[s] = at + kSizes < mCounts.size() ? mCounts[at + kSizes] : 0u;
 				}
 				const uint32_t bits = ImpostorRule::sfeImpostorWantedDepthBits(mWords[shape]);
 				std::memcpy(&state.depth, &bits, sizeof(float));

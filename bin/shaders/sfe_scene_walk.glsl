@@ -92,7 +92,8 @@ layout(SFE_SET(0, 51), std430) readonly buffer TreeWalk {
     float copyPixels;    // the most pixels the largest copy under a cell may show as for the cell to stand in for it
     uint brickWordedCapacity;    // the bricks of copies with words, after brickCapacity of those without
     uint impostorWordedCapacity; // the impostors of copies with words, after impostorCapacity of those without
-    uint walkPad0;
+    float sharp;         // the pixels a texel of an impostor's frames may show as to be as sharp as the picture: one of its
+                         // own, in the threshold's (a flat view: none)
     uint walkPad1;
 } walk;
 
@@ -154,9 +155,9 @@ layout(SFE_SET(0, 60), std430) buffer TreeLastSeen {
 // The frame's feedback, every view's (SceneCopies::Feedback): the cells drawn as their aggregates, and those wanted made,
 // each with its nearest depth, counted past the capacity, which the next frame's is made as large as; then a word a shape,
 // the size of place its copies want and the nearest depth any view would draw one as its impostor at (sfeImpostorWanted,
-// the least by atomicMin), none at all 0xFFFFFFFF; then kSfeImpostorSizes words a shape, how many copies the views wanted
-// it for whose coarsest place that would do is each size (as many as walk.shapeCount of each, the same in every walk of a
-// frame).
+// the least by atomicMin), none at all 0xFFFFFFFF; then kSfeImpostorCounts words a shape, how many copies the views wanted
+// it for whose coarsest place that would do is each size, then whose coarsest place as sharp as the picture is (as many as
+// walk.shapeCount of each, the same in every walk of a frame).
 layout(SFE_SET(0, 61), std430) buffer TreeFeedback {
     uint drawn;
     uint wanted;
@@ -164,13 +165,16 @@ layout(SFE_SET(0, 61), std430) buffer TreeFeedback {
     uint pad;
     uint entries[]; // drawn cells [0, capacity), then wanted cells and their depths, two words each, then the shapes'
 } feedback;
-// Where a shape's word starts in the feedback's entries, and its count of copies whose coarsest place that would do is
-// `size`.
+// Where a shape's word starts in the feedback's entries, its count of copies whose coarsest place that would do is `size`,
+// and its count of those whose coarsest place as sharp as the picture is `size`.
 uint sfeTreeShapeWord(uint shape) {
     return 3u * feedback.capacity + shape;
 }
 uint sfeTreeShapeCount(uint shape, uint size) {
-    return 3u * feedback.capacity + walk.shapeCount + shape * kSfeImpostorSizes + size;
+    return 3u * feedback.capacity + walk.shapeCount + shape * kSfeImpostorCounts + size;
+}
+uint sfeTreeShapeSharpCount(uint shape, uint size) {
+    return sfeTreeShapeCount(shape, kSfeImpostorSizes + size);
 }
 // The depth a flat view (a shadow cascade's) tells of for a copy it would draw as its impostor: far, so the camera's own
 // wants are made first, but kept while it draws them.

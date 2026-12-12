@@ -104,7 +104,13 @@ void main() {
     float footprint = max(length(dFdx(vCard)), length(dFdy(vCard)));
     uint size = sfeImpostorPlaceSize(impostor.place);
     float texels = float(kSfeImpostorTexels >> size);
-    float lod = floor(clamp(log2(max(footprint * texels / span, 1e-6)), 0.0, float(kSfeImpostorLevels - 1u - size)) + 0.5);
+#if defined(SFE_IMPOSTOR_CASCADE) || defined(SFE_IMPOSTOR_POINT)
+    const float finer = 0.0;
+#else
+    // By the picture's pixels, where the resolve draws the render up: as the surfaces' textures are read (patchDeepest.w).
+    float finer = matrices.patchDeepest.w;
+#endif
+    float lod = floor(clamp(log2(max(footprint * texels / span, 1e-6)) + finer, 0.0, float(kSfeImpostorLevels - 1u - size)) + 0.5);
     // The ray through the card's point, in the shape's space, from the centre.
     vec3 d = vEye.w > 0.5 ? vCard - vEye.xyz : vEye.xyz;
     if (dot(d, d) < 1e-20) {

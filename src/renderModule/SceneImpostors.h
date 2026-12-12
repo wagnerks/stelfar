@@ -32,7 +32,9 @@ namespace SFE::Render {
 	// none, and the step that makes some shape's place finer for the most drawing saved a cell is taken, and the next,
 	// while the atlas has cells for it -- so a large tree many copies want far off and near has a whole layer, a small
 	// piece a few want far off a sixteenth, one no copy wants none (a step to the size a shape has made counted a little
-	// cheaper, so it is not made again for a few copies come or gone). Shared out again every 30 frames.
+	// cheaper, so it is not made again for a few copies come or gone). The cells left make the places given finer by the
+	// pixels of the picture they make as sharp as it a cell: the walks tell too how many copies have each size the coarsest
+	// whose texel shows no wider than a pixel of the picture. Shared out again every 30 frames.
 	// Those wanted finer than they are made are made so, those whose share saves most first, then the nearest, a few a
 	// frame (Geometry/impostorBakes), once their textures are on the device whole, each in a free place of its size -- in
 	// the layer most taken, so whole layers are left for the shapes that need them --, else in one whose shapes were wanted
@@ -101,8 +103,8 @@ namespace SFE::Render {
 		// Device's thread.
 		// The feedback's words of the shapes, a word a shape (sfe_scene_walk.glsl's TreeFeedback): the size of place its
 		// copies want and the nearest depth a view would draw one as its impostor at (sfeImpostorWanted), 0xFFFFFFFF for none;
-		// and, kSfeImpostorSizes words a shape, how many copies the views wanted it for whose coarsest place that would do is
-		// each size.
+		// and, kSfeImpostorCounts words a shape, how many copies the views wanted it for whose coarsest place that would do is
+		// each size, then whose coarsest place as sharp as the picture is.
 		void told(std::span<const uint32_t> words, std::span<const uint32_t> counts);
 		// The records as they changed, and the atlas as many layers as Geometry/impostorLayers.
 		void upload();
