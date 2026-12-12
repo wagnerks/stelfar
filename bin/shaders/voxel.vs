@@ -54,6 +54,8 @@ layout(location = 8) flat out mat4 vToWorld; // its voxels to the world
 #if !defined(SFE_VOXEL_CASCADE) && !defined(SFE_VOXEL_POINT)
 layout(location = 12) out vec4 vClip;        // the face's point now and the frame before, for the motion
 layout(location = 13) out vec4 vPrevClip;
+layout(location = 14) flat out vec4 vGrid;   // its voxels in its copy's own space (a cell's in the world): xyz voxel
+                                             // (0, 0, 0)'s place, w the edge -- the place before the wind
 #endif
 
 // The material of a copy's part (Voxel::part): the copy's shape's.
@@ -167,6 +169,7 @@ void main() {
     }
     vClip = matrices.PVNoJitter * world;
     vPrevClip = matrices.prevPVNoJitter * (beforeWorld * vec4(p, 1.0));
+    vGrid = vec4(voxels[3].xyz, edge);
 #endif
     // No face: every corner the same point, nothing drawn.
     if (side == 0.0) {

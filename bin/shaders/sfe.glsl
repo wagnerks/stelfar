@@ -78,6 +78,15 @@ float sfeInterleavedGradientNoise(vec2 p, uint frame) {
     return float(outer >> 8u) / 16777216.0;
 }
 
+// The noise a dither drops a pixel by where the temporal resolve puts the frames together: the interleaved gradient noise
+// turned each frame by the resolve's jitter, whose x is a Halton sequence even over its phases (RenderSystem), so over
+// the resolve's frames a pixel is dropped as often as its share asks and the resolve gives the share back, as it does
+// a triangle's edge. A pattern that stands still drops the same pixels in every frame: dots the resolve keeps, a far
+// wood's crowns a checkered grain. `jitter` is the jitter in pixels (SFE_JITTER); with none it stands still.
+float sfeResolvedNoise(vec2 fragCoord, vec2 jitter) {
+    return fract(sfeInterleavedGradientNoise(fragCoord, 0u) + jitter.x + 0.5);
+}
+
 // A pattern that stands still and still leaves no grain: each texel of a 4x4 block takes its own sixteenth, in an order
 // that spreads neighbours apart (Bayer), and a blur over exactly one block (block_blur.cs) puts the sixteen back
 // together. x the sixteenth itself, (index + 0.5) / 16; y the golden ratio's sequence over the same, in another order.
@@ -192,6 +201,9 @@ bool sfeIsFur(vec4 material) {
 // which has lost those digits already: a vertex shader drawing into the scene's depth says this after setting its
 // position. `matrices` stays as it was, for everyone who works anything else out with it, and SceneDepthPass hands them
 // the depth the usual way round.
+// The temporal resolve's jitter this frame in pixels, as the projection carries it on its z column (RenderSystem: the
+// phase's Halton numbers less a half); 0 with the resolve off. Where the shared matrices are declared.
+#define SFE_JITTER (-0.5 * matrices.projection[2].xy * matrices.screen.xy)
 #define SFE_SCENE_CLIP(position) (position).z = -0.5 * matrices.projection[3][2] - 0.5 * (-matrices.projection[2][2] - 1.0) * (position).w
 
 // The world position of what the scene shows at `uv`, from SceneDepthPass's copy of the depth buffer and the

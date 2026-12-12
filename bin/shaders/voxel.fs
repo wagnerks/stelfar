@@ -34,6 +34,11 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 } matrices;
 layout(location = 12) in vec4 vClip;
 layout(location = 13) in vec4 vPrevClip;
+layout(location = 14) flat in vec4 vGrid;
+// The copies' transforms: a cell's voxel is put back in the space of the copy it was made of.
+layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
+    mat4 model[];
+};
 // The scene's depth is reversed: a hit behind the face is nearer 0.
 layout(depth_less) out float gl_FragDepth;
 layout(location = 0) out vec4 gMaterial;
@@ -115,7 +120,13 @@ void main() {
     for (int a = 0; a < 3; ++a) {
         next[a] = stepTo[a] == 0 ? 1e30 : ((float(cell[a]) + (stepTo[a] > 0 ? 1.0 : 0.0)) - vVoxel[a]) / d[a];
     }
+    // In the view's, turned each frame for the resolve (sfeResolvedNoise); in a light's map, which no resolve puts
+    // together, a still one.
+#if defined(SFE_VOXEL_CASCADE) || defined(SFE_VOXEL_POINT)
     float noise = sfeInterleavedGradientNoise(gl_FragCoord.xy, 0u);
+#else
+    float noise = sfeResolvedNoise(gl_FragCoord.xy, SFE_JITTER);
+#endif
     float entered = 0.0;
     bool hit = false;
     float hitAt = 0.0;
@@ -213,13 +224,28 @@ void main() {
     // The application's look over it, as over the triangles' surface: the colour, the normal, the roughness and the
     // metalness as the voxel has them, a cut-out keeping its own normal and floored at its roughness after.
     FragPos = (vToWorld * vec4(point, 1.0)).xyz;
-    vSurface = FragPos;
-    vRest = FragPos;
-    vRestNormal = gl_FrontFacing ? N : -N;
+    // Where on the model it is as the triangles' vertex gives it (sfe_gbuffer_vertex.glsl): in world metres from the
+    // copy's origin, and in the copy's own space at rest, with its normal there. A copy's voxels are laid in its space; a
+    // cell's in the world, each put back in the space of the copy it was made of (none: the world's, from its origin).
+    uint owner = sfeVoxelOwner(voxel);
+    vec3 grid = point * vGrid.w + vGrid.xyz;
+    vec3 restNormal = normalize(n);
+    vRest = grid;
+    vSurface = grid;
+    if (vOwner.x == 0u) {
+        vSurface = mat3(model[vOwner.y]) * grid;
+    }
+    else if (owner != kSfeTreeNone) {
+        mat4 copy = model[owner];
+        mat3 turn = mat3(copy);
+        vSurface = grid - copy[3].xyz;
+        vRest = inverse(turn) * vSurface;
+        restNormal = normalize(transpose(turn) * n);
+    }
+    vRestNormal = gl_FrontFacing ? restNormal : -restNormal;
     vec3 T = normalize(cross(abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), N));
     TBN = mat3(T, cross(N, T), N);
     vPiece = piece;
-    uint owner = sfeVoxelOwner(voxel);
 #if !defined(SFE_NO_WORDS)
     bool worded = owner != kSfeTreeNone && sfeTreeWorded(owner) && 2u * owner + 1u < uint(sfeEntityWords.length());
     vWords = worded ? sfeEntityWords[2u * owner] : uvec4(0u);

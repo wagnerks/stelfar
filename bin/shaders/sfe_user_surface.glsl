@@ -33,10 +33,11 @@
 // A surface with no maps defines SFE_SURFACE_UNMAPPED before it includes this file: a voxel of the scene's copies drawn
 // far (voxel.fs), or a texel of a copy's impostor (impostor.fs), its colour, normal, roughness and metalness the voxel's
 // or the impostor's frames', worked out from the model's maps when they were made. Its inputs are then values it sets at the point it hit before the calls, not interpolated: FragPos
-// the point in the world, TBN a frame round the normal (its third column), vRestNormal the normal as gl_FrontFacing
-// turns it (so `gl_FrontFacing ? vRestNormal : -vRestNormal` is the normal, already toward the eye), vRest and vSurface
-// the point in the world (a voxel of a cell stands for many copies, so no copy's own space), vPiece the voxel's (the
-// impostor's copy's) share of the way a dissolve goes, pc its material's entry, and sfeSurfaceOcclusion the occlusion its maps gave it (1 open, as an
+// the point in the world, TBN a frame round the normal (its third column), vRest and vSurface the point as the
+// triangles' vertex gives them -- in the copy's own space at rest, and in world metres from the copy's origin (a voxel
+// of a cell, in those of the copy it was made of; one made of none, the point in the world for both) --, vRestNormal the
+// normal in that same space as gl_FrontFacing turns it (so `gl_FrontFacing ? vRestNormal : -vRestNormal` is the normal,
+// already toward the eye), vPiece the voxel's (the impostor's copy's) share of the way a dissolve goes, pc its material's entry, and sfeSurfaceOcclusion the occlusion its maps gave it (1 open, as an
 // occlusion map's channel reads). It has no texture coordinates, no uvOf and none of the material's textures: a body
 // reads none of them under SFE_SURFACE_UNMAPPED. Its words (sfe_words.glsl) are those of the copy the voxel or the
 // impostor is of. It calls

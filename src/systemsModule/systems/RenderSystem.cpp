@@ -323,7 +323,8 @@ namespace SFE::SystemsModule {
 				// The tessellation's too: a displaced relief's (DefaultGBufferReliefTCS/TES) reads the matrices and its material.
 				{ 5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment | Render::ShaderStage::Geometry
 					| Render::ShaderStage::TessControl | Render::ShaderStage::TessEval },
-				{ 1, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
+				// The pixel's too: a cell's voxel is put back in the space of the copy it was made of (voxel.fs).
+				{ 1, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment },
 				{ 2, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Compute },
 				{ 3, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment },
 				{ 8, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },

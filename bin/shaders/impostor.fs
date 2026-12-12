@@ -178,8 +178,14 @@ void main() {
             mostAt = at;
         }
     }
-    // As often as it is covered, by noise.
-    if (covered <= sfeInterleavedGradientNoise(gl_FragCoord.xy, 0u) || covered <= 1e-4) {
+    // As often as it is covered, by noise: in the view's, turned each frame for the resolve (sfeResolvedNoise); in a
+    // light's map, which no resolve puts together, a still one.
+#if defined(SFE_IMPOSTOR_CASCADE) || defined(SFE_IMPOSTOR_POINT)
+    float stop = sfeInterleavedGradientNoise(gl_FragCoord.xy, 0u);
+#else
+    float stop = sfeResolvedNoise(gl_FragCoord.xy, SFE_JITTER);
+#endif
+    if (covered <= stop || covered <= 1e-4) {
         discard;
     }
     float own = 1.0 / covered;
@@ -213,14 +219,17 @@ void main() {
     gl_FragDepth = clamp(min(clip.z / clip.w, gl_FragCoord.z), 0.0, 1.0);
     SfeMaterial m = sfeMaterials[material];
     vec3 n = shape.xyz * own * 2.0 - 1.0;
-    vec3 N = sfeTreeNormalToWorld(vToWorld, dot(n, n) > 1e-8 ? n : -d);
+    vec3 restNormal = dot(n, n) > 1e-8 ? normalize(n) : -d;
+    vec3 N = sfeTreeNormalToWorld(vToWorld, restNormal);
     bool cutout = m.alphaCutoff > 0.0;
     // The application's look over it, as over the triangles' surface: the colour, the normal, the roughness and the
     // metalness as its frames hold them, a cut-out keeping its own normal and floored at its roughness after.
+    // Where on the model it is as the triangles' vertex gives it (sfe_gbuffer_vertex.glsl): in world metres from the
+    // copy's origin, and in the copy's own space at rest, with its normal there.
     FragPos = (vToWorld * vec4(point, 1.0)).xyz;
-    vSurface = FragPos;
-    vRest = FragPos;
-    vRestNormal = gl_FrontFacing ? N : -N;
+    vSurface = mat3(vToWorld) * point;
+    vRest = point;
+    vRestNormal = gl_FrontFacing ? restNormal : -restNormal;
     vec3 T = normalize(cross(abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), N));
     TBN = mat3(T, cross(N, T), N);
     vPiece = sfeHash12(vec2(float(vIds.x & 0xFFFFu), float(vIds.x >> 16u)));
