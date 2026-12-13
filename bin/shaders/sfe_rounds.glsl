@@ -11,8 +11,7 @@
 // that writes here has to be run on each pixel before its tests, as its writes count either way. A pixel shaded a block
 // at once (SFE_COARSE_SHADING) leaves the block's bit, the one under its middle, and is found there at the same rate.
 // Included after the SharedMatrices block, named `matrices`, whose picture's size it reads. Empty unless SFE_ROUND is
-// defined, so a material's shader includes it in every variant at its top level: ShaderBase pastes a file once a
-// shader, at its first #include, blind to the preprocessor.
+// defined, so a material's shader includes it in every variant.
 #ifdef SFE_ROUND
 
 layout(SFE_SET(0, 39), std430) buffer SfeRoundsLeft {

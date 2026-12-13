@@ -124,7 +124,8 @@ is described in its header.
   the same reach from the same place, so one of the two is drawn in every frame.
 - **Files** (`core/FileSystem.h`): two roots. A relative path is read from the application's root first and from the
   engine's (`engine/bin`) behind it, so a file of the same path stands in for the engine's; a shader's `#include "x"`
-  is found the same way, as `shaders/x`, and beside the including file only when neither root has it. Whatever the
+  is found the same way, as `shaders/x`, and beside the including file only when neither root has it, and taken as a
+  preprocessor takes it: each file at its first include that no `#if` round it leaves out. Whatever the
   engine writes -- caches, compiled SPIR-V, captures, `sfe_fatal.log` -- goes under the application's root.
 - **Shader hooks**: the files `bin/shaders/sfe_user_*.glsl` are empty defaults, each saying where it is called and what
   the engine does with what it returns; an application puts its own copy under `shaders/` in its root. Surface

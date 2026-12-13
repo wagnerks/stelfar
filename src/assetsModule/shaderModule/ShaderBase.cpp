@@ -4,11 +4,13 @@
 #include "core/FileSystem.h"
 #include "renderModule/PixelCost.h"
 
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <regex>
 #include <string_view>
-#include <unordered_set>
+#include <unordered_map>
+#include <vector>
 
 using namespace SFE::ShaderModule;
 
@@ -42,17 +44,30 @@ namespace {
 		return std::filesystem::exists(beside, ec) ? beside : found;
 	}
 
-	std::string loadResolved(const std::filesystem::path& path, std::unordered_set<std::string>& seen) {
+	// A shader's text with its includes in, as a C preprocessor takes them: each #include is the file's text wherever it
+	// stands, inside a guard of its own (SFE_INCLUDED_n, n the file's in this shader), so the preprocessor takes a file at
+	// its first include that is not left out by an #if round it -- a file included only in one variant (#ifdef X #include)
+	// leaves it to the includes after for the rest. One that includes itself, through others or not, is cut there.
+	struct Inlined {
+		std::unordered_map<std::string, std::string> files; // read once a shader
+		std::unordered_map<std::string, size_t> guards;
+		std::vector<std::string> open;                      // the files being inlined, the outermost first
+	};
+
+	std::string loadResolved(const std::filesystem::path& path, Inlined& inlined) {
 		const auto key = path.lexically_normal().generic_string();
-		if (!seen.insert(key).second) {
+		if (std::find(inlined.open.begin(), inlined.open.end(), key) != inlined.open.end()) {
 			return {};
 		}
-
-		std::string code;
-		SFE::FileSystem::readFile(path.generic_string(), code);
+		auto [cached, fresh] = inlined.files.try_emplace(key);
+		if (fresh) {
+			SFE::FileSystem::readFile(path.generic_string(), cached->second);
+		}
+		const std::string code = cached->second;
 		if (code.empty()) {
 			return {};
 		}
+		inlined.open.push_back(key);
 
 		static const std::regex includeRe(R"-(^\s*#include\s+"([^"]+)")-");
 		std::string out;
@@ -66,12 +81,22 @@ namespace {
 
 			std::smatch m;
 			if (std::regex_search(line, m, includeRe)) {
-				out += loadResolved(includedFile(m[1].str(), dir), seen);
+				const auto file = includedFile(m[1].str(), dir);
+				const auto guard = "SFE_INCLUDED_" + std::to_string(inlined.guards.try_emplace(file.lexically_normal().generic_string(),
+					inlined.guards.size()).first->second);
+				auto text = loadResolved(file, inlined);
+				if (!text.empty()) {
+					if (text.back() != '\n') {
+						text += '\n';
+					}
+					out += "#ifndef " + guard + "\n#define " + guard + "\n" + text + "#endif\n";
+				}
 			}
 			else {
 				out += line;
 			}
 		}
+		inlined.open.pop_back();
 		return out;
 	}
 }
@@ -82,8 +107,8 @@ namespace {
 // and read again by it on reloadShaders.
 std::string ShaderBase::loadShaderCode(std::string_view path) {
 	const auto query = path.find('?');
-	std::unordered_set<std::string> seen;
-	auto code = loadResolved(SFE::FileSystem::resolve(path.substr(0, query)), seen);
+	Inlined inlined;
+	auto code = loadResolved(SFE::FileSystem::resolve(path.substr(0, query)), inlined);
 	if (query == std::string_view::npos || code.empty()) {
 		return SFE::Render::instrumentPixelCost(path, std::move(code));
 	}

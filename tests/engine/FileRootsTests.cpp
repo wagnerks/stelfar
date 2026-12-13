@@ -3,13 +3,17 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "EngineTestFixture.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/BinaryCache.h"
 #include "core/FileSystem.h"
+#include "rhi/SpirvCompiler.h"
 
 namespace SFE::EngineTests {
 	namespace {
@@ -67,6 +71,34 @@ namespace SFE::EngineTests {
 		std::string expanded(std::string_view path) {
 			return ShaderModule::ShaderBase::loadShaderCode(path);
 		}
+
+		// What a preprocessor keeps of an expanded shader's includes: each file's text at its first guard (SFE_INCLUDED_n)
+		// not left out, none at the rest, the guards' own lines gone; every other line as it is (these files have no #if
+		// of their own).
+		std::string taken(const std::string& text) {
+			std::set<std::string> defined;
+			std::vector<bool> active{ true };
+			std::string out;
+			std::istringstream in(text);
+			std::string line;
+			while (std::getline(in, line)) {
+				if (line.rfind("#ifndef SFE_INCLUDED_", 0) == 0) {
+					active.push_back(active.back() && !defined.contains(line.substr(8)));
+				}
+				else if (line.rfind("#define SFE_INCLUDED_", 0) == 0) {
+					if (active.back()) {
+						defined.insert(line.substr(8));
+					}
+				}
+				else if (line == "#endif" && active.size() > 1) {
+					active.pop_back();
+				}
+				else if (active.back()) {
+					out += line + "\n";
+				}
+			}
+			return out;
+		}
 	}
 
 	// A content file stands in for an engine include of the same name, even for an engine shader with the engine's copy
@@ -76,10 +108,10 @@ namespace SFE::EngineTests {
 		put(roots.engine() / "shaders/lit.fs", "#include \"sfe_hook.glsl\"\nlit\n");
 		put(roots.engine() / "shaders/sfe_hook.glsl", "engine hook\n");
 		put(roots.content() / "shaders/sfe_hook.glsl", "game hook\n");
-		EXPECT_EQ(expanded("shaders/lit.fs"), "game hook\nlit\n");
+		EXPECT_EQ(taken(expanded("shaders/lit.fs")), "game hook\nlit\n");
 		const auto* host = Engine::instance()->rhi()->host();
 		ASSERT_TRUE(host);
-		EXPECT_EQ(host->loadShaderSource("shaders/lit.fs"), "game hook\nlit\n");
+		EXPECT_EQ(taken(host->loadShaderSource("shaders/lit.fs")), "game hook\nlit\n");
 	}
 
 	// With no content file of its name, an engine include is the engine's, for an engine shader and a content one alike.
@@ -88,8 +120,8 @@ namespace SFE::EngineTests {
 		put(roots.engine() / "shaders/sfe_hook.glsl", "engine hook\n");
 		put(roots.engine() / "shaders/lit.fs", "#include \"sfe_hook.glsl\"\nlit\n");
 		put(roots.content() / "shaders/own.fs", "#include \"sfe_hook.glsl\"\nown\n");
-		EXPECT_EQ(expanded("shaders/lit.fs"), "engine hook\nlit\n");
-		EXPECT_EQ(expanded("shaders/own.fs"), "engine hook\nown\n");
+		EXPECT_EQ(taken(expanded("shaders/lit.fs")), "engine hook\nlit\n");
+		EXPECT_EQ(taken(expanded("shaders/own.fs")), "engine hook\nown\n");
 	}
 
 	// Every includer of a name gets the one file, wherever the includer lives, and gets it once: a content shader and
@@ -100,7 +132,7 @@ namespace SFE::EngineTests {
 		put(roots.engine() / "shaders/sfe_hook.glsl", "engine hook\n");
 		put(roots.content() / "shaders/sfe_hook.glsl", "game hook\n");
 		put(roots.content() / "shaders/own.fs", "#include \"sfe_hook.glsl\"\n#include \"sfe_lib.glsl\"\nown\n");
-		EXPECT_EQ(expanded("shaders/own.fs"), "game hook\nlib\nown\n");
+		EXPECT_EQ(taken(expanded("shaders/own.fs")), "game hook\nlib\nown\n");
 	}
 
 	// The includer's own folder is the last place looked: what is only beside a shader outside shaders/ is found there,
@@ -109,9 +141,9 @@ namespace SFE::EngineTests {
 		const TempRoots roots;
 		put(roots.content() / "looks/odd.fs", "#include \"odd_part.glsl\"\nodd\n");
 		put(roots.content() / "looks/odd_part.glsl", "beside\n");
-		EXPECT_EQ(expanded("looks/odd.fs"), "beside\nodd\n");
+		EXPECT_EQ(taken(expanded("looks/odd.fs")), "beside\nodd\n");
 		put(roots.engine() / "shaders/odd_part.glsl", "shared\n");
-		EXPECT_EQ(expanded("looks/odd.fs"), "shared\nodd\n");
+		EXPECT_EQ(taken(expanded("looks/odd.fs")), "shared\nodd\n");
 	}
 
 	// A path's variant, after '?', is its file with a #define for each NAME=VALUE (a NAME alone 1) right after the #version
@@ -121,11 +153,34 @@ namespace SFE::EngineTests {
 		put(roots.content() / "shaders/turned.fs", "// about it\n  #version 450 core\n#include \"sfe_hook.glsl\"\nbody\n");
 		put(roots.content() / "shaders/sfe_hook.glsl", "hook\n");
 		const std::string defined = "// about it\n  #version 450 core\n#define SFE_ROUND 1\n#define PLAIN 1\nhook\nbody\n";
-		EXPECT_EQ(expanded("shaders/turned.fs?SFE_ROUND=1&PLAIN"), defined);
+		EXPECT_EQ(taken(expanded("shaders/turned.fs?SFE_ROUND=1&PLAIN")), defined);
 		const auto* host = Engine::instance()->rhi()->host();
 		ASSERT_TRUE(host);
-		EXPECT_EQ(host->loadShaderSource("shaders/turned.fs?SFE_ROUND=1&PLAIN"), defined);
-		EXPECT_EQ(expanded("shaders/turned.fs"), "// about it\n  #version 450 core\nhook\nbody\n");
+		EXPECT_EQ(taken(host->loadShaderSource("shaders/turned.fs?SFE_ROUND=1&PLAIN")), defined);
+		EXPECT_EQ(taken(expanded("shaders/turned.fs")), "// about it\n  #version 450 core\nhook\nbody\n");
+	}
+
+	// A file included inside an #if that leaves it out is there for the includes after it, as a preprocessor has it: a part
+	// one variant includes first is the others' too.
+	TEST(ShaderInclude, AFileIncludedInOneVariantOnlyIsTheOthersToo) {
+		const TempRoots roots;
+		put(roots.content() / "shaders/sfe_part.glsl", "#ifndef SFE_PART_GLSL\n#define SFE_PART_GLSL\nfloat sfePart() { return 0.5; }\n#endif\n");
+		put(roots.content() / "shaders/sfe_other.glsl", "#include \"sfe_part.glsl\"\nfloat sfeOther() { return sfePart(); }\n");
+		put(roots.content() / "shaders/cut.fs", "#version 450\n#ifdef SFE_OTHER\n#include \"sfe_other.glsl\"\n#endif\n"
+			"#include \"sfe_part.glsl\"\nlayout(location = 0) out vec4 colour;\nvoid main() {\n    colour = vec4(sfePart());\n"
+			"#ifdef SFE_OTHER\n    colour += vec4(sfeOther());\n#endif\n}\n");
+		for (const char* path : { "shaders/cut.fs", "shaders/cut.fs?SFE_OTHER" }) {
+			EXPECT_FALSE(Render::compileSpirv(Render::ShaderStage::Fragment, path, expanded(path), std::filesystem::path{}).empty()) << path;
+		}
+	}
+
+	// A file that includes itself, through another or not, is cut there.
+	TEST(ShaderInclude, AnIncludeRoundIsCut) {
+		const TempRoots roots;
+		put(roots.content() / "shaders/sfe_a.glsl", "#include \"sfe_b.glsl\"\na\n");
+		put(roots.content() / "shaders/sfe_b.glsl", "#include \"sfe_a.glsl\"\nb\n");
+		put(roots.content() / "shaders/round.fs", "#include \"sfe_a.glsl\"\nround\n");
+		EXPECT_EQ(taken(expanded("shaders/round.fs")), "b\na\nround\n");
 	}
 
 	// A file with no #version gets its variant's defines at its top, one whose #version is its last line after it.
