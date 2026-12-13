@@ -42,7 +42,10 @@ float sfeScatterGround(vec2 local, out float slope) {
 // A thing as it is placed, in a slot of the pool (ScatterPass::Placed). std430.
 struct SfeScatterPlaced {
     vec4 posScale; // xyz where it is rooted, w its scale
-    vec4 more;     // x its yaw, radians; y its shade; z its lot, 0..1 (which of them the thinning keeps, and its sway's phase); w its bits
+    vec3 more;     // x its yaw, radians; y its shade; z its lot, 0..1 (which of them the thinning keeps, and its sway's phase)
+    // Its model | its word << 16, a whole number in a lane of its own: one carried in a float's bits is a denormal float
+    // there (its exponent's bits nought), which Direct3D 11's compiler treats as nought and folds away where it can tell.
+    uint bits;
 };
 // A model (ScatterPass::ModelRow): its kind's numbers, its size, its shapes. std430.
 struct SfeScatterModel {
@@ -103,7 +106,7 @@ bool sfeScatterRelief(SfeScatterShape shape) {
     } draw;
 
 SfeScatterThing sfeScatterThingOf(SfeScatterPlaced placed, SfeScatterModel model) {
-    uint bits = floatBitsToUint(placed.more.w);
+    uint bits = placed.bits;
     SfeScatterThing thing;
     thing.root = placed.posScale.xyz;
     thing.scale = placed.posScale.w;

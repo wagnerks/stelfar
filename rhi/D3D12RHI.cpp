@@ -52,7 +52,7 @@ float main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Depth { re
 ByteAddressBuffer args : register(t0);
 ByteAddressBuffer countBuffer : register(t1);
 RWByteAddressBuffer outArgs : register(u0);
-cbuffer Params : register(b0) { uint argsOffset; uint stride; uint countOffset; uint maxDraws; uint indexed; uint counted; uint firstVertexInId; uint outStride; };
+cbuffer Params : register(b0) { uint argsOffset; uint stride; uint countOffset; uint maxDraws; uint indexed; uint counted; uint pad; uint outStride; };
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
 	const uint i = id.x;
@@ -66,7 +66,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 	if (i >= count) {
 		head.y = 0;
 	}
-	const uint baseVertex = indexed != 0 ? head.w : (firstVertexInId != 0 ? 0 : head.z);
+	const uint baseVertex = indexed != 0 ? head.w : head.z;
 	const uint baseInstance = indexed != 0 ? last : head.w;
 	const uint dst = i * outStride;
 	outArgs.Store2(dst, uint2(baseVertex, baseInstance));

@@ -403,6 +403,11 @@ namespace SFE::Render
 		void invalidateAttachments(bool atStart);
 		// GL_ARB_shader_clock, looked for as the context is made.
 		bool m_shaderClock = false;
+		// The pipelines asked for off the context's thread, Pending until made there, then whether they were
+		// (pipelineMade); one made at once is Made and not kept. Written where the context is, read on any thread.
+		mutable std::mutex m_madeMutex;
+		std::unordered_map<uint32_t, PipelineMade> m_made;
+		void setMade(uint32_t id, PipelineMade made);
 		std::vector<uint8_t> m_sparePushData;
 		void uploadTransient();
 		void resetTransient();
@@ -494,6 +499,7 @@ namespace SFE::Render
 		void setPresentBlitSource(TextureHandle texture, SamplerHandle sampler) override;
 		void setPixelCost(BufferHandle buffer, const std::vector<PixelCostRegion>& regions) override;
 		bool shaderClock() const override { return m_shaderClock; }
+		PipelineMade pipelineMade(PipelineHandle pipeline) const override;
 		double lastGpuMs() const override { return mLastGpuMs; }
 		bool timesGpu() const override { return mGpuFrames[0].start != 0; }
 		void writeGpuMark(CommandListHandle cmd, const char* label, bool endsPass) override;

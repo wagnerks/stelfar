@@ -15,10 +15,11 @@ namespace SFE::Render {
 	using D3DCommon::live;
 
 	namespace {
-		// Direct3D's SV_VertexID counts from a non-indexed draw's first vertex but not from an indexed draw's base vertex,
-		// where Vulkan's gl_VertexIndex counts from both: SPIRV-Cross adds SPIRV_Cross_BaseVertex, so it is the base
-		// vertex of an indexed draw and nothing for the rest.
-		constexpr bool kVertexIdHasFirstVertex = true;
+		// Direct3D's SV_VertexID counts from neither a draw's first vertex nor an indexed draw's base vertex, where Vulkan's
+		// gl_VertexIndex counts from both: SPIRV-Cross adds SPIRV_Cross_BaseVertex, the one or the other a draw gives
+		// (RhiDrawTests' AVertexNumberCountsFromTheDrawsFirstVertex). With the first vertex taken as counted in it, the
+		// second part of the scene's lists of voxels and impostors (scene_args.cs) read the first part's entries and those
+		// past them, left from frames before: far trees' shadows where none stood.
 
 		// The sampler registers stage `s` of `p` was compiled with (HlslOptions::samplersByCompiler): each texture's from
 		// the "_<name>_sampler" SPIRV-Cross declares beside it, none for a texture the stage only fetches from. More than
@@ -1199,6 +1200,16 @@ namespace SFE::Render {
 			}
 		}
 
+		// A sampler a stage's shader takes that no image of its sets gave: the linear one, as the variant of shared samplers
+		// was chosen with there (shareSamplers' stateOf), not left empty for Direct3D's default.
+		for (uint32_t s = 0; s < 2; ++s) {
+			for (uint32_t i = 0; i < p->samplerCount[s] && i < d11::kSamplers; ++i) {
+				if (!stages[s].sampler[i]) {
+					stages[s].sampler[i] = linearSampler.Get();
+				}
+			}
+		}
+
 		if (compute) {
 			auto& stage = stages[0];
 			if (p->constantCount[0] > 0) {
@@ -1624,7 +1635,7 @@ namespace SFE::Render {
 			return;
 		}
 		const uint32_t params[8] = { static_cast<uint32_t>(cmd.offset), cmd.stride, static_cast<uint32_t>(cmd.countOffset), records,
-			cmd.indexed ? 1u : 0u, counted ? 1u : 0u, kVertexIdHasFirstVertex ? 1u : 0u, 0u };
+			cmd.indexed ? 1u : 0u, counted ? 1u : 0u, 0u, 0u };
 		std::memcpy(mapped.pData, params, sizeof(params));
 		ctx->Unmap(indirectPrepParams.Get(), 0);
 		ID3D11Buffer* paramsCb = indirectPrepParams.Get();
@@ -1733,7 +1744,7 @@ namespace SFE::Render {
 				applyBinds(false);
 				applyPush(false);
 				applyVertexBuffers();
-				applyVertexInfo(kVertexIdHasFirstVertex ? 0 : static_cast<int32_t>(c->firstVertex), c->firstInstance);
+				applyVertexInfo(static_cast<int32_t>(c->firstVertex), c->firstInstance);
 				ctx->DrawInstanced(c->vertexCount, c->instanceCount, c->firstVertex, c->firstInstance);
 				settleStandIns(false);
 			}

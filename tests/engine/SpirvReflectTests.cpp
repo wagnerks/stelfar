@@ -1,7 +1,10 @@
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 #include <utility>
@@ -12,6 +15,9 @@
 #include "rhi/SpirvCompiler.h"
 #include "rhi/SpirvReflect.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
+#ifdef _WIN32
+#include "rhi/D3DShaderCompiler.h"
+#endif
 
 namespace SFE::EngineTests {
 	using namespace SFE::Render;
@@ -485,6 +491,36 @@ void main() {
 	// Every shader the engine has for Vulkan (#version 450; what is older is left from the OpenGL renderer), its
 	// tessellation's too, compiles as the Vulkan backend compiles it, its includes in: one that does not, its pipeline is never made, and its pass draws
 	// nothing (the liquid drops' g-buffer, a name left behind when its depth went to gl_FragDepth).
+	// No engine shader puts a whole number built of bits (an index, flags: |, <<, &) into a float's lane with
+	// uintBitsToFloat or intBitsToFloat: Direct3D 11's compiler takes a small one for a denormal and folds it to nought
+	// (README, "Whole numbers in a shader's data"). Reading a float back out of a word -- uintBitsToFloat(words[i]) -- is
+	// left alone: those bits were a float's.
+	TEST(Shaders, NoWholeNumberRidesInAFloat) {
+		const auto dir = std::filesystem::current_path() / "shaders";
+		ASSERT_TRUE(std::filesystem::is_directory(dir)) << dir;
+		std::string found;
+		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+			std::ifstream in(entry.path(), std::ios::binary);
+			const std::string text((std::istreambuf_iterator<char>(in)), {});
+			for (const std::string call : { "uintBitsToFloat(", "intBitsToFloat(" }) {
+				for (size_t at = text.find(call); at != std::string::npos; at = text.find(call, at + 1)) {
+					if (at > 0 && (std::isalnum(static_cast<unsigned char>(text[at - 1])) || text[at - 1] == '_')) {
+						continue;
+					}
+					size_t end = at + call.size();
+					for (int depth = 1; end < text.size() && depth > 0; ++end) {
+						depth += text[end] == '(' ? 1 : text[end] == ')' ? -1 : 0;
+					}
+					const std::string argument = text.substr(at + call.size(), end - at - call.size() - 1);
+					if (argument.find("<<") != std::string::npos || argument.find('|') != std::string::npos || argument.find('&') != std::string::npos) {
+						found += entry.path().filename().string() + ": " + call + argument + ")\n";
+					}
+				}
+			}
+		}
+		EXPECT_TRUE(found.empty()) << found;
+	}
+
 	TEST(Shaders, EveryEngineShaderCompiles) {
 		// The tests run in the engine's bin, where its shaders are.
 		const auto dir = std::filesystem::current_path() / "shaders";
@@ -507,6 +543,154 @@ void main() {
 		}
 		EXPECT_GT(compiledCount, 100);
 	}
+
+#ifdef _WIN32
+	namespace {
+		// A Direct3D 11 stage that declares more samplers than its 16, as that backend compiles it at a draw
+		// (D3D11RHI, shareSamplers): one state for every sampler not in an array, here all the first state, the comparisons
+		// the second.
+		std::string samplersShared(const std::string& hlsl) {
+			constexpr std::string_view kTypes[] = { "SamplerState ", "SamplerComparisonState " };
+			const auto typeOf = [&](const std::string_view line) -> int {
+				for (int t = 0; t < 2; ++t) {
+					if (line.starts_with(kTypes[t])) {
+						return t;
+					}
+				}
+				return -1;
+			};
+			std::vector<std::string_view> lines;
+			for (size_t at = 0; at <= hlsl.size();) {
+				const size_t end = (std::min)(hlsl.find('\n', at), hlsl.size());
+				lines.push_back(std::string_view(hlsl).substr(at, end - at));
+				at = end + 1;
+			}
+			if (std::count_if(lines.begin(), lines.end(), [&](const auto line) { return typeOf(line) >= 0; }) <= 16) {
+				return hlsl;
+			}
+			std::string out;
+			bool declared = false;
+			for (const auto line : lines) {
+				const int type = typeOf(line);
+				if (type >= 0 && line.ends_with(';') && line.find_first_of("[:") == std::string_view::npos) {
+					if (!declared) {
+						out += "SamplerState sfeShared : register(s0);\nSamplerComparisonState sfeSharedComparison : register(s1);\n";
+						declared = true;
+					}
+					const auto name = line.substr(kTypes[type].size(), line.size() - kTypes[type].size() - 1);
+					out.append("#define ").append(name).append(type ? " sfeSharedComparison\n" : " sfeShared\n");
+					continue;
+				}
+				out.append(line).push_back('\n');
+			}
+			return out;
+		}
+	}
+
+	// Every engine shader the Vulkan backend compiles (EveryEngineShaderCompiles), but tessellation's, which Direct3D
+	// draws without here, written as HLSL and compiled as each Direct3D backend compiles it: by FXC for Direct3D 11's
+	// shader model 5.0, by DXC for Direct3D 12's 6.0, each descriptor its own registers as a pipeline gives them. One that
+	// does not makes no pipeline on that device, and what it draws is missing there alone, with nothing on the screen to
+	// say so but a line in the log: the voxels on Direct3D 11 (a vector's part written by an index worked out), the
+	// grass's shadow (a texture array indexed in an if's condition).
+	TEST(Shaders, EveryEngineShaderCompilesForDirect3D) {
+		const auto dir = std::filesystem::current_path() / "shaders";
+		ASSERT_TRUE(std::filesystem::is_directory(dir)) << dir;
+		const bool dxc = D3DShader::dxcAvailable();
+		std::string failed;
+		int compiledCount = 0;
+		// SFE_DUMP_HLSL=<dir>: each shader's HLSL for each model written there, as compiled (to read what a backend runs);
+		// SFE_DUMP_ONLY=<part of a name>: only those.
+		const char* dump = std::getenv("SFE_DUMP_HLSL");
+		const char* only = std::getenv("SFE_DUMP_ONLY");
+		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+			const auto ext = entry.path().extension().string();
+			const ShaderStage stage = ext == ".vs" ? ShaderStage::Vertex : ext == ".fs" ? ShaderStage::Fragment : ext == ".cs" ? ShaderStage::Compute
+				: ShaderStage{};
+			if (stage == ShaderStage{}) {
+				continue;
+			}
+			const auto name = "shaders/" + entry.path().filename().string();
+			if (only && name.find(only) == std::string::npos) {
+				continue;
+			}
+			const auto source = ShaderModule::ShaderBase::loadShaderCode(name);
+			if (source.find("#version 450") == std::string::npos) {
+				continue;
+			}
+			const auto spirv = compileSpirv(stage, name, source, std::filesystem::path{});
+			if (spirv.empty()) {
+				continue; // EveryEngineShaderCompiles says so
+			}
+			const auto reflection = D3DShader::reflect(spirv);
+			ASSERT_TRUE(reflection.ok) << name << ": " << reflection.error;
+			for (const uint32_t model : { 50u, 60u }) {
+				if (model >= 60 && !dxc) {
+					continue;
+				}
+				// An array of uniform buffers: shader model 5.1's (ConstantBuffer<T>[]), which Direct3D 11 has not, its backend
+				// refusing such a pipeline and saying why (RhiDescriptorTests' arrays).
+				if (model < 51 && std::any_of(reflection.resources.begin(), reflection.resources.end(), [](const auto& resource) {
+						return resource.kind == D3DShader::ResourceKind::UniformBuffer && resource.count != 1;
+					})) {
+					continue;
+				}
+				D3DShader::HlslOptions options;
+				options.shaderModel = model;
+				options.lastBeforeRaster = stage == ShaderStage::Vertex;
+				options.samplersByCompiler = model < 60;
+				// The registers each backend keeps for itself (D3D11RHIImpl.h, D3D12RHIImpl.h; D3DCommon::kReservedSpace).
+				const uint32_t reserved = model < 60 ? 0u : 999u;
+				options.pushRegister = model < 60 ? 12u : 0u;
+				options.vertexInfoRegister = model < 60 ? 13u : 1u;
+				options.workgroupsRegister = model < 60 ? 13u : 2u;
+				options.pushSpace = options.vertexInfoSpace = options.workgroupsSpace = reserved;
+				uint32_t next[4] = {}; // cbv, srv, uav, sampler
+				for (const auto& resource : reflection.resources) {
+					using Kind = D3DShader::ResourceKind;
+					const uint32_t count = (std::max)(resource.count, 1u);
+					D3DShader::Slot slot;
+					slot.set = resource.set;
+					slot.binding = resource.binding;
+					slot.writable = resource.kind == Kind::StorageBuffer && resource.writable;
+					const auto take = [&](uint32_t& reg, const int kind) {
+						reg = next[kind];
+						next[kind] += count;
+					};
+					switch (resource.kind) {
+					case Kind::UniformBuffer: take(slot.cbv, 0); break;
+					case Kind::StorageBuffer: slot.writable ? take(slot.uav, 2) : take(slot.srv, 1); break;
+					case Kind::Texture: take(slot.srv, 1); take(slot.sampler, 3); break;
+					case Kind::StorageImage: take(slot.uav, 2); break;
+					}
+					options.slots.push_back(slot);
+				}
+				const char* device = model < 60 ? "Direct3D 11" : "Direct3D 12";
+				const auto hlsl = D3DShader::toHlsl(spirv, stage, options);
+				if (hlsl.text.empty()) {
+					failed += name + ", " + device + ": not written as HLSL: " + hlsl.error + "\n";
+					continue;
+				}
+				const auto text = model < 60 && stage != ShaderStage::Vertex ? samplersShared(hlsl.text) : hlsl.text;
+				if (dump) {
+					std::ofstream(std::filesystem::path(dump) / (entry.path().filename().string() + "." + std::to_string(model) + ".hlsl"), std::ios::binary) << text;
+				}
+				std::string error;
+				if (D3DShader::compile(text, stage, model, name, std::filesystem::path{}, error).empty()) {
+					// The compiler's errors come first (errorsFirst): its first lines say why.
+					size_t cut = 0;
+					for (int line = 0; line < 3 && cut != std::string::npos; ++line) {
+						cut = error.find('\n', cut == 0 ? 0 : cut + 1);
+					}
+					failed += name + ", " + device + ":\n" + error.substr(0, cut) + "\n";
+				}
+				++compiledCount;
+			}
+		}
+		EXPECT_TRUE(failed.empty()) << failed;
+		EXPECT_GT(compiledCount, 100);
+	}
+#endif
 
 	// A clustered group's vertex shaders (GpuScene::VertexKind::Clustered: SFE_RIGID with SFE_CLUSTERED) compile, read no
 	// vertex input -- their pipelines have none -- and pull their vertices from the cluster pool's lists and the streams at

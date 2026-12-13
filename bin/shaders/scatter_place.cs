@@ -162,7 +162,8 @@ void sfeScatterPut(inout SfeScatterCell cell, vec3 root, float scale, float yaw,
     if (at < job.room) {
         SfeScatterPlaced placed;
         placed.posScale = vec4(root, scale);
-        placed.more = vec4(yaw, shade, lot, uintBitsToFloat((model & 0xffffu) | (word << 16u)));
+        placed.more = vec3(yaw, shade, lot);
+        placed.bits = (model & 0xffffu) | (word << 16u);
         pool[job.first + at] = placed;
     }
 }

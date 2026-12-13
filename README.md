@@ -134,6 +134,13 @@ is described in its header.
   lighting (`sfeUserLitAlbedo`, `sfeUserSunShadow`, `sfeUserAir`); water (`sfeUserWater`, `sfeUserWaterFilm`); mist (`sfeUserMist`);
   ground (`sfeUserGroundOffset`). A G-buffer shader of the application's own that defines `SFE_GBUFFER_DEPTH` or
   `SFE_GBUFFER_STYLE` before it includes `sfe_gbuffer_surface.glsl` gives the surface a depth or a look of its own.
+- **Whole numbers in a shader's data**: a whole number a buffer or a struct keeps (an index, flags, a model's number)
+  goes in a `uint` or `int` lane of its own, never in a float's bits (`uintBitsToFloat(model | word << 16)`): a small
+  one there is a denormal float, its exponent's bits nought, and Direct3D 11's compiler (FXC) takes it for nought and
+  folds it away wherever it can tell the bits are small, IEEE strictness or not. The scatter's things lost their models
+  so and were all drawn as the first (`SfeScatterPlaced::bits`). A float's own bits put in a word (`floatBitsToUint`, as
+  for an atomic max) and read back are a float and stay. `Shaders.NoWholeNumberRidesInAFloat` holds the engine's shaders
+  to it.
 - **Shader variants and rounds**: a shader's path may name a variant of its file, `shaders/x.fs?NAME=VALUE&FLAG`, each
   item a `#define` put in after the file's `#version` (a name alone is 1); each variant is a program of its own, compiled,
   cached and reloaded by that name. A material's G-buffer shader that has a line `#define SFE_ROUNDS n` is drawn in
@@ -558,6 +565,12 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   the camera's second phase the depth pyramid of what its first drew. The rules are the CPU's own, one text for GLSL and
   C++ (`sfe_scene_cull.glsl`, `sfe_voxel.glsl`, `sfe_lod.glsl`), and `Geometry/treeCheck` reads one walk of every view
   back and logs where it differs from the CPU's (`SceneAggregates::walk`).
+  The tree is on only where the walk's pipelines are made on the device (`SceneCopies::made`,
+  `RenderHardwareInterface::pipelineMade`: OpenGL makes a pipeline asked for off its context's thread later, and its
+  driver links none that reads more storage buffers in a stage than it has, NVIDIA's 16 against the walk's 16 to 31):
+  while they are being made, and on a device that makes none of them, every copy is culled one by one, as with
+  `Geometry/tree` off, which the log says once with the shader not made. The same holds for drawing by clusters
+  (`SceneClusters::made`).
 - **The far representation.** Each model's voxels, made as it loads and kept in the model cache (`VoxelModel`,
   `Geometry/voxels`, on): levels each half as fine as the last, a voxel the colour, normal and cover of what is in it,
   a sheet's piece of plane where its triangles lie in one. And each cell's aggregate of everything under it, made from

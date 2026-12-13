@@ -451,6 +451,13 @@ namespace SFE::Render {
 		mImpostors->init();
 	}
 
+	RenderHardwareInterface::PipelineMade SceneCopies::made(const char** notMade) const {
+		return device()->pipelinesMade({ { "shaders/scene_clear.cs", mClearPipeline }, { "shaders/scene_nodes.cs", mNodesPipeline },
+			{ "shaders/scene_args.cs", mArgsPipeline }, { "shaders/scene_copies.cs", mCopiesPipeline }, { "shaders/scene_bins.cs", mBinsPipeline },
+			{ "shaders/scene_scatter.cs", mScatterPipeline }, { "shaders/scene_bricks.cs", mBricksPipeline }, { "shaders/scene_need.cs", mNeedPipeline } },
+			notMade);
+	}
+
 	uint32_t SceneCopies::modelOf(const std::shared_ptr<const VoxelModel>& voxels) {
 		if (const auto it = mModelIndex.find(voxels.get()); it != mModelIndex.end()) {
 			return it->second;

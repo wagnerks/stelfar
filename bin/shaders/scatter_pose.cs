@@ -47,7 +47,7 @@ void main() {
         SfeScatterPlaced placed = sorted[i];
         // A far one on the skyline (ScatterPass's) has its lot below 0.
         placed.more.z = abs(placed.more.z);
-        SfeScatterModel model = models[floatBitsToUint(placed.more.w) & 0xffffu];
+        SfeScatterModel model = models[placed.bits & 0xffffu];
         SfeScatterThing thing = sfeScatterThingOf(placed, model);
         // Its zone shown in colour (Scatter/zones): ten times it added to its shade.
         float zone = floor(thing.shade / 10.0);

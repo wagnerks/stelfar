@@ -236,10 +236,21 @@ namespace SFE::Render::D3DShader {
 			}
 		}
 
-		void writeWithLiteralIndices(const std::string& line, const std::unordered_map<std::string, uint32_t>& arrays, std::vector<std::string>& out) {
+		void writeWithLiteralIndices(const std::string& line, const std::unordered_map<std::string, uint32_t>& arrays, std::vector<std::string>& out,
+			uint32_t& conditions) {
 			const auto found = valueIndex(line, arrays);
 			const size_t first = line.find_first_not_of(' ');
 			const std::string_view statement = first == std::string::npos ? std::string_view{} : std::string_view(line).substr(first);
+			// A branch's condition that indexes one, "if (...)" on its line: worked out first, as a statement of its own under
+			// the switch, into a bool the branch then takes.
+			if (found && statement.starts_with("if (") && statement.ends_with(")")) {
+				const std::string indent = line.substr(0, first);
+				const std::string name = "sfeLiteralCondition" + std::to_string(conditions++);
+				out.push_back(indent + "bool " + name + " = false;");
+				writeWithLiteralIndices(indent + name + " = " + std::string(statement.substr(4, statement.size() - 5)) + ";", arrays, out, conditions);
+				out.push_back(indent + "if (" + name + ")");
+				return;
+			}
 			// Only a statement of its own can be written again under a switch: not a loop's or a branch's condition.
 			const bool alone = statement.ends_with(';') && !statement.starts_with("return") && !statement.starts_with("for ") &&
 				!statement.starts_with("for(") && !statement.starts_with("while") && !statement.starts_with("if") && !statement.starts_with("else");
@@ -274,7 +285,7 @@ namespace SFE::Render::D3DShader {
 				replaceAll(copy, "[" + index + "]", "[" + std::to_string(k) + "]");
 				out.push_back(indent + "    case " + std::to_string(k) + ":");
 				out.push_back(indent + "    {");
-				writeWithLiteralIndices(indent + "        " + copy, arrays, out);
+				writeWithLiteralIndices(indent + "        " + copy, arrays, out, conditions);
 				out.push_back(indent + "        break;");
 				out.push_back(indent + "    }");
 			}
@@ -316,9 +327,10 @@ namespace SFE::Render::D3DShader {
 			}
 			std::vector<std::string> out;
 			out.reserve(lines.size());
+			uint32_t conditions = 0;
 			for (const auto& line : lines) {
 				if (!line.empty() && line[0] == ' ') {
-					writeWithLiteralIndices(line, arrays, out);
+					writeWithLiteralIndices(line, arrays, out, conditions);
 				}
 				else {
 					out.push_back(line);
@@ -398,6 +410,32 @@ namespace SFE::Render::D3DShader {
 			return loaded;
 		}
 
+		// The compiler's report, its errors before its warnings and each line once: a log message has a length, and why a
+		// shader did not compile stood after a warning repeated hundreds of times, past it.
+		std::string errorsFirst(const std::string_view report) {
+			std::vector<std::string_view> errors;
+			std::vector<std::string_view> rest;
+			std::unordered_set<std::string_view> seen;
+			for (size_t at = 0; at < report.size();) {
+				const size_t end = (std::min)(report.find('\n', at), report.size());
+				std::string_view line = report.substr(at, end - at);
+				at = end + 1;
+				while (!line.empty() && (line.back() == '\r' || line.back() == '\0')) {
+					line.remove_suffix(1);
+				}
+				if (!line.empty() && seen.insert(line).second) {
+					(line.find(": error") != std::string_view::npos ? errors : rest).push_back(line);
+				}
+			}
+			std::string out;
+			for (const auto* lines : { &errors, &rest }) {
+				for (const auto line : *lines) {
+					out.append(line).push_back('\n');
+				}
+			}
+			return out;
+		}
+
 		std::vector<uint8_t> compileFxc(const std::string& hlsl, const std::string& profile, const std::string_view name, std::string& error) {
 			ComPtr<ID3DBlob> code;
 			ComPtr<ID3DBlob> errors;
@@ -406,7 +444,7 @@ namespace SFE::Render::D3DShader {
 			const UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL1;
 			const HRESULT hr = D3DCompile(hlsl.data(), hlsl.size(), label.c_str(), nullptr, nullptr, "main", profile.c_str(), flags, 0, &code, &errors);
 			if (FAILED(hr) || !code) {
-				error = errors ? std::string(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize()) : "D3DCompile failed";
+				error = errors ? errorsFirst({ static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize() }) : "D3DCompile failed";
 				return {};
 			}
 			const auto* begin = static_cast<const uint8_t*>(code->GetBufferPointer());
@@ -442,7 +480,7 @@ namespace SFE::Render::D3DShader {
 			ComPtr<IDxcBlobUtf8> errors;
 			result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
 			if (FAILED(status)) {
-				error = errors && errors->GetStringLength() ? std::string(errors->GetStringPointer(), errors->GetStringLength()) : "DXC failed";
+				error = errors && errors->GetStringLength() ? errorsFirst({ errors->GetStringPointer(), errors->GetStringLength() }) : "DXC failed";
 				return {};
 			}
 			ComPtr<IDxcBlob> object;

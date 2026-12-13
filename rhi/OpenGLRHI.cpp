@@ -82,6 +82,13 @@ namespace {
 
 namespace SFE::Render
 {
+	namespace {
+		// Where GL is as it runs the commands, for its diagnostics (glDebugCallback): the pass's first target by its name
+		// (TextureDesc::debugName) and the pipeline last put on by its shaders (pipelineLabel). GL is its context's thread's.
+		const char* g_glTarget = nullptr;
+		const char* g_glPipeline = nullptr;
+	}
+
 	static GLenum ToGLAttachmentFormat(TextureFormat f)
 	{
 		switch (f) {
@@ -686,6 +693,11 @@ namespace SFE::Render
 		GLsizei count = 0;
 		for (uint32_t i = 0; i < m_passDesc.colorAttachmentCount && i < 8u; ++i) {
 			const auto& att = m_passDesc.colorAttachments[i];
+			// Never an integer one: NVIDIA's GL takes its invalidation for a draw into it without a fragment shader, as
+			// its validation says each time, and an invalidation is only a hint -- kept, it is what a don't-care may be.
+			if (integerFormat(att.format).channels != 0) {
+				continue;
+			}
 			if (atStart ? att.loadOp == AttachmentLoadOp::DontCare : att.storeOp == AttachmentStoreOp::DontCare) {
 				which[count++] = static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i);
 			}
@@ -710,6 +722,7 @@ namespace SFE::Render
 		}
 		m_passActive = false;
 		m_passFramebuffer = 0;
+		g_glTarget = nullptr;
 		glDisable(GL_SCISSOR_TEST);
 		glBindFramebuffer(GL_FRAMEBUFFER, m_prevFramebuffer);
 		m_prevFramebuffer = 0;
@@ -745,6 +758,7 @@ namespace SFE::Render
 	void OpenGLRHI::applyPipelineState(const GLGraphicsPipeline& gp)
 	{
 		glUseProgram(gp.programId);
+		g_glPipeline = gp.label;
 
 		if (gp.isCompute) {
 			glBindVertexArray(0);
@@ -1617,6 +1631,18 @@ namespace SFE::Render
 		}
 
 		const GLRenderPass& rp = *rpPtr;
+		g_glTarget = nullptr;
+		for (const auto& att : passFb->desc.colorAttachments) {
+			if (const auto* t = getLive(textures, att.texture.id); t && t->desc.debugName) {
+				g_glTarget = t->desc.debugName;
+				break;
+			}
+		}
+		if (!g_glTarget && passFb->desc.depthStencilAttachment) {
+			if (const auto* t = getLive(textures, passFb->desc.depthStencilAttachment->texture.id)) {
+				g_glTarget = t->desc.debugName;
+			}
+		}
 
 		// Сохраняем предыдущий FBO, чтобы вернуть в endRenderPass
 		GLint prevFbo = 0;
@@ -1679,8 +1705,24 @@ namespace SFE::Render
 
 			const RhiVec4 color = i < beginInfo.overrideClearColors.size() ? beginInfo.overrideClearColors[i] : att.clearColor;
 
-			float c[4] = { color.x, color.y, color.z, color.w };
-			glClearBufferfv(GL_COLOR, static_cast<GLint>(i), c);
+			// An integer attachment is cleared by whole numbers (GL leaves a float clear of one undefined), the colour's
+			// values as Direct3D clears an integer view.
+			const IntegerFormat integer = integerFormat(att.format);
+			const float c[4] = { color.x, color.y, color.z, color.w };
+			if (integer.channels == 0) {
+				glClearBufferfv(GL_COLOR, static_cast<GLint>(i), c);
+			}
+			else if (integer.isSigned) {
+				const GLint v[4] = { static_cast<GLint>(c[0]), static_cast<GLint>(c[1]), static_cast<GLint>(c[2]), static_cast<GLint>(c[3]) };
+				glClearBufferiv(GL_COLOR, static_cast<GLint>(i), v);
+			}
+			else {
+				GLuint v[4];
+				for (int k = 0; k < 4; ++k) {
+					v[k] = static_cast<GLuint>((std::max)(c[k], 0.f));
+				}
+				glClearBufferuiv(GL_COLOR, static_cast<GLint>(i), v);
+			}
 		}
 
 		// --- Clear depth/stencil (если есть и loadOp == Clear) ---
@@ -2092,12 +2134,27 @@ namespace SFE::Render
 			return handle;
 		}
 		handle.id = m_pipelines.store(std::move(pipeline));
+		setMade(handle.id, PipelineMade::Pending);
 		m_mailbox.post([this, id = handle.id] {
 			if (GLGraphicsPipeline* made = getLive(m_pipelines, id)) {
-				makeGraphicsPipeline(*made);
+				setMade(id, makeGraphicsPipeline(*made) ? PipelineMade::Made : PipelineMade::Failed);
 			}
 		});
 		return handle;
+	}
+
+	void OpenGLRHI::setMade(const uint32_t id, const PipelineMade made) {
+		std::lock_guard lock(m_madeMutex);
+		m_made[id] = made;
+	}
+
+	RenderHardwareInterface::PipelineMade OpenGLRHI::pipelineMade(const PipelineHandle pipeline) const {
+		if (!pipeline) {
+			return PipelineMade::Failed;
+		}
+		std::lock_guard lock(m_madeMutex);
+		const auto it = m_made.find(pipeline.id);
+		return it == m_made.end() ? PipelineMade::Made : it->second;
 	}
 
 	bool OpenGLRHI::makeGraphicsPipeline(GLGraphicsPipeline& gp)
@@ -2226,9 +2283,10 @@ namespace SFE::Render
 			return handle;
 		}
 		handle.id = m_pipelines.store(std::move(pipeline));
+		setMade(handle.id, PipelineMade::Pending);
 		m_mailbox.post([this, id = handle.id] {
 			if (GLGraphicsPipeline* made = getLive(m_pipelines, id)) {
-				makeComputePipeline(*made);
+				setMade(id, makeComputePipeline(*made) ? PipelineMade::Made : PipelineMade::Failed);
 			}
 		});
 		return handle;
@@ -2531,7 +2589,7 @@ namespace SFE::Render
 		const auto uses = [&](const ShaderModuleHandle handle) {
 			return handle.id != UINT32_MAX && std::find(remade.begin(), remade.end(), handle.id) != remade.end();
 		};
-		m_pipelines.forEachLive([&](uint32_t, GLGraphicsPipeline& pipeline) {
+		m_pipelines.forEachLive([&](const uint32_t id, GLGraphicsPipeline& pipeline) {
 			const auto& shaders = pipeline.desc.shaders;
 			const bool affected = pipeline.isCompute ? uses(pipeline.computeShader)
 				: uses(shaders.vertex) || uses(shaders.fragment) || uses(shaders.geometry) || uses(shaders.tessControl) || uses(shaders.tessEval);
@@ -2553,6 +2611,7 @@ namespace SFE::Render
 			}
 			glDeleteProgram(old);
 			pipeline.uniformLocations.clear();
+			setMade(id, PipelineMade::Made);
 		});
 		// Whatever was bound is put on again at the next draw, its sets at the units its program now has.
 		m_appliedPipeline = {};
@@ -2569,6 +2628,10 @@ namespace SFE::Render
 	void OpenGLRHI::releasePipeline(PipelineHandle pipeline)
 	{
 		SFE_GL_CONTEXT_HERE("destroyGraphicsPipeline");
+		{
+			std::lock_guard lock(m_madeMutex);
+			m_made.erase(pipeline.id);
+		}
 		GLGraphicsPipeline* gp = getLive(m_pipelines, pipeline.id);
 		if (!gp) {
 			return;
@@ -2609,15 +2672,38 @@ namespace SFE::Render
 		if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) {
 			return;
 		}
+		// With where it was: GL's own text names no pass or shader.
+		std::string text = message;
+		if (g_glTarget) {
+			text += std::string(" (drawing into ") + g_glTarget + (g_glPipeline ? std::string(" by ") + g_glPipeline : std::string()) + ")";
+		}
+		else if (g_glPipeline) {
+			text += std::string(" (outside a pass, after ") + g_glPipeline + ")";
+		}
+		// Each kind the first time with the calls it came from (synchronous output: the call is on the stack), the driver's
+		// own left out: those of a source file, the first six.
+		static std::unordered_set<GLuint> told;
+		if (told.insert(id).second) {
+			int shown = 0;
+			for (const auto& call : std::stacktrace::current(1, 40)) {
+				if (call.source_file().empty()) {
+					continue;
+				}
+				text += "\n    " + call.description() + " " + call.source_file() + ":" + std::to_string(call.source_line());
+				if (++shown == 6) {
+					break;
+				}
+			}
+		}
 		if (type == GL_DEBUG_TYPE_ERROR) {
-			RhiLog::fatal("OpenGL validation: %s", message);
+			RhiLog::fatal("OpenGL validation: %s", text.c_str());
 		}
 		else if (type == GL_DEBUG_TYPE_PERFORMANCE || type == GL_DEBUG_TYPE_OTHER || type == GL_DEBUG_TYPE_MARKER
 			|| type == GL_DEBUG_TYPE_PUSH_GROUP || type == GL_DEBUG_TYPE_POP_GROUP) {
-			RhiLog::warning("OpenGL validation: %s", message);
+			RhiLog::warning("OpenGL validation: %s", text.c_str());
 		}
 		else {
-			RhiLog::error("OpenGL validation: %s", message);
+			RhiLog::error("OpenGL validation: %s", text.c_str());
 		}
 	}
 

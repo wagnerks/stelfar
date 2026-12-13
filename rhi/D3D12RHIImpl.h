@@ -368,6 +368,10 @@ namespace SFE::Render {
 		size_t indirectScratchBytes = 0;
 		size_t indirectScratchAt = 0;
 		D3D12_RESOURCE_STATES indirectScratchState = D3D12_RESOURCE_STATE_COMMON;
+		// Arguments a command reads from a buffer it also writes, copied here first (argumentsApart).
+		d12::ComPtr<ID3D12Resource> argumentsCopy;
+		uint64_t argumentsCopyBytes = 0;
+		D3D12_RESOURCE_STATES argumentsCopyState = D3D12_RESOURCE_STATE_COMMON;
 		// Uniform windows that do not start on 256 bytes, copied to ones that do.
 		d12::ComPtr<ID3D12Resource> constantScratch;
 		size_t constantScratchAt = 0;
@@ -534,6 +538,17 @@ namespace SFE::Render {
 		void textureState(d12::Texture& texture, D3D12_RESOURCE_STATES state, uint32_t firstLevel = 0, uint32_t levelCount = UINT32_MAX,
 			uint32_t firstLayer = 0, uint32_t layerCount = UINT32_MAX);
 		void rawState(ID3D12Resource* resource, D3D12_RESOURCE_STATES& current, D3D12_RESOURCE_STATES wanted);
+		// Where an indirect command reads its arguments (a draw's records and count, a dispatch's counts): `from` and `at`
+		// set by argumentsApart, which puts each in its state.
+		struct ArgumentsRead {
+			uint32_t id = 0;
+			d12::Buffer* buffer = nullptr;
+			uint64_t offset = 0;
+			uint64_t bytes = 0;
+			ID3D12Resource* from = nullptr;
+			uint64_t at = 0;
+		};
+		void argumentsApart(bool compute, ArgumentsRead* reads, size_t count);
 		void uavBarrier();
 		void flushBarriers();
 		void endPass();

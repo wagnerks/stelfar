@@ -20,17 +20,17 @@ void main() {
         }
         counters.phaseFirst = counters.visible;
     }
-    if (e >= params.entries) {
-        return;
-    }
-    uvec4 entry = sfeClusterBatches[e];
+    // No return before the barrier: every invocation of the group reaches it, a group past the list's batches or with no
+    // copies with nothing to do (Direct3D 11's compiler takes no barrier behind a branch on what was read).
+    bool live = e < params.entries;
+    uvec4 entry = live ? sfeClusterBatches[e] : uvec4(0u);
     uint at = params.phaseOffset + entry.x;
-    DrawCommand command = commands[at];
-    uint count = command.instanceCount;
-    if (count == 0u) {
-        return;
+    DrawCommand command = DrawCommand(0u, 0u, 0u, 0, 0u);
+    if (live) {
+        command = commands[at];
     }
-    if (gl_LocalInvocationID.x == 0u) {
+    uint count = command.instanceCount;
+    if (gl_LocalInvocationID.x == 0u && count != 0u) {
         jobBase = atomicAdd(counters.jobs, count);
         commands[at].instanceCount = 0u;
     }

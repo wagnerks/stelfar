@@ -122,6 +122,9 @@ namespace SFE::Render {
 
 		// Device's thread, once: the walk's pipelines, the impostors' atlas.
 		void init();
+		// Whether the walk's pipelines are there to dispatch by (RenderHardwareInterface::pipelinesMade), and the shader of
+		// the first that is not: GpuScene puts copies in the tree only once they are.
+		RenderHardwareInterface::PipelineMade made(const char** notMade = nullptr) const;
 
 		// Main thread.
 		// A shape's parts as its model's voxels number them, those voxels (null for none), and what its impostor is made of

@@ -142,12 +142,12 @@ void main() {
     // Two triangles a face: its corners 0 1 2, 2 1 3, each a bit along the face's two other axes.
     const uint kCorner[6] = uint[6](0u, 1u, 2u, 2u, 1u, 3u);
     uint c = side == 0.0 ? 0u : kCorner[k];
-    uint u = (axis + 1u) % 3u;
-    uint w = (axis + 2u) % 3u;
-    vec3 p;
-    p[axis] = side < 0.0 ? lo[axis] : hi[axis];
-    p[u] = (c & 1u) != 0u ? hi[u] : lo[u];
-    p[w] = (c & 2u) != 0u ? hi[w] : lo[w];
+    // The corner's side of the box along each of x, y and z: along the face's own axis by `side`, along the two after it
+    // by the corner's bits. Each part chosen, none written by a number worked out (p[axis] = ...), which Direct3D 11's
+    // shaders cannot do.
+    uvec3 high = uvec3(side < 0.0 ? 0u : 1u, c & 1u, (c >> 1u) & 1u); // along the face's axis, the next, the one after
+    uvec3 along = (uvec3(0u, 1u, 2u) + 3u - axis) % 3u;                // which of those each of x, y, z is
+    vec3 p = mix(lo, hi, bvec3(high[along.x] != 0u, high[along.y] != 0u, high[along.z] != 0u));
 
     vec4 world = toWorld * vec4(p, 1.0);
     gl_Position = viewProj * world;

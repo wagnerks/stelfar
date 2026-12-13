@@ -247,4 +247,102 @@ namespace SFE::ImpostorMeasureTests {
 		summary("impostors over the upper half, texels of the finest frames", hemis);
 		summary("voxels a copy is drawn at by itself, of the edge", voxels);
 	}
+
+	// What the meshes of the models named in SFE_MESH_LOD_MODELS hold on the device by their levels of detail: the vertex
+	// streams and the index sets as they are kept now, every level over all of a mesh's vertices, against what would be
+	// kept of each with only its levels from k on there -- the vertices those reach and their index sets. Whether a
+	// coarser level reaches only vertices a finer one does, which a mesh's vertices put in order coarsest first keeps a
+	// prefix of, is counted too.
+	TEST(MeshLodReport, Levels) {
+		const auto files = listed("SFE_MESH_LOD_MODELS");
+		if (files.empty()) {
+			GTEST_SKIP() << "SFE_MESH_LOD_MODELS names no models";
+		}
+		constexpr size_t kLevels = 7;
+		constexpr double kVertexBytes = 72.0; // VertexStreams' five streams together
+		constexpr double kMiB = 1024.0 * 1024.0;
+		double now = 0.0;
+		std::array<double, kLevels> from{};    // bytes kept with levels k on
+		std::array<double, kLevels> vertices{}; // of those the vertices'
+		size_t meshes = 0;
+		size_t nested = 0;
+		size_t models = 0;
+		for (const auto& file : files) {
+			auto* model = AssetsModule::ModelLoader::instance()->load(file.string());
+			if (!model || model->getLODs()->empty()) {
+				continue;
+			}
+			++models;
+			for (auto* part : model->getLODs()->front().meshes) {
+				const auto& mesh = part->mesh;
+				if (mesh.vertices.empty()) {
+					continue;
+				}
+				++meshes;
+				std::vector<const std::vector<unsigned int>*> levels{ &mesh.indices };
+				for (const auto& level : mesh.lodIndices) {
+					levels.push_back(&level);
+				}
+				double indexBytes = 0.0;
+				for (const auto* level : levels) {
+					indexBytes += 4.0 * static_cast<double>(level->size());
+				}
+				now += kVertexBytes * static_cast<double>(mesh.vertices.size()) + indexBytes;
+				// From the coarsest up: the vertices levels k on reach, and their indices.
+				std::vector<uint8_t> reached(mesh.vertices.size(), 0);
+				size_t reachedCount = 0;
+				double tailIndexBytes = 0.0;
+				bool inside = true;
+				std::array<double, kLevels> mine{};
+				std::array<double, kLevels> mineVertices{};
+				for (size_t k = levels.size(); k-- > 0;) {
+					size_t added = 0;
+					for (const unsigned int v : *levels[k]) {
+						if (v < reached.size() && !reached[v]) {
+							reached[v] = 1;
+							++added;
+						}
+					}
+					// A level past the coarsest reaching no vertex the coarser ones did not is nested in them the other way;
+					// what is asked is the coarser inside the finer: every vertex a coarser level reaches, this one reaches.
+					if (k + 1 < levels.size()) {
+						std::vector<uint8_t> here(mesh.vertices.size(), 0);
+						for (const unsigned int v : *levels[k]) {
+							if (v < here.size()) {
+								here[v] = 1;
+							}
+						}
+						for (const unsigned int v : *levels[k + 1]) {
+							if (v < here.size() && !here[v]) {
+								inside = false;
+								break;
+							}
+						}
+					}
+					reachedCount += added;
+					tailIndexBytes += 4.0 * static_cast<double>(levels[k]->size());
+					if (k < kLevels) {
+						mine[k] = kVertexBytes * static_cast<double>(reachedCount) + tailIndexBytes;
+						mineVertices[k] = kVertexBytes * static_cast<double>(reachedCount);
+					}
+				}
+				// Levels it has not: kept as its coarsest.
+				for (size_t k = levels.size(); k < kLevels; ++k) {
+					mine[k] = mine[levels.size() - 1];
+					mineVertices[k] = mineVertices[levels.size() - 1];
+				}
+				for (size_t k = 0; k < kLevels; ++k) {
+					from[k] += mine[k];
+					vertices[k] += mineVertices[k];
+				}
+				nested += inside ? 1 : 0;
+			}
+		}
+		std::printf("%zu models, %zu meshes; kept now %.1f MiB; each coarser level inside the finer in %zu of them\n", models, meshes,
+			now / kMiB, nested);
+		for (size_t k = 0; k < kLevels; ++k) {
+			std::printf("  levels %zu on: %8.1f MiB (%5.1f%% of now), vertices %8.1f MiB\n", k, from[k] / kMiB, 100.0 * from[k] / now,
+				vertices[k] / kMiB);
+		}
+	}
 }

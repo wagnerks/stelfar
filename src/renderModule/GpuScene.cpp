@@ -52,6 +52,10 @@ namespace SFE::Render {
 		bool& kTree = Params::value("Geometry", "tree", true, { .help = "Whether the copies drawn at any distance with no glass "
 			"part (GpuScene::place, reach 0) go in the scene's tree, walked by the GPU a cell at a time and drawn as their voxels "
 			"where those show within the error: off, in the lists as the rest, culled one by one." });
+		bool& kOcclusion = Params::value("Geometry", "occlusion", true, { .help = "Whether the camera's view leaves out what "
+			"its depth hides, in two phases: what it drew last frame first, then the rest against the depth of that "
+			"(cullVisibleLastFrame, cullOccluded): off, everything in its frustum drawn in the first, to measure what leaving "
+			"out the hidden saves." });
 		bool& kClusterDraw = Params::value("Geometry", "clusterDraw", true, { .help = "Whether a group of meshes with clusters "
 			"(made at load where Geometry/clusters asks) is drawn by them, each copy's clusters as fine as its size on screen asks, "
 			"cluster by cluster, those out of the view, facing away or hidden left out (GpuScene::DrawGroup::clustered): off, "
@@ -521,14 +525,31 @@ namespace SFE::Render {
 
 	void GpuScene::update(GpuMaterialTable& materials) {
 		mMaterials = &materials;
+		// A part asked for whose pipelines are not made on this device -- not yet (OpenGL makes them where its context is),
+		// or never, a shader the device takes no build of -- is left off and what it would draw drawn as without it: said
+		// once, with the shader.
+		const auto usable = [](const bool asked, const RenderHardwareInterface::PipelineMade made, const char* notMade, bool& said,
+			const char* part, const char* without) {
+			if (asked && made == RenderHardwareInterface::PipelineMade::Failed && !said) {
+				said = true;
+				LogsModule::Logger::LOG_WARNING("GpuScene: %s is off on this device: %s is not made; %s", part, notMade ? notMade : "a pipeline", without);
+			}
+			return asked && made == RenderHardwareInterface::PipelineMade::Made;
+		};
 		// The tree turned on or off: every copy built again where it goes now.
-		if (kTree != mTreeOn) {
-			mTreeOn = kTree;
+		const char* notMade = nullptr;
+		const auto treeMade = mCopies->made(&notMade);
+		const bool tree = usable(kTree, treeMade, notMade, mTreeRefusalSaid, "the scene's tree", "its copies are culled one by one");
+		if (tree != mTreeOn) {
+			mTreeOn = tree;
 			markDirty();
 		}
 		// The same for the groups drawn by their clusters.
-		if (kClusterDraw != mClustersOn) {
-			mClustersOn = kClusterDraw;
+		notMade = nullptr;
+		const auto clustersMade = mClusters->made(&notMade);
+		const bool clusters = usable(kClusterDraw, clustersMade, notMade, mClustersRefusalSaid, "drawing by clusters", "its groups are drawn whole");
+		if (clusters != mClustersOn) {
+			mClustersOn = clusters;
 			markDirty();
 		}
 		{
@@ -1648,7 +1669,7 @@ namespace SFE::Render {
 	}
 
 	bool GpuScene::clusteredGroup(const List list, const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) const {
-		if (!mClustersOn || !mClusters->ready() || !mesh.clustered || material.tessellated() || material.furred()
+		if (!mClustersOn || !mesh.clustered || material.tessellated() || material.furred()
 			|| MaterialRules::drawClass(material) == ComponentsModule::DrawClass::Ground) {
 			return false;
 		}
@@ -2038,12 +2059,12 @@ namespace SFE::Render {
 
 	bool GpuScene::cullVisibleLastFrame(const CommandListHandle cmd, const List list, View& view, const FrustumModule::Frustum& frustum) {
 		auto params = frustumParams(frustum);
-		params.occlusion = 1;
+		params.occlusion = kOcclusion ? 1 : 0;
 		return cull(cmd, list, view, params);
 	}
 
 	bool GpuScene::cullOccluded(const CommandListHandle cmd, const List list, View& view, const FrustumModule::Frustum& frustum, const Math::Mat4& viewProj) {
-		if (!view.pyramid) {
+		if (!view.pyramid || !kOcclusion) {
 			return false;
 		}
 		auto params = frustumParams(frustum);

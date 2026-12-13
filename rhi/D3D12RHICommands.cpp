@@ -2,6 +2,7 @@
 #include "rhi/D3D12RHIImpl.h"
 
 #include <algorithm>
+#include <utility>
 #include <cstring>
 
 #include "rhi/SpirvCompiler.h"
@@ -11,10 +12,11 @@ namespace SFE::Render {
 	using D3DCommon::live;
 
 	namespace {
-		// Direct3D's SV_VertexID counts from a non-indexed draw's first vertex but not from an indexed draw's base vertex,
-		// where Vulkan's gl_VertexIndex counts from both: SPIRV-Cross adds SPIRV_Cross_BaseVertex, so it is the base
-		// vertex of an indexed draw and nothing for the rest.
-		constexpr bool kVertexIdHasFirstVertex = true;
+		// Direct3D's SV_VertexID counts from neither a draw's first vertex nor an indexed draw's base vertex, where Vulkan's
+		// gl_VertexIndex counts from both: SPIRV-Cross adds SPIRV_Cross_BaseVertex, the one or the other a draw gives
+		// (RhiDrawTests' AVertexNumberCountsFromTheDrawsFirstVertex). With the first vertex taken as counted in it, the
+		// second part of the scene's lists of voxels and impostors (scene_args.cs) read the first part's entries and those
+		// past them, left from frames before: far trees' shadows where none stood.
 
 		constexpr D3D12_RESOURCE_STATES kTextureRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 		constexpr D3D12_RESOURCE_STATES kWrites = D3D12_RESOURCE_STATE_RENDER_TARGET | D3D12_RESOURCE_STATE_UNORDERED_ACCESS
@@ -832,6 +834,78 @@ namespace SFE::Render {
 		}
 	}
 
+	// A command's arguments read from a buffer the same command writes (the counts of a walk's next step, kept in the
+	// buffer its shader counts into): no state of Direct3D 12's is both read as arguments and written, and the buffer as
+	// the shader wrote it left the arguments read as it was not. Those are copied first, the buffer read as it stands
+	// before the command, into one of the RHI's own the command reads them from. Called with the command's uses applied.
+	void D3D12RHI::Impl::argumentsApart(const bool compute, ArgumentsRead* reads, const size_t count) {
+		const auto& uses = r.point[compute ? 1 : 0].uses;
+		const auto writes = [&](const uint32_t id) {
+			return std::any_of(uses.begin(), uses.end(), [&](const auto& use) { return !use.texture && use.uav && use.id == id; });
+		};
+		bool apart[2] = {};
+		uint64_t need = 0;
+		for (size_t i = 0; i < count && i < 2; ++i) {
+			auto& read = reads[i];
+			read.from = read.buffer->resource.Get();
+			read.at = read.offset;
+			apart[i] = read.bytes > 0 && writes(read.id);
+			if (apart[i]) {
+				read.at = need;
+				need = d12::roundUp(need + read.bytes, 16u);
+			}
+		}
+		if (need > argumentsCopyBytes) {
+			uint64_t capacity = 4096;
+			while (capacity < need) {
+				capacity *= 2;
+			}
+			retire(argumentsCopy);
+			argumentsCopy.Reset();
+			argumentsCopyBytes = 0;
+			const D3D12_HEAP_PROPERTIES props{ D3D12_HEAP_TYPE_DEFAULT };
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = capacity;
+			desc.Height = 1;
+			desc.DepthOrArraySize = 1;
+			desc.MipLevels = 1;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			checkHr(device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+				IID_PPV_ARGS(&argumentsCopy)), "the arguments copied apart");
+			argumentsCopyState = D3D12_RESOURCE_STATE_COMMON;
+			argumentsCopyBytes = argumentsCopy ? capacity : 0;
+		}
+		if (need > 0 && argumentsCopy) {
+			// The command's own states first; then each buffer copied from read as it stands, and put back as the command
+			// writes it.
+			flushBarriers();
+			for (size_t i = 0; i < count && i < 2; ++i) {
+				if (apart[i]) {
+					bufferState(*reads[i].buffer, D3D12_RESOURCE_STATE_COPY_SOURCE);
+				}
+			}
+			rawState(argumentsCopy.Get(), argumentsCopyState, D3D12_RESOURCE_STATE_COPY_DEST);
+			flushBarriers();
+			for (size_t i = 0; i < count && i < 2; ++i) {
+				if (apart[i]) {
+					list->CopyBufferRegion(argumentsCopy.Get(), reads[i].at, reads[i].from, reads[i].offset, reads[i].bytes);
+					reads[i].from = argumentsCopy.Get();
+					bufferState(*reads[i].buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				}
+			}
+			rawState(argumentsCopy.Get(), argumentsCopyState, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+		}
+		for (size_t i = 0; i < count && i < 2; ++i) {
+			if (!apart[i] || !argumentsCopy) {
+				reads[i].from = reads[i].buffer->resource.Get();
+				reads[i].at = reads[i].offset;
+				bufferState(*reads[i].buffer, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+			}
+		}
+	}
+
 	void D3D12RHI::Impl::uavBarrier() {
 		D3D12_RESOURCE_BARRIER barrier{};
 		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -1111,8 +1185,16 @@ namespace SFE::Render {
 				}
 				continue;
 			}
+			// A buffer in one state for the whole draw, whichever of its bindings come first: written where any of them
+			// writes it, a binding that reads it then reading it there. One barrier for it, where a state for each
+			// binding in turn moved it read, written, read again within one batch, and left it as the last binding read it.
+			const auto same = [&](const auto& other) { return !other.texture && other.id == use.id; };
+			if (std::find_if(std::as_const(point.uses).data(), &use, same) != &use) {
+				continue;
+			}
+			const bool written = std::any_of(point.uses.begin(), point.uses.end(), [&](const auto& other) { return same(other) && other.uav; });
 			if (auto* buffer = live(buffers, use.id)) {
-				bufferState(*buffer, use.uav ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_GENERIC_READ);
+				bufferState(*buffer, written ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_GENERIC_READ);
 			}
 		}
 		// What is sampled: all of it but the pass's targets and the levels written here, which stay as they are.
@@ -1492,13 +1574,14 @@ namespace SFE::Render {
 			if (!prepareDraw()) {
 				return;
 			}
-			bufferState(*args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+			ArgumentsRead reads[2];
+			reads[0] = { cmd.buffer.id, args, cmd.offset, cmd.drawCount ? uint64_t{ cmd.drawCount - 1u } * cmd.stride + argBytes : 0u };
 			if (countBuffer) {
-				bufferState(*countBuffer, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+				reads[1] = { cmd.countBuffer.id, countBuffer, cmd.countOffset, sizeof(uint32_t) };
 			}
+			argumentsApart(false, reads, countBuffer ? 2 : 1);
 			flushBarriers();
-			list->ExecuteIndirect(signature.Get(), cmd.drawCount, args->resource.Get(), cmd.offset, countBuffer ? countBuffer->resource.Get() : nullptr,
-				cmd.countOffset);
+			list->ExecuteIndirect(signature.Get(), cmd.drawCount, reads[0].from, reads[0].at, countBuffer ? reads[1].from : nullptr, reads[1].at);
 			if (r.point[0].writes) {
 				uavPending = true;
 			}
@@ -1558,7 +1641,7 @@ namespace SFE::Render {
 		list->SetComputeRootSignature(prepRoot.Get());
 		list->SetPipelineState(prepPso.Get());
 		const uint32_t params[8] = { static_cast<uint32_t>(cmd.offset), cmd.stride, static_cast<uint32_t>(cmd.countOffset), records,
-			cmd.indexed ? 1u : 0u, countBuffer ? 1u : 0u, kVertexIdHasFirstVertex ? 1u : 0u, outStride };
+			cmd.indexed ? 1u : 0u, countBuffer ? 1u : 0u, 0u, outStride };
 		list->SetComputeRoot32BitConstants(0, 8, params, 0);
 		list->SetComputeRootShaderResourceView(1, args->address);
 		list->SetComputeRootShaderResourceView(2, counts->address);
@@ -1629,9 +1712,10 @@ namespace SFE::Render {
 					return;
 				}
 			}
-			bufferState(*args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+			ArgumentsRead read{ cmd.indirect.id, args, cmd.offset, sizeof(D3D12_DISPATCH_ARGUMENTS) };
+			argumentsApart(true, &read, 1);
 			flushBarriers();
-			list->ExecuteIndirect(signature.Get(), 1, args->resource.Get(), cmd.offset, nullptr, 0);
+			list->ExecuteIndirect(signature.Get(), 1, read.from, read.at, nullptr, 0);
 			if (point.writes) {
 				uavPending = true;
 			}
@@ -1712,7 +1796,7 @@ namespace SFE::Render {
 				if (!drawReady("cmdDraw") || !prepareDraw()) {
 					continue;
 				}
-				applyVertexInfo(kVertexIdHasFirstVertex ? 0 : static_cast<int32_t>(c->firstVertex), c->firstInstance);
+				applyVertexInfo(static_cast<int32_t>(c->firstVertex), c->firstInstance);
 				list->DrawInstanced(c->vertexCount, c->instanceCount, c->firstVertex, c->firstInstance);
 				if (r.point[0].writes) {
 					uavPending = true;

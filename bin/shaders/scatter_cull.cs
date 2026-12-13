@@ -113,7 +113,7 @@ struct Kept {
 // Whether the thing is drawn at all, and how.
 bool keep(SfeScatterPlaced placed, out Kept kept) {
     kept.placed = placed;
-    kept.model = floatBitsToUint(placed.more.w) & 0xffffu;
+    kept.model = placed.bits & 0xffffu;
     kept.level = 0u;
     kept.hidden = false;
     kept.zone = 0u;
@@ -424,7 +424,7 @@ void layOut() {
     for (uint i = t; i < farOnes; i += 256u) {
         uvec4 a = frame.words[farFrom + i * 2u];
         uvec4 b = frame.words[farFrom + i * 2u + 1u];
-        sorted[i] = SfeScatterPlaced(uintBitsToFloat(a), uintBitsToFloat(b));
+        sorted[i] = SfeScatterPlaced(uintBitsToFloat(a), uintBitsToFloat(b.xyz), b.w);
     }
 
     // The numbers for the CPU.

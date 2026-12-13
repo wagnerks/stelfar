@@ -916,6 +916,28 @@ namespace SFE::Render
 		virtual PipelineHandle createGraphicsPipeline(const GraphicsPipelineDesc& desc) = 0;
 		virtual PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) = 0;
 		virtual void destroyGraphicsPipeline(PipelineHandle pipeline) = 0;
+		// Whether a pipeline is there to draw or dispatch by. One a backend makes later -- OpenGL's, asked for off the
+		// thread its context is on -- is Pending until it is made; one whose shaders do not compile or link on this device
+		// Failed (what is recorded by it is dropped), as is a handle no pipeline was made for. A part that cannot do its
+		// work without its pipelines asks before it leans on them.
+		enum class PipelineMade : uint8_t { Pending, Made, Failed };
+		virtual PipelineMade pipelineMade(PipelineHandle pipeline) const { return pipeline ? PipelineMade::Made : PipelineMade::Failed; }
+		// The worst of a part's pipelines -- Failed over Pending over Made --, and the name given with the first of the
+		// worst where one is not made.
+		PipelineMade pipelinesMade(std::initializer_list<std::pair<const char*, PipelineHandle>> pipelines, const char** notMade = nullptr) const {
+			PipelineMade worst = PipelineMade::Made;
+			for (const auto& [name, pipeline] : pipelines) {
+				const PipelineMade made = pipelineMade(pipeline);
+				const bool worse = made == PipelineMade::Failed ? worst != PipelineMade::Failed : made == PipelineMade::Pending && worst == PipelineMade::Made;
+				if (worse) {
+					worst = made;
+					if (notMade) {
+						*notMade = name;
+					}
+				}
+			}
+			return worst;
+		}
 		// desc.mipLevels as madeMipLevels says. `data`: a 2D texture's first level or a volume's slices
 		// (takesTexelsAtCreation), the levels past the first built from it where the format allows (buildsMipChain) and
 		// zero otherwise. Without texels every level is zero (a block compressed one's are left to the caller's writes).

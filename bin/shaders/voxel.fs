@@ -183,12 +183,15 @@ void main() {
             }
         }
         int axis = next.x < next.y ? (next.x < next.z ? 0 : 2) : (next.y < next.z ? 1 : 2);
+        // The axis crossed as a mask: a vector's part written by an index worked out here is one Direct3D 11's
+        // compiler cannot write (X3500).
+        bvec3 crossed = equal(ivec3(axis), ivec3(0, 1, 2));
         entered = next[axis];
-        cell[axis] += stepTo[axis];
+        cell += ivec3(crossed) * stepTo;
         if (cell[axis] < int(least[axis]) || cell[axis] > int(most[axis])) {
             break;
         }
-        next[axis] += delta[axis];
+        next = mix(next, next + delta, crossed);
     }
     if (!hit) {
         discard;

@@ -215,8 +215,9 @@ namespace SFE::Render {
 		mEmpty = makeBuffer(16, BufferUsage::Storage, CpuAccess::None, "Scene clusters empty");
 	}
 
-	bool SceneClusters::ready() const {
-		return mGather && mWalk && mWriteDraws && mExpand;
+	RenderHardwareInterface::PipelineMade SceneClusters::made(const char** notMade) const {
+		return device()->pipelinesMade({ { "shaders/cluster_gather.cs", mGather }, { "shaders/cluster_walk.cs", mWalk },
+			{ "shaders/cluster_draws.cs", mWriteDraws }, { "shaders/cluster_expand.cs", mExpand } }, notMade);
 	}
 
 	void SceneClusters::setTables(const uint32_t list, const std::vector<BatchRecord>& batches, const std::vector<DrawRecord>& draws) {
@@ -289,7 +290,7 @@ namespace SFE::Render {
 	}
 
 	void SceneClusters::cull(const CommandListHandle cmd, std::shared_ptr<SceneClustersView>& state, const CullInputs& in) {
-		if (!ready() || !state || in.list >= kLists) {
+		if (made() != RenderHardwareInterface::PipelineMade::Made || !state || in.list >= kLists) {
 			return;
 		}
 		SFE_PROFILE_ZONE("Scene clusters");

@@ -709,6 +709,71 @@ namespace SFE::Render::Tests {
 	// stay unpainted. The two backends genuinely take different routes — OpenGL reinterprets the offset
 	// as a pointer into GL_DRAW_INDIRECT_BUFFER and switches to glMultiDrawArraysIndirect once
 	// drawCount exceeds one, Vulkan hands offset, drawCount and stride straight to vkCmdDrawIndirect.
+	// A shader's vertex number counts from a draw's first vertex, drawn directly or from a record: the scene's lists of
+	// voxels and impostors draw their second part so, from past the first's room (scene_args.cs), each entry found by the
+	// vertex number alone. Direct3D's SV_VertexID leaves the first vertex out: the backends add it.
+	TEST_P(RhiBackendTest, AVertexNumberCountsFromTheDrawsFirstVertex) {
+		const auto pass = makeClearPass(rhi(), { 0.f, 0.f, 0.f, 1.f });
+		ASSERT_TRUE(pass);
+		GraphicsPipelineDesc desc;
+		desc.renderPass = pass;
+		desc.topology = PrimitiveTopology::Triangles;
+		desc.cullMode = CullMode::None;
+		desc.frontFace = FrontFace::CounterClockWise;
+		desc.fillMode = PolygonFillMode::Fill;
+		desc.depthStencilState = { false, false, CompareOp::Always };
+		desc.blend = { false };
+		desc.shaders.vertex = rhi().loadShader(ShaderStage::Vertex, "shaders/rhi_test_vertex_number.vs");
+		desc.shaders.fragment = rhi().loadShader(ShaderStage::Fragment, "shaders/rhi_test_vertex.fs");
+		const auto pipeline = rhi().createGraphicsPipeline(desc);
+		ASSERT_TRUE(pipeline);
+
+		const DrawArgs record{ 3, 1, 3, 0 };
+		BufferDesc argsDesc;
+		argsDesc.size = sizeof(record);
+		argsDesc.usage = BufferUsage::Indirect;
+		argsDesc.cpuAccess = CpuAccess::Write;
+		argsDesc.debugName = "rhi_test_vertex_number_args";
+		const auto argsBuffer = rhi().createBuffer(argsDesc, &record);
+		ASSERT_TRUE(argsBuffer);
+
+		for (const bool indirect : { false, true }) {
+			const auto target = makeTarget(rhi());
+			ASSERT_TRUE(target);
+			const auto fb = makeTargetFramebuffer(rhi(), pass, target);
+			ASSERT_TRUE(fb);
+			rhi().beginFrame();
+			const auto cmd = rhi().beginCommandList(CommandListType::Graphics);
+			RenderPassBeginInfo begin;
+			begin.renderPass = pass;
+			begin.framebuffer = fb;
+			begin.width = kSize;
+			begin.height = kSize;
+			rhi().cmdBeginRenderPass(cmd, begin);
+			rhi().cmdBindPipeline(cmd, pipeline);
+			if (indirect) {
+				rhi().cmdDrawIndirect(cmd, argsBuffer, 0, 1);
+			}
+			else {
+				rhi().cmdDraw(cmd, 3, 1, 3, 0);
+			}
+			rhi().cmdEndRenderPass(cmd);
+			rhi().endCommandList(cmd);
+			rhi().submit(cmd);
+			rhi().present();
+			rhi().waitIdle();
+
+			std::vector<uint8_t> pixels;
+			int w = 0;
+			int h = 0;
+			ASSERT_TRUE(rhi().readbackTexture(target, pixels, w, h));
+			EXPECT_EQ(pixelAt(pixels, 6, 4), (Rgba{ 0, 255, 0, 255 })) << (indirect ? "from a record" : "directly")
+				<< ": vertices 3-5 were not drawn";
+			EXPECT_EQ(pixelAt(pixels, 1, 4), (Rgba{ 0, 0, 0, 255 })) << (indirect ? "from a record" : "directly")
+				<< ": vertices 0-2 were drawn, the first vertex left out of the vertex number";
+		}
+	}
+
 	TEST_P(RhiBackendTest, IndirectDrawReadsTheRecordAtTheGivenOffsetAndDrawsDrawCountOfThem) {
 		const auto firstTarget = makeTarget(rhi());
 		const auto offsetTarget = makeTarget(rhi());

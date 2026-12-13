@@ -626,11 +626,13 @@ namespace SFE::Render {
 		// The copies in the scene's tree, and those whose place in it changed this update.
 		std::unique_ptr<SceneCopies> mCopies;
 		std::vector<ecss::EntityId> mTreeTouched;
-		bool mTreeOn = true; // Params Geometry/tree as the lists were last built
+		bool mTreeOn = true; // Params Geometry/tree as the lists were last built, where the walk's pipelines are made
+		bool mTreeRefusalSaid = false;
 
 		// The cluster pass (DrawGroup::clustered), and Params Geometry/clusterDraw as the lists were last built.
 		std::unique_ptr<SceneClusters> mClusters;
 		bool mClustersOn = true;
+		bool mClustersRefusalSaid = false;
 		// Whether a group of the mesh, of the list, drawn by the material's shaders, is drawn by the mesh's clusters.
 		bool clusteredGroup(List list, const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) const;
 		// A mesh's levels a group puts copies under: its chain's, or its first alone for a clustered group (the clusters

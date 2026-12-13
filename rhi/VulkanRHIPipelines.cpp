@@ -1690,7 +1690,22 @@ void main() {
 		uint32_t clearCount = 0;
 		for (uint32_t i = 0; i < pass->desc.colorAttachmentCount && clearCount < clearValues.size(); ++i) {
 			const RhiVec4 color = i < beginInfo.overrideClearColors.size() ? beginInfo.overrideClearColors[i] : pass->desc.colorAttachments[i].clearColor;
-			clearValues[clearCount++].color = { { color.x, color.y, color.z, color.w } };
+			// An integer attachment takes the colour as whole numbers, as Direct3D clears an integer view: not the floats'
+			// bits, which VkClearColorValue's union would hand it.
+			const IntegerFormat integer = integerFormat(pass->desc.colorAttachments[i].format);
+			auto& value = clearValues[clearCount++].color;
+			const float channels[4] = { color.x, color.y, color.z, color.w };
+			for (int c = 0; c < 4; ++c) {
+				if (integer.channels == 0) {
+					value.float32[c] = channels[c];
+				}
+				else if (integer.isSigned) {
+					value.int32[c] = static_cast<int32_t>(channels[c]);
+				}
+				else {
+					value.uint32[c] = static_cast<uint32_t>((std::max)(channels[c], 0.f));
+				}
+			}
 		}
 		if (pass->desc.hasDepthStencil) {
 			auto& value = clearValues[clearCount++];

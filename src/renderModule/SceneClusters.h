@@ -52,8 +52,9 @@ namespace SFE::Render {
 		SceneClusters& operator=(const SceneClusters&) = delete;
 
 		void init();
-		// Whether its pipelines were made: a group is drawn by its clusters only when they were.
-		bool ready() const;
+		// Whether its pipelines are there to dispatch by (RenderHardwareInterface::pipelinesMade), and the shader of the first
+		// that is not: a group is drawn by its clusters only once they are.
+		RenderHardwareInterface::PipelineMade made(const char** notMade = nullptr) const;
 		// The list's batches of clustered groups and their draws, as its groups and batches lie now.
 		void setTables(uint32_t list, const std::vector<BatchRecord>& batches, const std::vector<DrawRecord>& draws);
 		uint32_t drawCount(uint32_t list) const { return list < kLists ? mDrawCount[list] : 0u; }

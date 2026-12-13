@@ -17,6 +17,7 @@ layout(local_size_x = 64) in;
 const uint kFrontier = 512u;
 shared uint frontier[2][kFrontier];
 shared uint frontierCount[2];
+shared uint walkJobs;
 
 // A cluster of a leaf reached: drawn by the rule and the view, or not.
 void tryCluster(uint id, mat4 m, float stretch, SfeClusterCopy copy, bool cones) {
@@ -50,8 +51,15 @@ void tryCluster(uint id, mat4 m, float stretch, SfeClusterCopy copy, bool cones)
 }
 
 void main() {
-    uint jobs = min(counters.jobs, params.jobCapacity);
     uint local = gl_LocalInvocationID.x;
+    // The jobs' count read by one invocation and taken by all past a barrier, as each tier's below: the loops with
+    // barriers in them then turn alike in every invocation as far as a compiler can see, which Direct3D 11's asks of them
+    // (X3663, X4026) -- read straight from the buffer, the count could differ between invocations for all it knows.
+    if (local == 0u) {
+        walkJobs = min(counters.jobs, params.jobCapacity);
+    }
+    barrier();
+    uint jobs = walkJobs;
     for (uint j = gl_WorkGroupID.x; j < jobs; j += params.walkGroups) {
         uvec4 job = sfeClusterJobs[2u * j];
         GpuMesh mesh = meshes[job.z];
@@ -60,8 +68,8 @@ void main() {
         mat4 m = model[copy.entity];
         float stretch = sfeClusterStretch(m);
         bool cones = params.cones != 0u && (sfeClusterDraws[copy.draw].y & 1u) != 0u;
-        // Every invocation past the last job's last test of its tier's count before it is set again.
-        barrier();
+        // Every invocation is past the last job's last read of its tier's count, the barrier after it, before it is set
+        // again here.
         if (local == 0u) {
             frontier[0][0] = root;
             frontierCount[0] = root != 0xFFFFFFFFu ? 1u : 0u;
@@ -69,9 +77,16 @@ void main() {
         }
         barrier();
         uint tier = 0u;
-        while (frontierCount[tier] > 0u) {
+        for (;;) {
+            // Every invocation's read of the tier's count before any adds to the next tier's: the one past this barrier
+            // reset when this tier was the next.
+            uint live = frontierCount[tier];
+            barrier();
+            if (live == 0u) {
+                break;
+            }
             uint next = 1u - tier;
-            uint count = min(frontierCount[tier], kFrontier);
+            uint count = min(live, kFrontier);
             for (uint i = local; i < count; i += 64u) {
                 SfeClusterNode node = sfeClusterNodes[frontier[tier][i]];
                 // Every cluster under it replaced by something coarser, or none of it in view: nothing under it is drawn.
@@ -103,7 +118,6 @@ void main() {
                 frontierCount[tier] = 0u;
             }
             tier = next;
-            barrier();
         }
     }
 

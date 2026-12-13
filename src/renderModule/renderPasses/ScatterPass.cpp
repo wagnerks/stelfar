@@ -92,8 +92,10 @@ namespace {
 	// Mirrors SfeScatterPlaced. std430.
 	struct Placed {
 		float posScale[4]{};
-		float more[4]{}; // yaw, shade, lot, bits (model | word << 16)
+		float more[3]{}; // yaw, shade, lot
+		uint32_t bits = 0; // model | word << 16: a whole number in a lane of its own, as sfe_scatter.glsl says why
 	};
+	static_assert(sizeof(Placed) == 32);
 	// Mirrors SfeScatterModel. std430.
 	struct ModelRow {
 		float seen[4]{};
@@ -2235,7 +2237,7 @@ void ScatterPass::State::silhouettes(const SystemsModule::RenderData& data) {
 			placed.more[1] = cell.shade;
 			// Its lot below 0 says it is far: scatter_pose.cs takes it as it is.
 			placed.more[2] = -cell.lot;
-			placed.more[3] = std::bit_cast<float>(cell.model & 0xffffu);
+			placed.bits = cell.model & 0xffffu;
 			for (uint32_t p = model.firstShape; p < model.firstShape + model.shapes; ++p) {
 				farByShape[p].push_back(placed);
 				gStats.triangles[ZoneFar] += shapes[p].row.indexCount[kLevels - 1] / 3;

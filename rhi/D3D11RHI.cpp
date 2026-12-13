@@ -59,7 +59,7 @@ ByteAddressBuffer args : register(t0);
 ByteAddressBuffer countBuffer : register(t1);
 RWByteAddressBuffer outArgs : register(u0);
 RWByteAddressBuffer outInfo : register(u1);
-cbuffer Params : register(b0) { uint argsOffset; uint stride; uint countOffset; uint maxDraws; uint indexed; uint counted; uint firstVertexInId; uint pad; };
+cbuffer Params : register(b0) { uint argsOffset; uint stride; uint countOffset; uint maxDraws; uint indexed; uint counted; uint pad0; uint pad1; };
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
 	const uint i = id.x;
@@ -75,7 +75,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 	}
 	outArgs.Store4(i * 20, head);
 	outArgs.Store(i * 20 + 16, last);
-	const uint baseVertex = indexed != 0 ? head.w : (firstVertexInId != 0 ? 0 : head.z);
+	const uint baseVertex = indexed != 0 ? head.w : head.z;
 	const uint baseInstance = indexed != 0 ? last : head.w;
 	outInfo.Store2(i * 256, uint2(baseVertex, baseInstance));
 }
