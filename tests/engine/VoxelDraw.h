@@ -8,16 +8,16 @@
 #include <vector>
 
 #include "assetsModule/modelModule/VoxelModel.h"
-#include "assetsModule/modelModule/VoxelRays.h"
+#include "VoxelRays.h"
 #include "renderModule/VoxelRule.h"
 
-// Voxels drawn as the GPU draws them (sfe_voxel.glsl): rays sent through a level's grid by the engine's VoxelRays, each
+// Voxels drawn as the GPU draws them (sfe_voxel.glsl): rays sent through a level's grid (VoxelRays), each
 // voxel it crosses stopping what the rule says -- a sheet's piece of plane where the ray meets it inside the box (grown by
 // the plane's reach), else the box as seen along the ray --;
 // and the same rays through triangles, each hit stopping what its material does there. The light a bundle of parallel rays
 // loses to each is what a far view sees of the two, compared by the tests of the voxels and of the scene's aggregates.
 namespace SFE::VoxelDraw {
-	// The voxels' rays are the engine's own (VoxelRays): what the voxels are measured by against their triangles.
+	// The voxels' rays (VoxelRays): what a level is measured by against its triangles too (FarFormMeasure).
 	using VoxelRays::Field;
 	using VoxelRays::fieldOf;
 	using VoxelRays::voxelThrough;

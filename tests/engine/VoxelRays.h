@@ -8,8 +8,8 @@
 // Rays through a level's voxels as the GPU draws them (sfe_voxel.glsl): each voxel a ray crosses stops what the rule says
 // -- a sheet's piece of plane where the ray meets it inside the box (grown by the plane's reach), else the box as seen
 // along the ray --, one behind another, each stopping what the ones before let through; what stops it is of the voxel's
-// colour. What a model's voxels are measured by against its triangles (VoxelModel's levels' error), and what the tests
-// of the voxels and of the scene's aggregates draw them by.
+// colour. What the tests of the voxels and of the scene's aggregates draw them by, and measure a level by against its
+// triangles (FarFormMeasure).
 namespace SFE::VoxelRays {
 	// A level's voxels as the rays walk them: its bricks in a grid of their places (-1 where none is), each brick's voxels
 	// found by its bits.

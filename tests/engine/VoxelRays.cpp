@@ -1,4 +1,4 @@
-#include "assetsModule/modelModule/VoxelRays.h"
+#include "VoxelRays.h"
 
 #include <algorithm>
 #include <bit>

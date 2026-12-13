@@ -90,7 +90,7 @@ struct SfeTreeLevel {
     uint firstBrick;   // in the models' brick pool
     uint brickCount;
     uint firstVoxel;   // added to each brick's firstVoxel: in the models' voxel pool
-    float error;       // what the level strays from the triangles by, in the model's units (VoxelLevel::error)
+    uint pad;
 };
 
 // What a view draws as voxels: a copy at one of its model's levels, or a cell's aggregate.

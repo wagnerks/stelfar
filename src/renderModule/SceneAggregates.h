@@ -174,9 +174,8 @@ namespace SFE::Render {
 		// once --; and the cells it would have stopped at had they their aggregates, appended to `wanted`.
 		void walk(const View& view, std::vector<uint32_t>& copies, std::vector<uint32_t>& cells, std::vector<Wanted>* wanted = nullptr,
 			WalkStats* stats = nullptr) const;
-		// Which of a copy's voxel levels `view` draws it at by itself (scene_copies.cs): the coarsest whose error shows within
-		// the threshold (sfe_voxel.glsl's sfeVoxelShows), none finer than its model's `alone`; its model's count of levels
-		// when by its triangles, and for a copy with no voxels.
+		// Which of a copy's voxel levels `view` draws it at by itself (sfe_voxel.glsl's sfeVoxelLevel), none finer than its
+		// model's `alone`: its model's count of levels when by its triangles, and for a copy with no voxels.
 		uint32_t levelOf(const View& view, uint32_t object) const;
 		// The pixels `length` on a copy's model (in its units, its transform's largest scale on them) shows as at its box's
 		// nearest depth from `view` (the walk's measure, sfe_scene_walk.glsl's sfeTreePixels); 0 for an object not in it.

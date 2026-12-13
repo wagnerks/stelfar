@@ -15,14 +15,13 @@
 #include "Material.h"
 #include "Mesh.h"
 #include "Vertex.h"
+#include "TriangleRays.h"
 #include "VoxelGather.h"
-#include "VoxelRays.h"
 #include "assetsModule/TextureHandler.h"
 #include "core/BinaryCache.h"
 #include "core/ContentHash.h"
 #include "core/FileSystem.h"
 #include "multithreading/Tasks.h"
-#include "renderModule/PictureMeasure.h"
 #include "renderModule/VoxelRule.h"
 
 namespace SFE {
@@ -1319,13 +1318,11 @@ namespace SFE {
 			float l2;
 		};
 
-		// What the triangles show of the ray from `o` along the unit `d`, `width` across: every one it meets, nearest first,
-		// each stopping what its material does where it meets it -- its colour's picture read as wide as the ray is across
-		// it -- of what the ones before let through. A one-sided part's triangle is not met from behind, as it is not drawn
-		// from there. `hits` is room for a cell's.
-		VoxelRays::Seen traceTriangles(const TriangleGrid& g, const std::vector<Triangle>& triangles, const std::vector<Look>& looks,
+		// What the triangles show of the ray from `o` along the unit `d`, `width` across (TriangleRays::trace). `hits` is
+		// room for a cell's.
+		TriangleRays::Seen traceTriangles(const TriangleGrid& g, const std::vector<Triangle>& triangles, const std::vector<Look>& looks,
 			const double o[3], const double d[3], const double width, std::vector<RayHit>& hits) {
-			VoxelRays::Seen seen;
+			TriangleRays::Seen seen;
 			double tIn = 0.0;
 			double tOut = 1e300;
 			for (int k = 0; k < 3; ++k) {
@@ -1427,6 +1424,7 @@ namespace SFE {
 					for (int c = 0; c < 3; ++c) {
 						seen.albedo[c] += seen.through * stops * colour[c];
 					}
+					seen.along += seen.through * stops * hit.t;
 					seen.through *= 1.0 - stops;
 					if (seen.through <= 1e-4) {
 						seen.through = 0.0;
@@ -1444,135 +1442,6 @@ namespace SFE {
 				next[axis] += delta[axis];
 			}
 			return seen;
-		}
-
-		// The ways a level is measured from: the 26 round a cube -- along its axes, its edges' diagonals and its corners'.
-		std::vector<std::array<double, 3>> measureWays() {
-			std::vector<std::array<double, 3>> ways;
-			for (int z = -1; z <= 1; ++z) {
-				for (int y = -1; y <= 1; ++y) {
-					for (int x = -1; x <= 1; ++x) {
-						if (x == 0 && y == 0 && z == 0) {
-							continue;
-						}
-						const double length = std::sqrt(static_cast<double>(x * x + y * y + z * z));
-						ways.push_back({ x / length, y / length, z / length });
-					}
-				}
-			}
-			return ways;
-		}
-
-		// The pictures of a level measured from, at most this many texels across: a texel half a voxel's edge, coarser for a
-		// model so finely made that would be more.
-		constexpr double kMeasureTexels = 256.0;
-		// How far round the model's box its pictures reach: two of a level's voxels, past all its grid and its sheets hold.
-		double measureMargin(const double edge) {
-			return 2.0 * edge;
-		}
-
-		// What each of `count` levels from `first` strays from the triangles by (VoxelModel), in the model's units, the
-		// pictures' texel the least it tells: the levels' pictures from every way at once.
-		std::vector<float> straysOf(const VoxelModel& model, const uint32_t first, const uint32_t count, const std::vector<Triangle>& triangles,
-			const std::vector<Look>& looks) {
-			std::vector<float> strays(count, 0.f);
-			if (count == 0 || triangles.empty()) {
-				return strays;
-			}
-			const TriangleGrid grid = triangleGridOf(triangles, model.lo, model.hi);
-			const auto ways = measureWays();
-			std::vector<VoxelRays::Field> fields;
-			std::vector<double> texels;
-			for (uint32_t l = first; l < first + count; ++l) {
-				fields.push_back(VoxelRays::fieldOf(model, l));
-				// Half a voxel's edge, or as coarse as keeps the box and the margin round it (measureMargin) within the
-				// pictures' most texels from every way: its diagonal no longer.
-				double diagonal = 0.0;
-				for (int a = 0; a < 3; ++a) {
-					const double extent = static_cast<double>(model.hi[a]) - model.lo[a] + 2.0 * measureMargin(model.levels[l].edge);
-					diagonal += extent * extent;
-				}
-				texels.push_back(std::max(model.levels[l].edge * 0.5, std::sqrt(diagonal) / kMeasureTexels));
-			}
-			std::vector<std::array<float, Render::PictureMeasure::kScales>> most(static_cast<size_t>(count) * ways.size());
-			Tasks::forEach(most.size(), [&](const size_t job) {
-				const size_t level = job / ways.size();
-				const auto& d = ways[job % ways.size()];
-				const double texel = texels[level];
-				const double margin = measureMargin(model.levels[first + level].edge);
-				// The picture's axes across the way, and the box's corners along them.
-				const double helper[3] = { std::fabs(d[0]) < 0.9 ? 1.0 : 0.0, std::fabs(d[0]) < 0.9 ? 0.0 : 1.0, 0.0 };
-				double u[3] = { d[1] * helper[2] - d[2] * helper[1], d[2] * helper[0] - d[0] * helper[2], d[0] * helper[1] - d[1] * helper[0] };
-				const double ul = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
-				for (double& x : u) {
-					x /= ul;
-				}
-				const double v[3] = { d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0] };
-				double range[3][2] = { { 1e300, -1e300 }, { 1e300, -1e300 }, { 1e300, -1e300 } };
-				for (int corner = 0; corner < 8; ++corner) {
-					double p[3];
-					for (int a = 0; a < 3; ++a) {
-						p[a] = (corner >> a) & 1 ? model.hi[a] + margin : model.lo[a] - margin;
-					}
-					const double along[3] = { p[0] * u[0] + p[1] * u[1] + p[2] * u[2], p[0] * v[0] + p[1] * v[1] + p[2] * v[2], p[0] * d[0] + p[1] * d[1] + p[2] * d[2] };
-					for (int a = 0; a < 3; ++a) {
-						range[a][0] = std::min(range[a][0], along[a]);
-						range[a][1] = std::max(range[a][1], along[a]);
-					}
-				}
-				const int nu = std::max(1, static_cast<int>(std::ceil((range[0][1] - range[0][0]) / texel)));
-				const int nv = std::max(1, static_cast<int>(std::ceil((range[1][1] - range[1][0]) / texel)));
-				uint32_t side = 1;
-				while (side < static_cast<uint32_t>(std::max(nu, nv))) {
-					side *= 2;
-				}
-				std::vector<float> difference(static_cast<size_t>(side) * side * 4, 0.f);
-				std::vector<RayHit> hits;
-				for (int j = 0; j < nv; ++j) {
-					for (int i = 0; i < nu; ++i) {
-						double o[3];
-						for (int a = 0; a < 3; ++a) {
-							o[a] = u[a] * (range[0][0] + (i + 0.5) * texel) + v[a] * (range[1][0] + (j + 0.5) * texel) + d[a] * (range[2][0] - texel);
-						}
-						const VoxelRays::Seen drawn = VoxelRays::trace(fields[level], o, d.data());
-						const VoxelRays::Seen truth = traceTriangles(grid, triangles, looks, o, d.data(), texel, hits);
-						float* at = &difference[(static_cast<size_t>(j) * side + i) * 4];
-						at[0] = static_cast<float>(truth.through - drawn.through);
-						for (int c = 0; c < 3; ++c) {
-							at[1 + c] = static_cast<float>(drawn.albedo[c] - truth.albedo[c]);
-						}
-					}
-				}
-				most[job] = {};
-				Render::PictureMeasure::gather(difference, side, most[job]);
-			}, 1, "Voxels: measured");
-			const float share = Render::PictureMeasure::share();
-			for (uint32_t level = 0; level < count; ++level) {
-				std::array<float, Render::PictureMeasure::kScales> worst{};
-				for (size_t way = 0; way < ways.size(); ++way) {
-					for (uint32_t s = 0; s < Render::PictureMeasure::kScales; ++s) {
-						worst[s] = std::max(worst[s], most[level * ways.size() + way][s]);
-					}
-				}
-				const float measured = Render::PictureMeasure::straysBy(worst, static_cast<float>(texels[level]), share);
-				strays[level] = std::isfinite(measured) ? measured : 3.0e38f;
-			}
-			return strays;
-		}
-
-		// Each level a copy is drawn at by itself measured against the triangles, as VoxelModel says, and every level's error
-		// set: its edge, what it was measured to if more, no less than a finer level's.
-		void measureLevels(VoxelModel& model, const std::vector<Triangle>& triangles, const std::vector<Look>& looks) {
-			const uint32_t levels = static_cast<uint32_t>(model.levels.size());
-			const uint32_t alone = std::min(model.alone, levels);
-			const auto strays = straysOf(model, alone, levels - alone, triangles, looks);
-			for (uint32_t l = 0; l < levels; ++l) {
-				VoxelLevel& level = model.levels[l];
-				level.error = std::max(level.edge, l > 0 ? model.levels[l - 1].error : 0.f);
-				if (l >= alone) {
-					level.error = std::max(level.error, std::min(strays[l - alone], 3.0e38f));
-				}
-			}
 		}
 
 		constexpr MaterialType kRead[] = { DIFFUSE, OCCLUSION, ROUGHNESS, METALLIC };
@@ -1880,28 +1749,43 @@ namespace SFE {
 			level.voxelCount = static_cast<uint32_t>(model.voxels.size()) - level.firstVoxel;
 			model.levels.push_back(level);
 		}
-		const auto measuring = std::chrono::steady_clock::now();
-		measureLevels(model, triangles, looks);
-		const auto end = std::chrono::steady_clock::now();
-		model.stats.measureMs = std::chrono::duration<float, std::milli>(end - measuring).count();
-		model.stats.buildMs = std::chrono::duration<float, std::milli>(end - start).count();
+		model.stats.buildMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
 		return model;
 	}
 
-	float measureVoxelLevel(const VoxelModel& model, const uint32_t level, const std::span<const VoxelPart> parts, const VoxelTextures& textures) {
-		if (level >= model.levels.size()) {
-			return 0.f;
+	namespace TriangleRays {
+		struct Triangles {
+			Source source;
+			TriangleGrid grid;
+		};
+
+		std::shared_ptr<const Triangles> trianglesOf(const std::span<const VoxelPart> parts, const VoxelTextures& textures) {
+			auto made = std::make_shared<Triangles>();
+			VoxelModelStats stats;
+			sourceOf(parts, textures, made->source, stats);
+			if (!made->source.triangles.empty()) {
+				made->grid = triangleGridOf(made->source.triangles, made->source.lo, made->source.hi);
+			}
+			return made;
 		}
-		Source source;
-		VoxelModelStats stats;
-		sourceOf(parts, textures, source, stats);
-		return straysOf(model, level, 1, source.triangles, source.looks).front();
+
+		void boxOf(const Triangles& triangles, float lo[3], float hi[3]) {
+			std::memcpy(lo, triangles.source.lo, sizeof(triangles.source.lo));
+			std::memcpy(hi, triangles.source.hi, sizeof(triangles.source.hi));
+		}
+
+		Seen trace(const Triangles& triangles, const double o[3], const double d[3], const double width) {
+			if (triangles.source.triangles.empty()) {
+				return {};
+			}
+			std::vector<RayHit> hits;
+			return traceTriangles(triangles.grid, triangles.source.triangles, triangles.source.looks, o, d, width, hits);
+		}
 	}
 
 	uint64_t voxelModelKey(const std::span<const VoxelPart> parts, const VoxelTextures& textures, const VoxelModelOptions& options) {
 		ContentHash h;
 		h.value(VoxelModel::kVersion);
-		h.value(Render::PictureMeasure::share());
 		h.value(options.triangles);
 		h.value(options.voxelCost);
 		h.value(options.samples);
@@ -2034,9 +1918,6 @@ namespace SFE {
 			}
 			if (l > 0 && level.edge != model.levels[l - 1].edge * 2.f) {
 				return fail(at + ": not twice the edge of the one before");
-			}
-			if (!(level.error >= level.edge) || !std::isfinite(level.error) || (l > 0 && level.error < model.levels[l - 1].error)) {
-				return fail(at + ": errs by less than its edge or the level before");
 			}
 			if (level.dims[0] == 0 || level.dims[1] == 0 || level.dims[2] == 0) {
 				return fail(at + ": no voxels across");

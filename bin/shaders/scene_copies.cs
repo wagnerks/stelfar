@@ -74,16 +74,17 @@ void main() {
                     && sfeImpostorShows(sfeTreePixels(impostor.error * stretch, depth), walk.threshold);
             }
         }
-        // Else the coarsest level of its model's voxels whose error shows within the threshold (sfeVoxelShows), from the
-        // finest it is drawn at by itself.
+        // Else the level of its model's voxels it is drawn at, if one shows within the threshold.
         uint level = kSfeTreeNone;
         if (!asImpostor && walk.voxels != 0u && shape.model != kSfeTreeNone) {
             SfeTreeModel voxels = sfeTreeModels[shape.model];
-            for (uint l = min(voxels.alone, voxels.levelCount); l < voxels.levelCount; ++l) {
-                if (!sfeVoxelShows(sfeTreePixels(sfeTreeLevels[voxels.firstLevel + l].error * stretch, depth), walk.threshold)) {
-                    break;
+            if (voxels.levelCount > 0u) {
+                uint alone = min(voxels.alone, voxels.levelCount - 1u);
+                float pixels = sfeTreePixels(sfeTreeLevels[voxels.firstLevel + alone].edge * stretch, depth);
+                uint drawn = alone + sfeVoxelLevel(pixels, walk.threshold, voxels.levelCount - alone);
+                if (drawn < voxels.levelCount) {
+                    level = voxels.firstLevel + drawn;
                 }
-                level = voxels.firstLevel + l;
             }
         }
         bool asVoxels = level != kSfeTreeNone;

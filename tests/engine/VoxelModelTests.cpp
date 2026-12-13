@@ -15,6 +15,8 @@
 
 #include <gtest/gtest.h>
 
+#include "FarFormMeasure.h"
+#include "ShapeContent.h"
 #include "VoxelDraw.h"
 #include "assetsModule/modelModule/ClusterMesh.h"
 #include "assetsModule/modelModule/Material.h"
@@ -38,285 +40,7 @@ namespace SFE::VoxelModelTests {
 	using VoxelDraw::Triangle;
 	using namespace Render::VoxelRule;
 
-	constexpr double kPi = 3.14159265358979;
-
-	struct Rotation {
-		double m[3][3]{ { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }; // out[r] = sum m[r][c] in[c]
-		void apply(const double in[3], double out[3]) const {
-			for (int r = 0; r < 3; ++r) {
-				out[r] = m[r][0] * in[0] + m[r][1] * in[1] + m[r][2] * in[2];
-			}
-		}
-	};
-
-	Rotation randomRotation(std::mt19937& rng) {
-		std::normal_distribution<double> g(0.0, 1.0);
-		double q[4] = { g(rng), g(rng), g(rng), g(rng) };
-		const double l = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-		for (double& x : q) {
-			x /= l;
-		}
-		const double w = q[0], x = q[1], y = q[2], z = q[3];
-		Rotation r;
-		r.m[0][0] = 1 - 2 * (y * y + z * z);
-		r.m[0][1] = 2 * (x * y - w * z);
-		r.m[0][2] = 2 * (x * z + w * y);
-		r.m[1][0] = 2 * (x * y + w * z);
-		r.m[1][1] = 1 - 2 * (x * x + z * z);
-		r.m[1][2] = 2 * (y * z - w * x);
-		r.m[2][0] = 2 * (x * z - w * y);
-		r.m[2][1] = 2 * (y * z + w * x);
-		r.m[2][2] = 1 - 2 * (x * x + y * y);
-		return r;
-	}
-
-	// A model to make voxels of: its parts (each a mesh and its material), the pictures its materials name, and its
-	// triangles as they stop light.
-	struct Content {
-		struct Part {
-			Mesh<Vertex3D> mesh;
-			Material material;
-		};
-		std::vector<std::unique_ptr<Part>> parts;
-		std::map<std::string, VoxelPicture> pictures;
-		std::string name;
-
-		Part& part() {
-			parts.push_back(std::make_unique<Part>());
-			return *parts.back();
-		}
-		std::vector<VoxelPart> voxelParts() const {
-			std::vector<VoxelPart> out;
-			for (const auto& p : parts) {
-				out.push_back({ &p->mesh, &p->material });
-			}
-			return out;
-		}
-		VoxelTextures textures() const {
-			VoxelTextures t;
-			t.read = [this](const std::string& path, VoxelPicture& picture) {
-				const auto it = pictures.find(path);
-				if (it == pictures.end()) {
-					return false;
-				}
-				picture = it->second;
-				return true;
-			};
-			t.key = [this](const std::string& path) {
-				uint64_t h = 1469598103934665603ull;
-				const auto it = pictures.find(path);
-				if (it != pictures.end()) {
-					for (const uint8_t b : it->second.rgba) {
-						h = (h ^ b) * 1099511628211ull;
-					}
-				}
-				return h;
-			};
-			return t;
-		}
-		std::vector<Triangle> triangles() const {
-			std::vector<Triangle> out;
-			for (const auto& p : parts) {
-				const auto diffuse = p->material.materialTextures.find(DIFFUSE);
-				const VoxelPicture* alpha = nullptr;
-				if (p->material.alphaCutout && diffuse != p->material.materialTextures.end()) {
-					const auto it = pictures.find(diffuse->second.path);
-					alpha = it != pictures.end() ? &it->second : nullptr;
-				}
-				for (size_t i = 0; i + 2 < p->mesh.indices.size(); i += 3) {
-					Triangle t;
-					for (int c = 0; c < 3; ++c) {
-						const auto& v = p->mesh.vertices[p->mesh.indices[i + c]];
-						t.p[c][0] = v.position.x;
-						t.p[c][1] = v.position.y;
-						t.p[c][2] = v.position.z;
-						t.uv[c][0] = v.texCoords.x;
-						t.uv[c][1] = v.texCoords.y;
-					}
-					t.alpha = alpha;
-					t.cutoff = p->material.alphaCutoff;
-					out.push_back(t);
-				}
-			}
-			return out;
-		}
-	};
-
-	Vertex3D vertexAt(const double p[3], const double uv[2], const double n[3]) {
-		Vertex3D v;
-		v.position = { static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]) };
-		v.texCoords = { static_cast<float>(uv[0]), static_cast<float>(uv[1]) };
-		v.normal = { static_cast<float>(n[0]), static_cast<float>(n[1]), static_cast<float>(n[2]) };
-		return v;
-	}
-
-	// A quad of four corners in order round it, as two triangles, its normal by its winding.
-	void addQuad(Mesh<Vertex3D>& mesh, const double c[4][3], const double uv[4][2]) {
-		const double e1[3] = { c[1][0] - c[0][0], c[1][1] - c[0][1], c[1][2] - c[0][2] };
-		const double e2[3] = { c[2][0] - c[0][0], c[2][1] - c[0][1], c[2][2] - c[0][2] };
-		double n[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
-		const double l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-		for (double& x : n) {
-			x /= l;
-		}
-		const auto first = static_cast<unsigned>(mesh.vertices.size());
-		for (int k = 0; k < 4; ++k) {
-			mesh.vertices.push_back(vertexAt(c[k], uv[k], n));
-		}
-		for (const unsigned i : { 0u, 1u, 2u, 0u, 2u, 3u }) {
-			mesh.indices.push_back(first + i);
-		}
-	}
-
-	// A rectangle `a` by `b` round `centre`, turned by `r`, its texture's square over it once.
-	void addSheet(Mesh<Vertex3D>& mesh, const double centre[3], const double a, const double b, const Rotation& r) {
-		double c[4][3];
-		const double local[4][3] = { { -a / 2, -b / 2, 0 }, { a / 2, -b / 2, 0 }, { a / 2, b / 2, 0 }, { -a / 2, b / 2, 0 } };
-		for (int k = 0; k < 4; ++k) {
-			r.apply(local[k], c[k]);
-			for (int x = 0; x < 3; ++x) {
-				c[k][x] += centre[x];
-			}
-		}
-		const double uv[4][2] = { { 0, 1 }, { 1, 1 }, { 1, 0 }, { 0, 0 } };
-		addQuad(mesh, c, uv);
-	}
-
-	// A closed box of half sizes `half` round `centre`, turned by `r`, its faces out.
-	void addBox(Mesh<Vertex3D>& mesh, const double centre[3], const double half[3], const Rotation& r) {
-		for (int axis = 0; axis < 3; ++axis) {
-			for (const int side : { -1, 1 }) {
-				const int b = (axis + 1) % 3;
-				const int c = (axis + 2) % 3;
-				const int order[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
-				double corners[4][3];
-				for (int k = 0; k < 4; ++k) {
-					double local[3];
-					local[axis] = side * half[axis];
-					local[b] = order[k][0] * half[b];
-					local[c] = order[k][1] * half[c];
-					r.apply(local, corners[k]);
-					for (int x = 0; x < 3; ++x) {
-						corners[k][x] += centre[x];
-					}
-				}
-				// Faced out: b x c is +axis, so a face on the low side runs the other way round.
-				if (side < 0) {
-					std::swap(corners[1], corners[3]);
-				}
-				const double uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
-				addQuad(mesh, corners, uv);
-			}
-		}
-	}
-
-	// A closed sphere of `segments` round and half that from pole to pole, its faces out, sharing its vertices.
-	void addSphere(Mesh<Vertex3D>& mesh, const double centre[3], const double radius, const int segments) {
-		const int rings = segments / 2;
-		const auto first = static_cast<unsigned>(mesh.vertices.size());
-		for (int j = 0; j <= rings; ++j) {
-			const double theta = kPi * j / rings;
-			for (int i = 0; i <= segments; ++i) {
-				const double phi = 2.0 * kPi * i / segments;
-				const double n[3] = { std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi) };
-				const double p[3] = { centre[0] + radius * n[0], centre[1] + radius * n[1], centre[2] + radius * n[2] };
-				const double uv[2] = { static_cast<double>(i) / segments, static_cast<double>(j) / rings };
-				mesh.vertices.push_back(vertexAt(p, uv, n));
-			}
-		}
-		const auto at = [&](const int j, const int i) { return first + static_cast<unsigned>(j * (segments + 1) + i); };
-		const auto add = [&](unsigned a, unsigned b, unsigned c) {
-			const auto& pa = mesh.vertices[a].position;
-			const auto& pb = mesh.vertices[b].position;
-			const auto& pc = mesh.vertices[c].position;
-			const double e1[3] = { pb.x - pa.x, pb.y - pa.y, pb.z - pa.z };
-			const double e2[3] = { pc.x - pa.x, pc.y - pa.y, pc.z - pa.z };
-			const double n[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
-			if (n[0] * n[0] + n[1] * n[1] + n[2] * n[2] < 1e-20) {
-				return; // at a pole: two corners at one place
-			}
-			const double out[3] = { (pa.x + pb.x + pc.x) / 3 - centre[0], (pa.y + pb.y + pc.y) / 3 - centre[1], (pa.z + pb.z + pc.z) / 3 - centre[2] };
-			if (n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0.0) {
-				std::swap(b, c);
-			}
-			mesh.indices.insert(mesh.indices.end(), { a, b, c });
-		};
-		for (int j = 0; j < rings; ++j) {
-			for (int i = 0; i < segments; ++i) {
-				add(at(j, i), at(j + 1, i), at(j + 1, i + 1));
-				add(at(j, i), at(j + 1, i + 1), at(j, i + 1));
-			}
-		}
-	}
-
-	// A leaf's picture: a disc of red standing on green cut away, `size` texels a side.
-	VoxelPicture leafPicture(const int size) {
-		VoxelPicture p;
-		p.width = size;
-		p.height = size;
-		p.rgba.resize(static_cast<size_t>(size) * size * 4);
-		for (int y = 0; y < size; ++y) {
-			for (int x = 0; x < size; ++x) {
-				const double dx = (x + 0.5) / size - 0.5;
-				const double dy = (y + 0.5) / size - 0.5;
-				const bool in = dx * dx + dy * dy < 0.45 * 0.45;
-				uint8_t* t = &p.rgba[(static_cast<size_t>(y) * size + x) * 4];
-				t[0] = in ? 200 : 30;
-				t[1] = in ? 40 : 200;
-				t[2] = in ? 30 : 40;
-				t[3] = in ? 255 : 0;
-			}
-		}
-		return p;
-	}
-
-	// A sheet at a slant, open, seen from both sides.
-	std::unique_ptr<Content> sheetContent() {
-		auto c = std::make_unique<Content>();
-		c->name = "a sheet at a slant";
-		std::mt19937 rng(5);
-		auto& part = c->part();
-		const double centre[3] = { 0.13, 0.27, -0.08 };
-		addSheet(part.mesh, centre, 1.0, 1.4, randomRotation(rng));
-		return c;
-	}
-
-	// A closed box turned every way.
-	std::unique_ptr<Content> boxContent() {
-		auto c = std::make_unique<Content>();
-		c->name = "a closed box";
-		std::mt19937 rng(7);
-		auto& part = c->part();
-		part.mesh.oneSided = true;
-		const double centre[3] = { -0.2, 0.4, 0.1 };
-		const double half[3] = { 0.6, 0.35, 0.45 };
-		addBox(part.mesh, centre, half, randomRotation(rng));
-		return c;
-	}
-
-	// A crown of cut-out leaves, every way, in a ball.
-	std::unique_ptr<Content> leavesContent(const int count = 160) {
-		auto c = std::make_unique<Content>();
-		c->name = "a cloud of cut-out leaves";
-		c->pictures["leaf"] = leafPicture(64);
-		std::mt19937 rng(11);
-		std::uniform_real_distribution<double> unit(-1.0, 1.0);
-		auto& part = c->part();
-		part.material.alphaCutout = true;
-		part.material.alphaCutoff = 0.5f;
-		part.material.materialTextures[DIFFUSE].path = "leaf";
-		for (int i = 0; i < count; ++i) {
-			double p[3];
-			do {
-				for (double& x : p) {
-					x = unit(rng);
-				}
-			} while (p[0] * p[0] + p[1] * p[1] + p[2] * p[2] > 1.0);
-			const double centre[3] = { p[0] * 0.8, 1.0 + p[1] * 0.8, p[2] * 0.8 };
-			addSheet(part.mesh, centre, 0.22, 0.22, randomRotation(rng));
-		}
-		return c;
-	}
+	using namespace ShapeContent;
 
 	VoxelModelOptions unlimited() {
 		VoxelModelOptions o;
@@ -605,26 +329,24 @@ namespace SFE::VoxelModelTests {
 		EXPECT_GT(held.levels[0].edge, tight.finest);
 	}
 
-	// Each level a copy is drawn at by itself is measured against its triangles: it errs by no less than its edge nor a
-	// finer level, by about its edge where its voxels draw what the triangles do (a closed box, a sheet), and a level moved
-	// off its place by a few of its voxels is measured to stray by about as far.
-	TEST(VoxelModel, EachLevelIsMeasuredAgainstItsTriangles) {
+	// A level errs by its edge (VoxelModel): measured against its triangles (FarFormMeasure), each level a copy is drawn
+	// at by itself strays by no more than about its edge, or the measure's texel where that is coarser, where its voxels
+	// draw what the triangles do (a closed box, a sheet); and a level moved off its place by a few of its voxels is measured
+	// to stray by about as far.
+	TEST(VoxelModel, EachLevelStraysByAboutItsEdge) {
 		for (const auto& content : { boxContent(), sheetContent(), leavesContent() }) {
 			const VoxelModel model = buildVoxelModel(content->voxelParts(), content->textures(), unlimited());
 			ASSERT_TRUE(model) << content->name;
 			std::string why;
 			EXPECT_TRUE(validateVoxelModel(model, &why)) << content->name << ": " << why;
-			std::printf("%s, measured in %.1f of %.1f ms:", content->name.c_str(), model.stats.measureMs, model.stats.buildMs);
-			for (uint32_t l = 0; l < model.levels.size(); ++l) {
-				const VoxelLevel& level = model.levels[l];
-				EXPECT_GE(level.error, level.edge) << content->name << ", level " << l;
-				if (l > 0) {
-					EXPECT_GE(level.error, model.levels[l - 1].error) << content->name << ", level " << l;
-				}
+			std::printf("%s:", content->name.c_str());
+			for (uint32_t l = (std::min)(model.alone, static_cast<uint32_t>(model.levels.size())); l < model.levels.size(); ++l) {
+				const float edge = model.levels[l].edge;
+				const auto measured = FarFormMeasure::voxelLevel(model, l, content->voxelParts(), content->textures());
 				if (content->name != "a cloud of cut-out leaves") {
-					EXPECT_LE(level.error, 2.f * level.edge) << content->name << ", level " << l << " of " << level.edge;
+					EXPECT_LE(measured.strays, 1.25f * (std::max)(edge, measured.texel)) << content->name << ", level " << l << " of " << edge;
 				}
-				std::printf(" %.3f by %.3f", level.edge, level.error);
+				std::printf(" %.4f (texel %.4f) strays %.4f", edge, measured.texel, measured.strays);
 			}
 			std::printf("\n");
 		}
@@ -633,12 +355,12 @@ namespace SFE::VoxelModelTests {
 		ASSERT_GT(model.levels.size(), 3u);
 		const uint32_t l = static_cast<uint32_t>(model.levels.size()) / 2;
 		const float edge = model.levels[l].edge;
-		const float own = measureVoxelLevel(model, l, box->voxelParts(), box->textures());
-		EXPECT_LE(own, 2.f * edge);
+		const float own = FarFormMeasure::voxelLevel(model, l, box->voxelParts(), box->textures()).strays;
+		EXPECT_LE(own, 1.25f * edge);
 		for (const float moved : { 1.5f, 3.f }) {
 			VoxelModel off = model;
 			off.levels[l].origin[1] += moved * edge;
-			const float strays = measureVoxelLevel(off, l, box->voxelParts(), box->textures());
+			const float strays = FarFormMeasure::voxelLevel(off, l, box->voxelParts(), box->textures()).strays;
 			EXPECT_GE(strays, 0.5f * moved * edge) << "moved by " << moved << " voxels of " << edge;
 			EXPECT_LE(strays, 1.5f * moved * edge + own) << "moved by " << moved << " voxels of " << edge;
 			std::printf("level %u of %.3f, its own %.3f, moved by %.1f of its voxels: measured %.3f\n", l, edge, own, moved, strays);
@@ -687,16 +409,6 @@ namespace SFE::VoxelModelTests {
 		leaves->pictures["leaf"].rgba[4 * 2000 + 3] ^= 0xFF;
 		EXPECT_NE(key, voxelModelKey(leaves->voxelParts(), leaves->textures(), unlimited()));
 		leaves->pictures["leaf"].rgba[4 * 2000 + 3] ^= 0xFF;
-		{
-			// The share two pictures may differ by, which the levels' errors are measured with: its own number, registered
-			// with its initial.
-			float& share = Params::value("Geometry", "measureShare", 0.25f);
-			const float was = share;
-			share = was * 0.5f;
-			EXPECT_NE(key, voxelModelKey(leaves->voxelParts(), leaves->textures(), unlimited()));
-			share = was;
-			EXPECT_EQ(key, voxelModelKey(leaves->voxelParts(), leaves->textures(), unlimited()));
-		}
 
 		const VoxelModel made = buildVoxelModel(leaves->voxelParts(), leaves->textures(), unlimited());
 		const auto file = (std::filesystem::temp_directory_path() / "sfe_voxel_model_test.bin").string();
@@ -808,9 +520,12 @@ namespace SFE::VoxelModelTests {
 		EXPECT_TRUE(sfeVoxelSheetHolds(0.5f + kSfeVoxelSheetReach, 0.f, -0.5f));
 		EXPECT_FALSE(sfeVoxelSheetHolds(0.f, -0.5f - kSfeVoxelSheetReach - 1e-4f, 0.f));
 
-		EXPECT_TRUE(sfeVoxelShows(0.3f, 1.f));
-		EXPECT_TRUE(sfeVoxelShows(1.f, 1.f));
-		EXPECT_FALSE(sfeVoxelShows(1.01f, 1.f));
+		EXPECT_EQ(sfeVoxelLevel(0.3f, 1.f, 5u), 1u);
+		EXPECT_EQ(sfeVoxelLevel(0.24f, 1.f, 5u), 2u);
+		EXPECT_EQ(sfeVoxelLevel(0.001f, 1.f, 5u), 4u);
+		EXPECT_EQ(sfeVoxelLevel(1.f, 1.f, 5u), 0u);
+		EXPECT_EQ(sfeVoxelLevel(1.01f, 1.f, 5u), 5u);
+		EXPECT_EQ(sfeVoxelLevel(0.1f, 1.f, 0u), 0u);
 	}
 
 	// The rule's text compiles as a compute shader, as the GPU will take it.
@@ -821,7 +536,7 @@ namespace SFE::VoxelModelTests {
 layout(set = 0, binding = 0, std430) buffer Out { float values[]; };
 void main() {
     values[0] = sfeVoxelOpacity(values[1], values[2], values[3], values[4], values[5], values[6]);
-    values[7] = sfeVoxelShows(values[8], values[9]) ? 1.0 : 0.0;
+    values[7] = float(sfeVoxelLevel(values[8], values[9], uint(values[10])));
     values[11] = sfeVoxelSheetArea(values[12], values[13], values[14], values[15]);
     values[16] = sfeVoxelIsSheet(values[1], values[2], values[3], values[12], values[13], values[14], values[17]) ? 1.0 : 0.0;
     values[18] = sfeVoxelSheetAlpha(values[1], values[2], values[3], values[12], values[13], values[14], sfeVoxelPlaneOffset(uint(values[19])));
@@ -902,7 +617,7 @@ void main() {
 			}
 		}
 		std::sort(files.begin(), files.end());
-		std::printf("%-48s %8s %7s %6s %9s %10s %8s %8s %8s %7s\n", "model", "tris", "budget", "levels", "finest", "voxels", "KB", "ms", "measure", "alone");
+		std::printf("%-48s %8s %7s %6s %9s %10s %8s %8s\n", "model", "tris", "budget", "levels", "finest", "voxels", "KB", "ms");
 		double ms = 0.0;
 		size_t bytes = 0;
 		size_t made = 0;
@@ -925,10 +640,8 @@ void main() {
 			std::string why;
 			EXPECT_TRUE(validateVoxelModel(voxels, &why)) << file.string() << ": " << why;
 			const size_t size = voxels.bricks.size() * sizeof(VoxelBrick) + voxels.voxels.size() * sizeof(Voxel) + voxels.levels.size() * sizeof(VoxelLevel);
-			// The level a copy is drawn at by itself first: its error over its edge.
-			const float alone = voxels.alone < voxels.levels.size() ? voxels.levels[voxels.alone].error / voxels.levels[voxels.alone].edge : 0.f;
-			std::printf("%-48s %8u %7u %6zu %9.4f %10zu %8.1f %8.1f %8.1f %7.2f%s\n", file.filename().string().substr(0, 48).c_str(), voxels.stats.triangles, options.triangles,
-				voxels.levels.size(), voxels.levels.empty() ? 0.f : voxels.levels[0].edge, voxels.voxels.size(), size / 1024.0, voxels.stats.buildMs, voxels.stats.measureMs, alone,
+			std::printf("%-48s %8u %7u %6zu %9.4f %10zu %8.1f %8.1f%s\n", file.filename().string().substr(0, 48).c_str(), voxels.stats.triangles, options.triangles,
+				voxels.levels.size(), voxels.levels.empty() ? 0.f : voxels.levels[0].edge, voxels.voxels.size(), size / 1024.0, voxels.stats.buildMs,
 				voxels.stats.missingPictures ? (" (" + std::to_string(voxels.stats.missingPictures) + " pictures not read)").c_str() : "");
 			ms += voxels.stats.buildMs;
 			bytes += size;

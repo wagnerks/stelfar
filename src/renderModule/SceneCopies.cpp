@@ -473,7 +473,6 @@ namespace SFE::Render {
 			out.firstBrick = static_cast<uint32_t>(place.firstBrick + level.firstBrick);
 			out.brickCount = level.brickCount;
 			out.firstVoxel = static_cast<uint32_t>(place.firstVoxel);
-			out.error = level.error;
 			mLevelRecords.push_back(out);
 		}
 		mModels.push_back(std::move(place));
@@ -1304,23 +1303,21 @@ namespace SFE::Render {
 						const uint32_t shape = most[i].first;
 						const auto* impostor = shape < impostors.size() ? &impostors[shape] : nullptr;
 						const uint32_t model = shape < mShapes.size() ? mShapes[shape].model : kNone;
-						// Its alone level's edge and error and the finest's edge, and the size of its impostor's place (9 none).
+						// Its alone level's edge and the finest's, and the size of its impostor's place (9 none).
 						float aloneEdge = -1.f;
-						float aloneError = -1.f;
 						float finestEdge = -1.f;
 						uint32_t alone = 0;
 						if (model != kNone && mModelRecords[model].levelCount > 0) {
 							const auto& rec = mModelRecords[model];
 							alone = (std::min)(rec.alone, rec.levelCount - 1);
 							aloneEdge = mLevelRecords[rec.firstLevel + alone].edge;
-							aloneError = mLevelRecords[rec.firstLevel + alone].error;
 							finestEdge = mLevelRecords[rec.firstLevel].edge;
 						}
 						const uint32_t placeSize = impostor && impostor->layer != SceneImpostors::kNone ? ImpostorRule::sfeImpostorPlaceSize(impostor->place) : 9u;
-						char one[352];
-						std::snprintf(one, sizeof(one), " [shape %u: %u copies, radius %.2f, impostor %.3f made %u err %.3f, voxel levels %d alone %u edge %.3f err %.3f finest %.3f, parts %u]",
+						char one[320];
+						std::snprintf(one, sizeof(one), " [shape %u: %u copies, radius %.2f, impostor %.3f made %u err %.3f, voxel levels %d alone %u edge %.3f finest %.3f, parts %u]",
 							shape, most[i].second, impostor ? impostor->radius : -1.f, impostor ? impostor->best : -1.f, placeSize, impostor ? impostor->error : -1.f,
-							model != kNone ? static_cast<int>(mModelRecords[model].levelCount) : -1, alone, aloneEdge, aloneError, finestEdge,
+							model != kNone ? static_cast<int>(mModelRecords[model].levelCount) : -1, alone, aloneEdge, finestEdge,
 							shape < mShapes.size() ? mShapes[shape].partCount : 0u);
 						list += one;
 					}

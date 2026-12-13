@@ -14,8 +14,9 @@
 // most of its size. What a view's threshold then judges is that, as it judges the triangles' own errors (a cluster's,
 // a level's), in its pixels.
 //
-// The GPU measures an impostor (impostor_measure.cs, which gathers each scale's most as gather() does), the CPU a model's
-// voxels (VoxelModel); both read what it strays by here.
+// The GPU measures each impostor as it is made (impostor_measure.cs, which gathers each scale's most as gather() does)
+// and SceneImpostors reads what it strays by here. A model's voxels are not measured: a level errs by its edge, which the
+// tests hold to this measure (tests/engine/FarFormMeasure, the impostor's measure there too, apart from the GPU's raster).
 namespace SFE::Render::PictureMeasure {
 	// The scales a picture's difference is looked at: a texel, then squares 2, 4, ... 128 texels a side.
 	inline constexpr uint32_t kScales = 8;

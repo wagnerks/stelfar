@@ -231,7 +231,7 @@ namespace SFE::Render {
 			uint32_t firstBrick = 0; // in the models' brick pool
 			uint32_t brickCount = 0;
 			uint32_t firstVoxel = 0; // its model's first voxel in the models' voxel pool: its bricks' firstVoxel count from it
-			float error = 0.f;       // VoxelLevel::error
+			uint32_t pad = 0;
 		};
 		static_assert(sizeof(LevelRecord) == 32);
 

@@ -463,7 +463,7 @@ namespace SFE::Render {
 			}
 			const float root[3] = { copy.transform[3][0], copy.transform[3][1], copy.transform[3][2] };
 			const VoxelLevel& level = model.levels[model.levelFor(t.edge * 0.5f, stretch)];
-			error = std::max(error, level.error * stretch);
+			error = std::max(error, level.edge * stretch);
 			const Frame f = frameOf(axes, level.edge);
 			eachVoxel(model.bricks, level.firstBrick, level.brickCount, model.voxels, level.origin, level.edge, axes, root, [&](const Voxel& voxel, const float centre[3]) {
 				const Drawn d = drawnOf(voxel);
@@ -1071,14 +1071,11 @@ namespace SFE::Render {
 		const Copy& copy = mCopies[object];
 		const VoxelModel& model = *copy.source.voxels;
 		const uint32_t levels = static_cast<uint32_t>(model.levels.size());
-		uint32_t drawn = levels;
-		for (uint32_t l = std::min(model.alone, levels); l < levels; ++l) {
-			if (!VoxelRule::sfeVoxelShows(pixelsOf(view, object, model.levels[l].error), view.threshold)) {
-				break;
-			}
-			drawn = l;
+		if (levels == 0) {
+			return 0;
 		}
-		return drawn;
+		const uint32_t alone = std::min(model.alone, levels - 1);
+		return alone + VoxelRule::sfeVoxelLevel(pixelsOf(view, object, model.levels[alone].edge), view.threshold, levels - alone);
 	}
 
 	float SceneAggregates::pixelsOf(const View& view, const uint32_t object, const float length) const {

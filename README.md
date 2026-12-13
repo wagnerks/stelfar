@@ -557,18 +557,20 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   everything under it; under the rest each copy is drawn as its shape's impostor where that shows within the error, else
   as its model's voxels where a level of them does, else by its triangles at its level of detail. A model whose copies
   are stretched past its finest level is made finer for the cells (`VoxelModel::finer`, `Geometry/voxelsFinest`).
-  What a level strays by is its edge, or what it was measured to stray by if more: as the model is made, each level a
-  copy is drawn at by itself is drawn from the 26 ways round it, its triangles and its voxels both (`VoxelRays`, as
-  `voxel.fs` draws them), and how far the two pictures part found as every far form's is (`PictureMeasure`); a copy is
-  drawn at the coarsest level whose error shows within the view's (`sfeVoxelShows`), a cell's aggregate errs by its
-  voxels or by what the levels it takes of its copies err by, whichever is more.
+  A level strays by its edge: a copy is drawn at the coarsest level whose edge shows within the view's error
+  (`sfeVoxelLevel`), a cell's aggregate errs by its voxels or by its copies' levels it takes, whichever is more.
 - **One measure for every far form** (`PictureMeasure`). A far form and its triangles drawn from the same way, each
   texel what it covers and its colour (linear, times the cover); the difference looked at square by square at every
   scale, a texel, two, four... to 128; a square whose mean differs by no more than `Geometry/measureShare` (0.25) of a
   pixel shows as the same. So the form strays by the coarsest scale at which some square still differs by more, times
   what it differs by there: an edge moved by d strays by d, a stroke lost w wide by w, a speck of noise by a texel. The
-  view's threshold judges that as it judges the triangles' own error. Normals are not in the pictures: a voxel's light
-  is shaded by one normal, so a level errs by no less than its edge whatever is measured.
+  view's threshold judges that as it judges the triangles' own error. The engine measures each impostor so as it is made
+  (below): what one strays by follows from no rule, a sheet's or a crate's three times a crown's. A voxel level is not
+  measured: it errs by its edge, which the tests hold to the same measure (`tests/engine/FarFormMeasure`: the triangles
+  sent rays at as the voxels are made from them, `TriangleRays`, the voxels as `voxel.fs` draws them), on 66 models of
+  litter and young trees no more than 1.12 of it. The tests measure an impostor there too, drawn by `impostor.fs`'s own
+  code but apart from the GPU's raster, to hold the engine's measure to (`FarFormReport.Models`, `SFE_FAR_FORM_MODELS`
+  the models, against the command `impostors`).
 - **Impostors.** Every shape (of more than `Geometry/impostorTriangles` triangles at its coarsest level, 0: a few
   hundred triangles of a crown's cut-out cards far off cost more than its impostor) has pictures of itself from 256
   ways (`SceneImpostors`, `sfe_impostor.glsl`; `Geometry/impostors`, on): a 16x16 octahedral grid of frames, its upper
@@ -578,8 +580,8 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   material's decals, the application's dissolve hook --, and into 225 more from the ways it is measured from, then packed
   into its place in the atlas), `Geometry/impostorBakes` (2) a frame. The atlas is `impostorLayers` (128, 512 MB) layers of 512x512, 16 cells each; a shape's place is a whole
   layer (32 texels a frame, 4 levels), a quarter (16) or a sixteenth (8). Frames and texels share the layer as the
-  measure finds they stray alike: 8x8 frames of 64 texels strayed 0.17-0.29 of a box's radius between the frames for a
-  texel of 0.03, 16x16 of 32 stray 0.10-0.16 for a texel of 0.06. The walks tell, for each shape, how many
+  tests' measure finds they stray alike: 8x8 frames of 64 texels strayed 0.17-0.29 of a box's radius between the frames
+  for a texel of 0.03, 16x16 of 32 stray 0.10-0.16 for a texel of 0.06. The walks tell, for each shape, how many
   copies wanted it whose coarsest place that would do is each size, and the cells are shared out by the drawing they
   save, a copy served saving the triangles of its shape's coarsest level (`ImpostorShare`): the step that makes some
   shape's place finer for the most drawing saved a cell is taken, then the next, while cells are left
@@ -590,16 +592,15 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   surface's texture is read. A texel showing up to the error wide spreads what is thinner than it (a fence's pickets a
   grey band, a dead tree's trunk a dotted faint line): the error decides where a copy is its impostor and what that
   saves, the picture's pixel how sharp it is where the atlas has room (the atlas as shared out, and the cells every copy
-  as sharp would take: the bridge command `impostors`, the panel Engine > Impostors; the command also lists the shapes
-  measured to stray the most and those round the middle, each with what its difference's squares differ by at each
-  scale). One wanted finer is made again in a larger place, keeping the old till then; places of shapes not
-  wanted lately, then of those made finer than their share, go to the next. What one strays by is a texel of its frames
-  or what it was measured to stray by, whichever is more: as it is made, the triangles are drawn from the middle of each
-  cell of the frames' grid too -- the ways furthest from the frames an impostor is drawn from --, the impostor drawn from
-  there as `impostor.fs` draws it (`impostor_measure.cs`, the same `sfe_impostor_hit.glsl`), and how far the two pictures
-  part found as every far form's is (`PictureMeasure`, below); it is drawn from once that comes back, a few frames on. A
-  copy is drawn as its impostor where that shows within the view's error, as voxels are, else by its voxels or its
-  triangles. A shape is made again when its meshes, parts or materials change
+  as sharp would take: the bridge command `impostors`, the panel Engine > Impostors; the command also counts the shapes
+  by what they were measured to stray by). One wanted finer is made again in a larger place, keeping the old till then;
+  places of shapes not wanted lately, then of those made finer than their share, go to the next. What one strays by is a
+  texel of its frames or what it was measured to stray by, whichever is more: as it is made, the triangles are drawn
+  from the middle of each cell of the frames' grid too -- the ways furthest from the frames an impostor is drawn from --,
+  the impostor drawn from there as `impostor.fs` draws it (`impostor_measure.cs`, the same `sfe_impostor_hit.glsl`), and
+  how far the two pictures part found by the one measure (`PictureMeasure`, above); it is drawn from once that comes
+  back, a few frames on. A copy is drawn as its impostor where that shows within the view's error, as voxels are, else
+  by its voxels or its triangles. A shape is made again when its meshes, parts or materials change
   (`MaterialRules::materialHash`).
 - **How they are drawn.** The triangles: each part of a copy in a bin, a batch of the draw group its material belongs
   to whose command the walk writes, so the group draws it with the rest of the scene's instances. The voxels

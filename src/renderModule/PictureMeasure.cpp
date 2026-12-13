@@ -9,11 +9,10 @@
 namespace SFE::Render::PictureMeasure {
 	namespace {
 		float& kShare = Params::value("Geometry", "measureShare", 0.25f, { .help = "How much of a pixel's cover or colour a "
-			"far form's picture (an impostor's, a model's voxels') may differ from its triangles' by and still show as the "
+			"far form's picture (an impostor's) may differ from its triangles' by and still show as the "
 			"same: what it strays by is the scale at which every square of the two differs by no more (renderModule/"
 			"PictureMeasure.h), judged then as the triangles' own errors are. Less: far forms where they differ in colour or "
-			"in what they cover only further off; an edge moved strays by as much whatever this is. A model's voxels take it "
-			"as they are made (the cache made again with it).", .min = 0.05f, .max = 0.9f });
+			"in what they cover only further off; an edge moved strays by as much whatever this is.", .min = 0.05f, .max = 0.9f });
 	}
 
 	void gather(const std::span<const float> difference, const uint32_t side, const std::span<float, kScales> most) {

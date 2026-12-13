@@ -73,19 +73,6 @@ namespace SFE::Render {
 			// 2, 3, 4, more.
 			uint32_t measured = 0;
 			std::array<uint32_t, 6> byTexels{};
-			// Those measured to stray the most, and those round the middle: what each strays by in texels of its finest
-			// frames, its radius, whether its frames are over its upper half alone, its triangles at its coarsest, and the
-			// most a square of its difference's differs by at each scale, a texel of the bake to its whole picture
-			// (renderModule/PictureMeasure.h).
-			struct Strayed {
-				float by = 0.f;
-				float radius = 0.f;
-				bool hemi = true;
-				uint32_t triangles = 0;
-				std::array<float, kScales> most{};
-			};
-			std::vector<Strayed> worst;
-			std::vector<Strayed> middle;
 
 			Json::Value json() {
 				std::lock_guard lock(mutex);
@@ -108,23 +95,6 @@ namespace SFE::Render {
 				for (const uint32_t n : byTexels) {
 					texels.append(n);
 				}
-				const auto list = [](const std::vector<Strayed>& shapes) {
-					Json::Value out(Json::arrayValue);
-					for (const auto& shape : shapes) {
-						Json::Value s;
-						s["byTexels"] = shape.by;
-						s["radius"] = shape.radius;
-						s["hemi"] = shape.hemi;
-						s["triangles"] = shape.triangles;
-						for (const float m : shape.most) {
-							s["most"].append(m);
-						}
-						out.append(s);
-					}
-					return out;
-				};
-				v["worst"] = list(worst);
-				v["middle"] = list(middle);
 				return v;
 			}
 			std::string text() {
@@ -882,7 +852,6 @@ namespace SFE::Render {
 		gAtlas.shapes = {};
 		gAtlas.measured = 0;
 		gAtlas.byTexels = {};
-		std::vector<AtlasReport::Strayed> strayed;
 		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
 			const auto* state = mShapes[shape].get();
 			if (!state || !state->measured || !state->bound) {
@@ -897,14 +866,7 @@ namespace SFE::Render {
 			}
 			++gAtlas.byTexels[bucket];
 			++gAtlas.measured;
-			strayed.push_back({ by, mRecords[shape].radius, state->hemi, state->triangles, state->most });
 		}
-		std::sort(strayed.begin(), strayed.end(), [](const auto& a, const auto& b) { return a.by > b.by; });
-		constexpr size_t kListed = 8;
-		gAtlas.worst.assign(strayed.begin(), strayed.begin() + static_cast<std::ptrdiff_t>((std::min)(kListed, strayed.size())));
-		const size_t middle = strayed.size() / 2 >= kListed / 2 ? strayed.size() / 2 - kListed / 2 : 0;
-		gAtlas.middle.assign(strayed.begin() + static_cast<std::ptrdiff_t>(middle),
-			strayed.begin() + static_cast<std::ptrdiff_t>((std::min)(middle + kListed, strayed.size())));
 		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
 			const auto& demand = demands[shape];
 			if (mShapes[shape] && mShapes[shape]->made.layer != kNone) {
