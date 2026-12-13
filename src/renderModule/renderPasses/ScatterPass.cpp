@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -27,6 +28,7 @@
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "core/FileSystem.h"
+#include "core/Pending.h"
 #include "debugModule/Benchmark.h"
 #include "debugModule/DebugPanels.h"
 #include "debugModule/Profiler.h"
@@ -353,6 +355,12 @@ struct ScatterPass::State {
 	uint64_t frame = 0;
 	uint64_t placeSerial = 0;
 	std::vector<uint64_t> placeQueue; // this frame's, nearest first
+	// The chunks wanted placed and not yet, and those placed whose counts are not read back yet, and the frame whose world
+	// they are of (prepare writes them on the device's thread, the count first): told to what waits for the picture.
+	std::atomic<uint32_t> left{ 0 };
+	std::atomic<uint64_t> leftOn{ 0 };
+	SFE::Pending::Source pending{ "scattered chunks", [this] { return size_t{ left.load() }; },
+		[this] { return SFE::Pending::onDevice(leftOn.load()); } };
 
 	// The props' footprints on the field.
 	struct Footprint {
@@ -1339,6 +1347,15 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 		~Timed() { gStats.prepareMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count(); }
 	} timed{ started };
 	gStats = {};
+	// What is left, told as the frame's prepare ends, whichever way: none when it places nothing.
+	struct Told {
+		State& s;
+		uint32_t left = 0;
+		~Told() {
+			s.left.store(left);
+			s.leftOn.store(SFE::Pending::drawn());
+		}
+	} told{ s };
 	const float ppu = LodRule::sfeLodPixelsPerUnit(renderDataHandle.current.projection[1][1]);
 	Scatter::screen(ppu);
 	if (!s.enabled || s.shapes.empty() || !s.placePipeline || !s.cullPipeline || !s.posePipeline) {
@@ -1473,6 +1490,7 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 		uint64_t key = 0;
 	};
 	std::vector<Waiting> waiting;
+	size_t unread = 0; // placed, drawn as their room till their counts are read back
 	for (uint32_t l = 0; l < s.layers.size(); ++l) {
 		const auto& layer = s.layers[l];
 		if (!layer.on || layer.reach <= 0.f) {
@@ -1538,6 +1556,7 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 					waiting.push_back({ near2, key });
 				}
 				else if (chunk.count != 0) {
+					unread += chunk.count == kUnknownCount ? 1 : 0;
 					draw(chunk, cx, cz);
 				}
 			}
@@ -1562,6 +1581,7 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 	}
 	gStats.chunksPlaced = static_cast<uint32_t>(s.placeQueue.size());
 	gStats.chunksWaiting = static_cast<uint32_t>(waiting.size() - s.placeQueue.size());
+	told.left = static_cast<uint32_t>(waiting.size() + unread);
 	gStats.chunksHeld = static_cast<uint32_t>(s.chunks.size());
 	gStats.poolThings = s.poolUsed;
 

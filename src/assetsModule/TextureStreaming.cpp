@@ -21,6 +21,7 @@
 #include "core/Engine.h"
 #include "core/FileSystem.h"
 #include "core/Params.h"
+#include "core/Pending.h"
 #include "logsModule/logger.h"
 #include "multithreading/Tasks.h"
 
@@ -122,6 +123,11 @@ namespace AssetsModule::TextureStreaming {
 		std::atomic<uint64_t> gFrame{ 0 };
 		// Textures held whole by a Held, by handle id, and how many times.
 		std::unordered_map<uint32_t, uint32_t> gHolds;
+		// The frame (SFE::Pending's) whose world the last measure read in was of, the one the last plan was made by, and the last
+		// the measure was asked on: what the levels asked for take in.
+		uint64_t gMeasuredOn = 0;
+		std::atomic<uint64_t> gPlannedOn{ 0 };
+		std::atomic<uint64_t> gLookedOn{ 0 };
 		// The last plan's.
 		Fit gFit;
 		uint64_t gAsked = 0;
@@ -211,6 +217,7 @@ namespace AssetsModule::TextureStreaming {
 			std::vector<Job> jobs;
 			{
 				std::lock_guard lock(gMutex);
+				const uint64_t takesIn = gMeasuredOn;
 				// By texture: what all its users ask for, and its seen ones.
 				std::unordered_map<uint32_t, std::pair<float, float>> needs;
 				std::unordered_set<uint32_t> pinned;
@@ -304,6 +311,7 @@ namespace AssetsModule::TextureStreaming {
 						start(record, texture, record.first);
 					}
 				}
+				gPlannedOn.store(takesIn);
 			}
 			for (const auto& job : jobs) {
 				const auto handle = SFE::Tasks::run([job] { runJob(job); }, SFE::Tasks::Priority::Background, "Texture streaming read");
@@ -449,7 +457,9 @@ namespace AssetsModule::TextureStreaming {
 					continue;
 				}
 				out.busy += record.busy ? 1 : 0;
-				out.pending += record.busy || record.reread || record.asked != record.first ? 1 : 0;
+				// Shown coarser than asked, or to be read again; levels no longer asked for, kept a while (keep seconds) and
+				// let go of, are not waited for: what is shown is as fine as asked meanwhile.
+				out.pending += record.reread || record.asked < record.first ? 1 : 0;
 			}
 			return out;
 		}
@@ -571,19 +581,30 @@ namespace AssetsModule::TextureStreaming {
 		out.lead = speed * (std::max)(0.f, numbers.leadSeconds);
 		out.nearest = (std::max)(0.01f, numbers.nearest);
 		const uint64_t frame = ++gFrame;
+		gLookedOn.store(SFE::Pending::drawn());
 		{
 			std::lock_guard lock(gMutex);
 			gLastMeasure = out;
 			if (numbers.stream && frame % static_cast<uint64_t>((std::max)(1, numbers.measureEvery)) == 0) {
 				out.materials = static_cast<uint32_t>(gMaterials.size());
+				// None to measure: what none asks for is known now.
+				if (gMaterials.empty()) {
+					gMeasuredOn = SFE::Pending::drawn();
+				}
 			}
 		}
 		maybePlan();
 		return out;
 	}
 
-	void measured(const uint32_t* words, const uint32_t count) {
+	void unmeasured(const uint64_t frame) {
 		std::lock_guard lock(gMutex);
+		gMeasuredOn = frame;
+	}
+
+	void measured(const uint32_t* words, const uint32_t count, const uint64_t frame) {
+		std::lock_guard lock(gMutex);
+		gMeasuredOn = frame;
 		// Four words a material (gpu_texture_need.cs): all its copies' pixels a UV unit and a metre cover, then its seen ones'.
 		const uint32_t materials = count / 4;
 		for (auto* measured : { &gPerUv, &gPerMetre, &gSeenPerUv, &gSeenPerMetre }) {
@@ -690,6 +711,16 @@ namespace AssetsModule::TextureStreaming {
 
 	size_t pending() {
 		return status().pending;
+	}
+
+	namespace {
+		// The levels on their way and asked for, told to what waits for the picture (SFE::Pending), by the last plan, whose
+		// measure's frame they take in while the frames are measured; with streaming off, or no frame measured (none is
+		// drawn), every level is as asked for.
+		const SFE::Pending::Source gPending("textures", [] { return pending(); }, [] {
+			return !tuning().stream || SFE::Pending::onDevice(gLookedOn.load()) == SFE::Pending::kCurrent ? SFE::Pending::kCurrent
+				: gPlannedOn.load();
+		});
 	}
 
 	std::string folderOf(const std::string& path) {

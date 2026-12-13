@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -15,6 +16,7 @@
 #include "core/Engine.h"
 #include "core/FileSystem.h"
 #include "core/Params.h"
+#include "core/Pending.h"
 #include "mathModule/MatrixOperations.h"
 #include "multithreading/Tasks.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -476,6 +478,19 @@ namespace SFE::Render::Atmosphere {
 		}
 	}
 
+	bool sunMoved(const Math::Vec3& bakedFor, const Math::Vec3& toSun) {
+		const float apart = Math::dot(Math::normalize(bakedFor), Math::normalize(toSun));
+		return !(apart >= 0.99984770f); // cos 1 degree; any not a number moved
+	}
+
+	namespace {
+		// Whether the sky shown was baked for another sun than the scene's now, or none is yet, and the frame whose sun that is
+		// (the device's thread writes them, the first first), told to what waits for the picture.
+		std::atomic<uint32_t> gSkyBehind{ 0 };
+		std::atomic<uint64_t> gSkyOn{ 0 };
+		const Pending::Source gSkyPending("sky", [] { return size_t{ gSkyBehind.load() }; }, [] { return Pending::onDevice(gSkyOn.load()); });
+	}
+
 	SkyTexture skyTexture() {
 		static SkyTexture sky;
 		// Three written in turn, each by then read by no frame still in flight: made anew each time (and the old freed),
@@ -526,6 +541,8 @@ namespace SFE::Render::Atmosphere {
 		const auto scene = sceneSky();
 		const Math::Vec3 toSun = scene ? scene->toSun() : Math::Vec3{ 0.f, 1.f, 0.f };
 		const bool moved = toSun.x != bakedFor.x || toSun.y != bakedFor.y || toSun.z != bakedFor.z;
+		gSkyBehind.store(!sky.texture || sunMoved(bakedFor, toSun) ? 1u : 0u);
+		gSkyOn.store(Pending::drawn());
 		if (sky.texture && (!moved || baking.valid() || (now >= bakedAt && now - bakedAt < 0.1))) {
 			return sky;
 		}

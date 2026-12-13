@@ -20,6 +20,7 @@
 #include "KeyNames.h"
 #include "Pacing.h"
 #include "Params.h"
+#include "Pending.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "assetsModule/shaderModule/ShaderReloads.h"
 #include "logsModule/logger.h"
@@ -245,6 +246,14 @@ namespace SFE {
 				}
 				return Debug::Profiler::summaryJson(frames);
 			});
+		bridge->addCommand("pending",
+			"What is still loaded or made for the picture as the views want it (SFE::Pending), as JSON: \"left\", each part's "
+			"count of what it has still to do (textures' levels on their way, impostors to make, far cells to build, the sky to "
+			"bake, chunks of scattered things to place, a game's own); \"quiet\", the frames in a row, to the last, no part had "
+			"any left; \"frame\", the frames counted since the start. A check moved somewhere waits for \"quiet\" before it "
+			"times the frame or takes its picture, and times as many frames on as \"frame\" counts; it holds the hour and the "
+			"weather, or the sky is baked again as they go by.",
+			[](const Json::Value&) { return Pending::json(); });
 		bridge->addCommand("display",
 			"The display as the Graphics panel sets it, for this run only (display.json is left as it is): {\"mode\": "
 			"\"windowed\" | \"borderless\" | \"fullscreen\", \"width\", \"height\", \"scale\" (the share of it drawn), \"frameInfo\"}, "
@@ -657,6 +666,8 @@ namespace SFE {
 		}
 		// The frame before closed for the profiler, before anything of this one is timed.
 		Debug::Profiler::frame();
+		// What the frames before left to load or make, asked before any system of this one runs.
+		Pending::frame();
 
 		// The display the player set (Window::setDisplay), put on the screen between frames. A picture of another size has
 		// every pass make its targets again, and the camera takes its new shape. The device's thread may still record the

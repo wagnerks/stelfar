@@ -1,11 +1,13 @@
 ﻿#pragma once
 #include <array>
+#include <atomic>
 #include <utility>
 #include <vector>
 
 #include "renderModule/renderPasses/RenderPass.h"
 #include "renderModule/IblBaker.h"
 #include "multithreading/Tasks.h"
+#include "core/Pending.h"
 
 namespace SFE::Render {
 	struct CsmFrame;
@@ -155,7 +157,14 @@ namespace SFE::Render::RenderPasses {
 		IblMaps mIblSpare; // what the next bake is written into, then swapped with mIbl
 		// What the sky light was baked from, and the bake under way on a worker.
 		std::array<float, 8> mIblKey{};
+		std::array<float, 8> mIblShown{}; // what the maps bound were baked from
 		SFE::Tasks::Future<IblTexels> mIblBaking;
+		// Whether the sky light shown is not the sky's now (lightBehind), and the frame whose sky that is (the device's thread
+		// writes them, the first first), told to what waits for the picture.
+		std::atomic<uint32_t> mSkyLightBehind{ 0 };
+		std::atomic<uint64_t> mSkyLightOn{ 0 };
+		SFE::Pending::Source mSkyLightPending{ "sky light", [this] { return size_t{ mSkyLightBehind.load() }; },
+			[this] { return SFE::Pending::onDevice(mSkyLightOn.load()); } };
 		void bakeSkyLight(SystemsModule::RenderData& renderDataHandle);
 		// mIbl bound for the frames to come.
 		void useSkyLight(SystemsModule::RenderData& renderDataHandle);

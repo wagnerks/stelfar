@@ -79,9 +79,12 @@ namespace AssetsModule {
 			uint32_t materials = 0;
 		};
 		Measure measure(const float eye[3], float pixelsPerMetre);
-		// GpuScene::measureTextureNeed: what a measure gave, four words a material as gpu_texture_need.cs writes them. Plans
-		// what to read and let go of next, on a worker. The device's thread.
-		void measured(const uint32_t* words, uint32_t count);
+		// GpuScene::measureTextureNeed: what a measure gave, four words a material as gpu_texture_need.cs writes them, of the
+		// world of `frame` (SFE::Pending's). Plans what to read and let go of next, on a worker. The device's thread.
+		void measured(const uint32_t* words, uint32_t count, uint64_t frame);
+		// A measure asked for (Measure::materials) that could not be made on `frame`: what is asked stays as the last told,
+		// and nothing more is to be learnt of that frame's world.
+		void unmeasured(uint64_t frame);
 
 		// One material's copies a pass draws by itself, as Copies tells them: its GpuMaterialTable index, its mesh's metres a
 		// UV unit spans (GpuMesh::uvMetres) and the copy's scale, and the metres from the eye to the nearest point of the
@@ -132,7 +135,9 @@ namespace AssetsModule {
 			std::vector<uint32_t> mIds;
 		};
 
-		// The streamed textures' changes under way and asked for: none once every one holds what it is asked for.
+		// The streamed textures shown coarser than they are asked for, or to be read again: none once every one shows as
+		// finely as asked (levels no longer asked for are let go of later, and not counted). What they are asked for is the
+		// last plan's, by a measure of the world of some frames before (SFE::Pending).
 		size_t pending();
 
 		// One texture as the device holds it.

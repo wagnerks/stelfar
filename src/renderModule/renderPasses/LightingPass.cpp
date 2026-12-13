@@ -30,6 +30,22 @@
 
 using namespace SFE::Render::RenderPasses;
 
+namespace {
+	// Whether the sky light baked from `shown` (LightingPass::skyLightKey) is not the one `now` makes: its sun moved
+	// (Atmosphere::sunMoved), or what else it is made from changed -- the clouds, the sun through them, the ground's colour.
+	// The sun's strength goes with its height, which the first tells.
+	bool lightBehind(const std::array<float, 8>& shown, const std::array<float, 8>& now) {
+		const auto toSun = [](const std::array<float, 8>& key) {
+			SkyComponent sky;
+			sky.sunElevation = key[0];
+			sky.sunAzimuth = key[1];
+			return sky.toSun();
+		};
+		return SFE::Render::Atmosphere::sunMoved(toSun(shown), toSun(now)) || shown[2] != now[2] || shown[4] != now[4]
+			|| shown[5] != now[5] || shown[6] != now[6] || shown[7] != now[7];
+	}
+}
+
 // The lighting's debug view, a number of the registry: --debug-term, the debugTerm command and the Graphics panel set it.
 int& SFE::Render::debugView() {
 	static int& view = SFE::Params::value(kDebugViewGroup, kDebugViewName, 0, { .help = "What the lighting draws instead of the "
@@ -207,6 +223,7 @@ void LightingPass::bakeSkyLight(SystemsModule::RenderData& renderDataHandle) {
 		SFE::Render::uploadIbl(rhi, SFE::Render::computeIbl(SFE::Render::Atmosphere::sceneSky(), renderDataHandle.graphics.sunIntensity), mIbl);
 	}
 	mIblKey = skyLightKey(renderDataHandle);
+	mIblShown = mIblKey;
 	useSkyLight(renderDataHandle);
 }
 
@@ -245,6 +262,7 @@ void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
 		if (SFE::Clocks::ready(mIblBaking)) {
 			SFE::Render::uploadIbl(Engine::instance()->rhi(), mIblBaking.get(), mIblSpare);
 			std::swap(mIbl, mIblSpare);
+			mIblShown = mIblKey;
 			useSkyLight(renderDataHandle);
 		}
 	}
@@ -254,6 +272,8 @@ void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
 			return SFE::Render::computeIbl(sky, sun);
 		}, SFE::Tasks::Priority::Background, "Sky light bake");
 	}
+	mSkyLightBehind.store(lightBehind(mIblShown, skyLightKey(renderDataHandle)) ? 1u : 0u);
+	mSkyLightOn.store(SFE::Pending::drawn());
 }
 
 void LightingPass::resize(SystemsModule::RenderData& renderDataHandle) {

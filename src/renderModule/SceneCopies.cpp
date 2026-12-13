@@ -608,6 +608,7 @@ namespace SFE::Render {
 		mAggregates.collect();
 		if (mBack) {
 			mAggregates.frame(mDrawnBack, mWantedBack);
+			mCellsOn = mBackOn;
 			mBack = false;
 		}
 		const size_t most = static_cast<size_t>((std::max)(kCellsBuilding, 1));
@@ -840,10 +841,12 @@ namespace SFE::Render {
 					mWantedBack.push_back({ pairs[2 * i], depth });
 				}
 				mBack = true;
+				mBackOn = feedback.frame;
 				// The shapes' words: the impostors wanted, how finely and how near, and by how many copies at each size.
 				const uint32_t* shapeWords = words + kFeedbackHead + size_t{ capacity } * 3;
 				mImpostors->told(std::span<const uint32_t>(shapeWords, feedback.told),
-					std::span<const uint32_t>(shapeWords + feedback.told, size_t{ feedback.told } * ImpostorRule::kSfeImpostorCounts));
+					std::span<const uint32_t>(shapeWords + feedback.told, size_t{ feedback.told } * ImpostorRule::kSfeImpostorCounts),
+					feedback.frame);
 				// Past its room: the next one as large as was asked.
 				const uint32_t asked = (std::max)(words[0], words[1]);
 				if (asked > mFeedbackCapacity) {
@@ -933,6 +936,8 @@ namespace SFE::Render {
 		const uint32_t told = (std::min)(shapes, feedback.shapes);
 		if (first) {
 			feedback.told = told;
+			feedback.frame = Pending::drawn();
+			mWalked.store(feedback.frame);
 		}
 		feedback.written = true;
 

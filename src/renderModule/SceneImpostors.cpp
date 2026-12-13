@@ -73,6 +73,12 @@ namespace SFE::Render {
 			// 2, 3, 4, more.
 			uint32_t measured = 0;
 			std::array<uint32_t, 6> byTexels{};
+			// The same shapes by what their frames' ways apart alone leave (the parallax measured, a texel aside) in texels of
+			// their finest frames, within each of kParallax, and the drawing each bucket's shapes save at their finest place:
+			// how much finer frames would bring them nearer.
+			static constexpr std::array<float, 6> kParallax = { 0.25f, 0.5f, 0.75f, 1.f, 1.5f, 2.f };
+			std::array<uint32_t, 7> parallax{};
+			std::array<uint64_t, 7> parallaxSaved{};
 
 			Json::Value json() {
 				std::lock_guard lock(mutex);
@@ -94,6 +100,14 @@ namespace SFE::Render {
 				Json::Value& texels = v["measuredByTexels"];
 				for (const uint32_t n : byTexels) {
 					texels.append(n);
+				}
+				Json::Value& apart = v["parallaxByTexels"];
+				for (const float bound : kParallax) {
+					apart["within"].append(bound);
+				}
+				for (size_t i = 0; i < parallax.size(); ++i) {
+					apart["shapes"].append(parallax[i]);
+					apart["saved"].append(Json::UInt64(parallaxSaved[i]));
 				}
 				return v;
 			}
@@ -299,7 +313,8 @@ namespace SFE::Render {
 				"the cells giving every copy wanted its place would take and every copy its place as sharp as the picture (a "
 				"texel no wider than a pixel), the pixels of the picture shown so of those that would be, the shapes by the size "
 				"of place given, and the shapes whose impostors were measured, by what they stray by in texels of their finest "
-				"frames: within 1, 1.5, 2, 3, 4, more.",
+				"frames: within 1, 1.5, 2, 3, 4, more; and by what their frames' ways apart alone leave (parallaxByTexels: within "
+				"0.25, 0.5, 0.75, 1, 1.5, 2, more), each bucket with the drawing its shapes save at their finest place.",
 				[](const Json::Value&) -> std::string {
 					Json::StreamWriterBuilder writer;
 					writer["indentation"] = "";
@@ -827,6 +842,7 @@ namespace SFE::Render {
 
 	void SceneImpostors::plan() {
 		mPlanned = mFrame;
+		mPlannedOn = mTakenOn;
 		std::vector<ImpostorShare::Demand> demands(mShapes.size());
 		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
 			const auto* state = mShapes[shape].get();
@@ -852,6 +868,8 @@ namespace SFE::Render {
 		gAtlas.shapes = {};
 		gAtlas.measured = 0;
 		gAtlas.byTexels = {};
+		gAtlas.parallax = {};
+		gAtlas.parallaxSaved = {};
 		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
 			const auto* state = mShapes[shape].get();
 			if (!state || !state->measured || !state->bound) {
@@ -866,6 +884,15 @@ namespace SFE::Render {
 			}
 			++gAtlas.byTexels[bucket];
 			++gAtlas.measured;
+			const float radius = mRecords[shape].radius;
+			const float apart = PictureMeasure::straysBy(state->most, 2.f * radius / static_cast<float>(kBakeTexels), PictureMeasure::share());
+			const float within = texel > 0.f ? apart / texel : 0.f;
+			size_t at = 0;
+			while (at < AtlasReport::kParallax.size() && within > AtlasReport::kParallax[at] * 1.0001f) {
+				++at;
+			}
+			++gAtlas.parallax[at];
+			gAtlas.parallaxSaved[at] += ImpostorShare::savedAt(demands[shape], 0);
 		}
 		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
 			const auto& demand = demands[shape];
@@ -938,6 +965,7 @@ namespace SFE::Render {
 		// What the walks told of last: each shape wanted, the size of place wanted and the nearest it was wanted at.
 		if (mTold) {
 			mTold = false;
+			mTakenOn = mToldOn;
 			const size_t count = (std::min)(mWords.size(), mShapes.size());
 			for (size_t shape = 0; shape < count; ++shape) {
 				const uint32_t size = ImpostorRule::sfeImpostorWantedSize(mWords[shape]);
@@ -957,6 +985,11 @@ namespace SFE::Render {
 			}
 		}
 		if (!mReady) {
+			mLeft = 0;
+			mLeftTakesIn = mTakenOn;
+			for (const auto& state : mShapes) {
+				mLeft += state && state->bound && state->eligible && state->wanted > 0 && state->wanted + 2 >= mFrame ? 1 : 0;
+			}
 			return;
 		}
 
@@ -1005,8 +1038,10 @@ namespace SFE::Render {
 		// Those wanted finer than they are made: a place of their share each, their textures held, those whose share saves
 		// most drawing first, then the nearest.
 		std::vector<uint32_t> wanted;
+		size_t placed = 0;
 		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
 			const auto* state = mShapes[shape].get();
+			placed += state && state->pending.layer != kNone ? 1 : 0;
 			if (state && state->bound && state->eligible && state->pending.layer == kNone && state->share < kSizes
 				&& (state->made.layer == kNone || state->made.size > state->share) && state->wanted + 2 >= mFrame && state->wanted > 0
 				&& (state->failed == 0 || state->failed + kRetryFrames < mFrame)) {
@@ -1023,7 +1058,8 @@ namespace SFE::Render {
 		// A size none was found of stays so for the rest of the frame: what is free or let go of changes only by what is
 		// given here.
 		std::array<bool, kSizes> full{};
-		for (size_t i = 0; i < wanted.size() && given < room; ++i) {
+		size_t i = 0;
+		for (; i < wanted.size() && given < room; ++i) {
 			auto& state = *mShapes[wanted[i]];
 			// Its share, else as fine a place as is left, coarser than its share but finer than it has.
 			Slot slot;
@@ -1035,6 +1071,8 @@ namespace SFE::Render {
 				}
 			}
 			if (std::all_of(full.begin(), full.end(), [](const bool f) { return f; })) {
+				// None left of any size: the rest wait for a place let go of, which only the views wanting less frees.
+				i = wanted.size();
 				break;
 			}
 			if (slot.layer == kNone) {
@@ -1055,6 +1093,10 @@ namespace SFE::Render {
 			}
 			state.held = AssetsModule::TextureStreaming::Held(textures);
 		}
+		// Those in a place not made yet, the ones given one now among them, and those the frame's few did not reach: by the
+		// shares of the last plan, whose walks it takes in.
+		mLeft = placed + given + (wanted.size() - i);
+		mLeftTakesIn = mPlannedOn;
 	}
 
 	SceneImpostors::Job SceneImpostors::jobOf(const uint32_t shape) const {
@@ -1095,9 +1137,10 @@ namespace SFE::Render {
 		return job;
 	}
 
-	void SceneImpostors::told(const std::span<const uint32_t> words, const std::span<const uint32_t> counts) {
+	void SceneImpostors::told(const std::span<const uint32_t> words, const std::span<const uint32_t> counts, const uint64_t frame) {
 		mWords.assign(words.begin(), words.end());
 		mCounts.assign(counts.begin(), counts.end());
+		mToldOn = frame;
 		mTold = true;
 	}
 

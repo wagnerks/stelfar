@@ -41,6 +41,7 @@
 #include "core/Engine.h"
 #include "core/FileSystem.h"
 #include "core/Params.h"
+#include "core/Pending.h"
 #include "debugModule/Benchmark.h"
 #include "debugModule/Profiler.h"
 #include "ecss/Registry.h"
@@ -572,8 +573,11 @@ namespace SFE::SystemsModule {
 		static bool& kOverlap = Params::value("Render", "overlap", true, { .help = "The next frame's systems run on the main "
 			"thread while the device's thread records this one (RenderSystem::update); off, the main thread waits for each "
 			"frame to be recorded before it goes on." });
-		mDeviceFrame = Render::DeviceThread::post([this, resized, gpuMatrices] {
+		mDeviceFrame = Render::DeviceThread::post([this, resized, gpuMatrices, frame = Pending::now()] {
+			// What it records to read back later is stamped with the frame whose world it is (SFE::Pending).
+			Pending::recording(frame);
 			renderOnDevice(resized, gpuMatrices);
+			Pending::recorded(frame);
 		}, "Render frame");
 		if (!kOverlap) {
 			waitDeviceFrame();

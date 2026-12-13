@@ -25,6 +25,7 @@
 #include "renderModule/DrawCensus.h"
 #include "renderModule/EntityUser.h"
 #include "core/Params.h"
+#include "core/Pending.h"
 #include "debugModule/Profiler.h"
 #include "renderModule/ShadowSweep.h"
 #include "renderModule/GpuMaterialTable.h"
@@ -2756,6 +2757,10 @@ namespace SFE::Render {
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		const auto transforms = renderSystem ? renderSystem->transformsBuffer() : BufferHandle{};
 		if (!mNeedPipeline || !mMeshes || !transforms) {
+			// Asked for and not to be made: nothing will come of it to wait for.
+			if (materials > 0) {
+				AssetsModule::TextureStreaming::unmeasured(Pending::drawn());
+			}
 			return;
 		}
 		if (mNeedSlots.size() != frameSlots()) {
@@ -2765,8 +2770,12 @@ namespace SFE::Render {
 		// What this slot measured a turn ago, done with now that the slot comes round again.
 		if (slot.words > 0) {
 			if (const auto* words = static_cast<const uint32_t*>(rhi->mapBuffer(slot.need, MapMode::Read))) {
-				AssetsModule::TextureStreaming::measured(words, slot.words);
+				AssetsModule::TextureStreaming::measured(words, slot.words, slot.frame);
 				rhi->unmapBuffer(slot.need);
+			}
+			else {
+				// Measured where nothing reads back (no device): nothing will come of it to wait for.
+				AssetsModule::TextureStreaming::unmeasured(slot.frame);
 			}
 			slot.words = 0;
 		}
@@ -2846,6 +2855,7 @@ namespace SFE::Render {
 		// For the slot's next turn to read.
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Host, AccessMask::ShaderWrite, AccessMask::HostRead });
 		slot.words = words;
+		slot.frame = Pending::drawn();
 	}
 
 }

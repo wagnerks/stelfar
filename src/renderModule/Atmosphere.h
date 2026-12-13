@@ -34,6 +34,10 @@ namespace SFE::Render::Atmosphere {
 		SamplerHandle sampler;
 	};
 	SkyTexture skyTexture();
+	// Whether a sky made for the sun `bakedFor` is another than one made for `toSun`, and the light from it: the sun moved by
+	// more than a degree between them. A sun going along its path at a day of a few minutes or longer moves less between
+	// two bakes (the sky a few times a second, its light in under one); the hour set moves it more.
+	bool sunMoved(const Math::Vec3& bakedFor, const Math::Vec3& toSun);
 	// The cloud layer baked by scripts/cloud_texture.py, repeating; empty until it has loaded.
 	SkyTexture cloudTexture();
 	// What the sky's clouds are carved from (scripts/cloud_noise.py, sfe_clouds.glsl), each wrapping on every axis, empty

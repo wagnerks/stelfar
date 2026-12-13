@@ -686,6 +686,7 @@ namespace SFE::Render {
 			BufferHandle need;
 			size_t capacity = 0; // words
 			uint32_t words = 0;  // measured into it and not read yet; 0 none
+			uint64_t frame = 0;  // the frame (SFE::Pending's) whose world it measured
 			std::array<DescriptorSetHandle, 2> sets{};
 			std::array<std::array<uint32_t, 7>, 2> boundIds{};
 		};

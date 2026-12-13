@@ -145,6 +145,9 @@ namespace SFE::Render {
 		size_t building() const { return mBuilding.size(); }
 		// Models being made finer for the cells.
 		size_t modelsBuilding() const { return mModelBuilding.size(); }
+		// The cells wanted and not made as they are now, and the models being made finer for them: what is left for the
+		// views as they want them (SceneCopies tells it to what waits for the picture).
+		size_t left() const { return waiting() + mModelBuilding.size(); }
 		// The voxels the cells take of a model the copies are of: those it was made finer with for them, else its own.
 		std::shared_ptr<const VoxelModel> cellVoxelsOf(const std::shared_ptr<const VoxelModel>& voxels) const;
 

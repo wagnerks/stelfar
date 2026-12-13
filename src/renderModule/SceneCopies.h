@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -11,6 +12,7 @@
 #include "SceneAggregates.h"
 #include "SceneImpostors.h"
 #include "SceneTree.h"
+#include "core/Pending.h"
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::Render {
@@ -324,6 +326,8 @@ namespace SFE::Render {
 		std::vector<uint32_t> mDrawnBack;
 		std::vector<SceneAggregates::Wanted> mWantedBack;
 		bool mBack = false;
+		uint64_t mBackOn = 0;  // the frame (SFE::Pending's) whose world the walks that told it looked at
+		uint64_t mCellsOn = 0; // and of what the far cells were told of last
 
 		// Device's thread: the GPU's side.
 		BufferHandle mNodes;
@@ -362,8 +366,10 @@ namespace SFE::Render {
 			uint32_t capacity = 0; // entries of each of its two lists
 			uint32_t shapes = 0;   // the shapes' words after them
 			uint32_t told = 0;     // of which the walks of its frame wrote
+			uint64_t frame = 0;    // the frame (SFE::Pending's) whose world they looked at
 			bool written = false;
 		};
+		std::atomic<uint64_t> mWalked{ 0 }; // the frame of the last walk recorded
 		std::vector<Feedback> mFeedback;
 		uint32_t mFeedbackCapacity = 4096;
 		uint32_t mFeedbackShapes = 1024;
@@ -385,5 +391,14 @@ namespace SFE::Render {
 		PipelineHandle mBinsPipeline;
 		PipelineHandle mScatterPipeline;
 		PipelineHandle mBricksPipeline;
+
+		// What the impostors and the far cells have left for the views as they want them, told to what waits for the picture:
+		// each count takes in the walks' frame it last learnt from while walks are recorded, and is current once none are.
+		uint64_t takesIn(uint64_t learnt) const {
+			return Pending::onDevice(mWalked.load()) == Pending::kCurrent ? Pending::kCurrent : learnt;
+		}
+		Pending::Source mImpostorsPending{ "impostors", [this] { return mImpostors ? mImpostors->left() : size_t{ 0 }; },
+			[this] { return takesIn(mImpostors ? mImpostors->leftTakesIn() : 0); } };
+		Pending::Source mCellsPending{ "far cells", [this] { return mAggregates.left(); }, [this] { return takesIn(mCellsOn); } };
 	};
 }

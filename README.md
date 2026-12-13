@@ -381,8 +381,19 @@ is described in its header.
   before any system is made; a session layer (the bridge's `tweak`, the command line) that is never saved. A reset goes
   back to the file's value, or the code's where the file has none. The engine's code defaults are neutral: a look is
   the file's.
+- **What is left to load** (`core/Pending.h`, `SFE::Pending`): a part that loads or makes what the picture needs over
+  frames -- in the background, or a share a frame -- tells how much it has left by a `Pending::Source` that lives as long
+  as it does, a count it can give cheaply on the main thread, and the frame that count takes in: a part that learns what
+  is asked of it frames later -- from what the device's thread recorded and read back, from a plan made every so often --
+  says the frame it learnt from (what the device's thread records is stamped with `Pending::drawn()`), one counting as it
+  goes on the main thread needs to say none. The engine asks every part at the start of each frame; its own parts are the
+  textures' levels on their way, the impostors to make, the far cells to build, the sky and its light to bake, and the
+  chunks of scattered things to place; an application adds its own the same way. All a change made on frame F asks for is
+  there once every count takes in F and none has any left (`Pending::loadedSince(F)`, F as `Pending::now()` gave it then).
+  The bridge's `pending` says it (`takesIn`, `left`, and which part is `behind`); a check moved somewhere waits for that
+  rather than a pause, and holds what it does not look at (the hour, the weather), or the sky is baked again as they go by.
 - **Bridge commands** (`runtimeBridge/RuntimeBridge.h`): the engine's own are `bakeSurface`, `debugTerm`, `decal`,
-  `display`, `drawn`, `hotPatch`, `materialPreview`, `meshLods`, `passes`, `pixelCost`, `press`, `profile`, `record`,
+  `display`, `drawn`, `hotPatch`, `materialPreview`, `meshLods`, `passes`, `pending`, `pixelCost`, `press`, `profile`, `record`,
   `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`, `setTransform`, `textures` and `tweak`,
   registered in `start()` after the application's (`addCommand`). A name registered twice
   is logged as a warning, and the later one stands.

@@ -113,13 +113,18 @@ namespace SFE::Render {
 		// The feedback's words of the shapes, a word a shape (sfe_scene_walk.glsl's TreeFeedback): the size of place its
 		// copies want and the nearest depth a view would draw one as its impostor at (sfeImpostorWanted), 0xFFFFFFFF for none;
 		// and, kSfeImpostorCounts words a shape, how many copies the views wanted it for whose coarsest place that would do is
-		// each size, then whose coarsest place as sharp as the picture is.
-		void told(std::span<const uint32_t> words, std::span<const uint32_t> counts);
+		// each size, then whose coarsest place as sharp as the picture is. `frame` the one (SFE::Pending's) whose world the
+		// walks that wrote them looked at.
+		void told(std::span<const uint32_t> words, std::span<const uint32_t> counts, uint64_t frame);
 		// The records as they changed, and the atlas as many layers as Geometry/impostorLayers.
 		void upload();
 		// The impostors set to be made, made: outside any render pass, before the frame's views draw.
 		void bake(CommandListHandle cmd);
 		uint32_t shapeCount() const { return static_cast<uint32_t>(mSent.size()); }
+		// Main thread: what frame() left to make for the views as they want it, and the frame (SFE::Pending's) of the walks
+		// that count rests on -- those the places were last shared out by.
+		size_t left() const { return mLeft; }
+		uint64_t leftTakesIn() const { return mLeftTakesIn; }
 		BufferHandle records() const { return mRecordBuffer; }
 		// The atlas's three pictures (impostor.fs's sfeImpostorColour, sfeImpostorShape, sfeImpostorSurface) and the sampler
 		// they are read with.
@@ -185,9 +190,17 @@ namespace SFE::Render {
 		uint64_t mFrame = 0;
 		uint64_t mJobIds = 0;
 		int mTriangles = -1;
+		// What frame left to make for the views as they want it: the shapes given a place and not yet made in it, and those
+		// wanted finer than they are made that a place is free for but the frame's few did not reach; till the bake can
+		// begin, every shape wanted. Told to what waits for the picture, with the frame of the walks it rests on.
+		size_t mLeft = 0;
+		uint64_t mLeftTakesIn = 0;
+		uint64_t mTakenOn = 0;   // the walks' frame of what frame took last
+		uint64_t mPlannedOn = 0; // and of what the places were last shared out by
 		// Handed between the two threads.
 		std::vector<uint32_t> mWords; // as told last, taken by frame
 		std::vector<uint32_t> mCounts; // the copies that wanted each by size, the same
+		uint64_t mToldOn = 0;          // the frame whose world the walks that told them looked at
 		uint64_t mPlanned = 0; // the frame the places were last shared out at (plan)
 		bool mTold = false;
 		std::vector<Job> mJobs;       // set to be made, made by bake
