@@ -16,7 +16,7 @@ namespace AssetsModule {
 	// levels the screen asks of it, inside a pool of set size (Params "Textures"), the finer ones read from the cache as
 	// the copies using it come near, let go of as they go far.
 	//
-	// What is asked: the scene's culls measure it on the GPU every few frames (GpuScene::measureTextureNeed): for each
+	// What is asked: the scene's culls measure it on the GPU every few frames (GpuScene::measureNeed): for each
 	// material, the most pixels a unit of its mesh's UV covers on screen at the nearest any of its copies stands, in every
 	// direction, less a lead for how fast the camera moves. A pass drawing copies of materials by itself tells the same of
 	// them (Copies). A texture asks for as many texels across as the most of its materials do (TextureStreamingPlan.h); a
@@ -68,7 +68,7 @@ namespace AssetsModule {
 		// refs 0: let go of. Any thread.
 		void materialHeld(uint32_t index, uint32_t refs, uint32_t measuredRefs);
 
-		// What GpuScene::measureTextureNeed is to measure this frame, from the camera at `eye` on a screen whose metre a metre
+		// What GpuScene::measureNeed is to measure this frame, from the camera at `eye` on a screen whose metre a metre
 		// away covers `pixelsPerMetre`: materials 0 for nothing (streaming off, or a frame between two measures). The lead
 		// is how far the camera moves in Params Textures/leadSeconds at its speed now. The device's thread, once a frame.
 		struct Measure {
@@ -79,7 +79,7 @@ namespace AssetsModule {
 			uint32_t materials = 0;
 		};
 		Measure measure(const float eye[3], float pixelsPerMetre);
-		// GpuScene::measureTextureNeed: what a measure gave, four words a material as gpu_texture_need.cs writes them, of the
+		// GpuScene::measureNeed: what a measure gave, four words a material as gpu_need.cs writes them, of the
 		// world of `frame` (SFE::Pending's). Plans what to read and let go of next, on a worker. The device's thread.
 		void measured(const uint32_t* words, uint32_t count, uint64_t frame);
 		// A measure asked for (Measure::materials) that could not be made on `frame`: what is asked stays as the last told,
@@ -97,7 +97,7 @@ namespace AssetsModule {
 			float seen = -1.f;
 		};
 		// What a pass drawing copies of materials by itself, not through the scene's culls (small things drawn in runs of its
-		// own), tells of them, so their textures are asked for as a scene's copies there would ask (gpu_texture_need.cs's
+		// own), tells of them, so their textures are asked for as a scene's copies there would ask (gpu_need.cs's
 		// rule, on the last measure's screen and lead). The pass holds the materials measured (GpuMaterialTable::acquire);
 		// what it tells holds until it tells again or this goes. Any thread.
 		class Copies {

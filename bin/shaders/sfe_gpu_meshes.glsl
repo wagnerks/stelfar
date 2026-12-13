@@ -17,6 +17,10 @@ struct GpuMesh {
     float uvMetres;     // the metres a unit of its first UV spans on it (TextureStreaming); 0 where its UVs cover nothing
     uint clusterRoot;   // the root of its clusters' walk in the registry's pool (sfe_clusters.glsl), 0xFFFFFFFF for none
     uint clusterSkin;   // a skinned one's: its clusters' records of bones at clusterSkin + 4 * the cluster's id (sfe_clusters.glsl)
+    uint lodHeld;       // the finest level of its chain on the device (MeshStreaming): none finer is drawn; the same in every entry
+    uint _heldPad0;
+    uint _heldPad1;
+    uint _heldPad2;
 };
 layout(SFE_SET(0, 26), std430) readonly buffer Meshes {
     GpuMesh meshes[];

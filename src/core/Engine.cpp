@@ -36,6 +36,7 @@
 #include "windowsModule/Window.h"
 #include "assetsModule/TextureHandler.h"
 #include "assetsModule/TextureStreaming.h"
+#include "assetsModule/modelModule/MeshStreaming.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "assetsModule/modelModule/SurfaceBake.h"
@@ -428,6 +429,88 @@ namespace SFE {
 					}
 				}
 				return said;
+			});
+		bridge->addCommand("geometry",
+			"The mesh pool (MeshVaoRegistry): every mesh's levels of detail, as they would take the device held whole. A "
+			"chain (a mesh with its levels) keeps its vertices once, every level an index list over them: by level the "
+			"meshes, triangles and bytes of their indices (four a corner), the vertices and their bytes (a vertex's three "
+			"streams) on the first level; the skinned and the clustered among them; the chains by what each takes, the "
+			"largest and how many hold what share of the whole; and what the chains would take kept at their coarsest level "
+			"alone, its vertices counted as a share of the chain's by its triangles. Under \"streaming\" what the device "
+			"holds now (MeshStreaming): the pool's bytes held for good, streamed, let go of and free, the chains by the finest "
+			"level each holds, and the last plan's fit to the budget.",
+			[](const Json::Value&) -> std::string {
+				const auto table = MeshVaoRegistry::instance()->meshTable();
+				constexpr size_t kVertexBytes = sizeof(VertexStreams::Place) + sizeof(VertexStreams::Surface) + sizeof(VertexStreams::Skin);
+				struct Level { uint64_t meshes = 0, vertices = 0, triangles = 0, bytes = 0; };
+				Level levels[GpuMesh::kMaxLodErrors + 1]{};
+				Level skinned, clustered, all;
+				std::vector<uint64_t> chains;
+				double coarsest = 0.0;
+				for (size_t id = 1; id < table.size(); ++id) {
+					const auto& mesh = table[id];
+					const uint64_t vertices = mesh.lodIndex == 0 ? mesh.vertexCount : 0u;
+					const uint64_t bytes = vertices * kVertexBytes + uint64_t{ mesh.indexCount } * 4u;
+					const auto add = [&](Level& to) {
+						++to.meshes;
+						to.vertices += vertices;
+						to.triangles += mesh.indexCount / 3;
+						to.bytes += bytes;
+					};
+					if (mesh.lodIndex + 1 == mesh.lodCount) {
+						const auto& first = table[id - mesh.lodIndex];
+						const double share = first.indexCount ? static_cast<double>(mesh.indexCount) / first.indexCount : 1.0;
+						coarsest += share * first.vertexCount * kVertexBytes + mesh.indexCount * 4.0;
+					}
+					add(levels[(std::min)(size_t{ mesh.lodIndex }, GpuMesh::kMaxLodErrors)]);
+					add(all);
+					if (mesh.skinned) {
+						add(skinned);
+					}
+					if (mesh.clusterRoot != GpuMesh::kNoClusters) {
+						add(clustered);
+					}
+					if (mesh.lodIndex == 0) {
+						chains.push_back(0);
+					}
+					if (!chains.empty()) {
+						chains.back() += bytes;
+					}
+				}
+				Json::Value out;
+				const auto row = [](const Level& level) {
+					Json::Value one;
+					one["meshes"] = static_cast<Json::UInt64>(level.meshes);
+					one["vertices"] = static_cast<Json::UInt64>(level.vertices);
+					one["triangles"] = static_cast<Json::UInt64>(level.triangles);
+					one["MiB"] = static_cast<double>(level.bytes) / (1024.0 * 1024.0);
+					return one;
+				};
+				out["all"] = row(all);
+				for (const auto& level : levels) {
+					if (level.meshes) {
+						out["byLevel"].append(row(level));
+					}
+				}
+				out["coarsestAloneMiB"] = coarsest / (1024.0 * 1024.0);
+				out["skinned"] = row(skinned);
+				out["clustered"] = row(clustered);
+				std::sort(chains.begin(), chains.end(), std::greater<>());
+				out["chains"] = static_cast<Json::UInt64>(chains.size());
+				for (size_t i = 0; i < chains.size() && i < 20; ++i) {
+					out["largestChainsMiB"].append(static_cast<double>(chains[i]) / (1024.0 * 1024.0));
+				}
+				// How many of the largest chains hold a half, 90% and 99% of the pool.
+				uint64_t held = 0;
+				size_t count = 0;
+				for (const double share : { 0.5, 0.9, 0.99 }) {
+					while (count < chains.size() && static_cast<double>(held) < share * static_cast<double>(all.bytes)) {
+						held += chains[count++];
+					}
+					out["chainsHolding"][std::to_string(static_cast<int>(share * 100)) + "%"] = static_cast<Json::UInt64>(count);
+				}
+				out["streaming"] = MeshStreaming::report();
+				return out.toStyledString();
 			});
 		bridge->addCommand("drawn",
 			"What the scene's culls drew in one frame (Render::DrawCensus): {\"take\": true} takes the next frame, then {} "

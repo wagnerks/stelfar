@@ -8,6 +8,8 @@
 #include "assetsModule/shaderModule/ShaderReloads.h"
 #include "assetsModule/TextureHandler.h"
 #include "assetsModule/TextureStreaming.h"
+#include "assetsModule/modelModule/MeshStreaming.h"
+#include "debugModule/Profiler.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "assetsModule/modelModule/Vertex.h"
@@ -393,9 +395,12 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		const float up = screenData.postW > screenData.renderW
 			? static_cast<float>(screenData.postW) / static_cast<float>((std::max)(1, screenData.renderW)) : 1.f;
 		const float pixelsPerMetre = static_cast<float>((std::max)(1, screenData.renderH)) * 0.5f * up * renderDataHandle.current.projection[1][1];
-		// Called every frame, measuring or not, to read back what a slot measured as soon as it comes round.
+		// Called every frame, measuring or not, to read back what a slot measured as soon as it comes round. The meshes'
+		// levels (MeshStreaming) with them, read by the camera's pixels, the lead the textures'.
+		SFE_PROFILE_ZONE("Scene need");
 		const auto asked = AssetsModule::TextureStreaming::measure(eye, pixelsPerMetre);
-		scene.measureTextureNeed(cmd, mCameraView, renderDataHandle.mCameraPos, asked.pixelsPerMetre, asked.lead, asked.nearest, asked.materials);
+		const uint32_t meshes = SFE::MeshStreaming::measure(renderDataHandle.graphics.lodPixels, renderDataHandle.graphics.lodLostPixels);
+		scene.measureNeed(cmd, mCameraView, renderDataHandle.mCameraPos, asked.pixelsPerMetre, asked.lead, asked.nearest, asked.materials, meshes);
 	}
 	const bool sceneVisible = scene.cullVisibleLastFrame(cmd, GpuScene::List::GBuffer, mCameraView, renderDataHandle.mCamFrustum);
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();

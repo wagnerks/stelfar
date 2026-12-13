@@ -761,7 +761,13 @@ namespace SFE::Render {
 		}
 		else if (hostMapped) {
 			allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-			allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+			// One the CPU reads that the GPU fills by copies alone (a read back): memory the CPU caches. Asked as written in
+			// order, it was given memory the CPU reads a word at a time across the bus -- a scene's need, 8500 words, read in
+			// 5 ms. One a shader writes stays where the GPU writes it fast.
+			const bool readBack = (desc.cpuAccess == CpuAccess::Read || desc.cpuAccess == CpuAccess::ReadWrite)
+				&& !(desc.usage & BufferUsage::Storage);
+			allocInfo.flags = (readBack ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT : VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT)
+				| VMA_ALLOCATION_CREATE_MAPPED_BIT;
 		}
 		else {
 			allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -884,7 +890,7 @@ namespace SFE::Render {
 		queueBufferUpload(handle.id, offset, size, data);
 	}
 
-	void* VulkanRHI::mapBuffer(const BufferHandle handle, MapMode) {
+	void* VulkanRHI::mapBuffer(const BufferHandle handle, const MapMode mode) {
 		// The device's thread's, as on every backend (RenderHardwareInterface::mapBuffer), a buffer mapped for good too.
 		if (!onDeviceThread()) {
 			RhiLog::error("VulkanRHI: a buffer mapped off the device's thread");
@@ -893,6 +899,10 @@ namespace SFE::Render {
 		auto* buffer = getLive(m_buffers, handle.id);
 		if (!buffer) {
 			return nullptr;
+		}
+		// Memory the CPU caches holds what it read before the GPU wrote, where it is not kept coherent by the device.
+		if (mode != MapMode::Write && buffer->allocation != VK_NULL_HANDLE) {
+			vmaInvalidateAllocation(m_allocator, buffer->allocation, 0, VK_WHOLE_SIZE);
 		}
 		if (buffer->mapped) {
 			return buffer->mapped;

@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 
 #include "ClusterMesh.h"
+#include "MeshStreaming.h"
 
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
@@ -17,6 +19,10 @@ namespace SFE {
 	namespace {
 		constexpr size_t kInitialVertices = 1u << 18;
 		constexpr size_t kInitialIndices = 1u << 20;
+		// How much past half as much again as it is to hold the pieces' region is before it is laid again smaller: 4.5 MiB
+		// of vertices, 1 MiB of indices.
+		constexpr size_t kShrinkVertices = 1u << 16;
+		constexpr size_t kShrinkIndices = 1u << 18;
 
 		// The metres one unit of the mesh's first UV spans on it: the root of its triangles' area over their UVs' area,
 		// each summed over the mesh. 0 where its UVs cover nothing.
@@ -42,6 +48,20 @@ namespace SFE {
 				uv += 0.5 * std::abs(u1 * w2 - w1 * u2);
 			}
 			return uv > 0.0 ? static_cast<float>(std::sqrt(world / uv)) : 0.f;
+		}
+
+		// A chain's level's indices: the full mesh's, or a coarser level's.
+		const std::vector<uint32_t>& levelIndices(const Mesh<Vertex3D>& mesh, const uint32_t level) {
+			return level == 0 ? mesh.indices : mesh.lodIndices[level - 1];
+		}
+
+		// Its vertices in level order (MeshStreaming::levelOrder).
+		MeshStreaming::LevelOrder levelOrderOf(const Mesh<Vertex3D>& mesh) {
+			std::vector<const std::vector<uint32_t>*> levels{ &mesh.indices };
+			for (const auto& level : mesh.lodIndices) {
+				levels.push_back(&level);
+			}
+			return MeshStreaming::levelOrder(levels, mesh.vertices.size());
 		}
 
 		void sphereOf(const ClusterSphere& sphere, float (&out)[4]) {
@@ -179,95 +199,77 @@ namespace SFE {
 
 	const RenderMeshData& MeshVaoRegistry::initMesh(Mesh<Vertex3D>* mesh) {
 		assert(mesh);
-
-		std::unique_lock lock(mMutex);
-		auto& data = mMeshVAO[mesh];
-
-		if (mesh->vertices.empty() && mesh->indices.empty()) {
-			return data;
+		{
+			std::lock_guard lock(mMutex);
+			const auto& data = mMeshVAO[mesh];
+			if ((mesh->vertices.empty() && mesh->indices.empty()) || data.meshId != 0) {
+				return data;
+			}
 		}
-		if (data.meshId != 0) {
-			return data;
-		}
-
 		// The shared buffers are written on the device's thread only (Render::DeviceThread): the upload queue and a grow
 		// both touch state the frame being recorded reads.
 		if (Render::DeviceThread::here()) {
-			allocate(mesh, data);
-			return data;
+			initMeshes({ mesh });
 		}
-
-		lock.unlock();
-		// Queued before the workers stop, it is run before they are gone; once they stop, none is queued.
-		Render::DeviceThread::run([mesh]() {
-			MeshVaoRegistry::instance()->initMesh(mesh);
-		}, "Mesh upload");
-		lock.lock();
+		else {
+			// Queued before the workers stop, it is run before they are gone; once they stop, none is queued.
+			Render::DeviceThread::run([mesh]() {
+				MeshVaoRegistry::instance()->initMesh(mesh);
+			}, "Mesh upload");
+		}
+		std::lock_guard lock(mMutex);
 		return mMeshVAO[mesh];
 	}
 
 	void MeshVaoRegistry::initMeshes(const std::vector<Mesh<Vertex3D>*>& meshes) {
-		if (Render::DeviceThread::here()) {
-			std::unique_lock lock(mMutex);
-			// The meshes not uploaded yet, back to back: the buffers grow once for all of them, and their vertices and
-			// indices go up as one copy each. Uploaded one by one, a terrain's thousand chunks took seconds.
-			std::vector<Mesh<Vertex3D>*> pending;
-			size_t vertexEnd = mVertexUsed;
-			size_t indexEnd = mIndexUsed;
-			for (auto* mesh : meshes) {
-				const auto& data = mMeshVAO[mesh];
-				if (data.meshId != 0 || (mesh->vertices.empty() && mesh->indices.empty())) {
-					continue;
-				}
-				pending.push_back(mesh);
-				vertexEnd += mesh->vertices.size();
-				indexEnd += mesh->indices.size();
-				for (const auto& level : mesh->lodIndices) {
-					indexEnd += level.size();
-				}
-			}
-			if (pending.empty()) {
-				return;
-			}
-			if (vertexEnd <= UINT32_MAX && indexEnd <= UINT32_MAX && (!mStreams[0] || vertexEnd > mVertexCapacity || indexEnd > mIndexCapacity)) {
-				size_t vertexCapacity = mVertexCapacity ? mVertexCapacity : kInitialVertices;
-				size_t indexCapacity = mIndexCapacity ? mIndexCapacity : kInitialIndices;
-				while (vertexCapacity < vertexEnd) {
-					vertexCapacity *= 2;
-				}
-				while (indexCapacity < indexEnd) {
-					indexCapacity *= 2;
-				}
-				grow(vertexCapacity, indexCapacity);
-			}
-			const uint32_t firstVertex = mVertexUsed;
-			const uint32_t firstIndex = mIndexUsed;
-			std::vector<Vertex3D> vertices;
-			std::vector<unsigned int> indices;
-			vertices.reserve(vertexEnd - firstVertex);
-			indices.reserve(indexEnd - firstIndex);
-			for (auto* mesh : pending) {
-				auto& data = mMeshVAO[mesh];
-				allocate(mesh, data, false);
-				if (data.meshId == 0) {
-					break;
-				}
-				vertices.insert(vertices.end(), mesh->vertices.begin(), mesh->vertices.end());
-				indices.insert(indices.end(), mesh->indices.begin(), mesh->indices.end());
-				for (const auto& level : mesh->lodIndices) {
-					indices.insert(indices.end(), level.begin(), level.end());
-				}
-			}
-			auto* rhi = Engine::instance()->rhi();
-			writeVertices(firstVertex, vertices.data(), vertices.size());
-			if (!indices.empty()) {
-				rhi->updateBuffer(mIndexBuffer, static_cast<size_t>(firstIndex) * sizeof(unsigned int), indices.size() * sizeof(unsigned int), indices.data());
-			}
+		if (!Render::DeviceThread::here()) {
+			Render::DeviceThread::run([&meshes]() {
+				MeshVaoRegistry::instance()->initMeshes(meshes);
+			}, "Mesh upload");
 			return;
 		}
-		Render::DeviceThread::run([&meshes]() {
-			MeshVaoRegistry::instance()->initMeshes(meshes);
-		}, "Mesh upload");
+		std::unique_lock lock(mMutex);
+		// The meshes not uploaded yet, back to back in one range of each buffer: the buffers grow once for all of them, and
+		// their vertices and indices go up as one copy each. Uploaded one by one, a terrain's thousand chunks took seconds.
+		std::vector<Mesh<Vertex3D>*> pending;
+		size_t vertexCount = 0;
+		size_t indexCount = 0;
+		for (auto* mesh : meshes) {
+			const auto& data = mMeshVAO[mesh];
+			if (data.meshId != 0 || (mesh->vertices.empty() && mesh->indices.empty())
+				|| std::find(pending.begin(), pending.end(), mesh) != pending.end()) {
+				continue;
+			}
+			pending.push_back(mesh);
+			const auto [vertices, indices] = roomAtLoad(*mesh);
+			vertexCount += vertices;
+			indexCount += indices;
+		}
+		if (pending.empty()) {
+			return;
+		}
+		uint32_t firstVertex = 0;
+		uint32_t firstIndex = 0;
+		// Offsets are uint32 in RenderMeshData, the mesh table and the draw commands. Past that the meshes are left
+		// unuploaded (meshId 0, never drawn) instead of wrapping onto the start of the buffers.
+		if (!takeFixed(vertexCount, indexCount, firstVertex, firstIndex, true)) {
+			LogsModule::Logger::LOG_ERROR("MeshVaoRegistry: shared buffers are full (%zu vertices, %zu indices more), meshes not uploaded",
+				vertexCount, indexCount);
+			return;
+		}
+		std::vector<Vertex3D> vertices;
+		std::vector<uint32_t> indices;
+		vertices.reserve(vertexCount);
+		indices.reserve(indexCount);
+		for (auto* mesh : pending) {
+			place(mesh, mMeshVAO[mesh], firstVertex + static_cast<uint32_t>(vertices.size()), firstIndex + static_cast<uint32_t>(indices.size()),
+				vertices, indices);
+		}
+		writeVertices(firstVertex, vertices.data(), vertices.size());
+		if (!indices.empty()) {
+			Engine::instance()->rhi()->updateBuffer(mIndexBuffer, static_cast<size_t>(firstIndex) * sizeof(uint32_t), indices.size() * sizeof(uint32_t),
+				indices.data());
+		}
 	}
 
 	void MeshVaoRegistry::reserve(const size_t vertices, const size_t indices) {
@@ -276,62 +278,265 @@ namespace SFE {
 			return;
 		}
 		std::unique_lock lock(mMutex);
-		const size_t vertexEnd = static_cast<size_t>(mVertexUsed) + vertices;
-		const size_t indexEnd = static_cast<size_t>(mIndexUsed) + indices;
-		if (vertexEnd > UINT32_MAX || indexEnd > UINT32_MAX || (mStreams[0] && vertexEnd <= mVertexCapacity && indexEnd <= mIndexCapacity)) {
-			return;
-		}
-		size_t vertexCapacity = mVertexCapacity ? mVertexCapacity : kInitialVertices;
-		size_t indexCapacity = mIndexCapacity ? mIndexCapacity : kInitialIndices;
-		while (vertexCapacity < vertexEnd) {
-			vertexCapacity *= 2;
-		}
-		while (indexCapacity < indexEnd) {
-			indexCapacity *= 2;
-		}
-		grow(vertexCapacity, indexCapacity);
+		// The region of what is put up for good made that much larger at once where it has not the room: what is about to
+		// be put up is known, none to spare.
+		uint32_t vertex = 0;
+		uint32_t index = 0;
+		takeFixed(vertices, indices, vertex, index, false);
 	}
 
-	void MeshVaoRegistry::allocate(Mesh<Vertex3D>* mesh, RenderMeshData& data, const bool uploadNow) {
-		size_t lodIndices = 0;
-		for (const auto& level : mesh->lodIndices) {
-			lodIndices += level.size();
+	bool MeshVaoRegistry::streamed(const Mesh<Vertex3D>& mesh) {
+		// A chain drawn by its clusters reads its vertices by the mesh's own numbers (ClusterPoolPart): laid as it is, whole.
+		return !mesh.lodIndices.empty() && mesh.lodIndices.size() < MeshStreaming::kMostLevels && !(mesh.clusters && *mesh.clusters)
+			&& MeshStreaming::on();
+	}
+
+	std::pair<size_t, size_t> MeshVaoRegistry::roomAtLoad(const Mesh<Vertex3D>& mesh) {
+		if (!streamed(mesh)) {
+			size_t indices = mesh.indices.size();
+			for (const auto& level : mesh.lodIndices) {
+				indices += level.size();
+			}
+			return { mesh.vertices.size(), indices };
 		}
-		const size_t vertexEnd = static_cast<size_t>(mVertexUsed) + mesh->vertices.size();
-		// The coarser levels sit right behind the full one in the same allocation, over the same vertices.
-		const size_t indexEnd = static_cast<size_t>(mIndexUsed) + mesh->indices.size() + lodIndices;
-		// Offsets are uint32 in RenderMeshData, the mesh table and the draw commands. Past that a mesh is left
-		// unuploaded (meshId 0, never drawn) instead of wrapping onto the start of the buffers.
-		if (vertexEnd > UINT32_MAX || indexEnd > UINT32_MAX) {
-			LogsModule::Logger::LOG_ERROR("MeshVaoRegistry: shared buffers are full (%zu vertices, %zu indices), mesh not uploaded", vertexEnd, indexEnd);
+		// Its coarsest level's: the vertices its indices name, once each.
+		const auto& coarsest = mesh.lodIndices.back();
+		std::vector<bool> named(mesh.vertices.size(), false);
+		size_t vertices = 0;
+		for (const uint32_t index : coarsest) {
+			if (index < named.size() && !named[index]) {
+				named[index] = true;
+				++vertices;
+			}
+		}
+		return { vertices, coarsest.size() };
+	}
+
+	bool MeshVaoRegistry::takeFixed(const size_t vertices, const size_t indices, uint32_t& vertex, uint32_t& index, const bool spare) {
+		const uint64_t needVertices = mFixedVertices + vertices;
+		const uint64_t needIndices = mFixedIndices + indices;
+		if (!mStreams[0] || needVertices > mFixedRoomVertices || needIndices > mFixedRoomIndices) {
+			// A quarter to spare where models are put up a few at a time: each laying again moves it all.
+			const auto grown = [spare](const uint64_t need, const size_t room, const size_t least) -> uint64_t {
+				return need <= room ? room : (std::max)(spare ? need + need / 4 : need, uint64_t{ least });
+			};
+			const uint64_t fixedVertices = grown(needVertices, mFixedRoomVertices, kInitialVertices);
+			const uint64_t fixedIndices = grown(needIndices, mFixedRoomIndices, kInitialIndices);
+			if (fixedVertices + mPieceRoomVertices > UINT32_MAX || fixedIndices + mPieceRoomIndices > UINT32_MAX) {
+				return false;
+			}
+			relayout(fixedVertices, fixedIndices, mPieceRoomVertices, mPieceRoomIndices);
+		}
+		vertex = static_cast<uint32_t>(mFixedVertices);
+		index = static_cast<uint32_t>(mFixedIndices);
+		return true;
+	}
+
+	bool MeshVaoRegistry::takePiece(const size_t vertices, const size_t indices, uint32_t& vertex, uint32_t& index) {
+		const auto tryTake = [&] {
+			const uint64_t takenVertex = mFreeVertices.take(vertices);
+			const uint64_t takenIndex = mFreeIndices.take(indices);
+			if (takenVertex == MeshStreaming::FreeRanges::kNone || takenIndex == MeshStreaming::FreeRanges::kNone) {
+				if (takenVertex != MeshStreaming::FreeRanges::kNone) {
+					mFreeVertices.give(takenVertex, vertices);
+				}
+				if (takenIndex != MeshStreaming::FreeRanges::kNone) {
+					mFreeIndices.give(takenIndex, indices);
+				}
+				return false;
+			}
+			vertex = static_cast<uint32_t>(takenVertex);
+			index = static_cast<uint32_t>(takenIndex);
+			return true;
+		};
+		if (mStreams[0] && tryTake()) {
+			mPieceWaitSince = 0;
+			return true;
+		}
+		// What was let go of is given back once the frames in flight then are done: waited for while it and the free room
+		// would hold the ask, as long as that takes at most -- it may come back in pieces too short still.
+		if (mStreams[0] && !mRetired.empty()) {
+			uint64_t retiredVertices = 0;
+			uint64_t retiredIndices = 0;
+			for (const auto& piece : mRetired) {
+				retiredVertices += piece.vertices;
+				retiredIndices += piece.indices;
+			}
+			if (mFreeVertices.free() + retiredVertices >= vertices && mFreeIndices.free() + retiredIndices >= indices) {
+				if (mPieceWaitSince == 0) {
+					mPieceWaitSince = mFrame;
+				}
+				if (mFrame - mPieceWaitSince <= static_cast<uint64_t>(mFramesInFlight) + 1) {
+					return false;
+				}
+			}
+		}
+		mPieceWaitSince = 0;
+		// None free that long: laid again, the pieces packed -- what was let go of left behind -- and their region as large as
+		// the plan and this ask, never smaller here than it is (it is made smaller in streamFrame).
+		const auto [roomVertices, roomIndices] = pieceRoom(vertices, indices);
+		const uint64_t pieceVertices = (std::max)(roomVertices, mPieceRoomVertices);
+		const uint64_t pieceIndices = (std::max)(roomIndices, mPieceRoomIndices);
+		if (mFixedRoomVertices + pieceVertices > UINT32_MAX || mFixedRoomIndices + pieceIndices > UINT32_MAX) {
+			return false;
+		}
+		relayout(mFixedRoomVertices, mFixedRoomIndices, pieceVertices, pieceIndices);
+		return tryTake();
+	}
+
+	std::pair<size_t, size_t> MeshVaoRegistry::pieceRoom(const size_t vertices, const size_t indices) const {
+		const uint64_t wantVertices = (std::max)(mPlannedVertices, mPieceVertices + vertices);
+		const uint64_t wantIndices = (std::max)(mPlannedIndices, mPieceIndices + indices);
+		return { wantVertices + wantVertices / 8, wantIndices + wantIndices / 8 };
+	}
+
+	void MeshVaoRegistry::relayout(const size_t fixedVertices, const size_t fixedIndices, const size_t pieceVertices, const size_t pieceIndices) {
+		auto* rhi = Engine::instance()->rhi();
+		Move move;
+		const bool moving = static_cast<bool>(mStreams[0]);
+		for (uint32_t stream = 0; stream < VertexStreams::kCount; ++stream) {
+			move.fromStreams[stream] = mStreams[stream];
+		}
+		move.fromIndices = mIndexBuffer;
+
+		const size_t vertexCapacity = (std::max)(fixedVertices + pieceVertices, size_t{ 1 });
+		const size_t indexCapacity = (std::max)(fixedIndices + pieceIndices, size_t{ 1 });
+		const size_t strides[VertexStreams::kCount] = { sizeof(VertexStreams::Place), sizeof(VertexStreams::Surface), sizeof(VertexStreams::Skin) };
+		const char* names[VertexStreams::kCount] = { "MeshVaoRegistry places", "MeshVaoRegistry surfaces", "MeshVaoRegistry skins" };
+		for (uint32_t stream = 0; stream < VertexStreams::kCount; ++stream) {
+			Render::BufferDesc vboDesc;
+			// Read as words too, by a clustered group's vertex shader (sfe_vertex_input.glsl).
+			vboDesc.usage = Render::BufferUsage::Vertex | Render::BufferUsage::Storage;
+			vboDesc.cpuAccess = Render::CpuAccess::None;
+			vboDesc.size = vertexCapacity * strides[stream];
+			vboDesc.debugName = names[stream];
+			mStreams[stream] = rhi->createBuffer(vboDesc);
+			move.toStreams[stream] = mStreams[stream];
+		}
+		Render::BufferDesc eboDesc;
+		eboDesc.usage = Render::BufferUsage::Index;
+		eboDesc.cpuAccess = Render::CpuAccess::None;
+		eboDesc.size = indexCapacity * sizeof(unsigned int);
+		eboDesc.debugName = "MeshVaoRegistry shared EBO";
+		mIndexBuffer = rhi->createBuffer(eboDesc);
+		move.toIndices = mIndexBuffer;
+
+		// What is put up for good where it was; the pieces held packed after their region's start, in the order they lie, so
+		// neighbours move as one run.
+		std::vector<Streamed*> holding;
+		std::vector<uint64_t> vertexAt;
+		std::vector<uint64_t> vertexCounts;
+		std::vector<uint64_t> indexAt;
+		std::vector<uint64_t> indexCounts;
+		for (auto& chain : mStreamed) {
+			if (chain.held + 1 < chain.levels) {
+				holding.push_back(&chain);
+				vertexAt.push_back(chain.pieceVertex);
+				vertexCounts.push_back(chain.prefix[chain.held]);
+				indexAt.push_back(chain.pieceIndex);
+				indexCounts.push_back(chain.pieceIndices(chain.held));
+			}
+		}
+		if (mFixedVertices > 0) {
+			move.vertices.push_back({ 0, 0, mFixedVertices });
+		}
+		if (mFixedIndices > 0) {
+			move.indices.push_back({ 0, 0, mFixedIndices });
+		}
+		const auto vertexRuns = MeshStreaming::pack(vertexAt, vertexCounts, fixedVertices);
+		const auto indexRuns = MeshStreaming::pack(indexAt, indexCounts, fixedIndices);
+		move.vertices.insert(move.vertices.end(), vertexRuns.begin(), vertexRuns.end());
+		move.indices.insert(move.indices.end(), indexRuns.begin(), indexRuns.end());
+		uint64_t vertex = fixedVertices;
+		uint64_t index = fixedIndices;
+		for (size_t i = 0; i < holding.size(); ++i) {
+			holding[i]->pieceVertex = static_cast<uint32_t>(vertexAt[i]);
+			holding[i]->pieceIndex = static_cast<uint32_t>(indexAt[i]);
+			vertex += vertexCounts[i];
+			index += indexCounts[i];
+			writeEntries(*holding[i]);
+		}
+		// What was let go of stays in the old buffers, for the frames recorded before that read it.
+		mRetired.clear();
+		mFreeVertices = {};
+		mFreeIndices = {};
+		mFreeVertices.give(vertex, fixedVertices + pieceVertices - vertex);
+		mFreeIndices.give(index, fixedIndices + pieceIndices - index);
+		mFixedRoomVertices = fixedVertices;
+		mFixedRoomIndices = fixedIndices;
+		mPieceRoomVertices = pieceVertices;
+		mPieceRoomIndices = pieceIndices;
+		mPieceWaitSince = 0;
+		++mRelaid;
+		if (moving) {
+			for (const auto buffer : move.fromStreams) {
+				mMovedFrom.push_back(buffer);
+			}
+			mMovedFrom.push_back(move.fromIndices);
+			mMoves.push_back(std::move(move));
+		}
+		else {
+			// Nothing to move: drawn from at once.
+			std::copy(std::begin(mStreams), std::end(mStreams), mBoundStreams.begin());
+			mBoundIndices = mIndexBuffer;
+		}
+	}
+
+	void MeshVaoRegistry::recordMoves(const Render::CommandListHandle cmd) {
+		std::vector<Move> moves;
+		std::vector<Render::BufferHandle> from;
+		{
+			std::lock_guard lock(mMutex);
+			moves.swap(mMoves);
+			from.swap(mMovedFrom);
+			// Drawn from by what is recorded after the moves.
+			std::copy(std::begin(mStreams), std::end(mStreams), mBoundStreams.begin());
+			mBoundIndices = mIndexBuffer;
+		}
+		auto* rhi = Engine::instance()->rhi();
+		for (const auto buffer : mCopiedFrom) {
+			if (buffer) {
+				rhi->destroyBuffer(buffer);
+			}
+		}
+		mCopiedFrom = std::move(from);
+		if (moves.empty()) {
 			return;
 		}
-		if (!mStreams[0] || vertexEnd > mVertexCapacity || indexEnd > mIndexCapacity) {
-			size_t vertexCapacity = mVertexCapacity ? mVertexCapacity : kInitialVertices;
-			size_t indexCapacity = mIndexCapacity ? mIndexCapacity : kInitialIndices;
-			while (vertexCapacity < vertexEnd) {
-				vertexCapacity *= 2;
+		using Render::AccessMask;
+		using Render::PipelineStage;
+		const size_t strides[VertexStreams::kCount] = { sizeof(VertexStreams::Place), sizeof(VertexStreams::Surface), sizeof(VertexStreams::Skin) };
+		// In the order they were laid: a second laying before a frame moves from what the first moved into.
+		for (const auto& move : moves) {
+			// After what the uploads and the moves before wrote.
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Transfer, PipelineStage::Transfer, AccessMask::TransferWrite, AccessMask::TransferRead });
+			for (uint32_t stream = 0; stream < VertexStreams::kCount; ++stream) {
+				for (const auto& run : move.vertices) {
+					rhi->cmdCopyBuffer(cmd, move.fromStreams[stream], move.toStreams[stream], run.from * strides[stream], run.to * strides[stream],
+						run.count * strides[stream]);
+				}
 			}
-			while (indexCapacity < indexEnd) {
-				indexCapacity *= 2;
+			for (const auto& run : move.indices) {
+				rhi->cmdCopyBuffer(cmd, move.fromIndices, move.toIndices, run.from * sizeof(uint32_t), run.to * sizeof(uint32_t),
+					run.count * sizeof(uint32_t));
 			}
-			grow(vertexCapacity, indexCapacity);
 		}
+		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Transfer,
+			PipelineStage::VertexInput | PipelineStage::VertexShader | PipelineStage::FragmentShader | PipelineStage::Compute,
+			AccessMask::TransferWrite, AccessMask::VertexAttributeRead | AccessMask::IndexRead | AccessMask::ShaderRead });
+	}
 
+	void MeshVaoRegistry::place(Mesh<Vertex3D>* mesh, RenderMeshData& data, const uint32_t vertex, const uint32_t index,
+		std::vector<Vertex3D>& vertices, std::vector<uint32_t>& indices) {
 		data.meshId = mNextMeshId++;
-		data.firstVertex = mVertexUsed;
-		data.firstIndex = mIndexUsed;
+		data.firstVertex = vertex;
+		data.firstIndex = index;
 		data.vertexCount = static_cast<uint32_t>(mesh->vertices.size());
 		data.indexCount = static_cast<uint32_t>(mesh->indices.size());
 		data.lodCount = 1u + static_cast<uint32_t>(mesh->lodIndices.size());
 		data.oneSided = mesh->oneSided;
 		// The loader fills a vertex's bones from the first slot on (a rigid part under a bone takes the first alone).
 		data.skinned = std::any_of(mesh->vertices.begin(), mesh->vertices.end(), [](const Vertex3D& v) { return v.boneIDs[0] >= 0; });
-		mVertexUsed = static_cast<uint32_t>(vertexEnd);
-		mIndexUsed = static_cast<uint32_t>(indexEnd);
-		if (uploadNow) {
-			upload(mesh, data);
-		}
 
 		GpuMesh entry;
 		entry.firstIndex = data.firstIndex;
@@ -354,29 +559,376 @@ namespace SFE {
 		}
 		entry.lodCount = data.lodCount;
 		entry.uvMetres = uvMetres(*mesh);
-		addClusters(*mesh, data, entry);
 		for (size_t level = 0; level < mesh->lodErrors.size() && level < GpuMesh::kMaxLodErrors; ++level) {
 			entry.lodErrors[level] = mesh->lodErrors[level];
 		}
 		for (size_t level = 0; level < mesh->lodLost.size() && level < GpuMesh::kMaxLodErrors; ++level) {
 			entry.lodLost[level] = mesh->lodLost[level];
 		}
-		mMeshTable.push_back(entry);
 
-		// One id per level, consecutive, so a caller holding the full detail id reaches the rest by adding to
-		// it. Bounds and skinning are the mesh's own and do not change with the level.
-		uint32_t levelFirstIndex = data.firstIndex + data.indexCount;
-		for (size_t level = 0; level < mesh->lodIndices.size(); ++level) {
-			GpuMesh coarse = entry;
-			// A coarser level is drawn whole: its mesh's clusters are the first level's.
-			coarse.clusterRoot = GpuMesh::kNoClusters;
-			coarse.firstIndex = levelFirstIndex;
-			coarse.indexCount = static_cast<uint32_t>(mesh->lodIndices[level].size());
-			coarse.lodIndex = static_cast<uint32_t>(level) + 1u;
-			levelFirstIndex += coarse.indexCount;
-			mMeshTable.push_back(coarse);
-			++mNextMeshId;
+		if (!streamed(*mesh)) {
+			vertices.insert(vertices.end(), mesh->vertices.begin(), mesh->vertices.end());
+			indices.insert(indices.end(), mesh->indices.begin(), mesh->indices.end());
+			for (const auto& level : mesh->lodIndices) {
+				indices.insert(indices.end(), level.begin(), level.end());
+			}
+			mFixedVertices += mesh->vertices.size();
+			mFixedIndices += roomAtLoad(*mesh).second;
+			addClusters(*mesh, data, entry);
+			mMeshTable.push_back(entry);
+			// One id per level, consecutive, so a caller holding the full detail id reaches the rest by adding to
+			// it. Bounds and skinning are the mesh's own and do not change with the level.
+			uint32_t levelFirstIndex = data.firstIndex + data.indexCount;
+			for (size_t level = 0; level < mesh->lodIndices.size(); ++level) {
+				GpuMesh coarse = entry;
+				// A coarser level is drawn whole: its mesh's clusters are the first level's.
+				coarse.clusterRoot = GpuMesh::kNoClusters;
+				coarse.firstIndex = levelFirstIndex;
+				coarse.indexCount = static_cast<uint32_t>(mesh->lodIndices[level].size());
+				coarse.lodIndex = static_cast<uint32_t>(level) + 1u;
+				levelFirstIndex += coarse.indexCount;
+				mMeshTable.push_back(coarse);
+				++mNextMeshId;
+			}
+			return;
 		}
+
+		// Streamed: its coarsest level here, for good, in level order; the finer ones as the plan asks (streamFrame).
+		Streamed chain;
+		chain.mesh = mesh;
+		chain.meshId = data.meshId;
+		chain.levels = data.lodCount;
+		const auto order = levelOrderOf(*mesh);
+		for (uint32_t level = 0; level < chain.levels; ++level) {
+			chain.prefix[level] = order.prefix[level];
+			chain.indices[level] = static_cast<uint32_t>(levelIndices(*mesh, level).size());
+		}
+		const uint32_t coarsest = chain.levels - 1;
+		chain.homeVertex = vertex;
+		chain.homeIndex = index;
+		chain.held = coarsest;
+		chain.heldSince = mFrame;
+		for (uint32_t place = 0; place < chain.prefix[coarsest]; ++place) {
+			vertices.push_back(mesh->vertices[order.vertices[place]]);
+		}
+		MeshStreaming::remap(order, levelIndices(*mesh, coarsest), indices);
+		mFixedVertices += chain.prefix[coarsest];
+		mFixedIndices += chain.indices[coarsest];
+		for (uint32_t level = 0; level < chain.levels; ++level) {
+			GpuMesh one = entry;
+			one.indexCount = chain.indices[level];
+			one.lodIndex = level;
+			mMeshTable.push_back(one);
+		}
+		mNextMeshId += coarsest;
+		mStreamedOf[chain.meshId] = static_cast<uint32_t>(mStreamed.size());
+		mStreamed.push_back(chain);
+		writeEntries(mStreamed.back());
+	}
+
+	uint32_t MeshVaoRegistry::Streamed::pinned() const {
+		for (uint32_t level = 0; level < levels; ++level) {
+			if (holds[level] > 0) {
+				return level;
+			}
+		}
+		return MeshStreaming::kMostLevels;
+	}
+
+	uint32_t MeshVaoRegistry::Streamed::pieceIndices(const uint32_t level) const {
+		uint32_t count = 0;
+		for (uint32_t l = level; l + 1 < levels; ++l) {
+			count += indices[l];
+		}
+		return count;
+	}
+
+	void MeshVaoRegistry::pieceOf(const Streamed& chain, const uint32_t level, std::vector<Vertex3D>& vertices, std::vector<uint32_t>& indices) const {
+		const auto order = levelOrderOf(*chain.mesh);
+		for (uint32_t place = 0; place < chain.prefix[level]; ++place) {
+			vertices.push_back(chain.mesh->vertices[order.vertices[place]]);
+		}
+		// The coarsest of its levels first: one let go of from the finest end leaves the rest where they are.
+		for (uint32_t l = chain.levels - 1; l-- > level;) {
+			MeshStreaming::remap(order, levelIndices(*chain.mesh, l), indices);
+		}
+	}
+
+	void MeshVaoRegistry::writeEntries(const Streamed& chain) {
+		const uint32_t coarsest = chain.levels - 1;
+		for (uint32_t level = 0; level < chain.levels; ++level) {
+			auto& entry = mMeshTable[chain.meshId + level];
+			entry.lodHeld = chain.held;
+			entry.vertexCount = chain.prefix[level];
+			if (level >= chain.held && level < coarsest) {
+				entry.firstVertex = chain.pieceVertex;
+				entry.firstIndex = chain.pieceIndex + chain.pieceIndices(level + 1);
+			}
+			else {
+				// The coarsest, and a level not held, which no copy is drawn at (lodHeld): where the coarsest lies.
+				entry.firstVertex = chain.homeVertex;
+				entry.firstIndex = chain.homeIndex;
+			}
+		}
+		mChanged.emplace_back(chain.meshId, chain.levels);
+	}
+
+	bool MeshVaoRegistry::refine(Streamed& chain, const uint32_t level) {
+		const uint32_t vertexCount = chain.prefix[level];
+		const uint32_t indexCount = chain.pieceIndices(level);
+		uint32_t vertex = 0;
+		uint32_t index = 0;
+		if (!takePiece(vertexCount, indexCount, vertex, index)) {
+			return false;
+		}
+		std::vector<Vertex3D> vertices;
+		std::vector<uint32_t> indices;
+		vertices.reserve(vertexCount);
+		indices.reserve(indexCount);
+		pieceOf(chain, level, vertices, indices);
+		writeVertices(vertex, vertices.data(), vertices.size());
+		if (!indices.empty()) {
+			Engine::instance()->rhi()->updateBuffer(mIndexBuffer, static_cast<size_t>(index) * sizeof(uint32_t), indices.size() * sizeof(uint32_t),
+				indices.data());
+		}
+		if (chain.held + 1 < chain.levels) {
+			retire(chain.pieceVertex, chain.prefix[chain.held], chain.pieceIndex, chain.pieceIndices(chain.held));
+		}
+		mPieceVertices += vertexCount;
+		mPieceIndices += indexCount;
+		chain.pieceVertex = vertex;
+		chain.pieceIndex = index;
+		chain.held = level;
+		chain.heldSince = mFrame;
+		writeEntries(chain);
+		return true;
+	}
+
+	void MeshVaoRegistry::coarsen(Streamed& chain, const uint32_t level) {
+		const uint32_t from = chain.held;
+		const uint32_t to = (std::min)(level, chain.levels - 1);
+		if (to + 1 >= chain.levels) {
+			retire(chain.pieceVertex, chain.prefix[from], chain.pieceIndex, chain.pieceIndices(from));
+		}
+		else {
+			// The piece's end: the finer levels' vertices, and their indices after the coarser ones'.
+			retire(chain.pieceVertex + chain.prefix[to], chain.prefix[from] - chain.prefix[to], chain.pieceIndex + chain.pieceIndices(to),
+				chain.pieceIndices(from) - chain.pieceIndices(to));
+		}
+		chain.held = to;
+		chain.heldSince = mFrame;
+		writeEntries(chain);
+	}
+
+	void MeshVaoRegistry::retire(const uint32_t vertex, const uint32_t vertices, const uint32_t index, const uint32_t indices) {
+		mPieceVertices -= vertices;
+		mPieceIndices -= indices;
+		mRetired.push_back({ mFrame, vertex, vertices, index, indices });
+	}
+
+	void MeshVaoRegistry::streamNeed(const uint32_t* words, const size_t count) {
+		std::lock_guard lock(mMutex);
+		for (auto& chain : mStreamed) {
+			const size_t at = 2 * static_cast<size_t>(chain.meshId);
+			chain.need = 0.f;
+			chain.seen = 0.f;
+			if (at + 1 < count) {
+				std::memcpy(&chain.need, &words[at], sizeof(float));
+				std::memcpy(&chain.seen, &words[at + 1], sizeof(float));
+				chain.need = std::isfinite(chain.need) ? chain.need : 0.f;
+				chain.seen = std::isfinite(chain.seen) ? chain.seen : 0.f;
+			}
+		}
+	}
+
+	std::vector<MeshStreaming::Chain> MeshVaoRegistry::streamChains(const double now, const MeshStreaming::Screen screen, std::vector<uint32_t>& ids) {
+		std::lock_guard lock(mMutex);
+		std::vector<MeshStreaming::Chain> out;
+		out.reserve(mStreamed.size());
+		ids.clear();
+		ids.reserve(mStreamed.size());
+		for (auto& chain : mStreamed) {
+			MeshStreaming::Chain one;
+			one.levels = chain.levels;
+			for (uint32_t level = 0; level + 1 < chain.levels; ++level) {
+				one.bytes[level] = chain.prefix[level] * kVertexBytes + uint64_t{ chain.pieceIndices(level) } * kIndexBytes;
+			}
+			const auto& entry = mMeshTable[chain.meshId];
+			std::copy_n(entry.lodErrors, GpuMesh::kMaxLodErrors, one.errors.begin());
+			std::copy_n(entry.lodLost, GpuMesh::kMaxLodErrors, one.lost.begin());
+			one.need = chain.need;
+			one.seen = chain.seen;
+			one.held = chain.held;
+			one.pinned = chain.pinned();
+			if (MeshStreaming::wantedLevel(one, {}, screen) <= chain.held) {
+				chain.wanted = now;
+			}
+			one.wanted = chain.wanted;
+			out.push_back(one);
+			ids.push_back(chain.meshId);
+		}
+		return out;
+	}
+
+	void MeshVaoRegistry::streamPlan(std::vector<std::pair<uint32_t, uint32_t>> changes, const size_t drops) {
+		std::lock_guard lock(mMutex);
+		mChanges = std::move(changes);
+		mChangeNext = 0;
+		mChangeDrops = (std::min)(drops, mChanges.size());
+		mFinerLeft = mChanges.size() - mChangeDrops;
+		// What the pieces hold once it is made: their region is laid to it.
+		std::vector<uint32_t> level(mStreamed.size());
+		for (size_t i = 0; i < mStreamed.size(); ++i) {
+			level[i] = mStreamed[i].held;
+		}
+		for (const auto& [id, asked] : mChanges) {
+			const auto it = mStreamedOf.find(id);
+			if (it == mStreamedOf.end()) {
+				continue;
+			}
+			// As streamFrame makes it: a chain held by what draws it by itself no coarser than that.
+			const auto& chain = mStreamed[it->second];
+			uint32_t to = (std::min)(asked, chain.levels - 1);
+			if (const uint32_t pinned = chain.pinned(); pinned < MeshStreaming::kMostLevels) {
+				if (chain.held <= pinned) {
+					continue;
+				}
+				to = (std::min)(to, pinned);
+			}
+			level[it->second] = to;
+		}
+		mPlannedVertices = 0;
+		mPlannedIndices = 0;
+		for (size_t i = 0; i < mStreamed.size(); ++i) {
+			const auto& chain = mStreamed[i];
+			if (level[i] + 1 < chain.levels) {
+				mPlannedVertices += chain.prefix[level[i]];
+				mPlannedIndices += chain.pieceIndices(level[i]);
+			}
+		}
+	}
+
+	uint64_t MeshVaoRegistry::streamFrame(const uint64_t bytes, const uint32_t framesInFlight) {
+		std::lock_guard lock(mMutex);
+		++mFrame;
+		mFramesInFlight = framesInFlight;
+		// A piece let go of on a frame is read by the frames recorded before it, done once framesInFlight more have begun;
+		// one more for what goes up with the frame after it.
+		std::erase_if(mRetired, [&](const Retired& piece) {
+			if (mFrame - piece.frame <= static_cast<uint64_t>(framesInFlight) + 1) {
+				return false;
+			}
+			mFreeVertices.give(piece.vertex, piece.vertices);
+			mFreeIndices.give(piece.index, piece.indices);
+			return true;
+		});
+		// The pieces' region laid again smaller once it is half as large again as what the plan holds, and a few MiB more
+		// than that: a little over it, it would be laid again back and forth.
+		if (mStreams[0]) {
+			const auto [wantVertices, wantIndices] = pieceRoom(0, 0);
+			const auto over = [](const size_t room, const size_t want, const size_t least) { return room > want + want / 2 + least; };
+			if (over(mPieceRoomVertices, wantVertices, kShrinkVertices) || over(mPieceRoomIndices, wantIndices, kShrinkIndices)) {
+				relayout(mFixedRoomVertices, mFixedRoomIndices, (std::min)(wantVertices, mPieceRoomVertices), (std::min)(wantIndices, mPieceRoomIndices));
+			}
+		}
+		uint64_t sent = 0;
+		for (; mChangeNext < mChanges.size(); ++mChangeNext) {
+			const auto [id, asked] = mChanges[mChangeNext];
+			const auto it = mStreamedOf.find(id);
+			if (it == mStreamedOf.end()) {
+				continue;
+			}
+			auto& chain = mStreamed[it->second];
+			uint32_t level = (std::min)(asked, chain.levels - 1);
+			// Held by what draws it by itself: left as it is once it holds what that asks, made finer till then.
+			if (const uint32_t pinned = chain.pinned(); pinned < MeshStreaming::kMostLevels) {
+				if (chain.held <= pinned) {
+					continue;
+				}
+				level = (std::min)(level, pinned);
+			}
+			if (level == chain.held) {
+				continue;
+			}
+			if (level > chain.held) {
+				coarsen(chain, level);
+				continue;
+			}
+			const uint64_t cost = chain.prefix[level] * kVertexBytes + uint64_t{ chain.pieceIndices(level) } * kIndexBytes;
+			if (sent > 0 && sent + cost > bytes) {
+				break;
+			}
+			// No room even laid again: tried again on the next frame, once what is let go of is given back.
+			if (!refine(chain, level)) {
+				break;
+			}
+			sent += cost;
+		}
+		mFinerLeft = mChanges.size() - (std::max)(mChangeNext, mChangeDrops);
+		return sent;
+	}
+
+	std::vector<std::pair<uint32_t, uint32_t>> MeshVaoRegistry::takeChanged() {
+		std::lock_guard lock(mMutex);
+		std::vector<std::pair<uint32_t, uint32_t>> out;
+		out.swap(mChanged);
+		return out;
+	}
+
+	void MeshVaoRegistry::hold(const uint32_t meshId, const uint32_t level, const int add) {
+		std::lock_guard lock(mMutex);
+		const auto it = mStreamedOf.find(meshId);
+		if (it == mStreamedOf.end()) {
+			return;
+		}
+		auto& chain = mStreamed[it->second];
+		auto& count = chain.holds[(std::min)(level, chain.levels - 1)];
+		count = add < 0 ? (count > 0 ? count - 1 : 0) : count + 1;
+	}
+
+	bool MeshVaoRegistry::holds(const uint32_t meshId, const uint32_t level) {
+		std::lock_guard lock(mMutex);
+		const auto it = mStreamedOf.find(meshId);
+		if (it == mStreamedOf.end()) {
+			return true;
+		}
+		const auto& chain = mStreamed[it->second];
+		return chain.held <= level && chain.heldSince < mFrame;
+	}
+
+	MeshVaoRegistry::StreamStatus MeshVaoRegistry::streamStatus() {
+		std::lock_guard lock(mMutex);
+		StreamStatus status;
+		status.fixedRoomBytes = mFixedRoomVertices * kVertexBytes + mFixedRoomIndices * kIndexBytes;
+		status.pieceRoomBytes = mPieceRoomVertices * kVertexBytes + mPieceRoomIndices * kIndexBytes;
+		status.capacityBytes = status.fixedRoomBytes + status.pieceRoomBytes;
+		status.plannedBytes = mPlannedVertices * kVertexBytes + mPlannedIndices * kIndexBytes;
+		status.fixedBytes = mFixedVertices * kVertexBytes + mFixedIndices * kIndexBytes;
+		status.streamedBytes = mPieceVertices * kVertexBytes + mPieceIndices * kIndexBytes;
+		for (const auto& piece : mRetired) {
+			status.retiredBytes += piece.vertices * kVertexBytes + uint64_t{ piece.indices } * kIndexBytes;
+		}
+		status.freeBytes = mFreeVertices.free() * kVertexBytes + mFreeIndices.free() * kIndexBytes;
+		status.largestFreeBytes = mFreeVertices.largest() * kVertexBytes + mFreeIndices.largest() * kIndexBytes;
+		status.freePieces = mFreeVertices.pieces() + mFreeIndices.pieces();
+		status.chains = mStreamed.size();
+		for (const auto& chain : mStreamed) {
+			++status.byHeld[(std::min)(chain.held, MeshStreaming::kMostLevels - 1)];
+		}
+		for (size_t i = mChangeNext; i < mChanges.size(); ++i) {
+			const auto it = mStreamedOf.find(mChanges[i].first);
+			if (it == mStreamedOf.end()) {
+				continue;
+			}
+			const auto& chain = mStreamed[it->second];
+			const uint32_t level = (std::min)(mChanges[i].second, chain.levels - 1);
+			if (level != chain.held) {
+				++status.changesLeft;
+				status.finerLeft += level < chain.held ? 1 : 0;
+			}
+		}
+		status.relaid = mRelaid;
+		return status;
 	}
 
 	void MeshVaoRegistry::addClusters(const Mesh<Vertex3D>& mesh, RenderMeshData& data, GpuMesh& entry) {
@@ -456,9 +1008,9 @@ namespace SFE {
 
 	void MeshVaoRegistry::bindPull(Render::RenderHardwareInterface& rhi, const Render::DescriptorSetHandle set) {
 		const auto vertices = clusterBuffers().vertices;
-		const auto places = mStreams[VertexStreams::kPlace];
-		const auto surfaces = mStreams[VertexStreams::kSurface];
-		const auto skins = mStreams[VertexStreams::kSkin];
+		const auto places = mBoundStreams[VertexStreams::kPlace];
+		const auto surfaces = mBoundStreams[VertexStreams::kSurface];
+		const auto skins = mBoundStreams[VertexStreams::kSkin];
 		if (!set || !vertices || !places || !surfaces || !skins) {
 			return;
 		}
@@ -479,12 +1031,13 @@ namespace SFE {
 		});
 	}
 
-	std::vector<GpuMesh> MeshVaoRegistry::meshTable(const size_t first) {
+	std::vector<GpuMesh> MeshVaoRegistry::meshTable(const size_t first, const size_t count) {
 		std::lock_guard lock(mMutex);
 		if (first >= mMeshTable.size()) {
 			return {};
 		}
-		return { mMeshTable.begin() + static_cast<std::ptrdiff_t>(first), mMeshTable.end() };
+		const size_t end = count >= mMeshTable.size() - first ? mMeshTable.size() : first + count;
+		return { mMeshTable.begin() + static_cast<std::ptrdiff_t>(first), mMeshTable.begin() + static_cast<std::ptrdiff_t>(end) };
 	}
 
 	GpuMesh MeshVaoRegistry::meshEntry(const size_t id) {
@@ -495,116 +1048,6 @@ namespace SFE {
 	size_t MeshVaoRegistry::meshCount() {
 		std::lock_guard lock(mMutex);
 		return mMeshTable.size();
-	}
-
-	void MeshVaoRegistry::grow(const size_t vertexCapacity, const size_t indexCapacity) {
-		auto* rhi = Engine::instance()->rhi();
-		const auto retire = [rhi](const Render::BufferHandle buffer) {
-			if (!buffer) {
-				return;
-			}
-			// Frames already recorded may still draw from it; the RHI keeps it until they have finished.
-			rhi->destroyBuffer(buffer);
-		};
-		for (const auto stream : mStreams) {
-			retire(stream);
-		}
-		retire(mIndexBuffer);
-
-		const size_t strides[VertexStreams::kCount] = { sizeof(VertexStreams::Place), sizeof(VertexStreams::Surface), sizeof(VertexStreams::Skin) };
-		const char* names[VertexStreams::kCount] = { "MeshVaoRegistry places", "MeshVaoRegistry surfaces", "MeshVaoRegistry skins" };
-		for (uint32_t stream = 0; stream < VertexStreams::kCount; ++stream) {
-			Render::BufferDesc vboDesc;
-			// Read as words too, by a clustered group's vertex shader (sfe_vertex_input.glsl).
-			vboDesc.usage = Render::BufferUsage::Vertex | Render::BufferUsage::Storage;
-			vboDesc.cpuAccess = Render::CpuAccess::None;
-			vboDesc.size = vertexCapacity * strides[stream];
-			vboDesc.debugName = names[stream];
-			mStreams[stream] = rhi->createBuffer(vboDesc);
-		}
-
-		Render::BufferDesc eboDesc;
-		eboDesc.usage = Render::BufferUsage::Index;
-		eboDesc.cpuAccess = Render::CpuAccess::None;
-		eboDesc.size = indexCapacity * sizeof(unsigned int);
-		eboDesc.debugName = "MeshVaoRegistry shared EBO";
-		mIndexBuffer = rhi->createBuffer(eboDesc);
-
-		mVertexCapacity = vertexCapacity;
-		mIndexCapacity = indexCapacity;
-
-		// Offsets stay where they were, so every copy of a RenderMeshData stays valid. The meshes go up in the order they
-		// lie, a chunk at a time: one by one, the terrain's thousand chunks and everything else made a grow late in a run --
-		// a model read again while the game runs -- take half a minute.
-		std::vector<std::pair<const Mesh<Vertex3D>*, const RenderMeshData*>> placed;
-		placed.reserve(mMeshVAO.size());
-		for (const auto& [mesh, data] : mMeshVAO) {
-			if (data.meshId != 0) {
-				placed.emplace_back(mesh, &data);
-			}
-		}
-		constexpr size_t kChunkBytes = size_t{ 64 } << 20;
-		const auto copyUp = [rhi](const Render::BufferHandle buffer, auto& chunk, size_t& start) {
-			using Element = typename std::decay_t<decltype(chunk)>::value_type;
-			if (!chunk.empty()) {
-				rhi->updateBuffer(buffer, start * sizeof(Element), chunk.size() * sizeof(Element), chunk.data());
-				chunk.clear();
-			}
-		};
-		std::sort(placed.begin(), placed.end(), [](const auto& a, const auto& b) { return a.second->firstVertex < b.second->firstVertex; });
-		std::vector<Vertex3D> vertices;
-		size_t vertexStart = 0;
-		for (const auto& [mesh, data] : placed) {
-			if (mesh->vertices.empty()) {
-				continue;
-			}
-			if (vertices.empty() || data->firstVertex != vertexStart + vertices.size()
-				|| (vertices.size() + mesh->vertices.size()) * sizeof(Vertex3D) > kChunkBytes) {
-				writeVertices(vertexStart, vertices.data(), vertices.size());
-				vertices.clear();
-				vertexStart = data->firstVertex;
-			}
-			vertices.insert(vertices.end(), mesh->vertices.begin(), mesh->vertices.end());
-		}
-		writeVertices(vertexStart, vertices.data(), vertices.size());
-		// Each mesh's indices, and its levels of detail after them.
-		std::sort(placed.begin(), placed.end(), [](const auto& a, const auto& b) { return a.second->firstIndex < b.second->firstIndex; });
-		std::vector<unsigned int> indices;
-		size_t indexStart = 0;
-		for (const auto& [mesh, data] : placed) {
-			size_t count = mesh->indices.size();
-			for (const auto& level : mesh->lodIndices) {
-				count += level.size();
-			}
-			if (count == 0) {
-				continue;
-			}
-			if (indices.empty() || data->firstIndex != indexStart + indices.size()
-				|| (indices.size() + count) * sizeof(unsigned int) > kChunkBytes) {
-				copyUp(mIndexBuffer, indices, indexStart);
-				indexStart = data->firstIndex;
-			}
-			indices.insert(indices.end(), mesh->indices.begin(), mesh->indices.end());
-			for (const auto& level : mesh->lodIndices) {
-				indices.insert(indices.end(), level.begin(), level.end());
-			}
-		}
-		copyUp(mIndexBuffer, indices, indexStart);
-	}
-
-	void MeshVaoRegistry::upload(const Mesh<Vertex3D>* mesh, const RenderMeshData& data) const {
-		auto* rhi = Engine::instance()->rhi();
-		writeVertices(data.firstVertex, mesh->vertices.data(), mesh->vertices.size());
-		if (!mesh->indices.empty()) {
-			rhi->updateBuffer(mIndexBuffer, static_cast<size_t>(data.firstIndex) * sizeof(unsigned int),
-				mesh->indices.size() * sizeof(unsigned int), mesh->indices.data());
-		}
-		size_t offset = static_cast<size_t>(data.firstIndex) + mesh->indices.size();
-		for (const auto& level : mesh->lodIndices) {
-			rhi->updateBuffer(mIndexBuffer, offset * sizeof(unsigned int),
-				level.size() * sizeof(unsigned int), level.data());
-			offset += level.size();
-		}
 	}
 
 	void MeshVaoRegistry::writeVertices(const size_t first, const Vertex3D* vertices, const size_t count) const {
@@ -624,7 +1067,7 @@ namespace SFE {
 	void MeshVaoRegistry::bindVertexBuffers(const Render::CommandListHandle cmd) const {
 		auto* rhi = Engine::instance()->rhi();
 		for (uint32_t stream = 0; stream < VertexStreams::kCount; ++stream) {
-			rhi->cmdBindVertexBuffer(cmd, stream, mStreams[stream], 0);
+			rhi->cmdBindVertexBuffer(cmd, stream, mBoundStreams[stream], 0);
 		}
 	}
 }

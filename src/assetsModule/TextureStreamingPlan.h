@@ -33,7 +33,7 @@ namespace AssetsModule::TextureStreaming {
 	// The pixels one unit of a mesh's UV covers on screen, seen from `distance` metres (its nearest point, held to at least
 	// `nearest`): `pixelsPerMetre` those a metre covers a metre away, `metresPerUv` the metres a UV unit spans on the mesh
 	// (GpuMesh::uvMetres), `scale` the copy's. A texture repeated `uvScale` times a unit asks for that over uvScale texels
-	// across. gpu_texture_need.cs works it out the same way.
+	// across. gpu_need.cs works it out the same way.
 	float pixelsPerUv(float distance, float nearest, float pixelsPerMetre, float metresPerUv, float scale);
 
 	// The shares of the textures' needs held so that what all ask for fits the budget: `unseen` of what all their users ask

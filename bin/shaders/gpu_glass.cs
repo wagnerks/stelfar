@@ -139,7 +139,8 @@ void main() {
         return;
     }
     SceneInstance instance = instances[key.instance];
-    GpuMesh mesh = meshes[instance.mesh];
+    // Glass is drawn at its full level, its chain held whole as it is asked (gpu_need.cs); till then at the finest held.
+    GpuMesh mesh = meshes[instance.mesh + meshes[instance.mesh].lodHeld];
     visible[i] = VisibleInstance(instance.entity, instance.material, instance.boneOffset, 0u);
     commands[i] = DrawCommand(mesh.indexCount, 1u, mesh.firstIndex, int(mesh.firstVertex), i);
 }

@@ -743,7 +743,8 @@ void ModelLoader::loadAll(const std::vector<std::string>& paths) {
 		});
 	}
 	SFE::LoadTrace::Step upload("model upload");
-	// Room for all their meshes made first: the shared buffers grow once.
+	// Room for all their meshes made first, as they are put up (a streamed one its coarsest level): the shared buffers grow
+	// once.
 	size_t vertices = 0;
 	size_t indices = 0;
 	for (auto& one : loaded) {
@@ -751,11 +752,9 @@ void ModelLoader::loadAll(const std::vector<std::string>& paths) {
 			continue;
 		}
 		for (const auto* part : partsOf(one.meshes)) {
-			vertices += part->mesh.vertices.size();
-			indices += part->mesh.indices.size();
-			for (const auto& level : part->mesh.lodIndices) {
-				indices += level.size();
-			}
+			const auto [partVertices, partIndices] = SFE::MeshVaoRegistry::roomAtLoad(part->mesh);
+			vertices += partVertices;
+			indices += partIndices;
 		}
 	}
 	SFE::MeshVaoRegistry::instance()->reserve(vertices, indices);

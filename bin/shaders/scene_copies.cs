@@ -45,7 +45,9 @@ void main() {
         // drawn where the one made shows within it. A view of the picture's tells too the coarsest size whose texel is no
         // wider than a pixel of the picture (the finest, if none), never coarser than the one wanted: the atlas's room left
         // over goes there, so what it can hold shows as sharp as the triangles would (SceneImpostors' share). A flat view's
-        // texel is no pixel of the picture: it tells none.
+        // texel is no pixel of the picture: it tells none. With occlusion only the second phase tells, of every copy: told
+        // by the first too, the copies seen last frame were counted twice, and as that flickered from frame to frame so did
+        // the shares, and the atlas made its impostors again and again on a view standing still.
         bool asImpostor = false;
         if (walk.voxels != 0u && walk.impostors != 0u && shapeIndex < walk.shapeCount) {
             SfeTreeImpostor impostor = sfeTreeImpostors[shapeIndex];
@@ -65,10 +67,12 @@ void main() {
                     }
                 }
                 float told = walk.perspective != 0u ? max(depth, 0.0) : kSfeTreeFlatWanted;
-                atomicMin(feedback.entries[sfeTreeShapeWord(shapeIndex)], sfeImpostorWanted(size, floatBitsToUint(told)));
-                atomicAdd(feedback.entries[sfeTreeShapeCount(shapeIndex, size)], 1u);
-                if (walk.perspective != 0u) {
-                    atomicAdd(feedback.entries[sfeTreeShapeSharpCount(shapeIndex, sharp)], 1u);
+                if (view.occlusion != 1u) {
+                    atomicMin(feedback.entries[sfeTreeShapeWord(shapeIndex)], sfeImpostorWanted(size, floatBitsToUint(told)));
+                    atomicAdd(feedback.entries[sfeTreeShapeCount(shapeIndex, size)], 1u);
+                    if (walk.perspective != 0u) {
+                        atomicAdd(feedback.entries[sfeTreeShapeSharpCount(shapeIndex, sharp)], 1u);
+                    }
                 }
                 asImpostor = impostor.layer != kSfeTreeNone && impostor.error > 0.0
                     && sfeImpostorShows(sfeTreePixels(impostor.error * stretch, depth), walk.threshold);
@@ -163,6 +167,8 @@ void main() {
                 float allowed = sfeLodAllowed(view.lodPixels, view.lodBias, radius, view.lodOrigin.w, distance, view.texelsPerMetre);
                 float allowedLost = sfeLodAllowed(view.lodLostPixels, view.lodBias, radius, view.lodOrigin.w, distance, view.texelsPerMetre);
                 lod = min(sfeLodLevel(mesh.lodErrors, mesh.lodLost, mesh.lodCount, allowed, allowedLost), part.lodCount - 1u);
+                // No finer than its chain holds on the device (MeshStreaming).
+                lod = max(lod, min(mesh.lodHeld, part.lodCount - 1u));
             }
             uint at = atomicAdd(counters.pending, 1u);
             if (at >= walk.pendingCapacity) {

@@ -1478,6 +1478,8 @@ namespace SFE::SystemsModule {
 		info->waitMs = ms(tBegin, tBegun);
 		profile(Debug::Profiler::kWaitGpu, tBegin, tBegun);
 		rhi->cmdGpuMark(cmd, nullptr, false);
+		// The meshes' buffers laid again since the last frame filled from the old ones, before any pass draws from them.
+		MeshVaoRegistry::instance()->recordMoves(cmd);
 		for (size_t i = 0; i < mRenderPasses.size(); ++i) {
 			if (!shouldRunPass(i)) {
 				continue;
@@ -1508,6 +1510,8 @@ namespace SFE::SystemsModule {
 		// and for a static entity that was the identity matrix the buffer was allocated with. Its motion
 		// vector then pointed from the world origin, TAA pulled that pixel's history from the other side of
 		// the screen, and the models washed out into the floor behind them.
+		// What the frame's passes wrote for the CPU copied out where it reads it fast.
+		mScene.endFrame(cmd);
 		if (transforms && prevTransforms && mGpuCapacity > 0) {
 			rhi->cmdCopyBuffer(cmd, transforms, prevTransforms, 0, 0, mGpuCapacity * sizeof(Math::Mat4));
 			rhi->cmdPipelineBarrier(cmd, {

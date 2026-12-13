@@ -1,9 +1,11 @@
 #pragma once
 #include <array>
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 
 #include "Mesh.h"
+#include "MeshStreamingPlan.h"
 #include "VertexStreams.h"
 #include "assetsModule/RenderMeshData.h"
 #include "containersModule/Singleton.h"
@@ -37,7 +39,12 @@ namespace SFE {
 		// for each cluster of the pool before its first -- a cluster's at clusterSkin + 4 * its id, counted round 2^32
 		// (ClusterPoolPart::skins). 0 for any other mesh.
 		uint32_t clusterSkin = 0;
+		// The finest level of its chain held on the device (MeshStreaming): a copy is drawn at no finer level than this,
+		// whole. The same in every entry of the chain; 0 for one held whole.
+		uint32_t lodHeld = 0;
+		uint32_t pad[3]{};
 	};
+	static_assert(sizeof(GpuMesh) == 128);
 
 	struct ClusterMesh;
 
@@ -107,6 +114,24 @@ namespace SFE {
 	// Every mesh shares one set of vertex buffers and one index buffer, so a draw differs from the next only in
 	// its ranges -- which is what lets one indirect call cover many meshes. The vertices are kept in streams
 	// (VertexStreams), a buffer each, at the same place in every one.
+	//
+	// Each buffer is two regions. From its start what is put up for good -- a mesh whole, a streamed chain's coarsest
+	// level --, one after another and never moved: models are never let go of. After it the streamed chains' pieces,
+	// given out and taken back as free ranges (MeshStreaming::FreeRanges). Where a region has no room the buffers are laid
+	// again (relayout): new ones, what is put up for good where it was, the pieces held packed after it, and the regions as
+	// large as is asked -- the first as a reserve asks or a quarter more than it is to hold, the pieces' an eighth more than
+	// the plan holds (streamPlan) or than they hold, whichever is more. The pieces' region is laid again smaller as soon as
+	// it is half as large again as that, and a piece that finds no room waits for what was let go of to be given back
+	// before the pieces are laid again. The bytes are moved on the device at the start of the next frame's list
+	// (recordMoves): till then the frames draw from the old buffers -- the rest of a frame a mesh was put up in among its
+	// waits, and the frames recorded before, for which the RHI keeps them -- by the table as it went up with them.
+	//
+	// A chain of levels of detail not drawn by its clusters is streamed (MeshStreaming.h, while Params Geometry/stream is
+	// on as it is put up): laid in level order (MeshStreaming::levelOrder), its coarsest level where it was put up, for
+	// good, and its finer ones, from the finest held on, as one piece of the start of its vertices and their indices, put
+	// where there is room and let go of once no frame in flight reads it. Its table entries say where each level held lies,
+	// and lodHeld the finest of them; its RenderMeshData where its coarsest lies. Every other mesh lies whole where it was
+	// put up.
 	class MeshVaoRegistry : public Singleton<MeshVaoRegistry> {
 	public:
 		const RenderMeshData& get(Mesh<Vertex3D>* mesh);
@@ -118,15 +143,21 @@ namespace SFE {
 		// models about to be put up one after another (ModelLoader::loadAll) grow the buffers once, not each time they
 		// are full -- which copies up everything in them again.
 		void reserve(size_t vertices, size_t indices);
+		// The vertices and indices a mesh takes as it is put up: all of them, or its coarsest level's where it is streamed.
+		static std::pair<size_t, size_t> roomAtLoad(const Mesh<Vertex3D>& mesh);
 
 		// The vertex streams bound at their bindings (VertexStreams::layout), for a draw of the registry's meshes. The
-		// buffers are replaced when they grow: bound per frame, never cached.
+		// buffers are replaced as they are laid again: bound per frame, never cached.
 		void bindVertexBuffers(Render::CommandListHandle cmd) const;
-		Render::BufferHandle indexBuffer() const { return mIndexBuffer; }
+		Render::BufferHandle indexBuffer() const { return mBoundIndices; }
+		// The buffers laid again since the last call (relayout) filled from the old ones on the device, into `cmd` before
+		// anything in it reads them: at the start of every frame's list, on the device's thread.
+		void recordMoves(Render::CommandListHandle cmd);
 
 		// Indexed by meshId; entry 0 is unused. Grows only, so its size doubles as a version.
-		// Entries from `first` on. An entry never changes once added: offsets survive a grow.
-		std::vector<GpuMesh> meshTable(size_t first = 0);
+		// Entries from `first` on, `count` at most. A streamed chain's change as its levels do (takeChanged); offsets
+		// survive a grow.
+		std::vector<GpuMesh> meshTable(size_t first = 0, size_t count = SIZE_MAX);
 		// The entry of mesh `id` alone; an empty one (rigid, no levels) for an id it has none of.
 		GpuMesh meshEntry(size_t id);
 		size_t meshCount();
@@ -152,11 +183,114 @@ namespace SFE {
 		static void addPullBindings(Render::DescriptorSetLayoutDesc& layout);
 		void bindPull(Render::RenderHardwareInterface& rhi, Render::DescriptorSetHandle set);
 
+		// The bytes a vertex takes in the streams, and an index.
+		static constexpr uint64_t kVertexBytes = sizeof(VertexStreams::Place) + sizeof(VertexStreams::Surface) + sizeof(VertexStreams::Skin);
+		static constexpr uint64_t kIndexBytes = sizeof(uint32_t);
+
+		// Streaming (MeshStreaming.cpp drives it). What a measure of the copies gave (gpu_need.cs, scene_need.cs):
+		// two words a mesh id -- the most pixels across a copy of its chain covers, all of them and those seen --, a chain's
+		// at its full level's id. The device's thread.
+		void streamNeed(const uint32_t* words, size_t count);
+		// The streamed chains as the plan reads them (their full levels' ids in `ids`), `now` on its clock: those whose
+		// levels held are all asked for at whole shares on `screen` told so (Chain::wanted). Any thread.
+		std::vector<MeshStreaming::Chain> streamChains(double now, MeshStreaming::Screen screen, std::vector<uint32_t>& ids);
+		// A plan's changes, each a chain's full level id and the finest level to hold it at, made from the next frame on in
+		// place of the last plan's: the first `drops` to coarser levels, the rest to finer ones. What the pieces hold once
+		// they are made is what their region is laid to. Any thread.
+		void streamPlan(std::vector<std::pair<uint32_t, uint32_t>> changes, size_t drops);
+		// The last plan's changes to finer levels not made yet. Any thread.
+		size_t streamPending() const { return mFinerLeft.load(); }
+		// Once a frame on the device's thread, before the table goes up: the pieces no frame in flight reads any more let go
+		// of, and as many of the plan's changes made as `bytes` allows (one at least). The bytes sent.
+		uint64_t streamFrame(uint64_t bytes, uint32_t framesInFlight);
+		// The table's entries changed since the last call, as runs (first id, count): GpuScene sends them up again.
+		std::vector<std::pair<uint32_t, uint32_t>> takeChanged();
+		// The chain of `meshId` (its full level's) held at `level` or finer, as it is, while it is held (`add` 1, then -1):
+		// what draws it by itself (MeshStreaming::Held).
+		void hold(uint32_t meshId, uint32_t level, int add);
+		// Whether it is held that fine, since a frame before this one (what was sent up with it is on the device): a mesh
+		// that is not streamed always.
+		bool holds(uint32_t meshId, uint32_t level);
+
+		struct StreamStatus {
+			uint64_t capacityBytes = 0; // the buffers'
+			uint64_t fixedRoomBytes = 0; // of it the region of what is put up for good
+			uint64_t pieceRoomBytes = 0; // and the pieces'
+			uint64_t plannedBytes = 0;  // what the pieces hold once the last plan is made
+			uint64_t fixedBytes = 0;    // what is never let go of: meshes whole, the streamed chains' coarsest levels
+			uint64_t streamedBytes = 0; // the streamed chains' finer levels held
+			uint64_t retiredBytes = 0;  // let go of, waiting for the frames in flight that read them
+			uint64_t freeBytes = 0;
+			uint64_t largestFreeBytes = 0; // the longest free range of vertices and of indices, in bytes together
+			size_t freePieces = 0;
+			size_t chains = 0;          // streamed
+			std::array<size_t, MeshStreaming::kMostLevels> byHeld{}; // the streamed chains by the finest level held
+			size_t changesLeft = 0;     // the last plan's changes not made yet
+			size_t finerLeft = 0;       // of them, to finer levels
+			uint64_t relaid = 0;        // times the buffers were laid again
+		};
+		StreamStatus streamStatus();
+
 	private:
-		// `uploadNow` false for a caller that uploads a batch itself.
-		void allocate(Mesh<Vertex3D>* mesh, RenderMeshData& data, bool uploadNow = true);
-		void grow(size_t vertexCapacity, size_t indexCapacity);
-		void upload(const Mesh<Vertex3D>* mesh, const RenderMeshData& data) const;
+		// A streamed chain: where its coarsest level lies for good, and the piece its finer ones from `held` on lie in -- the
+		// first prefix[held] vertices in level order, and the levels' indices, the coarsest of them first.
+		struct Streamed {
+			Mesh<Vertex3D>* mesh = nullptr;
+			uint32_t meshId = 0; // its full level's
+			uint32_t levels = 1;
+			std::array<uint32_t, MeshStreaming::kMostLevels> prefix{};  // by level, the vertices it reaches in level order
+			std::array<uint32_t, MeshStreaming::kMostLevels> indices{}; // by level, its indices
+			uint32_t homeVertex = 0;
+			uint32_t homeIndex = 0;
+			uint32_t pieceVertex = 0;
+			uint32_t pieceIndex = 0;
+			uint32_t held = 0;
+			uint64_t heldSince = 0; // the frame (streamFrame's) its levels were last changed on
+			float need = 0.f;
+			float seen = 0.f;
+			double wanted = 0.0;
+			std::array<uint32_t, MeshStreaming::kMostLevels> holds{}; // by level, how many hold it there
+
+			uint32_t pinned() const;
+			// The indices of its piece while it holds from `level` on.
+			uint32_t pieceIndices(uint32_t level) const;
+		};
+		// A piece let go of on a frame, given back once the frames in flight then are done.
+		struct Retired {
+			uint64_t frame = 0;
+			uint32_t vertex = 0;
+			uint32_t vertices = 0;
+			uint32_t index = 0;
+			uint32_t indices = 0;
+		};
+
+		static bool streamed(const Mesh<Vertex3D>& mesh);
+		// Where `vertices` and `indices` more of what is put up for good go, at its region's end: the buffers laid again with
+		// that region larger where it has not that room -- as large as that asks, or a quarter more with `spare`. False past
+		// 2^32 of either.
+		bool takeFixed(size_t vertices, size_t indices, uint32_t& vertex, uint32_t& index, bool spare);
+		// A range of `vertices` and one of `indices` among the pieces: where none is free that long and what was let go of
+		// would make room once given back, none till then (false); else the buffers laid again, the pieces packed and their
+		// region as large as pieceRoom asks. False where even that leaves none, nothing taken.
+		bool takePiece(size_t vertices, size_t indices, uint32_t& vertex, uint32_t& index);
+		// The pieces' region's vertices and indices: an eighth more than the plan's pieces hold, or than they hold with
+		// `vertices` and `indices` more, whichever is more.
+		std::pair<size_t, size_t> pieceRoom(size_t vertices, size_t indices) const;
+		// New buffers, the regions as large as these: what is put up for good where it was, the pieces packed after it in
+		// the order they lie, what was let go of left behind. The moves told to recordMoves.
+		void relayout(size_t fixedVertices, size_t fixedIndices, size_t pieceVertices, size_t pieceIndices);
+		// `mesh` put up at `vertex` and `index` (roomAtLoad's room): its data, its table entries, a streamed chain's record,
+		// and what goes into the buffers appended to `vertices` and `indices`.
+		void place(Mesh<Vertex3D>* mesh, RenderMeshData& data, uint32_t vertex, uint32_t index, std::vector<Vertex3D>& vertices,
+			std::vector<uint32_t>& indices);
+		// A chain's piece from `level` on, as it goes into the buffers.
+		void pieceOf(const Streamed& chain, uint32_t level, std::vector<Vertex3D>& vertices, std::vector<uint32_t>& indices) const;
+		// Its table entries as it holds its levels now, told to takeChanged.
+		void writeEntries(const Streamed& chain);
+		// Its finer levels from `level` on: a new piece sent up, or the old one's end let go of.
+		bool refine(Streamed& chain, uint32_t level);
+		void coarsen(Streamed& chain, uint32_t level);
+		void retire(uint32_t vertex, uint32_t vertices, uint32_t index, uint32_t indices);
 		// `count` vertices into the streams from vertex `first` on.
 		void writeVertices(size_t first, const Vertex3D* vertices, size_t count) const;
 
@@ -164,13 +298,61 @@ namespace SFE {
 		std::unordered_map<Mesh<Vertex3D>*, RenderMeshData> mMeshVAO;
 		std::vector<GpuMesh> mMeshTable{ 1 };
 
+		// What is written: the buffers as last laid.
 		Render::BufferHandle mStreams[VertexStreams::kCount];
 		Render::BufferHandle mIndexBuffer;
-		size_t mVertexCapacity = 0;
-		size_t mIndexCapacity = 0;
-		uint32_t mVertexUsed = 0;
-		uint32_t mIndexUsed = 0;
+		// What the frames draw from: the same, but from a laying until its moves are recorded (recordMoves) the old ones.
+		std::array<Render::BufferHandle, VertexStreams::kCount> mBoundStreams{};
+		Render::BufferHandle mBoundIndices;
+		// The regions (relayout): what is put up for good from the start, the pieces after it.
+		size_t mFixedRoomVertices = 0;
+		size_t mFixedRoomIndices = 0;
+		size_t mPieceRoomVertices = 0;
+		size_t mPieceRoomIndices = 0;
+		// The pieces' free ranges.
+		MeshStreaming::FreeRanges mFreeVertices;
+		MeshStreaming::FreeRanges mFreeIndices;
+		// What is put up for good (meshes whole, the streamed chains' coarsest levels: where the next goes), what the
+		// streamed chains' pieces hold, and what they hold once the last plan is made.
+		uint64_t mFixedVertices = 0;
+		uint64_t mFixedIndices = 0;
+		uint64_t mPieceVertices = 0;
+		uint64_t mPieceIndices = 0;
+		uint64_t mPlannedVertices = 0;
+		uint64_t mPlannedIndices = 0;
 		uint32_t mNextMeshId = 1;
+		uint64_t mRelaid = 0;
+		// The frame a piece first found no room on and waited for what was let go of (takePiece), 0 while none waits; and
+		// the frames in flight, as streamFrame was last told.
+		uint64_t mPieceWaitSince = 0;
+		uint32_t mFramesInFlight = 2;
+		// A relayout's bytes to move on the device (recordMoves): runs of units from the old buffers into the new ones, and
+		// the old buffers let go of once the moves are recorded.
+		using Run = MeshStreaming::Run;
+		struct Move {
+			std::array<Render::BufferHandle, VertexStreams::kCount> fromStreams{};
+			std::array<Render::BufferHandle, VertexStreams::kCount> toStreams{};
+			Render::BufferHandle fromIndices;
+			Render::BufferHandle toIndices;
+			std::vector<Run> vertices;
+			std::vector<Run> indices;
+		};
+		std::vector<Move> mMoves;
+		std::vector<Render::BufferHandle> mMovedFrom;
+		// The buffers the last frame's list copied from, let go of at the next (a backend may look them up as it sends the
+		// list); the RHI keeps them until the frames that read them are done.
+		std::vector<Render::BufferHandle> mCopiedFrom;
+
+		std::vector<Streamed> mStreamed;
+		std::unordered_map<uint32_t, uint32_t> mStreamedOf; // a chain's full level id -> its place in mStreamed
+		std::vector<Retired> mRetired;
+		// The last plan's changes, the next to make.
+		std::vector<std::pair<uint32_t, uint32_t>> mChanges;
+		size_t mChangeNext = 0;
+		size_t mChangeDrops = 0;
+		std::atomic<size_t> mFinerLeft{ 0 };
+		std::vector<std::pair<uint32_t, uint32_t>> mChanged;
+		uint64_t mFrame = 0;
 
 		// The mesh's clusters into the pool, its entry's clusterRoot and its data's clustered with them, where it has any.
 		void addClusters(const Mesh<Vertex3D>& mesh, RenderMeshData& data, GpuMesh& entry);

@@ -82,7 +82,9 @@ namespace SFE::Render {
 			float nearest = 0.f;
 			float lead = 0.f;
 			uint32_t seenKnown = 0;
-			uint32_t pad[3]{};
+			uint32_t meshBase = 0;
+			uint32_t meshWords = 0;
+			float pixelsPerUnit = 0.f;
 		};
 		static_assert(sizeof(NeedStep) == 48);
 		// What it reads, then the rest of the tree's (sfe_scene_tree.glsl declares them all), then what it writes.
@@ -382,6 +384,7 @@ namespace SFE::Render {
 			mShapeBuffer, mPartBuffer, mModelBuffer, mLevelBuffer, mModelBrickBuffer, mModelVoxelBuffer, mEmpty };
 		buffers.insert(buffers.end(), mBinBuffers.begin(), mBinBuffers.end());
 		for (const auto& feedback : mFeedback) {
+			buffers.push_back(feedback.work);
 			buffers.push_back(feedback.buffer);
 		}
 		for (const auto& check : mChecks) {
@@ -830,12 +833,36 @@ namespace SFE::Render {
 		mImpostors->upload();
 	}
 
+	size_t SceneCopies::Feedback::words() const {
+		return kFeedbackHead + size_t{ capacity } * 3 + size_t{ shapes } * (1 + ImpostorRule::kSfeImpostorCounts);
+	}
+
+	void SceneCopies::endFrame(const CommandListHandle cmd) {
+		auto* rhi = device();
+		const uint32_t slots = frameSlots();
+		if (mFeedback.size() < slots) {
+			return;
+		}
+		auto& feedback = mFeedback[rhi->frameInFlight() % slots];
+		if (!feedback.written || feedback.copied || !feedback.work || !feedback.buffer) {
+			return;
+		}
+		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Transfer, AccessMask::ShaderWrite, AccessMask::TransferRead });
+		rhi->cmdCopyBuffer(cmd, feedback.work, feedback.buffer, 0, 0, feedback.words() * sizeof(uint32_t));
+		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Transfer, PipelineStage::Host, AccessMask::TransferWrite, AccessMask::HostRead });
+		feedback.copied = true;
+	}
+
 	void SceneCopies::readBack(const uint32_t frameSlot) {
 		auto* rhi = device();
 		auto& feedback = mFeedback[frameSlot];
 		if (feedback.written && feedback.buffer) {
+			// Nothing to read where its frame did not copy it out.
+			const bool copied = feedback.copied;
 			feedback.written = false;
-			if (const auto* words = static_cast<const uint32_t*>(rhi->mapBuffer(feedback.buffer, MapMode::Read))) {
+			feedback.copied = false;
+			const auto* words = copied ? static_cast<const uint32_t*>(rhi->mapBuffer(feedback.buffer, MapMode::Read)) : nullptr;
+			if (words) {
 				const uint32_t capacity = feedback.capacity;
 				const uint32_t drawn = (std::min)(words[0], capacity);
 				const uint32_t wanted = (std::min)(words[1], capacity);
@@ -920,7 +947,10 @@ namespace SFE::Render {
 		// The frame's first walk: what this slot's last frame told of read back, and its feedback emptied by the walk.
 		const bool first = mFeedbackUpload != mUploads;
 		if (first) {
-			readBack(frameSlot);
+			{
+				SFE_PROFILE_ZONE("Scene copies read back");
+				readBack(frameSlot);
+			}
 			mFeedbackUpload = mUploads;
 		}
 		auto& feedback = mFeedback[frameSlot];
@@ -929,14 +959,15 @@ namespace SFE::Render {
 			mFeedbackShapes = static_cast<uint32_t>(roomFor(size_t{ shapes } + shapes / 4, 1024));
 		}
 		if (first && (!feedback.buffer || feedback.capacity < mFeedbackCapacity || feedback.shapes < mFeedbackShapes)) {
+			retire(feedback.work);
 			retire(feedback.buffer);
 			feedback.capacity = mFeedbackCapacity;
 			feedback.shapes = mFeedbackShapes;
-			feedback.buffer = makeBuffer((kFeedbackHead + size_t{ feedback.capacity } * 3 + size_t{ feedback.shapes } * (1 + ImpostorRule::kSfeImpostorCounts))
-				* sizeof(uint32_t), BufferUsage::Storage,
-				CpuAccess::Read, nullptr, "Scene copies feedback");
+			// Written where the walks' atomics are fast, read back from where the CPU reads fast (endFrame).
+			feedback.work = makeBuffer(feedback.words() * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene copies feedback");
+			feedback.buffer = makeBuffer(feedback.words() * sizeof(uint32_t), BufferUsage::None, CpuAccess::Read, nullptr, "Scene copies feedback back");
 		}
-		if (!feedback.buffer) {
+		if (!feedback.work || !feedback.buffer) {
 			return false;
 		}
 		// The shapes the walks of the frame tell of: as many as its first walk emptied the words of.
@@ -1020,7 +1051,7 @@ namespace SFE::Render {
 		const std::array<BufferHandle, kWalkBindings.size()> walkBuffers = { in.transforms, in.meshes, in.cullView, or_(in.pyramid), mNodes, mItems, mCells,
 			mShapeOfBuffer, or_(mShapeBuffer), or_(mPartBuffer), mBinBuffers[in.list], or_(mModelBuffer), or_(mLevelBuffer), or_(mModelBrickBuffer),
 			or_(mCellBricks.buffer), view.walks[in.slot], view.counters, view.reached, view.items, view.pending, view.binCounts, in.visible, in.commands,
-			view.bricks, view.lastSeen, feedback.buffer, or_(mModelVoxelBuffer), or_(mCellVoxels.buffer), or_(mCellSources.buffer),
+			view.bricks, view.lastSeen, feedback.work, or_(mModelVoxelBuffer), or_(mCellVoxels.buffer), or_(mCellSources.buffer),
 			or_(mImpostors->records()), view.impostorItems };
 		const auto write = [&](DescriptorSetHandle& set, std::vector<uint32_t>& bound, const DescriptorSetLayoutHandle layout, const auto& bindings,
 			const auto& buffers) {
@@ -1494,7 +1525,8 @@ namespace SFE::Render {
 
 	void SceneCopies::measureNeed(const CommandListHandle cmd, const std::shared_ptr<SceneCopiesView>& seen, const NeedInputs& in) {
 		const auto items = static_cast<uint32_t>(mTree.items().size());
-		if (items == 0 || in.words == 0 || !mNeedPipeline || !mItems || !mShapeOfBuffer || !in.transforms || !in.meshes || !in.need) {
+		if (items == 0 || (in.words == 0 && in.meshWords == 0) || !mNeedPipeline || !mItems || !mShapeOfBuffer || !in.transforms || !in.meshes
+			|| !in.need) {
 			return;
 		}
 		auto* rhi = device();
@@ -1533,6 +1565,9 @@ namespace SFE::Render {
 		step.nearest = in.nearest;
 		step.lead = in.lead;
 		step.seenKnown = known ? 1u : 0u;
+		step.meshBase = in.meshBase;
+		step.meshWords = in.meshWords;
+		step.pixelsPerUnit = in.pixelsPerUnit;
 		rhi->cmdBindPipeline(cmd, mNeedPipeline);
 		rhi->cmdBindDescriptorSets(cmd, mNeedPipeline, 0, &mNeedSets[slot], 1);
 		rhi->cmdPushConstants(cmd, mNeedPipeline, ShaderStage::Compute, &step, sizeof(step));

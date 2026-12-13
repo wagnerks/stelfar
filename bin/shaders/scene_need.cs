@@ -1,9 +1,10 @@
 #version 450 core
 #include "sfe.glsl"
-// What the copies in the scene's tree ask of their materials' textures (SceneCopies::measureNeed), as gpu_texture_need.cs
-// measures the lists' instances: an invocation a slot of the tree's copies, each part of a copy giving its material the most
-// pixels a unit of its mesh's UV covers on screen and the most a metre covers, seen from the player's camera in every
-// direction; and apart from that the same of the copies the G-buffer's view drew by their triangles on its last frame.
+// What the copies in the scene's tree ask of their materials' textures and their meshes' levels (SceneCopies::measureNeed),
+// as gpu_need.cs measures the lists' instances: an invocation a slot of the tree's copies, each part of a copy giving its
+// material the most pixels a unit of its mesh's UV covers on screen and the most a metre covers, and its mesh's chain the
+// most pixels across it covers, seen from the player's camera in every direction; and apart from that the same of the
+// copies the G-buffer's view drew by their triangles on its last frame.
 layout(local_size_x = 64) in;
 
 layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
@@ -20,21 +21,21 @@ layout(SFE_SET(0, 41), std430) readonly buffer TreeItems {
 layout(SFE_SET(0, 60), std430) readonly buffer TreeLastSeen {
     uint lastSeen[];
 };
-// gpu_texture_need.cs's: four words a material, each a float's bits.
+// gpu_need.cs's: four words a material, then from meshBase two a mesh id, each a float's bits.
 layout(SFE_SET(0, 65), std430) buffer Need {
     uint need[];
 };
 
 SFE_PUSH_BLOCK SceneNeedStep {
     vec4 eye;       // xyz the player's camera, w the pixels a metre covers a metre away
-    uint itemCount; // the tree's copies' slots
-    uint words;
+    uint itemCount;      // the tree's copies' slots
+    uint words;          // the materials' words: 0 none measured
     float nearest;
     float lead;
-    uint seenKnown; // 1: lastSeen says which were seen; 0: every copy counts as seen
-    uint pad0;
-    uint pad1;
-    uint pad2;
+    uint seenKnown;      // 1: lastSeen says which were seen; 0: every copy counts as seen
+    uint meshBase;       // where the meshes' words start
+    uint meshWords;      // and how many there are: 0 none measured
+    float pixelsPerUnit; // the pixels a unit of radius covers a unit away (sfeLodPixelsPerUnit, the camera's)
 } step;
 
 void main() {
@@ -61,22 +62,36 @@ void main() {
             continue;
         }
         GpuMesh mesh = meshes[part.mesh];
-        if (mesh.uvMetres <= 0.0 || 4u * part.material + 3u >= step.words) {
+        bool textures = mesh.uvMetres > 0.0 && 4u * part.material + 3u < step.words;
+        // The part's mesh is its chain's full level.
+        bool levels = mesh.lodCount > 1u && 2u * part.mesh + 1u < step.meshWords;
+        if (!textures && !levels) {
             continue;
         }
         vec3 meshCenter = (mesh.boundsMin + mesh.boundsMax) * 0.5;
         vec3 meshExtents = (mesh.boundsMax - mesh.boundsMin) * 0.5;
         vec3 center = (m * vec4(meshCenter, 1.0)).xyz;
         vec3 extents = abs(m[0].xyz) * meshExtents.x + abs(m[1].xyz) * meshExtents.y + abs(m[2].xyz) * meshExtents.z;
-        // From its box's nearest point, less the lead, never under the nearest counted (TextureStreaming::pixelsPerUv).
-        float distance = max(length(max(abs(center - step.eye.xyz) - extents, vec3(0.0))) - step.lead, step.nearest);
-        float perMetre = step.eye.w / distance;
-        float perUv = perMetre * mesh.uvMetres * scale;
-        atomicMax(need[4u * part.material], floatBitsToUint(perUv));
-        atomicMax(need[4u * part.material + 1u], floatBitsToUint(perMetre));
-        if (seen) {
-            atomicMax(need[4u * part.material + 2u], floatBitsToUint(perUv));
-            atomicMax(need[4u * part.material + 3u], floatBitsToUint(perMetre));
+        if (textures) {
+            // From its box's nearest point, less the lead, never under the nearest counted (TextureStreaming::pixelsPerUv).
+            float distance = max(length(max(abs(center - step.eye.xyz) - extents, vec3(0.0))) - step.lead, step.nearest);
+            float perMetre = step.eye.w / distance;
+            float perUv = perMetre * mesh.uvMetres * scale;
+            atomicMax(need[4u * part.material], floatBitsToUint(perUv));
+            atomicMax(need[4u * part.material + 1u], floatBitsToUint(perMetre));
+            if (seen) {
+                atomicMax(need[4u * part.material + 2u], floatBitsToUint(perUv));
+                atomicMax(need[4u * part.material + 3u], floatBitsToUint(perMetre));
+            }
+        }
+        if (levels) {
+            // From its box's centre, as the walk picks its level (sfeLodAllowed), less the lead.
+            float distance = max(length(center - step.eye.xyz) - step.lead, 1e-3);
+            float pixels = 2.0 * length(extents) * step.pixelsPerUnit / distance;
+            atomicMax(need[step.meshBase + 2u * part.mesh], floatBitsToUint(pixels));
+            if (seen) {
+                atomicMax(need[step.meshBase + 2u * part.mesh + 1u], floatBitsToUint(pixels));
+            }
         }
     }
 }

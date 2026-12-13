@@ -314,6 +314,9 @@ void main() {
                     level = 0u;
                 }
             }
+            // No finer than its chain holds on the device: the finest it has, whole, till the one asked for is there
+            // (MeshStreaming).
+            level = max(level, mesh.lodHeld);
             draw = draw && level == mesh.lodIndex;
         }
         if (view.occlusion == 1u) {

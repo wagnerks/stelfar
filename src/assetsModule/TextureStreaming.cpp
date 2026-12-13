@@ -605,7 +605,7 @@ namespace AssetsModule::TextureStreaming {
 	void measured(const uint32_t* words, const uint32_t count, const uint64_t frame) {
 		std::lock_guard lock(gMutex);
 		gMeasuredOn = frame;
-		// Four words a material (gpu_texture_need.cs): all its copies' pixels a UV unit and a metre cover, then its seen ones'.
+		// Four words a material (gpu_need.cs): all its copies' pixels a UV unit and a metre cover, then its seen ones'.
 		const uint32_t materials = count / 4;
 		for (auto* measured : { &gPerUv, &gPerMetre, &gSeenPerUv, &gSeenPerMetre }) {
 			measured->resize(materials);
@@ -639,7 +639,7 @@ namespace AssetsModule::TextureStreaming {
 		auto& told = gTold[mId];
 		told.clear();
 		const auto& screen = gLastMeasure;
-		// As gpu_texture_need.cs has a scene's copy: nearer by the lead, never nearer than the nearest.
+		// As gpu_need.cs has a scene's copy: nearer by the lead, never nearer than the nearest.
 		const auto pixels = [&](const float distance, const float metresPerUv, const float scale) {
 			return distance < 0.f || screen.pixelsPerMetre <= 0.f ? 0.f
 				: pixelsPerUv(distance - screen.lead, screen.nearest, screen.pixelsPerMetre, metresPerUv, scale);

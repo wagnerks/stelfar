@@ -15,6 +15,7 @@
 #include <json/writer.h>
 
 #include "assetsModule/TextureStreaming.h"
+#include "assetsModule/modelModule/MeshStreaming.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/VertexStreams.h"
 #include "core/ECSHandler.h"
@@ -203,6 +204,19 @@ namespace SFE::Render {
 			}
 			return key;
 		}
+
+		// The level a part of a shape of `radius` is baked at: the coarsest that strays from its full mesh by no more than
+		// half a texel of the bake.
+		template<class Part>
+		uint32_t bakeLevel(MeshVaoRegistry& meshes, const Part& part, const float radius) {
+			const float texel = 2.f * radius / static_cast<float>(kBakeTexels);
+			const auto first = meshes.meshEntry(part.mesh.meshId);
+			const float extent = Math::length(Math::Vec3(first.boundsMax[0], first.boundsMax[1], first.boundsMax[2])
+				- Math::Vec3(first.boundsMin[0], first.boundsMin[1], first.boundsMin[2]));
+			const uint32_t count = (std::min)((std::max)(part.mesh.lodCount, 1u), static_cast<uint32_t>(GpuMesh::kMaxLodErrors) + 1u);
+			const float allowed = extent > 0.f ? 0.5f * texel / extent : 0.f;
+			return LodRule::sfeLodLevel(first.lodErrors, first.lodLost, count, allowed, allowed);
+		}
 	}
 
 	struct SceneImpostors::ShapeState {
@@ -227,6 +241,8 @@ namespace SFE::Render {
 		float depth = 0.f;         // the nearest it was wanted at then
 		uint64_t failed = 0;       // the frame its textures were found gone, 0 never
 		AssetsModule::TextureStreaming::Held held;
+		// Its parts' meshes at the levels they are baked at (bakeLevel), held from the place taken till its bake is drawn.
+		MeshStreaming::Held levels;
 	};
 
 	// A shape's impostor to be made on the device: its parts as drawn into the bake.
@@ -244,6 +260,8 @@ namespace SFE::Render {
 			ComponentsModule::Materials materials;
 		};
 		std::vector<Part> parts;
+		// Its parts' levels, held as they are till it is drawn.
+		MeshStreaming::Held levels;
 	};
 
 	SceneImpostors::SceneImpostors() = default;
@@ -1008,7 +1026,7 @@ namespace SFE::Render {
 				break;
 			}
 			auto& state = *mShapes[shape];
-			if (!state.held.ready()) {
+			if (!state.held.ready() || !state.levels.ready()) {
 				continue;
 			}
 			bool live = true;
@@ -1020,10 +1038,12 @@ namespace SFE::Render {
 				state.pending = Slot{};
 				state.waiting = false;
 				state.held = {};
+				state.levels = {};
 				state.failed = mFrame;
 				continue;
 			}
 			Job job = jobOf(shape);
+			job.levels = std::move(state.levels);
 			job.id = ++mJobIds;
 			state.job = job.id;
 			mJobs.push_back(std::move(job));
@@ -1092,6 +1112,14 @@ namespace SFE::Render {
 				}
 			}
 			state.held = AssetsModule::TextureStreaming::Held(textures);
+			Math::Vec3 centre;
+			float radius = 0.f;
+			sphereOf(state.source.lo, state.source.hi, centre, radius);
+			std::vector<std::pair<uint32_t, uint32_t>> levels;
+			for (const auto& part : state.source.parts) {
+				levels.emplace_back(part.mesh.meshId, bakeLevel(*MeshVaoRegistry::instance(), part, radius));
+			}
+			state.levels = MeshStreaming::Held(std::move(levels));
 		}
 		// Those in a place not made yet, the ones given one now among them, and those the frame's few did not reach: by the
 		// shares of the last plan, whose walks it takes in.
@@ -1113,15 +1141,10 @@ namespace SFE::Render {
 		job.push.sphere[3] = radius;
 		job.push.flags = state.hemi ? ImpostorRule::kSfeImpostorHemi : 0u;
 		auto* meshes = MeshVaoRegistry::instance();
-		// Each part at the coarsest level that strays from it by no more than half a texel of the bake.
-		const float texel = 2.f * radius / static_cast<float>(kBakeTexels);
+		// Each part at the coarsest level that strays from it by no more than half a texel of the bake, held on the device
+		// since its place was taken (levels).
 		for (const auto& part : state.source.parts) {
-			const auto first = meshes->meshEntry(part.mesh.meshId);
-			const float extent = Math::length(Math::Vec3(first.boundsMax[0], first.boundsMax[1], first.boundsMax[2])
-				- Math::Vec3(first.boundsMin[0], first.boundsMin[1], first.boundsMin[2]));
-			const uint32_t count = (std::min)((std::max)(part.mesh.lodCount, 1u), static_cast<uint32_t>(GpuMesh::kMaxLodErrors) + 1u);
-			const float allowed = extent > 0.f ? 0.5f * texel / extent : 0.f;
-			const uint32_t level = LodRule::sfeLodLevel(first.lodErrors, first.lodLost, count, allowed, allowed);
+			const uint32_t level = bakeLevel(*meshes, part, radius);
 			const auto entry = meshes->meshEntry(part.mesh.meshId + level);
 			Job::Part out;
 			out.firstIndex = entry.firstIndex;

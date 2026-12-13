@@ -488,7 +488,7 @@ application's numbers file). So does a far copy of one (`distantTexture`), withi
   whole 4x4 blocks (Direct3D's rule), so a picture whose sides are not multiples of 4 times a power of two streams fewer
   levels, or none.
 - **What is asked.** Every few frames (`measure every`) a compute shader over the scene's copies drawn into the G-buffer
-  and as glass (`GpuScene::measureTextureNeed`, `shaders/gpu_texture_need.cs`) finds for each material the most pixels a
+  and as glass (`GpuScene::measureNeed`, `shaders/gpu_need.cs`) finds for each material the most pixels a
   unit of its mesh's UV covers at the nearest any of its copies stands: the distance to the copy's box, less how far the
   camera goes in `lead seconds` at its speed, and never under `nearest metres`. It is the same in every direction, so
   turning the camera asks for nothing new. A mesh knows the metres a unit of its UV spans (`GpuMesh::uvMetres`), the
@@ -533,6 +533,59 @@ application's numbers file). So does a far copy of one (`distantTexture`), withi
   counted by its size and format.
 - **What it does not hold.** Only textures read through the cache stream. A texture made otherwise stays as made: a
   picture loaded `Raw` or `Compressed`, an array, a pass's own targets and maps.
+
+## Meshes streamed
+
+A model's mesh with levels of detail holds on the device only the levels the screen asks of it, inside a budget
+(`assetsModule/modelModule/MeshStreaming.h`; the numbers are `SFE::Params` group `Geometry`, `stream...`, the budget
+`streamBudgetMiB`). The mesh the CPU keeps is what is sent up; nothing is read from disk again.
+
+- **How a chain lies.** A chain (a mesh with its levels, `Mesh::lodIndices`) is laid in the shared pool by its levels:
+  the vertices its coarsest level uses first, then those each finer level adds, so any level is the start of the
+  vertices with its own indices over them (`MeshStreaming::levelOrder`, `MeshStreamingPlan.h`). The coarsest level
+  lies in a place of its own, held for good, and the table's entries point there; holding a finer level `h` takes a
+  second place: the vertices up to `h`'s, and the indices of every level from the coarsest held finer down to `h`.
+  Coarser again, that place gives up its tail where it is; finer, a new one is taken and the old given back. A level's
+  entry tells the finest level held (`GpuMesh::lodHeld`), the same in every entry of the chain.
+- **The pool.** Each of the shared buffers is two regions: from its start what is held for good, one after another and
+  never moved (a `RenderMeshData` is copied and kept), then the finer levels' places, free ranges given out best fit
+  (`MeshStreaming::FreeRanges`). A region with no room lays the buffers again: new ones, what is held for good where it
+  was, the places held packed after it (`MeshStreaming::pack`), what was let go of left behind; the first region as large
+  as a model's reserve asks or a quarter more, the second an eighth more than the plan holds. It is laid again smaller
+  once it is half as large again as the plan, and a place that finds no room waits a few frames for what was let go of
+  before the places are packed. The bytes are moved by copies on the device at the start of the next frame's list
+  (`MeshVaoRegistry::recordMoves`); till then the frames draw from the old buffers by the table as it went up with them,
+  a frame a model was put up in among its waits as well.
+- **What is drawn.** The culls draw a copy at the level its size asks for and no finer than its chain holds
+  (`gpu_cull.cs`, `scene_copies.cs`): till the finer one is there, the finest held, whole. Glass, drawn at its full
+  level, draws the finest held.
+- **What is asked.** With the textures' measure (`GpuScene::measureNeed`, `shaders/gpu_need.cs`, the tree's copies in
+  `scene_need.cs`), every `streamMeasureEvery` frames: for each chain the most pixels across any of its copies covers,
+  from its box's centre less the textures' lead, on the screen the levels are picked by (`sfe_lod.glsl`); the level
+  asked is the one the culls draw a copy of that size at (`LodRule::sfeLodLevel`, the camera's `lodPixels` and
+  `lodLostPixels`). It is the same in every direction, so turning asks for nothing new. The ground within the square it
+  is drawn dense over asks for its full level, as it is drawn there; a caster asks by the shadow views' coarser pixels;
+  glass for its full level. Apart from that the same of the copies the camera's view drew on its last frame: what is
+  seen (a caster alone never is).
+- **The budget.** What is held for good (the coarsest levels, and the meshes held whole) counts first; the finer levels
+  have what it leaves. Over it, the unseen give way first: every chain asks as if its copies were a share of their size
+  (`Fit::unseen`, the largest that fits), then the seen do the same (`Fit::seen`), as the textures share theirs. The
+  shares go back up only as far as fits inside 90% of it, levels no longer asked for are kept `streamKeepSeconds` while
+  there is room, and let go of first, those asked for longest ago first; the finer ones are sent the seen first, then
+  those most levels short, at most `streamFrameMiB` a frame (one chain at least). What is let go of is given back once
+  no frame in flight reads it. If what is held for good is past the budget alone, every chain is held at its coarsest, a
+  warning says so once and the bridge's report (`fixedOverBudget`): what the scene holds is then the application's to
+  make smaller.
+- **Held whole.** A pass that draws a chain by itself, not through the culls (an impostor's bake), holds the level it
+  draws with a `MeshStreaming::Held` and waits for `ready()`. `stream` off holds every chain whole; a chain put up while
+  it is off stays whole for good. Clustered chains (`Geometry/clusters`), meshes with no levels and the scatter's own
+  buffers are not streamed.
+- **Waiting for it.** What waits for the picture (`SFE::Pending`, the shots) counts the chains still to be sent finer
+  (`meshes`).
+- **Looking at it.** The bridge command `geometry`, under `streaming`: the pool's bytes held for good, streamed, let go
+  of and free, its two regions, what the plan holds, its free pieces and how often it was laid again; the chains by the
+  finest level each holds; the changes still to make; and the last plan's fit, what it asked and held, against the
+  budget left for the finer levels.
 
 ## Copies drawn at any distance
 

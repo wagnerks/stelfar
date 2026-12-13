@@ -306,15 +306,22 @@ namespace SFE::Render {
 			const Math::Vec3& viewDir);
 		void drawSorted(CommandListHandle cmd, const View& view, uint32_t group) const;
 
-		// What the copies drawn into the G-buffer and as glass ask of their materials' textures (TextureStreaming), measured
-		// round `eye` in every direction (gpu_texture_need.cs): for the first `materials` entries of the material table, the
-		// most pixels a unit of a mesh's UV covers on a screen whose metre a metre away covers `pixelsPerMetre`, and the most
-		// a metre covers, every distance less `lead` metres and no less than `nearest`; and the same of the G-buffer's copies
-		// `seen` drew on its last frame (its occlusion cull's lastVisible; glass counts as seen). Recorded into `cmd` outside
-		// a render pass, before `seen` is culled again; what a frame slot measured handed to TextureStreaming::measured as the
-		// slot comes round again. `materials` 0: nothing measured this frame, only that read back.
-		void measureTextureNeed(CommandListHandle cmd, const View& seen, const Math::Vec3& eye, float pixelsPerMetre, float lead, float nearest,
-			uint32_t materials);
+		// What the copies drawn into the G-buffer and as glass ask of their materials' textures (TextureStreaming), and what
+		// those and the casters ask of their meshes' levels of detail (MeshStreaming), measured round `eye` in every direction
+		// (gpu_need.cs, and the tree's scene_need.cs). For the first `materials` entries of the material table, the most
+		// pixels a unit of a mesh's UV covers on a screen whose metre a metre away covers `pixelsPerMetre`, and the most a
+		// metre covers, every distance less `lead` metres and no less than `nearest`; for the chains of the first `meshes`
+		// ids of the mesh table, the most pixels across a copy covers on the screen its levels are picked by (sfe_lod.glsl),
+		// every distance less `lead` -- a caster's scaled to the camera's pixels by the shadow views' own, glass asking for
+		// its full level --; and the same of the G-buffer's copies `seen` drew on its last frame (its occlusion cull's
+		// lastVisible; glass counts as seen, a caster alone never). Recorded into `cmd` outside a render pass, before `seen`
+		// is culled again; what a frame slot measured handed to TextureStreaming::measured and MeshStreaming::measured as the
+		// slot comes round again. Both 0: nothing measured this frame, only that read back.
+		void measureNeed(CommandListHandle cmd, const View& seen, const Math::Vec3& eye, float pixelsPerMetre, float lead, float nearest,
+			uint32_t materials, uint32_t meshes);
+		// At the end of the frame's list, after every pass: what its passes wrote for the CPU copied out of the device's
+		// memory into memory the CPU reads fast (SceneCopies::endFrame). The device's thread.
+		void endFrame(CommandListHandle cmd);
 
 		// The variant of a vertex shader that draws a group's meshes: as it is for meshes hanging from bones, SFE_RIGID
 		// for the rest (sfe_skin.glsl), which leaves the skin's code out, and with it the registers it holds.
@@ -682,15 +689,20 @@ namespace SFE::Render {
 		SamplerHandle mEmptySampler;
 		DescriptorSetLayoutHandle mGlassLayout;
 		PipelineHandle mGlassPipeline;
-		// measureTextureNeed's: per frame slot the buffer measured into, a material's four words, read back as the slot comes
-		// round, and its sets, one a list measured.
+		// measureNeed's: per frame slot the buffer measured into on the device -- a material's four words, then from meshBase
+		// a mesh id's two --, the one it is copied into to be read back as the slot comes round, and its sets, one a list
+		// measured.
 		struct NeedSlot {
+			BufferHandle work;
 			BufferHandle need;
-			size_t capacity = 0; // words
-			uint32_t words = 0;  // measured into it and not read yet; 0 none
-			uint64_t frame = 0;  // the frame (SFE::Pending's) whose world it measured
-			std::array<DescriptorSetHandle, 2> sets{};
-			std::array<std::array<uint32_t, 7>, 2> boundIds{};
+			size_t capacity = 0;        // words
+			uint32_t words = 0;         // measured into it and not read yet; 0 none
+			uint32_t materialWords = 0; // of them the materials', from the start
+			uint32_t meshBase = 0;      // and the meshes', from here
+			uint32_t meshWords = 0;
+			uint64_t frame = 0;         // the frame (SFE::Pending's) whose world it measured
+			std::array<DescriptorSetHandle, 3> sets{};
+			std::array<std::array<uint32_t, 7>, 3> boundIds{};
 		};
 		DescriptorSetLayoutHandle mNeedLayout;
 		PipelineHandle mNeedPipeline;

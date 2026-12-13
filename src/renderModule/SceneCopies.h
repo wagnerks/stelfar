@@ -172,6 +172,9 @@ namespace SFE::Render {
 		// read each other's, a light's cascades, a point light's faces.
 		void beginWalks();
 		void endWalks(CommandListHandle cmd);
+		// After the frame's last walk: what its walks told of copied from where they wrote it, on the device, to where it is
+		// read back as the slot comes round (readBack) -- read where the GPU writes, it took a millisecond a frame.
+		void endFrame(CommandListHandle cmd);
 		// The voxels the view's last walk listed, of `parts` (kWithoutWords, kWithWords), drawn with `pipeline` (voxel.vs and
 		// voxel.fs; voxelLayout() its set 1), the pass's own set 0 bound already and its pipeline. Nothing for a view never
 		// walked.
@@ -188,15 +191,18 @@ namespace SFE::Render {
 		// The module `path` names (a variant's name with its define, as loadShader takes it), loaded once and kept while the
 		// scene lives: the passes' voxel pipelines made again (a feature switched off and on, a pass remade) load none anew.
 		ShaderModuleHandle shader(ShaderStage stage, const std::string& path);
-		// What the copies ask of their materials' textures, measured into `need` as gpu_texture_need.cs measures the lists'
-		// instances (GpuScene::measureTextureNeed): every copy's parts from the eye in every direction, and apart those
-		// `seen` (the G-buffer's view; null: every copy) drew by their triangles on its last frame. After `need` is emptied,
-		// before it is read back.
+		// What the copies ask of their materials' textures and of their meshes' levels, measured into `need` as gpu_need.cs
+		// measures the lists' instances (GpuScene::measureNeed): every copy's parts from the eye in every direction, and apart
+		// those `seen` (the G-buffer's view; null: every copy) drew by their triangles on its last frame. After `need` is
+		// emptied, before it is read back.
 		struct NeedInputs {
 			BufferHandle transforms;
 			BufferHandle meshes;
 			BufferHandle need;
-			uint32_t words = 0;
+			uint32_t words = 0;      // the materials' words, from the start: 0 none measured
+			uint32_t meshBase = 0;   // the meshes' two words a mesh id, from here
+			uint32_t meshWords = 0;  // 0 none measured
+			float pixelsPerUnit = 0.f; // the camera's (sfeLodPixelsPerUnit)
 			Math::Vec3 eye{ 0.f };
 			float pixelsPerMetre = 0.f;
 			float nearest = 0.f;
@@ -363,14 +369,18 @@ namespace SFE::Render {
 		std::array<size_t, kLists> mBinCapacity{};
 		BufferHandle mEmpty;
 
-		// The feedback, a buffer a frame slot, read back as its slot comes round, before the frame's first walk empties it.
+		// The feedback, a frame slot's: written by its frame's walks on the device (`work`), copied at the frame's end into
+		// `buffer` (endFrame), read back from it as the slot comes round, before the frame's first walk empties it.
 		struct Feedback {
+			BufferHandle work;
 			BufferHandle buffer;
 			uint32_t capacity = 0; // entries of each of its two lists
 			uint32_t shapes = 0;   // the shapes' words after them
 			uint32_t told = 0;     // of which the walks of its frame wrote
 			uint64_t frame = 0;    // the frame (SFE::Pending's) whose world they looked at
 			bool written = false;
+			bool copied = false;   // into `buffer`, at the end of the frame that wrote it
+			size_t words() const;
 		};
 		std::atomic<uint64_t> mWalked{ 0 }; // the frame of the last walk recorded
 		std::vector<Feedback> mFeedback;
