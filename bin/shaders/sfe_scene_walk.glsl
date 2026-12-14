@@ -100,7 +100,6 @@ layout(SFE_SET(0, 51), std430) readonly buffer TreeWalk {
 // The walk's counters, and the dispatches and the draw they make. Each list's counted past its capacity: what the view's
 // lists are made as large as (SceneCopies reads them back).
 layout(SFE_SET(0, 52), std430) buffer TreeCounters {
-    uint reached;        // cells whose copies are tried
     uint pending;        // copies' parts given a bin
     uint voxelItems;
     uint bricks;
@@ -108,7 +107,7 @@ layout(SFE_SET(0, 52), std430) buffer TreeCounters {
     uint impostors;      // copies drawn as their impostors, with no words of their own
     uint bricksWorded;   // bricks of copies with words
     uint impostorsWorded; // copies with words drawn as their impostors
-    uint copiesArgs[4];  // a workgroup a reached cell
+    uint copiesArgs[4];  // a workgroup a cell whose copies are tried: the cells reached, counted as scene_nodes.cs reaches them
     uint scatterArgs[4]; // a workgroup 64 parts
     uint bricksArgs[4];  // a workgroup a voxel item
     uint drawArgs[4];    // the voxels' draw: vertex count, instance count, first vertex, first instance

@@ -144,6 +144,7 @@ namespace {
 		float rowY[kCullCascades][4]{};
 		float perMetre[8]{};
 		float texels[8]{};
+		float shadowPixels[4]{};
 	};
 	// Mirrors SFE_SCATTER_DRAW in sfe_scatter.glsl.
 	struct DrawParams {
@@ -156,7 +157,7 @@ namespace {
 		float uv[3]{}; // xy its texture's, z its shape
 	};
 	static_assert(sizeof(Placed) == 32 && sizeof(ModelRow) == 48 && sizeof(ShapeRow) == 112 && sizeof(PlaceJob) == 48);
-	static_assert(sizeof(CullHead) == 29 * 16 && sizeof(Block) == 48 && sizeof(DrawParams) == 80);
+	static_assert(sizeof(CullHead) == 30 * 16 && sizeof(Block) == 48 && sizeof(DrawParams) == 80);
 
 	uint64_t chunkKey(const uint32_t layer, const int cx, const int cz) {
 		return (static_cast<uint64_t>(layer) << 56) | (static_cast<uint64_t>(static_cast<uint32_t>(cx) & 0xfffffffu) << 28)
@@ -1602,6 +1603,9 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 		head.more[1] = (std::max)(renderDataHandle.current.wind.y, 0.f);
 		head.more[2] = numbers.shadowTexels;
 		head.more[3] = numbers.shadowSeen;
+		head.shadowPixels[0] = numbers.shadowCardsTexels;
+		head.shadowPixels[1] = numbers.shadowFewestTexels;
+		head.shadowPixels[2] = numbers.shadowFullTexels;
 		for (size_t i = 0; i < 6; ++i) {
 			const auto& plane = frustum.*FrustumModule::kFrustumFaces[i];
 			head.faces[i][0] = plane.normal.x;

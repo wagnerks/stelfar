@@ -129,6 +129,9 @@ namespace SFE::Render::Scatter {
 		float fewestShare = 0.f;
 		float cardWiden = 0.f;
 		float shadowTexels = 0.f;  // a thing's height in a shadow map's texels below which it casts none there
+		float shadowCardsTexels = 0.f;  // its height in a shadow map's texels below which it casts by its biggest cards
+		float shadowFewestTexels = 0.f; // and by its fewest
+		float shadowFullTexels = 0.f;   // below which fewer, widened, cast for the rest (0 none)
 		float shadowSeen = 0.f;    // metres round the eye's view a shadow still counts in
 		float reliefShadowTexels = 0.f;
 		float placePerFrame = 0.f;

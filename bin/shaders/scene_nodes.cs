@@ -52,7 +52,7 @@ void main() {
         }
     }
     if (node.itemCount > 0u) {
-        // Never more than the cells: the list has room for every slot.
-        sfeTreeReached[atomicAdd(counters.reached, 1u)] = n;
+        // Never more than the cells: the list has room for every slot. Counted straight into the copies' dispatch.
+        sfeTreeReached[atomicAdd(counters.copiesArgs[0], 1u)] = n;
     }
 }

@@ -20,7 +20,11 @@ void main() {
     }
     if (i == 0u) {
         if (step.mode == 0u) {
-            counters.reached = 0u;
+            // The copies' dispatch, a workgroup a cell the cells' step reaches (scene_nodes.cs counts them into it).
+            counters.copiesArgs[0] = 0u;
+            counters.copiesArgs[1] = 1u;
+            counters.copiesArgs[2] = 1u;
+            counters.copiesArgs[3] = 0u;
             counters.voxelItems = 0u;
             counters.copies = 0u;
             counters.impostors = 0u;

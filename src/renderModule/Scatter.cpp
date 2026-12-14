@@ -33,6 +33,15 @@ namespace SFE::Render::Scatter {
 		// only a few of the many it crosses.
 		float& kShadowTexels = Params::value("Scatter", "shadowTexels", 12.f,
 			{ .help = "A scattered thing's height in a shadow cascade's texels below which it casts nothing into it.", .min = 0.f, .max = 100.f });
+		// A blade's shadow is as wide as it is, a fraction of a texel of all but the finest cascades: what a model of cards
+		// lays in a map is its coverage, which its fewer cards, widened, lay as well, so in a map it goes coarser than the
+		// eye's rule would take it for its height in texels.
+		float& kShadowCardsTexels = Params::value("Scatter", "shadowCardsTexels", 40.f,
+			{ .help = "A scattered thing's height in a shadow cascade's texels below which a model of cards casts by its biggest cards alone (cardShare of their area).", .min = 0.f, .max = 400.f });
+		float& kShadowFewestTexels = Params::value("Scatter", "shadowFewestTexels", 24.f,
+			{ .help = "Its height in a cascade's texels below which it casts by its fewest (fewestShare of their area).", .min = 0.f, .max = 400.f });
+		float& kShadowFullTexels = Params::value("Scatter", "shadowFullTexels", 0.f,
+			{ .help = "A scattered thing's height in a shadow cascade's texels below which fewer, widened, cast for the rest, as the eye thins them past fullPixels: a blade's shadow a fraction of a texel wide is its coverage, which fewer lay as well. 0: none thinned for the maps.", .min = 0.f, .max = 400.f });
 		float& kShadowSeen = Params::value("Scatter", "shadowSeen", 0.3f,
 			{ .help = "Metres round the eye's view a scattered thing's shadow, followed along the light to the ground, still counts in: the thing is drawn into the cascades drawn for this view. Below 0: every thing on a cascade's map.", .min = -1.f, .max = 5.f });
 		// Into a shadow map a relief is cut no finer than the map holds: by the camera alone, the cascade a few metres round
@@ -183,6 +192,9 @@ namespace SFE::Render::Scatter {
 		n.fewestShare = std::clamp(kFewestShare, 0.05f, n.cardShare);
 		n.cardWiden = std::clamp(kCardWiden, 0.f, 1.f);
 		n.shadowTexels = (std::max)(kShadowTexels, 0.f);
+		n.shadowCardsTexels = (std::max)(kShadowCardsTexels, 0.f);
+		n.shadowFewestTexels = std::clamp(kShadowFewestTexels, 0.f, n.shadowCardsTexels);
+		n.shadowFullTexels = (std::max)(kShadowFullTexels, 0.f);
 		n.shadowSeen = kShadowSeen;
 		n.reliefShadowTexels = (std::max)(kReliefShadowTexels, 0.f);
 		n.placePerFrame = (std::max)(kPlacePerFrame, 1.f);

@@ -56,7 +56,6 @@ namespace SFE::Render {
 
 		// sfe_scene_walk.glsl's TreeCounters: the lists' counts, then the dispatches' and the draw's arguments.
 		struct Counters {
-			uint32_t reached = 0;
 			uint32_t pending = 0;
 			uint32_t voxelItems = 0;
 			uint32_t bricks = 0;
@@ -65,14 +64,15 @@ namespace SFE::Render {
 			uint32_t bricksWorded = 0;
 			uint32_t impostorsWorded = 0;
 		};
-		constexpr size_t kCountersSize = 144;
-		constexpr size_t kCopiesArgs = 32;
-		constexpr size_t kScatterArgs = 48;
-		constexpr size_t kBricksArgs = 64;
-		constexpr size_t kDrawArgs = 80;
-		constexpr size_t kImpostorArgs = 96;
-		constexpr size_t kDrawWordedArgs = 112;
-		constexpr size_t kImpostorWordedArgs = 128;
+		constexpr size_t kCountersSize = 140;
+		constexpr size_t kCopiesArgs = 28;
+		constexpr size_t kScatterArgs = 44;
+		constexpr size_t kBricksArgs = 60;
+		constexpr size_t kDrawArgs = 76;
+		constexpr size_t kImpostorArgs = 92;
+		constexpr size_t kDrawWordedArgs = 108;
+		constexpr size_t kImpostorWordedArgs = 124;
+		static_assert(sizeof(Counters) == kCopiesArgs);
 
 		// scene_need.cs's SceneNeedStep.
 		struct NeedStep {
@@ -1139,16 +1139,12 @@ namespace SFE::Render {
 			rhi->cmdDispatch(cmd, ((std::max)(walk.bins * 2, walk.params.shapeCount) + kLocalSize - 1) / kLocalSize, 1, 1);
 		});
 		rhi->cmdPipelineBarrier(cmd, kComputeToCompute);
-		// The cells once a frame: the second phase takes the copies of those the first reached.
+		// The cells once a frame: the second phase takes the copies of those the first reached. They count themselves into the
+		// copies' dispatch as they are reached.
 		if (anyCells) {
 			each(cells, [&](const Walk& walk, SceneCopiesView&, const CullInputs&) {
 				run(walk, mNodesPipeline, {});
 				rhi->cmdDispatch(cmd, ((std::max)(mNodeSlots, 1u) + kLocalSize - 1) / kLocalSize, 1, 1);
-			});
-			rhi->cmdPipelineBarrier(cmd, kComputeToCompute);
-			each(cells, [&](const Walk& walk, SceneCopiesView&, const CullInputs&) {
-				run(walk, mArgsPipeline, Step{ 0 });
-				rhi->cmdDispatch(cmd, 1, 1, 1);
 			});
 			rhi->cmdPipelineBarrier(cmd, kComputeToIndirect);
 		}
@@ -1175,7 +1171,7 @@ namespace SFE::Render {
 		if (anyBricks) {
 			rhi->cmdPipelineBarrier(cmd, kComputeToCompute);
 			each(bricks, [&](const Walk& walk, SceneCopiesView& view, const CullInputs& in) {
-				run(walk, mArgsPipeline, Step{ 2 });
+				run(walk, mArgsPipeline, {});
 				rhi->cmdDispatch(cmd, 1, 1, 1);
 			const std::array<BufferHandle, kDrawBindings.size()> drawBuffers = { mCells, mShapeOfBuffer, or_(mShapeBuffer), or_(mPartBuffer),
 				or_(mModelBuffer), or_(mLevelBuffer), or_(mModelBrickBuffer), or_(mCellBricks.buffer), view.items, view.bricks, or_(mModelVoxelBuffer),
@@ -1395,6 +1391,8 @@ namespace SFE::Render {
 		if (check.countsOnly) {
 			uint32_t draw[4];
 			std::memcpy(draw, bytes + kDrawArgs, sizeof(draw));
+			uint32_t reached = 0;
+			std::memcpy(&reached, bytes + kCopiesArgs, sizeof(reached));
 			std::string first;
 			for (uint32_t i = 0; i < (std::min)(counters.bricks, 6u); ++i) {
 				uint32_t brick[4];
@@ -1405,7 +1403,7 @@ namespace SFE::Render {
 			}
 			rhi->unmapBuffer(check.copy);
 			LogsModule::Logger::LOG_INFO("Scene walk check (%s view): %u voxel items, %u bricks of %u, the draw %u vertices %u instances; reached %u, pending %u;%s",
-				check.view.c_str(), counters.voxelItems, counters.bricks, check.brickCapacity, draw[0], draw[1], counters.reached, counters.pending, first.c_str());
+				check.view.c_str(), counters.voxelItems, counters.bricks, check.brickCapacity, draw[0], draw[1], reached, counters.pending, first.c_str());
 			return;
 		}
 		const uint32_t items = (std::min)(counters.voxelItems, check.itemCapacity);

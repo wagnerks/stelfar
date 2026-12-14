@@ -35,6 +35,7 @@ struct SfeScatterCullHead {
     vec4 rowY[6];
     vec4 perMetre[2]; // each cascade's NDC a metre, four to a vec4
     vec4 texels[2];   // and its texels a metre
+    vec4 shadowPixels; // x Scatter/shadowCardsTexels, y shadowFewestTexels, z shadowFullTexels (0 none)
 };
 // The head, then each chunk drawn (x its first thing in the pool, y how many it has room for, z the cascades it is in, a
 // bit each, w its slot: how many it holds, slotCounts), then each shape's far ones (first, count) two shapes a word, then
@@ -108,6 +109,7 @@ struct Kept {
     uint level;
     bool hidden;
     uint zone;
+    float thinned; // how far past its full its thinning took it, the square of the distance over the full (1 none)
 };
 
 // Whether the thing is drawn at all, and how.
@@ -117,6 +119,7 @@ bool keep(SfeScatterPlaced placed, out Kept kept) {
     kept.level = 0u;
     kept.hidden = false;
     kept.zone = 0u;
+    kept.thinned = 1.0;
     SfeScatterModel model = models[kept.model];
     vec2 off = placed.posScale.xz - frame.head.eye.xz;
     float d2 = dot(off, off);
@@ -134,6 +137,7 @@ bool keep(SfeScatterPlaced placed, out Kept kept) {
             return false;
         }
         kept.placed.posScale.w *= scale;
+        kept.thinned = d2 / (full * full);
     }
     float fadeFrom = reach * frame.head.more.x;
     float d = sqrt(d2);
@@ -296,8 +300,8 @@ void sortChunk(bool put) {
         }
         vec4 b = bounds(kept.placed, model);
         bool seen = castsSeen(b);
-        // In a map it is no finer than the eye's level, nor than its height in the map's texels asks by the eye's rule
-        // (cardsPixels, fewestPixels): a blade a fraction of a texel wide lays only a few texels of the many it crosses,
+        // In a map it is no finer than the eye's level, nor than its height in the map's texels asks by the maps' own rule
+        // (shadowCardsTexels, shadowFewestTexels): a blade a fraction of a texel wide lays only a few texels of the many it crosses,
         // and the fewer cards its coarser levels keep, widened, lay as many. Into a map whose texels it spans too few of
         // (Scatter/shadowTexels) it casts nothing: it would lay a few texels of the many it crosses.
         float tall = model.measure.x * kept.placed.posScale.w;
@@ -309,14 +313,30 @@ void sortChunk(bool put) {
             if (texels < frame.head.more.z || !onMap(b, s)) {
                 continue;
             }
-            uint byTexels = texels >= frame.head.pixels.z ? 0u : texels >= frame.head.pixels.w ? 1u : 2u;
+            uint byTexels = texels >= frame.head.shadowPixels.x ? 0u : texels >= frame.head.shadowPixels.y ? 1u : 2u;
             uint level = max(kept.level, byTexels);
+            // Fewer stand for the rest in a map too, by its height in the map's texels as the eye thins them by their
+            // distance (shadowFullTexels the full, the eye's fullPixels): the shadow of a few widened covers as the many
+            // did, whose blades were each a fraction of a texel. Thinned no less than the eye thinned it already.
+            SfeScatterPlaced casting = kept.placed;
+            float full = frame.head.shadowPixels.z;
+            if (full > 0.0 && texels < full) {
+                float past = full * full / (texels * texels);
+                if (past > kept.thinned) {
+                    float was = sfeScatterThinned(kept.placed.more.z, kept.thinned, 1.0, model.seen.z);
+                    float now = sfeScatterThinned(kept.placed.more.z, past, 1.0, model.seen.z);
+                    if (now <= 0.0) {
+                        continue;
+                    }
+                    casting.posScale.w *= now / max(was, 1e-6);
+                }
+            }
             for (uint p = firstShape; p < firstShape + shapesOf; ++p) {
                 uint shadow = shadowKey(s, p, level);
                 if (put) {
                     uint at = atomicAdd(lists[keys() + shadow], 1u);
                     if (at < cull.step.z) {
-                        sorted[at] = kept.placed;
+                        sorted[at] = casting;
                     }
                 }
                 else {

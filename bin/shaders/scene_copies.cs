@@ -15,7 +15,7 @@ layout(local_size_x = 64) in;
 
 void main() {
     uint r = gl_WorkGroupID.x;
-    if (r >= counters.reached) {
+    if (r >= counters.copiesArgs[0]) {
         return;
     }
     SfeTreeNode node = sfeTreeNodes[sfeTreeReached[r]];
