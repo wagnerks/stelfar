@@ -2433,6 +2433,35 @@ namespace SFE::Render {
 		vkCmdCopyBuffer(list->cmd, source->buffer, destination->buffer, 1, &region);
 	}
 
+	void VulkanRHI::cmdCopyBufferRegions(const CommandListHandle cmd, const BufferHandle src, const BufferHandle dst, const BufferCopy* regions,
+		const size_t count)
+	{
+		const auto* list = getLive(m_commandLists, cmd.id);
+		const auto* source = getLive(m_buffers, src.id);
+		const auto* destination = getLive(m_buffers, dst.id);
+		if (!list || !list->recording || !source || !destination || count == 0) {
+			return;
+		}
+		std::vector<VkBufferCopy> copies;
+		copies.reserve(count);
+		for (size_t i = 0; i < count; ++i) {
+			const auto& one = regions[i];
+			if (one.size == 0) {
+				continue;
+			}
+			const bool inside = one.srcOffset <= source->desc.size && one.size <= source->desc.size - one.srcOffset
+				&& one.dstOffset <= destination->desc.size && one.size <= destination->desc.size - one.dstOffset;
+			if (!inside) {
+				RhiLog::error("VulkanRHI: cmdCopyBufferRegions OOB src=%zu dst=%zu size=%zu", one.srcOffset, one.dstOffset, one.size);
+				continue;
+			}
+			copies.push_back({ one.srcOffset, one.dstOffset, one.size });
+		}
+		if (!copies.empty()) {
+			vkCmdCopyBuffer(list->cmd, source->buffer, destination->buffer, static_cast<uint32_t>(copies.size()), copies.data());
+		}
+	}
+
 	void VulkanRHI::collectPassCounts() {
 		auto& counts = gPassCounts;
 		if (!counts.path || !m_pipelineStatistics) {

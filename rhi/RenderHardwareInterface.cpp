@@ -18,6 +18,13 @@ namespace SFE::Render {
 		return createShaderModule(desc);
 	}
 
+	void RenderHardwareInterface::cmdCopyBufferRegions(const CommandListHandle cmd, const BufferHandle src, const BufferHandle dst,
+		const BufferCopy* regions, const size_t count) {
+		for (size_t i = 0; i < count; ++i) {
+			cmdCopyBuffer(cmd, src, dst, regions[i].srcOffset, regions[i].dstOffset, regions[i].size);
+		}
+	}
+
 	void RenderHardwareInterface::cmdGpuMark(const CommandListHandle cmd, const char* label, const bool endsPass) {
 		// The pipeline drawn with since the last mark has its span closed first: a pass's own mark then ends its rest.
 		if (endsPass && mMarkedShader) {

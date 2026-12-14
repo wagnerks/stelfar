@@ -167,9 +167,54 @@ namespace SFE::MeshStreaming {
 			return segments;
 		}
 
-		// The pieces of segments [from, to) placed in `room`, each the best fit in turn, the largest first: false where one
-		// finds none.
-		bool placeOut(FreeRanges room, const std::vector<Segment>& segments, const size_t from, const size_t to, Clearing& out) {
+		// The pieces of segments [from, to) placed in the free ranges outside them, each the best fit in turn, the largest
+		// first: false where one finds none. Tried for many stretches, the free ranges are not copied for each: what a piece
+		// placed takes of a range is kept apart, the range's start moved past it (a few pieces, a few ranges).
+		bool placeOut(const FreeRanges& free, const std::vector<Segment>& segments, const size_t from, const size_t to, Clearing& out) {
+			const uint64_t stretchFirst = segments[from].first;
+			const uint64_t stretchEnd = segments[to - 1].first + segments[to - 1].count;
+			// The ranges a placed piece took the start of: where each began, where it begins now, its length now.
+			struct Taken {
+				uint64_t was = 0;
+				uint64_t first = 0;
+				uint64_t count = 0;
+			};
+			std::vector<Taken> taken;
+			const auto take = [&](const uint64_t count) {
+				// The shortest of the ranges outside the stretch as they were, not taken from, that is long enough...
+				uint64_t bestFirst = FreeRanges::kNone;
+				uint64_t bestCount = UINT64_MAX;
+				for (auto it = free.byCount().lower_bound(count); it != free.byCount().end(); ++it) {
+					const uint64_t first = it->second;
+					if (first >= stretchFirst && first < stretchEnd) {
+						continue;
+					}
+					if (std::any_of(taken.begin(), taken.end(), [&](const Taken& one) { return one.was == first; })) {
+						continue;
+					}
+					bestFirst = first;
+					bestCount = it->first;
+					break;
+				}
+				// ...or of those taken from, what is left of them.
+				Taken* from = nullptr;
+				for (auto& one : taken) {
+					if (one.count >= count && one.count < bestCount) {
+						from = &one;
+						bestCount = one.count;
+					}
+				}
+				if (from) {
+					const uint64_t at = from->first;
+					from->first += count;
+					from->count -= count;
+					return at;
+				}
+				if (bestFirst != FreeRanges::kNone) {
+					taken.push_back({ bestFirst, bestFirst + count, bestCount - count });
+				}
+				return bestFirst;
+			};
 			std::vector<size_t> moved;
 			for (size_t s = from; s < to; ++s) {
 				if (segments[s].piece != kFree) {
@@ -181,7 +226,7 @@ namespace SFE::MeshStreaming {
 			out.to.clear();
 			out.units = 0;
 			for (const size_t s : moved) {
-				const uint64_t at = room.take(segments[s].count);
+				const uint64_t at = take(segments[s].count);
 				if (at == FreeRanges::kNone) {
 					return false;
 				}
@@ -234,13 +279,7 @@ namespace SFE::MeshStreaming {
 		for (size_t tried = 0; tried < candidates.size() && tried < kClearingTries; ++tried) {
 			const auto& candidate = candidates[tried];
 			// Its pieces go where the stretch is not.
-			FreeRanges room = free;
-			for (size_t s = candidate.from; s < candidate.to; ++s) {
-				if (segments[s].piece == kFree) {
-					room.takeAt(segments[s].first, segments[s].count);
-				}
-			}
-			if (placeOut(std::move(room), segments, candidate.from, candidate.to, out)) {
+			if (placeOut(free, segments, candidate.from, candidate.to, out)) {
 				out.first = segments[candidate.from].first;
 				const auto& last = segments[candidate.to - 1];
 				out.count = last.first + last.count - out.first;

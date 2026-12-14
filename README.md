@@ -554,15 +554,25 @@ read from disk again.
   there is room -- what it held copied on the device, its old place let go of. Where no free range is long enough though
   all of them together are, a stretch is made free by moving the few pieces in it elsewhere (`MeshStreaming::clearing`),
   one at the frame's end for all the levels of the frame short of room, which wait for it together; where not, and as
-  soon as a plan holds more than they do, the buffers are made anew, a quarter larger at least, and laid again: what is held whole where it is, every
-  piece laid around it, the largest first, each in the first free range it fits (`MeshStreaming::layAgain`), so what is
-  free gathers at the end; new buffers, filled from the old ones on the device. They are made as large as the plan holds
-  and an eighth more, and smaller, laid again so, once half as large again as that. Together they stay inside the budget:
-  the plan holds eight ninths of it, and a buffer is made larger only as far as the budget leaves of the other -- at that
-  bound a level short of room waits for what is let go of and what is on its way, the buffer made larger past it only
-  when none is and the level still does not fit, and both smaller again once that is over. The bytes are moved at the start of
-  the list of the frame whose table points at them (`MeshVaoRegistry::recordMoves`): a frame draws from the buffers and by
-  the entries its table went up with (`takeChanged`, `drawnEntry`), and what is moved after -- a model put up while the
+  soon as a plan holds more than they do, the buffers are made larger, a quarter at least, everything where it is: new
+  buffers, filled from the old ones on the device, what is free, let go of or not written yet left out. They are made as
+  large as the plan holds and an eighth more. Together they stay inside the budget: the plan holds eight ninths of it, and
+  a buffer is made larger only as far as the budget leaves of the other -- at that bound a level short of room waits for
+  what is let go of and what is on its way, and once none is and it still does not fit, the buffer is laid again as long
+  as it is: what is held whole where it is, every piece laid around it, the largest first, each in the first free range it
+  fits (`MeshStreaming::layAgain`), so what is free gathers at the end. Laid again so too, smaller, once half as large
+  again as the plan holds, or past the budget where that fits inside it. What is put up is never kept waiting: made
+  larger past the bound if it must, and laid again inside it after.
+- **Off the device's thread** (`MeshPool`, the registry's buffers; `MeshLevelWork`, the levels made ready). A buffer made
+  larger for the streaming, and every laying again, is made by a worker (`Tasks`, high priority): the new buffers, the
+  layout, and the mesh table with every piece's entries where it lies then -- on the device too, made with its contents --,
+  all put in place by the device's thread at the start of a later frame in a fraction of a millisecond (swapped, the
+  growths on their way told where they lie, what one wrote by then copied with the rest). While a laying is worked out no
+  level is made or begun and nothing is put up (a model put up waits for it: `MeshPool::finish`); what is let go of is
+  still given back. The bytes are moved at the start of the list of the frame whose table points at them
+  (`MeshVaoRegistry::recordMoves`), each buffer's ranges one command (`cmdCopyBufferRegions`): a frame draws from the
+  buffers and by the entries its table went up with (`MeshVaoRegistry::sendTable`, `drawnEntry` -- the table as it was
+  kept while the frame is drawn, where the pool was laid again in it), and what is moved after -- a model put up while the
   device's thread waits in the frame -- is the next frame's. Room taken and not written yet is never copied over.
 - **Made ready by the workers.** A finer level asked for is given its room on the device's thread, and a worker lays its
   vertices and indices and writes them where they go (`Tasks`, normal priority); the frame after it is done, the table

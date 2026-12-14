@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include "assetsModule/modelModule/MeshLod.h"
+#include "assetsModule/modelModule/MeshPool.h"
 #include "assetsModule/modelModule/MeshStreaming.h"
 #include "assetsModule/modelModule/MeshStreamingPlan.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
@@ -879,11 +880,10 @@ namespace SFE::MeshStreamingTests {
 		// Every level a chain holds read where its entries say, as a draw reads it: each of its indices names, from the entry's
 		// first vertex, a vertex with the place and the texture's coordinates of the one the mesh's own level names there. The
 		// levels finer than held are not read (the culls draw none of them); a chain holding none has entries pointing nowhere.
-		void expectReads(Render::NullRHI& rhi, const Mesh<Vertex3D>& mesh, const uint32_t id, const char* when) {
-			auto* registry = MeshVaoRegistry::instance();
+		void expectReadsFrom(Render::NullRHI& rhi, const Mesh<Vertex3D>& mesh, const std::vector<GpuMesh>& table,
+			const std::array<Render::BufferHandle, VertexStreams::kCount>& streams, const Render::BufferHandle indexBuffer, const char* when) {
 			const auto levels = levelsOf(mesh);
 			const auto count = static_cast<uint32_t>(levels.size());
-			const auto table = registry->meshTable(id, count);
 			ASSERT_EQ(table.size(), count) << when;
 			const uint32_t held = table[0].lodHeld;
 			ASSERT_LE(held, count) << when;
@@ -894,12 +894,11 @@ namespace SFE::MeshStreamingTests {
 				}
 				return;
 			}
-			const auto places = readBack<VertexStreams::Place>(rhi, registry->vertexBuffers()[VertexStreams::kPlace], table[held].firstVertex,
-				table[held].vertexCount);
+			const auto places = readBack<VertexStreams::Place>(rhi, streams[VertexStreams::kPlace], table[held].firstVertex, table[held].vertexCount);
 			ASSERT_EQ(places.size(), table[held].vertexCount) << when;
 			for (uint32_t level = held; level < count; ++level) {
 				const auto& entry = table[level];
-				const auto indices = readBack<uint32_t>(rhi, registry->indexBuffer(), entry.firstIndex, entry.indexCount);
+				const auto indices = readBack<uint32_t>(rhi, indexBuffer, entry.firstIndex, entry.indexCount);
 				ASSERT_EQ(indices.size(), levels[level]->size()) << when << ", level " << level;
 				for (size_t i = 0; i < indices.size(); ++i) {
 					ASSERT_LT(indices[i], entry.vertexCount) << when << ", level " << level;
@@ -912,6 +911,12 @@ namespace SFE::MeshStreamingTests {
 					ASSERT_EQ(place.texCoords[1], own.texCoords.y) << when << ", level " << level << ", index " << i;
 				}
 			}
+		}
+		// As the registry has it now: its table, the frame's buffers.
+		void expectReads(Render::NullRHI& rhi, const Mesh<Vertex3D>& mesh, const uint32_t id, const char* when) {
+			auto* registry = MeshVaoRegistry::instance();
+			const auto table = registry->meshTable(id, static_cast<uint32_t>(levelsOf(mesh).size()));
+			expectReadsFrom(rhi, mesh, table, registry->vertexBuffers(), registry->indexBuffer(), when);
 		}
 
 		// A mesh held whole read where `entry` says, from the buffers `bound`: each index names a vertex with the place and
@@ -980,6 +985,10 @@ namespace SFE::MeshStreamingTests {
 				frame();
 			}
 			for (int i = 0; i < 4; ++i) {
+				frame();
+			}
+			// And the buffers made anew by a worker, begun in the last of them, put in place.
+			for (int i = 0; i < 8 && MeshVaoRegistry::instance()->streamStatus().remaking; ++i) {
 				frame();
 			}
 		}
@@ -1081,11 +1090,15 @@ namespace SFE::MeshStreamingTests {
 		};
 		expectHeld(count - 1, "put up");
 		EXPECT_EQ(registry->meshTable(id, 1)[0].firstVertex, data.firstVertex) << "its coarsest where it was put up";
-		const auto changedHas = [&] {
-			const auto changed = registry->takeChanged();
-			return std::any_of(changed.begin(), changed.end(), [&](const auto& run) { return run.first == id && run.second == count; });
+		// Its entries on the device as they are here, sent up with the frame's table.
+		const auto sentAsTheyAre = [&] {
+			Render::BufferHandle table;
+			Render::DeviceThread::run([&] { table = registry->sendTable(); }, "Mesh streaming test");
+			const auto sent = readBack<GpuMesh>(*kept.rhi, table, id, count);
+			const auto now = registry->meshTable(id, count);
+			return sent.size() == now.size() && std::memcmp(sent.data(), now.data(), now.size() * sizeof(GpuMesh)) == 0;
 		};
-		EXPECT_TRUE(changedHas());
+		EXPECT_TRUE(sentAsTheyAre());
 
 		// Finest: made ready by a worker as the frame begins it, made on the next.
 		registry->streamPlan({ { id, 0 } }, 0);
@@ -1096,7 +1109,7 @@ namespace SFE::MeshStreamingTests {
 		frame();
 		EXPECT_EQ(registry->streamPending(), 0u);
 		expectHeld(0, "finest");
-		EXPECT_TRUE(changedHas());
+		EXPECT_TRUE(sentAsTheyAre());
 		EXPECT_FALSE(registry->holds(id, 0)) << "made with this frame: on the device from the next";
 		frame();
 		EXPECT_TRUE(registry->holds(id, 0));
@@ -1471,8 +1484,8 @@ namespace SFE::MeshStreamingTests {
 	}
 
 	// Models put up together, the meshes held whole taken first and the chains' roots after: where the roots make the
-	// buffers larger, they are laid again while the whole meshes' room is taken and not yet written -- it stays where it is,
-	// and what the old buffers held there is not copied over what is written into it.
+	// buffers larger, they are made larger while the whole meshes' room is taken and not yet written -- it stays where it
+	// is, and what the old buffers held there is not copied over what is written into it.
 	TEST(MeshStreaming, PoolKeepsWhatItPutsUpWhileItIsLaidAgain) {
 		Kept kept;
 		auto* registry = MeshVaoRegistry::instance();
@@ -1509,7 +1522,7 @@ namespace SFE::MeshStreamingTests {
 		}
 	}
 
-	// The frame's table taken, then the buffers laid again before its list is begun (a model put up while the device's
+	// The frame's table sent up, then the buffers made larger before its list is begun (a model put up while the device's
 	// thread waits): the frame draws from the buffers its table points into, each entry as it went up; the move and the new
 	// entries are the next frame's, and read as the meshes once it is recorded.
 	TEST(MeshStreaming, PoolDrawsAFrameAsItsTableWentUp) {
@@ -1531,13 +1544,13 @@ namespace SFE::MeshStreamingTests {
 		Render::BufferHandle boundIndices;
 		GpuMesh heldBefore;
 		Render::DeviceThread::run([&] {
-			registry->takeChanged();
+			registry->sendTable();
 			bound = registry->vertexBuffers();
 			boundIndices = registry->indexBuffer();
 			heldBefore = registry->meshEntry(heldId);
 			const auto resized = registry->streamStatus().resized;
 			registry->initMeshes(pointers);
-			EXPECT_GT(registry->streamStatus().resized, resized) << "not laid again: the test does not reach it";
+			EXPECT_GT(registry->streamStatus().resized, resized) << "not made larger: the test does not reach it";
 		}, "Mesh streaming test");
 		// Drawn in the frame: the buffers and the entries its table had.
 		EXPECT_EQ(registry->vertexBuffers(), bound);
@@ -1567,5 +1580,302 @@ namespace SFE::MeshStreamingTests {
 		for (auto& mesh : chains) {
 			expectReads(*kept.rhi, mesh, registry->get(&mesh).meshId, "put up during the frame");
 		}
+	}
+
+	namespace {
+		// A frame of a pool of the test's own on the device's thread, driven by hand as MeshVaoRegistry drives its own: what
+		// no frame in flight reads given back and a remake a worker is done with put in place, the growths of `made` made, the
+		// frame's end, its buffers taken and its moves recorded.
+		void poolFrame(MeshPool& pool, const std::vector<uint32_t>& made = {}) {
+			Render::DeviceThread::run([&] {
+				pool.begin(2);
+				for (const uint32_t id : made) {
+					pool.made(id);
+				}
+				pool.end();
+				pool.seal();
+				std::vector<MeshPool::Move> moves;
+				std::vector<Render::BufferHandle> left;
+				pool.takeMoves(moves, left);
+				auto* rhi = Engine::instance()->rhi();
+				const auto cmd = rhi->beginCommandList(Render::CommandListType::Graphics);
+				pool.recordMoves(cmd, moves, std::move(left));
+				rhi->endCommandList(cmd);
+			}, "Mesh pool test");
+		}
+
+		// What a piece of the test's pool holds: its vertices at (its id, their place in it), its indices its id's millions
+		// and their place.
+		std::vector<Vertex3D> poolVertices(const uint32_t id, const uint32_t from, const uint32_t to) {
+			std::vector<Vertex3D> out(to - from);
+			for (uint32_t k = from; k < to; ++k) {
+				out[k - from].position = { static_cast<float>(id), static_cast<float>(k), 0.f };
+			}
+			return out;
+		}
+		std::vector<uint32_t> poolIndices(const uint32_t id, const uint32_t from, const uint32_t to) {
+			std::vector<uint32_t> out(to - from);
+			for (uint32_t k = from; k < to; ++k) {
+				out[k - from] = id * 1000000u + k;
+			}
+			return out;
+		}
+		// What a growth of piece `id` adds, written by hand where it lies as a worker writes it.
+		void writePoolGrowth(MeshPool& pool, const uint32_t id) {
+			auto& growth = *pool.piece(id).growth;
+			const auto vertices = poolVertices(id, growth.from.vertices, growth.to.vertices);
+			const auto indices = poolIndices(id, growth.from.indices, growth.to.indices);
+			pool.writeGrowth(growth, vertices.data(), vertices.size(), indices.data(), indices.size());
+		}
+		// `units` of what was written for `id`, read from `at` in the frame's buffers.
+		void expectPoolReads(Render::NullRHI& rhi, const MeshPool& pool, const uint32_t id, const MeshPool::Place at, const MeshPool::Units units,
+			const char* when) {
+			const auto places = readBack<VertexStreams::Place>(rhi, pool.boundStreams()[VertexStreams::kPlace], at.vertex, units.vertices);
+			const auto indices = readBack<uint32_t>(rhi, pool.boundIndices(), at.index, units.indices);
+			ASSERT_EQ(places.size(), units.vertices) << when << ", " << id;
+			ASSERT_EQ(indices.size(), units.indices) << when << ", " << id;
+			for (uint32_t k = 0; k < units.vertices; ++k) {
+				ASSERT_EQ(places[k].position[0], static_cast<float>(id)) << when << ", " << id << ", vertex " << k;
+				ASSERT_EQ(places[k].position[1], static_cast<float>(k)) << when << ", " << id << ", vertex " << k;
+			}
+			for (uint32_t k = 0; k < units.indices; ++k) {
+				ASSERT_EQ(indices[k], id * 1000000u + k) << when << ", " << id << ", index " << k;
+			}
+		}
+	}
+
+	// A pool laid again by its worker while it is used (MeshPool, one of the test's own, driven by hand): what the growths on
+	// their way write -- before it is asked, while it is worked out, after it is put in place -- lies where their pieces are
+	// laid; no growth begins meanwhile; what is put up meanwhile waits for it to be put in place and is laid after it; the
+	// owner's part worked out from where the pieces lie then. Made larger with growths on their way, what one wrote is copied
+	// with the rest and the other writes into the new buffers. Every piece reads as what was written into it.
+	TEST(MeshStreaming, PoolLaidAgainKeepsWhatChangesMeanwhile) {
+		Kept kept;
+		ASSERT_NE(kept.rhi, nullptr);
+		struct Told : MeshPool::Owner {
+			int prepared = 0;
+			int puts = 0;
+			std::vector<MeshPool::Place> places;
+			void prepare(const MeshPool::Remake& remake) override {
+				++prepared;
+				places = remake.places;
+			}
+			void put(const MeshPool::Remake&) override {
+				++puts;
+			}
+		} owner;
+		MeshPool pool(&owner);
+		// However the test ends, no worker reads the pool once it is gone.
+		struct Settled {
+			MeshPool& pool;
+			~Settled() {
+				if (const auto remake = pool.remaking()) {
+					pool.waitFor(*remake);
+				}
+			}
+		} settled{ pool };
+		// Far longer than what it holds, so the plan lays it again smaller.
+		Render::DeviceThread::run([&] { pool.reserve({ 600000, 2200000 }); }, "Mesh pool test");
+		constexpr uint32_t kPieces = 8;
+		std::vector<MeshPool::Units> units;
+		MeshPool::Units all;
+		for (uint32_t i = 0; i < kPieces; ++i) {
+			units.push_back({ 1000 + 300 * i, 3000 + 600 * i });
+			all.vertices += units.back().vertices;
+			all.indices += units.back().indices;
+		}
+		// Put up back to back, as roots are.
+		Render::DeviceThread::run([&] {
+			MeshPool::Place at;
+			ASSERT_TRUE(pool.takeRoots(all, at));
+			for (uint32_t i = 0; i < kPieces; ++i) {
+				ASSERT_EQ(pool.addPiece(at, units[i]), i);
+				const auto vertices = poolVertices(i, 0, units[i].vertices);
+				const auto indices = poolIndices(i, 0, units[i].indices);
+				pool.write(at, vertices.data(), vertices.size(), indices.data(), indices.size());
+				at.vertex += units[i].vertices;
+				at.index += units[i].indices;
+			}
+		}, "Mesh pool test");
+		poolFrame(pool);
+		const auto expectPieces = [&](const char* when) {
+			for (uint32_t id = 0; id < kPieces; ++id) {
+				expectPoolReads(*kept.rhi, pool, id, pool.piece(id).at, pool.piece(id).held, when);
+				if (::testing::Test::HasFatalFailure()) {
+					return;
+				}
+			}
+		};
+		expectPieces("put up");
+		const auto before = pool.status();
+
+		// Three pieces made to hold three times as much: each one's end is the next one's, so it is moved.
+		const auto thrice = [&](const uint32_t id) { return MeshPool::Units{ units[id].vertices * 3, units[id].indices * 3 }; };
+		for (const uint32_t id : { 0u, 2u, 4u }) {
+			ASSERT_EQ(pool.grow(id, thrice(id)), MeshPool::Room::Taken);
+		}
+		ASSERT_TRUE(pool.piece(0).growth->moves[0]) << "its end is the next piece's: moved";
+		writePoolGrowth(pool, 0);
+		// And one made to hold half: its end let go of, read by the frames in flight.
+		pool.cut(6, { units[6].vertices / 2, units[6].indices / 2 });
+		// A plan of far less than its room: laid again smaller, by a worker.
+		std::array<uint64_t, 2> planned{};
+		for (uint32_t i = 0; i < kPieces; ++i) {
+			planned[0] += thrice(i).vertices;
+			planned[1] += thrice(i).indices;
+		}
+		pool.plan(planned, UINT64_MAX);
+		pool.end();
+		ASSERT_TRUE(pool.laying()) << "not laid again smaller: the test does not reach it";
+		EXPECT_EQ(pool.grow(1, thrice(1)), MeshPool::Room::Wait) << "a growth begun while it is laid again";
+		writePoolGrowth(pool, 2);
+		// What is put up meanwhile: the laying put in place first, its room taken after.
+		const MeshPool::Units wholeUnits{ 500, 1500 };
+		MeshPool::Place wholeAt;
+		Render::DeviceThread::run([&] {
+			ASSERT_TRUE(pool.takeWhole(wholeUnits, wholeAt, false));
+			EXPECT_FALSE(pool.laying());
+			const auto vertices = poolVertices(kPieces, 0, wholeUnits.vertices);
+			const auto indices = poolIndices(kPieces, 0, wholeUnits.indices);
+			pool.write(wholeAt, vertices.data(), vertices.size(), indices.data(), indices.size());
+		}, "Mesh pool test");
+		EXPECT_EQ(owner.prepared, 1);
+		EXPECT_EQ(owner.puts, 1);
+		ASSERT_EQ(owner.places.size(), kPieces);
+		for (uint32_t id = 0; id < kPieces; ++id) {
+			EXPECT_EQ(owner.places[id].vertex, pool.piece(id).at.vertex) << "piece " << id << ": worked out where it is laid";
+			EXPECT_EQ(owner.places[id].index, pool.piece(id).at.index) << "piece " << id;
+		}
+		EXPECT_LT(pool.status().capacityBytes, before.capacityBytes) << "laid again smaller";
+		writePoolGrowth(pool, 4);
+		// The three made on the next frame, each written before, while or after the pool was laid again.
+		poolFrame(pool, { 0, 2, 4 });
+		expectPieces("laid again");
+		expectPoolReads(*kept.rhi, pool, kPieces, wholeAt, wholeUnits, "put up while laid again");
+
+		// Made larger, at once, with two growths on their way: one written before, one after.
+		ASSERT_EQ(pool.grow(1, thrice(1)), MeshPool::Room::Taken);
+		ASSERT_EQ(pool.grow(3, thrice(3)), MeshPool::Room::Taken);
+		writePoolGrowth(pool, 1);
+		const auto resized = pool.status().resized;
+		const auto vertexBuffer = pool.boundStreams()[VertexStreams::kPlace];
+		Render::DeviceThread::run([&] { pool.reserve({ 2000000, 0 }); }, "Mesh pool test");
+		EXPECT_GT(pool.status().resized, resized) << "not made larger: the test does not reach it";
+		writePoolGrowth(pool, 3);
+		poolFrame(pool, { 1, 3 });
+		EXPECT_NE(pool.boundStreams()[VertexStreams::kPlace], vertexBuffer);
+		expectPieces("made larger");
+		expectPoolReads(*kept.rhi, pool, kPieces, wholeAt, wholeUnits, "made larger");
+
+		// Its buffers let go of: what was let go of given back and the pool laid again smaller by it put in place, the old
+		// buffers let go of by the frames after, the last here.
+		for (int i = 0; i < 12 && (i < 6 || pool.remaking()); ++i) {
+			if (const auto remake = pool.remaking()) {
+				pool.waitFor(*remake);
+			}
+			poolFrame(pool);
+		}
+		ASSERT_FALSE(pool.remaking());
+		poolFrame(pool);
+		expectPieces("at the end");
+		auto* rhi = Engine::instance()->rhi();
+		for (const auto buffer : pool.boundStreams()) {
+			rhi->destroyBuffer(buffer);
+		}
+		rhi->destroyBuffer(pool.boundIndices());
+	}
+
+	// The frame's table sent up, then the pool laid again by its worker put in place before the frame's list is begun (a
+	// model put up while the device's thread waits): the frame draws from the buffers its table points into, each entry as
+	// it went up, its table on the device as it was; the table laid again with the pool, made by the same worker, is the
+	// next frame's, and every chain reads as its mesh once the move is recorded.
+	TEST(MeshStreaming, PoolDrawsAFrameAsItsTableWentUpWhileLaidAgain) {
+		Kept kept;
+		auto* registry = MeshVaoRegistry::instance();
+		settle();
+		auto& meshes = lasting(std::vector<Mesh<Vertex3D>>{});
+		for (int i = 0; i < 6; ++i) {
+			meshes.push_back(ball(200, 400));
+		}
+		std::vector<Mesh<Vertex3D>*> pointers;
+		for (auto& mesh : meshes) {
+			pointers.push_back(&mesh);
+		}
+		registry->initMeshes(pointers);
+		std::vector<RenderMeshData> data;
+		for (auto& mesh : meshes) {
+			data.push_back(registry->get(&mesh));
+			ASSERT_NE(data.back().meshId, 0u);
+		}
+		const auto askAll = [&](const bool finest) {
+			std::vector<std::pair<uint32_t, uint32_t>> changes;
+			for (const auto& one : data) {
+				changes.emplace_back(one.meshId, finest ? 0u : one.lodCount - 1);
+			}
+			registry->streamPlan(changes, finest ? 0 : changes.size());
+		};
+		// Finest, then coarsest: once what was let go of is given back, the pool is laid again smaller.
+		askAll(true);
+		settle();
+		askAll(false);
+		bool laying = false;
+		for (int i = 0; i < 16 && !laying; ++i) {
+			frame();
+			laying = registry->streamStatus().remaking;
+		}
+		ASSERT_TRUE(laying) << "not laid again: the test does not reach it";
+
+		auto& extra = lasting(ball(30, 60));
+		std::array<Render::BufferHandle, VertexStreams::kCount> bound{};
+		Render::BufferHandle boundIndices;
+		Render::BufferHandle table;
+		std::vector<std::vector<GpuMesh>> sent;
+		Render::DeviceThread::run([&] {
+			table = registry->sendTable();
+			bound = registry->vertexBuffers();
+			boundIndices = registry->indexBuffer();
+			for (const auto& one : data) {
+				sent.push_back(registry->meshTable(one.meshId, one.lodCount));
+			}
+			const auto resized = registry->streamStatus().resized;
+			registry->initMeshes({ &extra });
+			EXPECT_GT(registry->streamStatus().resized, resized) << "the pool laid again not put in place";
+		}, "Mesh streaming test");
+		EXPECT_FALSE(registry->streamStatus().remaking);
+		// Drawn in the frame: its buffers, its entries, its table on the device.
+		EXPECT_EQ(registry->vertexBuffers(), bound);
+		EXPECT_EQ(registry->indexBuffer(), boundIndices);
+		bool moved = false;
+		for (size_t i = 0; i < data.size(); ++i) {
+			std::vector<GpuMesh> drawn;
+			for (uint32_t level = 0; level < data[i].lodCount; ++level) {
+				drawn.push_back(registry->drawnEntry(data[i].meshId + level));
+				const auto now = registry->meshEntry(data[i].meshId + level);
+				moved = moved || now.firstVertex != drawn.back().firstVertex || now.firstIndex != drawn.back().firstIndex;
+			}
+			EXPECT_EQ(std::memcmp(drawn.data(), sent[i].data(), drawn.size() * sizeof(GpuMesh)), 0) << "chain " << i << ": drawn as it went up";
+			const auto onDevice = readBack<GpuMesh>(*kept.rhi, table, data[i].meshId, data[i].lodCount);
+			ASSERT_EQ(onDevice.size(), sent[i].size());
+			EXPECT_EQ(std::memcmp(onDevice.data(), sent[i].data(), onDevice.size() * sizeof(GpuMesh)), 0) << "chain " << i << ": the frame's table";
+			expectReadsFrom(*kept.rhi, meshes[i], drawn, bound, boundIndices, "the frame's");
+		}
+		EXPECT_TRUE(moved) << "no piece moved: not laid again";
+		EXPECT_EQ(registry->drawnEntry(registry->get(&extra).meshId).indexCount, 0u) << "a mesh put up after the table is drawn";
+		// Its list, then the next frame's: the move recorded, the table laid again on the device as it is here.
+		frame();
+		frame();
+		EXPECT_NE(registry->vertexBuffers(), bound);
+		for (size_t i = 0; i < meshes.size(); ++i) {
+			expectReads(*kept.rhi, meshes[i], data[i].meshId, "laid again");
+		}
+		expectReads(*kept.rhi, extra, registry->get(&extra).meshId, "put up as it was laid again");
+		Render::BufferHandle now;
+		Render::DeviceThread::run([&] { now = registry->sendTable(); }, "Mesh streaming test");
+		const auto all = registry->meshTable();
+		const auto onDevice = readBack<GpuMesh>(*kept.rhi, now, 0, all.size());
+		ASSERT_EQ(onDevice.size(), all.size());
+		EXPECT_EQ(std::memcmp(onDevice.data(), all.data(), all.size() * sizeof(GpuMesh)), 0) << "the table on the device as it is";
+		settle();
+		expectAccounted("after it");
 	}
 }

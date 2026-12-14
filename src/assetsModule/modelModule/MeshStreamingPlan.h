@@ -53,6 +53,8 @@ namespace SFE::MeshStreaming {
 		size_t pieces() const { return mByFirst.size(); }
 		// The free ranges by their first unit: first -> count.
 		const std::map<uint64_t, uint64_t>& ranges() const { return mByFirst; }
+		// And by their length, the shortest first: count -> first.
+		const std::multimap<uint64_t, uint64_t>& byCount() const { return mByCount; }
 
 	private:
 		void insert(uint64_t first, uint64_t count);

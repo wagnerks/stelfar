@@ -699,7 +699,7 @@ namespace SFE::Render {
 		// After the lists: every mesh an instance refers to already exists by then. The streamed meshes' levels changed first
 		// (MeshStreaming), their entries with the rest.
 		MeshStreaming::frame(frameSlots());
-		uploadMeshes();
+		mMeshes = MeshVaoRegistry::instance()->sendTable();
 		uploadReach();
 		mCopies->upload();
 	}
@@ -709,40 +709,6 @@ namespace SFE::Render {
 		const float seconds = mBudgetAt < 0.0 ? 0.f : static_cast<float>(now - mBudgetAt);
 		mBudgetAt = now;
 		mBudget.step(ms, seconds, { .budgetMs = kBudgetMs, .most = kBudgetMost, .deadZone = kBudgetDeadZone, .rate = kBudgetRate });
-	}
-
-	void GpuScene::uploadMeshes() {
-		auto* registry = MeshVaoRegistry::instance();
-		// The entries of streamed chains whose levels held changed, sent up again where they are up already.
-		const auto changed = registry->takeChanged();
-		const size_t count = registry->meshCount();
-		if (count == mMeshesUploaded && changed.empty()) {
-			return;
-		}
-		// The new ones go up as they are added, the whole table where the buffer is replaced.
-		auto* rhi = Engine::instance()->rhi();
-		size_t first = mMeshesUploaded;
-		if (!mMeshes || count > mMeshCapacity) {
-			retire(mMeshes);
-			mMeshCapacity = (std::max)(mMeshCapacity, size_t{ 64 });
-			while (mMeshCapacity < count) {
-				mMeshCapacity *= 2;
-			}
-			mMeshes = createBuffer(mMeshCapacity * sizeof(GpuMesh), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene meshes");
-			first = 0;
-		}
-		for (const auto& [id, entries] : changed) {
-			if (id >= first) {
-				continue;
-			}
-			const auto table = registry->meshTable(id, (std::min)(size_t{ entries }, first - id));
-			rhi->updateBuffer(mMeshes, id * sizeof(GpuMesh), table.size() * sizeof(GpuMesh), table.data());
-		}
-		if (first < count) {
-			const auto table = registry->meshTable(first);
-			rhi->updateBuffer(mMeshes, first * sizeof(GpuMesh), table.size() * sizeof(GpuMesh), table.data());
-			mMeshesUploaded = first + table.size();
-		}
 	}
 
 	void GpuScene::markEntity(const ecss::EntityId entity) {

@@ -1106,6 +1106,16 @@ namespace SFE::Render
 		// Copies between two buffers at this point in the list, so the destination takes the source as it
 		// stands here rather than after whatever the rest of the frame writes into it.
 		virtual void cmdCopyBuffer(CommandListHandle cmd, BufferHandle src, BufferHandle dst, size_t srcOffset, size_t dstOffset, size_t size) = 0;
+		// Many regions of one buffer copied into another at this point in the list, as cmdCopyBuffer would each in their
+		// order: `count` of them, each `size` bytes from `srcOffset` to `dstOffset`, none writing what another reads. One
+		// command where the backend has one (Vulkan's takes them all), a copy each where it has not: a buffer laid again
+		// is thousands of pieces, each its own copy cost the device's thread a microsecond.
+		struct BufferCopy {
+			size_t srcOffset = 0;
+			size_t dstOffset = 0;
+			size_t size = 0;
+		};
+		virtual void cmdCopyBufferRegions(CommandListHandle cmd, BufferHandle src, BufferHandle dst, const BufferCopy* regions, size_t count);
 
 		// One list per call. Submit a list before beginning the next one: Vulkan records every list of a
 		// frame into the same command buffer, so a second open list overwrites the first.

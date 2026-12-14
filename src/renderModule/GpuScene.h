@@ -595,7 +595,6 @@ namespace SFE::Render {
 		void growGroup(ListData& data, uint32_t group, uint32_t capacity);
 		void compact(ListData& data);
 		void uploadList(ListData& data, const char* name);
-		void uploadMeshes();
 		// First slot and count of a glass group's one batch.
 		std::pair<uint32_t, uint32_t> glassRange(uint32_t group) const;
 		struct CullParams;
@@ -670,9 +669,8 @@ namespace SFE::Render {
 		BufferHandle mReachBuffer;
 		size_t mReachCapacity = 0;
 
+		// The registry's mesh table as it went up for the frame (MeshVaoRegistry::sendTable).
 		BufferHandle mMeshes;
-		size_t mMeshesUploaded = 0;
-		size_t mMeshCapacity = 0;
 
 		DescriptorSetLayoutHandle mCullLayout;
 		PipelineHandle mCullPipeline;
