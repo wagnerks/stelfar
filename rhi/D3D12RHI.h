@@ -20,7 +20,7 @@ namespace SFE::Render {
 		D3D12RHI();
 		~D3D12RHI() override;
 
-		bool init() override;
+		[[nodiscard]] bool init() override;
 		void cleanup() override;
 		void waitIdle() override;
 		GraphicsBackend backend() const override { return GraphicsBackend::D3D12; }

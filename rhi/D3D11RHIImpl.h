@@ -397,7 +397,8 @@ namespace SFE::Render {
 
 		// D3D11RHI.cpp
 		bool createDevice();
-		void createFixedObjects();
+		// What every frame stands on: false at the first that could not be made, the rest not tried.
+		bool createFixedObjects();
 		void drainMessages();
 		void checkHr(HRESULT hr, const char* what);
 		bool ensureSwapchain(const RhiSurface& surface);

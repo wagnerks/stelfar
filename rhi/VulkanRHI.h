@@ -225,7 +225,7 @@ namespace SFE::Render
 		uint32_t frameInFlight() const override { return m_currentFrame; }
 		uint32_t framesInFlight() const override { return kMaxFramesInFlight; }
 
-		bool init() override;
+		[[nodiscard]] bool init() override;
 		// The surface, the debug messenger and the instance let go of: cleanup's last, and all of it where the device was
 		// never made.
 		void destroyInstance();
@@ -390,7 +390,7 @@ namespace SFE::Render
 		// from the immediates (made the first time more threads want one at once than there are), and puts them back.
 		void submitImmediate(const std::function<void(VkCommandBuffer)>& record, const std::function<void()>& afterSubmit = {});
 		void destroyImmediates();
-		void createDescriptorPool();
+		bool createDescriptorPool();
 		void destroyDescriptorPool();
 		// A dead handle becomes the empty layout: a hole, so set N of the desc stays set N of the shaders.
 		void expandSetLayouts(const std::vector<DescriptorSetLayoutHandle>& handles, std::vector<VkDescriptorSetLayout>& out) const;
@@ -412,12 +412,12 @@ namespace SFE::Render
 		RenderPassHandle synthesizeGraphicsRenderPass(const GraphicsPipelineDesc& desc);
 		VkBuffer createStagingBuffer(size_t size, VmaAllocation& allocation, const void* data);
 		void destroyStagingBuffer(VkBuffer buffer, VmaAllocation allocation);
-		void createAllocator();
+		bool createAllocator();
 		void destroyAllocator();
-		void createUploadRings();
+		bool createUploadRings();
 		void destroyUploadRings();
 		void waitForInFlightFrame();
-		void createTimestampQueries();
+		bool createTimestampQueries();
 		void destroyTimestampQueries();
 		void collectGpuTimestamp();
 		// SFE_PASS_COUNTS=<file>: a pipeline statistics query a pass (VulkanRHIResources.cpp), read as its slot comes round.
@@ -441,24 +441,24 @@ namespace SFE::Render
 		void recordTextureUploads(VkCommandBuffer cmd, std::vector<PendingTextureUpload>& ops);
 		void flushBufferUploads(VkCommandBuffer cmd);
 
-		void createInstance();
+		bool createInstance();
 		void setupDebugMessenger();
-		void createSurface();
-		void pickPhysicalDevice();
-		void createDevice();
-		void createSwapchain();
-		void createImageViews();
-		void createSwapchainRenderPass();
-		void createFramebuffers();
-		void createCommandPool();
-		void createSyncObjects();
-		void createSwapchainSyncObjects();
+		bool createSurface();
+		bool pickPhysicalDevice();
+		bool createDevice();
+		bool createSwapchain();
+		bool createImageViews();
+		bool createSwapchainRenderPass();
+		bool createFramebuffers();
+		bool createCommandPool();
+		bool createSyncObjects();
+		bool createSwapchainSyncObjects();
 		void destroySwapchainSyncObjects();
-		void createCommandBuffers();
-		void createSceneCommandPool();
-		void createBlitPipeline();
+		bool createCommandBuffers();
+		bool createSceneCommandPool();
+		bool createBlitPipeline();
 		void destroyBlitPipeline();
-		void createPipelineCache();
+		bool createPipelineCache();
 		void savePipelineCache();
 		void destroyPipelineCache();
 		void recordPresentBlit(VkCommandBuffer cmd, uint32_t imageIndex);

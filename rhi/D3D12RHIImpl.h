@@ -470,7 +470,8 @@ namespace SFE::Render {
 		}
 
 		bool createDevice();
-		void createFixedObjects();
+		// What every frame stands on: false at the first that could not be made, the rest not tried.
+		bool createFixedObjects();
 		void drainMessages();
 		void checkHr(HRESULT hr, const char* what);
 		void beginList();

@@ -12,7 +12,7 @@ namespace SFE::Render::Tests {
 		auto rhi = createRhi(GraphicsBackend::None);
 		ASSERT_TRUE(rhi);
 		EXPECT_EQ(rhi->backend(), GraphicsBackend::None);
-		rhi->init();
+		ASSERT_TRUE(rhi->init());
 
 		std::set<uint32_t> ids;
 		const auto add = [&](uint32_t id) {
@@ -35,7 +35,7 @@ namespace SFE::Render::Tests {
 
 	TEST(NullRhiTest, RunsAFrameAndReadsNothingBack) {
 		auto rhi = createRhi(GraphicsBackend::None);
-		rhi->init();
+		ASSERT_TRUE(rhi->init());
 
 		const auto buffer = rhi->createBuffer(BufferDesc{ .size = 32 });
 		auto* mapped = static_cast<uint8_t*>(rhi->mapBuffer(buffer, MapMode::Write));

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <deque>
 #include <mutex>
 #include <optional>
 #include <cstdio>
@@ -117,6 +118,31 @@ namespace SFE {
 		}
 	}
 
+	namespace {
+		// The device's errors as they came (the RHI's own and the validation layers'), counted and the latest kept, for
+		// what checks a run of the device's changes from outside (the bridge's backend {"errors"}).
+		struct RhiErrors {
+			std::mutex mutex;
+			uint64_t count = 0;
+			std::deque<std::string> latest;
+			void add(const char* message) {
+				std::lock_guard lock(mutex);
+				++count;
+				// One a line where they are read out: a message's own lines joined.
+				std::string line(message);
+				std::replace(line.begin(), line.end(), '\n', ' ');
+				latest.emplace_back(std::move(line));
+				if (latest.size() > 1024) {
+					latest.pop_front();
+				}
+			}
+		};
+		RhiErrors& rhiErrors() {
+			static auto* errors = new RhiErrors;
+			return *errors;
+		}
+	}
+
 	void Engine::init(const EngineConfig& config) {
 		if (mRHI) {
 			LogsModule::Logger::LOG_ERROR("Engine::init: once only");
@@ -125,6 +151,9 @@ namespace SFE {
 		*mConfig = config;
 		Params::setFile(config.numbersFile);
 		Render::setRhiLogSink([](const Render::RhiLogLevel level, const char* message) {
+			if (level == Render::RhiLogLevel::Error || level == Render::RhiLogLevel::Fatal) {
+				rhiErrors().add(message);
+			}
 			switch (level) {
 			case Render::RhiLogLevel::Info: LogsModule::Logger::LOG_INFO("%s", message); break;
 			case Render::RhiLogLevel::Warning: LogsModule::Logger::LOG_WARNING("%s", message); break;
@@ -175,7 +204,15 @@ namespace SFE {
 		}
 		if (mRHI) {
 			LoadTrace::Step step("graphics device");
-			mRHI->init();
+			// None in its place where it did not start (RhiSwitch::init): the engine goes on drawing nothing, and closes.
+			const GraphicsBackend wanted = activeGraphicsBackend();
+			if (!mRHI->init()) {
+				LogsModule::Logger::LOG_ERROR("graphics device: no device on %s could be made; the application closes",
+					graphicsBackendName(wanted));
+				if (mWindow) {
+					mWindow->setShouldClose(true);
+				}
+			}
 		}
 		mCore.init();
 
@@ -414,12 +451,48 @@ namespace SFE {
 			"\"vulkan\" | \"d3d12\" | \"d3d11\" | \"opengl\"} changes it at the start of the next frame -- every part "
 			"that keeps something on the device lets it all go, the window is made again for the next backend, and every "
 			"part makes its own again there from the world as it is; the backend in use makes the device anew on it. With "
-			"no name: the backend in use, how many things it holds on the device, and what the last change said (how long it took, or why not and what was left).",
+			"no name: the backend in use, how many things it holds on the device, the device's errors so far (its own and the "
+			"validation layers'), and what the last change said (how long it took, or why not and what was left). "
+			"{\"errors\": n}: the latest n of those errors (1024 kept), one a line. {\"held\": true}: every thing on the device, "
+			"one a line, as \"kind name\" with the part that made it. {\"parts\": true}: each part made again at a change, one a "
+			"line: what its letting go and its making again took at the last change, in seconds and the process's private MiB "
+			"each left behind, and that memory summed over every change.",
 			[this](const Json::Value& args) {
 				const std::string name = args.isObject() ? args.get("name", "").asString() : std::string();
+				if (args.isObject() && args.get("parts", false).asBool()) {
+					std::string text;
+					char line[512];
+					constexpr double kMiB = 1024.0 * 1024.0;
+					for (const auto& cost : Render::DeviceLife::costs()) {
+						std::snprintf(line, sizeof(line), "%s: let go %.3f s %+.1f MiB, made %.3f s %+.1f MiB; %+.1f MiB over %u changes\n",
+							cost.name.c_str(), cost.endSeconds, cost.endBytes / kMiB, cost.beginSeconds, cost.beginBytes / kMiB,
+							cost.bytesSoFar / kMiB, cost.changes);
+						text += line;
+					}
+					return text;
+				}
+				if (args.isObject() && args.get("held", false).asBool()) {
+					std::string text;
+					for (const auto& one : static_cast<Render::RhiSwitch*>(mRHI)->live()) {
+						text += one + "\n";
+					}
+					return text;
+				}
+				if (args.isObject() && args.isMember("errors")) {
+					auto& errors = rhiErrors();
+					std::lock_guard lock(errors.mutex);
+					const size_t most = (std::min)(errors.latest.size(), static_cast<size_t>((std::max)(0, args["errors"].asInt())));
+					std::string text = std::to_string(errors.count) + " errors";
+					for (size_t i = errors.latest.size() - most; i < errors.latest.size(); ++i) {
+						text += "\n" + errors.latest[i];
+					}
+					return text;
+				}
 				if (name.empty()) {
 					return std::string("on ") + graphicsBackendName(activeGraphicsBackend()) + ", "
-						+ std::to_string(static_cast<Render::RhiSwitch*>(mRHI)->liveCount()) + " things on the device; last change: "
+						+ std::to_string(static_cast<Render::RhiSwitch*>(mRHI)->liveCount()) + " things on the device, "
+						+ [] { auto& errors = rhiErrors(); std::lock_guard lock(errors.mutex); return std::to_string(errors.count); }()
+						+ " device errors; last change: "
 						+ (lastBackendChange().empty() ? std::string("none") : lastBackendChange());
 				}
 				const auto backend = Render::graphicsBackendNamed(name);
@@ -1116,7 +1189,7 @@ namespace SFE {
 		const auto ended = Clock::now();
 
 		std::string why;
-		const bool moved = front->change(next, [this](const GraphicsBackend kind) {
+		const auto result = front->change(next, [this](const GraphicsBackend kind) {
 			Render::setActiveGraphicsBackend(kind);
 			if (kind == GraphicsBackend::None) {
 				return true;
@@ -1160,7 +1233,15 @@ namespace SFE {
 		char text[256];
 		std::snprintf(text, sizeof(text), "%s -> %s: %.2f s (let go %.2f, device %.2f, made again %.2f)", graphicsBackendName(was),
 			graphicsBackendName(activeGraphicsBackend()), seconds(began, begun), seconds(began, ended), seconds(ended, changed), seconds(changed, begun));
+		const bool moved = result == Render::RhiSwitch::Change::Made;
 		said(moved ? std::string(text) : why + "; " + text, !moved);
+		// No device on either backend: on None, nothing drawn, so the application closes rather than run blind.
+		if (result == Render::RhiSwitch::Change::NoDevice) {
+			LogsModule::Logger::LOG_ERROR("backend: %s; the application closes", why.c_str());
+			if (mWindow) {
+				mWindow->setShouldClose(true);
+			}
+		}
 	}
 
 	void Engine::takeSurface() {

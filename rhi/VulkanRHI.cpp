@@ -246,10 +246,8 @@ namespace SFE::Render {
 			return false;
 		}
 
-		// Step by step, each on what the ones before made: one that wrote a fatal message made nothing the next can stand
-		// on, so the start stops there, what was made left for cleanup().
-		const size_t fatals = RhiLog::fatalsOnThisThread();
-		const auto failed = [fatals] { return RhiLog::fatalsOnThisThread() != fatals; };
+		// Step by step, each on what the ones before made: each says whether it made what it is for, and the start stops at
+		// the first that did not, what was made left for cleanup().
 		const auto emptyLayout = [this] {
 			// The hole expandSetLayouts puts where a desc has no live layout: no bindings, made once for every pipeline.
 			VkDescriptorSetLayoutCreateInfo emptyLayoutInfo{};
@@ -257,21 +255,17 @@ namespace SFE::Render {
 			if (vkCreateDescriptorSetLayout(m_device, &emptyLayoutInfo, nullptr, &m_emptySetLayout) != VK_SUCCESS) {
 				m_emptySetLayout = VK_NULL_HANDLE;
 				RhiLog::fatal("VulkanRHI: failed to create the empty descriptor set layout");
-			}
-		};
-		const std::function<void()> steps[] = {
-			[this] { createInstance(); }, [this] { createSurface(); }, [this] { pickPhysicalDevice(); }, [this] { createDevice(); },
-			[this] { createAllocator(); }, [this] { createDescriptorPool(); }, [this] { createPipelineCache(); }, emptyLayout,
-			[this] { createSwapchain(); }, [this] { createImageViews(); }, [this] { createSwapchainRenderPass(); },
-			[this] { createFramebuffers(); }, [this] { createCommandPool(); }, [this] { createSceneCommandPool(); },
-			[this] { createSyncObjects(); }, [this] { createSwapchainSyncObjects(); }, [this] { createCommandBuffers(); },
-			[this] { createBlitPipeline(); }, [this] { createUploadRings(); }, [this] { createTimestampQueries(); },
-		};
-		for (const auto& step : steps) {
-			step();
-			if (failed()) {
 				return false;
 			}
+			return true;
+		};
+		const bool made = createInstance() && createSurface() && pickPhysicalDevice() && createDevice() && createAllocator()
+			&& createDescriptorPool() && createPipelineCache() && emptyLayout() && createSwapchain() && createImageViews()
+			&& createSwapchainRenderPass() && createFramebuffers() && createCommandPool() && createSceneCommandPool()
+			&& createSyncObjects() && createSwapchainSyncObjects() && createCommandBuffers() && createBlitPipeline()
+			&& createUploadRings() && createTimestampQueries();
+		if (!made) {
+			return false;
 		}
 		// DLSS where the device was made with what it asks for; a feature it lets go of waits for the frames that drew with it.
 		if (m_upscalerDevice) {
@@ -478,7 +472,7 @@ namespace SFE::Render {
 		m_inited = false;
 	}
 
-	void VulkanRHI::createInstance() {
+	bool VulkanRHI::createInstance() {
 		VkApplicationInfo appInfo{};
 		appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
 		appInfo.pApplicationName = "StelForgeRuntime";
@@ -544,10 +538,12 @@ namespace SFE::Render {
 
 		if (vkCreateInstance(&createInfo, nullptr, &m_instance) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vkCreateInstance failed");
+			return false;
 		}
 		if (useValidation) {
 			setupDebugMessenger();
 		}
+		return true;
 	}
 
 	void VulkanRHI::setupDebugMessenger() {
@@ -563,18 +559,21 @@ namespace SFE::Render {
 		}
 	}
 
-	void VulkanRHI::createSurface() {
+	bool VulkanRHI::createSurface() {
 		auto* glfwWindow = hostSurface().window;
 		if (glfwCreateWindowSurface(m_instance, glfwWindow, nullptr, &m_surface) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: glfwCreateWindowSurface failed");
+			return false;
 		}
+		return true;
 	}
 
-	void VulkanRHI::pickPhysicalDevice() {
+	bool VulkanRHI::pickPhysicalDevice() {
 		uint32_t deviceCount = 0;
 		vkEnumeratePhysicalDevices(m_instance, &deviceCount, nullptr);
 		if (deviceCount == 0) {
 			RhiLog::fatal("VulkanRHI: no Vulkan-capable GPU found");
+			return false;
 		}
 
 		std::vector<VkPhysicalDevice> devices(deviceCount);
@@ -603,14 +602,16 @@ namespace SFE::Render {
 
 		if (m_physicalDevice == VK_NULL_HANDLE) {
 			RhiLog::fatal("VulkanRHI: no suitable Vulkan GPU found");
+			return false;
 		}
 
 		VkPhysicalDeviceProperties picked{};
 		vkGetPhysicalDeviceProperties(m_physicalDevice, &picked);
 		m_deviceName = picked.deviceName;
+		return true;
 	}
 
-	void VulkanRHI::createDevice() {
+	bool VulkanRHI::createDevice() {
 		const auto indices = findQueueFamilies(m_physicalDevice, m_surface);
 		m_graphicsQueueFamily = indices.graphics;
 		m_presentQueueFamily = indices.present;
@@ -691,6 +692,7 @@ namespace SFE::Render {
 
 		if (!depthClipControl.depthClipControl) {
 			RhiLog::fatal("VulkanRHI: VK_EXT_depth_clip_control required so shaders keep OpenGL clip Z [-1, 1]");
+			return false;
 		}
 		// GPU-driven rendering: compute writes the draw count, shaders read gl_DrawID / gl_BaseInstance.
 		// Glass picks its albedo out of a sampler array by an index that is constant within each draw. A point light's
@@ -699,6 +701,7 @@ namespace SFE::Render {
 			|| !supportedFeatures.multiDrawIndirect || !supportedFeatures.drawIndirectFirstInstance
 			|| !supportedFeatures.shaderSampledImageArrayDynamicIndexing || !supportedFeatures.textureCompressionBC) {
 			RhiLog::fatal("VulkanRHI: drawIndirectCount, shaderOutputLayer, shaderDrawParameters, multiDrawIndirect, drawIndirectFirstInstance, shaderSampledImageArrayDynamicIndexing and textureCompressionBC are required");
+			return false;
 		}
 		deviceFeatures.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
 		// Compute shaders writing textures (TextureUsage::Storage) in the formats past the few every device has (r8ui,
@@ -861,14 +864,16 @@ namespace SFE::Render {
 
 		if (vkCreateDevice(m_physicalDevice, &createInfo, nullptr, &m_device) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vkCreateDevice failed");
+			return false;
 		}
 		VulkanVkUtil::pipelineStatisticsStart(m_device, statisticsFile);
 
 		vkGetDeviceQueue(m_device, indices.graphics, 0, &m_graphicsQueue);
 		vkGetDeviceQueue(m_device, indices.present, 0, &m_presentQueue);
+		return true;
 	}
 
-	void VulkanRHI::createAllocator() {
+	bool VulkanRHI::createAllocator() {
 		VmaVulkanFunctions fns{};
 		fns.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
 		fns.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
@@ -881,6 +886,7 @@ namespace SFE::Render {
 		info.pVulkanFunctions = &fns;
 		if (vmaCreateAllocator(&info, &m_allocator) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vmaCreateAllocator failed");
+			return false;
 		}
 		// Chunks of staging memory, mapped for good, made and let go of from any thread (VMA is).
 		m_offThreadUploads = std::make_unique<UploadArena>(4u << 20,
@@ -911,6 +917,7 @@ namespace SFE::Render {
 			[this](UploadArena::Chunk& chunk) {
 				vmaDestroyBuffer(m_allocator, static_cast<VkBuffer>(chunk.native), static_cast<VmaAllocation>(chunk.allocation));
 			});
+		return true;
 	}
 
 	void VulkanRHI::destroyAllocator() {
@@ -922,13 +929,14 @@ namespace SFE::Render {
 		}
 	}
 
-	void VulkanRHI::createPipelineCache() {
+	bool VulkanRHI::createPipelineCache() {
 		VkPipelineCacheCreateInfo info{};
 		info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
 		if (vkCreatePipelineCache(m_device, &info, nullptr, &m_pipelineCache) != VK_SUCCESS) {
 			m_pipelineCache = VK_NULL_HANDLE;
 			RhiLog::error("VulkanRHI: vkCreatePipelineCache failed");
 		}
+		return true;
 	}
 
 	void VulkanRHI::savePipelineCache() {
@@ -941,7 +949,7 @@ namespace SFE::Render {
 		}
 	}
 
-	void VulkanRHI::createSwapchain() {
+	bool VulkanRHI::createSwapchain() {
 		const auto support = querySwapchainSupport(m_physicalDevice, m_surface);
 		const auto surfaceFormat = chooseSwapSurfaceFormat(support.formats);
 		const auto presentMode = chooseSwapPresentMode(support.presentModes);
@@ -986,6 +994,7 @@ namespace SFE::Render {
 
 		if (vkCreateSwapchainKHR(m_device, &createInfo, nullptr, &m_swapchain) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vkCreateSwapchainKHR failed");
+			return false;
 		}
 
 		uint32_t swapImageCount = 0;
@@ -996,9 +1005,10 @@ namespace SFE::Render {
 		m_swapchainFormat = surfaceFormat.format;
 		m_swapchainExtent = extent;
 		m_swapchainLayouts.assign(m_swapchainImages.size(), VK_IMAGE_LAYOUT_UNDEFINED);
+		return true;
 	}
 
-	void VulkanRHI::createImageViews() {
+	bool VulkanRHI::createImageViews() {
 		m_swapchainImageViews.resize(m_swapchainImages.size());
 		for (size_t i = 0; i < m_swapchainImages.size(); ++i) {
 			VkImageViewCreateInfo createInfo{};
@@ -1018,11 +1028,13 @@ namespace SFE::Render {
 
 			if (vkCreateImageView(m_device, &createInfo, nullptr, &m_swapchainImageViews[i]) != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: vkCreateImageView failed");
+				return false;
 			}
 		}
+		return true;
 	}
 
-	void VulkanRHI::createSwapchainRenderPass() {
+	bool VulkanRHI::createSwapchainRenderPass() {
 		VkAttachmentDescription colorAttachment{};
 		colorAttachment.format = m_swapchainFormat;
 		colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -1061,10 +1073,12 @@ namespace SFE::Render {
 
 		if (vkCreateRenderPass(m_device, &renderPassInfo, nullptr, &m_swapchainRenderPass) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vkCreateRenderPass failed");
+			return false;
 		}
+		return true;
 	}
 
-	void VulkanRHI::createFramebuffers() {
+	bool VulkanRHI::createFramebuffers() {
 		m_swapchainFramebuffers.resize(m_swapchainImageViews.size());
 		for (size_t i = 0; i < m_swapchainImageViews.size(); ++i) {
 			VkImageView attachments[] = { m_swapchainImageViews[i] };
@@ -1080,11 +1094,13 @@ namespace SFE::Render {
 
 			if (vkCreateFramebuffer(m_device, &framebufferInfo, nullptr, &m_swapchainFramebuffers[i]) != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: vkCreateFramebuffer failed");
+				return false;
 			}
 		}
+		return true;
 	}
 
-	void VulkanRHI::createCommandPool() {
+	bool VulkanRHI::createCommandPool() {
 		VkCommandPoolCreateInfo poolInfo{};
 		poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
 		poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -1092,10 +1108,12 @@ namespace SFE::Render {
 
 		if (vkCreateCommandPool(m_device, &poolInfo, nullptr, &m_commandPool) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vkCreateCommandPool failed");
+			return false;
 		}
+		return true;
 	}
 
-	void VulkanRHI::createTimestampQueries() {
+	bool VulkanRHI::createTimestampQueries() {
 		VkPhysicalDeviceProperties props{};
 		vkGetPhysicalDeviceProperties(m_physicalDevice, &props);
 		m_timestampPeriod = props.limits.timestampPeriod;
@@ -1108,7 +1126,7 @@ namespace SFE::Render {
 			m_timestampValidBits = families[m_graphicsQueueFamily].timestampValidBits;
 		}
 		if (m_timestampPeriod <= 0.f || m_timestampValidBits == 0) {
-			return;
+			return true;
 		}
 
 		VkQueryPoolCreateInfo info{};
@@ -1123,6 +1141,7 @@ namespace SFE::Render {
 		if (vkCreateQueryPool(m_device, &info, nullptr, &m_markPool) != VK_SUCCESS) {
 			m_markPool = VK_NULL_HANDLE;
 		}
+		return true;
 	}
 
 	void VulkanRHI::destroyTimestampQueries() {
@@ -1170,7 +1189,7 @@ namespace SFE::Render {
 		m_timestampPending[m_currentFrame] = false;
 	}
 
-	void VulkanRHI::createSyncObjects() {
+	bool VulkanRHI::createSyncObjects() {
 		m_imageAvailableSemaphores.resize(kMaxFramesInFlight);
 		m_inFlightFences.resize(kMaxFramesInFlight);
 
@@ -1185,6 +1204,7 @@ namespace SFE::Render {
 			if (vkCreateSemaphore(m_device, &semaphoreInfo, nullptr, &m_imageAvailableSemaphores[i]) != VK_SUCCESS ||
 				vkCreateFence(m_device, &fenceInfo, nullptr, &m_inFlightFences[i]) != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: failed to create sync objects");
+				return false;
 			}
 		}
 		if (m_hasPresentFences) {
@@ -1195,9 +1215,11 @@ namespace SFE::Render {
 			for (auto& fence : m_presentFences) {
 				if (vkCreateFence(m_device, &presentInfo, nullptr, &fence) != VK_SUCCESS) {
 					RhiLog::fatal("VulkanRHI: failed to create a present fence");
+					return false;
 				}
 			}
 		}
+		return true;
 	}
 
 	void VulkanRHI::waitPresents() {
@@ -1229,7 +1251,7 @@ namespace SFE::Render {
 		m_imagesInFlight.clear();
 	}
 
-	void VulkanRHI::createSwapchainSyncObjects() {
+	bool VulkanRHI::createSwapchainSyncObjects() {
 		destroySwapchainSyncObjects();
 
 		const size_t imageCount = m_swapchainImages.size();
@@ -1241,11 +1263,13 @@ namespace SFE::Render {
 		for (size_t i = 0; i < imageCount; ++i) {
 			if (vkCreateSemaphore(m_device, &semaphoreInfo, nullptr, &m_renderFinishedSemaphores[i]) != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: failed to create swapchain sync objects");
+				return false;
 			}
 		}
+		return true;
 	}
 
-	void VulkanRHI::createCommandBuffers() {
+	bool VulkanRHI::createCommandBuffers() {
 		m_commandBuffers.resize(kMaxFramesInFlight);
 		VkCommandBufferAllocateInfo allocInfo{};
 		allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -1255,7 +1279,9 @@ namespace SFE::Render {
 
 		if (vkAllocateCommandBuffers(m_device, &allocInfo, m_commandBuffers.data()) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vkAllocateCommandBuffers failed");
+			return false;
 		}
+		return true;
 	}
 
 	void VulkanRHI::cleanupSwapchain() {
@@ -1303,14 +1329,11 @@ namespace SFE::Render {
 		waitPresents();
 		destroyBlitPipeline();
 		cleanupSwapchain();
-		createSwapchain();
-		createImageViews();
-		createSwapchainRenderPass();
-		createFramebuffers();
-		createSwapchainSyncObjects();
-		createBlitPipeline();
-		m_framebufferResized = false;
-		return true;
+		// Stopped at the first step that could not be made, as init: tried again at the next frame.
+		const bool made = createSwapchain() && createImageViews() && createSwapchainRenderPass() && createFramebuffers()
+			&& createSwapchainSyncObjects() && createBlitPipeline();
+		m_framebufferResized = !made;
+		return made;
 	}
 
 	void VulkanRHI::endUnpresented() {

@@ -24,12 +24,20 @@ namespace SFE::Render {
 		RhiSwitch(std::unique_ptr<RenderHardwareInterface> backend, RhiHost* host);
 		~RhiSwitch() override;
 
+		// What a change came to.
+		enum class Change {
+			Made,     // the device is on the backend asked for
+			Refused,  // nothing changed: the device still held something made through the front
+			Back,     // no device on the backend asked for: made again on the one it was on
+			NoDevice, // on neither: the None backend, nothing drawn; the application is to close
+		};
 		// The device let go of and one of `next` made (`next` the backend it is on: made anew there): the device's thread, between frames, nothing recorded or in flight,
-		// and the device holding nothing made through the front (live empty; else nothing is changed, false, `why` naming
-		// what it holds). `between` is called before the next device is made -- what must change round it: the window, a
-		// context made current. One of `next` that cannot be made is given up, and the device made again on the backend it
-		// was on, `between` called for that one first.
-		bool change(GraphicsBackend next, const std::function<bool(GraphicsBackend)>& between, std::string* why = nullptr);
+		// and the device holding nothing made through the front (live empty; else Refused, `why` naming what it holds).
+		// `between` is called before the next device is made -- what must change round it: the window, a context made
+		// current -- and says whether it could. One of `next` that cannot be made is given up, and the device made again on
+		// the backend it was on, `between` called for that one first; where that cannot be either, the device is the None
+		// backend's, so every call has a device to go to (`between` told of None too). `why` says what went wrong.
+		Change change(GraphicsBackend next, const std::function<bool(GraphicsBackend)>& between, std::string* why = nullptr);
 		// How long the last change took.
 		double lastChangeSeconds() const { return m_lastChangeSeconds; }
 		// The backend's device behind the front, for what looks into one backend's own (a test's NullRHI); never kept, as
@@ -47,7 +55,9 @@ namespace SFE::Render {
 
 	public:
 
-		bool init() override;
+		// The device behind it started; one that does not start is let go of and the None backend's made in its place, so
+		// every call has a device to go to, and false is said: the application is to close.
+		[[nodiscard]] bool init() override;
 		void cleanup() override;
 		void waitIdle() override;
 		GraphicsBackend backend() const override;

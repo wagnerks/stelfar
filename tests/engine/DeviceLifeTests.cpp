@@ -1,5 +1,7 @@
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -13,6 +15,14 @@
 #include "rhi/RhiSwitch.h"
 #include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
 
 // Every graphics part of the engine ends its life on the device and begins it again with the world going on as it was
 // (renderModule/DeviceLife.h): the device is made anew on the backend it is on (Engine::askBackend), which on None runs
@@ -126,5 +136,110 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(heldSecond.size(), heldFirst.size()) << "made again the second time:" << joined(heldSecond) << "\nthe first:" << joined(heldFirst);
 		// The world as it was: the sun the shadows are cast from the same one, none made beside it.
 		EXPECT_EQ(suns(), sunBefore) << "the world's sun made again with the device";
+	}
+}
+
+namespace SFE::EngineTests {
+	namespace {
+		// What the device holds, by kind and name, the ids left out: the same parts holding the same things read the same
+		// whichever device made them.
+		std::map<std::string, size_t> holdings() {
+			std::map<std::string, size_t> out;
+			for (const auto& one : static_cast<Render::RhiSwitch*>(Engine::instance()->rhi())->live()) {
+				out[std::regex_replace(one, std::regex("#[0-9]+"), "#")]++;
+			}
+			return out;
+		}
+
+		// The process's private memory, in MiB; 0 where it cannot be read.
+		double privateMiB() {
+#ifdef _WIN32
+			PROCESS_MEMORY_COUNTERS_EX counters{};
+			if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters))) {
+				return static_cast<double>(counters.PrivateUsage) / (1024.0 * 1024.0);
+			}
+#endif
+			return 0.0;
+		}
+
+		// Each part's memory summed over every change, by name.
+		std::map<std::string, int64_t> partBytes() {
+			std::map<std::string, int64_t> out;
+			for (const auto& cost : Render::DeviceLife::costs()) {
+				out[cost.name] = cost.bytesSoFar;
+			}
+			return out;
+		}
+
+		// What one holding has that the other has not, a line each.
+		std::string differences(const std::map<std::string, size_t>& was, const std::map<std::string, size_t>& now) {
+			std::string text;
+			for (const auto& [name, count] : now) {
+				const auto it = was.find(name);
+				const size_t before = it == was.end() ? 0 : it->second;
+				if (count != before) {
+					text += "\n  " + name + ": " + std::to_string(before) + " -> " + std::to_string(count);
+				}
+			}
+			for (const auto& [name, count] : was) {
+				if (!now.contains(name)) {
+					text += "\n  " + name + ": " + std::to_string(count) + " -> 0";
+				}
+			}
+			return text;
+		}
+	}
+
+	// The device made anew a hundred times, a frame apart: what every part holds after it is what it held after the first
+	// times, by kind and name, at every count of changes it is looked at (frames enough first for what is made as frames go);
+	// a part that makes something again and keeps the old one, or makes one more each time, shows as a name that grows.
+	// On None no driver keeps anything: what the process's memory gains past the first changes is the engine's own, and
+	// each part's letting go and making again says how much of it is that part's.
+	TEST(DeviceLife, AHundredChangesAFrameApartHoldTheSame) {
+		ecss::EntityId root = ecss::INVALID_ID;
+		const Finally takeOut([&] {
+			takeOutScene(root);
+			step(2);
+		});
+		root = loadLake();
+		ASSERT_NE(root, ecss::INVALID_ID) << "the scene did not load";
+		step(3);
+		constexpr int kChanges = 100;
+		constexpr int kLookEvery = 25;
+		std::map<std::string, size_t> first;
+		double memoryFirst = 0.0;
+		std::map<std::string, int64_t> partsFirst;
+		for (int change = 1; change <= kChanges; ++change) {
+			Engine::instance()->askBackend(Render::activeGraphicsBackend());
+			step(1);
+			const auto said = Engine::instance()->lastBackendChange();
+			ASSERT_EQ(said.rfind("None -> None", 0), 0u) << "change " << change << " was not made: " << said;
+			if (change % kLookEvery != 0) {
+				continue;
+			}
+			step(kSettle);
+			const auto now = holdings();
+			if (first.empty()) {
+				first = now;
+				memoryFirst = privateMiB();
+				partsFirst = partBytes();
+				continue;
+			}
+			EXPECT_EQ(now, first) << "after " << change << " changes the device holds otherwise than after " << kLookEvery << ":"
+				<< differences(first, now);
+		}
+		EXPECT_TRUE(renderer().passOn("Water")) << "the lake's pass was not made again";
+		// The engine's own memory per change, past the first looks: a few hundred KiB of a heap's own growth at most.
+		constexpr int kCounted = kChanges - kLookEvery;
+		const double perChange = (privateMiB() - memoryFirst) / kCounted;
+		std::string byPart;
+		for (const auto& [name, bytes] : partBytes()) {
+			const double part = (bytes - partsFirst[name]) / (1024.0 * 1024.0) / kCounted;
+			char line[256];
+			std::snprintf(line, sizeof(line), "\n  %s: %+.3f MiB a change", name.c_str(), part);
+			byPart += line;
+		}
+		EXPECT_LT(perChange, 0.5) << "the process keeps " << perChange << " MiB more at each change; by part:" << byPart;
+		std::printf("memory per change %+.3f MiB; by part:%s\n", perChange, byPart.c_str());
 	}
 }

@@ -893,7 +893,7 @@ namespace SFE::Render
 
 		// The device made and ready to draw: false where it could not be (no such GPU, no driver, a step of it failing --
 		// the step's fatal message says which), what it did make left for cleanup(), which takes a device made in part.
-		virtual bool init() = 0;
+		[[nodiscard]] virtual bool init() = 0;
 		virtual void cleanup() = 0;
 		// The device's thread: everything asked for so far done by the GPU.
 		virtual void waitIdle() = 0;

@@ -361,13 +361,14 @@ void main() {
 		m_swapchainBlitted = true;
 	}
 
-	void VulkanRHI::createSceneCommandPool() {
+	bool VulkanRHI::createSceneCommandPool() {
 		VkCommandPoolCreateInfo poolInfo{};
 		poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
 		poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
 		poolInfo.queueFamilyIndex = m_graphicsQueueFamily;
 		if (vkCreateCommandPool(m_device, &poolInfo, nullptr, &m_sceneCommandPool) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: failed to create scene command pool");
+			return false;
 		}
 
 		VkCommandBufferAllocateInfo allocInfo{};
@@ -379,7 +380,9 @@ void main() {
 			m_sceneCmds[0] = VK_NULL_HANDLE;
 			m_sceneCmds[1] = VK_NULL_HANDLE;
 			RhiLog::fatal("VulkanRHI: failed to allocate scene command buffers");
+			return false;
 		}
+		return true;
 	}
 
 	std::vector<uint32_t> VulkanRHI::compileShader(const ShaderStage stage, const std::string& name, const std::string& source) {
@@ -395,11 +398,27 @@ void main() {
 		return code;
 	}
 
-	void VulkanRHI::createBlitPipeline() {
+	bool VulkanRHI::createBlitPipeline() {
 		const auto vertCode = compileShader(ShaderStage::Vertex, "vulkan_blit.vs", kBlitVertexSource);
 		const auto fragCode = compileShader(ShaderStage::Fragment, "vulkan_blit.fs", kBlitFragmentSource);
 		const VkShaderModule vertModule = createVkShaderModule(m_device, vertCode);
 		const VkShaderModule fragModule = createVkShaderModule(m_device, fragCode);
+		// The modules let go of on every way out: the pipeline keeps what it needs of them.
+		struct Modules {
+			VkDevice device;
+			VkShaderModule vertex, fragment;
+			~Modules() {
+				for (const VkShaderModule module : { vertex, fragment }) {
+					if (module != VK_NULL_HANDLE) {
+						vkDestroyShaderModule(device, module, nullptr);
+					}
+				}
+			}
+		} const modules{ m_device, vertModule, fragModule };
+		if (vertModule == VK_NULL_HANDLE || fragModule == VK_NULL_HANDLE) {
+			RhiLog::fatal("VulkanRHI: the blit shaders could not be made");
+			return false;
+		}
 
 		VkDescriptorSetLayoutBinding samplerBinding{};
 		samplerBinding.binding = 0;
@@ -413,6 +432,7 @@ void main() {
 		layoutInfo.pBindings = &samplerBinding;
 		if (vkCreateDescriptorSetLayout(m_device, &layoutInfo, nullptr, &m_blitSetLayout) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: blit descriptor set layout failed");
+			return false;
 		}
 
 		VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
@@ -421,6 +441,7 @@ void main() {
 		pipelineLayoutInfo.pSetLayouts = &m_blitSetLayout;
 		if (vkCreatePipelineLayout(m_device, &pipelineLayoutInfo, nullptr, &m_blitPipelineLayout) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: blit pipeline layout failed");
+			return false;
 		}
 
 		VkSamplerCreateInfo samplerInfo{};
@@ -435,6 +456,7 @@ void main() {
 		samplerInfo.maxLod = VK_LOD_CLAMP_NONE;
 		if (vkCreateSampler(m_device, &samplerInfo, nullptr, &m_defaultSampler) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: default sampler failed");
+			return false;
 		}
 
 		VkDescriptorSetAllocateInfo allocInfo{};
@@ -445,6 +467,7 @@ void main() {
 		allocInfo.pSetLayouts = blitLayouts;
 		if (vkAllocateDescriptorSets(m_device, &allocInfo, m_blitDescriptorSets) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: blit descriptor set allocation failed");
+			return false;
 		}
 
 		VkPipelineShaderStageCreateInfo stages[2]{};
@@ -508,10 +531,9 @@ void main() {
 
 		if (vkCreateGraphicsPipelines(m_device, m_pipelineCache, 1, &pipelineInfo, nullptr, &m_blitPipeline) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: blit pipeline creation failed");
+			return false;
 		}
-
-		vkDestroyShaderModule(m_device, vertModule, nullptr);
-		vkDestroyShaderModule(m_device, fragModule, nullptr);
+		return true;
 	}
 
 	void VulkanRHI::destroyBlitPipeline() {

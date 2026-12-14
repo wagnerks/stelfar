@@ -14,9 +14,6 @@ namespace SFE::Render {
 
 	namespace RhiLog {
 		void write(RhiLogLevel level, const char* message);
-		// How many fatal messages this thread has written: a step that wrote one since a count was taken could not do what
-		// it was for, and what comes after it is not to be built on it (a device's init stops there).
-		size_t fatalsOnThisThread();
 
 		template <typename... Args>
 		void format(const RhiLogLevel level, const char* message, const Args&... args) {

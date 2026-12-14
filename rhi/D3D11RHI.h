@@ -47,7 +47,7 @@ namespace SFE::Render {
 		D3D11RHI();
 		~D3D11RHI() override;
 
-		bool init() override;
+		[[nodiscard]] bool init() override;
 		void cleanup() override;
 		void waitIdle() override;
 		GraphicsBackend backend() const override { return GraphicsBackend::D3D11; }

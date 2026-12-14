@@ -152,7 +152,7 @@ namespace SFE::Render {
 		}
 	}
 
-	void VulkanRHI::createUploadRings() {
+	bool VulkanRHI::createUploadRings() {
 		for (int i = 0; i < kMaxFramesInFlight; ++i) {
 			VkBufferCreateInfo bufferInfo{};
 			bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -165,9 +165,11 @@ namespace SFE::Render {
 			VmaAllocationInfo mapped{};
 			if (vmaCreateBuffer(m_allocator, &bufferInfo, &allocInfo, &m_uploadRing[i], &m_uploadRingAlloc[i], &mapped) != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: failed to create upload ring");
+				return false;
 			}
 			m_uploadRingMapped[i] = mapped.pMappedData;
 		}
+		return true;
 	}
 
 	void VulkanRHI::destroyUploadRings() {
@@ -576,7 +578,7 @@ namespace SFE::Render {
 		m_immediates.clear();
 	}
 
-	void VulkanRHI::createDescriptorPool() {
+	bool VulkanRHI::createDescriptorPool() {
 		const std::array<VkDescriptorPoolSize, 6> poolSizes{ {
 			{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048 },
 			{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048 },
@@ -596,10 +598,11 @@ namespace SFE::Render {
 		VkDescriptorPool pool = VK_NULL_HANDLE;
 		if (vkCreateDescriptorPool(m_device, &poolInfo, nullptr, &pool) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: failed to create descriptor pool");
-			return;
+			return false;
 		}
 		m_descriptorPools.push_back(pool);
 		m_descriptorPool = pool;
+		return true;
 	}
 
 	void VulkanRHI::destroyDescriptorPool() {
@@ -629,7 +632,9 @@ namespace SFE::Render {
 				return VK_NULL_HANDLE;
 			}
 			RhiLog::info("VulkanRHI: descriptor pool %zu is full, adding another", m_descriptorPools.size());
-			createDescriptorPool();
+			if (!createDescriptorPool()) {
+				return VK_NULL_HANDLE;
+			}
 		}
 		return VK_NULL_HANDLE;
 	}

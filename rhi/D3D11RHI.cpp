@@ -224,21 +224,29 @@ void main(uint3 id : SV_DispatchThreadID) {
 		infoQueue->ClearStoredMessages();
 	}
 
-	void D3D11RHI::Impl::createFixedObjects() {
+	bool D3D11RHI::Impl::createFixedObjects() {
+		// What every frame stands on, each made or the start stopped at it: false at the first that could not be made.
+		const auto made = [this](const HRESULT hr, const char* what) {
+			checkHr(hr, what);
+			if (FAILED(hr)) {
+				RhiLog::fatal("D3D11RHI: %s could not be made (0x%08lX)", what, static_cast<unsigned long>(hr));
+				return false;
+			}
+			return true;
+		};
 		const auto constantBuffer = [&](const UINT bytes, const bool dynamic, ComPtr<ID3D11Buffer>& out) {
 			D3D11_BUFFER_DESC desc{};
 			desc.ByteWidth = static_cast<UINT>(d11::roundUp(bytes, 16));
 			desc.Usage = dynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
 			desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 			desc.CPUAccessFlags = dynamic ? D3D11_CPU_ACCESS_WRITE : 0;
-			checkHr(device->CreateBuffer(&desc, nullptr, &out), "a constant buffer");
+			return made(device->CreateBuffer(&desc, nullptr, &out), "a constant buffer");
 		};
-		constantBuffer(d11::kPushBytes, true, pushConstants);
-		constantBuffer(16, true, vertexInfo);
-		constantBuffer(16, true, workgroups);
-		constantBuffer(16, true, blitParams);
-		constantBuffer(32, true, indirectPrepParams);
-		constantBuffer(1u << 20, false, constantScratch);
+		if (!constantBuffer(d11::kPushBytes, true, pushConstants) || !constantBuffer(16, true, vertexInfo)
+			|| !constantBuffer(16, true, workgroups) || !constantBuffer(16, true, blitParams)
+			|| !constantBuffer(32, true, indirectPrepParams) || !constantBuffer(1u << 20, false, constantScratch)) {
+			return false;
+		}
 
 		std::string error;
 		const auto shader = [&](const char* source, const ShaderStage stage, const char* name) {
@@ -254,23 +262,16 @@ void main(uint3 id : SV_DispatchThreadID) {
 		const auto depth = shader(kBlitDepthPs, ShaderStage::Fragment, "d3d11_blit_depth.fs");
 		const auto clearDepth = shader(kClearDepthPs, ShaderStage::Fragment, "d3d11_clear_depth.fs");
 		const auto prep = shader(kIndirectPrepCs, ShaderStage::Compute, "d3d11_indirect.cs");
-		if (!vs.empty()) {
-			device->CreateVertexShader(vs.data(), vs.size(), nullptr, &blitVs);
+		if (vs.empty() || ps.empty() || opaque.empty() || depth.empty() || clearDepth.empty() || prep.empty()) {
+			return false;
 		}
-		if (!ps.empty()) {
-			device->CreatePixelShader(ps.data(), ps.size(), nullptr, &blitPs);
-		}
-		if (!opaque.empty()) {
-			device->CreatePixelShader(opaque.data(), opaque.size(), nullptr, &blitOpaquePs);
-		}
-		if (!depth.empty()) {
-			device->CreatePixelShader(depth.data(), depth.size(), nullptr, &blitDepthPs);
-		}
-		if (!clearDepth.empty()) {
-			device->CreatePixelShader(clearDepth.data(), clearDepth.size(), nullptr, &clearDepthPs);
-		}
-		if (!prep.empty()) {
-			device->CreateComputeShader(prep.data(), prep.size(), nullptr, &indirectPrep);
+		if (!made(device->CreateVertexShader(vs.data(), vs.size(), nullptr, &blitVs), "the blit's vertex shader")
+			|| !made(device->CreatePixelShader(ps.data(), ps.size(), nullptr, &blitPs), "the blit's pixel shader")
+			|| !made(device->CreatePixelShader(opaque.data(), opaque.size(), nullptr, &blitOpaquePs), "the present's pixel shader")
+			|| !made(device->CreatePixelShader(depth.data(), depth.size(), nullptr, &blitDepthPs), "the depth blit's pixel shader")
+			|| !made(device->CreatePixelShader(clearDepth.data(), clearDepth.size(), nullptr, &clearDepthPs), "the depth clear's pixel shader")
+			|| !made(device->CreateComputeShader(prep.data(), prep.size(), nullptr, &indirectPrep), "the indirect records' copy")) {
+			return false;
 		}
 
 		D3D11_SAMPLER_DESC sampler{};
@@ -278,34 +279,46 @@ void main(uint3 id : SV_DispatchThreadID) {
 		sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 		sampler.MaxLOD = D3D11_FLOAT32_MAX;
 		sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
-		device->CreateSamplerState(&sampler, &pointSampler);
+		if (!made(device->CreateSamplerState(&sampler, &pointSampler), "the point sampler")) {
+			return false;
+		}
 		sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-		device->CreateSamplerState(&sampler, &linearSampler);
+		if (!made(device->CreateSamplerState(&sampler, &linearSampler), "the linear sampler")) {
+			return false;
+		}
 
 		D3D11_RASTERIZER_DESC raster{};
 		raster.FillMode = D3D11_FILL_SOLID;
 		raster.CullMode = D3D11_CULL_NONE;
 		raster.DepthClipEnable = TRUE;
-		device->CreateRasterizerState(&raster, &blitRaster);
+		if (!made(device->CreateRasterizerState(&raster, &blitRaster), "the blit's rasterizer state")) {
+			return false;
+		}
 
 		D3D11_DEPTH_STENCIL_DESC depthDesc{};
 		depthDesc.DepthEnable = FALSE;
 		depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
 		depthDesc.DepthFunc = D3D11_COMPARISON_ALWAYS;
-		device->CreateDepthStencilState(&depthDesc, &noDepth);
+		if (!made(device->CreateDepthStencilState(&depthDesc, &noDepth), "the no-depth state")) {
+			return false;
+		}
 		depthDesc.DepthEnable = TRUE;
 		depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
-		device->CreateDepthStencilState(&depthDesc, &depthWriteAlways);
+		if (!made(device->CreateDepthStencilState(&depthDesc, &depthWriteAlways), "the depth-write state")) {
+			return false;
+		}
 		depthDesc.StencilEnable = TRUE;
 		depthDesc.StencilReadMask = 0xFF;
 		depthDesc.StencilWriteMask = 0xFF;
 		depthDesc.FrontFace = { D3D11_STENCIL_OP_REPLACE, D3D11_STENCIL_OP_REPLACE, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_ALWAYS };
 		depthDesc.BackFace = depthDesc.FrontFace;
-		device->CreateDepthStencilState(&depthDesc, &depthStencilWriteAlways);
+		if (!made(device->CreateDepthStencilState(&depthDesc, &depthStencilWriteAlways), "the depth and stencil write state")) {
+			return false;
+		}
 
 		D3D11_BLEND_DESC blend{};
 		blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-		device->CreateBlendState(&blend, &noBlend);
+		return made(device->CreateBlendState(&blend, &noBlend), "the no-blend state");
 	}
 
 	bool D3D11RHI::init() {
@@ -316,13 +329,12 @@ void main(uint3 id : SV_DispatchThreadID) {
 		if (const RhiHost* h = host()) {
 			m->cacheDir = h->shaderCacheDir();
 		}
-		const size_t fatals = RhiLog::fatalsOnThisThread();
 		if (!m->createDevice()) {
 			return false;
 		}
-		m->createFixedObjects();
+		const bool made = m->createFixedObjects();
 		m->drainMessages();
-		return RhiLog::fatalsOnThisThread() == fatals;
+		return made;
 	}
 
 	void D3D11RHI::Impl::waitGpu() {

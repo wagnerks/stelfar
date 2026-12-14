@@ -61,20 +61,20 @@ namespace SFE::Render {
 		return device;
 	}
 
-	bool RhiSwitch::change(const GraphicsBackend next, const std::function<bool(GraphicsBackend)>& between, std::string* why) {
-		const auto fail = [&](std::string text) {
+	RhiSwitch::Change RhiSwitch::change(const GraphicsBackend next, const std::function<bool(GraphicsBackend)>& between, std::string* why) {
+		const auto fail = [&](std::string text, const Change change) {
 			if (why) {
 				*why = text;
 			}
 			RhiLog::error("RhiSwitch: %s", text.c_str());
-			return false;
+			return change;
 		};
 		if (!m_backend) {
-			return fail("there is no device to change");
+			return fail("there is no device to change", Change::Refused);
 		}
 		const GraphicsBackend was = m_backend->backend();
 		if ((next == GraphicsBackend::None) != (was == GraphicsBackend::None)) {
-			return fail("the None backend is changed only to itself");
+			return fail("the None backend is changed only to itself", Change::Refused);
 		}
 
 		using Clock = std::chrono::steady_clock;
@@ -88,7 +88,7 @@ namespace SFE::Render {
 			for (const auto& one : live(held)) {
 				named += (named.empty() ? "" : "; ") + one;
 			}
-			return fail(std::to_string(held) + " things are still on the device, not changed: " + named);
+			return fail(std::to_string(held) + " things are still on the device, not changed: " + named, Change::Refused);
 		}
 		const bool marks = m_backend->gpuShaderMarks();
 		m_backend->cleanup();
@@ -106,21 +106,28 @@ namespace SFE::Render {
 			return device;
 		};
 		m_backend = makeOn(next);
-		const bool changed = m_backend != nullptr;
-		if (!changed) {
+		Change result = Change::Made;
+		if (!m_backend) {
+			result = Change::Back;
 			m_backend = makeOn(was);
-			if (!m_backend) {
-				// Neither: nothing is left to draw with, and nothing can be.
-				RhiLog::fatal("RhiSwitch: neither %s nor %s again could be made", graphicsBackendName(next), graphicsBackendName(was));
-			}
+		}
+		if (!m_backend) {
+			// Neither: the None backend's, which every call can go to and which draws nothing.
+			result = Change::NoDevice;
+			m_backend = makeOn(GraphicsBackend::None);
 		}
 		m_gate.open();
 		m_lastChangeSeconds = std::chrono::duration<double>(Clock::now() - began).count();
-		if (!changed) {
-			return fail(std::string(graphicsBackendName(next)) + " is not in this build or could not be made: back on " + graphicsBackendName(was));
+		if (result == Change::Back) {
+			return fail(std::string(graphicsBackendName(next)) + " is not in this build or could not be made: back on " + graphicsBackendName(was),
+				result);
+		}
+		if (result == Change::NoDevice) {
+			return fail(std::string("neither ") + graphicsBackendName(next) + " nor " + graphicsBackendName(was)
+				+ " again could be made: on None, nothing drawn", result);
 		}
 		RhiLog::info("RhiSwitch: %s -> %s in %.2f s", graphicsBackendName(was), graphicsBackendName(next), m_lastChangeSeconds);
-		return true;
+		return result;
 	}
 
 	void RhiSwitch::made(const Kind kind, const uint32_t id, std::string name) {
@@ -189,7 +196,21 @@ namespace SFE::Render {
 	}
 
 	// Calls any thread may make: through the gate.
-	bool RhiSwitch::init() { Inside in(m_gate); return m_backend->init(); }
+	bool RhiSwitch::init() {
+		Inside in(m_gate);
+		if (m_backend->init()) {
+			return true;
+		}
+		RhiLog::error("RhiSwitch: no device on %s could be made: on None, nothing drawn", graphicsBackendName(m_backend->backend()));
+		m_backend->cleanup();
+		setActiveGraphicsBackend(GraphicsBackend::None);
+		m_backend = createRhi(GraphicsBackend::None);
+		m_backend->setHost(host());
+		m_backend->bindDeviceThread();
+		// None's has nothing that can fail to start.
+		static_cast<void>(m_backend->init());
+		return false;
+	}
 	void RhiSwitch::cleanup() { Inside in(m_gate); m_backend->cleanup(); }
 	void RhiSwitch::waitIdle() { m_backend->waitIdle(); }
 	GraphicsBackend RhiSwitch::backend() const { Inside in(m_gate); return m_backend->backend(); }

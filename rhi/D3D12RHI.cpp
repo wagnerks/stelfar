@@ -245,7 +245,16 @@ void main(uint3 id : SV_DispatchThreadID) {
 		infoQueue->ClearStoredMessages();
 	}
 
-	void D3D12RHI::Impl::createFixedObjects() {
+	bool D3D12RHI::Impl::createFixedObjects() {
+		// One the frames cannot do without, made or the start stopped here.
+		const auto made = [this](const HRESULT hr, const char* what) {
+			checkHr(hr, what);
+			if (FAILED(hr)) {
+				RhiLog::fatal("D3D12RHI: %s could not be made (0x%08lX)", what, static_cast<unsigned long>(hr));
+				return false;
+			}
+			return true;
+		};
 		cpuViews.init(device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		cpuSamplers.init(device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
 		rtvPool.init(device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
@@ -255,10 +264,14 @@ void main(uint3 id : SV_DispatchThreadID) {
 		heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 		heap.NumDescriptors = d12::kGpuViews;
 		heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-		checkHr(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&gpuViews)), "the shader-visible views");
+		if (!made(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&gpuViews)), "the shader-visible views")) {
+			return false;
+		}
 		heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
 		heap.NumDescriptors = d12::kGpuSamplers;
-		checkHr(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&gpuSamplers)), "the shader-visible samplers");
+		if (!made(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&gpuSamplers)), "the shader-visible samplers")) {
+			return false;
+		}
 		viewIncrement = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		samplerIncrement = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
 		viewCpuStart = gpuViews->GetCPUDescriptorHandleForHeapStart();
@@ -312,20 +325,23 @@ void main(uint3 id : SV_DispatchThreadID) {
 			desc.MipLevels = 1;
 			desc.SampleDesc.Count = 1;
 			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-			checkHr(device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
-				IID_PPV_ARGS(&zeroConstants)), "the empty constants");
-			nullConstants = cpuViews.alloc();
-			if (zeroConstants) {
-				const D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{ zeroConstants->GetGPUVirtualAddress(), static_cast<UINT>(d12::kConstantAlign) };
-				device->CreateConstantBufferView(&cbv, nullConstants);
+			if (!made(device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+					IID_PPV_ARGS(&zeroConstants)), "the empty constants")) {
+				return false;
 			}
+			nullConstants = cpuViews.alloc();
+			const D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{ zeroConstants->GetGPUVirtualAddress(), static_cast<UINT>(d12::kConstantAlign) };
+			device->CreateConstantBufferView(&cbv, nullConstants);
 			desc.Width = d12::kConstantScratch;
-			checkHr(device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
-				IID_PPV_ARGS(&constantScratch)), "the constants' scratch");
+			if (!made(device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+					IID_PPV_ARGS(&constantScratch)), "the constants' scratch")) {
+				return false;
+			}
 		}
 
 		if (!makeUpload(d12::kUploadBytes, upload)) {
 			RhiLog::fatal("D3D12RHI: no upload memory");
+			return false;
 		}
 		uploadRing.reset(upload.capacity);
 		offThreadUploads = std::make_unique<UploadArena>(4u << 20,
@@ -375,6 +391,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 			D3D12_ROOT_SIGNATURE_DESC desc{ 4, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
 			prepRoot = d12::makeRootSignature(device.Get(), desc, "the indirect records' copy");
 		}
+		if (!blitRoot || !prepRoot) {
+			RhiLog::fatal("D3D12RHI: the blit's or the indirect records' copy's root signature could not be made");
+			return false;
+		}
 
 		std::string error;
 		const auto shader = [&](const char* source, const ShaderStage stage, const char* name) {
@@ -389,11 +409,16 @@ void main(uint3 id : SV_DispatchThreadID) {
 		blitOpaquePs = shader(kBlitOpaquePs, ShaderStage::Fragment, "d3d12_present.fs");
 		blitDepthPs = shader(kBlitDepthPs, ShaderStage::Fragment, "d3d12_blit_depth.fs");
 		const auto prep = shader(kIndirectPrepCs, ShaderStage::Compute, "d3d12_indirect.cs");
-		if (!prep.empty() && prepRoot) {
+		if (blitVs.empty() || blitPs.empty() || blitOpaquePs.empty() || blitDepthPs.empty() || prep.empty()) {
+			return false;
+		}
+		{
 			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
 			desc.pRootSignature = prepRoot.Get();
 			desc.CS = { prep.data(), prep.size() };
-			checkHr(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&prepPso)), "the indirect records' copy");
+			if (!made(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&prepPso)), "the indirect records' copy")) {
+				return false;
+			}
 		}
 
 		// Timestamps: a frame's start, end and marks, for each frame being timed.
@@ -422,6 +447,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 				}
 			}
 		}
+		return true;
 	}
 
 	bool D3D12RHI::init() {
@@ -436,13 +462,12 @@ void main(uint3 id : SV_DispatchThreadID) {
 			RhiLog::fatal("D3D12RHI: no DXC (dxcompiler.dll and dxil.dll) beside the executable or in the Windows SDK");
 			return false;
 		}
-		const size_t fatals = RhiLog::fatalsOnThisThread();
 		if (!m->createDevice()) {
 			return false;
 		}
-		m->createFixedObjects();
+		const bool made = m->createFixedObjects();
 		m->drainMessages();
-		return RhiLog::fatalsOnThisThread() == fatals;
+		return made;
 	}
 
 	// ---- Lists, fences, what the GPU still reads ----

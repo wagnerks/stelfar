@@ -256,7 +256,8 @@ namespace SFE::Render::Tests {
 			}
 			mRhi = createRhi(GetParam());
 			mRhi->setHost(mHost.get());
-			mRhi->init();
+			// A device that does not start here is a failure of the backend, not of the test's draws.
+			ASSERT_TRUE(mRhi->init()) << "the device did not start";
 		}
 
 		void TearDown() override {

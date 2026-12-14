@@ -1,11 +1,21 @@
 #include "renderModule/DeviceLife.h"
 
 #include <algorithm>
+#include <chrono>
+#include <map>
 #include <mutex>
 
 #include "core/Engine.h"
 #include "logsModule/logger.h"
 #include "rhi/RhiSwitch.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
 
 namespace SFE::Render::DeviceLife {
 	namespace {
@@ -22,12 +32,44 @@ namespace SFE::Render::DeviceLife {
 			std::vector<Part> list; // in the order joined
 			uint64_t next = 1;
 			bool ended = false;
+			std::map<std::string, Cost> costs; // by part's name: a part made anew by another joins again under its name
 		};
+
 
 		// Never let go of: a part kept by a static leaves as the process ends, after this file's statics may have gone.
 		Parts& parts() {
 			static auto* all = new Parts;
 			return *all;
+		}
+
+		// The process's private memory, in bytes; 0 where it cannot be read.
+		int64_t privateBytes() {
+#ifdef _WIN32
+			PROCESS_MEMORY_COUNTERS_EX counters{};
+			if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters))) {
+				return static_cast<int64_t>(counters.PrivateUsage);
+			}
+#endif
+			return 0;
+		}
+
+		// Runs `call`, booking its time and the private memory it left behind as the part's end or begin.
+		void measured(const std::string& name, const bool begin, const std::function<void()>& call) {
+			const int64_t before = privateBytes();
+			const auto start = std::chrono::steady_clock::now();
+			call();
+			const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+			const int64_t bytes = privateBytes() - before;
+			auto& all = parts();
+			std::lock_guard lock(all.mutex);
+			auto& cost = all.costs[name];
+			cost.name = name;
+			(begin ? cost.beginSeconds : cost.endSeconds) = seconds;
+			(begin ? cost.beginBytes : cost.endBytes) = bytes;
+			cost.bytesSoFar += bytes;
+			if (begin) {
+				++cost.changes;
+			}
 		}
 
 		// The parts in the order they begin: by layer, then as joined.
@@ -71,7 +113,7 @@ namespace SFE::Render::DeviceLife {
 		for (auto it = list.rbegin(); it != list.rend(); ++it) {
 			if (it->end && stillJoined(it->id)) {
 				LogsModule::Logger::LOG_INFO("device: %s lets go", it->name.c_str());
-				it->end();
+				measured(it->name, false, it->end);
 			}
 		}
 	}
@@ -87,7 +129,7 @@ namespace SFE::Render::DeviceLife {
 				if (book) {
 					book->makingFor(part.name);
 				}
-				part.begin();
+				measured(part.name, true, part.begin);
 			}
 		}
 		if (book) {
@@ -97,6 +139,18 @@ namespace SFE::Render::DeviceLife {
 
 	bool ended() {
 		return parts().ended;
+	}
+
+	std::vector<Cost> costs() {
+		std::vector<Cost> out;
+		for (const auto& part : ordered()) {
+			auto& all = parts();
+			std::lock_guard lock(all.mutex);
+			if (const auto it = all.costs.find(part.name); it != all.costs.end()) {
+				out.push_back(it->second);
+			}
+		}
+		return out;
 	}
 
 	std::vector<std::string> names() {

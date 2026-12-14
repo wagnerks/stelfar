@@ -36,6 +36,21 @@ namespace SFE::Render::DeviceLife {
 	// The parts joined, in the order they begin.
 	std::vector<std::string> names();
 
+	// What a part's end and begin took at the last change, and the process's private memory each left behind, summed over
+	// every change since the start: a part whose sum grows by the same at each change keeps something on the CPU it
+	// made again without letting the old go (the device's own holdings are RhiSwitch::live's).
+	struct Cost {
+		std::string name;
+		double endSeconds = 0.0;
+		double beginSeconds = 0.0;
+		int64_t endBytes = 0;   // private memory after its end less before, at the last change
+		int64_t beginBytes = 0; // after its begin less before, at the last change
+		int64_t bytesSoFar = 0; // end and begin together, every change since the start
+		uint32_t changes = 0;
+	};
+	// In the order they begin.
+	std::vector<Cost> costs();
+
 	// A part joined for as long as this lives: a member of the part, made where the part first makes something on the
 	// device and gone with it.
 	class Membership {

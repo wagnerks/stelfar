@@ -30,7 +30,7 @@ namespace SFE::Render {
 		// its end. Any thread.
 		std::vector<uint8_t> contents(BufferHandle buffer, size_t offset, size_t size);
 
-		bool init() override { bindDeviceThread(); return true; }
+		[[nodiscard]] bool init() override { bindDeviceThread(); return true; }
 		void cleanup() override {}
 		GraphicsBackend backend() const override { return GraphicsBackend::None; }
 

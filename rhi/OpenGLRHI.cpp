@@ -2733,7 +2733,6 @@ namespace SFE::Render
 			RhiLog::fatal("Try to initialize render without context, forgot to call createWindow?");
 			return false;
 		}
-		const size_t fatals = RhiLog::fatalsOnThisThread();
 		glfwMakeContextCurrent(surface.window);
 		// Created here, on the thread that owns the window: GLFW creates windows on that thread only.
 		glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -2743,17 +2742,22 @@ namespace SFE::Render
 		if (!m_uploadContext) {
 			RhiLog::error("OpenGLRHI: failed to create the shared upload context: writes off the device's thread will fail");
 		}
-		RhiLog::check(gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress)), "Failed to initialize GLAD");
+		// Each asked only of what the one before found: no GL call before its functions are loaded.
+		const bool loaded = gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress)) != 0;
+		RhiLog::check(loaded, "Failed to initialize GLAD");
 		// GPU-driven rendering draws through glMultiDrawElementsIndirectCount, which is core only from 4.6.
-		RhiLog::check(GLAD_GL_VERSION_4_6, "OpenGLRHI: OpenGL 4.6 required, context is %d.%d", GLVersion.major, GLVersion.minor);
+		const bool core = loaded && GLAD_GL_VERSION_4_6;
+		if (loaded && !core) {
+			RhiLog::fatal("OpenGLRHI: OpenGL 4.6 required, context is %d.%d", GLVersion.major, GLVersion.minor);
+		}
 		// Intel's Windows driver reports 4.6 but exports the entry point only under its ARB name.
-		if (!glad_glMultiDrawElementsIndirectCount) {
+		if (core && !glad_glMultiDrawElementsIndirectCount) {
 			glad_glMultiDrawElementsIndirectCount = reinterpret_cast<PFNGLMULTIDRAWELEMENTSINDIRECTCOUNTPROC>(
 				glfwGetProcAddress("glMultiDrawElementsIndirectCountARB"));
+			RhiLog::check(glad_glMultiDrawElementsIndirectCount != nullptr, "OpenGLRHI: glMultiDrawElementsIndirectCount is not exported by the driver");
 		}
-		RhiLog::check(glad_glMultiDrawElementsIndirectCount != nullptr, "OpenGLRHI: glMultiDrawElementsIndirectCount is not exported by the driver");
 		// A context without what the engine draws with is no device: the upload context let go of, nothing else made yet.
-		if (RhiLog::fatalsOnThisThread() != fatals) {
+		if (!core || !glad_glMultiDrawElementsIndirectCount) {
 			if (m_uploadContext) {
 				glfwDestroyWindow(m_uploadContext);
 				m_uploadContext = nullptr;
