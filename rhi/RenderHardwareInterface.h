@@ -22,7 +22,9 @@ struct GLFWwindow;
 
 namespace SFE::Render
 {
-#define IS_VALID_FUNC operator bool() const { return id != UINT32_MAX; }
+// A handle is valid as a bool, and two are the same where their ids are: without its own ==, two handles compared would
+// be two bools, equal whenever both are valid.
+#define IS_VALID_FUNC(Handle) operator bool() const { return id != UINT32_MAX; } bool operator==(const Handle&) const = default;
 
 	// A handle id is a pool slot in the low bits and the slot's generation in the high bits. Destroyed
 	// slots are handed out again, but with a new generation, so an id cached for a destroyed resource never
@@ -34,16 +36,16 @@ namespace SFE::Render
 	inline constexpr uint32_t handleGeneration(uint32_t id) { return id >> kHandleSlotBits; }
 
 	// Handles
-	struct DescriptorSetLayoutHandle	{ uint32_t id = UINT32_MAX; IS_VALID_FUNC };
-	struct DescriptorSetHandle			{ uint32_t id = UINT32_MAX; IS_VALID_FUNC };
-	struct TextureHandle				{ uint32_t id = UINT32_MAX; IS_VALID_FUNC };
-	struct SamplerHandle				{ uint32_t id = UINT32_MAX; IS_VALID_FUNC };
-	struct ShaderModuleHandle			{ uint32_t id = UINT32_MAX; IS_VALID_FUNC };
-	struct BufferHandle					{ uint32_t id = UINT32_MAX; IS_VALID_FUNC };
-	struct RenderPassHandle				{ uint32_t id = UINT32_MAX; IS_VALID_FUNC };
-	struct PipelineHandle				{ uint32_t id = UINT32_MAX; IS_VALID_FUNC };
-	struct FramebufferHandle			{ uint32_t id = UINT32_MAX; IS_VALID_FUNC };
-	struct CommandListHandle			{ uint32_t id = UINT32_MAX; IS_VALID_FUNC };
+	struct DescriptorSetLayoutHandle	{ uint32_t id = UINT32_MAX; IS_VALID_FUNC(DescriptorSetLayoutHandle) };
+	struct DescriptorSetHandle			{ uint32_t id = UINT32_MAX; IS_VALID_FUNC(DescriptorSetHandle) };
+	struct TextureHandle				{ uint32_t id = UINT32_MAX; IS_VALID_FUNC(TextureHandle) };
+	struct SamplerHandle				{ uint32_t id = UINT32_MAX; IS_VALID_FUNC(SamplerHandle) };
+	struct ShaderModuleHandle			{ uint32_t id = UINT32_MAX; IS_VALID_FUNC(ShaderModuleHandle) };
+	struct BufferHandle					{ uint32_t id = UINT32_MAX; IS_VALID_FUNC(BufferHandle) };
+	struct RenderPassHandle				{ uint32_t id = UINT32_MAX; IS_VALID_FUNC(RenderPassHandle) };
+	struct PipelineHandle				{ uint32_t id = UINT32_MAX; IS_VALID_FUNC(PipelineHandle) };
+	struct FramebufferHandle			{ uint32_t id = UINT32_MAX; IS_VALID_FUNC(FramebufferHandle) };
+	struct CommandListHandle			{ uint32_t id = UINT32_MAX; IS_VALID_FUNC(CommandListHandle) };
 
 	// Enums
 	enum class IndexType : uint8_t { Uint16, Uint32 };

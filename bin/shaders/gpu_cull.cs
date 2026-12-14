@@ -315,7 +315,7 @@ void main() {
                 }
             }
             // No finer than its chain holds on the device: the finest it has, whole, till the one asked for is there
-            // (MeshStreaming).
+            // (MeshStreaming); none where it holds none (lodHeld is its levels' count then, which no level's index is).
             level = max(level, mesh.lodHeld);
             draw = draw && level == mesh.lodIndex;
         }

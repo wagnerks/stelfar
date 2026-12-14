@@ -1851,17 +1851,21 @@ namespace SFE::Render {
 				ID3D11Buffer* to = primary(*destination);
 				const D3D11_BOX box{ static_cast<UINT>(c->srcOffset), 0, 0, static_cast<UINT>(c->srcOffset + c->size), 1, 1 };
 				if (from == to) {
-					// One buffer to itself: through a copy of its own.
-					D3D11_BUFFER_DESC bd{};
-					bd.ByteWidth = static_cast<UINT>(d11::roundUp(c->size, 16));
-					bd.Usage = D3D11_USAGE_DEFAULT;
-					ComPtr<ID3D11Buffer> between;
-					if (FAILED(device->CreateBuffer(&bd, nullptr, &between))) {
-						continue;
+					// One buffer to itself: through a buffer of the backend's own, kept and made larger as a copy asks.
+					if (!copyBetween || copyBetweenSize < c->size) {
+						D3D11_BUFFER_DESC bd{};
+						bd.ByteWidth = static_cast<UINT>(d11::roundUp((std::max)(c->size, copyBetweenSize * 2), 16));
+						bd.Usage = D3D11_USAGE_DEFAULT;
+						copyBetween.Reset();
+						copyBetweenSize = 0;
+						if (FAILED(device->CreateBuffer(&bd, nullptr, &copyBetween))) {
+							continue;
+						}
+						copyBetweenSize = bd.ByteWidth;
 					}
-					ctx->CopySubresourceRegion(between.Get(), 0, 0, 0, 0, from, 0, &box);
+					ctx->CopySubresourceRegion(copyBetween.Get(), 0, 0, 0, 0, from, 0, &box);
 					const D3D11_BOX all{ 0, 0, 0, static_cast<UINT>(c->size), 1, 1 };
-					ctx->CopySubresourceRegion(to, 0, static_cast<UINT>(c->dstOffset), 0, 0, between.Get(), 0, &all);
+					ctx->CopySubresourceRegion(to, 0, static_cast<UINT>(c->dstOffset), 0, 0, copyBetween.Get(), 0, &all);
 				}
 				else {
 					ctx->CopySubresourceRegion(to, 0, static_cast<UINT>(c->dstOffset), 0, 0, from, 0, &box);

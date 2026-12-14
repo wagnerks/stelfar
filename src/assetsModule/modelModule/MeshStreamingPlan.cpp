@@ -82,6 +82,44 @@ namespace SFE::MeshStreaming {
 		return true;
 	}
 
+	bool FreeRanges::takeAt(const uint64_t first, const uint64_t count) {
+		if (count == 0) {
+			return true;
+		}
+		auto it = mByFirst.upper_bound(first);
+		if (it == mByFirst.begin()) {
+			return false;
+		}
+		--it;
+		const uint64_t start = it->first;
+		const uint64_t size = it->second;
+		if (start + size < first + count) {
+			return false;
+		}
+		erase(it);
+		if (first > start) {
+			insert(start, first - start);
+		}
+		if (start + size > first + count) {
+			insert(first + count, start + size - (first + count));
+		}
+		return true;
+	}
+
+	uint64_t FreeRanges::takeFirst(const uint64_t count) {
+		if (count == 0) {
+			return 0;
+		}
+		for (const auto& [first, size] : mByFirst) {
+			if (size >= count) {
+				const uint64_t at = first;
+				takeAt(at, count);
+				return at;
+			}
+		}
+		return kNone;
+	}
+
 	uint64_t FreeRanges::take(const uint64_t count) {
 		if (count == 0) {
 			return 0;
@@ -101,28 +139,175 @@ namespace SFE::MeshStreaming {
 		return first;
 	}
 
-	std::vector<Run> pack(std::vector<uint64_t>& at, const std::vector<uint64_t>& counts, const uint64_t start) {
-		std::vector<size_t> order(at.size());
+	namespace {
+		constexpr size_t kFree = SIZE_MAX;
+		// The most stretches a clearing tries to place the pieces of, the fewest units first: past them the buffer is made
+		// larger.
+		constexpr size_t kClearingTries = 16;
+
+		// A free range or a piece, as they lie.
+		struct Segment {
+			uint64_t first = 0;
+			uint64_t count = 0;
+			size_t piece = kFree;
+		};
+
+		std::vector<Segment> segmentsOf(const FreeRanges& free, const std::vector<Piece>& pieces) {
+			std::vector<Segment> segments;
+			segments.reserve(free.pieces() + pieces.size());
+			for (const auto& [first, count] : free.ranges()) {
+				segments.push_back({ first, count, kFree });
+			}
+			for (size_t i = 0; i < pieces.size(); ++i) {
+				if (pieces[i].count > 0) {
+					segments.push_back({ pieces[i].first, pieces[i].count, i });
+				}
+			}
+			std::sort(segments.begin(), segments.end(), [](const Segment& a, const Segment& b) { return a.first < b.first; });
+			return segments;
+		}
+
+		// The pieces of segments [from, to) placed in `room`, each the best fit in turn, the largest first: false where one
+		// finds none.
+		bool placeOut(FreeRanges room, const std::vector<Segment>& segments, const size_t from, const size_t to, Clearing& out) {
+			std::vector<size_t> moved;
+			for (size_t s = from; s < to; ++s) {
+				if (segments[s].piece != kFree) {
+					moved.push_back(s);
+				}
+			}
+			std::stable_sort(moved.begin(), moved.end(), [&](const size_t a, const size_t b) { return segments[a].count > segments[b].count; });
+			out.moved.clear();
+			out.to.clear();
+			out.units = 0;
+			for (const size_t s : moved) {
+				const uint64_t at = room.take(segments[s].count);
+				if (at == FreeRanges::kNone) {
+					return false;
+				}
+				out.moved.push_back(segments[s].piece);
+				out.to.push_back(at);
+				out.units += segments[s].count;
+			}
+			return true;
+		}
+	}
+
+	Clearing clearing(const FreeRanges& free, const std::vector<Piece>& pieces, const uint64_t count) {
+		Clearing out;
+		if (count == 0) {
+			return out;
+		}
+		const auto segments = segmentsOf(free, pieces);
+		// Every run of whole segments at least `count` long within a stretch of them lying back to back, the shortest from
+		// each segment on: what its pieces hold.
+		struct Candidate {
+			uint64_t units = 0;
+			size_t from = 0;
+			size_t to = 0;
+		};
+		std::vector<Candidate> candidates;
+		for (size_t start = 0; start < segments.size();) {
+			size_t end = start + 1;
+			while (end < segments.size() && segments[end].first == segments[end - 1].first + segments[end - 1].count) {
+				++end;
+			}
+			uint64_t length = 0;
+			uint64_t units = 0;
+			size_t next = start;
+			for (size_t first = start; first < end; ++first) {
+				while (next < end && length < count) {
+					length += segments[next].count;
+					units += segments[next].piece != kFree ? segments[next].count : 0;
+					++next;
+				}
+				if (length < count) {
+					break;
+				}
+				candidates.push_back({ units, first, next });
+				length -= segments[first].count;
+				units -= segments[first].piece != kFree ? segments[first].count : 0;
+			}
+			start = end;
+		}
+		std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.units < b.units; });
+		for (size_t tried = 0; tried < candidates.size() && tried < kClearingTries; ++tried) {
+			const auto& candidate = candidates[tried];
+			// Its pieces go where the stretch is not.
+			FreeRanges room = free;
+			for (size_t s = candidate.from; s < candidate.to; ++s) {
+				if (segments[s].piece == kFree) {
+					room.takeAt(segments[s].first, segments[s].count);
+				}
+			}
+			if (placeOut(std::move(room), segments, candidate.from, candidate.to, out)) {
+				out.first = segments[candidate.from].first;
+				const auto& last = segments[candidate.to - 1];
+				out.count = last.first + last.count - out.first;
+				return out;
+			}
+		}
+		out = {};
+		return out;
+	}
+
+	Laid layAgain(const std::vector<Piece>& fixed, const std::vector<uint64_t>& sizes, const uint64_t want, const uint64_t ask) {
+		Laid out;
+		// Laid in a room long enough for any order: the fixed ones' reach, and every piece after it.
+		uint64_t reach = want;
+		uint64_t total = 0;
+		for (const auto& range : fixed) {
+			reach = (std::max)(reach, range.first + range.count);
+		}
+		for (const uint64_t size : sizes) {
+			total += size;
+		}
+		const uint64_t room = reach + total + ask;
+		FreeRanges free;
+		if (room > 0) {
+			free.give(0, room);
+		}
+		for (const auto& range : fixed) {
+			free.takeAt(range.first, range.count);
+		}
+		// The largest first, each in the free range nearest the start it fits: the small ones fill what is left between.
+		std::vector<size_t> order(sizes.size());
 		for (size_t i = 0; i < order.size(); ++i) {
 			order[i] = i;
 		}
-		std::sort(order.begin(), order.end(), [&](const size_t a, const size_t b) { return at[a] < at[b]; });
-		std::vector<Run> runs;
-		uint64_t to = start;
-		for (const size_t i : order) {
-			const uint64_t count = counts[i];
-			if (count > 0) {
-				if (!runs.empty() && runs.back().from + runs.back().count == at[i] && runs.back().to + runs.back().count == to) {
-					runs.back().count += count;
-				}
-				else {
-					runs.push_back({ at[i], to, count });
-				}
-			}
-			at[i] = to;
-			to += count;
+		std::stable_sort(order.begin(), order.end(), [&](const size_t a, const size_t b) { return sizes[a] > sizes[b]; });
+		out.at.assign(sizes.size(), 0);
+		uint64_t end = 0;
+		for (const auto& range : fixed) {
+			end = (std::max)(end, range.first + range.count);
 		}
-		return runs;
+		for (const size_t i : order) {
+			if (sizes[i] == 0) {
+				continue;
+			}
+			out.at[i] = free.takeFirst(sizes[i]);
+			end = (std::max)(end, out.at[i] + sizes[i]);
+		}
+		out.room = (std::max)(want, end + ask);
+		if (out.room < room) {
+			free.takeAt(out.room, room - out.room);
+		}
+		out.free = std::move(free);
+		return out;
+	}
+
+	float pressureAfter(const float pressure, const Plan& made, const PlanSettings& settings, const float most) {
+		constexpr float kUp = 1.25f;
+		constexpr float kDown = 1.1f;
+		const float top = (std::max)(1.f, most);
+		const float now = std::clamp(pressure, 1.f, top);
+		if (made.over) {
+			return (std::min)(now * kUp, top);
+		}
+		if (static_cast<double>(made.least) <= static_cast<double>(settings.budget) * settings.lowerAt) {
+			return (std::max)(1.f, now / kDown);
+		}
+		return now;
 	}
 
 	uint64_t FreeRanges::largest() const {
@@ -153,6 +338,9 @@ namespace SFE::MeshStreaming {
 	}
 
 	uint32_t wantedLevel(const Chain& chain, const Fit fit, const Screen screen) {
+		if (!chain.askedNow()) {
+			return std::clamp(chain.levels, 1u, kMostLevels);
+		}
 		const uint32_t asked = (std::min)(levelFor(chain, chain.need * fit.unseen, screen), levelFor(chain, chain.seen * fit.seen, screen));
 		return (std::min)(asked, chain.pinned);
 	}
@@ -169,24 +357,29 @@ namespace SFE::MeshStreaming {
 
 	Plan plan(const std::vector<Chain>& chains, const PlanSettings& settings, const Fit last, const double now) {
 		Plan out;
-		const auto bytesAt = [&](const size_t i, const uint32_t level) {
-			const auto& chain = chains[i];
-			return chain.bytes[(std::min)(level, std::clamp(chain.levels, 1u, kMostLevels) - 1)];
+		const size_t count = chains.size();
+		const auto levelsOf = [&](const size_t i) { return std::clamp(chains[i].levels, 1u, kMostLevels); };
+		// What a chain takes held from `level` on: its coarsest and the finer ones; nothing past its levels.
+		const auto bytesAt = [&](const size_t i, const uint32_t level) -> uint64_t {
+			const uint32_t levels = levelsOf(i);
+			return level >= levels ? 0 : chains[i].root + chains[i].bytes[level];
 		};
-		for (size_t i = 0; i < chains.size(); ++i) {
-			out.held += bytesAt(i, chains[i].held);
+		std::vector<uint32_t> held(count);
+		for (size_t i = 0; i < count; ++i) {
+			held[i] = (std::min)(chains[i].held, levelsOf(i));
+			out.held += bytesAt(i, held[i]);
 		}
 		const auto asked = [&](const float step) {
 			const Fit fit = fitAt(step);
 			uint64_t bytes = 0;
-			for (size_t i = 0; i < chains.size(); ++i) {
+			for (size_t i = 0; i < count; ++i) {
 				bytes += bytesAt(i, wantedLevel(chains[i], fit, settings.screen));
 			}
 			return bytes;
 		};
 		// The largest step whose asks are within `limit`: 2 where every need whole is, 0 where not even the coarsest are
-		// (the asks at 0: every chain at its coarsest, the pinned at theirs). Halved toward it, as the asks only grow with
-		// the step.
+		// (the asks at 0: every chain asked for at its coarsest, the pinned at theirs). Halved toward it, as the asks only
+		// grow with the step.
 		const auto stepWithin = [&](const uint64_t limit) {
 			if (asked(2.f) <= limit) {
 				return 2.f;
@@ -201,45 +394,52 @@ namespace SFE::MeshStreaming {
 		};
 
 		// The largest step whose asks fit, raised past the last plan's only as far as that fits well inside (lowerAt).
+		const auto well = static_cast<uint64_t>(static_cast<double>(settings.budget) * settings.lowerAt);
 		const float lastStep = stepOf(last);
 		float step = stepWithin(settings.budget);
 		if (step > lastStep) {
-			const auto well = static_cast<uint64_t>(static_cast<double>(settings.budget) * settings.lowerAt);
 			step = (std::max)(lastStep, stepWithin(well));
 		}
 		const Fit fit = fitAt(step);
 		out.fit = fit;
 		out.asked = asked(step);
-		out.over = asked(0.f) > settings.budget;
+		out.least = asked(0.f);
+		out.over = out.least > settings.budget;
 
+		std::vector<uint32_t> want(count);
 		std::vector<Change> finer;
 		std::vector<Change> coarser;
-		for (size_t i = 0; i < chains.size(); ++i) {
-			const uint32_t want = wantedLevel(chains[i], fit, settings.screen);
-			if (want < chains[i].held) {
-				finer.push_back({ i, want });
+		for (size_t i = 0; i < count; ++i) {
+			want[i] = wantedLevel(chains[i], fit, settings.screen);
+			if (want[i] < held[i]) {
+				finer.push_back({ i, want[i] });
 			}
-			else if (want > chains[i].held) {
-				coarser.push_back({ i, want });
+			else if (want[i] > held[i]) {
+				coarser.push_back({ i, want[i] });
 			}
 		}
-		// The longest unasked let go of first. The finer: what is drawn now short of what it asks first, then the most
-		// levels short of what is asked, then the largest on screen.
+		// The longest unasked let go of first. The finer: a chain holding none first, then what is drawn now short of what
+		// it asks, then the most levels short of what is asked, then the largest on screen.
 		std::stable_sort(coarser.begin(), coarser.end(), [&](const Change& a, const Change& b) {
 			return chains[a.chain].wanted < chains[b.chain].wanted;
 		});
 		const auto seenShort = [&](const Change& change) {
 			const auto& chain = chains[change.chain];
-			return chain.seen > 0.f && levelFor(chain, chain.seen * fit.seen, settings.screen) < chain.held;
+			return chain.seen > 0.f && levelFor(chain, chain.seen * fit.seen, settings.screen) < held[change.chain];
 		};
 		std::stable_sort(finer.begin(), finer.end(), [&](const Change& a, const Change& b) {
+			const bool bareA = held[a.chain] >= levelsOf(a.chain);
+			const bool bareB = held[b.chain] >= levelsOf(b.chain);
+			if (bareA != bareB) {
+				return bareA;
+			}
 			const bool seenA = seenShort(a);
 			const bool seenB = seenShort(b);
 			if (seenA != seenB) {
 				return seenA;
 			}
-			const uint32_t shortA = chains[a.chain].held - a.level;
-			const uint32_t shortB = chains[b.chain].held - b.level;
+			const uint32_t shortA = held[a.chain] - a.level;
+			const uint32_t shortB = held[b.chain] - b.level;
 			if (shortA != shortB) {
 				return shortA > shortB;
 			}
@@ -249,31 +449,102 @@ namespace SFE::MeshStreaming {
 		});
 		uint64_t adding = 0;
 		for (const auto& change : finer) {
-			adding += bytesAt(change.chain, change.level) - bytesAt(change.chain, chains[change.chain].held);
+			adding += bytesAt(change.chain, change.level) - bytesAt(change.chain, held[change.chain]);
 		}
 
-		// Let go of: what has not been asked for in keepSeconds, and as much more as the finer ones need room for.
+		// What each is to hold, and the order the changes are made in.
+		std::vector<uint32_t> to = held;
+		std::vector<size_t> order;
 		uint64_t after = out.held;
+		// The finer levels no longer asked for: those not asked for in keepSeconds, and as many more as the finer ones need
+		// room for.
 		for (const auto& change : coarser) {
-			const auto& chain = chains[change.chain];
-			const bool stale = now - chain.wanted >= settings.keepSeconds;
+			const size_t i = change.chain;
+			const uint32_t level = (std::min)(change.level, levelsOf(i) - 1);
+			if (level <= to[i]) {
+				continue;
+			}
+			const bool stale = now - chains[i].wanted >= settings.keepSeconds;
 			if (!stale && after + adding <= settings.budget) {
 				continue;
 			}
-			out.changes.push_back(change);
-			after -= bytesAt(change.chain, chain.held) - bytesAt(change.chain, change.level);
+			after -= bytesAt(i, to[i]) - bytesAt(i, level);
+			to[i] = level;
+			order.push_back(i);
 		}
-		// Made finer: each that fits with what is held after the drops; a pinned one as far as its pin whatever.
+		// Then the coarsest levels of the chains none asks for, as long as room is needed still. Every finer level not asked
+		// for is let go of by then: room was needed for each.
+		for (const auto& change : coarser) {
+			if (after + adding <= settings.budget) {
+				break;
+			}
+			const size_t i = change.chain;
+			if (change.level < levelsOf(i) || to[i] >= levelsOf(i)) {
+				continue;
+			}
+			after -= bytesAt(i, to[i]);
+			if (to[i] == held[i]) {
+				order.push_back(i);
+			}
+			to[i] = levelsOf(i);
+		}
+		// Made finer: each that fits with what is held after the drops; a pinned one as far as its pin, and a chain asked for
+		// holding none its coarsest, whatever.
+		bool allHeld = true;
 		for (const auto& change : finer) {
-			const auto& chain = chains[change.chain];
-			const uint64_t more = bytesAt(change.chain, change.level) - bytesAt(change.chain, chain.held);
+			const size_t i = change.chain;
+			const auto& chain = chains[i];
+			const uint64_t more = bytesAt(i, change.level) - bytesAt(i, to[i]);
 			if (after + more <= settings.budget) {
-				out.changes.push_back(change);
+				to[i] = change.level;
 				after += more;
 			}
-			else if (chain.pinned < chain.held) {
-				out.changes.push_back({ change.chain, chain.pinned });
-				after += bytesAt(change.chain, chain.pinned) - bytesAt(change.chain, chain.held);
+			else {
+				allHeld = false;
+				const uint32_t least = chain.pinned < to[i] ? chain.pinned : to[i] >= levelsOf(i) ? levelsOf(i) - 1 : to[i];
+				if (least == to[i]) {
+					continue;
+				}
+				after += bytesAt(i, least) - bytesAt(i, to[i]);
+				to[i] = least;
+			}
+			order.push_back(i);
+		}
+		// The coarsest levels of the chains none asks for taken back, those asked for last first, once all that is asked for
+		// is held and each fits well inside the budget -- as are those just let go of that fit so after all.
+		if (allHeld) {
+			std::vector<size_t> back;
+			for (size_t i = 0; i < count; ++i) {
+				if (to[i] >= levelsOf(i) && !chains[i].askedNow()) {
+					back.push_back(i);
+				}
+			}
+			std::stable_sort(back.begin(), back.end(), [&](const size_t a, const size_t b) { return chains[a].asked > chains[b].asked; });
+			for (const size_t i : back) {
+				const uint64_t root = bytesAt(i, levelsOf(i) - 1);
+				if (after + root > well) {
+					continue;
+				}
+				after += root;
+				if (held[i] >= levelsOf(i)) {
+					order.push_back(i);
+				}
+				to[i] = levelsOf(i) - 1;
+			}
+		}
+		std::vector<bool> told(count, false);
+		for (const size_t i : order) {
+			if (!told[i] && to[i] != held[i]) {
+				out.changes.push_back({ i, to[i] });
+			}
+			told[i] = true;
+		}
+		for (size_t i = 0; i < count; ++i) {
+			if (to[i] < levelsOf(i)) {
+				out.roots += chains[i].root;
+			}
+			else {
+				++out.bare;
 			}
 		}
 		return out;

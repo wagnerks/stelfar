@@ -222,6 +222,10 @@ namespace SFE::Render {
 
 		d11::ComPtr<ID3D11Device1> device;
 		d11::ComPtr<ID3D11DeviceContext1> ctx;
+		// What a copy within one buffer goes through, kept and made larger as a copy asks: a frame moving many ranges of one
+		// buffer made one each.
+		d11::ComPtr<ID3D11Buffer> copyBetween;
+		size_t copyBetweenSize = 0;
 		d11::ComPtr<ID3DUserDefinedAnnotation> annotation;
 		d11::ComPtr<ID3D11InfoQueue> infoQueue;
 		d11::ComPtr<IDXGIFactory2> factory;

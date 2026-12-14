@@ -537,6 +537,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 		});
 		constantScratchState = D3D12_RESOURCE_STATE_COMMON;
 		indirectScratchState = D3D12_RESOURCE_STATE_COMMON;
+		copyBetweenState = D3D12_RESOURCE_STATE_COMMON;
 		uploadRing.close(fenceValue);
 		viewRing.close(fenceValue);
 		for (auto& resource : retireWithNext) {

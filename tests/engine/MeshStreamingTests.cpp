@@ -1,6 +1,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
 #include <numeric>
 #include <random>
 #include <set>
@@ -12,16 +15,20 @@
 #include "assetsModule/modelModule/MeshStreaming.h"
 #include "assetsModule/modelModule/MeshStreamingPlan.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
+#include "assetsModule/modelModule/VertexStreams.h"
 #include "core/Engine.h"
 #include "renderModule/DeviceThread.h"
+#include "rhi/NullRHI.h"
 
 // Meshes' levels of detail streamed (MeshStreaming.h): the order a chain's vertices are laid in, the ranges of the shared
-// buffers given out and taken back, the plan of which level each chain holds within a budget, and the pool as the device
-// holds a chain through it.
+// buffers given out, taken back and made free by moving what is in them, the plan of which level each chain holds within a
+// budget -- its coarsest among them --, and the pool as the device holds the chains through it, read back byte by byte.
 namespace SFE::MeshStreamingTests {
 	using MeshStreaming::Chain;
+	using MeshStreaming::Clearing;
 	using MeshStreaming::Fit;
 	using MeshStreaming::FreeRanges;
+	using MeshStreaming::Piece;
 	using MeshStreaming::kMostLevels;
 	using MeshStreaming::LevelOrder;
 	using MeshStreaming::levelFor;
@@ -35,7 +42,7 @@ namespace SFE::MeshStreamingTests {
 		constexpr float kPi = 3.14159265358979f;
 
 		// A ball of rings x columns quads, its seam's vertices twice, with its levels of detail as a model's are made.
-		Mesh<Vertex3D> ball(const int rings, const int columns) {
+		Mesh<Vertex3D> ball(const int rings, const int columns, const bool levels = true) {
 			Mesh<Vertex3D> mesh;
 			for (int ring = 0; ring <= rings; ++ring) {
 				for (int column = 0; column <= columns; ++column) {
@@ -63,7 +70,9 @@ namespace SFE::MeshStreamingTests {
 					}
 				}
 			}
-			buildMeshLods(mesh);
+			if (levels) {
+				buildMeshLods(mesh);
+			}
 			return mesh;
 		}
 
@@ -80,10 +89,12 @@ namespace SFE::MeshStreamingTests {
 		}
 
 		// A chain of `levels`, each coarser one 1% further off and losing nothing, taking `perLevel` bytes more for each level
-		// finer than its coarsest.
-		Chain chain(const uint32_t levels, const uint64_t perLevel, const float need, const float seen = 0.f, const uint32_t held = UINT32_MAX) {
+		// finer than its coarsest, and `root` for that one.
+		Chain chain(const uint32_t levels, const uint64_t perLevel, const float need, const float seen = 0.f, const uint32_t held = UINT32_MAX,
+			const uint64_t root = 0) {
 			Chain one;
 			one.levels = levels;
+			one.root = root;
 			for (uint32_t level = 0; level + 1 < levels; ++level) {
 				one.bytes[level] = perLevel * (levels - 1 - level);
 			}
@@ -99,7 +110,7 @@ namespace SFE::MeshStreamingTests {
 		uint64_t bytesHeld(const std::vector<Chain>& chains) {
 			uint64_t bytes = 0;
 			for (const auto& one : chains) {
-				bytes += one.bytes[(std::min)(one.held, one.levels - 1)];
+				bytes += one.held < one.levels ? one.root + one.bytes[one.held] : 0;
 			}
 			return bytes;
 		}
@@ -111,11 +122,13 @@ namespace SFE::MeshStreamingTests {
 		}
 
 		// A frame's changes made, on the device's thread as GpuScene::upload makes them, and its list begun with what was
-		// laid again moved, as RenderSystem begins it: what it sent.
+		// moved, as RenderSystem begins it: the bytes of the changes it began. What the workers make ready for the changes
+		// begun before is waited for first, so each is made on the frame after it began.
 		uint64_t frame(const uint64_t bytes = UINT64_MAX) {
 			uint64_t sent = 0;
 			Render::DeviceThread::run([&] {
 				auto* registry = MeshVaoRegistry::instance();
+				registry->streamWait();
 				sent = registry->streamFrame(bytes, 2);
 				auto* rhi = Engine::instance()->rhi();
 				const auto cmd = rhi->beginCommandList(Render::CommandListType::Graphics);
@@ -294,76 +307,6 @@ namespace SFE::MeshStreamingTests {
 	}
 
 	// The level asked is the one the culls draw a copy of that size at: the larger on screen, the finer.
-	// Ranges packed one after another keep every unit: a buffer moved by the runs holds at each range's new place what it
-	// held at its old one, the ranges back to back from the start in the order they lay, neighbours moved as one run.
-	TEST(MeshStreaming, PackMovesEveryRangeWhole) {
-		std::mt19937 random(5);
-		for (int round = 0; round < 50; ++round) {
-			std::vector<uint64_t> at;
-			std::vector<uint64_t> counts;
-			uint64_t end = 0;
-			for (int i = 0; i < 40; ++i) {
-				// Gaps between some, none between others; some empty.
-				end += random() % 3 == 0 ? 0 : random() % 20;
-				const uint64_t count = random() % 5 == 0 ? 0 : 1 + random() % 30;
-				at.push_back(end);
-				counts.push_back(count);
-				end += count;
-			}
-			// Listed out of the order they lie.
-			std::vector<size_t> shuffled(at.size());
-			std::iota(shuffled.begin(), shuffled.end(), size_t{ 0 });
-			std::shuffle(shuffled.begin(), shuffled.end(), random);
-			std::vector<uint64_t> listedAt;
-			std::vector<uint64_t> listedCounts;
-			for (const size_t i : shuffled) {
-				listedAt.push_back(at[i]);
-				listedCounts.push_back(counts[i]);
-			}
-			const uint64_t start = random() % 50;
-			std::vector<uint64_t> from(end);
-			std::iota(from.begin(), from.end(), uint64_t{ 1000 });
-			auto packed = listedAt;
-			const auto runs = MeshStreaming::pack(packed, listedCounts, start);
-			uint64_t total = 0;
-			for (const uint64_t count : counts) {
-				total += count;
-			}
-			std::vector<uint64_t> to(start + total, 0);
-			for (const auto& run : runs) {
-				ASSERT_LE(run.from + run.count, from.size());
-				ASSERT_LE(run.to + run.count, to.size());
-				std::copy_n(from.begin() + static_cast<std::ptrdiff_t>(run.from), run.count, to.begin() + static_cast<std::ptrdiff_t>(run.to));
-			}
-			for (size_t i = 0; i < listedAt.size(); ++i) {
-				for (uint64_t unit = 0; unit < listedCounts[i]; ++unit) {
-					ASSERT_EQ(to[packed[i] + unit], from[listedAt[i] + unit]) << "round " << round << ", range " << i;
-				}
-			}
-			// Back to back from the start, in the order they lay (an empty one where another starts lies before it or after).
-			uint64_t next = start;
-			for (size_t i = 0; i < at.size(); ++i) {
-				if (counts[i] == 0) {
-					continue;
-				}
-				const size_t listed = static_cast<size_t>(std::find(shuffled.begin(), shuffled.end(), i) - shuffled.begin());
-				EXPECT_EQ(packed[listed], next);
-				next += counts[i];
-			}
-			// A run each stretch the ranges lay in with no gap.
-			size_t stretches = 0;
-			uint64_t last = UINT64_MAX;
-			for (size_t i = 0; i < at.size(); ++i) {
-				if (counts[i] == 0) {
-					continue;
-				}
-				stretches += at[i] != last ? 1 : 0;
-				last = at[i] + counts[i];
-			}
-			EXPECT_EQ(runs.size(), stretches);
-		}
-	}
-
 	TEST(MeshStreaming, LevelForFollowsTheCullsRule) {
 		const Chain one = chain(5, 1000, 0.f);
 		const Screen screen{ 2.f, 1.f };
@@ -522,13 +465,544 @@ namespace SFE::MeshStreamingTests {
 		}
 	}
 
+	// Short of room the coarsest levels of the chains none asks for go too, those asked for longest ago first, as many as the
+	// finer levels asked for need; the chains asked for keep theirs.
+	TEST(MeshStreaming, PlanLetsGoOfTheRootsNoneAsksFor) {
+		std::vector<Chain> chains = { chain(4, 1000, 400.f, 400.f, UINT32_MAX, 500), chain(4, 1000, 0.f, 0.f, UINT32_MAX, 500),
+			chain(4, 1000, 0.f, 0.f, UINT32_MAX, 500), chain(4, 1000, 40.f, 0.f, UINT32_MAX, 500) };
+		chains[1].wanted = 4.0;
+		chains[1].asked = 4.0;
+		chains[2].wanted = 2.0;
+		chains[2].asked = 2.0;
+		PlanSettings settings;
+		// The first at its finest and the fourth at its coarsest: 3500 + 500; one of the others' roots beside them.
+		settings.budget = 4500;
+		const auto made = plan(chains, settings, {}, 5.0);
+		EXPECT_FALSE(made.over);
+		EXPECT_FLOAT_EQ(made.fit.seen, 1.f);
+		apply(chains, made);
+		EXPECT_EQ(chains[0].held, 0u);
+		EXPECT_EQ(chains[1].held, 3u) << "asked for last: kept";
+		EXPECT_EQ(chains[2].held, 4u) << "asked for longest ago: let go of";
+		EXPECT_EQ(chains[3].held, 3u);
+		EXPECT_LE(bytesHeld(chains), settings.budget);
+		EXPECT_EQ(made.bare, 1u);
+		EXPECT_EQ(made.roots, 1500u);
+		// Let go of first, so the room is there when the finer ones come.
+		ASSERT_FALSE(made.changes.empty());
+		EXPECT_EQ(made.changes.front().chain, 2u);
+	}
+
+	// Where even the coarsest levels asked for are past the budget, they are held all the same -- a chain asked for holding
+	// none takes its coarsest back first --, the finer ones let go of, every chain none asks for let go of, and the plan
+	// says it is over.
+	TEST(MeshStreaming, PlanHoldsTheRootsAskedForPastTheBudget) {
+		std::vector<Chain> chains = { chain(4, 1000, 400.f, 400.f, 0, 2000), chain(4, 1000, 300.f, 0.f, 4, 2000),
+			chain(4, 1000, 0.f, 0.f, 3, 2000) };
+		PlanSettings settings;
+		settings.budget = 3000;
+		const auto made = plan(chains, settings, {}, 0.0);
+		EXPECT_TRUE(made.over);
+		EXPECT_EQ(made.least, 4000u) << "the roots of the two asked for";
+		apply(chains, made);
+		EXPECT_EQ(chains[0].held, 3u);
+		EXPECT_EQ(chains[1].held, 3u) << "asked for and holding none: its coarsest whatever the budget";
+		EXPECT_EQ(chains[2].held, 4u);
+		EXPECT_EQ(bytesHeld(chains), made.least);
+		EXPECT_EQ(made.bare, 1u);
+		// As it is now, nothing to change.
+		EXPECT_TRUE(plan(chains, settings, made.fit, 0.0).changes.empty());
+	}
+
+	// The coarsest levels let go of come back once all that is asked for is held and each fits well inside the budget
+	// (lowerAt), those asked for last first.
+	TEST(MeshStreaming, PlanTakesTheRootsBackOnceTheyFitWellInside) {
+		std::vector<Chain> chains = { chain(4, 1000, 400.f, 400.f, 0, 500), chain(4, 1000, 0.f, 0.f, 4, 500),
+			chain(4, 1000, 0.f, 0.f, 4, 500), chain(4, 1000, 0.f, 0.f, 4, 500) };
+		chains[1].asked = 1.0;
+		chains[2].asked = 3.0;
+		chains[3].asked = 2.0;
+		PlanSettings settings;
+		settings.lowerAt = 0.9f;
+		// Held: 3500. Well inside 5100: 4590, two roots more.
+		settings.budget = 5100;
+		const auto made = plan(chains, settings, { 1.f, 1.f }, 5.0);
+		apply(chains, made);
+		EXPECT_EQ(chains[2].held, 3u) << "asked for last";
+		EXPECT_EQ(chains[3].held, 3u);
+		EXPECT_EQ(chains[1].held, 4u) << "past well inside";
+		EXPECT_EQ(made.bare, 1u);
+		EXPECT_TRUE(plan(chains, settings, made.fit, 5.0).changes.empty()) << "as it is now, nothing to change";
+	}
+
+	// Many chains with coarsest levels of their own, asked for and not at random, planned again and again as they are made:
+	// what is held never passes the budget unless even the least asked for does (then it is that), a chain asked for always
+	// holds its coarsest, and a plan of what was just made changes nothing.
+	TEST(MeshStreaming, PlanWithRootsStaysWithinTheBudgetUnderStress) {
+		std::mt19937 random(13);
+		std::uniform_real_distribution<float> pixels(0.f, 600.f);
+		std::vector<Chain> chains;
+		for (int i = 0; i < 300; ++i) {
+			const uint32_t levels = 2 + random() % (kMostLevels - 1);
+			const uint64_t perLevel = 1000 + random() % 200000;
+			const float need = random() % 3 == 0 ? 0.f : pixels(random);
+			const float seen = random() % 2 == 0 ? need * std::uniform_real_distribution<float>(0.f, 1.f)(random) : 0.f;
+			chains.push_back(chain(levels, perLevel, need, seen, UINT32_MAX, 500 + random() % 50000));
+		}
+		uint64_t whole = 0;
+		for (const auto& one : chains) {
+			whole += one.root + one.bytes[0];
+		}
+		Fit last;
+		double now = 0.0;
+		size_t overs = 0;
+		size_t releases = 0;
+		for (int round = 0; round < 80; ++round) {
+			PlanSettings settings;
+			settings.budget = whole * (random() % 100) / 100;
+			settings.keepSeconds = 2.0;
+			for (int i = 0; i < 20; ++i) {
+				auto& one = chains[random() % chains.size()];
+				one.need = random() % 3 == 0 ? 0.f : pixels(random);
+				one.seen = random() % 2 == 0 ? one.need : 0.f;
+			}
+			for (auto& one : chains) {
+				if (MeshStreaming::wantedLevel(one, {}, settings.screen) <= one.held) {
+					one.wanted = now;
+				}
+				if (one.askedNow()) {
+					one.asked = now;
+				}
+			}
+			const auto made = plan(chains, settings, last, now);
+			last = made.fit;
+			for (const auto& change : made.changes) {
+				releases += change.level >= chains[change.chain].levels && chains[change.chain].held < chains[change.chain].levels ? 1 : 0;
+			}
+			apply(chains, made);
+			if (made.over) {
+				++overs;
+				ASSERT_EQ(bytesHeld(chains), made.least) << "round " << round;
+			}
+			else {
+				ASSERT_LE(bytesHeld(chains), settings.budget) << "round " << round;
+			}
+			for (size_t i = 0; i < chains.size(); ++i) {
+				if (chains[i].askedNow()) {
+					ASSERT_LT(chains[i].held, chains[i].levels) << "round " << round << ": chain " << i << " asked for, holding none";
+				}
+			}
+			const auto again = plan(chains, settings, last, now);
+			EXPECT_TRUE(again.changes.empty()) << "round " << round << ": " << again.changes.size() << " changes";
+			now += 0.5;
+		}
+		EXPECT_GT(overs, 0u) << "some budgets are below the roots asked for";
+		EXPECT_GT(releases, 0u) << "some roots let go of";
+	}
+
+	// The scene's far forms let show more while even the least asked is past the budget, and back once it fits well inside:
+	// for a scene whose least asked falls as the far forms show more, it settles inside the budget without going back and
+	// forth, and goes back to 1 once the scene asks less.
+	TEST(MeshStreaming, PressureSettlesInsideTheBudget) {
+		PlanSettings settings;
+		settings.budget = 1000;
+		settings.lowerAt = 0.9f;
+		MeshStreaming::Plan made;
+		made.over = true;
+		made.least = 2000;
+		EXPECT_FLOAT_EQ(MeshStreaming::pressureAfter(1.f, made, settings, 16.f), 1.25f);
+		EXPECT_FLOAT_EQ(MeshStreaming::pressureAfter(15.f, made, settings, 16.f), 16.f) << "no more than the most";
+		EXPECT_FLOAT_EQ(MeshStreaming::pressureAfter(3.f, made, settings, 1.f), 1.f) << "1: never";
+		made.over = false;
+		made.least = 950;
+		EXPECT_FLOAT_EQ(MeshStreaming::pressureAfter(2.f, made, settings, 16.f), 2.f) << "inside, not well inside: as it is";
+		made.least = 800;
+		EXPECT_FLOAT_EQ(MeshStreaming::pressureAfter(2.2f, made, settings, 16.f), 2.f);
+		EXPECT_FLOAT_EQ(MeshStreaming::pressureAfter(1.05f, made, settings, 16.f), 1.f);
+		for (const double asks : { 1500.0, 3000.0, 9000.0, 14000.0 }) {
+			float pressure = 1.f;
+			std::vector<float> seen;
+			for (int step = 0; step < 60; ++step) {
+				made.least = static_cast<uint64_t>(asks / pressure);
+				made.over = made.least > settings.budget;
+				pressure = MeshStreaming::pressureAfter(pressure, made, settings, 16.f);
+				seen.push_back(pressure);
+			}
+			EXPECT_LE(asks / pressure, static_cast<double>(settings.budget)) << asks;
+			for (size_t i = 40; i < seen.size(); ++i) {
+				EXPECT_FLOAT_EQ(seen[i], seen.back()) << asks << ": settled, step " << i;
+			}
+			// The scene asks less: back to as the threshold says.
+			for (int step = 0; step < 60; ++step) {
+				made.least = static_cast<uint64_t>(300.0 / pressure);
+				made.over = false;
+				pressure = MeshStreaming::pressureAfter(pressure, made, settings, 16.f);
+			}
+			EXPECT_FLOAT_EQ(pressure, 1.f) << asks;
+		}
+	}
+
+	TEST(MeshStreaming, FreeRangesTakeAGivenPlaceOrTheFirst) {
+		FreeRanges free;
+		ASSERT_TRUE(free.give(10, 100));
+		EXPECT_TRUE(free.takeAt(40, 10));
+		EXPECT_EQ(free.pieces(), 2u);
+		EXPECT_EQ(free.free(), 90u);
+		EXPECT_FALSE(free.takeAt(45, 2)) << "taken already";
+		EXPECT_FALSE(free.takeAt(35, 10)) << "reaches into what is taken";
+		EXPECT_FALSE(free.takeAt(0, 5)) << "never given";
+		EXPECT_TRUE(free.takeAt(10, 30)) << "the whole of a range";
+		EXPECT_EQ(free.pieces(), 1u);
+		EXPECT_TRUE(free.takeAt(50, 0));
+		ASSERT_TRUE(free.give(10, 20));
+		EXPECT_EQ(free.takeFirst(5), 10u) << "nearest the start, not the best fit";
+		EXPECT_EQ(free.takeFirst(60), 50u) << "the first long enough";
+		EXPECT_EQ(free.takeFirst(100), FreeRanges::kNone);
+	}
+
+	namespace {
+		// A buffer of `units` laid at random: free ranges, pieces that may move, and units of neither (what stays where it is).
+		struct Laid {
+			FreeRanges free;
+			std::vector<Piece> pieces;
+			std::vector<int> owner; // by unit: -1 free, -2 neither, else the piece
+		};
+		Laid layOut(std::mt19937& random, const uint64_t units) {
+			Laid laid;
+			laid.owner.assign(units, -1);
+			uint64_t at = 0;
+			while (at < units) {
+				const uint64_t count = (std::min)(units - at, uint64_t{ 1 } + random() % 40);
+				const uint32_t kind = random() % 10;
+				if (kind < 3) {
+					laid.free.give(at, count);
+				}
+				else if (kind < 9) {
+					for (uint64_t u = at; u < at + count; ++u) {
+						laid.owner[u] = static_cast<int>(laid.pieces.size());
+					}
+					laid.pieces.push_back({ at, count });
+				}
+				else {
+					for (uint64_t u = at; u < at + count; ++u) {
+						laid.owner[u] = -2;
+					}
+				}
+				at += count;
+			}
+			// Listed out of the order they lie.
+			std::vector<size_t> order(laid.pieces.size());
+			std::iota(order.begin(), order.end(), size_t{ 0 });
+			std::shuffle(order.begin(), order.end(), random);
+			std::vector<Piece> shuffled;
+			std::vector<int> renamed(laid.pieces.size());
+			for (size_t i = 0; i < order.size(); ++i) {
+				shuffled.push_back(laid.pieces[order[i]]);
+				renamed[order[i]] = static_cast<int>(i);
+			}
+			for (auto& owner : laid.owner) {
+				owner = owner >= 0 ? renamed[static_cast<size_t>(owner)] : owner;
+			}
+			laid.pieces = std::move(shuffled);
+			return laid;
+		}
+
+		// A clearing made as it says: each piece moved goes to units free before, outside the stretch, none over another;
+		// after it every unit of the stretch is free or was a piece moved out.
+		void expectClears(const Laid& laid, const Clearing& made, const char* what, const int round) {
+			ASSERT_EQ(made.moved.size(), made.to.size());
+			auto owner = laid.owner;
+			uint64_t units = 0;
+			for (size_t k = 0; k < made.moved.size(); ++k) {
+				const auto& piece = laid.pieces[made.moved[k]];
+				units += piece.count;
+				for (uint64_t u = made.to[k]; u < made.to[k] + piece.count; ++u) {
+					ASSERT_LT(u, owner.size());
+					ASSERT_EQ(owner[u], -1) << what << " round " << round << ": a piece moved onto what is not free";
+					ASSERT_TRUE(u < made.first || u >= made.first + made.count) << what << " round " << round << ": moved into the stretch";
+					owner[u] = -3;
+				}
+			}
+			EXPECT_EQ(units, made.units);
+			std::set<size_t> moved(made.moved.begin(), made.moved.end());
+			EXPECT_EQ(moved.size(), made.moved.size()) << "a piece moved twice";
+			for (uint64_t u = made.first; u < made.first + made.count; ++u) {
+				const int one = laid.owner[u];
+				ASSERT_TRUE(one == -1 || (one >= 0 && moved.count(static_cast<size_t>(one)) == 1))
+					<< what << " round " << round << ": unit " << u << " left in the stretch";
+			}
+		}
+	}
+
+	// A stretch of at least the length asked made free by moving the pieces in it to free ranges outside it; none where no
+	// such stretch is -- checked against every stretch of whole free ranges and pieces there is.
+	TEST(MeshStreaming, ClearingMakesAStretchFree) {
+		std::mt19937 random(17);
+		size_t made = 0;
+		for (int round = 0; round < 300; ++round) {
+			const Laid laid = layOut(random, 600);
+			const uint64_t count = 1 + random() % 120;
+			const Clearing clearing = MeshStreaming::clearing(laid.free, laid.pieces, count);
+			if (clearing.first == FreeRanges::kNone) {
+				continue;
+			}
+			++made;
+			ASSERT_GE(clearing.count, count) << "round " << round;
+			expectClears(laid, clearing, "clearing", round);
+		}
+		EXPECT_GT(made, 30u);
+		// A free range long enough: nothing moved.
+		FreeRanges free;
+		free.give(0, 50);
+		free.give(200, 300);
+		const Clearing none = MeshStreaming::clearing(free, { { 50, 150 } }, 250);
+		EXPECT_EQ(none.first, 200u);
+		EXPECT_TRUE(none.moved.empty());
+		// The fewest units moved: the 130 alone frees enough with the free range after it, the 20 before it stays.
+		FreeRanges two;
+		two.give(0, 200);
+		two.give(350, 300);
+		const Clearing one = MeshStreaming::clearing(two, { { 200, 20 }, { 220, 130 } }, 420);
+		ASSERT_NE(one.first, FreeRanges::kNone);
+		EXPECT_EQ(one.first, 220u);
+		EXPECT_EQ(one.units, 130u);
+		ASSERT_EQ(one.to.size(), 1u);
+		EXPECT_LT(one.to[0], 200u);
+	}
+
+	// A buffer laid again: what stays where it is, every piece laid around it with none over another or past the room, the
+	// room as long as asked and with the free range asked after the last piece; each piece in the first free range it fit
+	// when its turn came, the largest first, so no free range before it is as long as it -- what is free gathers at the end.
+	TEST(MeshStreaming, LayAgainPacksAroundWhatStays) {
+		std::mt19937 random(19);
+		for (int round = 0; round < 300; ++round) {
+			const Laid laid = layOut(random, 600);
+			std::vector<Piece> fixed;
+			for (uint64_t u = 0; u < laid.owner.size();) {
+				uint64_t end = u;
+				while (end < laid.owner.size() && laid.owner[end] == -2) {
+					++end;
+				}
+				if (end > u) {
+					fixed.push_back({ u, end - u });
+				}
+				u = end + 1;
+			}
+			std::vector<uint64_t> sizes;
+			for (const auto& piece : laid.pieces) {
+				// Some grow as a change on its way writes their rest, some hold none any more.
+				const uint32_t kind = random() % 5;
+				sizes.push_back(kind == 0 ? piece.count + random() % 30 : kind == 1 ? 0 : piece.count);
+			}
+			const uint64_t want = random() % 2 ? 0 : 300 + random() % 600;
+			const uint64_t ask = random() % 3 ? 0 : 1 + random() % 200;
+			const auto made = MeshStreaming::layAgain(fixed, sizes, want, ask);
+			ASSERT_EQ(made.at.size(), sizes.size());
+			ASSERT_GE(made.room, want) << "round " << round;
+			std::vector<int> owner(made.room, -1);
+			for (const auto& range : fixed) {
+				for (uint64_t u = range.first; u < range.first + range.count; ++u) {
+					ASSERT_LT(u, owner.size()) << "round " << round << ": what stays past the room";
+					owner[u] = -2;
+				}
+			}
+			uint64_t end = 0;
+			for (const auto& range : fixed) {
+				end = (std::max)(end, range.first + range.count);
+			}
+			for (size_t i = 0; i < sizes.size(); ++i) {
+				for (uint64_t u = made.at[i]; u < made.at[i] + sizes[i]; ++u) {
+					ASSERT_LT(u, owner.size()) << "round " << round << ": a piece past the room";
+					ASSERT_EQ(owner[u], -1) << "round " << round << ": a piece over another, or over what stays";
+					owner[u] = static_cast<int>(i);
+				}
+				if (sizes[i] > 0) {
+					end = (std::max)(end, made.at[i] + sizes[i]);
+				}
+			}
+			EXPECT_GE(made.room, end + ask) << "round " << round << ": no room asked for after the last piece";
+			EXPECT_EQ(made.room, (std::max)(want, end + ask)) << "round " << round << ": longer than it needs to be";
+			// The free ranges are the units nothing is laid in.
+			uint64_t free = 0;
+			for (const auto& [first, count] : made.free.ranges()) {
+				for (uint64_t u = first; u < first + count; ++u) {
+					ASSERT_LT(u, owner.size());
+					ASSERT_EQ(owner[u], -1) << "round " << round << ": a unit laid in is free";
+				}
+				free += count;
+			}
+			EXPECT_EQ(free, static_cast<uint64_t>(std::count(owner.begin(), owner.end(), -1))) << "round " << round;
+			for (size_t i = 0; i < sizes.size(); ++i) {
+				if (sizes[i] == 0) {
+					continue;
+				}
+				for (const auto& [first, count] : made.free.ranges()) {
+					if (first < made.at[i]) {
+						EXPECT_LT(count, sizes[i]) << "round " << round << ": a piece laid past a free range it fits";
+					}
+				}
+			}
+		}
+		// Nothing to lay: the room asked for, all of it free.
+		const auto none = MeshStreaming::layAgain({}, {}, 100, 0);
+		EXPECT_EQ(none.room, 100u);
+		EXPECT_EQ(none.free.free(), 100u);
+	}
+
+	namespace {
+		// The None backend's buffers keep what is written into them while a pool test runs, so what the pool wrote and moved is
+		// read back as the device would read it.
+		struct Kept {
+			Render::NullRHI* rhi = dynamic_cast<Render::NullRHI*>(Engine::instance()->rhi());
+			Kept() {
+				if (rhi) {
+					rhi->keepContents(true);
+				}
+			}
+			~Kept() {
+				if (rhi) {
+					rhi->keepContents(false);
+				}
+			}
+		};
+
+		template <class T>
+		std::vector<T> readBack(Render::NullRHI& rhi, const Render::BufferHandle buffer, const uint64_t first, const uint64_t count) {
+			const auto bytes = rhi.contents(buffer, first * sizeof(T), count * sizeof(T));
+			std::vector<T> out(bytes.size() / sizeof(T));
+			if (!out.empty()) {
+				std::memcpy(out.data(), bytes.data(), out.size() * sizeof(T));
+			}
+			return out;
+		}
+
+		// Every level a chain holds read where its entries say, as a draw reads it: each of its indices names, from the entry's
+		// first vertex, a vertex with the place and the texture's coordinates of the one the mesh's own level names there. The
+		// levels finer than held are not read (the culls draw none of them); a chain holding none has entries pointing nowhere.
+		void expectReads(Render::NullRHI& rhi, const Mesh<Vertex3D>& mesh, const uint32_t id, const char* when) {
+			auto* registry = MeshVaoRegistry::instance();
+			const auto levels = levelsOf(mesh);
+			const auto count = static_cast<uint32_t>(levels.size());
+			const auto table = registry->meshTable(id, count);
+			ASSERT_EQ(table.size(), count) << when;
+			const uint32_t held = table[0].lodHeld;
+			ASSERT_LE(held, count) << when;
+			if (held == count) {
+				for (const auto& entry : table) {
+					EXPECT_EQ(entry.firstVertex, 0u) << when;
+					EXPECT_EQ(entry.firstIndex, 0u) << when;
+				}
+				return;
+			}
+			const auto places = readBack<VertexStreams::Place>(rhi, registry->vertexBuffers()[VertexStreams::kPlace], table[held].firstVertex,
+				table[held].vertexCount);
+			ASSERT_EQ(places.size(), table[held].vertexCount) << when;
+			for (uint32_t level = held; level < count; ++level) {
+				const auto& entry = table[level];
+				const auto indices = readBack<uint32_t>(rhi, registry->indexBuffer(), entry.firstIndex, entry.indexCount);
+				ASSERT_EQ(indices.size(), levels[level]->size()) << when << ", level " << level;
+				for (size_t i = 0; i < indices.size(); ++i) {
+					ASSERT_LT(indices[i], entry.vertexCount) << when << ", level " << level;
+					const auto& place = places[indices[i]];
+					const auto& own = mesh.vertices[(*levels[level])[i]];
+					ASSERT_EQ(place.position[0], own.position.x) << when << ", level " << level << ", index " << i;
+					ASSERT_EQ(place.position[1], own.position.y) << when << ", level " << level << ", index " << i;
+					ASSERT_EQ(place.position[2], own.position.z) << when << ", level " << level << ", index " << i;
+					ASSERT_EQ(place.texCoords[0], own.texCoords.x) << when << ", level " << level << ", index " << i;
+					ASSERT_EQ(place.texCoords[1], own.texCoords.y) << when << ", level " << level << ", index " << i;
+				}
+			}
+		}
+
+		// A mesh held whole read where `entry` says, from the buffers `bound`: each index names a vertex with the place and
+		// the texture's coordinates of the mesh's own.
+		void expectWholeReads(Render::NullRHI& rhi, const Mesh<Vertex3D>& mesh, const GpuMesh& entry,
+			const std::array<Render::BufferHandle, VertexStreams::kCount>& bound, const Render::BufferHandle indexBuffer, const char* when) {
+			ASSERT_EQ(entry.indexCount, mesh.indices.size()) << when;
+			ASSERT_EQ(entry.vertexCount, mesh.vertices.size()) << when;
+			const auto places = readBack<VertexStreams::Place>(rhi, bound[VertexStreams::kPlace], entry.firstVertex, entry.vertexCount);
+			const auto indices = readBack<uint32_t>(rhi, indexBuffer, entry.firstIndex, entry.indexCount);
+			ASSERT_EQ(places.size(), mesh.vertices.size()) << when;
+			ASSERT_EQ(indices.size(), mesh.indices.size()) << when;
+			for (size_t i = 0; i < indices.size(); ++i) {
+				ASSERT_EQ(indices[i], mesh.indices[i]) << when << ", index " << i;
+				const auto& own = mesh.vertices[indices[i]];
+				ASSERT_EQ(places[indices[i]].position[0], own.position.x) << when << ", index " << i;
+				ASSERT_EQ(places[indices[i]].position[1], own.position.y) << when << ", index " << i;
+				ASSERT_EQ(places[indices[i]].position[2], own.position.z) << when << ", index " << i;
+				ASSERT_EQ(places[indices[i]].texCoords[0], own.texCoords.x) << when << ", index " << i;
+			}
+		}
+
+		// A chain whose coarsest level is its whole mesh again, so its root takes as much room as the mesh: a few of them
+		// make the buffers larger.
+		// The meshes the tests put up, kept for the whole run as the engine keeps every mesh it puts up (a model read again
+		// keeps the one it replaces, AssetsManager::replaceAsset): the registry knows a mesh by its address for good, so one
+		// let go of and another made where it lay would be taken for it -- and read as the first.
+		Mesh<Vertex3D>& lasting(Mesh<Vertex3D> mesh) {
+			static std::deque<Mesh<Vertex3D>> kept;
+			return kept.emplace_back(std::move(mesh));
+		}
+		std::vector<Mesh<Vertex3D>>& lasting(std::vector<Mesh<Vertex3D>> meshes) {
+			static std::deque<std::vector<Mesh<Vertex3D>>> kept;
+			return kept.emplace_back(std::move(meshes));
+		}
+
+		Mesh<Vertex3D> heavyRoot(const int rings) {
+			auto mesh = ball(rings, 2 * rings, false);
+			mesh.lodIndices = { mesh.indices };
+			mesh.lodErrors = { 0.f };
+			mesh.lodLost = { 0.f };
+			return mesh;
+		}
+
+		// A mesh held whole: no levels.
+		Mesh<Vertex3D> wholeBall(const int rings) {
+			return ball(rings, 2 * rings, false);
+		}
+
+		// As many heavy chains as make the vertices' free room too short for their roots together.
+		std::vector<Mesh<Vertex3D>> pastTheFreeRoom() {
+			const auto status = MeshVaoRegistry::instance()->streamStatus();
+			std::vector<Mesh<Vertex3D>> meshes;
+			uint64_t vertices = 0;
+			while (vertices * MeshVaoRegistry::kVertexBytes <= status.freeBytes && meshes.size() < 400) {
+				meshes.push_back(heavyRoot(100));
+				vertices += MeshVaoRegistry::roomAtLoad(meshes.back()).first;
+			}
+			return meshes;
+		}
+
+		// The changes begun made, and the frames in flight after them done, so nothing is on its way and what was let go of
+		// is given back.
+		void settle() {
+			for (int i = 0; i < 64 && MeshVaoRegistry::instance()->streamPending() > 0; ++i) {
+				frame();
+			}
+			for (int i = 0; i < 4; ++i) {
+				frame();
+			}
+		}
+
+		// What the buffers hold, nothing on its way: every unit given out once -- to what is held whole, a chain's piece,
+		// what was let go of and is still read, or the free.
+		void expectAccounted(const char* when) {
+			const auto status = MeshVaoRegistry::instance()->streamStatus();
+			EXPECT_EQ(status.onTheirWay, 0u) << when;
+			EXPECT_EQ(status.capacityBytes, status.wholeBytes + status.rootBytes + status.streamedBytes + status.retiredBytes + status.freeBytes)
+				<< when;
+		}
+	}
+
 	// The pool as the device holds a streamed chain (MeshVaoRegistry, on the tests' None backend, driven by hand so the
-	// engine's own plan does not run in between): its coarsest level alone at first, each level's entry where its indices
-	// are, finer and coarser as asked, what is let go of given back once no frame in flight reads it, and a chain held by
-	// what draws it by itself left as it is.
+	// engine's own plan does not run in between): its coarsest level alone at first; each level's entry where its indices
+	// are, read back as the device reads them; finer once a worker has made it ready, coarser at once, none at all and back;
+	// what is let go of given back once no frame in flight reads it; a chain held by what draws it by itself left as it is.
 	TEST(MeshStreaming, PoolHoldsAChainAsAsked) {
 		ASSERT_TRUE(MeshStreaming::on());
-		auto mesh = ball(24, 48);
+		Kept kept;
+		ASSERT_NE(kept.rhi, nullptr) << "the tests run on the None backend";
+		auto& mesh = lasting(ball(24, 48));
 		const auto levels = levelsOf(mesh);
 		const auto count = static_cast<uint32_t>(levels.size());
 		ASSERT_GE(count, 3u);
@@ -537,14 +1011,14 @@ namespace SFE::MeshStreamingTests {
 		auto* registry = MeshVaoRegistry::instance();
 		// What other tests left let go of given back first, and no change of theirs left to make.
 		registry->streamPlan({}, 0);
-		for (int i = 0; i < 4; ++i) {
-			frame();
-		}
+		settle();
 		const auto [loadVertices, loadIndices] = MeshVaoRegistry::roomAtLoad(mesh);
 		EXPECT_EQ(loadVertices, order.prefix[count - 1]);
 		EXPECT_EQ(loadIndices, levels.back()->size());
 		const auto before = registry->streamStatus();
 		registry->initMeshes({ &mesh });
+		// The buffers made larger for it drawn from once the frame has moved what they held.
+		frame();
 		const RenderMeshData data = registry->get(&mesh);
 		ASSERT_NE(data.meshId, 0u);
 		ASSERT_EQ(data.lodCount, count);
@@ -552,57 +1026,78 @@ namespace SFE::MeshStreamingTests {
 		const auto status = [&] { return registry->streamStatus(); };
 		const auto vertexBytes = MeshVaoRegistry::kVertexBytes;
 		const auto indexBytes = MeshVaoRegistry::kIndexBytes;
-		EXPECT_EQ(status().fixedBytes - before.fixedBytes, loadVertices * vertexBytes + loadIndices * indexBytes);
+		const uint64_t root = loadVertices * vertexBytes + loadIndices * indexBytes;
+		EXPECT_EQ(status().rootBytes - before.rootBytes, root);
 		EXPECT_EQ(status().chains, before.chains + 1);
 
-		// The indices each level's entries point at, past the coarser ones' in a piece.
+		// As the plan sees it: its coarsest, and what each finer level takes past it.
+		{
+			std::vector<uint32_t> ids;
+			const auto chains = registry->streamChains(0.0, {}, ids);
+			const auto at = std::find(ids.begin(), ids.end(), id);
+			ASSERT_NE(at, ids.end());
+			const auto& one = chains[static_cast<size_t>(at - ids.begin())];
+			EXPECT_EQ(one.levels, count);
+			EXPECT_EQ(one.root, root);
+			EXPECT_EQ(one.held, count - 1);
+			uint64_t indices = levels.back()->size();
+			for (uint32_t level = count - 1; level-- > 0;) {
+				indices += levels[level]->size();
+				EXPECT_EQ(one.root + one.bytes[level], order.prefix[level] * vertexBytes + indices * indexBytes) << "level " << level;
+			}
+		}
+
+		// The indices of a piece held from `level` on.
 		const auto pieceIndices = [&](const uint32_t level) {
 			uint64_t sum = 0;
-			for (uint32_t l = level; l + 1 < count; ++l) {
+			for (uint32_t l = level; l < count; ++l) {
 				sum += levels[l]->size();
 			}
 			return sum;
 		};
-		const auto expectHeld = [&](const uint32_t held) {
+		const auto expectHeld = [&](const uint32_t held, const char* when) {
 			const auto table = registry->meshTable(id, count);
 			ASSERT_EQ(table.size(), count);
 			for (uint32_t level = 0; level < count; ++level) {
 				const auto& entry = table[level];
-				EXPECT_EQ(entry.lodHeld, held) << "level " << level;
+				EXPECT_EQ(entry.lodHeld, held) << when << ", level " << level;
 				EXPECT_EQ(entry.lodIndex, level);
-				EXPECT_EQ(entry.indexCount, levels[level]->size());
+				EXPECT_EQ(entry.indexCount, levels[level]->size()) << "its own, whatever is held";
 				EXPECT_EQ(entry.vertexCount, order.prefix[level]);
-				if (level + 1 == count || level < held) {
-					EXPECT_EQ(entry.firstVertex, data.firstVertex) << "level " << level << ": where the coarsest lies";
-					EXPECT_EQ(entry.firstIndex, data.firstIndex) << "level " << level;
+				if (held < count) {
+					EXPECT_EQ(entry.firstVertex, table[held].firstVertex) << when << ", level " << level << ": one piece";
 				}
-				else {
-					EXPECT_NE(entry.firstVertex, data.firstVertex) << "level " << level << ": in the piece";
-					EXPECT_EQ(entry.firstVertex, table[held].firstVertex);
-					if (level + 2 < count) {
-						EXPECT_EQ(entry.firstIndex, table[level + 1].firstIndex + table[level + 1].indexCount) << "level " << level;
-					}
+				if (held <= level && level + 1 < count) {
+					EXPECT_EQ(entry.firstIndex, table[level + 1].firstIndex + table[level + 1].indexCount) << when << ", level " << level;
+				}
+				else if (level < held && held < count) {
+					EXPECT_EQ(entry.firstIndex, table[held].firstIndex) << when << ", level " << level << ": where the finest held is";
 				}
 			}
+			expectReads(*kept.rhi, mesh, id, when);
 			const auto now = status();
-			const uint64_t piece = held + 1 < count ? order.prefix[held] * vertexBytes + pieceIndices(held) * indexBytes : 0;
-			EXPECT_EQ(now.streamedBytes - before.streamedBytes, piece);
+			const uint64_t piece = held < count ? order.prefix[held] * vertexBytes + pieceIndices(held) * indexBytes : 0;
+			EXPECT_EQ(now.rootBytes + now.streamedBytes - before.rootBytes - before.streamedBytes, piece) << when;
 		};
-		expectHeld(count - 1);
+		expectHeld(count - 1, "put up");
+		EXPECT_EQ(registry->meshTable(id, 1)[0].firstVertex, data.firstVertex) << "its coarsest where it was put up";
 		const auto changedHas = [&] {
 			const auto changed = registry->takeChanged();
 			return std::any_of(changed.begin(), changed.end(), [&](const auto& run) { return run.first == id && run.second == count; });
 		};
 		EXPECT_TRUE(changedHas());
 
-		// Finest: a piece of every vertex and the finer levels' indices.
+		// Finest: made ready by a worker as the frame begins it, made on the next.
 		registry->streamPlan({ { id, 0 } }, 0);
 		EXPECT_EQ(registry->streamPending(), 1u);
+		EXPECT_GT(frame(), 0u);
+		EXPECT_EQ(registry->streamPending(), 1u) << "on its way";
+		EXPECT_EQ(registry->meshTable(id, 1)[0].lodHeld, count - 1) << "not made yet";
 		frame();
 		EXPECT_EQ(registry->streamPending(), 0u);
-		expectHeld(0);
+		expectHeld(0, "finest");
 		EXPECT_TRUE(changedHas());
-		EXPECT_FALSE(registry->holds(id, 0)) << "sent with this frame: on the device from the next";
+		EXPECT_FALSE(registry->holds(id, 0)) << "made with this frame: on the device from the next";
 		frame();
 		EXPECT_TRUE(registry->holds(id, 0));
 
@@ -613,7 +1108,7 @@ namespace SFE::MeshStreamingTests {
 		registry->streamPlan({ { id, coarse } }, 1);
 		EXPECT_EQ(registry->streamPending(), 0u) << "a level let go of waits for nothing";
 		frame();
-		expectHeld(coarse);
+		expectHeld(coarse, "coarser");
 		const uint64_t tail = (order.prefix[0] - order.prefix[coarse]) * vertexBytes + (pieceIndices(0) - pieceIndices(coarse)) * indexBytes;
 		EXPECT_EQ(status().retiredBytes - retiredBefore, tail);
 		for (int i = 0; i < 3; ++i) {
@@ -623,38 +1118,56 @@ namespace SFE::MeshStreamingTests {
 		frame();
 		EXPECT_EQ(status().retiredBytes, retiredBefore);
 
-		// Held by what draws it by itself a level finer: made that fine, then left as it is whatever the plan asks.
+		// Held by what draws it by itself a level finer: made that fine, then no coarser whatever the plan asks, and finer as
+		// it asks -- as the plan counts it (wantedLevel).
 		{
 			const uint32_t pin = coarse - 1;
 			MeshStreaming::Held held({ { id, pin } });
 			EXPECT_FALSE(held.ready());
 			registry->streamPlan({ { id, pin } }, 0);
 			frame();
-			expectHeld(pin);
+			frame();
+			expectHeld(pin, "pinned");
 			EXPECT_FALSE(held.ready());
 			frame();
 			EXPECT_TRUE(held.ready());
 			registry->streamPlan({ { id, count - 1 } }, 1);
 			frame();
-			expectHeld(pin);
+			expectHeld(pin, "pinned, asked coarser");
+			registry->streamPlan({ { id, count } }, 1);
+			frame();
+			expectHeld(pin, "pinned, asked none");
 			registry->streamPlan({ { id, 0 } }, 0);
+			EXPECT_EQ(registry->streamPending(), 1u) << "pinned, asked finer: waits for it";
 			frame();
-			expectHeld(pin);
+			frame();
+			EXPECT_EQ(registry->streamPending(), 0u);
+			expectHeld(0, "pinned, asked finer");
+			frame();
+			EXPECT_TRUE(held.ready());
+			registry->streamPlan({ { id, count } }, 1);
+			frame();
+			expectHeld(pin, "pinned, finer no more");
 		}
-		// Let go of: back to its coarsest alone.
-		registry->streamPlan({ { id, count - 1 } }, 1);
+		// None at all: its piece let go of, its entries pointing nowhere; and its coarsest back.
+		registry->streamPlan({ { id, count } }, 1);
 		frame();
-		expectHeld(count - 1);
-		for (int i = 0; i < 4; ++i) {
-			frame();
-		}
-		EXPECT_EQ(status().retiredBytes, retiredBefore);
+		expectHeld(count, "none");
+		EXPECT_EQ(status().bare, before.bare + 1);
+		registry->streamPlan({ { id, count - 1 } }, 0);
+		frame();
+		frame();
+		expectHeld(count - 1, "its coarsest again");
+		settle();
+		expectAccounted("after it");
+		EXPECT_EQ(status().rootBytes, before.rootBytes + root);
 		EXPECT_EQ(status().streamedBytes, before.streamedBytes);
 	}
 
-	// A frame sends no more than it may, one chain at least; the rest wait for the frames after it, counted as pending.
+	// No more on its way at once than a frame may begin, one chain at least; the rest begin as those are made.
 	TEST(MeshStreaming, PoolSendsAFramesWorthAtATime) {
-		std::vector<Mesh<Vertex3D>> meshes;
+		Kept kept;
+		auto& meshes = lasting(std::vector<Mesh<Vertex3D>>{});
 		for (int i = 0; i < 4; ++i) {
 			meshes.push_back(ball(20, 40));
 			ASSERT_FALSE(meshes.back().lodIndices.empty());
@@ -672,31 +1185,64 @@ namespace SFE::MeshStreamingTests {
 		registry->streamPlan(changes, 0);
 		EXPECT_EQ(registry->streamPending(), 4u);
 		EXPECT_GT(frame(1), 0u) << "one chain at least";
+		EXPECT_EQ(registry->streamStatus().onTheirWay, 1u);
+		EXPECT_EQ(registry->streamPending(), 4u) << "one on its way, three waiting";
+		EXPECT_GT(frame(1), 0u) << "the next, once the first is made";
+		EXPECT_EQ(registry->meshTable(changes[0].first, 1)[0].lodHeld, 0u);
 		EXPECT_EQ(registry->streamPending(), 3u);
-		const auto one = registry->meshTable(changes[0].first, 1);
-		EXPECT_EQ(one[0].lodHeld, 0u);
+		frame();
 		frame();
 		EXPECT_EQ(registry->streamPending(), 0u);
-		for (const auto& [id, level] : changes) {
-			EXPECT_EQ(registry->meshTable(id, 1)[0].lodHeld, 0u);
+		for (size_t i = 0; i < meshes.size(); ++i) {
+			EXPECT_EQ(registry->meshTable(changes[i].first, 1)[0].lodHeld, 0u);
+			expectReads(*kept.rhi, meshes[i], changes[i].first, "all made");
 		}
-		// Let go of again, so the pool is as the other tests found it.
-		for (auto& change : changes) {
-			change.second = kMostLevels - 1;
+		// Back to their coarsest, so the pool is as the other tests found it.
+		for (size_t i = 0; i < changes.size(); ++i) {
+			changes[i].second = static_cast<uint32_t>(meshes[i].lodIndices.size());
 		}
 		registry->streamPlan(changes, changes.size());
-		for (int i = 0; i < 5; ++i) {
-			frame();
-		}
+		settle();
 	}
 
-	// The pieces' region as large as the plan holds and an eighth more, the pieces in it each where its table entries say
-	// and none over another, after what is put up for good; laid again smaller once the plan holds far less, what was let
-	// go of left behind with the old buffers; and larger again as the plan asks.
+	// Two chains put up together lie back to back: the first made finer has no room at its end, so it goes where there is,
+	// what it held moved there on the device, and its old place let go of; the second is left as it was.
+	TEST(MeshStreaming, PoolMovesAPieceWithNoRoomAtItsEnd) {
+		Kept kept;
+		auto& meshes = lasting(std::vector<Mesh<Vertex3D>>{ ball(24, 48), ball(24, 48) });
+		auto* registry = MeshVaoRegistry::instance();
+		registry->initMeshes({ &meshes[0], &meshes[1] });
+		const auto first = registry->get(&meshes[0]);
+		const auto second = registry->get(&meshes[1]);
+		const auto [rootVertices, rootIndices] = MeshVaoRegistry::roomAtLoad(meshes[0]);
+		ASSERT_EQ(second.firstVertex, first.firstVertex + rootVertices) << "back to back";
+		ASSERT_EQ(second.firstIndex, first.firstIndex + rootIndices);
+		const auto movedBefore = registry->streamStatus().movedBytes;
+		registry->streamPlan({ { first.meshId, 0 } }, 0);
+		frame();
+		frame();
+		const auto entry = registry->meshEntry(first.meshId);
+		ASSERT_EQ(entry.lodHeld, 0u);
+		EXPECT_NE(entry.firstVertex, first.firstVertex) << "moved";
+		EXPECT_GE(registry->streamStatus().movedBytes - movedBefore,
+			rootVertices * MeshVaoRegistry::kVertexBytes + rootIndices * MeshVaoRegistry::kIndexBytes) << "what it held moved on the device";
+		expectReads(*kept.rhi, meshes[0], first.meshId, "moved");
+		expectReads(*kept.rhi, meshes[1], second.meshId, "beside it");
+		EXPECT_EQ(registry->meshEntry(second.meshId).firstVertex, second.firstVertex);
+		registry->streamPlan({ { first.meshId, static_cast<uint32_t>(meshes[0].lodIndices.size()) } }, 1);
+		settle();
+		expectReads(*kept.rhi, meshes[0], first.meshId, "coarsest again");
+		expectAccounted("after it");
+	}
+
+	// The buffers as large as the plan holds and an eighth more: made larger as the chains are made finer, everything kept
+	// where it was; made smaller once the plan holds far less, the pieces at their end moved before it first; larger again
+	// as the plan asks. Every chain reads as its mesh throughout.
 	TEST(MeshStreaming, PoolFollowsWhatThePlanHolds) {
-		std::vector<Mesh<Vertex3D>> meshes;
-		for (int i = 0; i < 4; ++i) {
-			meshes.push_back(ball(120, 240));
+		Kept kept;
+		auto& meshes = lasting(std::vector<Mesh<Vertex3D>>{});
+		for (int i = 0; i < 6; ++i) {
+			meshes.push_back(ball(200, 400));
 		}
 		auto* registry = MeshVaoRegistry::instance();
 		std::vector<Mesh<Vertex3D>*> pointers;
@@ -716,58 +1262,310 @@ namespace SFE::MeshStreamingTests {
 				changes.emplace_back(one.meshId, finest ? 0u : one.lodCount - 1);
 			}
 			registry->streamPlan(changes, finest ? 0 : changes.size());
-			for (int i = 0; i < 8 && registry->streamPending() > 0; ++i) {
+			settle();
+			// What was let go of given back, the pieces at the buffers' end moved before it and that given back too, and the
+			// buffers made smaller.
+			for (int i = 0; i < 12; ++i) {
 				frame();
 			}
 			ASSERT_EQ(registry->streamPending(), 0u);
 		};
+		const auto readsAll = [&](const char* when) {
+			for (size_t i = 0; i < meshes.size(); ++i) {
+				expectReads(*kept.rhi, meshes[i], data[i].meshId, when);
+			}
+		};
 		const auto fitsThePlan = [&](const char* when) {
 			const auto status = registry->streamStatus();
-			EXPECT_EQ(status.capacityBytes, status.fixedRoomBytes + status.pieceRoomBytes) << when;
-			EXPECT_GE(status.pieceRoomBytes, status.streamedBytes + status.retiredBytes) << when;
-			EXPECT_LE(status.pieceRoomBytes, status.plannedBytes + status.plannedBytes / 8 + 16) << when;
+			EXPECT_GE(status.capacityBytes, status.plannedBytes) << when;
+			expectAccounted(when);
 			return status;
 		};
-		// Each finest piece where its entries say: after every coarsest level, none over another.
-		const auto piecesApart = [&] {
-			uint32_t homes = 0;
-			for (const auto& one : data) {
-				homes = (std::max)(homes, one.firstVertex);
-			}
-			std::vector<std::pair<uint32_t, uint32_t>> pieces;
-			for (const auto& one : data) {
-				const auto entry = registry->meshEntry(one.meshId);
-				ASSERT_EQ(entry.lodHeld, 0u);
-				EXPECT_GT(entry.firstVertex, homes);
-				pieces.emplace_back(entry.firstVertex, entry.firstVertex + entry.vertexCount);
-			}
-			std::sort(pieces.begin(), pieces.end());
-			for (size_t i = 1; i < pieces.size(); ++i) {
-				EXPECT_LE(pieces[i - 1].second, pieces[i].first);
-			}
-		};
 
+		const auto before = registry->streamStatus();
 		askAll(true);
 		const auto whole = fitsThePlan("held finest");
-		piecesApart();
+		EXPECT_GT(whole.resized, before.resized) << "made larger";
+		readsAll("held finest");
 
-		// Let go of: a frame to coarsen, the next lays the region again for what the plan holds now.
-		const auto relaid = whole.relaid;
 		askAll(false);
-		frame();
-		frame();
 		const auto coarse = fitsThePlan("held coarsest");
-		EXPECT_GT(coarse.relaid, relaid);
-		EXPECT_LT(coarse.pieceRoomBytes, whole.pieceRoomBytes / 2);
-		EXPECT_EQ(coarse.retiredBytes, 0u) << "left behind with the old buffers";
+		EXPECT_GT(coarse.resized, whole.resized) << "made smaller";
+		EXPECT_LT(coarse.capacityBytes, whole.capacityBytes / 2);
+		readsAll("made smaller");
 
-		// Finer again: the region as large as the plan.
 		askAll(true);
 		fitsThePlan("finest again");
-		piecesApart();
+		readsAll("finest again");
 		askAll(false);
-		for (int i = 0; i < 5; ++i) {
-			frame();
+	}
+
+	// Chains of many sizes made finer, coarser and none at random, the frames' bytes few or many: after each round every
+	// chain reads as its mesh at every level it holds, no two pieces share a unit, and every unit of the buffers is
+	// accounted for once. Where the free ranges are many and short, stretches are made free by moving pieces.
+	TEST(MeshStreaming, PoolStaysWholeUnderStress) {
+		Kept kept;
+		std::mt19937 random(23);
+		auto& meshes = lasting(std::vector<Mesh<Vertex3D>>{});
+		// Together at their finest past the buffers' first size, so they are made larger, and of sizes far apart, so the free
+		// ranges a large one finds are short.
+		for (int i = 0; i < 40; ++i) {
+			const int rings = 16 + static_cast<int>(random() % 72);
+			meshes.push_back(ball(rings, 2 * rings));
+		}
+		auto* registry = MeshVaoRegistry::instance();
+		std::vector<Mesh<Vertex3D>*> pointers;
+		for (auto& mesh : meshes) {
+			pointers.push_back(&mesh);
+		}
+		registry->initMeshes(pointers);
+		std::vector<uint32_t> ids;
+		std::vector<uint32_t> counts;
+		for (auto& mesh : meshes) {
+			ids.push_back(registry->get(&mesh).meshId);
+			counts.push_back(static_cast<uint32_t>(mesh.lodIndices.size()) + 1);
+		}
+		const auto before = registry->streamStatus();
+		for (int round = 0; round < 40; ++round) {
+			std::vector<std::pair<uint32_t, uint32_t>> changes;
+			size_t drops = 0;
+			for (size_t i = 0; i < meshes.size(); ++i) {
+				if (random() % 2 == 0) {
+					const uint32_t level = random() % (counts[i] + 1);
+					changes.emplace_back(ids[i], level);
+				}
+			}
+			// Coarser first, as a plan orders them.
+			std::stable_sort(changes.begin(), changes.end(), [&](const auto& a, const auto& b) {
+				const uint32_t heldA = registry->meshEntry(a.first).lodHeld;
+				const uint32_t heldB = registry->meshEntry(b.first).lodHeld;
+				return (a.second > heldA) > (b.second > heldB);
+			});
+			for (const auto& [id, level] : changes) {
+				drops += level > registry->meshEntry(id).lodHeld ? 1 : 0;
+			}
+			registry->streamPlan(changes, drops);
+			const uint64_t bytes = random() % 2 == 0 ? (1u << 16) : UINT64_MAX;
+			for (int i = 0; i < 64 && registry->streamPending() > 0; ++i) {
+				frame(bytes);
+			}
+			ASSERT_EQ(registry->streamPending(), 0u) << "round " << round;
+			std::vector<std::pair<uint64_t, uint64_t>> vertexRanges;
+			std::vector<std::pair<uint64_t, uint64_t>> indexRanges;
+			for (size_t i = 0; i < meshes.size(); ++i) {
+				expectReads(*kept.rhi, meshes[i], ids[i], "stress");
+				if (HasFatalFailure()) {
+					FAIL() << "round " << round << ", chain " << i;
+				}
+				const auto table = registry->meshTable(ids[i], counts[i]);
+				const uint32_t held = table[0].lodHeld;
+				if (held < counts[i]) {
+					vertexRanges.emplace_back(table[held].firstVertex, table[held].firstVertex + table[held].vertexCount);
+					const auto& coarsest = table[counts[i] - 1];
+					indexRanges.emplace_back(coarsest.firstIndex, table[held].firstIndex + table[held].indexCount);
+				}
+			}
+			for (auto* ranges : { &vertexRanges, &indexRanges }) {
+				std::sort(ranges->begin(), ranges->end());
+				for (size_t k = 1; k < ranges->size(); ++k) {
+					ASSERT_LE((*ranges)[k - 1].second, (*ranges)[k].first) << "round " << round << ": two pieces share a unit";
+				}
+			}
+			for (int i = 0; i < 4; ++i) {
+				frame();
+			}
+			expectAccounted("stress");
+		}
+		const auto after = registry->streamStatus();
+		std::printf("  stretches made free %llu, buffers resized %llu, moved %.1f MiB\n",
+			static_cast<unsigned long long>(after.clearings - before.clearings), static_cast<unsigned long long>(after.resized - before.resized),
+			static_cast<double>(after.movedBytes - before.movedBytes) / (1024.0 * 1024.0));
+		// Made larger and smaller: PoolFollowsWhatThePlanHolds.
+		EXPECT_GT(after.clearings, before.clearings) << "no stretch made free: the test does not reach it";
+		std::vector<std::pair<uint32_t, uint32_t>> back;
+		for (size_t i = 0; i < meshes.size(); ++i) {
+			back.emplace_back(ids[i], counts[i] - 1);
+		}
+		registry->streamPlan(back, 0);
+		settle();
+		for (size_t i = 0; i < meshes.size(); ++i) {
+			expectReads(*kept.rhi, meshes[i], ids[i], "coarsest again");
+		}
+	}
+
+	// Plans of chains made finer and coarser at random handed a budget: after each the buffers together are inside it
+	// wherever what the plan holds, with the eighth they keep free, is -- made larger past it only for what it holds, and
+	// smaller back once it fits again --, and every chain reads as its mesh.
+	TEST(MeshStreaming, PoolStaysInsideTheBudget) {
+		Kept kept;
+		std::mt19937 random(41);
+		auto& meshes = lasting(std::vector<Mesh<Vertex3D>>{});
+		// Together at their finest well past the buffers' first size and the budget.
+		for (int i = 0; i < 24; ++i) {
+			const int rings = 60 + static_cast<int>(random() % 100);
+			meshes.push_back(ball(rings, 2 * rings));
+		}
+		auto* registry = MeshVaoRegistry::instance();
+		std::vector<Mesh<Vertex3D>*> pointers;
+		for (auto& mesh : meshes) {
+			pointers.push_back(&mesh);
+		}
+		registry->initMeshes(pointers);
+		std::vector<uint32_t> ids;
+		std::vector<uint32_t> counts;
+		for (auto& mesh : meshes) {
+			ids.push_back(registry->get(&mesh).meshId);
+			counts.push_back(static_cast<uint32_t>(mesh.lodIndices.size()) + 1);
+		}
+		constexpr uint64_t kBudget = 32ull << 20;
+		size_t inside = 0;
+		size_t past = 0;
+		for (int round = 0; round < 24; ++round) {
+			// By turns the finest two levels, past the budget together, and the coarsest two, well inside it.
+			std::vector<std::pair<uint32_t, uint32_t>> changes;
+			for (size_t i = 0; i < meshes.size(); ++i) {
+				const uint32_t one = random() % 2;
+				changes.emplace_back(ids[i], round % 2 == 0 ? one : counts[i] - 2 + one);
+			}
+			std::stable_sort(changes.begin(), changes.end(), [&](const auto& a, const auto& b) {
+				return (a.second > registry->meshEntry(a.first).lodHeld) > (b.second > registry->meshEntry(b.first).lodHeld);
+			});
+			size_t drops = 0;
+			for (const auto& [id, level] : changes) {
+				drops += level > registry->meshEntry(id).lodHeld ? 1 : 0;
+			}
+			registry->streamPlan(changes, drops, kBudget);
+			settle();
+			for (int i = 0; i < 8; ++i) {
+				frame();
+			}
+			ASSERT_EQ(registry->streamPending(), 0u) << "round " << round;
+			for (size_t i = 0; i < meshes.size(); ++i) {
+				expectReads(*kept.rhi, meshes[i], ids[i], "budget");
+				if (HasFatalFailure()) {
+					FAIL() << "round " << round << ", chain " << i;
+				}
+			}
+			const auto status = registry->streamStatus();
+			expectAccounted("budget");
+			EXPECT_GE(status.capacityBytes, status.plannedBytes) << "round " << round;
+			if (status.plannedBytes + status.plannedBytes / 8 <= kBudget) {
+				EXPECT_LE(status.capacityBytes, kBudget) << "round " << round << ": the plan holds " << status.plannedBytes;
+				++inside;
+			}
+			else {
+				++past;
+			}
+		}
+		std::printf("  plans inside the budget %zu, past it %zu, buffers resized %llu\n", inside, past,
+			static_cast<unsigned long long>(registry->streamStatus().resized));
+		EXPECT_GT(inside, 0u) << "no plan fit: the test does not reach the bound";
+		EXPECT_GT(past, 0u) << "every plan fit: the test does not reach the buffers made larger past it";
+		std::vector<std::pair<uint32_t, uint32_t>> back;
+		for (size_t i = 0; i < meshes.size(); ++i) {
+			back.emplace_back(ids[i], counts[i] - 1);
+		}
+		// No budget again for the tests after it.
+		registry->streamPlan(back, back.size());
+		settle();
+	}
+
+	// Models put up together, the meshes held whole taken first and the chains' roots after: where the roots make the
+	// buffers larger, they are laid again while the whole meshes' room is taken and not yet written -- it stays where it is,
+	// and what the old buffers held there is not copied over what is written into it.
+	TEST(MeshStreaming, PoolKeepsWhatItPutsUpWhileItIsLaidAgain) {
+		Kept kept;
+		auto* registry = MeshVaoRegistry::instance();
+		settle();
+		auto& wholes = lasting(std::vector<Mesh<Vertex3D>>{});
+		size_t wholeVertices = 0;
+		size_t wholeIndices = 0;
+		for (int i = 0; i < 3; ++i) {
+			wholes.push_back(wholeBall(20 + 4 * i));
+			wholeVertices += wholes.back().vertices.size();
+			wholeIndices += wholes.back().indices.size();
+		}
+		// Room for the whole ones as it is, so it is the roots that make the buffers larger.
+		registry->reserve(wholeVertices, wholeIndices);
+		auto& chains = lasting(pastTheFreeRoom());
+		std::vector<Mesh<Vertex3D>*> pointers;
+		for (auto& mesh : wholes) {
+			pointers.push_back(&mesh);
+		}
+		for (auto& mesh : chains) {
+			pointers.push_back(&mesh);
+		}
+		const auto before = registry->streamStatus();
+		registry->initMeshes(pointers);
+		frame();
+		EXPECT_GT(registry->streamStatus().resized, before.resized) << "the roots did not make the buffers larger: the test does not reach it";
+		for (auto& mesh : wholes) {
+			const auto& data = registry->get(&mesh);
+			ASSERT_NE(data.meshId, 0u);
+			expectWholeReads(*kept.rhi, mesh, registry->meshEntry(data.meshId), registry->vertexBuffers(), registry->indexBuffer(), "put up whole");
+		}
+		for (auto& mesh : chains) {
+			expectReads(*kept.rhi, mesh, registry->get(&mesh).meshId, "a root put up");
+		}
+	}
+
+	// The frame's table taken, then the buffers laid again before its list is begun (a model put up while the device's
+	// thread waits): the frame draws from the buffers its table points into, each entry as it went up; the move and the new
+	// entries are the next frame's, and read as the meshes once it is recorded.
+	TEST(MeshStreaming, PoolDrawsAFrameAsItsTableWentUp) {
+		Kept kept;
+		auto* registry = MeshVaoRegistry::instance();
+		settle();
+		auto& held = lasting(heavyRoot(30));
+		auto& whole = lasting(wholeBall(16));
+		registry->initMeshes({ &held, &whole });
+		settle();
+		const uint32_t heldId = registry->get(&held).meshId;
+		const uint32_t wholeId = registry->get(&whole).meshId;
+		auto& chains = lasting(pastTheFreeRoom());
+		std::vector<Mesh<Vertex3D>*> pointers;
+		for (auto& mesh : chains) {
+			pointers.push_back(&mesh);
+		}
+		std::array<Render::BufferHandle, VertexStreams::kCount> bound{};
+		Render::BufferHandle boundIndices;
+		GpuMesh heldBefore;
+		Render::DeviceThread::run([&] {
+			registry->takeChanged();
+			bound = registry->vertexBuffers();
+			boundIndices = registry->indexBuffer();
+			heldBefore = registry->meshEntry(heldId);
+			const auto resized = registry->streamStatus().resized;
+			registry->initMeshes(pointers);
+			EXPECT_GT(registry->streamStatus().resized, resized) << "not laid again: the test does not reach it";
+		}, "Mesh streaming test");
+		// Drawn in the frame: the buffers and the entries its table had.
+		EXPECT_EQ(registry->vertexBuffers(), bound);
+		EXPECT_EQ(registry->indexBuffer(), boundIndices);
+		const auto drawn = registry->drawnEntry(heldId);
+		EXPECT_EQ(drawn.firstVertex, heldBefore.firstVertex);
+		EXPECT_EQ(drawn.firstIndex, heldBefore.firstIndex);
+		EXPECT_EQ(registry->drawnEntry(registry->get(&chains.front()).meshId).indexCount, 0u) << "a mesh put up after the table is drawn";
+		expectWholeReads(*kept.rhi, whole, registry->drawnEntry(wholeId), bound, boundIndices, "the frame's whole mesh");
+		{
+			// The held chain's coarsest, read from the frame's buffers where its drawn entry says.
+			const auto coarsest = registry->drawnEntry(heldId + 1);
+			const auto places = readBack<VertexStreams::Place>(*kept.rhi, bound[VertexStreams::kPlace], coarsest.firstVertex, coarsest.vertexCount);
+			const auto indices = readBack<uint32_t>(*kept.rhi, boundIndices, coarsest.firstIndex, coarsest.indexCount);
+			ASSERT_EQ(indices.size(), held.lodIndices[0].size());
+			for (size_t i = 0; i < indices.size(); ++i) {
+				ASSERT_LT(indices[i], places.size());
+				ASSERT_EQ(places[indices[i]].position[1], held.vertices[held.lodIndices[0][i]].position.y) << "index " << i;
+			}
+		}
+		// Its list, then the next frame's: the move recorded, the new entries read as the meshes.
+		frame();
+		frame();
+		EXPECT_NE(registry->vertexBuffers(), bound);
+		expectReads(*kept.rhi, held, heldId, "after the move");
+		expectWholeReads(*kept.rhi, whole, registry->meshEntry(wholeId), registry->vertexBuffers(), registry->indexBuffer(), "after the move");
+		for (auto& mesh : chains) {
+			expectReads(*kept.rhi, mesh, registry->get(&mesh).meshId, "put up during the frame");
 		}
 	}
 }

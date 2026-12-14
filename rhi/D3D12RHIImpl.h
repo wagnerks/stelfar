@@ -368,6 +368,11 @@ namespace SFE::Render {
 		size_t indirectScratchBytes = 0;
 		size_t indirectScratchAt = 0;
 		D3D12_RESOURCE_STATES indirectScratchState = D3D12_RESOURCE_STATE_COMMON;
+		// What a copy within one buffer goes through (execCopyBuffer), kept and made larger as a copy asks: a frame moving
+		// many ranges of one buffer made one each.
+		d12::ComPtr<ID3D12Resource> copyBetween;
+		uint64_t copyBetweenSize = 0;
+		D3D12_RESOURCE_STATES copyBetweenState = D3D12_RESOURCE_STATE_COMMON;
 		// Arguments a command reads from a buffer it also writes, copied here first (argumentsApart).
 		d12::ComPtr<ID3D12Resource> argumentsCopy;
 		uint64_t argumentsCopyBytes = 0;

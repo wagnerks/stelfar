@@ -252,9 +252,9 @@ namespace SFE::Render {
 		Slot slot;
 		BakePush push;
 		struct Part {
-			uint32_t firstIndex = 0;
-			uint32_t indexCount = 0;
-			int32_t firstVertex = 0;
+			// The level's entry, read where it lies in the frame it is drawn in (MeshVaoRegistry::drawnEntry): the
+			// meshes' pieces move as their buffers are laid again, and a job may wait frames for its turn.
+			uint32_t level = 0;
 			uint32_t entry = 0;
 			uint32_t part = 0;
 			ComponentsModule::Materials materials;
@@ -1145,15 +1145,12 @@ namespace SFE::Render {
 		// since its place was taken (levels).
 		for (const auto& part : state.source.parts) {
 			const uint32_t level = bakeLevel(*meshes, part, radius);
-			const auto entry = meshes->meshEntry(part.mesh.meshId + level);
 			Job::Part out;
-			out.firstIndex = entry.firstIndex;
-			out.indexCount = entry.indexCount;
-			out.firstVertex = static_cast<int32_t>(entry.firstVertex);
+			out.level = part.mesh.meshId + level;
 			out.entry = part.entry;
 			out.part = part.part;
 			out.materials = part.material.materials;
-			if (out.indexCount > 0) {
+			if (meshes->meshEntry(out.level).indexCount > 0) {
 				job.parts.push_back(std::move(out));
 			}
 		}
@@ -1300,7 +1297,8 @@ namespace SFE::Render {
 				push.part = part.part;
 				rhi->cmdPushConstants(cmd, mBakePipeline, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
 				// Its frames, then the ways it is measured from.
-				rhi->cmdDrawIndexed(cmd, part.indexCount, kBakeLayers, part.firstIndex, part.firstVertex, 0);
+				const auto entry = meshes->drawnEntry(part.level);
+				rhi->cmdDrawIndexed(cmd, entry.indexCount, kBakeLayers, entry.firstIndex, static_cast<int32_t>(entry.firstVertex), 0);
 			}
 			rhi->cmdEndRenderPass(cmd);
 			rhi->cmdPipelineBarrier(cmd, { PipelineStage::ColorAttachmentOutput, PipelineStage::FragmentShader | PipelineStage::Compute,

@@ -110,10 +110,11 @@ void main() {
             continue;
         }
         mat4 m = model[instance.entity];
+        // Past its reach and the lead it is not drawn, and asks for nothing: its chain may let go of even its coarsest.
         if (instance.entity < uint(reachOf.length())) {
             float reach = reachOf[instance.entity];
             vec2 across = m[3].xz - step.eye.xz;
-            if (reach > 0.0 && dot(across, across) > reach * reach) {
+            if (reach > 0.0 && dot(across, across) > (reach + step.lead) * (reach + step.lead)) {
                 continue;
             }
         }

@@ -14,13 +14,21 @@ namespace SFE::Render {
 	// call succeeds and does nothing. Resources get unique ids, never reused, because callers key caches on
 	// them; a mapped buffer is plain memory of the buffer's size. Nothing is drawn, so a readback finds nothing (false), and
 	// one frame is ever in flight. What is made and not yet destroyed is counted by kind (live), for a test of who
-	// frees what.
+	// frees what; and where asked (keepContents) the buffers keep what is written into them, for a test of what a system
+	// wrote.
 	class NullRHI final : public RenderHardwareInterface {
 	public:
 		// The kinds of object the RHI destroys, each counted apart.
 		enum class Kind : uint8_t { Texture, Buffer, Sampler, Pipeline, RenderPass, Framebuffer, SetLayout, Set, ShaderModule, Count };
 		// How many of `kind` are made and not destroyed. Any thread.
 		size_t live(Kind kind) const;
+		// From now on the buffers keep what is written into them -- their first data, updateBuffer and cmdUpdateBuffer, and
+		// cmdCopyBuffer, each at once as it is asked or recorded -- in the memory a map gives; off, nothing written is kept.
+		// Any thread.
+		void keepContents(bool keep) { mKeep = keep; }
+		// `size` of a buffer's bytes from `offset` as kept: zeros where nothing was written while they were kept, none past
+		// its end. Any thread.
+		std::vector<uint8_t> contents(BufferHandle buffer, size_t offset, size_t size);
 
 		void init() override { bindDeviceThread(); }
 		void cleanup() override {}
@@ -45,7 +53,7 @@ namespace SFE::Render {
 
 		BufferHandle createBuffer(const BufferDesc& desc, const void* initialData = nullptr) override;
 		void destroyBuffer(BufferHandle handle) override;
-		void updateBuffer(BufferHandle, size_t = 0, size_t = 0, const void* = nullptr) override {}
+		void updateBuffer(BufferHandle buffer, size_t offset = 0, size_t size = 0, const void* data = nullptr) override;
 		void* mapBuffer(BufferHandle handle, MapMode mode) override;
 		void unmapBuffer(BufferHandle) override {}
 		TransientAllocation allocTransient(size_t size) override;
@@ -89,8 +97,11 @@ namespace SFE::Render {
 
 		void cmdBlit(CommandListHandle, FramebufferHandle, FramebufferHandle, BlitMask = BlitMask::Color, BlitFilter = BlitFilter::Nearest) override {}
 		void cmdPipelineBarrier(CommandListHandle, const PipelineBarrier&) override {}
-		void cmdUpdateBuffer(CommandListHandle, BufferHandle, size_t, size_t, const void*) override {}
-		void cmdCopyBuffer(CommandListHandle, BufferHandle, BufferHandle, size_t, size_t, size_t) override {}
+		void cmdUpdateBuffer(CommandListHandle, BufferHandle buffer, size_t offset, size_t size, const void* data) override {
+			updateBuffer(buffer, offset, size, data);
+		}
+		void cmdCopyBuffer(CommandListHandle, BufferHandle source, BufferHandle destination, size_t sourceOffset, size_t destinationOffset,
+			size_t size) override;
 
 		void submit(CommandListHandle) override {}
 		void present() override {}
@@ -114,9 +125,13 @@ namespace SFE::Render {
 		std::vector<std::vector<uint8_t>> mTransient;
 		BufferHandle mTransientBuffer{ nextId() };
 
+		// A kept buffer's memory, made its size the first time it is written (under mBuffersMutex): null for none.
+		uint8_t* bytesOf(uint32_t id);
+
 		std::mutex mBuffersMutex;
 		std::unordered_map<uint32_t, size_t> mBufferSizes;
 		std::unordered_map<uint32_t, std::vector<uint8_t>> mMapped;
+		std::atomic<bool> mKeep{ false };
 
 		mutable std::mutex mLiveMutex;
 		std::array<std::unordered_set<uint32_t>, static_cast<size_t>(Kind::Count)> mLive;

@@ -91,6 +91,34 @@ void main() {
                 }
             }
         }
+        // A part's chain holding none of its levels (MeshStreaming: the copies asked for none, showing as their voxels, or it
+        // is yet to take its coarsest back): drawn by its far form whatever its size -- its impostor where one is made, else
+        // its voxels at the finest drawn alone --, and with neither not drawn till the chain holds its coarsest again.
+        if (!asImpostor && level == kSfeTreeNone) {
+            bool bare = false;
+            for (uint p = 0u; p < shape.partCount && !bare; ++p) {
+                SfeTreePart part = sfeTreeParts[shape.firstPart + p];
+                GpuMesh mesh = meshes[part.mesh];
+                bare = (part.binPlain != kSfeTreeNone || part.binNear != kSfeTreeNone || part.binShadow != kSfeTreeNone)
+                    && mesh.lodCount > 1u && mesh.lodHeld >= mesh.lodCount;
+            }
+            if (bare) {
+                if (walk.voxels != 0u && walk.impostors != 0u && shapeIndex < walk.shapeCount
+                    && sfeTreeImpostors[shapeIndex].layer != kSfeTreeNone && sfeTreeImpostors[shapeIndex].error > 0.0) {
+                    asImpostor = true;
+                }
+                else if (walk.voxels != 0u && shape.model != kSfeTreeNone && sfeTreeModels[shape.model].levelCount > 0u) {
+                    SfeTreeModel voxels = sfeTreeModels[shape.model];
+                    level = voxels.firstLevel + min(voxels.alone, voxels.levelCount - 1u);
+                }
+                else {
+                    if (view.occlusion == 2u) {
+                        lastSeen[object] = 0u;
+                    }
+                    continue;
+                }
+            }
+        }
         bool asVoxels = level != kSfeTreeNone;
         bool far_ = asVoxels || asImpostor;
         if (view.occlusion == 1u) {

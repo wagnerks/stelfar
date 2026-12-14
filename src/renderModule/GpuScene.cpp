@@ -2439,7 +2439,9 @@ namespace SFE::Render {
 			// A shadow map measures its voxels in its texels, every other view in the pixels of the player's camera.
 			in.perspective = params.texelsPerMetre == 0.f;
 			in.pixelsPerUnit = in.perspective ? params.lodOrigin[3] : params.texelsPerMetre;
-			in.threshold = (in.perspective ? kVoxelPixels : kVoxelTexels) * std::exp2(static_cast<float>(params.lodBias)) * mBudget.scale();
+			// The meshes' memory past its budget lets the far forms show more (MeshStreaming::pressure): seen from the camera.
+			in.threshold = (in.perspective ? kVoxelPixels * MeshStreaming::pressure() : kVoxelTexels) * std::exp2(static_cast<float>(params.lodBias))
+				* mBudget.scale();
 			// A pixel of the picture in the threshold's pixels, those of a screen 1080 lines high (a flat view's texel is none):
 			// the most an impostor's texel shows as to be as sharp as the triangles -- what the atlas's room left goes to. The
 			// picture's pixel as a surface's texture is read by: the resolve's output's where it draws the render up
@@ -2959,10 +2961,21 @@ namespace SFE::Render {
 		tree.meshBase = materialWords;
 		tree.meshWords = meshWords;
 		tree.pixelsPerUnit = lod.lodOrigin[3];
+		tree.shadowScale = shadowScale;
 		tree.eye = eye;
 		tree.pixelsPerMetre = pixelsPerMetre;
 		tree.nearest = nearest;
 		tree.lead = lead;
+		// As the G-buffer's walk tells a copy shown as its voxels (in.threshold there), of a perspective camera's alone.
+		const auto& render = renderSystem->getRenderData();
+		const auto& projection = render.current.projection;
+		if (projection[3][3] == 0.f && projection[0][0] > 0.f && projection[1][1] > 0.f) {
+			const float tanX = 1.f / projection[0][0];
+			const float tanY = 1.f / projection[1][1];
+			tree.cornerCos = 1.f / std::sqrt(1.f + tanX * tanX + tanY * tanY);
+			tree.nearPlane = render.cameraProjection.getNear();
+			tree.voxelThreshold = kVoxelPixels * MeshStreaming::pressure() * std::exp2(static_cast<float>(seen.lodBias)) * mBudget.scale();
+		}
 		mCopies->measureNeed(cmd, seen.list == List::GBuffer ? seen.tree : nullptr, tree);
 		// Copied for the slot's next turn to read.
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Transfer, AccessMask::ShaderWrite, AccessMask::TransferRead });

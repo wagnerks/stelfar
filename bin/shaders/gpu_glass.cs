@@ -139,8 +139,14 @@ void main() {
         return;
     }
     SceneInstance instance = instances[key.instance];
-    // Glass is drawn at its full level, its chain held whole as it is asked (gpu_need.cs); till then at the finest held.
-    GpuMesh mesh = meshes[instance.mesh + meshes[instance.mesh].lodHeld];
+    // Glass is drawn at its full level, its chain held whole as it is asked (gpu_need.cs); till then at the finest held, and
+    // not at all while it holds none (MeshStreaming).
+    GpuMesh first = meshes[instance.mesh];
+    if (first.lodHeld >= first.lodCount) {
+        commands[i] = DrawCommand(0u, 0u, 0u, 0, i);
+        return;
+    }
+    GpuMesh mesh = meshes[instance.mesh + first.lodHeld];
     visible[i] = VisibleInstance(instance.entity, instance.material, instance.boneOffset, 0u);
     commands[i] = DrawCommand(mesh.indexCount, 1u, mesh.firstIndex, int(mesh.firstVertex), i);
 }

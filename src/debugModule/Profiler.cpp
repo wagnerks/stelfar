@@ -925,6 +925,7 @@ namespace SFE::Debug::Profiler {
 			const double median = lengths[lengths.size() / 2].first;
 			auto& hitches = out["hitches"];
 			hitches["medianMs"] = median;
+			hitches["p95Ms"] = lengths[lengths.size() / 20].first;
 			hitches["p99Ms"] = lengths[lengths.size() / 100].first;
 			hitches["over"] = 1.5;
 			int count = 0;

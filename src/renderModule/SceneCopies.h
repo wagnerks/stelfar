@@ -207,6 +207,14 @@ namespace SFE::Render {
 			float pixelsPerMetre = 0.f;
 			float nearest = 0.f;
 			float lead = 0.f;
+			// The G-buffer walk's threshold for voxels (0: none drawn, every copy asks for its levels), the camera's near
+			// plane, and the cosine of the angle from its axis to a corner of its screen: a copy whose voxels show wherever the
+			// camera stands within the lead and however it faces asks for no level.
+			float voxelThreshold = 0.f;
+			float nearPlane = 0.f;
+			float cornerCos = 0.f;
+			// The pixels a caster counts as, of the camera's: the shadow views pick its levels by them.
+			float shadowScale = 0.f;
 		};
 		void measureNeed(CommandListHandle cmd, const std::shared_ptr<SceneCopiesView>& seen, const NeedInputs& in);
 

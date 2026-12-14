@@ -39,12 +39,20 @@ namespace SFE::MeshStreaming {
 		bool give(uint64_t first, uint64_t count);
 		// A range of `count` units: its first, kNone where no free range is that long (nothing given out).
 		uint64_t take(uint64_t count);
+		// The same from the free range nearest the start that is that long: what is never let go of kept low, so the end of the
+		// buffer can be made free again.
+		uint64_t takeFirst(uint64_t count);
+		// The `count` units from `first` given out where all of them are free (a piece grown where it ends): false, nothing
+		// given out, where any is not.
+		bool takeAt(uint64_t first, uint64_t count);
 		uint64_t free() const { return mFree; }
 		uint64_t largest() const;
 		// The length of the free range that ends at `end` (the buffer's end): 0 where none does.
 		uint64_t endingAt(uint64_t end) const;
 		// The free ranges, as many as there are pieces between the ranges given out.
 		size_t pieces() const { return mByFirst.size(); }
+		// The free ranges by their first unit: first -> count.
+		const std::map<uint64_t, uint64_t>& ranges() const { return mByFirst; }
 
 	private:
 		void insert(uint64_t first, uint64_t count);
@@ -60,10 +68,35 @@ namespace SFE::MeshStreaming {
 		uint64_t to = 0;
 		uint64_t count = 0;
 	};
-	// Ranges of a buffer, `at` their firsts and `counts` their lengths, none overlapping, laid one after another from
-	// `start` in the order they lie: `at` made where each goes, and the runs that move them, neighbours that stay
-	// neighbours one run.
-	std::vector<Run> pack(std::vector<uint64_t>& at, const std::vector<uint64_t>& counts, uint64_t start);
+	// A range of a buffer given out that may be moved to another place: a chain's piece no change is on its way to.
+	struct Piece {
+		uint64_t first = 0;
+		uint64_t count = 0;
+	};
+	// A stretch of a buffer made free by moving the pieces in it elsewhere: where no free range is as long as is asked though
+	// all of them together are, the buffer is not laid again whole -- a few pieces are moved.
+	struct Clearing {
+		uint64_t first = FreeRanges::kNone; // the stretch, kNone where none can be made free
+		uint64_t count = 0;
+		std::vector<size_t> moved;  // the pieces to move out of it, by their place among those given, the largest first
+		std::vector<uint64_t> to;   // and where each goes, outside it
+		uint64_t units = 0;         // the units moved
+	};
+	// The stretch of at least `count` units -- whole free ranges and pieces lying back to back -- whose pieces hold the fewest
+	// units and fit in the free ranges outside it, each the best fit in turn, the largest first; the nearest the buffer's start
+	// of those alike. `pieces` the ranges given out that may be moved, in any order: a unit neither free nor in one (what is
+	// put up for good, what was let go of and is still read, what a change on its way writes) parts the stretches.
+	Clearing clearing(const FreeRanges& free, const std::vector<Piece>& pieces, uint64_t count);
+	// A buffer laid again as it is made anew, larger or smaller: the ranges that stay where they are (`fixed`, none
+	// overlapping), and the pieces of `sizes` laid around them, the largest first, each in the free range nearest the start
+	// it fits, so what is free is left at the end. The room `want` at least, and long enough for them all and a free range
+	// of `ask` after the last.
+	struct Laid {
+		uint64_t room = 0;
+		std::vector<uint64_t> at; // by piece, where it goes
+		FreeRanges free;          // the rest of the room
+	};
+	Laid layAgain(const std::vector<Piece>& fixed, const std::vector<uint64_t>& sizes, uint64_t want, uint64_t ask);
 
 	// The camera's pixels the scene's rule picks levels by (GraphicsSettings::lodPixels and lodLostPixels, sfe_lod.glsl):
 	// what a coarser level may change, and the widest piece it may have lost, on a screen 1080 lines high.
@@ -75,7 +108,9 @@ namespace SFE::MeshStreaming {
 	// A chain as the plan sees it: its levels, what holding each takes, and what the screen asks of it.
 	struct Chain {
 		uint32_t levels = 1;
-		// What holding it from each level on takes past its coarsest, which is always held (0 for that one).
+		// What holding its coarsest level alone takes.
+		uint64_t root = 0;
+		// What holding it from each level on takes past its coarsest (0 for that one).
 		std::array<uint64_t, kMostLevels> bytes{};
 		// Levels 1 on: how far each strays from the full mesh, and the widest piece of it each has none of left, shares of
 		// its extent (GpuMesh::lodErrors, lodLost).
@@ -86,12 +121,18 @@ namespace SFE::MeshStreaming {
 		// last frame.
 		float need = 0.f;
 		float seen = 0.f;
-		// The finest level held now.
+		// The finest level held now; `levels` where it holds none, not even its coarsest.
 		uint32_t held = 0;
 		// The finest level something drawing it by itself holds it at whatever is asked (Held); kMostLevels for none.
 		uint32_t pinned = kMostLevels;
-		// When all the levels held were last asked for, on the caller's clock (seconds).
+		// When all the levels held were last asked for, on the caller's clock (seconds) -- a chain none asks for asks for
+		// none of them.
 		double wanted = 0.0;
+		// When a copy last asked for its triangles at all, or something held it: on the same clock.
+		double asked = 0.0;
+		// Whether a copy asks for its triangles now (a copy drawn by a far form of its own asks for none, scene_need.cs), or
+		// something holds it: its coarsest level is never let go of then.
+		bool askedNow() const { return need > 0.f || seen > 0.f || pinned < kMostLevels; }
 	};
 
 	// The level the scene's culls draw a copy covering `pixels` across at (sfe_lod.glsl's sfeLodLevel, sfeLodAllowed of
@@ -108,11 +149,11 @@ namespace SFE::MeshStreaming {
 		float unseen = 1.f;
 	};
 	// The level to hold `chain` at: the finer of what its copies ask at `fit.unseen` of their pixels and its seen ones at
-	// `fit.seen` of theirs, and its pinned level.
+	// `fit.seen` of theirs, and its pinned level; `levels`, none, where nothing asks for it (Chain::askedNow).
 	uint32_t wantedLevel(const Chain& chain, Fit fit, Screen screen);
 
 	struct PlanSettings {
-		uint64_t budget = 0;       // what the chains' finer levels may hold together, past their coarsest
+		uint64_t budget = 0;       // what the chains may hold together, their coarsest levels with the finer ones
 		double keepSeconds = 30.0; // levels no longer asked for kept this long while there is room for them
 		// The shares raised only as far as what that asks for fits in this share of the budget, so the levels do not go
 		// back and forth on the budget's edge.
@@ -130,16 +171,37 @@ namespace SFE::MeshStreaming {
 		Fit fit;
 		// The bytes all of them ask for at those, the pinned at their level.
 		uint64_t asked = 0;
+		// And at the least: the coarsest levels of those asked for, the pinned at their level.
+		uint64_t least = 0;
 		// The bytes they hold now.
 		uint64_t held = 0;
-		// What the pinned ask for alone is past the budget: they are held all the same, and every other at its coarsest.
+		// Once it is made: the bytes of the coarsest levels kept, and how many chains hold none.
+		uint64_t roots = 0;
+		size_t bare = 0;
+		// The coarsest levels of the chains asked for and what the pinned hold are past the budget alone: they are held all
+		// the same, every other level and chain let go of.
 		bool over = false;
-		// What to make: levels let go of first, which makes room, the longest unasked first; then finer levels, those
-		// whose seen copies ask for them first, then the most levels short of what is asked, then the largest on screen.
-		// A finer one only where it fits the budget with the drops before it done (a pinned one whatever).
+		// What to make: levels let go of first, which makes room, the longest unasked first, a chain's coarsest after every
+		// finer level; then finer levels, a chain holding none whose copies ask for it first, then those whose seen copies
+		// ask for them, then the most levels short of what is asked, then the largest on screen, each only where it fits the
+		// budget with the drops before it done (a pinned one, and the coarsest level of a chain asked for, whatever); then the
+		// coarsest levels of chains none asks for taken back. A change to `levels` lets go of all of a chain.
 		std::vector<Change> changes;
 	};
 
-	// `last` the fit of the plan before (a Fit as made for the first), `now` the clock `wanted` is on.
+	// `last` the fit of the plan before (a Fit as made for the first), `now` the clock `wanted` and `asked` are on.
+	//
+	// A chain's coarsest level is the least it is drawn by, and what its copies stand on while its finer ones are on their
+	// way: every chain keeps it while there is room. Past the budget the finer levels no longer asked for go first, then the
+	// coarsest levels of the chains none asks for -- their copies drawn by far forms of their own, or none placed --, those
+	// asked for longest ago first, as many as the levels asked for need room for. They are taken back, those asked for last
+	// first, once all that is asked for is held and they fit well inside the budget (lowerAt), so they do not go back and
+	// forth on its edge.
 	Plan plan(const std::vector<Chain>& chains, const PlanSettings& settings, Fit last, double now);
+
+	// How much more of its error the scene's far forms may show after a plan made by a measure taken with `pressure`
+	// (MeshStreaming::pressure): a quarter more while even what is asked at the least is past the budget, up to `most`; a
+	// tenth less once that fits within `settings.lowerAt` of it, down to 1 -- quickly past it, slowly back, so it settles
+	// inside; as it was in between.
+	float pressureAfter(float pressure, const Plan& made, const PlanSettings& settings, float most);
 }

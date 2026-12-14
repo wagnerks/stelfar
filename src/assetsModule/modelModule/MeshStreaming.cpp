@@ -11,6 +11,7 @@
 #include "MeshVaoRegistry.h"
 #include "core/Params.h"
 #include "core/Pending.h"
+#include "debugModule/Profiler.h"
 #include "logsModule/logger.h"
 #include "multithreading/Tasks.h"
 
@@ -26,6 +27,7 @@ namespace SFE::MeshStreaming {
 			float& keepSeconds;
 			int& measureEvery;
 			float& planSeconds;
+			float& pressureMost;
 		};
 
 		Tuning& tuning() {
@@ -35,14 +37,18 @@ namespace SFE::MeshStreaming {
 					"good, the rest read in whole)" }),
 				Params::value("Geometry", "streamBudgetMiB", 1024.f, { "What the meshes' vertices and indices may take on the "
 					"device together, the coarsest levels and the meshes held whole in it: past it the finer levels give way, the "
-					"unseen first", 64.f, 16384.f }),
-				Params::value("Geometry", "streamFrameMiB", 32.f, { "The most of the meshes' finer levels sent to the device in "
-					"a frame (one chain's at least)", 1.f, 512.f }),
+					"unseen first, then the coarsest levels of the models no copy asks for (drawn by their far forms)", 16.f, 16384.f }),
+				Params::value("Geometry", "streamFrameMiB", 32.f, { "The most of the meshes' levels on their way to the device at "
+					"once, made ready by the workers (one chain's at least)", 1.f, 512.f }),
 				Params::value("Geometry", "streamKeepSeconds", 20.f, { "A mesh's finer levels no longer asked for kept this long "
 					"while the budget has room for them", 0.f, 300.f }),
 				Params::value("Geometry", "streamMeasureEvery", 4, { "Frames between two measures of what the scene's copies ask "
 					"of their meshes' levels", 1.f, 60.f }),
 				Params::value("Geometry", "streamPlanSeconds", 0.1f, { "Seconds between two plans of which levels to hold", 0.f, 2.f }),
+				Params::value("Geometry", "streamPressureMost", 16.f, { "How much more of the scene's error its far forms may show "
+					"at the most while what its copies ask of the meshes at the least is past streamBudgetMiB: raised measure by "
+					"measure while it is, so more copies are drawn by their impostors and voxels and ask for no level; 1 never",
+					1.f, 256.f }),
 			};
 			return numbers;
 		}
@@ -65,15 +71,19 @@ namespace SFE::MeshStreaming {
 		Fit gFit;
 		uint64_t gAsked = 0;
 		uint64_t gHeld = 0;
+		uint64_t gRoots = 0;
+		size_t gBare = 0;
 		uint64_t gBudget = 0;
 		bool gOver = false;
-		bool gRootsOver = false;
-		bool gToldRoots = false;
 		uint64_t gPlans = 0;
 		double gPlanMs = 0.0;
-		std::atomic<uint64_t> gSent{ 0 };
+		// How much more of its error the scene's far forms may show (pressure), and the frame (SFE::Pending's) the measure
+		// was last asked on when it last changed: it changes again once a measure taken with it is planned by.
+		std::atomic<float> gPressure{ 1.f };
+		uint64_t gPressureOn = 0;
 
 		void planStep() {
+			SFE_PROFILE_ZONE("Mesh streaming plan");
 			const auto& numbers = tuning();
 			auto* registry = MeshVaoRegistry::instance();
 			const auto started = std::chrono::steady_clock::now();
@@ -92,15 +102,17 @@ namespace SFE::MeshStreaming {
 			PlanSettings settings;
 			settings.keepSeconds = (std::max)(0.f, numbers.keepSeconds);
 			settings.screen = screen;
-			const auto budget = static_cast<uint64_t>((std::max)(0.f, numbers.budgetMiB) * kMiB);
-			// What is held for good counts against the budget first: the finer levels have what it leaves.
-			const bool rootsOver = status.fixedBytes > budget;
-			settings.budget = rootsOver ? 0 : budget - status.fixedBytes;
+			uint64_t budget = static_cast<uint64_t>((std::max)(0.f, numbers.budgetMiB) * kMiB);
+			// The buffers keep an eighth of what they hold free, for the pieces moved and those let go of that frames in flight
+			// still read: what they hold gets eight ninths of the budget, and the meshes held whole count against it first.
+			const uint64_t held = budget / 9 * 8;
+			settings.budget = status.wholeBytes > held ? 0 : held - status.wholeBytes;
 			if (!numbers.stream) {
 				for (auto& chain : chains) {
 					chain.pinned = 0;
 				}
 				settings.budget = UINT64_MAX;
+				budget = UINT64_MAX;
 			}
 			const auto made = plan(chains, settings, last, now);
 			std::vector<std::pair<uint32_t, uint32_t>> changes;
@@ -110,25 +122,43 @@ namespace SFE::MeshStreaming {
 				changes.emplace_back(ids[change.chain], change.level);
 				drops += change.level > chains[change.chain].held ? 1 : 0;
 			}
-			registry->streamPlan(std::move(changes), drops);
-			const bool tell = rootsOver && !gToldRoots;
+			registry->streamPlan(std::move(changes), drops, budget);
+			bool tell = false;
 			{
 				std::lock_guard lock(gMutex);
+				// Told once each time it comes past the budget.
+				tell = made.over && !gOver;
 				gFit = made.fit;
 				gAsked = made.asked;
 				gHeld = made.held;
+				gRoots = made.roots;
+				gBare = made.bare;
 				gBudget = settings.budget;
 				gOver = made.over;
-				gRootsOver = rootsOver;
-				gToldRoots = gToldRoots || rootsOver;
 				++gPlans;
 				gPlanMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 			}
 			gPlannedOn.store(measuredOn);
+			// Even what is asked at the least past the budget: the scene draws more of its copies by their far forms, which ask
+			// for no level, till it fits; once it fits well inside, back toward as the threshold says.
+			{
+				std::lock_guard lock(gMutex);
+				const float most = numbers.stream ? numbers.pressureMost : 1.f;
+				const float was = gPressure.load();
+				const float pressure = measuredOn > gPressureOn ? pressureAfter(was, made, settings, most) : (std::min)(was, (std::max)(1.f, most));
+				if (pressure != was) {
+					gPressureOn = gLookedOn.load();
+				}
+				gPressure.store(pressure);
+			}
 			if (tell) {
-				LogsModule::Logger::LOG_WARNING("MeshStreaming: what the meshes hold for good, their coarsest levels and the meshes "
-					"held whole (%.0f MiB), is past Geometry/streamBudgetMiB (%.0f MiB): every streamed chain is held at its coarsest, "
-					"and the scene has more than its budget holds", static_cast<double>(status.fixedBytes) / kMiB, numbers.budgetMiB);
+				LogsModule::Logger::LOG_WARNING("MeshStreaming: what the scene's copies ask for at the least -- the coarsest levels of "
+					"the models they draw by their triangles, %.0f MiB with what draws a model by itself, and the meshes held whole, "
+					"%.0f MiB -- is past eight ninths of Geometry/streamBudgetMiB (%.0f MiB; the rest kept free for the pieces moved): "
+					"all of it held all the same, every finer level and every "
+					"model no copy asks for let go of, and the scene draws more of its copies by their far forms till it fits "
+					"(up to Geometry/streamPressureMost)", static_cast<double>(made.least) / kMiB, static_cast<double>(status.wholeBytes) / kMiB,
+					numbers.budgetMiB);
 			}
 		}
 
@@ -157,6 +187,10 @@ namespace SFE::MeshStreaming {
 		const Pending::Source gPending("meshes", [] { return pending(); }, [] {
 			return !tuning().stream || Pending::onDevice(gLookedOn.load()) == Pending::kCurrent ? Pending::kCurrent : gPlannedOn.load();
 		});
+	}
+
+	float pressure() {
+		return gPressure.load();
 	}
 
 	bool on() {
@@ -195,7 +229,7 @@ namespace SFE::MeshStreaming {
 
 	void frame(const uint32_t framesInFlight) {
 		const auto bytes = static_cast<uint64_t>((std::max)(1.f, tuning().frameMiB) * kMiB);
-		gSent += MeshVaoRegistry::instance()->streamFrame(bytes, framesInFlight);
+		MeshVaoRegistry::instance()->streamFrame(bytes, framesInFlight);
 	}
 
 	Held::Held(std::vector<std::pair<uint32_t, uint32_t>> levels) : mLevels(std::move(levels)) {
@@ -255,32 +289,37 @@ namespace SFE::MeshStreaming {
 		out["on"] = numbers.stream;
 		out["budgetMiB"] = numbers.budgetMiB;
 		out["capacityMiB"] = mib(status.capacityBytes);
-		out["fixedMiB"] = mib(status.fixedBytes);
+		out["plannedMiB"] = mib(status.plannedBytes);
+		out["wholeMiB"] = mib(status.wholeBytes);
+		out["rootsMiB"] = mib(status.rootBytes);
 		out["streamedMiB"] = mib(status.streamedBytes);
 		out["retiredMiB"] = mib(status.retiredBytes);
 		out["freeMiB"] = mib(status.freeBytes);
 		out["largestFreeMiB"] = mib(status.largestFreeBytes);
 		out["freePieces"] = static_cast<Json::UInt64>(status.freePieces);
-		out["relaid"] = static_cast<Json::UInt64>(status.relaid);
-		out["fixedRoomMiB"] = mib(status.fixedRoomBytes);
-		out["pieceRoomMiB"] = mib(status.pieceRoomBytes);
-		out["plannedMiB"] = mib(status.plannedBytes);
 		out["chains"] = static_cast<Json::UInt64>(status.chains);
+		out["bare"] = static_cast<Json::UInt64>(status.bare);
 		for (uint32_t level = 0; level < kMostLevels; ++level) {
 			out["chainsByLevelHeld"].append(static_cast<Json::UInt64>(status.byHeld[level]));
 		}
 		out["changesLeft"] = static_cast<Json::UInt64>(status.changesLeft);
 		out["finerLeft"] = static_cast<Json::UInt64>(status.finerLeft);
-		out["sentMiB"] = mib(gSent.load());
+		out["onTheirWay"] = static_cast<Json::UInt64>(status.onTheirWay);
+		out["sentMiB"] = mib(status.sentBytes);
+		out["movedMiB"] = mib(status.movedBytes);
+		out["resized"] = static_cast<Json::UInt64>(status.resized);
+		out["clearings"] = static_cast<Json::UInt64>(status.clearings);
 		std::lock_guard lock(gMutex);
 		Json::Value last;
 		last["fitSeen"] = gFit.seen;
 		last["fitUnseen"] = gFit.unseen;
 		last["askedMiB"] = mib(gAsked);
 		last["heldMiB"] = mib(gHeld);
-		last["streamedBudgetMiB"] = gBudget == UINT64_MAX ? -1.0 : mib(gBudget);
-		last["pinnedOver"] = gOver;
-		last["fixedOverBudget"] = gRootsOver;
+		last["rootsMiB"] = mib(gRoots);
+		last["bare"] = static_cast<Json::UInt64>(gBare);
+		last["chainsBudgetMiB"] = gBudget == UINT64_MAX ? -1.0 : mib(gBudget);
+		last["over"] = gOver;
+		last["pressure"] = gPressure.load();
 		last["plans"] = static_cast<Json::UInt64>(gPlans);
 		last["ms"] = gPlanMs;
 		out["lastPlan"] = last;

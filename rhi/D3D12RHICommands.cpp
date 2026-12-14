@@ -1743,31 +1743,40 @@ namespace SFE::Render {
 			return;
 		}
 		if (source == destination) {
-			// One buffer to itself: through a copy of its own.
-			ComPtr<ID3D12Resource> between;
-			const D3D12_HEAP_PROPERTIES props{ D3D12_HEAP_TYPE_DEFAULT };
-			D3D12_RESOURCE_DESC desc{};
-			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-			desc.Width = d12::roundUp(cmd.size, d12::kConstantAlign);
-			desc.Height = 1;
-			desc.DepthOrArraySize = 1;
-			desc.MipLevels = 1;
-			desc.SampleDesc.Count = 1;
-			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-			if (FAILED(device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
-				IID_PPV_ARGS(&between)))) {
-				return;
+			// One buffer to itself: through a buffer of the backend's own, kept and made larger as a copy asks (the one
+			// before let go of with the list that read it); the states between the copies keep each from the one before.
+			if (!copyBetween || copyBetweenSize < cmd.size) {
+				if (copyBetween) {
+					retireWithNext.push_back(std::move(copyBetween));
+				}
+				const uint64_t size = d12::roundUp((std::max)(uint64_t{ cmd.size }, copyBetweenSize * 2), d12::kConstantAlign);
+				const D3D12_HEAP_PROPERTIES props{ D3D12_HEAP_TYPE_DEFAULT };
+				D3D12_RESOURCE_DESC desc{};
+				desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+				desc.Width = size;
+				desc.Height = 1;
+				desc.DepthOrArraySize = 1;
+				desc.MipLevels = 1;
+				desc.SampleDesc.Count = 1;
+				desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+				if (FAILED(device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+					IID_PPV_ARGS(&copyBetween)))) {
+					copyBetween.Reset();
+					copyBetweenSize = 0;
+					return;
+				}
+				copyBetween->SetName(L"D3D12RHI copy within a buffer");
+				copyBetweenSize = size;
+				copyBetweenState = D3D12_RESOURCE_STATE_COMMON;
 			}
-			D3D12_RESOURCE_STATES betweenState = D3D12_RESOURCE_STATE_COMMON;
 			bufferState(*source, D3D12_RESOURCE_STATE_COPY_SOURCE);
-			rawState(between.Get(), betweenState, D3D12_RESOURCE_STATE_COPY_DEST);
+			rawState(copyBetween.Get(), copyBetweenState, D3D12_RESOURCE_STATE_COPY_DEST);
 			flushBarriers();
-			list->CopyBufferRegion(between.Get(), 0, source->resource.Get(), cmd.srcOffset, cmd.size);
-			rawState(between.Get(), betweenState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			list->CopyBufferRegion(copyBetween.Get(), 0, source->resource.Get(), cmd.srcOffset, cmd.size);
+			rawState(copyBetween.Get(), copyBetweenState, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			bufferState(*destination, D3D12_RESOURCE_STATE_COPY_DEST);
 			flushBarriers();
-			list->CopyBufferRegion(destination->resource.Get(), cmd.dstOffset, between.Get(), 0, cmd.size);
-			retireWithNext.push_back(std::move(between));
+			list->CopyBufferRegion(destination->resource.Get(), cmd.dstOffset, copyBetween.Get(), 0, cmd.size);
 		}
 		else {
 			bufferState(*source, D3D12_RESOURCE_STATE_COPY_SOURCE);

@@ -85,8 +85,12 @@ namespace SFE::Render {
 			uint32_t meshBase = 0;
 			uint32_t meshWords = 0;
 			float pixelsPerUnit = 0.f;
+			float voxelThreshold = 0.f;
+			float nearPlane = 0.f;
+			float cornerCos = 0.f;
+			float shadowScale = 0.f;
 		};
-		static_assert(sizeof(NeedStep) == 48);
+		static_assert(sizeof(NeedStep) == 64);
 		// What it reads, then the rest of the tree's (sfe_scene_tree.glsl declares them all), then what it writes.
 		constexpr std::array<uint32_t, 20> kNeedBindings = { 1, 26, 41, 43, 44, 45, 60, 42, 47, 48, 49, 50, 54, 59, 62, 63, 64, 66, 67, 65 };
 
@@ -1537,9 +1541,10 @@ namespace SFE::Render {
 			mNeedIds.resize(slots);
 		}
 		const bool known = seen && seen->lastSeen;
+		// The voxels' models and levels, for whether a copy shows as its voxels.
 		const std::array<BufferHandle, kNeedBindings.size()> buffers = { in.transforms, in.meshes, mItems, mShapeOfBuffer, mShapeBuffer ? mShapeBuffer : mEmpty,
-			mPartBuffer ? mPartBuffer : mEmpty, known ? seen->lastSeen : mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty,
-			mEmpty, mEmpty, mEmpty, in.need };
+			mPartBuffer ? mPartBuffer : mEmpty, known ? seen->lastSeen : mEmpty, mEmpty, mModelBuffer ? mModelBuffer : mEmpty,
+			mLevelBuffer ? mLevelBuffer : mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, mEmpty, in.need };
 		if (!mNeedSets[slot]) {
 			mNeedSets[slot] = rhi->allocateDescriptorSet(mNeedLayout);
 		}
@@ -1568,6 +1573,10 @@ namespace SFE::Render {
 		step.meshBase = in.meshBase;
 		step.meshWords = in.meshWords;
 		step.pixelsPerUnit = in.pixelsPerUnit;
+		step.voxelThreshold = kVoxelsDrawn && mModelBuffer && mLevelBuffer ? in.voxelThreshold : 0.f;
+		step.nearPlane = in.nearPlane;
+		step.cornerCos = in.cornerCos;
+		step.shadowScale = in.shadowScale;
 		rhi->cmdBindPipeline(cmd, mNeedPipeline);
 		rhi->cmdBindDescriptorSets(cmd, mNeedPipeline, 0, &mNeedSets[slot], 1);
 		rhi->cmdPushConstants(cmd, mNeedPipeline, ShaderStage::Compute, &step, sizeof(step));
