@@ -1119,12 +1119,14 @@ namespace SFE {
 		const bool moved = front->change(next, [this](const GraphicsBackend kind) {
 			Render::setActiveGraphicsBackend(kind);
 			if (kind == GraphicsBackend::None) {
-				return;
+				return true;
 			}
-			// A window for the backend that makes the device next: OpenGL's has a context, every other backend's none.
+			// A window for the backend that makes the device next: OpenGL's has a context, every other backend's none. One
+			// that cannot be made leaves the window as it was, and no device is made on that backend (RhiSwitch::change).
 			const bool context = kind == GraphicsBackend::OpenGL;
 			if (!mWindow->remake(context)) {
-				LogsModule::Logger::LOG_ERROR("backend: the window could not be made again");
+				LogsModule::Logger::LOG_ERROR("backend: no window for %s could be made", graphicsBackendName(kind));
+				return false;
 			}
 			glfwSetWindowTitle(mWindow->getWindow(), titleOn(mWindow->title(), kind).c_str());
 			if (context) {
@@ -1132,6 +1134,7 @@ namespace SFE {
 				glfwSwapInterval(0);
 			}
 			takeSurface();
+			return true;
 		}, &why);
 		const auto changed = Clock::now();
 

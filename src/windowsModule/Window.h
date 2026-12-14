@@ -165,7 +165,10 @@ namespace SFE::Render {
 		void create(int w, int h, const std::string& title, GLFWwindow* share, WindowHints hints = {});
 		// The window made again in place, with an OpenGL context or with none (`context`), as the graphics device moves to
 		// another backend (RhiSwitch): its size, place, visibility, cursor, title, callbacks and display kept, the rest of
-		// the hints as it was made with. False, the window as it was, for one with no GLFW window or one embedded in a host.
+		// the hints as it was made with. The new one is made before the old one goes: where it cannot be, the old one stays.
+		// Whether a window that has what is asked of it is there now: the new one, or the one as it was (a host's, or one
+		// that could not be made again) where it already has a context or none as asked. A headless one has no window to
+		// make and is true.
 		bool remake(bool context);
 		GLFWwindow* getWindow() const { return mWindow; }
 		const std::string& title() const { return mTitle; }

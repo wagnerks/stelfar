@@ -424,23 +424,25 @@ void main(uint3 id : SV_DispatchThreadID) {
 		}
 	}
 
-	void D3D12RHI::init() {
+	bool D3D12RHI::init() {
 		bindDeviceThread();
 		if (m->device) {
-			return;
+			return true;
 		}
 		if (const RhiHost* h = host()) {
 			m->cacheDir = h->shaderCacheDir();
 		}
 		if (!D3DShader::dxcAvailable()) {
 			RhiLog::fatal("D3D12RHI: no DXC (dxcompiler.dll and dxil.dll) beside the executable or in the Windows SDK");
-			return;
+			return false;
 		}
+		const size_t fatals = RhiLog::fatalsOnThisThread();
 		if (!m->createDevice()) {
-			return;
+			return false;
 		}
 		m->createFixedObjects();
 		m->drainMessages();
+		return RhiLog::fatalsOnThisThread() == fatals;
 	}
 
 	// ---- Lists, fences, what the GPU still reads ----

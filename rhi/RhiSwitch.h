@@ -29,7 +29,7 @@ namespace SFE::Render {
 		// what it holds). `between` is called before the next device is made -- what must change round it: the window, a
 		// context made current. One of `next` that cannot be made is given up, and the device made again on the backend it
 		// was on, `between` called for that one first.
-		bool change(GraphicsBackend next, const std::function<void(GraphicsBackend)>& between, std::string* why = nullptr);
+		bool change(GraphicsBackend next, const std::function<bool(GraphicsBackend)>& between, std::string* why = nullptr);
 		// How long the last change took.
 		double lastChangeSeconds() const { return m_lastChangeSeconds; }
 		// The backend's device behind the front, for what looks into one backend's own (a test's NullRHI); never kept, as
@@ -47,7 +47,7 @@ namespace SFE::Render {
 
 	public:
 
-		void init() override;
+		bool init() override;
 		void cleanup() override;
 		void waitIdle() override;
 		GraphicsBackend backend() const override;

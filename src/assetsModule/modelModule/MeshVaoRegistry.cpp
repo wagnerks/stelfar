@@ -730,9 +730,11 @@ namespace SFE {
 	void MeshVaoRegistry::makeOnDevice() {
 		std::lock_guard lock(mMutex);
 		mPool.makeOnDevice();
-		// Each mesh held whole where it lay: its vertices, then its levels' indices one after another.
+		// Each mesh held whole where it lay: its vertices, then its levels' indices one after another. Whether it streams is
+		// how it was laid (a chain of mStreamed), not what Geometry/stream says now: one laid whole before streaming was
+		// turned on stays whole, a chain stays a chain.
 		for (const auto& [mesh, data] : mMeshVAO) {
-			if (data.meshId == 0 || streamed(*mesh)) {
+			if (data.meshId == 0 || mStreamedOf.contains(data.meshId)) {
 				continue;
 			}
 			std::vector<uint32_t> indices = mesh->indices;

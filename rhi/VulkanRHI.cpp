@@ -235,45 +235,44 @@ namespace SFE::Render {
 		cleanup();
 	}
 
-	void VulkanRHI::init() {
+	bool VulkanRHI::init() {
 		bindDeviceThread();
 		if (m_inited) {
-			return;
+			return true;
 		}
 
 		if (!hostSurface().window) {
 			RhiLog::fatal("VulkanRHI::init: window is not created");
-			return;
+			return false;
 		}
 
-		createInstance();
-		createSurface();
-		pickPhysicalDevice();
-		createDevice();
-		createAllocator();
-		createDescriptorPool();
-		createPipelineCache();
-
-		// The hole expandSetLayouts puts where a desc has no live layout: no bindings, made once for every pipeline.
-		VkDescriptorSetLayoutCreateInfo emptyLayoutInfo{};
-		emptyLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-		if (vkCreateDescriptorSetLayout(m_device, &emptyLayoutInfo, nullptr, &m_emptySetLayout) != VK_SUCCESS) {
-			m_emptySetLayout = VK_NULL_HANDLE;
-			RhiLog::fatal("VulkanRHI: failed to create the empty descriptor set layout");
+		// Step by step, each on what the ones before made: one that wrote a fatal message made nothing the next can stand
+		// on, so the start stops there, what was made left for cleanup().
+		const size_t fatals = RhiLog::fatalsOnThisThread();
+		const auto failed = [fatals] { return RhiLog::fatalsOnThisThread() != fatals; };
+		const auto emptyLayout = [this] {
+			// The hole expandSetLayouts puts where a desc has no live layout: no bindings, made once for every pipeline.
+			VkDescriptorSetLayoutCreateInfo emptyLayoutInfo{};
+			emptyLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+			if (vkCreateDescriptorSetLayout(m_device, &emptyLayoutInfo, nullptr, &m_emptySetLayout) != VK_SUCCESS) {
+				m_emptySetLayout = VK_NULL_HANDLE;
+				RhiLog::fatal("VulkanRHI: failed to create the empty descriptor set layout");
+			}
+		};
+		const std::function<void()> steps[] = {
+			[this] { createInstance(); }, [this] { createSurface(); }, [this] { pickPhysicalDevice(); }, [this] { createDevice(); },
+			[this] { createAllocator(); }, [this] { createDescriptorPool(); }, [this] { createPipelineCache(); }, emptyLayout,
+			[this] { createSwapchain(); }, [this] { createImageViews(); }, [this] { createSwapchainRenderPass(); },
+			[this] { createFramebuffers(); }, [this] { createCommandPool(); }, [this] { createSceneCommandPool(); },
+			[this] { createSyncObjects(); }, [this] { createSwapchainSyncObjects(); }, [this] { createCommandBuffers(); },
+			[this] { createBlitPipeline(); }, [this] { createUploadRings(); }, [this] { createTimestampQueries(); },
+		};
+		for (const auto& step : steps) {
+			step();
+			if (failed()) {
+				return false;
+			}
 		}
-
-		createSwapchain();
-		createImageViews();
-		createSwapchainRenderPass();
-		createFramebuffers();
-		createCommandPool();
-		createSceneCommandPool();
-		createSyncObjects();
-		createSwapchainSyncObjects();
-		createCommandBuffers();
-		createBlitPipeline();
-		createUploadRings();
-		createTimestampQueries();
 		// DLSS where the device was made with what it asks for; a feature it lets go of waits for the frames that drew with it.
 		if (m_upscalerDevice) {
 			m_upscaler.init(m_instance, m_physicalDevice, m_device, [this](std::function<void()> release) { retire(std::move(release)); });
@@ -281,6 +280,7 @@ namespace SFE::Render {
 
 		m_inited = true;
 		RhiLog::info("VulkanRHI initialized (full pipeline)");
+		return true;
 	}
 
 	void VulkanRHI::waitDeviceIdle() {
@@ -300,6 +300,11 @@ namespace SFE::Render {
 
 	void VulkanRHI::cleanup() {
 		if (!m_inited && m_instance == VK_NULL_HANDLE) {
+			return;
+		}
+		// A start that stopped before the device was made: only what is the instance's to let go of.
+		if (m_device == VK_NULL_HANDLE) {
+			destroyInstance();
 			return;
 		}
 
@@ -450,11 +455,14 @@ namespace SFE::Render {
 			m_device = VK_NULL_HANDLE;
 		}
 
+		destroyInstance();
+	}
+
+	void VulkanRHI::destroyInstance() {
 		if (m_surface != VK_NULL_HANDLE) {
 			vkDestroySurfaceKHR(m_instance, m_surface, nullptr);
 			m_surface = VK_NULL_HANDLE;
 		}
-
 		if (m_debugMessenger != VK_NULL_HANDLE) {
 			if (const auto destroy = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
 					vkGetInstanceProcAddr(m_instance, "vkDestroyDebugUtilsMessengerEXT"))) {
@@ -462,12 +470,10 @@ namespace SFE::Render {
 			}
 			m_debugMessenger = VK_NULL_HANDLE;
 		}
-
 		if (m_instance != VK_NULL_HANDLE) {
 			vkDestroyInstance(m_instance, nullptr);
 			m_instance = VK_NULL_HANDLE;
 		}
-
 		m_physicalDevice = VK_NULL_HANDLE;
 		m_inited = false;
 	}

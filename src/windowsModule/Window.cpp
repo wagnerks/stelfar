@@ -261,12 +261,17 @@ namespace SFE::Render {
 	}
 
 	bool Window::remake(const bool context) {
-		if (!mWindow || mHeadless) {
+		// No window to make: the device is made without one, as it was at the start.
+		if (mHeadless) {
+			return true;
+		}
+		if (!mWindow) {
 			return false;
 		}
 #ifdef _WIN32
+		// A host's window is the host's: kept, and it serves where it already has what is asked of it.
 		if (mEmbeddedInHost) {
-			return false;
+			return mNoApi == !context;
 		}
 #endif
 		const CoreModule::ViewportData kept = data;
@@ -276,8 +281,11 @@ namespace SFE::Render {
 		if (glfwGetCurrentContext() == mWindow) {
 			glfwMakeContextCurrent(nullptr);
 		}
-		windows.erase(mWindow);
-		glfwDestroyWindow(mWindow);
+		// The old one kept until the new one is made: where it cannot be, the old one is the window still, as it was.
+		GLFWwindow* const old = mWindow;
+		const WindowHints oldHints = mHints;
+		const bool oldNoApi = mNoApi;
+		const std::string oldTitle = mTitle;
 		mWindow = nullptr;
 
 		WindowHints made = mHints;
@@ -290,11 +298,19 @@ namespace SFE::Render {
 		WindowHints hints = made;
 		// Shown once it is in place, as it was.
 		hints.bools[VISIBLE] = false;
-		create(kept.width, kept.height, mTitle, nullptr, hints);
-		mHints = std::move(made);
+		create(kept.width, kept.height, oldTitle, nullptr, hints);
 		if (!mWindow) {
-			return false;
+			mWindow = old;
+			mHints = oldHints;
+			mNoApi = oldNoApi;
+			mTitle = oldTitle;
+			data = kept;
+			// It serves still where it has what is asked of it.
+			return mNoApi == !context;
 		}
+		mHints = std::move(made);
+		windows.erase(old);
+		glfwDestroyWindow(old);
 		// The sizes the picture is drawn at as they were, not the window's (create sets them so).
 		data.renderW = kept.renderW;
 		data.renderH = kept.renderH;

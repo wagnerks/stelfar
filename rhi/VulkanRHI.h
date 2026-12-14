@@ -225,7 +225,10 @@ namespace SFE::Render
 		uint32_t frameInFlight() const override { return m_currentFrame; }
 		uint32_t framesInFlight() const override { return kMaxFramesInFlight; }
 
-		void init() override;
+		bool init() override;
+		// The surface, the debug messenger and the instance let go of: cleanup's last, and all of it where the device was
+		// never made.
+		void destroyInstance();
 		void cleanup() override;
 		void waitIdle() override;
 

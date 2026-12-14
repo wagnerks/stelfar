@@ -17,7 +17,9 @@
 #include "assetsModule/modelModule/MeshStreamingPlan.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/VertexStreams.h"
+#include "EngineTestFixture.h"
 #include "core/Engine.h"
+#include "core/Params.h"
 #include "renderModule/DeviceThread.h"
 #include "rhi/RhiSwitch.h"
 #include "rhi/NullRHI.h"
@@ -2016,5 +2018,46 @@ namespace SFE::MeshStreamingTests {
 			rhi->destroyBuffer(buffer);
 		}
 		rhi->destroyBuffer(pool.boundIndices());
+	}
+
+	// A mesh is made again on the device as it was laid, whatever Geometry/stream says by then: one laid whole while
+	// streaming was off is written whole again once it is on, and a chain laid while it was on is written as the chain it
+	// holds once it is off -- each read back where its entries say, as the device reads it.
+	TEST(MeshStreaming, ADeviceMadeAnewWritesEachMeshAsItWasLaid) {
+		Kept kept;
+		ASSERT_NE(kept.rhi, nullptr) << "the tests run on the None backend";
+		auto& stream = Params::value("Geometry", "stream", true);
+		const bool was = stream;
+		const EngineTests::Finally putBack([&] { stream = was; });
+		auto* registry = MeshVaoRegistry::instance();
+		registry->streamPlan({}, 0);
+		settle();
+
+		stream = false;
+		auto& whole = lasting(ball(24, 48));
+		registry->initMeshes({ &whole });
+		frame();
+		stream = true;
+		auto& chain = lasting(ball(20, 40));
+		registry->initMeshes({ &chain });
+		frame();
+		settle();
+		const RenderMeshData wholeData = registry->get(&whole);
+		const RenderMeshData chainData = registry->get(&chain);
+		ASSERT_NE(wholeData.meshId, 0u);
+		ASSERT_NE(chainData.meshId, 0u);
+		const auto remake = [&](const bool on, const char* when) {
+			stream = on;
+			registry->letGoOfDevice();
+			registry->makeOnDevice();
+			frame();
+			settle();
+			const auto table = registry->meshTable(wholeData.meshId, 1);
+			ASSERT_EQ(table.size(), 1u) << when;
+			expectWholeReads(*kept.rhi, whole, table[0], registry->vertexBuffers(), registry->indexBuffer(), when);
+			expectReads(*kept.rhi, chain, chainData.meshId, when);
+		};
+		remake(true, "made anew with streaming on");
+		remake(false, "made anew with streaming off");
 	}
 }

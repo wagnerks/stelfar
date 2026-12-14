@@ -891,7 +891,9 @@ namespace SFE::Render
 		virtual void bindDeviceThread() { m_deviceThread.store(std::this_thread::get_id(), std::memory_order_release); }
 		virtual bool onDeviceThread() const { return m_deviceThread.load(std::memory_order_acquire) == std::this_thread::get_id(); }
 
-		virtual void init() = 0;
+		// The device made and ready to draw: false where it could not be (no such GPU, no driver, a step of it failing --
+		// the step's fatal message says which), what it did make left for cleanup(), which takes a device made in part.
+		virtual bool init() = 0;
 		virtual void cleanup() = 0;
 		// The device's thread: everything asked for so far done by the GPU.
 		virtual void waitIdle() = 0;

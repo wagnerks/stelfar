@@ -48,7 +48,7 @@ namespace SFE::EngineTests {
 			std::vector<uint32_t> destroyedTextures;
 			std::vector<uint32_t> destroyedSamplers;
 
-			void init() override {}
+			bool init() override { return true; }
 			void cleanup() override {}
 			GraphicsBackend backend() const override { return GraphicsBackend::None; }
 			void waitIdle() override {}

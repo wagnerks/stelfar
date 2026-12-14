@@ -204,7 +204,7 @@ namespace SFE::Render
 	class OpenGLRHI : public RenderHardwareInterface
 	{
 	public:
-		void init() override;
+		bool init() override;
 		void cleanup() override;
 		void waitIdle() override;
 		GraphicsBackend backend() const override { return GraphicsBackend::OpenGL; }

@@ -14,7 +14,18 @@ namespace SFE::Render {
 		sink() = std::move(newSink);
 	}
 
+	namespace {
+		thread_local size_t tFatals = 0;
+	}
+
+	size_t RhiLog::fatalsOnThisThread() {
+		return tFatals;
+	}
+
 	void RhiLog::write(const RhiLogLevel level, const char* message) {
+		if (level == RhiLogLevel::Fatal) {
+			++tFatals;
+		}
 		if (const auto& current = sink()) {
 			current(level, message);
 			return;

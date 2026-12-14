@@ -2722,17 +2722,18 @@ namespace SFE::Render
 			0, nullptr, GL_TRUE);
 	}
 
-	void OpenGLRHI::init() {
+	bool OpenGLRHI::init() {
 		bindDeviceThread();
 		if (m_inited) {
-			return;
+			return true;
 		}
 
 		const RhiSurface surface = hostSurface();
 		if (!surface.window) {
 			RhiLog::fatal("Try to initialize render without context, forgot to call createWindow?");
-			return;
+			return false;
 		}
+		const size_t fatals = RhiLog::fatalsOnThisThread();
 		glfwMakeContextCurrent(surface.window);
 		// Created here, on the thread that owns the window: GLFW creates windows on that thread only.
 		glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -2751,6 +2752,14 @@ namespace SFE::Render
 				glfwGetProcAddress("glMultiDrawElementsIndirectCountARB"));
 		}
 		RhiLog::check(glad_glMultiDrawElementsIndirectCount != nullptr, "OpenGLRHI: glMultiDrawElementsIndirectCount is not exported by the driver");
+		// A context without what the engine draws with is no device: the upload context let go of, nothing else made yet.
+		if (RhiLog::fatalsOnThisThread() != fatals) {
+			if (m_uploadContext) {
+				glfwDestroyWindow(m_uploadContext);
+				m_uploadContext = nullptr;
+			}
+			return false;
+		}
 		if (const auto* renderer = glGetString(GL_RENDERER)) {
 			m_deviceName = reinterpret_cast<const char*>(renderer);
 		}
@@ -2806,6 +2815,7 @@ namespace SFE::Render
 		m_uploads = std::make_unique<UploadArena>(4u << 20,
 			[this](const size_t size, UploadArena::Chunk& out) { return makeUploadChunk(size, out); },
 			[this](UploadArena::Chunk& chunk) { freeUploadChunk(chunk); });
+		return true;
 	}
 
 	bool OpenGLRHI::makeUploadChunk(const size_t size, UploadArena::Chunk& out)

@@ -53,11 +53,15 @@ namespace SFE::Render {
 		}
 		device->setHost(host());
 		device->bindDeviceThread();
-		device->init();
+		// One that did not start is let go of as far as it was made, and the change goes back (change).
+		if (!device->init()) {
+			device->cleanup();
+			return nullptr;
+		}
 		return device;
 	}
 
-	bool RhiSwitch::change(const GraphicsBackend next, const std::function<void(GraphicsBackend)>& between, std::string* why) {
+	bool RhiSwitch::change(const GraphicsBackend next, const std::function<bool(GraphicsBackend)>& between, std::string* why) {
 		const auto fail = [&](std::string text) {
 			if (why) {
 				*why = text;
@@ -91,8 +95,9 @@ namespace SFE::Render {
 		m_backend.reset();
 
 		const auto makeOn = [&](const GraphicsBackend backend) -> std::unique_ptr<RenderHardwareInterface> {
-			if (between) {
-				between(backend);
+			// No window for it, no device on it.
+			if (between && !between(backend)) {
+				return nullptr;
 			}
 			auto device = makeDevice(backend);
 			if (device) {
@@ -184,7 +189,7 @@ namespace SFE::Render {
 	}
 
 	// Calls any thread may make: through the gate.
-	void RhiSwitch::init() { Inside in(m_gate); m_backend->init(); }
+	bool RhiSwitch::init() { Inside in(m_gate); return m_backend->init(); }
 	void RhiSwitch::cleanup() { Inside in(m_gate); m_backend->cleanup(); }
 	void RhiSwitch::waitIdle() { m_backend->waitIdle(); }
 	GraphicsBackend RhiSwitch::backend() const { Inside in(m_gate); return m_backend->backend(); }

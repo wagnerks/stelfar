@@ -308,19 +308,21 @@ void main(uint3 id : SV_DispatchThreadID) {
 		device->CreateBlendState(&blend, &noBlend);
 	}
 
-	void D3D11RHI::init() {
+	bool D3D11RHI::init() {
 		bindDeviceThread();
 		if (m->device) {
-			return;
+			return true;
 		}
 		if (const RhiHost* h = host()) {
 			m->cacheDir = h->shaderCacheDir();
 		}
+		const size_t fatals = RhiLog::fatalsOnThisThread();
 		if (!m->createDevice()) {
-			return;
+			return false;
 		}
 		m->createFixedObjects();
 		m->drainMessages();
+		return RhiLog::fatalsOnThisThread() == fatals;
 	}
 
 	void D3D11RHI::Impl::waitGpu() {
