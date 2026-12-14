@@ -24,6 +24,7 @@ namespace SFE::MeshStreaming {
 			bool& stream;
 			float& budgetMiB;
 			float& frameMiB;
+			int& frameChanges;
 			float& keepSeconds;
 			int& measureEvery;
 			float& planSeconds;
@@ -40,6 +41,9 @@ namespace SFE::MeshStreaming {
 					"unseen first, then the coarsest levels of the models no copy asks for (drawn by their far forms)", 16.f, 16384.f }),
 				Params::value("Geometry", "streamFrameMiB", 32.f, { "The most of the meshes' levels on their way to the device at "
 					"once, made ready by the workers (one chain's at least)", 1.f, 512.f }),
+				Params::value("Geometry", "streamFrameChanges", 256, { "The most meshes whose levels are changed or tried a frame, "
+					"on the render thread: where a view is left or another comes thousands are asked at once, the rest wait for "
+					"the next frames in the plan's order", 16.f, 65536.f }),
 				Params::value("Geometry", "streamKeepSeconds", 20.f, { "A mesh's finer levels no longer asked for kept this long "
 					"while the budget has room for them", 0.f, 300.f }),
 				Params::value("Geometry", "streamMeasureEvery", 4, { "Frames between two measures of what the scene's copies ask "
@@ -229,7 +233,7 @@ namespace SFE::MeshStreaming {
 
 	void frame(const uint32_t framesInFlight) {
 		const auto bytes = static_cast<uint64_t>((std::max)(1.f, tuning().frameMiB) * kMiB);
-		MeshVaoRegistry::instance()->streamFrame(bytes, framesInFlight);
+		MeshVaoRegistry::instance()->streamFrame(bytes, framesInFlight, static_cast<size_t>((std::max)(1, tuning().frameChanges)));
 	}
 
 	Held::Held(std::vector<std::pair<uint32_t, uint32_t>> levels) : mLevels(std::move(levels)) {

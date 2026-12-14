@@ -34,8 +34,12 @@ namespace SFE {
 		static MeshStreaming::LevelOrder levelOrder(const Mesh<Vertex3D>& mesh);
 
 		explicit MeshLevelWork(MeshPool& pool) : mPool(pool) {}
-		// Begun, its growth taken: a worker makes it ready, or the caller where none can be asked. The caller's lock.
+		// Begun, its growth taken; given to the workers with the rest of the frame's (send). The caller's lock.
 		void begin(std::shared_ptr<Change> change);
+		// Those begun since given to the workers, a few to a job -- one job each would cost the caller more than the rest of
+		// its frame where thousands of small levels are asked at once --, or made ready here where none can be asked. The
+		// caller's lock.
+		void send();
 		// Those made ready, taken out in the order they were begun. The caller's lock.
 		std::vector<std::shared_ptr<Change>> takeWritten();
 		const std::vector<std::shared_ptr<Change>>& onTheirWay() const { return mOnTheirWay; }
@@ -47,5 +51,6 @@ namespace SFE {
 
 		MeshPool& mPool;
 		std::vector<std::shared_ptr<Change>> mOnTheirWay;
+		std::vector<std::shared_ptr<Change>> mToSend;
 	};
 }

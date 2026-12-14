@@ -42,13 +42,7 @@ namespace SFE::MeshStreaming {
 	}
 
 	void FreeRanges::erase(const std::map<uint64_t, uint64_t>::iterator it) {
-		const auto [from, to] = mByCount.equal_range(it->second);
-		for (auto c = from; c != to; ++c) {
-			if (c->second == it->first) {
-				mByCount.erase(c);
-				break;
-			}
-		}
+		mByCount.erase({ it->second, it->first });
 		mFree -= it->second;
 		mByFirst.erase(it);
 	}
@@ -57,28 +51,50 @@ namespace SFE::MeshStreaming {
 		if (count == 0) {
 			return true;
 		}
-		uint64_t start = first;
-		uint64_t end = first + count;
+		const uint64_t end = first + count;
 		auto next = mByFirst.lower_bound(first);
 		// A range free already, in part or whole, is given back twice: nothing is changed.
 		if (next != mByFirst.end() && next->first < end) {
 			return false;
 		}
+		auto before = mByFirst.end();
 		if (next != mByFirst.begin()) {
-			const auto before = std::prev(next);
-			if (before->first + before->second > start) {
+			before = std::prev(next);
+			if (before->first + before->second > first) {
 				return false;
 			}
-			if (before->first + before->second == start) {
-				start = before->first;
-				erase(before);
+			if (before->first + before->second != first) {
+				before = mByFirst.end();
 			}
 		}
-		if (const auto after = mByFirst.find(end); after != mByFirst.end()) {
-			end = after->first + after->second;
-			erase(after);
+		const bool joinsNext = next != mByFirst.end() && next->first == end;
+		mFree += count;
+		// Joined to the free ranges either side by changing them where they are, no node made: thousands are given back in
+		// a frame where many levels are let go of at once.
+		if (before != mByFirst.end()) {
+			auto byCount = mByCount.extract({ before->second, before->first });
+			before->second += count;
+			if (joinsNext) {
+				before->second += next->second;
+				mByCount.erase({ next->second, next->first });
+				mByFirst.erase(next);
+			}
+			byCount.value() = { before->second, before->first };
+			mByCount.insert(std::move(byCount));
+			return true;
 		}
-		insert(start, end - start);
+		if (joinsNext) {
+			auto byFirst = mByFirst.extract(next);
+			auto byCount = mByCount.extract({ byFirst.mapped(), byFirst.key() });
+			byFirst.key() = first;
+			byFirst.mapped() += count;
+			byCount.value() = { byFirst.mapped(), first };
+			mByFirst.insert(std::move(byFirst));
+			mByCount.insert(std::move(byCount));
+			return true;
+		}
+		mByFirst.emplace_hint(next, first, count);
+		mByCount.emplace(count, first);
 		return true;
 	}
 
@@ -124,18 +140,26 @@ namespace SFE::MeshStreaming {
 		if (count == 0) {
 			return 0;
 		}
-		const auto best = mByCount.lower_bound(count);
+		const auto best = mByCount.lower_bound({ count, 0 });
 		if (best == mByCount.end()) {
 			return kNone;
 		}
 		const uint64_t first = best->second;
 		const uint64_t size = best->first;
-		mByCount.erase(best);
-		mByFirst.erase(first);
-		mFree -= size;
-		if (size > count) {
-			insert(first + count, size - count);
+		mFree -= count;
+		if (size == count) {
+			mByCount.erase(best);
+			mByFirst.erase(first);
+			return first;
 		}
+		// The rest of it, its nodes kept.
+		auto byCount = mByCount.extract(best);
+		auto byFirst = mByFirst.extract(first);
+		byFirst.key() = first + count;
+		byFirst.mapped() = size - count;
+		byCount.value() = { size - count, first + count };
+		mByFirst.insert(std::move(byFirst));
+		mByCount.insert(std::move(byCount));
 		return first;
 	}
 
@@ -184,7 +208,7 @@ namespace SFE::MeshStreaming {
 				// The shortest of the ranges outside the stretch as they were, not taken from, that is long enough...
 				uint64_t bestFirst = FreeRanges::kNone;
 				uint64_t bestCount = UINT64_MAX;
-				for (auto it = free.byCount().lower_bound(count); it != free.byCount().end(); ++it) {
+				for (auto it = free.byCount().lower_bound({ count, 0 }); it != free.byCount().end(); ++it) {
 					const uint64_t first = it->second;
 					if (first >= stretchFirst && first < stretchEnd) {
 						continue;

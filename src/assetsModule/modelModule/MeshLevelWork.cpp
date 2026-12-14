@@ -18,18 +18,41 @@ namespace SFE {
 		return MeshStreaming::levelOrder(levels, mesh.vertices.size());
 	}
 
+	namespace {
+		// What one job makes ready at most: a few small levels together, a large one alone.
+		constexpr uint64_t kJobBytes = 1u << 20;
+		constexpr size_t kJobChanges = 64;
+	}
+
 	void MeshLevelWork::begin(std::shared_ptr<Change> change) {
 		mOnTheirWay.push_back(change);
-		const auto run = [this, change] {
-			int waiting = Change::kWaiting;
-			if (change->state.compare_exchange_strong(waiting, Change::kRunning)) {
-				makeReady(*change);
-				change->state = Change::kWritten;
+		mToSend.push_back(std::move(change));
+	}
+
+	void MeshLevelWork::send() {
+		for (size_t first = 0; first < mToSend.size();) {
+			size_t end = first;
+			uint64_t bytes = 0;
+			while (end < mToSend.size() && end - first < kJobChanges && (end == first || bytes + mToSend[end]->bytes <= kJobBytes)) {
+				bytes += mToSend[end]->bytes;
+				++end;
 			}
-		};
-		if (!Tasks::run(run, Tasks::Priority::Normal, "Mesh level made ready").valid()) {
-			run();
+			std::vector<std::shared_ptr<Change>> job(mToSend.begin() + static_cast<std::ptrdiff_t>(first), mToSend.begin() + static_cast<std::ptrdiff_t>(end));
+			const auto run = [this, job = std::move(job)] {
+				for (const auto& change : job) {
+					int waiting = Change::kWaiting;
+					if (change->state.compare_exchange_strong(waiting, Change::kRunning)) {
+						makeReady(*change);
+						change->state = Change::kWritten;
+					}
+				}
+			};
+			if (!Tasks::run(run, Tasks::Priority::Normal, "Mesh levels made ready").valid()) {
+				run();
+			}
+			first = end;
 		}
+		mToSend.clear();
 	}
 
 	std::vector<std::shared_ptr<MeshLevelWork::Change>> MeshLevelWork::takeWritten() {

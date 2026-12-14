@@ -576,8 +576,10 @@ read from disk again.
   device's thread waits in the frame -- is the next frame's. Room taken and not written yet is never copied over.
 - **Made ready by the workers.** A finer level asked for is given its room on the device's thread, and a worker lays its
   vertices and indices and writes them where they go (`Tasks`, normal priority); the frame after it is done, the table
-  points at it. At most `streamFrameMiB` is on its way at once (one chain at least). What is let go of is given back once
-  no frame in flight reads it.
+  points at it. At most `streamFrameMiB` is on its way at once (one chain at least), the frame's levels given to the
+  workers a few to a job; at most `streamFrameChanges` chains are changed or tried a frame on the device's thread, the rest
+  waiting for the next frames in the plan's order -- where a view is left or another comes thousands are asked at once,
+  each a little of the device's thread. What is let go of is given back once no frame in flight reads it.
 - **What is drawn.** The culls draw a copy at the level its size asks for and no finer than its chain holds
   (`gpu_cull.cs`, `scene_copies.cs`): till the finer one is there, the finest held, whole. A copy in the scene's tree whose
   chain holds none is drawn by its impostor or its voxels whatever their size; a list's copy (one with a reach) none

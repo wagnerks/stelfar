@@ -214,9 +214,9 @@ namespace SFE {
 		// Once a frame on the device's thread, before the table goes up: what no frame in flight reads any more given back,
 		// the buffers a worker made anew put in place, the changes the workers made ready made, and the plan's next changes
 		// begun -- the coarser at once, the finer as long as what is on its way to the device stays within `bytes` (one at
-		// least); one stretch cleared for those short of room. While the pool is laid again none is made or begun. The
-		// bytes begun.
-		uint64_t streamFrame(uint64_t bytes, uint32_t framesInFlight);
+		// least), `most` chains changed or tried at the most --; one stretch cleared for those short of room. While the pool
+		// is laid again none is made or begun. The bytes begun.
+		uint64_t streamFrame(uint64_t bytes, uint32_t framesInFlight, size_t most = SIZE_MAX);
 		// Every change on its way made ready, and the buffers made anew, those no worker took yet by the caller: the next
 		// streamFrame makes them all. Any thread.
 		void streamWait();
@@ -315,10 +315,12 @@ namespace SFE {
 		size_t mTableSent = 0;
 		std::vector<std::pair<uint32_t, uint32_t>> mChanged;
 		std::vector<Render::BufferHandle> mTablesLeft;
-		// Since the frame's table was taken: its length then, its entries changed since as they were, and the table as it
-		// was where the pool was laid again since (mDrawn).
+		// Since the frame's table was taken: its length then, its entries changed since as they were (in the order they were
+		// kept, sorted by id once one is looked up: thousands may change in a frame), and the table as it was where the pool
+		// was laid again since (mDrawn).
 		size_t mSealedCount = 0;
-		std::unordered_map<uint32_t, GpuMesh> mDrawnBefore;
+		std::vector<std::pair<uint32_t, GpuMesh>> mDrawnBefore;
+		bool mDrawnSorted = true;
 		std::vector<GpuMesh> mDrawnTable;
 		bool mDrawn = false;
 		// Made by the worker that lays the pool again, put in place with it.

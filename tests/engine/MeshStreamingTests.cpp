@@ -1878,4 +1878,142 @@ namespace SFE::MeshStreamingTests {
 		settle();
 		expectAccounted("after it");
 	}
+
+	// A pool at its budget's bound broken up into many short free ranges (every fourth piece let go of): a frame's growths
+	// short of room in one range get a stretch cleared; growths asking more than it holds while it is on its way get the
+	// pool laid again whole by its worker, the free room gathered at its end -- not a stretch every few frames, a few levels
+	// each --, and then every one of them finds its room. Every piece reads as what was written into it.
+	TEST(MeshStreaming, PoolBrokenUpIsLaidAgainWhole) {
+		Kept kept;
+		ASSERT_NE(kept.rhi, nullptr);
+		struct Told : MeshPool::Owner {
+			int prepared = 0;
+			void prepare(const MeshPool::Remake&) override {
+				++prepared;
+			}
+			void put(const MeshPool::Remake&) override {}
+		} owner;
+		MeshPool pool(&owner);
+		struct Settled {
+			MeshPool& pool;
+			~Settled() {
+				if (const auto remake = pool.remaking()) {
+					pool.waitFor(*remake);
+				}
+			}
+		} settled{ pool };
+		// The buffers filled by pieces back to back, and the room left after them by one more.
+		constexpr uint32_t kPieces = 1024;
+		const MeshPool::Units one{ 256, 1024 };
+		Render::DeviceThread::run([&] {
+			MeshPool::Place at;
+			ASSERT_TRUE(pool.takeRoots({ one.vertices * kPieces, one.indices * kPieces }, at));
+			for (uint32_t i = 0; i < kPieces; ++i) {
+				ASSERT_EQ(pool.addPiece(at, one), i);
+				const auto vertices = poolVertices(i, 0, one.vertices);
+				const auto indices = poolIndices(i, 0, one.indices);
+				pool.write(at, vertices.data(), vertices.size(), indices.data(), indices.size());
+				at.vertex += one.vertices;
+				at.index += one.indices;
+			}
+			const MeshPool::Units rest{ static_cast<uint32_t>(pool.free(0).free()), static_cast<uint32_t>(pool.free(1).free()) };
+			ASSERT_LE(pool.free(0).pieces(), 1u);
+			ASSERT_LE(pool.free(1).pieces(), 1u);
+			ASSERT_TRUE(pool.takeRoots(rest, at));
+			ASSERT_EQ(pool.addPiece(at, rest), kPieces);
+			const auto vertices = poolVertices(kPieces, 0, rest.vertices);
+			const auto indices = poolIndices(kPieces, 0, rest.indices);
+			pool.write(at, vertices.data(), vertices.size(), indices.data(), indices.size());
+		}, "Mesh pool test");
+		ASSERT_EQ(pool.status().freeBytes, 0u) << "not filled: the test does not reach the bound";
+		// Every fourth piece let go of: as many short free ranges once they are given back, each as long as a piece.
+		for (uint32_t i = 0; i < kPieces; i += 4) {
+			pool.cut(i, {});
+		}
+		for (int i = 0; i < 5; ++i) {
+			poolFrame(pool);
+		}
+		ASSERT_EQ(pool.status().freePieces, kPieces / 2) << "the free room not broken up";
+		// At its budget's bound: what it holds is all it may.
+		std::array<uint64_t, 2> held{};
+		for (uint32_t i = 0; i <= kPieces; ++i) {
+			held[0] += pool.piece(i).held.vertices;
+			held[1] += pool.piece(i).held.indices;
+		}
+		pool.plan(held, pool.status().capacityBytes);
+		// Sixteen pieces between two held asked to hold twice as much -- none can grow where it ends, none fits in a free
+		// range --, eight a frame, each asking again till it is taken, as the registry asks.
+		const MeshPool::Units twice{ one.vertices * 2, one.indices * 2 };
+		std::vector<uint32_t> asking;
+		std::vector<uint32_t> taken;
+		const auto ask = [&] {
+			std::vector<uint32_t> still;
+			for (const uint32_t id : asking) {
+				if (pool.grow(id, twice) == MeshPool::Room::Taken) {
+					writePoolGrowth(pool, id);
+					taken.push_back(id);
+				}
+				else {
+					still.push_back(id);
+				}
+			}
+			asking = std::move(still);
+		};
+		const auto clearings = pool.status().clearings;
+		bool laid = false;
+		for (int frame = 0; frame < 24 && (taken.size() < 16 || pool.remaking()); ++frame) {
+			Render::DeviceThread::run([&] {
+				pool.begin(2);
+				if (frame < 2) {
+					for (uint32_t k = 0; k < 8; ++k) {
+						asking.push_back(2 + 4 * (8 * frame + k));
+					}
+				}
+				if (!pool.laying()) {
+					std::vector<uint32_t> made;
+					made.swap(taken);
+					for (const uint32_t id : made) {
+						pool.made(id);
+					}
+					ask();
+				}
+				pool.end();
+				laid = laid || pool.laying();
+				pool.seal();
+				std::vector<MeshPool::Move> moves;
+				std::vector<Render::BufferHandle> left;
+				pool.takeMoves(moves, left);
+				auto* rhi = Engine::instance()->rhi();
+				const auto cmd = rhi->beginCommandList(Render::CommandListType::Graphics);
+				pool.recordMoves(cmd, moves, std::move(left));
+				rhi->endCommandList(cmd);
+			}, "Mesh pool test");
+		}
+		EXPECT_GT(pool.status().clearings, clearings) << "no stretch cleared first";
+		EXPECT_TRUE(laid) << "not laid again while a stretch was on its way";
+		EXPECT_EQ(owner.prepared, 1) << "laid again more than once";
+		EXPECT_TRUE(asking.empty()) << asking.size() << " growths never found room";
+		// The last made, recorded.
+		Render::DeviceThread::run([&] {
+			for (const uint32_t id : taken) {
+				pool.made(id);
+			}
+		}, "Mesh pool test");
+		poolFrame(pool);
+		poolFrame(pool);
+		for (uint32_t id = 0; id <= kPieces; ++id) {
+			expectPoolReads(*kept.rhi, pool, id, pool.piece(id).at, pool.piece(id).held, "laid again");
+			if (::testing::Test::HasFatalFailure()) {
+				return;
+			}
+		}
+		for (int i = 0; i < 6; ++i) {
+			poolFrame(pool);
+		}
+		auto* rhi = Engine::instance()->rhi();
+		for (const auto buffer : pool.boundStreams()) {
+			rhi->destroyBuffer(buffer);
+		}
+		rhi->destroyBuffer(pool.boundIndices());
+	}
 }

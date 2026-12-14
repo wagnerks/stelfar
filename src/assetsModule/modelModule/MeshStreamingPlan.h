@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <set>
+#include <utility>
 #include <vector>
 
 // What streaming a chain of levels of detail rests on, apart from the device, the files and the scene, so each is tried on
@@ -53,14 +55,15 @@ namespace SFE::MeshStreaming {
 		size_t pieces() const { return mByFirst.size(); }
 		// The free ranges by their first unit: first -> count.
 		const std::map<uint64_t, uint64_t>& ranges() const { return mByFirst; }
-		// And by their length, the shortest first: count -> first.
-		const std::multimap<uint64_t, uint64_t>& byCount() const { return mByCount; }
+		// And by their length, the shortest first, of those alike the nearest the start: (count, first).
+		const std::set<std::pair<uint64_t, uint64_t>>& byCount() const { return mByCount; }
 
 	private:
 		void insert(uint64_t first, uint64_t count);
 		void erase(std::map<uint64_t, uint64_t>::iterator it);
 		std::map<uint64_t, uint64_t> mByFirst;       // first -> count
-		std::multimap<uint64_t, uint64_t> mByCount;  // count -> first
+		// (count, first): any range found and let go of at once, however many are as long.
+		std::set<std::pair<uint64_t, uint64_t>> mByCount;
 		uint64_t mFree = 0;
 	};
 

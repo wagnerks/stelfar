@@ -129,6 +129,8 @@ namespace SFE {
 		void writeGrowth(Growth& growth, const Vertex3D* vertices, size_t vertexCount, const uint32_t* indices, size_t indexCount);
 
 		const Piece& piece(const uint32_t id) const { return mPieces[id]; }
+		// Buffer `b`'s free ranges, in its units.
+		const MeshStreaming::FreeRanges& free(const size_t b) const { return mFree[b]; }
 		// How a growth finds its room.
 		enum class Room { Taken, Wait, NoRoom };
 		// Piece `id` made to hold `to` (more of either, none less): its end where that is free, else a range it is moved to
@@ -271,12 +273,18 @@ namespace SFE {
 		std::vector<Piece> mPieces;
 		size_t mGrowing = 0;
 		std::vector<Retired> mRetired;
+		// What they hold together, by buffer: what a growth short of room weighs, thousands a frame, each against thousands.
+		std::array<uint64_t, 2> mRetiredUnits{};
 		// By buffer: the frame a growth first found no room on and waited for what was let go of, 0 while none waits; the
 		// frame a stretch cleared is given back by, 0 while none is; and the room the frame's growths found none of in one
-		// range though as much is free, one stretch cleared for all of them at the frame's end.
+		// range though as much is free, one stretch cleared for all of them at the frame's end; the stretch's length, and
+		// what the frame's growths asked while it is on its way -- past its length, more than it was cleared for: a buffer
+		// broken up that far is laid again whole, not a stretch cleared every few frames for a few levels each.
 		std::array<uint64_t, 2> mWaitSince{};
 		std::array<uint64_t, 2> mClearedBy{};
 		std::array<uint64_t, 2> mShort{};
+		std::array<uint64_t, 2> mClearedFor{};
+		std::array<uint64_t, 2> mShortWhileCleared{};
 		bool mShrinkCheck = false;
 		uint32_t mFramesInFlight = 2;
 		uint64_t mFrame = 0;

@@ -481,9 +481,10 @@ namespace SFE {
 			for (uint32_t level = 0; level < chain.levels; ++level) {
 				const uint32_t id = chain.meshId + level;
 				if (id < mSealedCount) {
-					mDrawnBefore.try_emplace(id, mMeshTable[id]);
+					mDrawnBefore.emplace_back(id, mMeshTable[id]);
 				}
 			}
+			mDrawnSorted = false;
 		}
 		entriesOf(chain, mPool.piece(chain.piece).at, &mMeshTable[chain.meshId]);
 		mChanged.emplace_back(chain.meshId, chain.levels);
@@ -609,7 +610,7 @@ namespace SFE {
 		mPool.plan(streamed, budget);
 	}
 
-	uint64_t MeshVaoRegistry::streamFrame(const uint64_t bytes, const uint32_t framesInFlight) {
+	uint64_t MeshVaoRegistry::streamFrame(const uint64_t bytes, const uint32_t framesInFlight, const size_t most) {
 		SFE_PROFILE_ZONE("Mesh streaming frame");
 		std::lock_guard lock(mMutex);
 		mPool.begin(framesInFlight);
@@ -628,6 +629,9 @@ namespace SFE {
 		size_t finer = 0;
 		size_t kept = 0;
 		bool full = false;
+		// Chains changed or tried this frame: each costs the device's thread a little, thousands at once where a view is left
+		// or another comes; past `most` the rest wait for the next frames, in the plan's order.
+		size_t tried = 0;
 		for (size_t i = 0; i < mChanges.size(); ++i) {
 			const auto [id, asked] = mChanges[i];
 			const auto it = mStreamedOf.find(id);
@@ -652,6 +656,11 @@ namespace SFE {
 				}
 				continue;
 			}
+			if (tried >= most) {
+				keep();
+				continue;
+			}
+			++tried;
 			if (level > chain.held) {
 				coarsen(chain, level);
 				continue;
@@ -668,6 +677,7 @@ namespace SFE {
 			begun += cost;
 		}
 		mChanges.resize(kept);
+		mWork.send();
 		mFinerLeft = finer + mWork.onTheirWay().size();
 		// One stretch cleared for all the growths short of room, the buffers made larger or laid again where none can be, or
 		// laid again smaller; the pieces moved told where they lie.
@@ -742,6 +752,7 @@ namespace SFE {
 		mPool.seal();
 		mSealedCount = mMeshTable.size();
 		mDrawnBefore.clear();
+		mDrawnSorted = true;
 		if (mDrawn) {
 			std::vector<GpuMesh>().swap(mDrawnTable);
 			mDrawn = false;
@@ -791,8 +802,14 @@ namespace SFE {
 		if (id >= mSealedCount) {
 			return {};
 		}
-		const auto before = mDrawnBefore.find(static_cast<uint32_t>(id));
-		if (before != mDrawnBefore.end()) {
+		// The first kept of an entry is as it went up: kept in order, found by its id once sorted, those alike in order.
+		if (!mDrawnSorted) {
+			std::stable_sort(mDrawnBefore.begin(), mDrawnBefore.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+			mDrawnSorted = true;
+		}
+		const auto before = std::lower_bound(mDrawnBefore.begin(), mDrawnBefore.end(), static_cast<uint32_t>(id),
+			[](const auto& one, const uint32_t key) { return one.first < key; });
+		if (before != mDrawnBefore.end() && before->first == id) {
 			return before->second;
 		}
 		return mDrawn ? mDrawnTable[id] : mMeshTable[id];

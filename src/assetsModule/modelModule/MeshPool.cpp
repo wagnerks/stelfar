@@ -372,6 +372,7 @@ namespace SFE {
 				for (auto& retired : mRetired) {
 					retired.units[b] = 0;
 				}
+				mRetiredUnits[b] = 0;
 			}
 			else if (!had) {
 				free = {};
@@ -552,8 +553,9 @@ namespace SFE {
 			}
 		}
 		// Short of room in one or both: wait for what was let go of or moved out of the way, clear a stretch, or make the
-		// buffer larger or lay it again.
+		// buffer larger or lay it again -- each buffer weighed, so the frame's end knows what both are short of.
 		std::array<uint64_t, 2> remake{};
+		bool waits = false;
 		for (size_t b = 0; b < 2; ++b) {
 			if (taken[b].ok) {
 				continue;
@@ -561,12 +563,11 @@ namespace SFE {
 			const auto& free = mFree[b];
 			const uint64_t need = to[b];
 			if (mClearedBy[b] != 0) {
-				return Room::Wait;
+				mShortWhileCleared[b] += need;
+				waits = true;
+				continue;
 			}
-			uint64_t retired = 0;
-			for (const auto& one : mRetired) {
-				retired += one.units[b];
-			}
+			const uint64_t retired = mRetiredUnits[b];
 			// What was let go of is given back once the frames in flight then are done: waited for while it and the free room
 			// would hold the ask, as long as that takes at most -- it may come back in pieces too short still.
 			if (retired > 0 && free.free() + retired >= need) {
@@ -574,7 +575,8 @@ namespace SFE {
 					mWaitSince[b] = mFrame;
 				}
 				if (mFrame - mWaitSince[b] <= static_cast<uint64_t>(mFramesInFlight) + 1) {
-					return Room::Wait;
+					waits = true;
+					continue;
 				}
 			}
 			mWaitSince[b] = 0;
@@ -582,15 +584,20 @@ namespace SFE {
 			// (end), which they wait for together.
 			if (free.free() >= need) {
 				mShort[b] += need;
-				return Room::Wait;
+				waits = true;
+				continue;
 			}
 			// Not enough in all, at the budget's bound (no step worth a copy left to grow by): what was let go of and the
 			// growths on their way, each letting go of its old place once made, waited for as long as they last -- the plan,
 			// an eighth inside the budget, fits once they are done.
 			if (mRoom[b] + mRoom[b] / 8 > roomMost(b) && (retired > 0 || mGrowing > 0)) {
-				return Room::Wait;
+				waits = true;
+				continue;
 			}
 			remake[b] = need;
+		}
+		if (waits) {
+			return Room::Wait;
 		}
 		// Made larger, or laid again at the bound, by a worker: waited for, as every growth waits while one is on its way.
 		if (mRemake) {
@@ -629,6 +636,8 @@ namespace SFE {
 	void MeshPool::retire(const Place at, const Units units) {
 		if (!units.none()) {
 			mRetired.push_back({ mFrame, at, units });
+			mRetiredUnits[0] += units.vertices;
+			mRetiredUnits[1] += units.indices;
 		}
 	}
 
@@ -653,8 +662,10 @@ namespace SFE {
 			if (mFrame - retired.frame <= static_cast<uint64_t>(framesInFlight) + 1) {
 				return false;
 			}
-			mFree[0].give(retired.at.vertex, retired.units.vertices);
-			mFree[1].give(retired.at.index, retired.units.indices);
+			for (size_t b = 0; b < 2; ++b) {
+				mFree[b].give(retired.at[b], retired.units[b]);
+				mRetiredUnits[b] -= retired.units[b];
+			}
 			// An end of a buffer it frees may let it be laid again smaller.
 			mShrinkCheck = true;
 			return true;
@@ -686,7 +697,8 @@ namespace SFE {
 	}
 
 	void MeshPool::end() {
-		// One stretch cleared for all the growths short of room, or the buffer made larger, or laid again, where none can be.
+		// One stretch cleared for all the growths short of room, or the buffer made larger, or laid again, where none can be
+		// -- or where they ask more while a stretch is on its way than it was cleared for.
 		if (made() && !laying()) {
 			std::array<uint64_t, 2> left{};
 			for (size_t b = 0; b < 2; ++b) {
@@ -694,11 +706,21 @@ namespace SFE {
 					left[b] = mShort[b];
 				}
 			}
+			// Laid with as much of it free at its end as is free in all; the other with it where its growths are short too.
+			const bool broken = (mClearedBy[0] != 0 && mShortWhileCleared[0] > mClearedFor[0])
+				|| (mClearedBy[1] != 0 && mShortWhileCleared[1] > mClearedFor[1]);
+			for (size_t b = 0; broken && b < 2; ++b) {
+				const uint64_t asked = mShortWhileCleared[b] + mShort[b];
+				if (asked > 0) {
+					left[b] = (std::max)(left[b], (std::min)(asked, mFree[b].free()));
+				}
+			}
 			if ((left[0] > 0 || left[1] > 0) && !mRemake) {
 				remakeFor(left);
 			}
 		}
 		mShort = {};
+		mShortWhileCleared = {};
 		// After the levels let go of this frame: no piece moved out of the way that was about to be made smaller.
 		shrink();
 	}
@@ -779,6 +801,7 @@ namespace SFE {
 		units[b] = static_cast<uint32_t>(cleared.count);
 		retire(at, units);
 		mClearedBy[b] = mFrame + mFramesInFlight + 2;
+		mClearedFor[b] = cleared.count;
 		++mClearings;
 		return true;
 	}
