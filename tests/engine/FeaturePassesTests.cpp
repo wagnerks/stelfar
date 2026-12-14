@@ -17,6 +17,7 @@
 #include "propertiesModule/PropertiesSystem.h"
 #include "renderModule/Particles.h"
 #include "renderModule/renderPasses/SkyCoverPass.h"
+#include "rhi/RhiSwitch.h"
 #include "rhi/NullRHI.h"
 #include "systemsModule/TasksManager.h"
 #include "systemsModule/systems/OcTreeSystem.h"
@@ -37,7 +38,7 @@ namespace SFE::EngineTests {
 		// What the RHI holds now, by kind.
 		Counts live() {
 			Counts counts{};
-			auto* rhi = dynamic_cast<NullRHI*>(Engine::instance()->rhi());
+			auto* rhi = dynamic_cast<NullRHI*>(static_cast<Render::RhiSwitch*>(Engine::instance()->rhi())->device());
 			EXPECT_NE(rhi, nullptr) << "the tests' engine is not on the None backend";
 			for (size_t kind = 0; rhi && kind < counts.size(); ++kind) {
 				counts[kind] = rhi->live(static_cast<NullRHI::Kind>(kind));
@@ -268,10 +269,11 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(after, before) << "glass made and taken away left behind (by kind): " << said(after) << " against " << said(before);
 	}
 
-	// Every feature of the engine's list lets go of all it made: a copy of each, switched on and off by the test, holds
-	// more while it exists, and its second time round leaves the RHI by kind as its first did. A raw handle left in any
-	// of them shows here.
-	TEST(FeaturePasses, EveryFeatureLetsGoOfAllItMade) {
+	// Every pass of the engine's list lets go of all it made, the features that come and go and the passes always there
+	// alike -- all of them are let go of when the device is made anew (Render::DeviceLife, RenderSystem): a copy
+	// of each, switched on and off by the test, holds more while it exists, and its second time round leaves the RHI by
+	// kind as its first did. A raw handle left in any of them shows here.
+	TEST(FeaturePasses, EveryPassLetsGoOfAllItMade) {
 		auto& renderSystem = renderer();
 		std::vector<std::string> added;
 		const Finally remove([&] {
@@ -282,10 +284,13 @@ namespace SFE::EngineTests {
 		});
 		size_t features = 0;
 		for (const auto& entry : Render::defaultPasses().entries()) {
-			if (!entry.on) {
+			// An anchor kept in the list and never made has nothing to let go of.
+			if (!entry.enabled) {
 				continue;
 			}
-			++features;
+			if (entry.on) {
+				++features;
+			}
 			bool on = false;
 			Render::PassEntry copy{ "Test" + entry.name, entry.make };
 			copy.on = [&on](const SystemsModule::RenderData&) { return on; };
@@ -305,7 +310,9 @@ namespace SFE::EngineTests {
 			};
 			const auto before = settled(cycle);
 			const auto after = cycle();
-			EXPECT_GT(total(whileOn), total(before)) << entry.name << " held nothing while it existed";
+			if (entry.on) {
+				EXPECT_GT(total(whileOn), total(before)) << entry.name << " held nothing while it existed";
+			}
 			EXPECT_EQ(after, before) << entry.name << " left behind (by kind): " << said(after) << " against " << said(before);
 			renderSystem.removeRenderPass(added.back());
 			added.pop_back();

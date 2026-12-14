@@ -34,6 +34,8 @@ namespace SFE::Render {
 		void reset();
 		// Main thread. Uploads entries changed since the last call and returns the buffer to bind.
 		BufferHandle upload();
+		// The buffer let go of (Render::DeviceLife), the entries kept: the next upload puts them all on a new one.
+		void letGoOfDevice();
 
 		// The albedo of every glass material, in slot order; an empty handle means no texture. Glass binds them
 		// all as one array so a single indirect call can draw every glass instance in depth order.

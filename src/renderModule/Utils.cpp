@@ -9,6 +9,7 @@
 #include "assetsModule/modelModule/Vertex.h"
 #include "core/Engine.h"
 #include "mathModule/Quaternion.h"
+#include "renderModule/DeviceLife.h"
 #include "renderModule/TerrainPatch.h"
 #include "systemsModule/SystemManager.h"
 #include "windowsModule/Window.h"
@@ -70,7 +71,14 @@ TransientAllocation Utils::allocMatrices(const std::vector<Math::Mat4>& matrices
 }
 
 void Utils::renderQuad(CommandListHandle cmd) {
+	// Made as it is first drawn, let go of with the device and made again as it is next drawn.
 	static BufferHandle quadVBO;
+	static DeviceLife::Membership life("screen quad", DeviceLife::Layer::Assets, [] {
+		if (quadVBO) {
+			Engine::instance()->rhi()->destroyBuffer(quadVBO);
+		}
+		quadVBO = {};
+	}, [] {});
 
 	if (!quadVBO) {
 		const auto mesh = Mesh<Vertex2D>{
@@ -89,6 +97,7 @@ void Utils::renderQuad(CommandListHandle cmd) {
 		desc.usage = BufferUsage::Vertex;
 		desc.size = sizeof(Vertex2D) * mesh.vertices.size();
 		desc.cpuAccess = CpuAccess::None;
+		desc.debugName = "Screen quad";
 		quadVBO = Engine::instance()->rhi()->createBuffer(desc, mesh.vertices.data());
 	}
 
@@ -96,15 +105,11 @@ void Utils::renderQuad(CommandListHandle cmd) {
 	Engine::instance()->rhi()->cmdDraw(cmd, 6);
 }
 
-void Utils::screenTarget(const char* name, TextureHandle& texture, FramebufferHandle& framebuffer, const RenderPassHandle renderPass,
+void Utils::screenTarget(const char* name, Held<TextureHandle>& texture, Held<FramebufferHandle>& framebuffer, const RenderPassHandle renderPass,
 	const TextureFormat format, const int divisor, const bool post) {
 	auto* rhi = Engine::instance()->rhi();
-	if (framebuffer) {
-		rhi->destroyFramebuffer(framebuffer);
-	}
-	if (texture) {
-		rhi->destroyTexture(texture);
-	}
+	framebuffer.reset();
+	texture.reset();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	const auto w = static_cast<uint32_t>((std::max)(1, (post ? screen.postW : screen.renderW) / divisor));
 	const auto h = static_cast<uint32_t>((std::max)(1, (post ? screen.postH : screen.renderH) / divisor));
@@ -114,13 +119,13 @@ void Utils::screenTarget(const char* name, TextureHandle& texture, FramebufferHa
 	desc.format = format;
 	desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
 	desc.debugName = name;
-	texture = rhi->createTexture(desc);
+	texture = own(rhi->createTexture(desc));
 	FramebufferDesc fb;
 	fb.width = w;
 	fb.height = h;
 	fb.renderPass = renderPass;
-	fb.colorAttachments = { { texture } };
-	framebuffer = rhi->createFramebuffer(fb);
+	fb.colorAttachments = { { texture.get() } };
+	framebuffer = own(rhi->createFramebuffer(fb));
 }
 
 void Utils::renderQuad(CommandListHandle cmd, float x1 = -1.f, float y1 = -1.f, float x2 = 1.f, float y2 = 1.f) {

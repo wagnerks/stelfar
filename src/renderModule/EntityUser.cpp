@@ -153,6 +153,12 @@ namespace SFE::Render {
 	}
 
 	void EntityUser::destroy() {
+		letGoOfDevice();
+		std::lock_guard lock(mMutex);
+		mWords.clear();
+		mKindChanged.clear();
+	}
+	void EntityUser::letGoOfDevice() {
 		std::lock_guard lock(mMutex);
 		if (mRhi && mBuffer) {
 			mRhi->destroyBuffer(mBuffer);
@@ -160,9 +166,7 @@ namespace SFE::Render {
 		mBuffer = {};
 		mRhi = nullptr;
 		mCapacity = 0;
-		mWords.clear();
 		mDirty.clear();
-		mKindChanged.clear();
 		mStaged = {};
 	}
 

@@ -387,7 +387,87 @@ namespace SFE::Render {
 
 	GpuScene::GpuScene() : mCopies(std::make_unique<SceneCopies>()), mClusters(std::make_unique<SceneClusters>()) {}
 
-	GpuScene::~GpuScene() = default;
+	GpuScene::~GpuScene() {
+		// None once the engine has gone: its RHI took them with it.
+		if (Singleton<Engine>::isAlive() && Engine::instance()->rhi()) {
+			letGoOfDevice();
+		}
+	}
+
+	ShaderModuleHandle GpuScene::keepModule(const ShaderModuleHandle module) {
+		if (module) {
+			mModules.push_back(module);
+		}
+		return module;
+	}
+
+	void GpuScene::letGoOfDevice() {
+		auto* rhi = Engine::instance()->rhi();
+		// The tree and the clusters whole, made anew by init: every copy goes back into the tree as the lists are built
+		// again (rebuildAll, markDirty), its words and its bins with it.
+		mCopies.reset();
+		mClusters.reset();
+		for (auto& [id, placed] : mPlaced) {
+			placed.inTree = false;
+		}
+		mTreeTouched.clear();
+		for (auto& data : mLists) {
+			retire(data.instances);
+			retire(data.batches);
+			data.instances = {};
+			data.batches = {};
+			data.instanceGpuCapacity = 0;
+			data.batchGpuCapacity = 0;
+			data.layoutSent = UINT64_MAX;
+			data.clusterLayoutSent = UINT64_MAX;
+		}
+		retire(mReachBuffer);
+		mReachBuffer = {};
+		mReachCapacity = 0;
+		mReachDirty.all();
+		for (auto& slot : mNeedSlots) {
+			retire(slot.work);
+			retire(slot.need);
+			for (const auto set : slot.sets) {
+				if (set) {
+					rhi->freeDescriptorSet(set);
+				}
+			}
+		}
+		mNeedSlots.clear();
+		retire(mEmptyBuffer);
+		mEmptyBuffer = {};
+		for (auto* texture : { &mEmptyDepth, &mEmptyDepthArray }) {
+			if (*texture) {
+				rhi->destroyTexture(*texture);
+			}
+			*texture = {};
+		}
+		if (mEmptySampler) {
+			rhi->destroySampler(mEmptySampler);
+		}
+		mEmptySampler = {};
+		for (auto* pipeline : { &mCullPipeline, &mPackCountPipeline, &mPackPipeline, &mHizPipeline, &mGlassPipeline, &mNeedPipeline }) {
+			if (*pipeline) {
+				rhi->destroyGraphicsPipeline(*pipeline);
+			}
+			*pipeline = {};
+		}
+		for (auto* layout : { &mCullLayout, &mPackLayout, &mHizLayout, &mGlassLayout, &mNeedLayout }) {
+			if (*layout) {
+				rhi->destroyDescriptorSetLayout(*layout);
+			}
+			*layout = {};
+		}
+		for (const auto module : mModules) {
+			rhi->destroyShaderModule(module);
+		}
+		mModules.clear();
+		// The registry's, not this one's.
+		mMeshes = {};
+		// Every list built again from the world on the next update, into buffers made for them.
+		markDirty();
+	}
 
 	GpuScene::View::~View() {
 		release();
@@ -431,6 +511,12 @@ namespace SFE::Render {
 
 	void GpuScene::init() {
 		auto* rhi = Engine::instance()->rhi();
+		if (!mCopies) {
+			mCopies = std::make_unique<SceneCopies>();
+		}
+		if (!mClusters) {
+			mClusters = std::make_unique<SceneClusters>();
+		}
 		DescriptorSetLayoutDesc layout;
 		layout.bindings = {
 			{ 1, DescriptorType::StorageBuffer, ShaderStage::Compute },
@@ -448,7 +534,7 @@ namespace SFE::Render {
 		};
 		mCullLayout = rhi->createDescriptorSetLayout(layout);
 		ComputePipelineDesc desc;
-		desc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/gpu_cull.cs");
+		desc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/gpu_cull.cs"));
 		desc.descriptorSetLayouts = { mCullLayout };
 		mCullPipeline = rhi->createComputePipeline(desc);
 		DescriptorSetLayoutDesc packLayout;
@@ -462,9 +548,9 @@ namespace SFE::Render {
 		mPackLayout = rhi->createDescriptorSetLayout(packLayout);
 		ComputePipelineDesc packDesc;
 		packDesc.descriptorSetLayouts = { mPackLayout };
-		packDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/gpu_pack_count.cs");
+		packDesc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/gpu_pack_count.cs"));
 		mPackCountPipeline = rhi->createComputePipeline(packDesc);
-		packDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/gpu_pack.cs");
+		packDesc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/gpu_pack.cs"));
 		mPackPipeline = rhi->createComputePipeline(packDesc);
 		mEmptyBuffer =createBuffer(16, BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene empty");
 
@@ -476,7 +562,7 @@ namespace SFE::Render {
 		};
 		mHizLayout = rhi->createDescriptorSetLayout(hizLayout);
 		ComputePipelineDesc hizDesc;
-		hizDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/hiz.cs");
+		hizDesc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/hiz.cs"));
 		hizDesc.descriptorSetLayouts = { mHizLayout };
 		hizDesc.pushConstantSize = sizeof(HizStep);
 		mHizPipeline = rhi->createComputePipeline(hizDesc);
@@ -508,7 +594,7 @@ namespace SFE::Render {
 		};
 		mGlassLayout = rhi->createDescriptorSetLayout(glassLayout);
 		ComputePipelineDesc glassDesc;
-		glassDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/gpu_glass.cs");
+		glassDesc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/gpu_glass.cs"));
 		glassDesc.descriptorSetLayouts = { mGlassLayout };
 		glassDesc.pushConstantSize = 24;
 		mGlassPipeline = rhi->createComputePipeline(glassDesc);
@@ -525,7 +611,7 @@ namespace SFE::Render {
 		};
 		mNeedLayout = rhi->createDescriptorSetLayout(needLayout);
 		ComputePipelineDesc needDesc;
-		needDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/gpu_need.cs");
+		needDesc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/gpu_need.cs"));
 		needDesc.descriptorSetLayouts = { mNeedLayout };
 		needDesc.pushConstantSize = sizeof(NeedStep);
 		mNeedPipeline = rhi->createComputePipeline(needDesc);
@@ -917,7 +1003,7 @@ namespace SFE::Render {
 		if (group.tessellated) {
 			for (uint8_t i = 0; i < material.materials.materialsCount; ++i) {
 				if (material.materials.material[i].slot == SFE::HEIGHT) {
-					group.reliefTexture = material.materials.material[i].texture;
+					group.reliefTexture = material.materials.material[i].device();
 				}
 			}
 		}

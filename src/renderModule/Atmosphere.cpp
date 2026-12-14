@@ -19,6 +19,7 @@
 #include "core/Pending.h"
 #include "mathModule/MatrixOperations.h"
 #include "multithreading/Tasks.h"
+#include "renderModule/DeviceLife.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::Render::Atmosphere {
@@ -415,41 +416,89 @@ namespace SFE::Render::Atmosphere {
 		return true;
 	}
 
-	SkyTexture cloudTexture() {
-		static SkyTexture clouds;
-		if (!clouds.texture) {
-			if (const auto* texture = AssetsModule::TextureHandler::instance()->loadTexture("textures/sky/clouds.png")) {
-				clouds.texture = texture->texture;
-				clouds.sampler = texture->sampler;
+	namespace {
+		// What the sky's tables hold on the device, made as they are first asked for. Let go of with the device (Render::DeviceLife)
+		// and made again as they are next asked for; the pictures read from files are TextureHandler's, asked of it each time.
+		struct SkyTables {
+			SkyTexture shape;
+			SkyTexture detail;
+			SamplerHandle weatherSampler;
+			// The sky seen every way round, three written in turn (skyTexture).
+			SkyTexture sky;
+			std::array<TextureHandle, 3> ring{};
+			size_t written = 0;
+			Math::Vec3 bakedFor{ 0.f, -2.f, 0.f };
+
+			void letGo() {
+				auto* rhi = Engine::instance()->rhi();
+				for (auto* volume : { &shape, &detail }) {
+					if (volume->texture) {
+						rhi->destroyTexture(volume->texture);
+					}
+					if (volume->sampler) {
+						rhi->destroySampler(volume->sampler);
+					}
+					*volume = {};
+				}
+				for (auto* sampler : { &weatherSampler, &sky.sampler }) {
+					if (*sampler) {
+						rhi->destroySampler(*sampler);
+					}
+					*sampler = {};
+				}
+				for (auto& texture : ring) {
+					if (texture) {
+						rhi->destroyTexture(texture);
+					}
+					texture = {};
+				}
+				sky = {};
+				written = 0;
+				bakedFor = { 0.f, -2.f, 0.f };
 			}
+		};
+
+		SkyTables& tables() {
+			static SkyTables all;
+			static Render::DeviceLife::Membership life("sky tables", Render::DeviceLife::Layer::Assets, [] { all.letGo(); }, [] {});
+			return all;
 		}
-		return clouds;
+
+		SkyTexture fileTexture(const char* path) {
+			const auto* texture = AssetsModule::TextureHandler::instance()->loadTexture(path);
+			return texture ? SkyTexture{ texture->texture, texture->sampler } : SkyTexture{};
+		}
+	}
+
+	SkyTexture cloudTexture() {
+		return fileTexture("textures/sky/clouds.png");
 	}
 
 	SkyTexture cloudShape() {
-		static const SkyTexture shape = loadVolume("textures/sky/cloud_shape.vol");
+		auto& shape = tables().shape;
+		if (!shape.texture) {
+			shape = loadVolume("textures/sky/cloud_shape.vol");
+		}
 		return shape;
 	}
 
 	SkyTexture cloudDetail() {
-		static const SkyTexture detail = loadVolume("textures/sky/cloud_detail.vol");
+		auto& detail = tables().detail;
+		if (!detail.texture) {
+			detail = loadVolume("textures/sky/cloud_detail.vol");
+		}
 		return detail;
 	}
 
 	SkyTexture cloudWeather() {
-		static SkyTexture weather;
-		if (!weather.sampler) {
+		auto& sampler = tables().weatherSampler;
+		if (!sampler) {
 			SamplerDesc desc;
 			desc.addressU = AddressMode::Repeat;
 			desc.addressV = AddressMode::Repeat;
-			weather.sampler = Engine::instance()->rhi()->createSampler(desc);
+			sampler = Engine::instance()->rhi()->createSampler(desc);
 		}
-		if (!weather.texture) {
-			if (const auto* texture = AssetsModule::TextureHandler::instance()->loadTexture("textures/sky/cloud_weather.png")) {
-				weather.texture = texture->texture;
-			}
-		}
-		return weather;
+		return { fileTexture("textures/sky/cloud_weather.png").texture, sampler };
 	}
 
 	namespace {
@@ -492,12 +541,12 @@ namespace SFE::Render::Atmosphere {
 	}
 
 	SkyTexture skyTexture() {
-		static SkyTexture sky;
 		// Three written in turn, each by then read by no frame still in flight: made anew each time (and the old freed),
 		// or written over while frames still read it, it held the driver up for seconds at a time.
-		static std::array<TextureHandle, 3> ring;
-		static size_t written = 0;
-		static Math::Vec3 bakedFor{ 0.f, -2.f, 0.f };
+		auto& sky = tables().sky;
+		auto& ring = tables().ring;
+		auto& written = tables().written;
+		auto& bakedFor = tables().bakedFor;
 		// When it was last baked, on the simulation's clock: a sun on the move is baked again at most every 0.1 s of the
 		// world's time, so a frame stepped shows the same sky on every run.
 		static double bakedAt = 0.0;

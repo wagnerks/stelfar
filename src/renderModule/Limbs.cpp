@@ -256,6 +256,11 @@ namespace SFE::Render {
 	}
 
 	void Limbs::destroy() {
+		letGoOfDevice();
+		std::lock_guard lock(mMutex);
+		mRecords.assign(1, Record{});
+	}
+	void Limbs::letGoOfDevice() {
 		std::lock_guard lock(mMutex);
 		if (mRhi && mBuffer) {
 			mRhi->destroyBuffer(mBuffer);
@@ -264,7 +269,6 @@ namespace SFE::Render {
 		mRhi = nullptr;
 		mCapacity = 0;
 		mSent = 0;
-		mRecords.assign(1, Record{});
 		mBound.clear();
 	}
 

@@ -19,19 +19,20 @@ namespace SFE::Render::RenderPasses {
 		rpd.colorAttachments[0].loadOp = AttachmentLoadOp::Load;
 		rpd.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
 		rpd.colorAttachments[0].format = TextureFormat::RGBA8;
-		mRenderPass = rhi->createRenderPass(rpd);
+		mRenderPass = own(rhi->createRenderPass(rpd));
 
 		DescriptorSetLayoutDesc texLayoutDesc;
 		texLayoutDesc.bindings.emplace_back(1, DescriptorType::UniformBuffer, ShaderStage::Vertex | ShaderStage::Fragment);
-		mTexSetLayout = rhi->createDescriptorSetLayout(texLayoutDesc);
-		mTexSet = rhi->allocateDescriptorSet(mTexSetLayout);
+		mTexSetLayout = own(rhi->createDescriptorSetLayout(texLayoutDesc));
+		mTexSet = own(rhi->allocateDescriptorSet(mTexSetLayout));
 
 		BufferDesc drawDataUBODesc;
 		drawDataUBODesc.size = sizeof(Math::Mat4);
 		drawDataUBODesc.usage = BufferUsage::Uniform;
 		drawDataUBODesc.cpuAccess = CpuAccess::Write;
+		drawDataUBODesc.debugName = "GUI projection";
 		const auto proj = Math::orthoRH_NO(0.0f, static_cast<float>(Engine::instance()->getWindow()->getScreenData().width), 0.f, static_cast<float>(Engine::instance()->getWindow()->getScreenData().height), -1.f, 1.f);
-		drawDataUBO = rhi->createBuffer(drawDataUBODesc, &proj);
+		drawDataUBO = own(rhi->createBuffer(drawDataUBODesc, &proj));
 
 		rhi->updateDescriptorSets({
 			{
@@ -43,8 +44,8 @@ namespace SFE::Render::RenderPasses {
 			});
 
 		GraphicsPipelineDesc pipelineDesc;
-		pipelineDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/2dshader.vs");
-		pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/2dshader.fs");
+		pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/2dshader.vs"));
+		pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/2dshader.fs"));
 		pipelineDesc.topology = PrimitiveTopology::Triangles;
 		pipelineDesc.cullMode = CullMode::None;
 		pipelineDesc.blend = { true, BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha };
@@ -61,7 +62,7 @@ namespace SFE::Render::RenderPasses {
 			.offset = 0,
 			.normalized = false
 			});
-		pipeline = rhi->createGraphicsPipeline(pipelineDesc);
+		pipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 	}
 
 	void GUIPass::gather(SystemsModule::RenderData&) {
@@ -140,7 +141,8 @@ namespace SFE::Render::RenderPasses {
 		if (!mColors.empty() && vbo) {
 			rhi->cmdBindPipeline(cmd, pipeline);
 			rhi->cmdBindVertexBuffer(cmd, 0, vbo.buffer, vbo.offset);
-			rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &mTexSet, 1);
+			const DescriptorSetHandle texSet = mTexSet;
+			rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &texSet, 1);
 			for (uint32_t i = 0; i < static_cast<uint32_t>(mColors.size()); ++i) {
 				rhi->cmdPushConstants(cmd, pipeline, ShaderStage::Fragment, &mColors[i], sizeof(Math::Vec4));
 				rhi->cmdDraw(cmd, 6, 1, i * 6, 0);

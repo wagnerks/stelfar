@@ -1,4 +1,5 @@
 #pragma once
+#include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -11,12 +12,14 @@ namespace SFE::Render::RenderPasses {
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 
 	private:
-		TextureHandle mDepth{};
-		FramebufferHandle mFbo{};
-		SamplerHandle mNearest{};
-		PipelineHandle mPipeline{};
-		RenderPassHandle mRenderPass{};
-		DescriptorSetLayoutHandle mLayout{};
-		std::vector<DescriptorSetHandle> mSets; // one per frame slot
+		// The shader modules its pipelines are made of, let go of with it.
+		std::vector<Held<ShaderModuleHandle>> mShaders;
+		Held<TextureHandle> mDepth;
+		Held<FramebufferHandle> mFbo;
+		Held<SamplerHandle> mNearest;
+		Held<PipelineHandle> mPipeline;
+		Held<RenderPassHandle> mRenderPass;
+		Held<DescriptorSetLayoutHandle> mLayout;
+		std::vector<Held<DescriptorSetHandle>> mSets; // one per frame slot
 	};
 }

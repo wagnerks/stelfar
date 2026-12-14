@@ -161,7 +161,11 @@ namespace SFE::Render {
 		GpuScene(const GpuScene&) = delete;
 		GpuScene& operator=(const GpuScene&) = delete;
 
+		// What it draws with made on the device: main thread, before the first update and again after letGoOfDevice.
 		void init();
+		// Everything it has on the device let go of (Render::DeviceLife), the scene it was told of kept: init makes it again,
+		// and the next update builds every list and the tree anew from the world and the copies placed. Device idle.
+		void letGoOfDevice();
 		// Any thread. Rebuilds every list from the registry on the next update.
 		void markDirty() { mDirty.store(true, std::memory_order_release); }
 		// Any thread. The entity's instances are read again from its components on the next update, or dropped
@@ -705,5 +709,8 @@ namespace SFE::Render {
 		DescriptorSetLayoutHandle mNeedLayout;
 		PipelineHandle mNeedPipeline;
 		std::vector<NeedSlot> mNeedSlots;
+		// Its own pipelines' shaders, let go of with them.
+		std::vector<ShaderModuleHandle> mModules;
+		ShaderModuleHandle keepModule(ShaderModuleHandle module);
 	};
 }

@@ -818,9 +818,9 @@ namespace SFE::Debug::Profiler {
 			if (ImGui::CollapsingHeader("GPU", ImGuiTreeNodeFlags_DefaultOpen)) {
 				// By pipeline too: a timestamp at each change of one (RenderHardwareInterface::gpuShaderMarks).
 				if (auto* rhi = Engine::instance()->rhi()) {
-					bool byShader = rhi->gpuShaderMarks.load(std::memory_order_relaxed);
+					bool byShader = rhi->gpuShaderMarks();
 					if (ImGui::Checkbox("by shader", &byShader)) {
-						rhi->gpuShaderMarks.store(byShader, std::memory_order_relaxed);
+						rhi->setGpuShaderMarks(byShader);
 					}
 				}
 				drawPasses(gpu, 14);

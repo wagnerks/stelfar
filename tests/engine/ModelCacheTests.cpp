@@ -372,7 +372,7 @@ namespace SFE::ModelCacheTests {
 		ASSERT_EQ(parts.size(), 1u);
 		const auto* slot = parts.front()->material.materialTextures.contains(DIFFUSE) ? &parts.front()->material.materialTextures.at(DIFFUSE) : nullptr;
 		ASSERT_NE(slot, nullptr);
-		EXPECT_EQ(slot->texture.id, picture->texture.id) << "the slot does not draw with the texture of its path";
+		EXPECT_EQ(slot->texture, picture) << "the slot does not draw with the texture of its path";
 
 		const auto log = bytesOf((root.dir() / "sfe_fatal.log").string());
 		EXPECT_EQ(log.find("asked for with flip"), std::string::npos) << log;

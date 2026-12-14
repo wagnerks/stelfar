@@ -19,6 +19,7 @@
 #include "assetsModule/modelModule/VertexStreams.h"
 #include "core/Engine.h"
 #include "renderModule/DeviceThread.h"
+#include "rhi/RhiSwitch.h"
 #include "rhi/NullRHI.h"
 
 // Meshes' levels of detail streamed (MeshStreaming.h): the order a chain's vertices are laid in, the ranges of the shared
@@ -854,7 +855,7 @@ namespace SFE::MeshStreamingTests {
 		// The None backend's buffers keep what is written into them while a pool test runs, so what the pool wrote and moved is
 		// read back as the device would read it.
 		struct Kept {
-			Render::NullRHI* rhi = dynamic_cast<Render::NullRHI*>(Engine::instance()->rhi());
+			Render::NullRHI* rhi = dynamic_cast<Render::NullRHI*>(static_cast<Render::RhiSwitch*>(Engine::instance()->rhi())->device());
 			Kept() {
 				if (rhi) {
 					rhi->keepContents(true);

@@ -169,7 +169,7 @@ namespace SFE::Debug::MaterialPreview {
 							said += std::format("{} {} not read; ", kMaps[i].name, s.maps[i]);
 							continue;
 						}
-						material.materials.addMaterial({ kMaps[i].slot, texture->texture, 0, s.channels[i] });
+						material.materials.addMaterial({ kMaps[i].slot, texture, 0, s.channels[i] });
 					}
 					material.relief = s.relief;
 					material.fur = s.fur;

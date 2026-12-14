@@ -3,6 +3,7 @@
 
 #include "renderModule/Utils.h"
 #include "rhi/RenderHardwareInterface.h"
+#include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -16,6 +17,8 @@ namespace SFE::Render::RenderPasses {
 		void gather(SystemsModule::RenderData& renderDataHandle) override;
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 	private:
+		// The shader modules its pipelines are made of, let go of with it.
+		std::vector<Held<ShaderModuleHandle>> mShaders;
 		decltype(Utils::renderTriangles) mTriangles;
 		decltype(Utils::renderVertices) mVertices;
 
@@ -72,7 +75,7 @@ namespace SFE::Render::RenderPasses {
 				return !(lhs == rhs);
 			}
 		};
-		std::map<PipelineDesc, PipelineHandle> trianglesPipelinesCache;
+		std::map<PipelineDesc, Held<PipelineHandle>> trianglesPipelinesCache;
 
 		struct DrawDataTriangles
 		{
@@ -88,9 +91,9 @@ namespace SFE::Render::RenderPasses {
 		};
 		DrawDataLines drawDataLines;
 
-		PipelineHandle trianglesPipeline;
-		PipelineHandle linesPipeline;
+		Held<PipelineHandle> trianglesPipeline;
+		Held<PipelineHandle> linesPipeline;
 
-		RenderPassHandle debugRenderPass;
+		Held<RenderPassHandle> debugRenderPass;
 	};
 }

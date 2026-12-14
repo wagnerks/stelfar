@@ -17,6 +17,7 @@
 #include "componentsModule/TransformComponent.h"
 #include "systemsModule/SystemBase.h"
 #include "renderModule/renderPasses/RenderPass.h"
+#include "renderModule/DeviceLife.h"
 #include "renderModule/FrameBlackboard.h"
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/GpuScene.h"
@@ -584,5 +585,17 @@ namespace SFE::SystemsModule {
 
 		Render::DescriptorSetLayoutHandle frameSetLayout;
 		Render::DescriptorSetHandle frameSet;
+
+		// Its part on the device (Render::DeviceLife): made by the constructor and again after letGoOfDevice, on the device
+		// there is then -- the frame's layout and buffers, the channels an application hands the shaders, the scene's lists,
+		// the passes --, everything the world holds going up again with the next frame (mEverythingUp); let go of whole,
+		// what it was told of the world kept.
+		void makeOnDevice();
+		void letGoOfDevice();
+		bool mEverythingUp = false;
+		// Every transform the world holds, its entities' and the copies placed, taken for the frame's upload.
+		void stageAllTransforms();
+		// Last: left first as the system goes.
+		Render::DeviceLife::Membership mDeviceLife;
 	};
 }

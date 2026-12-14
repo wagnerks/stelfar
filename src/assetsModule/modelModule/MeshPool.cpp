@@ -244,6 +244,13 @@ namespace SFE {
 				remake.room[b] = remake.laid[b].room;
 			}
 		}
+		makeBuffers(remake);
+		if (remake.lay && mOwner) {
+			mOwner->prepare(remake);
+		}
+	}
+
+	void MeshPool::makeBuffers(Remake& remake) {
 		{
 			SFE_PROFILE_ZONE("Mesh pool buffers made");
 			auto* rhi = Engine::instance()->rhi();
@@ -268,9 +275,63 @@ namespace SFE {
 				remake.indices = rhi->createBuffer(desc);
 			}
 		}
-		if (remake.lay && mOwner) {
-			mOwner->prepare(remake);
+	}
+
+	void MeshPool::letGoOfDevice() {
+		finish();
+		std::lock_guard lock(mWriteMutex);
+		auto* rhi = Engine::instance()->rhi();
+		// Each buffer once: the ones drawn from and those moved from may be the ones written.
+		std::vector<uint32_t> gone;
+		const auto letGo = [&](Render::BufferHandle& buffer) {
+			if (buffer && std::find(gone.begin(), gone.end(), buffer.id) == gone.end()) {
+				gone.push_back(buffer.id);
+				rhi->destroyBuffer(buffer);
+			}
+			buffer = {};
+		};
+		for (auto& move : mMoves) {
+			for (auto& stream : move.fromStreams) {
+				letGo(stream);
+			}
+			for (auto& stream : move.toStreams) {
+				letGo(stream);
+			}
+			letGo(move.fromIndices);
+			letGo(move.toIndices);
 		}
+		for (auto* list : { &mMovedFrom, &mCopiedFrom }) {
+			for (auto& buffer : *list) {
+				letGo(buffer);
+			}
+			list->clear();
+		}
+		for (size_t stream = 0; stream < VertexStreams::kCount; ++stream) {
+			letGo(mStreams[stream]);
+			letGo(mBoundStreams[stream]);
+		}
+		letGo(mIndices);
+		letGo(mBoundIndices);
+		mMoves.clear();
+		mSealed = false;
+		mSealedMoves = 0;
+		mSealedFrom = 0;
+	}
+
+	void MeshPool::makeOnDevice() {
+		Remake remake;
+		remake.anew = { mRoom[0] > 0, mRoom[1] > 0 };
+		remake.room = mRoom;
+		makeBuffers(remake);
+		std::lock_guard lock(mWriteMutex);
+		if (remake.anew[0]) {
+			mStreams = remake.streams;
+		}
+		if (remake.anew[1]) {
+			mIndices = remake.indices;
+		}
+		mBoundStreams = mStreams;
+		mBoundIndices = mIndices;
 	}
 
 	void MeshPool::workOut(Remake& remake, const size_t b) const {

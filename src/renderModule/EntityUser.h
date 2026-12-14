@@ -48,6 +48,8 @@ namespace SFE::Render {
 		void stage();
 		void upload();
 		void destroy();
+		// The device let go of (Render::DeviceLife), every entity's words kept: create puts them all on the next one.
+		void letGoOfDevice();
 		BufferHandle buffer() const;  // binding 37's, after create()
 		size_t capacity() const;      // entities the buffer holds
 

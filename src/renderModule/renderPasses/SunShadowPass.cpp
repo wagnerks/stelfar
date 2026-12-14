@@ -41,7 +41,7 @@ namespace {
 		return true;
 	}();
 
-	PipelineHandle fullScreenPipeline(RenderPassHandle pass, DescriptorSetLayoutHandle setLayout, const char* fragment) {
+	Held<PipelineHandle> fullScreenPipeline(std::vector<Held<ShaderModuleHandle>>& mShaders, RenderPassHandle pass, DescriptorSetLayoutHandle setLayout, const char* fragment) {
 		auto* rhi = Engine::instance()->rhi();
 		GraphicsPipelineDesc desc;
 		desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
@@ -51,20 +51,20 @@ namespace {
 		desc.cullMode = CullMode::None;
 		desc.renderPass = pass;
 		desc.descriptorSetLayouts = { setLayout };
-		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/ssao.vs");
-		desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, fragment);
-		return rhi->createGraphicsPipeline(desc);
+		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/ssao.vs"));
+		desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, fragment));
+		return own(rhi->createGraphicsPipeline(desc));
 	}
 
 	// A target of `format` cleared to lit (and, the blur's, to nothing drawn).
-	RenderPassHandle litTarget(const TextureFormat format) {
+	Held<RenderPassHandle> litTarget(const TextureFormat format) {
 		RenderPassDesc desc;
 		desc.colorAttachmentCount = 1;
 		desc.colorAttachments[0].loadOp = AttachmentLoadOp::Clear;
 		desc.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
 		desc.colorAttachments[0].clearColor = { 0.f, 0.f, 0.f, 0.f };
 		desc.colorAttachments[0].format = format;
-		return Engine::instance()->rhi()->createRenderPass(desc);
+		return own(Engine::instance()->rhi()->createRenderPass(desc));
 	}
 }
 }
@@ -77,7 +77,7 @@ void SunShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	SamplerDesc samplerDesc;
 	samplerDesc.minFilter = FilterMode::Nearest;
 	samplerDesc.magFilter = FilterMode::Nearest;
-	mSampler = rhi->createSampler(samplerDesc);
+	mSampler = own(rhi->createSampler(samplerDesc));
 
 	// sun_shadow.fs: the depth, the normals, the material, the camera; the cascades' depth, their block and matrices;
 	// its own block.
@@ -90,15 +90,15 @@ void SunShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	maskDesc.bindings.emplace_back(5, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	maskDesc.bindings.emplace_back(6, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	maskDesc.bindings.emplace_back(7, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
-	mMaskSetLayout = rhi->createDescriptorSetLayout(maskDesc);
+	mMaskSetLayout = own(rhi->createDescriptorSetLayout(maskDesc));
 
 	mSlots.resize((std::max)(1u, rhi->framesInFlight()));
 	for (auto& slot : mSlots) {
-		slot.maskSet = rhi->allocateDescriptorSet(mMaskSetLayout);
+		slot.maskSet = own(rhi->allocateDescriptorSet(mMaskSetLayout));
 	}
 	mBlur.init(static_cast<uint32_t>(mSlots.size()));
 
-	mMaskPipeline = fullScreenPipeline(mMaskPass, mMaskSetLayout, "shaders/sun_shadow.fs");
+	mMaskPipeline = fullScreenPipeline(mShaders, mMaskPass, mMaskSetLayout, "shaders/sun_shadow.fs");
 
 	resize(renderDataHandle);
 }
@@ -111,25 +111,21 @@ void SunShadowPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	Utils::screenTarget("Sun shadow mask", mMask, mMaskFbo, mMaskPass, TextureFormat::R8, pixels);
 	// Written by the blur's compute shader; a framebuffer only to be cleared to lit where there is no sun.
 	auto* rhi = Engine::instance()->rhi();
-	if (mBlurredFbo) {
-		rhi->destroyFramebuffer(mBlurredFbo);
-	}
-	if (mBlurred) {
-		rhi->destroyTexture(mBlurred);
-	}
+	mBlurredFbo.reset();
+	mBlurred.reset();
 	TextureDesc blurred;
 	blurred.width = static_cast<uint32_t>((std::max)(1, screen.renderW / pixels));
 	blurred.height = static_cast<uint32_t>((std::max)(1, screen.renderH / pixels));
 	blurred.format = TextureFormat::RG16F;
 	blurred.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::Storage;
 	blurred.debugName = "Sun shadow blurred";
-	mBlurred = rhi->createTexture(blurred);
+	mBlurred = own(rhi->createTexture(blurred));
 	FramebufferDesc fb;
 	fb.width = blurred.width;
 	fb.height = blurred.height;
 	fb.renderPass = mBlurPass;
 	fb.colorAttachments = { { mBlurred } };
-	mBlurredFbo = rhi->createFramebuffer(fb);
+	mBlurredFbo = own(rhi->createFramebuffer(fb));
 	// The mask's set reads the G-buffer: written again along with it, new as well.
 	for (auto& slot : mSlots) {
 		slot.depth = {};
@@ -215,7 +211,8 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	rhi->cmdBindPipeline(cmd, mMaskPipeline);
 	// The dynamic offsets in binding order: 5, 6, 7.
 	const uint32_t maskOffsets[] = { shadows.offset, matrices.offset, params.offset };
-	rhi->cmdBindDescriptorSets(cmd, mMaskPipeline, 0, &slot.maskSet, 1, maskOffsets, 3);
+	const DescriptorSetHandle maskSet = slot.maskSet;
+	rhi->cmdBindDescriptorSets(cmd, mMaskPipeline, 0, &maskSet, 1, maskOffsets, 3);
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 

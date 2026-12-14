@@ -200,6 +200,7 @@ namespace SFE::Render {
 		mLayout = {};
 		mEmptyLayout = {};
 		mLayoutDesc = {};
+		mPublished = {};
 		mSets.clear();
 		mBlockBuffers.clear();
 		mWritten.clear();

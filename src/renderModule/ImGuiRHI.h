@@ -26,6 +26,8 @@ namespace SFE::Render {
 		RenderHardwareInterface* mRhi = nullptr;
 		RenderPassHandle mRenderPass{};
 		PipelineHandle mPipeline{};
+		ShaderModuleHandle mVertex{};
+		ShaderModuleHandle mFragment{};
 		DescriptorSetLayoutHandle mLayout{};
 		SamplerHandle mSampler{};
 		TextureHandle mFontTex{};

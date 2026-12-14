@@ -688,6 +688,105 @@ namespace SFE {
 		return begun;
 	}
 
+	void MeshVaoRegistry::init() {
+		mDeviceLife = { "meshes", Render::DeviceLife::Layer::Assets, [this] { letGoOfDevice(); }, [this] { makeOnDevice(); } };
+	}
+
+	void MeshVaoRegistry::letGoOfDevice() {
+		// Nothing on its way: every level written made, so what a chain holds is what it is said to.
+		streamWait();
+		std::lock_guard lock(mMutex);
+		mPool.finish();
+		makeReadyChanges();
+		mPool.letGoOfDevice();
+		auto* rhi = Engine::instance()->rhi();
+		for (auto* buffer : { &mTable, &mLaidTableBuffer }) {
+			if (*buffer) {
+				rhi->destroyBuffer(*buffer);
+			}
+			*buffer = {};
+		}
+		for (const auto buffer : mTablesLeft) {
+			if (buffer) {
+				rhi->destroyBuffer(buffer);
+			}
+		}
+		mTablesLeft.clear();
+		mTableCapacity = 0;
+		mTableSent = 0;
+		mChanged.clear();
+		mLaidTableCapacity = 0;
+		for (size_t list = 0; list < kClusterLists; ++list) {
+			if (mClusterBuffers[list]) {
+				rhi->destroyBuffer(mClusterBuffers[list]);
+			}
+			mClusterBuffers[list] = {};
+			mClusterCapacity[list] = 0;
+		}
+		std::lock_guard pull(mPullMutex);
+		mPullBound.clear();
+	}
+
+	void MeshVaoRegistry::makeOnDevice() {
+		std::lock_guard lock(mMutex);
+		mPool.makeOnDevice();
+		// Each mesh held whole where it lay: its vertices, then its levels' indices one after another.
+		for (const auto& [mesh, data] : mMeshVAO) {
+			if (data.meshId == 0 || streamed(*mesh)) {
+				continue;
+			}
+			std::vector<uint32_t> indices = mesh->indices;
+			for (const auto& level : mesh->lodIndices) {
+				indices.insert(indices.end(), level.begin(), level.end());
+			}
+			mPool.write({ data.firstVertex, data.firstIndex }, mesh->vertices.data(), mesh->vertices.size(), indices.data(), indices.size());
+		}
+		// Each streamed chain's piece as it holds it: the vertices its finest held level reaches in level order, and its levels'
+		// indices from the coarsest down to it.
+		for (const auto& chain : mStreamed) {
+			if (chain.held >= chain.levels) {
+				continue;
+			}
+			const auto& mesh = *chain.mesh;
+			const auto order = MeshLevelWork::levelOrder(mesh);
+			std::vector<Vertex3D> vertices;
+			vertices.reserve(chain.prefix[chain.held]);
+			for (uint32_t place = 0; place < chain.prefix[chain.held]; ++place) {
+				vertices.push_back(mesh.vertices[order.vertices[place]]);
+			}
+			std::vector<uint32_t> indices;
+			for (uint32_t level = chain.levels; level-- > chain.held;) {
+				MeshStreaming::remap(order, MeshLevelWork::levelIndices(mesh, level), indices);
+			}
+			mPool.write(mPool.piece(chain.piece).at, vertices.data(), vertices.size(), indices.data(), indices.size());
+		}
+		// The clusters' lists whole, as large as a fill makes them.
+		auto* rhi = Engine::instance()->rhi();
+		static const char* const names[kClusterLists] = { "MeshVaoRegistry clusters", "MeshVaoRegistry cluster nodes",
+			"MeshVaoRegistry cluster vertices", "MeshVaoRegistry cluster triangles", "MeshVaoRegistry cluster skins" };
+		const auto make = [&](const ClusterList list, const auto& all) {
+			using Element = typename std::decay_t<decltype(all)>::value_type;
+			if (all.empty()) {
+				return;
+			}
+			mClusterCapacity[list] = (std::max)(all.size() * 2, size_t{ 1024 });
+			Render::BufferDesc desc;
+			desc.usage = Render::BufferUsage::Storage;
+			desc.cpuAccess = Render::CpuAccess::None;
+			desc.size = mClusterCapacity[list] * sizeof(Element);
+			desc.debugName = names[list];
+			mClusterBuffers[list] = rhi->createBuffer(desc);
+			rhi->updateBuffer(mClusterBuffers[list], 0, all.size() * sizeof(Element), all.data());
+		};
+		if (!mClusters.empty()) {
+			make(kClusterRecords, mClusters);
+			make(kClusterNodes, mClusterNodes);
+			make(kClusterVertices, mClusterVertices);
+			make(kClusterTriangles, mClusterTriangles);
+			make(kClusterSkins, mClusterSkins);
+		}
+	}
+
 	void MeshVaoRegistry::streamWait() {
 		std::vector<std::shared_ptr<MeshLevelWork::Change>> changes;
 		std::shared_ptr<MeshPool::Remake> remake;

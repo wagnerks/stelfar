@@ -5,7 +5,12 @@
 #include "mathModule/Forward.h"
 #include "rhi/RenderHardwareInterface.h"
 
+namespace AssetsModule { class Texture; }
+
 namespace SFE {
+	// What `texture` is on the device now: made again with each device (Render::DeviceLife), so read each time, never kept.
+	Render::TextureHandle deviceTexture(const AssetsModule::Texture* texture);
+
 	enum MaterialType : uint8_t {
 		CUSTOM = 0,
 		DIFFUSE = 1,
@@ -127,7 +132,8 @@ namespace SFE {
 	};
 
 	struct MaterialTexture {
-		Render::TextureHandle texture;
+		// The picture, not what the device holds of it (deviceTexture): that is made again with each device.
+		const AssetsModule::Texture* texture = nullptr;
 		int uniformSlot = 0;
 		MaterialType type = MaterialType::CUSTOM;
 		int uvSet = 0;

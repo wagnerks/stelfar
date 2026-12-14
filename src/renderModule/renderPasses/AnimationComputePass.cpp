@@ -34,13 +34,13 @@ namespace {
 		uint32_t count = 0;
 	};
 
-	SFE::Render::BufferHandle createStorage(SFE::Render::RenderHardwareInterface* rhi, size_t size, const void* data, const char* name) {
+	SFE::Render::Held<SFE::Render::BufferHandle> createStorage(SFE::Render::RenderHardwareInterface* rhi, size_t size, const void* data, const char* name) {
 		SFE::Render::BufferDesc desc;
 		desc.size = size < 16 ? 16 : size;
 		desc.usage = SFE::Render::BufferUsage::Storage;
 		desc.cpuAccess = data ? SFE::Render::CpuAccess::Write : SFE::Render::CpuAccess::None;
 		desc.debugName = name;
-		return rhi->createBuffer(desc, data);
+		return SFE::Render::own(rhi->createBuffer(desc, data));
 	}
 
 	// The gap between a channel's keys when every gap is the same (to a thousandth of it), else 0.
@@ -88,14 +88,14 @@ void AnimationComputePass::init(SystemsModule::RenderData&) {
 		{ 2,  DescriptorType::StorageBuffer, ShaderStage::Compute },
 		{ 9,  DescriptorType::StorageBuffer, ShaderStage::Compute },
 	};
-	mSetLayout = rhi->createDescriptorSetLayout(layout);
-	mSet = rhi->allocateDescriptorSet(mSetLayout);
+	mSetLayout = own(rhi->createDescriptorSetLayout(layout));
+	mSet = own(rhi->allocateDescriptorSet(mSetLayout));
 
 	ComputePipelineDesc desc;
-	desc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/animateBones.cs");
+	desc.compute = keep(mShaders, rhi->loadShader(ShaderStage::Compute, "shaders/animateBones.cs"));
 	desc.descriptorSetLayouts = { mSetLayout };
 	desc.pushConstantSize = sizeof(AnimClock);
-	mPipeline = rhi->createComputePipeline(desc);
+	mPipeline = own(rhi->createComputePipeline(desc));
 }
 
 const AnimationComputePass::ClipInfo* AnimationComputePass::packClip(const AssetsModule::Animation* animation, const AssetsModule::Armature& armature) {
@@ -270,8 +270,8 @@ void AnimationComputePass::upload() {
 	// The RHI keeps a destroyed buffer until the frames that may still bind it have finished.
 	if (mClipsDirty) {
 		mClipsDirty = false;
-		const auto replace = [rhi](BufferHandle& buffer, const auto& data, const char* name) {
-			rhi->destroyBuffer(buffer);
+		const auto replace = [rhi](Held<BufferHandle>& buffer, const auto& data, const char* name) {
+			buffer.reset();
 			buffer = createStorage(rhi, data.size() * sizeof(data[0]), data.data(), name);
 		};
 		replace(mDescBuffer, mDescs, "AnimBoneDescs");
@@ -286,7 +286,7 @@ void AnimationComputePass::upload() {
 		while (mRecordCapacity < mRecords.size()) {
 			mRecordCapacity *= 2;
 		}
-		rhi->destroyBuffer(mRecordBuffer);
+		mRecordBuffer.reset();
 		mRecordBuffer = createStorage(rhi, mRecordCapacity * sizeof(GpuRecord), nullptr, "AnimRecords");
 		mDirtyLo = 0;
 		mDirtyHi = static_cast<uint32_t>(mRecords.size());
@@ -303,7 +303,7 @@ void AnimationComputePass::upload() {
 		while (mWorldsCapacity < mWorldsRows) {
 			mWorldsCapacity *= 2;
 		}
-		rhi->destroyBuffer(mWorlds);
+		mWorlds.reset();
 		mWorlds = createStorage(rhi, mWorldsCapacity * sizeof(Math::Mat4), nullptr, "AnimBoneWorlds");
 	}
 }
@@ -352,7 +352,8 @@ void AnimationComputePass::render(SystemsModule::RenderData& renderDataHandle, R
 		{ mSet, 2,  {{ renderDataHandle.bonesSSBO }} },
 		{ mSet, 9,  {{ renderDataHandle.prevBonesSSBO }} },
 	});
-	rhi->cmdBindDescriptorSets(cmd, mPipeline, 0, &mSet, 1);
+	const DescriptorSetHandle set = mSet;
+	rhi->cmdBindDescriptorSets(cmd, mPipeline, 0, &set, 1);
 	const AnimClock push{ static_cast<float>(clock - mEpoch), static_cast<uint32_t>(mRecords.size()) };
 	rhi->cmdPushConstants(cmd, mPipeline, ShaderStage::Compute, &push, sizeof(push));
 	rhi->cmdDispatch(cmd, (push.count + 15u) / 16u, 1, 1);

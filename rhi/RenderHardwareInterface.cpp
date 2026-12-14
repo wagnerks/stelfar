@@ -36,7 +36,7 @@ namespace SFE::Render {
 	}
 
 	void RenderHardwareInterface::pipelineBound(const CommandListHandle cmd, const char* label) {
-		if (!gpuShaderMarks.load(std::memory_order_relaxed) || cmd.id != mMarkedList.id || label == mMarkedShader) {
+		if (!m_gpuShaderMarks.load(std::memory_order_relaxed) || cmd.id != mMarkedList.id || label == mMarkedShader) {
 			return;
 		}
 		writeGpuMark(cmd, mMarkedShader, false);

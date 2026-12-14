@@ -17,19 +17,19 @@ void SceneDepthPass::init(SystemsModule::RenderData& renderDataHandle) {
 	SamplerDesc nearest;
 	nearest.minFilter = FilterMode::Nearest;
 	nearest.magFilter = FilterMode::Nearest;
-	mNearest = rhi->createSampler(nearest);
+	mNearest = own(rhi->createSampler(nearest));
 
 	RenderPassDesc passDesc;
 	passDesc.colorAttachmentCount = 1;
 	passDesc.colorAttachments[0] = { AttachmentLoadOp::DontCare, AttachmentStoreOp::Store, { 1.f, 0.f, 0.f, 0.f }, TextureFormat::R32F };
-	mRenderPass = rhi->createRenderPass(passDesc);
+	mRenderPass = own(rhi->createRenderPass(passDesc));
 	resize(renderDataHandle);
 
 	DescriptorSetLayoutDesc layoutDesc;
 	layoutDesc.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
-	mLayout = rhi->createDescriptorSetLayout(layoutDesc);
+	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mSets.push_back(rhi->allocateDescriptorSet(mLayout));
+		mSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
 	}
 
 	GraphicsPipelineDesc desc;
@@ -42,9 +42,9 @@ void SceneDepthPass::init(SystemsModule::RenderData& renderDataHandle) {
 	desc.depthStencilState.depthWrite = false;
 	desc.renderPass = mRenderPass;
 	desc.descriptorSetLayouts = { mLayout };
-	desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs");
-	desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/scene_depth.fs");
-	mPipeline = rhi->createGraphicsPipeline(desc);
+	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
+	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/scene_depth.fs"));
+	mPipeline = own(rhi->createGraphicsPipeline(desc));
 }
 
 void SceneDepthPass::resize(SystemsModule::RenderData&) {
@@ -69,7 +69,7 @@ void SceneDepthPass::render(SystemsModule::RenderData& renderDataHandle, Command
 	begin.height = screen.renderH;
 	rhi->cmdBeginRenderPass(cmd, begin);
 	rhi->cmdBindPipeline(cmd, mPipeline);
-	rhi->cmdBindDescriptorSets(cmd, mPipeline, 0, &set, 1);
+	rhi->cmdBindDescriptorSets(cmd, mPipeline, 0, set.address(), 1);
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 

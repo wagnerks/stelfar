@@ -97,10 +97,11 @@ namespace SFE::Render {
 			const float repeat = (std::min)(std::abs(src.uvScale.x), std::abs(src.uvScale.y));
 			for (uint8_t i = 0; i < src.materials.materialsCount; ++i) {
 				const auto& data = src.materials.material[i];
-				if (!data.texture) {
+				const auto texture = data.device();
+				if (!texture) {
 					continue;
 				}
-				AssetsModule::TextureStreaming::TextureUse use{ data.texture.id };
+				AssetsModule::TextureStreaming::TextureUse use{ texture.id };
 				switch (data.slot) {
 				case TRIPLANAR_ALBEDO:
 				case TRIPLANAR_NORMALS:
@@ -128,7 +129,21 @@ namespace SFE::Render {
 	}
 
 	GpuMaterialTable::GpuMaterialTable() = default;
-	GpuMaterialTable::~GpuMaterialTable() = default;
+	GpuMaterialTable::~GpuMaterialTable() {
+		// None once the engine has gone: its RHI took it with it.
+		if (Singleton<Engine>::isAlive() && Engine::instance()->rhi()) {
+			letGoOfDevice();
+		}
+	}
+
+	void GpuMaterialTable::letGoOfDevice() {
+		std::lock_guard lock(mMutex);
+		if (mBuffer) {
+			Engine::instance()->rhi()->destroyBuffer(mBuffer);
+		}
+		mBuffer = {};
+		mCapacity = 0;
+	}
 
 	uint32_t GpuMaterialTable::acquire(const ComponentsModule::MaterialComponent& material, const bool measured) {
 		const auto hash = MaterialRules::materialHash(material);

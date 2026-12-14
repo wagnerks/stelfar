@@ -27,7 +27,7 @@ namespace SFE::PropertiesModule::ModelBinding {
 				return false;
 			}
 			for (uint8_t i = 0; i < a.materialsCount; ++i) {
-				if (a.material[i].slot != b.material[i].slot || a.material[i].texture.id != b.material[i].texture.id
+				if (a.material[i].slot != b.material[i].slot || a.material[i].texture != b.material[i].texture
 					|| a.material[i].uvSet != b.material[i].uvSet) {
 					return false;
 				}

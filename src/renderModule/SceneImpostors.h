@@ -235,6 +235,14 @@ namespace SFE::Render {
 		std::vector<MeasureSlot> mMeasureSlots;
 		// The parts' texture sets of the frames made lately, freed once no frame in flight reads them.
 		std::vector<std::pair<uint64_t, DescriptorSetHandle>> mSpentSets;
+		// Its pipelines' shaders, let go of with it.
+		std::vector<ShaderModuleHandle> mModules;
+		ShaderModuleHandle keepModule(const ShaderModuleHandle module) {
+			if (module) {
+				mModules.push_back(module);
+			}
+			return module;
+		}
 		uint64_t mDeviceFrame = 0;
 		bool mReady = false;
 	};

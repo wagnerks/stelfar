@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "ecss/Registry.h"
+#include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 #include "renderModule/TextRenderer.h"
 
@@ -50,13 +51,15 @@ namespace SFE::Render::RenderPasses {
 		std::vector<Text> mTexts;
 
 
-		PipelineHandle pipeline;
+		// The shader modules its pipeline is made of, let go of with it.
+		std::vector<Held<ShaderModuleHandle>> mShaders;
+		Held<PipelineHandle> pipeline;
 
-		Render::DescriptorSetLayoutHandle mTexSetLayout{};
-		Render::DescriptorSetHandle       mTexSet{};
-		Render::RenderPassHandle          mRenderPass{};
+		Held<DescriptorSetLayoutHandle> mTexSetLayout;
+		Held<DescriptorSetHandle> mTexSet;
+		Held<RenderPassHandle> mRenderPass;
 
-		BufferHandle drawDataUBO;
+		Held<BufferHandle> drawDataUBO;
 	};
 }
 

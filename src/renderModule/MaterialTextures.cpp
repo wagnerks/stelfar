@@ -2,6 +2,7 @@
 
 #include "assetsModule/TextureHandler.h"
 #include "core/Engine.h"
+#include "renderModule/DeviceLife.h"
 
 namespace SFE::Render {
 	namespace {
@@ -29,17 +30,42 @@ namespace SFE::Render {
 		return desc;
 	}
 
+	namespace {
+		// The plain texels a material without a map reads, made as they are first asked for and let go of with the device
+		// (Render::DeviceLife).
+		struct Plain {
+			TextureHandle gray;
+			TextureHandle black;
+			TextureHandle clear;
+		};
+
+		Plain& plain() {
+			static Plain all;
+			static DeviceLife::Membership life("material plain texels", DeviceLife::Layer::Assets, [] {
+				for (auto* texture : { &all.gray, &all.black, &all.clear }) {
+					if (*texture) {
+						Engine::instance()->rhi()->destroyTexture(*texture);
+					}
+					*texture = {};
+				}
+			}, [] {});
+			if (!all.gray) {
+				all.gray = solidTexture(128, 128, 128);
+				all.black = solidTexture(0, 0, 0);
+				// Clear, alpha too: the G-buffer reads a subsurface amount from the alpha when red is empty, and an opaque
+				// default made every material without a map scatter light like skin.
+				all.clear = solidTexture(0, 0, 0, 0);
+			}
+			return all;
+		}
+	}
+
 	TextureHandle defaultHeightTexture() {
-		static const TextureHandle gray = solidTexture(128, 128, 128);
-		return gray;
+		return plain().gray;
 	}
 
 	std::vector<WriteDescriptor> materialTextureWrites(const DescriptorSetHandle set, const ComponentsModule::Materials& materials) {
-		static const TextureHandle black = solidTexture(0, 0, 0);
-		const TextureHandle gray = defaultHeightTexture();
-		// Clear, alpha too: the G-buffer reads a subsurface amount from the alpha when red is empty, and an opaque
-		// default made every material without a map scatter light like skin.
-		static const TextureHandle clear = solidTexture(0, 0, 0, 0);
+		const auto& [gray, black, clear] = plain();
 		const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png");
 		const auto* normal = AssetsModule::TextureHandler::instance()->loadTexture("defaultNormal.png");
 		const auto sampler = white->sampler;
@@ -69,8 +95,8 @@ namespace SFE::Render {
 		};
 		for (uint8_t i = 0; i < materials.materialsCount; ++i) {
 			const auto& slot = materials.material[i];
-			if (slot.texture) {
-				writes.push_back({ .set = set, .binding = static_cast<uint32_t>(slot.slot), .images{ { slot.texture, sampler } } });
+			if (const auto texture = slot.device()) {
+				writes.push_back({ .set = set, .binding = static_cast<uint32_t>(slot.slot), .images{ { texture, sampler } } });
 			}
 		}
 		return writes;
@@ -79,7 +105,7 @@ namespace SFE::Render {
 	bool texturesLive(const ComponentsModule::Materials& materials) {
 		const auto* rhi = Engine::instance()->rhi();
 		for (uint8_t i = 0; i < materials.materialsCount; ++i) {
-			const auto texture = materials.material[i].texture;
+			const auto texture = materials.material[i].device();
 			if (texture && rhi->getNativeTextureId(texture) == 0) {
 				return false;
 			}
@@ -95,7 +121,7 @@ namespace SFE::Render {
 		if (!set) {
 			const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png");
 			auto* rhi = Engine::instance()->rhi();
-			set = rhi->allocateDescriptorSet(layout);
+			set = Held<DescriptorSetHandle>(rhi->allocateDescriptorSet(layout));
 			rhi->updateDescriptorSets({ { .set = set, .binding = binding, .images{ { texture ? texture : white->texture, white->sampler } } } });
 		}
 		return set;

@@ -83,52 +83,52 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	SamplerDesc gbufferSamplerDesc;
 	gbufferSamplerDesc.minFilter = FilterMode::Nearest;
 	gbufferSamplerDesc.magFilter = FilterMode::Nearest;
-	mSampler = rhi->createSampler(gbufferSamplerDesc);
+	mSampler = own(rhi->createSampler(gbufferSamplerDesc));
 
-	geometryPass = rhi->createRenderPass(gBufferPassDesc(false));
+	geometryPass = own(rhi->createRenderPass(gBufferPassDesc(false)));
 	// The second occlusion phase draws over the first one's targets.
-	mGeometryLoadPass = rhi->createRenderPass(gBufferPassDesc(true));
+	mGeometryLoadPass = own(rhi->createRenderPass(gBufferPassDesc(true)));
 
 	if (rhi->shadingRateTexel() > 0) {
 		// Cleared to a pixel a fragment, while there is nothing to judge by (updateShadingRate).
 		RenderPassDesc rateDesc;
 		rateDesc.colorAttachmentCount = 1;
 		rateDesc.colorAttachments[0] = { AttachmentLoadOp::Clear, AttachmentStoreOp::Store, { 0.f, 0.f, 0.f, 0.f }, TextureFormat::R8UI };
-		mRatePass = rhi->createRenderPass(rateDesc);
+		mRatePass = own(rhi->createRenderPass(rateDesc));
 		DescriptorSetLayoutDesc rateLayout;
 		rateLayout.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
 		rateLayout.bindings.emplace_back(1, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
 		rateLayout.bindings.emplace_back(2, DescriptorType::StorageImage, ShaderStage::Compute);
 		rateLayout.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Compute);
-		mRateLayout = rhi->createDescriptorSetLayout(rateLayout);
+		mRateLayout = own(rhi->createDescriptorSetLayout(rateLayout));
 		for (uint32_t i = 0; i < mGpuFrames; ++i) {
-			mRateSets.push_back(rhi->allocateDescriptorSet(mRateLayout));
+			mRateSets.push_back(own(rhi->allocateDescriptorSet(mRateLayout)));
 		}
 		SamplerDesc linear;
 		linear.minFilter = FilterMode::Linear;
 		linear.magFilter = FilterMode::Linear;
-		mRateSampler = rhi->createSampler(linear);
+		mRateSampler = own(rhi->createSampler(linear));
 		ComputePipelineDesc rateDescP;
-		rateDescP.compute = rhi->loadShader(ShaderStage::Compute, "shaders/shading_rate.cs");
+		rateDescP.compute = keep(mShaders, rhi->loadShader(ShaderStage::Compute, "shaders/shading_rate.cs"));
 		rateDescP.descriptorSetLayouts = { mRateLayout };
 		if (rateDescP.compute) {
-			mRatePipeline = rhi->createComputePipeline(rateDescP);
+			mRatePipeline = own(rhi->createComputePipeline(rateDescP));
 		}
 	}
 
 	// What each round of a material drawn in rounds leaves the next, cleared before the first (shadeGround).
 	DescriptorSetLayoutDesc roundsClearLayout;
 	roundsClearLayout.bindings.emplace_back(0, DescriptorType::StorageBuffer, ShaderStage::Compute);
-	mRoundsClearLayout = rhi->createDescriptorSetLayout(roundsClearLayout);
+	mRoundsClearLayout = own(rhi->createDescriptorSetLayout(roundsClearLayout));
 	for (uint32_t i = 0; i < mGpuFrames; ++i) {
-		mRoundsClearSets.push_back(rhi->allocateDescriptorSet(mRoundsClearLayout));
+		mRoundsClearSets.push_back(own(rhi->allocateDescriptorSet(mRoundsClearLayout)));
 	}
 	ComputePipelineDesc roundsClear;
-	roundsClear.compute = rhi->loadShader(ShaderStage::Compute, "shaders/rounds_clear.cs");
+	roundsClear.compute = keep(mShaders, rhi->loadShader(ShaderStage::Compute, "shaders/rounds_clear.cs"));
 	roundsClear.descriptorSetLayouts = { mRoundsClearLayout };
 	roundsClear.pushConstantSize = 4 * sizeof(uint32_t);
 	if (roundsClear.compute) {
-		mRoundsClearPipeline = rhi->createComputePipeline(roundsClear);
+		mRoundsClearPipeline = own(rhi->createComputePipeline(roundsClear));
 	}
 
 	GraphicsPipelineDesc pipelineDesc;
@@ -148,12 +148,12 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	if (frameLayout) {
 		pipelineDesc.descriptorSetLayouts = { frameLayout };
 	}
-	pipelineDesc.shaders.vertex = Engine::instance()->rhi()->loadShader(ShaderStage::Vertex, "shaders/g_buffer.vs");
-	pipelineDesc.shaders.fragment = Engine::instance()->rhi()->loadShader(ShaderStage::Fragment, "shaders/g_buffer.fs");
+	pipelineDesc.shaders.vertex = keep(mShaders, Engine::instance()->rhi()->loadShader(ShaderStage::Vertex, "shaders/g_buffer.vs"));
+	pipelineDesc.shaders.fragment = keep(mShaders, Engine::instance()->rhi()->loadShader(ShaderStage::Fragment, "shaders/g_buffer.fs"));
 
 	const Render::DescriptorSetLayoutDesc texLayoutDescGBuf = materialTextureLayout();
-	gBuffetLayout = rhi->createDescriptorSetLayout(texLayoutDescGBuf);
-	gBuffetLayoutSet = rhi->allocateDescriptorSet(gBuffetLayout);
+	gBuffetLayout = own(rhi->createDescriptorSetLayout(texLayoutDescGBuf));
+	gBuffetLayoutSet = own(rhi->allocateDescriptorSet(gBuffetLayout));
 	if (frameLayout) {
 		pipelineDesc.descriptorSetLayouts.push_back(gBuffetLayout);
 	}
@@ -161,32 +161,32 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	// The ground patch's pipelines and each material's are copies of this desc, and take the set with it.
 	UserFrameSet::instance().extend(pipelineDesc);
 
-	geometryPipeline = Engine::instance()->rhi()->createGraphicsPipeline(pipelineDesc);
+	geometryPipeline = own(Engine::instance()->rhi()->createGraphicsPipeline(pipelineDesc));
 	mGBufferPipelineDesc = pipelineDesc;
 	if (renderDataHandle.scene && frameLayout) {
-		mVoxelPipeline = renderDataHandle.scene->voxelPipeline(pipelineDesc, frameLayout, {});
-		mImpostorPipeline = renderDataHandle.scene->impostorPipeline(pipelineDesc, frameLayout, {});
-		mVoxelPlainPipeline = renderDataHandle.scene->voxelPipeline(pipelineDesc, frameLayout, "SFE_NO_WORDS");
-		mImpostorPlainPipeline = renderDataHandle.scene->impostorPipeline(pipelineDesc, frameLayout, "SFE_NO_WORDS");
+		mVoxelPipeline = own(renderDataHandle.scene->voxelPipeline(pipelineDesc, frameLayout, {}));
+		mImpostorPipeline = own(renderDataHandle.scene->impostorPipeline(pipelineDesc, frameLayout, {}));
+		mVoxelPlainPipeline = own(renderDataHandle.scene->voxelPipeline(pipelineDesc, frameLayout, "SFE_NO_WORDS"));
+		mImpostorPlainPipeline = own(renderDataHandle.scene->impostorPipeline(pipelineDesc, frameLayout, "SFE_NO_WORDS"));
 	}
 	mGBufferPipelines.emplace(std::string(ComponentsModule::DefaultGBufferVS) + "|" + ComponentsModule::DefaultGBufferFS, geometryPipeline);
 
 	RenderPassDesc gbrp;
 	gbrp.colorAttachmentCount = 1;
 	gbrp.colorAttachments[0] = { AttachmentLoadOp::Clear, AttachmentStoreOp::Store, {0.f, 0.f, 0.f, 0.f}, TextureFormat::RGBA8 };
-	outlineBufferRenderPass = rhi->createRenderPass(gbrp);
+	outlineBufferRenderPass = own(rhi->createRenderPass(gbrp));
 
 	RenderPassDesc outlineRPD;
 	outlineRPD.colorAttachmentCount = 1;
 	outlineRPD.colorAttachments[0] = { AttachmentLoadOp::Clear, AttachmentStoreOp::Store, {0.f, 0.f, 0.f, 0.f}, TextureFormat::RGBA8 };
-	outlineRenderPass = rhi->createRenderPass(outlineRPD);
+	outlineRenderPass = own(rhi->createRenderPass(outlineRPD));
 
 	resize(renderDataHandle);
 
 	GraphicsPipelineDesc gBufferOutlinePDesc;
 	gBufferOutlinePDesc.layout = layout;
-	gBufferOutlinePDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/g_buffer_outlines.vs");
-	gBufferOutlinePDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/g_buffer_outlines.fs");
+	gBufferOutlinePDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/g_buffer_outlines.vs"));
+	gBufferOutlinePDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/g_buffer_outlines.fs"));
 	gBufferOutlinePDesc.topology = PrimitiveTopology::Triangles;
 	gBufferOutlinePDesc.cullMode = CullMode::Back;
 	gBufferOutlinePDesc.frontFace = FrontFace::CounterClockWise;
@@ -199,24 +199,24 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 		// a set the previous frame still binds costs a copy of it.
 		mOutlineFrameSets.resize(mGpuFrames);
 		for (auto& set : mOutlineFrameSets) {
-			set = rhi->allocateDescriptorSet(frameLayout);
+			set = own(rhi->allocateDescriptorSet(frameLayout));
 		}
 	}
-	gBufferOutlinePipeline = rhi->createGraphicsPipeline(gBufferOutlinePDesc);
+	gBufferOutlinePipeline = own(rhi->createGraphicsPipeline(gBufferOutlinePDesc));
 
 	// The glow round the mask (g_outline.fs), drawn over the pixels the outlined instances cover alone (g_outline.vs).
 	Render::DescriptorSetLayoutDesc texLayoutDesc;
 	texLayoutDesc.bindings.emplace_back(27, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(39, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex);
-	mTexSetLayoutOutlines = rhi->createDescriptorSetLayout(texLayoutDesc);
+	mTexSetLayoutOutlines = own(rhi->createDescriptorSetLayout(texLayoutDesc));
 	mTexSetsOutlines.resize(mGpuFrames);
 	for (auto& set : mTexSetsOutlines) {
-		set.set = rhi->allocateDescriptorSet(mTexSetLayoutOutlines);
+		set.set = own(rhi->allocateDescriptorSet(mTexSetLayoutOutlines));
 	}
 
 	GraphicsPipelineDesc outlinePDesc;
-	outlinePDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/g_outline.vs");
-	outlinePDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/g_outline.fs");
+	outlinePDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/g_outline.vs"));
+	outlinePDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/g_outline.fs"));
 	outlinePDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), Render::VertexInputRate::PerVertex);
 	outlinePDesc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
 	outlinePDesc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
@@ -226,7 +226,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	outlinePDesc.depthStencilState.depthWrite = false;
 	outlinePDesc.renderPass = outlineRenderPass;
 	outlinePDesc.descriptorSetLayouts = { mTexSetLayoutOutlines };
-	outlinePipeline = rhi->createGraphicsPipeline(outlinePDesc);
+	outlinePipeline = own(rhi->createGraphicsPipeline(outlinePDesc));
 
 	initGrid(frameLayout);
 }
@@ -253,48 +253,40 @@ void GeometryPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 	const uint32_t words = (std::max)(1u, Rounds::leftWords(static_cast<uint32_t>((std::max)(1, screen.renderW)),
 		static_cast<uint32_t>((std::max)(1, screen.renderH)), rounds));
 	if (!mRoundsLeft || words > mRoundsLeftWords) {
-		if (mRoundsLeft) {
-			rhi->destroyBuffer(mRoundsLeft);
-		}
+		mRoundsLeft.reset();
 		BufferDesc desc;
 		desc.size = static_cast<size_t>(words) * sizeof(uint32_t);
 		desc.usage = BufferUsage::Storage;
 		desc.cpuAccess = CpuAccess::None;
 		desc.debugName = "Rounds left";
-		mRoundsLeft = rhi->createBuffer(desc);
+		mRoundsLeft = own(rhi->createBuffer(desc));
 		mRoundsLeftWords = words;
 	}
 	const auto frameSet = renderSystem->frameSetHandle();
 	auto& bound = mRoundsLeftBound[frameSet.id];
-	if (frameSet && mRoundsLeft && bound != mRoundsLeft.id) {
+	if (frameSet && mRoundsLeft && bound != mRoundsLeft.get().id) {
 		rhi->updateDescriptorSets({ { .set = frameSet, .binding = Rounds::kLeftBinding, .buffers{ { mRoundsLeft } } } });
-		bound = mRoundsLeft.id;
+		bound = mRoundsLeft.get().id;
 	}
 }
 
 void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	const auto target = [&](const char* name, TextureHandle& texture, const TextureFormat format, const TextureUsage usage) {
-		if (texture) {
-			rhi->destroyTexture(texture);
-		}
+	const auto target = [&](const char* name, Held<TextureHandle>& texture, const TextureFormat format, const TextureUsage usage) {
+		texture.reset();
 		TextureDesc desc;
 		desc.width = screen.renderW;
 		desc.height = screen.renderH;
 		desc.format = format;
 		desc.usage = usage;
 		desc.debugName = name;
-		texture = rhi->createTexture(desc);
+		texture = own(rhi->createTexture(desc));
 	};
 	const auto color = TextureUsage::Sampled | TextureUsage::ColorAttachment;
 	if (mRatePass) {
-		if (mRateFbo) {
-			rhi->destroyFramebuffer(mRateFbo);
-		}
-		if (mRateImage) {
-			rhi->destroyTexture(mRateImage);
-		}
+		mRateFbo.reset();
+		mRateImage.reset();
 		const uint32_t texel = rhi->shadingRateTexel();
 		mRateBlocks[0] = (static_cast<uint32_t>((std::max)(1, screen.renderW)) + texel - 1) / texel;
 		mRateBlocks[1] = (static_cast<uint32_t>((std::max)(1, screen.renderH)) + texel - 1) / texel;
@@ -304,19 +296,17 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		rateDesc.format = TextureFormat::R8UI;
 		rateDesc.usage = color | TextureUsage::ShadingRate | TextureUsage::Storage;
 		rateDesc.debugName = "Shading rates";
-		mRateImage = rhi->createTexture(rateDesc);
+		mRateImage = own(rhi->createTexture(rateDesc));
 		FramebufferDesc rateFbo;
 		rateFbo.width = mRateBlocks[0];
 		rateFbo.height = mRateBlocks[1];
 		rateFbo.renderPass = mRatePass;
 		rateFbo.colorAttachments = { { mRateImage } };
-		mRateFbo = rhi->createFramebuffer(rateFbo);
+		mRateFbo = own(rhi->createFramebuffer(rateFbo));
 		mRateFresh = true;
 	}
 	for (auto& slot : mFrames) {
-		if (slot.gFramebuffer) {
-			rhi->destroyFramebuffer(slot.gFramebuffer);
-		}
+		slot.gFramebuffer.reset();
 		target("G-buffer material", slot.materialBuffer, TextureFormat::RGBA8, color);
 		target("G-buffer normal", slot.normalBuffer, TextureFormat::RGBA16F, color);
 		target("G-buffer albedo", slot.albedoBuffer, TextureFormat::RGBA16F, color);
@@ -335,7 +325,7 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		if (mRateImage) {
 			mainFboDesc.shadingRate = FramebufferAttachmentDesc{ .texture = mRateImage };
 		}
-		slot.gFramebuffer = rhi->createFramebuffer(mainFboDesc);
+		slot.gFramebuffer = own(rhi->createFramebuffer(mainFboDesc));
 	}
 	target("Light marks", lightsBuffer, TextureFormat::RGBA8, color);
 	Utils::screenTarget("Outline mask", outlinesMask, outlineFramebuffer, outlineBufferRenderPass, TextureFormat::RGBA8);
@@ -518,7 +508,7 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		}
 		MeshVaoRegistry::instance()->bindVertexBuffers(cmd);
 		rhi->cmdBindIndexBuffer(cmd, MeshVaoRegistry::instance()->indexBuffer(), IndexType::Uint32, 0);
-		rhi->cmdBindDescriptorSets(cmd, gBufferOutlinePipeline, 0, &outlineFrameSet, 1);
+		rhi->cmdBindDescriptorSets(cmd, gBufferOutlinePipeline, 0, outlineFrameSet.address(), 1);
 		for (const auto& group : scene.groups(GpuScene::List::Outline)) {
 			scene.draw(cmd, mOutlineView, group);
 		}
@@ -554,7 +544,7 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 			if (!writes.empty()) {
 				rhi->updateDescriptorSets(writes);
 			}
-			rhi->cmdBindDescriptorSets(cmd, outlinePipeline, 0, &outlineTextures.set, 1);
+			rhi->cmdBindDescriptorSets(cmd, outlinePipeline, 0, outlineTextures.set.address(), 1);
 			Utils::renderQuad(cmd);
 			rhi->cmdEndRenderPass(cmd);
 		}
@@ -706,7 +696,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		if (slot.textureKey != group.textureKey || !slot.textures) {
 			auto& made = mTextureSets[group.textureKey];
 			if (!made) {
-				made = rhi->allocateDescriptorSet(gBuffetLayout);
+				made = own(rhi->allocateDescriptorSet(gBuffetLayout));
 				rhi->updateDescriptorSets(materialTextureWrites(made, group.textures));
 			}
 			slot.textureKey = group.textureKey;
@@ -845,7 +835,7 @@ void GeometryPass::shadeGround(SystemsModule::RenderData& renderDataHandle, cons
 		const auto clearSet = mRoundsClearSets[rhi->frameInFlight() % mGpuFrames];
 		rhi->updateDescriptorSets({ { .set = clearSet, .binding = 0, .buffers{ { mRoundsLeft } } } });
 		rhi->cmdBindPipeline(cmd, mRoundsClearPipeline);
-		rhi->cmdBindDescriptorSets(cmd, mRoundsClearPipeline, 0, &clearSet, 1);
+		rhi->cmdBindDescriptorSets(cmd, mRoundsClearPipeline, 0, clearSet.address(), 1);
 		const uint32_t push[4] = { words, 0u, 0u, 0u };
 		rhi->cmdPushConstants(cmd, mRoundsClearPipeline, ShaderStage::Compute, push, sizeof(push));
 		rhi->cmdDispatch(cmd, (words + 255u) / 256u, 1, 1);
@@ -932,8 +922,8 @@ SFE::Render::PipelineHandle GeometryPass::furPipeline(const Render::PolygonFillM
 		mFurTried[index] = true;
 		auto* rhi = Engine::instance()->rhi();
 		auto desc = mGBufferPipelineDesc;
-		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant(ComponentsModule::DefaultGBufferFurVS, skinned));
-		desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, ComponentsModule::DefaultGBufferFurFS);
+		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant(ComponentsModule::DefaultGBufferFurVS, skinned)));
+		desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, ComponentsModule::DefaultGBufferFurFS));
 		if (!desc.shaders.vertex || !desc.shaders.fragment) {
 			LogsModule::Logger::LOG_WARNING("GBuffer fur shaders missing: %s / %s", ComponentsModule::DefaultGBufferFurVS,
 				ComponentsModule::DefaultGBufferFurFS);
@@ -943,7 +933,7 @@ SFE::Render::PipelineHandle GeometryPass::furPipeline(const Render::PolygonFillM
 		desc.cullMode = CullMode::Back;
 		desc.pushConstantSize = 16u;
 		desc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
-		mFurPipelines[index] = rhi->createGraphicsPipeline(desc);
+		mFurPipelines[index] = own(rhi->createGraphicsPipeline(desc));
 	}
 	return mFurPipelines[index];
 }
@@ -954,8 +944,8 @@ SFE::Render::PipelineHandle GeometryPass::roundsLeftPipeline(const uint32_t roun
 		auto* rhi = Engine::instance()->rhi();
 		auto desc = mGBufferPipelineDesc;
 		desc.shaders = {};
-		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs");
-		desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, Rounds::leftShader(round));
+		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
+		desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, Rounds::leftShader(round)));
 		if (!desc.shaders.vertex || !desc.shaders.fragment || desc.descriptorSetLayouts.empty()) {
 			return {};
 		}
@@ -971,7 +961,7 @@ SFE::Render::PipelineHandle GeometryPass::roundsLeftPipeline(const uint32_t roun
 		desc.descriptorSetLayouts = { mGBufferPipelineDesc.descriptorSetLayouts.front() };
 		Rounds::leftState(desc, round);
 		desc.coarseShading = coarse;
-		pipeline = rhi->createGraphicsPipeline(desc);
+		pipeline = own(rhi->createGraphicsPipeline(desc));
 	}
 	return pipeline;
 }
@@ -984,8 +974,8 @@ SFE::Render::PipelineHandle GeometryPass::groundPatchPipeline(const Render::Poly
 	if (fresh) {
 		auto* rhi = Engine::instance()->rhi();
 		auto desc = mGBufferPipelineDesc;
-		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/g_buffer_ground.vs");
-		desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, fragmentShader);
+		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/g_buffer_ground.vs"));
+		desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, fragmentShader));
 		if (!desc.shaders.vertex || !desc.shaders.fragment) {
 			return {};
 		}
@@ -996,14 +986,14 @@ SFE::Render::PipelineHandle GeometryPass::groundPatchPipeline(const Render::Poly
 		roundState(desc, fragmentShader);
 		// Its triangles cut by their size on the screen and pressed in where they are cut; without the device's
 		// tessellation (or its shaders), the mesh's triangles pressed in at their corners.
-		const auto control = rhi->loadShader(ShaderStage::TessControl, "shaders/g_buffer_ground.tesc");
-		const auto evaluation = rhi->loadShader(ShaderStage::TessEval, "shaders/g_buffer_ground.tese");
+		const auto control = keep(mShaders, rhi->loadShader(ShaderStage::TessControl, "shaders/g_buffer_ground.tesc"));
+		const auto evaluation = keep(mShaders, rhi->loadShader(ShaderStage::TessEval, "shaders/g_buffer_ground.tese"));
 		if (control && evaluation) {
 			desc.shaders.tessControl = control;
 			desc.shaders.tessEval = evaluation;
 			desc.patchControlPoints = 3;
 		}
-		pipeline = rhi->createGraphicsPipeline(desc);
+		pipeline = own(rhi->createGraphicsPipeline(desc));
 	}
 	return pipeline;
 }
@@ -1060,8 +1050,8 @@ SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& 
 	}
 
 	auto* rhi = Engine::instance()->rhi();
-	const auto vert = rhi->loadShader(ShaderStage::Vertex, vs);
-	const auto frag = rhi->loadShader(ShaderStage::Fragment, fs);
+	const auto vert = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, vs));
+	const auto frag = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, fs));
 	if (!vert || !frag) {
 		LogsModule::Logger::LOG_WARNING("GBuffer shader missing: %s / %s", vs.c_str(), fs.c_str());
 		// Remember the failure: otherwise the broken shader is recompiled every draw group, every frame.
@@ -1078,8 +1068,8 @@ SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& 
 	// A displaced relief: each triangle a patch, cut by its size on screen and moved by its heights. Without the
 	// device's tessellation (or its shaders), drawn as it is, its parallax alone.
 	if (tessellated) {
-		const auto control = rhi->loadShader(ShaderStage::TessControl, ComponentsModule::DefaultGBufferReliefTCS);
-		const auto evaluation = rhi->loadShader(ShaderStage::TessEval, ComponentsModule::DefaultGBufferReliefTES);
+		const auto control = keep(mShaders, rhi->loadShader(ShaderStage::TessControl, ComponentsModule::DefaultGBufferReliefTCS));
+		const auto evaluation = keep(mShaders, rhi->loadShader(ShaderStage::TessEval, ComponentsModule::DefaultGBufferReliefTES));
 		if (control && evaluation) {
 			desc.shaders.tessControl = control;
 			desc.shaders.tessEval = evaluation;
@@ -1113,8 +1103,8 @@ SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& 
 	else {
 		roundState(desc, fs);
 	}
-	const auto pipeline = rhi->createGraphicsPipeline(desc);
-	mGBufferPipelines.emplace(key, pipeline);
+	const PipelineHandle pipeline = rhi->createGraphicsPipeline(desc);
+	mGBufferPipelines.emplace(key, own(pipeline));
 	return pipeline;
 }
 
@@ -1132,21 +1122,23 @@ void GeometryPass::initGrid(const Render::DescriptorSetLayoutHandle frameLayout)
 	vboDesc.size = vertices.size() * sizeof(SFE::Vertex3D);
 	vboDesc.usage = BufferUsage::Vertex;
 	vboDesc.cpuAccess = CpuAccess::None;
-	mGridVBO = rhi->createBuffer(vboDesc, vertices.data());
+	vboDesc.debugName = "Grid vertices";
+	mGridVBO = own(rhi->createBuffer(vboDesc, vertices.data()));
 
 	BufferDesc eboDesc;
 	eboDesc.size = indices.size() * sizeof(unsigned);
 	eboDesc.usage = BufferUsage::Index;
 	eboDesc.cpuAccess = CpuAccess::None;
-	mGridEBO = rhi->createBuffer(eboDesc, indices.data());
+	eboDesc.debugName = "Grid indices";
+	mGridEBO = own(rhi->createBuffer(eboDesc, indices.data()));
 
 	GraphicsPipelineDesc pipelineDesc;
 	pipelineDesc.layout.bindings.push_back({ 0, sizeof(SFE::Vertex3D), VertexInputRate::PerVertex });
 	pipelineDesc.layout.attributes.push_back({ 0, 0, VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(Vertex3D, position)), false });
 	pipelineDesc.layout.attributes.push_back({ 1, 0, VertexFormat::Float3, static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, normal)), true });
 	pipelineDesc.layout.attributes.push_back({ 2, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, texCoords)), true });
-	pipelineDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/grid.vs");
-	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/grid.fs");
+	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/grid.vs"));
+	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/grid.fs"));
 	pipelineDesc.renderPass = geometryPass;
 	if (frameLayout) {
 		pipelineDesc.descriptorSetLayouts = { frameLayout };
@@ -1159,7 +1151,7 @@ void GeometryPass::initGrid(const Render::DescriptorSetLayoutHandle frameLayout)
 	// The scene's depth is reversed (GBuffer.h): the nearer the larger.
 	pipelineDesc.depthStencilState = { true, true, CompareOp::GreaterEqual };
 	pipelineDesc.blend = { false };
-	mGridPipeline = rhi->createGraphicsPipeline(pipelineDesc);
+	mGridPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 }
 
 void GeometryPass::drawGrid(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
@@ -1235,6 +1227,6 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 	rhi->updateDescriptorSets(writes);
 	// A work group a block (shading_rate.cs).
 	rhi->cmdBindPipeline(cmd, mRatePipeline);
-	rhi->cmdBindDescriptorSets(cmd, mRatePipeline, 0, &set, 1, &uniforms.offset, 1);
+	rhi->cmdBindDescriptorSets(cmd, mRatePipeline, 0, set.address(), 1, &uniforms.offset, 1);
 	rhi->cmdDispatch(cmd, mRateBlocks[0], mRateBlocks[1], 1);
 }

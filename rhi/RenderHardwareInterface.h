@@ -834,6 +834,7 @@ namespace SFE::Render
 
 	// What one call of the device's own temporal upscaler takes (rhi/Upscale.h).
 	struct UpscaleDesc;
+	class RhiSwitch;
 
 	class RenderHardwareInterface {
 	public:
@@ -860,7 +861,7 @@ namespace SFE::Render
 			uint64_t buffers = 0;  // every other buffer
 			uint64_t total() const { return targets + depth + textures + meshes + buffers; }
 		};
-		GpuMemory gpuMemory() const {
+		virtual GpuMemory gpuMemory() const {
 			const auto read = [this](const MemoryKind kind) { return static_cast<uint64_t>(m_memory[static_cast<size_t>(kind)].load(std::memory_order_relaxed)); };
 			return { read(MemoryKind::Targets), read(MemoryKind::Depth), read(MemoryKind::Textures), read(MemoryKind::Meshes), read(MemoryKind::Buffers) };
 		}
@@ -872,7 +873,7 @@ namespace SFE::Render
 			uint32_t count = 0;
 			uint64_t bytes = 0;
 		};
-		std::vector<TextureGroup> textureGroups() const;
+		virtual std::vector<TextureGroup> textureGroups() const;
 
 		// Threads. One thread is the device's (bindDeviceThread; init binds the thread it is called on): it records the
 		// frame's lists and submits them, presents, reads back and reloads shaders, and every call not named below is its.
@@ -887,8 +888,8 @@ namespace SFE::Render
 		// of, or written, only by whoever owns it, as on one thread. Every backend alike: OpenGL, whose objects are its
 		// context's, makes what another thread asks on the device's thread, from the same upload chunks.
 		// The calling thread made the device's (the engine's render thread as it starts, its main one as it stops).
-		void bindDeviceThread() { m_deviceThread.store(std::this_thread::get_id(), std::memory_order_release); }
-		bool onDeviceThread() const { return m_deviceThread.load(std::memory_order_acquire) == std::this_thread::get_id(); }
+		virtual void bindDeviceThread() { m_deviceThread.store(std::this_thread::get_id(), std::memory_order_release); }
+		virtual bool onDeviceThread() const { return m_deviceThread.load(std::memory_order_acquire) == std::this_thread::get_id(); }
 
 		virtual void init() = 0;
 		virtual void cleanup() = 0;
@@ -1140,11 +1141,13 @@ namespace SFE::Render
 			double ms = 0.0;
 		};
 		static constexpr uint32_t kMaxGpuMarks = 512;
-		void cmdGpuMark(CommandListHandle cmd, const char* label, bool endsPass);
-		const std::vector<GpuSpan>& gpuSpans() const { return mGpuSpans; }
+		virtual void cmdGpuMark(CommandListHandle cmd, const char* label, bool endsPass);
+		// A copy: the device that took them may be another by the time it is read (RhiSwitch).
+		virtual std::vector<GpuSpan> gpuSpans() const { return mGpuSpans; }
 		// Marks by pipeline cost the GPU a timestamp at each change of one and OpenGL the CPU a read of each; off, a frame
 		// has a mark a pass.
-		std::atomic<bool> gpuShaderMarks{ false };
+		virtual void setGpuShaderMarks(bool on) { m_gpuShaderMarks.store(on, std::memory_order_relaxed); }
+		virtual bool gpuShaderMarks() const { return m_gpuShaderMarks.load(std::memory_order_relaxed); }
 		// A named stretch of a command list, for a frame capture or a GPU profiler (RenderDoc, Nsight) to tell its work
 		// by; each begun ends in the same list. Nothing where the backend has no such names.
 		virtual void cmdBeginRegion(CommandListHandle, const char* /*name*/) {}
@@ -1200,6 +1203,9 @@ namespace SFE::Render
 	protected:
 		// A backend's readback, as readbackTexture says, its rows as the texture holds them (row 0 first).
 		virtual bool readTexture(TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height, uint32_t layer) = 0;
+
+		// The front a device sits behind as it moves to another backend (RhiSwitch) reaches its host and thread.
+		friend class RhiSwitch;
 		RhiSurface hostSurface() const { return m_host ? m_host->surface() : RhiSurface{}; }
 		bool hostPresentsToScreen() const { return m_host && m_host->presentToScreen(); }
 		// A backend's own mark: a timestamp, its label kept with it until the frame's times are read (cmdGpuMark).
@@ -1243,6 +1249,8 @@ namespace SFE::Render
 		RhiHost* m_host = nullptr;
 		std::atomic<std::thread::id> m_deviceThread{};
 		std::vector<GpuSpan> mGpuSpans;
+		// Marks by pipeline (setGpuShaderMarks).
+		std::atomic<bool> m_gpuShaderMarks{ false };
 		const char* mMarkedShader = nullptr; // the pipeline drawn with since the last mark, marked by pipeline
 		CommandListHandle mMarkedList{};     // the list the marks go in: pipelines bound in others are not marked
 

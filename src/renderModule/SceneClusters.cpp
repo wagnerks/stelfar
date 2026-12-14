@@ -193,6 +193,17 @@ namespace SFE::Render {
 		if (mEmpty) {
 			rhi->destroyBuffer(mEmpty);
 		}
+		for (const auto pipeline : { mGather, mWalk, mWriteDraws, mExpand }) {
+			if (pipeline) {
+				rhi->destroyGraphicsPipeline(pipeline);
+			}
+		}
+		if (mLayout) {
+			rhi->destroyDescriptorSetLayout(mLayout);
+		}
+		for (const auto module : mModules) {
+			rhi->destroyShaderModule(module);
+		}
 	}
 
 	void SceneClusters::init() {
@@ -206,7 +217,11 @@ namespace SFE::Render {
 			ComputePipelineDesc desc;
 			desc.compute = rhi->loadShader(ShaderStage::Compute, shader);
 			desc.descriptorSetLayouts = { mLayout };
-			return desc.compute ? rhi->createComputePipeline(desc) : PipelineHandle{};
+			if (!desc.compute) {
+				return PipelineHandle{};
+			}
+			mModules.push_back(desc.compute);
+			return rhi->createComputePipeline(desc);
 		};
 		mGather = pipeline("shaders/cluster_gather.cs");
 		mWalk = pipeline("shaders/cluster_walk.cs");

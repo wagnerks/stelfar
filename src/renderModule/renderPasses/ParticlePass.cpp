@@ -56,6 +56,7 @@ namespace {
 		desc.usage = SFE::Render::BufferUsage::Vertex;
 		desc.size = sizeof(quad);
 		desc.cpuAccess = SFE::Render::CpuAccess::None;
+		desc.debugName = "Particle quad";
 		return SFE::Engine::instance()->rhi()->createBuffer(desc, quad.data());
 	}
 

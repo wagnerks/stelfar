@@ -35,10 +35,13 @@ namespace SFE::ComponentsModule {
 
 	struct MaterialData {
 		int slot = 0;
-		Render::TextureHandle texture;
+		// The picture, not what the device holds of it, which is made again with each device: read that by device().
+		const AssetsModule::Texture* texture = nullptr;
 		int uvSet = 0;
 		// Which of the texture's channels the slot reads: the same picture may fill several slots, each from its own.
 		SFE::MapChannels channels;
+
+		Render::TextureHandle device() const { return deviceTexture(texture); }
 	};
 
 	struct Materials {

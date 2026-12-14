@@ -279,7 +279,10 @@ namespace AssetsModule {
 		desc.usage = SFE::Render::TextureUsage::Sampled;
 		desc.debugName = "Heightfield heights";
 		auto* texture = assets->createAsset<Texture>(name);
-		texture->texture = SFE::Engine::instance()->rhi()->createTexture(desc, field.heights->data());
+		// Made again with each device from the heights it was made of.
+		TextureHandler::madeBy(*texture, [desc, heights = field.heights](Texture& made) {
+			made.texture = SFE::Engine::instance()->rhi()->createTexture(desc, heights->data());
+		});
 		return texture->texture;
 	}
 

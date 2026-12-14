@@ -429,6 +429,11 @@ struct ScatterPass::State {
 	PipelineHandle shadowPipeline{};
 	PipelineHandle reliefPipeline{};
 	PipelineHandle reliefShadowPipeline{};
+	// The shader modules its pipelines are made of.
+	std::vector<Held<ShaderModuleHandle>> shaders;
+	// Everything the pass made on the device let go of, as the pass goes: the textures and the heights it draws with are
+	// the assets', and the camera's matrices the renderer's.
+	void letGoOfAll();
 	CullHead head;
 	BufferHandle cameraMatrices{};
 	std::vector<uint32_t> frameWords;
@@ -502,7 +507,26 @@ ScatterPass::ScatterPass() : mState(std::make_unique<State>()) {}
 
 ScatterPass::~ScatterPass() {
 	mState->waitSkyline();
+	mState->letGoOfAll();
 	Scatter::taken(false);
+}
+
+void ScatterPass::State::letGoOfAll() {
+	letGo(vertices, indices, modelTable, shapeTable, layerTable, textureSampler, nearest);
+	letGo(map, mapFbo, mapPass, mapPipeline, mapLayout, mapSet);
+	letGo(pool, counts);
+	for (auto& copy : copies) {
+		letGo(copy.from);
+	}
+	copies.clear();
+	for (auto& slot : slotsInFlight) {
+		letGo(slot.cullSet, slot.placeSet, slot.poseSet, slot.drawSet, slot.frameWords, slot.lists, slot.commands, slot.sorted,
+			slot.poses, slot.readback, slot.place, slot.feet, slot.footOf, slot.countsBack);
+	}
+	slotsInFlight.clear();
+	letGo(placePipeline, placeLayout, cullPipeline, cullLayout, posePipeline, poseLayout, drawLayout, gBufferPass, shadowPass);
+	letGo(pipeline, shadowPipeline, reliefPipeline, reliefShadowPipeline);
+	shaders.clear();
 }
 
 void ScatterPass::State::waitSkyline() {
@@ -641,15 +665,16 @@ void ScatterPass::State::loadModels() {
 					shape.row.firstIndex[3] = firstVertex;
 					// Its textures: its colour, and a solid one's relief's heights and normals.
 					const auto* colour = material.tryGetTexture(SFE::DIFFUSE);
-					shape.row.textures[0] = slotOf(colour && colour->texture ? colour->texture : white->texture);
+					const auto colourTexture = colour ? SFE::deviceTexture(colour->texture) : TextureHandle{};
+					shape.row.textures[0] = slotOf(colourTexture ? colourTexture : white->texture);
 					shape.row.textures[1] = kNone;
 					shape.row.textures[2] = kNone;
 					const auto& relief = material.relief;
 					const auto* heightMap = material.tryGetTexture(SFE::HEIGHT);
 					const auto* normalMap = material.tryGetTexture(SFE::NORMALS);
-					if (solid && relief.depth > 0.f && heightMap && heightMap->texture) {
-						shape.row.textures[1] = slotOf(heightMap->texture);
-						shape.row.textures[2] = normalMap && normalMap->texture ? slotOf(normalMap->texture) : kNone;
+					if (solid && relief.depth > 0.f && heightMap && SFE::deviceTexture(heightMap->texture)) {
+						shape.row.textures[1] = slotOf(SFE::deviceTexture(heightMap->texture));
+						shape.row.textures[2] = normalMap && SFE::deviceTexture(normalMap->texture) ? slotOf(SFE::deviceTexture(normalMap->texture)) : kNone;
 						shape.row.textures[3] = heightMap->channels.count > 0 ? heightMap->channels.from[0] : 0u;
 						shape.row.relief[0] = relief.depth;
 						shape.row.relief[1] = relief.mid;
@@ -836,8 +861,8 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		desc.depthStencilState.depthWrite = false;
 		desc.renderPass = s.mapPass;
 		desc.descriptorSetLayouts = { s.mapLayout };
-		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs");
-		desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/scatter_map.fs");
+		desc.shaders.vertex = keep(s.shaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
+		desc.shaders.fragment = keep(s.shaders, rhi->loadShader(ShaderStage::Fragment, "shaders/scatter_map.fs"));
 		user.extend(desc);
 		s.mapPipeline = rhi->createGraphicsPipeline(desc);
 	}
@@ -854,7 +879,7 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		layout.bindings.emplace_back(18, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
 		s.placeLayout = rhi->createDescriptorSetLayout(layout);
 		ComputePipelineDesc desc;
-		desc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/scatter_place.cs");
+		desc.compute = keep(s.shaders, rhi->loadShader(ShaderStage::Compute, "shaders/scatter_place.cs"));
 		desc.descriptorSetLayouts = { s.placeLayout };
 		user.extend(desc);
 		desc.pushConstantSize = 4 * sizeof(uint32_t);
@@ -872,7 +897,7 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		layout.bindings.emplace_back(17, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
 		s.cullLayout = rhi->createDescriptorSetLayout(layout);
 		ComputePipelineDesc desc;
-		desc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/scatter_cull.cs");
+		desc.compute = keep(s.shaders, rhi->loadShader(ShaderStage::Compute, "shaders/scatter_cull.cs"));
 		desc.descriptorSetLayouts = { s.cullLayout };
 		user.extend(desc);
 		desc.pushConstantSize = 4 * sizeof(uint32_t);
@@ -890,7 +915,7 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		layout.bindings.emplace_back(17, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
 		s.poseLayout = rhi->createDescriptorSetLayout(layout);
 		ComputePipelineDesc desc;
-		desc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/scatter_pose.cs");
+		desc.compute = keep(s.shaders, rhi->loadShader(ShaderStage::Compute, "shaders/scatter_pose.cs"));
 		desc.descriptorSetLayouts = { s.poseLayout };
 		user.extend(desc);
 		desc.pushConstantSize = 4 * sizeof(uint32_t);
@@ -922,15 +947,15 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		user.extend(desc);
 		desc.pushConstantSize = sizeof(DrawParams);
 		desc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
-		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/scatter.vs");
-		desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/scatter.fs");
+		desc.shaders.vertex = keep(s.shaders, rhi->loadShader(ShaderStage::Vertex, "shaders/scatter.vs"));
+		desc.shaders.fragment = keep(s.shaders, rhi->loadShader(ShaderStage::Fragment, "shaders/scatter.fs"));
 		desc.renderPass = s.gBufferPass;
 		s.pipeline = rhi->createGraphicsPipeline(desc);
 		// A solid shape's with a relief: each triangle a patch cut and moved by it; its push block read by the
 		// tessellation as well.
 		auto reliefDesc = desc;
-		reliefDesc.shaders.tessControl = rhi->loadShader(ShaderStage::TessControl, "shaders/scatter_relief.tesc");
-		reliefDesc.shaders.tessEval = rhi->loadShader(ShaderStage::TessEval, "shaders/scatter_relief.tese");
+		reliefDesc.shaders.tessControl = keep(s.shaders, rhi->loadShader(ShaderStage::TessControl, "shaders/scatter_relief.tesc"));
+		reliefDesc.shaders.tessEval = keep(s.shaders, rhi->loadShader(ShaderStage::TessEval, "shaders/scatter_relief.tese"));
 		reliefDesc.patchControlPoints = 3;
 		reliefDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment | tessellation;
 		const bool tessellated = reliefDesc.shaders.tessControl && reliefDesc.shaders.tessEval;
@@ -944,7 +969,7 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		shadowDesc.depthAttachment.format = TextureFormat::DEPTH_COMPONENT32;
 		s.shadowPass = rhi->createRenderPass(shadowDesc);
 		desc.renderPass = s.shadowPass;
-		desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/scatter_shadow.fs");
+		desc.shaders.fragment = keep(s.shaders, rhi->loadShader(ShaderStage::Fragment, "shaders/scatter_shadow.fs"));
 		desc.depthStencilState.depthCompareOp = CompareOp::Less; // its own depth, the usual way round
 		s.shadowPipeline = rhi->createGraphicsPipeline(desc);
 		if (tessellated) {

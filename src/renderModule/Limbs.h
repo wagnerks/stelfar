@@ -66,6 +66,8 @@ namespace SFE::Render {
 		void create(RenderHardwareInterface& rhi);
 		void upload();
 		void destroy();
+		// The device let go of (Render::DeviceLife), every record kept: create puts them all on the next one.
+		void letGoOfDevice();
 		BufferHandle buffer() const;
 		void bind(RenderHardwareInterface& rhi, DescriptorSetHandle set);
 		size_t count() const; // records, the numbers' among them

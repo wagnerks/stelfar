@@ -2,6 +2,7 @@
 
 #include <array>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -28,6 +29,8 @@ namespace AssetsModule {
 		Texture& operator=(Texture&& other) noexcept = delete;
 
 		Texture() = default;
+		// Forgotten by TextureHandler, which makes it again with each device; what the device holds stays its owner's.
+		~Texture() override;
 
 		bool isValid() const;
 
@@ -71,6 +74,11 @@ namespace AssetsModule {
 		// A texture array, one layer per image in order, every image the same size and, compressed, the same format (a
 		// grey layer among colour ones is not); unflipped, with mips. Kept under `name`.
 		static Texture* loadTextureArray(const std::string& name, const std::vector<std::string>& paths);
+		// A texture made otherwise than by this (texels made in memory, its own handles set by its maker) made with each
+		// device the same way: `make` sets its texture and sampler on the device there is, now and as a device is made
+		// again (Render::DeviceLife); what it had is let go of with the device. `make` keeps what it reads, the texture
+		// lives as long as the process. Any thread; `make` runs on this one now, on the main thread later.
+		static void madeBy(Texture& texture, std::function<void(Texture&)> make);
 		// An image file's pixels on the CPU: RGBA8, rows from the top, unflipped; empty when it does not read. Any thread.
 		static std::vector<unsigned char> readPixels(const std::string& path, int& width, int& height);
 		// Every texture read from a file that has been written since, read again into the same texture: whatever draws

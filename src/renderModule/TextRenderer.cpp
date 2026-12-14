@@ -2,15 +2,16 @@
 
 
 namespace SFE::Render {
-	void Font::clear() const {
-		if (!Singleton<Engine>::isAlive()) {
-			return;
+	void Font::clear() {
+		auto* rhi = Singleton<Engine>::isAlive() ? Engine::instance()->rhi() : nullptr;
+		if (rhi && mAtlasTex) {
+			rhi->destroyTexture(mAtlasTex);
 		}
-		auto* rhi = Engine::instance()->rhi();
-		if (!rhi || !mAtlasTex) {
-			return;
+		if (rhi && mAtlasSampler) {
+			rhi->destroySampler(mAtlasSampler);
 		}
-		rhi->destroyTexture(mAtlasTex);
+		mAtlasTex = {};
+		mAtlasSampler = {};
 	}
 
 	void Font::putOnDevice(const TextureDesc& desc, const SamplerDesc& samplerDesc, const std::vector<unsigned char>& pixels) {

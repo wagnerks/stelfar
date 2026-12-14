@@ -13,6 +13,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -24,6 +25,7 @@
 
 #include "AssetsManager.h"
 #include "TextureStreaming.h"
+#include "renderModule/DeviceLife.h"
 #include "assetsModule/modelModule/ModelRelease.h"
 #include "core/BinaryCache.h"
 #include "core/FileSystem.h"
@@ -446,6 +448,25 @@ namespace {
 			: TextureStreaming::Kind::Whole;
 	}
 
+	// What each texture made here is made of, to make it again on another device (Render::DeviceLife): one image file
+	// (loadTexture, the texture's own path, flip and storage), a texture array's files, or the far copy of a file.
+	struct Source {
+		enum class From : uint8_t { File, Array, Distant, Maker } from = From::File;
+		std::vector<std::string> paths; // an array's layers; a far copy's file
+		int most = 0;                    // a far copy's widest side
+		std::function<void(Texture&)> make; // a maker's (madeBy)
+	};
+	// Never let go of: a texture kept to the process's end goes after this file's statics may have.
+	std::mutex& gSourcesMutex = *new std::mutex;
+	std::unordered_map<Texture*, Source>& gSources = *new std::unordered_map<Texture*, Source>;
+	void letGoOfTextures();
+	void makeTextures();
+	void remember(Texture& texture, Source source) {
+		static SFE::Render::DeviceLife::Membership life("textures", SFE::Render::DeviceLife::Layer::Assets, letGoOfTextures, makeTextures);
+		std::lock_guard lock(gSourcesMutex);
+		gSources[&texture] = std::move(source);
+	}
+
 	// Textures releaseTexture let go of, each with whether a thread is reading it back now.
 	std::mutex gReleasedMutex;
 	std::condition_variable gReadBack;
@@ -488,6 +509,11 @@ namespace {
 	}
 }
 
+Texture::~Texture() {
+	std::lock_guard lock(gSourcesMutex);
+	gSources.erase(this);
+}
+
 TextureHandler::Predecoded::~Predecoded() {
 	std::lock_guard lock(gPredecodedMutex);
 	for (const auto& path : mPaths) {
@@ -518,54 +544,78 @@ TextureHandler::Predecoded TextureHandler::predecode(const std::vector<std::stri
 	return ahead;
 }
 
+namespace {
+	// A texture array's layers read, in parallel, as its picture is made of them; none when one is missing or not the
+	// size or format of the first.
+	std::vector<DecodedImage> decodeArray(const std::string& name, const std::vector<std::string>& paths) {
+		std::vector<DecodedImage> images(paths.size());
+		forEachOnWorkers(paths.size(), [&](const size_t i) {
+			images[i] = decodeImage(paths[i], false, TextureStorage::Compressed);
+		});
+		// Its layers are sampled alike, so they are compressed alike: a grey one (BC4, which only a texture of its own
+		// reads as grey) among colour ones is compressed again as colour. An array of grey ones stays grey.
+		const auto isGrey = [](const DecodedImage& image) { return image.format == SFE::Render::TextureFormat::BC4_UNORM; };
+		if (std::any_of(images.begin(), images.end(), [&](const DecodedImage& image) { return image.read() && !isGrey(image); })) {
+			forEachOnWorkers(paths.size(), [&](const size_t i) {
+				if (images[i].read() && isGrey(images[i])) {
+					const auto file = readBytes(paths[i]);
+					images[i] = file.empty() ? DecodedImage{} : readCompressed(file, false, false, true);
+				}
+			});
+		}
+		for (size_t i = 0; i < images.size(); ++i) {
+			if (!images[i].read() || images[i].width != images.front().width || images[i].height != images.front().height
+				|| images[i].format != images.front().format) {
+				SFE::LogsModule::Logger::LOG_ERROR("TextureHandler::texture array %s: %s is missing or not the size or format of the first layer",
+					name.c_str(), paths[i].c_str());
+				return {};
+			}
+		}
+		return images;
+	}
+
+	// A texture array's layers, read alike, made `texture`'s on the device: its whole chain each, told to TextureStreaming.
+	void putArrayOnDevice(Texture& made, std::vector<DecodedImage>& images) {
+		auto* texture = &made;
+		auto desc = fileTextureDesc(images.front(), false, kFileArrays);
+		desc.dimension = SFE::Render::TextureDimension::Array;
+		desc.depth = static_cast<uint32_t>(images.size());
+		desc.arrayLayers = desc.depth;
+		texture->format = desc.format;
+		auto* rhi = SFE::Engine::instance()->rhi();
+		texture->texture = rhi->createTexture(desc, nullptr);
+		for (uint32_t layer = 0; layer < desc.depth; ++layer) {
+			std::vector<std::vector<unsigned char>> chain;
+			const auto levels = levelsOf(images[layer], chain);
+			for (uint32_t level = 0; level < desc.mipLevels && level < levels.size(); ++level) {
+				rhi->updateTexture(texture->texture, 0, 0, (std::max)(1u, desc.width >> level), (std::max)(1u, desc.height >> level), desc.format,
+					levels[level], level, layer);
+			}
+		}
+		texture->sampler = rhi->createSampler(fileSamplerDesc());
+		if (texture->texture) {
+			TextureStreaming::made(*texture, desc, TextureStreaming::Kind::Array);
+		}
+	}
+}
+
+void TextureHandler::madeBy(Texture& texture, std::function<void(Texture&)> make) {
+	make(texture);
+	remember(texture, { .from = Source::From::Maker, .make = std::move(make) });
+}
+
 Texture* TextureHandler::loadTextureArray(const std::string& name, const std::vector<std::string>& paths) {
 	if (auto* texture = AssetsManager::instance()->getAsset<Texture>(name)) {
 		return texture;
 	}
-	std::vector<DecodedImage> images(paths.size());
-	forEachOnWorkers(paths.size(), [&](const size_t i) {
-		images[i] = decodeImage(paths[i], false, TextureStorage::Compressed);
-	});
-	// Its layers are sampled alike, so they are compressed alike: a grey one (BC4, which only a texture of its own
-	// reads as grey) among colour ones is compressed again as colour. An array of grey ones stays grey.
-	const auto isGrey = [](const DecodedImage& image) { return image.format == SFE::Render::TextureFormat::BC4_UNORM; };
-	if (std::any_of(images.begin(), images.end(), [&](const DecodedImage& image) { return image.read() && !isGrey(image); })) {
-		forEachOnWorkers(paths.size(), [&](const size_t i) {
-			if (images[i].read() && isGrey(images[i])) {
-				const auto file = readBytes(paths[i]);
-				images[i] = file.empty() ? DecodedImage{} : readCompressed(file, false, false, true);
-			}
-		});
-	}
-	for (size_t i = 0; i < images.size(); ++i) {
-		if (!images[i].read() || images[i].width != images.front().width || images[i].height != images.front().height
-			|| images[i].format != images.front().format) {
-			SFE::LogsModule::Logger::LOG_ERROR("TextureHandler::texture array %s: %s is missing or not the size or format of the first layer",
-				name.c_str(), paths[i].c_str());
-			return &TextureHandler::instance()->mDefaultTex;
-		}
+	auto images = decodeArray(name, paths);
+	if (images.empty()) {
+		return &TextureHandler::instance()->mDefaultTex;
 	}
 
-	auto desc = fileTextureDesc(images.front(), false, kFileArrays);
-	desc.dimension = SFE::Render::TextureDimension::Array;
-	desc.depth = static_cast<uint32_t>(images.size());
-	desc.arrayLayers = desc.depth;
 	auto* texture = AssetsManager::instance()->createAsset<Texture>(name);
-	texture->format = desc.format;
-	auto* rhi = SFE::Engine::instance()->rhi();
-	texture->texture = rhi->createTexture(desc, nullptr);
-	for (uint32_t layer = 0; layer < desc.depth; ++layer) {
-		std::vector<std::vector<unsigned char>> chain;
-		const auto levels = levelsOf(images[layer], chain);
-		for (uint32_t level = 0; level < desc.mipLevels && level < levels.size(); ++level) {
-			rhi->updateTexture(texture->texture, 0, 0, (std::max)(1u, desc.width >> level), (std::max)(1u, desc.height >> level), desc.format,
-				levels[level], level, layer);
-		}
-	}
-	texture->sampler = rhi->createSampler(fileSamplerDesc());
-	if (texture->texture) {
-		TextureStreaming::made(*texture, desc, TextureStreaming::Kind::Array);
-	}
+	putArrayOnDevice(*texture, images);
+	remember(*texture, { Source::From::Array, paths });
 	return texture;
 }
 
@@ -748,6 +798,7 @@ Texture* TextureHandler::loadTexture(const std::string& path, bool flip, Texture
 	texture->storage = storage;
 	texture->format = image.format;
 	putOnDevice(*texture, desc, std::move(image), kindOf(storage, desc.format));
+	remember(*texture, {});
 	return texture;
 }
 
@@ -901,7 +952,100 @@ Texture* AssetsModule::distantTexture(const std::string& path, const int most) {
 	texture->format = image.format;
 	// No width: not one read from a file as it is, so neither releaseTexture nor reloadChanged takes it.
 	putOnDevice(*texture, desc, std::move(image), TextureStreaming::Kind::Distant);
+	remember(*texture, { Source::From::Distant, { path }, most });
 	return texture;
+}
+
+namespace {
+	void letGoOfTextures() {
+		TextureStreaming::letGoOfDevice();
+		auto* rhi = SFE::Engine::instance()->rhi();
+		{
+			std::lock_guard lock(gSourcesMutex);
+			for (const auto& [texture, source] : gSources) {
+				if (texture->texture) {
+					rhi->destroyTexture(texture->texture);
+				}
+				if (texture->sampler) {
+					rhi->destroySampler(texture->sampler);
+				}
+				texture->texture = {};
+				texture->sampler = {};
+			}
+		}
+		// What was read ahead and made on the device already goes with it: read again when it is asked for.
+		{
+			std::lock_guard lock(gPredecodedMutex);
+			std::erase_if(gPredecoded, [](const auto& ahead) { return static_cast<bool>(ahead.second.made); });
+		}
+		std::lock_guard lock(gDistantAheadMutex);
+		std::erase_if(gDistantAhead, [](const auto& ahead) { return static_cast<bool>(ahead.second.made); });
+	}
+
+	void makeTextures() {
+		std::vector<std::pair<Texture*, Source>> all;
+		{
+			std::lock_guard lock(gSourcesMutex);
+			all.assign(gSources.begin(), gSources.end());
+		}
+		// One let go of by releaseTexture stays so: read back as it is next asked for.
+		{
+			std::lock_guard lock(gReleasedMutex);
+			std::erase_if(all, [](const auto& one) { return gReleased.contains(one.first); });
+		}
+		// A maker's made on this thread, after the files they may read.
+		std::vector<std::pair<Texture*, Source>> made;
+		std::copy_if(all.begin(), all.end(), std::back_inserter(made), [](const auto& one) { return one.second.from == Source::From::Maker; });
+		std::erase_if(all, [](const auto& one) { return one.second.from == Source::From::Maker; });
+		// Read: a file each on the workers, an array's layers as it was read first (decodeArray); put on the device here.
+		std::vector<std::vector<DecodedImage>> images(all.size());
+		for (size_t i = 0; i < all.size(); ++i) {
+			if (all[i].second.from == Source::From::Array) {
+				images[i] = decodeArray(all[i].first->assetPath, all[i].second.paths);
+			}
+		}
+		forEachOnWorkers(all.size(), [&](const size_t i) {
+			const auto& [texture, source] = all[i];
+			switch (source.from) {
+			case Source::From::Maker:
+				break;
+			case Source::From::File:
+				images[i].push_back(decodeImage(texture->assetPath, texture->flip, texture->storage, true));
+				break;
+			case Source::From::Distant:
+				images[i].push_back(distantImage(source.paths.front(), source.most));
+				break;
+			case Source::From::Array:
+				break;
+			}
+		});
+		for (size_t i = 0; i < all.size(); ++i) {
+			auto& [texture, source] = all[i];
+			auto& read = images[i];
+			if (read.empty() || !std::all_of(read.begin(), read.end(), [](const DecodedImage& image) { return image.read(); })) {
+				SFE::LogsModule::Logger::LOG_ERROR("TextureHandler: %s could not be read to be made again on the device", texture->assetPath.c_str());
+				continue;
+			}
+			switch (source.from) {
+			case Source::From::File: {
+				const auto desc = fileTextureDesc(read.front());
+				putOnDevice(*texture, desc, std::move(read.front()), kindOf(texture->storage, desc.format));
+				break;
+			}
+			case Source::From::Distant:
+				putOnDevice(*texture, fileTextureDesc(read.front(), false, kFarCopies), std::move(read.front()), TextureStreaming::Kind::Distant);
+				break;
+			case Source::From::Array:
+				putArrayOnDevice(*texture, read);
+				break;
+			case Source::From::Maker:
+				break;
+			}
+		}
+		for (auto& [texture, source] : made) {
+			source.make(*texture);
+		}
+	}
 }
 
 SFE::Render::TextureHandle AssetsModule::TextureStreaming::makeFromCache(const std::string& cached, const uint32_t first, const char* name,

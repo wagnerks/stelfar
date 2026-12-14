@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 
+#include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 #include "renderModule/IblBaker.h"
 #include "multithreading/Tasks.h"
@@ -47,6 +48,8 @@ namespace SFE::Render::RenderPasses {
 		const auto& cascadedShadows() const { return cascadedShadowData; }
 
 	private:
+		// The shader modules its pipelines are made of, let go of with it.
+		std::vector<Held<ShaderModuleHandle>> mShaders;
 		// This frame's blocks for the dynamic bindings of mUboSet.
 		struct UboBlocks {
 			TransientAllocation pointMatrices;   // 3
@@ -107,15 +110,12 @@ namespace SFE::Render::RenderPasses {
 		CascadedShadowBlock cascadedShadowData;
 		DrawData drawData;
 
-		Render::DescriptorSetLayoutHandle mTexSetLayout{};
-		Render::DescriptorSetLayoutHandle mUboSetLayout{};
+		Held<DescriptorSetLayoutHandle> mTexSetLayout;
+		Held<DescriptorSetLayoutHandle> mUboSetLayout;
 		bool                              mTexSetInitialized = false;
 
-		Render::PipelineHandle            mLightingPipeline{};    // предполагаем, что ты его будешь создавать по RHI
-		Render::RenderPassHandle          mLightingRenderPass{};  // если будешь делать отдельный RenderPass
-
-		PipelineHandle pipeline;
-		RenderPassHandle renderPass;
+		Held<PipelineHandle> pipeline;
+		Held<RenderPassHandle> renderPass;
 
 		struct PointLight {
 			Math::Vec3 Position;
@@ -140,17 +140,17 @@ namespace SFE::Render::RenderPasses {
 
 		PointLight pointLight[12];
 
-		TextureHandle mDummyPointShadow;
-		SamplerHandle mDummyPointShadowSampler;
+		Held<TextureHandle> mDummyPointShadow;
+		Held<SamplerHandle> mDummyPointShadowSampler;
 		// Bound for the rays of what stands over the scene and for the share its own walk found while there are none (its
 		// strength 0, never read), and the sampler they are bound with (texelFetch alone reads them).
-		TextureHandle mDummySkyCover;
-		TextureHandle mDummySkyCoverMap;
-		SamplerHandle mNearestSampler;
+		Held<TextureHandle> mDummySkyCover;
+		Held<TextureHandle> mDummySkyCoverMap;
+		Held<SamplerHandle> mNearestSampler;
 
-		TextureHandle mPresentTex[2];
-		SamplerHandle mPresentSampler{};
-		FramebufferHandle mPresentFbo[2];
+		Held<TextureHandle> mPresentTex[2];
+		Held<SamplerHandle> mPresentSampler;
+		Held<FramebufferHandle> mPresentFbo[2];
 		int mPresentShow = 0;
 
 		IblMaps mIbl;
@@ -178,8 +178,8 @@ namespace SFE::Render::RenderPasses {
 		// One set per frame slot: the G-buffer and the lit target alternate per slot, so a shared set would be
 		// rewritten every frame -- and writing a set the previous frame still binds costs a copy of it.
 		struct Slot {
-			Render::DescriptorSetHandle texSet{};
-			Render::DescriptorSetHandle uboSet{};
+			Held<DescriptorSetHandle> texSet;
+			Held<DescriptorSetHandle> uboSet;
 			BoundImage gMaterial{};
 			BoundImage sceneDepth{};
 			BoundImage gNormal{};

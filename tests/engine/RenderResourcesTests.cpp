@@ -4,6 +4,7 @@
 #include "renderModule/Held.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/renderPasses/FinalDepthTargets.h"
+#include "rhi/RhiSwitch.h"
 #include "rhi/NullRHI.h"
 #include "systemsModule/systems/RenderSystem.h"
 
@@ -15,7 +16,7 @@ namespace SFE::EngineTests {
 
 	namespace {
 		NullRHI& nullRhi() {
-			auto* rhi = dynamic_cast<NullRHI*>(Engine::instance()->rhi());
+			auto* rhi = dynamic_cast<NullRHI*>(static_cast<Render::RhiSwitch*>(Engine::instance()->rhi())->device());
 			EXPECT_NE(rhi, nullptr) << "the tests' engine is not on the None backend";
 			return *rhi;
 		}

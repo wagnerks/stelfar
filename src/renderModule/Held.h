@@ -39,6 +39,12 @@ namespace SFE::Render {
 		}
 
 		H get() const { return mSlot ? *mSlot : H{}; }
+		// Where the handle is kept, for a call that takes handles by their address (cmdBindDescriptorSets): good while it
+		// is held.
+		const H* address() const {
+			static const H none{};
+			return mSlot ? mSlot.get() : &none;
+		}
 		operator H() const { return get(); }
 		explicit operator bool() const { return static_cast<bool>(get()); }
 		// How many hold it, 0 for none.
@@ -51,6 +57,46 @@ namespace SFE::Render {
 		friend class Resources;
 		std::shared_ptr<H> mSlot;
 	};
+
+	// Let go of by hand, as release does, and left empty: what a pass keeping raw handles lets go of as it goes (its
+	// destructor), each one it still holds. A handle; each element of a vector, an array or a C array; each value of a map.
+	template <typename H>
+		requires requires(H handle) { release(handle); }
+	void letGo(H& handle) {
+		if (handle) {
+			release(handle);
+		}
+		handle = H{};
+	}
+	template <typename T, size_t N>
+	void letGo(T (&many)[N]) {
+		for (auto& one : many) {
+			letGo(one);
+		}
+	}
+	template <typename R>
+		requires requires(R& range) { range.begin()->second; }
+	void letGo(R& map) {
+		for (auto& [key, one] : map) {
+			letGo(one);
+		}
+		map.clear();
+	}
+	template <typename R>
+		requires requires(R& range) { range.begin(); range.end(); } && (!requires(R& range) { range.begin()->second; })
+	void letGo(R& many) {
+		for (auto& one : many) {
+			letGo(one);
+		}
+		if constexpr (requires { many.clear(); }) {
+			many.clear();
+		}
+	}
+	template <typename... T>
+		requires (sizeof...(T) > 1)
+	void letGo(T&... all) {
+		(letGo(all), ...);
+	}
 
 	// `handle`, just made, held: `mPipeline = own(rhi->createGraphicsPipeline(desc))`.
 	template <typename H>

@@ -117,6 +117,7 @@ namespace SFE::Render {
 		PipelineHandle mWriteDraws;
 		PipelineHandle mExpand;
 		BufferHandle mEmpty;
+		std::vector<ShaderModuleHandle> mModules; // its pipelines' shaders, let go of with it
 		// Each list's tables, and the counts of them.
 		BufferHandle mBatchBuffers[kLists];
 		BufferHandle mDrawBuffers[kLists];

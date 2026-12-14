@@ -31,7 +31,7 @@ namespace SFE::Render::RenderPasses {
 		rpd.colorAttachments[0].loadOp = AttachmentLoadOp::Load;
 		rpd.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
 		rpd.colorAttachments[0].format = TextureFormat::RGBA8;
-		debugRenderPass = rhi->createRenderPass(rpd);
+		debugRenderPass = own(rhi->createRenderPass(rpd));
 
 
 		VertexLayoutDesc lineLayout;
@@ -73,8 +73,8 @@ namespace SFE::Render::RenderPasses {
 			});
 
 		GraphicsPipelineDesc debugPipelineDesc{};
-		debugPipelineDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/simpleColoredTriangle.vs");
-		debugPipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/simpleColoredTriangle.fs");
+		debugPipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/simpleColoredTriangle.vs"));
+		debugPipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/simpleColoredTriangle.fs"));
 		debugPipelineDesc.topology = PrimitiveTopology::Triangles;
 		debugPipelineDesc.cullMode = CullMode::None;
 		debugPipelineDesc.frontFace = FrontFace::CounterClockWise;
@@ -89,11 +89,11 @@ namespace SFE::Render::RenderPasses {
 		debugPipelineDesc.renderPass = debugRenderPass;
 		debugPipelineDesc.pushConstantSize = sizeof(DrawDataTriangles);
 		debugPipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
-		trianglesPipeline = rhi->createGraphicsPipeline(debugPipelineDesc);
+		trianglesPipeline = own(rhi->createGraphicsPipeline(debugPipelineDesc));
 
 		GraphicsPipelineDesc linePipelineDesc;
-		linePipelineDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/xyzLines.vs");
-		linePipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/colored_lines.fs");
+		linePipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/xyzLines.vs"));
+		linePipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/colored_lines.fs"));
 		linePipelineDesc.layout = lineLayout;
 		linePipelineDesc.topology = PrimitiveTopology::Lines;
 		linePipelineDesc.cullMode = CullMode::None;
@@ -106,7 +106,7 @@ namespace SFE::Render::RenderPasses {
 		linePipelineDesc.renderPass = debugRenderPass;
 		linePipelineDesc.pushConstantSize = sizeof(DrawDataLines);
 		linePipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
-		linesPipeline = rhi->createGraphicsPipeline(linePipelineDesc);
+		linesPipeline = own(rhi->createGraphicsPipeline(linePipelineDesc));
 	}
 
 	DebugPass::~DebugPass() {}
@@ -207,8 +207,8 @@ namespace SFE::Render::RenderPasses {
 		if (!trianglesPipelinesCache.contains(desc)) {
 			GraphicsPipelineDesc debugPipelineDesc{};
 			auto* rhi = Engine::instance()->rhi();
-			debugPipelineDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/simpleColoredTriangle.vs");
-			debugPipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/simpleColoredTriangle.fs");
+			debugPipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/simpleColoredTriangle.vs"));
+			debugPipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/simpleColoredTriangle.fs"));
 			debugPipelineDesc.renderPass = debugRenderPass;
 			debugPipelineDesc.pushConstantSize = sizeof(DrawDataTriangles);
 			debugPipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
@@ -249,7 +249,7 @@ namespace SFE::Render::RenderPasses {
 				true                          // normalized = true
 				});
 
-			trianglesPipelinesCache[desc] = rhi->createGraphicsPipeline(debugPipelineDesc);
+			trianglesPipelinesCache[desc] = own(rhi->createGraphicsPipeline(debugPipelineDesc));
 		}
 
 		return trianglesPipelinesCache[desc];

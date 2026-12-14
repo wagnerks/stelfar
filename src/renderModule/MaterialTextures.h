@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "componentsModule/MaterialComponent.h"
+#include "renderModule/Held.h"
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::Render {
@@ -29,6 +30,7 @@ namespace SFE::Render {
 		DescriptorSetHandle get(DescriptorSetLayoutHandle layout, uint32_t binding, TextureHandle texture);
 
 	private:
-		std::unordered_map<uint32_t, DescriptorSetHandle> mSets;
+		// Let go of with their holder.
+		std::unordered_map<uint32_t, Held<DescriptorSetHandle>> mSets;
 	};
 }

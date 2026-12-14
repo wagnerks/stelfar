@@ -133,6 +133,8 @@ namespace AssetsModule::TextureStreaming {
 		uint64_t gAsked = 0;
 		uint64_t gStreamedHeld = 0;
 		std::atomic<bool> gPlanning{ false };
+		// Reads and plans on the workers not done yet, which letGoOfDevice waits for.
+		std::atomic<int> gOnTheirWay{ 0 };
 
 		// The first level a texture of this size may start at whole and keep the rest so: Direct3D makes a block
 		// compressed texture only of a first level of whole 4x4 blocks, so every level down to it has to be (its sides
@@ -314,8 +316,13 @@ namespace AssetsModule::TextureStreaming {
 				gPlannedOn.store(takesIn);
 			}
 			for (const auto& job : jobs) {
-				const auto handle = SFE::Tasks::run([job] { runJob(job); }, SFE::Tasks::Priority::Background, "Texture streaming read");
+				++gOnTheirWay;
+				const auto handle = SFE::Tasks::run([job] {
+					runJob(job);
+					--gOnTheirWay;
+				}, SFE::Tasks::Priority::Background, "Texture streaming read");
 				if (!handle.valid()) {
+					--gOnTheirWay;
 					// The workers are stopping: nothing changes any more.
 					std::lock_guard lock(gMutex);
 					if (const auto it = gRecords.find(job.texture); it != gRecords.end() && it->second.serial == job.serial) {
@@ -336,12 +343,15 @@ namespace AssetsModule::TextureStreaming {
 				return;
 			}
 			last = now;
+			++gOnTheirWay;
 			const auto handle = SFE::Tasks::run([] {
 				planStep();
 				gPlanning = false;
+				--gOnTheirWay;
 			}, SFE::Tasks::Priority::Background, "Texture streaming plan");
 			if (!handle.valid()) {
 				gPlanning = false;
+				--gOnTheirWay;
 			}
 		}
 
@@ -505,6 +515,20 @@ namespace AssetsModule::TextureStreaming {
 			}
 			gRecords.erase(it);
 		}
+	}
+
+	void letGoOfDevice() {
+		// A plan starts reads as it ends: both waited for, the workers doing what is queued meanwhile.
+		while (gOnTheirWay.load() > 0) {
+			SFE::Tasks::pump();
+			std::this_thread::yield();
+		}
+		std::lock_guard lock(gMutex);
+		gRecords.clear();
+		gById.clear();
+		gHolds.clear();
+		gTold.clear();
+		gMaterials.clear();
 	}
 
 	void heldBy(const std::string& model, const std::vector<Texture*>& textures) {

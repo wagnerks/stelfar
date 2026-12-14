@@ -10,6 +10,7 @@
 #include "renderModule/GpuScene.h"
 #include "renderModule/MaterialTextures.h"
 #include "rhi/RenderHardwareInterface.h"
+#include "renderModule/Held.h"
 
 #include "renderModule/renderPasses/RenderPass.h"
 
@@ -73,35 +74,35 @@ namespace SFE::Render::RenderPasses {
 
 		// One framebuffer per cascade layer. The layer used to come from gl_Layer in a geometry
 		// shader whose only other job was to copy the triangle through.
-		std::vector<FramebufferHandle> lightFbos;
-		TextureHandle  lightDepthMa;
-		SamplerHandle  lightSampler;
-		SamplerHandle  lightDepthSampler;
+		std::vector<Held<FramebufferHandle>> lightFbos;
+		Held<TextureHandle> lightDepthMa;
+		Held<SamplerHandle> lightSampler;
+		Held<SamplerHandle> lightDepthSampler;
 
 		// Opaque casters render depth only; anything with a cutout or dithered opacity needs a
 		// fragment shader with discard, which costs early-Z, so it gets its own pipeline.
 		// Each one a kind of vertex (GpuScene::VertexKind): for the casters that hang from no bone, for those that do, and for
 		// those drawn by their clusters, their vertices pulled.
-		PipelineHandle pipelineOpaque[GpuScene::kVertexKinds];
+		Held<PipelineHandle> pipelineOpaque[GpuScene::kVertexKinds];
 		// The scene's voxels and impostors, after each cascade's casters (GpuScene::drawVoxels, drawImpostors).
-		PipelineHandle pipelineVoxels;
-		PipelineHandle pipelineImpostors;
-		PipelineHandle pipelineCutout[GpuScene::kVertexKinds];
-		PipelineHandle pipelineCutoutSolid[GpuScene::kVertexKinds]; // a cut-out caster drawn solid in the far cascades
+		Held<PipelineHandle> pipelineVoxels;
+		Held<PipelineHandle> pipelineImpostors;
+		Held<PipelineHandle> pipelineCutout[GpuScene::kVertexKinds];
+		Held<PipelineHandle> pipelineCutoutSolid[GpuScene::kVertexKinds]; // a cut-out caster drawn solid in the far cascades
 		// The three again for a displaced relief (GpuScene::DrawGroup::tessellated): cut and moved by its heights as the
 		// surface is (cascadeShadowMap_relief.*), so it casts the shadow of its relief. Empty where the device has no
 		// tessellation: drawn as any caster. No relief is drawn by its clusters: the third of each empty.
-		PipelineHandle pipelineOpaqueRelief[GpuScene::kVertexKinds];
-		PipelineHandle pipelineCutoutRelief[GpuScene::kVertexKinds];
-		PipelineHandle pipelineCutoutSolidRelief[GpuScene::kVertexKinds];
-		RenderPassHandle renderPass;
-		RenderPassHandle loadRenderPass; // the second occlusion phase draws over the first one's depth
+		Held<PipelineHandle> pipelineOpaqueRelief[GpuScene::kVertexKinds];
+		Held<PipelineHandle> pipelineCutoutRelief[GpuScene::kVertexKinds];
+		Held<PipelineHandle> pipelineCutoutSolidRelief[GpuScene::kVertexKinds];
+		Held<RenderPassHandle> renderPass;
+		Held<RenderPassHandle> loadRenderPass; // the second occlusion phase draws over the first one's depth
 
 		// Set 0 holds the buffers and differs per cascade (each has its own visible list); set 1 holds the
 		// caster's mask texture and is shared by every cascade.
 		struct Cascade {
 			GpuScene::View view;
-			DescriptorSetHandle set;
+			Held<DescriptorSetHandle> set;
 			uint32_t boundIds[5]{};
 			uint32_t matricesId = UINT32_MAX; // transient buffer binding 11 was last written with
 			// What the map was last drawn with; a cascade that skips a frame is lit with these.
@@ -115,11 +116,13 @@ namespace SFE::Render::RenderPasses {
 		static constexpr float kCasterReachTowardsSun = 400.f;
 		// Cascades that may yet be drawn, carried on from frame to frame (shadowRefreshRate).
 		float mDrawBudget = 0.f;
-		Render::DescriptorSetLayoutHandle mBufferLayout;
-		Render::DescriptorSetLayoutHandle mTextureLayout;
+		Held<DescriptorSetLayoutHandle> mBufferLayout;
+		Held<DescriptorSetLayoutHandle> mTextureLayout;
 		// Set 1 of the relief's pipelines: the mask at 4 and the heights at 6, a set each pair, made once.
-		Render::DescriptorSetLayoutHandle mReliefTextureLayout;
-		std::unordered_map<uint64_t, DescriptorSetHandle> mReliefSets;
+		Held<DescriptorSetLayoutHandle> mReliefTextureLayout;
+		std::unordered_map<uint64_t, Held<DescriptorSetHandle>> mReliefSets;
+		// The shader modules its pipelines are made of, let go of with it.
+		std::vector<Held<ShaderModuleHandle>> mShaders;
 		DescriptorSetHandle reliefSet(TextureHandle mask, TextureHandle heights);
 		std::vector<Cascade> mCascades;
 		SingleTextureSets mMaskSets;
@@ -129,7 +132,6 @@ namespace SFE::Render::RenderPasses {
 		bool mInited = false;
 		Data mData;
 
-		SFE::MeshObject3D mGlassShadowMesh;
 		SFE::RenderMeshData mGlassShadowMeshData;
 	};
 }

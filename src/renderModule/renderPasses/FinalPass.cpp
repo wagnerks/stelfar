@@ -34,7 +34,6 @@ namespace {
 	constexpr uint32_t kGlareSlots = 3;
 	// bloom_extract.cs's work group: a tile of this many texels a side.
 	constexpr uint32_t kBloomTile = 16;
-	SFE::Render::BufferHandle gGlareSeen{};
 	uint32_t gFrame = 0;
 
 	// A number to tune (Params), read here only: static, it is bound once and for good.
@@ -46,7 +45,7 @@ namespace {
 	}();
 }
 
-SFE::Render::PipelineHandle FinalPass::makeFullscreen(SFE::Render::RenderHardwareInterface* rhi, RenderPassHandle renderPass, const char* vsPath, const char* fsPath) {
+SFE::Render::Held<SFE::Render::PipelineHandle> FinalPass::makeFullscreen(SFE::Render::RenderHardwareInterface* rhi, RenderPassHandle renderPass, const char* vsPath, const char* fsPath) {
 	GraphicsPipelineDesc pipelineDesc;
 	pipelineDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
 	pipelineDesc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
@@ -57,9 +56,9 @@ SFE::Render::PipelineHandle FinalPass::makeFullscreen(SFE::Render::RenderHardwar
 	pipelineDesc.depthStencilState.depthWrite = false;
 	pipelineDesc.renderPass = renderPass;
 	pipelineDesc.descriptorSetLayouts = { mLayout };
-	pipelineDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, vsPath);
-	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, fsPath);
-	return rhi->createGraphicsPipeline(pipelineDesc);
+	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, vsPath));
+	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, fsPath));
+	return own(rhi->createGraphicsPipeline(pipelineDesc));
 }
 
 void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
@@ -68,7 +67,7 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	SamplerDesc samplerDesc;
 	samplerDesc.minFilter = FilterMode::Linear;
 	samplerDesc.magFilter = FilterMode::Linear;
-	mSampler = rhi->createSampler(samplerDesc);
+	mSampler = own(rhi->createSampler(samplerDesc));
 
 	DescriptorSetLayoutDesc layoutDesc;
 	layoutDesc.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
@@ -76,29 +75,29 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layoutDesc.bindings.emplace_back(2, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(3, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
-	mLayout = rhi->createDescriptorSetLayout(layoutDesc);
-	// bloom_extract.cs's: the picture, the depth, its target, the post block and the glare's frames (gGlareSeen).
+	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
+	// bloom_extract.cs's: the picture, the depth, its target, the post block and the glare's frames (mGlareSeen).
 	DescriptorSetLayoutDesc bloomLayout;
 	bloomLayout.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
 	bloomLayout.bindings.emplace_back(1, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
 	bloomLayout.bindings.emplace_back(4, DescriptorType::StorageImage, ShaderStage::Compute);
 	bloomLayout.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Compute);
 	bloomLayout.bindings.emplace_back(16, DescriptorType::StorageBuffer, ShaderStage::Compute);
-	mBloomLayout = rhi->createDescriptorSetLayout(bloomLayout);
-	if (!gGlareSeen) {
+	mBloomLayout = own(rhi->createDescriptorSetLayout(bloomLayout));
+	if (!mGlareSeen) {
 		BufferDesc glare;
 		glare.size = kGlareSlots * sizeof(uint32_t);
 		glare.usage = BufferUsage::Storage;
 		glare.cpuAccess = CpuAccess::None;
 		glare.debugName = "Glare seen";
-		gGlareSeen = rhi->createBuffer(glare);
+		mGlareSeen = own(rhi->createBuffer(glare));
 	}
 	// One set per frame slot: what it binds alternates with the slot, and writing a set the previous
 	// frame still binds costs a copy of it.
 	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mBloomSets.push_back(rhi->allocateDescriptorSet(mBloomLayout));
-		mPostSets.push_back(rhi->allocateDescriptorSet(mLayout));
-		mToneSets.push_back(rhi->allocateDescriptorSet(mLayout));
+		mBloomSets.push_back(own(rhi->allocateDescriptorSet(mBloomLayout)));
+		mPostSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
+		mToneSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
 	}
 
 	RenderPassDesc bloomRp;
@@ -106,20 +105,20 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	bloomRp.colorAttachments[0].loadOp = AttachmentLoadOp::Clear;
 	bloomRp.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
 	bloomRp.colorAttachments[0].format = TextureFormat::RGBA16F;
-	mBloomPass = rhi->createRenderPass(bloomRp);
+	mBloomPass = own(rhi->createRenderPass(bloomRp));
 
 	RenderPassDesc displayRp;
 	displayRp.colorAttachmentCount = 1;
 	displayRp.colorAttachments[0].loadOp = AttachmentLoadOp::Clear;
 	displayRp.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
 	displayRp.colorAttachments[0].format = TextureFormat::RGBA8;
-	mDisplayPass = rhi->createRenderPass(displayRp);
+	mDisplayPass = own(rhi->createRenderPass(displayRp));
 
-	if (const auto shader = rhi->loadShader(ShaderStage::Compute, "shaders/bloom_extract.cs")) {
+	if (const auto shader = keep(mShaders, rhi->loadShader(ShaderStage::Compute, "shaders/bloom_extract.cs"))) {
 		ComputePipelineDesc bloom;
 		bloom.compute = shader;
 		bloom.descriptorSetLayouts = { mBloomLayout };
-		mBloomPipeline = rhi->createComputePipeline(bloom);
+		mBloomPipeline = own(rhi->createComputePipeline(bloom));
 	}
 	mPostPipeline = makeFullscreen(rhi, mDisplayPass, "shaders/deferred_shading.vs", "shaders/post.fs");
 	mTonePipeline = makeFullscreen(rhi, mBloomPass, "shaders/deferred_shading.vs", "shaders/post_tonemap.fs");
@@ -135,13 +134,13 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 		Target t;
 		t.size = size;
 		desc.debugName = "Exposure luminance";
-		t.texture = rhi->createTexture(desc);
+		t.texture = own(rhi->createTexture(desc));
 		FramebufferDesc fb;
 		fb.width = size;
 		fb.height = size;
 		fb.renderPass = mBloomPass;
 		fb.colorAttachments = { { t.texture } };
-		t.fbo = rhi->createFramebuffer(fb);
+		t.fbo = own(rhi->createFramebuffer(fb));
 		return t;
 	};
 	for (const uint32_t size : { 64u, 16u, 4u, 1u }) {
@@ -152,7 +151,7 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mAdaptSets.resize((std::max)(1u, rhi->framesInFlight()));
 	for (auto& sets : mAdaptSets) {
 		for (size_t i = 0; i < mLuminance.size() + 1; ++i) {
-			sets.push_back(rhi->allocateDescriptorSet(mLayout));
+			sets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
 		}
 	}
 
@@ -162,8 +161,8 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mOverlayFont = FontsRegistry::instance()->getFont("fonts/DroidSans.ttf", 22);
 
 	GraphicsPipelineDesc shapeDesc;
-	shapeDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/overlay_shape.vs");
-	shapeDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/overlay_shape.fs");
+	shapeDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/overlay_shape.vs"));
+	shapeDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/overlay_shape.fs"));
 	shapeDesc.layout.bindings.push_back({ 0, static_cast<uint32_t>(sizeof(Math::Vec2)), VertexInputRate::PerVertex });
 	shapeDesc.layout.attributes.push_back({ 0, 0, VertexFormat::Float2, 0, false });
 	shapeDesc.topology = PrimitiveTopology::Triangles;
@@ -176,9 +175,9 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	shapeDesc.renderPass = mDisplayPass;
 	shapeDesc.pushConstantSize = static_cast<uint32_t>(sizeof(Math::Vec4));
 	shapeDesc.pushConstantStages = ShaderStage::Fragment;
-	mOverlayFillPipeline = rhi->createGraphicsPipeline(shapeDesc);
+	mOverlayFillPipeline = own(rhi->createGraphicsPipeline(shapeDesc));
 	shapeDesc.topology = PrimitiveTopology::Lines;
-	mOverlayLinePipeline = rhi->createGraphicsPipeline(shapeDesc);
+	mOverlayLinePipeline = own(rhi->createGraphicsPipeline(shapeDesc));
 }
 
 void FinalPass::resize(SystemsModule::RenderData&) {
@@ -186,7 +185,7 @@ void FinalPass::resize(SystemsModule::RenderData&) {
 	// each way, written by bloom_extract.cs.
 	auto* rhi = Engine::instance()->rhi();
 	if (mBloomTex) {
-		rhi->destroyTexture(mBloomTex);
+		mBloomTex.reset();
 	}
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	TextureDesc bloom;
@@ -195,7 +194,7 @@ void FinalPass::resize(SystemsModule::RenderData&) {
 	bloom.format = TextureFormat::RGBA16F;
 	bloom.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::Storage;
 	bloom.debugName = "Bloom";
-	mBloomTex = rhi->createTexture(bloom);
+	mBloomTex = own(rhi->createTexture(bloom));
 	// Half floats: the tonemapped colour is in 0..1, and 8 bits would round the neighbours the sharpening compares.
 	Utils::screenTarget("Tone mapped picture", mToneTex, mToneFbo, mBloomPass, TextureFormat::RGBA16F, 1, true);
 	Utils::screenTarget("Display picture", mDisplayTex, mDisplayFbo, mDisplayPass, TextureFormat::RGBA8, 1, true);
@@ -495,7 +494,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		WriteDescriptor glare{};
 		glare.set = mBloomSet;
 		glare.binding = 16;
-		glare.buffers.push_back({ gGlareSeen, 0, kGlareSlots * sizeof(uint32_t) });
+		glare.buffers.push_back({ mGlareSeen, 0, kGlareSlots * sizeof(uint32_t) });
 		// The scene's depth, for the sun's rays to be gathered from the sky alone (bloom_extract.cs); without it all of it
 		// is taken for the sky, as it was before.
 		WriteDescriptor depth{};
@@ -519,7 +518,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		const auto width = static_cast<uint32_t>((std::max)(1, screen.postW / 4));
 		const auto height = static_cast<uint32_t>((std::max)(1, screen.postH / 4));
 		rhi->cmdBindPipeline(cmd, mBloomPipeline);
-		rhi->cmdBindDescriptorSets(cmd, mBloomPipeline, 0, &mBloomSet, 1, &post.offset, 1);
+		rhi->cmdBindDescriptorSets(cmd, mBloomPipeline, 0, mBloomSet.address(), 1, &post.offset, 1);
 		rhi->cmdDispatch(cmd, (width + kBloomTile - 1) / kBloomTile, (height + kBloomTile - 1) / kBloomTile, 1);
 	}
 
@@ -538,7 +537,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		beginInfo.height = screen.postH;
 		rhi->cmdBeginRenderPass(cmd, beginInfo);
 		rhi->cmdBindPipeline(cmd, mTonePipeline);
-		rhi->cmdBindDescriptorSets(cmd, mTonePipeline, 0, &toneSet, 1, &post.offset, 1);
+		rhi->cmdBindDescriptorSets(cmd, mTonePipeline, 0, toneSet.address(), 1, &post.offset, 1);
 		Utils::renderQuad(cmd);
 		rhi->cmdEndRenderPass(cmd);
 	}
@@ -589,7 +588,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		beginInfo.height = screen.postH;
 		rhi->cmdBeginRenderPass(cmd, beginInfo);
 		rhi->cmdBindPipeline(cmd, mPostPipeline);
-		rhi->cmdBindDescriptorSets(cmd, mPostPipeline, 0, &mPostSet, 1, &post.offset, 1);
+		rhi->cmdBindDescriptorSets(cmd, mPostPipeline, 0, mPostSet.address(), 1, &post.offset, 1);
 		Utils::renderQuad(cmd);
 		// Unless the player turned the frame's timings off (Window::display). Where they show is kept clear of the debug UI's
 		// windows while they are on, the debug UI up or not, so the windows that open with it find them there (counted from

@@ -62,21 +62,14 @@ namespace SFE::ComponentsModule {
 		void cacheMatrices();
 
 		static const std::vector<Math::Mat4>& getCacheLightSpaceMatrices();
-		static void debugDraw(const std::vector<SFE::Math::Mat4>& lightSpaceMatrices, const Math::Mat4& cameraProjection, const Math::Mat4& cameraView);
 		static void clearCacheMatrices();
 	private:
-		static void drawCascadeVolumeVisualizers(const std::vector<SFE::Math::Mat4>& lightMatrices);
 		static inline std::vector<Math::Mat4> mLightMatricesCache;
 
 
 		std::vector<Math::Mat4> mLightSpaceMatrices;
 		bool mDirty = true;
 
-		static inline bool mInited = false;
-
-		static inline Render::PipelineHandle debugPipeline;
-		static inline Render::BufferHandle debugMatricesUBO;
-		static inline Render::BufferHandle debugMatricesEBO;
 	};
 }
 

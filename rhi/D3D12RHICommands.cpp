@@ -1392,7 +1392,8 @@ namespace SFE::Render {
 		if (dsv && pass->desc.depthAttachment.loadOp == AttachmentLoadOp::Clear) {
 			const float depth = cmd.overrideDepth ? cmd.clearDepth : pass->desc.depthAttachment.clearDepth;
 			const uint8_t stencil = cmd.overrideStencil ? cmd.clearStencil : pass->desc.depthAttachment.clearStencil;
-			const bool withStencil = pass->desc.depthAttachment.hasStencil && target.dsv == DXGI_FORMAT_D24_UNORM_S8_UINT;
+			const bool withStencil = pass->desc.depthAttachment.hasStencil
+				&& (target.dsv == DXGI_FORMAT_D24_UNORM_S8_UINT || target.dsv == DXGI_FORMAT_D32_FLOAT_S8X24_UINT);
 			list->ClearDepthStencilView(*dsv, D3D12_CLEAR_FLAG_DEPTH | (withStencil ? D3D12_CLEAR_FLAG_STENCIL : D3D12_CLEAR_FLAGS(0)), depth, stencil,
 				whole ? 0u : 1u, whole ? nullptr : &area);
 		}

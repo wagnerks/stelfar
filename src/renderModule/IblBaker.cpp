@@ -363,7 +363,7 @@ namespace SFE::Render {
 			irrDesc.format = TextureFormat::RGBA32F;
 			irrDesc.mipLevels = 1;
 			irrDesc.debugName = "Sky light irradiance";
-			maps.irradiance = rhi->createTexture(irrDesc, nullptr);
+			maps.irradiance = own(rhi->createTexture(irrDesc, nullptr));
 
 			TextureDesc preDesc;
 			preDesc.width = kPreSize;
@@ -372,14 +372,14 @@ namespace SFE::Render {
 			preDesc.format = TextureFormat::RGBA32F;
 			preDesc.mipLevels = kPreMips;
 			preDesc.debugName = "Sky light reflections";
-			maps.prefilter = rhi->createTexture(preDesc, nullptr);
+			maps.prefilter = own(rhi->createTexture(preDesc, nullptr));
 
 			TextureDesc lutDesc;
 			lutDesc.width = kLutSize;
 			lutDesc.height = kLutSize;
 			lutDesc.format = TextureFormat::RGBA32F;
 			lutDesc.debugName = "Sky light BRDF table";
-			maps.brdfLut = rhi->createTexture(lutDesc, texels.brdfLut.data());
+			maps.brdfLut = own(rhi->createTexture(lutDesc, texels.brdfLut.data()));
 
 			SamplerDesc cubeSamp;
 			cubeSamp.minFilter = FilterMode::Linear;
@@ -387,13 +387,13 @@ namespace SFE::Render {
 			cubeSamp.addressU = AddressMode::ClampToEdge;
 			cubeSamp.addressV = AddressMode::ClampToEdge;
 			cubeSamp.addressW = AddressMode::ClampToEdge;
-			maps.irradianceSampler = rhi->createSampler(cubeSamp);
+			maps.irradianceSampler = own(rhi->createSampler(cubeSamp));
 
 			SamplerDesc mipSamp = cubeSamp;
 			mipSamp.minFilter = FilterMode::LinearMipmapLinear;
-			maps.prefilterSampler = rhi->createSampler(mipSamp);
+			maps.prefilterSampler = own(rhi->createSampler(mipSamp));
 
-			maps.lutSampler = rhi->createSampler(cubeSamp);
+			maps.lutSampler = own(rhi->createSampler(cubeSamp));
 		}
 		uploadCube(rhi, maps.irradiance, kIrrSize, 0, texels.irradiance);
 		for (int mip = 0; mip < kPreMips; ++mip) {

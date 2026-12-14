@@ -178,7 +178,7 @@ namespace {
 				const auto* cached = AssetsManager::instance()->getAsset<Texture>(slot.path);
 				auto* texture = TextureHandler::loadTexture(slot.path, cached ? cached->flip : false,
 					cached ? cached->storage : TextureStorage::Streamed);
-				slot.texture = texture->texture;
+				slot.texture = texture;
 				if (texture != none && std::find(textures.begin(), textures.end(), texture) == textures.end()) {
 					std::lock_guard lock(gResidencyMutex);
 					++gUsers[texture];
@@ -195,7 +195,7 @@ namespace {
 		for (auto* part : parts) {
 			for (auto& [type, slot] : part->material.materialTextures) {
 				if (!slot.path.empty()) {
-					slot.texture = distantTexture(slot.path, most)->texture;
+					slot.texture = distantTexture(slot.path, most);
 				}
 			}
 		}
@@ -465,7 +465,7 @@ namespace {
 			const auto path = directory + "/" + *file;
 			auto* tex = fileThere(path) ? TextureHandler::loadTexture(path, false, TextureStorage::Streamed) : nullptr;
 			if (tex && tex->isValid()) {
-				material[slot] = SFE::MaterialTexture{ tex->texture, slot, slot };
+				material[slot] = SFE::MaterialTexture{ tex, slot, slot };
 				material[slot].path = tex->assetPath;
 			}
 			else {
@@ -1157,7 +1157,7 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 		}
 		int uv = 0;
 		assimpMaterial->Get(AI_MATKEY_UVWSRC(uvType, 0), uv);
-		material[type] = SFE::MaterialTexture{ maps.front()->texture, type, type, uv };
+		material[type] = SFE::MaterialTexture{ maps.front(), type, type, uv };
 		material[type].path = maps.front()->assetPath;
 		if (type == SFE::DIFFUSE) {
 			onDiffuse(maps.front());
@@ -1181,7 +1181,7 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 				if (!gltfPbr && type == SFE::METALLIC && !looksLikeMetalnessMap(tex)) {
 					continue;
 				}
-				material[type] = SFE::MaterialTexture{ tex->texture, type, type };
+				material[type] = SFE::MaterialTexture{ tex, type, type };
 				material[type].path = tex->assetPath;
 				if (type == SFE::DIFFUSE) {
 					onDiffuse(tex);
@@ -1387,7 +1387,7 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 			for (const auto& candidate : textureFileCandidates(thicknessFile.C_Str(), directory)) {
 				auto* const tex = fileThere(candidate) ? TextureHandler::loadTexture(candidate, false, TextureStorage::Streamed) : nullptr;
 				if (tex && tex != fallback && tex->isValid()) {
-					material[SFE::SUBSURFACE] = SFE::MaterialTexture{ tex->texture, SFE::SUBSURFACE, SFE::SUBSURFACE, static_cast<int>(thicknessUv) };
+					material[SFE::SUBSURFACE] = SFE::MaterialTexture{ tex, SFE::SUBSURFACE, SFE::SUBSURFACE, static_cast<int>(thicknessUv) };
 					material[SFE::SUBSURFACE].path = tex->assetPath;
 					break;
 				}

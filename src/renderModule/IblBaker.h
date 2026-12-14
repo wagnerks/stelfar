@@ -4,15 +4,17 @@
 
 #include "componentsModule/SkyComponent.h"
 #include "rhi/RenderHardwareInterface.h"
+#include "renderModule/Held.h"
 
 namespace SFE::Render {
+	// Held: they go with whoever holds them.
 	struct IblMaps {
-		TextureHandle irradiance;
-		TextureHandle prefilter;
-		TextureHandle brdfLut;
-		SamplerHandle irradianceSampler;
-		SamplerHandle prefilterSampler;
-		SamplerHandle lutSampler;
+		Held<TextureHandle> irradiance;
+		Held<TextureHandle> prefilter;
+		Held<TextureHandle> brdfLut;
+		Held<SamplerHandle> irradianceSampler;
+		Held<SamplerHandle> prefilterSampler;
+		Held<SamplerHandle> lutSampler;
 	};
 
 	// What the maps hold: the irradiance cube's faces, the prefiltered cube's by mip, and the BRDF table.

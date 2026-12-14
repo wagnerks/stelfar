@@ -2,6 +2,7 @@
 
 #include "EngineTestFixture.h"
 #include "core/NativeLibraries.h"
+#include "logsModule/CrashReport.h"
 
 #include <string_view>
 
@@ -22,6 +23,12 @@ int main(int argc, char** argv) {
 	}
 #endif
 	testing::InitGoogleTest(&argc, argv);
+#ifdef _WIN32
+	// Run with --gtest_catch_exceptions=0, a crash is the engine's to report: its stack in crash.log under the content root.
+	if (!GTEST_FLAG_GET(catch_exceptions)) {
+		SFE::LogsModule::CrashReport::install();
+	}
+#endif
 	testing::AddGlobalTestEnvironment(new SFE::EngineTests::EngineEnvironment);
 	return RUN_ALL_TESTS();
 }

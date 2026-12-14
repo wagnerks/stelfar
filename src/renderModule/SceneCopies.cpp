@@ -400,6 +400,22 @@ namespace SFE::Render {
 				rhi->destroyBuffer(buffer);
 			}
 		}
+		for (const auto set : mNeedSets) {
+			if (set) {
+				rhi->freeDescriptorSet(set);
+			}
+		}
+		for (const auto pipeline : { mNeedPipeline, mClearPipeline, mNodesPipeline, mArgsPipeline, mCopiesPipeline, mBinsPipeline, mScatterPipeline,
+				 mBricksPipeline }) {
+			if (pipeline) {
+				rhi->destroyGraphicsPipeline(pipeline);
+			}
+		}
+		for (const auto layout : { mWalkLayout, mDrawLayout, mNeedLayout }) {
+			if (layout) {
+				rhi->destroyDescriptorSetLayout(layout);
+			}
+		}
 		for (const auto& [path, module] : mShaders) {
 			if (module) {
 				rhi->destroyShaderModule(module);
@@ -430,9 +446,9 @@ namespace SFE::Render {
 			draw.bindings.push_back({ binding, DescriptorType::CombinedImageSampler, ShaderStage::Fragment });
 		}
 		mDrawLayout = rhi->createDescriptorSetLayout(draw);
-		const auto pipeline = [&](const char* shader) {
+		const auto pipeline = [&](const char* path) {
 			ComputePipelineDesc desc;
-			desc.compute = rhi->loadShader(ShaderStage::Compute, shader);
+			desc.compute = shader(ShaderStage::Compute, path);
 			desc.descriptorSetLayouts = { mWalkLayout };
 			desc.pushConstantSize = sizeof(Step);
 			return rhi->createComputePipeline(desc);
@@ -450,7 +466,7 @@ namespace SFE::Render {
 		}
 		mNeedLayout = rhi->createDescriptorSetLayout(need);
 		ComputePipelineDesc needDesc;
-		needDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/scene_need.cs");
+		needDesc.compute = shader(ShaderStage::Compute, "shaders/scene_need.cs");
 		needDesc.descriptorSetLayouts = { mNeedLayout };
 		needDesc.pushConstantSize = sizeof(NeedStep);
 		mNeedPipeline = rhi->createComputePipeline(needDesc);

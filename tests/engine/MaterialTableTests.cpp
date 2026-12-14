@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "EngineTestFixture.h"
+#include "assetsModule/TextureHandler.h"
 #include "assetsModule/modelModule/Material.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "componentsModule/MaterialComponent.h"
@@ -822,11 +823,14 @@ namespace SFE::EngineTests {
 		const auto plainIndex = table.acquire(MaterialComponent{});
 		EXPECT_EQ(bits(plainIndex), (1u << 5) | (2u << 7)) << "roughness green, metalness blue, the rest red, a normal's rgb";
 
-		const Render::TextureHandle albedo{ 7 };
-		const Render::TextureHandle packed{ 8 };
+		// Two pictures, as the device holds them: a slot names the picture.
+		::AssetsModule::Texture albedo;
+		albedo.texture = Render::TextureHandle{ 7 };
+		::AssetsModule::Texture packed;
+		packed.texture = Render::TextureHandle{ 8 };
 		MaterialComponent ground;
-		const auto add = [&](const int slot, const Render::TextureHandle texture, const std::string_view letters) {
-			ComponentsModule::MaterialData data{ slot, texture, 0 };
+		const auto add = [&](const int slot, const ::AssetsModule::Texture& texture, const std::string_view letters) {
+			ComponentsModule::MaterialData data{ slot, &texture, 0 };
 			ASSERT_TRUE(SFE::MapChannels::read(letters, data.channels)) << letters;
 			ground.materials.addMaterial(data);
 		};

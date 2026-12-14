@@ -12,7 +12,7 @@ namespace SFE::Render {
 	void recordParts(const CommandListHandle cmd, const uint32_t count, const std::function<void(uint32_t part, CommandListHandle list)>& record) {
 		auto* rhi = Engine::instance()->rhi();
 		std::vector<CommandListHandle> parts(count, cmd);
-		if (count <= 1 || rhi->gpuShaderMarks.load(std::memory_order_relaxed) || !rhi->beginParts(cmd, count, parts.data())) {
+		if (count <= 1 || rhi->gpuShaderMarks() || !rhi->beginParts(cmd, count, parts.data())) {
 			for (uint32_t part = 0; part < count; ++part) {
 				record(part, cmd);
 			}

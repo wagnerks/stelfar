@@ -1,5 +1,8 @@
 #pragma once
 
+#include <optional>
+#include <string_view>
+
 namespace SFE::Render {
 
 	enum class GraphicsBackend {
@@ -16,6 +19,10 @@ namespace SFE::Render {
 	// opengl/gl, vulkan/vk, none/null, d3d11/dx11, d3d12/dx12.
 	bool configureGraphicsBackend(int argc, char** argv);
 	GraphicsBackend activeGraphicsBackend();
+	// The backend the device is on from now on: its device moved to another (RhiSwitch). Any thread reads it.
+	void setActiveGraphicsBackend(GraphicsBackend backend);
+	// The backend a name names, as --backend takes it; none for another name.
+	std::optional<GraphicsBackend> graphicsBackendNamed(std::string_view name);
 	const char* graphicsBackendName(GraphicsBackend backend);
 
 }

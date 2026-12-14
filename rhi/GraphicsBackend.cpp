@@ -1,5 +1,6 @@
 #include "rhi/GraphicsBackend.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
@@ -9,7 +10,8 @@ namespace SFE::Render {
 	namespace {
 		// Vulkan unless asked otherwise: it draws the same picture as OpenGL for about a quarter less GPU time and half
 		// the main thread's.
-		GraphicsBackend gBackend = GraphicsBackend::Vulkan;
+		// Read from any thread; set as the engine starts, and again as its device moves to another backend (RhiSwitch).
+		std::atomic<GraphicsBackend> gBackend{ GraphicsBackend::Vulkan };
 
 		bool equalsIgnoreCase(std::string_view a, std::string_view b) {
 			if (a.size() != b.size()) {
@@ -24,9 +26,7 @@ namespace SFE::Render {
 			return true;
 		}
 
-		// An unknown name used to mean OpenGL, so a typo -- or a backend this build does not know -- ran the
-		// wrong one without a word.
-		std::optional<GraphicsBackend> parseName(std::string_view name) {
+		std::optional<GraphicsBackend> named(std::string_view name) {
 			if (equalsIgnoreCase(name, "opengl") || equalsIgnoreCase(name, "gl")) {
 				return GraphicsBackend::OpenGL;
 			}
@@ -42,6 +42,15 @@ namespace SFE::Render {
 			if (equalsIgnoreCase(name, "d3d12") || equalsIgnoreCase(name, "dx12")) {
 				return GraphicsBackend::D3D12;
 			}
+			return std::nullopt;
+		}
+
+		// An unknown name used to mean OpenGL, so a typo -- or a backend this build does not know -- ran the
+		// wrong one without a word.
+		std::optional<GraphicsBackend> parseName(std::string_view name) {
+			if (const auto backend = named(name)) {
+				return backend;
+			}
 			std::fprintf(stderr, "unknown graphics backend '%.*s' (expected opengl, vulkan, d3d11, d3d12 or none)\n",
 				static_cast<int>(name.size()), name.data());
 			return std::nullopt;
@@ -52,7 +61,7 @@ namespace SFE::Render {
 		bool ok = true;
 		const auto apply = [&](std::string_view name) {
 			if (const auto parsed = parseName(name)) {
-				gBackend = *parsed;
+				gBackend.store(*parsed, std::memory_order_release);
 			}
 			else {
 				ok = false;
@@ -80,7 +89,15 @@ namespace SFE::Render {
 	}
 
 	GraphicsBackend activeGraphicsBackend() {
-		return gBackend;
+		return gBackend.load(std::memory_order_acquire);
+	}
+
+	void setActiveGraphicsBackend(const GraphicsBackend backend) {
+		gBackend.store(backend, std::memory_order_release);
+	}
+
+	std::optional<GraphicsBackend> graphicsBackendNamed(const std::string_view name) {
+		return named(name);
 	}
 
 	const char* graphicsBackendName(const GraphicsBackend backend) {

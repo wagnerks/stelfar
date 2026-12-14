@@ -4,6 +4,7 @@
 
 #include "rhi/RenderHardwareInterface.h"
 #include "renderModule/BlockBlur.h"
+#include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -34,6 +35,8 @@ namespace SFE::Render::RenderPasses {
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 
 	private:
+		// The shader modules its pipelines are made of, let go of with it.
+		std::vector<Held<ShaderModuleHandle>> mShaders;
 		// sun_shadow.fs's block; std140, padded to whole vec4s. The tolerance is the blur's (BlockBlur).
 		struct PassParams {
 			float tolerance = 0.f;
@@ -46,7 +49,7 @@ namespace SFE::Render::RenderPasses {
 		// One set of each per frame slot: the G-buffer they read alternates with the slot (SSAOPass). Each keeps what it
 		// was last written with.
 		struct Slot {
-			DescriptorSetHandle maskSet;
+			Held<DescriptorSetHandle> maskSet;
 			TextureHandle depth;
 			TextureHandle normal;
 			TextureHandle material;
@@ -58,17 +61,17 @@ namespace SFE::Render::RenderPasses {
 		};
 		std::vector<Slot> mSlots;
 
-		DescriptorSetLayoutHandle mMaskSetLayout;
-		RenderPassHandle mMaskPass;
+		Held<DescriptorSetLayoutHandle> mMaskSetLayout;
+		Held<RenderPassHandle> mMaskPass;
 		// The blurred target cleared to lit, where there is no sun.
-		RenderPassHandle mBlurPass;
-		PipelineHandle mMaskPipeline;
+		Held<RenderPassHandle> mBlurPass;
+		Held<PipelineHandle> mMaskPipeline;
 		BlockBlur mBlur;
 
-		TextureHandle mMask;
-		FramebufferHandle mMaskFbo;
-		TextureHandle mBlurred;
-		FramebufferHandle mBlurredFbo;
-		SamplerHandle mSampler;
+		Held<TextureHandle> mMask;
+		Held<FramebufferHandle> mMaskFbo;
+		Held<TextureHandle> mBlurred;
+		Held<FramebufferHandle> mBlurredFbo;
+		Held<SamplerHandle> mSampler;
 	};
 }

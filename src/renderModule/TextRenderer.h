@@ -16,6 +16,7 @@
 #include "assetsModule/TextureHandler.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/Engine.h"
+#include "renderModule/DeviceLife.h"
 
 #include FT_FREETYPE_H
 
@@ -35,10 +36,20 @@ namespace SFE::Render {
             load(path, fontSize);
         }
 
-        // The atlas let go of on the device's thread (DeviceThread), whichever thread asks.
-        void clear() const;
+        // The atlas and its sampler let go of.
+        void clear();
+        // The atlas made again from the font's file, as it was loaded (Render::DeviceLife).
+        void remake() {
+            const auto path = mFontPath;
+            load(path, mFontSize);
+        }
 
         const GlyphInfo& getGlyphData(char c) const {
+            // A font whose file did not read has no glyphs: nothing, of no size.
+            static const GlyphInfo none{};
+            if (mGlyphs.empty()) {
+                return none;
+            }
             if (c >= mGlyphs.size()) {
                 assert(false && "try to draw symbol which is not exists in font");
                 return mGlyphs['?'];
@@ -66,7 +77,6 @@ namespace SFE::Render {
 
             if (!mFontPath.empty()) {
                 clear();
-                mAtlasTex = {};
                 mGlyphs.clear();
             }
 
@@ -225,8 +235,22 @@ namespace SFE::Render {
             }
         }
 
+        // Joins the device's life: the atlases let go of with it and made again from their files.
+        void init() override {
+            mDeviceLife = { "fonts", DeviceLife::Layer::Assets, [this] {
+                for (auto& [key, font] : mFonts) {
+                    font.clear();
+                }
+            }, [this] {
+                for (auto& [key, font] : mFonts) {
+                    font.remake();
+                }
+            } };
+        }
+
     protected:
         ~FontsRegistry() override {
+            mDeviceLife = {};
             for (auto& [key, font] : mFonts) {
                 font.clear();
             }
@@ -257,6 +281,7 @@ namespace SFE::Render {
         };
 
         std::unordered_map<FontKey, Font, KeyHasher> mFonts;
+        DeviceLife::Membership mDeviceLife;
     };
 
 	class TextRenderer : public Singleton<TextRenderer> {
@@ -307,7 +332,7 @@ namespace SFE::Render {
         }
 
         void renderText(CommandListHandle cmd, std::string text, float x, float y, float scale, Math::Vec3 color, Font* font) const {
-            if (!textRenderPipeline || !font || text.empty()) {
+            if (!textRenderPipeline || !font || !font->getAtlasTex() || text.empty()) {
                 return;
             }
             const float semiW = Engine::instance()->getWindow()->getScreenData().width * 0.5f;
@@ -391,12 +416,8 @@ namespace SFE::Render {
 		}
 
         void init() override {
-			auto* rhi = Engine::instance()->rhi();
-
-			DescriptorSetLayoutDesc texLayoutDesc;
-			texLayoutDesc.bindings.emplace_back(24, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
-			texSetLayout = rhi->createDescriptorSetLayout(texLayoutDesc);
-			createTextPipeline({});
+			makeOnDevice();
+			mDeviceLife = { "text", DeviceLife::Layer::Assets, [this] { letGoOfDevice(); }, [this] { makeOnDevice(); } };
         }
         inline static char msgBuf[2048];
         template <typename... Args>
@@ -405,9 +426,44 @@ namespace SFE::Render {
             return msgBuf;
         }
 	protected:
-        ~TextRenderer() override {}
+        ~TextRenderer() override {
+			mDeviceLife = {};
+			if (Singleton<Engine>::isAlive() && Engine::instance()->rhi() && !DeviceLife::ended()) {
+				letGoOfDevice();
+			}
+		}
 
 	private:
+		void makeOnDevice() {
+			DescriptorSetLayoutDesc texLayoutDesc;
+			texLayoutDesc.bindings.emplace_back(24, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+			texSetLayout = Engine::instance()->rhi()->createDescriptorSetLayout(texLayoutDesc);
+			createTextPipeline({});
+		}
+
+		// Everything it made on the device let go of; the pass it draws in binds itself again as it is made (bindRenderPass).
+		void letGoOfDevice() {
+			auto* rhi = Engine::instance()->rhi();
+			for (auto& [font, set] : texSets) {
+				rhi->freeDescriptorSet(set);
+			}
+			texSets.clear();
+			if (textRenderPipeline) {
+				rhi->destroyGraphicsPipeline(textRenderPipeline);
+			}
+			for (auto* module : { &textVertex, &textFragment }) {
+				if (*module) {
+					rhi->destroyShaderModule(*module);
+				}
+				*module = {};
+			}
+			if (texSetLayout) {
+				rhi->destroyDescriptorSetLayout(texSetLayout);
+			}
+			textRenderPipeline = {};
+			texSetLayout = {};
+		}
+
 		void createTextPipeline(RenderPassHandle rp) {
 			auto* rhi = Engine::instance()->rhi();
 			if (textRenderPipeline) {
@@ -420,8 +476,13 @@ namespace SFE::Render {
 			layoutDesc.attributes.push_back({0, 0, VertexFormat::Float4, 0, false });
 
 			GraphicsPipelineDesc pipelineDesc;
-			pipelineDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/text.vs");
-			pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/text.fs");
+			// Made once: the pipeline is made again with every pass it draws in, its modules are the same.
+			if (!textVertex) {
+				textVertex = rhi->loadShader(ShaderStage::Vertex, "shaders/text.vs");
+				textFragment = rhi->loadShader(ShaderStage::Fragment, "shaders/text.fs");
+			}
+			pipelineDesc.shaders.vertex = textVertex;
+			pipelineDesc.shaders.fragment = textFragment;
 			pipelineDesc.layout = layoutDesc;
 			pipelineDesc.topology = PrimitiveTopology::Triangles;
 			pipelineDesc.cullMode = CullMode::None;
@@ -437,8 +498,11 @@ namespace SFE::Render {
 		}
 
 		PipelineHandle textRenderPipeline;
+		ShaderModuleHandle textVertex;
+		ShaderModuleHandle textFragment;
 		DescriptorSetLayoutHandle texSetLayout;
 		mutable std::map<Font*, DescriptorSetHandle> texSets;   // a font's atlas, bound for its texts
+		DeviceLife::Membership mDeviceLife;
 	};
 }
 

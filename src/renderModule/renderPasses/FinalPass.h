@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <vector>
+#include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render {
@@ -17,10 +18,12 @@ namespace SFE::Render::RenderPasses {
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 
 	private:
+		// The shader modules its pipelines are made of, let go of with it.
+		std::vector<Held<ShaderModuleHandle>> mShaders;
 		float mSkyIn = 1.f;
 		Math::Vec3 mCameraPos{};
 		Math::Vec3 mCameraRot{};
-		PipelineHandle makeFullscreen(RenderHardwareInterface* rhi, RenderPassHandle renderPass, const char* vsPath, const char* fsPath);
+		Held<PipelineHandle> makeFullscreen(RenderHardwareInterface* rhi, RenderPassHandle renderPass, const char* vsPath, const char* fsPath);
 
 		// The debug overlay: the text, and behind it a graph of the last few seconds of frame and GPU times.
 		// Pixels, with the origin at the top left of the render target.
@@ -36,27 +39,27 @@ namespace SFE::Render::RenderPasses {
 		void addGraph(const Rect& rect, const float* samples, int count, int cursor, float scale, std::vector<Math::Vec2>& out) const;
 		void drawShapes(Render::CommandListHandle cmd, PipelineHandle pipeline, const std::vector<Math::Vec2>& vertices, const Math::Vec4& color);
 
-		PipelineHandle mOverlayFillPipeline{}; // triangles: the panel behind the graphs
-		PipelineHandle mOverlayLinePipeline{}; // line segments: the graphs themselves
+		Held<PipelineHandle> mOverlayFillPipeline; // triangles: the panel behind the graphs
+		Held<PipelineHandle> mOverlayLinePipeline; // line segments: the graphs themselves
 		std::vector<Math::Vec2> mOverlayVertices; // kept between frames so building the graph does not allocate
 		float mScreenWidth = 0.f;
 		float mScreenHeight = 0.f;
 
 		// What glows, a quarter of the picture's size each way: a compute pipeline (bloom_extract.cs) of its own layout.
-		PipelineHandle mBloomPipeline{};
-		DescriptorSetLayoutHandle mBloomLayout{};
-		PipelineHandle mPostPipeline{};
+		Held<PipelineHandle> mBloomPipeline;
+		Held<DescriptorSetLayoutHandle> mBloomLayout;
+		Held<PipelineHandle> mPostPipeline;
 		// The frame through the tonemap alone, for the sharpening to read its neighbours from.
-		PipelineHandle mTonePipeline{};
-		std::vector<DescriptorSetHandle> mToneSets; // one per frame slot
-		TextureHandle mToneTex{};
-		FramebufferHandle mToneFbo{};
-		RenderPassHandle mBloomPass{};
-		RenderPassHandle mDisplayPass{};
-		DescriptorSetLayoutHandle mLayout{};
-		std::vector<DescriptorSetHandle> mBloomSets; // one per frame slot
-		std::vector<DescriptorSetHandle> mPostSets; // one per frame slot
-		SamplerHandle mSampler{};
+		Held<PipelineHandle> mTonePipeline;
+		std::vector<Held<DescriptorSetHandle>> mToneSets; // one per frame slot
+		Held<TextureHandle> mToneTex;
+		Held<FramebufferHandle> mToneFbo;
+		Held<RenderPassHandle> mBloomPass;
+		Held<RenderPassHandle> mDisplayPass;
+		Held<DescriptorSetLayoutHandle> mLayout;
+		std::vector<Held<DescriptorSetHandle>> mBloomSets; // one per frame slot
+		std::vector<Held<DescriptorSetHandle>> mPostSets; // one per frame slot
+		Held<SamplerHandle> mSampler;
 
 		// Mirrors PostBlock in sfe_post.glsl. std140.
 		struct PostParams {
@@ -83,8 +86,8 @@ namespace SFE::Render::RenderPasses {
 		// Auto exposure and the sun's visibility for the flare: the frame's log luminance from 64x64 down to 1x1, and
 		// what the eye has adapted to, carried from frame to frame in two 1x1 targets that take turns.
 		struct Target {
-			TextureHandle texture{};
-			FramebufferHandle fbo{};
+			Held<TextureHandle> texture;
+			Held<FramebufferHandle> fbo;
 			uint32_t size = 0;
 		};
 		void adapt(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, TextureHandle src, const TransientAllocation& post);
@@ -92,14 +95,16 @@ namespace SFE::Render::RenderPasses {
 		Target mAdapted[2];
 		uint32_t mAdaptedCurrent = 0;
 		bool mAdaptedValid = false;
-		PipelineHandle mLuminanceLogPipeline{};
-		PipelineHandle mLuminanceDownPipeline{};
-		PipelineHandle mAdaptPipeline{};
-		std::vector<std::vector<DescriptorSetHandle>> mAdaptSets; // per frame slot, one per step
+		Held<PipelineHandle> mLuminanceLogPipeline;
+		Held<PipelineHandle> mLuminanceDownPipeline;
+		Held<PipelineHandle> mAdaptPipeline;
+		std::vector<std::vector<Held<DescriptorSetHandle>>> mAdaptSets; // per frame slot, one per step
 
-		TextureHandle mBloomTex{}; // written by bloom_extract.cs
-		TextureHandle mDisplayTex{};
-		FramebufferHandle mDisplayFbo{};
+		Held<TextureHandle> mBloomTex; // written by bloom_extract.cs
+		// The frames a glare source was last seen in (bloom_extract.cs).
+		Held<BufferHandle> mGlareSeen;
+		Held<TextureHandle> mDisplayTex;
+		Held<FramebufferHandle> mDisplayFbo;
 		Font* mOverlayFont = nullptr;
 	};
 }

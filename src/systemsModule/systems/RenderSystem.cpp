@@ -1,5 +1,6 @@
 ﻿#include "RenderSystem.h"
 #include "renderModule/Utils.h"
+#include "rhi/RhiSwitch.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -311,14 +312,48 @@ namespace SFE::SystemsModule {
 		// Before anything reads them: some passes read theirs as they are made, below.
 		registerGraphics(mGraphics);
 		mRenderData.graphics = mGraphics;
-		auto* rhi = Engine::instance()->rhi();
-		mGpuFrames = (std::max)(1u, rhi->framesInFlight());
-		mCameraUbo.resize(mGpuFrames);
-		mCameraUboPost.resize(mGpuFrames);
-		mFrameSet.resize(mGpuFrames);
-		constexpr size_t maxDrawSize = 4096;
-		mGpuCapacity = maxDrawSize;
+		mGpuCapacity = 4096;
+		mBoneCapacity = 4096;
 
+		// What the application asked of its list and could not be had is said first, and loud: a pass left out or put
+		// elsewhere draws another picture. Then the entries kept in the list's order, the passes that are to exist made
+		// with the rest of its part on the device; the others are made the first frame they are to (settlePasses), the
+		// scene being loaded after this.
+		for (const auto& error : passes.errors()) {
+			LogsModule::Logger::LOG_FATAL(false, "RenderSystem: the pass list was not built as asked: %s", error.c_str());
+		}
+		for (const auto& entry : passes.entries()) {
+			if (entry.enabled) {
+				placeEntry(entry, mPassEntries.size());
+			}
+		}
+		makeOnDevice();
+		mEverythingUp = false; // nothing yet: what is in the world already is taken up below and on the first frame
+		mDeviceLife = Render::DeviceLife::Membership("renderer", Render::DeviceLife::Layer::Systems, [this] { letGoOfDevice(); },
+			[this] { makeOnDevice(); });
+
+		// What is in the world already -- a scene loaded before this ctor -- never reached us through ARMATURE_UPDATED
+		// or ANIMATION_UPDATED, so its bones and clips are taken up here. Transforms are refreshed on the first frame,
+		// and GpuScene starts dirty.
+		auto& live = ECSHandler::registry();
+		for (auto id : live.getAllEntities()) {
+			if (live.hasComponent<ComponentsModule::ArmatureBonesComponent>(id)) {
+				markGpuDirty(mGpuDirtyBones, id);
+			}
+			if (live.hasComponent<ComponentsModule::AnimationComponent>(id)) {
+				markGpuDirty(mDirtyAnimations, id);
+			}
+		}
+	}
+
+
+	void RenderSystem::makeOnDevice() {
+		auto* rhi = Engine::instance()->rhi();
+		// As many frames in flight as this device has.
+		mGpuFrames = (std::max)(1u, rhi->framesInFlight());
+		mCameraUbo.assign(mGpuFrames, {});
+		mCameraUboPost.assign(mGpuFrames, {});
+		mFrameSet.assign(mGpuFrames, {});
 		{
 			Render::DescriptorSetLayoutDesc frameLayout;
 			frameLayout.bindings = {
@@ -359,8 +394,7 @@ namespace SFE::SystemsModule {
 		Render::Limbs::instance().create(*rhi);
 		Render::createTerrainPatch(*rhi);
 
-		createSceneBuffers(maxDrawSize);
-		mBoneCapacity = 4096;
+		createSceneBuffers(mGpuCapacity);
 		makeBoneBuffers(mBoneCapacity);
 		mScene.init();
 		mRenderData.scene = &mScene;
@@ -369,32 +403,56 @@ namespace SFE::SystemsModule {
 		}
 		bindGpuFrame();
 
-		// What the application asked of its list and could not be had is said first, and loud: a pass left out or put
-		// elsewhere draws another picture. Then the entries kept in the list's order, and the passes that are to exist
-		// now made and initialised one by one in that order; the rest are made the first frame they are to (settlePasses),
-		// the scene being loaded after this.
-		for (const auto& error : passes.errors()) {
-			LogsModule::Logger::LOG_FATAL(false, "RenderSystem: the pass list was not built as asked: %s", error.c_str());
-		}
-		for (const auto& entry : passes.entries()) {
-			if (entry.enabled) {
-				placeEntry(entry, mPassEntries.size());
-			}
-		}
 		settlePasses(false);
+		// Everything the world holds goes up again with the next frame, into what was just made.
+		mEverythingUp = true;
+	}
 
-		// What is in the world already -- a scene loaded before this ctor -- never reached us through ARMATURE_UPDATED
-		// or ANIMATION_UPDATED, so its bones and clips are taken up here. Transforms are refreshed on the first frame,
-		// and GpuScene starts dirty.
-		auto& live = ECSHandler::registry();
-		for (auto id : live.getAllEntities()) {
-			if (live.hasComponent<ComponentsModule::ArmatureBonesComponent>(id)) {
-				markGpuDirty(mGpuDirtyBones, id);
-			}
-			if (live.hasComponent<ComponentsModule::AnimationComponent>(id)) {
-				markGpuDirty(mDirtyAnimations, id);
+	void RenderSystem::letGoOfDevice() {
+		waitDeviceFrame();
+		auto* rhi = Engine::instance()->rhi();
+		// The passes first: what they made of the channels and the targets goes with them, and they unpublish.
+		for (size_t i = 0; i < mRenderPasses.size(); ++i) {
+			if (mRenderPasses[i]) {
+				letGoOf(i);
 			}
 		}
+		targetsChanged();
+		mResources = std::make_unique<Render::Resources>();
+		mRenderData.resources = mResources.get();
+		// The channels' device objects, what the application wrote into them kept.
+		Render::Decals::instance().destroy(*rhi);
+		Render::UserFrameSet::instance().destroy();
+		Render::EntityUser::instance().letGoOfDevice();
+		Render::Limbs::instance().letGoOfDevice();
+		Render::destroyTerrainPatch();
+		mScene.letGoOfDevice();
+		mMaterials.letGoOfDevice();
+		for (uint32_t slot = 0; slot < mGpuFrames; ++slot) {
+			rhi->destroyBuffer(mCameraUbo[slot]);
+			rhi->destroyBuffer(mCameraUboPost[slot]);
+			if (mFrameSet[slot]) {
+				rhi->freeDescriptorSet(mFrameSet[slot]);
+			}
+			mCameraUbo[slot] = {};
+			mCameraUboPost[slot] = {};
+			mFrameSet[slot] = {};
+		}
+		mFrameSetPatchHeights.clear();
+		mFrameSetWords.clear();
+		for (auto* buffer : { &transforms, &prevTransforms, &bones, &prevBones }) {
+			rhi->destroyBuffer(*buffer);
+			*buffer = {};
+		}
+		if (frameSetLayout) {
+			rhi->destroyDescriptorSetLayout(frameSetLayout);
+		}
+		frameSetLayout = {};
+		mRenderData.frameSetLayout = {};
+		// Made at the sizes they have now by makeOnDevice, not by the next upload.
+		mUpload.transformCapacity = 0;
+		mUpload.boneCapacity = 0;
+		bindGpuFrame();
 	}
 
 	namespace {
@@ -612,6 +670,18 @@ namespace SFE::SystemsModule {
 	}
 
 	void RenderSystem::gatherScene() {
+		if (mEverythingUp) {
+			// The device made anew (makeOnDevice): every transform, pose and clip the world holds goes up into what it made,
+			// as into buffers grown.
+			mEverythingUp = false;
+			stageAllTransforms();
+			mUpload.bonesGrown = true;
+			std::lock_guard lock(mGpuDirtyMutex);
+			auto& live = ECSHandler::registry();
+			for (auto [id, animation] : live.view<const ComponentsModule::AnimationComponent>()) {
+				mDirtyAnimations.push_back(id);
+			}
+		}
 		if (mRefreshTransforms) {
 			// A reload that finished before we subscribed -- or while the constructor ran -- never reached
 			// notify, so the copies are taken from the source once, now that every later reload does.
@@ -868,6 +938,10 @@ namespace SFE::SystemsModule {
 		// was taken for the old ones does not.
 		mGpuCapacity = newCap;
 		mUpload.transformCapacity = newCap;
+		stageAllTransforms();
+	}
+
+	void RenderSystem::stageAllTransforms() {
 		mUpload.transforms.clear();
 		std::vector<ecss::EntityId> ids;
 		for (auto [entId, comp] : ECSHandler::registry().view<const ComponentsModule::TransformMatComp>()) {
@@ -1202,9 +1276,17 @@ namespace SFE::SystemsModule {
 			entry.make = {};
 			return false;
 		}
-		// Named before its init, which asks for its targets by its name.
+		// Named before its init, which asks for its targets by its name; what it makes booked as its (RhiSwitch::makingFor).
 		pass->mName = entry.name;
+		auto* book = dynamic_cast<Render::RhiSwitch*>(Engine::instance()->rhi());
+		const std::string maker = book ? book->making() : std::string();
+		if (book) {
+			book->makingFor((maker.empty() ? std::string() : maker + ": ") + "pass " + entry.name);
+		}
 		pass->init(mRenderData);
+		if (book) {
+			book->makingFor(maker);
+		}
 		mRenderPasses[index] = std::move(pass);
 		return true;
 	}
@@ -1623,22 +1705,15 @@ namespace SFE::SystemsModule {
 	}
 
 	RenderSystem::~RenderSystem() {
-		waitDeviceFrame();
-		// What the channels made, while the RHI is still there; the device is idle (Engine::~Engine waits first). The
-		// passes go after, with the members: one that published into them unpublishes, which only records.
-		Render::Decals::instance().destroy(*Engine::instance()->rhi());
-		Render::UserFrameSet::instance().destroy();
+		// Everything it has on the device, while the RHI is still there and idle (Engine::~Engine waits first), unless it
+		// was let go of already (the device being changed); then what the application wrote into the channels.
+		mDeviceLife = {};
+		if (!Render::DeviceLife::ended()) {
+			letGoOfDevice();
+		}
 		Render::EntityUser::instance().destroy();
 		Render::Limbs::instance().destroy();
-		Render::destroyTerrainPatch();
 		// The settings go with this system; the registry keeps their values until another binds them.
 		Params::unbind(&mGraphics, &mGraphics + 1);
-		// A pass is told of no scene once it is going (SceneEvents.h); the passes themselves go with the members, and with
-		// them all they hold (Render::Held), the RHI still there.
-		for (const auto& pass : mRenderPasses) {
-			if (pass) {
-				PropertiesModule::forgetSceneListenersOf(pass.get());
-			}
-		}
 	}
 }

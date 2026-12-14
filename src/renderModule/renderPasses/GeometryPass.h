@@ -10,6 +10,7 @@
 #include "logsModule/logger.h"
 #include "renderModule/GpuScene.h"
 #include "rhi/RenderHardwareInterface.h"
+#include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -18,46 +19,46 @@ namespace SFE::Render::RenderPasses {
 	class GeometryPass : public RenderPass {
 	public:
 		struct Data {
-			FramebufferHandle gFramebuffer;
+			Held<FramebufferHandle> gFramebuffer;
 
-			TextureHandle materialBuffer;
-			TextureHandle viewPositionBuffer;
-			TextureHandle normalBuffer;
-			TextureHandle albedoBuffer;
-			TextureHandle velocityBuffer;
-			TextureHandle emissiveBuffer;
-			TextureHandle depthsBuffer;
+			Held<TextureHandle> materialBuffer;
+			Held<TextureHandle> viewPositionBuffer;
+			Held<TextureHandle> normalBuffer;
+			Held<TextureHandle> albedoBuffer;
+			Held<TextureHandle> velocityBuffer;
+			Held<TextureHandle> emissiveBuffer;
+			Held<TextureHandle> depthsBuffer;
 		};
 
 		void publish(SystemsModule::RenderData& renderDataHandle);
 
-		RenderPassHandle geometryPass;
-		RenderPassHandle mGeometryLoadPass;
-		PipelineHandle geometryPipeline;
+		Held<RenderPassHandle> geometryPass;
+		Held<RenderPassHandle> mGeometryLoadPass;
+		Held<PipelineHandle> geometryPipeline;
 		// The scene's voxels and impostors, after the second phase's draws (GpuScene::drawVoxels, drawImpostors).
-		PipelineHandle mVoxelPipeline;
-		PipelineHandle mImpostorPipeline;
+		Held<PipelineHandle> mVoxelPipeline;
+		Held<PipelineHandle> mImpostorPipeline;
 		// Those of copies with no words of their own, by the variants that read none (SFE_NO_WORDS).
-		PipelineHandle mVoxelPlainPipeline;
-		PipelineHandle mImpostorPlainPipeline;
+		Held<PipelineHandle> mVoxelPlainPipeline;
+		Held<PipelineHandle> mImpostorPlainPipeline;
 
-		PipelineHandle gBufferOutlinePipeline;
-		RenderPassHandle outlineBufferRenderPass;
-		PipelineHandle outlinePipeline;
-		RenderPassHandle outlineRenderPass;
+		Held<PipelineHandle> gBufferOutlinePipeline;
+		Held<RenderPassHandle> outlineBufferRenderPass;
+		Held<PipelineHandle> outlinePipeline;
+		Held<RenderPassHandle> outlineRenderPass;
 
-		Render::DescriptorSetLayoutHandle mTexSetLayoutOutlines{};
+		Held<DescriptorSetLayoutHandle> mTexSetLayoutOutlines;
 		// One per frame slot: what they bind alternates with the slot.
 		struct OutlineTextures {
-			Render::DescriptorSetHandle set{};
+			Held<DescriptorSetHandle> set;
 			TextureHandle mask{};
 			BufferHandle box{}; // the outlined instances' pixels (GpuScene::ScreenBox)
 		};
 		std::vector<OutlineTextures>      mTexSetsOutlines;
-		std::vector<Render::DescriptorSetHandle> mOutlineFrameSets;
+		std::vector<Held<DescriptorSetHandle>> mOutlineFrameSets;
 
-		Render::DescriptorSetLayoutHandle gBuffetLayout{};
-		Render::DescriptorSetHandle       gBuffetLayoutSet{};
+		Held<DescriptorSetLayoutHandle> gBuffetLayout;
+		Held<DescriptorSetHandle> gBuffetLayoutSet;
 
 		void init(SystemsModule::RenderData& renderDataHandle) override;
 		// The bits the rounds of a material drawn in rounds leave each other, as big as the picture needs, written into
@@ -117,13 +118,13 @@ namespace SFE::Render::RenderPasses {
 		// SFE_COARSE_SHADING), from the frame before as it was shown (shading_rate.cs); a pixel a fragment all over while
 		// that is not there to judge by. Nothing where the device has no rate images (RHI::shadingRateTexel).
 		void updateShadingRate(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd);
-		TextureHandle mRateImage{};
-		FramebufferHandle mRateFbo{};
-		RenderPassHandle mRatePass{};
-		PipelineHandle mRatePipeline{};
-		DescriptorSetLayoutHandle mRateLayout{};
-		std::vector<DescriptorSetHandle> mRateSets; // one per frame slot
-		SamplerHandle mRateSampler{};
+		Held<TextureHandle> mRateImage;
+		Held<FramebufferHandle> mRateFbo;
+		Held<RenderPassHandle> mRatePass;
+		Held<PipelineHandle> mRatePipeline;
+		Held<DescriptorSetLayoutHandle> mRateLayout;
+		std::vector<Held<DescriptorSetHandle>> mRateSets; // one per frame slot
+		Held<SamplerHandle> mRateSampler;
 		uint32_t mRateBlocks[2]{};
 		bool mRateFresh = false; // made anew (a resize): cleared, nothing judged into it yet
 
@@ -131,27 +132,27 @@ namespace SFE::Render::RenderPasses {
 		bool mInited = false;
 		std::vector<Data> mFrames; // one per frame the RHI keeps in flight
 		uint32_t mGpuFrames = 1;
-		SamplerHandle mSampler{};
-		TextureHandle outlinesMask{};
-		TextureHandle outlinesBuffer{};
-		TextureHandle lightsBuffer{};
-		FramebufferHandle outlineFramebuffer{};
-		FramebufferHandle outlineResultFbo{};
+		Held<SamplerHandle> mSampler;
+		Held<TextureHandle> outlinesMask;
+		Held<TextureHandle> outlinesBuffer;
+		Held<TextureHandle> lightsBuffer;
+		Held<FramebufferHandle> outlineFramebuffer;
+		Held<FramebufferHandle> outlineResultFbo;
 		bool needClearOutlines = true;
 
 
 		GpuScene::View mCameraView;
 		GpuScene::View mOutlineView;
-		std::unordered_map<uint64_t, DescriptorSetHandle> mTextureSets;
+		std::unordered_map<uint64_t, Held<DescriptorSetHandle>> mTextureSets;
 		// Per frame set: the visible-instance and material buffers last written, so a set is rewritten
 		// only when one of them was replaced.
 		std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> mFrameSetBuffers;
 
 		GraphicsPipelineDesc mGBufferPipelineDesc;
-		std::unordered_map<std::string, PipelineHandle> mGBufferPipelines;
+		std::unordered_map<std::string, Held<PipelineHandle>> mGBufferPipelines;
 		std::vector<Resolved> mResolved; // by the group's place in GpuScene::List::GBuffer
-		std::unordered_map<std::string, PipelineHandle> mGroundPatchPipelines; // by fragment shader and fill mode
-		PipelineHandle mFurPipelines[4]{}; // by fill mode, fill and line, without the skin and with it (GpuScene::vertexVariant)
+		std::unordered_map<std::string, Held<PipelineHandle>> mGroundPatchPipelines; // by fragment shader and fill mode
+		Held<PipelineHandle> mFurPipelines[4]; // by fill mode, fill and line, without the skin and with it (GpuScene::vertexVariant)
 		bool mFurTried[4]{};
 
 		// The ground's shading rounds left to shadeGround this frame: each group by its place in the scene's list, with its
@@ -169,20 +170,22 @@ namespace SFE::Render::RenderPasses {
 		// Which pixels each round of a material drawn in rounds leaves to the next (Render::Rounds, sfe_rounds.glsl): a bit
 		// a pixel, binding Rounds::kLeftBinding of the frame set; grown with the picture in prepare and written into each
 		// frame set there, before the frame binds it; cleared before the first round (rounds_clear.cs).
-		BufferHandle mRoundsLeft{};
+		Held<BufferHandle> mRoundsLeft;
 		uint32_t mRoundsLeftWords = 0;
 		std::unordered_map<uint32_t, uint32_t> mRoundsLeftBound; // a frame set's id: the buffer's it was written with
-		PipelineHandle mRoundsClearPipeline{};
-		DescriptorSetLayoutHandle mRoundsClearLayout{};
-		std::vector<DescriptorSetHandle> mRoundsClearSets; // one per frame slot
+		Held<PipelineHandle> mRoundsClearPipeline;
+		Held<DescriptorSetLayoutHandle> mRoundsClearLayout;
+		std::vector<Held<DescriptorSetHandle>> mRoundsClearSets; // one per frame slot
 		// What puts in the stencil the pixels a round left the next (Rounds::leftState), by the round and whether its
 		// material shades a block at once; made the first time it is asked for, none without its shaders.
 		Render::PipelineHandle roundsLeftPipeline(uint32_t round, bool coarse);
-		std::unordered_map<uint32_t, PipelineHandle> mRoundsLeftPipelines;
+		std::unordered_map<uint32_t, Held<PipelineHandle>> mRoundsLeftPipelines;
 
-		PipelineHandle mGridPipeline;
-		BufferHandle mGridVBO;
-		BufferHandle mGridEBO;
+		Held<PipelineHandle> mGridPipeline;
+		Held<BufferHandle> mGridVBO;
+		Held<BufferHandle> mGridEBO;
+		// The shader modules its pipelines are made of, let go of with it.
+		std::vector<Held<ShaderModuleHandle>> mShaders;
 		struct GridDrawData {
 			Math::Vec4 viewPos;
 			float far = 0.f;

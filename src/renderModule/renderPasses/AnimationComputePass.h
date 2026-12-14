@@ -7,6 +7,7 @@
 #include "mathModule/Forward.h"
 #include "mathModule/Matrix.h"
 #include "rhi/RenderHardwareInterface.h"
+#include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace AssetsModule {
@@ -86,6 +87,8 @@ namespace SFE::Render::RenderPasses {
 		};
 
 	private:
+		// The shader modules its pipelines are made of, let go of with it.
+		std::vector<Held<ShaderModuleHandle>> mShaders;
 		struct ClipInfo {
 			uint32_t descOffset = 0;
 			uint32_t boneCount = 0;
@@ -97,9 +100,9 @@ namespace SFE::Render::RenderPasses {
 		void markRecord(uint32_t index);
 		void upload();
 
-		PipelineHandle mPipeline{};
-		DescriptorSetLayoutHandle mSetLayout{};
-		DescriptorSetHandle mSet{};
+		Held<PipelineHandle> mPipeline;
+		Held<DescriptorSetLayoutHandle> mSetLayout;
+		Held<DescriptorSetHandle> mSet;
 
 		// Every clip's data, one after another.
 		std::unordered_map<const AssetsModule::Animation*, ClipInfo> mClips;
@@ -109,23 +112,23 @@ namespace SFE::Render::RenderPasses {
 		std::vector<GpuVec3Key> mSclKeys;
 		std::vector<int> mOrder; // bone indices within the clip, parents first
 		bool mClipsDirty = false;
-		BufferHandle mDescBuffer;
-		BufferHandle mPosBuffer;
-		BufferHandle mRotBuffer;
-		BufferHandle mSclBuffer;
-		BufferHandle mOrderBuffer;
+		Held<BufferHandle> mDescBuffer;
+		Held<BufferHandle> mPosBuffer;
+		Held<BufferHandle> mRotBuffer;
+		Held<BufferHandle> mSclBuffer;
+		Held<BufferHandle> mOrderBuffer;
 
 		// Dense: a removed record takes the last one's place.
 		std::vector<GpuRecord> mRecords;
 		std::vector<ecss::EntityId> mRecordEntities;
 		std::unordered_map<ecss::EntityId, uint32_t> mRecordIndex;
-		BufferHandle mRecordBuffer;
+		Held<BufferHandle> mRecordBuffer;
 		size_t mRecordCapacity = 0;
 		uint32_t mDirtyLo = UINT32_MAX;
 		uint32_t mDirtyHi = 0;
 
 		// Bone world matrices without the offset, indexed like the bone buffer: children read their parent's here.
-		BufferHandle mWorlds;
+		Held<BufferHandle> mWorlds;
 		size_t mWorldsRows = 0;
 		size_t mWorldsCapacity = 0;
 

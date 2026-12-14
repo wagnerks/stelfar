@@ -104,6 +104,7 @@ namespace SFE::Render {
 	void Window::create(int w, int h, const std::string& title, GLFWwindow* share, WindowHints hints) {
 		data.width = w;
 		data.height = h;
+		mHints = hints;
 
 		hints.apply();
 		//glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, GLFW_TRUE);
@@ -257,6 +258,61 @@ namespace SFE::Render {
 			return;
 		}
 		glfwSwapBuffers(mWindow);
+	}
+
+	bool Window::remake(const bool context) {
+		if (!mWindow || mHeadless) {
+			return false;
+		}
+#ifdef _WIN32
+		if (mEmbeddedInHost) {
+			return false;
+		}
+#endif
+		const CoreModule::ViewportData kept = data;
+		const bool visible = isVisible();
+		const int cursor = glfwGetInputMode(mWindow, GLFW_CURSOR);
+		const int raw = glfwGetInputMode(mWindow, GLFW_RAW_MOUSE_MOTION);
+		if (glfwGetCurrentContext() == mWindow) {
+			glfwMakeContextCurrent(nullptr);
+		}
+		windows.erase(mWindow);
+		glfwDestroyWindow(mWindow);
+		mWindow = nullptr;
+
+		WindowHints made = mHints;
+		if (context) {
+			made.ints.erase(CLIENT_API);
+		}
+		else {
+			made.ints[CLIENT_API] = GLFW_NO_API;
+		}
+		WindowHints hints = made;
+		// Shown once it is in place, as it was.
+		hints.bools[VISIBLE] = false;
+		create(kept.width, kept.height, mTitle, nullptr, hints);
+		mHints = std::move(made);
+		if (!mWindow) {
+			return false;
+		}
+		// The sizes the picture is drawn at as they were, not the window's (create sets them so).
+		data.renderW = kept.renderW;
+		data.renderH = kept.renderH;
+		data.postW = kept.postW;
+		data.postH = kept.postH;
+		glfwSetWindowPos(mWindow, kept.posX, kept.posY);
+		glfwSetInputMode(mWindow, GLFW_CURSOR, cursor);
+		if (glfwRawMouseMotionSupported()) {
+			glfwSetInputMode(mWindow, GLFW_RAW_MOUSE_MOTION, raw);
+		}
+		// The player's display put on it again at the next frame (applyDisplay): a whole screen or a frameless window.
+		if (mDisplayOwned) {
+			mDisplayDirty = true;
+		}
+		if (visible) {
+			show();
+		}
+		return true;
 	}
 
 	void Window::setInputMode(CursorType type) {

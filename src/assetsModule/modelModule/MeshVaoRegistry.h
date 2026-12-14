@@ -12,6 +12,7 @@
 #include "VertexStreams.h"
 #include "assetsModule/RenderMeshData.h"
 #include "containersModule/Singleton.h"
+#include "renderModule/DeviceLife.h"
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE {
@@ -220,6 +221,13 @@ namespace SFE {
 		// Every change on its way made ready, and the buffers made anew, those no worker took yet by the caller: the next
 		// streamFrame makes them all. Any thread.
 		void streamWait();
+		// Everything it has on the device let go of (Render::DeviceLife), each mesh's place and id kept; makeOnDevice makes
+		// the buffers again as long and writes each mesh where it lay, a streamed one with the levels it held, from the
+		// meshes the CPU keeps. Main thread, the device idle.
+		void letGoOfDevice();
+		void makeOnDevice();
+		// Joins the device's life (Render::DeviceLife), the assets' layer.
+		void init() override;
 		// The chain of `meshId` (its full level's) held at `level` or finer, as it is, while it is held (`add` 1, then -1):
 		// what draws it by itself (MeshStreaming::Held).
 		void hold(uint32_t meshId, uint32_t level, int add);
@@ -350,5 +358,6 @@ namespace SFE {
 		// Each set's pull buffers as last written (bindPull).
 		std::mutex mPullMutex;
 		std::unordered_map<uint32_t, std::array<uint32_t, 4>> mPullBound;
+		Render::DeviceLife::Membership mDeviceLife;
 	};
 }

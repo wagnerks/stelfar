@@ -130,37 +130,110 @@ CascadedShadowPass::~CascadedShadowPass() {
 
 }
 
+namespace {
+	// ~6x8 UV sphere for glass shadow casters (render sphere is 32x48). Made once and kept to the process's end, as a
+	// model's meshes are: the mesh registry holds every mesh it has placed for good, so one a pass held and let go of with
+	// itself was left behind as the pass was made again, still named there.
+	SFE::Mesh3D* glassShadowMesh() {
+		static SFE::Mesh3D* const mesh = [] {
+			auto* made = new SFE::Mesh3D;
+			constexpr int stacks = 6;
+			constexpr int slices = 8;
+			constexpr float pi = 3.14159265f;
+			auto& verts = made->vertices;
+			auto& inds = made->indices;
+			verts.push_back({});
+			verts.back().position = { 0.f, 1.f, 0.f };
+			verts.back().normal = verts.back().position;
+			for (int i = 1; i < stacks; ++i) {
+				const float v = static_cast<float>(i) / static_cast<float>(stacks);
+				const float phi = v * pi;
+				const float sp = std::sin(phi);
+				const float cp = std::cos(phi);
+				for (int j = 0; j <= slices; ++j) {
+					const float u = static_cast<float>(j) / static_cast<float>(slices);
+					const float theta = u * 2.f * pi;
+					SFE::Vertex3D vert{};
+					vert.position = { sp * std::cos(theta), cp, sp * std::sin(theta) };
+					vert.normal = vert.position;
+					verts.push_back(vert);
+				}
+			}
+			verts.push_back({});
+			verts.back().position = { 0.f, -1.f, 0.f };
+			verts.back().normal = verts.back().position;
+			const unsigned south = static_cast<unsigned>(verts.size() - 1);
+			for (int j = 0; j < slices; ++j) {
+				inds.push_back(0);
+				inds.push_back(1 + j);
+				inds.push_back(1 + j + 1);
+			}
+			for (int i = 0; i < stacks - 2; ++i) {
+				const int row = 1 + i * (slices + 1);
+				const int next = row + (slices + 1);
+				for (int j = 0; j < slices; ++j) {
+					inds.push_back(row + j);
+					inds.push_back(next + j);
+					inds.push_back(row + j + 1);
+					inds.push_back(row + j + 1);
+					inds.push_back(next + j);
+					inds.push_back(next + j + 1);
+				}
+			}
+			const int lastRow = 1 + (stacks - 2) * (slices + 1);
+			for (int j = 0; j < slices; ++j) {
+				inds.push_back(lastRow + j);
+				inds.push_back(south);
+				inds.push_back(lastRow + j + 1);
+			}
+			return made;
+		}();
+		return mesh;
+	}
+}
+
 void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	if (mInited) {
 		return;
 	}
 	mInited = true;
 
-	mShadowSource = ECSHandler::registry().takeEntity();
+	// The sun is the world's, not the pass's: one made by a pass before this one (the pass made again with the device, or
+	// turned off and on) stays as the world has moved it, and is taken. One is made only where there is none.
+	mShadowSource = ecss::INVALID_ID;
+	for (const auto& [id, debug, shadows] : ECSHandler::registry().view<const DebugDataComponent, const CascadeShadowComponent>()) {
+		if (debug && shadows && debug->stringId == "cascadeShadows") {
+			mShadowSource = id;
+			break;
+		}
+	}
+	if (mShadowSource == ecss::INVALID_ID) {
+		mShadowSource = ECSHandler::registry().takeEntity();
 	
-	auto transform = ECSHandler::registry().addComponent<TransformComponent>(mShadowSource, mShadowSource);
-	auto worldLight = ECSHandler::registry().addComponent<LightSourceComponent>(mShadowSource, mShadowSource, SFE::ComponentsModule::eLightType::WORLD);
-	worldLight->setLightColor({ 1.0f, 0.96f, 0.88f });
-	worldLight->setIntensity(3.2f);
+		auto transform = ECSHandler::registry().addComponent<TransformComponent>(mShadowSource, mShadowSource);
+		auto worldLight = ECSHandler::registry().addComponent<LightSourceComponent>(mShadowSource, mShadowSource, SFE::ComponentsModule::eLightType::WORLD);
+		worldLight->setLightColor({ 1.0f, 0.96f, 0.88f });
+		worldLight->setIntensity(3.2f);
 
-	auto cmp = ECSHandler::registry().addComponent<CascadeShadowComponent>(mShadowSource, mShadowSource);
+		auto cmp = ECSHandler::registry().addComponent<CascadeShadowComponent>(mShadowSource, mShadowSource);
 	
 
-	auto debugData = ECSHandler::registry().addComponent<DebugDataComponent>(mShadowSource);
-	debugData->stringId = "cascadeShadows";
+		auto debugData = ECSHandler::registry().addComponent<DebugDataComponent>(mShadowSource);
+		debugData->stringId = "cascadeShadows";
 
-	auto shadow = FileSystem::readJson("cascadedShadows.json");
+		auto shadow = FileSystem::readJson("cascadedShadows.json");
 
-	PropertiesModule::PropertiesSystem::deserializeProperty<CascadeShadowComponent>(mShadowSource, shadow["Properties"]);
-	//cmp->resolution = Math::Vec2{ 256.f, 256.f };
-	//cmp->shadowCascadeLevels = { cameraProjection.getNear(), 50.f, 150.f, /*500.f, 5000.f*/ };
-	//cmp->updateCascades(cameraProjection);
-	// An outdoor scene places the sun itself, and the air it shines through colours it.
-	if (const auto sky = Render::Atmosphere::sceneSky()) {
-		placeSun(*transform, sky->sunRotation());
-		worldLight->setLightColor(Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->sunThrough);
-	} else {
-		placeSun(*transform, { -32.f, 28.f, 8.f });
+		PropertiesModule::PropertiesSystem::deserializeProperty<CascadeShadowComponent>(mShadowSource, shadow["Properties"]);
+		//cmp->resolution = Math::Vec2{ 256.f, 256.f };
+		//cmp->shadowCascadeLevels = { cameraProjection.getNear(), 50.f, 150.f, /*500.f, 5000.f*/ };
+		//cmp->updateCascades(cameraProjection);
+		// An outdoor scene places the sun itself, and the air it shines through colours it.
+		if (const auto sky = Render::Atmosphere::sceneSky()) {
+			placeSun(*transform, sky->sunRotation());
+			worldLight->setLightColor(Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->sunThrough);
+		} else {
+			placeSun(*transform, { -32.f, 28.f, 8.f });
+		}
 	}
 	// And the sky of each scene loaded after, placed and coloured as above when it is told of (SceneEvents.h): a scene
 	// told of before the first frame has that frame's cascades cast from its sun. The frames move it on from there.
@@ -189,61 +262,7 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 
 	cmp->updateCascades(cameraProjection);
 
-	{
-		// ~6x8 UV sphere for glass shadow casters (render sphere is 32x48).
-		constexpr int stacks = 6;
-		constexpr int slices = 8;
-		constexpr float pi = 3.14159265f;
-		auto& verts = mGlassShadowMesh.mesh.vertices;
-		auto& inds = mGlassShadowMesh.mesh.indices;
-		verts.clear();
-		inds.clear();
-		verts.push_back({});
-		verts.back().position = { 0.f, 1.f, 0.f };
-		verts.back().normal = verts.back().position;
-		for (int i = 1; i < stacks; ++i) {
-			const float v = static_cast<float>(i) / static_cast<float>(stacks);
-			const float phi = v * pi;
-			const float sp = std::sin(phi);
-			const float cp = std::cos(phi);
-			for (int j = 0; j <= slices; ++j) {
-				const float u = static_cast<float>(j) / static_cast<float>(slices);
-				const float theta = u * 2.f * pi;
-				SFE::Vertex3D vert{};
-				vert.position = { sp * std::cos(theta), cp, sp * std::sin(theta) };
-				vert.normal = vert.position;
-				verts.push_back(vert);
-			}
-		}
-		verts.push_back({});
-		verts.back().position = { 0.f, -1.f, 0.f };
-		verts.back().normal = verts.back().position;
-		const unsigned south = static_cast<unsigned>(verts.size() - 1);
-		for (int j = 0; j < slices; ++j) {
-			inds.push_back(0);
-			inds.push_back(1 + j);
-			inds.push_back(1 + j + 1);
-		}
-		for (int i = 0; i < stacks - 2; ++i) {
-			const int row = 1 + i * (slices + 1);
-			const int next = row + (slices + 1);
-			for (int j = 0; j < slices; ++j) {
-				inds.push_back(row + j);
-				inds.push_back(next + j);
-				inds.push_back(row + j + 1);
-				inds.push_back(row + j + 1);
-				inds.push_back(next + j);
-				inds.push_back(next + j + 1);
-			}
-		}
-		const int lastRow = 1 + (stacks - 2) * (slices + 1);
-		for (int j = 0; j < slices; ++j) {
-			inds.push_back(lastRow + j);
-			inds.push_back(south);
-			inds.push_back(lastRow + j + 1);
-		}
-		mGlassShadowMeshData = SFE::MeshVaoRegistry::instance()->get(&mGlassShadowMesh.mesh);
-	}
+	mGlassShadowMeshData = SFE::MeshVaoRegistry::instance()->get(glassShadowMesh());
 
 	TextureDesc depthTex;
 	depthTex.width = static_cast<int>(cmp->resolution.x);
@@ -272,9 +291,9 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	depthSamp.compareOp = CompareOp::None;
 
 	depthTex.debugName = "Sun shadow cascades";
-	lightDepthMa = Engine::instance()->rhi()->createTexture(depthTex);
-	lightSampler = Engine::instance()->rhi()->createSampler(shadowSamp);
-	lightDepthSampler = Engine::instance()->rhi()->createSampler(depthSamp);
+	lightDepthMa = own(Engine::instance()->rhi()->createTexture(depthTex));
+	lightSampler = own(Engine::instance()->rhi()->createSampler(shadowSamp));
+	lightDepthSampler = own(Engine::instance()->rhi()->createSampler(depthSamp));
 
 	auto* rhi = Engine::instance()->rhi();
 
@@ -283,9 +302,9 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	rpDesc.depthAttachment.loadOp = AttachmentLoadOp::Clear;
 	rpDesc.depthAttachment.storeOp = AttachmentStoreOp::Store;
 	rpDesc.depthAttachment.format = TextureFormat::DEPTH_COMPONENT32;
-	renderPass = rhi->createRenderPass(rpDesc);
+	renderPass = own(rhi->createRenderPass(rpDesc));
 	rpDesc.depthAttachment.loadOp = AttachmentLoadOp::Load;
-	loadRenderPass = rhi->createRenderPass(rpDesc);
+	loadRenderPass = own(rhi->createRenderPass(rpDesc));
 
 	// One framebuffer per layer, not one layered framebuffer: with the geometry shader gone the
 	// layer comes from the attachment, and every cascade is its own render pass anyway now that
@@ -302,7 +321,7 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 		depthAtt.mipLevel = 0;
 		depthAtt.layer = layer;
 		fb.depthStencilAttachment = depthAtt;
-		lightFbos.push_back(rhi->createFramebuffer(fb));
+		lightFbos.push_back(own(rhi->createFramebuffer(fb)));
 	}
 
 	// Set 0: buffers, one per cascade. Set 1: the caster's mask texture, shared. A displaced relief's casters read the
@@ -320,11 +339,11 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	bufferLayoutDesc.bindings.emplace_back(38, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex);
 	// A clustered caster's vertices, pulled (MeshVaoRegistry::bindPull).
 	MeshVaoRegistry::addPullBindings(bufferLayoutDesc);
-	mBufferLayout = rhi->createDescriptorSetLayout(bufferLayoutDesc);
+	mBufferLayout = own(rhi->createDescriptorSetLayout(bufferLayoutDesc));
 
 	Render::DescriptorSetLayoutDesc textureLayoutDesc;
 	textureLayoutDesc.bindings.emplace_back(4, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
-	mTextureLayout = rhi->createDescriptorSetLayout(textureLayoutDesc);
+	mTextureLayout = own(rhi->createDescriptorSetLayout(textureLayoutDesc));
 
 	GraphicsPipelineDesc pipelineDesc;
 	pipelineDesc.depthStencilState.depthTest = true;
@@ -352,32 +371,32 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	const auto vertices = [&](const char* shader, const size_t kinds) {
 		Kinds out{};
 		for (size_t kind = 0; kind < kinds; ++kind) {
-			out[kind] = rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant(shader, static_cast<GpuScene::VertexKind>(kind)));
+			out[kind] = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, GpuScene::vertexVariant(shader, static_cast<GpuScene::VertexKind>(kind))));
 		}
 		return out;
 	};
 	const Kinds vertex = vertices("shaders/cascadeShadowMap_csm.vs", GpuScene::kVertexKinds);
-	const auto make = [&](PipelineHandle (&made)[GpuScene::kVertexKinds], const Kinds& shaders) {
+	const auto make = [&](Held<PipelineHandle> (&made)[GpuScene::kVertexKinds], const Kinds& shaders) {
 		for (size_t kind = 0; kind < GpuScene::kVertexKinds; ++kind) {
 			if (shaders[kind]) {
 				pipelineDesc.shaders.vertex = shaders[kind];
 				pipelineDesc.layout = GpuScene::vertexLayout(static_cast<GpuScene::VertexKind>(kind));
-				made[kind] = rhi->createGraphicsPipeline(pipelineDesc);
+				made[kind] = own(rhi->createGraphicsPipeline(pipelineDesc));
 			}
 		}
 	};
 
-	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs");
+	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs"));
 	make(pipelineOpaque, vertex);
 
 	// Cut-out casters are cards more often than not -- leaves, grass -- one polygon thick: culling either side leaves
 	// half of them out of the shadow, depending on which way each faces the sun.
 	pipelineDesc.cullMode = CullMode::None;
 	// Its own shader for the holes a tree's or a plant's leaves let the sun through (leafLight), the same as the cut-out's.
-	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_solid.fs");
+	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_solid.fs"));
 	make(pipelineCutoutSolid, vertex);
 
-	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap.fs");
+	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap.fs"));
 	make(pipelineCutout, vertex);
 
 	// A displaced relief's casters (GpuScene::DrawGroup::tessellated): the three again, each triangle cut and moved by its
@@ -386,10 +405,10 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	Render::DescriptorSetLayoutDesc reliefTextureLayoutDesc;
 	reliefTextureLayoutDesc.bindings.emplace_back(4, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	reliefTextureLayoutDesc.bindings.emplace_back(6, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::TessEval);
-	mReliefTextureLayout = rhi->createDescriptorSetLayout(reliefTextureLayoutDesc);
+	mReliefTextureLayout = own(rhi->createDescriptorSetLayout(reliefTextureLayoutDesc));
 	const Kinds reliefVertex = vertices("shaders/cascadeShadowMap_relief.vs", 2);
-	const auto reliefControl = rhi->loadShader(ShaderStage::TessControl, "shaders/cascadeShadowMap_relief.tesc");
-	const auto reliefEvaluation = rhi->loadShader(ShaderStage::TessEval, "shaders/cascadeShadowMap_relief.tese");
+	const auto reliefControl = keep(mShaders, rhi->loadShader(ShaderStage::TessControl, "shaders/cascadeShadowMap_relief.tesc"));
+	const auto reliefEvaluation = keep(mShaders, rhi->loadShader(ShaderStage::TessEval, "shaders/cascadeShadowMap_relief.tese"));
 	if (reliefVertex[0] && reliefVertex[1] && reliefControl && reliefEvaluation) {
 		pipelineDesc.descriptorSetLayouts[1] = mReliefTextureLayout;
 		pipelineDesc.shaders.tessControl = reliefControl;
@@ -398,10 +417,10 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 		// The cascade's layer is the evaluation's now, where the cascade's matrix is applied.
 		pipelineDesc.pushConstantStages = kReliefPushStages;
 		make(pipelineCutoutRelief, reliefVertex);
-		pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_solid.fs");
+		pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_solid.fs"));
 		make(pipelineCutoutSolidRelief, reliefVertex);
 		pipelineDesc.cullMode = CullMode::Front;
-		pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs");
+		pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_opaque.fs"));
 		make(pipelineOpaqueRelief, reliefVertex);
 	}
 	else {
@@ -410,8 +429,8 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	// Its push block in both stages, as the casters' (sfe_cascade_push.glsl).
 	pipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
 	if (scene) {
-		pipelineVoxels = scene->voxelPipeline(pipelineDesc, mBufferLayout, "SFE_VOXEL_CASCADE");
-		pipelineImpostors = scene->impostorPipeline(pipelineDesc, mBufferLayout, "SFE_IMPOSTOR_CASCADE");
+		pipelineVoxels = own(scene->voxelPipeline(pipelineDesc, mBufferLayout, "SFE_VOXEL_CASCADE"));
+		pipelineImpostors = own(scene->impostorPipeline(pipelineDesc, mBufferLayout, "SFE_IMPOSTOR_CASCADE"));
 	}
 }
 
@@ -426,7 +445,7 @@ SFE::Render::DescriptorSetHandle CascadedShadowPass::reliefSet(TextureHandle mas
 	auto& set = mReliefSets[(static_cast<uint64_t>(mask.id) << 32) | heights.id];
 	if (!set) {
 		const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png");
-		set = rhi->allocateDescriptorSet(mReliefTextureLayout);
+		set = own(rhi->allocateDescriptorSet(mReliefTextureLayout));
 		rhi->updateDescriptorSets({
 			{ .set = set, .binding = 4, .images{ { mask ? mask : white->texture, white->sampler } } },
 			{ .set = set, .binding = 6, .images{ { heights ? heights : defaultHeightTexture(), white->sampler } } },
@@ -693,7 +712,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 
 		if (visible) {
 			if (!cascade.set) {
-				cascade.set = rhi->allocateDescriptorSet(mBufferLayout);
+				cascade.set = own(rhi->allocateDescriptorSet(mBufferLayout));
 			}
 			if (matrices.buffer.id != cascade.matricesId) {
 				cascade.matricesId = matrices.buffer.id;
@@ -726,7 +745,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		// Its casters recorded in parts at once (drawCasters).
 		begin.parts = visible;
 		rhi->cmdBeginRenderPass(cmd, begin);
-		const bool marks = rhi->gpuShaderMarks.load(std::memory_order_relaxed);
+		const bool marks = rhi->gpuShaderMarks();
 
 		// sfe_cascade_push.glsl's, the casters' and the voxels'.
 		struct ShadowPush {
@@ -823,7 +842,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				rhi->cmdBindPipeline(cmd, pipelineVoxels);
 				rhi->cmdPushConstants(cmd, pipelineVoxels, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
 				rhi->cmdSetDepthBias(cmd, 0.f, renderDataHandle.graphics.shadowSlopeBias, depthBiasMost);
-				rhi->cmdBindDescriptorSets(cmd, pipelineVoxels, 0, &cascade.set, 1, &matrices.offset, 1);
+				rhi->cmdBindDescriptorSets(cmd, pipelineVoxels, 0, cascade.set.address(), 1, &matrices.offset, 1);
 				UserFrameSet::instance().bind(cmd, pipelineVoxels);
 				scene.drawVoxels(cmd, cascade.view, pipelineVoxels);
 				// Each after its own draws, as the parts' are: without them their time went to the mark after them, the
@@ -837,7 +856,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				rhi->cmdBindPipeline(cmd, pipelineImpostors);
 				rhi->cmdPushConstants(cmd, pipelineImpostors, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
 				rhi->cmdSetDepthBias(cmd, 0.f, renderDataHandle.graphics.shadowSlopeBias, depthBiasMost);
-				rhi->cmdBindDescriptorSets(cmd, pipelineImpostors, 0, &cascade.set, 1, &matrices.offset, 1);
+				rhi->cmdBindDescriptorSets(cmd, pipelineImpostors, 0, cascade.set.address(), 1, &matrices.offset, 1);
 				scene.drawImpostors(cmd, cascade.view, pipelineImpostors);
 				if (marks) {
 					rhi->cmdGpuMark(cmd, partMark(layer, "impostors"), false);
@@ -865,7 +884,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		info->shadowMeshes = groups.size();
 		info->shadowFbosTotal = static_cast<uint32_t>(lightFbos.size());
 		info->shadowFbos = static_cast<uint32_t>(lightFbos.size());
-		info->shadowPipeline = pipelineOpaque[0].id;
+		info->shadowPipeline = pipelineOpaque[0].get().id;
 		info->shadowIntensity = mData.shadowsIntensity;
 	}
 }

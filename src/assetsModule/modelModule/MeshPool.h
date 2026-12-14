@@ -169,6 +169,10 @@ namespace SFE {
 		// The frame's buffers taken: the moves asked till now its, the buffers drawn from in it those made then.
 		void seal();
 		bool sealed() const { return mSealed; }
+		// Its buffers let go of (Render::DeviceLife), what lies where in them kept: makeOnDevice makes them again as long,
+		// empty, for the owner to write what they held. Nothing on its way (finish), the device idle.
+		void letGoOfDevice();
+		void makeOnDevice();
 		const std::array<Render::BufferHandle, VertexStreams::kCount>& boundStreams() const { return mBoundStreams; }
 		Render::BufferHandle boundIndices() const { return mBoundIndices; }
 		// The sealed frame's moves, with the buffers they leave; record them outside the caller's lock.
@@ -228,6 +232,8 @@ namespace SFE {
 		void start(const std::shared_ptr<Remake>& remake);
 		// A remake worked out and its buffers made: by whoever takes it first.
 		void run(Remake& remake);
+		// Its buffers made, those `anew`, `room` long.
+		static void makeBuffers(Remake& remake);
 		void workOut(Remake& remake, size_t b) const;
 		void put(Remake& remake);
 		// The runs that fill buffer `b` made larger: all it holds where it is, what is free, let go of or written after this

@@ -42,6 +42,9 @@ namespace AssetsModule {
 		void made(Texture& texture, const SFE::Render::TextureDesc& desc, Kind kind, uint32_t first = 0, const std::string& cached = {});
 		// TextureHandler: its image let go of (releaseTexture). Any thread.
 		void released(Texture& texture);
+		// TextureHandler, as the device is let go of (Render::DeviceLife): no read or plan on its way after it returns, and
+		// nothing the device held remembered -- every texture told again as it is made on the next one (made).
+		void letGoOfDevice();
 		// ModelLoader: the textures the model `path` holds now; none once it lets go of them (releaseModel). Any thread.
 		void heldBy(const std::string& model, const std::vector<Texture*>& textures);
 		// TextureHandler: the first level a model's texture of this size is made with: the first of its tail, whose larger

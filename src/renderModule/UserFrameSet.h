@@ -47,7 +47,9 @@ namespace SFE::Render {
 		// buffer (Uniform, CpuAccess::Write); every binding of every slot's set written with its fallback (a block binding
 		// with its slot's buffer). Main thread.
 		void create(RenderHardwareInterface& rhi, uint32_t frameSlots);
-		// ~RenderSystem, before the RHI goes: everything create() made; declarations and the block's bytes stay.
+		// ~RenderSystem, before the RHI goes, and as the device is let go of (Render::DeviceLife): everything create() made,
+		// and what was published -- its producers' objects, which they let go of with it and publish again as they make
+		// them anew; declarations and the block's bytes stay.
 		void destroy();
 		bool created() const;
 

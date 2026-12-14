@@ -55,6 +55,15 @@ namespace SFE {
 
 		Render::RenderHardwareInterface* rhi() const { return mRHI; }
 
+		// The graphics device made again on another backend at the start of the next frame (changeBackend): every part
+		// that keeps something on it lets all of it go (Render::DeviceLife), the window is made again for the next backend,
+		// and every part makes its own again there from the world as it is. For debugging a backend against another in
+		// the same run; the backend it is on makes the device anew there, which shows what a part fails to let go of or
+		// make again. Any thread; the last asked before a frame wins.
+		void askBackend(Render::GraphicsBackend backend);
+		// What the last change said: the backends and how long it took, or why it did not change.
+		std::string lastBackendChange() const;
+
 		// Whether frames go to the window -- runtime state: RuntimeBridge turns it off while it streams to an editor.
 		// The window as it is now -- its sizes, the render's, whether it shows -- kept for the device's thread
 		// (Render::DeviceThread), which may not ask GLFW: taken after the window's events and before a frame goes to the
@@ -77,6 +86,8 @@ namespace SFE {
 
 		void updateDelta();
 		bool checkNeedClose();
+		// The move askBackend asked for, done: main thread, at the start of a frame.
+		void changeBackend(Render::GraphicsBackend next);
 		void addRuntimeCommands();
 
 		// Seconds, as a double: a float clock an hour in steps a quarter of a millisecond, and the frame times with it.

@@ -43,7 +43,7 @@ namespace SFE::Render::MaterialRules {
 	inline TextureHandle diffuseTexture(const ComponentsModule::Materials& materials) {
 		for (uint8_t i = 0; i < materials.materialsCount; ++i) {
 			if (materials.material[i].slot == SFE::DIFFUSE) {
-				return materials.material[i].texture;
+				return materials.material[i].device();
 			}
 		}
 		return {};
@@ -55,10 +55,10 @@ namespace SFE::Render::MaterialRules {
 		for (uint8_t i = 0; i < materials.materialsCount; ++i) {
 			const auto& slot = materials.material[i];
 			if (slot.slot == SFE::ROUGHNESS) {
-				rough = slot.texture;
+				rough = slot.device();
 			}
 			else if (slot.slot == SFE::SPECULAR) {
-				spec = slot.texture;
+				spec = slot.device();
 			}
 		}
 		if (rough) {
@@ -156,7 +156,7 @@ namespace SFE::Render::MaterialRules {
 		mix(materials.materialsCount);
 		for (uint8_t i = 0; i < materials.materialsCount; ++i) {
 			const auto& slot = materials.material[i];
-			mix((static_cast<uint64_t>(slot.slot) << 32) | slot.texture.id);
+			mix((static_cast<uint64_t>(slot.slot) << 32) | slot.device().id);
 		}
 		return h;
 	}
@@ -230,7 +230,7 @@ namespace SFE::Render::MaterialRules {
 		mix(material.materials.materialsCount);
 		for (uint8_t i = 0; i < material.materials.materialsCount; ++i) {
 			const auto& slot = material.materials.material[i];
-			mix((static_cast<uint64_t>(slot.slot) << 32) | slot.texture.id);
+			mix((static_cast<uint64_t>(slot.slot) << 32) | slot.device().id);
 			mix(static_cast<uint64_t>(slot.uvSet));
 			mix((static_cast<uint64_t>(slot.channels.count) << 8) | (static_cast<uint64_t>(slot.channels.from[0]) << 4) | slot.channels.from[1]);
 		}

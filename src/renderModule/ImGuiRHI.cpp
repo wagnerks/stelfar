@@ -67,8 +67,10 @@ namespace SFE::Render {
 		pipelineDesc.descriptorSetLayouts = { mLayout };
 		pipelineDesc.pushConstantSize = sizeof(Math::Mat4);
 		pipelineDesc.pushConstantStages = ShaderStage::Vertex;
-		pipelineDesc.shaders.vertex = mRhi->loadShader(ShaderStage::Vertex, "shaders/imgui.vs");
-		pipelineDesc.shaders.fragment = mRhi->loadShader(ShaderStage::Fragment, "shaders/imgui.fs");
+		mVertex = mRhi->loadShader(ShaderStage::Vertex, "shaders/imgui.vs");
+		mFragment = mRhi->loadShader(ShaderStage::Fragment, "shaders/imgui.fs");
+		pipelineDesc.shaders.vertex = mVertex;
+		pipelineDesc.shaders.fragment = mFragment;
 		mPipeline = mRhi->createGraphicsPipeline(pipelineDesc);
 		if (!mPipeline) {
 			LogsModule::Logger::LOG_ERROR("ImGuiRHI: pipeline create failed");
@@ -116,6 +118,12 @@ namespace SFE::Render {
 		if (mLayout) {
 			mRhi->destroyDescriptorSetLayout(mLayout);
 			mLayout = {};
+		}
+		for (auto* module : { &mVertex, &mFragment }) {
+			if (*module) {
+				mRhi->destroyShaderModule(*module);
+				*module = {};
+			}
 		}
 		if (mRenderPass) {
 			mRhi->destroyRenderPass(mRenderPass);
@@ -183,6 +191,7 @@ namespace SFE::Render {
 			desc.size = next;
 			desc.usage = usage;
 			desc.cpuAccess = CpuAccess::Write;
+			desc.debugName = usage == BufferUsage::Vertex ? "ImGui vertices" : "ImGui indices";
 			handle = mRhi->createBuffer(desc);
 			cap = next;
 		};

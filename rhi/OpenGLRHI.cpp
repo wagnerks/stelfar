@@ -2534,7 +2534,13 @@ namespace SFE::Render
 			std::string log;
 			log.resize(static_cast<size_t>(logLen));
 			glGetProgramInfoLog(program, logLen, nullptr, log.data());
-			RhiLog::fatal("OpenGLRHI: link failed:\n%s", log.c_str());
+			std::string names;
+			for (const auto handle : modules) {
+				if (const GLShaderModule* mod = handle.id != UINT32_MAX ? getLive(m_shaders, handle.id) : nullptr) {
+					names += (names.empty() ? "" : ", ") + mod->desc.name;
+				}
+			}
+			RhiLog::fatal("OpenGLRHI: link of %s failed:\n%s", names.c_str(), log.c_str());
 			glDeleteProgram(program);
 			return 0;
 		}

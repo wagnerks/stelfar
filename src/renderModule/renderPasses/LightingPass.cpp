@@ -86,7 +86,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	texLayoutDesc.bindings.emplace_back(23, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(24, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 
-	mTexSetLayout = rhi->createDescriptorSetLayout(texLayoutDesc);
+	mTexSetLayout = own(rhi->createDescriptorSetLayout(texLayoutDesc));
 
 	Render::DescriptorSetLayoutDesc uboLayoutDesc;
 	uboLayoutDesc.bindings.emplace_back(3, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Fragment);
@@ -95,12 +95,12 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	uboLayoutDesc.bindings.emplace_back(10, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Fragment);
 	uboLayoutDesc.bindings.emplace_back(11, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Fragment);
 	uboLayoutDesc.bindings.emplace_back(15, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Fragment);
-	mUboSetLayout = rhi->createDescriptorSetLayout(uboLayoutDesc);
+	mUboSetLayout = own(rhi->createDescriptorSetLayout(uboLayoutDesc));
 
 	mSlots.resize((std::max)(1u, rhi->framesInFlight()));
 	for (auto& slot : mSlots) {
-		slot.texSet = rhi->allocateDescriptorSet(mTexSetLayout);
-		slot.uboSet = rhi->allocateDescriptorSet(mUboSetLayout);
+		slot.texSet = own(rhi->allocateDescriptorSet(mTexSetLayout));
+		slot.uboSet = own(rhi->allocateDescriptorSet(mUboSetLayout));
 	}
 
 	mTexSetInitialized = true;
@@ -114,13 +114,13 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 		.format = TextureFormat::RGBA16F,
 	};
 
-	renderPass = rhi->createRenderPass(rpDesc);
+	renderPass = own(rhi->createRenderPass(rpDesc));
 
 	{
 		SamplerDesc presentSamp;
 		presentSamp.minFilter = FilterMode::Linear;
 		presentSamp.magFilter = FilterMode::Linear;
-		mPresentSampler = rhi->createSampler(presentSamp);
+		mPresentSampler = own(rhi->createSampler(presentSamp));
 	}
 	resize(renderDataHandle);
 
@@ -136,8 +136,8 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	pipelineDesc.depthStencilState.depthWrite = false;
 	pipelineDesc.renderPass = renderPass;
 	pipelineDesc.descriptorSetLayouts = { mTexSetLayout, mUboSetLayout };
-	pipelineDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs");
-	pipelineDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/deferred_shading.fs");
+	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
+	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/deferred_shading.fs"));
 	// deferred_shading.fs's PushConstants: the shelters right after shelterSoft.
 	static_assert(offsetof(DrawData, shelters) == 112);
 	// And what stands over the scene right after the four of them.
@@ -145,7 +145,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	static_assert(offsetof(DrawData, skyCover) == 560);
 	// What the application's lighting hook (sfe_user_lighting.glsl) reads of its own is in the user frame set, set 3.
 	UserFrameSet::instance().extend(pipelineDesc);
-	pipeline = rhi->createGraphicsPipeline(pipelineDesc);
+	pipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 
 	{
 		TextureDesc dummyShadow;
@@ -156,7 +156,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 		dummyShadow.format = TextureFormat::DEPTH_COMPONENT32;
 		dummyShadow.usage = TextureUsage::Sampled;
 		dummyShadow.debugName = "Empty point shadows";
-		mDummyPointShadow = rhi->createTexture(dummyShadow);
+		mDummyPointShadow = own(rhi->createTexture(dummyShadow));
 		SamplerDesc dummySamp;
 		dummySamp.minFilter = FilterMode::Nearest;
 		dummySamp.magFilter = FilterMode::Nearest;
@@ -164,12 +164,12 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 		dummySamp.addressV = AddressMode::ClampToEdge;
 		dummySamp.addressW = AddressMode::ClampToEdge;
 		dummySamp.compareOp = CompareOp::LessEqual;
-		mDummyPointShadowSampler = rhi->createSampler(dummySamp);
+		mDummyPointShadowSampler = own(rhi->createSampler(dummySamp));
 		// The share of the sky's light the pixels that walked their own rays found (SkyCoverRaysPass::kOwn) while there is none.
 		dummyShadow.depth = 1;
 		dummyShadow.dimension = TextureDimension::Tex2D;
 		dummyShadow.debugName = "Empty sky cover";
-		mDummySkyCoverMap = rhi->createTexture(dummyShadow);
+		mDummySkyCoverMap = own(rhi->createTexture(dummyShadow));
 		// Its rays (SkyCoverRaysPass) while there are none, read with texelFetch.
 		TextureDesc noRays;
 		noRays.width = 1;
@@ -177,13 +177,13 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 		noRays.format = TextureFormat::RGBA32UI;
 		noRays.usage = TextureUsage::Sampled;
 		noRays.debugName = "Empty sky rays";
-		mDummySkyCover = rhi->createTexture(noRays);
+		mDummySkyCover = own(rhi->createTexture(noRays));
 		SamplerDesc nearest;
 		nearest.minFilter = FilterMode::Nearest;
 		nearest.magFilter = FilterMode::Nearest;
 		nearest.addressU = AddressMode::ClampToEdge;
 		nearest.addressV = AddressMode::ClampToEdge;
-		mNearestSampler = rhi->createSampler(nearest);
+		mNearestSampler = own(rhi->createSampler(nearest));
 		for (auto& slot : mSlots) {
 			rhi->updateDescriptorSets({
 				{ slot.texSet, 7, {}, {{ mDummyPointShadow, mDummyPointShadowSampler }} },
@@ -460,8 +460,8 @@ void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, R
 {
 	auto rhi = Engine::instance()->rhi();
 	auto& slotSets = mSlots[rhi->frameInFlight() % mSlots.size()];
-	const auto texSet = slotSets.texSet;
-	const auto uboSet = slotSets.uboSet;
+	const DescriptorSetHandle texSet = slotSets.texSet;
+	const DescriptorSetHandle uboSet = slotSets.uboSet;
 
 	std::vector<Render::WriteDescriptor> writes;
 	auto& frame = renderDataHandle.frame;

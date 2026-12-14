@@ -48,6 +48,8 @@
 #include "rhi/GraphicsBackend.h"
 #include "rhi/RhiLog.h"
 #include "rhi/RhiFactory.h"
+#include "rhi/RhiSwitch.h"
+#include "renderModule/DeviceLife.h"
 #include "renderModule/TextRenderer.h"
 #include "renderModule/Decals.h"
 #include "renderModule/FrameCapture.h"
@@ -58,6 +60,8 @@
 #include "renderModule/DeviceThread.h"
 #include "debugModule/LongFrameSampler.h"
 #include "debugModule/Profiler.h"
+#include "debugModule/DebugPanels.h"
+#include <imgui.h>
 
 namespace SFE {
 	using Render::activeGraphicsBackend;
@@ -78,6 +82,23 @@ namespace SFE {
 		std::mutex gSurfaceMutex;
 		Render::RhiSurface gSurface;
 		bool gSurfaceTaken = false;
+
+		// The backend asked for (Engine::askBackend), taken at the start of the next frame, and what the last move said.
+		std::mutex gBackendMutex;
+		std::optional<GraphicsBackend> gBackendAsked;
+		std::string gBackendChange;
+
+		// A window title naming the backend it was made on names the one in use.
+		std::string titleOn(std::string title, const GraphicsBackend now) {
+			for (const auto backend : { GraphicsBackend::OpenGL, GraphicsBackend::Vulkan, GraphicsBackend::D3D11, GraphicsBackend::D3D12 }) {
+				const std::string name = graphicsBackendName(backend);
+				if (const auto at = title.find(name); at != std::string::npos) {
+					title.replace(at, name.size(), graphicsBackendName(now));
+					break;
+				}
+			}
+			return title;
+		}
 	}
 
 	// Seconds since the first call. Not glfwGetTime: the None backend never initialises GLFW.
@@ -111,8 +132,9 @@ namespace SFE {
 			case Render::RhiLogLevel::Fatal: LogsModule::Logger::LOG_FATAL(false, "%s", message); break;
 			}
 		});
-		mRHI = Render::createRhi(activeGraphicsBackend()).release();
-		mRHI->setHost(&mRhiHost);
+		// The backend's device behind a front that can move it to another while the engine runs (askBackend): whoever keeps
+		// the RHI keeps the front.
+		mRHI = new Render::RhiSwitch(Render::createRhi(activeGraphicsBackend()), &mRhiHost);
 		LogsModule::Logger::LOG_INFO("Engine backend: %s", graphicsBackendName(activeGraphicsBackend()));
 		HotPatch::configure({ config.hotPatchBuild });
 	}
@@ -168,6 +190,23 @@ namespace SFE {
 		// After every system: the window's input goes to the observers they are.
 		CoreModule::InputHandler::init(mWindow);
 		addRuntimeCommands();
+		// The backend the device is on, changed to another from here or made anew on it (askBackend), and what the last
+		// change said.
+		DebugPanels::add("Engine", "Backend", [this] {
+			ImGui::Text("On %s", graphicsBackendName(activeGraphicsBackend()));
+			for (const auto backend : { GraphicsBackend::Vulkan, GraphicsBackend::D3D12, GraphicsBackend::D3D11, GraphicsBackend::OpenGL }) {
+				if (ImGui::RadioButton(graphicsBackendName(backend), backend == activeGraphicsBackend()) && backend != activeGraphicsBackend()) {
+					askBackend(backend);
+				}
+			}
+			if (ImGui::Button("Make the device anew")) {
+				askBackend(activeGraphicsBackend());
+			}
+			const std::string last = lastBackendChange();
+			if (!last.empty()) {
+				ImGui::TextWrapped("Last change: %s", last.c_str());
+			}
+		}, { 320.f, 190.f });
 		if (activeGraphicsBackend() == GraphicsBackend::OpenGL) {
 			glfwSwapInterval(0);
 		}
@@ -240,7 +279,7 @@ namespace SFE {
 					Debug::Profiler::showWindow(args["window"].asBool());
 				}
 				if (given && args.isMember("shaders") && mRHI) {
-					mRHI->gpuShaderMarks.store(args["shaders"].asBool(), std::memory_order_relaxed);
+					mRHI->setGpuShaderMarks(args["shaders"].asBool());
 				}
 				if (given && args.isMember("file") && !Debug::Profiler::writeSummary(args["file"].asString(), frames)) {
 					return "not written: " + args["file"].asString();
@@ -369,6 +408,27 @@ namespace SFE {
 				}
 				return std::string(wanted.on ? "on" : "off") + (wanted.only.empty() ? ", every fragment shader" : ", shaders with \"" + wanted.only + "\" in their path")
 					+ ", " + std::to_string(static_cast<long long>(wanted.least)) + ".." + std::to_string(static_cast<long long>(wanted.most)) + " cycles";
+			});
+		bridge->addCommand("backend",
+			"The graphics device changed to another backend in this run, for debugging one against another: {\"name\": "
+			"\"vulkan\" | \"d3d12\" | \"d3d11\" | \"opengl\"} changes it at the start of the next frame -- every part "
+			"that keeps something on the device lets it all go, the window is made again for the next backend, and every "
+			"part makes its own again there from the world as it is; the backend in use makes the device anew on it. With "
+			"no name: the backend in use, how many things it holds on the device, and what the last change said (how long it took, or why not and what was left).",
+			[this](const Json::Value& args) {
+				const std::string name = args.isObject() ? args.get("name", "").asString() : std::string();
+				if (name.empty()) {
+					return std::string("on ") + graphicsBackendName(activeGraphicsBackend()) + ", "
+						+ std::to_string(static_cast<Render::RhiSwitch*>(mRHI)->liveCount()) + " things on the device; last change: "
+						+ (lastBackendChange().empty() ? std::string("none") : lastBackendChange());
+				}
+				const auto backend = Render::graphicsBackendNamed(name);
+				if (!backend || *backend == GraphicsBackend::None) {
+					return "no backend named " + name + " to change to";
+				}
+				askBackend(*backend);
+				return std::string("changing from ") + graphicsBackendName(activeGraphicsBackend()) + " to " + graphicsBackendName(*backend)
+					+ " at the next frame";
 			});
 		bridge->addCommand("reloadShaders",
 			"Every shader read again from its file, and what changed compiled again. One that does not compile keeps the "
@@ -751,6 +811,17 @@ namespace SFE {
 		Debug::Profiler::frame();
 		// What the frames before left to load or make, asked before any system of this one runs.
 		Pending::frame();
+		// The device moved to another backend where that was asked, before anything of this frame goes to it.
+		{
+			std::optional<GraphicsBackend> asked;
+			{
+				std::lock_guard lock(gBackendMutex);
+				asked.swap(gBackendAsked);
+			}
+			if (asked) {
+				changeBackend(*asked);
+			}
+		}
 
 		// The display the player set (Window::setDisplay), put on the screen between frames. A picture of another size has
 		// every pass make its targets again, and the camera takes its new shape. The device's thread may still record the
@@ -980,6 +1051,113 @@ namespace SFE {
 			mRHI = nullptr;
 		}
 		destroyWindow();
+	}
+
+	void Engine::askBackend(const GraphicsBackend backend) {
+		std::lock_guard lock(gBackendMutex);
+		gBackendAsked = backend;
+	}
+
+	std::string Engine::lastBackendChange() const {
+		std::lock_guard lock(gBackendMutex);
+		return gBackendChange;
+	}
+
+	void Engine::changeBackend(const GraphicsBackend next) {
+		auto* front = static_cast<Render::RhiSwitch*>(mRHI);
+		const GraphicsBackend was = activeGraphicsBackend();
+		const auto said = [&](std::string text, const bool error) {
+			if (error) {
+				LogsModule::Logger::LOG_ERROR("backend: %s", text.c_str());
+			}
+			else {
+				LogsModule::Logger::LOG_INFO("backend: %s", text.c_str());
+			}
+			std::lock_guard lock(gBackendMutex);
+			gBackendChange = std::move(text);
+		};
+		// The same backend is the device made anew; None, which draws nothing, has no window to change and is changed only
+		// to itself.
+		if (!front || (next != GraphicsBackend::None && (!mWindow || !mWindow->getWindow()))) {
+			said("no window and device to change", true);
+			return;
+		}
+		if ((next == GraphicsBackend::None) != (was == GraphicsBackend::None)) {
+			said(std::string("not changed from ") + graphicsBackendName(was) + " to " + graphicsBackendName(next), true);
+			return;
+		}
+#ifdef _WIN32
+		if (mWindow->isEmbeddedInHost()) {
+			said("not moved: the window is embedded in a host", true);
+			return;
+		}
+#endif
+		// The device back on this thread while it changes; OpenGL's context with it.
+		const bool running = Render::DeviceThread::running();
+		if (running) {
+			const bool context = was == GraphicsBackend::OpenGL;
+			Render::DeviceThread::stop([context] {
+				if (context) {
+					glfwMakeContextCurrent(nullptr);
+				}
+			});
+		}
+		if (was == GraphicsBackend::OpenGL) {
+			glfwMakeContextCurrent(mWindow->getWindow());
+		}
+
+		using Clock = std::chrono::steady_clock;
+		const auto began = Clock::now();
+		// Every part lets go of all it has on the device, the world going on as it was (Render::DeviceLife): the device
+		// changes empty.
+		mRHI->waitIdle();
+		Render::DeviceLife::endAll();
+		mRHI->waitIdle();
+		const auto ended = Clock::now();
+
+		std::string why;
+		const bool moved = front->change(next, [this](const GraphicsBackend kind) {
+			Render::setActiveGraphicsBackend(kind);
+			if (kind == GraphicsBackend::None) {
+				return;
+			}
+			// A window for the backend that makes the device next: OpenGL's has a context, every other backend's none.
+			const bool context = kind == GraphicsBackend::OpenGL;
+			if (!mWindow->remake(context)) {
+				LogsModule::Logger::LOG_ERROR("backend: the window could not be made again");
+			}
+			glfwSetWindowTitle(mWindow->getWindow(), titleOn(mWindow->title(), kind).c_str());
+			if (context) {
+				glfwMakeContextCurrent(mWindow->getWindow());
+				glfwSwapInterval(0);
+			}
+			takeSurface();
+		}, &why);
+		const auto changed = Clock::now();
+
+		// Every part made again on the device there is now -- the next one's, or the old one's where it was not changed --
+		// from the world as it is.
+		Render::DeviceLife::beginAll();
+		const auto begun = Clock::now();
+
+		// The device's thread again, as start() made it.
+		if (running) {
+			GLFWwindow* context = activeGraphicsBackend() == GraphicsBackend::OpenGL ? mWindow->getWindow() : nullptr;
+			if (context) {
+				glfwMakeContextCurrent(nullptr);
+			}
+			Render::DeviceThread::start([context] {
+				if (context) {
+					glfwMakeContextCurrent(context);
+				}
+			});
+		}
+		takeSurface();
+		const auto seconds = [](const Clock::time_point from, const Clock::time_point to) { return std::chrono::duration<double>(to - from).count(); };
+		char text[256];
+		std::snprintf(text, sizeof(text), "%s -> %s: %.2f s (let go %.2f, device %.2f, made again %.2f)", graphicsBackendName(was),
+			graphicsBackendName(activeGraphicsBackend()), seconds(began, begun), seconds(began, ended), seconds(ended, changed), seconds(changed, begun));
+		said(moved ? std::string(text) : why + "; " + text, !moved);
 	}
 
 	void Engine::takeSurface() {

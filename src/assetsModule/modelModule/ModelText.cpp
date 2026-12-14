@@ -157,7 +157,7 @@ namespace AssetsModule::ModelText {
 
 			auto& material = out.material;
 			material.name = "text";
-			material[SFE::DIFFUSE] = SFE::MaterialTexture{ picture->texture, SFE::DIFFUSE, SFE::DIFFUSE, 0 };
+			material[SFE::DIFFUSE] = SFE::MaterialTexture{ picture, SFE::DIFFUSE, SFE::DIFFUSE, 0 };
 			material[SFE::DIFFUSE].path = picture->assetPath;
 			const auto colour = numbersOf(extras, "colour");
 			material.baseColor = colour.size() == 3 ? Vec3{ linear(colour[0]), linear(colour[1]), linear(colour[2]) } : Vec3{ 1.f };

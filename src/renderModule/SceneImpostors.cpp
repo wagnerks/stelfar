@@ -319,6 +319,8 @@ namespace SFE::Render {
 			if (sampler) {
 				rhi->destroySampler(sampler);
 			}
+		}		for (const auto module : mModules) {
+			rhi->destroyShaderModule(module);
 		}
 	}
 
@@ -424,8 +426,8 @@ namespace SFE::Render {
 		rhi->updateDescriptorSets(writes);
 
 		GraphicsPipelineDesc packDesc;
-		packDesc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/impostor_pack.vs");
-		packDesc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/impostor_pack.fs");
+		packDesc.shaders.vertex = keepModule(rhi->loadShader(ShaderStage::Vertex, "shaders/impostor_pack.vs"));
+		packDesc.shaders.fragment = keepModule(rhi->loadShader(ShaderStage::Fragment, "shaders/impostor_pack.fs"));
 		packDesc.cullMode = CullMode::None;
 		packDesc.depthStencilState.depthTest = false;
 		packDesc.depthStencilState.depthWrite = false;
@@ -447,7 +449,7 @@ namespace SFE::Render {
 		between.magFilter = FilterMode::Linear;
 		mMeasureSampler = rhi->createSampler(between);
 		ComputePipelineDesc measureDesc;
-		measureDesc.compute = rhi->loadShader(ShaderStage::Compute, "shaders/impostor_measure.cs");
+		measureDesc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/impostor_measure.cs"));
 		measureDesc.descriptorSetLayouts = { mMeasureLayout };
 		measureDesc.pushConstantSize = sizeof(MeasurePush);
 		if (measureDesc.compute) {
@@ -472,8 +474,8 @@ namespace SFE::Render {
 		}
 		auto* rhi = device();
 		GraphicsPipelineDesc desc;
-		desc.shaders.vertex = rhi->loadShader(ShaderStage::Vertex, "shaders/impostor_bake.vs");
-		desc.shaders.fragment = rhi->loadShader(ShaderStage::Fragment, "shaders/impostor_bake.fs");
+		desc.shaders.vertex = keepModule(rhi->loadShader(ShaderStage::Vertex, "shaders/impostor_bake.vs"));
+		desc.shaders.fragment = keepModule(rhi->loadShader(ShaderStage::Fragment, "shaders/impostor_bake.fs"));
 		if (!desc.shaders.vertex || !desc.shaders.fragment) {
 			mReady = false;
 			return false;
@@ -1106,8 +1108,8 @@ namespace SFE::Render {
 			for (const auto& part : state.source.parts) {
 				const auto& materials = part.material.materials;
 				for (uint8_t m = 0; m < materials.materialsCount; ++m) {
-					if (materials.material[m].texture) {
-						textures.push_back(materials.material[m].texture);
+					if (const auto texture = materials.material[m].device()) {
+						textures.push_back(texture);
 					}
 				}
 			}
