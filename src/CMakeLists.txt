@@ -149,18 +149,6 @@ if(MSVC)
 	)
 	target_include_directories(${ENGINE_NAME} PRIVATE "${ENGINE_PATH}/lib/steamaudio/include")
 	set(SFE_NATIVE_SHARED_LIBS sfe_assimp sfe_jsoncpp sfe_phonon)
-	if(VLD)
-		add_library(sfe_vld SHARED IMPORTED GLOBAL)
-		set_target_properties(sfe_vld PROPERTIES
-			IMPORTED_IMPLIB "${ENGINE_PATH}/utils/VisualLeakDetector/lib/Win64/vld.lib"
-			IMPORTED_LOCATION "${ENGINE_PATH}/utils/VisualLeakDetector/bin/Win64/vld_x64.dll"
-		)
-		list(APPEND SFE_NATIVE_SHARED_LIBS sfe_vld)
-		target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/utils/VisualLeakDetector/include")
-		target_compile_definitions(${ENGINE_NAME} PUBLIC VLD=true)
-		target_link_libraries(${ENGINE_NAME} PUBLIC sfe_vld)
-		message(STATUS "visual leak detector: ON")
-	endif()
 	set(SFE_NATIVE_SHARED_LIBS "${SFE_NATIVE_SHARED_LIBS}" CACHE INTERNAL "Imported native shared libs")
 endif()
 
@@ -187,14 +175,6 @@ macro(sfe_stage_app tgt)
 			COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_dlls} "$<TARGET_FILE_DIR:${tgt}>/ThirdParty/"
 			COMMENT "Stage ThirdParty DLLs for ${tgt}"
 		)
-		if(TARGET sfe_vld)
-			add_custom_command(TARGET ${tgt} POST_BUILD
-				COMMAND ${CMAKE_COMMAND} -E copy_if_different
-					"${ENGINE_PATH}/utils/VisualLeakDetector/bin/Win64/dbghelp.dll"
-					"${ENGINE_PATH}/utils/VisualLeakDetector/bin/Win64/Microsoft.DTfW.DHL.manifest"
-					"$<TARGET_FILE_DIR:${tgt}>/ThirdParty/"
-			)
-		endif()
 	endif()
 	# DLSS's runtime (rhi/CMakeLists.txt): NGX looks for it beside the executable.
 	if(MSVC AND SFE_DLSS_RUNTIME)
