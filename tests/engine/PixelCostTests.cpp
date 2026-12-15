@@ -68,7 +68,7 @@ namespace SFE::EngineTests {
 	}
 
 	TEST(PixelCost, OnlyTheShadersAskedFor) {
-		EXPECT_EQ(instrumentPixelCost("shaders/sky.fs", kPlain, on("terrain")), kPlain);
+		EXPECT_EQ(instrumentPixelCost("shaders/atmosphere.fs", kPlain, on("terrain")), kPlain);
 		EXPECT_TRUE(timed(instrumentPixelCost("shaders/g_buffer_terrain.fs", kPlain, on("terrain"))));
 	}
 

@@ -33,8 +33,9 @@ which puts the runtime libraries beside its executable.
 
 `bin/` is the engine's own content, searched behind the application's and only read: its shaders and the shader hooks'
 empty defaults (`shaders/sfe_user_*.glsl`), nothing else -- what a material without a map reads, the sky's and the
-water's noise are made in code, the overlays' font is built in (`Fonts::kBuiltIn`). The tests' own models are in
-`tests/assets/`; whatever a test run writes (caches, compiled shaders, logs) goes into the build's folder.
+water's noise are made in code, the overlays' font is built in (`Fonts::kBuiltIn`). The tests' own models and the RHI
+tests' shaders are in `tests/assets/`; whatever a test run writes (caches, compiled shaders, logs) goes into the build's
+folder.
 
 ## Documents
 

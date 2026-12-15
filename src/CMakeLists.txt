@@ -275,8 +275,10 @@ if(SFE_BUILD_RHI_TESTS)
 	)
 	# The tests load their shaders through relative paths, so they only run from the asset root.
 	set_target_properties(rhi_tests PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${ENGINE_PATH}/bin")
-	# Its shaders read from engine/bin (the working directory), what it compiles of them cached in the build's folder.
-	target_compile_definitions(rhi_tests PRIVATE SFE_RHI_TESTS_SHADER_CACHE="${CMAKE_CURRENT_BINARY_DIR}/rhi_tests_shader_cache")
+	# Its own shaders read from engine/tests/assets, the engine's (sfe.glsl, which they include) from engine/bin (the
+	# working directory); what it compiles of them cached in the build's folder.
+	target_compile_definitions(rhi_tests PRIVATE SFE_RHI_TESTS_SHADER_CACHE="${CMAKE_CURRENT_BINARY_DIR}/rhi_tests_shader_cache"
+		SFE_RHI_TESTS_ASSETS="${ENGINE_PATH}/tests/assets")
 	sfe_stage_dxc(rhi_tests)
 	add_test(NAME rhi_tests COMMAND rhi_tests WORKING_DIRECTORY "${ENGINE_PATH}/bin")
 endif()

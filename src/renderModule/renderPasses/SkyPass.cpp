@@ -264,7 +264,7 @@ void SkyPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 
 	const DescriptorSetHandle set = mSets[rhi->frameInFlight() % mSets.size()];
 	// Not marched (their noise not loaded yet, its first frame or two), the sky's own table in their place, read as
-	// none (sky.fs: its alpha 1 there is a sky colour's, so it is told apart by `marched`).
+	// none (atmosphere.fs: its alpha 1 there is a sky colour's, so it is told apart by `marched`).
 	rhi->updateDescriptorSets({
 		{ .set = set, .binding = 15, .buffers{ { block.buffer, 0, sizeof(params) } } },
 		{ .set = set, .binding = 20, .images{ { skyLut.texture, skyLut.sampler } } },

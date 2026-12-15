@@ -123,17 +123,27 @@ namespace SFE::Render::Tests {
 		// and a visible window, and would tell us nothing about the calls under test.
 		bool presentToScreen() const override { return false; }
 
-		// The suite's own reader, so shader loading needs nothing from the engine's asset system:
-		// paths are relative to the working directory (engine/bin), and #include "x" resolves next to
-		// the including file, then under shaders/.
+		// The suite's own reader, so shader loading needs nothing from the engine's asset system: a relative path is
+		// looked for among the suite's own files (engine/tests/assets: its rhi_test_* shaders) and then in the working
+		// directory (engine/bin: the engine's shaders), and #include "x" resolves next to the including file, then
+		// under shaders/ the same way.
 		std::string loadShaderSource(std::string_view path) const override {
 			std::unordered_set<std::string> seen;
-			return expand(std::filesystem::path(path), seen);
+			return expand(located(std::filesystem::path(path)), seen);
 		}
 		// In the build's folder, never among the shaders it compiles.
 		std::filesystem::path shaderCacheDir() const override { return SFE_RHI_TESTS_SHADER_CACHE; }
 
 	private:
+		static std::filesystem::path located(const std::filesystem::path& path) {
+			if (path.is_relative()) {
+				auto own = std::filesystem::path(SFE_RHI_TESTS_ASSETS) / path;
+				if (std::filesystem::exists(own)) {
+					return own;
+				}
+			}
+			return path;
+		}
 		static std::string expand(const std::filesystem::path& path, std::unordered_set<std::string>& seen) {
 			if (!seen.insert(path.lexically_normal().generic_string()).second) {
 				return {};
@@ -156,7 +166,7 @@ namespace SFE::Render::Tests {
 					const std::filesystem::path name(line.substr(open + 1, close - open - 1));
 					auto resolved = path.parent_path() / name;
 					if (!std::filesystem::exists(resolved)) {
-						resolved = std::filesystem::path("shaders") / name;
+						resolved = located(std::filesystem::path("shaders") / name);
 					}
 					out += expand(resolved, seen);
 				}
