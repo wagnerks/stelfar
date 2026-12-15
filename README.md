@@ -8,8 +8,10 @@ chooses the engine's systems and passes, puts its own among them and brings its 
 
 - An ECS with data-oriented storage (`src/submodules/ecss`) and the frame's order of systems (`SystemManager`): root
   systems run in the frame, tick systems at a rate of their own, on threads or stepped from the frame.
-- A render hardware interface (`rhi/`) with three backends: Vulkan, OpenGL and None, which draws nothing (tests,
-  bots). Shaders are GLSL; for Vulkan they are compiled to SPIR-V at run time and cached.
+- A render hardware interface (`rhi/`, its own library: it includes nothing of the engine's, and `rhi_tests` try it
+  alone) with five backends: Vulkan, Direct3D 12, Direct3D 11, OpenGL and None, which draws nothing (tests, bots); the
+  backend can be changed while the game runs. Shaders are GLSL, compiled to SPIR-V at run time and cached: Vulkan takes
+  it, Direct3D is given HLSL and OpenGL GLSL written back from it.
 - A GPU-driven deferred renderer (`renderModule/`, `RenderSystem`): culling and mesh LOD on the GPU, cascaded sun
   shadows, sky light from a procedural sky, SSAO, SSR, water (its wind's waves the same for what floats on it:
   `renderModule/WaterWaves.h`), mist, glass, particles, TAA and the rest of `Render::defaultPasses()`. The temporal
