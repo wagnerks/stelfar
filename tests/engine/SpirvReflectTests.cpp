@@ -493,7 +493,7 @@ void main() {
 	// nothing (the liquid drops' g-buffer, a name left behind when its depth went to gl_FragDepth).
 	// No engine shader puts a whole number built of bits (an index, flags: |, <<, &) into a float's lane with
 	// uintBitsToFloat or intBitsToFloat: Direct3D 11's compiler takes a small one for a denormal and folds it to nought
-	// (README, "Whole numbers in a shader's data"). Reading a float back out of a word -- uintBitsToFloat(words[i]) -- is
+	// (docs/extending.md, "Whole numbers in a shader's data"). Reading a float back out of a word -- uintBitsToFloat(words[i]) -- is
 	// left alone: those bits were a float's.
 	TEST(Shaders, NoWholeNumberRidesInAFloat) {
 		const auto dir = std::filesystem::current_path() / "shaders";
