@@ -48,5 +48,3 @@ which puts the runtime libraries beside its executable.
 | [docs/hot-patch.md](docs/hot-patch.md) | Code patched while it runs |
 | [docs/backend-change.md](docs/backend-change.md) | The backend changed while it runs (DeviceLife) |
 | [docs/device-lost.md](docs/device-lost.md) | When the graphics device is lost |
-| [docs/render-issues.md](docs/render-issues.md) | Known problems in the renderer |
-| [docs/no-render-plan.md](docs/no-render-plan.md) | The engine with no window (done) |
