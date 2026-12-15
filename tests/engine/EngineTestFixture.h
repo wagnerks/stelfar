@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <utility>
 
@@ -49,8 +51,18 @@ namespace SFE::EngineTests {
 			char* args[] = { arg0, arg1, arg2 };
 			ASSERT_TRUE(Render::configureGraphicsBackend(3, args));
 
-			const char* content = std::getenv("STELFORGE_CONTENT");
-			FileSystem::setRoot(content ? std::string(content) : FileSystem::guessContentRoot().string());
+			// The engine's own content (engine/bin) only read, behind the tests' own (engine/tests/assets: the models the
+			// tests load), which is laid afresh in a folder of the build's: whatever the run writes -- caches, compiled
+			// shaders, sfe_fatal.log -- goes there, never into the engine's sources.
+			const char* engineContent = std::getenv("STELFORGE_ENGINE_CONTENT");
+			FileSystem::setEngineRoot(engineContent ? engineContent : SFE_ENGINE_TESTS_ENGINE_CONTENT);
+			const std::filesystem::path root = SFE_ENGINE_TESTS_ROOT;
+			std::error_code ec;
+			std::filesystem::create_directories(root, ec);
+			std::filesystem::copy(SFE_ENGINE_TESTS_ASSETS, root,
+				std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
+			ASSERT_FALSE(ec) << "the tests' assets not laid in " << root.string() << ": " << ec.message();
+			FileSystem::setRoot(root.string());
 
 			auto* engine = Engine::instance();
 			EngineConfig config;

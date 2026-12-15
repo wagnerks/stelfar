@@ -130,7 +130,8 @@ namespace SFE::Render::Tests {
 			std::unordered_set<std::string> seen;
 			return expand(std::filesystem::path(path), seen);
 		}
-		std::filesystem::path shaderCacheDir() const override { return "shaders/vulkan"; }
+		// In the build's folder, never among the shaders it compiles.
+		std::filesystem::path shaderCacheDir() const override { return SFE_RHI_TESTS_SHADER_CACHE; }
 
 	private:
 		static std::string expand(const std::filesystem::path& path, std::unordered_set<std::string>& seen) {

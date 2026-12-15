@@ -519,7 +519,7 @@ namespace SFE::EngineTests {
 	// The engine's own shaders leave set 3 to the application but for the bindings the engine declares itself for its
 	// decals (Decals.h), which every pipeline that compiles a surface already lays out and binds.
 	TEST(ShaderBindingRule, EngineShadersLeaveTheUserSetToTheApplication) {
-		const auto folder = FileSystem::root() / "shaders";
+		const auto folder = FileSystem::engineRoot() / "shaders";
 		ASSERT_TRUE(std::filesystem::is_directory(folder)) << folder.string();
 		const std::regex inSetThree(R"(SFE_SET\s*\(\s*3\s*,\s*(\d+)|\bset\s*=\s*3\b)");
 		const auto takesTheApplications = [&](const std::string& text) {

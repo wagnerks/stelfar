@@ -15,6 +15,7 @@
 #include "rhi/SpirvCompiler.h"
 #include "rhi/SpirvReflect.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
+#include "core/FileSystem.h"
 #ifdef _WIN32
 #include "rhi/D3DShaderCompiler.h"
 #endif
@@ -496,7 +497,7 @@ void main() {
 	// (docs/extending.md, "Whole numbers in a shader's data"). Reading a float back out of a word -- uintBitsToFloat(words[i]) -- is
 	// left alone: those bits were a float's.
 	TEST(Shaders, NoWholeNumberRidesInAFloat) {
-		const auto dir = std::filesystem::current_path() / "shaders";
+		const auto dir = FileSystem::engineRoot() / "shaders";
 		ASSERT_TRUE(std::filesystem::is_directory(dir)) << dir;
 		std::string found;
 		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
@@ -523,7 +524,7 @@ void main() {
 
 	TEST(Shaders, EveryEngineShaderCompiles) {
 		// The tests run in the engine's bin, where its shaders are.
-		const auto dir = std::filesystem::current_path() / "shaders";
+		const auto dir = FileSystem::engineRoot() / "shaders";
 		ASSERT_TRUE(std::filesystem::is_directory(dir)) << dir;
 		int compiledCount = 0;
 		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
@@ -594,7 +595,7 @@ void main() {
 	// say so but a line in the log: the voxels on Direct3D 11 (a vector's part written by an index worked out), the
 	// grass's shadow (a texture array indexed in an if's condition).
 	TEST(Shaders, EveryEngineShaderCompilesForDirect3D) {
-		const auto dir = std::filesystem::current_path() / "shaders";
+		const auto dir = FileSystem::engineRoot() / "shaders";
 		ASSERT_TRUE(std::filesystem::is_directory(dir)) << dir;
 		const bool dxc = D3DShader::dxcAvailable();
 		std::string failed;

@@ -31,7 +31,7 @@
 
 An application adds the engine with `add_subdirectory`, links `StelForgeEngine` and calls `sfe_stage_app(MyApp)`,
 which puts the runtime libraries beside its executable. `SFE_BUILD_ENGINE_TESTS` adds `engine_tests` (googletest: the
-engine on the None backend, with no window, its content `STELFORGE_CONTENT=engine/bin`); `SFE_BUILD_RHI_TESTS` adds the
+engine on the None backend, with no window, reading `engine/bin` and `tests/assets`, writing into the build's folder); `SFE_BUILD_RHI_TESTS` adds the
 RHI's conformance tests. `SFE_DLSS_SDK` (or the environment's) names a copy of NVIDIA's DLSS SDK
 (github.com/NVIDIA/DLSS): the RHI is built with DLSS and `sfe_stage_app` puts its runtime, `nvngx_dlss.dll`, beside the
 executable; without it the engine's own resolve is all there is. `SFE_DISABLE_DLSS=1` leaves it off for a run.

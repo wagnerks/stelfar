@@ -61,7 +61,7 @@ namespace SFE::EngineTests {
 
 	TEST(SharedMatrices, MirrorTheShader) {
 		using SystemsModule::RenderMatrices;
-		const auto path = FileSystem::root() / "shaders" / "sfe.glsl";
+		const auto path = FileSystem::engineRoot() / "shaders" / "sfe.glsl";
 		std::ifstream in(path, std::ios::binary);
 		ASSERT_TRUE(in) << "no " << path.string();
 		const std::string glsl((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

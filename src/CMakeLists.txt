@@ -295,6 +295,8 @@ if(SFE_BUILD_RHI_TESTS)
 	)
 	# The tests load their shaders through relative paths, so they only run from the asset root.
 	set_target_properties(rhi_tests PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${ENGINE_PATH}/bin")
+	# Its shaders read from engine/bin (the working directory), what it compiles of them cached in the build's folder.
+	target_compile_definitions(rhi_tests PRIVATE SFE_RHI_TESTS_SHADER_CACHE="${CMAKE_CURRENT_BINARY_DIR}/rhi_tests_shader_cache")
 	sfe_stage_dxc(rhi_tests)
 	add_test(NAME rhi_tests COMMAND rhi_tests WORKING_DIRECTORY "${ENGINE_PATH}/bin")
 endif()
@@ -309,7 +311,7 @@ if(SFE_BUILD_ENGINE_TESTS)
 	set_target_properties(engine_tests PROPERTIES
 		FOLDER Engine
 		CXX_STANDARD 23
-		VS_DEBUGGER_WORKING_DIRECTORY "${ENGINE_PATH}/bin"
+		VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
 	)
 	if(MSVC)
 		set_target_properties(engine_tests PROPERTIES LINK_FLAGS "/SUBSYSTEM:CONSOLE")
@@ -328,8 +330,9 @@ if(SFE_BUILD_ENGINE_TESTS)
 	target_compile_definitions(engine_tests PRIVATE SFE_HOT_PATCH_OBJECTS="${CMAKE_CURRENT_BINARY_DIR}" SFE_HOT_PATCH_CONFIG="$<CONFIG>")
 	# Links the whole engine, so it needs the native DLLs next to it like the apps.
 	sfe_stage_app(engine_tests)
-	add_test(NAME engine_tests COMMAND engine_tests WORKING_DIRECTORY "${ENGINE_PATH}/bin")
-	# On the engine's own assets: guessed from the executable, the root would be a game's content when the engine is
-	# built inside one (FileSystem::guessContentRoot takes a "content" beside or above it first).
-	set_tests_properties(engine_tests PROPERTIES ENVIRONMENT "STELFORGE_CONTENT=${ENGINE_PATH}/bin")
+	# The engine's content read from engine/bin, the tests' own (engine/tests/assets) laid in a folder of the build's,
+	# where all the run writes goes (EngineTestFixture.h): nothing is written into the engine's sources.
+	target_compile_definitions(engine_tests PRIVATE SFE_ENGINE_TESTS_ENGINE_CONTENT="${ENGINE_PATH}/bin"
+		SFE_ENGINE_TESTS_ASSETS="${ENGINE_PATH}/tests/assets" SFE_ENGINE_TESTS_ROOT="${CMAKE_CURRENT_BINARY_DIR}/engine_tests_root")
+	add_test(NAME engine_tests COMMAND engine_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
