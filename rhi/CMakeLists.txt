@@ -37,34 +37,38 @@ target_link_libraries(sfe_rhi
 		OpenGL::GL
 )
 
+# SPIRV-Cross, at the Vulkan SDK release the rest is pinned to: OpenGL is given each shader as its GLSL writer puts the
+# SPIR-V back (glslForOpenGl: only what a stage uses declared), and DirectX 11 and 12 as its HLSL writer does.
+block()
+	if(POLICY CMP0168)
+		cmake_policy(SET CMP0168 NEW)
+	endif()
+	include(FetchContent)
+	FetchContent_Declare(spirv_cross
+		URL https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
+		URL_HASH SHA256=f708982e88b763ef5b0394ed468fc2c3628f68cdab89f2e7a946cd628c04e721
+		DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+		SYSTEM EXCLUDE_FROM_ALL
+	)
+	set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_MSL OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_CPP OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_REFLECT OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_C_API OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_ENABLE_UTIL OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_SHARED OFF CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_STATIC ON CACHE BOOL "" FORCE)
+	set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
+	FetchContent_MakeAvailable(spirv_cross)
+endblock()
+target_link_libraries(sfe_rhi PRIVATE spirv-cross-glsl spirv-cross-core)
+
 # DirectX 11 and 12 (Windows): the same GLSL as Vulkan, compiled to the same SPIR-V, made HLSL by SPIRV-Cross and that
 # compiled by the system's d3dcompiler_47 (DirectX 11, shader model 5.0) or the Windows SDK's DXC (DirectX 12, shader
-# model 6). SPIRV-Cross at the Vulkan SDK release the rest is pinned to, only its HLSL writer and what that stands on.
+# model 6).
 if(WIN32)
-	block()
-		if(POLICY CMP0168)
-			cmake_policy(SET CMP0168 NEW)
-		endif()
-		include(FetchContent)
-		FetchContent_Declare(spirv_cross
-			URL https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
-			URL_HASH SHA256=f708982e88b763ef5b0394ed468fc2c3628f68cdab89f2e7a946cd628c04e721
-			DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-			SYSTEM EXCLUDE_FROM_ALL
-		)
-		set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
-		set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
-		set(SPIRV_CROSS_ENABLE_MSL OFF CACHE BOOL "" FORCE)
-		set(SPIRV_CROSS_ENABLE_CPP OFF CACHE BOOL "" FORCE)
-		set(SPIRV_CROSS_ENABLE_REFLECT OFF CACHE BOOL "" FORCE)
-		set(SPIRV_CROSS_ENABLE_C_API OFF CACHE BOOL "" FORCE)
-		set(SPIRV_CROSS_ENABLE_UTIL OFF CACHE BOOL "" FORCE)
-		set(SPIRV_CROSS_SHARED OFF CACHE BOOL "" FORCE)
-		set(SPIRV_CROSS_STATIC ON CACHE BOOL "" FORCE)
-		set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
-		FetchContent_MakeAvailable(spirv_cross)
-	endblock()
-	target_link_libraries(sfe_rhi PRIVATE spirv-cross-hlsl spirv-cross-glsl spirv-cross-core d3d11 d3d12 dxgi dxguid d3dcompiler)
+	target_link_libraries(sfe_rhi PRIVATE spirv-cross-hlsl d3d11 d3d12 dxgi dxguid d3dcompiler)
 
 	# DXC is loaded at run time (D3DShaderCompiler.cpp): beside the executable, where sfe_stage_dxc puts the SDK's copy,
 	# else from the SDK the engine was built with.

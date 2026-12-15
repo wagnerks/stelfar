@@ -2504,10 +2504,12 @@ namespace SFE::Render
 	void OpenGLRHI::reflectModule(GLShaderModule& module) const
 	{
 		const RhiHost* h = host();
-		const auto code = compileSpirv(module.desc.stage, module.desc.name, module.desc.source, h ? h->shaderCacheDir() : std::filesystem::path{});
+		const auto cacheDir = h ? h->shaderCacheDir() : std::filesystem::path{};
+		const auto code = compileSpirv(module.desc.stage, module.desc.name, module.desc.source, cacheDir);
 		auto reflection = reflectSpirv(code);
 		module.resources = std::move(reflection.resources);
 		module.pushBlock = std::move(reflection.pushBlock);
+		module.driverText = glslForOpenGl(module.desc.stage, module.desc.name, module.desc.source, cacheDir);
 	}
 
 	GLuint OpenGLRHI::linkProgram(const std::vector<ShaderModuleHandle>& modules, const bool compute)
@@ -2568,8 +2570,13 @@ namespace SFE::Render
 			if (source.empty() || source == shader.desc.source) {
 				return;
 			}
+			const auto driverText = glslForOpenGl(shader.desc.stage, shader.desc.name, source, h->shaderCacheDir());
+			if (driverText.empty()) {
+				RhiLog::error("OpenGLRHI: %s does not compile; the old one stays", shader.desc.name.c_str());
+				return;
+			}
 			const GLuint fresh = glCreateShader(toGLShaderStage(shader.desc.stage));
-			const char* text = source.c_str();
+			const char* text = driverText.c_str();
 			glShaderSource(fresh, 1, &text, nullptr);
 			glCompileShader(fresh);
 			GLint success = 0;
@@ -3329,7 +3336,12 @@ namespace SFE::Render
 			return false;
 		}
 
-		const char* src = desc.source.c_str();
+		if (module.driverText.empty()) {
+			RhiLog::fatal("OpenGLRHI: Shader '%s' could not be written for the driver (see above)", desc.name.c_str());
+			glDeleteShader(shader);
+			return false;
+		}
+		const char* src = module.driverText.c_str();
 		glShaderSource(shader, 1, &src, nullptr);
 		glCompileShader(shader);
 

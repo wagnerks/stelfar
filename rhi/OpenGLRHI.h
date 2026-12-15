@@ -45,6 +45,8 @@ namespace SFE::Render
 		ShaderModuleDesc desc{};
 		std::vector<SpirvResource> resources;
 		std::string pushBlock;
+		// What the driver is given: desc.source as glslForOpenGl writes it back, only what the stage uses declared.
+		std::string driverText;
 		uint32_t generation = 0;
 		bool live = false;
 	};

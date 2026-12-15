@@ -621,3 +621,26 @@ namespace SFE::Render::Tests {
 		rhi().destroyBuffer(result);
 	}
 }
+
+namespace SFE::Render::Tests {
+	// A shader that declares more storage buffers than a stage may bind and uses two: what a header shared by many
+	// shaders gives each (the scene walk's). Every backend makes it, binding only what it uses.
+	TEST_P(RhiBackendTest, AShaderDeclaringMoreStorageBuffersThanAStageBindsIsMadeByThoseItUses) {
+		DescriptorSetLayoutDesc layoutDesc;
+		layoutDesc.bindings.push_back({ 0, DescriptorType::StorageBuffer, ShaderStage::Compute });
+		layoutDesc.bindings.push_back({ 1, DescriptorType::StorageBuffer, ShaderStage::Compute });
+		const auto layout = rhi().createDescriptorSetLayout(layoutDesc);
+		ASSERT_TRUE(layout);
+		for (const char* shader : { "shaders/rhi_test_many_buffers.cs" }) {
+			ComputePipelineDesc desc;
+			desc.compute = rhi().loadShader(ShaderStage::Compute, shader);
+			desc.descriptorSetLayouts = { layout };
+			const auto pipeline = rhi().createComputePipeline(desc);
+			EXPECT_TRUE(pipeline) << shader << " was not made";
+			if (pipeline) {
+				rhi().destroyGraphicsPipeline(pipeline);
+			}
+		}
+		rhi().destroyDescriptorSetLayout(layout);
+	}
+}
