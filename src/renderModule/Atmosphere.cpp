@@ -5,16 +5,15 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <numeric>
 #include <vector>
 
 #include "assetsModule/TextureHandler.h"
+#include "renderModule/NoiseTextures.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/Clocks.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
-#include "core/FileSystem.h"
 #include "core/Params.h"
 #include "core/Pending.h"
 #include "mathModule/MatrixOperations.h"
@@ -216,30 +215,15 @@ namespace SFE::Render::Atmosphere {
 			}
 		}
 
-		// A volume (scripts/cloud_noise.py: 'SFV1', width, height and depth as uint32, then RGBA8 texels, x fastest, then
-		// y, then z), sampled linearly and wrapping on every axis. One texel of nothing if the file is not there or not
-		// one: a shader's volume is still bound to a volume.
-		SkyTexture loadVolume(const char* path) {
+		// A volume of `side`^3 RGBA8 texels (NoiseTextures: x fastest, then y, then z), sampled linearly and wrapping on
+		// every axis.
+		SkyTexture makeVolume(const uint32_t side, const std::vector<uint8_t>& texels) {
 			SkyTexture volume;
-			std::ifstream in(FileSystem::resolve(path), std::ios::binary);
-			char magic[4]{};
-			uint32_t size[3]{};
-			std::vector<uint8_t> texels;
-			if (in.read(magic, 4) && std::memcmp(magic, "SFV1", 4) == 0 && in.read(reinterpret_cast<char*>(size), sizeof(size))) {
-				texels.resize(static_cast<size_t>(size[0]) * size[1] * size[2] * 4u);
-				if (!in.read(reinterpret_cast<char*>(texels.data()), static_cast<std::streamsize>(texels.size()))) {
-					texels.clear();
-				}
-			}
-			if (texels.empty()) {
-				size[0] = size[1] = size[2] = 1u;
-				texels.assign(4u, 0u);
-			}
 			auto* rhi = Engine::instance()->rhi();
 			TextureDesc desc;
-			desc.width = size[0];
-			desc.height = size[1];
-			desc.depth = size[2];
+			desc.width = side;
+			desc.height = side;
+			desc.depth = side;
 			desc.dimension = TextureDimension::Tex3D;
 			desc.format = TextureFormat::RGBA8;
 			desc.usage = TextureUsage::Sampled;
@@ -418,7 +402,7 @@ namespace SFE::Render::Atmosphere {
 
 	namespace {
 		// What the sky's tables hold on the device, made as they are first asked for. Let go of with the device (Render::DeviceLife)
-		// and made again as they are next asked for; the pictures read from files are TextureHandler's, asked of it each time.
+		// and made again as they are next asked for; the 2D noise is TextureHandler's (NoiseTextures::texture2D), asked of it each time.
 		struct SkyTables {
 			SkyTexture shape;
 			SkyTexture detail;
@@ -464,20 +448,22 @@ namespace SFE::Render::Atmosphere {
 			return all;
 		}
 
-		SkyTexture fileTexture(const char* path) {
-			const auto* texture = AssetsModule::TextureHandler::instance()->loadTexture(path);
-			return texture ? SkyTexture{ texture->texture, texture->sampler } : SkyTexture{};
+		SkyTexture madeTexture(const char* name, const uint32_t side, std::vector<uint8_t> (*make)()) {
+			const auto& texture = NoiseTextures::texture2D(name, side, make);
+			return { texture.texture, texture.sampler };
 		}
 	}
 
 	SkyTexture cloudTexture() {
-		return fileTexture("textures/sky/clouds.png");
+		return madeTexture("builtin:noise:cloud layer", NoiseTextures::kCloudLayerSide, NoiseTextures::cloudLayer);
 	}
 
 	SkyTexture cloudShape() {
 		auto& shape = tables().shape;
 		if (!shape.texture) {
-			shape = loadVolume("textures/sky/cloud_shape.vol");
+			// Made once for the process, the volume again with each device.
+			static const auto texels = NoiseTextures::cloudShape();
+			shape = makeVolume(NoiseTextures::kCloudShapeSide, texels);
 		}
 		return shape;
 	}
@@ -485,7 +471,8 @@ namespace SFE::Render::Atmosphere {
 	SkyTexture cloudDetail() {
 		auto& detail = tables().detail;
 		if (!detail.texture) {
-			detail = loadVolume("textures/sky/cloud_detail.vol");
+			static const auto texels = NoiseTextures::cloudDetail();
+			detail = makeVolume(NoiseTextures::kCloudDetailSide, texels);
 		}
 		return detail;
 	}
@@ -498,7 +485,7 @@ namespace SFE::Render::Atmosphere {
 			desc.addressV = AddressMode::Repeat;
 			sampler = Engine::instance()->rhi()->createSampler(desc);
 		}
-		return { fileTexture("textures/sky/cloud_weather.png").texture, sampler };
+		return { madeTexture("builtin:noise:cloud weather", NoiseTextures::kCloudWeatherSide, NoiseTextures::cloudWeather).texture, sampler };
 	}
 
 	namespace {

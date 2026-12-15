@@ -38,10 +38,9 @@ namespace SFE::Render::Atmosphere {
 	// more than a degree between them. A sun going along its path at a day of a few minutes or longer moves less between
 	// two bakes (the sky a few times a second, its light in under one); the hour set moves it more.
 	bool sunMoved(const Math::Vec3& bakedFor, const Math::Vec3& toSun);
-	// The cloud layer (textures/sky/clouds.png), repeating; empty until it has loaded.
+	// The cloud layer (NoiseTextures::cloudLayer), repeating.
 	SkyTexture cloudTexture();
-	// What the sky's clouds are carved from (scripts/cloud_noise.py, sfe_clouds.glsl), each wrapping on every axis, empty
-	// until it has loaded: a 128^3 volume of their heaps' shapes (r Perlin-Worley, gba Worley at three sizes), a 32^3
+	// What the sky's clouds are carved from (NoiseTextures, sfe_clouds.glsl), each wrapping on every axis: a 128^3 volume of their heaps' shapes (r Perlin-Worley, gba Worley at three sizes), a 32^3
 	// one of the billows that wear a heap's edge away (rgb Worley), and a 512^2 map of where over the land they are (r)
 	// and of what kind (g, low and flat to tall).
 	SkyTexture cloudShape();

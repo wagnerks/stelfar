@@ -19,6 +19,18 @@ namespace SFE::Render {
 	// The height map a material without one has: grey, level with the mesh at a relief's mid (0.5) whatever its own.
 	TextureHandle defaultHeightTexture();
 
+	// A texel made in code, with the sampler a material's maps are read with (repeating, trilinear, anisotropic): the
+	// engine needs no file for what a slot without a map reads. Made as first asked for, from any thread, and made again
+	// with each device (Render::DeviceLife); the pointer stays the same.
+	struct PlainTexel {
+		TextureHandle texture;
+		SamplerHandle sampler;
+	};
+	// White, opaque: all of what it multiplies.
+	const PlainTexel* whiteTexel();
+	// A normal map's flat (0.5, 0.5, 1): the surface's own normal.
+	const PlainTexel* flatNormalTexel();
+
 	// Whether each of the material's textures is still on the device. One let go of (its model's,
 	// AssetsModule::releaseModel) is not: nothing draws with it any more, and a set written with it is not bound again.
 	bool texturesLive(const ComponentsModule::Materials& materials);

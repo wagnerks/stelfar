@@ -21,7 +21,7 @@ layout(location = 0) in vec2 vNdc;
 layout(location = 0) out vec4 FragColor;
 
 layout(SFE_SET(0, 20)) uniform sampler2D skyLut;
-// What the clouds are carved from (sfe_clouds.glsl, scripts/cloud_noise.py).
+// What the clouds are carved from (sfe_clouds.glsl, NoiseTextures).
 layout(SFE_SET(0, 23)) uniform sampler3D cloudShape;
 layout(SFE_SET(0, 24)) uniform sampler3D cloudDetail;
 layout(SFE_SET(0, 25)) uniform sampler2D cloudWeather;

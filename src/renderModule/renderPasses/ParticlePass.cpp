@@ -4,7 +4,7 @@
 #include <array>
 #include <cstring>
 
-#include "assetsModule/TextureHandler.h"
+#include "renderModule/MaterialTextures.h"
 #include "assetsModule/modelModule/Vertex.h"
 #include "core/Clocks.h"
 #include "core/Engine.h"
@@ -579,7 +579,7 @@ void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle
 	auto ao = frame.texture(FrameId::SsaoBlur);
 	auto aoSampler = frame.sampler(FrameId::SsaoBlur);
 	if (!ao) {
-		if (const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png")) {
+		if (const auto* white = SFE::Render::whiteTexel()) {
 			ao = white->texture;
 			aoSampler = white->sampler;
 		}

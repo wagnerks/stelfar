@@ -13,6 +13,7 @@
 
 #include <ft2build.h>
 
+#include "assetsModule/FontBytes.h"
 #include "assetsModule/TextureHandler.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/Engine.h"
@@ -69,9 +70,11 @@ namespace SFE::Render {
             }
 
             FT_Face face;
-            const auto fontPath = FileSystem::resolve(path).string();
-            if (FT_New_Face(ft, fontPath.c_str(), 0, &face)) {
-                LogsModule::Logger::LOG_FATAL(false, "FREETYPE: Failed to load font %s", fontPath.c_str());
+            // Kept until the face is done with: FreeType reads the font from them as it draws.
+            const auto bytes = Fonts::bytes(path);
+            if (bytes.empty() || FT_New_Memory_Face(ft, reinterpret_cast<const FT_Byte*>(bytes.data()), static_cast<FT_Long>(bytes.size()), 0, &face)) {
+                LogsModule::Logger::LOG_FATAL(false, "FREETYPE: Failed to load font %s", std::string(path).c_str());
+                FT_Done_FreeType(ft);
                 return;
             }
 

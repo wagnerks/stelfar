@@ -16,7 +16,7 @@
 #include <json/value.h>
 #include <json/writer.h>
 
-#include "assetsModule/TextureHandler.h"
+#include "renderModule/MaterialTextures.h"
 #include "assetsModule/TextureStreaming.h"
 #include "assetsModule/modelModule/Model.h"
 #include "assetsModule/modelModule/ModelLoader.h"
@@ -553,7 +553,7 @@ void ScatterPass::State::loadModels() {
 	Scatter::taken(true);
 	std::vector<Vertex> vertexData;
 	std::vector<uint32_t> indexData;
-	auto* white = AssetsModule::TextureHandler::loadTexture("white.png");
+	auto* white = SFE::Render::whiteTexel();
 	const auto slotOf = [&](const TextureHandle texture) -> uint32_t {
 		if (!texture) {
 			return kNone;

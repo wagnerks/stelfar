@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstddef>
 
-#include "assetsModule/TextureHandler.h"
+#include "renderModule/MaterialTextures.h"
 #include "assetsModule/modelModule/BoundingVolume.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/Vertex.h"
@@ -311,7 +311,7 @@ void SkyCoverPass::drawMap(SystemsModule::RenderData& renderDataHandle, const Co
 			}
 			auto& set = mMaskSets[texture.id];
 			if (!set) {
-				const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png");
+				const auto* white = SFE::Render::whiteTexel();
 				set = own(rhi->allocateDescriptorSet(mTextureLayout));
 				rhi->updateDescriptorSets({ { .set = set, .binding = 4, .images{ { texture ? texture : white->texture, white->sampler } } } });
 			}

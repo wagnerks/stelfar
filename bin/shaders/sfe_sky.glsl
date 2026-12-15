@@ -140,7 +140,7 @@ vec3 sfeStreak(vec3 dir, float seconds, float rate, float span, float life, floa
     return light;
 }
 
-// A flat thin layer of cloud high above the clouds, from the layer's texture (textures/sky/clouds.png) stretched along `way`: how much of the sky it veils.
+// A flat thin layer of cloud high above the clouds, from the layer's texture (NoiseTextures::cloudLayer) stretched along `way`: how much of the sky it veils.
 float sfeCloudVeil(sampler2D clouds, vec3 dir, float height, vec2 way, float stretch, float tile, vec2 drift, float from, float to) {
     vec2 at = dir.xz * (height / dir.y) + drift;
     vec2 q = vec2(dot(at, way) / stretch, dot(at, vec2(-way.y, way.x)));

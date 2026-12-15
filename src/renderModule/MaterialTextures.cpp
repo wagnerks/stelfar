@@ -1,5 +1,7 @@
 #include "MaterialTextures.h"
 
+#include <mutex>
+
 #include "assetsModule/TextureHandler.h"
 #include "core/Engine.h"
 #include "renderModule/DeviceLife.h"
@@ -37,24 +39,50 @@ namespace SFE::Render {
 			TextureHandle gray;
 			TextureHandle black;
 			TextureHandle clear;
+			PlainTexel white;
+			PlainTexel normal;
 		};
+
+		// What a material's maps are read with, as a file's texture is (TextureHandler): repeating, trilinear, and
+		// anisotropic, or a surface seen at a glancing angle smears.
+		SamplerHandle mapSampler() {
+			SamplerDesc desc;
+			desc.minFilter = FilterMode::LinearMipmapLinear;
+			desc.magFilter = FilterMode::Linear;
+			desc.addressU = AddressMode::Repeat;
+			desc.addressV = AddressMode::Repeat;
+			desc.addressW = AddressMode::Repeat;
+			desc.maxAnisotropy = 16.f;
+			return Engine::instance()->rhi()->createSampler(desc);
+		}
 
 		Plain& plain() {
 			static Plain all;
+			static std::mutex making;
 			static DeviceLife::Membership life("material plain texels", DeviceLife::Layer::Assets, [] {
-				for (auto* texture : { &all.gray, &all.black, &all.clear }) {
+				std::lock_guard lock(making);
+				auto* rhi = Engine::instance()->rhi();
+				for (auto* texture : { &all.gray, &all.black, &all.clear, &all.white.texture, &all.normal.texture }) {
 					if (*texture) {
-						Engine::instance()->rhi()->destroyTexture(*texture);
+						rhi->destroyTexture(*texture);
 					}
 					*texture = {};
 				}
+				if (all.white.sampler) {
+					rhi->destroySampler(all.white.sampler);
+				}
+				all.white.sampler = all.normal.sampler = {};
 			}, [] {});
+			std::lock_guard lock(making);
 			if (!all.gray) {
 				all.gray = solidTexture(128, 128, 128);
 				all.black = solidTexture(0, 0, 0);
 				// Clear, alpha too: the G-buffer reads a subsurface amount from the alpha when red is empty, and an opaque
 				// default made every material without a map scatter light like skin.
 				all.clear = solidTexture(0, 0, 0, 0);
+				const auto sampler = mapSampler();
+				all.white = { solidTexture(255, 255, 255), sampler };
+				all.normal = { solidTexture(127, 127, 255), sampler };
 			}
 			return all;
 		}
@@ -64,10 +92,21 @@ namespace SFE::Render {
 		return plain().gray;
 	}
 
+	const PlainTexel* whiteTexel() {
+		return &plain().white;
+	}
+
+	const PlainTexel* flatNormalTexel() {
+		return &plain().normal;
+	}
+
 	std::vector<WriteDescriptor> materialTextureWrites(const DescriptorSetHandle set, const ComponentsModule::Materials& materials) {
-		const auto& [gray, black, clear] = plain();
-		const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png");
-		const auto* normal = AssetsModule::TextureHandler::instance()->loadTexture("defaultNormal.png");
+		const auto& all = plain();
+		const auto gray = all.gray;
+		const auto black = all.black;
+		const auto clear = all.clear;
+		const auto* white = whiteTexel();
+		const auto* normal = flatNormalTexel();
 		const auto sampler = white->sampler;
 
 		std::vector<WriteDescriptor> writes{
@@ -119,7 +158,7 @@ namespace SFE::Render {
 		}
 		auto& set = mSets[texture.id];
 		if (!set) {
-			const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png");
+			const auto* white = whiteTexel();
 			auto* rhi = Engine::instance()->rhi();
 			set = Held<DescriptorSetHandle>(rhi->allocateDescriptorSet(layout));
 			rhi->updateDescriptorSets({ { .set = set, .binding = binding, .images{ { texture ? texture : white->texture, white->sampler } } } });

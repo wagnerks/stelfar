@@ -15,6 +15,7 @@
 #include FT_MODULE_H
 #include FT_OUTLINE_H
 
+#include "assetsModule/FontBytes.h"
 #include "core/BinaryCache.h"
 #include "core/FileSystem.h"
 #include "logsModule/logger.h"
@@ -197,11 +198,10 @@ namespace AssetsModule {
 		std::erase_if(codes, [](char32_t c) { return c < 0x20; });
 		std::sort(codes.begin(), codes.end());
 		codes.erase(std::unique(codes.begin(), codes.end()), codes.end());
-		const auto file = SFE::FileSystem::resolve(path);
-		std::ifstream in(file, std::ios::binary);
-		const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		const std::filesystem::path file = path;
+		const std::string bytes = SFE::Fonts::bytes(path);
 		if (bytes.empty()) {
-			SFE::LogsModule::Logger::LOG_ERROR("SdfFont: no font at %s", file.string().c_str());
+			SFE::LogsModule::Logger::LOG_ERROR("SdfFont: no font at %s", path.c_str());
 			return newest;
 		}
 		uint64_t key = SFE::BinaryCache::hash(bytes);

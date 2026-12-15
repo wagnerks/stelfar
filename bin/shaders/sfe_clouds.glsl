@@ -4,7 +4,7 @@
 // The sky's clouds as a body of cloud in a shell round the earth, from `base` to `base + thickness` metres up, a ray
 // marched through it: what the eye sees of them comes from where they are and how the sun reaches them, so they are
 // whole from any side and at any distance, seen from under as from afar, and the weather's cover makes heaps of them,
-// a deck or a storm's towers out of one field. Their shapes from noise (scripts/cloud_noise.py): a map of where over
+// a deck or a storm's towers out of one field. Their shapes from noise (NoiseTextures, made in code): a map of where over
 // the land they are and of what kind, a volume of heaps and one of the billows that wear a heap's edge away. Their
 // colour is the painted sky's (sfeCloudTones): a lit white, a shade in the sky's own blue, in bands, a ray's light
 // being worked out as a real cloud's is and then laid on that palette. Numbers: SkyParams::clouds (Params "Clouds").

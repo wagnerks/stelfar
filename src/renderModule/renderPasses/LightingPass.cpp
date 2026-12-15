@@ -3,7 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
-#include "assetsModule/TextureHandler.h"
+#include "renderModule/MaterialTextures.h"
 #include "core/Clocks.h"
 #include "core/Engine.h"
 #include "core/Params.h"
@@ -511,7 +511,7 @@ void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, R
 		Render::TextureHandle ssaoTex = frame.texture(FrameId::SsaoBlur);
 		Render::SamplerHandle ssaoSampler = frame.sampler(FrameId::SsaoBlur);
 		if (!ssaoTex) {
-			if (const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png")) {
+			if (const auto* white = SFE::Render::whiteTexel()) {
 				ssaoTex = white->texture;
 				ssaoSampler = white->sampler;
 			}
@@ -532,7 +532,7 @@ void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, R
 		Render::TextureHandle outlinesTex = frame.texture(FrameId::GBufferOutlines);
 		Render::SamplerHandle outlinesSampler = frame.sampler(FrameId::GBufferOutlines);
 		if (!outlinesTex) {
-			if (const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png")) {
+			if (const auto* white = SFE::Render::whiteTexel()) {
 				outlinesTex = white->texture;
 				outlinesSampler = white->sampler;
 			}

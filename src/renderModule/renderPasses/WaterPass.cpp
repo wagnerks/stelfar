@@ -16,6 +16,7 @@
 #include "core/ECSHandler.h"
 #include "core/Params.h"
 #include "assetsModule/TextureHandler.h"
+#include "renderModule/NoiseTextures.h"
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
 #include "renderModule/Atmosphere.h"
@@ -475,8 +476,8 @@ void WaterPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	// The clouds the water reflects, marched coarsely (sfeCloudsSeen): their shapes and where they are.
 	const auto cloudShape = Render::Atmosphere::cloudShape();
 	const auto cloudWeather = Render::Atmosphere::cloudWeather();
-	// The fine ripple map; without it the water keeps the sum of waves alone, which is what it had before.
-	const auto* ripple = AssetsModule::TextureHandler::instance()->loadTexture("textures/water/ripple.png");
+	// The fine ripple map, made in code (NoiseTextures::waterRipple), read with the pass's own sampler.
+	const auto& ripple = NoiseTextures::texture2D("builtin:noise:water ripple", NoiseTextures::kWaterRippleSide, NoiseTextures::waterRipple);
 	// The sun's shadow on it (sfe_sun_shadow.glsl): the lighting pass's block and the cascades' matrices. Without a
 	// lighting pass the block is zero, the shadow's strength with it.
 	const LightingPass* lighting = nullptr;
@@ -502,7 +503,7 @@ void WaterPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		{ .set = set, .binding = 15, .buffers{ { block.buffer, 0, sizeof(params) } } },
 		{ .set = set, .binding = 20, .images{ { skyLut.texture, skyLut.sampler } } },
 		{ .set = set, .binding = 21, .images{ { clouds.texture ? clouds.texture : skyLut.texture, clouds.sampler ? clouds.sampler : skyLut.sampler } } },
-		{ .set = set, .binding = 22, .images{ { ripple ? ripple->texture : skyLut.texture, ripple ? mRipple : skyLut.sampler } } },
+		{ .set = set, .binding = 22, .images{ { ripple.texture, mRipple } } },
 		{ .set = set, .binding = 23, .images{ { cloudShape.texture, cloudShape.sampler } } },
 		{ .set = set, .binding = 24, .images{ { cloudWeather.texture ? cloudWeather.texture : skyLut.texture, cloudWeather.sampler } } },
 	});

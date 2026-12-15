@@ -14,7 +14,7 @@ namespace SFE::Render::RenderPasses {
 	void TextOverlayPass::init(SystemsModule::RenderData&)
 	{
 		auto* rhi = Engine::instance()->rhi();
-		mFont = FontsRegistry::instance()->getFont("fonts/DroidSans.ttf", 22);
+		mFont = FontsRegistry::instance()->getFont(SFE::Fonts::kBuiltIn, 22);
 
 		RenderPassDesc rpd;
 		rpd.colorAttachmentCount = 1;

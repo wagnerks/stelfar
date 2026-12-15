@@ -28,13 +28,12 @@
 
 #include <thread>
 
-#include "assetsModule/TextureHandler.h"
+#include "renderModule/MaterialTextures.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "componentsModule/ArmatureComponent.h"
 #include "componentsModule/CameraComponent.h"
-#include "componentsModule/CascadeShadowComponent.h"
 #include "componentsModule/CascadeShadowComponent.h"
 #include "componentsModule/DebugDataComponent.h"
 #include "componentsModule/IsDrawableComponent.h"
@@ -43,7 +42,6 @@
 #include "componentsModule/MeshComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
-#include "core/FileSystem.h"
 #include "debugModule/Benchmark.h"
 #include "ecss/Registry.h"
 #include "logsModule/logger.h"
@@ -94,6 +92,45 @@ namespace {
 			"cascade has at least for a leaf card to be cut out by its outline in it; past it the card is drawn solid, a "
 			"rectangle (cheaper, for far cascades where a card is a texel or two).", .min = 0.f, .max = 100.f });
 		return texels;
+	}
+
+	// The cascades as the numbers have them (group Shadows), read as the sun is made: how many, how far each reaches from
+	// the eye, the soft edge's samples in each, and the map they share. The first starts at the camera's near plane and the
+	// last ends at its far one at most (CascadeShadowComponent::updateCascades).
+	void cascadesFromNumbers(CascadeShadowComponent& shadows) {
+		constexpr size_t kMost = SFE::Render::CsmFrame::kMaxCascades;
+		static const char* const kReach[kMost] = { "cascade 1 reach", "cascade 2 reach", "cascade 3 reach", "cascade 4 reach",
+			"cascade 5 reach", "cascade 6 reach" };
+		static const char* const kSamples[kMost] = { "cascade 1 samples", "cascade 2 samples", "cascade 3 samples",
+			"cascade 4 samples", "cascade 5 samples", "cascade 6 samples" };
+		constexpr float kReachDefault[kMost] = { 4.f, 12.f, 40.f, 400.f, 800.f, 1600.f };
+		constexpr int kSamplesDefault[kMost] = { 12, 10, 8, 6, 6, 6 };
+		const int count = SFE::Params::value("Shadows", "cascades", 4, { .help = "How many cascades the sun's shadow "
+			"map is cut into, nearest first (read as the sun is made).", .min = 1.f, .max = static_cast<float>(kMost) });
+		const float bias = SFE::Params::value("Shadows", "cascade bias", 1.f, { .help = "Texels of its own cascade a "
+			"surface is pushed toward the sun before it is tested, against acne (more on grazing surfaces).", .min = 0.f,
+			.max = 8.f });
+		const float margin = SFE::Params::value("Shadows", "cascade depth margin", 1.5f, { .help = "How much deeper than "
+			"the slice it covers each cascade's map reaches, toward the sun and away: casters out of the view still "
+			"shadow it.", .min = 1.f, .max = 4.f });
+		const int mapSize = SFE::Params::value("Shadows", "map size", 2048, { .help = "Texels a side of each cascade's "
+			"map (read as the sun is made).", .min = 256.f, .max = 8192.f });
+		shadows.shadowIntensity = SFE::Params::value("Shadows", "intensity", 1.f, { .help = "How dark the sun's "
+			"shadow is: 1 all of the sun shut out.", .min = 0.f, .max = 1.f });
+		shadows.resolution = { static_cast<float>(mapSize), static_cast<float>(mapSize) };
+		const size_t cascades = static_cast<size_t>((std::clamp)(count, 1, static_cast<int>(kMost)));
+		shadows.shadowCascadeLevels.assign(1, 0.1f);
+		shadows.cascades.assign(cascades, {});
+		for (size_t i = 0; i < cascades; ++i) {
+			shadows.shadowCascadeLevels.push_back(SFE::Params::value("Shadows", kReach[i], kReachDefault[i], { .help =
+				"Metres from the eye this cascade reaches (the last one: how far the sun's shadows go, held to the "
+				"camera's far plane).", .min = 0.1f, .max = 5000.f }));
+			auto& cascade = shadows.cascades[i];
+			cascade.samples = SFE::Params::value("Shadows", kSamples[i], kSamplesDefault[i], { .help = "Samples this "
+				"cascade's soft edge takes.", .min = 1.f, .max = 64.f });
+			cascade.bias = bias;
+			cascade.zMult = { margin, margin };
+		}
 	}
 
 	// A span of cascade `layer`'s time named for what was drawn in it (`what`: a kind of the scene's casters, or a pass's
@@ -221,12 +258,7 @@ void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 		auto debugData = ECSHandler::registry().addComponent<DebugDataComponent>(mShadowSource);
 		debugData->stringId = "cascadeShadows";
 
-		auto shadow = FileSystem::readJson("cascadedShadows.json");
-
-		PropertiesModule::PropertiesSystem::deserializeProperty<CascadeShadowComponent>(mShadowSource, shadow["Properties"]);
-		//cmp->resolution = Math::Vec2{ 256.f, 256.f };
-		//cmp->shadowCascadeLevels = { cameraProjection.getNear(), 50.f, 150.f, /*500.f, 5000.f*/ };
-		//cmp->updateCascades(cameraProjection);
+		cascadesFromNumbers(*cmp);
 		// An outdoor scene places the sun itself, and the air it shines through colours it.
 		if (const auto sky = Render::Atmosphere::sceneSky()) {
 			placeSun(*transform, sky->sunRotation());
@@ -444,7 +476,7 @@ SFE::Render::DescriptorSetHandle CascadedShadowPass::reliefSet(TextureHandle mas
 	}
 	auto& set = mReliefSets[(static_cast<uint64_t>(mask.id) << 32) | heights.id];
 	if (!set) {
-		const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png");
+		const auto* white = SFE::Render::whiteTexel();
 		set = own(rhi->allocateDescriptorSet(mReliefTextureLayout));
 		rhi->updateDescriptorSets({
 			{ .set = set, .binding = 4, .images{ { mask ? mask : white->texture, white->sampler } } },

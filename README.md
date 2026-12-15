@@ -31,8 +31,9 @@ which puts the runtime libraries beside its executable.
 | `SFE_BUILD_RHI_TESTS` | adds `rhi_tests`, the RHI's conformance tests on every backend |
 | `SFE_DLSS_SDK` | a copy of NVIDIA's DLSS SDK: the RHI is built with DLSS; `SFE_DISABLE_DLSS=1` turns it off for a run |
 
-`bin/` is the engine's own content, searched behind the application's and only read: shaders, the shader hooks' empty
-defaults (`shaders/sfe_user_*.glsl`), the sky's and the water's textures, two fonts. The tests' own models are in
+`bin/` is the engine's own content, searched behind the application's and only read: its shaders and the shader hooks'
+empty defaults (`shaders/sfe_user_*.glsl`), nothing else -- what a material without a map reads, the sky's and the
+water's noise are made in code, the overlays' font is built in (`Fonts::kBuiltIn`). The tests' own models are in
 `tests/assets/`; whatever a test run writes (caches, compiled shaders, logs) goes into the build's folder.
 
 ## Documents

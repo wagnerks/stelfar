@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 
-#include "assetsModule/TextureHandler.h"
+#include "renderModule/MaterialTextures.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "assetsModule/modelModule/Vertex.h"
 #include "core/Clocks.h"
@@ -158,7 +158,7 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	resize(renderDataHandle);
 
 	TextRenderer::instance()->bindRenderPass(mDisplayPass);
-	mOverlayFont = FontsRegistry::instance()->getFont("fonts/DroidSans.ttf", 22);
+	mOverlayFont = FontsRegistry::instance()->getFont(SFE::Fonts::kBuiltIn, 22);
 
 	GraphicsPipelineDesc shapeDesc;
 	shapeDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/overlay_shape.vs"));
@@ -389,7 +389,7 @@ void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render:
 	// What the eye leaves of the exposure for what stands over it, white (all of it) without the sky cover.
 	auto eyeCover = renderDataHandle.frame.texture(SkyCoverPass::kEye);
 	if (!eyeCover) {
-		if (const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png")) {
+		if (const auto* white = SFE::Render::whiteTexel()) {
 			eyeCover = white->texture;
 		}
 	}
@@ -503,7 +503,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		if (const auto scene = renderDataHandle.frame.texture(FrameId::SceneDepth)) {
 			depth.images.push_back({ scene, renderDataHandle.frame.sampler(FrameId::SceneDepth) });
 		}
-		else if (const auto* white = AssetsModule::TextureHandler::instance()->loadTexture("white.png")) {
+		else if (const auto* white = SFE::Render::whiteTexel()) {
 			depth.images.push_back({ white->texture, mSampler });
 		}
 		else {

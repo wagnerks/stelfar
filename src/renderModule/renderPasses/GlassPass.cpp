@@ -5,7 +5,7 @@
 #include <limits>
 
 #include "assetsModule/shaderModule/ShaderBase.h"
-#include "assetsModule/TextureHandler.h"
+#include "renderModule/MaterialTextures.h"
 #include "assetsModule/modelModule/Material.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/Vertex.h"
@@ -239,7 +239,7 @@ void GlassPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	}
 	// The glass albedo textures as one array, so every glass instance draws from the same set.
 	{
-		const auto* white = AssetsModule::TextureHandler::loadTexture("white.png");
+		const auto* white = SFE::Render::whiteTexel();
 		const auto textures = renderSystem->materials().glassTextures();
 		WriteDescriptor albedo{};
 		albedo.set = glassSet;

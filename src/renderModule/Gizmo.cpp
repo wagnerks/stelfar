@@ -602,7 +602,7 @@ namespace SFE::Render {
 			return;
 		}
 
-		const auto font = Render::FontsRegistry::instance()->getFont("fonts/DroidSans.ttf", 18);
+		const auto font = Render::FontsRegistry::instance()->getFont(SFE::Fonts::kBuiltIn, 18);
 
 		if (mQuad == ecss::INVALID_ID) {
 			mQuad = RenderPasses::GUIPass::registry.takeEntity();
@@ -645,7 +645,7 @@ namespace SFE::Render {
 			return;
 		}
 
-		const auto font = Render::FontsRegistry::instance()->getFont("fonts/DroidSans.ttf", 18);
+		const auto font = Render::FontsRegistry::instance()->getFont(SFE::Fonts::kBuiltIn, 18);
 
 		if (mQuad == ecss::INVALID_ID) {
 			mQuad = RenderPasses::GUIPass::registry.takeEntity();

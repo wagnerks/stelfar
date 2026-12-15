@@ -7,8 +7,11 @@
 #include <string>
 #include <vector>
 
+#include "assetsModule/FontBytes.h"
 #include "assetsModule/SdfFont.h"
 #include "assetsModule/TextureHandler.h"
+#include "core/Engine.h"
+#include "core/EngineConfig.h"
 #include "logsModule/logger.h"
 
 namespace AssetsModule::ModelText {
@@ -60,7 +63,8 @@ namespace AssetsModule::ModelText {
 				return false;
 			}
 			const auto codes = decoded(extras.at("text"));
-			const auto fontPath = extras.contains("font") ? extras.at("font") : std::string(kDefaultFont);
+			const auto& named = SFE::Engine::instance()->config().modelTextFont;
+			const auto fontPath = extras.contains("font") ? extras.at("font") : named.empty() ? std::string(SFE::Fonts::kBuiltIn) : named;
 			const auto* font = SdfFont::get(fontPath, codes);
 			if (!font) {
 				return false;

@@ -26,7 +26,7 @@ layout(SFE_SET(0, 21)) uniform sampler2D cloudLayer;
 // The clouds' shapes and where they are (sfe_clouds.glsl), for what of them the water shows (sfeCloudsSeen).
 layout(SFE_SET(0, 23)) uniform sampler3D cloudShape;
 layout(SFE_SET(0, 24)) uniform sampler2D cloudWeather;
-// The fine ripple (scripts/water_ripple_texture.py): rg the slope, over a tile this many metres across.
+// The fine ripple (NoiseTextures::waterRipple): rg the slope, over a tile this many metres across.
 layout(SFE_SET(0, 22)) uniform sampler2D rippleMap;
 const float kRippleTile = 4.0;
 // The sun's shadow on the water (sfe_sun_shadow.glsl), on these bindings (WaterPass).
