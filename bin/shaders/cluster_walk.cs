@@ -36,7 +36,7 @@ void tryCluster(uint id, mat4 m, float stretch, SfeClusterCopy copy, bool cones)
     }
     vec4 seen = copy.skinned ? sfeClusterPosedSphere(cluster.bounds, skin.x, copy.boneOffset, m, stretch)
         : vec4((m * vec4(cluster.bounds.xyz, 1.0)).xyz, cluster.bounds.w * stretch);
-    if (!sfeClusterInView(seen.xyz, seen.w)) {
+    if (!sfeViewSphereSeen(seen.xyz, seen.w)) {
         return;
     }
     // Every triangle faces away from the eye, or in a shadow view every one faces the light (sfeClusterConeCulls): a skinned
@@ -98,7 +98,7 @@ void main() {
                 }
                 vec4 seen = copy.skinned ? sfeClusterPosedSphere(node.bounds, node.bones, copy.boneOffset, m, stretch)
                     : vec4((m * vec4(node.bounds.xyz, 1.0)).xyz, node.bounds.w * stretch);
-                if (!sfeClusterInView(seen.xyz, seen.w)) {
+                if (!sfeViewSphereSeen(seen.xyz, seen.w)) {
                     continue;
                 }
                 if (node.leaf != 0u) {
@@ -132,7 +132,7 @@ void main() {
             SfeCluster cluster = sfeClusters[kept.x];
             mat4 m = model[copy.entity];
             vec4 seen = sfeClusterWorldSphere(kept.x, cluster, m, sfeClusterStretch(m), copy);
-            if (!sfeClusterOccluded(seen.xyz, vec3(seen.w))) {
+            if (!sfeViewOccluded(params.occlusionViewProj, seen.xyz, vec3(seen.w))) {
                 sfeClusterDraw(kept.x, cluster, copy);
             }
         }

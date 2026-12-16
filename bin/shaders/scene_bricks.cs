@@ -48,10 +48,10 @@ void main() {
         vec3 localExtents = (hi - lo) * 0.5 * edge;
         vec3 center = (m * vec4(localCenter, 1.0)).xyz;
         vec3 extents = abs(m[0].xyz) * localExtents.x + abs(m[1].xyz) * localExtents.y + abs(m[2].xyz) * localExtents.z + vec3(kSfeTreeSwayReach);
-        if (!sfeTreeSeen(center, extents)) {
+        if (!sfeViewBoxSeen(center, extents)) {
             continue;
         }
-        if (view.occlusion == 2u && sfeTreeOccluded(center, extents)) {
+        if (view.occlusion == 2u && sfeViewOccluded(view.viewProj, center, extents)) {
             continue;
         }
         uvec4 entry = uvec4(it, index, box, walk.show);

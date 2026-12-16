@@ -69,13 +69,10 @@ namespace SFE::Render {
 			uint32_t walkGroups = 1;
 			float coneEye[4]{};
 			float occlusionViewProj[16]{};
-			uint32_t depthWidth = 0;
-			uint32_t depthHeight = 0;
-			uint32_t levels = 0;
 			float lostThreshold = 1.f;
-			uint32_t levelOffsets[16]{};
+			uint32_t pad[3]{};
 		};
-		static_assert(sizeof(Params) == 240);
+		static_assert(sizeof(Params) == 176);
 
 		// sfe_clusters.glsl's ClusterCounters.
 		struct Counters {
@@ -355,10 +352,6 @@ namespace SFE::Render {
 		params.coneEye[2] = in.coneEye.z;
 		params.coneEye[3] = in.coneWay ? 1.f : 0.f;
 		std::memcpy(params.occlusionViewProj, in.occlusionViewProj, sizeof(params.occlusionViewProj));
-		params.depthWidth = in.depthWidth;
-		params.depthHeight = in.depthHeight;
-		params.levels = in.occlusion ? in.levels : 0u;
-		std::copy(in.levelOffsets.begin(), in.levelOffsets.end(), params.levelOffsets);
 		rhi->updateBuffer(view.params[set], 0, sizeof(params), &params);
 
 		const auto pool = MeshVaoRegistry::instance()->clusterBuffers();

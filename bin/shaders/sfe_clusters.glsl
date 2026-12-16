@@ -15,6 +15,7 @@
 // carries culled by its cone turned with that bone, and its record giving the copy's bones for its vertices' skin.
 #include "sfe_gpu_meshes.glsl"
 #include "sfe_cluster_lod.glsl"
+#include "sfe_view_cull.glsl"
 
 layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
     mat4 model[];
@@ -70,20 +71,6 @@ layout(SFE_SET(0, 86), std430) readonly buffer SfeClusterTriangles {
     uint sfeClusterTriangles[];
 };
 
-// The view's cull (gpu_cull.cs's CullView, the same buffer): its frustum's shapes.
-layout(SFE_SET(0, 31), std430) readonly buffer CullView {
-    uint mode;
-    uint shapeCount;
-    uint batchCount;
-    uint lodBias;
-    vec4 shapes[16];
-} view;
-
-// Level 0 is half the depth texture; each level halves the one before, down to 1x1 (GpuScene::buildDepthPyramid).
-layout(SFE_SET(0, 33), std430) readonly buffer Pyramid {
-    float pyramid[];
-};
-
 // The pass's numbers for the view and phase (SceneClusters::Params).
 layout(SFE_SET(0, 87), std430) readonly buffer ClusterParams {
     uint phase;            // 0 a view without occlusion, 1 its first phase, 2 its second
@@ -95,7 +82,7 @@ layout(SFE_SET(0, 87), std430) readonly buffer ClusterParams {
     uint visibleCapacity;
     uint triangleCapacity;
     uint deferredCapacity;
-    uint occlusion;        // 1: tested against the pyramid, by occlusionViewProj
+    uint occlusion;        // 1: tested against the view's pyramid (sfeViewOccluded), by occlusionViewProj
     uint cones;            // by their cones (SceneClusters::Cones): 1 those facing away from coneEye left out, 2 those facing it
     float threshold;       // the pixels an error may show as
     vec4 eye;              // xyz the player's camera, where errors are measured from; w its pixels a unit a unit away
@@ -105,11 +92,10 @@ layout(SFE_SET(0, 87), std430) readonly buffer ClusterParams {
     uint walkGroups;       // the walk's workgroups dispatched
     vec4 coneEye;          // xyz the point the cones are seen from (w 0), or the way a light from afar travels (w 1)
     mat4 occlusionViewProj; // the matrix the pyramid was made by
-    uint depthWidth;
-    uint depthHeight;
-    uint levels;
     float lostThreshold;   // the pixels what a group has lost may show as
-    uint levelOffsets[16];
+    uint pad0;
+    uint pad1;
+    uint pad2;
 } params;
 
 // The pass's counters, kept across the view's phases. Each list's counted past its capacity: what the view's lists are made
@@ -261,72 +247,6 @@ vec4 sfeClusterPosedSphere(vec4 sphere, uint list, uint boneOffset, mat4 m, floa
     return vec4(mean, reach + spread);
 }
 
-// Whether a world sphere touches the view's frustum (its planes) or any of its spheres.
-bool sfeClusterInView(vec3 centre, float radius) {
-    if (view.mode == 0u) {
-        for (uint i = 0u; i < view.shapeCount; ++i) {
-            if (dot(view.shapes[i].xyz, centre) + view.shapes[i].w < -radius) {
-                return false;
-            }
-        }
-        return true;
-    }
-    for (uint i = 0u; i < view.shapeCount; ++i) {
-        float reach = radius + view.shapes[i].w;
-        vec3 d = centre - view.shapes[i].xyz;
-        if (dot(d, d) <= reach * reach) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// True when the box is certainly behind the pyramid, as gpu_cull.cs's occluded(), by the matrix the pyramid was made by.
-bool sfeClusterOccluded(vec3 center, vec3 extents) {
-    vec2 lo = vec2(1.0);
-    vec2 hi = vec2(-1.0);
-    float nearest = 1.0;
-    for (int c = 0; c < 8; ++c) {
-        vec3 corner = center + extents * vec3((c & 1) != 0 ? 1.0 : -1.0, (c & 2) != 0 ? 1.0 : -1.0, (c & 4) != 0 ? 1.0 : -1.0);
-        precise vec4 clip = params.occlusionViewProj * vec4(corner, 1.0);
-        if (clip.w <= 1e-4) {
-            return false;
-        }
-        precise vec3 ndc = clip.xyz / clip.w;
-        lo = min(lo, ndc.xy);
-        hi = max(hi, ndc.xy);
-        nearest = min(nearest, ndc.z);
-    }
-    precise float depth = nearest * 0.5 + 0.5;
-    if (depth <= 0.0 || params.levels == 0u) {
-        return false;
-    }
-    vec2 size = vec2(params.depthWidth, params.depthHeight);
-    ivec2 maxPixel = ivec2(size) - 1;
-    ivec2 p0 = clamp(ivec2(floor((lo * 0.5 + 0.5) * size)) - 1, ivec2(0), maxPixel);
-    ivec2 p1 = clamp(ivec2(floor((hi * 0.5 + 0.5) * size)) + 1, ivec2(0), maxPixel);
-    int span = max(p1.x - p0.x, p1.y - p0.y) + 1;
-    int level = clamp(int(ceil(log2(float(span)))) - 2, 0, int(params.levels) - 1);
-    uint w = max(params.depthWidth >> 1, 1u);
-    uint h = max(params.depthHeight >> 1, 1u);
-    for (int l = 0; l < level; ++l) {
-        w = max(w >> 1, 1u);
-        h = max(h >> 1, 1u);
-    }
-    uint x0 = min(uint(p0.x) >> uint(level + 1), w - 1u);
-    uint x1 = min(uint(p1.x) >> uint(level + 1), w - 1u);
-    uint y0 = min(uint(p0.y) >> uint(level + 1), h - 1u);
-    uint y1 = min(uint(p1.y) >> uint(level + 1), h - 1u);
-    uint offset = params.levelOffsets[level];
-    float farthest = 0.0;
-    for (uint y = y0; y <= y1; ++y) {
-        for (uint x = x0; x <= x1; ++x) {
-            farthest = max(farthest, pyramid[offset + y * w + x]);
-        }
-    }
-    return depth > farthest;
-}
-
 // A copy of a clustered mesh as its clusters are drawn: its entity, material and group's draw, and for a skinned mesh its
 // bones and its mesh's skin words (GpuMesh::clusterSkin).
 struct SfeClusterCopy {
@@ -354,7 +274,7 @@ void sfeClusterDraw(uint id, SfeCluster cluster, SfeClusterCopy copy) {
 // What becomes of a cluster the rule draws, at its world sphere: drawn, or in the first phase hidden by the last frame's depth
 // kept for the second, or in the second hidden by this frame's left out.
 void sfeClusterSeen(uint id, SfeCluster cluster, vec4 seen, SfeClusterCopy copy) {
-    if (params.occlusion != 0u && sfeClusterOccluded(seen.xyz, vec3(seen.w))) {
+    if (params.occlusion != 0u && sfeViewOccluded(params.occlusionViewProj, seen.xyz, vec3(seen.w))) {
         if (params.phase == 1u) {
             uint at = atomicAdd(counters.deferred, 1u);
             if (at < params.deferredCapacity) {

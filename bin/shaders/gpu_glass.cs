@@ -12,6 +12,7 @@ layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
 };
 
 #include "sfe_gpu_meshes.glsl"
+#include "sfe_view_cull.glsl"
 
 struct SceneInstance {
     uint entity;
@@ -44,15 +45,6 @@ layout(SFE_SET(0, 30), std430) writeonly buffer Commands {
     DrawCommand commands[];
 };
 
-// shapes[0..5]: frustum planes; shapes[6].xyz: camera position; shapes[7].xyz: view direction.
-layout(SFE_SET(0, 31), std430) readonly buffer CullView {
-    uint mode;
-    uint shapeCount;
-    uint batchCount;
-    uint _pad;
-    vec4 shapes[16];
-} view;
-
 struct SortKey {
     float depth;   // larger is farther; culled instances hold kCulled
     uint instance;
@@ -68,19 +60,12 @@ SFE_PUSH_BLOCK GlassStep {
     uint j;
     uint k;
     uint base;        // first instance slot of the glass batch
+    uint pad0;
+    uint pad1;
+    vec4 forward;     // xyz the way the camera looks; its place is the view's lodOrigin
 } step;
 
 const float kCulled = -3.0e38;
-
-bool visibleInView(vec3 center, vec3 extents) {
-    for (int i = 0; i < 6; ++i) {
-        vec3 n = view.shapes[i].xyz;
-        if (dot(n, center) + view.shapes[i].w < -dot(extents, abs(n))) {
-            return false;
-        }
-    }
-    return true;
-}
 
 // Far first; ties by instance index, so the order does not depend on the sort network.
 bool before(SortKey a, SortKey b) {
@@ -110,8 +95,8 @@ void main() {
         }
         // The bounds' centre, not the entity origin: submeshes of one entity, and imported glass whose pivot
         // sits at the origin, would all share one depth and fall back to slot order.
-        float depth = dot(center - view.shapes[6].xyz, view.shapes[7].xyz);
-        keys[i] = SortKey(visibleInView(center, extents) ? depth : kCulled, step.base + i);
+        float depth = dot(center - view.lodOrigin.xyz, step.forward.xyz);
+        keys[i] = SortKey(sfeViewBoxSeen(center, extents) ? depth : kCulled, step.base + i);
         return;
     }
 

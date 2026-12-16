@@ -91,13 +91,10 @@ namespace SFE::Render {
 			Cones cones = Cones::None;
 			Math::Vec3 coneEye{};
 			bool coneWay = false;
-			// Tested against the pyramid made by occlusionViewProj, of the size the view's pyramid is.
+			// Tested against the view's pyramid (its size and levels the cull view's, sfe_view_cull.glsl), seen by
+			// occlusionViewProj, the matrix it was made by.
 			bool occlusion = false;
 			float occlusionViewProj[16]{};
-			uint32_t depthWidth = 0;
-			uint32_t depthHeight = 0;
-			uint32_t levels = 0;
-			std::array<uint32_t, 16> levelOffsets{};
 		};
 		// The view's phase: recorded now, or with the batch's (beginViews).
 		void cull(CommandListHandle cmd, std::shared_ptr<SceneClustersView>& state, const CullInputs& in);

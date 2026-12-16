@@ -676,6 +676,12 @@ namespace SFE::SceneTreeTests {
 		EXPECT_FALSE(sfeSceneOutsidePlane(0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, -0.5f));
 		EXPECT_TRUE(sfeSceneTouchesSphere(0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 3.f, 0.f, 0.f, 2.f));
 		EXPECT_FALSE(sfeSceneTouchesSphere(0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 3.f, 3.f, 0.f, 2.f));
+		// A sphere of radius 1 at the origin against the same planes: outside x >= 1.5, not x >= 0.5; it touches a sphere 3 away
+		// of radius 2 as a point does one of radius 3, and not one of radius 1.5.
+		EXPECT_TRUE(sfeSceneSphereOutsidePlane(0.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, -1.5f));
+		EXPECT_FALSE(sfeSceneSphereOutsidePlane(0.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, -0.5f));
+		EXPECT_TRUE(sfeSceneTouchesSphere(0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 3.f, 0.f, 0.f, 2.f + 1.f));
+		EXPECT_FALSE(sfeSceneTouchesSphere(0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 3.f, 0.f, 0.f, 1.5f + 1.f));
 		EXPECT_TRUE(sfeSceneInReach(0.f, 0.f, 0.f, 1.0e9f, 0.f));
 		EXPECT_TRUE(sfeSceneInReach(0.f, 0.f, 5.f, 3.f, 4.f));
 		EXPECT_FALSE(sfeSceneInReach(0.f, 0.f, 5.f, 3.f, 4.1f));
@@ -718,7 +724,7 @@ namespace SFE::SceneTreeTests {
 		EXPECT_EQ(walked(tree, view), (std::vector<uint32_t>{ 0, 1, 2 }));
 	}
 
-	// The rule's text compiles as a compute shader, as the GPU's walk will take it.
+	// The rule's text compiles as a compute shader, as the GPU's walk and every other cull (sfe_view_cull.glsl) take it.
 	TEST(SceneCullRule, TheTextIsGlslToo) {
 		std::string rule;
 		ASSERT_TRUE(FileSystem::readFile("shaders/sfe_scene_cull.glsl", rule));
@@ -734,6 +740,7 @@ void main() {
     values[25] = sfeSceneLargeEnough(sfeSceneRadius(ex, ex, ex), values[26], values[27]) ? 1.0 : 0.0;
     values[28] = sfeSceneWanted(uint(values[29]), uint(values[30])) ? kSfeSceneAnywhere : 0.0;
     values[31] = sfeSceneSeenAcross(values[32], sfeSceneBoxDistance(cx, cx, cx, ex, ex, ex, values[33], values[34], values[35]), values[36], values[37]) ? 1.0 : 0.0;
+    values[38] = sfeSceneSphereOutsidePlane(cx, cx, cx, ex, values[3], values[4], values[5], values[6]) ? 1.0 : 0.0;
 }
 )";
 		EXPECT_FALSE(Render::compileSpirv(Render::ShaderStage::Compute, "scene_cull_test", source, std::filesystem::path{}).empty());

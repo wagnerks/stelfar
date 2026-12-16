@@ -28,7 +28,11 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   counted, `cmdDispatchIndirect`), taking or passing over a cell as a whole -- its frustum, a cascade's texels, and in
   the camera's second phase the depth pyramid of what its first drew. The rules are the CPU's own, one text for GLSL and
   C++ (`sfe_scene_cull.glsl`, `sfe_voxel.glsl`, `sfe_lod.glsl`), and `Geometry/treeCheck` reads one walk of every view
-  back and logs where it differs from the CPU's (`SceneAggregates::walk`).
+  back and logs where it differs from the CPU's (`SceneAggregates::walk`). Every pass that culls for a view -- the copies
+  drawn one by one (`gpu_cull.cs`), the glass, the tree's walk, the clusters -- reads the view and the depth pyramid as
+  one block and puts a box or a sphere to the same tests (`sfe_view_cull.glsl`: in the view's planes or spheres, in reach,
+  large enough for a cascade, no speck, behind the pyramid), each by that rule; the scatter's cull takes its planes' test
+  from it too.
   The tree is on only where the walk's pipelines are made on the device (`SceneCopies::made`,
   `RenderHardwareInterface::pipelineMade`: OpenGL makes a pipeline asked for off its context's thread later, and its
   driver links none that reads more storage buffers in a stage than it has, NVIDIA's 16 against the walk's 16 to 31):
@@ -138,8 +142,8 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   before: a group's one command. The lists grow to what the views asked for a few frames back.
 - **Specks.** A copy fewer than `Geometry/leastPixels` (2) pixels of the picture across, from its nearest point, is not
   drawn in the camera's views in any form, and a cell of the tree whose largest copy is so small even at the cell's
-  nearest point is not walked into (`sfeSceneSeenAcross`, `sfe_scene_cull.glsl`: the cull's one by one in
-  `gpu_cull.cs`, the tree's walk, and `SceneTree`'s on the CPU): it would cost its whole mesh's vertices, or a cell's
+  nearest point is not walked into (`sfeSceneSeenAcross` from the box's nearest point, `sfe_view_cull.glsl`'s
+  `sfeViewSeenAcross` for every cull on the GPU, `SceneTree`'s on the CPU): it would cost its whole mesh's vertices, or a cell's
   walk and voxels, for a speck. So an application gives small things no distance of their own to save their cost. Its shadow is the cascades' (their `minTexels`).
 - **The error budget.** `Geometry/budgetMs` (0, off: the errors as set, the mode every comparison is made in) is the
   GPU's milliseconds the passes drawing the scene's views (Geometry, CascadedShadow, SkyCover, PointLight) may take.

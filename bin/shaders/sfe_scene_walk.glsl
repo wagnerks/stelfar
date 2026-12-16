@@ -2,11 +2,11 @@
 #define SFE_SCENE_WALK_GLSL
 // The walk of one view over the scene's tree (SceneCopies::cull), its passes in turn: scene_clear.cs, scene_nodes.cs,
 // scene_args.cs, scene_copies.cs, scene_bins.cs, scene_scatter.cs, scene_bricks.cs. What they share: the tree, the view's
-// cull (gpu_cull.cs's CullView, the same buffer), its walk's own numbers, and what each pass hands the next.
+// cull and its tests (sfe_view_cull.glsl, as every cull reads them), its walk's own numbers, and what each pass hands the next.
 // Included after sfe.glsl.
 #include "sfe_gpu_meshes.glsl"
 #include "sfe_lod.glsl"
-#include "sfe_scene_cull.glsl"
+#include "sfe_view_cull.glsl"
 #include "sfe_cluster_lod.glsl"
 #include "sfe_voxel.glsl"
 #include "sfe_impostor.glsl"
@@ -30,39 +30,6 @@ struct SfeTreeBin {
 };
 layout(SFE_SET(0, 46), std430) readonly buffer TreeBins {
     SfeTreeBin sfeTreeBins[];
-};
-
-// The view's cull, as gpu_cull.cs reads it.
-layout(SFE_SET(0, 31), std430) readonly buffer CullView {
-    uint mode;
-    uint shapeCount;
-    uint batchCount;
-    uint lodBias;
-    vec4 shapes[16];
-    mat4 viewProj;
-    uint occlusion;
-    uint depthWidth;
-    uint depthHeight;
-    uint levels;
-    uint levelOffsets[16];
-    vec4 lodOrigin;
-    float texelsPerMetre;
-    float minTexels;
-    uint patchHost;
-    uint _patchPad;
-    float groundLodDistance;
-    float lodPixels;
-    float lodLostPixels;
-    float leastPixels;
-    vec4 patchSquare;
-    uint screenMeasured;
-    uint screenWidth;
-    uint screenHeight;
-    uint screenPad;
-} view;
-
-layout(SFE_SET(0, 33), std430) readonly buffer Pyramid {
-    float pyramid[];
 };
 
 // The walk's own numbers for the view (SceneCopies::WalkParams).
@@ -187,51 +154,20 @@ SFE_PUSH_BLOCK TreeStep {
     uint pad;
 } step;
 
-// Whether a box lies in the view's planes, or touches one of its spheres (gpu_cull.cs's visibleInView, sfe_scene_cull.glsl's
-// tests).
-bool sfeTreeSeen(vec3 c, vec3 e) {
-    uint count = min(view.shapeCount, 16u);
-    if (view.mode == 0u) {
-        for (uint i = 0u; i < count; ++i) {
-            vec4 s = view.shapes[i];
-            if (sfeSceneOutsidePlane(c.x, c.y, c.z, e.x, e.y, e.z, s.x, s.y, s.z, s.w)) {
-                return false;
-            }
-        }
-        return true;
-    }
-    for (uint i = 0u; i < count; ++i) {
-        vec4 s = view.shapes[i];
-        if (sfeSceneTouchesSphere(c.x, c.y, c.z, e.x, e.y, e.z, s.x, s.y, s.z, s.w)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Whether something of `radius` anywhere in the box lo..hi spans the camera's least pixels (sfeSceneSeenAcross), from the
-// box's nearest point to the eye: a cell whose largest copy is a speck even there is not walked into.
-bool sfeTreeSeenAcross(float radius, vec3 lo, vec3 hi) {
-    vec3 c = (lo + hi) * 0.5;
-    vec3 e = (hi - lo) * 0.5;
-    return sfeSceneSeenAcross(radius, sfeSceneBoxDistance(c.x, c.y, c.z, e.x, e.y, e.z, view.lodOrigin.x, view.lodOrigin.y, view.lodOrigin.z),
-        view.lodOrigin.w, view.leastPixels);
-}
-
 // SceneTree::cellTaken and its take of a copy: the copies in this tree are drawn at any distance, so a copy's reach always is.
 bool sfeTreeCellTaken(SfeTreeNode node) {
     return sfeSceneWanted(node.mask, walk.viewMask)
         && sfeSceneCellInReach(node.reach.x, node.reach.y, node.reach.z, node.reach.w, view.lodOrigin.x, view.lodOrigin.z)
-        && sfeSceneLargeEnough(node.largest, view.texelsPerMetre, view.minTexels)
-        && sfeTreeSeenAcross(node.largest, node.lo, node.hi)
-        && sfeTreeSeen((node.lo + node.hi) * 0.5, (node.hi - node.lo) * 0.5);
+        && sfeViewLargeEnough(node.largest)
+        && sfeViewSeenAcross(node.largest, (node.lo + node.hi) * 0.5, (node.hi - node.lo) * 0.5)
+        && sfeViewBoxSeen((node.lo + node.hi) * 0.5, (node.hi - node.lo) * 0.5);
 }
 bool sfeTreeItemTaken(SfeTreeItem item) {
     vec3 e = (item.hi - item.lo) * 0.5;
     return item.object != kSfeTreeNone && sfeSceneWanted(item.mask, walk.viewMask)
-        && sfeSceneLargeEnough(sfeSceneRadius(e.x, e.y, e.z), view.texelsPerMetre, view.minTexels)
-        && sfeTreeSeenAcross(sfeSceneRadius(e.x, e.y, e.z), item.lo, item.hi)
-        && sfeTreeSeen((item.lo + item.hi) * 0.5, e);
+        && sfeViewLargeEnough(sfeSceneRadius(e.x, e.y, e.z))
+        && sfeViewSeenAcross(sfeSceneRadius(e.x, e.y, e.z), (item.lo + item.hi) * 0.5, e)
+        && sfeViewBoxSeen((item.lo + item.hi) * 0.5, e);
 }
 
 // The depth of a box's nearest point along the view, and what an error there shows as.
@@ -267,49 +203,4 @@ bool sfeTreeWants(uint n, SfeTreeNode node, float depth) {
         walk.copyPixels);
 }
 
-// Whether a box lies wholly behind the depth pyramid (gpu_cull.cs's occluded).
-bool sfeTreeOccluded(vec3 center, vec3 extents) {
-    vec2 lo = vec2(1.0);
-    vec2 hi = vec2(-1.0);
-    float nearest = 1.0;
-    for (int c = 0; c < 8; ++c) {
-        vec3 corner = center + extents * vec3((c & 1) != 0 ? 1.0 : -1.0, (c & 2) != 0 ? 1.0 : -1.0, (c & 4) != 0 ? 1.0 : -1.0);
-        precise vec4 clip = view.viewProj * vec4(corner, 1.0);
-        if (clip.w <= 1e-4) {
-            return false;
-        }
-        precise vec3 ndc = clip.xyz / clip.w;
-        lo = min(lo, ndc.xy);
-        hi = max(hi, ndc.xy);
-        nearest = min(nearest, ndc.z);
-    }
-    precise float depth = nearest * 0.5 + 0.5;
-    if (depth <= 0.0) {
-        return false;
-    }
-    vec2 size = vec2(view.depthWidth, view.depthHeight);
-    ivec2 maxPixel = ivec2(size) - 1;
-    ivec2 p0 = clamp(ivec2(floor((lo * 0.5 + 0.5) * size)) - 1, ivec2(0), maxPixel);
-    ivec2 p1 = clamp(ivec2(floor((hi * 0.5 + 0.5) * size)) + 1, ivec2(0), maxPixel);
-    int span = max(p1.x - p0.x, p1.y - p0.y) + 1;
-    int level = clamp(int(ceil(log2(float(span)))) - 2, 0, int(view.levels) - 1);
-    uint w = max(view.depthWidth >> 1, 1u);
-    uint h = max(view.depthHeight >> 1, 1u);
-    for (int l = 0; l < level; ++l) {
-        w = max(w >> 1, 1u);
-        h = max(h >> 1, 1u);
-    }
-    uint x0 = min(uint(p0.x) >> uint(level + 1), w - 1u);
-    uint x1 = min(uint(p1.x) >> uint(level + 1), w - 1u);
-    uint y0 = min(uint(p0.y) >> uint(level + 1), h - 1u);
-    uint y1 = min(uint(p1.y) >> uint(level + 1), h - 1u);
-    uint offset = view.levelOffsets[level];
-    float farthest = 0.0;
-    for (uint y = y0; y <= y1; ++y) {
-        for (uint x = x0; x <= x1; ++x) {
-            farthest = max(farthest, pyramid[offset + y * w + x]);
-        }
-    }
-    return depth > farthest;
-}
 #endif

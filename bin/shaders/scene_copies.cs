@@ -127,7 +127,7 @@ void main() {
             }
         }
         else if (view.occlusion == 2u) {
-            bool seen = !sfeTreeOccluded(c, e + (far_ ? vec3(kSfeTreeSwayReach) : vec3(0.0)));
+            bool seen = !sfeViewOccluded(view.viewProj, c, e + (far_ ? vec3(kSfeTreeSwayReach) : vec3(0.0)));
             bool drawnFirst = lastSeen[object] == 1u;
             lastSeen[object] = seen && !far_ ? 1u : 0u;
             if (!seen || (!far_ && drawnFirst)) {
@@ -182,7 +182,7 @@ void main() {
             vec3 meshExtents = (mesh.boundsMax - mesh.boundsMin) * 0.5;
             vec3 center = (m * vec4(meshCenter, 1.0)).xyz;
             vec3 extents = abs(m[0].xyz) * meshExtents.x + abs(m[1].xyz) * meshExtents.y + abs(m[2].xyz) * meshExtents.z;
-            if (!sfeTreeSeen(center, extents)) {
+            if (!sfeViewBoxSeen(center, extents)) {
                 continue;
             }
             float radius = length(extents);

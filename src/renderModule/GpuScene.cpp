@@ -96,7 +96,7 @@ namespace SFE::Render {
 		}
 	}
 
-	// Mirrors CullView in shaders/gpu_cull.cs; gpu_glass.cs reads the part up to the shapes.
+	// Mirrors CullView in shaders/sfe_view_cull.glsl, which every cull reads its view from.
 	struct GpuScene::CullParams {
 		uint32_t mode = 0; // 0: planes, 1: spheres
 		uint32_t shapeCount = 0;
@@ -2173,10 +2173,6 @@ namespace SFE::Render {
 		std::memcpy(view.pyramidViewProj, &viewProj, sizeof(view.pyramidViewProj));
 		view.pyramidKept = true;
 		params.occlusion = 2;
-		params.depthWidth = view.depthWidth;
-		params.depthHeight = view.depthHeight;
-		params.levels = view.levels;
-		std::copy(view.levelOffsets.begin(), view.levelOffsets.end(), params.levelOffsets);
 		return cull(cmd, list, view, params);
 	}
 
@@ -2287,7 +2283,7 @@ namespace SFE::Render {
 	}
 
 	uint32_t GpuScene::prepareView(View& view, const uint32_t instances, const uint32_t commands, const CullParams& params) {
-		static_assert(sizeof(CullParams) == 496); // gpu_cull.cs's CullView, std430: patchSquare at 464, screenMeasured at 480
+		static_assert(sizeof(CullParams) == 496); // sfe_view_cull.glsl's CullView, std430: patchSquare at 464, screenMeasured at 480
 		auto* rhi = Engine::instance()->rhi();
 		if (!view.visible || view.visibleCapacity < instances) {
 			retire(view.visible);
@@ -2373,6 +2369,14 @@ namespace SFE::Render {
 	}
 
 	int GpuScene::dispatchCull(const CommandListHandle cmd, const List list, View& view, CullParams& params, const ShadowSide& side) {
+		// The view's depth pyramid as every cull reads it (sfe_view_cull.glsl), wherever it has one: the second phase is tested
+		// against it, and the clusters' first against the one kept from the last frame, by the matrix that one was made by.
+		if (view.pyramid) {
+			params.depthWidth = view.depthWidth;
+			params.depthHeight = view.depthHeight;
+			params.levels = view.levels;
+			std::copy(view.levelOffsets.begin(), view.levelOffsets.end(), params.levelOffsets);
+		}
 		const auto& data = mLists[static_cast<size_t>(list)];
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		const auto transforms = renderSystem ? renderSystem->transformsBuffer() : BufferHandle{};
@@ -2567,10 +2571,6 @@ namespace SFE::Render {
 			in.occlusion = params.occlusion == 2 || kept;
 			in.pyramid = in.occlusion ? view.pyramid : BufferHandle{};
 			std::memcpy(in.occlusionViewProj, params.occlusion == 2 ? params.viewProj : view.pyramidViewProj, sizeof(in.occlusionViewProj));
-			in.depthWidth = view.depthWidth;
-			in.depthHeight = view.depthHeight;
-			in.levels = view.levels;
-			in.levelOffsets = view.levelOffsets;
 			mClusters->cull(cmd, view.clusters, in);
 		}
 
@@ -2709,20 +2709,11 @@ namespace SFE::Render {
 			view.keys = createBuffer(padded * 2 * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene transparent keys");
 		}
 
-		float shapes[32]{};
-		setPlane(shapes + 0, frustum.leftFace);
-		setPlane(shapes + 4, frustum.rightFace);
-		setPlane(shapes + 8, frustum.topFace);
-		setPlane(shapes + 12, frustum.bottomFace);
-		setPlane(shapes + 16, frustum.nearFace);
-		setPlane(shapes + 20, frustum.farFace);
+		// The view's planes, and the camera its glass is sorted from (gpu_glass.cs: along viewDir, in its step).
+		auto params = frustumParams(frustum);
 		for (int i = 0; i < 3; ++i) {
-			shapes[24 + i] = cameraPos[i];
-			shapes[28 + i] = viewDir[i];
+			params.lodOrigin[i] = cameraPos[i];
 		}
-		CullParams params;
-		params.shapeCount = 8;
-		std::memcpy(params.shapes, shapes, sizeof(shapes));
 		const uint32_t slot = prepareView(view, count, count, params);
 		if (!view.sets[slot]) {
 			view.sets[slot] = rhi->allocateDescriptorSet(mGlassLayout);
@@ -2750,8 +2741,14 @@ namespace SFE::Render {
 			uint32_t j = 0;
 			uint32_t k = 0;
 			uint32_t base = 0;
+			uint32_t pad[2]{};
+			float forward[4]{};
 		} step;
+		static_assert(sizeof(GlassStep) == 48); // gpu_glass.cs's GlassStep: forward at 32
 		step.count = count;
+		for (int i = 0; i < 3; ++i) {
+			step.forward[i] = viewDir[i];
+		}
 		step.base = base;
 		step.paddedCount = padded;
 

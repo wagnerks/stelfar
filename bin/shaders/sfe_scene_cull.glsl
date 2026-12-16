@@ -2,7 +2,8 @@
 #define SFE_SCENE_CULL_GLSL
 // Which of the scene's copies a view takes, and which cells of the scene's tree (renderModule/SceneTree.h) it walks into: one
 // text for the GPU's walk of the tree and for C++ (renderModule/SceneCullRule.h), whose walk on the CPU (SceneTree::walk) is
-// the one the GPU's is checked against, so the two cannot part. Written in what GLSL and C++ share, as sfe_lod.glsl: scalars,
+// the one the GPU's is checked against, so the two cannot part; every other pass that culls for a view takes its tests from
+// here as well, through sfe_view_cull.glsl. Written in what GLSL and C++ share, as sfe_lod.glsl: scalars,
 // uint, bool, f-suffixed literals, no vectors and no includes; every function SFE_SCENE_FN, which C++ makes inline.
 //
 // A copy is taken when every test below takes it; a cell is walked into when every test takes the cell, each with what it
@@ -29,7 +30,13 @@ SFE_SCENE_FN bool sfeSceneOutsidePlane(float cx, float cy, float cz, float ex, f
     return nx * cx + ny * cy + nz * cz + w < -(ex * abs(nx) + ey * abs(ny) + ez * abs(nz));
 }
 
-// Whether a box (centre c, half extents e) touches a sphere (centre s, radius r): a light's reach.
+// Whether a sphere (centre c, radius r) lies wholly on the outer side of a view's plane, as sfeSceneOutsidePlane a box.
+SFE_SCENE_FN bool sfeSceneSphereOutsidePlane(float cx, float cy, float cz, float r, float nx, float ny, float nz, float w) {
+    return nx * cx + ny * cy + nz * cz + w < -r;
+}
+
+// Whether a box (centre c, half extents e) touches a sphere (centre s, radius r): a light's reach. A sphere of radius q
+// touches it as a box of no extent does one of radius r + q.
 SFE_SCENE_FN bool sfeSceneTouchesSphere(float cx, float cy, float cz, float ex, float ey, float ez, float sx, float sy, float sz, float r) {
     float dx = abs(cx - sx) - ex;
     float dy = abs(cy - sy) - ey;

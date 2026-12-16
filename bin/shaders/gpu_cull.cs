@@ -12,6 +12,7 @@ layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
 #include "sfe_lod.glsl"
 #include "sfe_batch_kind.glsl"
 #include "sfe_patch_host.glsl"
+#include "sfe_view_cull.glsl"
 
 struct SceneInstance {
     uint entity;
@@ -54,50 +55,6 @@ layout(SFE_SET(0, 30), std430) writeonly buffer Commands {
     DrawCommand commands[];
 };
 
-// mode 0: shapes are 6 planes (xyz normal, w distance), inside when dot(n, p) + w >= -radius.
-// mode 1: shapes are spheres (xyz centre, w radius), visible when the bounds touch any of them.
-// occlusion 0: no occlusion test. 1: only instances visible last frame, packed at the start of the batch's
-// range. 2: everything else that passes the depth pyramid, packed at the end of the range with its commands
-// after the first phase's, and each instance's visibility recorded for the next frame.
-layout(SFE_SET(0, 31), std430) readonly buffer CullView {
-    uint mode;
-    uint shapeCount;
-    uint batchCount;
-    uint lodBias;
-    vec4 shapes[16];
-    mat4 viewProj;
-    uint occlusion;
-    uint depthWidth;  // the depth texture the pyramid was built from
-    uint depthHeight;
-    uint levels;
-    uint levelOffsets[16];
-    // xyz the player camera, w the pixels a unit of radius covers a unit away.
-    vec4 lodOrigin;
-    // A shadow cascade's texels per metre, 0 for other views, and the fewest texels a caster must span.
-    float texelsPerMetre;
-    float minTexels;
-    // The copy the dense patch is drawn over (TerrainPatch::host; the G-buffer's alone, sfePatchHostWhole), and the metres
-    // from the camera past which the ground's chunks (kSfeBatchGround, the G-buffer's alone) are drawn a level coarser
-    // than their size on screen asks for.
-    uint patchHost;
-    uint _patchPad;
-    float groundLodDistance;
-    // The pixels on screen a coarser level may change, and as many texels in a shadow map.
-    float lodPixels;
-    // The widest a piece may look, as many pixels or texels, for a level that has none of it left.
-    float lodLostPixels;
-    // The camera's views': a copy fewer pixels across than this, on a screen 1080 lines high, is not drawn; 0 none.
-    float leastPixels;
-    // The square the dense patch is drawn over (TerrainPatch::square: xy its least x and z, z its side; 0 none).
-    vec4 patchSquare;
-    // Not 0: the pixels each visible instance's bounds cover on a screen of screenWidth x screenHeight by viewProj grown into
-    // screenBox (GpuScene::ScreenBox).
-    uint screenMeasured;
-    uint screenWidth;
-    uint screenHeight;
-    uint screenPad;
-} view;
-
 // Least x and y, most x and y of the pixels the visible instances cover, in the screen's pixels from its uv's origin (uv =
 // ndc * 0.5 + 0.5, times the size); the application starts it with least past most.
 layout(SFE_SET(0, 39), std430) buffer ScreenBox {
@@ -117,11 +74,6 @@ layout(SFE_SET(0, 32), std430) buffer LastVisible {
     uint lastVisible[];
 };
 
-// Level 0 is half the depth texture; each level halves the one before, down to 1x1.
-layout(SFE_SET(0, 33), std430) readonly buffer Pyramid {
-    float pyramid[];
-};
-
 // A skinned mesh with pose bounds (skinned = 2 + slot) reads them from the matrix `slot + 1` before its bones:
 // column 0 xyz the minimum, column 1 the maximum, and a minimum above the maximum when nothing wrote them yet.
 layout(SFE_SET(0, 2), std430) readonly buffer bonesMatrices {
@@ -129,75 +81,6 @@ layout(SFE_SET(0, 2), std430) readonly buffer bonesMatrices {
 };
 
 // Without pose bounds, skinned bounds are inflated (sfeSkinnedInflated).
-
-bool visibleInView(vec3 center, vec3 extents) {
-    if (view.mode == 0u) {
-        for (uint i = 0u; i < view.shapeCount; ++i) {
-            vec3 n = view.shapes[i].xyz;
-            float r = dot(extents, abs(n));
-            if (dot(n, center) + view.shapes[i].w < -r) {
-                return false;
-            }
-        }
-        return true;
-    }
-    for (uint i = 0u; i < view.shapeCount; ++i) {
-        vec3 d = max(abs(center - view.shapes[i].xyz) - extents, vec3(0.0));
-        if (dot(d, d) <= view.shapes[i].w * view.shapes[i].w) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// True when the box is certainly behind the depth pyramid. Boxes crossing the near plane are never occluded.
-bool occluded(vec3 center, vec3 extents) {
-    vec2 lo = vec2(1.0);
-    vec2 hi = vec2(-1.0);
-    float nearest = 1.0;
-    for (int c = 0; c < 8; ++c) {
-        vec3 corner = center + extents * vec3((c & 1) != 0 ? 1.0 : -1.0, (c & 2) != 0 ? 1.0 : -1.0, (c & 4) != 0 ? 1.0 : -1.0);
-        precise vec4 clip = view.viewProj * vec4(corner, 1.0);
-        if (clip.w <= 1e-4) {
-            return false;
-        }
-        precise vec3 ndc = clip.xyz / clip.w;
-        lo = min(lo, ndc.xy);
-        hi = max(hi, ndc.xy);
-        nearest = min(nearest, ndc.z);
-    }
-    precise float depth = nearest * 0.5 + 0.5;
-    if (depth <= 0.0) {
-        return false;
-    }
-    // Pixels the box covers, one wider on every side for the TAA jitter.
-    vec2 size = vec2(view.depthWidth, view.depthHeight);
-    ivec2 maxPixel = ivec2(size) - 1;
-    ivec2 p0 = clamp(ivec2(floor((lo * 0.5 + 0.5) * size)) - 1, ivec2(0), maxPixel);
-    ivec2 p1 = clamp(ivec2(floor((hi * 0.5 + 0.5) * size)) + 1, ivec2(0), maxPixel);
-    // The level where the box spans at most two texels or so; a texel of level L covers 2^(L+1) pixels.
-    int span = max(p1.x - p0.x, p1.y - p0.y) + 1;
-    int level = clamp(int(ceil(log2(float(span)))) - 2, 0, int(view.levels) - 1);
-    uint w = max(view.depthWidth >> 1, 1u);
-    uint h = max(view.depthHeight >> 1, 1u);
-    for (int l = 0; l < level; ++l) {
-        w = max(w >> 1, 1u);
-        h = max(h >> 1, 1u);
-    }
-    // Floor halving leaves the remainder to the last texel, so a pixel's texel is its index shifted, clamped.
-    uint x0 = min(uint(p0.x) >> uint(level + 1), w - 1u);
-    uint x1 = min(uint(p1.x) >> uint(level + 1), w - 1u);
-    uint y0 = min(uint(p0.y) >> uint(level + 1), h - 1u);
-    uint y1 = min(uint(p1.y) >> uint(level + 1), h - 1u);
-    uint offset = view.levelOffsets[level];
-    float farthest = 0.0;
-    for (uint y = y0; y <= y1; ++y) {
-        for (uint x = x0; x <= x1; ++x) {
-            farthest = max(farthest, pyramid[offset + y * w + x]);
-        }
-    }
-    return depth > farthest;
-}
 
 // The box's pixels grown into screenBox; a box reaching behind the eye covers the whole screen.
 void coverScreen(vec3 center, vec3 extents) {
@@ -270,23 +153,13 @@ void main() {
         }
         // The mesh table holds one entry per level and the scene registers the instance once under each, so
         // every batch is asked whether this instance belongs to it at this distance and exactly one says yes.
-        bool draw = visibleInView(center, extents);
-        if (instance.entity < uint(reachOf.length())) {
-            float reach = reachOf[instance.entity];
-            vec2 across = m[3].xz - view.lodOrigin.xz;
-            draw = draw && (reach <= 0.0 || dot(across, across) <= reach * reach);
-        }
+        // Seen by the view, in its reach, in a shadow map no smaller than a texel or so, and on the camera's views no speck
+        // across seen from its nearest point (it would cost its whole mesh's vertices for a pixel or two): the tests every
+        // cull takes (sfe_view_cull.glsl).
         float radius = length(extents);
-        // In a shadow map a caster covers texels, not pixels: one smaller than a texel leaves the map as it is.
-        float texels = radius * view.texelsPerMetre;
-        if (view.texelsPerMetre > 0.0 && texels < view.minTexels) {
-            draw = false;
-        }
-        // On the camera's views a copy a speck across, seen from its nearest point, is left out: it would cost its whole
-        // mesh's vertices for a pixel or two.
-        if (view.leastPixels > 0.0) {
-            float nearest = length(center - view.lodOrigin.xyz) - radius;
-            draw = draw && (nearest <= 0.0 || 2.0 * radius * view.lodOrigin.w >= view.leastPixels * nearest);
+        bool draw = sfeViewBoxSeen(center, extents) && sfeViewLargeEnough(radius) && sfeViewSeenAcross(radius, center, extents);
+        if (instance.entity < uint(reachOf.length())) {
+            draw = draw && sfeViewInReach(m[3].xyz, reachOf[instance.entity]);
         }
         // A clustered group's copy is drawn at the mesh's own level: its clusters pick their detail (cluster_walk.cs).
         if (mesh.lodCount > 1u && batch.kind != kSfeBatchClustered) {
@@ -315,7 +188,7 @@ void main() {
             draw = draw && lastVisible[slot] == 1u;
         }
         else if (view.occlusion == 2u) {
-            bool seen = draw && !occluded(center, extents);
+            bool seen = draw && !sfeViewOccluded(view.viewProj, center, extents);
             // Drawn in the first phase already when it was visible last frame.
             draw = seen && lastVisible[slot] != 1u;
             lastVisible[slot] = seen ? 1u : 0u;

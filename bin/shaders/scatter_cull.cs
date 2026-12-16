@@ -1,6 +1,7 @@
 #version 450 core
 #include "sfe.glsl"
 #include "sfe_scatter.glsl"
+#include "sfe_scene_cull.glsl"
 // ScatterPass's things, sorted on the GPU each frame into the lists it draws: the eye's, by shape and level, and each
 // shadow cascade's that takes them, by shape and level, from the chunks round the camera held in the pool. Each kind out
 // to its reach by how big it looks (Scatter/reachPixels), shown as the application says (sfeUserScatterShown), thinned
@@ -161,7 +162,7 @@ bool keep(SfeScatterPlaced placed, out Kept kept) {
     vec4 b = bounds(kept.placed, model);
     for (int i = 0; i < 6; ++i) {
         vec4 f = frame.head.faces[i];
-        if (dot(f.xyz, b.xyz) + f.w < -b.w) {
+        if (sfeSceneSphereOutsidePlane(b.x, b.y, b.z, b.w, f.x, f.y, f.z, f.w)) {
             kept.hidden = true;
             break;
         }

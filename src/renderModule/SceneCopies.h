@@ -98,7 +98,7 @@ namespace SFE::Render {
 			uint32_t occlusion = 0;     // 0 none, 1 and 2 the phases
 			BufferHandle transforms;
 			BufferHandle meshes;
-			BufferHandle cullView;      // the view's cull parameters (gpu_cull.cs's CullView)
+			BufferHandle cullView;      // the view's cull parameters (sfe_view_cull.glsl's CullView)
 			BufferHandle pyramid;       // the depth pyramid; any buffer without occlusion
 			BufferHandle visible;       // the view's instances, the copies' region in them from `region`
 			BufferHandle commands;      // its culled commands, the second phase's after the first's
