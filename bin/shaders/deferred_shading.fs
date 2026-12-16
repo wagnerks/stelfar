@@ -1,6 +1,5 @@
 #version 450 core
 #include "sfe.glsl"
-#include "sfe_sky.glsl"
 #include "sfe_lod.glsl"
 
 layout(location = 0) out vec4 FragColor;
@@ -100,7 +99,7 @@ struct PointLight {
     vec3 Color;
     float Linear;
     float Quadratic;
-    int Type; // 0 a point light, 1 a spot
+    int Type; // 0 a point light, 1 a spot, 2 a directional light past the key one
     int Layers; // its shadow's faces from `offset`: 6 a point light's, 1 a spot's, 0 for none
     float cosInner; // a spot's cone along Direction: lit fully inside cosInner, none outside cosOuter
     vec3 Direction;
@@ -509,6 +508,17 @@ void main() {
     // A point light (a fire, a lantern) is its own: its shadow darkens only its light, never the sun's or the sky's,
     // and the sun's shadow leaves it alone. It dies away before its radius rather than ending there in a ring.
     vec3 Lpoint = vec3(0.0);
+    // The directional lights past the key one (a moon at dusk beside the setting sun): along Direction from afar, in no
+    // shadow of their own -- the cascades are the key light's. A loop of their own: in the lamps' one, which reads their
+    // shadows, Direct3D 11's compiler could no longer unroll it. There they are passed over by their radius of next to
+    // nothing (LightingPass).
+    for (int idx = 0; idx < pc.pointLightsSize; idx++) {
+        const PointLight light = plb.pointLight[idx];
+        const vec3 Ld = -light.Direction;
+        if (light.Type == 2 && dot(Normal, Ld) > 0.001) {
+            Lpoint += cookTorrance(Normal, V, Ld, albedo, F0, roughness, metallic, light.Color * PI, f90);
+        }
+    }
     for (int idx = 0; idx < pc.pointLightsSize; idx++) {
         const PointLight light = plb.pointLight[idx];
         const float distance = length(light.Position - FragPos);

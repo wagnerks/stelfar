@@ -45,7 +45,6 @@
 #include "debugModule/Benchmark.h"
 #include "ecss/Registry.h"
 #include "logsModule/logger.h"
-#include "renderModule/Atmosphere.h"
 #include "renderModule/renderPasses/SunShadowPass.h"
 #include "mathModule/Forward.h"
 #include "propertiesModule/PropertiesSystem.h"
@@ -160,6 +159,26 @@ namespace {
 	}
 }
 
+bool CascadedShadowPass::followKeyLight(const std::vector<Render::DirectionalLight>& lights) {
+	const auto key = std::find_if(lights.begin(), lights.end(), [](const auto& light) { return light.castsShadows; });
+	if (key == lights.end()) {
+		mKeyRadiance = {};
+		mKeyShadowStrength = 0.f;
+		mData.lightColor = {};
+		mData.shadowsIntensity = 0.f;
+		return false;
+	}
+	if (key->rotation != mSunRotation) {
+		mSunRotation = key->rotation;
+		if (auto transform = ECSHandler::registry().pinComponent<TransformComponent>(mShadowSource)) {
+			placeSun(*transform, key->rotation);
+		}
+	}
+	mKeyRadiance = key->radiance;
+	mKeyShadowStrength = key->shadowStrength;
+	return true;
+}
+
 CascadedShadowPass::CascadedShadowPass() {
 }
 
@@ -235,8 +254,9 @@ void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	}
 	mInited = true;
 
-	// The sun is the world's, not the pass's: one made by a pass before this one (the pass made again with the device, or
-	// turned off and on) stays as the world has moved it, and is taken. One is made only where there is none.
+	// The cascades' frame is the world's, not the pass's: one made by a pass before this one (the pass made again with the
+	// device, or turned off and on) is taken. It holds the cascades' settings and is turned as the key light is (gather);
+	// the light itself is the scene's (Render::DirectionalLight).
 	mShadowSource = ecss::INVALID_ID;
 	for (const auto& [id, debug, shadows] : ECSHandler::registry().view<const DebugDataComponent, const CascadeShadowComponent>()) {
 		if (debug && shadows && debug->stringId == "cascadeShadows") {
@@ -246,40 +266,18 @@ void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	}
 	if (mShadowSource == ecss::INVALID_ID) {
 		mShadowSource = ECSHandler::registry().takeEntity();
-	
-		auto transform = ECSHandler::registry().addComponent<TransformComponent>(mShadowSource, mShadowSource);
-		auto worldLight = ECSHandler::registry().addComponent<LightSourceComponent>(mShadowSource, mShadowSource, SFE::ComponentsModule::eLightType::WORLD);
-		worldLight->setLightColor({ 1.0f, 0.96f, 0.88f });
-		worldLight->setIntensity(3.2f);
-
+		ECSHandler::registry().addComponent<TransformComponent>(mShadowSource, mShadowSource);
 		auto cmp = ECSHandler::registry().addComponent<CascadeShadowComponent>(mShadowSource, mShadowSource);
-	
-
 		auto debugData = ECSHandler::registry().addComponent<DebugDataComponent>(mShadowSource);
 		debugData->stringId = "cascadeShadows";
-
 		cascadesFromNumbers(*cmp);
-		// An outdoor scene places the sun itself, and the air it shines through colours it.
-		if (const auto sky = Render::Atmosphere::sceneSky()) {
-			placeSun(*transform, sky->sunRotation());
-			worldLight->setLightColor(Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->directTransmission);
-		} else {
-			placeSun(*transform, { -32.f, 28.f, 8.f });
-		}
 	}
-	// And the sky of each scene loaded after, placed and coloured as above when it is told of (SceneEvents.h): a scene
-	// told of before the first frame has that frame's cascades cast from its sun. The frames move it on from there.
+	// Turned to the key light there and then, so the first frame's cascades are cast from it.
+	followKeyLight(renderDataHandle.directional);
+	// And to the key light of each scene loaded after, when it is told of (SceneEvents.h).
 	PropertiesModule::onSceneLoaded(this, [this](const PropertiesModule::SceneLoaded&) {
-		const auto sky = Render::Atmosphere::sceneSky();
-		if (!sky) {
-			return;
-		}
-		if (auto sun = ECSHandler::registry().pinComponent<TransformComponent>(mShadowSource)) {
-			placeSun(*sun, sky->sunRotation());
-		}
-		if (auto light = ECSHandler::registry().pinComponent<LightSourceComponent>(mShadowSource)) {
-			light->setLightColor(Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->directTransmission);
-		}
+		auto* render = ECSHandler::getSystem<SystemsModule::RenderSystem>();
+		followKeyLight(Render::gatherDirectionalLights(render ? render->getRenderData().graphics.sunIntensity : 1.f));
 	});
 
 	initRender(renderDataHandle.scene);
@@ -551,20 +549,12 @@ void CascadedShadowPass::gather(SystemsModule::RenderData& renderDataHandle) {
 	}
 	debug(renderDataHandle);
 
-	// The sun moves with the time of day, and once it is down the moon takes its place: the same light from the other
-	// side of the sky, faint and cold, so the night has a direction to it and the trees still lay shadows.
-	if (const auto sky = Render::Atmosphere::sceneSky()) {
-		const auto rotation = sky->secondary ? sky->secondary->rotation : sky->sunRotation();
-		if (rotation != mSunRotation) {
-			mSunRotation = rotation;
-			if (auto transform = ECSHandler::registry().pinComponent<TransformComponent>(mShadowSource)) {
-				placeSun(*transform, rotation);
-			}
-		}
-		if (auto light = ECSHandler::registry().pinComponent<LightSourceComponent>(mShadowSource)) {
-			const auto sun = Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->directTransmission;
-			light->setLightColor(sky->secondary ? sky->secondary->color : sun);
-		}
+	// Cast from the key light, whichever it is now: a sun by day, a moon by night. With none, no shadow: the frame still
+	// reads this pass's cascades (lit by nought), not what another made of them before.
+	if (!followKeyLight(renderDataHandle.directional)) {
+		renderDataHandle.frame.setData(FrameId::Csm, &mData);
+		renderDataHandle.frame.set(FrameId::ShadowCsm, { .texture = lightDepthMa, .sampler = lightSampler });
+		return;
 	}
 
 	auto shadowsComp = ECSHandler::registry().pinComponent<CascadeShadowComponent>(mShadowSource);
@@ -923,18 +913,14 @@ void CascadedShadowPass::updateRenderData(SystemsModule::RenderData& renderDataH
 	mData.shadowMapTexture = lightDepthMa;
 	mData.shadowMapSampler = lightSampler;
 	mData.lightDirection = ECSHandler::registry().pinComponent<const TransformComponent>(mShadowSource)->getForward();
-	mData.lightColor = ECSHandler::registry().pinComponent<const LightSourceComponent>(mShadowSource)->getLightColor()
-		* renderDataHandle.graphics.sunIntensity;
+	mData.lightColor = mKeyRadiance;
 	mData.resolution = shadowsComp->resolution;
 	mData.cameraFarPlane = shadowsComp->cascades.back().viewProjection.getFar();
 	mData.shadowCascadeLevels = shadowsComp->shadowCascadeLevels;
 	mData.shadows = mShadowSource;
 	mData.shadowCascades = shadowsComp->cascades;
-	mData.shadowsIntensity = shadowsComp->shadowIntensity;
-	// Under cloud the shadows go with the sun that casts them.
-	if (const auto sky = Render::Atmosphere::sceneSky()) {
-		mData.shadowsIntensity *= sky->shadowStrength;
-	}
+	// A light partly spread over the sky casts a lighter shadow (LightSourceComponent::mShadowStrength).
+	mData.shadowsIntensity = shadowsComp->shadowIntensity * mKeyShadowStrength;
 
 	renderDataHandle.frame.setData(FrameId::Csm, &mData);
 	renderDataHandle.frame.set(FrameId::ShadowCsm, { .texture = lightDepthMa, .sampler = lightSampler });

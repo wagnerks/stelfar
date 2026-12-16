@@ -190,13 +190,12 @@ namespace SFE::PropertiesModule {
 			return scene;
 		}
 
-		// The components that take the scene being read again. The sky and the wind are read where they are used, every
-		// frame, so being read again is all they need.
+		// The components that take the scene being read again. The media and the fields are read where they are used,
+		// every frame, so being read again is all they need.
 		std::unordered_map<std::string, PropertiesSystem::Reloadable>& reloadables() {
 			static std::unordered_map<std::string, PropertiesSystem::Reloadable> table{
-				{ "EnvironmentComponent", { [](ecss::EntityId, const Json::Value&) { return true; }, {} } },
 				{ "MediumComponent", { [](ecss::EntityId, const Json::Value&) { return true; }, {} } },
-				{ "VectorFieldComponent", { [](ecss::EntityId, const Json::Value&) { return true; }, {} } },
+				{ "FieldComponent", { [](ecss::EntityId, const Json::Value&) { return true; }, {} } },
 			};
 			return table;
 		}

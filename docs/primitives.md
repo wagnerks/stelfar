@@ -1,0 +1,96 @@
+# The engine's primitives: what it knows of a world
+
+The engine knows physical primitives, never the things of a world made of them. A sky, a lake, a planet's air, a
+nebula, a shelter, the wind are an application's: it builds each of them from the primitives below and keeps its own
+rules (a time of day, a weather, a painted look) on its side. The engine has no word for any of them, so a game on a
+flat map and a game of planets one lands on use the same parts.
+
+This page is the design those parts follow. Each section says what the primitive is, who owns which half of it, and
+what took its place.
+
+## Lights
+
+A light is an entity: a `LightSourceComponent` and a `TransformComponent`. A directional light (`DIRECTIONAL`) shines
+along its transform's -Z; a sun and a moon are two of them, placed, coloured and dimmed by the application each frame
+(the engine has no time of day). Any number of directional lights light the scene and the media.
+
+The brightest directional light is the key light: the cascaded shadows are cast from it (`CascadedShadowPass`, on an
+entity of its own that turns with it), as dark as its `shadow_strength`. The others light the scene unshadowed. A sun
+setting under a rising moon hands the shadows over by itself, as the moon grows the brighter.
+
+The engine makes no light of its own. A scene with none is lit by its environment alone.
+
+## Environment
+
+The environment is the light that comes from every direction at once: a radiance over the whole sphere of directions.
+An application gives it as a function, radiance(direction), and a number it raises when that function would answer
+otherwise (`Render::Environment::set`, given again when it changes). The engine bakes the function into a radiance map over the whole sphere
+(octahedral, so straight down is as fine as straight up), on its workers, at most a few times a second, and draws
+everything that reads the environment from that map: the background where nothing is drawn, the ambient light and the
+reflections (`IblBaker`), the media's light from all round.
+
+What used to be numbers of an environment component is the application's to apply inside its function or elsewhere:
+- the sky's colour, the ground's bounce under the horizon, a grey overcast: inside radiance(direction);
+- how much of the sun gets through the air: the sun light's own colour and intensity;
+- the exposure: `RenderData::exposure`, which a frame input scales;
+- mist and haze: media.
+
+## Media
+
+A medium is a volume of matter light passes through and scatters off: `MediumComponent` on an entity whose transform
+places it. Its shape is one of
+- a shell: between an inner and an outer radius round the transform's origin, even (a planet's air round its ground,
+  a dome of smoke);
+- a layer: everything on the positive side of the plane through the origin across the transform's local +Y, thinning
+  away from it over its scale height, even with none (a valley's mist, a sea's haze: the plane need not be level);
+- a box: the transform's unit cube, even throughout (the water a body of water holds, a room's smoke).
+
+Its matter: scattering and absorption per metre and a colour, the phase's
+anisotropy, and, if any, a noise that varies its density (a scale in metres, a strength, and a velocity the pattern
+drifts at, in world metres a second). Every medium is lit by every directional light (by its shadow where it has one)
+and by the environment, and all of them are integrated by one pass (`MediaPass`, `media.fs`) the same way. An
+application that needs a density no shape gives defines `sfeUserMedium` (`sfe_user_medium.glsl`).
+
+## Transparent layer
+
+What lets the picture behind it through is drawn by one pass, `TransparentPass`, nearest last: a material that
+reads the scene's colour and depth behind it (`sfe_transparent.glsl`) is a glass, a water surface, a clear drop. A
+water body is a mesh with such a material and a box medium for what is under its face.
+
+## Ambient visibility
+
+How much of the environment's light reaches a point is one term in the lighting, the product of three sources, each
+for its own scale:
+- the screen's (`SSAOPass`): what stands next to the point;
+- the overhead map's (`OverheadOcclusionPass`, `OverheadOcclusionRaysPass`): what stands over it within a few hundred
+  metres, a wood's crowns over its floor, looked for along rays round the local up;
+- occlusion volumes (`OcclusionVolumeComponent`): a convex volume of up to six planes with how much of the light it
+  lets in and over how far its edge softens (a tent, a shed, a cave's mouth).
+
+## Particles
+
+A particle is let go with a look, which is how it is drawn, not what it is:
+- `Piece`: a small lit solid, into the G-buffer, lit as the scene is;
+- `Puff`: a soft blob laid over the picture, lit by the lights and the environment;
+- `Streak`: a glowing speck drawn out along its way;
+- `Liquid`: a blob of a liquid, run together with those near it into one body.
+
+What is opaque of them (pieces, thick liquids) is drawn into the G-buffer; what is seen through (puffs, streaks, clear
+liquids) is drawn into the transparent layer with the rest of it, sorted with it.
+
+## Scatter
+
+Things scattered over a surface (`Render::Scatter`) grow on any entity with a `ScatterComponent` and a surface: a
+heightfield (`HeightfieldComponent`), placed by its heights, or a mesh, placed by its triangles' area. Any number of
+them at once, each with the layers it names. They grow along the surface's normal and lean with the local up.
+
+## Fields
+
+A field is a value every point of space has: `FieldComponent` on an entity, with a role and a shape:
+- uniform: one vector everywhere (a flat world's gravity, a steady wind);
+- radial: towards (or away from) the transform's origin, scaled by distance as the field asks (a planet's gravity).
+
+The roles the engine reads are `Gravity` (and from it the local up, against it) and `Wind`. `Render::Fields::at(role,
+point)` answers on the CPU, `sfeFieldAt` in a shader. The physics pulls each body by the gravity at it; the wind, the
+scatter's lean, the overhead occlusion's rays and the media's layers take their up from it. With no gravity field the
+up is +Y and nothing falls.

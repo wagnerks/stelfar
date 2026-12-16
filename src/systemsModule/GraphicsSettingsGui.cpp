@@ -1,10 +1,10 @@
-#include "GraphicsSettingsGui.h"
+﻿#include "GraphicsSettingsGui.h"
 
 #include "imgui.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "core/Params.h"
-#include "renderModule/Atmosphere.h"
+#include "systemsModule/Fields.h"
 #include "renderModule/DebugView.h"
 #include "renderModule/PixelCost.h"
 #include "systemsModule/systems/AudioSystem.h"
@@ -20,15 +20,10 @@
 namespace SFE::SystemsModule {
 	bool environmentSliders(GraphicsSettings& gfx) {
 		bool changed = false;
-		// Until moved, the sliders start from the scene's own sun and wind.
-		const auto sky = Render::Atmosphere::sceneSky(false);
-		float hours = gfx.timeOfDay >= 0.f ? gfx.timeOfDay : (sky ? sky->hour : 12.f);
-		if (ImGui::SliderFloat("time of day", &hours, 0.f, 24.f, "%.1f h")) {
-			gfx.timeOfDay = hours;
-			changed = true;
-		}
-		const auto wind = Render::Atmosphere::sceneField(false);
-		float strength = gfx.windStrength >= 0.f ? gfx.windStrength : (wind ? wind->strength : 0.f);
+		// Until moved, the slider starts from the scene's own wind at the eye.
+		auto* render = ECSHandler::getSystem<RenderSystem>();
+		const auto eye = render ? render->getRenderData().mCameraPos : Math::Vec3{};
+		float strength = gfx.windStrength >= 0.f ? gfx.windStrength : Fields::levelWind(eye, false).strength;
 		if (ImGui::SliderFloat("wind", &strength, 0.f, 1.f, "%.2f")) {
 			gfx.windStrength = strength;
 			changed = true;
@@ -243,7 +238,6 @@ namespace SFE::SystemsModule {
 		root["warmth"] = gfx.warmth;
 		root["saturation"] = gfx.saturation;
 		root["contrast"] = gfx.contrast;
-		root["timeOfDay"] = gfx.timeOfDay;
 		root["windStrength"] = gfx.windStrength;
 		root["glassRoughness"] = gfx.glassRoughness;
 		root["sheenStrength"] = gfx.sheenStrength;
@@ -309,7 +303,6 @@ namespace SFE::SystemsModule {
 		f("warmth", gfx.warmth);
 		f("saturation", gfx.saturation);
 		f("contrast", gfx.contrast);
-		f("timeOfDay", gfx.timeOfDay);
 		f("windStrength", gfx.windStrength);
 		f("glassRoughness", gfx.glassRoughness);
 		f("sheenStrength", gfx.sheenStrength);

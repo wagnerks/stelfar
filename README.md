@@ -50,7 +50,7 @@ do not refract each other. The mesh pass runs after Media. Applications can draw
 point in the frame with the same TransparentLayer inputs. Each layer captures its own colour in the shared scratch target.
 
 Use PassList::frameInputs to snapshot application data on the main thread before the renderer evaluates feature
-predicates. A callback can set RenderData::mistBaseHeight in world units for this frame. It defaults to zero each frame.
+predicates. A callback may scale RenderData::exposure or fill RenderData::ambient for this frame; both start neutral each frame.
 
 ## Participating media
 
@@ -58,46 +58,46 @@ Place a MediumComponent alongside a TransformComponent in the entity's Propertie
 spherical shell centred on the transform, with distances in world metres, can use this fragment.
 
     "MediumComponent": {
-        "radius": 25, "inner_radius": 18, "density": 1,
+        "shape": "shell", "radius": 25, "inner_radius": 18, "density": 1,
         "scattering": 0.03, "absorption": 0.01,
         "color": [0.85, 0.92, 1.0], "anisotropy": 0.45
     }
 
-Set inner_radius to zero for a solid sphere. Set radius to zero for a horizontal layer starting at
-the transform's Y and falling to 1/e density over scale_height metres. Transform scale is ignored.
-Density multiplies both coefficients (inverse metres). Anisotropy controls the Henyey-Greenstein
-phase function, with zero for isotropic scattering. The first 16 active volumes in ECS order are
-rendered. The shader clips each to opaque depth and mixes their contributions by optical depth.
-This approximates overlapping media and does not resolve the ordering of differently coloured layers.
+A shell is even between inner_radius and radius (zero for a solid sphere). A layer (the default) is
+everything on the side of the plane through the transform's origin that its local +Y points to,
+falling to 1/e density over scale_height metres away from it, even with a scale_height of zero. A box
+is the transform's unit cube, scaled and turned with it, even. noise_scale (metres across its
+pattern), noise_strength (0..1) and noise_velocity (metres a second) vary the density. Density
+multiplies both coefficients (inverse metres). Anisotropy controls the Henyey-Greenstein phase
+function, with zero for isotropic scattering. The first 16 active volumes in ECS order are rendered.
+The shader clips each to opaque depth and mixes their contributions by optical depth. This
+approximates overlapping media and does not resolve the ordering of differently coloured layers.
 
-Media works without an environment. EnvironmentComponent can also supply two height profiles
-through mist, mist_height and haze. VolumeLight optionally prepares a reduced
-resolution grid of shadowed directional scattering. Media combines the grid and all layers in one
-full-resolution draw before Transparent, so refractive meshes sample the lit background. Turning
-off volumetric skips the grid and leaves the other media active.
+Media works without an environment. VolumeLight optionally prepares a reduced resolution grid of
+shadowed directional scattering. Media combines the grid and all layers in one full-resolution draw
+before Transparent, so refractive meshes sample the lit background. Turning off volumetric skips the
+grid and leaves the other media active.
 
-## Environment lighting
+## Lights, environment, media and fields
 
-An EnvironmentComponent supplies elevation, azimuth and ground_albedo. The default Environment
-pass draws the radiance table on the far plane. The neutral environment uses white incident light.
-Without a component or an application snapshot, the studio lighting fallback remains active.
+What the engine knows of a world is physical primitives; a sky, a lake or a planet's air is the application's, built of
+them (docs/primitives.md):
 
-Install a Render::Atmosphere::EnvironmentModel once at startup before engine initialization.
-The sample callback reads the world and returns an optional environment snapshot. Its argument
-is the time override in hours, or a negative value for the scene time. An empty result falls back
-to the engine component. The shade and transmission callbacks run on bake workers as well as
-the render thread. They must use immutable data and remain available for the engine lifetime.
-ScatteringShell provides one way to implement them. An application can use PassList::replace
-to draw a custom background in place of Environment before reflections.
-
-## Vector fields and ambient occlusion
-
-VectorFieldComponent describes a uniform 3D field with a direction vector and scalar strength.
-The vector returned by value() has the given strength, or is zero for a zero direction.
-A model can supply a field callback instead. The first scene field is the fallback when that
-callback has no value. Use Atmosphere::sceneField(false) for simulation and sceneField() for
-the graphics override. Existing surface deformation shaders receive the horizontal projection.
-The wind and windBefore uniforms keep their existing packing for compatible materials.
+- Directional lights are `LightSourceComponent`s of type `directional` on entities with a transform, shining along the
+  transform's forward. The brightest is the key light: the cascaded shadows are cast from it, a light's
+  `shadow_strength` saying how dark. The others light the scene unshadowed. The engine makes no light of its own.
+- The environment is the light from every direction at once: `Render::Environment::set(radiance)` with a function of
+  the direction, baked on the workers into an octahedral map (`sfe_environment.glsl`) that the background
+  (`Environment` pass), the ambient light and reflections (`IblBaker`) and the media read. Set it again when it would
+  answer otherwise; `clear()` goes back to the studio lighting. An application can `PassList::replace` the
+  `Environment` pass to draw a background of its own.
+- `MediumComponent` is a layer (the side of a plane its transform's +Y points to, thinning over `scale_height`), a
+  shell or a box, with an optional noise over its density. `Media` lights every medium by every directional light and
+  the environment; `sfe_user_medium.glsl` adds an application's own density along a ray.
+- `FieldComponent` is a gravity or a wind, uniform or radial. `SFE::Fields::at(role, point)` adds them up,
+  `Fields::up(point)` is against the gravity, `Fields::levelWind(point)` the wind across it; the shaders' `wind` uniform
+  is the wind at the eye.
+- `RenderData::exposure` scales the settings' exposure for the frame; a frame input may set it.
 
 PassList::frameInputs can populate RenderData::ambient each frame. AmbientVolume clips a
 world-space point against six local half-spaces. Each plane (x, y, z, w) admits points where

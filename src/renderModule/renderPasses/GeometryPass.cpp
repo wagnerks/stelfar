@@ -13,7 +13,7 @@
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "assetsModule/modelModule/Vertex.h"
-#include "renderModule/Atmosphere.h"
+#include "renderModule/Environment.h"
 #include "renderModule/GBuffer.h"
 #include "renderModule/MaterialRounds.h"
 #include "renderModule/MaterialTextures.h"
@@ -459,8 +459,8 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	}
 	// The grid keeps its own pipeline, so it stays filled in wireframe mode -- which is what it
 	// already did, since binding a pipeline reset the polygon mode on OpenGL anyway.
-	// An outdoor scene has its own ground; the grid would only cut through it.
-	if (!Atmosphere::sceneSky()) {
+	// A scene with an environment of its own is a world with its own ground; the grid would only cut through it.
+	if (!Environment::present()) {
 		drawGrid(renderDataHandle, cmd);
 	}
 	rhi->cmdEndRenderPass(cmd);

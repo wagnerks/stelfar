@@ -12,8 +12,7 @@ namespace SFE::ComponentsModule {
 		POINT,
 		// A cone of light down the entity's -Z (glTF's way), as a lamp's beam: mSpotInner, mSpotOuter. Its shadow is one
 		// face, a point light's six.
-		SPOT,
-		WORLD
+		SPOT
 	};
 	
 	class LightSourceComponent : public ecss::ComponentInterface {
@@ -42,6 +41,8 @@ namespace SFE::ComponentsModule {
 		float mRadius = 100.f;
 		float mNear = 0.1f;
 		bool mWithShadows = true;
+		// How dark its shadow is: 1 whole, below for a light partly spread over the sky (a sun through cloud), 0 none.
+		float mShadowStrength = 1.f;
 		// A spot's cone, half its angle in degrees: lit fully inside mSpotInner, fading out to nothing at mSpotOuter
 		// (at most PointLightPass kMaxSpotOuter).
 		float mSpotInner = 20.f;

@@ -12,7 +12,7 @@
 #include "debugModule/DebugPanels.h"
 #include "debugModule/ProcessMemory.h"
 #include "rhi/GraphicsBackend.h"
-#include "renderModule/Atmosphere.h"
+#include "systemsModule/Fields.h"
 #include "renderModule/DebugView.h"
 #include "renderModule/TextRenderer.h"
 #include "renderModule/Utils.h"
@@ -419,10 +419,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	auto& gfx = renderDataHandle.graphics;
 
 	mPostParams.bloomStrength = gfx.bloom ? gfx.bloomStrength : 0.f;
-	mPostParams.exposure = gfx.exposure;
-	if (const auto sky = Render::Atmosphere::sceneSky()) {
-		mPostParams.exposure *= sky->exposureScale;
-	}
+	mPostParams.exposure = gfx.exposure * renderDataHandle.exposure;
 	mPostParams.ca = gfx.chromaticAberration;
 	mPostParams.sharpness = gfx.sharpness;
 	mPostParams.autoExposure = gfx.autoExposure ? 1.f : 0.f;
@@ -435,22 +432,24 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	// By the frame's step, so the same frames adapt alike. A still picture adapts at once, so the same frame comes out the
 	// same whatever ran before it.
 	mPostParams.adaptSeconds = !mAdaptedValid || SFE::Clocks::stillPicture() ? 1e6f : (std::min)(Engine::instance()->getDeltaTime(), 1.f);
-	// Where the sun is on screen, and how bright, for the flare.
+	// Where the key light is on screen, and how bright, for the flare.
 	mPostParams.sunInFront = 0.f;
 	mPostParams.sunColor[0] = mPostParams.sunColor[1] = mPostParams.sunColor[2] = 0.f;
-	Atmosphere::SkyParams sky;
-	const bool outdoor = Atmosphere::skyParams(renderDataHandle, sky);
-	if (outdoor && sky.toSun[1] > -0.05f) {
-		const Math::Vec3 far = renderDataHandle.mCameraPos + Math::Vec3{ sky.toSun[0], sky.toSun[1], sky.toSun[2] } * 1000.f;
+	const auto* key = renderDataHandle.directional.empty() ? nullptr : &renderDataHandle.directional.front();
+	const auto up = Fields::up(renderDataHandle.mCameraPos);
+	const float keyHeight = key ? Math::dot(key->toLight, up) : 1.f;
+	if (key && keyHeight > -0.05f) {
+		const Math::Vec3 far = renderDataHandle.mCameraPos + key->toLight * 1000.f;
 		const auto clip = renderDataHandle.current.PV * Math::Vec4{ far.x, far.y, far.z, 1.f };
 		if (clip.w > 0.f) {
 			mPostParams.sunU = clip.x / clip.w * 0.5f + 0.5f;
 			mPostParams.sunV = clip.y / clip.w * 0.5f + 0.5f;
 			mPostParams.sunInFront = 1.f;
 		}
-		std::copy(std::begin(sky.sunColor), std::begin(sky.sunColor) + 3, mPostParams.sunColor);
+		std::copy_n(&key->radiance.x, 3, mPostParams.sunColor);
 	}
-	mPostParams.sunHeight = outdoor ? sky.toSun[1] : 1.f;
+	// The key light's height over the level at the eye, which the time of day grade goes by.
+	mPostParams.sunHeight = keyHeight;
 	mPostParams.extra[0] = gfx.sunRays;
 	mPostParams.extra[2] = gfx.timeGrade;
 	// The eye under a roof makes up only part of the dark the roof keeps the sky's light out by.

@@ -19,7 +19,7 @@ is described in its header.
   the engine does with what it returns; an application puts its own copy under `shaders/` in its root. Surface
   (`sfeUserSurface`, early, and `sfeUserSurfaceLate`); dissolve (`sfeUserDissolveKeeps`, `sfeUserDissolved`: what of a
   dissolving piece stays and in what colour, in the surface and in the shadow passes); glass (`sfeUserGlass`);
-  lighting (`sfeUserLitAlbedo`, `sfeUserSunShadow`, `sfeUserAir`); water (`sfeUserWater`, `sfeUserWaterFilm`); mist (`sfeUserMist`);
+  lighting (`sfeUserLitAlbedo`, `sfeUserSunShadow`, `sfeUserAir`); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`);
   ground (`sfeUserGroundOffset`). A G-buffer shader of the application's own that defines `SFE_GBUFFER_DEPTH` or
   `SFE_GBUFFER_STYLE` before it includes `sfe_gbuffer_surface.glsl` gives the surface a depth or a look of its own.
 - **Whole numbers in a shader's data**: a whole number a buffer or a struct keeps (an index, flags, a model's number)
@@ -341,7 +341,7 @@ is described in its header.
   device's thread is idle, into its own members, and its `prepare` and `render` read only those (the debug UI is built
   there too); what it makes on the device of what it gathered, it makes from `gather` through `DeviceThread::run`.
   What the frame reads of the engine is copied as it goes over -- `Engine::publishFrame` (the window's surface, the
-  frame's time, the animation clock, `Clocks`), `Render::Atmosphere::takeFrame` (the scene's sky, wind and water), the
+  frame's time, the animation clock, `Clocks`), `Fields::takeFrame` (the fields) and `Render::Environment::takeFrame` (the environment's newest bake), the
   graphics settings (`RenderSystem::graphicsSettings` as Params and the Graphics panel set them, `RenderData::graphics`
   the frame's copy), the channels (`EntityUser::stage`, `UserFrameSet::stage`: what the systems write after goes to the
   next frame; what a pass's `prepare` writes to the block, to its own) -- and the device's thread reads the copies.

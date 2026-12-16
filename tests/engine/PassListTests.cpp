@@ -1,4 +1,4 @@
-#include <algorithm>
+﻿#include <algorithm>
 #include <initializer_list>
 #include <iterator>
 #include <memory>
@@ -247,11 +247,12 @@ namespace SFE::EngineTests {
 			}
 		}
 
-		// The particles' two are made with the renderer, run from the first particle and drop let go: made the frame play
+		// The particles' four are made with the renderer, run from the first particle and drop let go: made the frame play
 		// first wants them, they held it for all they make.
-		const Names madeAhead = { "Particles", "ParticleLiquid" };
+		const Names madeAhead = { "Particles", "ParticleLiquid", "ParticleClearLiquid", "ParticleSprites" };
 		const Names core = { "AnimationCompute", "ImpostorBake", "CascadedShadow", "PointLight", "Geometry", "Scatter", "GroundShade", "SceneDepth", "SunShadow",
-			"Lighting", "Final", "GUI", "Debug", "TextOverlay", "ImGui", "Particles", "ParticleLiquid" };
+			"Lighting", "Final", "GUI", "Debug", "TextOverlay", "ImGui", "Particles", "ParticleLiquid", "ParticleClearLiquid",
+			"ParticleSprites" };
 		for (const auto& entry : passes.entries()) {
 			const bool ahead = std::find(madeAhead.begin(), madeAhead.end(), entry.name) != madeAhead.end();
 			if (entry.name != "ImGui" && entry.name != "Debug") {

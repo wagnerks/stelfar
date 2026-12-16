@@ -1,4 +1,4 @@
-#include "ParticlePass.h"
+﻿#include "ParticlePass.h"
 
 #include <algorithm>
 #include <array>
@@ -9,7 +9,7 @@
 #include "core/Clocks.h"
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
-#include "renderModule/Atmosphere.h"
+#include "renderModule/SceneLights.h"
 #include "renderModule/FrameBlackboard.h"
 #include "renderModule/GBuffer.h"
 #include "renderModule/Particles.h"
@@ -261,7 +261,7 @@ void ParticlePass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 namespace {
 	// Mirrors particle_sprite.vs's SpriteBlock.
 	struct SpriteParams {
-		SFE::Render::Atmosphere::SkyParams sky;
+		SFE::Render::LightParams sky;
 		float view[4]{};
 		float sunFrom[4]{}; // x the first cascade the sun is looked up in (CsmFrame::firstWhole)
 	};
@@ -304,9 +304,10 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	auto& frame = renderDataHandle.frame;
 	const auto particles = frame.buffer(FrameId::ParticleBuffer);
 	SpriteParams params;
-	if (!mPipeline || !particles || !Particles::alive(Engine::instance()->animationClock()) || !Atmosphere::skyParams(renderDataHandle, params.sky)) {
+	if (!mPipeline || !particles || !Particles::alive(Engine::instance()->animationClock())) {
 		return;
 	}
+	params.sky = lightParams(renderDataHandle);
 	const auto* csm = frame.data<CsmFrame>(FrameId::Csm);
 	const auto shadow = frame.texture(FrameId::ShadowCsm);
 	const auto sceneDepth = frame.texture(FrameId::SceneDepth);
@@ -351,7 +352,7 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 namespace {
 	// Mirrors particle_liquid_surface.fs's LiquidBlock.
 	struct LiquidParams {
-		SFE::Render::Atmosphere::SkyParams sky;
+		SFE::Render::LightParams sky;
 		float view[4]{};
 		// As the scene is lit (LightingPass): x how much of the AO it takes, y how far out of the sun a side turned away
 		// from it is, z what of the sky's light reaches into a shadow.
@@ -548,9 +549,10 @@ void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle
 	const auto where = frame.texture(FrameId::LiquidWhere);
 	const auto facing = frame.texture(FrameId::LiquidFacing);
 	LiquidParams params;
-	if (!mSurface || !how || !where || !facing || !Atmosphere::skyParams(renderDataHandle, params.sky)) {
+	if (!mSurface || !how || !where || !facing) {
 		return;
 	}
+	params.sky = lightParams(renderDataHandle);
 	const auto* csm = frame.data<CsmFrame>(FrameId::Csm);
 	const auto shadow = frame.texture(FrameId::ShadowCsm);
 	const auto sceneDepth = frame.texture(FrameId::SceneDepth);

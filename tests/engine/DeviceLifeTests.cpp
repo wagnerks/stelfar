@@ -1,4 +1,4 @@
-#include <filesystem>
+﻿#include <filesystem>
 #include <fstream>
 #include <map>
 #include <regex>
@@ -7,6 +7,7 @@
 
 #include <json/value.h>
 
+#include "renderModule/Environment.h"
 #include "EngineTestFixture.h"
 #include "componentsModule/DebugDataComponent.h"
 #include "componentsModule/Hierarchy.h"
@@ -39,11 +40,16 @@ namespace SFE::EngineTests {
 			return *ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		}
 
-		// A scene of a root with a sky, as a game's scene has them, loaded: its root.
+		// A scene of a root with a directional light and a layer of mist, as an application's scene has them, loaded, and
+		// an environment given: its root.
 		ecss::EntityId loadSky() {
 			Json::Value file;
 			file["id"] = "device life scene";
-			file["Properties"]["EnvironmentComponent"]["elevation"] = 40.f;
+			file["Properties"]["TransformComponent"]["Rotate"].append(-40.f);
+			file["Properties"]["TransformComponent"]["Rotate"].append(30.f);
+			file["Properties"]["TransformComponent"]["Rotate"].append(0.f);
+			file["Properties"]["LightSourceComponent"]["type"] = "directional";
+			file["Properties"]["MediumComponent"]["scattering"] = 0.01f;
 			const auto path = std::filesystem::temp_directory_path() / "sfe_device_life_sky.json";
 			{
 				std::ofstream out(path);
@@ -51,10 +57,12 @@ namespace SFE::EngineTests {
 			}
 			const auto root = PropertiesModule::PropertiesSystem::loadScene(path.string());
 			std::filesystem::remove(path);
+			Render::Environment::set([](const Math::Vec3& dir) { return Math::Vec3{ 0.3f, 0.4f, 0.6f + 0.3f * dir.y }; });
 			return root;
 		}
 
 		void takeOutScene(const ecss::EntityId root) {
+			Render::Environment::clear();
 			if (root == ecss::INVALID_ID) {
 				return;
 			}

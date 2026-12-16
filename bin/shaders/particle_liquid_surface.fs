@@ -1,6 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
-#include "sfe_sky.glsl"
+#include "sfe_environment.glsl"
 #include "sfe_liquid.glsl"
 // The liquid's surface over the picture after TAA (ParticleClearLiquidPass), where its field (particle_liquid.fs) holds
 // enough of it and it lets most of the light through (water; what stops it, mud, is in the G-buffer, lit with the
@@ -30,7 +30,7 @@ layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
     mat4 lightSpaceMatrices[6];
 };
 layout(SFE_SET(0, 15), std140) uniform LiquidBlock {
-    SFE_SKY_PARAMS
+    SFE_LIGHT_PARAMS
     vec4 view; // z shadow cascades, w the light the scene takes from its irradiance (iblStrength)
     vec4 shade; // as the scene is lit: x how much of the AO it takes, y how far out of the sun a side turned away from
                 // it is, z what of the sky's light reaches into a shadow
@@ -70,8 +70,8 @@ void main() {
     vec3 world = (matrices.invView * vec4(at, 1.0)).xyz;
     vec3 N = normalize(mat3(matrices.invView) * faceView);
     vec3 V = normalize(matrices.invView[3].xyz - world);
-    vec3 toSun = liquid.toSun.xyz;
-    vec3 sunColor = liquid.sunColor.rgb;
+    vec3 toSun = liquid.toKey.xyz;
+    vec3 sunColor = liquid.keyRadiance.rgb;
     float NdotV = max(dot(N, V), 0.0);
 
     // Lit as the scene is: the sun as far as it reaches its face; the light all round from the scene's irradiance and

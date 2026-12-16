@@ -1,4 +1,4 @@
-#include <algorithm>
+﻿#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -12,14 +12,14 @@
 #include "componentsModule/DebugDataComponent.h"
 #include "componentsModule/Hierarchy.h"
 #include "componentsModule/LightSourceComponent.h"
-#include "componentsModule/EnvironmentComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/BinaryCache.h"
 #include "propertiesModule/SceneFilter.h"
 #include "propertiesModule/ComponentSerializer.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
-#include "renderModule/Atmosphere.h"
+#include "core/Pending.h"
+#include "renderModule/Environment.h"
 #include "renderModule/FrameBlackboard.h"
 #include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -70,19 +70,27 @@ namespace SFE::EngineTests {
 			step(frames);
 		}
 
-		// A scene of a root with a sky and nothing else, its sun `elevation` degrees up and `azimuth` round.
-		ecss::EntityId loadSky(const float elevation, const float azimuth) {
+		// A scene of a root holding two directional lights, a bright one turned `bright` and a dim one turned `dim`.
+		ecss::EntityId loadLights(const Math::Vec3& bright, const Math::Vec3& dim) {
+			const auto light = [](const char* id, const Math::Vec3& rotate, const float intensity) {
+				Json::Value node;
+				node["id"] = id;
+				node["Properties"]["TransformComponent"]["Rotate"] = vec3(rotate.x, rotate.y, rotate.z);
+				node["Properties"]["LightSourceComponent"]["type"] = "directional";
+				node["Properties"]["LightSourceComponent"]["intensity"] = intensity;
+				return node;
+			};
 			Json::Value file;
-			file["id"] = "sky";
-			file["Properties"]["EnvironmentComponent"]["elevation"] = elevation;
-			file["Properties"]["EnvironmentComponent"]["azimuth"] = azimuth;
-			return loadWritten(file, "sfe_scene_events_sky_test.json");
+			file["id"] = "lights";
+			file["Children"].append(light("bright", bright, 2.f));
+			file["Children"].append(light("dim", dim, 0.1f));
+			return loadWritten(file, "sfe_scene_events_lights_test.json");
 		}
-		// Taken out a few frames before the next test: the sky light baked again of no sky by then.
-		constexpr int kSkySettles = 3;
+		// Taken out a few frames before the next test: the light baked again of no environment by then.
+		constexpr int kLightSettles = 3;
 
-		// The sun the shadow pass casts from, the entity it names "cascadeShadows".
-		ecss::EntityId theSun() {
+		// The cascades' frame, turned as the key light is: the entity the shadow pass names "cascadeShadows".
+		ecss::EntityId theCascades() {
 			for (const auto& [id, debug] : ECSHandler::registry().view<const DebugDataComponent>()) {
 				if (debug && debug->stringId == "cascadeShadows") {
 					return id;
@@ -247,75 +255,78 @@ namespace SFE::EngineTests {
 		EXPECT_FLOAT_EQ(leafAt.y, 2.f) << "told before the leaf stood where the file puts it";
 	}
 
-	// A scene loaded once the renderer is made has its sun placed when it is told of, as the shadow pass places the sun
-	// of a scene there when it is made: before any frame, turned to where the scene's sky has it and coloured by the air
-	// it shines through (CascadedShadowPass).
-	TEST(SceneEvents, ASceneToldLaterPlacesTheSun) {
+	// A scene loaded once the renderer is made has its key light -- the brightest of its directional lights -- cast the
+	// cascades as it is told of, before any frame; and when another grows brighter, the cascades turn to it.
+	TEST(SceneEvents, ASceneToldLaterCastsFromItsKeyLight) {
 		auto& registry = ECSHandler::registry();
 		step();
-		ASSERT_FALSE(Render::Atmosphere::sceneSky(false)) << "a sky in the world before the test's";
-		const auto sun = theSun();
-		ASSERT_NE(sun, ecss::INVALID_ID) << "no sun the shadows are cast from";
-		// A sun that stands elsewhere than the sun does now, so the test cannot pass by its standing there already.
-		ComponentsModule::EnvironmentComponent file;
-		file.azimuth = 133.f;
-		{
-			const auto transform = registry.pinComponent<const TransformComponent>(sun);
-			ASSERT_TRUE(transform);
-			for (const float elevation : { 21.5f, 33.25f }) {
-				file.elevation = elevation;
-				if (!(transform->getRotate() == file.sunRotation())) {
-					break;
-				}
-			}
-			ASSERT_FALSE(transform->getRotate() == file.sunRotation());
+		const auto cascades = theCascades();
+		ASSERT_NE(cascades, ecss::INVALID_ID) << "no cascades";
+		// Turns other than the cascades' now, so the test cannot pass by their standing there already.
+		Math::Vec3 bright{ -21.5f, 133.f, 0.f };
+		const Math::Vec3 dim{ -40.f, -60.f, 0.f };
+		if (const auto transform = registry.pinComponent<const TransformComponent>(cascades); transform && transform->getRotate() == bright) {
+			bright.x = -33.25f;
 		}
 
-		const auto root = loadSky(file.elevation, file.azimuth);
-		const Finally takeOut([root] { takeOutScene(root, kSkySettles); });
-		ASSERT_TRUE(registry.hasComponent<ComponentsModule::EnvironmentComponent>(root)) << "the scene did not load";
-		// The scene's sky as the passes see it.
-		const auto sky = Render::Atmosphere::sceneSky();
-		ASSERT_TRUE(sky);
-		const auto rotation = sky->sunRotation();
-		const auto colour = Render::Atmosphere::sunTransmittance(sky->toSun());
-		const auto transform = registry.pinComponent<const TransformComponent>(sun);
-		const auto light = registry.pinComponent<const LightSourceComponent>(sun);
-		ASSERT_TRUE(transform && light);
-		EXPECT_EQ(transform->getRotate().x, rotation.x) << "not turned to the scene's sun when told of";
-		EXPECT_EQ(transform->getRotate().y, rotation.y) << "not turned to the scene's sun when told of";
-		EXPECT_EQ(transform->getRotate().z, rotation.z) << "not turned to the scene's sun when told of";
-		EXPECT_EQ(light->getLightColor().x, colour.x) << "not coloured by the scene's air when told of";
-		EXPECT_EQ(light->getLightColor().y, colour.y) << "not coloured by the scene's air when told of";
-		EXPECT_EQ(light->getLightColor().z, colour.z) << "not coloured by the scene's air when told of";
+		const auto root = loadLights(bright, dim);
+		const Finally takeOut([root] { takeOutScene(root, kLightSettles); });
+		ASSERT_NE(root, ecss::INVALID_ID) << "the scene did not load";
+		{
+			const auto transform = registry.pinComponent<const TransformComponent>(cascades);
+			ASSERT_TRUE(transform);
+			EXPECT_EQ(transform->getRotate(), bright) << "not turned to the key light when told of";
+		}
+
+		// The dim one made the brighter: the cascades follow it on the next frame.
+		for (const auto child : Hierarchy::descendants(root)) {
+			if (auto light = registry.pinComponent<LightSourceComponent>(child); light && light->getIntensity() < 1.f) {
+				light->setIntensity(5.f);
+			}
+		}
+		step();
+		const auto transform = registry.pinComponent<const TransformComponent>(cascades);
+		ASSERT_TRUE(transform);
+		EXPECT_EQ(transform->getRotate(), dim) << "the cascades did not follow the brighter light";
 	}
 
-	// A scene loaded once the renderer is made is lit by its own sky from its first frame: the sky light baked when it is
-	// told of, as the lighting pass bakes the sky of a scene there when it is made, and not a bake behind it -- the maps
-	// the lighting binds are still the ones it had. The frames do bake a sky that changes, into the other maps
-	// (LightingPass::updateSkyLight), so that check is one that can fail.
-	TEST(SceneEvents, ASceneToldLaterIsLitByItsSkyAtOnce) {
-		auto& registry = ECSHandler::registry();
+	// An environment given where there was none lights its first frame: its light baked there and then, into the maps the
+	// lighting binds, not a bake behind. One that changes after is baked into the other maps (LightingPass::updateSkyLight),
+	// so that check is one that can fail.
+	TEST(SceneEvents, AnEnvironmentGivenLightsItsFirstFrame) {
 		auto* render = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		ASSERT_NE(render, nullptr);
-		// Whatever ran before settled: no bake under way, the maps baked of the world as it is.
-		step(kSkySettles);
-		ASSERT_FALSE(Render::Atmosphere::sceneSky(false)) << "a sky in the world before the test's";
+		// Whatever ran before settled: no bake under way, the maps baked of the world as it is (the lighting's "sky light"
+		// has nothing left), however long the last bake took.
+		const auto skyLightLeft = [] {
+			for (const auto& part : Pending::state().parts) {
+				if (part.name == "sky light") {
+					return part.left;
+				}
+			}
+			return size_t{ 0 };
+		};
+		step(kLightSettles);
+		for (int frames = 0; frames < 600 && skyLightLeft() > 0; ++frames) {
+			step();
+		}
+		ASSERT_EQ(skyLightLeft(), 0u) << "the light of what ran before never baked";
+		ASSERT_FALSE(Render::Environment::present()) << "an environment before the test's";
 		const auto irradiance = [render] { return render->getRenderData().frame.texture(Render::FrameId::IblIrradiance).id; };
 		const auto before = irradiance();
-		ASSERT_NE(before, Render::TextureHandle{}.id) << "no sky light";
+		ASSERT_NE(before, Render::TextureHandle{}.id) << "no ambient light";
 
-		const auto root = loadSky(21.5f, 133.f);
-		const Finally takeOut([root] { takeOutScene(root, kSkySettles); });
-		ASSERT_TRUE(registry.hasComponent<ComponentsModule::EnvironmentComponent>(root)) << "the scene did not load";
+		const Finally clear([] {
+			Render::Environment::clear();
+			step(kLightSettles);
+		});
+		Render::Environment::set([](const Math::Vec3& dir) { return Math::Vec3{ 0.3f, 0.4f, 0.6f + 0.3f * dir.y }; });
 		step(3);
-		EXPECT_EQ(irradiance(), before) << "the scene's sky baked a frame behind, not when told of";
+		EXPECT_EQ(irradiance(), before) << "the environment baked a frame behind, not at once";
 
-		if (auto sky = registry.pinComponent<ComponentsModule::EnvironmentComponent>(root)) {
-			sky->elevation += 20.f;
-		}
+		Render::Environment::set([](const Math::Vec3& dir) { return Math::Vec3{ 0.6f, 0.4f, 0.3f + 0.3f * dir.y }; });
 		step(3);
-		EXPECT_NE(irradiance(), before) << "a sky that changed not baked again";
+		EXPECT_NE(irradiance(), before) << "an environment that changed not baked again";
 	}
 
 	// The scene told of is the scene as its file has it: every entity in the order the file lists them, depth first

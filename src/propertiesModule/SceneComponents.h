@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "ComponentSerializer.h"
 
@@ -7,10 +7,9 @@
 #include "componentsModule/LightSourceComponent.h"
 #include "componentsModule/MaterialComponent.h"
 #include "componentsModule/ModelComponent.h"
-#include "componentsModule/EnvironmentComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "componentsModule/MediumComponent.h"
-#include "componentsModule/VectorFieldComponent.h"
+#include "componentsModule/FieldComponent.h"
 
 namespace SFE::PropertiesModule {
 #define SCENE_COMPONENT_SERIALIZER(type)												\
@@ -25,9 +24,8 @@ namespace SFE::PropertiesModule {
 	SCENE_COMPONENT_SERIALIZER(LightSourceComponent)
 	SCENE_COMPONENT_SERIALIZER(CascadeShadowComponent)
 	SCENE_COMPONENT_SERIALIZER(MaterialComponent)
-	SCENE_COMPONENT_SERIALIZER(EnvironmentComponent)
 	SCENE_COMPONENT_SERIALIZER(MediumComponent)
-	SCENE_COMPONENT_SERIALIZER(VectorFieldComponent)
+	SCENE_COMPONENT_SERIALIZER(FieldComponent)
 	SCENE_COMPONENT_SERIALIZER(AudioSourceComponent)
 
 #undef SCENE_COMPONENT_SERIALIZER

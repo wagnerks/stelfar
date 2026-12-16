@@ -1,4 +1,4 @@
-#include <array>
+﻿#include <array>
 #include <filesystem>
 #include <fstream>
 #include <numeric>
@@ -11,7 +11,8 @@
 #include "propertiesModule/SceneComponents.h"
 #include "componentsModule/MaterialComponent.h"
 #include "componentsModule/MeshComponent.h"
-#include "componentsModule/EnvironmentComponent.h"
+#include "renderModule/Environment.h"
+#include "systemsModule/Fields.h"
 #include "componentsModule/TransformComponent.h"
 #include "componentsModule/Hierarchy.h"
 #include "propertiesModule/PropertiesSystem.h"
@@ -76,21 +77,36 @@ namespace SFE::EngineTests {
 			return after;
 		}
 
-		// An entity of the world with a sky alone.
-		ecss::EntityId sky() {
+		// An environment of the colour of its direction's height, as an application gives one.
+		void giveEnvironment(const float brightness = 1.f) {
+			Render::Environment::set([brightness](const Math::Vec3& dir) {
+				const float up = dir.y * 0.5f + 0.5f;
+				return Math::Vec3{ 0.2f + 0.3f * up, 0.3f + 0.3f * up, 0.5f + 0.4f * up } * brightness;
+			});
+		}
+
+		// An entity of the world with a medium alone: a layer of mist over its plane.
+		ecss::EntityId medium() {
 			auto& registry = ECSHandler::registry();
 			const auto id = registry.takeEntity();
 			registry.addComponent<TransformComponent>(id, id);
-			registry.addComponent<ComponentsModule::EnvironmentComponent>(id);
+			auto mist = registry.addComponent<ComponentsModule::MediumComponent>(id);
+			mist->scaleHeight = 4.f;
+			mist->scattering = 0.02f;
 			return id;
 		}
 
-		// A scene file of a root with a sky, as a game's scene has them, loaded: its root.
-		ecss::EntityId loadSky() {
+		// A scene file of a root with a medium, as an application's scene has them, loaded: its root.
+		ecss::EntityId loadMedium() {
 			Json::Value file;
-			file["id"] = "sky scene";
-			file["Properties"]["EnvironmentComponent"]["elevation"] = 40.f;
-			const auto path = std::filesystem::temp_directory_path() / "sfe_feature_passes_sky.json";
+			file["id"] = "medium scene";
+			file["Properties"]["TransformComponent"]["Pos"].append(0.f);
+			file["Properties"]["TransformComponent"]["Pos"].append(0.f);
+			file["Properties"]["TransformComponent"]["Pos"].append(0.f);
+			file["Properties"]["MediumComponent"]["shape"] = "layer";
+			file["Properties"]["MediumComponent"]["scale_height"] = 4.f;
+			file["Properties"]["MediumComponent"]["scattering"] = 0.02f;
+			const auto path = std::filesystem::temp_directory_path() / "sfe_feature_passes_medium.json";
 			{
 				std::ofstream out(path);
 				out << file.toStyledString();
@@ -112,7 +128,8 @@ namespace SFE::EngineTests {
 			ECSHandler::destroyEntities(made);
 		}
 
-		const std::vector<std::string> kSky = { "Environment", "Media" };
+		// The passes an environment and a medium make.
+		const std::vector<std::string> kEnvironmentPasses = { "Environment", "Media" };
 	}
 
 	// With nothing in the world to draw and the settings as they are, no pass of the scene's features exists, nor
@@ -123,7 +140,7 @@ namespace SFE::EngineTests {
 		const int frames = renderSystem.renderedFrames();
 		step(3);
 		EXPECT_EQ(renderSystem.renderedFrames(), frames + 3);
-		for (const char* name : { "Transparent", "Environment", "ParticleSprites", "ParticleClearLiquid" }) {
+		for (const char* name : { "Transparent", "Environment" }) {
 			EXPECT_FALSE(renderSystem.passOn(name)) << name << " exists with nothing to draw";
 		}
 		// The engine's own sky cover takes none of the sky: no map is drawn.
@@ -139,58 +156,62 @@ namespace SFE::EngineTests {
 		}
 		EXPECT_FALSE(graphics.contactGi);
 		EXPECT_FALSE(graphics.dof);
-		for (const char* name : { "Particles", "ParticleLiquid", "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "Scatter", "GroundShade", "SceneDepth", "SunShadow",
+		for (const char* name : { "Particles", "ParticleLiquid", "ParticleSprites", "ParticleClearLiquid", "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "Scatter", "GroundShade", "SceneDepth", "SunShadow",
 			"Lighting", "Final", "GUI", "Debug", "ImGui" }) {
 			EXPECT_TRUE(renderSystem.passOn(name)) << name << " does not exist";
 		}
 		EXPECT_EQ(renderSystem.renderPassNames(), Render::defaultPasses().names());
 	}
 
-	// A sky makes its passes on the next frame, in their places; gone, they go,
-	// everything they made with them: a second time round leaves the RHI as the first left it.
-	TEST(FeaturePasses, SkyActivatesAndReleasesItsPasses) {
+	// An environment and a medium make their passes on the next frame, in their places; gone, they go, everything they
+	// made with them: a second time round leaves the RHI as the first left it.
+	TEST(FeaturePasses, AnEnvironmentAndAMediumActivateAndReleaseTheirPasses) {
 		auto& renderSystem = renderer();
 		auto& option = renderSystem.graphicsSettings().volumetric;
 		const bool saved = option;
 		const Finally restore([&] { option = saved; step(2); });
 		option = false;
-		ecss::EntityId skyScene = ecss::INVALID_ID;
+		ecss::EntityId mist = ecss::INVALID_ID;
 		const Finally takeOut([&] {
-			if (skyScene != ecss::INVALID_ID) {
-				ECSHandler::destroyEntity(skyScene);
+			if (mist != ecss::INVALID_ID) {
+				ECSHandler::destroyEntity(mist);
 			}
+			Render::Environment::clear();
 			step(3);
 		});
 		std::vector<bool> madeOn;
 		const auto cycle = [&] {
-			skyScene = sky();
+			giveEnvironment();
+			mist = medium();
 			step(1);
-			for (const auto& name : kSky) {
+			for (const auto& name : kEnvironmentPasses) {
 				madeOn.push_back(renderSystem.passOn(name));
 			}
-			ECSHandler::destroyEntity(skyScene);
-			skyScene = ecss::INVALID_ID;
+			ECSHandler::destroyEntity(mist);
+			mist = ecss::INVALID_ID;
+			Render::Environment::clear();
 			step(3);
-			for (const auto& name : kSky) {
-				EXPECT_FALSE(renderSystem.passOn(name)) << name << " outlived the sky";
+			for (const auto& name : kEnvironmentPasses) {
+				EXPECT_FALSE(renderSystem.passOn(name)) << name << " outlived what made it";
 			}
 			return live();
 		};
 		const auto before = settled(cycle);
 		madeOn.clear();
 		const auto after = cycle();
-		EXPECT_EQ(after, before) << "a sky made and taken away left behind (by kind): " << said(after) << " against "
-			<< said(before);
-		ASSERT_EQ(madeOn.size(), kSky.size());
-		for (size_t i = 0; i < kSky.size(); ++i) {
-			EXPECT_TRUE(madeOn[i]) << kSky[i] << " was not made by a sky";
+		EXPECT_EQ(after, before) << "an environment and a medium made and taken away left behind (by kind): " << said(after)
+			<< " against " << said(before);
+		ASSERT_EQ(madeOn.size(), kEnvironmentPasses.size());
+		for (size_t i = 0; i < kEnvironmentPasses.size(); ++i) {
+			EXPECT_TRUE(madeOn[i]) << kEnvironmentPasses[i] << " was not made";
 		}
 		const auto names = renderSystem.renderPassNames();
 		EXPECT_EQ(names, Render::defaultPasses().names()) << "a pass made later is not in its place";
 	}
 
-	// The same through a scene loaded, and its entities destroyed.
-	TEST(FeaturePasses, LoadedSkyActivatesAndReleasesItsPasses) {
+	// A medium through a scene loaded makes its pass, and its entities destroyed, the pass goes; an environment is not a
+	// scene's and none is made.
+	TEST(FeaturePasses, ALoadedMediumActivatesAndReleasesItsPass) {
 		auto& renderSystem = renderer();
 		auto& option = renderSystem.graphicsSettings().volumetric;
 		const bool saved = option;
@@ -201,26 +222,73 @@ namespace SFE::EngineTests {
 			takeOutScene(root);
 			step(3);
 		});
-		root = loadSky();
+		root = loadMedium();
 		ASSERT_NE(root, ecss::INVALID_ID) << "the scene did not load";
 		step(1);
-		for (const auto& name : kSky) {
-			EXPECT_TRUE(renderSystem.passOn(name)) << name << " was not made by the scene loaded";
-		}
+		EXPECT_TRUE(renderSystem.passOn("Media")) << "the medium's pass was not made by the scene loaded";
+		EXPECT_FALSE(renderSystem.passOn("Environment")) << "a scene made an environment";
 		takeOutScene(root);
 		root = ecss::INVALID_ID;
 		step(3);
-		for (const auto& name : kSky) {
-			EXPECT_FALSE(renderSystem.passOn(name)) << name << " outlived the scene";
-		}
+		EXPECT_FALSE(renderSystem.passOn("Media")) << "the medium's pass outlived the scene";
 	}
 
-	TEST(EnvironmentFields, VectorFieldProjectsToTheHorizontalPlane) {
-		ComponentsModule::VectorFieldComponent field{ { 0.f, 3.f, 4.f }, 10.f };
-		EXPECT_FLOAT_EQ(field.value().y, 6.f);
-		EXPECT_FLOAT_EQ(field.horizontal().y, 8.f);
-		field.direction = { 0.f, 0.f, 0.f };
-		EXPECT_EQ(field.value(), Math::Vec3{});
+	// Fields of a role add up at a point: a uniform one the same everywhere, a radial one towards its origin and falling
+	// off with the distance as it asks; the up is against the gravity, +Y with none, and the level wind the wind across it.
+	TEST(EnvironmentFields, FieldsAddUpAtAPoint) {
+		auto& registry = ECSHandler::registry();
+		using Field = ComponentsModule::FieldComponent;
+		std::vector<ecss::EntityId> made;
+		const Finally remove([&] { ECSHandler::destroyEntities(made); });
+		const auto field = [&](const Field& value, const Math::Vec3& at) {
+			const auto id = registry.takeEntity();
+			registry.addComponent<TransformComponent>(id, id)->setPos(at);
+			*registry.addComponent<Field>(id) = value;
+			made.push_back(id);
+		};
+		const Math::Vec3 point{ 3.f, 4.f, 0.f };
+		EXPECT_EQ(Fields::up(point), (Math::Vec3{ 0.f, 1.f, 0.f })) << "no gravity is not a +Y up";
+		EXPECT_FALSE(Fields::any(Field::Role::Gravity));
+
+		// A planet's pull at its centre: 10 at 5 metres out, as the square of the distance.
+		field({ .role = Field::Role::Gravity, .shape = Field::Shape::Radial, .strength = 10.f, .reference = 5.f, .falloff = 2.f }, {});
+		const auto pull = Fields::at(Field::Role::Gravity, point);
+		EXPECT_NEAR(pull.x, -6.f, 1e-4f);
+		EXPECT_NEAR(pull.y, -8.f, 1e-4f);
+		const auto up = Fields::up(point);
+		EXPECT_NEAR(up.x, 0.6f, 1e-5f);
+		EXPECT_NEAR(up.y, 0.8f, 1e-5f);
+		const auto farther = Fields::at(Field::Role::Gravity, point * 2.f);
+		EXPECT_NEAR(Math::length(farther), 2.5f, 1e-4f) << "not as the square of the distance";
+
+		// Two winds add up; what blows along the up is no part of the level wind.
+		field({ .role = Field::Role::Wind, .direction = { 0.f, 0.f, 2.f }, .strength = 0.3f }, {});
+		field({ .role = Field::Role::Wind, .direction = up, .strength = 0.4f }, {});
+		const auto wind = Fields::at(Field::Role::Wind, point, false);
+		EXPECT_NEAR(Math::length(wind), 0.5f, 1e-5f);
+		const auto level = Fields::levelWind(point, false);
+		EXPECT_NEAR(level.strength, 0.3f, 1e-5f);
+		EXPECT_NEAR(level.direction.z, 1.f, 1e-5f);
+		EXPECT_EQ(Fields::at(Field::Role::Gravity, point, false), pull) << "a wind added to the gravity";
+	}
+
+	// The environment's map folds every direction onto the square and back, and a bake reads back what was given.
+	TEST(EnvironmentFields, TheEnvironmentMapHoldsEveryDirection) {
+		for (const Math::Vec3 dir : { Math::Vec3{ 0.f, 1.f, 0.f }, Math::Vec3{ 0.f, -1.f, 0.f }, Math::Vec3{ 1.f, 0.f, 0.f },
+			Math::Vec3{ -0.3f, -0.8f, 0.52f }, Math::Vec3{ 0.6f, 0.2f, -0.77f } }) {
+			const auto unit = Math::normalize(dir);
+			const auto back = Render::Environment::dirOf(Render::Environment::uvOf(unit));
+			EXPECT_NEAR(Math::dot(back, unit), 1.f, 1e-5f) << dir.x << " " << dir.y << " " << dir.z;
+		}
+		const Finally clear([] { Render::Environment::clear(); });
+		Render::Environment::set([](const Math::Vec3& dir) { return Math::Vec3{ dir.y > 0.f ? 1.f : 0.f, 0.5f, 0.f }; });
+		const auto baked = Render::Environment::baked();
+		ASSERT_TRUE(baked) << "the first environment was not baked at once";
+		EXPECT_NEAR(baked->sample({ 0.f, 1.f, 0.f }).x, 1.f, 1e-5f);
+		EXPECT_NEAR(baked->sample({ 0.f, -1.f, 0.f }).x, 0.f, 1e-5f);
+		EXPECT_NEAR(baked->mean.y, 0.5f, 1e-4f);
+		EXPECT_NEAR(baked->upperMean.x, 1.f, 0.02f);
+		EXPECT_NEAR(baked->mean.x, 0.5f, 0.02f);
 	}
 
 	TEST(EnvironmentFields, AmbientTransmissionUsesTheDarkestActiveVolume) {
@@ -255,6 +323,7 @@ namespace SFE::EngineTests {
 		using Medium = ComponentsModule::MediumComponent;
 		using Serializer = PropertiesModule::ComponentSerializer<Medium>;
 		Json::Value fields;
+		fields["shape"] = "shell";
 		fields["radius"] = 15.f;
 		fields["inner_radius"] = 5.f;
 		fields["absorption"] = 0.25f;
@@ -410,30 +479,20 @@ namespace SFE::EngineTests {
 			renderSystem.removeRenderPass(added.back());
 			added.pop_back();
 		}
-		EXPECT_EQ(features, 15u);
+		EXPECT_EQ(features, 13u);
 	}
 
-	// The particles' pass and the liquid's are there before anything is let go, made with the renderer: the frame that
-	// first takes a burst or a drop makes nothing. The motes' and the clear liquid's come with a sky. None goes when what
-	// was let go has gone: what comes and goes with play does not make and destroy a pass with every burst.
+	// The particles' passes are there before anything is let go, made with the renderer: the frame that first takes a
+	// burst or a drop makes nothing. None goes when what was let go has gone: what comes and goes with play does not make
+	// and destroy a pass with every burst.
 	TEST(FeaturePasses, ParticlesFindTheirPassesMade) {
 		auto& renderSystem = renderer();
-		ecss::EntityId heaven = ecss::INVALID_ID;
-		const Finally takeOut([&] {
-			if (heaven != ecss::INVALID_ID) {
-				ECSHandler::destroyEntity(heaven);
-			}
-			step(2);
-		});
 		using Render::Particles::Burst;
 		using Render::Particles::Look;
-		EXPECT_TRUE(renderSystem.passOn("Particles")) << "the particles' pass waits for a particle to be made";
-		EXPECT_TRUE(renderSystem.passOn("ParticleLiquid")) << "the liquid's pass waits for a drop to be made";
-		EXPECT_FALSE(renderSystem.passOn("ParticleSprites")) << "the motes' pass was made with no sky";
-		heaven = sky();
-		step(1);
-		EXPECT_TRUE(renderSystem.passOn("ParticleSprites")) << "the motes' pass was not made with a sky";
-		EXPECT_TRUE(renderSystem.passOn("ParticleClearLiquid")) << "the clear liquid's pass was not made with a sky";
+		const char* kParticlePasses[] = { "Particles", "ParticleSprites", "ParticleLiquid", "ParticleClearLiquid" };
+		for (const char* name : kParticlePasses) {
+			EXPECT_TRUE(renderSystem.passOn(name)) << name << " waits for a particle to be made";
+		}
 
 		// The first burst and the first drop make nothing: the passes there run, and the frames go on.
 		const int frames = renderSystem.renderedFrames();
@@ -441,22 +500,15 @@ namespace SFE::EngineTests {
 		Render::Particles::emit(Burst{ .look = Look::Drop, .count = 8, .life = 0.2f });
 		step(2);
 		EXPECT_EQ(renderSystem.renderedFrames(), frames + 2);
-		for (const char* name : { "Particles", "ParticleSprites", "ParticleLiquid", "ParticleClearLiquid" }) {
+		for (const char* name : kParticlePasses) {
 			EXPECT_TRUE(renderSystem.passOn(name)) << name;
 		}
 
 		step(90);
 		EXPECT_FALSE(Render::Particles::alive(Engine::instance()->animationClock())) << "what was let go lives on";
-		for (const char* name : { "Particles", "ParticleSprites", "ParticleLiquid", "ParticleClearLiquid" }) {
+		for (const char* name : kParticlePasses) {
 			EXPECT_TRUE(renderSystem.passOn(name)) << name << " went when what it draws had gone";
 		}
-		ECSHandler::destroyEntity(heaven);
-		heaven = ecss::INVALID_ID;
-		step(1);
-		EXPECT_FALSE(renderSystem.passOn("ParticleSprites"));
-		EXPECT_FALSE(renderSystem.passOn("ParticleClearLiquid"));
-		EXPECT_TRUE(renderSystem.passOn("Particles"));
-		EXPECT_TRUE(renderSystem.passOn("ParticleLiquid"));
 	}
 
 	// The passes the renderer makes as it is made itself -- before it is among the systems, where ECSHandler::getSystem

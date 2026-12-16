@@ -1,4 +1,4 @@
-#include <chrono>
+﻿#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -340,7 +340,6 @@ namespace SFE::EngineTests {
 			audio->settings = wasAudio;
 			Render::debugView() = wasTerm;
 		});
-		gfx.timeOfDay = 7.f;
 		gfx.windStrength = 0.25f;
 		Render::debugView() = 3;
 		{
@@ -406,18 +405,15 @@ namespace SFE::EngineTests {
 		// --debug-term's: an int, the view the lighting draws (Render::debugView).
 		EXPECT_EQ(seenOf("Render", "debug view").type, Params::Type::Int);
 		EXPECT_EQ(seenOf("Render", "debug view").value, 3.0) << "the debug view is not the engine's, or a reload reset it";
-		EXPECT_EQ(Params::findFloat("Graphics", "time of day"), &gfx.timeOfDay);
 		EXPECT_EQ(Params::findFloat("Graphics", "wind"), &gfx.windStrength);
-		EXPECT_EQ(gfx.timeOfDay, 7.f) << "a reload reset a number of this run only";
 		EXPECT_EQ(gfx.windStrength, 0.25f) << "a reload reset a number of this run only";
 
 		// A file sets the number that is its to set, and none of those that are this run's only.
 		{
-			const TempRoot root(R"({"Graphics": {"taa": false, "time of day": 12, "wind": 0.9}, "Render": {"debug view": 5}})");
+			const TempRoot root(R"({"Graphics": {"taa": false, "wind": 0.9}, "Render": {"debug view": 5}})");
 			ASSERT_TRUE(Params::load());
 		}
 		EXPECT_FALSE(gfx.taa) << "the file's taa was not read into the settings";
-		EXPECT_EQ(gfx.timeOfDay, 7.f) << "the time of day was read from the file";
 		EXPECT_EQ(gfx.windStrength, 0.25f) << "the wind was read from the file";
 		EXPECT_EQ(Render::debugView(), 3) << "the debug view was read from the file";
 	}

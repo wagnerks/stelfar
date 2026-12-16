@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <vector>
 #include "componentsModule/MediumComponent.h"
@@ -8,7 +8,8 @@
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
-	// Integrates participating media and the optional shadowed light grid in one composite.
+	// Integrates the scene's media (MediumComponent, docs/primitives.md) and the optional shadowed light grid in one
+	// composite.
 	class MediaPass : public RenderPass {
 	public:
 		static bool active(const SystemsModule::RenderData& data);
@@ -19,7 +20,7 @@ namespace SFE::Render::RenderPasses {
 	private:
 		struct Volume {
 			ComponentsModule::MediumComponent medium;
-			Math::Vec3 origin;
+			Math::Mat4 transform;
 		};
 		std::vector<Volume> mVolumes;
 		FinalDepthTargets mTargets;

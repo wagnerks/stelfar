@@ -11,6 +11,7 @@
 #include "renderModule/MaterialTextures.h"
 #include "rhi/RenderHardwareInterface.h"
 #include "renderModule/Held.h"
+#include "renderModule/SceneLights.h"
 
 #include "renderModule/renderPasses/RenderPass.h"
 
@@ -64,7 +65,11 @@ namespace SFE::Render::RenderPasses {
 		static size_t firstWhole(const std::vector<ComponentsModule::ShadowCascade>& cascades, size_t firstFar,
 			float leastTexels, float sunWidth, float widest);
 	private:
-		Math::Vec3 mSunRotation{ 1e9f, 0.f, 0.f }; // the sun last placed, degrees
+		Math::Vec3 mSunRotation{ 1e9f, 0.f, 0.f }; // the key light's turn last taken, degrees
+		Math::Vec3 mKeyRadiance{};
+		float mKeyShadowStrength = 0.f;
+		// The cascades turned to the first of `lights` that casts shadows, and its light taken; false with none.
+		bool followKeyLight(const std::vector<Render::DirectionalLight>& lights);
 		// The frame's data (mData) from the shadow source's components. Main thread (gather).
 		void updateRenderData(SystemsModule::RenderData& renderDataHandle);
 		// The cascades as gather fitted them, whichever of them this frame draws.

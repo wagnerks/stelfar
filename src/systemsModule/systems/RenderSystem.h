@@ -20,6 +20,7 @@
 #include "renderModule/DeviceLife.h"
 #include "renderModule/FrameBlackboard.h"
 #include "renderModule/AmbientVolumes.h"
+#include "renderModule/SceneLights.h"
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/GpuScene.h"
 
@@ -112,8 +113,6 @@ namespace SFE::SystemsModule {
 		// Metres the camera sees at most: its far plane. Past it the scene fades into the haze, and nothing further
 		// out is drawn at all.
 		float viewDistance = 3000.f;
-		// Hours, 0..24, placing the sun of an outdoor scene; below 0 the scene's own sun.
-		float timeOfDay = -1.f;
 		// 0 still air, 1 a strong breeze; below 0 the scene's own wind.
 		float windStrength = -1.f;
 		float glassRoughness = 0.02f;
@@ -178,7 +177,11 @@ namespace SFE::SystemsModule {
 
 	struct RenderData {
 		Render::AmbientVolumes ambient;
-		float mistBaseHeight = 0.f; // world height of the reference density
+		// The scene's directional lights this frame, brightest first (Render::gatherDirectionalLights): the first is the key.
+		std::vector<Render::DirectionalLight> directional;
+		// The exposure the scene asks for over the settings' (a dull day the eye does not adapt to): 1 each frame before the
+		// frame inputs, which may scale it.
+		float exposure = 1.f;
 		FrustumModule::Frustum mCamFrustum;
 		FrustumModule::Frustum mNextCamFrustum;
 

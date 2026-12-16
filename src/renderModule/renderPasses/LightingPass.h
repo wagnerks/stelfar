@@ -123,7 +123,7 @@ namespace SFE::Render::RenderPasses {
 			Math::Vec3 Color;
 			float Linear = 0.f;
 			float Quadratic = 0.f;
-			int Type = 0; // 0 a point light, 1 a spot
+			int Type = 0; // 0 a point light, 1 a spot, 2 a directional light past the key one
 			int Layers = 0;
 			float cosInner = 1.f;
 			Math::Vec3 Direction;
@@ -148,9 +148,9 @@ namespace SFE::Render::RenderPasses {
 
 		IblMaps mIbl;
 		IblMaps mIblSpare; // what the next bake is written into, then swapped with mIbl
-		// What the sky light was baked from, and the bake under way on a worker.
-		std::array<float, 9> mIblKey{};
-		std::array<float, 9> mIblShown{}; // what the maps bound were baked from
+		// What the environment's light was baked from (skyLightKey), and the bake under way on a worker.
+		std::array<uint64_t, 2> mIblKey{};
+		std::array<uint64_t, 2> mIblShown{}; // what the maps bound were baked from
 		SFE::Tasks::Future<IblTexels> mIblBaking;
 		// Whether the sky light shown is not the sky's now (lightBehind), and the frame whose sky that is (the device's thread
 		// writes them, the first first), told to what waits for the picture.
@@ -162,7 +162,8 @@ namespace SFE::Render::RenderPasses {
 		// mIbl bound for the frames to come.
 		void useSkyLight(SystemsModule::RenderData& renderDataHandle);
 		void updateSkyLight(SystemsModule::RenderData& renderDataHandle);
-		static std::array<float, 9> skyLightKey(const SystemsModule::RenderData& renderDataHandle);
+		// The environment's bake and the settings' gain: what the light is made of.
+		static std::array<uint64_t, 2> skyLightKey(const SystemsModule::RenderData& renderDataHandle);
 
 		struct BoundImage {
 			TextureHandle texture;

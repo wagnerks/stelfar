@@ -1,11 +1,12 @@
-#include "EnvironmentPass.h"
+﻿#include "EnvironmentPass.h"
 
 #include <algorithm>
 
 #include "assetsModule/modelModule/Vertex.h"
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
-#include "renderModule/Atmosphere.h"
+#include "renderModule/Environment.h"
+#include "renderModule/SceneLights.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -51,25 +52,25 @@ void EnvironmentPass::init(SystemsModule::RenderData& renderDataHandle) {
 
 void EnvironmentPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
 	FUNCTION_BENCHMARK;
-	Atmosphere::SkyParams params;
-	if (!mPipeline || !Atmosphere::skyParams(renderDataHandle, params)) {
+	const auto environment = Environment::map();
+	if (!mPipeline || !environment.texture) {
 		return;
 	}
 	const auto fbo = mTargets.get(renderDataHandle, mRenderPass);
 	if (!fbo) {
 		return;
 	}
+	struct {
+		LightParams lights;
+		float gain[4];
+	} params{ lightParams(renderDataHandle), { renderDataHandle.graphics.sunIntensity, 0.f, 0.f, 0.f } };
 	auto* rhi = Engine::instance()->rhi();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	const auto block = rhi->allocTransient(params);
-	const auto skyLut = Atmosphere::skyTexture();
-	if (!skyLut.texture) {
-		return;
-	}
 	const DescriptorSetHandle set = mSets[rhi->frameInFlight() % mSets.size()];
 	rhi->updateDescriptorSets({
 		{ .set = set, .binding = 15, .buffers{ { block.buffer, 0, sizeof(params) } } },
-		{ .set = set, .binding = 20, .images{ { skyLut.texture, skyLut.sampler } } },
+		{ .set = set, .binding = 20, .images{ { environment.texture, environment.sampler } } },
 	});
 
 	RenderPassBeginInfo begin;

@@ -1,8 +1,8 @@
-#include "renderModule/PassList.h"
+﻿#include "renderModule/PassList.h"
 
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
-#include "renderModule/Atmosphere.h"
+#include "renderModule/Environment.h"
 #include "renderModule/GpuScene.h"
 #include "renderModule/Particles.h"
 #include "runtimeBridge/RuntimeBridge.h"
@@ -48,9 +48,9 @@ namespace SFE::Render {
 			return [setting](const RenderData& data) { return data.graphics.*setting; };
 		}
 
-		// While the scene has a sky (a EnvironmentComponent), as the sky's passes ask it in render (Atmosphere::skyParams).
-		bool underSky(const RenderData&) {
-			return Atmosphere::sceneSky(false).has_value();
+		// While the scene has an environment (Render::Environment).
+		bool withEnvironment(const RenderData&) {
+			return Environment::present();
 		}
 
 		// While what stands over a point takes some of its sky (the Params number "Sky cover"/"strength").
@@ -111,7 +111,7 @@ namespace SFE::Render {
 		list.append(PassEntry::feature<SkyCoverRaysPass>(
 			"SkyCoverRays", skyCovered, { SkyCoverRaysPass::kRays, SkyCoverRaysPass::kOwn }));
 		list.append(PassEntry::of<LightingPass>("Lighting"));
-		list.append(PassEntry::feature<EnvironmentPass>("Environment", underSky));
+		list.append(PassEntry::feature<EnvironmentPass>("Environment", withEnvironment));
 		list.append(PassEntry::feature<SSSPass>("SSS", whileOn(&GraphicsSettings::sss)));
 		list.append(PassEntry::feature<ContactGIPass>("ContactGI", whileOn(&GraphicsSettings::contactGi)));
 		list.append(PassEntry::feature<SSRPass>("SSR", whileOn(&GraphicsSettings::ssr)));
@@ -119,8 +119,8 @@ namespace SFE::Render {
 		list.append(PassEntry::feature<MediaPass>("Media", MediaPass::active));
 		list.append(PassEntry::feature<TransparentPass>("Transparent", transparentInScene));
 		list.append(PassEntry::feature<TAAPass>("TAA", whileOn(&GraphicsSettings::taa)));
-		list.append(PassEntry::feature<ParticleClearLiquidPass>("ParticleClearLiquid", underSky, {}, liquid));
-		list.append(PassEntry::feature<ParticleSpritePass>("ParticleSprites", underSky, {}, { FrameId::ParticleBuffer }));
+		list.append(madeAhead<ParticleClearLiquidPass>("ParticleClearLiquid", dropsLetGo, {}, liquid));
+		list.append(madeAhead<ParticleSpritePass>("ParticleSprites", particlesLetGo, {}, { FrameId::ParticleBuffer }));
 		list.append(PassEntry::feature<DoFPass>("DoF", whileOn(&GraphicsSettings::dof)));
 		list.append(PassEntry::of<FinalPass>("Final"));
 		// While the pixel cost view is on, and while an ask of it waits: what the pass takes up before the frame's commands,

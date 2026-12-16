@@ -15,7 +15,8 @@
 
 #include "core/Clocks.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
-#include "renderModule/Atmosphere.h"
+#include "renderModule/Environment.h"
+#include "systemsModule/Fields.h"
 #include "renderModule/EntityUser.h"
 #include "renderModule/Limbs.h"
 #include "renderModule/MaterialRounds.h"
@@ -206,11 +207,9 @@ namespace SFE::SystemsModule {
 			Params::bind(kGraphics, "view distance", gfx.viewDistance, { .help = "Metres the camera sees at most: its far "
 				"plane. Past it the scene fades into the haze, and nothing further out is drawn at all.", .min = 100.f,
 				.max = 5000.f });
-			// Below 0 the scene's own: this run's only, or one drag and a save would hold the sun and the wind for good.
-			Params::bind(kGraphics, "time of day", gfx.timeOfDay, { .help = "Hours, 0..24, placing the sun of an outdoor "
-				"scene; below 0 the scene's own sun.", .min = 0.f, .max = 24.f, .transient = true });
-			Params::bind(kGraphics, "wind", gfx.windStrength, { .help = "0 still air, 1 a strong breeze; below 0 the scene's "
-				"own wind.", .min = 0.f, .max = 1.f, .transient = true });
+			// Below 0 the scene's own: this run's only, or one drag and a save would hold the wind for good.
+			Params::bind(kGraphics, "wind", gfx.windStrength, { .help = "0 still air, 1 a strong breeze, in place of each "
+				"wind field's strength; below 0 the scene's own wind.", .min = 0.f, .max = 1.f, .transient = true });
 			Params::bind(kGraphics, "glass roughness", gfx.glassRoughness, { .min = 0.04f, .max = 0.6f });
 
 			// Skin: the sun scattered under it and through it, and the soft light and rim on whatever is rough.
@@ -527,9 +526,11 @@ namespace SFE::SystemsModule {
 		{
 			// Wrapped so the float keeps its precision in a long session; the sway jumps once an hour.
 			const float seconds = static_cast<float>(std::fmod(Engine::instance()->animationClock(), 3600.0));
-			const auto wind = Render::Atmosphere::sceneField();
-			const auto along = wind ? wind->horizontalDirection() : Math::Vec2{ 1.f, 0.f };
-			mRenderData.current.wind = { along.x, wind ? Math::length(wind->horizontal()) : 0.f, along.y, seconds };
+			// The wind at the eye along the level there, for the shaders: they take it as blowing across +Y.
+			const auto wind = Fields::levelWind(mRenderData.mNextCameraPos);
+			const float across = std::hypot(wind.direction.x, wind.direction.z);
+			const Math::Vec2 along = across > 1e-6f ? Math::Vec2{ wind.direction.x / across, wind.direction.z / across } : Math::Vec2{ 1.f, 0.f };
+			mRenderData.current.wind = { along.x, wind.strength, along.y, seconds };
 			// Nothing moved from the last frame when the pictures start again: the clock was set, not run.
 			const bool fresh = windBefore.w == 0.f || Clocks::restarting();
 			mRenderData.current.windBefore = fresh ? mRenderData.current.wind : windBefore;
@@ -575,12 +576,14 @@ namespace SFE::SystemsModule {
 		gpuMatrices.invProjection = Math::inverse(gpuMatrices.projection);
 		gpuMatrices.invView = Math::inverse(gpuMatrices.view);
 
-		// The frame as the device's thread reads it, the world closed to it (WorldGuard): the window, the clocks, the sky
-		// and the wind.
+		// The frame as the device's thread reads it, the world closed to it (WorldGuard): the window, the clocks, the
+		// fields, the environment and the lights.
 		Engine::instance()->publishFrame();
-		Render::Atmosphere::takeFrame();
+		Fields::takeFrame();
+		Render::Environment::takeFrame();
+		mRenderData.directional = Render::gatherDirectionalLights(mRenderData.graphics.sunIntensity);
 		mRenderData.ambient = {};
-		mRenderData.mistBaseHeight = 0.f;
+		mRenderData.exposure = 1.f;
 		for (const auto& gather : mFrameInputs) {
 			gather(mRenderData);
 		}

@@ -23,7 +23,6 @@ namespace SFE::PropertiesModule {
 			{ "directional", eLightType::DIRECTIONAL },
 			{ "point",		 eLightType::POINT },
 			{ "spot",		 eLightType::SPOT },
-			{ "world",		 eLightType::WORLD },
 		};
 
 		std::string lightTypeName(eLightType type) {
@@ -130,6 +129,7 @@ namespace SFE::PropertiesModule {
 		data["linear"] = component.mLinear;
 		data["quadratic"] = component.mQuadratic;
 		data["with_shadows"] = component.mWithShadows;
+		data["shadow_strength"] = component.mShadowStrength;
 		data["spot_inner"] = component.mSpotInner;
 		data["spot_outer"] = component.mSpotOuter;
 		data["flicker"] = component.mFlicker;
@@ -167,6 +167,9 @@ namespace SFE::PropertiesModule {
 		}
 		if (data.isMember("quadratic")) {
 			component->mQuadratic = data["quadratic"].asFloat();
+		}
+		if (data.isMember("shadow_strength")) {
+			component->mShadowStrength = data["shadow_strength"].asFloat();
 		}
 		if (data.isMember("with_shadows")) {
 			component->mWithShadows = data["with_shadows"].asBool();
@@ -334,36 +337,57 @@ namespace SFE::PropertiesModule {
 		}
 	}
 
-	// ===== EnvironmentComponent =======================================================
+	// ===== MediumComponent ===========================================================
 
-	void ComponentSerializer<EnvironmentComponent>::save(const EnvironmentComponent& component, Json::Value& data) {
-		data["elevation"] = component.elevation;
-		data["azimuth"] = component.azimuth;
-		data["mist"] = component.mist;
-		data["mist_height"] = component.mistHeight;
-		data["haze"] = component.haze;
-		data["ground_albedo"] = Json::Value(Json::arrayValue);
-		data["ground_albedo"].append(component.groundAlbedo.x);
-		data["ground_albedo"].append(component.groundAlbedo.y);
-		data["ground_albedo"].append(component.groundAlbedo.z);
-	}
+	namespace {
+		constexpr std::pair<std::string_view, MediumComponent::Shape> kMediumShapes[] = {
+			{ "layer", MediumComponent::Shape::Layer },
+			{ "shell", MediumComponent::Shape::Shell },
+			{ "box", MediumComponent::Shape::Box },
+		};
+		constexpr std::pair<std::string_view, FieldComponent::Role> kFieldRoles[] = {
+			{ "gravity", FieldComponent::Role::Gravity },
+			{ "wind", FieldComponent::Role::Wind },
+		};
+		constexpr std::pair<std::string_view, FieldComponent::Shape> kFieldShapes[] = {
+			{ "uniform", FieldComponent::Shape::Uniform },
+			{ "radial", FieldComponent::Shape::Radial },
+		};
 
-	void ComponentSerializer<EnvironmentComponent>::load(ecss::EntityId entity, const Json::Value& data) {
-		auto component = ECSHandler::registry().addComponent<EnvironmentComponent>(entity);
-		if (!component) {
-			return;
+		template <typename T, size_t N>
+		std::string nameOf(const std::pair<std::string_view, T> (&names)[N], const T value) {
+			for (const auto& [name, v] : names) {
+				if (v == value) {
+					return std::string(name);
+				}
+			}
+			return std::string(names[0].first);
 		}
-		component->elevation = data.get("elevation", component->elevation).asFloat();
-		component->azimuth = data.get("azimuth", component->azimuth).asFloat();
-		component->mist = data.get("mist", component->mist).asFloat();
-		component->mistHeight = data.get("mist_height", component->mistHeight).asFloat();
-		component->haze = data.get("haze", component->haze).asFloat();
-		if (auto val = JsonUtils::getValueArray(data, "ground_albedo")) {
-			component->groundAlbedo = JsonUtils::getVec3(*val);
+
+		template <typename T, size_t N>
+		T valueOf(const std::pair<std::string_view, T> (&names)[N], const Json::Value& data, const char* key, const T fallback) {
+			if (!data.isMember(key)) {
+				return fallback;
+			}
+			const auto text = data[key].asString();
+			for (const auto& [name, v] : names) {
+				if (name == text) {
+					return v;
+				}
+			}
+			return fallback;
+		}
+
+		void putVec3(Json::Value& data, const char* key, const Math::Vec3& v) {
+			data[key] = Json::Value(Json::arrayValue);
+			data[key].append(v.x);
+			data[key].append(v.y);
+			data[key].append(v.z);
 		}
 	}
 
 	void ComponentSerializer<MediumComponent>::save(const MediumComponent& component, Json::Value& data) {
+		data["shape"] = nameOf(kMediumShapes, component.shape);
 		data["radius"] = component.radius;
 		data["inner_radius"] = component.innerRadius;
 		data["scale_height"] = component.scaleHeight;
@@ -371,10 +395,10 @@ namespace SFE::PropertiesModule {
 		data["scattering"] = component.scattering;
 		data["absorption"] = component.absorption;
 		data["anisotropy"] = component.anisotropy;
-		data["color"] = Json::Value(Json::arrayValue);
-		data["color"].append(component.color.x);
-		data["color"].append(component.color.y);
-		data["color"].append(component.color.z);
+		putVec3(data, "color", component.color);
+		data["noise_scale"] = component.noiseScale;
+		data["noise_strength"] = component.noiseStrength;
+		putVec3(data, "noise_velocity", component.noiseVelocity);
 	}
 
 	void ComponentSerializer<MediumComponent>::load(ecss::EntityId entity, const Json::Value& data) {
@@ -382,6 +406,7 @@ namespace SFE::PropertiesModule {
 		if (!component) {
 			return;
 		}
+		component->shape = valueOf(kMediumShapes, data, "shape", component->shape);
 		component->radius = data.get("radius", component->radius).asFloat();
 		component->innerRadius = data.get("inner_radius", component->innerRadius).asFloat();
 		component->scaleHeight = data.get("scale_height", component->scaleHeight).asFloat();
@@ -392,22 +417,34 @@ namespace SFE::PropertiesModule {
 		if (auto val = JsonUtils::getValueArray(data, "color")) {
 			component->color = JsonUtils::getVec3(*val);
 		}
+		component->noiseScale = data.get("noise_scale", component->noiseScale).asFloat();
+		component->noiseStrength = data.get("noise_strength", component->noiseStrength).asFloat();
+		if (auto val = JsonUtils::getValueArray(data, "noise_velocity")) {
+			component->noiseVelocity = JsonUtils::getVec3(*val);
+		}
 	}
 
-	void ComponentSerializer<VectorFieldComponent>::save(const VectorFieldComponent& component, Json::Value& data) {
-		data["direction"] = Json::Value(Json::arrayValue);
-		data["direction"].append(component.direction.x);
-		data["direction"].append(component.direction.y);
-		data["direction"].append(component.direction.z);
+	// ===== FieldComponent ============================================================
+
+	void ComponentSerializer<FieldComponent>::save(const FieldComponent& component, Json::Value& data) {
+		data["role"] = nameOf(kFieldRoles, component.role);
+		data["shape"] = nameOf(kFieldShapes, component.shape);
+		putVec3(data, "direction", component.direction);
 		data["strength"] = component.strength;
+		data["reference"] = component.reference;
+		data["falloff"] = component.falloff;
 	}
 
-	void ComponentSerializer<VectorFieldComponent>::load(ecss::EntityId entity, const Json::Value& data) {
-		if (auto field = ECSHandler::registry().addComponent<VectorFieldComponent>(entity)) {
+	void ComponentSerializer<FieldComponent>::load(ecss::EntityId entity, const Json::Value& data) {
+		if (auto field = ECSHandler::registry().addComponent<FieldComponent>(entity)) {
+			field->role = valueOf(kFieldRoles, data, "role", field->role);
+			field->shape = valueOf(kFieldShapes, data, "shape", field->shape);
 			if (auto val = JsonUtils::getValueArray(data, "direction")) {
 				field->direction = JsonUtils::getVec3(*val);
 			}
 			field->strength = data.get("strength", field->strength).asFloat();
+			field->reference = data.get("reference", field->reference).asFloat();
+			field->falloff = data.get("falloff", field->falloff).asFloat();
 		}
 	}
 
@@ -472,9 +509,8 @@ namespace SFE::PropertiesModule {
 			// After ModelBinding::bind(): the values are written through into the mesh materials
 			// it just built.
 			entryFor<MaterialComponent>(LoadPhase::AfterBind),
-			entryFor<EnvironmentComponent>(LoadPhase::Direct),
 			entryFor<MediumComponent>(LoadPhase::Direct),
-			entryFor<VectorFieldComponent>(LoadPhase::Direct),
+			entryFor<FieldComponent>(LoadPhase::Direct),
 			entryFor<AudioSourceComponent>(LoadPhase::Direct),
 		};
 	}

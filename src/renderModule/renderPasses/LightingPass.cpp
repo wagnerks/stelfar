@@ -8,7 +8,8 @@
 #include "core/Engine.h"
 #include "core/Params.h"
 #include "propertiesModule/SceneEvents.h"
-#include "renderModule/Atmosphere.h"
+#include <bit>
+#include "renderModule/Environment.h"
 #include "renderModule/DebugView.h"
 #include "renderModule/IblBaker.h"
 #include "renderModule/UserFrameSet.h"
@@ -28,22 +29,6 @@
 #include "renderModule/renderPasses/SunShadowPass.h"
 
 using namespace SFE::Render::RenderPasses;
-
-namespace {
-	// Whether the sky light baked from `shown` (LightingPass::skyLightKey) is not the one `now` makes: its sun moved
-	// (Atmosphere::sunMoved), or what else it is made from changed -- the clouds, the sun through them, the ground's colour.
-	// The sun's strength goes with its height, which the first tells.
-	bool lightBehind(const std::array<float, 9>& shown, const std::array<float, 9>& now) {
-		const auto toSun = [](const std::array<float, 9>& key) {
-			SFE::ComponentsModule::EnvironmentComponent sky;
-			sky.elevation = key[0];
-			sky.azimuth = key[1];
-			return sky.toSun();
-		};
-		return SFE::Render::Atmosphere::sunMoved(toSun(shown), toSun(now)) || shown[2] != now[2] || shown[4] != now[4]
-			|| shown[5] != now[5] || shown[6] != now[6] || shown[7] != now[7] || shown[8] != now[8];
-	}
-}
 
 // The lighting's debug view, a number of the registry: --debug-term, the debugTerm command and the Graphics panel set it.
 int& SFE::Render::debugView() {
@@ -196,29 +181,13 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 
 	mIbl = {};
 	bakeSkyLight(renderDataHandle);
-	// The sky light by the rule of whatever takes something of the world (SceneEvents.h): the sky there now (above), and
-	// the sky of each scene loaded after, taken as it is told of the way init takes it -- baked at once, not a bake
-	// behind, so a scene told of before the first frame lights that frame. The RenderData is RenderSystem's and outlives
-	// the pass, whose listeners RenderSystem forgets before it goes.
-	PropertiesModule::onSceneLoaded(this, [this, data = &renderDataHandle](const PropertiesModule::SceneLoaded&) {
-		if (skyLightKey(*data) == mIblKey) {
-			// The sky taken already, or still none.
-			return;
-		}
-		if (mIblBaking.valid()) {
-			// A bake of the sky before it: stale.
-			mIblBaking.wait();
-			mIblBaking = {};
-		}
-		bakeSkyLight(*data);
-	}, PropertiesModule::ToldOn::Device);
 }
 
 void LightingPass::bakeSkyLight(SystemsModule::RenderData& renderDataHandle) {
-	// Into the maps there are, made the first time (uploadIbl): the sky of a scene told of later is written over the maps
-	// the frames bind rather than into new ones.
+	// Into the maps there are, made the first time (uploadIbl): an environment given where there was none is written over
+	// the maps the frames bind rather than into new ones.
 	if (auto* rhi = Engine::instance()->rhi()) {
-		SFE::Render::uploadIbl(rhi, SFE::Render::computeIbl(SFE::Render::Atmosphere::sceneSky(), renderDataHandle.graphics.sunIntensity), mIbl);
+		SFE::Render::uploadIbl(rhi, SFE::Render::computeIbl(SFE::Render::Environment::baked().get(), renderDataHandle.graphics.sunIntensity), mIbl);
 	}
 	mIblKey = skyLightKey(renderDataHandle);
 	mIblShown = mIblKey;
@@ -241,19 +210,23 @@ void LightingPass::useSkyLight(SystemsModule::RenderData& renderDataHandle) {
 	}
 }
 
-std::array<float, 9> LightingPass::skyLightKey(const SystemsModule::RenderData& renderDataHandle) {
-	const auto sky = SFE::Render::Atmosphere::sceneSky();
-	if (!sky) {
-		return {};
-	}
-	return { sky->elevation, sky->azimuth, sky->ambientDesaturation, renderDataHandle.graphics.sunIntensity, sky->directTransmission,
-		sky->groundAlbedo.x, sky->groundAlbedo.y, sky->groundAlbedo.z, sky->ambientGain };
+std::array<uint64_t, 2> LightingPass::skyLightKey(const SystemsModule::RenderData& renderDataHandle) {
+	const auto baked = SFE::Render::Environment::baked();
+	return { baked ? baked->version : 0, std::bit_cast<uint32_t>(renderDataHandle.graphics.sunIntensity) };
 }
 
 void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
-	// Baked again when the sun or the sky changed: worked out on a worker, as it takes the best part of a second, and
+	// An environment where there was none lights its first frame: baked there and then, not a bake behind.
+	if (const auto key = skyLightKey(renderDataHandle); key[0] != 0 && mIblShown[0] == 0 && key != mIblKey) {
+		if (mIblBaking.valid()) {
+			mIblBaking.wait();
+			mIblBaking = {};
+		}
+		bakeSkyLight(renderDataHandle);
+	}
+	// Baked again when the environment changed: worked out on a worker, as it takes the best part of a second, and
 	// written into the spare maps once it is done and they swapped in, the next started only then. A sun going along its
-	// path never holds a frame up, and the sky's light follows it a bake behind (when frames step the world, exactly one
+	// path never holds a frame up, and the light follows it a bake behind (when frames step the world, exactly one
 	// frame behind: Clocks::ready). The maps written are never those a frame in flight reads: made anew each time (and
 	// the old freed), or written over while still read, they held the driver up for seconds at a time.
 	if (mIblBaking.valid()) {
@@ -266,12 +239,18 @@ void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
 	}
 	else if (const auto key = skyLightKey(renderDataHandle); key != mIblKey) {
 		mIblKey = key;
-		mIblBaking = SFE::Tasks::async([sky = SFE::Render::Atmosphere::sceneSky(), sun = renderDataHandle.graphics.sunIntensity] {
-			return SFE::Render::computeIbl(sky, sun);
-		}, SFE::Tasks::Priority::Background, "Sky light bake");
+		mIblBaking = SFE::Tasks::async([baked = SFE::Render::Environment::baked(), gain = renderDataHandle.graphics.sunIntensity] {
+			return SFE::Render::computeIbl(baked.get(), gain);
+		}, SFE::Tasks::Priority::Background, "Environment light bake");
 	}
-	mSkyLightBehind.store(lightBehind(mIblShown, skyLightKey(renderDataHandle)) ? 1u : 0u);
+	mSkyLightBehind.store(mIblShown != skyLightKey(renderDataHandle) ? 1u : 0u);
 	mSkyLightOn.store(SFE::Pending::drawn());
+	// Every frame, not only as they change: the frame names this pass's maps, not those of one made and let go of since.
+	if (mIbl.irradiance && mIbl.prefilter && mIbl.brdfLut) {
+		renderDataHandle.frame.set(FrameId::IblIrradiance, { .texture = mIbl.irradiance, .sampler = mIbl.irradianceSampler });
+		renderDataHandle.frame.set(FrameId::IblPrefilter, { .texture = mIbl.prefilter, .sampler = mIbl.prefilterSampler });
+		renderDataHandle.frame.set(FrameId::IblBrdf, { .texture = mIbl.brdfLut, .sampler = mIbl.lutSampler });
+	}
 }
 
 void LightingPass::resize(SystemsModule::RenderData& renderDataHandle) {
@@ -363,6 +342,22 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 			light.Linear = lit.linear;
 			light.Quadratic = lit.quadratic;
 		}
+	}
+
+	// The directional lights past the key one, which the cascades are cast from, lit as the lamps are, in no shadow.
+	for (size_t i = 1; i < renderDataHandle.directional.size(); ++i) {
+		if (drawData.pointLightsSize >= static_cast<int>(std::size(pointLight))) {
+			break;
+		}
+		const auto& lit = renderDataHandle.directional[i];
+		auto& light = pointLight[drawData.pointLightsSize++];
+		light = {};
+		light.Type = 2;
+		// No reach: the lamps' loop of the lighting passes it over.
+		light.radius = 1e-6f;
+		light.Position = { 0.f, -1e9f, 0.f };
+		light.Direction = lit.toLight * -1.f;
+		light.Color = lit.radiance;
 	}
 
 	if (csm && !csm->shadowCascadeLevels.empty()) {

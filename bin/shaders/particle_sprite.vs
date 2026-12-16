@@ -1,7 +1,7 @@
 #version 450 core
 #include "sfe.glsl"
 #include "sfe_particle.glsl"
-#include "sfe_sky.glsl"
+#include "sfe_environment.glsl"
 // A mote or a spark over the picture after TAA (ParticleSpritePass). A mote: a soft puff facing the eye, lit by the sun
 // where the shadows let it and by the sky, thinning out as it grows. A spark: its own light, streaked back along its way
 // and dying down. Chips are not drawn here.
@@ -18,7 +18,7 @@ layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
     mat4 lightSpaceMatrices[6];
 };
 layout(SFE_SET(0, 15), std140) uniform SpriteBlock {
-    SFE_SKY_PARAMS
+    SFE_LIGHT_PARAMS
     vec4 view; // xy the render size, z shadow cascades, w the sun's intensity setting
     vec4 sunFrom; // x the first cascade the sun is looked up in (sfeSunVisible)
 } sprite;
@@ -78,8 +78,9 @@ void main() {
         // Coming in quickly, then thinning out as it grows.
         float amount = p.colour.a * smoothstep(0.0, 0.12, spent) * (1.0 - spent) * (1.0 - spent);
         float sun = sfeSunVisible(at, int(sprite.sunFrom.x + 0.5), int(sprite.view.z + 0.5));
-        vec3 sunLight = sprite.sunColor.rgb * sprite.view.w;
-        vLight = p.colour.rgb * (sunLight * sun * 0.5 + sprite.sunColor.rgb * 0.05 * sprite.cameraPos.w) * amount;
+        // Lit by the key light where it reaches, and by the environment from all round.
+        vec3 keyLight = sprite.keyRadiance.rgb * sprite.view.w;
+        vLight = p.colour.rgb * (keyLight * sun * 0.5 + sprite.ambient.rgb * 0.5) * amount;
         vCover = amount;
     }
     vUv = aPos;
