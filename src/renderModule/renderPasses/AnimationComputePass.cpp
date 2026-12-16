@@ -18,21 +18,9 @@ using namespace SFE::Render;
 using namespace SFE::Render::RenderPasses;
 
 namespace {
-	static_assert(sizeof(AnimationComputePass::GpuBoneDesc) == 192);
-	static_assert(sizeof(AnimationComputePass::GpuVec3Key) == 16);
-	static_assert(sizeof(AnimationComputePass::GpuQuatKey) == 32);
-	static_assert(sizeof(AnimationComputePass::GpuRecord) == 224);
 
-	constexpr uint32_t kPlaying = 1u;
-	constexpr uint32_t kLoop = 2u;
-	constexpr uint32_t kBlending = 4u;
 	// The shader's time is a float of seconds since the epoch; this keeps its step under 1e-4 s.
 	constexpr double kRebaseSeconds = 512.0;
-
-	struct AnimClock {
-		float now = 0.f;
-		uint32_t count = 0;
-	};
 
 	SFE::Render::Held<SFE::Render::BufferHandle> createStorage(SFE::Render::RenderHardwareInterface* rhi, size_t size, const void* data, const char* name) {
 		SFE::Render::BufferDesc desc;
@@ -94,7 +82,7 @@ void AnimationComputePass::init(SystemsModule::RenderData&) {
 	ComputePipelineDesc desc;
 	desc.compute = keep(mShaders, rhi->loadShader(ShaderStage::Compute, "shaders/animateBones.cs"));
 	desc.descriptorSetLayouts = { mSetLayout };
-	desc.pushConstantSize = sizeof(AnimClock);
+	desc.pushConstantSize = sizeof(SfeAnimClock);
 	mPipeline = own(rhi->createComputePipeline(desc));
 }
 
@@ -154,19 +142,19 @@ const AnimationComputePass::ClipInfo* AnimationComputePass::packClip(const Asset
 		desc.posOff = static_cast<int>(mPosKeys.size());
 		desc.posCnt = static_cast<int>(keys->positions.size());
 		for (const auto& k : keys->positions) {
-			mPosKeys.push_back({ k.position.x, k.position.y, k.position.z, k.timeStamp });
+			mPosKeys.push_back({ Math::Vec3(k.position.x, k.position.y, k.position.z), k.timeStamp });
 		}
 
 		desc.rotOff = static_cast<int>(mRotKeys.size());
 		desc.rotCnt = static_cast<int>(keys->rotations.size());
 		for (const auto& k : keys->rotations) {
-			mRotKeys.push_back({ k.orientation.x, k.orientation.y, k.orientation.z, k.orientation.w, k.timeStamp, {} });
+			mRotKeys.push_back({ Math::Vec4(k.orientation.x, k.orientation.y, k.orientation.z, k.orientation.w), k.timeStamp });
 		}
 
 		desc.sclOff = static_cast<int>(mSclKeys.size());
 		desc.sclCnt = static_cast<int>(keys->scales.size());
 		for (const auto& k : keys->scales) {
-			mSclKeys.push_back({ k.scale.x, k.scale.y, k.scale.z, k.timeStamp });
+			mSclKeys.push_back({ Math::Vec3(k.scale.x, k.scale.y, k.scale.z), k.timeStamp });
 		}
 	}
 
@@ -209,7 +197,7 @@ void AnimationComputePass::writeRecord(const ecss::EntityId entity) {
 	record.boneOffset = bones.offset;
 	record.descOffset = clip->descOffset;
 	record.boneCount = clip->boneCount;
-	record.flags = (animation->mPlay ? kPlaying : 0u) | (animation->mLoop ? kLoop : 0u) | (bones.bounds << 8);
+	record.flags = (animation->mPlay ? kSfeAnimPlaying : 0u) | (animation->mLoop ? kSfeAnimLoop : 0u) | (bones.bounds << 8);
 	record.start = static_cast<float>(animation->mStart - mEpoch);
 	record.ticksPerSecond = ComponentsModule::AnimationComponent::ticksPerSecond(*anim);
 	record.duration = anim->getDuration();
@@ -219,7 +207,7 @@ void AnimationComputePass::writeRecord(const ecss::EntityId entity) {
 		if (const auto* from = packClip(animation->mFromAnimation, armature->armature); from && from->boneCount == clip->boneCount) {
 			const auto* fromAnim = animation->mFromAnimation;
 			record.fromDescOffset = from->descOffset;
-			record.fromFlags = kBlending | (animation->mFromPlay ? kPlaying : 0u) | (animation->mFromLoop ? kLoop : 0u);
+			record.fromFlags = kSfeAnimBlending | (animation->mFromPlay ? kSfeAnimPlaying : 0u) | (animation->mFromLoop ? kSfeAnimLoop : 0u);
 			record.fromStart = static_cast<float>(animation->mFromStart - mEpoch);
 			record.fromTicksPerSecond = ComponentsModule::AnimationComponent::ticksPerSecond(*fromAnim);
 			record.fromDuration = fromAnim->getDuration();
@@ -228,11 +216,8 @@ void AnimationComputePass::writeRecord(const ecss::EntityId entity) {
 			record.blendDuration = animation->mBlendDuration;
 		}
 	}
-	const auto turn = [&](const Math::Quaternion<float>& by, const auto& shared, float* q, int32_t* bone, float* share) {
-		q[0] = by.x;
-		q[1] = by.y;
-		q[2] = by.z;
-		q[3] = by.w;
+	const auto turn = [&](const Math::Quaternion<float>& by, const auto& shared, vec4& q, ivec4& bone, vec4& share) {
+		q = Math::Vec4(by.x, by.y, by.z, by.w);
 		for (size_t k = 0; k < shared.size(); ++k) {
 			const auto& look = shared[k];
 			const auto& bones = armature->armature.bones;
@@ -287,13 +272,13 @@ void AnimationComputePass::upload() {
 			mRecordCapacity *= 2;
 		}
 		mRecordBuffer.reset();
-		mRecordBuffer = createStorage(rhi, mRecordCapacity * sizeof(GpuRecord), nullptr, "AnimRecords");
+		mRecordBuffer = createStorage(rhi, mRecordCapacity * sizeof(SfeAnimRecord), nullptr, "AnimRecords");
 		mDirtyLo = 0;
 		mDirtyHi = static_cast<uint32_t>(mRecords.size());
 	}
 	const auto hi = (std::min)(mDirtyHi, static_cast<uint32_t>(mRecords.size()));
 	if (mDirtyLo < hi) {
-		rhi->updateBuffer(mRecordBuffer, mDirtyLo * sizeof(GpuRecord), (hi - mDirtyLo) * sizeof(GpuRecord), mRecords.data() + mDirtyLo);
+		rhi->updateBuffer(mRecordBuffer, mDirtyLo * sizeof(SfeAnimRecord), (hi - mDirtyLo) * sizeof(SfeAnimRecord), mRecords.data() + mDirtyLo);
 	}
 	mDirtyLo = UINT32_MAX;
 	mDirtyHi = 0;
@@ -354,7 +339,9 @@ void AnimationComputePass::render(SystemsModule::RenderData& renderDataHandle, R
 	});
 	const DescriptorSetHandle set = mSet;
 	rhi->cmdBindDescriptorSets(cmd, mPipeline, 0, &set, 1);
-	const AnimClock push{ static_cast<float>(clock - mEpoch), static_cast<uint32_t>(mRecords.size()) };
+	SfeAnimClock push{};
+	push.now = static_cast<float>(clock - mEpoch);
+	push.count = static_cast<uint32_t>(mRecords.size());
 	rhi->cmdPushConstants(cmd, mPipeline, ShaderStage::Compute, &push, sizeof(push));
 	rhi->cmdDispatch(cmd, (push.count + 15u) / 16u, 1, 1);
 

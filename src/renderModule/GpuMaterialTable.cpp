@@ -24,11 +24,11 @@ namespace SFE::Render {
 		}
 
 		// The rules the passes used to apply per draw, resolved once per material.
-		GpuMaterial makeGpuMaterial(const ComponentsModule::MaterialComponent& src) {
+		SfeMaterial makeGpuMaterial(const ComponentsModule::MaterialComponent& src) {
 			const float cutoff = MaterialRules::cutoutCutoff(src.alphaCutoff, src.alphaFromMaps, src.fragmentShader);
-			GpuMaterial m;
-			m.roughness = src.roughness;
-			m.metallic = src.metallic;
+			SfeMaterial m{};
+			m.matRoughness = src.roughness;
+			m.matMetallic = src.metallic;
 			m.mapMask = MaterialRules::gBufferMapMask(src.materials, src.alphaFromMaps);
 			// How it moves in the wind, for the vertex shaders: bit 32 a tree, bit 64 a plant.
 			m.mapMask += src.sway == ComponentsModule::Sway::Bend ? 32.f : src.sway == ComponentsModule::Sway::Flutter ? 64.f : 0.f;
@@ -50,27 +50,25 @@ namespace SFE::Render {
 			m.specFactor = src.specFactor;
 			m.clearcoat = src.clearcoat;
 			m.clearcoatRough = src.clearcoatRough;
-			m.tint[0] = src.tint.x;
-			m.tint[1] = src.tint.y;
-			m.tint[2] = src.tint.z;
+			m.tint = Math::Vec3(src.tint.x, src.tint.y, src.tint.z);
 			m.opacity = src.opacity > 0.f ? src.opacity : 0.22f;
 			m.ior = src.ior > 1.f ? src.ior : 1.52f;
 			m.casterOpacity = (src.opacity > 0.f && src.opacity < 0.999f) ? src.opacity : 1.f;
 			m.shadowCutoff = src.alphaFromMaps ? -0.18f : cutoff;
-			std::copy(std::begin(src.triplanar[0].uv), std::end(src.triplanar[0].uv), m.triplanarUv);
-			std::copy(std::begin(src.triplanar[1].uv), std::end(src.triplanar[1].uv), m.triplanarUv2);
+			std::copy(std::begin(src.triplanar[0].uv), std::end(src.triplanar[0].uv), std::begin(m.triplanarUv));
+			std::copy(std::begin(src.triplanar[1].uv), std::end(src.triplanar[1].uv), std::begin(m.triplanarUv2));
 			for (size_t i = 0; i < ComponentsModule::MaterialComponent::kTriplanarLayers; ++i) {
-				m.triplanarRepeat[i] = src.triplanar[i].metres > 0.f ? 1.f / src.triplanar[i].metres : 0.f;
+				(i == 0 ? m.triplanarRepeat : m.triplanarRepeat2) = src.triplanar[i].metres > 0.f ? 1.f / src.triplanar[i].metres : 0.f;
 				m.triplanarRotated += src.triplanar[i].rotated ? static_cast<float>(1u << i) : 0.f;
 			}
 			m.dissolve = src.dissolve;
 			m.decalSet = static_cast<float>(src.decalSet);
-			m.emissive[0] = src.emissive.x;
-			m.emissive[1] = src.emissive.y;
-			m.emissive[2] = src.emissive.z;
+			m.emissiveR = src.emissive.x;
+			m.emissiveG = src.emissive.y;
+			m.emissiveB = src.emissive.z;
 			for (size_t lane = 0; lane < src.user.size(); ++lane) {
 				for (size_t i = 0; i < 4; ++i) {
-					m.user[4 * lane + i] = src.user[lane][i];
+					m.user[lane][i] = src.user[lane][i];
 				}
 			}
 			// Its relief, all of it 0 while it has no depth: the shaders look at the depth first.
@@ -85,8 +83,7 @@ namespace SFE::Render {
 				m.relief2[2] = (std::max)(1.f, relief.edgePixels);
 				m.relief2[3] = (std::max)(0.f, relief.far);
 			}
-			m.uvScale[0] = src.uvScale.x;
-			m.uvScale[1] = src.uvScale.y;
+			m.uvScale = Math::Vec2(src.uvScale.x, src.uvScale.y);
 			// How much of it is skin: the G-buffer's scatter under it, and none for anything not said to be skin.
 			m.skin = std::clamp(src.skin, 0.f, 1.f);
 			// Its fur, all of it 0 where it is not drawn: the shaders look at the length first.
@@ -250,9 +247,9 @@ namespace SFE::Render {
 		return mIndexByHash.size();
 	}
 
-	GpuMaterial GpuMaterialTable::entry(const uint32_t index) {
+	SfeMaterial GpuMaterialTable::entry(const uint32_t index) {
 		std::lock_guard lock(mMutex);
-		return index < mEntries.size() ? mEntries[index] : GpuMaterial{};
+		return index < mEntries.size() ? mEntries[index] : SfeMaterial{};
 	}
 
 	uint32_t GpuMaterialTable::acquireGlassSlot(const TextureHandle albedo) {
@@ -308,7 +305,7 @@ namespace SFE::Render {
 				mCapacity *= 2;
 			}
 			BufferDesc desc;
-			desc.size = mCapacity * sizeof(GpuMaterial);
+			desc.size = mCapacity * sizeof(SfeMaterial);
 			desc.usage = BufferUsage::Storage;
 			desc.cpuAccess = CpuAccess::None;
 			desc.debugName = "GpuMaterialTable";
@@ -329,7 +326,7 @@ namespace SFE::Render {
 			const uint32_t first = mDirty[i];
 			const size_t count = end - i;
 			if (first + count <= mEntries.size()) {
-				rhi->updateBuffer(mBuffer, first * sizeof(GpuMaterial), count * sizeof(GpuMaterial), mEntries.data() + first);
+				rhi->updateBuffer(mBuffer, first * sizeof(SfeMaterial), count * sizeof(SfeMaterial), mEntries.data() + first);
 			}
 			i = end;
 		}

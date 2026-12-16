@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_pixel_cost.glsl"
 // SFE_PIXEL_COST_VIEW: the pixel cost view's own picture (PixelCostPass), never timed itself (Render::PixelCost). Each
 // pixel's cycles, as every timed fragment shader of the frame added them up where it drew (overdraw summed), the
 // buffer's regions summed: a pass drawn at half the size adds to the next region, its texel's cycles shared among the
@@ -13,17 +14,9 @@ layout(location = 0) out vec4 FragColor;
 layout(SFE_SET(0, 0), std430) readonly buffer SfePixelCost { uint words[]; };
 layout(SFE_SET(0, 1)) uniform sampler2D picture;
 
-// Mirrors PixelCostPass::Params.
 SFE_PUSH_BLOCK PixelCostParams {
-    float least;    // the cycles at the scale's foot
-    float most;     // and at its head
-    vec2 costSize;  // the first region's: the size the scene is drawn at
-    vec2 viewSize;  // this picture's, the resolved one
-    int levels;     // the regions of the render size and its halves, five
-    float pad;
-    uvec4 offsets;  // the first four's first words
-    uint offset4;   // the fifth's
-} params;
+    SfePixelCostView params;
+};
 
 // Region `level`'s cycles at its texel over `at`, shared among the pixels it covers; out of it, nothing.
 float cyclesAt(uint offset, ivec2 at, int level) {

@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_volumetric_block.glsl"
 #include "sfe_medium.glsl"
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
@@ -12,21 +13,12 @@ layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
 };
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 layout(SFE_SET(0, 15), std140) uniform PushConstants {
-    vec3 viewPos;
-    float density;
-    vec3 lightDir;
-    float anisotropy;
-    vec3 lightColor;
-    float intensity;
-    vec2 resolution;
-    int cascadeCount;
-    float maxDistance;
-    int firstCascade; // the first that holds every caster towards the sun (CsmFrame::firstWhole): those before it, only what stands near them
-} params;
+    SfeVolumetricBlock params;
+};
 
 const int STEPS = 16;
 // A point on the ray in every cascade's light space is linear in the distance along it (the light's projection is

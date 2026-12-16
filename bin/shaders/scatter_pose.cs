@@ -24,8 +24,8 @@ layout(SFE_SET(0, 30), std430) readonly buffer ScatterLists {
 };
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 SFE_PUSH_BLOCK ScatterPoseStep {
     uvec4 count; // x the word of `lists` that holds how many places there are

@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_gpu_scene_steps.glsl"
 // Glass blends over what is behind it, so it is drawn far to near, one command per instance. Three
 // stages over the same buffers, chosen by the push constants:
 //   0 key:  cull each instance against the view and write its distance along the view direction
@@ -15,7 +16,7 @@ layout(SFE_SET(0, 29), std430) writeonly buffer Visible {
 };
 
 layout(SFE_SET(0, 30), std430) writeonly buffer Commands {
-    DrawCommand commands[];
+    SfeDrawCommand commands[];
 };
 
 struct SortKey {
@@ -27,16 +28,8 @@ layout(SFE_SET(0, 32), std430) buffer Keys {
 };
 
 SFE_PUSH_BLOCK GlassStep {
-    uint stage;
-    uint count;       // real instances
-    uint paddedCount; // power of two, the sort's range
-    uint j;
-    uint k;
-    uint base;        // first instance slot of the glass batch
-    uint pad0;
-    uint pad1;
-    vec4 forward;     // xyz the way the camera looks; its place is the view's lodOrigin
-} step;
+    SfeGlassStep step;
+};
 
 const float kCulled = -3.0e38;
 
@@ -56,7 +49,7 @@ void main() {
             keys[i] = SortKey(kCulled, 0xFFFFFFFFu);
             return;
         }
-        SceneInstance instance = instances[step.base + i];
+        SfeSceneInstance instance = instances[step.base + i];
         GpuMesh mesh = meshes[instance.mesh];
         mat4 m = model[instance.entity];
         vec3 center;
@@ -89,18 +82,18 @@ void main() {
     }
     SortKey key = keys[i];
     if (key.depth == kCulled) {
-        commands[i] = DrawCommand(0u, 0u, 0u, 0, i);
+        commands[i] = SfeDrawCommand(0u, 0u, 0u, 0, i);
         return;
     }
-    SceneInstance instance = instances[key.instance];
+    SfeSceneInstance instance = instances[key.instance];
     // Glass is drawn at its full level, its chain held whole as it is asked (gpu_need.cs); till then at the finest held, and
     // not at all while it holds none (MeshStreaming).
     GpuMesh first = meshes[instance.mesh];
     if (first.lodHeld >= first.lodCount) {
-        commands[i] = DrawCommand(0u, 0u, 0u, 0, i);
+        commands[i] = SfeDrawCommand(0u, 0u, 0u, 0, i);
         return;
     }
     GpuMesh mesh = meshes[instance.mesh + first.lodHeld];
     visible[i] = SfeInstance(instance.entity, instance.material, instance.boneOffset, 0u);
-    commands[i] = DrawCommand(mesh.indexCount, 1u, mesh.firstIndex, int(mesh.firstVertex), i);
+    commands[i] = SfeDrawCommand(mesh.indexCount, 1u, mesh.firstIndex, int(mesh.firstVertex), i);
 }

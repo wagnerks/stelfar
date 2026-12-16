@@ -1,6 +1,9 @@
 #ifndef SFE_PARTICLE_GLSL
 #define SFE_PARTICLE_GLSL
-// One particle (Particles::GpuParticle, renderModule/Particles.h): moved in particles.cs, drawn by particle_chip.vs (chips),
+#include "sfe_shared.glsl"
+// Shared with C++: renderModule/Particles.h is its home (renderModule/GpuShared.h).
+
+// One particle (renderModule/Particles.h): moved in particles.cs, drawn by particle_chip.vs (chips),
 // particle_liquid.vs (drops) and particle_sprite.vs.
 struct SfeParticle {
     vec4 posAge;  // xyz where, w seconds since it was let go
@@ -16,6 +19,35 @@ struct SfeParticle {
                   // take its colour from the picture (Burst::colourOf): xyz where, w minus the share of it it is
 };
 
+// The catchers (Particles::catchers): the world into each one's frame, its low corner and cells' metres (w), its
+// cells across and where its shape starts in `shapes` (w); a bit a cell, x fastest, then z, then y.
+struct SfeCatcher {
+    mat4 toLocal;
+    vec4 low;
+    uvec4 cells;
+};
+
+// The drops caught in a frame slot (particles.cs's SfeCaught): how many, counting up for good, before their records.
+struct SfeCaughtHead {
+    uint count;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+// What the step (particles.cs) is pushed.
+struct SfeParticleStep {
+    float dt;
+    uint start;      // where the first of those let go this frame goes
+    uint count;      // how many were let go
+    float windSpeed; // metres a second of a wind of strength 1
+    uint catchers;   // how many of `catchers` to try
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+#ifndef SFE_SHARED_TYPES
 const float kSfeParticleChip = 0.0;
 const float kSfeParticleMote = 1.0;
 const float kSfeParticleSpark = 2.0;
@@ -52,4 +84,5 @@ float sfeParticleSize(SfeParticle p) {
 
 // The vertex of a particle not drawn by this pass: off every side of the picture.
 const vec4 kSfeParticleHidden = vec4(2.0, 2.0, 2.0, 1.0);
+#endif
 #endif

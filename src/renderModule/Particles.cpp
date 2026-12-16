@@ -8,7 +8,7 @@
 namespace SFE::Render::Particles {
 	namespace {
 		std::mutex gMutex;
-		std::vector<GpuParticle> gPending;
+		std::vector<SfeParticle> gPending;
 		std::mt19937 gRandom{ 0x5eedu };
 		double gAliveUntil = -1.0;
 		double gLiquidUntil = -1.0;
@@ -22,7 +22,6 @@ namespace SFE::Render::Particles {
 			bool placed = false;
 		};
 		std::array<Held, kCatchers> gCatchers;
-		static_assert(sizeof(Math::Mat4) == sizeof(GpuCatcher::toLocal));
 		std::vector<Caught> gCaught;
 
 		// A point evenly anywhere in the ball of radius 1.
@@ -37,11 +36,11 @@ namespace SFE::Render::Particles {
 		}
 	}
 
-	void spawn(const Burst& burst, std::mt19937& random, std::vector<GpuParticle>& out) {
+	void spawn(const Burst& burst, std::mt19937& random, std::vector<SfeParticle>& out) {
 		std::uniform_real_distribution<float> unit(0.f, 1.f);
 		const auto off = [&](float value, float share) { return value * (1.f + share * (2.f * unit(random) - 1.f)); };
 		for (uint32_t i = 0; i < burst.count; ++i) {
-			GpuParticle p;
+			SfeParticle p{};
 			const auto at = burst.at + inBall(random) * burst.spread;
 			const auto velocity = burst.velocity + inBall(random) * burst.scatter;
 			const float shade = 1.f - burst.shade * unit(random);
@@ -91,8 +90,8 @@ namespace SFE::Render::Particles {
 		}
 	}
 
-	std::vector<GpuParticle> take(double now) {
-		std::vector<GpuParticle> taken;
+	std::vector<SfeParticle> take(double now) {
+		std::vector<SfeParticle> taken;
 		std::lock_guard lock(gMutex);
 		if (gPending.size() <= kMaxSpawn) {
 			taken.swap(gPending);
@@ -159,7 +158,7 @@ namespace SFE::Render::Particles {
 		return told;
 	}
 
-	uint32_t catchers(std::array<GpuCatcher, kCatchers>& out, std::array<uint64_t, kCatchers>& versions) {
+	uint32_t catchers(std::array<SfeCatcher, kCatchers>& out, std::array<uint64_t, kCatchers>& versions) {
 		std::lock_guard lock(gMutex);
 		uint32_t count = 0;
 		for (uint32_t id = 0; id < kCatchers; ++id) {
@@ -170,7 +169,7 @@ namespace SFE::Render::Particles {
 			if (!held.placed || held.shape.filled.empty()) {
 				continue;
 			}
-			std::memcpy(gpu.toLocal, &held.toLocal, sizeof(gpu.toLocal));
+			gpu.toLocal = held.toLocal;
 			gpu.low[0] = held.shape.low.x;
 			gpu.low[1] = held.shape.low.y;
 			gpu.low[2] = held.shape.low.z;

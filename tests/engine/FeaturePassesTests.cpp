@@ -295,7 +295,7 @@ namespace SFE::EngineTests {
 		Render::AmbientVolumes volumes;
 		const Math::Vec3 point{};
 		EXPECT_FLOAT_EQ(volumes.transmission(point), 1.f);
-		Render::AmbientVolume volume;
+		Render::SfeAmbientVolume volume{};
 		for (auto& plane : volume.planes) {
 			plane = { 0.f, 0.f, 0.f, 1.f };
 		}

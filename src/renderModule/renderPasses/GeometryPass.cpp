@@ -43,6 +43,11 @@
 
 using namespace SFE::Render::RenderPasses;
 
+namespace SFE::Render {
+	// What a fur shell's draw is pushed: SfeFurShell.
+#include "../../../bin/shaders/sfe_fur_shell.glsl"
+}
+
 namespace {
 	// The foliage pre-pass (drawGBuffer): g_buffer_masked.fs's cut alone, into the depth, and then the surface shaded
 	// where that depth is its own. All three are sfe_gbuffer_masked.glsl, so they cut alike.
@@ -797,7 +802,9 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 				rhi->cmdBindDescriptorSets(list, fur, 0, sets, 2);
 				UserFrameSet::instance().bind(list, fur);
 				for (uint32_t shell = 1; shell <= group.furShells; ++shell) {
-					const struct { uint32_t shell; uint32_t shells; uint32_t pad[2]; } push{ shell, group.furShells, {} };
+					SFE::Render::SfeFurShell push{};
+					push.shell = shell;
+					push.shells = group.furShells;
 					rhi->cmdPushConstants(list, fur, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
 					scene.draw(list, view, group, secondPhase);
 				}
@@ -1150,7 +1157,7 @@ void GeometryPass::initGrid(const Render::DescriptorSetLayoutHandle frameLayout)
 	if (frameLayout) {
 		pipelineDesc.descriptorSetLayouts = { frameLayout };
 	}
-	pipelineDesc.pushConstantSize = static_cast<uint32_t>(sizeof(GridDrawData));
+	pipelineDesc.pushConstantSize = static_cast<uint32_t>(sizeof(SfeGridPush));
 	pipelineDesc.topology = PrimitiveTopology::Triangles;
 	pipelineDesc.cullMode = CullMode::None;
 	pipelineDesc.frontFace = FrontFace::CounterClockWise;
@@ -1176,9 +1183,9 @@ void GeometryPass::drawGrid(SystemsModule::RenderData& renderDataHandle, Render:
 	}
 	rhi->cmdBindIndexBuffer(cmd, mGridEBO, IndexType::Uint32);
 	rhi->cmdBindVertexBuffer(cmd, 0, mGridVBO);
-	mGridDrawData.viewPos.xyz = renderDataHandle.mCameraPos;
-	mGridDrawData.far = renderDataHandle.cameraProjection.getFar();
-	mGridDrawData.near = renderDataHandle.cameraProjection.getNear();
+	mGridDrawData.cameraPos.xyz = renderDataHandle.mCameraPos;
+	mGridDrawData.farPlane = renderDataHandle.cameraProjection.getFar();
+	mGridDrawData.nearPlane = renderDataHandle.cameraProjection.getNear();
 	rhi->cmdPushConstants(cmd, mGridPipeline, mGridDrawData);
 	rhi->cmdDrawIndexed(cmd, 6);
 }

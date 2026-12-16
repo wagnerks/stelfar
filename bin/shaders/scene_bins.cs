@@ -36,5 +36,5 @@ void main() {
     SfeTreeBin bin = sfeTreeBins[b];
     GpuMesh mesh = meshes[bin.mesh];
     uint at = (view.occlusion == 2u ? view.batchCount : 0u) + bin.batch;
-    commands[at] = DrawCommand(mesh.indexCount, count, mesh.firstIndex, int(mesh.firstVertex), walk.region + base);
+    commands[at] = SfeDrawCommand(mesh.indexCount, count, mesh.firstIndex, int(mesh.firstVertex), walk.region + base);
 }

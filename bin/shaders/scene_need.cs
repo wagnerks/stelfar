@@ -27,20 +27,8 @@ layout(SFE_SET(0, 65), std430) buffer Need {
 };
 
 SFE_PUSH_BLOCK SceneNeedStep {
-    vec4 eye;       // xyz the player's camera, w the pixels a metre covers a metre away
-    uint itemCount;      // the tree's copies' slots
-    uint words;          // the materials' words: 0 none measured
-    float nearest;
-    float lead;
-    uint seenKnown;      // 1: lastSeen says which were seen; 0: every copy counts as seen
-    uint meshBase;       // where the meshes' words start
-    uint meshWords;      // and how many there are: 0 none measured
-    float pixelsPerUnit; // the pixels a unit of radius covers a unit away (sfeLodPixelsPerUnit, the camera's)
-    float voxelThreshold; // the G-buffer walk's for voxels: 0 none drawn
-    float nearPlane;      // the camera's
-    float cornerCos;      // the cosine of the angle from its axis to a corner of its screen
-    float shadowScale;    // the pixels a caster counts as, of the camera's (gpu_need.cs's levelScale of the shadow list)
-} step;
+    SfeSceneNeedStep step;
+};
 
 void main() {
     uint slot = gl_GlobalInvocationID.x;

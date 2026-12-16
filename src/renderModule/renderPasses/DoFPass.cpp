@@ -69,15 +69,13 @@ void DoFPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 		return;
 	}
 
-	mParams.viewX = renderDataHandle.mCameraPos.x;
-	mParams.viewY = renderDataHandle.mCameraPos.y;
-	mParams.viewZ = renderDataHandle.mCameraPos.z;
+	mParams.viewPos = renderDataHandle.mCameraPos;
 	mParams.focusDistance = renderDataHandle.graphics.dofFocus;
 	mParams.focusRange = renderDataHandle.graphics.dofRange;
 	mParams.maxBlur = renderDataHandle.graphics.dofBlur;
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	mParams.resX = screen.postW > 0 ? static_cast<float>(screen.postW) : 1.f;
-	mParams.resY = screen.postH > 0 ? static_cast<float>(screen.postH) : 1.f;
+	mParams.resolution.x = screen.postW > 0 ? static_cast<float>(screen.postW) : 1.f;
+	mParams.resolution.y = screen.postH > 0 ? static_cast<float>(screen.postH) : 1.f;
 	const auto params = rhi->allocTransient(mParams);
 
 	std::vector<SFE::Render::WriteDescriptor> writes;
@@ -106,7 +104,7 @@ void DoFPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 		SFE::Render::WriteDescriptor w{};
 		w.set = mSet;
 		w.binding = 15;
-		w.buffers.push_back({ params.buffer, 0, sizeof(Params) });
+		w.buffers.push_back({ params.buffer, 0, sizeof(SfeDofBlock) });
 		writes.push_back(std::move(w));
 	}
 	rhi->updateDescriptorSets(writes);

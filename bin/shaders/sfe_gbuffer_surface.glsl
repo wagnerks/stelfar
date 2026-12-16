@@ -53,8 +53,8 @@ layout(SFE_SET(1, 18)) uniform sampler2D texture_fur;
 #ifndef SFE_SHARED_MATRICES_DECLARED
 #define SFE_SHARED_MATRICES_DECLARED
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;   // named as g_buffer.vs names it: OpenGL links the two and wants the block alike
+    SfeRenderMatrices matrices;   // named as g_buffer.vs names it: OpenGL links the two and wants the block alike
+};
 #endif
 
 #include "sfe_relief.glsl"

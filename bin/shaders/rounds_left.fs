@@ -5,8 +5,8 @@
 // shadeGround): so the round, a costly program, runs on them alone, the rest rejected by the stencil before they are
 // shaded. Shaded a block at once where the rounds are, by the same rate image: its word is the block's.
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 // Always made with its round (Rounds::leftShader); the second round's when compiled plain.
 #ifndef SFE_ROUND
 #define SFE_ROUND 1

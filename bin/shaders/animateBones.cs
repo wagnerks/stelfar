@@ -1,97 +1,26 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_animation.glsl"
 // One invocation per animated character, all clips at once.
 layout(local_size_x = 16) in;
 
-
-struct BoneDesc {
-    mat4 offset;
-    mat4 restLocal;
-    int parent;
-    int posOff;
-    int posCnt;
-    int rotOff;
-    int rotCnt;
-    int sclOff;
-    int sclCnt;
-    int boneId;
-    float radius;    // the farthest vertex weighted to the bone, in its bind space
-    uint boundsMask; // the pose boxes of the meshes it moves
-    // Ticks between a channel's keys when every gap is the same, else 0.
-    float posStep;
-    float rotStep;
-    float sclStep;
-    float _p0;
-    float _p1;
-    float _p2;
-};
-
-struct Vec3Key {
-    vec3 value;
-    float time;
-};
-
-struct QuatKey {
-    vec4 q;
-    float time;
-    float p0;
-    float p1;
-    float p2;
-};
-
-layout(SFE_SET(0, 20), std430) readonly buffer BoneDescs { BoneDesc bones[]; };
-layout(SFE_SET(0, 21), std430) readonly buffer PosKeys { Vec3Key posKeys[]; };
-layout(SFE_SET(0, 22), std430) readonly buffer RotKeys { QuatKey rotKeys[]; };
-layout(SFE_SET(0, 23), std430) readonly buffer SclKeys { Vec3Key sclKeys[]; };
+layout(SFE_SET(0, 20), std430) readonly buffer BoneDescs { SfeBoneDesc bones[]; };
+layout(SFE_SET(0, 21), std430) readonly buffer PosKeys { SfeVec3Key posKeys[]; };
+layout(SFE_SET(0, 22), std430) readonly buffer RotKeys { SfeQuatKey rotKeys[]; };
+layout(SFE_SET(0, 23), std430) readonly buffer SclKeys { SfeVec3Key sclKeys[]; };
 layout(SFE_SET(0, 24), std430) readonly buffer Order { int order[]; };
 layout(SFE_SET(0, 2), std430) buffer OutBones { mat4 outBones[]; };
 // Last frame's pose, for the motion vectors the G-buffer writes: each bone's matrix is moved here before the
 // new one overwrites it.
 layout(SFE_SET(0, 9), std430) buffer PrevBones { mat4 prevBones[]; };
 
-const uint kPlaying = 1u;
-const uint kLoop = 2u;
-const uint kBlending = 4u;
-
-// Written only when the character's animation or armature changes.
-struct AnimRecord {
-    mat4 armatureTransform;
-    uint boneOffset; // the entity's first matrix in OutBones, and its first row in Worlds
-    uint descOffset; // the clip's first entry in BoneDescs and Order
-    uint boneCount;
-    uint flags;      // kPlaying, kLoop, and the pose bounds count in bits 8-15
-    float start;     // seconds on the clock at which the clip was at tick 0
-    float ticksPerSecond;
-    float duration;
-    float stoppedTime; // the tick shown while not playing
-    // The clip being faded out of, over the same armature; fromFlags has kBlending while there is one.
-    uint fromDescOffset;
-    uint fromFlags;
-    float fromStart;
-    float fromTicksPerSecond;
-    float fromDuration;
-    float fromStoppedTime;
-    float blendStart;
-    float blendDuration;
-    // A turn laid over the clip in the model's space (AnimationComponent::mLook), made in part by each of up to four
-    // bones about its own joint; -1 for no bone.
-    vec4 look;
-    ivec4 lookBone;
-    vec4 lookShare;
-    // And AnimationComponent::mTwist the same way, laid on before the look.
-    vec4 twist;
-    ivec4 twistBone;
-    vec4 twistShare;
-};
-
 layout(SFE_SET(0, 25), std430) readonly buffer AnimRecords {
-    AnimRecord records[];
+    SfeAnimRecord records[];
 };
 
 SFE_PUSH_BLOCK AnimClock {
-    float now; // seconds, on the same epoch as the records' start
-    uint count;
-} clock;
+    SfeAnimClock clock;
+};
 
 // Bone world matrices without the offset, indexed like OutBones. A local array of them cost NVIDIA's GL
 // driver ~20 ms for a thousand characters.
@@ -190,8 +119,8 @@ vec3 lerpVec3Keys(int off, int cnt, float t, float step) {
         return posKeys[off].value;
     }
     int i = findKey(t, off, cnt, step);
-    Vec3Key a = posKeys[off + i];
-    Vec3Key b = posKeys[off + i + 1];
+    SfeVec3Key a = posKeys[off + i];
+    SfeVec3Key b = posKeys[off + i + 1];
     precise float f = (t - a.time) / (b.time - a.time);
     precise vec3 v = a.value * (1.0 - f) + b.value * f;
     return v;
@@ -205,8 +134,8 @@ vec3 lerpSclKeys(int off, int cnt, float t, float step) {
         return sclKeys[off].value;
     }
     int i = findSclKey(t, off, cnt, step);
-    Vec3Key a = sclKeys[off + i];
-    Vec3Key b = sclKeys[off + i + 1];
+    SfeVec3Key a = sclKeys[off + i];
+    SfeVec3Key b = sclKeys[off + i + 1];
     precise float f = (t - a.time) / (b.time - a.time);
     precise vec3 v = a.value * (1.0 - f) + b.value * f;
     return v;
@@ -247,29 +176,29 @@ vec4 lerpQuatKeys(int off, int cnt, float t, float step) {
         return qn;
     }
     int i = findQuatKey(t, off, cnt, step);
-    QuatKey a = rotKeys[off + i];
-    QuatKey b = rotKeys[off + i + 1];
+    SfeQuatKey a = rotKeys[off + i];
+    SfeQuatKey b = rotKeys[off + i + 1];
     precise float f = (t - a.time) / (b.time - a.time);
     return nlerpQuat(a.q, b.q, f);
 }
 
 // AnimationComponent::time() on the CPU is the same formula.
 float clipTime(uint flags, float start, float ticksPerSecond, float duration, float stoppedTime) {
-    if ((flags & kPlaying) == 0u) {
+    if ((flags & kSfeAnimPlaying) == 0u) {
         return stoppedTime;
     }
     precise float t = (clock.now - start) * ticksPerSecond;
     if (duration <= 0.0) {
         return t;
     }
-    if ((flags & kLoop) != 0u) {
+    if ((flags & kSfeAnimLoop) != 0u) {
         precise float looped = t - duration * floor(t / duration);
         return looped;
     }
     return min(t, duration);
 }
 
-float animTime(AnimRecord r) {
+float animTime(SfeAnimRecord r) {
     return clipTime(r.flags, r.start, r.ticksPerSecond, r.duration, r.stoppedTime);
 }
 
@@ -294,7 +223,7 @@ vec4 matToQuat(mat3 m) {
 }
 
 // A bone's local position, rotation and scale at `time`: its keys where it has them, its rest pose elsewhere.
-void samplePose(BoneDesc b, float time, out vec3 pos, out vec4 rot, out vec3 scl) {
+void samplePose(SfeBoneDesc b, float time, out vec3 pos, out vec4 rot, out vec3 scl) {
     mat4 rest = b.restLocal;
     scl = vec3(length(rest[0].xyz), length(rest[1].xyz), length(rest[2].xyz));
     pos = b.posCnt > 0 ? lerpVec3Keys(b.posOff, b.posCnt, time, b.posStep) : rest[3].xyz;
@@ -313,12 +242,12 @@ void main() {
     if (index >= clock.count) {
         return;
     }
-    AnimRecord inst = records[index];
+    SfeAnimRecord inst = records[index];
     float time = animTime(inst);
     // How far into the current clip a crossfade has come; 1 when there is none, and then the blend is skipped.
     float blend = 1.0;
     float fromTime = 0.0;
-    if ((inst.fromFlags & kBlending) != 0u && inst.blendDuration > 0.0) {
+    if ((inst.fromFlags & kSfeAnimBlending) != 0u && inst.blendDuration > 0.0) {
         blend = clamp((clock.now - inst.blendStart) / inst.blendDuration, 0.0, 1.0);
         fromTime = clipTime(inst.fromFlags, inst.fromStart, inst.fromTicksPerSecond, inst.fromDuration, inst.fromStoppedTime);
     }
@@ -332,7 +261,7 @@ void main() {
     }
     for (int i = 0; i < int(inst.boneCount); ++i) {
         int bi = order[desc + i];
-        BoneDesc b = bones[desc + bi];
+        SfeBoneDesc b = bones[desc + bi];
 
         precise mat4 local = b.restLocal;
         if (blend < 1.0) {

@@ -1,9 +1,12 @@
 #pragma once
 #include <vector>
+#include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
+	// What dof.fs is given: SfeDofBlock.
+#include "../../../bin/shaders/sfe_dof_block.glsl"
 	class DoFPass : public RenderPass {
 	public:
 		void init(SystemsModule::RenderData& renderDataHandle) override;
@@ -11,15 +14,8 @@ namespace SFE::Render::RenderPasses {
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 
 	private:
-		struct Params {
-			float viewX = 0.f, viewY = 0.f, viewZ = 0.f;
-			float focusDistance = 18.f;
-			float focusRange = 28.f;
-			float maxBlur = 3.5f;
-			float resX = 1.f, resY = 1.f;
-		};
 
-		Params mParams;
+		SfeDofBlock mParams{};
 		Held<TextureHandle> mColor;
 		Held<FramebufferHandle> mFbo;
 		Held<SamplerHandle> mLinear;

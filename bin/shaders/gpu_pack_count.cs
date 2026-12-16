@@ -12,8 +12,8 @@ void main() {
     uint stretch = gl_WorkGroupID.x;
     uint t = gl_LocalInvocationID.x;
     uint g = sfePackGroup(stretch);
-    uvec4 range = groups.ranges[g];
-    uint i = (stretch - range.z) * SFE_PACK_STRETCH + t;
+    uvec4 range = groupRanges[g];
+    uint i = (stretch - range.z) * kSfePackStretch + t;
     if (t == 0u) {
         live = 0u;
     }

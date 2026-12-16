@@ -9,15 +9,15 @@
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::Render {
-	// One material as the shaders read it (GpuMaterial.h).
-	struct GpuMaterial;
+	// One material as the shaders read it (SfeMaterial.h).
+	struct SfeMaterial;
 
 	// One entry per distinct material, keyed by MaterialRules::materialHash and counted by the instances using it.
 	// An index stays valid while it is held; a released one is reused, so editing a material (a slider drag gives
 	// a new hash per step) does not grow the table.
 	class GpuMaterialTable {
 	public:
-		// Defined in the .cpp, where GpuMaterial is whole.
+		// Defined in the .cpp, where SfeMaterial is whole.
 		GpuMaterialTable();
 		~GpuMaterialTable();
 
@@ -45,7 +45,7 @@ namespace SFE::Render {
 		// For tests.
 		size_t liveEntries();
 		// A copy of the entry at `index` as it is uploaded; a default one out of range.
-		GpuMaterial entry(uint32_t index);
+		SfeMaterial entry(uint32_t index);
 
 	private:
 		struct EntryState {
@@ -63,7 +63,7 @@ namespace SFE::Render {
 		std::vector<uint32_t> mGlassRefs{ 0 };
 		std::mutex mMutex;
 		std::unordered_map<uint64_t, uint32_t> mIndexByHash;
-		std::vector<GpuMaterial> mEntries;
+		std::vector<SfeMaterial> mEntries;
 		std::vector<EntryState> mStates;
 		std::vector<uint32_t> mFree;
 		std::vector<uint32_t> mDirty; // entries to upload

@@ -131,9 +131,9 @@ namespace SFE::MeshLodTests {
 	// Which level of a chain is drawn (shaders/sfe_lod.glsl, the scene's culls' and through LodRule.h a pass's of its own
 	// instances): the coarsest whose error is within the allowed share of the mesh's extent, and that share growing with
 	// the distance and the bias, never finer than a shadow map's texels show.
-	constexpr float kErrors[GpuMesh::kMaxLodErrors] = { 0.01f, 0.02f, 0.04f, 0.08f, 0.16f, 0.32f };
+	constexpr float kErrors[kSfeMeshLodErrors] = { 0.01f, 0.02f, 0.04f, 0.08f, 0.16f, 0.32f };
 
-	constexpr float kNoneLost[GpuMesh::kMaxLodErrors] = {};
+	constexpr float kNoneLost[kSfeMeshLodErrors] = {};
 
 	TEST(LodRule, TheCoarsestLevelWithinTheAllowedError) {
 		using Render::LodRule::sfeLodLevel;
@@ -148,7 +148,7 @@ namespace SFE::MeshLodTests {
 	// a twig gone is a stroke less, not an edge moved.
 	TEST(LodRule, ALevelThatLostAPieceWaitsForItsOwnAllowance) {
 		using Render::LodRule::sfeLodLevel;
-		constexpr float kLost[GpuMesh::kMaxLodErrors] = { 0.f, 0.f, 0.005f, 0.01f, 0.02f, 0.04f };
+		constexpr float kLost[kSfeMeshLodErrors] = { 0.f, 0.f, 0.005f, 0.01f, 0.02f, 0.04f };
 		EXPECT_EQ(sfeLodLevel(kErrors, kLost, 7u, 1.f, 0.f), 2u) << "the levels that lost nothing";
 		EXPECT_EQ(sfeLodLevel(kErrors, kLost, 7u, 1.f, 0.01f), 4u);
 		EXPECT_EQ(sfeLodLevel(kErrors, kLost, 7u, 0.04f, 1.f), 3u) << "and still within the allowed error";
@@ -429,6 +429,6 @@ namespace SFE::MeshLodTests {
 		ASSERT_TRUE(FileSystem::readFile("shaders/sfe_lod.glsl", rule));
 		std::smatch errors;
 		ASSERT_TRUE(std::regex_search(rule, errors, std::regex(R"(float errors\[(\d+)\])")));
-		EXPECT_EQ(std::stoul(errors[1].str()), GpuMesh::kMaxLodErrors) << "sfe_lod.glsl's errors are not GpuMesh::lodErrors";
+		EXPECT_EQ(std::stoul(errors[1].str()), kSfeMeshLodErrors) << "sfe_lod.glsl's errors are not GpuMesh::lodErrors";
 	}
 }

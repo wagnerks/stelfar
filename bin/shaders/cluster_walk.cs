@@ -67,7 +67,7 @@ void main() {
         uint root = mesh.clusterRoot;
         mat4 m = model[copy.entity];
         float stretch = sfeClusterStretch(m);
-        bool cones = params.cones != 0u && (sfeClusterDraws[copy.draw].y & 1u) != 0u;
+        bool cones = params.cones != 0u && (sfeClusterDraws[copy.draw].cones & 1u) != 0u;
         // Every invocation is past the last job's last read of its tier's count, the barrier after it, before it is set
         // again here.
         if (local == 0u) {

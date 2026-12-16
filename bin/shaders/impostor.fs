@@ -46,8 +46,8 @@ layout(depth_greater) out float gl_FragDepth;
 layout(depth_greater) out float gl_FragDepth;
 #else
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 layout(location = 14) in vec4 vClip;
 layout(location = 15) in vec4 vPrevClip;
 // The scene's depth is reversed: a hit behind the card is nearer 0.

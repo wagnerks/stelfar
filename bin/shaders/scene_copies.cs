@@ -68,10 +68,10 @@ void main() {
                 }
                 float told = walk.perspective != 0u ? max(depth, 0.0) : kSfeTreeFlatWanted;
                 if (view.occlusion != 1u) {
-                    atomicMin(feedback.entries[sfeTreeShapeWord(shapeIndex)], sfeImpostorWanted(size, floatBitsToUint(told)));
-                    atomicAdd(feedback.entries[sfeTreeShapeCount(shapeIndex, size)], 1u);
+                    atomicMin(feedbackEntries[sfeTreeShapeWord(shapeIndex)], sfeImpostorWanted(size, floatBitsToUint(told)));
+                    atomicAdd(feedbackEntries[sfeTreeShapeCount(shapeIndex, size)], 1u);
                     if (walk.perspective != 0u) {
-                        atomicAdd(feedback.entries[sfeTreeShapeSharpCount(shapeIndex, sharp)], 1u);
+                        atomicAdd(feedbackEntries[sfeTreeShapeSharpCount(shapeIndex, sharp)], 1u);
                     }
                 }
                 asImpostor = impostor.layer != kSfeTreeNone && impostor.error > 0.0

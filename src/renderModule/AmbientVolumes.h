@@ -4,33 +4,30 @@
 #include <array>
 #include "mathModule/Forward.h"
 #include "mathModule/MatrixOperations.h"
+#include "renderModule/GpuShared.h"
 
 namespace SFE::Render {
-	// Six inward half-spaces in local space. Mirrors deferred_shading.fs (std140).
-	struct AmbientVolume {
-		Math::Mat4 toLocal{ 1.f };
-		Math::Vec4 planes[6]{};
-		Math::Vec4 attenuation{ 1.f, 0.01f, 0.f, 0.f }; // transmission, fade width
+	// A shelter's enclosure as the lighting reads it: SfeAmbientVolume (sfe_ambient_volume.glsl).
+#include "../../bin/shaders/sfe_ambient_volume.glsl"
 
-		float weight(const Math::Vec3& world) const {
-			const auto p = toLocal * Math::Vec4{ world, 1.f };
-			const float width = (std::max)(attenuation.y, 1.e-5f);
-			float depth = width;
-			for (const auto& plane : planes) {
-				depth = (std::min)(depth, plane.x*p.x + plane.y*p.y + plane.z*p.z + plane.w);
-			}
-			const float t = (std::max)(0.f, depth / width);
-			return t*t*(3.f - 2.f*t);
+	// How far inside `volume` the point `world` is, 0 at its faces to 1 a fade's width in.
+	inline float ambientWeight(const SfeAmbientVolume& volume, const Math::Vec3& world) {
+		const auto p = volume.toLocal * Math::Vec4{ world, 1.f };
+		const float width = (std::max)(volume.attenuation.y, 1.e-5f);
+		float depth = width;
+		for (const auto& plane : volume.planes) {
+			depth = (std::min)(depth, plane.x*p.x + plane.y*p.y + plane.z*p.z + plane.w);
 		}
-	};
-	static_assert(sizeof(AmbientVolume) == 176);
+		const float t = (std::max)(0.f, depth / width);
+		return t*t*(3.f - 2.f*t);
+	}
 
 	struct AmbientVolumes {
-		std::array<AmbientVolume, 4> volumes{};
+		std::array<SfeAmbientVolume, kSfeAmbientVolumes> volumes{};
 		size_t count = 0;
 		float eyeAdaptation = 0.5f;
 
-		bool add(const AmbientVolume& volume) {
+		bool add(const SfeAmbientVolume& volume) {
 			if (count >= volumes.size()) {
 				return false;
 			}
@@ -41,7 +38,7 @@ namespace SFE::Render {
 			float result = 1.f;
 			for (size_t i = 0; i < count; ++i) {
 				const auto& v = volumes[i];
-				result = (std::min)(result, 1.f + (v.attenuation.x - 1.f) * v.weight(world));
+				result = (std::min)(result, 1.f + (v.attenuation.x - 1.f) * ambientWeight(v, world));
 			}
 			return result;
 		}

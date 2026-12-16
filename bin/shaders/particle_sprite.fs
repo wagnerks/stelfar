@@ -10,8 +10,8 @@ layout(location = 4) in float vSoft;
 layout(location = 5) in vec4 vScreen;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 layout(SFE_SET(0, 4)) uniform sampler2D sceneDepth;
 
 layout(location = 0) out vec4 FragColor;

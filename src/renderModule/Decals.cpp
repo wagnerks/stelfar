@@ -126,7 +126,7 @@ namespace SFE::Render {
 			}
 			set.declare(binding);
 		};
-		declare({ kRecordsBinding, UserFrameSet::Kind::StorageBuffer, UserFrameSet::Fill::Zero, sizeof(GpuDecal), "Decals' records" });
+		declare({ kRecordsBinding, UserFrameSet::Kind::StorageBuffer, UserFrameSet::Fill::Zero, sizeof(SfeDecal), "Decals' records" });
 		declare({ kGridBinding, UserFrameSet::Kind::StorageBuffer, UserFrameSet::Fill::Zero, 16u, "Decals' grid" });
 		declare({ kPicturesBinding, UserFrameSet::Kind::Texture2DArray, UserFrameSet::Fill::Zero, 0u, "Decals' pictures" });
 		if (!mDeclared) {
@@ -332,7 +332,7 @@ namespace SFE::Render {
 				}
 				rhi.updateBuffer(buffer, 0, bytes, data);
 			};
-			send(mRecords, mRecordsBytes, streams.records.data(), streams.records.size() * sizeof(GpuDecal), "Decals' records", kRecordsBinding);
+			send(mRecords, mRecordsBytes, streams.records.data(), streams.records.size() * sizeof(SfeDecal), "Decals' records", kRecordsBinding);
 			send(mGrid, mGridBytes, streams.grid.data(), streams.grid.size() * sizeof(uint32_t), "Decals' grid", kGridBinding);
 		}
 		if (mRecords) {

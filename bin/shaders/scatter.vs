@@ -28,8 +28,8 @@ layout(SFE_SET(0, 29), std430) readonly buffer ScatterPoses {
 };
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 SFE_SCATTER_DRAW
 

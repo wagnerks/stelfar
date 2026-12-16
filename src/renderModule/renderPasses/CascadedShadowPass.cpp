@@ -55,6 +55,11 @@
 
 using namespace SFE::Render::RenderPasses;
 
+namespace SFE::Render {
+#include "../../../bin/shaders/sfe_cascade_push.glsl"
+}
+using SFE::Render::SfeCascadePush;
+
 namespace {
 	// How far the camera goes from where a cascade was drawn, as a share of its half width, before it is drawn anew
 	// whatever the refresh rate: a teleport, a fall. Walking never goes that far between two of its frames.
@@ -391,7 +396,7 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	// Set 3, the application's frame data (UserFrameSet), for what its dissolve hook (sfe_user_dissolve.glsl, in
 	// cascadeShadowMap.fs) reads of its own; the three pipelines below are made from this desc.
 	UserFrameSet::instance().extend(pipelineDesc);
-	pipelineDesc.pushConstantSize = 16u;
+	pipelineDesc.pushConstantSize = sizeof(SfeCascadePush);
 	// The vertex shader applies the cascade matrix now, so it needs the push block too.
 	pipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
 	// Every pipeline below made for each kind of vertex (GpuScene::VertexKind): the casters that hang from no bone, the skin's
@@ -766,12 +771,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		const bool marks = rhi->gpuShaderMarks();
 
 		// sfe_cascade_push.glsl's, the casters' and the voxels'.
-		struct ShadowPush {
-			int cascadeLayer = 0;
-			float leafLight = 0.f;
-			float nearOnly = 0.f; // 1: the cascade holds only what stands near it, clipped at its near plane
-			float pad = 0.f;
-		} push;
+		SfeCascadePush push{};
 		push.cascadeLayer = static_cast<int>(layer);
 		push.leafLight = renderDataHandle.graphics.shadowLeafLight;
 		push.nearOnly = layer < mData.firstWhole ? 1.f : 0.f;

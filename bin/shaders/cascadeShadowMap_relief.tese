@@ -12,8 +12,8 @@
 layout(triangles, fractional_odd_spacing, ccw) in;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
     mat4 lightSpaceMatrices[6];

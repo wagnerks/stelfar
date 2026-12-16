@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_contact_gi.glsl"
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
 
@@ -9,20 +10,12 @@ layout(SFE_SET(0, 2)) uniform sampler2D gAlbedoSpec;
 layout(SFE_SET(0, 3)) uniform sampler2D gNormal;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 layout(SFE_SET(0, 15), std140) uniform PushConstants {
-    vec3 lightDir;
-    float contactStrength;
-    vec3 lightColor;
-    float giStrength;
-    vec3 viewPos;
-    float maxDistance;
-    vec2 resolution;
-    float thickness;
-    float giRadius;
-} params;
+    SfeContactGiBlock params;
+};
 
 const int CONTACT_STEPS = 16;
 const int GI_SAMPLES = 8;

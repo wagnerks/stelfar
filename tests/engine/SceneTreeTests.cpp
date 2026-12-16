@@ -31,6 +31,8 @@
 namespace SFE::SceneTreeTests {
 	using Render::SceneTree;
 	using Render::SceneTreeOptions;
+	using Render::SfeTreeItem;
+	using Render::SfeTreeNode;
 	using Item = SceneTree::Item;
 	using View = SceneTree::View;
 
@@ -423,15 +425,15 @@ namespace SFE::SceneTreeTests {
 		std::uniform_real_distribution<float> unit(0.f, 1.f);
 		const auto clumps = randomClumps(rng);
 		SceneTree tree(SceneTreeOptions{ 8.f, 12 });
-		std::vector<SceneTree::NodeRecord> nodes;
-		std::vector<SceneTree::ItemRecord> items;
+		std::vector<SfeTreeNode> nodes;
+		std::vector<SfeTreeItem> items;
 		std::vector<uint32_t> roots;
 		const auto upload = [&]() {
 			const auto dirty = tree.takeDirty();
 			// A buffer grown is made again: what it held before is kept, the rest is garbage until written.
-			SceneTree::NodeRecord garbageNode;
+			SfeTreeNode garbageNode;
 			std::memset(&garbageNode, 0xAB, sizeof(garbageNode));
-			SceneTree::ItemRecord garbageItem;
+			SfeTreeItem garbageItem;
 			std::memset(&garbageItem, 0xCD, sizeof(garbageItem));
 			nodes.resize(tree.nodes().size(), garbageNode);
 			items.resize(tree.items().size(), garbageItem);
@@ -500,8 +502,8 @@ namespace SFE::SceneTreeTests {
 		const SceneTree b = build();
 		ASSERT_EQ(a.nodes().size(), b.nodes().size());
 		ASSERT_EQ(a.items().size(), b.items().size());
-		EXPECT_EQ(std::memcmp(a.nodes().data(), b.nodes().data(), a.nodes().size() * sizeof(SceneTree::NodeRecord)), 0);
-		EXPECT_EQ(std::memcmp(a.items().data(), b.items().data(), a.items().size() * sizeof(SceneTree::ItemRecord)), 0);
+		EXPECT_EQ(std::memcmp(a.nodes().data(), b.nodes().data(), a.nodes().size() * sizeof(SfeTreeNode)), 0);
+		EXPECT_EQ(std::memcmp(a.items().data(), b.items().data(), a.items().size() * sizeof(SfeTreeItem)), 0);
 		EXPECT_EQ(a.roots(), b.roots());
 	}
 
@@ -562,8 +564,8 @@ namespace SFE::SceneTreeTests {
 			expectValid(once, "frame " + std::to_string(frame) + " at once");
 			ASSERT_EQ(once.nodes().size(), inSteps.nodes().size());
 			ASSERT_EQ(once.items().size(), inSteps.items().size());
-			EXPECT_EQ(std::memcmp(once.nodes().data(), inSteps.nodes().data(), once.nodes().size() * sizeof(SceneTree::NodeRecord)), 0) << "frame " << frame;
-			EXPECT_EQ(std::memcmp(once.items().data(), inSteps.items().data(), once.items().size() * sizeof(SceneTree::ItemRecord)), 0) << "frame " << frame;
+			EXPECT_EQ(std::memcmp(once.nodes().data(), inSteps.nodes().data(), once.nodes().size() * sizeof(SfeTreeNode)), 0) << "frame " << frame;
+			EXPECT_EQ(std::memcmp(once.items().data(), inSteps.items().data(), once.items().size() * sizeof(SfeTreeItem)), 0) << "frame " << frame;
 		}
 		std::mt19937 views(32);
 		for (int v = 0; v < 40; ++v) {
@@ -913,7 +915,7 @@ void main() {
 					levels += " " + std::to_string(l) + ":" + std::to_string(cells[l]) + "/" + std::to_string(held[l]);
 				}
 			}
-			const size_t bytes = tree.nodes().size() * sizeof(SceneTree::NodeRecord) + tree.items().size() * sizeof(SceneTree::ItemRecord);
+			const size_t bytes = tree.nodes().size() * sizeof(SfeTreeNode) + tree.items().size() * sizeof(SfeTreeItem);
 			std::printf("  made in %.0f ms; %zu roots; cells/copies by level%s; copies a cell median %u, 95%% %u, most %u; %zu slots for %zu (%.2fx), %.1f MB\n",
 				1000.0 * buildSeconds, tree.roots().size(), levels.c_str(), counts.empty() ? 0u : counts[counts.size() / 2],
 				counts.empty() ? 0u : counts[counts.size() * 95 / 100], counts.empty() ? 0u : counts.back(), tree.items().size(), tree.size(),

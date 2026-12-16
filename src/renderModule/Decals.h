@@ -24,7 +24,7 @@ namespace SFE::Render {
 	// Their data goes by the user frame set, bindings 61-63, which an application leaves alone.
 	class Decals {
 	public:
-		static constexpr uint32_t kRecordsBinding = 61; // storage buffer, GpuDecal
+		static constexpr uint32_t kRecordsBinding = 61; // storage buffer, SfeDecal
 		static constexpr uint32_t kGridBinding = 62;    // storage buffer, DecalStreams::grid
 		static constexpr uint32_t kPicturesBinding = 63;// sampler2DArray
 		static constexpr uint32_t kWorld = 1;           // the world's set

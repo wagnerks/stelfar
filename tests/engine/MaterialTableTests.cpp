@@ -37,69 +37,9 @@
 namespace SFE::EngineTests {
 	using ComponentsModule::DrawClass;
 	using ComponentsModule::TransformComponent;
-	using Render::GpuMaterial;
 	using Render::GpuScene;
 
 	namespace {
-		// A GLSL struct as std430 lays it out: each member's name and byte offset, in order, and the struct's size.
-		struct Std430 {
-			std::vector<std::pair<std::string, size_t>> members;
-			size_t size = 0;
-		};
-
-		// The members of `name` in `text`, laid out by std430: a float 4 bytes on 4, a vec2 8 on 8, a vec3 12 on 16, a vec4
-		// 16 on 16; an array's elements a stride apart of their size rounded up to their alignment; the struct rounded up to
-		// its largest alignment. Any other type fails the test that asked.
-		Std430 std430Layout(const std::string& text, const std::string& name) {
-			Std430 layout;
-			const std::regex comment("//[^\n]*");
-			const auto plain = std::regex_replace(text, comment, "");
-			std::smatch body;
-			if (!std::regex_search(plain, body, std::regex("struct\\s+" + name + "\\s*\\{([^}]*)\\}"))) {
-				ADD_FAILURE() << "no struct " << name;
-				return layout;
-			}
-			const std::string members = body[1].str();
-			const std::regex member("\\s*(\\w+)\\s+(\\w+)\\s*(?:\\[\\s*(\\d+)\\s*\\])?\\s*;");
-			size_t offset = 0;
-			size_t largest = 4;
-			for (auto it = std::sregex_iterator(members.begin(), members.end(), member); it != std::sregex_iterator(); ++it) {
-				const auto type = (*it)[1].str();
-				size_t size = 0;
-				size_t align = 0;
-				if (type == "float" || type == "uint" || type == "int") {
-					size = 4;
-					align = 4;
-				}
-				else if (type == "vec2") {
-					size = 8;
-					align = 8;
-				}
-				else if (type == "vec3") {
-					size = 12;
-					align = 16;
-				}
-				else if (type == "vec4") {
-					size = 16;
-					align = 16;
-				}
-				else {
-					ADD_FAILURE() << name << " holds a " << type << ", which this layout does not know";
-					return layout;
-				}
-				const size_t count = (*it)[3].matched ? std::stoul((*it)[3].str()) : 1;
-				if ((*it)[3].matched) {
-					size = (size + align - 1) / align * align * count;
-				}
-				offset = (offset + align - 1) / align * align;
-				layout.members.emplace_back((*it)[2].str(), offset);
-				offset += size;
-				largest = (std::max)(largest, align);
-			}
-			layout.size = (offset + largest - 1) / largest * largest;
-			return layout;
-		}
-
 		// An entity of the world drawn with `mesh` (an id past anything the world loads; nothing is drawn on this backend,
 		// so a mesh only has to look uploaded) and `material`.
 		ecss::EntityId spawn(const uint32_t mesh, const MaterialComponent& material, const bool skinned = false) {
@@ -125,58 +65,6 @@ namespace SFE::EngineTests {
 		}
 	}
 
-	// The C++ record is the shader's SfeMaterial byte for byte: every member of the GLSL struct, in its order, at the
-	// offset std430 gives it, and the same size. A member added on one side only, or the pad before user[] left out,
-	// moves every material read after it.
-	TEST(MaterialTable, GpuMaterialMirrorsTheShader) {
-		std::string text;
-		ASSERT_TRUE(FileSystem::readFile("shaders/sfe_material_table.glsl", text));
-		const auto shader = std430Layout(text, "SfeMaterial");
-		const std::vector<std::pair<std::string, size_t>> mirror = {
-			{ "matRoughness", offsetof(GpuMaterial, roughness) },
-			{ "matMetallic", offsetof(GpuMaterial, metallic) },
-			{ "mapMask", offsetof(GpuMaterial, mapMask) },
-			{ "alphaCutoff", offsetof(GpuMaterial, alphaCutoff) },
-			{ "uvSel", offsetof(GpuMaterial, uvSel) },
-			{ "specFactor", offsetof(GpuMaterial, specFactor) },
-			{ "clearcoat", offsetof(GpuMaterial, clearcoat) },
-			{ "clearcoatRough", offsetof(GpuMaterial, clearcoatRough) },
-			{ "tint", offsetof(GpuMaterial, tint) },
-			{ "opacity", offsetof(GpuMaterial, opacity) },
-			{ "ior", offsetof(GpuMaterial, ior) },
-			{ "casterOpacity", offsetof(GpuMaterial, casterOpacity) },
-			{ "shadowCutoff", offsetof(GpuMaterial, shadowCutoff) },
-			{ "albedoSlot", offsetof(GpuMaterial, albedoSlot) },
-			{ "triplanarUv", offsetof(GpuMaterial, triplanarUv) },
-			{ "triplanarUv2", offsetof(GpuMaterial, triplanarUv2) },
-			{ "triplanarRepeat", offsetof(GpuMaterial, triplanarRepeat) },
-			{ "triplanarRepeat2", offsetof(GpuMaterial, triplanarRepeat) + 4 },
-			{ "triplanarRotated", offsetof(GpuMaterial, triplanarRotated) },
-			{ "dissolve", offsetof(GpuMaterial, dissolve) },
-			{ "emissiveR", offsetof(GpuMaterial, emissive) },
-			{ "emissiveG", offsetof(GpuMaterial, emissive) + 4 },
-			{ "emissiveB", offsetof(GpuMaterial, emissive) + 8 },
-			{ "decalSet", offsetof(GpuMaterial, decalSet) },
-			{ "user", offsetof(GpuMaterial, user) },
-			{ "relief", offsetof(GpuMaterial, relief) },
-			{ "relief2", offsetof(GpuMaterial, relief2) },
-			{ "uvScale", offsetof(GpuMaterial, uvScale) },
-			{ "skin", offsetof(GpuMaterial, skin) },
-			{ "channels", offsetof(GpuMaterial, channels) },
-			{ "fur", offsetof(GpuMaterial, fur) },
-			{ "fur2", offsetof(GpuMaterial, fur2) },
-		};
-		ASSERT_EQ(shader.members.size(), mirror.size()) << "SfeMaterial and GpuMaterial do not have as many members";
-		for (size_t i = 0; i < mirror.size(); ++i) {
-			EXPECT_EQ(shader.members[i].first, mirror[i].first) << "member " << i;
-			EXPECT_EQ(shader.members[i].second, mirror[i].second) << mirror[i].first;
-		}
-		EXPECT_EQ(shader.size, sizeof(GpuMaterial));
-		EXPECT_EQ(sizeof(GpuMaterial), 240u);
-		EXPECT_EQ(offsetof(GpuMaterial, dissolve), 108u);
-		EXPECT_EQ(offsetof(GpuMaterial, user), 128u);
-	}
-
 	// An entry is what the shaders read of the material it was acquired for: the application's lanes as they are and the
 	// dissolve. A plain material has none of them. The ground marks nothing in it: which mesh the dense patch hides is the
 	// patch's (TerrainPatch::host), not its material's.
@@ -194,13 +82,13 @@ namespace SFE::EngineTests {
 		const auto entry = table.entry(markedIndex);
 		const float lanes[8] = { 1.f, 2.f, 3.f, 4.f, 5.f, 6.f, 7.f, -8.f };
 		for (size_t i = 0; i < 8; ++i) {
-			EXPECT_EQ(entry.user[i], lanes[i]) << "lane " << i;
+			EXPECT_EQ(entry.user[i / 4][i % 4], lanes[i]) << "lane " << i;
 		}
 		EXPECT_EQ(entry.dissolve, 0.25f);
 
 		const auto none = table.entry(plainIndex);
 		for (size_t i = 0; i < 8; ++i) {
-			EXPECT_EQ(none.user[i], 0.f) << "lane " << i;
+			EXPECT_EQ(none.user[i / 4][i % 4], 0.f) << "lane " << i;
 		}
 		EXPECT_EQ(none.dissolve, 0.f);
 		EXPECT_EQ(entry.mapMask, none.mapMask);

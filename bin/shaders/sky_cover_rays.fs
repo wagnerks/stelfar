@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_sky_cover_push.glsl"
 #include "sfe_lod.glsl"
 // The rays of what stands over the scene (sfe_sky_cover.glsl) walked for every second pixel each way, every fourth from
 // 2160 lines (SkyCoverRaysPass, sfeHalfSizePixels): texel t for the pixel `stride` t, out of its surface as the lighting asks them (a little off it, along its normal), each ray's
@@ -14,13 +15,12 @@ layout(SFE_SET(0, 1)) uniform sampler2D gNormal;
 layout(SFE_SET(0, 2)) uniform sampler2DShadow skyCoverMap;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 SFE_PUSH_BLOCK PushConstants {
-    mat4 matrix; // world to the map
-    vec4 cover;  // x the lift
-} pc;
+    SfeSkyCoverMap pc;
+};
 
 #define SFE_SKY_COVER_MATRIX pc.matrix
 #include "sfe_sky_cover_map.glsl"

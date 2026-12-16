@@ -13,8 +13,8 @@
 layout(triangles, fractional_odd_spacing, ccw) in;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 layout(SFE_SET(1, 17)) uniform sampler2D texture_height;
 

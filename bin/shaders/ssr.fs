@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_ssr_block.glsl"
 #include "sfe_lod.glsl"
 layout(location = 0) out vec4 FragColor;
 
@@ -10,16 +11,12 @@ layout(SFE_SET(0, 2)) uniform sampler2D gAlbedoSpec;
 layout(SFE_SET(0, 4)) uniform sampler2D sceneColor;
 
 layout(SFE_SET(0, 3), std140) uniform SsrParams {
-    vec3 viewPos;
-    float maxDistance;
-    vec2 resolution;
-    float thickness;
-    float stride;
-} params;
+    SfeSsrBlock params;
+};
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 // The reflections of what is drawn, marched at half size (SSRPass): a texel for the full-size pixel at twice its
 // place up to 2160 lines, four times from there (sfeHalfSizePixels: as many as a screen 1080 lines high marches),

@@ -550,7 +550,7 @@ namespace SFE::SystemsModule {
 		// same points and the history would already equal the current image. Only the matrices the
 		// GPU rasterizes with are jittered -- mRenderData.current stays clean, so prevPV, culling
 		// and the post-TAA debug overlay keep working in unjittered screen space.
-		RenderMatrices gpuMatrices = mRenderData.current;
+		SfeRenderMatrices gpuMatrices = mRenderData.current;
 		// The motion vectors compare these two, so neither carries the jitter the rasterizer uses.
 		gpuMatrices.PVNoJitter = mRenderData.current.PV;
 		gpuMatrices.prevPVNoJitter = mRenderData.prevPV;
@@ -656,7 +656,7 @@ namespace SFE::SystemsModule {
 		RenderDebugInfo::takeShown();
 	}
 
-	void RenderSystem::renderOnDevice(const bool resized, const RenderMatrices& gpuMatrices) {
+	void RenderSystem::renderOnDevice(const bool resized, const SfeRenderMatrices& gpuMatrices) {
 		// The world is the next frame's update's from here (WorldGuard): what the frame needs of it was taken above.
 		WorldGuard::Scope world;
 		auto* rhi = Engine::instance()->rhi();
@@ -665,7 +665,7 @@ namespace SFE::SystemsModule {
 		if (resized) {
 			resize();
 		}
-		rhi->updateBuffer(cameraMatricesUBO, 0, sizeof(RenderMatrices), &gpuMatrices);
+		rhi->updateBuffer(cameraMatricesUBO, 0, sizeof(SfeRenderMatrices), &gpuMatrices);
 		{
 			SFE_PROFILE_ZONE("Render scene upload");
 			uploadScene();
@@ -861,13 +861,13 @@ namespace SFE::SystemsModule {
 		const float host = patch.host == ecss::INVALID_ID ? -1.f : static_cast<float>(patch.host);
 		const Math::Vec4 lanes[] = { { patch.deepest, edgePixels, strayPixels, host }, patch.grid, patch.square,
 			{ width, height, 1.f / width, 1.f / height }, sun, { textureBias, 0.f, 0.f, 0.f } };
-		static_assert(offsetof(RenderMatrices, patchGrid) == offsetof(RenderMatrices, patchDeepest) + sizeof(Math::Vec4)
-			&& offsetof(RenderMatrices, patchSquare) == offsetof(RenderMatrices, patchDeepest) + 2 * sizeof(Math::Vec4)
-			&& offsetof(RenderMatrices, screen) == offsetof(RenderMatrices, patchDeepest) + 3 * sizeof(Math::Vec4)
-			&& offsetof(RenderMatrices, sun) == offsetof(RenderMatrices, patchDeepest) + 4 * sizeof(Math::Vec4)
-			&& offsetof(RenderMatrices, detail) == offsetof(RenderMatrices, patchDeepest) + 5 * sizeof(Math::Vec4)
-			&& sizeof(RenderMatrices) == 576, "the last six lanes of SFE_SHARED_MATRICES (sfe.glsl), 576 bytes in all");
-		rhi->updateBuffer(cameraMatricesUBO, offsetof(RenderMatrices, patchDeepest), sizeof(lanes), lanes);
+		static_assert(offsetof(SfeRenderMatrices, patchGrid) == offsetof(SfeRenderMatrices, patchDeepest) + sizeof(Math::Vec4)
+			&& offsetof(SfeRenderMatrices, patchSquare) == offsetof(SfeRenderMatrices, patchDeepest) + 2 * sizeof(Math::Vec4)
+			&& offsetof(SfeRenderMatrices, screen) == offsetof(SfeRenderMatrices, patchDeepest) + 3 * sizeof(Math::Vec4)
+			&& offsetof(SfeRenderMatrices, sun) == offsetof(SfeRenderMatrices, patchDeepest) + 4 * sizeof(Math::Vec4)
+			&& offsetof(SfeRenderMatrices, detail) == offsetof(SfeRenderMatrices, patchDeepest) + 5 * sizeof(Math::Vec4)
+			&& sizeof(SfeRenderMatrices) == 576, "the last six lanes of SfeRenderMatrices (sfe_render_matrices.glsl) one after another, 576 bytes in all");
+		rhi->updateBuffer(cameraMatricesUBO, offsetof(SfeRenderMatrices, patchDeepest), sizeof(lanes), lanes);
 		updatePostCamera(lanes);
 		// Rewritten only when the producer publishes other heights.
 		const auto heights = Render::terrainPatchHeights();
@@ -898,7 +898,7 @@ namespace SFE::SystemsModule {
 	void RenderSystem::createGpuFrameResources(const uint32_t slot) {
 		auto* rhi = Engine::instance()->rhi();
 		Render::BufferDesc uboDesc;
-		uboDesc.size = sizeof(RenderMatrices);
+		uboDesc.size = sizeof(SfeRenderMatrices);
 		uboDesc.usage = Render::BufferUsage::Uniform;
 		uboDesc.cpuAccess = Render::CpuAccess::Write;
 		uboDesc.debugName = "CameraMatricesUBO";
@@ -1437,7 +1437,7 @@ namespace SFE::SystemsModule {
 		if (!mRenderData.cameraMatricesPostUBO || (screen.postW == screen.renderW && screen.postH == screen.renderH)) {
 			return;
 		}
-		RenderMatrices post = mRenderData.current;
+		SfeRenderMatrices post = mRenderData.current;
 		post.PVNoJitter = mRenderData.current.PV;
 		post.prevPVNoJitter = mRenderData.prevPV;
 		post.invProjection = Math::inverse(post.projection);
@@ -1450,7 +1450,7 @@ namespace SFE::SystemsModule {
 		post.screen = { w, h, 1.f / w, 1.f / h };
 		post.sun = lanes[4];
 		post.detail = lanes[5];
-		Engine::instance()->rhi()->updateBuffer(mRenderData.cameraMatricesPostUBO, 0, sizeof(RenderMatrices), &post);
+		Engine::instance()->rhi()->updateBuffer(mRenderData.cameraMatricesPostUBO, 0, sizeof(SfeRenderMatrices), &post);
 	}
 
 	void RenderSystem::resize() {

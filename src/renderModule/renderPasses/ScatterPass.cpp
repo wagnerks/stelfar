@@ -46,6 +46,21 @@
 
 using namespace SFE::Render::RenderPasses;
 
+namespace SFE::Render {
+	// What the scatter's shaders read: the things, models, shapes and poses, the field's block, the draws' push, the
+	// cull's head and the place step's jobs (sfe_scatter.glsl).
+#include "../../../bin/shaders/sfe_scatter.glsl"
+}
+using SFE::Render::SfeScatterPlaced;
+using SFE::Render::SfeScatterModel;
+using SFE::Render::SfeScatterShape;
+using SFE::Render::SfeScatterPose;
+using SFE::Render::SfeScatterBlock;
+using SFE::Render::SfeScatterDraw;
+using SFE::Render::SfeScatterCullHead;
+using SFE::Render::SfeScatterJob;
+using SFE::Render::kSfeScatterTextures;
+
 namespace {
 	using namespace SFE::Render;
 	namespace Rules = SFE::Render::ScatterRules;
@@ -71,11 +86,11 @@ namespace {
 	constexpr uint32_t kStatShadowTriangles = 17;
 	constexpr uint32_t kStatPlaces = 18;
 	constexpr uint32_t kCullCascades = 6;
-	// A place's pose (SfeScatterPose), six vec4s; and the most workgroups its pass is dispatched in.
-	constexpr size_t kPoseBytes = 6 * 4 * sizeof(float);
+	// A place's pose (SfeScatterPose); and the most workgroups its pass is dispatched in.
+	constexpr size_t kPoseBytes = sizeof(SfeScatterPose);
 	constexpr uint32_t kPoseGroupsMost = 2048;
 	// The most textures all the layers' models bring (sfe_scatter.glsl, kSfeScatterTextures).
-	constexpr uint32_t kTextures = 16;
+	constexpr uint32_t kTextures = static_cast<uint32_t>(kSfeScatterTextures);
 	// Each slot's words in the counts: how many things it holds.
 	constexpr uint32_t kCountWords = 1;
 	// The skyline: bearings round the eye, and lattices of the far ones (the finest and three coarser, each twice the one
@@ -89,75 +104,11 @@ namespace {
 	enum Zone : int { ZoneFull = 1, ZoneCards, ZoneFewest, ZoneThinned, ZoneFading, ZoneFar, ZoneCount };
 	constexpr const char* kZoneNames[] = { "", "full", "cards", "fewest", "thinned", "fading", "far" };
 
-	// Mirrors SfeScatterPlaced. std430.
-	struct Placed {
-		float posScale[4]{};
-		float more[3]{}; // yaw, shade, lot
-		uint32_t bits = 0; // model | word << 16: a whole number in a lane of its own, as sfe_scatter.glsl says why
-	};
-	static_assert(sizeof(Placed) == 32);
-	// Mirrors SfeScatterModel. std430.
-	struct ModelRow {
-		float seen[4]{};
-		float measure[4]{};
-		uint32_t more[4]{};
-	};
-	// Mirrors SfeScatterShape. std430.
-	struct ShapeRow {
-		float shape[4]{};
-		uint32_t firstIndex[4]{};
-		uint32_t indexCount[4]{};
-		uint32_t textures[4]{};
-		float relief[4]{};
-		float relief2[4]{};
-		float tint[4]{};
-	};
-	// Mirrors ScatterBlock in sfe_scatter.glsl. std140.
-	struct Block {
-		float field[4]{};
-		float grid[4]{};
-		float eye[4]{};
-	};
-	// Mirrors SfeScatterJob in scatter_place.cs.
-	struct PlaceJob {
-		int32_t chunk[2]{};
-		uint32_t slot = 0;
-		uint32_t first = 0;
-		uint32_t room = 0;
-		uint32_t layer = 0;
-		uint32_t band = 0;
-		uint32_t footFirst = 0;
-		uint32_t footCount = 0;
-		uint32_t pad[3]{};
-	};
-	// Mirrors SfeScatterCullHead in scatter_cull.cs. std430.
-	struct CullHead {
-		float eye[4]{};
-		float pixels[4]{};
-		float more[4]{};
-		float light[4]{};
-		float faces[6][4]{};
-		uint32_t counts[4]{};
-		uint32_t lists[4]{};
-		uint32_t far[4]{};
-		float rowX[kCullCascades][4]{};
-		float rowY[kCullCascades][4]{};
-		float perMetre[8]{};
-		float texels[8]{};
-		float shadowPixels[4]{};
-	};
-	// Mirrors SFE_SCATTER_DRAW in sfe_scatter.glsl.
-	struct DrawParams {
-		float viewProj[16]{};
-		float params[4]{};
-	};
 	struct Vertex {
 		float position[3]{}; // metres, as the model has it
 		float normal[3]{};
 		float uv[3]{}; // xy its texture's, z its shape
 	};
-	static_assert(sizeof(Placed) == 32 && sizeof(ModelRow) == 48 && sizeof(ShapeRow) == 112 && sizeof(PlaceJob) == 48);
-	static_assert(sizeof(CullHead) == 30 * 16 && sizeof(Block) == 48 && sizeof(DrawParams) == 80);
 
 	uint64_t chunkKey(const uint32_t layer, const int cx, const int cz) {
 		return (static_cast<uint64_t>(layer) << 56) | (static_cast<uint64_t>(static_cast<uint32_t>(cx) & 0xfffffffu) << 28)
@@ -278,7 +229,7 @@ struct ScatterPass::State {
 		float reach = 0.f;
 	};
 	struct ShapeHeld {
-		ShapeRow row;
+		SfeScatterShape row{};
 		bool solid = false;
 	};
 	std::vector<LayerHeld> layers;
@@ -320,7 +271,7 @@ struct ScatterPass::State {
 	PipelineHandle mapPipeline{};
 	DescriptorSetLayoutHandle mapLayout{};
 	DescriptorSetHandle mapSet{};
-	Block block;
+	SfeScatterBlock block{};
 	TransientAllocation blockAlloc{};
 
 	// The chunks held: by layer and cell (chunkKey). A slot of the pool once placed, as big as its band keeps.
@@ -434,7 +385,7 @@ struct ScatterPass::State {
 	// Everything the pass made on the device let go of, as the pass goes: the textures and the heights it draws with are
 	// the assets', and the camera's matrices the renderer's.
 	void letGoOfAll();
-	CullHead head;
+	SfeScatterCullHead head{};
 	BufferHandle cameraMatrices{};
 	std::vector<uint32_t> frameWords;
 	std::array<int, 16> cascadeList{};
@@ -479,7 +430,7 @@ struct ScatterPass::State {
 	std::vector<float> skyline;
 	std::vector<std::array<float, 3>> skylineEye;
 	std::vector<std::vector<FarCell>> farCells;
-	std::vector<std::vector<Placed>> farByShape; // this frame's, by shape
+	std::vector<std::vector<SfeScatterPlaced>> farByShape; // this frame's, by shape
 
 	void loadModels();
 	void takeScene(const std::vector<ecss::EntityId>* only);
@@ -495,7 +446,7 @@ struct ScatterPass::State {
 	float groundAt(float localX, float localZ) const;
 	void placeChunks(CommandListHandle cmd);
 	void cull(CommandListHandle cmd, const std::vector<ShadowCascade>& cascades);
-	void drawThings(CommandListHandle cmd, PipelineHandle cards, PipelineHandle relief, DrawParams params, int cascade);
+	void drawThings(CommandListHandle cmd, PipelineHandle cards, PipelineHandle relief, SfeScatterDraw params, int cascade);
 	void bakeMap(CommandListHandle cmd);
 	void skylineBin(const SkylineWork& work, int bin, const SkylineNumbers& numbers, float& line, std::vector<FarCell>& cells) const;
 	void silhouettes(const SystemsModule::RenderData& data);
@@ -774,7 +725,7 @@ void ScatterPass::State::loadModels() {
 	};
 	vertices = upload(vertexData.data(), vertexData.size() * sizeof(Vertex), BufferUsage::Vertex, "Scatter vertices");
 	indices = upload(indexData.data(), indexData.size() * sizeof(uint32_t), BufferUsage::Index, "Scatter indices");
-	std::vector<ModelRow> modelRows(models.size());
+	std::vector<SfeScatterModel> modelRows(models.size());
 	for (size_t i = 0; i < models.size(); ++i) {
 		const auto& model = models[i];
 		const auto& kind = kinds[model.kind];
@@ -792,12 +743,12 @@ void ScatterPass::State::loadModels() {
 		row.more[2] = decl.word;
 		row.more[3] = kind.layer;
 	}
-	modelTable = upload(modelRows.data(), modelRows.size() * sizeof(ModelRow), BufferUsage::Storage, "Scatter models");
-	std::vector<ShapeRow> shapeRows(shapes.size());
+	modelTable = upload(modelRows.data(), modelRows.size() * sizeof(SfeScatterModel), BufferUsage::Storage, "Scatter models");
+	std::vector<SfeScatterShape> shapeRows(shapes.size());
 	for (size_t i = 0; i < shapes.size(); ++i) {
 		shapeRows[i] = shapes[i].row;
 	}
-	shapeTable = upload(shapeRows.data(), shapeRows.size() * sizeof(ShapeRow), BufferUsage::Storage, "Scatter shapes");
+	shapeTable = upload(shapeRows.data(), shapeRows.size() * sizeof(SfeScatterShape), BufferUsage::Storage, "Scatter shapes");
 	// The layers and kinds as scatter_place.cs reads them.
 	std::vector<uint32_t> words{ static_cast<uint32_t>(layers.size()), 0u, 0u, 0u };
 	for (uint32_t l = 0; l < layers.size(); ++l) {
@@ -950,7 +901,7 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		desc.depthStencilState.depthCompareOp = CompareOp::Greater;
 		desc.descriptorSetLayouts = { s.drawLayout };
 		user.extend(desc);
-		desc.pushConstantSize = sizeof(DrawParams);
+		desc.pushConstantSize = sizeof(SfeScatterDraw);
 		desc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
 		desc.shaders.vertex = keep(s.shaders, rhi->loadShader(ShaderStage::Vertex, "shaders/scatter.vs"));
 		desc.shaders.fragment = keep(s.shaders, rhi->loadShader(ShaderStage::Fragment, "shaders/scatter.fs"));
@@ -1270,13 +1221,13 @@ void ScatterPass::State::growPool(const uint32_t things) {
 	auto* rhi = Engine::instance()->rhi();
 	const uint32_t room = (std::max)(things, poolRoom + poolRoom / 2 + 4096);
 	BufferDesc desc;
-	desc.size = static_cast<size_t>(room) * sizeof(Placed);
+	desc.size = static_cast<size_t>(room) * sizeof(SfeScatterPlaced);
 	desc.usage = BufferUsage::Storage;
 	desc.cpuAccess = CpuAccess::None;
 	desc.debugName = "Scatter pool";
 	const auto grown = rhi->createBuffer(desc);
 	if (pool) {
-		copies.push_back({ pool, grown, static_cast<size_t>(poolRoom) * sizeof(Placed) });
+		copies.push_back({ pool, grown, static_cast<size_t>(poolRoom) * sizeof(SfeScatterPlaced) });
 	}
 	pool = grown;
 	poolRoom = room;
@@ -1620,7 +1571,7 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 
 	// The sort's numbers for the eye; cull adds the cascades'.
 	{
-		CullHead head;
+		SfeScatterCullHead head{};
 		head.eye[0] = camera.x;
 		head.eye[1] = camera.y;
 		head.eye[2] = camera.z;
@@ -1673,7 +1624,7 @@ void ScatterPass::State::placeChunks(const CommandListHandle cmd) {
 	auto* rhi = Engine::instance()->rhi();
 	auto& own = slotsInFlight[slot];
 	const auto jobs = static_cast<uint32_t>(placeQueue.size());
-	std::vector<uint8_t> place(4 * sizeof(uint32_t) + jobs * sizeof(PlaceJob));
+	std::vector<uint8_t> place(4 * sizeof(uint32_t) + jobs * sizeof(SfeScatterJob));
 	const uint32_t placeHead[4] = { jobs, std::bit_cast<uint32_t>(kChunk), 0u, 0u };
 	std::memcpy(place.data(), placeHead, sizeof(placeHead));
 	std::vector<uint32_t> footOf;
@@ -1682,7 +1633,7 @@ void ScatterPass::State::placeChunks(const CommandListHandle cmd) {
 		const uint64_t key = placeQueue[j];
 		const auto& chunk = chunks.at(key);
 		const auto& layer = layers[keyLayer(key)];
-		PlaceJob job;
+		SfeScatterJob job{};
 		job.chunk[0] = keyX(key);
 		job.chunk[1] = keyZ(key);
 		job.slot = chunk.slot;
@@ -1702,7 +1653,7 @@ void ScatterPass::State::placeChunks(const CommandListHandle cmd) {
 		}
 		job.footCount = static_cast<uint32_t>(footOf.size()) - job.footFirst;
 		mostCells = (std::max)(mostCells, static_cast<uint32_t>(layer.cells * layer.cells));
-		std::memcpy(place.data() + 4 * sizeof(uint32_t) + j * sizeof(PlaceJob), &job, sizeof(job));
+		std::memcpy(place.data() + 4 * sizeof(uint32_t) + j * sizeof(SfeScatterJob), &job, sizeof(job));
 		own.placed.push_back({ key, chunk.serial });
 	}
 	std::vector<float> feet;
@@ -1744,7 +1695,7 @@ void ScatterPass::State::placeChunks(const CommandListHandle cmd) {
 		{ .set = own.placeSet, .binding = 5, .buffers{ { own.feet } } },
 		{ .set = own.placeSet, .binding = 6, .buffers{ { own.footOf } } },
 		{ .set = own.placeSet, .binding = 7, .buffers{ { counts } } },
-		{ .set = own.placeSet, .binding = 16, .buffers{ { blockAlloc.buffer, 0, sizeof(Block) } } },
+		{ .set = own.placeSet, .binding = 16, .buffers{ { blockAlloc.buffer, 0, sizeof(SfeScatterBlock) } } },
 		{ .set = own.placeSet, .binding = 17, .images{ { heights, nearest } } },
 		{ .set = own.placeSet, .binding = 18, .images{ { map, nearest } } },
 	});
@@ -1846,7 +1797,7 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 	for (const auto& list : farByShape) {
 		farOnes += list.size();
 	}
-	CullHead h = head;
+	SfeScatterCullHead h = head;
 	if (!cascades.empty()) {
 		const auto travel = Math::normalize(cascades.front().lightDirection);
 		h.light[0] = travel.x;
@@ -1867,11 +1818,11 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 			h.rowY[c][i] = m[i][1];
 		}
 		h.far[1] |= taking[c]->forThisView ? 1u << c : 0u;
-		h.perMetre[c] = (std::max)(std::sqrt(m[0][0] * m[0][0] + m[1][0] * m[1][0] + m[2][0] * m[2][0]), std::sqrt(m[0][1] * m[0][1] + m[1][1] * m[1][1]
+		h.perMetre[c / 4][c % 4] = (std::max)(std::sqrt(m[0][0] * m[0][0] + m[1][0] * m[1][0] + m[2][0] * m[2][0]), std::sqrt(m[0][1] * m[0][1] + m[1][1] * m[1][1]
 			+ m[2][1] * m[2][1]));
-		h.texels[c] = taking[c]->texelsPerMetre;
+		h.texels[c / 4][c % 4] = taking[c]->texelsPerMetre;
 	}
-	constexpr size_t kHeadWords = sizeof(CullHead) / sizeof(uint32_t);
+	constexpr size_t kHeadWords = sizeof(SfeScatterCullHead) / sizeof(uint32_t);
 	frameWords.assign(kHeadWords + 4 * (chunkCount + (shapeCount + 1) / 2 + 2 * farOnes), 0u);
 	std::memcpy(frameWords.data(), &h, sizeof(h));
 	uint32_t* words = frameWords.data() + kHeadWords;
@@ -1925,7 +1876,7 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 		shapesMost = (std::max)(shapesMost, model.shapes);
 	}
 	const size_t places = farOnes + drawnThings * (1 + cascadeCount) * shapesMost;
-	ensure(own.sorted, own.sortedRoom, places * sizeof(Placed), BufferUsage::Storage, CpuAccess::None, "Scatter sorted");
+	ensure(own.sorted, own.sortedRoom, places * sizeof(SfeScatterPlaced), BufferUsage::Storage, CpuAccess::None, "Scatter sorted");
 	ensure(own.poses, own.posesRoom, places * kPoseBytes, BufferUsage::Storage, CpuAccess::None, "Scatter poses");
 	rhi->updateBuffer(own.frameWords, 0, frameWords.size() * sizeof(uint32_t), frameWords.data());
 	rhi->updateDescriptorSets({
@@ -1938,19 +1889,19 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 		{ .set = own.cullSet, .binding = 7, .buffers{ { own.readback } } },
 		{ .set = own.cullSet, .binding = 8, .buffers{ { counts } } },
 		{ .set = own.cullSet, .binding = 9, .buffers{ { shapeTable } } },
-		{ .set = own.cullSet, .binding = 16, .buffers{ { blockAlloc.buffer, 0, sizeof(Block) } } },
+		{ .set = own.cullSet, .binding = 16, .buffers{ { blockAlloc.buffer, 0, sizeof(SfeScatterBlock) } } },
 		{ .set = own.cullSet, .binding = 17, .images{ { heights, nearest } } },
 		{ .set = own.poseSet, .binding = 1, .buffers{ { modelTable } } },
 		{ .set = own.poseSet, .binding = 5, .buffers{ { cameraMatrices } } },
 		{ .set = own.poseSet, .binding = 21, .buffers{ { own.sorted } } },
 		{ .set = own.poseSet, .binding = 29, .buffers{ { own.poses } } },
 		{ .set = own.poseSet, .binding = 30, .buffers{ { own.lists } } },
-		{ .set = own.poseSet, .binding = 16, .buffers{ { blockAlloc.buffer, 0, sizeof(Block) } } },
+		{ .set = own.poseSet, .binding = 16, .buffers{ { blockAlloc.buffer, 0, sizeof(SfeScatterBlock) } } },
 		{ .set = own.poseSet, .binding = 17, .images{ { heights, nearest } } },
 		{ .set = own.drawSet, .binding = 5, .buffers{ { cameraMatrices } } },
 		{ .set = own.drawSet, .binding = 9, .buffers{ { shapeTable } } },
 		{ .set = own.drawSet, .binding = 29, .buffers{ { own.poses } } },
-		{ .set = own.drawSet, .binding = 16, .buffers{ { blockAlloc.buffer, 0, sizeof(Block) } } },
+		{ .set = own.drawSet, .binding = 16, .buffers{ { blockAlloc.buffer, 0, sizeof(SfeScatterBlock) } } },
 		{ .set = own.drawSet, .binding = 17, .images{ { heights, nearest } } },
 	});
 	{
@@ -1971,7 +1922,7 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 		if (groups == 0) {
 			return;
 		}
-		const uint32_t push[4] = { which, count, static_cast<uint32_t>(own.sortedRoom / sizeof(Placed)), 0u };
+		const uint32_t push[4] = { which, count, static_cast<uint32_t>(own.sortedRoom / sizeof(SfeScatterPlaced)), 0u };
 		rhi->cmdPushConstants(cmd, cullPipeline, ShaderStage::Compute, push, sizeof(push));
 		rhi->cmdDispatch(cmd, groups, 1, 1);
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
@@ -1996,7 +1947,7 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 	own.counted = true;
 }
 
-void ScatterPass::State::drawThings(const CommandListHandle cmd, const PipelineHandle cards, const PipelineHandle relief, DrawParams params, const int cascade) {
+void ScatterPass::State::drawThings(const CommandListHandle cmd, const PipelineHandle cards, const PipelineHandle relief, SfeScatterDraw params, const int cascade) {
 	auto* rhi = Engine::instance()->rhi();
 	const auto& own = slotsInFlight[slot];
 	const auto all = static_cast<uint32_t>(shapes.size());
@@ -2029,10 +1980,10 @@ void ScatterPass::drawShadowCasters(const ShadowCascade& shadow) {
 	if (!s.ready || shadow.layer >= s.cascadeList.size() || s.cascadeList[shadow.layer] < 0) {
 		return;
 	}
-	DrawParams params;
+	SfeScatterDraw params{};
 	for (int c = 0; c < 4; ++c) {
 		for (int row = 0; row < 4; ++row) {
-			params.viewProj[c * 4 + row] = shadow.lightSpace[c][row];
+			params.viewProj[c][row] = shadow.lightSpace[c][row];
 		}
 	}
 	params.params[0] = 1.f;
@@ -2262,7 +2213,7 @@ void ScatterPass::State::silhouettes(const SystemsModule::RenderData& data) {
 			if (!FrustumModule::AABB::isOnFrustum(frustum, Math::Vec3{ cell.x, cell.y + top * 0.5f, cell.z }, Math::Vec3{ top, top, top })) {
 				continue;
 			}
-			Placed placed;
+			SfeScatterPlaced placed{};
 			placed.posScale[0] = cell.x;
 			placed.posScale[1] = cell.y;
 			placed.posScale[2] = cell.z;
@@ -2284,7 +2235,7 @@ void ScatterPass::State::silhouettes(const SystemsModule::RenderData& data) {
 void ScatterPass::State::bakeMap(const CommandListHandle cmd) {
 	auto* rhi = Engine::instance()->rhi();
 	rhi->updateDescriptorSets({
-		{ .set = mapSet, .binding = 16, .buffers{ { blockAlloc.buffer, 0, sizeof(Block) } } },
+		{ .set = mapSet, .binding = 16, .buffers{ { blockAlloc.buffer, 0, sizeof(SfeScatterBlock) } } },
 		{ .set = mapSet, .binding = 17, .images{ { heights, nearest } } },
 	});
 	RenderPassBeginInfo begin;
@@ -2332,6 +2283,6 @@ void ScatterPass::render(SystemsModule::RenderData& renderDataHandle, const Comm
 	begin.width = screen.renderW;
 	begin.height = screen.renderH;
 	rhi->cmdBeginRenderPass(cmd, begin);
-	s.drawThings(cmd, s.pipeline, s.reliefPipeline, DrawParams{}, -1);
+	s.drawThings(cmd, s.pipeline, s.reliefPipeline, SfeScatterDraw{}, -1);
 	rhi->cmdEndRenderPass(cmd);
 }

@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_deferred_block.glsl"
 #include "sfe_lod.glsl"
 
 layout(location = 0) out vec4 FragColor;
@@ -30,44 +31,10 @@ layout(SFE_SET(0, 22)) uniform usampler2D skyCoverRays;
 // rest.
 layout(SFE_SET(0, 24)) uniform sampler2D skyCoverOwn;
 
-struct AmbientVolume {
-    mat4 toLocal;
-    vec4 planes[6];
-    vec4 attenuation;
-};
 
 layout(SFE_SET(1, 15), std140) uniform PushConstants {
-    vec3 viewPos;
-    float shadowIntensity;
-
-    float fogStart;
-    float drawDistance;
-    int pointLightsSize;
-    int cascadeCount;
-
-    vec3 ambientColor;
-    float ssaoAmount;
-
-    vec3 viewDir;
-    float iblStrength;
-    float shadowAmbient;
-    float padLook0;
-    float padLook1;
-    float debugTerm;
-    float sheenStrength;
-    float rimStrength;
-    float taaFrame;  // -1 without TAA
-    float reserved;
-    float fillSky; // the sky's light overhead a fill of a shade is given for (MaterialComponent::fillLight), 0 as given
-    float ssaoSun; // the share of the AO the sun's light takes
-    float volumeCount;
-    float volumePadding;
-    AmbientVolume volumes[4];
-    // What stands over the scene (SkyCoverPass): world to its map, and x the share of the sky it takes (0: no map), y
-    // the lift (sfe_sky_cover.glsl).
-    mat4 skyCoverMatrix;
-    vec4 skyCover;
-} pc;
+    SfeDeferredBlock pc;
+};
 
 // The share of the sky the enclosures round `at` leave (a shelter's roof and walls: RenderData::ambient), by the rule
 // AmbientVolumes::transmission keeps for the eye's (SkyCoverPass::kEye).
@@ -89,36 +56,18 @@ float enclosuresOpen(vec3 at) {
 #include "sfe_sky_cover.glsl"
 
 
-struct PointLight {
-    vec3 Position;
-    vec2 texelSize;
-    float bias;
-    int samples;
-    float radius;
-    int offset; //all point lights store in one 2D array, and one matricec array, so here should be offset for matrix and shadowMap layer
 
-    vec3 Color;
-    float Linear;
-    float Quadratic;
-    int Type; // 0 a point light, 1 a spot, 2 a directional light past the key one
-    int Layers; // its shadow's faces from `offset`: 6 a point light's, 1 a spot's, 0 for none
-    float cosInner; // a spot's cone along Direction: lit fully inside cosInner, none outside cosOuter
-    vec3 Direction;
-    float cosOuter;
-};
-
-const int MAX_POINT_LIGHTS_SIZE = 12;
 
 layout(SFE_SET(1, 10), std140) uniform pointLightsBlock {
-    PointLight pointLight[MAX_POINT_LIGHTS_SIZE];
+    SfePointLight pointLight[kSfePointLights];
 } plb;
 
 
 
 
 layout(SFE_SET(1, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 layout(SFE_SET(1, 3), std140) uniform PointLightMatrices {
     mat4 pointLightMatrices[72];
@@ -130,7 +79,7 @@ layout(SFE_SET(1, 3), std140) uniform PointLightMatrices {
 #define SFE_SUN_SHADOW_MATRICES SFE_SET(1, 11)
 #include "sfe_sun_shadow.glsl"
 
-float TechniqueVogelPoint(PointLight light, int layer, vec3 projCoords) {
+float TechniqueVogelPoint(SfePointLight light, int layer, vec3 projCoords) {
     float shadow = 0.0;
 
     const int sampleCount = clamp(light.samples, 1, 64);
@@ -148,7 +97,7 @@ float TechniqueVogelPoint(PointLight light, int layer, vec3 projCoords) {
 
 
 
-float PointLightCalculation(PointLight light, vec3 fragPosWorldSpace, vec3 Normal) {//return 0.0 - light, 1.0 - dark
+float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 Normal) {//return 0.0 - light, 1.0 - dark
     const vec3 lightDir = normalize(light.Position - fragPosWorldSpace);
     const float nDotL = clamp(dot(Normal, lightDir), 0.0, 1.0);
     // texelSize is the PCF kernel, not 1/mapSize. Cap the old 0.0035 NDC default —
@@ -514,14 +463,14 @@ void main() {
     // shadows, Direct3D 11's compiler could no longer unroll it. There they are passed over by their radius of next to
     // nothing (LightingPass).
     for (int idx = 0; idx < pc.pointLightsSize; idx++) {
-        const PointLight light = plb.pointLight[idx];
+        const SfePointLight light = plb.pointLight[idx];
         const vec3 Ld = -light.Direction;
         if (light.Type == 2 && dot(Normal, Ld) > 0.001) {
             Lpoint += cookTorrance(Normal, V, Ld, albedo, F0, roughness, metallic, light.Color * PI, f90);
         }
     }
     for (int idx = 0; idx < pc.pointLightsSize; idx++) {
-        const PointLight light = plb.pointLight[idx];
+        const SfePointLight light = plb.pointLight[idx];
         const float distance = length(light.Position - FragPos);
         const float k = distance / light.radius;
         if (k >= 1.0) {

@@ -863,11 +863,11 @@ namespace SFE::Render {
 				continue;
 			}
 			NodeState& state = mStates[node];
-			const SceneTree::NodeRecord& record = nodes[node];
+			const SfeTreeNode& record = nodes[node];
 			auto job = std::make_shared<Job>();
 			job->node = node;
-			std::memcpy(job->lo, record.lo, sizeof(job->lo));
-			std::memcpy(job->hi, record.hi, sizeof(job->hi));
+			std::memcpy(job->lo, &record.lo, sizeof(job->lo));
+			std::memcpy(job->hi, &record.hi, sizeof(job->hi));
 			job->edge = cellEdge(record.level) / static_cast<float>(mOptions.voxels);
 			job->samples = mOptions.samples;
 			job->voxels = mOptions.voxels;
@@ -877,7 +877,7 @@ namespace SFE::Render {
 			while (!stack.empty()) {
 				const uint32_t n = stack.back();
 				stack.pop_back();
-				const SceneTree::NodeRecord& r = nodes[n];
+				const SfeTreeNode& r = nodes[n];
 				for (uint32_t slot = r.firstItem; slot < r.firstItem + r.itemCount; ++slot) {
 					const uint32_t object = mTree.items()[slot].object;
 					const Copy& copy = mCopies[object];
@@ -1016,7 +1016,7 @@ namespace SFE::Render {
 			const auto [node, wantedOver] = stack.back();
 			stack.pop_back();
 			++counted.nodes;
-			const SceneTree::NodeRecord& record = nodes[node];
+			const SfeTreeNode& record = nodes[node];
 			if (!SceneTree::cellTaken(view.cull, record)) {
 				continue;
 			}
@@ -1135,7 +1135,7 @@ namespace SFE::Render {
 			while (!stack.empty()) {
 				const uint32_t n = stack.back();
 				stack.pop_back();
-				const SceneTree::NodeRecord& record = nodes[n];
+				const SfeTreeNode& record = nodes[n];
 				for (uint32_t slot = record.firstItem; slot < record.firstItem + record.itemCount; ++slot) {
 					const Copy& copy = mCopies[items[slot].object];
 					++copies;

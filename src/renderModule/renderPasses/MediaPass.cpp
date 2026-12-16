@@ -17,29 +17,14 @@
 
 using namespace SFE::Render::RenderPasses;
 
-namespace {
-	// std140, shared with media.fs (SfeMedium, sfe_medium.glsl).
-	struct GpuMedium {
-		float originRadius[4]{};
-		float optical[4]{}; // inner radius, scale height, scattering, absorption
-		float tintPhase[4]{};
-		float axisShape[4]{};
-		float noise[4]{};
-		float noiseScale[4]{};
-		float toLocal[3][4]{};
-	};
-	constexpr size_t kOtherLights = 3;
-	constexpr size_t kMedia = 16;
-	struct MediaParams {
-		SFE::Render::LightParams lights;
-		float view[4]{}; // far plane, gain on the environment, other lights, media
-		float light[4]{}; // the key light's radiance, shadow grid reach (zero if absent)
-		float otherToLight[kOtherLights][4]{};
-		float otherRadiance[kOtherLights][4]{};
-		GpuMedium media[kMedia]{};
-	};
-	static_assert(sizeof(GpuMedium) == 144 && sizeof(MediaParams) % 16 == 0);
+namespace SFE::Render {
+	// A medium and the pass's block as media.fs reads them: SfeMedium, SfeMediaBlock.
+#include "../../../bin/shaders/sfe_media_block.glsl"
+}
+using SFE::Render::SfeMedium;
+using SFE::Render::SfeMediaBlock;
 
+namespace {
 	using namespace SFE;
 	auto volumes() {
 		return ECSHandler::registry().view<const ComponentsModule::MediumComponent, const ComponentsModule::TransformComponent>();
@@ -49,8 +34,8 @@ namespace {
 		return medium.density > 0.f && (medium.scattering > 0.f || medium.absorption > 0.f);
 	}
 
-	GpuMedium gpuMedium(const ComponentsModule::MediumComponent& m, const Math::Mat4& transform) {
-		GpuMedium g;
+	SfeMedium gpuMedium(const ComponentsModule::MediumComponent& m, const Math::Mat4& transform) {
+		SfeMedium g{};
 		const auto origin = Math::Vec3{ transform[3][0], transform[3][1], transform[3][2] };
 		const auto axis = Math::normalize(Math::Vec3{ transform[1][0], transform[1][1], transform[1][2] });
 		const auto toLocal = Math::inverseAffine(transform);
@@ -139,7 +124,7 @@ void MediaPass::init(SystemsModule::RenderData&) {
 
 void MediaPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
 	FUNCTION_BENCHMARK;
-	MediaParams params{};
+	SfeMediaBlock params{};
 	const auto grid = renderDataHandle.frame.texture(VolumeLightPass::kLight);
 	if (!mPipeline || (mVolumes.empty() && !grid)) {
 		return;
@@ -150,7 +135,7 @@ void MediaPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		return;
 	}
 	const auto environment = Environment::map();
-	params.lights = lightParams(renderDataHandle);
+	params.sky = lightParams(renderDataHandle);
 	params.view[0] = renderDataHandle.cameraProjection.getFar();
 	params.view[1] = renderDataHandle.graphics.sunIntensity;
 	const auto& lights = renderDataHandle.directional;
@@ -161,15 +146,15 @@ void MediaPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	}
 	params.light[3] = grid ? renderDataHandle.graphics.volumetricDistance : 0.f;
 	size_t others = 0;
-	for (size_t i = 1; i < lights.size() && others < kOtherLights; ++i, ++others) {
+	for (size_t i = 1; i < lights.size() && others < static_cast<size_t>(SFE::Render::kSfeMediaOtherLights); ++i, ++others) {
 		const auto& l = lights[i];
-		std::copy_n(&l.toLight.x, 3, params.otherToLight[others]);
-		std::copy_n(&l.radiance.x, 3, params.otherRadiance[others]);
+		params.otherToLight[others] = SFE::Math::Vec4(l.toLight.x, l.toLight.y, l.toLight.z, 0.f);
+		params.otherRadiance[others] = SFE::Math::Vec4(l.radiance.x, l.radiance.y, l.radiance.z, 0.f);
 	}
 	params.view[2] = static_cast<float>(others);
 	size_t count = 0;
 	for (const auto& volume : mVolumes) {
-		if (count == kMedia) {
+		if (count == static_cast<size_t>(SFE::Render::kSfeMedia)) {
 			break;
 		}
 		params.media[count++] = gpuMedium(volume.medium, volume.transform);

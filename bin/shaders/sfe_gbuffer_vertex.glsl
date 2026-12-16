@@ -49,19 +49,19 @@ layout(SFE_SET(0, 9), std430) readonly buffer prevBonesMatrices {
 };
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 #include "sfe_ground_patch.glsl"
 
 #ifdef SFE_GBUFFER_FUR
 // A furred surface's shell (SFE::Fur, GeometryPass): which of how many is drawn, pushed for each; the fur's length over
 // the surface (the FUR map's red); and how high this one stands in the fur, 0..1 of its length, for g_buffer_fur.fs.
+#include "sfe_fur_shell.glsl"
 layout(SFE_SET(1, 18)) uniform sampler2D texture_fur;
-SFE_PUSH_BLOCK SfeFurShell {
-    uint shell;
-    uint shells;
-} sfeFurShell;
+SFE_PUSH_BLOCK SfeFurShellPush {
+    SfeFurShell sfeFurShell;
+};
 layout(location = 17) flat out float vFurHeight;
 #endif
 

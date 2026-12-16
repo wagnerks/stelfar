@@ -80,8 +80,8 @@ void SSSPass::render(SystemsModule::RenderData& renderDataHandle, CommandListHan
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	mParams.strength = renderDataHandle.graphics.sssStrength;
 	mParams.radius = renderDataHandle.graphics.sssRadius;
-	mParams.resX = screen.renderW > 0 ? static_cast<float>(screen.renderW) : 1.f;
-	mParams.resY = screen.renderH > 0 ? static_cast<float>(screen.renderH) : 1.f;
+	mParams.resolution.x = screen.renderW > 0 ? static_cast<float>(screen.renderW) : 1.f;
+	mParams.resolution.y = screen.renderH > 0 ? static_cast<float>(screen.renderH) : 1.f;
 	const auto params = rhi->allocTransient(mParams);
 
 	auto sampOr = [&](const char* id, SamplerHandle fallback) {
@@ -129,7 +129,7 @@ void SSSPass::render(SystemsModule::RenderData& renderDataHandle, CommandListHan
 		WriteDescriptor w{};
 		w.set = mSet;
 		w.binding = 15;
-		w.buffers.push_back({ params.buffer, 0, sizeof(Params) });
+		w.buffers.push_back({ params.buffer, 0, sizeof(SfeSssBlock) });
 		writes.push_back(std::move(w));
 	}
 	rhi->updateDescriptorSets(writes);

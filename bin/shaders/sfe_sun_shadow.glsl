@@ -1,12 +1,34 @@
 #ifndef SFE_SUN_SHADOW_GLSL
 #define SFE_SUN_SHADOW_GLSL
+#include "sfe_shared.glsl"
 // The sun's shadow from its cascades: sun_shadow.fs for what is drawn (deferred_shading.fs reads it), water.fs for the
 // water. The includer says where the three resources are bound, as SFE_SET(set, binding) of each: SFE_SUN_SHADOW_DEPTH
-// (the cascades' depth), SFE_SUN_SHADOW_BLOCK (LightingPass's CascadedShadowBlock), SFE_SUN_SHADOW_MATRICES (the
+// (the cascades' depth), SFE_SUN_SHADOW_BLOCK (SfeSunShadow, LightingPass::fillCascadedShadows), SFE_SUN_SHADOW_MATRICES (the
 // cascades' matrices).
 // It may say too how the filter's disk is turned at this pixel, as SFE_SUN_SHADOW_TURN: x the turn, 0..1; y where
 // in its ring each sample sits, 0..1. By default a noise that stands still, the rings' middles: water.fs. sun_shadow.fs
 // gives each pixel of a 4x4 block a sixteenth of both (sfeBlockNoise), for its blur to put the sixteen back together.
+// Shared with C++: renderModule/renderPasses/LightingPass.h is its home (renderModule/GpuShared.h).
+
+struct SfeSunCascade {
+    // x 1/resolution, y world size of one texel, z depth bias, w samples
+    vec4 cascade;
+    // x light-space depth extent of this cascade, y the sun's width (the penumbra's metres a metre from the caster),
+    // z the widest penumbra, metres, w how far light spreads under the skin, metres
+    vec4 cascadeExtra;
+};
+
+// The sun and its cascades (cascadedShadowBlock).
+struct SfeSunShadow {
+    vec4 direction_intensity; // xyz direction, w intensity
+    vec4 color_and_misc;
+    SfeSunCascade data[6];
+    vec4 cascadeSplits;
+    vec4 cascadeSplits2;
+    vec4 firstWhole; // x the first cascade that holds every caster towards the sun (CsmFrame::firstWhole, cascadeShadow)
+};
+
+#ifndef SFE_SHARED_TYPES
 #ifndef SFE_SUN_SHADOW_TURN
 #define SFE_SUN_SHADOW_TURN vec2(sfeInterleavedGradientNoise(gl_FragCoord.xy, 0u), 0.5)
 #endif
@@ -15,24 +37,12 @@
 // a pattern of the two that a blur after puts back together (sun_shadow.fs, a sixteenth of a 4x4 block each). Not said,
 // both are looked up and mixed at every pixel of the ring (water.fs).
 
-struct CascadData{
-    // x 1/resolution, y world size of one texel, z depth bias, w samples
-    vec4 cascade;
-    // x light-space depth extent of this cascade, y the sun's width (the penumbra's metres a metre from the caster),
-    // z the widest penumbra, metres, w how far light spreads under the skin, metres
-    vec4 cascadeExtra;
-};
 
 layout(SFE_SUN_SHADOW_DEPTH) uniform sampler2DArray shadowMapDepth;
 
 layout(SFE_SUN_SHADOW_BLOCK, std140) uniform cascadedShadowBlock {
-    vec4 direction_intensity; // xyz direction, w intensity
-    vec4 color_and_misc; 
-    CascadData data[6];
-    vec4 cascadeSplits;
-    vec4 cascadeSplits2;
-    vec4 firstWhole; // x the first cascade that holds every caster towards the sun (CsmFrame::firstWhole, cascadeShadow)
-} cascadedShadow;
+    SfeSunShadow cascadedShadow;
+};
 
 layout(SFE_SUN_SHADOW_MATRICES, std140) uniform LightSpaceMatrices {
     mat4 lightSpaceMatrices[6];
@@ -349,4 +359,5 @@ float ShadowCascadedCalculation(vec3 fragPosWorldSpace, vec3 Normal, bool card, 
     return fade ? mix(shadow, cascadeShadow(layer + 1, fragPosWorldSpace, Normal, card, scatter), blend) : shadow;
 }
 
+#endif
 #endif

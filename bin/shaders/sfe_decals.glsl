@@ -1,14 +1,19 @@
 #ifndef SFE_DECALS_GLSL
 #define SFE_DECALS_GLSL
+#include "sfe_shared.glsl"
 // Decals (renderModule/Decals.h): pictures laid on a surface, worked into its colour, normal, roughness and metalness
 // where the surface works those out, before the application's own look goes over it. Every pipeline that compiles an
 // application's hook lays out and binds the user frame set, which these are in.
+// Shared with C++: renderModule/DecalGrid.h is its home (renderModule/GpuShared.h).
+
 struct SfeDecal {
     vec4 rows[3];  // the set's space to the box's, -1..1 across it
     vec4 tint;     // linear, a: strength
     vec4 params;   // picture, roughness (under 0 leaves the surface's), metallic (the same), relief
     vec4 more;     // sharp, cover
 };
+
+#ifndef SFE_SHARED_TYPES
 layout(SFE_SET(3, 61), std430) readonly buffer SfeDecalRecords {
     SfeDecal sfeDecalRecords[];
 };
@@ -113,4 +118,5 @@ void sfeDecals(uint set, vec3 p, vec3 world, inout vec3 albedo, inout vec3 N, in
     sfeDecals(set, p, world, N, albedo, N, roughness, metallic);
 }
 
+#endif
 #endif

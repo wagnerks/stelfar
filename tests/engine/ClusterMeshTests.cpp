@@ -1095,7 +1095,7 @@ namespace SFE::ClusterMeshTests {
 	std::pair<std::vector<uint32_t>, size_t> poolWalk(const ClusterPoolPart& part, const uint32_t firstCluster, const uint32_t firstNode,
 		const ClusterView& view) {
 		using namespace Render::ClusterLodRule;
-		const auto pixels = [&](const float error, const float (&sphere)[4]) {
+		const auto pixels = [&](const float error, const vec4& sphere) {
 			if (error <= 0.f || error >= kSfeClusterNever) {
 				return error <= 0.f ? 0.f : kSfeClusterNever;
 			}

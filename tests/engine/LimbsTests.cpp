@@ -11,6 +11,8 @@
 namespace SFE::EngineTests {
 	using Render::Limbs;
 	using namespace Render::LimbRule;
+	using Render::LimbRule::vec3;
+	using Render::SfeLimb;
 
 	namespace {
 		const vec3 kAlong{ 1.f, 0.f, 0.f }; // the wind blows along +x
@@ -39,19 +41,19 @@ namespace SFE::EngineTests {
 			return std::sqrt(dot(d, d));
 		}
 
-		std::vector<unsigned char> fileOf(const std::vector<Limbs::Record>& records, const char* magic = Limbs::kMagic) {
-			std::vector<unsigned char> bytes(8 + sizeof(uint32_t) + records.size() * sizeof(Limbs::Record));
+		std::vector<unsigned char> fileOf(const std::vector<SfeLimb>& records, const char* magic = Limbs::kMagic) {
+			std::vector<unsigned char> bytes(8 + sizeof(uint32_t) + records.size() * sizeof(SfeLimb));
 			std::memcpy(bytes.data(), magic, 8);
 			const auto count = static_cast<uint32_t>(records.size());
 			std::memcpy(bytes.data() + 8, &count, sizeof(count));
 			if (!records.empty()) {
-				std::memcpy(bytes.data() + 12, records.data(), records.size() * sizeof(Limbs::Record));
+				std::memcpy(bytes.data() + 12, records.data(), records.size() * sizeof(SfeLimb));
 			}
 			return bytes;
 		}
 
-		Limbs::Record heldBy(const float holder) {
-			Limbs::Record record;
+		SfeLimb heldBy(const float holder) {
+			SfeLimb record{};
 			record.holder = holder;
 			return record;
 		}
@@ -245,20 +247,20 @@ namespace SFE::EngineTests {
 	// A model's limbs file (Limbs.h): read whole or not at all, each holder put at its place in the store, and each
 	// vertex that names a limb pointed at that place.
 	TEST(Limbs, ReadsAFileAndPlacesItsHolders) {
-		std::vector<Limbs::Record> records;
+		std::vector<SfeLimb> records;
 		ASSERT_TRUE(Limbs::read(fileOf({ heldBy(-1.f), heldBy(0.f), heldBy(1.f) }), records));
 		ASSERT_EQ(records.size(), 3u);
 		Limbs::place(records, 10u);
 		EXPECT_EQ(records[0].holder, 0.f) << "none is 0, the numbers' place, where a walk stops";
 		EXPECT_EQ(records[1].holder, 10.f);
 		EXPECT_EQ(records[2].holder, 11.f);
-		std::vector<Limbs::Record> stray{ heldBy(5.f) };
+		std::vector<SfeLimb> stray{ heldBy(5.f) };
 		Limbs::place(stray, 10u);
 		EXPECT_EQ(stray[0].holder, 0.f) << "a holder past the file's own is none: a walk never leaves the model";
 	}
 
 	TEST(Limbs, RefusesWhatIsNotOne) {
-		std::vector<Limbs::Record> records;
+		std::vector<SfeLimb> records;
 		EXPECT_FALSE(Limbs::read(fileOf({ heldBy(-1.f) }, "SFELIMB0"), records));
 		auto cut = fileOf({ heldBy(-1.f), heldBy(0.f) });
 		cut.pop_back();
@@ -279,9 +281,9 @@ namespace SFE::EngineTests {
 	}
 
 	namespace {
-		Limbs::Record limbOf(const float holder, const vec3 pivot, const vec3 axis, const float lean, const float hz,
+		SfeLimb limbOf(const float holder, const vec3 pivot, const vec3 axis, const float lean, const float hz,
 			const float flutter = 0.f, const float flutterHz = 0.f, const float phase = 0.f, const float bend = 2.f) {
-			Limbs::Record record;
+			SfeLimb record{};
 			record.holder = holder;
 			record.pivot[0] = pivot.x;
 			record.pivot[1] = pivot.y;
@@ -307,7 +309,7 @@ namespace SFE::EngineTests {
 		// A point of `limb` (the file's records, holders as there) as sfe_wind.glsl's sfeWindLimbs moves it: the wind along
 		// +x at `speed` over kSfeLimbWindRef, the gust as sfeWindGust has it at the origin, every number of record 0 at 1
 		// but the swing.
-		vec3 swayed(const std::vector<Limbs::Record>& records, size_t limb, vec3 p, const float speed, const float swing,
+		vec3 swayed(const std::vector<SfeLimb>& records, size_t limb, vec3 p, const float speed, const float swing,
 			const float seconds) {
 			const float gust = 0.6f + 0.4f * std::sin(-seconds * 1.1f) * std::sin(-seconds * 0.43f + 1.3f);
 			const vec3 rest = p;
@@ -332,7 +334,7 @@ namespace SFE::EngineTests {
 	// How fast the limbs a limb hangs on turn its points at the most (Limbs::speedSums, sfeLimbHeldSpeedMost): its sums
 	// over them, of the most any of its vertices takes of each one's turn times how far it can be from that one's pivot.
 	TEST(Limbs, SumsEachLimbsHoldersByHowFarItsVerticesCanBe) {
-		std::vector<Limbs::Record> records{ limbOf(-1.f, { 0.f, 0.f, 0.f }, { 0.f, 4.f, 0.f }, 0.2f, 0.5f),
+		std::vector<SfeLimb> records{ limbOf(-1.f, { 0.f, 0.f, 0.f }, { 0.f, 4.f, 0.f }, 0.2f, 0.5f),
 			limbOf(0.f, { 0.f, 3.f, 0.f }, { 2.f, 0.f, 0.f }, 0.3f, 1.f, 0.4f, 3.f) };
 		std::vector<Vertex3D> vertices{ at(0u, { 0.f, 4.f, 0.f }), at(1u, { 2.f, 3.f, 0.f }), at(1u, { 1.f, 3.f, 0.f }) };
 		Limbs::speedSums(records, { &vertices });
@@ -349,7 +351,7 @@ namespace SFE::EngineTests {
 	namespace {
 		// Metres a second a point of `limb` goes at the most, as sfe_wind.glsl's sfeWindLimbsSpeed has it: every number of
 		// record 0 at 1 but the swing, the model at its own size.
-		float mostOf(const std::vector<Limbs::Record>& records, const size_t limb, const vec3 p, const float speed, const float swing) {
+		float mostOf(const std::vector<SfeLimb>& records, const size_t limb, const vec3 p, const float speed, const float swing) {
 			const auto& own = records[limb];
 			const vec3 pivot{ own.pivot[0], own.pivot[1], own.pivot[2] };
 			const vec3 axis{ own.axis[0], own.axis[1], own.axis[2] };
@@ -366,7 +368,7 @@ namespace SFE::EngineTests {
 	// times of the most of its points (in a strong wind a limb bent over swings less, sfeLimbBent, which the most leaves
 	// out). A stem, a bough on it and a sprig of leaves on that, swayed half a minute frame by frame.
 	TEST(Limbs, NoPointGoesFasterThanItsMost) {
-		std::vector<Limbs::Record> records{ limbOf(-1.f, { 0.f, 0.f, 0.f }, { 0.f, 4.f, 0.f }, 0.15f, 0.4f),
+		std::vector<SfeLimb> records{ limbOf(-1.f, { 0.f, 0.f, 0.f }, { 0.f, 4.f, 0.f }, 0.15f, 0.4f),
 			limbOf(0.f, { 0.f, 3.f, 0.f }, { 1.5f, 0.5f, 0.3f }, 0.3f, 1.1f, 0.f, 0.f, 0.2f),
 			limbOf(1.f, { 1.5f, 3.5f, 0.3f }, { 0.2f, 0.1f, -0.1f }, 0.4f, 2.f, 0.5f, 4.f, 0.7f, 1.5f) };
 		std::vector<Vertex3D> vertices{ at(0u, { 0.f, 2.f, 0.f }), at(0u, { 0.f, 4.f, 0.f }), at(1u, { 0.8f, 3.3f, 0.15f }),

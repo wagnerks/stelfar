@@ -1,7 +1,7 @@
 #ifndef SFE_REFLECTION_GLSL
 #define SFE_REFLECTION_GLSL
 // Reflections off the screen's picture, for what mirrors the scene (water.fs, particle_liquid_surface.fs). Included
-// after the shader declares `matrices` (SFE_SHARED_MATRICES) and `sceneDepth`, the scene's depth.
+// after the shader declares `matrices` (SfeRenderMatrices) and `sceneDepth`, the scene's depth.
 
 // The view distance along -z of an NDC depth, from the camera's projection (OpenGL convention).
 float sfeViewDistance(float ndcDepth) {

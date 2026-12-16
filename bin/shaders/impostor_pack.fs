@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_impostor_steps.glsl"
 #include "sfe_impostor.glsl"
 // A level of a shape's place in the atlas from its bake (SceneImpostors), drawn over that place alone (the pass's area,
 // from `first`; what is beside it is another shape's): each texel the bake's texels under it, a frame's
@@ -13,11 +14,8 @@ layout(SFE_SET(0, 2)) uniform sampler2DArray bakeSurface;
 // The bake's texels along a frame's side; the place's first texel at this level (x, and y above 16 bits), and a frame's
 // texels along its side at this level.
 SFE_PUSH_BLOCK ImpostorPack {
-    uint level;
-    uint bakeTexels;
-    uint first;
-    uint frameTexels;
-} pack;
+    SfeImpostorPack pack;
+};
 
 layout(location = 0) out vec4 pColour;
 layout(location = 1) out vec4 pShape;

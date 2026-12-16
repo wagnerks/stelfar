@@ -50,8 +50,8 @@ namespace SFE::Render {
 			return value;
 		}
 
-		Limbs::Record numbers() {
-			Limbs::Record record;
+		SfeLimb numbers() {
+			SfeLimb record{};
 			record.pivot[0] = lean();
 			record.pivot[1] = pace();
 			record.pivot[2] = flutter();
@@ -80,9 +80,9 @@ namespace SFE::Render {
 			return capacity;
 		}
 
-		BufferHandle makeBuffer(RenderHardwareInterface& rhi, const std::vector<Limbs::Record>& records) {
+		BufferHandle makeBuffer(RenderHardwareInterface& rhi, const std::vector<SfeLimb>& records) {
 			BufferDesc desc;
-			desc.size = records.size() * sizeof(Limbs::Record);
+			desc.size = records.size() * sizeof(SfeLimb);
 			desc.usage = BufferUsage::Storage;
 			desc.cpuAccess = CpuAccess::None;
 			desc.debugName = "Limbs";
@@ -95,24 +95,24 @@ namespace SFE::Render {
 		return limbs;
 	}
 
-	bool Limbs::read(const std::vector<unsigned char>& bytes, std::vector<Record>& out) {
+	bool Limbs::read(const std::vector<unsigned char>& bytes, std::vector<SfeLimb>& out) {
 		constexpr size_t kHead = 8 + sizeof(uint32_t);
 		if (bytes.size() < kHead || std::memcmp(bytes.data(), kMagic, 8) != 0) {
 			return false;
 		}
 		uint32_t count = 0;
 		std::memcpy(&count, bytes.data() + 8, sizeof(count));
-		if (bytes.size() != kHead + static_cast<size_t>(count) * sizeof(Record)) {
+		if (bytes.size() != kHead + static_cast<size_t>(count) * sizeof(SfeLimb)) {
 			return false;
 		}
 		out.resize(count);
 		if (count) {
-			std::memcpy(out.data(), bytes.data() + kHead, static_cast<size_t>(count) * sizeof(Record));
+			std::memcpy(out.data(), bytes.data() + kHead, static_cast<size_t>(count) * sizeof(SfeLimb));
 		}
 		return true;
 	}
 
-	void Limbs::place(std::vector<Record>& records, const uint32_t first) {
+	void Limbs::place(std::vector<SfeLimb>& records, const uint32_t first) {
 		const auto count = static_cast<float>(records.size());
 		for (auto& record : records) {
 			// A holder past the file's limbs is none: a walk never leaves the model's own.
@@ -132,7 +132,7 @@ namespace SFE::Render {
 		}
 	}
 
-	void Limbs::speedSums(std::vector<Record>& records, const std::vector<std::vector<Vertex3D>*>& meshes) {
+	void Limbs::speedSums(std::vector<SfeLimb>& records, const std::vector<std::vector<Vertex3D>*>& meshes) {
 		using LimbRule::vec3;
 		const auto count = records.size();
 		const auto pivotOf = [&records](const size_t limb) {
@@ -195,7 +195,7 @@ namespace SFE::Render {
 		}
 		std::ifstream in(file, std::ios::binary);
 		const std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-		std::vector<Record> records;
+		std::vector<SfeLimb> records;
 		if (!read(bytes, records)) {
 			LogsModule::Logger::LOG_ERROR("Limbs: %s is not a limbs file; the model stands still in the wind", file.string().c_str());
 			return false;
@@ -235,7 +235,7 @@ namespace SFE::Render {
 			return;
 		}
 		const auto now = numbers();
-		const bool moved = std::memcmp(&now, &mRecords[0], sizeof(Record)) != 0;
+		const bool moved = std::memcmp(&now, &mRecords[0], sizeof(SfeLimb)) != 0;
 		mRecords[0] = now;
 		if (mRecords.size() > mCapacity) {
 			mCapacity = capacityFor(mRecords.size());
@@ -247,10 +247,10 @@ namespace SFE::Render {
 			return;
 		}
 		if (moved) {
-			mRhi->updateBuffer(mBuffer, 0, sizeof(Record), mRecords.data());
+			mRhi->updateBuffer(mBuffer, 0, sizeof(SfeLimb), mRecords.data());
 		}
 		if (mSent < mRecords.size()) {
-			mRhi->updateBuffer(mBuffer, mSent * sizeof(Record), (mRecords.size() - mSent) * sizeof(Record), mRecords.data() + mSent);
+			mRhi->updateBuffer(mBuffer, mSent * sizeof(SfeLimb), (mRecords.size() - mSent) * sizeof(SfeLimb), mRecords.data() + mSent);
 			mSent = mRecords.size();
 		}
 	}
@@ -258,7 +258,7 @@ namespace SFE::Render {
 	void Limbs::destroy() {
 		letGoOfDevice();
 		std::lock_guard lock(mMutex);
-		mRecords.assign(1, Record{});
+		mRecords.assign(1, SfeLimb{});
 	}
 	void Limbs::letGoOfDevice() {
 		std::lock_guard lock(mMutex);

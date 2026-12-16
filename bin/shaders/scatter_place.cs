@@ -17,20 +17,6 @@ layout(SFE_SET(0, 2), std430) writeonly buffer ScatterPool {
     SfeScatterPlaced pool[];
 };
 
-// Mirrors ScatterPass::PlaceJob.
-struct SfeScatterJob {
-    ivec2 chunk;    // the chunk's cell on the chunks' grid
-    uint slot;      // its count's index
-    uint first;     // where its slot starts in the pool
-    uint room;      // how many its slot holds
-    uint layer;
-    uint band;
-    uint footFirst; // its run of `footprintOf`
-    uint footCount;
-    uint pad0;
-    uint pad1;
-    uint pad2;
-};
 layout(SFE_SET(0, 3), std430) readonly buffer ScatterPlace {
     uvec4 head; // x jobs; y metres a chunk is along a side, as bits
     SfeScatterJob jobs[];

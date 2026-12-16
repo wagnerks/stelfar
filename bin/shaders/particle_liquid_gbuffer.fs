@@ -13,8 +13,8 @@ layout(SFE_SET(0, 1)) uniform sampler2D facing;
 layout(SFE_SET(0, 2)) uniform sampler2D where;
 layout(SFE_SET(0, 3)) uniform sampler2D moving;
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 layout(location = 0) out vec4 gMaterial;
 layout(location = 1) out vec4 gNormal;

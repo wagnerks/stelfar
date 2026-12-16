@@ -57,18 +57,7 @@ vec3 sfeWindSwayTree(vec3 worldPos, vec3 root, vec4 wind, float boughs) {
 // them, its pipeline binding them at 38 of set 0 and the vertex's limb (VertexStreams::Place::limb) at location 8.
 #include "sfe_limbs.glsl"
 
-// Every model's limbs back to back, four vec4 each: its pivot and its holder's place here (0 for none); its axis, pivot
-// to tip, and its lean at kSfeLimbWindRef; its beat, a sprig's flutter, its phase and its flutter's beat; x the power
-// its sag goes as along it (sfeLimbShare), yzw the sums for how fast its holders turn its points (sfeLimbHeldSpeedMost,
-// Limbs::speedSums). The first holds
-// what they are all moved by (Params group Wind): x their lean, y their pace, z the leaves' flutter, w their swing; then
-// the metres a second of a full wind and the pixels of motion left unseen (sfeWindLimbsSpeed).
-struct SfeLimb {
-    vec4 pivot;
-    vec4 axis;
-    vec4 beat;
-    vec4 shape;
-};
+#include "sfe_limb_record.glsl"
 layout(SFE_SET(0, 38), std430) readonly buffer SfeLimbs {
     SfeLimb sfeLimbs[];
 };
@@ -98,17 +87,17 @@ void sfeWindLimbs(inout vec3 p, inout vec3 n, uint limb, mat4 model, vec4 wind) 
     uint at = limb;
     for (int depth = 0; depth < kSfeLimbDepth && at > 0u && at < uint(sfeLimbs.length()); ++depth) {
         SfeLimb limb = sfeLimbs[at];
-        vec3 pivot = limb.pivot.xyz;
-        vec3 axis = limb.axis.xyz;
+        vec3 pivot = limb.pivot;
+        vec3 axis = limb.axis;
         float reach = max(dot(axis, axis), 1e-8);
-        float share = sfeLimbShare(dot(rest - pivot, axis) / reach, limb.shape.x);
-        vec3 angles = sfeLimbAngles(limb.axis.w * numbers.pivot.x, limb.beat.x * numbers.pivot.y / scale,
-            limb.beat.y * numbers.pivot.z, limb.beat.w * numbers.pivot.y, limb.beat.z, speed, gust, numbers.pivot.w, wind.w,
-            limb.shape.x);
+        float share = sfeLimbShare(dot(rest - pivot, axis) / reach, limb.bend);
+        vec3 angles = sfeLimbAngles(limb.lean * numbers.pivot.x, limb.hz * numbers.pivot.y / scale,
+            limb.flutter * numbers.pivot.z, limb.flutterHz * numbers.pivot.y, limb.phase, speed, gust, numbers.holder, wind.w,
+            limb.bend);
         vec3 dir = axis * inversesqrt(reach);
         p = pivot + sfeLimbTurn(p - pivot, dir, along, across, angles, share);
         n = sfeLimbTurn(n, dir, along, across, angles, share);
-        at = uint(max(limb.pivot.w, 0.0) + 0.5);
+        at = uint(max(limb.holder, 0.0) + 0.5);
     }
 }
 
@@ -126,14 +115,14 @@ float sfeWindLimbsSpeed(vec3 p, uint limb, mat4 model, vec4 wind) {
     }
     SfeLimb own = sfeLimbs[at];
     float speed = wind.y * numbers.axis.x / kSfeLimbWindRef;
-    vec3 fromPivot = p - own.pivot.xyz;
-    float reach = max(dot(own.axis.xyz, own.axis.xyz), 1e-8);
-    float share = sfeLimbShare(dot(fromPivot, own.axis.xyz) / reach, own.shape.x);
-    vec3 rates = sfeLimbTurnRates(own.axis.w * numbers.pivot.x, own.beat.x * numbers.pivot.y / scale, own.beat.y * numbers.pivot.z,
-        own.beat.w * numbers.pivot.y, speed, numbers.pivot.w);
-    return scale * (sfeLimbOwnSpeedMost(fromPivot, own.axis.xyz * inversesqrt(reach), share, rates)
-        + sfeLimbHeldSpeedMost(own.shape.y, own.shape.z, own.shape.w, numbers.pivot.x, numbers.pivot.y, numbers.pivot.z,
-            numbers.pivot.w, speed, 1.0 / scale));
+    vec3 fromPivot = p - own.pivot;
+    float reach = max(dot(own.axis, own.axis), 1e-8);
+    float share = sfeLimbShare(dot(fromPivot, own.axis) / reach, own.bend);
+    vec3 rates = sfeLimbTurnRates(own.lean * numbers.pivot.x, own.hz * numbers.pivot.y / scale, own.flutter * numbers.pivot.z,
+        own.flutterHz * numbers.pivot.y, speed, numbers.holder);
+    return scale * (sfeLimbOwnSpeedMost(fromPivot, own.axis * inversesqrt(reach), share, rates)
+        + sfeLimbHeldSpeedMost(own.sums[0], own.sums[1], own.sums[2], numbers.pivot.x, numbers.pivot.y, numbers.pivot.z,
+            numbers.holder, speed, 1.0 / scale));
 }
 #endif
 

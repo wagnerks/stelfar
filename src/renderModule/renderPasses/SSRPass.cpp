@@ -100,14 +100,12 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 		return;
 	}
 
-	mParams.viewPosX = renderDataHandle.mCameraPos.x;
-	mParams.viewPosY = renderDataHandle.mCameraPos.y;
-	mParams.viewPosZ = renderDataHandle.mCameraPos.z;
+	mParams.viewPos = renderDataHandle.mCameraPos;
 	mParams.maxDistance = renderDataHandle.graphics.ssrDistance;
 	{
 		const auto& screen = Engine::instance()->getWindow()->getScreenData();
-		mParams.resolutionX = screen.renderW > 0 ? static_cast<float>(screen.renderW) : 1.f;
-		mParams.resolutionY = screen.renderH > 0 ? static_cast<float>(screen.renderH) : 1.f;
+		mParams.resolution.x = screen.renderW > 0 ? static_cast<float>(screen.renderW) : 1.f;
+		mParams.resolution.y = screen.renderH > 0 ? static_cast<float>(screen.renderH) : 1.f;
 	}
 	const auto params = rhi->allocTransient(mParams);
 
@@ -151,7 +149,7 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 		WriteDescriptor w{};
 		w.set = mSet;
 		w.binding = 3;
-		w.buffers.push_back({ params.buffer, 0, sizeof(Params) });
+		w.buffers.push_back({ params.buffer, 0, sizeof(SfeSsrBlock) });
 		writes.push_back(std::move(w));
 	}
 	if (renderDataHandle.cameraMatricesUBO) {

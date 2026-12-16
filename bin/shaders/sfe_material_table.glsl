@@ -1,22 +1,24 @@
 #ifndef SFE_MATERIAL_TABLE_GLSL
 #define SFE_MATERIAL_TABLE_GLSL
+#include "sfe_shared.glsl"
 // The material table alone, with nothing only a fragment shader may use: vertex shaders include this.
+// Shared with C++: renderModule/GpuMaterial.h is its home (renderModule/GpuShared.h).
 
-// Material parameters, one entry per distinct material. Mirrors SFE::Render::GpuMaterial; the pass
+// Material parameters, one entry per distinct material; the pass
 // rules (dither cutoff, caster opacity, glass defaults) are resolved on the CPU when an entry is made.
 struct SfeMaterial {
-    float matRoughness;
+    float matRoughness SFE_INIT(0.5f);
     float matMetallic;
     float mapMask;
     float alphaCutoff;     // g-buffer: > 1 dithers
     float uvSel;
-    float specFactor;
+    float specFactor SFE_INIT(1.f);
     float clearcoat;
-    float clearcoatRough;
-    vec3 tint;
-    float opacity;         // glass density
-    float ior;             // glass
-    float casterOpacity;   // shadow casters
+    float clearcoatRough SFE_INIT(0.04f);
+    vec3 tint SFE_INIT(vec3(1.f));
+    float opacity SFE_INIT(0.22f); // glass density
+    float ior SFE_INIT(1.52f); // glass
+    float casterOpacity SFE_INIT(1.f); // shadow casters
     float shadowCutoff;    // shadow casters: < 0 takes the mask from r/g
     float albedoSlot;      // glass: index into the glass albedo array
     vec4 triplanarUv;      // u min, v min, u max, v max; see MaterialComponent::triplanar
@@ -34,13 +36,14 @@ struct SfeMaterial {
     vec4 relief;            // its relief (MaterialComponent::relief): x depth in metres (0 none), y mid, z steps, w shade
     vec4 relief2;           // x unused (its map's channel is kSfeHeightChannel's), y flags (1 parallax,
                             // 2 depth offset, 4 displaced, 8 inverted), z the tessellation's edge in pixels, w metres it reaches
-    vec2 uvScale;           // the first set's texture coordinates times this (MaterialComponent::uvScale)
+    vec2 uvScale SFE_INIT(vec2(1.f)); // the first set's texture coordinates times this (MaterialComponent::uvScale)
     float skin;             // how much of it is skin, 0..1 (MaterialComponent::skin): the scatter under it (sfeSkinSss)
     float channels;         // which channel of its texture each map is read from: sfeChannel, sfeNormalTexel
     vec4 fur;               // its fur (MaterialComponent::fur): x length in metres (0 none), y shells, z density, w thickness
     vec4 fur2;              // x droop, y root shade, z metres it is drawn to
 };
 
+#ifndef SFE_SHARED_TYPES
 layout(SFE_SET(0, 7), std430) readonly buffer SfeMaterials {
     SfeMaterial sfeMaterials[];
 };
@@ -77,4 +80,5 @@ vec3 sfeNormalTexel(float channels, vec4 texel) {
     return vec3(xy, sqrt(max(0.0, 1.0 - dot(xy, xy)))) * 0.5 + 0.5;
 }
 
+#endif
 #endif

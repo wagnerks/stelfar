@@ -1,9 +1,12 @@
 #pragma once
 #include <vector>
+#include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
+	// What sss.fs is given: SfeSssBlock.
+#include "../../../bin/shaders/sfe_sss_block.glsl"
 	class SSSPass : public RenderPass {
 	public:
 		void init(SystemsModule::RenderData& renderDataHandle) override;
@@ -11,14 +14,8 @@ namespace SFE::Render::RenderPasses {
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 
 	private:
-		struct Params {
-			float strength = 1.f;
-			float radius = 5.f;
-			float resX = 1.f;
-			float resY = 1.f;
-		};
 
-		Params mParams;
+		SfeSssBlock mParams{};
 		Held<TextureHandle> mColor;
 		Held<FramebufferHandle> mFbo;
 		Held<SamplerHandle> mLinear;

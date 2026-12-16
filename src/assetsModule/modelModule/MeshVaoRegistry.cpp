@@ -56,7 +56,7 @@ namespace SFE {
 			return desc;
 		}
 
-		void sphereOf(const ClusterSphere& sphere, float (&out)[4]) {
+		void sphereOf(const ClusterSphere& sphere, vec4& out) {
 			out[0] = sphere.centre[0];
 			out[1] = sphere.centre[1];
 			out[2] = sphere.centre[2];
@@ -90,7 +90,7 @@ namespace SFE {
 		part.clusters.reserve(clusters.clusters.size());
 		for (size_t i = 0; i < clusters.clusters.size(); ++i) {
 			const Cluster& cluster = clusters.clusters[i];
-			GpuCluster record;
+			SfeCluster record;
 			sphereOf(cluster.bounds, record.bounds);
 			for (int a = 0; a < 3; ++a) {
 				record.cone[a] = cluster.coneAxis[a];
@@ -141,7 +141,7 @@ namespace SFE {
 		}
 		part.nodes.reserve(clusters.nodes.size());
 		for (const auto& node : clusters.nodes) {
-			GpuClusterNode record;
+			SfeClusterNode record;
 			sphereOf(node.bounds, record.bounds);
 			sphereOf(node.lodBounds, record.lodBounds);
 			record.parentError = node.parentError;
@@ -351,7 +351,7 @@ namespace SFE {
 		// The loader fills a vertex's bones from the first slot on (a rigid part under a bone takes the first alone).
 		data.skinned = std::any_of(mesh->vertices.begin(), mesh->vertices.end(), [](const Vertex3D& v) { return v.boneIDs[0] >= 0; });
 
-		GpuMesh entry;
+		GpuMesh entry{};
 		entry.firstIndex = data.firstIndex;
 		entry.indexCount = data.indexCount;
 		entry.firstVertex = data.firstVertex;
@@ -372,10 +372,10 @@ namespace SFE {
 		}
 		entry.lodCount = data.lodCount;
 		entry.uvMetres = uvMetres(*mesh);
-		for (size_t level = 0; level < mesh->lodErrors.size() && level < GpuMesh::kMaxLodErrors; ++level) {
+		for (size_t level = 0; level < mesh->lodErrors.size() && level < kSfeMeshLodErrors; ++level) {
 			entry.lodErrors[level] = mesh->lodErrors[level];
 		}
-		for (size_t level = 0; level < mesh->lodLost.size() && level < GpuMesh::kMaxLodErrors; ++level) {
+		for (size_t level = 0; level < mesh->lodLost.size() && level < kSfeMeshLodErrors; ++level) {
 			entry.lodLost[level] = mesh->lodLost[level];
 		}
 
@@ -393,7 +393,7 @@ namespace SFE {
 			for (size_t level = 0; level < mesh->lodIndices.size(); ++level) {
 				GpuMesh coarse = entry;
 				// A coarser level is drawn whole: its mesh's clusters are the first level's.
-				coarse.clusterRoot = GpuMesh::kNoClusters;
+				coarse.clusterRoot = kSfeNoClusters;
 				coarse.firstIndex = levelFirstIndex;
 				coarse.indexCount = static_cast<uint32_t>(mesh->lodIndices[level].size());
 				coarse.lodIndex = static_cast<uint32_t>(level) + 1u;
@@ -559,8 +559,8 @@ namespace SFE {
 					+ uint64_t{ chain.pieceIndices(level) - chain.indices[coarsest] } * kIndexBytes;
 			}
 			const auto& entry = mMeshTable[chain.meshId];
-			std::copy_n(entry.lodErrors, GpuMesh::kMaxLodErrors, one.errors.begin());
-			std::copy_n(entry.lodLost, GpuMesh::kMaxLodErrors, one.lost.begin());
+			std::copy_n(entry.lodErrors, kSfeMeshLodErrors, one.errors.begin());
+			std::copy_n(entry.lodLost, kSfeMeshLodErrors, one.lost.begin());
 			one.need = chain.need;
 			one.seen = chain.seen;
 			one.held = chain.busy ? chain.going : chain.held;

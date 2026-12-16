@@ -11,8 +11,8 @@
 layout(vertices = 3) out;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 // g_buffer.vs's outputs, each control point's passed on as it is.
 layout(location = 0) in vec3 FragPos[];

@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_impostor_steps.glsl"
 #include "sfe_material.glsl"
 #include "sfe_decals.glsl"
 #include "sfe_impostor.glsl"
@@ -17,12 +18,8 @@ layout(location = 6) in float vDepth;
 layout(location = 7) flat in float vPiece;
 
 SFE_PUSH_BLOCK ImpostorBake {
-    vec4 sphere;
-    uint flags;
-    uint material;
-    uint part;
-    uint pad;
-} bake;
+    SfeImpostorBake bake;
+};
 
 layout(location = 0) out vec4 bColour;   // linear albedo (its target's format sRGB), and 1 where it is
 layout(location = 1) out vec4 bShape;    // the normal in the shape's space, 0..1, and the depth towards the frame's eye, 0..1

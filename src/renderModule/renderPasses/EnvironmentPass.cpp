@@ -60,10 +60,9 @@ void EnvironmentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 	if (!fbo) {
 		return;
 	}
-	struct {
-		LightParams lights;
-		float gain[4];
-	} params{ lightParams(renderDataHandle), { renderDataHandle.graphics.sunIntensity, 0.f, 0.f, 0.f } };
+	SfeEnvironmentBlock params{};
+	params.sky = lightParams(renderDataHandle);
+	params.gain = Math::Vec4(renderDataHandle.graphics.sunIntensity, 0.f, 0.f, 0.f);
 	auto* rhi = Engine::instance()->rhi();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	const auto block = rhi->allocTransient(params);

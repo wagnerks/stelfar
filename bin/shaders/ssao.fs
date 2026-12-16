@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_ssao_block.glsl"
 #include "sfe_lod.glsl"
 layout(location = 0) out float FragColor;
 layout(location = 0) in vec2 TexCoords;
@@ -9,16 +10,12 @@ layout(SFE_SET(0, 1)) uniform sampler2D gNormal;
 layout(SFE_SET(0, 2)) uniform sampler2D gMaterial;
 
 layout(SFE_SET(0, 3), std140) uniform SSAOParams {
-    float power;      // the visibility raised to it
-    float foliageFloor; // the least a leaf or a blade keeps, and fur (kSfeShadeFur)
-    float radius;    // metres round a point searched for what covers it
-    float thickness; // metres what stands in front of a point is taken to go back from its face
-    float frameIndex;
-} params;
+    SfeSsaoBlock params;
+};
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 // Ground-truth ambient occlusion (Jimenez et al. 2016, as XeGTAO has it): round each point a few slices through the
 // view, in each the highest thing on either side within `radius` metres, and how much of the cosine-weighted

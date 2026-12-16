@@ -1,7 +1,11 @@
 ﻿#pragma once
+#include <type_traits>
+
 #include "VectorOperations.h"
 
 namespace SFE::Math {
+	// A vector with a number: the number's templates take numbers only, so a type made from a vector or a matrix (the
+	// shaders' shared types, GpuShared.h) goes to the operators of its own kind and not to these.
 	template<class T, size_t Size>
 	struct Vector;
 
@@ -52,41 +56,49 @@ namespace SFE::Math {
 	}
 
 	template <typename T, size_t Rows, typename Other>
+	requires std::is_arithmetic_v<Other>
 	constexpr inline Vector<T, Rows>& operator+=(Vector<T, Rows>& a, Other b) {
 		return a = add(a, b);
 	}
 
 	template <typename T, size_t Rows, typename Other>
+	requires std::is_arithmetic_v<Other>
 	constexpr inline Vector<T, Rows>& operator-=(Vector<T, Rows>& a, Other b) {
 		return a = subtract(a, b);
 	}
 
 	template <typename T, size_t Rows, typename Other>
+	requires std::is_arithmetic_v<Other>
 	constexpr inline Vector<T, Rows>& operator*=(Vector<T, Rows>& a, Other b) {
 		return a = multiply(a, b);
 	}
 
 	template <typename T, size_t Rows, typename Other>
+	requires std::is_arithmetic_v<Other>
 	constexpr inline Vector<T, Rows>& operator/=(Vector<T, Rows>& a, Other b) {
 		return a = divide(a, b);
 	}
 
 	template <typename T, size_t Rows, typename Other>
+	requires std::is_arithmetic_v<Other>
 	constexpr inline Vector<T, Rows> operator+(const Vector<T, Rows>& a, Other b) {
 		return add(a, b);
 	}
 
 	template <typename T, size_t Rows, typename Other>
+	requires std::is_arithmetic_v<Other>
 	constexpr inline Vector<T, Rows> operator-(const Vector<T, Rows>& a, Other b) {
 		return subtract(a, b);
 	}
 
 	template <typename T, size_t Rows, typename Other>
+	requires std::is_arithmetic_v<Other>
 	constexpr inline Vector<T, Rows> operator*(const Vector<T, Rows>& a, Other b) {
 		return multiply(a, b);
 	}
 
 	template <typename T, size_t Rows, typename Other>
+	requires std::is_arithmetic_v<Other>
 	constexpr inline Vector<T, Rows> operator/(const Vector<T, Rows>& a, Other b) {
 		return divide(a, b);
 	}

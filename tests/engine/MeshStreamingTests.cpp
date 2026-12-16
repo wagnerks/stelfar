@@ -1561,7 +1561,7 @@ namespace SFE::MeshStreamingTests {
 		}
 		std::array<Render::BufferHandle, VertexStreams::kCount> bound{};
 		Render::BufferHandle boundIndices;
-		GpuMesh heldBefore;
+		GpuMesh heldBefore{};
 		Render::DeviceThread::run([&] {
 			registry->sendTable();
 			bound = registry->vertexBuffers();

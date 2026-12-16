@@ -11,6 +11,7 @@
 #include "componentsModule/MaterialComponent.h"
 #include "mathModule/Forward.h"
 #include "renderModule/PictureMeasure.h"
+#include "renderModule/SceneTree.h"
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::Render {
@@ -72,20 +73,7 @@ namespace SFE::Render {
 			Math::Vec3 lo{ 0.f };
 			Math::Vec3 hi{ 0.f };
 		};
-		// A shape's impostor as the GPU reads it (sfe_scene_tree.glsl's SfeTreeImpostor), std430.
-		struct Record {
-			float centre[3]{};
-			float radius = 0.f;
-			float lo[3]{};
-			uint32_t layer = kNone;
-			float hi[3]{};
-			uint32_t flags = 0;
-			float error = 0.f; // the one made (sfeImpostorErrorAt of its place's size), 0 while none is
-			uint32_t sway = kNone;
-			float best = 0.f;  // its finest's (sfeImpostorError of what it was measured to stray by), 0 for a shape with none
-			uint32_t place = 0; // sfeImpostorPlace
-		};
-		static_assert(sizeof(Record) == 64);
+		// A shape's impostor as the GPU reads it: SfeTreeImpostor (sfe_scene_tree.glsl).
 
 		SceneImpostors();
 		~SceneImpostors();
@@ -133,7 +121,7 @@ namespace SFE::Render {
 		TextureHandle surface() const { return mSurface; }
 		SamplerHandle sampler() const { return mSampler; }
 		// The records as last uploaded: what the walks of this frame read (the CPU's check of them).
-		const std::vector<Record>& sent() const { return mSent; }
+		const std::vector<SfeTreeImpostor>& sent() const { return mSent; }
 
 	private:
 		struct ShapeState;
@@ -182,7 +170,7 @@ namespace SFE::Render {
 
 		// Main thread.
 		std::vector<std::unique_ptr<ShapeState>> mShapes;
-		std::vector<Record> mRecords;
+		std::vector<SfeTreeImpostor> mRecords;
 		std::vector<std::pair<uint32_t, uint32_t>> mDirty;
 		bool mAllDirty = true;
 		std::vector<uint32_t> mCells; // by layer, its cells' shapes, row by row; kNone free
@@ -205,7 +193,7 @@ namespace SFE::Render {
 		bool mTold = false;
 		std::vector<Job> mJobs;       // set to be made, made by bake
 		std::vector<Measured> mMade;  // made and measured, read back by bake, taken by frame
-		std::vector<Record> mSent;
+		std::vector<SfeTreeImpostor> mSent;
 
 		// Device's thread.
 		BufferHandle mRecordBuffer;

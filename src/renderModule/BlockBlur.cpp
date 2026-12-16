@@ -26,7 +26,7 @@ namespace SFE::Render {
 			ComputePipelineDesc desc;
 			desc.compute = mShader;
 			desc.descriptorSetLayouts = { mLayout };
-			desc.pushConstantSize = sizeof(Params);
+			desc.pushConstantSize = sizeof(SfeBlockBlur);
 			mPipeline = own(rhi->createComputePipeline(desc));
 		}
 		mSlots.resize((std::max)(1u, slots));
@@ -35,7 +35,7 @@ namespace SFE::Render {
 		}
 	}
 
-	void BlockBlur::blur(const CommandListHandle cmd, const uint32_t slotIndex, const Inputs& in, const Params& params, const uint32_t width,
+	void BlockBlur::blur(const CommandListHandle cmd, const uint32_t slotIndex, const Inputs& in, const SfeBlockBlur& params, const uint32_t width,
 		const uint32_t height) {
 		if (!mPipeline || mSlots.empty() || !in.target || width == 0 || height == 0) {
 			return;

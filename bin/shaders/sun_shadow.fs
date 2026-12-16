@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_sun_shadow_pass.glsl"
 #include "sfe_lod.glsl"
 layout(location = 0) out float FragColor;
 layout(location = 0) in vec2 TexCoords;
@@ -8,15 +9,11 @@ layout(SFE_SET(0, 0)) uniform sampler2D sceneDepth;
 layout(SFE_SET(0, 1)) uniform sampler2D gNormal;
 layout(SFE_SET(0, 2)) uniform sampler2D gMaterial;
 layout(SFE_SET(0, 3), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
-    float tolerance;        // the blur's (block_blur.cs, given it by SunShadowPass)
-    float contactLength;    // metres the contact shadow looks toward the sun
-    float contactThickness; // metres what it meets is taken to be thick behind what is drawn of it
-    float leastTexels;      // the cascades' filter's least radius, texels
-    float foliageThrough;   // metres of foliage over which the sun dies in it, 0 a leaf shadowed or not
-} params;
+    SfeSunShadowPass params;
+};
 
 // The sun's shadow (sfe_sun_shadow.glsl) over what is drawn, for the lighting to read (SunShadowPass). Its disk is turned
 // by the pixel's place in a 4x4 block, a sixteenth each, the same every frame, and the blur after it (block_blur.cs)

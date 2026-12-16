@@ -105,6 +105,9 @@ set_source_files_properties(
 target_include_directories(${ENGINE_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/submodules/myPhysicsEngine")
 target_include_directories(${ENGINE_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/submodules/JoltPhysics")
 target_include_directories(${ENGINE_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+# The shaders' files: a struct a shader and C++ share is written once in one of them (renderModule/GpuShared.h), and an
+# application's own shared files include the engine's (sfe_shared.glsl) by name.
+target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/bin/shaders")
 
 target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/jsoncpp/include")
 target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/stb")

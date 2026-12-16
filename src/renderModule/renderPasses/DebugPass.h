@@ -3,10 +3,13 @@
 
 #include "renderModule/Utils.h"
 #include "rhi/RenderHardwareInterface.h"
+#include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
+	// What its draws are pushed: SfeDebugTriangles, SfeDebugLines.
+#include "../../../bin/shaders/sfe_debug_push.glsl"
 	class DebugPass : public RenderPass {
 	public:
 		DebugPass();
@@ -77,19 +80,8 @@ namespace SFE::Render::RenderPasses {
 		};
 		std::map<PipelineDesc, Held<PipelineHandle>> trianglesPipelinesCache;
 
-		struct DrawDataTriangles
-		{
-			Math::Vec4 viewPos;
-			Math::Mat4 pv;
-		};
-		DrawDataTriangles drawDataTriangles;
-
-		struct DrawDataLines
-		{
-			Math::Vec4 color;
-			Math::Mat4 pv;
-		};
-		DrawDataLines drawDataLines;
+		SfeDebugTriangles drawDataTriangles{};
+		SfeDebugLines drawDataLines{};
 
 		Held<PipelineHandle> trianglesPipeline;
 		Held<PipelineHandle> linesPipeline;

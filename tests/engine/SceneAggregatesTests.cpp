@@ -318,7 +318,7 @@ namespace SFE::SceneAggregatesTests {
 		return view;
 	}
 
-	float depthOf(const SceneAggregates::View& view, const float lo[3], const float hi[3]) {
+	float depthOf(const SceneAggregates::View& view, const vec3& lo, const vec3& hi) {
 		using namespace Render::SceneCullRule;
 		return sfeSceneNearestDepth(sfeSceneMid(lo[0], hi[0]), sfeSceneMid(lo[1], hi[1]), sfeSceneMid(lo[2], hi[2]), sfeSceneHalf(lo[0], hi[0]),
 			sfeSceneHalf(lo[1], hi[1]), sfeSceneHalf(lo[2], hi[2]), view.eye.x, view.eye.y, view.eye.z, view.forward.x, view.forward.y, view.forward.z);

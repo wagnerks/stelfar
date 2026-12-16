@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "mathModule/Forward.h"
+#include "renderModule/GpuShared.h"
 #include "rhi/RenderHardwareInterface.h"
 
 // Particles: bursts of small things let go into the scene, moved on the GPU (particles.cs) -- falling, drifting on the
@@ -16,6 +17,7 @@
 // a catcher (a vehicle) where they strike its shape, wherever the camera is, and told back (caught). Nothing of them
 // reaches the physics or the network: each machine lets go its own at what it sees happen.
 namespace SFE::Render::Particles {
+#include "../../bin/shaders/sfe_particle.glsl"
 	// What a particle is drawn as.
 	// - Chip: a small lit piece (a shred of plastic, a splinter, a drop), drawn into the G-buffer and lit as the scene is;
 	//   it settles where it lands and shrinks away at its end.
@@ -97,18 +99,7 @@ namespace SFE::Render::Particles {
 
 	// ---- The passes' -----------------------------------------------------------------------------------------------
 
-	// One particle on the GPU. Mirrors SfeParticle in sfe_particle.glsl, std430.
-	struct GpuParticle {
-		float posAge[4]{};  // xyz where, w seconds since it was let go
-		float velLife[4]{}; // xyz how it goes, w how long it lives: 0 for none
-		float colour[4]{};  // rgb albedo or light, a opacity (a drop's: how much of it sticks, Burst::stick)
-		float shape[4]{};   // x size, y grow, z look, w a random number of its own in [0, 1)
-		float motion[4]{};  // x gravity, y drag, z bounce, w floor
-		float liquid[4]{};  // a drop's: x density, y reach, z rough, w settle
-		float lying[4]{};   // a drop come to rest (particles.cs): xyz which way what it lies on faces, w its age then; let go
-		                    // to take its colour from the picture (Burst::colourOf): xyz where, w minus the share of it it is
-	};
-	static_assert(sizeof(GpuParticle) == 112);
+	// One particle on the GPU: SfeParticle (sfe_particle.glsl).
 
 	// How many live at once at most: the oldest give way to new ones past that.
 	constexpr uint32_t kCapacity = 32768;
@@ -116,28 +107,21 @@ namespace SFE::Render::Particles {
 	constexpr uint32_t kMaxSpawn = 512;
 
 	// `burst`'s particles appended to `out`, drawn with `random`.
-	void spawn(const Burst& burst, std::mt19937& random, std::vector<GpuParticle>& out);
+	void spawn(const Burst& burst, std::mt19937& random, std::vector<SfeParticle>& out);
 	// What was let go since last asked, at most kMaxSpawn, taken at `now` (Engine::animationClock: particles only move on
 	// screen, and stand still while it is held).
-	std::vector<GpuParticle> take(double now);
+	std::vector<SfeParticle> take(double now);
 	// Whether any of what was taken may still live at `now`: nothing to move or draw otherwise.
 	bool alive(double now);
 	// Whether any drop let go may still be in flight at `now`.
 	bool liquid(double now);
 
-	// One catcher on the GPU. Mirrors SfeCatcher in particles.cs, std140: the world into its frame (column-major), its
-	// low corner (xyz) and its cells' metres (w), its cells across (xyz) and where its shape's words start (w).
-	struct GpuCatcher {
-		float toLocal[16]{};
-		float low[4]{};
-		uint32_t cells[4]{};
-	};
-	static_assert(sizeof(GpuCatcher) == 96);
+	// One catcher on the GPU: SfeCatcher (sfe_particle.glsl).
 	// How many caught drops a frame slot holds until they are told back; the oldest give way past that.
 	constexpr uint32_t kMaxCaught = 1024;
 	// The catchers as placed now into `out` (one with no cells where none is, catcher k's shape at k * kShapeWords),
 	// and each one's shape's version (counting up as it is given anew); how many there are, the last given's id + 1.
-	uint32_t catchers(std::array<GpuCatcher, kCatchers>& out, std::array<uint64_t, kCatchers>& versions);
+	uint32_t catchers(std::array<SfeCatcher, kCatchers>& out, std::array<uint64_t, kCatchers>& versions);
 	// Catcher `id`'s shape's `filled`, at most kShapeWords.
 	std::vector<uint32_t> filledOf(uint32_t id);
 	// What the GPU caught, for caught to tell.

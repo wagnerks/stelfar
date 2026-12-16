@@ -373,22 +373,7 @@ vec4 sfeGBufferOwnFill(vec3 share, vec3 albedo) {
 
 #endif
 
-// One definition of the per-frame matrices block. OpenGL links every shader of a program together and
-// rejects a uniform block whose members differ between them, so the body lives here and each shader only
-// picks its own set/binding.
-#define SFE_SHARED_MATRICES \
-    mat4 projection; \
-    mat4 view; \
-    mat4 PV; \
-    mat4 PVNoJitter; \
-    mat4 prevPVNoJitter; \
-    vec4 wind;       /* xz the direction it blows along, y strength, w seconds; see sfe_wind.glsl */ \
-    vec4 windBefore; /* the same, last frame */ \
-    mat4 invProjection; /* of the jittered projection */ \
-    mat4 invView; \
-    vec4 patchDeepest; /* x TerrainPatch::deepest: metres the application lowers the ground drawn dense at most; y the pixels a piece of it comes out at the least, z the pixels its shape may stray from its pieces (g_buffer_ground.tesc); w TerrainPatch::host, as a float (whole up to 2^24; -1 none): the copy whose mesh it is drawn over (sfeUnderPatch) */ \
-    vec4 patchGrid;    /* TerrainPatch::grid: xy the mesh's first vertex's world x and z, z their spacing, w its base height */ \
-    vec4 patchSquare;  /* TerrainPatch::square: xy its least x and z, z its side, w its spacing; a zero side, none */ \
-    vec4 screen;       /* the picture: width, height in pixels, 1 / width, 1 / height */ \
-    vec4 sun;          /* xyz the way towards the sun, w 1; w 0 with no sun */ \
-    vec4 detail;       /* x the levels the surfaces' textures are read finer by, where the temporal resolve draws the render up (-1 at half; RenderSystem::updateTerrainPatch); yzw none */
+// The per-frame matrices block, one struct every shader reads it by: OpenGL links every shader of a program together
+// and rejects a uniform block whose members differ between them. Each shader picks its own set and binding:
+// `layout(SFE_SET(s, b), std140) uniform SharedMatrices { SfeRenderMatrices matrices; };`.
+#include "sfe_render_matrices.glsl"

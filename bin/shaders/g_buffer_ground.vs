@@ -22,8 +22,8 @@ layout(location = 13) flat out uvec4 vWords;
 layout(location = 16) flat out uvec4 vWordsMore;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 #include "sfe_ground_patch.glsl"
 // The application's offset (sfeUserGroundOffset): included here and in g_buffer_ground.tese alone, so no other shader

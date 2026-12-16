@@ -1,6 +1,7 @@
 #version 450 core
 #extension GL_ARB_shader_viewport_layer_array : require
 #include "sfe.glsl"
+#include "sfe_point_shadow_push.glsl"
 #include "sfe_skin.glsl"
 #include "sfe_scene.glsl"
 // Its vertex, from the streams or a visible cluster's (SFE_CLUSTERED).
@@ -19,8 +20,8 @@ layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
 // The face drawn, its layer of the cube maps' array (PointLightPass): one draw a face, each culled to that face's own
 // frustum, so a caster beside the light goes only to the faces it shows in.
 SFE_PUSH_BLOCK Push {
-    int face;
-} pc;
+    SfePointShadowPush pc;
+};
 
 void main() {
     SFE_FETCH_VERTEX();

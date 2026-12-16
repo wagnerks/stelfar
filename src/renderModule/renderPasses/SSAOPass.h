@@ -3,11 +3,14 @@
 #include <vector>
 
 #include "renderModule/BlockBlur.h"
+#include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
 #include "rhi/RenderHardwareInterface.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
+	// What ssao.fs is given: SfeSsaoBlock.
+#include "../../../bin/shaders/sfe_ssao_block.glsl"
 	class SSAOPass : public RenderPass {
 	public:
 		struct Data {
@@ -34,19 +37,8 @@ namespace SFE::Render::RenderPasses {
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 	private:
-		// ssao.fs's: the power, foliage's floor, the radius and the thickness from GraphicsSettings each frame.
-		struct SSAOParams
-		{
-			float intensity = 1.5f;
-			float foliageFloor = 0.85f;
-			float radius = 1.5f;
-			float thickness = 0.5f;
-			// TAA jitter phase. Rotates the sample disc per frame so the static screen-space
-			// pattern averages out in the TAA resolve instead of standing still as ribbing.
-			float frameIndex = 0.f;
-		};
 
-		SSAOParams params;
+		SfeSsaoBlock params{};
 		// One set per frame slot: the G-buffer it samples alternates with the slot, and writing a set the previous
 		// frame still binds costs a copy of it. Each keeps what it was last written with.
 		struct Slot {

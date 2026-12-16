@@ -1,6 +1,9 @@
 #ifndef SFE_MEDIUM_GLSL
 #define SFE_MEDIUM_GLSL
-// A MediumComponent as media.fs reads it (MediaPass::GpuMedium): docs/primitives.md, Media.
+#include "sfe_shared.glsl"
+// Shared with C++: renderModule/renderPasses/MediaPass.cpp is its home (renderModule/GpuShared.h).
+
+// A MediumComponent as media.fs reads it (MediaPass.cpp): docs/primitives.md, Media.
 struct SfeMedium {
     vec4 originRadius; // xyz its transform's origin, w a shell's outer radius
     vec4 optical;      // a shell's inner radius, a layer's scale height (0 even), scattering and absorption per metre
@@ -11,6 +14,11 @@ struct SfeMedium {
     vec4 toLocal[3];   // a box's world-to-local rows
 };
 
+// The other lights and the media media.fs takes at most.
+const int kSfeMediaOtherLights = 3;
+const int kSfeMedia = 16;
+
+#ifndef SFE_SHARED_TYPES
 float sfePhase(float mu, float g) {
     float d = max(1.0 + g*g - 2.0*g*clamp(mu, -1.0, 1.0), 1e-4);
     return (1.0 - g*g) / (12.56637061 * d * sqrt(d));
@@ -62,4 +70,5 @@ float sfeMediumLength(SfeMedium m, vec3 eye, vec3 dir, float reach) {
     float average = x < 0.001 ? 1.0 - 0.5*x : (1.0 - exp(-x)) / x;
     return (hi - lo) * exp(-bottom / scale) * average;
 }
+#endif
 #endif

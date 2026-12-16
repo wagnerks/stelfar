@@ -10,10 +10,13 @@
 #include "logsModule/logger.h"
 #include "renderModule/GpuScene.h"
 #include "rhi/RenderHardwareInterface.h"
+#include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
+	// What the editor's grid is pushed: SfeGridPush.
+#include "../../../bin/shaders/sfe_grid_push.glsl"
 
 
 	class GeometryPass : public RenderPass {
@@ -186,12 +189,7 @@ namespace SFE::Render::RenderPasses {
 		Held<BufferHandle> mGridEBO;
 		// The shader modules its pipelines are made of, let go of with it.
 		std::vector<Held<ShaderModuleHandle>> mShaders;
-		struct GridDrawData {
-			Math::Vec4 viewPos;
-			float far = 0.f;
-			float near = 0.f;
-		};
-		GridDrawData mGridDrawData;
+		SfeGridPush mGridDrawData{};
 	};
 
 	// The ground GeometryPass drew in rounds, shaded after what is drawn into the G-buffer over it (GeometryPass::

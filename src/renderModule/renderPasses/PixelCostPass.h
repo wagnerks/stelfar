@@ -1,9 +1,12 @@
 #pragma once
 #include <vector>
+#include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
+	// What its steps are pushed: SfePixelCostView, SfePixelCostClear.
+#include "../../../bin/shaders/sfe_pixel_cost.glsl"
 	// The pixel cost view (Render::PixelCost): while it is on, the buffer every timed fragment shader adds its cycles to,
 	// a region for each size a pass is drawn at (the render size and its halves down to a sixteenth, and a region of
 	// 0 x 0 for a pass of none of them, a shadow map's), given to them by the RHI (setPixelCost); after Final, the regions
@@ -22,28 +25,6 @@ namespace SFE::Render::RenderPasses {
 	private:
 		// The levels: the render size and its halves.
 		static constexpr uint32_t kLevels = 5;
-
-		// Mirrors pixel_cost_view.fs's PixelCostParams.
-		struct Params {
-			float least = 1000.f;
-			float most = 1000000.f;
-			float costWidth = 1.f;
-			float costHeight = 1.f;
-			float viewWidth = 1.f;
-			float viewHeight = 1.f;
-			int levels = kLevels;
-			float pad = 0.f;
-			uint32_t offsets[4] = {}; // each level's region's first word
-			uint32_t offset4 = 0;
-			uint32_t pad2[3] = {};
-		};
-		// Mirrors pixel_cost_clear.cs's PixelCostClear.
-		struct Clear {
-			uint32_t offset = 0; // the region's first word
-			uint32_t width = 0;
-			uint32_t height = 0;
-			uint32_t words = 0;  // its words, the four of its head among them
-		};
 
 		// The buffer and its regions for a render size; nothing if it is that already.
 		void makeCost(uint32_t width, uint32_t height);

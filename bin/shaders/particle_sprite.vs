@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_particle_light.glsl"
 #include "sfe_particle.glsl"
 #include "sfe_environment.glsl"
 // A mote or a spark over the picture after TAA (ParticleSpritePass). A mote: a soft puff facing the eye, lit by the sun
@@ -11,17 +12,15 @@ layout(SFE_SET(0, 1), std430) readonly buffer SfeParticles {
     SfeParticle particles[];
 };
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 layout(SFE_SET(0, 8)) uniform sampler2DArrayShadow shadowMap;
 layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
     mat4 lightSpaceMatrices[6];
 };
 layout(SFE_SET(0, 15), std140) uniform SpriteBlock {
-    SFE_LIGHT_PARAMS
-    vec4 view; // xy the render size, z shadow cascades, w the sun's intensity setting
-    vec4 sunFrom; // x the first cascade the sun is looked up in (sfeSunVisible)
-} sprite;
+    SfeSpriteBlock sprite;
+};
 #include "sfe_sun_visible.glsl"
 
 layout(location = 0) out vec2 vUv;
@@ -79,8 +78,8 @@ void main() {
         float amount = p.colour.a * smoothstep(0.0, 0.12, spent) * (1.0 - spent) * (1.0 - spent);
         float sun = sfeSunVisible(at, int(sprite.sunFrom.x + 0.5), int(sprite.view.z + 0.5));
         // Lit by the key light where it reaches, and by the environment from all round.
-        vec3 keyLight = sprite.keyRadiance.rgb * sprite.view.w;
-        vLight = p.colour.rgb * (keyLight * sun * 0.5 + sprite.ambient.rgb * 0.5) * amount;
+        vec3 keyLight = sprite.sky.keyRadiance.rgb * sprite.view.w;
+        vLight = p.colour.rgb * (keyLight * sun * 0.5 + sprite.sky.ambient.rgb * 0.5) * amount;
         vCover = amount;
     }
     vUv = aPos;

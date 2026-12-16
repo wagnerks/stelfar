@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_gpu_scene_steps.glsl"
 // What the scene's copies ask of their materials' textures (TextureStreaming) and of their meshes' levels of detail
 // (MeshStreaming), measured by GpuScene::measureNeed: one invocation per batch walking its instances, as the cull does.
 // Each instance's material given the most pixels a unit of its mesh's UV covers on screen and the most a metre covers, and
@@ -34,27 +35,8 @@ layout(SFE_SET(0, 41), std430) readonly buffer Seen {
 };
 
 SFE_PUSH_BLOCK NeedStep {
-    vec4 eye;            // xyz the player's camera, w the pixels a metre covers a metre away (the textures')
-    uint batchCount;
-    uint words;          // need's, all of them
-    uint pass;           // 0 need emptied, 1 measured into
-    float nearest;       // the least distance counted for the textures, metres
-    float lead;          // metres taken off every distance: how near the camera may come before what is read for it is in
-    uint seenKnown;      // 1: seenLast says which of this list's copies were seen; 0: every copy counts as seen; 2: none does
-    uint materialWords;  // the materials' words this list measures: 0 none
-    uint meshBase;       // where the meshes' words start
-    uint meshWords;      // and how many there are: 0 none measured
-    float pixelsPerUnit; // the pixels a unit of radius covers a unit away (sfeLodPixelsPerUnit, the camera's)
-    float levelScale;    // the pixels this list's copies count as, of the camera's: a shadow view's, whose levels are coarser;
-                         // under 0, a list drawn at the full level whatever the size (glass)
-    uint patchHost;      // the copy the dense patch is drawn over, and the patch's square (xy its least corner, z its side; 0
-    vec4 patchSquare;    // none): where that copy reaches into it, it asks for its full level, as the cull draws it
-                         // (sfePatchHostWhole), the G-buffer's alone
-    uint _patchPad;
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
-} step;
+    SfeNeedStep step;
+};
 
 void main() {
     uint id = gl_GlobalInvocationID.x;
@@ -67,7 +49,7 @@ void main() {
     if (id >= step.batchCount) {
         return;
     }
-    Batch batch = batches[id];
+    SfeBatch batch = batches[id];
     GpuMesh mesh = meshes[batch.mesh];
     // An instance is in a batch of each level of its mesh, all with its material: all of them measured once, by the full
     // level's; one seen by the batch of the level it was drawn at, the one whose slot says so.
@@ -80,7 +62,7 @@ void main() {
     }
     for (uint i = 0u; i < batch.instanceCount; ++i) {
         uint slot = batch.firstInstance + i;
-        SceneInstance instance = instances[slot];
+        SfeSceneInstance instance = instances[slot];
         bool seen = step.seenKnown == 0u || (step.seenKnown == 1u && slot < uint(seenLast.length()) && seenLast[slot] == 1u);
         if (!full && !seen) {
             continue;

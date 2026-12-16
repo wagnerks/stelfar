@@ -15,8 +15,8 @@ layout(SFE_SET(0, 1), std430) readonly buffer SfeParticles {
     SfeParticle particles[];
 };
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 layout(location = 0) flat out vec4 vLiquid; // rgb its colour, a how much of the light through it its liquid stops a metre
 layout(location = 1) flat out vec4 vShape;  // x how far its ball reaches, of its body; y its field's falloff; z its own

@@ -4,6 +4,7 @@
 
 #include "ecss/Fwd.h"
 #include "mathModule/Forward.h"
+#include "renderModule/GpuShared.h"
 
 namespace SFE::SystemsModule {
 	struct RenderData;
@@ -25,15 +26,9 @@ namespace SFE::Render {
 	// The lights of the scene now, brightest first. Main thread: RenderSystem keeps them in RenderData::directional.
 	std::vector<DirectionalLight> gatherDirectionalLights(float gain);
 
-	// What a shader reads of the lights and the environment for one light alone (SFE_LIGHT_PARAMS in
-	// sfe_environment.glsl). std140.
-	struct LightParams {
-		Math::Mat4 invViewProj; // the inverse of the projection by the camera's turn alone: a direction from the eye
-		float toKey[4]{ 0.f, 1.f, 0.f, 0.f }; // xyz towards the key light, w 1 if there is one
-		float keyRadiance[4]{};               // rgb, w the animation clock, seconds, wrapped as the wind's
-		float eye[4]{};                       // xyz the camera, w 1 if there is an environment
-		float ambient[4]{};                   // rgb the environment's mean radiance over the upper half, times the gain
-	};
+	// What a shader reads of the lights and the environment for one light alone: SfeLightParams, written once in
+	// sfe_environment.glsl with the environment pass's block.
+#include "../../bin/shaders/sfe_environment.glsl"
 	// Render thread (the environment's map is the device's).
-	LightParams lightParams(const SystemsModule::RenderData& renderData);
+	SfeLightParams lightParams(const SystemsModule::RenderData& renderData);
 }

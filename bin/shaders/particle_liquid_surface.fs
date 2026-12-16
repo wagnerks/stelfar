@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_particle_light.glsl"
 #include "sfe_environment.glsl"
 #include "sfe_liquid.glsl"
 // The liquid's surface over the picture after TAA (ParticleClearLiquidPass), where its field (particle_liquid.fs) holds
@@ -23,19 +24,15 @@ layout(SFE_SET(0, 7)) uniform samplerCube irradiance;
 layout(SFE_SET(0, 9)) uniform samplerCube prefilterMap;
 layout(SFE_SET(0, 10)) uniform sampler2D brdfLUT;
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 layout(SFE_SET(0, 8)) uniform sampler2DArrayShadow shadowMap;
 layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
     mat4 lightSpaceMatrices[6];
 };
 layout(SFE_SET(0, 15), std140) uniform LiquidBlock {
-    SFE_LIGHT_PARAMS
-    vec4 view; // z shadow cascades, w the light the scene takes from its irradiance (iblStrength)
-    vec4 shade; // as the scene is lit: x how much of the AO it takes, y how far out of the sun a side turned away from
-                // it is, z what of the sky's light reaches into a shadow
-    vec4 sunFrom; // x the first cascade the sun is looked up in (sfeSunVisible)
-} liquid;
+    SfeLiquidBlock liquid;
+};
 #include "sfe_sun_visible.glsl"
 #include "sfe_reflection.glsl"
 #include "sfe_pbr.glsl"
@@ -70,8 +67,8 @@ void main() {
     vec3 world = (matrices.invView * vec4(at, 1.0)).xyz;
     vec3 N = normalize(mat3(matrices.invView) * faceView);
     vec3 V = normalize(matrices.invView[3].xyz - world);
-    vec3 toSun = liquid.toKey.xyz;
-    vec3 sunColor = liquid.keyRadiance.rgb;
+    vec3 toSun = liquid.sky.toKey.xyz;
+    vec3 sunColor = liquid.sky.keyRadiance.rgb;
     float NdotV = max(dot(N, V), 0.0);
 
     // Lit as the scene is: the sun as far as it reaches its face; the light all round from the scene's irradiance and

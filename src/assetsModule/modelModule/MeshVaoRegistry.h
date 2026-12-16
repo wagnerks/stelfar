@@ -13,79 +13,18 @@
 #include "assetsModule/RenderMeshData.h"
 #include "containersModule/Singleton.h"
 #include "renderModule/DeviceLife.h"
+#include "renderModule/GpuShared.h"
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE {
-	// One entry per meshId, as the GPU culling reads it (std430 GpuMesh in shaders/gpu_cull.cs).
-	struct GpuMesh {
-		static constexpr size_t kMaxLodErrors = 6;
-		uint32_t firstIndex = 0;
-		uint32_t indexCount = 0;
-		uint32_t firstVertex = 0;
-		uint32_t vertexCount = 0;
-		float boundsMin[3]{};
-		uint32_t skinned = 0; // 0 rigid, 1 skinned, 2 + n skinned with pose bounds in slot n
-		float boundsMax[3]{};
-		uint32_t lodIndex = 0;  // 0 is the full detail mesh
-		uint32_t lodCount = 1;  // levels in this mesh's chain, the same in every entry of it
-		// Levels 1 on: how far each strays from the full mesh, a share of its extent (Mesh::lodErrors). The same in every
-		// entry of the chain.
-		float lodErrors[kMaxLodErrors]{};
-		// And the widest piece of the full mesh each has none of left, the same share (Mesh::lodLost; 0 where it loses none).
-		float lodLost[kMaxLodErrors]{};
-		// The metres one unit of its first UV spans on it, at its own scale: what a texture laid by it asks for at a
-		// distance (TextureStreaming); 0 where its UVs cover nothing. The same in every entry of the chain.
-		float uvMetres = 0.f;
-		// The root of its clusters' walk in the registry's pool (GpuClusterNode), kNoClusters for a mesh drawn whole.
-		static constexpr uint32_t kNoClusters = UINT32_MAX;
-		uint32_t clusterRoot = kNoClusters;
-		// A skinned clustered mesh's: where its clusters' records of bones lie among the pool's skin words, less four words
-		// for each cluster of the pool before its first -- a cluster's at clusterSkin + 4 * its id, counted round 2^32
-		// (ClusterPoolPart::skins). 0 for any other mesh.
-		uint32_t clusterSkin = 0;
-		// The finest level of its chain held on the device (MeshStreaming): a copy is drawn at no finer level than this,
-		// whole. The same in every entry of the chain; 0 for one held whole.
-		uint32_t lodHeld = 0;
-		uint32_t pad[3]{};
-	};
-	static_assert(sizeof(GpuMesh) == 128);
+	// One entry per meshId, as the culls read it: GpuMesh, written once in the shader.
+#include "../../../bin/shaders/sfe_gpu_meshes.glsl"
 
 	struct ClusterMesh;
 
-	// A cluster of the registry's pool, as the cluster pass reads it (sfe_clusters.glsl's SfeCluster, std430): its spheres in
-	// its mesh's space, the errors of the group that made it and of the one that replaces it, each measured at its group's
-	// sphere, and where its vertex list and its triangles start in the pool.
-	struct GpuCluster {
-		float bounds[4]{};
-		float cone[4]{};      // xyz the axis, w the cutoff (above 1 culls nothing)
-		float lodSelf[4]{};
-		float lodParent[4]{};
-		float selfError = 0.f;   // 0 for a cluster of the mesh as it is
-		float parentError = 0.f; // ClusterMesh::kNever for a root
-		uint32_t firstVertex = 0;
-		uint32_t firstTriangle = 0;
-		uint32_t triangleCount = 0;
-		uint32_t mesh = 0;       // its mesh's id in the mesh table
-		float selfLost = 0.f;    // what its own group has lost (ClusterGroup::lost), 0 for a cluster of the mesh as it is
-		float parentLost = 0.f;  // and its parent, ClusterMesh::kNever for a root
-	};
-	static_assert(sizeof(GpuCluster) == 96);
-	// A node of a mesh's walk in the pool (sfe_clusters.glsl's SfeClusterNode): its children's or its clusters' ids the pool's;
-	// of a skinned mesh the lists of its bones and of its clusters' parents' (ClusterNode's bones and lodBones), as the
-	// pool's skin words place them.
-	struct GpuClusterNode {
-		float bounds[4]{};
-		float lodBounds[4]{};
-		float parentError = 0.f;
-		uint32_t first = 0;
-		uint32_t count = 0;
-		uint32_t leaf = 0;
-		float parentLost = 0.f;
-		uint32_t bones = 0;
-		uint32_t lodBones = 0;
-		uint32_t pad = 0;
-	};
-	static_assert(sizeof(GpuClusterNode) == 64);
+	// A cluster of the registry's pool and a node of its mesh's walk, as the cluster pass reads them: SfeCluster,
+	// SfeClusterNode.
+#include "../../../bin/shaders/sfe_cluster_pool.glsl"
 
 	// One mesh's clusters as the pool keeps them, its ids made the pool's from the starts given: the records, the walk's
 	// nodes (the root first), each cluster's vertex list (the mesh's own vertex ids) and its triangles (a word each, its
@@ -98,8 +37,8 @@ namespace SFE {
 	// lists each begin with the mesh's first vertex in the streams, the cluster's record giving the copy's bones where a
 	// rigid one's gives that (sfe_vertex_input.glsl).
 	struct ClusterPoolPart {
-		std::vector<GpuCluster> clusters;
-		std::vector<GpuClusterNode> nodes;
+		std::vector<SfeCluster> clusters;
+		std::vector<SfeClusterNode> nodes;
 		std::vector<uint32_t> vertices;
 		std::vector<uint32_t> triangles;
 		std::vector<uint32_t> skins;
@@ -347,8 +286,8 @@ namespace SFE {
 		void addClusters(const Mesh<Vertex3D>& mesh, RenderMeshData& data, GpuMesh& entry);
 		// The pool's lists: kept here as they are on the GPU, made again larger from these as one fills.
 		enum ClusterList : size_t { kClusterRecords, kClusterNodes, kClusterVertices, kClusterTriangles, kClusterSkins, kClusterLists };
-		std::vector<GpuCluster> mClusters;
-		std::vector<GpuClusterNode> mClusterNodes;
+		std::vector<SfeCluster> mClusters;
+		std::vector<SfeClusterNode> mClusterNodes;
 		// The skin words start with the empty list (ClusterPoolPart).
 		std::vector<uint32_t> mClusterSkins{ 0u };
 		std::vector<uint32_t> mClusterVertices;

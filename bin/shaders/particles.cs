@@ -18,19 +18,12 @@ layout(SFE_SET(0, 2), std140) uniform SfeSpawned {
     SfeParticle spawned[512]; // Particles::kMaxSpawn
 };
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 layout(SFE_SET(0, 6)) uniform sampler2D sceneDepth; // the G-buffer's
 layout(SFE_SET(0, 7)) uniform sampler2D gNormal;
 layout(SFE_SET(0, 9)) uniform sampler2D gAlbedo;
 layout(SFE_SET(0, 10)) uniform sampler2D gMaterial;
-// The catchers (Particles::GpuCatcher): the world into each one's frame, its low corner and cells' metres (w), its
-// cells across and where its shape starts in `shapes` (w); a bit a cell, x fastest, then z, then y.
-struct SfeCatcher {
-    mat4 toLocal;
-    vec4 low;
-    uvec4 cells;
-};
 layout(SFE_SET(0, 3), std430) readonly buffer SfeShapes {
     uint shapes[];
 };
@@ -40,20 +33,13 @@ layout(SFE_SET(0, 4), std140) uniform SfeCatchers {
 // The drops caught, counting up for good, the newest kMaxCaught of them round the ring: two each, xyz where in the
 // catcher's frame it struck and w its litres, then x which catcher and yzw its colour.
 layout(SFE_SET(0, 8), std430) buffer SfeCaught {
-    uint caughtCount;
-    uint caughtPad0;
-    uint caughtPad1;
-    uint caughtPad2;
+    SfeCaughtHead caughtHead;
     vec4 caught[];
 };
 
 SFE_PUSH_BLOCK Push {
-    float dt;
-    uint start;      // where the first of those let go this frame goes
-    uint count;      // how many were let go
-    float windSpeed; // metres a second of a wind of strength 1
-    uint catchers;   // how many of `catchers` to try
-} pc;
+    SfeParticleStep pc;
+};
 
 // What a chip is still at, metres a second, on something this flat (its normal's up) or flatter: at rest.
 const float kRestSpeed = 0.5;
@@ -167,7 +153,7 @@ void main() {
             vec3 struck, face;
             if (sfeStrikes(c, p.posAge.xyz, at, struck, face)) {
                 uint ring = uint(caught.length()) / 2u;
-                uint slot = atomicAdd(caughtCount, 1u) % ring;
+                uint slot = atomicAdd(caughtHead.count, 1u) % ring;
                 float d = sfeParticleSize(p);
                 float sticks = min(p.colour.a, 1.0);
                 // Its ball's volume in litres, pi / 6 d^3 a thousand times, as much of it as sticks.

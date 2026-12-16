@@ -12,8 +12,8 @@
 layout(vertices = 3) out;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 layout(SFE_SET(0, 9), std430) readonly buffer ScatterShapes {
     SfeScatterShape shapes[];
 };

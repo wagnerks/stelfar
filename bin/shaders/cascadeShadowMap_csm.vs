@@ -16,8 +16,8 @@ layout(location = 4) flat out float vPiece; // see g_buffer.vs
 layout(location = 5) out vec2 vAcross;      // metres across the light, see cascadeShadowMap.fs
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
     mat4 lightSpaceMatrices[6];

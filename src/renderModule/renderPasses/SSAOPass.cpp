@@ -111,7 +111,7 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	// Without TAA there is nothing to average the rotation, so a moving pattern would only
 	// read as flicker -- hold it still in that case.
 	const auto& graphics = renderDataHandle.graphics;
-	params.intensity = graphics.ssaoIntensity;
+	params.power = graphics.ssaoIntensity;
 	params.foliageFloor = graphics.ssaoFoliageFloor;
 	params.radius = graphics.ssaoRadius;
 	params.thickness = graphics.ssaoThickness;
@@ -119,7 +119,7 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	const auto ssaoParams = rhi->allocTransient(params);
 	if (ssaoParams.buffer.id != slot.mainParamsBufferId) {
 		slot.mainParamsBufferId = ssaoParams.buffer.id;
-		rhi->updateDescriptorSets({ { .set = slot.mainSet, .binding = 3, .buffers{ { ssaoParams.buffer, 0, sizeof(SSAOParams) } } } });
+		rhi->updateDescriptorSets({ { .set = slot.mainSet, .binding = 3, .buffers{ { ssaoParams.buffer, 0, sizeof(SfeSsaoBlock) } } } });
 	}
 
 	if (renderDataHandle.cameraMatricesUBO && slot.camera.id != renderDataHandle.cameraMatricesUBO.id) {

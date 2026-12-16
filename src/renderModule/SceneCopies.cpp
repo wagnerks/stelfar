@@ -22,87 +22,21 @@ namespace SFE::Render {
 	namespace {
 		constexpr uint32_t kLocalSize = 64;
 
-		// sfe_scene_walk.glsl's TreeWalk, std430.
-		struct WalkParams {
-			float eye[4]{};
-			float forward[4]{};
-			float camera[4]{};
-			uint32_t perspective = 1;
-			float threshold = 1.f;
-			uint32_t viewMask = 0;
-			uint32_t nodeCount = 0;
-			float finestEdge = 0.f;
-			float cellVoxels = 1.f;
-			uint32_t voxels = 0;
-			uint32_t binCount = 0;
-			uint32_t region = 0;
-			uint32_t regionCapacity = 0;
-			uint32_t pendingCapacity = 0;
-			uint32_t itemCapacity = 0;
-			uint32_t brickCapacity = 0;
-			uint32_t feedbackCapacity = 0;
-			uint32_t nearBins = 0;
-			uint32_t show = 0;
-			uint32_t impostors = 0;
-			uint32_t shapeCount = 0;
-			uint32_t impostorCapacity = 0;
-			float copyPixels = 3.0e38f;
-			uint32_t brickWordedCapacity = 0;
-			uint32_t impostorWordedCapacity = 0;
-			float sharp = 1.f;
-			uint32_t pad = 0;
-		};
-		static_assert(sizeof(WalkParams) == 144);
+		// Where the walk's counters keep the dispatches' and the draws' arguments (SfeTreeCounters).
+		constexpr size_t kCountersSize = sizeof(SfeTreeCounters);
+		constexpr size_t kCopiesArgs = offsetof(SfeTreeCounters, copiesArgs);
+		constexpr size_t kScatterArgs = offsetof(SfeTreeCounters, scatterArgs);
+		constexpr size_t kBricksArgs = offsetof(SfeTreeCounters, bricksArgs);
+		constexpr size_t kDrawArgs = offsetof(SfeTreeCounters, drawArgs);
+		constexpr size_t kImpostorArgs = offsetof(SfeTreeCounters, impostorArgs);
+		constexpr size_t kDrawWordedArgs = offsetof(SfeTreeCounters, drawWordedArgs);
+		constexpr size_t kImpostorWordedArgs = offsetof(SfeTreeCounters, impostorWordedArgs);
 
-		// sfe_scene_walk.glsl's TreeCounters: the lists' counts, then the dispatches' and the draw's arguments.
-		struct Counters {
-			uint32_t pending = 0;
-			uint32_t voxelItems = 0;
-			uint32_t bricks = 0;
-			uint32_t copies = 0;
-			uint32_t impostors = 0;
-			uint32_t bricksWorded = 0;
-			uint32_t impostorsWorded = 0;
-		};
-		constexpr size_t kCountersSize = 140;
-		constexpr size_t kCopiesArgs = 28;
-		constexpr size_t kScatterArgs = 44;
-		constexpr size_t kBricksArgs = 60;
-		constexpr size_t kDrawArgs = 76;
-		constexpr size_t kImpostorArgs = 92;
-		constexpr size_t kDrawWordedArgs = 108;
-		constexpr size_t kImpostorWordedArgs = 124;
-		static_assert(sizeof(Counters) == kCopiesArgs);
-
-		// scene_need.cs's SceneNeedStep.
-		struct NeedStep {
-			float eye[4]{};
-			uint32_t itemCount = 0;
-			uint32_t words = 0;
-			float nearest = 0.f;
-			float lead = 0.f;
-			uint32_t seenKnown = 0;
-			uint32_t meshBase = 0;
-			uint32_t meshWords = 0;
-			float pixelsPerUnit = 0.f;
-			float voxelThreshold = 0.f;
-			float nearPlane = 0.f;
-			float cornerCos = 0.f;
-			float shadowScale = 0.f;
-		};
-		static_assert(sizeof(NeedStep) == 64);
 		// What it reads, then the rest of the tree's (sfe_scene_tree.glsl declares them all), then what it writes.
 		constexpr std::array<uint32_t, 20> kNeedBindings = { 1, 26, 41, 43, 44, 45, 60, 42, 47, 48, 49, 50, 54, 59, 62, 63, 64, 66, 67, 65 };
 
-		// TreeStep, the passes' push constants.
-		struct Step {
-			uint32_t mode = 0;
-			uint32_t first = 0;
-			uint32_t capacity = 0;
-			uint32_t pad = 0;
-		};
 		// The feedback's words before its entries.
-		constexpr size_t kFeedbackHead = 4;
+		constexpr size_t kFeedbackHead = sizeof(SfeTreeFeedbackHead) / sizeof(uint32_t);
 
 		// What a view's lists start as, before its walks ask for more.
 		constexpr uint32_t kFirstPending = 1u << 15;
@@ -329,7 +263,7 @@ namespace SFE::Render {
 		uint32_t brickCapacity = 0;
 		// The bins' counts, their commands and the region's instances, as the walk left them.
 		BufferHandle draws;
-		std::vector<BinRecord> bins;
+		std::vector<SfeTreeBin> bins;
 		uint32_t region = 0;
 		uint32_t regionCapacity = 0;
 	};
@@ -450,7 +384,7 @@ namespace SFE::Render {
 			ComputePipelineDesc desc;
 			desc.compute = shader(ShaderStage::Compute, path);
 			desc.descriptorSetLayouts = { mWalkLayout };
-			desc.pushConstantSize = sizeof(Step);
+			desc.pushConstantSize = sizeof(SfeTreeStep);
 			return rhi->createComputePipeline(desc);
 		};
 		mClearPipeline = pipeline("shaders/scene_clear.cs");
@@ -468,7 +402,7 @@ namespace SFE::Render {
 		ComputePipelineDesc needDesc;
 		needDesc.compute = shader(ShaderStage::Compute, "shaders/scene_need.cs");
 		needDesc.descriptorSetLayouts = { mNeedLayout };
-		needDesc.pushConstantSize = sizeof(NeedStep);
+		needDesc.pushConstantSize = sizeof(SfeSceneNeedStep);
 		mNeedPipeline = rhi->createComputePipeline(needDesc);
 		mEmpty = makeBuffer(16, BufferUsage::Storage, CpuAccess::None, nullptr, "Scene copies empty");
 		mImpostors->init();
@@ -492,13 +426,13 @@ namespace SFE::Render {
 		place.firstVoxel = mModelVoxels;
 		mModelBricks += voxels->bricks.size();
 		mModelVoxels += voxels->voxels.size();
-		ModelRecord record;
+		SfeTreeModel record{};
 		record.firstLevel = static_cast<uint32_t>(mLevelRecords.size());
 		record.levelCount = static_cast<uint32_t>(voxels->levels.size());
 		record.alone = voxels->alone;
 		for (const auto& level : voxels->levels) {
-			LevelRecord out;
-			std::memcpy(out.origin, level.origin, sizeof(out.origin));
+			SfeTreeLevel out{};
+			std::memcpy(&out.origin, level.origin, sizeof(out.origin));
 			out.edge = level.edge;
 			out.firstBrick = static_cast<uint32_t>(place.firstBrick + level.firstBrick);
 			out.brickCount = level.brickCount;
@@ -511,13 +445,13 @@ namespace SFE::Render {
 		return index;
 	}
 
-	void SceneCopies::setShape(const uint32_t shape, const std::span<const PartRecord> parts, std::shared_ptr<const VoxelModel> voxels,
+	void SceneCopies::setShape(const uint32_t shape, const std::span<const SfeTreePart> parts, std::shared_ptr<const VoxelModel> voxels,
 		SceneImpostors::Source impostor) {
 		if (shape >= mShapes.size()) {
 			mShapes.resize(shape + 1);
 			mShapeVoxels.resize(shape + 1);
 		}
-		ShapeRecord record;
+		SfeTreeShape record{};
 		record.firstPart = static_cast<uint32_t>(mParts.size());
 		record.partCount = static_cast<uint32_t>(parts.size());
 		record.model = voxels && *voxels ? modelOf(voxels) : kNone;
@@ -528,11 +462,11 @@ namespace SFE::Render {
 		mImpostors->setShape(shape, std::move(impostor));
 	}
 
-	std::span<const SceneCopies::PartRecord> SceneCopies::partsOf(const uint32_t shape) const {
+	std::span<const SfeTreePart> SceneCopies::partsOf(const uint32_t shape) const {
 		if (shape >= mShapes.size() || size_t{ mShapes[shape].firstPart } + mShapes[shape].partCount > mParts.size()) {
 			return {};
 		}
-		return std::span<const PartRecord>(mParts).subspan(mShapes[shape].firstPart, mShapes[shape].partCount);
+		return std::span<const SfeTreePart>(mParts).subspan(mShapes[shape].firstPart, mShapes[shape].partCount);
 	}
 
 	void SceneCopies::clearShapes() {
@@ -625,7 +559,7 @@ namespace SFE::Render {
 		}
 	}
 
-	void SceneCopies::setBins(const uint32_t list, std::vector<BinRecord> bins) {
+	void SceneCopies::setBins(const uint32_t list, std::vector<SfeTreeBin> bins) {
 		mBinCounts[list] = static_cast<uint32_t>(bins.size());
 		mBins[list] = std::move(bins);
 		mBinsDirty[list] = true;
@@ -675,9 +609,9 @@ namespace SFE::Render {
 		// The tree as it changed.
 		const auto& nodes = mTree.nodes();
 		const auto& items = mTree.items();
-		sendRuns(mNodes, mNodeCapacity, nodes.data(), nodes.size(), sizeof(SceneTree::NodeRecord), merged(std::move(mTreeDirty.nodes)), mTreeAll,
+		sendRuns(mNodes, mNodeCapacity, nodes.data(), nodes.size(), sizeof(SfeTreeNode), merged(std::move(mTreeDirty.nodes)), mTreeAll,
 			"Scene tree cells");
-		sendRuns(mItems, mItemCapacity, items.data(), items.size(), sizeof(SceneTree::ItemRecord), merged(std::move(mTreeDirty.items)), mTreeAll,
+		sendRuns(mItems, mItemCapacity, items.data(), items.size(), sizeof(SfeTreeItem), merged(std::move(mTreeDirty.items)), mTreeAll,
 			"Scene tree copies");
 		mTreeDirty = {};
 		mTreeAll = false;
@@ -726,7 +660,7 @@ namespace SFE::Render {
 		}
 		std::vector<uint32_t> taken;
 		for (const auto* change : last) {
-			CellRecord record;
+			SfeTreeCell record{};
 			if (change->known.known) {
 				record.flags |= 1u;
 				record.error = change->known.error;
@@ -747,7 +681,7 @@ namespace SFE::Render {
 				record.firstVoxel = static_cast<uint32_t>(held.firstVoxel);
 				record.firstSource = static_cast<uint32_t>(held.firstSource);
 				record.edge = aggregate->edge;
-				std::memcpy(record.origin, aggregate->origin, sizeof(aggregate->origin));
+				std::memcpy(&record.origin, aggregate->origin, sizeof(aggregate->origin));
 				record.flags |= cellWorded(*aggregate) ? 8u : 0u;
 				taken.push_back(change->node);
 			}
@@ -766,7 +700,7 @@ namespace SFE::Render {
 			}
 		}
 		mCellsReworded.clear();
-		sendRuns(mCells, mCellCapacity, mCellRecords.data(), mCellRecords.size(), sizeof(CellRecord), merged(std::move(cellRuns)), cellsAll,
+		sendRuns(mCells, mCellCapacity, mCellRecords.data(), mCellRecords.size(), sizeof(SfeTreeCell), merged(std::move(cellRuns)), cellsAll,
 			"Scene cells");
 		// The pools: one made anew larger has every cell it holds put back; else only those put in now.
 		const auto sendPool = [&](Pool& pool, const char* name, const auto& dataOf, const auto& firstOf) {
@@ -810,20 +744,20 @@ namespace SFE::Render {
 		mShapeOfDirty.clear();
 		if (mShapesDirty || !mShapeBuffer) {
 			mShapesDirty = false;
-			sendRuns(mShapeBuffer, mShapeCapacity, mShapes.data(), mShapes.size(), sizeof(ShapeRecord), {}, true, "Scene shapes");
-			sendRuns(mPartBuffer, mPartCapacity, mParts.data(), mParts.size(), sizeof(PartRecord), {}, true, "Scene shape parts");
+			sendRuns(mShapeBuffer, mShapeCapacity, mShapes.data(), mShapes.size(), sizeof(SfeTreeShape), {}, true, "Scene shapes");
+			sendRuns(mPartBuffer, mPartCapacity, mParts.data(), mParts.size(), sizeof(SfeTreePart), {}, true, "Scene shape parts");
 		}
 		for (uint32_t list = 0; list < kLists; ++list) {
 			if (mBinsDirty[list] || !mBinBuffers[list]) {
 				mBinsDirty[list] = false;
-				sendRuns(mBinBuffers[list], mBinCapacity[list], mBins[list].data(), mBins[list].size(), sizeof(BinRecord), {}, true, "Scene bins");
+				sendRuns(mBinBuffers[list], mBinCapacity[list], mBins[list].data(), mBins[list].size(), sizeof(SfeTreeBin), {}, true, "Scene bins");
 			}
 		}
 
 		// The models' voxels new since: records whole, the pools from where they were, all of them into pools made anew.
 		if (mModelsUp < mModels.size() || !mModelBuffer) {
-			sendRuns(mModelBuffer, mModelCapacity, mModelRecords.data(), mModelRecords.size(), sizeof(ModelRecord), {}, true, "Scene models");
-			sendRuns(mLevelBuffer, mLevelCapacity, mLevelRecords.data(), mLevelRecords.size(), sizeof(LevelRecord), {}, true, "Scene model levels");
+			sendRuns(mModelBuffer, mModelCapacity, mModelRecords.data(), mModelRecords.size(), sizeof(SfeTreeModel), {}, true, "Scene models");
+			sendRuns(mLevelBuffer, mLevelCapacity, mLevelRecords.data(), mLevelRecords.size(), sizeof(SfeTreeLevel), {}, true, "Scene model levels");
 			size_t from = mModelsUp;
 			if (!mModelBrickBuffer || mModelBricks > mModelBrickCapacity) {
 				retire(mModelBrickBuffer);
@@ -933,7 +867,7 @@ namespace SFE::Render {
 		if (view.countsWritten[slot] && view.countsBack[slot]) {
 			view.countsWritten[slot] = 0;
 			auto* rhi = device();
-			if (const auto* counts = static_cast<const Counters*>(rhi->mapBuffer(view.countsBack[slot], MapMode::Read))) {
+			if (const auto* counts = static_cast<const SfeTreeCounters*>(rhi->mapBuffer(view.countsBack[slot], MapMode::Read))) {
 				const auto grow = [](uint32_t& capacity, const uint32_t asked) {
 					if (asked > capacity) {
 						capacity = static_cast<uint32_t>(roomFor(size_t{ asked } + asked / 4, capacity));
@@ -1023,13 +957,13 @@ namespace SFE::Render {
 			BufferUsage::Storage, "Scene walk impostors");
 		room(view.lastSeen, view.lastSeenCapacity, roomFor(objects, 1024), sizeof(uint32_t), BufferUsage::Storage, "Scene walk last seen");
 		if (!view.walks[in.slot]) {
-			view.walks[in.slot] = makeBuffer(sizeof(WalkParams), BufferUsage::Storage, CpuAccess::Write, nullptr, "Scene walk");
+			view.walks[in.slot] = makeBuffer(sizeof(SfeTreeWalk), BufferUsage::Storage, CpuAccess::Write, nullptr, "Scene walk");
 		}
 		if (!view.countsBack[in.slot]) {
 			view.countsBack[in.slot] = makeBuffer(kCountersSize, BufferUsage::None, CpuAccess::Read, nullptr, "Scene walk counters back");
 		}
 
-		WalkParams params;
+		SfeTreeWalk params{};
 		params.eye[0] = in.eye.x;
 		params.eye[1] = in.eye.y;
 		params.eye[2] = in.eye.z;
@@ -1127,7 +1061,7 @@ namespace SFE::Render {
 	void SceneCopies::record(const CommandListHandle cmd, const std::span<Walk> walks) {
 		auto* rhi = device();
 		const auto or_ = [this](const BufferHandle buffer) { return buffer ? buffer : mEmpty; };
-		const auto run = [&](const Walk& walk, const PipelineHandle pipeline, const Step& step) {
+		const auto run = [&](const Walk& walk, const PipelineHandle pipeline, const SfeTreeStep& step) {
 			rhi->cmdBindPipeline(cmd, pipeline);
 			rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &walk.state->walkSets[walk.in.slot], 1);
 			rhi->cmdPushConstants(cmd, pipeline, ShaderStage::Compute, &step, sizeof(step));
@@ -1147,7 +1081,7 @@ namespace SFE::Render {
 		const bool anyCells = std::any_of(walks.begin(), walks.end(), [&](const Walk& walk) { return cells(walk.in); });
 		const bool anyBricks = std::any_of(walks.begin(), walks.end(), [&](const Walk& walk) { return bricks(walk.in); });
 		each(all, [&](const Walk& walk, SceneCopiesView&, const CullInputs& in) {
-			Step clear;
+			SfeTreeStep clear{};
 			clear.mode = in.occlusion == 2 ? 1u : 0u;
 			clear.first = walk.first ? 1u : 0u;
 			clear.capacity = walk.feedbackCapacity;
@@ -1402,7 +1336,7 @@ namespace SFE::Render {
 		if (!bytes) {
 			return;
 		}
-		Counters counters;
+		SfeTreeCounters counters{};
 		std::memcpy(&counters, bytes, sizeof(counters));
 		if (check.countsOnly) {
 			uint32_t draw[4];
@@ -1574,7 +1508,7 @@ namespace SFE::Render {
 			}
 			rhi->updateDescriptorSets(writes);
 		}
-		NeedStep step;
+		SfeSceneNeedStep step{};
 		step.eye[0] = in.eye.x;
 		step.eye[1] = in.eye.y;
 		step.eye[2] = in.eye.z;

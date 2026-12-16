@@ -10,20 +10,20 @@ layout(local_size_x = 256) in;
 #include "sfe_gpu_pack.glsl"
 
 layout(SFE_SET(0, 36), std430) writeonly buffer Commands {
-    DrawCommand commands[];
+    SfeDrawCommand commands[];
 };
 layout(SFE_SET(0, 34), std430) writeonly buffer Counts {
     uint counts[];
 };
 
 shared uint before;
-shared uint ranks[256];
+shared uint ranks[kSfePackStretch];
 
 void main() {
     uint stretch = gl_WorkGroupID.x;
     uint t = gl_LocalInvocationID.x;
     uint g = sfePackGroup(stretch);
-    uvec4 range = groups.ranges[g];
+    uvec4 range = groupRanges[g];
     uvec2 stretches = sfePackStretches(g);
     uint k = stretch - stretches.x;
     if (t == 0u) {
@@ -32,15 +32,15 @@ void main() {
     barrier();
     // What the group's stretches before this one keep: one sum a thread.
     uint mine = 0u;
-    for (uint j = t; j < k; j += SFE_PACK_STRETCH) {
+    for (uint j = t; j < k; j += kSfePackStretch) {
         mine += sums[groups.sumOffset + stretches.x + j];
     }
     if (mine > 0u) {
         atomicAdd(before, mine);
     }
 
-    uint i = k * SFE_PACK_STRETCH + t;
-    DrawCommand command = DrawCommand(0u, 0u, 0u, 0, 0u);
+    uint i = k * kSfePackStretch + t;
+    SfeDrawCommand command = SfeDrawCommand(0u, 0u, 0u, 0, 0u);
     bool live = false;
     if (i < range.y) {
         command = culled[groups.commandOffset + range.x + i];
@@ -49,7 +49,7 @@ void main() {
     // Each one's place among the live ones of this stretch.
     ranks[t] = live ? 1u : 0u;
     barrier();
-    for (uint step = 1u; step < SFE_PACK_STRETCH; step <<= 1u) {
+    for (uint step = 1u; step < kSfePackStretch; step <<= 1u) {
         uint add = t >= step ? ranks[t - step] : 0u;
         barrier();
         ranks[t] += add;
@@ -59,6 +59,6 @@ void main() {
         commands[groups.commandOffset + range.x + before + ranks[t] - 1u] = command;
     }
     if (t == 0u && k + 1u == stretches.y) {
-        counts[groups.countOffset + g] = before + ranks[SFE_PACK_STRETCH - 1u];
+        counts[groups.countOffset + g] = before + ranks[kSfePackStretch - 1u];
     }
 }

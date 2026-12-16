@@ -6,9 +6,11 @@
 #include <vector>
 
 #include "mathModule/Forward.h"
+#include "renderModule/GpuShared.h"
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::Render {
+#include "../../bin/shaders/sfe_clusters.glsl"
 	// A view's cluster pass: its lists, counters and sets, kept with the view (GpuScene::ViewState::clusters).
 	struct SceneClustersView;
 
@@ -31,20 +33,7 @@ namespace SFE::Render {
 		static constexpr uint32_t kGBuffer = 0;
 		static constexpr uint32_t kShadow = 1;
 		static constexpr uint32_t kLists = 2;
-		// A list's batch of a clustered group (sfe_clusters.glsl's sfeClusterBatches): the batch, its group's draw, the mesh
-		// its copies are of.
-		struct BatchRecord {
-			uint32_t batch = 0;
-			uint32_t draw = 0;
-			uint32_t mesh = 0;
-			uint32_t pad = 0;
-		};
-		// A list's clustered group's draw (sfeClusterDraws): the batch its command goes to, and 1 where its clusters may be
-		// left out by their cones (CullInputs::cones).
-		struct DrawRecord {
-			uint32_t batch = 0;
-			uint32_t cones = 0;
-		};
+		// A list's batches of clustered groups and their draws: SfeClusterBatch, SfeClusterDraw (sfe_clusters.glsl).
 
 		SceneClusters();
 		~SceneClusters();
@@ -56,7 +45,7 @@ namespace SFE::Render {
 		// that is not: a group is drawn by its clusters only once they are.
 		RenderHardwareInterface::PipelineMade made(const char** notMade = nullptr) const;
 		// The list's batches of clustered groups and their draws, as its groups and batches lie now.
-		void setTables(uint32_t list, const std::vector<BatchRecord>& batches, const std::vector<DrawRecord>& draws);
+		void setTables(uint32_t list, const std::vector<SfeClusterBatch>& batches, const std::vector<SfeClusterDraw>& draws);
 		uint32_t drawCount(uint32_t list) const { return list < kLists ? mDrawCount[list] : 0u; }
 
 		// The room the view's clusters take among its visible instances, as its last frames asked: grown only at its first

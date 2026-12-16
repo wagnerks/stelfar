@@ -21,6 +21,14 @@
 
 using namespace SFE::Render::RenderPasses;
 
+namespace SFE::Render {
+	// Its casters are pushed as the light's (SfeCascadePush), the eye's pass SfeSkyCoverEye.
+#include "../../../bin/shaders/sfe_cascade_push.glsl"
+#include "../../../bin/shaders/sfe_sky_cover_push.glsl"
+}
+using SFE::Render::SfeCascadePush;
+using SFE::Render::SfeSkyCoverEye;
+
 namespace {
 	// Texels across the map: at its reach of 64 m each way, an eighth of a metre each, fine enough that a crown's gaps
 	// between its leaf cards come through as they do in the sun's shadow.
@@ -45,20 +53,6 @@ namespace {
 		return value;
 	}
 
-	// Of the light's casters (CascadedShadowPass): the cascade matrix at binding 11, the leaves' holes in the push block.
-	struct CasterPush {
-		int cascadeLayer = 0;
-		float leafLight = 0.f;
-		float pad[2]{};
-	};
-
-	// sky_cover_eye.fs's.
-	struct EyePush {
-		SFE::Math::Mat4 matrix{ 1.f };
-		float eye[4]{};   // where it is, and the lift
-		float cover[4]{}; // the strength, the stops the eye does not make up, the share the enclosures round it leave
-	};
-	static_assert(sizeof(EyePush) == 96);
 }
 
 float& SkyCoverPass::strength() {
@@ -163,7 +157,7 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	pipelineDesc.renderPass = mRenderPass;
 	pipelineDesc.descriptorSetLayouts = { mBufferLayout, mTextureLayout };
 	UserFrameSet::instance().extend(pipelineDesc);
-	pipelineDesc.pushConstantSize = sizeof(CasterPush);
+	pipelineDesc.pushConstantSize = sizeof(SfeCascadePush);
 	pipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
 	// Each pipeline made for each kind of vertex (GpuScene::VertexKind): the casters that hang from no bone, the skin's code
 	// left out (GpuScene::vertexVariant), those that do, and those drawn by their clusters, their vertices pulled and none of
@@ -225,7 +219,7 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	eyeDesc.depthStencilState.depthWrite = false;
 	eyeDesc.renderPass = mEyePass;
 	eyeDesc.descriptorSetLayouts = { mEyeLayout };
-	eyeDesc.pushConstantSize = sizeof(EyePush);
+	eyeDesc.pushConstantSize = sizeof(SfeSkyCoverEye);
 	eyeDesc.pushConstantStages = ShaderStage::Fragment;
 	eyeDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
 	eyeDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/sky_cover_eye.fs"));
@@ -316,7 +310,7 @@ void SkyCoverPass::drawMap(SystemsModule::RenderData& renderDataHandle, const Co
 	begin.height = static_cast<int>(kResolution);
 	rhi->cmdBeginRenderPass(cmd, begin);
 	if (visible) {
-		CasterPush push;
+		SfeCascadePush push{};
 		push.leafLight = renderDataHandle.graphics.shadowLeafLight;
 		const auto maskSet = [&](TextureHandle texture) -> DescriptorSetHandle {
 			if (texture && rhi->getNativeTextureId(texture) == 0) {
@@ -387,7 +381,7 @@ void SkyCoverPass::drawMap(SystemsModule::RenderData& renderDataHandle, const Co
 
 void SkyCoverPass::drawEye(SystemsModule::RenderData& renderDataHandle, const CommandListHandle cmd) {
 	auto* rhi = Engine::instance()->rhi();
-	EyePush push;
+	SfeSkyCoverEye push{};
 	push.matrix = mMatrix;
 	push.eye[0] = renderDataHandle.mCameraPos.x;
 	push.eye[1] = renderDataHandle.mCameraPos.y;

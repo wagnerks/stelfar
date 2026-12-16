@@ -17,8 +17,8 @@ layout(location = 6) in vec4 vScreen;
 layout(location = 7) flat in vec2 vMoving;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 layout(SFE_SET(0, 4)) uniform sampler2D sceneDepth;
 
 layout(location = 0) out vec4 How;    // rgb colour * k, a k

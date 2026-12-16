@@ -1,5 +1,6 @@
 #ifndef SFE_CLUSTERS_GLSL
 #define SFE_CLUSTERS_GLSL
+#include "sfe_shared.glsl"
 // The cluster pass of one view (SceneClusters), its steps in turn: cluster_gather.cs, cluster_walk.cs, cluster_draws.cs,
 // cluster_expand.cs. A clustered draw group (GpuScene::DrawGroup::clustered) draws its meshes by their clusters: the cull
 // (gpu_cull.cs) and the tree's walk (scene_copies.cs) give its batches their visible copies as any group's; the gather
@@ -13,6 +14,64 @@
 // names (the pool's skin words, MeshVaoRegistry's ClusterPoolPart) out of the copy's bones -- for culling round where each
 // carries it (sfeClusterPosedSphere), for its detail at the nearest of them (sfeClusterPosedPixels) --, a cluster one bone
 // carries culled by its cone turned with that bone, and its record giving the copy's bones for its vertices' skin.
+
+// The pass's numbers for the view and phase (SceneClusters::Params).
+struct SfeClusterParams {
+    uint phase;            // 0 a view without occlusion, 1 its first phase, 2 its second
+    uint entries;          // the list's batches of clustered groups (sfeClusterBatches)
+    uint drawCount;        // the list's clustered groups (sfeClusterDraws)
+    uint phaseOffset;      // where the phase's commands start among the culled ones
+    uint region;           // the first of the view's visible instances the clusters are given
+    uint jobCapacity;
+    uint visibleCapacity;
+    uint triangleCapacity;
+    uint deferredCapacity;
+    uint occlusion;        // 1: tested against the view's pyramid (sfeViewOccluded), by occlusionViewProj
+    uint cones;            // by their cones (SceneClusters::Cones): 1 those facing away from coneEye left out, 2 those facing it
+    float threshold SFE_INIT(1.f); // the pixels an error may show as
+    vec4 eye;              // xyz the player's camera, where errors are measured from; w its pixels a unit a unit away
+    float nearPlane SFE_INIT(0.1f);
+    float texelsPerMetre;  // a shadow map's texels a metre, 0 for other views
+    uint lodBias;          // steps that halve the camera's pixels
+    uint walkGroups SFE_INIT(1u); // the walk's workgroups dispatched
+    vec4 coneEye;          // xyz the point the cones are seen from (w 0), or the way a light from afar travels (w 1)
+    mat4 occlusionViewProj; // the matrix the pyramid was made by
+    float lostThreshold SFE_INIT(1.f); // the pixels what a group has lost may show as
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+// The pass's counters, kept across the view's phases. Each list's counted past its capacity: what the view's lists are made
+// as large as (SceneClusters reads them back after its last phase).
+struct SfeClusterCounters {
+    uint jobs;            // this phase's
+    uint visible;         // clusters given a slot, both phases
+    uint triangles;       // triangles given a run, both phases
+    uint deferred;        // the first phase's clusters hidden by the last frame's depth
+    uint phaseFirst;      // the first slot this phase gave
+    uint askedJobs;       // the most jobs a phase of the frame asked for
+    uint countersPad0;
+    uint countersPad1;
+    uint expandArgs[4];   // a workgroup a cluster of the phase, at most 65535
+};
+
+// A list's batch of a clustered group: the batch, its group's draw, the mesh its copies are of.
+struct SfeClusterBatch {
+    uint batch;
+    uint draw;
+    uint mesh;
+    uint pad;
+};
+
+// A list's clustered group's draw: the batch its command goes to, and 1 where its clusters may be left out by their cones.
+struct SfeClusterDraw {
+    uint batch;
+    uint cones;
+};
+
+#ifndef SFE_SHARED_TYPES
+#include "sfe_cluster_pool.glsl"
 #include "sfe_scene.glsl"
 #include "sfe_cluster_lod.glsl"
 #include "sfe_view_cull.glsl"
@@ -25,36 +84,8 @@ layout(SFE_SET(0, 96), std430) readonly buffer SfeClusterSkins {
 };
 const uint kSfeClusterNoBone = 0xFFFFFFFFu;
 
-// A cluster of the registry's pool (MeshVaoRegistry, from ClusterMesh): its spheres in its mesh's space.
-struct SfeCluster {
-    vec4 bounds;        // round its triangles: for culling
-    vec4 cone;          // its normals' cone: xyz the axis, w the cutoff (above 1 culls nothing)
-    vec4 lodSelf;       // the sphere the group that made it is measured at
-    vec4 lodParent;     // and the group that replaces it
-    float selfError;    // 0 for a cluster of the mesh as it is
-    float parentError;  // kSfeClusterNever for a root
-    uint firstVertex;   // into the pool's vertex lists (sfeClusterVertices)
-    uint firstTriangle; // into the pool's triangles
-    uint triangleCount;
-    uint mesh;          // its mesh's id in the mesh table
-    float selfLost;     // what the group that made it has lost: 0 for a cluster of the mesh as it is
-    float parentLost;   // and the group that replaces it: kSfeClusterNever for a root
-};
 layout(SFE_SET(0, 84), std430) readonly buffer SfeClusters {
     SfeCluster sfeClusters[];
-};
-// A node of a mesh's walk: its children, other nodes, or for a leaf a run of clusters; ids the pool's.
-struct SfeClusterNode {
-    vec4 bounds;        // holds every cluster's bounds below
-    vec4 lodBounds;     // holds every one of their parents' spheres
-    float parentError;  // the most of their parents' errors
-    uint first;
-    uint count;
-    uint leaf;
-    float parentLost;   // and of what their parents have lost
-    uint bones;         // a skinned mesh's: the list of its clusters' bones
-    uint lodBones;      // and of their parents' groups'
-    uint _pad0;
 };
 layout(SFE_SET(0, 85), std430) readonly buffer SfeClusterNodes {
     SfeClusterNode sfeClusterNodes[];
@@ -66,44 +97,14 @@ layout(SFE_SET(0, 86), std430) readonly buffer SfeClusterTriangles {
 
 // The pass's numbers for the view and phase (SceneClusters::Params).
 layout(SFE_SET(0, 87), std430) readonly buffer ClusterParams {
-    uint phase;            // 0 a view without occlusion, 1 its first phase, 2 its second
-    uint entries;          // the list's batches of clustered groups (sfeClusterBatches)
-    uint drawCount;        // the list's clustered groups (sfeClusterDraws)
-    uint phaseOffset;      // where the phase's commands start among the culled ones
-    uint region;           // the first of the view's visible instances the clusters are given
-    uint jobCapacity;
-    uint visibleCapacity;
-    uint triangleCapacity;
-    uint deferredCapacity;
-    uint occlusion;        // 1: tested against the view's pyramid (sfeViewOccluded), by occlusionViewProj
-    uint cones;            // by their cones (SceneClusters::Cones): 1 those facing away from coneEye left out, 2 those facing it
-    float threshold;       // the pixels an error may show as
-    vec4 eye;              // xyz the player's camera, where errors are measured from; w its pixels a unit a unit away
-    float nearPlane;
-    float texelsPerMetre;  // a shadow map's texels a metre, 0 for other views
-    uint lodBias;          // steps that halve the camera's pixels
-    uint walkGroups;       // the walk's workgroups dispatched
-    vec4 coneEye;          // xyz the point the cones are seen from (w 0), or the way a light from afar travels (w 1)
-    mat4 occlusionViewProj; // the matrix the pyramid was made by
-    float lostThreshold;   // the pixels what a group has lost may show as
-    uint pad0;
-    uint pad1;
-    uint pad2;
-} params;
+    SfeClusterParams params;
+};
 
 // The pass's counters, kept across the view's phases. Each list's counted past its capacity: what the view's lists are made
 // as large as (SceneClusters reads them back after its last phase).
 layout(SFE_SET(0, 88), std430) buffer ClusterCounters {
-    uint jobs;            // this phase's
-    uint visible;         // clusters given a slot, both phases
-    uint triangles;       // triangles given a run, both phases
-    uint deferred;        // the first phase's clusters hidden by the last frame's depth
-    uint phaseFirst;      // the first slot this phase gave
-    uint askedJobs;       // the most jobs a phase of the frame asked for
-    uint countersPad0;
-    uint countersPad1;
-    uint expandArgs[4];   // a workgroup a cluster of the phase, at most 65535
-} counters;
+    SfeClusterCounters counters;
+};
 
 // A job, two each: a copy of a clustered mesh, its entity's transform, its material, its mesh and its group's draw; then the
 // copy's bones (x).
@@ -128,13 +129,11 @@ layout(SFE_SET(0, 92), std430) buffer ClusterDrawCounts {
 layout(SFE_SET(0, 93), std430) writeonly buffer ClusterIndices {
     uint sfeClusterIndices[];
 };
-// The list's batches of clustered groups: x the batch, y its group's draw, z its mesh.
 layout(SFE_SET(0, 94), std430) readonly buffer ClusterBatches {
-    uvec4 sfeClusterBatches[];
+    SfeClusterBatch sfeClusterBatches[];
 };
-// The list's clustered groups' draws: x the batch its command goes to, y 1 where its clusters may be culled by their cones.
 layout(SFE_SET(0, 95), std430) readonly buffer ClusterDraws {
-    uvec2 sfeClusterDraws[];
+    SfeClusterDraw sfeClusterDraws[];
 };
 
 // The view's visible instances: the batches' copies read from, the clusters' records written to (sfe_vertex_input.glsl's
@@ -145,7 +144,7 @@ layout(SFE_SET(0, 29), std430) buffer Visible {
 };
 // The view's culled commands, before gpu_pack.cs packs them (the second phase's after the first's).
 layout(SFE_SET(0, 30), std430) buffer Commands {
-    DrawCommand commands[];
+    SfeDrawCommand commands[];
 };
 
 // The largest a mesh's unit is stretched to by the transform: its columns' longest.
@@ -274,4 +273,5 @@ vec4 sfeClusterWorldSphere(uint id, SfeCluster cluster, mat4 m, float stretch, S
     }
     return vec4((m * vec4(cluster.bounds.xyz, 1.0)).xyz, cluster.bounds.w * stretch);
 }
+#endif
 #endif

@@ -13,9 +13,9 @@ void main() {
         sfeTreeBinCounts[i] = 0u;
     }
     if (step.first != 0u && i < walk.shapeCount) {
-        feedback.entries[3u * step.capacity + i] = 0xFFFFFFFFu;
+        feedbackEntries[3u * step.capacity + i] = 0xFFFFFFFFu;
         for (uint count = 0u; count < kSfeImpostorCounts; ++count) {
-            feedback.entries[3u * step.capacity + walk.shapeCount + i * kSfeImpostorCounts + count] = 0u;
+            feedbackEntries[3u * step.capacity + walk.shapeCount + i * kSfeImpostorCounts + count] = 0u;
         }
     }
     if (i == 0u) {

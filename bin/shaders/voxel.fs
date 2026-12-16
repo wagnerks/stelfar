@@ -30,8 +30,8 @@ layout(depth_greater) out float gl_FragDepth;
 layout(depth_greater) out float gl_FragDepth;
 #else
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 layout(location = 12) in vec4 vClip;
 layout(location = 13) in vec4 vPrevClip;
 layout(location = 14) flat in vec4 vGrid;

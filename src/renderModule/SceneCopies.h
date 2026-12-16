@@ -16,6 +16,7 @@
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::Render {
+#include "../../bin/shaders/sfe_scene_walk.glsl"
 	// A view's walk of the scene's copies: its buffers and sets, kept with the view (GpuScene::ViewState::tree).
 	struct SceneCopiesView;
 
@@ -58,27 +59,6 @@ namespace SFE::Render {
 		// mesh's first level alone, drawn whatever the copy's size (sfe_scene_tree.glsl's kSfeTreeClusteredBin).
 		static constexpr uint32_t kClusteredBin = 0x40000000u;
 
-		// A shape's part as its model's voxels number them (Voxel::part): its material, its mesh's chain, its bins -- the
-		// G-buffer's without the near fade and with it, the shadows', and the G-buffer's two for a copy with words (drawn
-		// by the variant of its shaders that reads them, GpuScene::fragmentVariant; kNone while no copy of the shape has
-		// any) --, each the chain's first level's, the rest after it. The layout the walk reads (sfe_scene_tree.glsl), std430.
-		struct PartRecord {
-			uint32_t material = 0;
-			uint32_t mesh = 0;
-			uint32_t lodCount = 1;
-			uint32_t binPlain = kNone;
-			uint32_t binNear = kNone;
-			uint32_t binShadow = kNone;
-			uint32_t binPlainWorded = kNone;
-			uint32_t binNearWorded = kNone;
-		};
-		static_assert(sizeof(PartRecord) == 32);
-		// A bin of a list: the batch whose command its copies are drawn by, as the list lays its batches out now, and the
-		// mesh it draws.
-		struct BinRecord {
-			uint32_t batch = 0;
-			uint32_t mesh = 0;
-		};
 
 		// A copy put in, or changed.
 		struct Placement {
@@ -129,7 +109,7 @@ namespace SFE::Render {
 		// Main thread.
 		// A shape's parts as its model's voxels number them, those voxels (null for none), and what its impostor is made of
 		// (SceneImpostors::setShape). The same shape again: its parts as they are now (its groups made anew).
-		void setShape(uint32_t shape, std::span<const PartRecord> parts, std::shared_ptr<const VoxelModel> voxels,
+		void setShape(uint32_t shape, std::span<const SfeTreePart> parts, std::shared_ptr<const VoxelModel> voxels,
 			SceneImpostors::Source impostor);
 		// Every shape forgotten (the groups made anew): each is told of again before a copy of it is drawn.
 		void clearShapes();
@@ -138,7 +118,7 @@ namespace SFE::Render {
 		bool contains(uint32_t object) const { return mTree.contains(object); }
 		// Whether a copy has words of its own (EntityUser): its triangles drawn by its parts' bins for them, its voxels and
 		// its impostor in the G-buffer by the variant that reads them (voxel.fs, impostor.fs), and the voxels of a cell that
-		// holds its so (CellRecord's flag 8). Kept for an object whether it is placed or not, until told otherwise.
+		// holds its so (SfeTreeCell's flag 8). Kept for an object whether it is placed or not, until told otherwise.
 		void setWorded(uint32_t object, bool worded);
 		bool worded(uint32_t object) const { return object < mWorded.size() && mWorded[object] != 0; }
 		// The shape a copy is drawn as, kNone for one not placed.
@@ -146,10 +126,10 @@ namespace SFE::Render {
 			return object < mShapeOf.size() && mShapeOf[object] != kNone ? mShapeOf[object] & ~kWorded : kNone;
 		}
 		// A shape's parts as told (setShape); empty for one never told of.
-		std::span<const PartRecord> partsOf(uint32_t shape) const;
+		std::span<const SfeTreePart> partsOf(uint32_t shape) const;
 		size_t size() const { return mTree.size(); }
 		// A list's bins, by the numbers the parts name them by.
-		void setBins(uint32_t list, std::vector<BinRecord> bins);
+		void setBins(uint32_t list, std::vector<SfeTreeBin> bins);
 		uint32_t binCount(uint32_t list) const { return mBinCounts[list]; }
 		// What the views drew and wanted made, as far as it has come back: the aggregates told of, the nearest wanted set to
 		// be made, those made put in; what changed of the tree and of them readied for the upload.
@@ -219,40 +199,6 @@ namespace SFE::Render {
 		void measureNeed(CommandListHandle cmd, const std::shared_ptr<SceneCopiesView>& seen, const NeedInputs& in);
 
 	private:
-		// The layouts the shaders read (sfe_scene_tree.glsl), std430.
-		struct ShapeRecord {
-			uint32_t firstPart = 0;
-			uint32_t partCount = 0;
-			uint32_t model = kNone;
-			uint32_t pad = 0;
-		};
-		struct CellRecord {
-			float error = 0.f;
-			uint32_t kinds = 0;
-			uint32_t flags = 0; // 1 known, 2 stands in, 4 held in the pools, 8 a copy its voxels are of has words of its own
-			uint32_t brickCount = 0;
-			uint32_t firstBrick = 0;
-			uint32_t firstVoxel = 0;
-			uint32_t firstSource = 0;
-			float edge = 0.f;
-			float origin[4]{};
-		};
-		static_assert(sizeof(CellRecord) == 48);
-		struct ModelRecord {
-			uint32_t firstLevel = 0;
-			uint32_t levelCount = 0;
-			uint32_t alone = 0;
-			uint32_t pad = 0;
-		};
-		struct LevelRecord {
-			float origin[3]{};
-			float edge = 0.f;
-			uint32_t firstBrick = 0; // in the models' brick pool
-			uint32_t brickCount = 0;
-			uint32_t firstVoxel = 0; // its model's first voxel in the models' voxel pool: its bricks' firstVoxel count from it
-			uint32_t pad = 0;
-		};
-		static_assert(sizeof(LevelRecord) == 32);
 
 		// A buffer of elements whose ranges are taken and given back: a range given back is taken again by one that fits,
 		// the rest go past the end. Grown, it is made anew larger and its owner puts back what it held.
@@ -313,14 +259,14 @@ namespace SFE::Render {
 		std::unique_ptr<SceneImpostors> mImpostors;
 
 		// Main thread: what the upload takes.
-		std::vector<ShapeRecord> mShapes;
-		std::vector<PartRecord> mParts;
+		std::vector<SfeTreeShape> mShapes;
+		std::vector<SfeTreePart> mParts;
 		std::vector<uint8_t> mWorded;       // by object: 1 where it has words of its own (setWorded)
 		std::vector<std::shared_ptr<const VoxelModel>> mShapeVoxels; // by shape
 		std::vector<uint32_t> mShapeOf;     // by object
 		std::vector<std::pair<uint32_t, uint32_t>> mShapeOfDirty;
 		bool mShapesDirty = false;
-		std::array<std::vector<BinRecord>, kLists> mBins;
+		std::array<std::vector<SfeTreeBin>, kLists> mBins;
 		std::array<uint32_t, kLists> mBinCounts{};
 		std::array<bool, kLists> mBinsDirty{};
 		std::vector<CellChange> mCellChanges;
@@ -334,8 +280,8 @@ namespace SFE::Render {
 		// The models' voxels: their records, and where their pools hold them, appended as shapes bring new ones.
 		std::unordered_map<const VoxelModel*, uint32_t> mModelIndex;
 		std::vector<ModelPlace> mModels;
-		std::vector<ModelRecord> mModelRecords;
-		std::vector<LevelRecord> mLevelRecords;
+		std::vector<SfeTreeModel> mModelRecords;
+		std::vector<SfeTreeLevel> mLevelRecords;
 		size_t mModelsUp = 0; // models already in the pools
 		size_t mModelBricks = 0;
 		size_t mModelVoxels = 0;
@@ -354,7 +300,7 @@ namespace SFE::Render {
 		uint32_t mNodeSlots = 0;
 		BufferHandle mCells;
 		size_t mCellCapacity = 0;
-		std::vector<CellRecord> mCellRecords; // by node
+		std::vector<SfeTreeCell> mCellRecords; // by node
 		std::vector<Held> mHeld;              // by node
 		Pool mCellBricks;
 		Pool mCellVoxels;

@@ -96,20 +96,14 @@ void ContactGIPass::render(SystemsModule::RenderData& renderDataHandle, CommandL
 	}
 
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	mParams.lightDirX = lightDir.x;
-	mParams.lightDirY = lightDir.y;
-	mParams.lightDirZ = lightDir.z;
+	mParams.lightDir = Math::Vec3(lightDir.x, lightDir.y, lightDir.z);
 	mParams.contactStrength = renderDataHandle.graphics.contactStrength;
-	mParams.lightColorX = lightColor.x;
-	mParams.lightColorY = lightColor.y;
-	mParams.lightColorZ = lightColor.z;
+	mParams.lightColor = Math::Vec3(lightColor.x, lightColor.y, lightColor.z);
 	mParams.giStrength = renderDataHandle.graphics.giStrength;
-	mParams.viewX = renderDataHandle.mCameraPos.x;
-	mParams.viewY = renderDataHandle.mCameraPos.y;
-	mParams.viewZ = renderDataHandle.mCameraPos.z;
+	mParams.viewPos = renderDataHandle.mCameraPos;
 	mParams.maxDistance = renderDataHandle.graphics.contactDistance;
-	mParams.resX = screen.renderW > 0 ? static_cast<float>(screen.renderW) : 1.f;
-	mParams.resY = screen.renderH > 0 ? static_cast<float>(screen.renderH) : 1.f;
+	mParams.resolution.x = screen.renderW > 0 ? static_cast<float>(screen.renderW) : 1.f;
+	mParams.resolution.y = screen.renderH > 0 ? static_cast<float>(screen.renderH) : 1.f;
 	mParams.thickness = renderDataHandle.graphics.contactThickness;
 	mParams.giRadius = renderDataHandle.graphics.giRadius;
 	const auto params = rhi->allocTransient(mParams);
@@ -159,7 +153,7 @@ void ContactGIPass::render(SystemsModule::RenderData& renderDataHandle, CommandL
 		WriteDescriptor w{};
 		w.set = mSet;
 		w.binding = 15;
-		w.buffers.push_back({ params.buffer, 0, sizeof(Params) });
+		w.buffers.push_back({ params.buffer, 0, sizeof(SfeContactGiBlock) });
 		writes.push_back(std::move(w));
 	}
 	rhi->updateDescriptorSets(writes);

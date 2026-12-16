@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_block_blur.glsl"
 // The blur after a pass whose pattern each texel of a 4x4 block takes its own sixteenth of (sfeBlockNoise): after ssao.fs
 // (SSAOPass) and sun_shadow.fs (SunShadowPass), by Render::BlockBlur. It averages exactly one block back together, so
 // nothing is left of the pattern on a surface and nothing changes from frame to frame. A texel of the input stands for the
@@ -16,17 +17,13 @@ layout(SFE_SET(0, 0)) uniform sampler2D source;
 layout(SFE_SET(0, 1)) uniform sampler2D sceneDepth;
 layout(SFE_SET(0, 2)) uniform sampler2D gMaterial;
 layout(SFE_SET(0, 3), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 layout(SFE_SET(0, 4), rg16f) uniform writeonly image2D blurred;
 
-// Mirrors BlockBlur::Params.
 SFE_PUSH_BLOCK BlockBlurParams {
-    float tolPerMetre; // a tap counts for little past this many metres a metre from the eye off the centre's plane
-    float tolBase;     // and this many more
-    float skyValue;    // where nothing was drawn
-    int scale;         // a texel of the input stands for the full-size pixel at this many times its place
-} params;
+    SfeBlockBlur params;
+};
 
 const int kTile = 16;
 const int kSide = kTile + 4; // two texels each side: the 5 x 5 taps

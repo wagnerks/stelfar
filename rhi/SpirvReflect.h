@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "rhi/RenderHardwareInterface.h"
 
@@ -34,6 +35,25 @@ namespace SFE::Render {
 	};
 	SpirvReflection reflectSpirv(const uint32_t* words, size_t count);
 	inline SpirvReflection reflectSpirv(const std::vector<uint32_t>& code) { return reflectSpirv(code.data(), code.size()); }
+
+	// A module's types as it lays them out in memory: what a struct shared with C++ (renderModule/GpuShared.h) is checked
+	// by, member by member. Each by its id.
+	struct SpirvType {
+		enum class Kind : uint8_t { Scalar, Vector, Matrix, Array, Struct, Other };
+		struct Member {
+			std::string name;
+			uint32_t type = 0;
+			uint32_t offset = 0; // its Offset
+		};
+		Kind kind = Kind::Other;
+		uint32_t bytes = 0;   // a scalar's size
+		uint32_t count = 0;   // a vector's parts, a matrix's columns, an array's length (0 a runtime array)
+		uint32_t element = 0; // a vector's part, a matrix's column, an array's element: its type's id
+		uint32_t stride = 0;  // an array's ArrayStride
+		std::string name;     // a struct's OpName
+		std::vector<Member> members;
+	};
+	std::unordered_map<uint32_t, SpirvType> spirvTypes(const std::vector<uint32_t>& code);
 
 	// One stage of a pipeline as the layout check sees it.
 	struct SpirvStage {

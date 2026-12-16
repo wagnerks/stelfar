@@ -41,8 +41,8 @@ layout(SFE_SET(1, 12)) uniform sampler2D texture_emissive;
 
 // The camera, for which way a card faces it (bit 512 below).
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 #define pc sfeMaterials[vMaterial]
 

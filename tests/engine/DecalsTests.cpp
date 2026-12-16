@@ -35,8 +35,8 @@ namespace SFE::DecalsTests {
 	}
 
 	// The box's coordinates of a point, as the shader works them out.
-	Math::Vec3 inBox(const Render::GpuDecal& g, const Math::Vec3& p) {
-		const auto row = [&](const float r[4]) { return r[0] * p.x + r[1] * p.y + r[2] * p.z + r[3]; };
+	Math::Vec3 inBox(const Render::SfeDecal& g, const Math::Vec3& p) {
+		const auto row = [&](const vec4& r) { return r[0] * p.x + r[1] * p.y + r[2] * p.z + r[3]; };
 		return { row(g.rows[0]), row(g.rows[1]), row(g.rows[2]) };
 	}
 

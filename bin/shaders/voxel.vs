@@ -3,6 +3,7 @@
 #extension GL_ARB_shader_viewport_layer_array : require
 #endif
 #include "sfe.glsl"
+#include "sfe_point_shadow_push.glsl"
 #include "sfe_material_table.glsl"
 #include "sfe_wind.glsl"
 #define SFE_TREE_SET 1
@@ -19,8 +20,8 @@
 #include "sfe_scene.glsl"
 #if !defined(SFE_VOXEL_POINT)
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 #endif
 
 #if defined(SFE_VOXEL_CASCADE)
@@ -33,8 +34,8 @@ layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
     mat4 lightSpaceMatrices[72];
 };
 SFE_PUSH_BLOCK Push {
-    int face;
-} pc;
+    SfePointShadowPush pc;
+};
 #else
 layout(SFE_SET(0, 8), std430) readonly buffer prevModelMatrices {
     mat4 prevModel[];

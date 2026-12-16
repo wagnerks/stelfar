@@ -87,7 +87,7 @@ namespace SFE::Render::RenderPasses {
 		debugPipelineDesc.blend.dstColor = BlendFactor::OneMinusSrcAlpha;
 		debugPipelineDesc.layout = triLayout;
 		debugPipelineDesc.renderPass = debugRenderPass;
-		debugPipelineDesc.pushConstantSize = sizeof(DrawDataTriangles);
+		debugPipelineDesc.pushConstantSize = sizeof(SfeDebugTriangles);
 		debugPipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
 		trianglesPipeline = own(rhi->createGraphicsPipeline(debugPipelineDesc));
 
@@ -104,7 +104,7 @@ namespace SFE::Render::RenderPasses {
 		linePipelineDesc.depthStencilState.depthCompareOp = CompareOp::Less;
 		linePipelineDesc.blend.enabled = false;
 		linePipelineDesc.renderPass = debugRenderPass;
-		linePipelineDesc.pushConstantSize = sizeof(DrawDataLines);
+		linePipelineDesc.pushConstantSize = sizeof(SfeDebugLines);
 		linePipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
 		linesPipeline = own(rhi->createGraphicsPipeline(linePipelineDesc));
 	}
@@ -151,7 +151,7 @@ namespace SFE::Render::RenderPasses {
 		rhi->cmdBeginRenderPass(cmd, rpBeginInfo);
 
 		if (!mTriangles.empty() && trianglesPipeline) {
-			drawDataTriangles.pv = renderDataHandle.current.PV;
+			drawDataTriangles.PVM = renderDataHandle.current.PV;
 			drawDataTriangles.viewPos = Math::Vec4(renderDataHandle.mCameraPos, 1.f);
 			const size_t triStride = sizeof(Utils::Triangle);
 			rhi->cmdBindPipeline(cmd, trianglesPipeline);
@@ -174,7 +174,7 @@ namespace SFE::Render::RenderPasses {
 
 		if (!mVertices.empty() && linesPipeline) {
 			rhi->cmdBindPipeline(cmd, linesPipeline);
-			drawDataLines.pv = renderDataHandle.current.PV;
+			drawDataLines.PVM = renderDataHandle.current.PV;
 			const size_t vertStride = sizeof(Math::Vec3);
 			for (auto& [data, vertices] : mVertices) {
 				drawDataLines.color = data.color;
@@ -210,7 +210,7 @@ namespace SFE::Render::RenderPasses {
 			debugPipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/simpleColoredTriangle.vs"));
 			debugPipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/simpleColoredTriangle.fs"));
 			debugPipelineDesc.renderPass = debugRenderPass;
-			debugPipelineDesc.pushConstantSize = sizeof(DrawDataTriangles);
+			debugPipelineDesc.pushConstantSize = sizeof(SfeDebugTriangles);
 			debugPipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
 
 			debugPipelineDesc.topology = PrimitiveTopology::Triangles;

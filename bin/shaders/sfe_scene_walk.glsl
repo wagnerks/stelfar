@@ -4,41 +4,25 @@
 // scene_args.cs, scene_copies.cs, scene_bins.cs, scene_scatter.cs, scene_bricks.cs. What they share: the tree, the view's
 // cull and its tests (sfe_view_cull.glsl, as every cull reads them), its walk's own numbers, and what each pass hands the next.
 // Included after sfe.glsl.
-#include "sfe_scene.glsl"
-#include "sfe_lod.glsl"
-#include "sfe_view_cull.glsl"
-#include "sfe_cluster_lod.glsl"
-#include "sfe_voxel.glsl"
-#include "sfe_impostor.glsl"
-#include "sfe_scene_tree.glsl"
+#include "sfe_shared.glsl"
 
-layout(SFE_SET(0, 40), std430) readonly buffer TreeNodes {
-    SfeTreeNode sfeTreeNodes[];
-};
-layout(SFE_SET(0, 41), std430) readonly buffer TreeItems {
-    SfeTreeItem sfeTreeItems[];
-};
-// A list's bins (SceneCopies::BinRecord): the batch of its draw group whose command a bin's copies are drawn by, and the
-// mesh of the level it draws.
+// A list's bins: the batch of its draw group whose command a bin's copies are drawn by, and the mesh of the level it draws.
 struct SfeTreeBin {
     uint batch;
     uint mesh;
 };
-layout(SFE_SET(0, 46), std430) readonly buffer TreeBins {
-    SfeTreeBin sfeTreeBins[];
-};
 
-// The walk's own numbers for the view (SceneCopies::WalkParams).
-layout(SFE_SET(0, 51), std430) readonly buffer TreeWalk {
+// The walk's own numbers for the view.
+struct SfeTreeWalk {
     vec4 eye;            // xyz where errors are measured from, w the pixels a unit shows as a unit deep (texels a unit, flat)
     vec4 forward;        // xyz the unit axis it looks along, w its near plane
     vec4 camera;         // xyz the player's camera, w the distance within which a copy takes the near fade's groups (0 none)
-    uint perspective;    // 0: a shadow map's flat view
-    float threshold;     // the pixels an error may show as
+    uint perspective SFE_INIT(1u); // 0: a shadow map's flat view
+    float threshold SFE_INIT(1.f); // the pixels an error may show as
     uint viewMask;       // the kinds the view draws
     uint nodeCount;      // the tree's cell slots
     float finestEdge;    // the edge of the tree's finest cells
-    float cellVoxels;    // a cell's edge in voxels
+    float cellVoxels SFE_INIT(1.f); // a cell's edge in voxels
     uint voxels;         // 1: what shows within the threshold is drawn as voxels
     uint binCount;
     uint region;         // the first slot of the view's visible instances the copies are given
@@ -52,17 +36,19 @@ layout(SFE_SET(0, 51), std430) readonly buffer TreeWalk {
     uint impostors;      // 1: what shows within the threshold as its impostor is drawn so (Params Geometry/impostors)
     uint shapeCount;     // the shapes' impostor records, and their words in the feedback
     uint impostorCapacity;
-    float copyPixels;    // the most pixels the largest copy under a cell may show as for the cell to stand in for it
+    // The most pixels the largest copy under a cell may show as for the cell to stand in for it.
+    float copyPixels SFE_INIT(3.0e38f);
     uint brickWordedCapacity;    // the bricks of copies with words, after brickCapacity of those without
     uint impostorWordedCapacity; // the impostors of copies with words, after impostorCapacity of those without
-    float sharp;         // the pixels a texel of an impostor's frames may show as to be as sharp as the picture: one of its
-                         // own, in the threshold's (a flat view: none)
+    // The pixels a texel of an impostor's frames may show as to be as sharp as the picture: one of its own, in the
+    // threshold's (a flat view: none).
+    float sharp SFE_INIT(1.f);
     uint walkPad1;
-} walk;
+};
 
 // The walk's counters, and the dispatches and the draw they make. Each list's counted past its capacity: what the view's
 // lists are made as large as (SceneCopies reads them back).
-layout(SFE_SET(0, 52), std430) buffer TreeCounters {
+struct SfeTreeCounters {
     uint pending;        // copies' parts given a bin
     uint voxelItems;
     uint bricks;
@@ -77,7 +63,50 @@ layout(SFE_SET(0, 52), std430) buffer TreeCounters {
     uint impostorArgs[4]; // the impostors' draw, the same
     uint drawWordedArgs[4];     // the voxels' of copies with words, from walk.brickCapacity's bricks
     uint impostorWordedArgs[4]; // the impostors' of copies with words, from walk.impostorCapacity's
-} counters;
+};
+
+// The feedback's head: what the walk drew and wanted, and the room it has; its entries after it.
+struct SfeTreeFeedbackHead {
+    uint drawn;
+    uint wanted;
+    uint capacity;
+    uint pad;
+};
+
+// What a pass does (each its own), and for the frame's first walk the feedback emptied with its capacity.
+struct SfeTreeStep {
+    uint mode;
+    uint first;
+    uint capacity;
+    uint pad;
+};
+
+#ifndef SFE_SHARED_TYPES
+#include "sfe_scene.glsl"
+#include "sfe_lod.glsl"
+#include "sfe_view_cull.glsl"
+#include "sfe_cluster_lod.glsl"
+#include "sfe_voxel.glsl"
+#include "sfe_impostor.glsl"
+#include "sfe_scene_tree.glsl"
+
+layout(SFE_SET(0, 40), std430) readonly buffer TreeNodes {
+    SfeTreeNode sfeTreeNodes[];
+};
+layout(SFE_SET(0, 41), std430) readonly buffer TreeItems {
+    SfeTreeItem sfeTreeItems[];
+};
+layout(SFE_SET(0, 46), std430) readonly buffer TreeBins {
+    SfeTreeBin sfeTreeBins[];
+};
+
+layout(SFE_SET(0, 51), std430) readonly buffer TreeWalk {
+    SfeTreeWalk walk;
+};
+
+layout(SFE_SET(0, 52), std430) buffer TreeCounters {
+    SfeTreeCounters counters;
+};
 
 layout(SFE_SET(0, 53), std430) buffer TreeReached {
     uint sfeTreeReached[];
@@ -95,7 +124,7 @@ layout(SFE_SET(0, 57), std430) writeonly buffer Visible {
     SfeInstance visible[];
 };
 layout(SFE_SET(0, 58), std430) writeonly buffer Commands {
-    DrawCommand commands[];
+    SfeDrawCommand commands[];
 };
 // By object: 1 when the copy passed the occlusion test last frame (the occlusion's views only).
 layout(SFE_SET(0, 60), std430) buffer TreeLastSeen {
@@ -108,12 +137,9 @@ layout(SFE_SET(0, 60), std430) buffer TreeLastSeen {
 // it for whose coarsest place that would do is each size, then whose coarsest place as sharp as the picture is (as many as
 // walk.shapeCount of each, the same in every walk of a frame).
 layout(SFE_SET(0, 61), std430) buffer TreeFeedback {
-    uint drawn;
-    uint wanted;
-    uint capacity;
-    uint pad;
-    uint entries[]; // drawn cells [0, capacity), then wanted cells and their depths, two words each, then the shapes'
-} feedback;
+    SfeTreeFeedbackHead feedback;
+    uint feedbackEntries[]; // drawn cells [0, capacity), then wanted cells and their depths, two words each, then the shapes'
+};
 // Where a shape's word starts in the feedback's entries, its count of copies whose coarsest place that would do is `size`,
 // and its count of those whose coarsest place as sharp as the picture is `size`.
 uint sfeTreeShapeWord(uint shape) {
@@ -131,11 +157,8 @@ const float kSfeTreeFlatWanted = 1.0e6;
 
 // What a pass does (each its own), and for the frame's first walk the feedback emptied with its capacity.
 SFE_PUSH_BLOCK TreeStep {
-    uint mode;
-    uint first;
-    uint capacity;
-    uint pad;
-} step;
+    SfeTreeStep step;
+};
 
 // SceneTree::cellTaken and its take of a copy: the copies in this tree are drawn at any distance, so a copy's reach always is.
 bool sfeTreeCellTaken(SfeTreeNode node) {
@@ -186,4 +209,5 @@ bool sfeTreeWants(uint n, SfeTreeNode node, float depth) {
         walk.copyPixels);
 }
 
+#endif
 #endif

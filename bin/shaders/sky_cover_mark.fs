@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_sky_cover_push.glsl"
 // The pixels that walk their own rays of what stands over the scene (SkyCoverRaysPass): those none of whose texels of the
 // rays walked for every second (or fourth) pixel starts near enough (sfe_sky_cover_rays.glsl), inside the square the lighting takes the
 // cover over. Marked by the nearest depth there is, for the walk after (sky_cover_walk.fs) to be shaded there alone; the
@@ -11,13 +12,12 @@ layout(SFE_SET(0, 0)) uniform sampler2D sceneDepth;
 layout(SFE_SET(0, 1)) uniform sampler2D gNormal;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 SFE_PUSH_BLOCK PushConstants {
-    mat4 matrix; // world to the map
-    vec4 cover;  // x the lift
-} pc;
+    SfeSkyCoverMap pc;
+};
 
 #include "sfe_sky_cover_rays.glsl"
 

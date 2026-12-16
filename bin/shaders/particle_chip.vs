@@ -10,8 +10,8 @@ layout(SFE_SET(0, 1), std430) readonly buffer SfeParticles {
     SfeParticle particles[];
 };
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 layout(location = 0) out vec2 vUv;
 layout(location = 1) flat out vec3 vAlbedo;

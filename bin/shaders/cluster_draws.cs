@@ -28,5 +28,5 @@ void main() {
     uint room = params.triangleCapacity > base ? params.triangleCapacity - base : 0u;
     uint drawn = min(count, room);
     sfeClusterDrawCounts[2u * d + 1u] = base;
-    commands[params.phaseOffset + sfeClusterDraws[d].x] = DrawCommand(3u * drawn, drawn > 0u ? 1u : 0u, 3u * base, 0, 0u);
+    commands[params.phaseOffset + sfeClusterDraws[d].batch] = SfeDrawCommand(3u * drawn, drawn > 0u ? 1u : 0u, 3u * base, 0, 0u);
 }

@@ -48,45 +48,7 @@ namespace SFE::Render {
 			return static_cast<uint32_t>((std::min)(room, size_t{ UINT32_MAX / 4 }));
 		}
 
-		// sfe_clusters.glsl's ClusterParams, std430.
-		struct Params {
-			uint32_t phase = 0;
-			uint32_t entries = 0;
-			uint32_t drawCount = 0;
-			uint32_t phaseOffset = 0;
-			uint32_t region = 0;
-			uint32_t jobCapacity = 0;
-			uint32_t visibleCapacity = 0;
-			uint32_t triangleCapacity = 0;
-			uint32_t deferredCapacity = 0;
-			uint32_t occlusion = 0;
-			uint32_t cones = 0;
-			float threshold = 1.f;
-			float eye[4]{};
-			float nearPlane = 0.1f;
-			float texelsPerMetre = 0.f;
-			uint32_t lodBias = 0;
-			uint32_t walkGroups = 1;
-			float coneEye[4]{};
-			float occlusionViewProj[16]{};
-			float lostThreshold = 1.f;
-			uint32_t pad[3]{};
-		};
-		static_assert(sizeof(Params) == 176);
-
-		// sfe_clusters.glsl's ClusterCounters.
-		struct Counters {
-			uint32_t jobs;
-			uint32_t visible;
-			uint32_t triangles;
-			uint32_t deferred;
-			uint32_t phaseFirst;
-			uint32_t askedJobs;
-			uint32_t pad[2];
-			uint32_t expandArgs[4];
-		};
-		static_assert(sizeof(Counters) == 48);
-		constexpr size_t kExpandArgs = offsetof(Counters, expandArgs);
+		constexpr size_t kExpandArgs = offsetof(SfeClusterCounters, expandArgs);
 
 		// The pass's set 0, as sfe_clusters.glsl declares it.
 		constexpr std::array<uint32_t, 20> kBindings = { 1, 2, 26, 29, 30, 31, 33, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96 };
@@ -232,7 +194,7 @@ namespace SFE::Render {
 			{ "shaders/cluster_draws.cs", mWriteDraws }, { "shaders/cluster_expand.cs", mExpand } }, notMade);
 	}
 
-	void SceneClusters::setTables(const uint32_t list, const std::vector<BatchRecord>& batches, const std::vector<DrawRecord>& draws) {
+	void SceneClusters::setTables(const uint32_t list, const std::vector<SfeClusterBatch>& batches, const std::vector<SfeClusterDraw>& draws) {
 		if (list >= kLists) {
 			return;
 		}
@@ -247,8 +209,8 @@ namespace SFE::Render {
 				rhi->updateBuffer(buffer, 0, count * stride, data);
 			}
 		};
-		send(mBatchBuffers[list], mBatchCapacity[list], batches.data(), batches.size(), sizeof(BatchRecord), "Scene clusters batches");
-		send(mDrawBuffers[list], mDrawCapacity[list], draws.data(), draws.size(), sizeof(DrawRecord), "Scene clusters draws");
+		send(mBatchBuffers[list], mBatchCapacity[list], batches.data(), batches.size(), sizeof(SfeClusterBatch), "Scene clusters batches");
+		send(mDrawBuffers[list], mDrawCapacity[list], draws.data(), draws.size(), sizeof(SfeClusterDraw), "Scene clusters draws");
 		mBatches[list] = static_cast<uint32_t>(batches.size());
 		mDrawCount[list] = static_cast<uint32_t>(draws.size());
 	}
@@ -266,7 +228,7 @@ namespace SFE::Render {
 		// What this slot's last frame asked for, and a quarter more.
 		if (view.countsWritten[frameSlot] && view.countsBack[frameSlot]) {
 			view.countsWritten[frameSlot] = 0;
-			if (const auto* counts = static_cast<const Counters*>(device()->mapBuffer(view.countsBack[frameSlot], MapMode::Read))) {
+			if (const auto* counts = static_cast<const SfeClusterCounters*>(device()->mapBuffer(view.countsBack[frameSlot], MapMode::Read))) {
 				const auto grow = [](uint32_t& capacity, const uint32_t asked) {
 					if (asked > capacity) {
 						capacity = roomFor(size_t{ asked } + asked / 4, capacity);
@@ -290,7 +252,7 @@ namespace SFE::Render {
 		};
 		if (!view.counters) {
 			// Made zeros: the jobs counted from none at the first gather (cluster_draws.cs starts them again after each).
-			view.counters = makeBuffer(sizeof(Counters), BufferUsage::Storage | BufferUsage::Indirect, CpuAccess::None, "Scene clusters counters");
+			view.counters = makeBuffer(sizeof(SfeClusterCounters), BufferUsage::Storage | BufferUsage::Indirect, CpuAccess::None, "Scene clusters counters");
 		}
 		room(view.jobs, view.jobsMade, view.jobCapacity, kJobWords * sizeof(uint32_t), BufferUsage::Storage, "Scene clusters jobs");
 		room(view.pending, view.visibleMade, view.visibleCapacity, 4 * sizeof(uint32_t), BufferUsage::Storage, "Scene clusters drawn");
@@ -319,13 +281,13 @@ namespace SFE::Render {
 		const uint32_t set = in.frameSlot * 2 + (in.phase == 2 ? 1u : 0u);
 		view.slots(size_t{ in.frameSlot } + 1);
 		if (!view.countsBack[in.frameSlot]) {
-			view.countsBack[in.frameSlot] = makeBuffer(sizeof(Counters), BufferUsage::None, CpuAccess::Read, "Scene clusters counters back");
+			view.countsBack[in.frameSlot] = makeBuffer(sizeof(SfeClusterCounters), BufferUsage::None, CpuAccess::Read, "Scene clusters counters back");
 		}
 		if (!view.params[set]) {
-			view.params[set] = makeBuffer(sizeof(Params), BufferUsage::Storage, CpuAccess::Write, "Scene clusters view");
+			view.params[set] = makeBuffer(sizeof(SfeClusterParams), BufferUsage::Storage, CpuAccess::Write, "Scene clusters view");
 		}
 		const uint32_t walkGroups = std::clamp(view.jobsMade, 1u, kMostWalkGroups);
-		Params params;
+		SfeClusterParams params{};
 		params.phase = in.phase;
 		params.entries = mBatches[in.list];
 		params.drawCount = draws;
@@ -351,7 +313,7 @@ namespace SFE::Render {
 		params.coneEye[1] = in.coneEye.y;
 		params.coneEye[2] = in.coneEye.z;
 		params.coneEye[3] = in.coneWay ? 1.f : 0.f;
-		std::memcpy(params.occlusionViewProj, in.occlusionViewProj, sizeof(params.occlusionViewProj));
+		std::memcpy(&params.occlusionViewProj, in.occlusionViewProj, sizeof(params.occlusionViewProj));
 		rhi->updateBuffer(view.params[set], 0, sizeof(params), &params);
 
 		const auto pool = MeshVaoRegistry::instance()->clusterBuffers();
@@ -428,7 +390,7 @@ namespace SFE::Render {
 			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Transfer, AccessMask::ShaderWrite, AccessMask::TransferRead });
 			for (const auto& step : steps) {
 				if (step.last) {
-					rhi->cmdCopyBuffer(cmd, step.state->counters, step.state->countsBack[step.frameSlot], 0, 0, sizeof(Counters));
+					rhi->cmdCopyBuffer(cmd, step.state->counters, step.state->countsBack[step.frameSlot], 0, 0, sizeof(SfeClusterCounters));
 					step.state->countsWritten[step.frameSlot] = 1;
 				}
 			}

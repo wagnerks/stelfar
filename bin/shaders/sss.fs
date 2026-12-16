@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_sss_block.glsl"
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
 
@@ -7,16 +8,14 @@ layout(SFE_SET(0, 0)) uniform sampler2D sceneHdr;
 layout(SFE_SET(0, 1)) uniform sampler2D sceneDepth;
 layout(SFE_SET(0, 2)) uniform sampler2D gMaterial;
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 // How much the surface scatters, as the G-buffer wrote it: a normal shortened by up to half.
 layout(SFE_SET(0, 3)) uniform sampler2D gNormal;
 
 layout(SFE_SET(0, 15), std140) uniform PushConstants {
-    float strength;
-    float radius;
-    vec2 resolution;
-} params;
+    SfeSssBlock params;
+};
 
 const float kOff[7] = float[](-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0);
 const vec3 kW[7] = vec3[](

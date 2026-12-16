@@ -10,12 +10,14 @@
 
 #include "mathModule/Forward.h"
 #include "mathModule/Vector.h"
+#include "renderModule/GpuShared.h"
 
 namespace SFE::FrustumModule {
 	struct Frustum;
 }
 
 namespace SFE::Render {
+#include "../../bin/shaders/sfe_scene_tree.glsl"
 	// How the scene's tree cuts space (SceneTree).
 	struct SceneTreeOptions {
 		// The edge of the finest cells, in world units. Everything smaller shares them, so a cell of small copies holds many
@@ -63,28 +65,7 @@ namespace SFE::Render {
 			uint32_t mask = ~0u;
 		};
 
-		// The layout the GPU's walk reads, std430: a cell of the tree. A cell freed and not taken again has level kNone.
-		struct NodeRecord {
-			float lo[3]{};           // the box round everything under it, a little larger (none smaller than a copy's)
-			uint32_t firstItem = 0;  // its own copies: items()[firstItem, firstItem + itemCount)
-			float hi[3]{};
-			uint32_t itemCount = 0;
-			float reach[4]{};        // least x, least z, most x, most z: where the camera is when anything under it is in reach
-			uint32_t mask = 0;       // the kinds of everything under it, together
-			float largest = 0.f;     // the radius of the largest thing under it (sfeSceneRadius)
-			uint32_t level = kNone;
-			uint32_t parent = kNone; // the cell a level over it; kNone for a root
-			uint32_t children[8]{ kNone, kNone, kNone, kNone, kNone, kNone, kNone, kNone }; // the eight cells a level under it, kNone where none is
-		};
-		static_assert(sizeof(NodeRecord) == 96);
-		// A copy in its cell's run; a slot no cell holds has object kNone.
-		struct ItemRecord {
-			float lo[3]{};
-			uint32_t object = kNone;
-			float hi[3]{};
-			uint32_t mask = 0;
-		};
-		static_assert(sizeof(ItemRecord) == 32);
+		// What the GPU's walk reads of a cell and of a copy in its run: SfeTreeNode, SfeTreeItem (sfe_scene_tree.glsl).
 
 		// What a view takes: what the GPU's cull is given for it.
 		struct View {
@@ -136,8 +117,8 @@ namespace SFE::Render {
 		const SceneTreeOptions& options() const { return mOptions; }
 
 		// What the GPU reads: the cells (some freed: level kNone), the copies' slots, and the cells of the top level.
-		const std::vector<NodeRecord>& nodes() const { return mNodes; }
-		const std::vector<ItemRecord>& items() const { return mItems; }
+		const std::vector<SfeTreeNode>& nodes() const { return mNodes; }
+		const std::vector<SfeTreeItem>& items() const { return mItems; }
 		const std::vector<uint32_t>& roots() const { return mRoots; }
 		Dirty takeDirty();
 
@@ -147,7 +128,7 @@ namespace SFE::Render {
 		// every copy against it.
 		static bool takes(const View& view, const Item& item);
 		// Whether `view` walks into a cell: the rule the walk applies to each cell it reaches.
-		static bool cellTaken(const View& view, const NodeRecord& record);
+		static bool cellTaken(const View& view, const SfeTreeNode& record);
 
 		// The cell `object` lies in; kNone for one not in.
 		uint32_t nodeOf(uint32_t object) const { return contains(object) ? mWhere[object].node : kNone; }
@@ -198,7 +179,7 @@ namespace SFE::Render {
 			uint32_t node = kNone;
 			uint32_t slot = 0;
 		};
-		// What a cell holds for everything under it (NodeRecord's lo, hi, reach, mask, largest).
+		// What a cell holds for everything under it (SfeTreeNode's lo, hi, reach, mask, largest).
 		struct Aggregate {
 			float lo[3];
 			float hi[3];
@@ -209,13 +190,13 @@ namespace SFE::Render {
 		};
 
 		static Item sane(const Item& item);
-		static bool boxSeen(const View& view, const float lo[3], const float hi[3]);
+		static bool boxSeen(const View& view, const vec3& lo, const vec3& hi);
 		// Whether something of `radius` in the box lo..hi spans the view's least pixels from the box's nearest point.
-		static bool seenAcross(const View& view, float radius, const float lo[3], const float hi[3]);
-		static bool itemTaken(const View& view, const ItemRecord& record, const Reach& reach);
+		static bool seenAcross(const View& view, float radius, const vec3& lo, const vec3& hi);
+		static bool itemTaken(const View& view, const SfeTreeItem& record, const Reach& reach);
 		uint32_t levelOf(float edge) const;
 		float edgeOf(uint32_t level) const;
-		Key keyOf(const ItemRecord& record) const;
+		Key keyOf(const SfeTreeItem& record) const;
 		static uint32_t slotOf(const Key& key);
 		uint32_t nodeAt(const Key& key);
 		void removeNode(uint32_t node);
@@ -225,8 +206,8 @@ namespace SFE::Render {
 		void moveRun(uint32_t node, uint32_t capacity);
 		void removeAt(uint32_t object);
 		static Own emptyOwn();
-		static void ownTake(Own& own, const ItemRecord& record, const Reach& reach);
-		static void ownDrop(Own& own, const ItemRecord& record, const Reach& reach);
+		static void ownTake(Own& own, const SfeTreeItem& record, const Reach& reach);
+		static void ownDrop(Own& own, const SfeTreeItem& record, const Reach& reach);
 		Own ownOf(uint32_t node) const;
 		// What the cell holds for everything under it: from its own copies' measure, and its children's.
 		Aggregate combined(const Own& own, uint32_t node) const;
@@ -237,12 +218,12 @@ namespace SFE::Render {
 		void dirtyItems(uint32_t first, uint32_t last) { mDirtyItems.emplace_back(first, last); }
 
 		SceneTreeOptions mOptions;
-		std::vector<NodeRecord> mNodes;
+		std::vector<SfeTreeNode> mNodes;
 		std::vector<Node> mInfo;          // by node, beside mNodes
 		std::vector<uint32_t> mFreeNodes;
 		std::unordered_map<Key, uint32_t, KeyHash> mByKey;
 		std::vector<uint32_t> mRoots;
-		std::vector<ItemRecord> mItems;
+		std::vector<SfeTreeItem> mItems;
 		std::vector<Reach> mReach;        // by slot, beside mItems
 		std::vector<std::vector<uint32_t>> mFreeRuns; // runs left behind, by length: kLeastSlots << i
 		std::vector<Where> mWhere;        // by object

@@ -40,15 +40,15 @@ void main() {
         }
         uint drawnAt = atomicAdd(feedback.drawn, 1u);
         if (drawnAt < feedback.capacity) {
-            feedback.entries[drawnAt] = n;
+            feedbackEntries[drawnAt] = n;
         }
         return;
     }
     if (!wantedOver && sfeTreeWants(n, node, depth)) {
         uint wantedAt = atomicAdd(feedback.wanted, 1u);
         if (wantedAt < feedback.capacity) {
-            feedback.entries[feedback.capacity + 2u * wantedAt] = n;
-            feedback.entries[feedback.capacity + 2u * wantedAt + 1u] = floatBitsToUint(depth);
+            feedbackEntries[feedback.capacity + 2u * wantedAt] = n;
+            feedbackEntries[feedback.capacity + 2u * wantedAt + 1u] = floatBitsToUint(depth);
         }
     }
     if (node.itemCount > 0u) {

@@ -33,8 +33,8 @@ layout(location = 3) out vec4 gVelocity;
 layout(location = 4) out vec4 gEmissive;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 layout(SFE_SET(0, 9), std430) readonly buffer ScatterShapes {
     SfeScatterShape shapes[];
 };

@@ -15,7 +15,7 @@ layout(SFE_SET(0, 29), std430) writeonly buffer Visible {
 };
 
 layout(SFE_SET(0, 30), std430) writeonly buffer Commands {
-    DrawCommand commands[];
+    SfeDrawCommand commands[];
 };
 
 // Least x and y, most x and y of the pixels the visible instances cover, in the screen's pixels from its uv's origin (uv =
@@ -73,12 +73,12 @@ void main() {
     if (b >= view.batchCount) {
         return;
     }
-    Batch batch = batches[b];
+    SfeBatch batch = batches[b];
     // A bin of the scene's tree (SceneCopies) or a clustered group's draw: its command is the tree's walk's
     // (scene_bins.cs) or the cluster pass's (cluster_draws.cs), which run after this and write it again; none drawn where
     // none does.
     if (batch.kind == kSfeBatchTreeBin || batch.kind == kSfeBatchClusterDraw) {
-        commands[view.occlusion == 2u ? view.batchCount + b : b] = DrawCommand(0u, 0u, 0u, 0, 0u);
+        commands[view.occlusion == 2u ? view.batchCount + b : b] = SfeDrawCommand(0u, 0u, 0u, 0, 0u);
         return;
     }
     GpuMesh mesh = meshes[batch.mesh];
@@ -87,7 +87,7 @@ void main() {
     bool sorts = batch.instanceCount <= SFE_SORTED_MOST;
     for (uint i = 0u; i < batch.instanceCount; ++i) {
         uint slot = batch.firstInstance + i;
-        SceneInstance instance = instances[slot];
+        SfeSceneInstance instance = instances[slot];
         mat4 m = model[instance.entity];
         vec3 center;
         vec3 extents;
@@ -167,9 +167,9 @@ void main() {
     }
 
     if (view.occlusion == 2u) {
-        commands[view.batchCount + b] = DrawCommand(mesh.indexCount, count, mesh.firstIndex, int(mesh.firstVertex), batch.firstInstance + batch.instanceCount - count);
+        commands[view.batchCount + b] = SfeDrawCommand(mesh.indexCount, count, mesh.firstIndex, int(mesh.firstVertex), batch.firstInstance + batch.instanceCount - count);
     }
     else {
-        commands[b] = DrawCommand(mesh.indexCount, count, mesh.firstIndex, int(mesh.firstVertex), batch.firstInstance);
+        commands[b] = SfeDrawCommand(mesh.indexCount, count, mesh.firstIndex, int(mesh.firstVertex), batch.firstInstance);
     }
 }

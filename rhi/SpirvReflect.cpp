@@ -539,4 +539,114 @@ namespace SFE::Render {
 	uint32_t BoundSets::setAt(const uint32_t index) const {
 		return index < kMaxSets ? mBound[index].set : kNone;
 	}
+
+	std::unordered_map<uint32_t, SpirvType> spirvTypes(const std::vector<uint32_t>& code) {
+		// The opcodes and decorations of a type and its layout, as the SPIR-V specification numbers them.
+		constexpr uint32_t kOpName = 5, kOpMemberName = 6, kOpTypeInt = 21, kOpTypeFloat = 22, kOpTypeVector = 23, kOpTypeMatrix = 24,
+			kOpTypeArray = 28, kOpTypeRuntimeArray = 29, kOpTypeStruct = 30, kOpConstant = 43, kOpDecorate = 71, kOpMemberDecorate = 72;
+		constexpr uint32_t kArrayStride = 6, kOffset = 35;
+		std::unordered_map<uint32_t, SpirvType> types;
+		if (code.size() < kHeaderWords || code[0] != kMagic) {
+			return types;
+		}
+		std::unordered_map<uint32_t, uint32_t> constants;
+		std::unordered_map<uint32_t, uint32_t> lengths; // array type -> its length's constant
+		const auto text = [](const uint32_t* w, const uint32_t from, const uint32_t length) {
+			std::string out;
+			for (uint32_t k = from; k < length; ++k) {
+				for (uint32_t shift = 0; shift < 32; shift += 8) {
+					const char c = static_cast<char>((w[k] >> shift) & 0xFFu);
+					if (c == '\0') {
+						return out;
+					}
+					out.push_back(c);
+				}
+			}
+			return out;
+		};
+		const auto member = [&](const uint32_t type, const uint32_t index) -> SpirvType::Member& {
+			auto& members = types[type].members;
+			if (members.size() <= index) {
+				members.resize(index + 1);
+			}
+			return members[index];
+		};
+		for (size_t at = kHeaderWords; at < code.size();) {
+			const uint32_t length = code[at] >> 16;
+			const uint32_t op = code[at] & 0xFFFFu;
+			if (length == 0 || at + length > code.size()) {
+				return {};
+			}
+			const uint32_t* w = code.data() + at;
+			switch (op) {
+			case kOpName:
+				if (length >= 3) {
+					types[w[1]].name = text(w, 2, length);
+				}
+				break;
+			case kOpMemberName:
+				if (length >= 4) {
+					member(w[1], w[2]).name = text(w, 3, length);
+				}
+				break;
+			case kOpTypeInt:
+			case kOpTypeFloat:
+				if (length >= 3) {
+					types[w[1]].kind = SpirvType::Kind::Scalar;
+					types[w[1]].bytes = w[2] / 8;
+				}
+				break;
+			case kOpTypeVector:
+			case kOpTypeMatrix:
+				if (length >= 4) {
+					auto& type = types[w[1]];
+					type.kind = op == kOpTypeVector ? SpirvType::Kind::Vector : SpirvType::Kind::Matrix;
+					type.element = w[2];
+					type.count = w[3];
+				}
+				break;
+			case kOpTypeArray:
+			case kOpTypeRuntimeArray:
+				if (length >= 3) {
+					types[w[1]].kind = SpirvType::Kind::Array;
+					types[w[1]].element = w[2];
+					if (op == kOpTypeArray && length >= 4) {
+						lengths[w[1]] = w[3];
+					}
+				}
+				break;
+			case kOpTypeStruct:
+				if (length >= 2) {
+					types[w[1]].kind = SpirvType::Kind::Struct;
+					for (uint32_t k = 2; k < length; ++k) {
+						member(w[1], k - 2).type = w[k];
+					}
+				}
+				break;
+			case kOpConstant:
+				if (length >= 4) {
+					constants[w[2]] = w[3];
+				}
+				break;
+			case kOpDecorate:
+				if (length >= 4 && w[2] == kArrayStride) {
+					types[w[1]].stride = w[3];
+				}
+				break;
+			case kOpMemberDecorate:
+				if (length >= 5 && w[3] == kOffset) {
+					member(w[1], w[2]).offset = w[4];
+				}
+				break;
+			default:
+				break;
+			}
+			at += length;
+		}
+		for (const auto& [array, constant] : lengths) {
+			const auto found = constants.find(constant);
+			types[array].count = found != constants.end() ? found->second : 0;
+		}
+		return types;
+	}
 }

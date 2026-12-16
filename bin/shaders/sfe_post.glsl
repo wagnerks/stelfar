@@ -1,28 +1,36 @@
 #ifndef SFE_POST_GLSL
 #define SFE_POST_GLSL
-// The block the post shaders share. Mirrors FinalPass::PostParams. std140.
+// The block the post shaders share, std140.
+// Shared with C++: renderModule/renderPasses/FinalPass.h is its home (renderModule/GpuShared.h).
+#include "sfe_shared.glsl"
 
-layout(SFE_SET(0, 15), std140) uniform PostBlock {
-    float bloomStrength;
-    float exposure;
-    float sunHeight;      // the height of the direction to the sun, 1 without a sky: the time of day's grade (sfe_tonemap.glsl)
-    float ca;
+struct SfePostBlock {
+    float bloomStrength SFE_INIT(0.62f);
+    float exposure SFE_INIT(0.92f);
+    float sunHeight SFE_INIT(1.f);      // the height of the direction to the sun, 1 without a sky: the time of day's grade (sfe_tonemap.glsl)
+    float ca SFE_INIT(0.0028f);
     // How hard the sharpening pulls. 0 leaves the image as TAA resolved it; 1 is as far as the filter
     // goes without ringing.
-    float sharpness;
-    float autoExposure;   // 1 to follow the scene's brightness
+    float sharpness SFE_INIT(0.5f);
+    float autoExposure SFE_INIT(1.f);   // 1 to follow the scene's brightness
     float flareStrength;
     float warmth;         // -1 cool .. 1 warm
-    float saturation;
-    float contrast;
+    float saturation SFE_INIT(1.f);
+    float contrast SFE_INIT(1.f);
     float sunU;           // where the sun is on screen, UV
     float sunV;
     float sunInFront;     // 1 when the sun is in front of the camera
-    float aspect;         // width over height
+    float aspect SFE_INIT(1.f);         // width over height
     float adaptSeconds;   // since the last frame; very large to adapt at once
-    float adaptSpeed;     // how fast the eye follows, per second
+    float adaptSpeed SFE_INIT(1.f);     // how fast the eye follows, per second
     vec4 sunColor;        // rgb radiance of the sun, 0 without an outdoor sky
     vec4 extra;           // x how strong the sun's rays are, y unused, z how much the time of day grades, w the frame's number for the glare (bloom_extract.fs)
-} params;
+};
+
+#ifndef SFE_SHARED_TYPES
+layout(SFE_SET(0, 15), std140) uniform PostBlock {
+    SfePostBlock params;
+};
+#endif
 
 #endif

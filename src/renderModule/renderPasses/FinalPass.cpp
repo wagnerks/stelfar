@@ -27,7 +27,7 @@ using namespace SFE::Render::RenderPasses;
 
 namespace {
 	// The frames a glare source was last seen in, which bloom_extract.cs writes (a frame's at its number's place modulo 3),
-	// and the number of this one it is told (PostParams::extra[3]), both counted modulo kGlareFrames so a float holds it
+	// and the number of this one it is told (SfePostBlock::extra.w), both counted modulo kGlareFrames so a float holds it
 	// exactly: the glare's star is gathered only in the frames just after one with a source, as most have none.
 	constexpr uint32_t kGlareFrames = 1u << 20;
 	constexpr uint32_t kGlareSlots = 3;
@@ -358,7 +358,7 @@ void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render:
 	auto& sets = mAdaptSets[rhi->frameInFlight() % mAdaptSets.size()];
 	const auto position = renderDataHandle.frame.texture(FrameId::SceneDepth);
 	const auto run = [&](const PipelineHandle pipeline, const DescriptorSetHandle set, const Target& target, std::vector<WriteDescriptor> writes) {
-		writes.push_back({ .set = set, .binding = 15, .buffers{ { post.buffer, 0, sizeof(PostParams) } } });
+		writes.push_back({ .set = set, .binding = 15, .buffers{ { post.buffer, 0, sizeof(SfePostBlock) } } });
 		rhi->updateDescriptorSets(writes);
 		RenderPassBeginInfo begin;
 		begin.renderPass = mBloomPass;
@@ -434,7 +434,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	mPostParams.adaptSeconds = !mAdaptedValid || SFE::Clocks::stillPicture() ? 1e6f : (std::min)(Engine::instance()->getDeltaTime(), 1.f);
 	// Where the key light is on screen, and how bright, for the flare.
 	mPostParams.sunInFront = 0.f;
-	mPostParams.sunColor[0] = mPostParams.sunColor[1] = mPostParams.sunColor[2] = 0.f;
+	mPostParams.sunColor.xyz = Math::Vec3(0.f);
 	const auto* key = renderDataHandle.directional.empty() ? nullptr : &renderDataHandle.directional.front();
 	const auto up = Fields::up(renderDataHandle.mCameraPos);
 	const float keyHeight = key ? Math::dot(key->toLight, up) : 1.f;
@@ -446,12 +446,12 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 			mPostParams.sunV = clip.y / clip.w * 0.5f + 0.5f;
 			mPostParams.sunInFront = 1.f;
 		}
-		std::copy_n(&key->radiance.x, 3, mPostParams.sunColor);
+		mPostParams.sunColor.xyz = key->radiance;
 	}
 	// The key light's height over the level at the eye, which the time of day grade goes by.
 	mPostParams.sunHeight = keyHeight;
-	mPostParams.extra[0] = gfx.sunRays;
-	mPostParams.extra[2] = gfx.timeGrade;
+	mPostParams.extra.x = gfx.sunRays;
+	mPostParams.extra.z = gfx.timeGrade;
 	// A debug term carries a value to be read off the image, not a picture to be graded. Exposure
 	// silently rescales it, which turns any absolute reading into nonsense.
 	if (Render::debugView() != 0) {
@@ -460,7 +460,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		mPostParams.ca = 0.f;
 	}
 	gFrame = SFE::Clocks::restarting() ? 0 : (gFrame + 1) % kGlareFrames;
-	mPostParams.extra[3] = static_cast<float>(gFrame);
+	mPostParams.extra.w = static_cast<float>(gFrame);
 	const auto post = rhi->allocTransient(mPostParams);
 	adapt(renderDataHandle, cmd, src, post);
 
@@ -473,7 +473,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		WriteDescriptor params{};
 		params.set = mBloomSet;
 		params.binding = 15;
-		params.buffers.push_back({ post.buffer, 0, sizeof(PostParams) });
+		params.buffers.push_back({ post.buffer, 0, sizeof(SfePostBlock) });
 		WriteDescriptor glare{};
 		glare.set = mBloomSet;
 		glare.binding = 16;
@@ -511,7 +511,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 			{ .set = toneSet, .binding = 0, .images{ { src, mSampler } } },
 			{ .set = toneSet, .binding = 1, .images{ { mBloomTex, mSampler } } },
 			{ .set = toneSet, .binding = 2, .images{ { mAdapted[mAdaptedCurrent].texture, mSampler } } },
-			{ .set = toneSet, .binding = 15, .buffers{ { post.buffer, 0, sizeof(PostParams) } } },
+			{ .set = toneSet, .binding = 15, .buffers{ { post.buffer, 0, sizeof(SfePostBlock) } } },
 		});
 		RenderPassBeginInfo beginInfo;
 		beginInfo.framebuffer = mToneFbo;
@@ -559,7 +559,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 			WriteDescriptor w{};
 			w.set = mPostSet;
 			w.binding = 15;
-			w.buffers.push_back({ post.buffer, 0, sizeof(PostParams) });
+			w.buffers.push_back({ post.buffer, 0, sizeof(SfePostBlock) });
 			writes.push_back(std::move(w));
 		}
 		rhi->updateDescriptorSets(writes);

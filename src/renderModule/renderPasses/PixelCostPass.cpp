@@ -66,7 +66,7 @@ void PixelCostPass::init(SystemsModule::RenderData& renderDataHandle) {
 		desc.depthStencilState.depthWrite = false;
 		desc.renderPass = mViewPass;
 		desc.descriptorSetLayouts = { mViewLayout };
-		desc.pushConstantSize = sizeof(Params);
+		desc.pushConstantSize = sizeof(SfePixelCostView);
 		desc.pushConstantStages = ShaderStage::Fragment;
 		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
 		desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/pixel_cost_view.fs"));
@@ -85,7 +85,7 @@ void PixelCostPass::init(SystemsModule::RenderData& renderDataHandle) {
 		ComputePipelineDesc desc;
 		desc.compute = shader;
 		desc.descriptorSetLayouts = { mClearLayout };
-		desc.pushConstantSize = sizeof(Clear);
+		desc.pushConstantSize = sizeof(SfePixelCostClear);
 		mClearPipeline = own(rhi->createComputePipeline(desc));
 	}
 	resize(renderDataHandle);
@@ -183,13 +183,14 @@ void PixelCostPass::render(SystemsModule::RenderData& renderDataHandle, CommandL
 		const auto& screen = Engine::instance()->getWindow()->getScreenData();
 		const auto viewWidth = static_cast<uint32_t>((std::max)(1, screen.postW));
 		const auto viewHeight = static_cast<uint32_t>((std::max)(1, screen.postH));
-		Params params;
+		SfePixelCostView params{};
+		params.levels = static_cast<int>(kLevels);
 		params.least = now.least;
 		params.most = now.most;
-		params.costWidth = static_cast<float>(mCostWidth);
-		params.costHeight = static_cast<float>(mCostHeight);
-		params.viewWidth = static_cast<float>(viewWidth);
-		params.viewHeight = static_cast<float>(viewHeight);
+		params.costSize.x = static_cast<float>(mCostWidth);
+		params.costSize.y = static_cast<float>(mCostHeight);
+		params.viewSize.x = static_cast<float>(viewWidth);
+		params.viewSize.y = static_cast<float>(viewHeight);
 		for (uint32_t level = 0; level < 4; ++level) {
 			params.offsets[level] = static_cast<uint32_t>(mRegions[level + 1].offset / sizeof(uint32_t));
 		}
@@ -219,10 +220,13 @@ void PixelCostPass::render(SystemsModule::RenderData& renderDataHandle, CommandL
 	const DescriptorSetHandle clearSets[] = { clearSet };
 	rhi->cmdBindDescriptorSets(cmd, mClearPipeline, 0, clearSets, 1);
 	for (const auto& region : mRegions) {
-		const Clear clear{ static_cast<uint32_t>(region.offset / sizeof(uint32_t)), region.width, region.height,
-			static_cast<uint32_t>(region.size / sizeof(uint32_t)) };
+		SfePixelCostClear clear{};
+		clear.offset = static_cast<uint32_t>(region.offset / sizeof(uint32_t));
+		clear.width = region.width;
+		clear.height = region.height;
+		clear.count = static_cast<uint32_t>(region.size / sizeof(uint32_t));
 		rhi->cmdPushConstants(cmd, mClearPipeline, ShaderStage::Compute, &clear, sizeof(clear));
-		rhi->cmdDispatch(cmd, (clear.words + kGroup * kWordsAThread - 1) / (kGroup * kWordsAThread), 1, 1);
+		rhi->cmdDispatch(cmd, (clear.count + kGroup * kWordsAThread - 1) / (kGroup * kWordsAThread), 1, 1);
 	}
 	rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::AllGraphics, AccessMask::ShaderWrite,
 		AccessMask::ShaderRead | AccessMask::ShaderWrite });

@@ -33,6 +33,7 @@
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::Render {
+#include "../../bin/shaders/sfe_impostor_steps.glsl"
 	namespace {
 		constexpr uint32_t kGrid = ImpostorRule::kSfeImpostorFrames;
 		constexpr uint32_t kFrames = kGrid * kGrid;
@@ -156,30 +157,6 @@ namespace SFE::Render {
 		}
 
 
-		// What each part's bake draw is pushed (impostor_bake.vs and .fs's ImpostorBake).
-		struct BakePush {
-			float sphere[4]{};
-			uint32_t flags = 0;
-			uint32_t material = 0;
-			uint32_t part = 0;
-			uint32_t pad = 0;
-		};
-		static_assert(sizeof(BakePush) == 32);
-		// impostor_measure.cs's ImpostorMeasure.
-		struct MeasurePush {
-			uint32_t first = 0;
-			uint32_t flags = 0;
-			uint32_t pad0 = 0;
-			uint32_t pad1 = 0;
-		};
-		// impostor_pack.fs's ImpostorPack.
-		struct PackPush {
-			uint32_t level = 0;
-			uint32_t bakeTexels = kBakeTexels;
-			uint32_t first = 0; // the place's first texel at the level: x, and y above 16 bits
-			uint32_t frameTexels = 0;
-		};
-
 		// The sphere round a box: its middle and half its diagonal.
 		void sphereOf(const Math::Vec3& lo, const Math::Vec3& hi, Math::Vec3& centre, float& radius) {
 			centre = (lo + hi) * 0.5f;
@@ -213,7 +190,7 @@ namespace SFE::Render {
 			const auto first = meshes.meshEntry(part.mesh.meshId);
 			const float extent = Math::length(Math::Vec3(first.boundsMax[0], first.boundsMax[1], first.boundsMax[2])
 				- Math::Vec3(first.boundsMin[0], first.boundsMin[1], first.boundsMin[2]));
-			const uint32_t count = (std::min)((std::max)(part.mesh.lodCount, 1u), static_cast<uint32_t>(GpuMesh::kMaxLodErrors) + 1u);
+			const uint32_t count = (std::min)((std::max)(part.mesh.lodCount, 1u), static_cast<uint32_t>(kSfeMeshLodErrors) + 1u);
 			const float allowed = extent > 0.f ? 0.5f * texel / extent : 0.f;
 			return LodRule::sfeLodLevel(first.lodErrors, first.lodLost, count, allowed, allowed);
 		}
@@ -250,7 +227,7 @@ namespace SFE::Render {
 		uint32_t shape = 0;
 		uint64_t id = 0;
 		Slot slot;
-		BakePush push;
+		SfeImpostorBake push{};
 		struct Part {
 			// The level's entry, read where it lies in the frame it is drawn in (MeshVaoRegistry::drawnEntry): the
 			// meshes' pieces move as their buffers are laid again, and a job may wait frames for its turn.
@@ -433,7 +410,7 @@ namespace SFE::Render {
 		packDesc.depthStencilState.depthWrite = false;
 		packDesc.renderPass = mPackPass;
 		packDesc.descriptorSetLayouts = { mPackLayout };
-		packDesc.pushConstantSize = sizeof(PackPush);
+		packDesc.pushConstantSize = sizeof(SfeImpostorPack);
 		packDesc.pushConstantStages = ShaderStage::Fragment;
 		if (packDesc.shaders.vertex && packDesc.shaders.fragment) {
 			mPackPipeline = rhi->createGraphicsPipeline(packDesc);
@@ -451,7 +428,7 @@ namespace SFE::Render {
 		ComputePipelineDesc measureDesc;
 		measureDesc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/impostor_measure.cs"));
 		measureDesc.descriptorSetLayouts = { mMeasureLayout };
-		measureDesc.pushConstantSize = sizeof(MeasurePush);
+		measureDesc.pushConstantSize = sizeof(SfeImpostorMeasure);
 		if (measureDesc.compute) {
 			mMeasurePipeline = rhi->createComputePipeline(measureDesc);
 		}
@@ -489,7 +466,7 @@ namespace SFE::Render {
 		desc.descriptorSetLayouts = { renderSystem->frameSetLayoutHandle(), mTextureLayout };
 		// The application's frame data, for its dissolve hook (sfe_user_dissolve.glsl) and the decals laid on a model.
 		UserFrameSet::instance().extend(desc);
-		desc.pushConstantSize = sizeof(BakePush);
+		desc.pushConstantSize = sizeof(SfeImpostorBake);
 		mBakePipeline = rhi->createGraphicsPipeline(desc);
 		if (!mBakePipeline) {
 			mReady = false;
@@ -635,7 +612,7 @@ namespace SFE::Render {
 
 	void SceneImpostors::refresh(const uint32_t shape) {
 		const auto& state = *mShapes[shape];
-		Record record;
+		SfeTreeImpostor record{};
 		Math::Vec3 centre;
 		float radius = 0.f;
 		sphereOf(state.source.lo, state.source.hi, centre, radius);
@@ -661,7 +638,7 @@ namespace SFE::Render {
 			record.error = ImpostorRule::sfeImpostorErrorAt(record.best, radius, state.made.size);
 		}
 		record.sway = state.sway;
-		if (std::memcmp(&record, &mRecords[shape], sizeof(Record)) != 0) {
+		if (std::memcmp(&record, &mRecords[shape], sizeof(SfeTreeImpostor)) != 0) {
 			mRecords[shape] = record;
 			mDirty.emplace_back(shape, shape + 1);
 		}
@@ -1181,7 +1158,7 @@ namespace SFE::Render {
 			}
 			mRecordCapacity = (std::max)(count + count / 4, size_t{ 64 });
 			BufferDesc desc;
-			desc.size = mRecordCapacity * sizeof(Record);
+			desc.size = mRecordCapacity * sizeof(SfeTreeImpostor);
 			desc.usage = BufferUsage::Storage;
 			desc.debugName = "Scene impostors";
 			mRecordBuffer = rhi->createBuffer(desc);
@@ -1189,7 +1166,7 @@ namespace SFE::Render {
 		}
 		if (all) {
 			if (count > 0) {
-				rhi->updateBuffer(mRecordBuffer, 0, count * sizeof(Record), mRecords.data());
+				rhi->updateBuffer(mRecordBuffer, 0, count * sizeof(SfeTreeImpostor), mRecords.data());
 			}
 		}
 		else {
@@ -1197,7 +1174,7 @@ namespace SFE::Render {
 			for (const auto& [first, last] : mDirty) {
 				if (first < count) {
 					const size_t end = (std::min)(static_cast<size_t>(last), count);
-					rhi->updateBuffer(mRecordBuffer, first * sizeof(Record), (end - first) * sizeof(Record), &mRecords[first]);
+					rhi->updateBuffer(mRecordBuffer, first * sizeof(SfeTreeImpostor), (end - first) * sizeof(SfeTreeImpostor), &mRecords[first]);
 				}
 			}
 		}
@@ -1294,7 +1271,7 @@ namespace SFE::Render {
 				const std::array<DescriptorSetHandle, 2> sets = { frameSet, set };
 				rhi->cmdBindDescriptorSets(cmd, mBakePipeline, 0, sets.data(), 2);
 				UserFrameSet::instance().bind(cmd, mBakePipeline);
-				BakePush push = job.push;
+				SfeImpostorBake push = job.push;
 				push.material = part.entry;
 				push.part = part.part;
 				rhi->cmdPushConstants(cmd, mBakePipeline, ShaderStage::Vertex | ShaderStage::Fragment, &push, sizeof(push));
@@ -1309,7 +1286,7 @@ namespace SFE::Render {
 			const uint32_t place = static_cast<uint32_t>(measures.jobs.size());
 			rhi->cmdBindPipeline(cmd, mMeasurePipeline);
 			rhi->cmdBindDescriptorSets(cmd, mMeasurePipeline, 0, &measures.set, 1);
-			MeasurePush measure;
+			SfeImpostorMeasure measure{};
 			measure.first = place * kTests * kScales;
 			measure.flags = job.push.flags;
 			rhi->cmdPushConstants(cmd, mMeasurePipeline, ShaderStage::Compute, &measure, sizeof(measure));
@@ -1348,8 +1325,9 @@ namespace SFE::Render {
 				rhi->cmdBeginRenderPass(cmd, packBegin);
 				rhi->cmdBindPipeline(cmd, mPackPipeline);
 				rhi->cmdBindDescriptorSets(cmd, mPackPipeline, 0, &mPackSet, 1);
-				PackPush push;
+				SfeImpostorPack push{};
 				push.level = level;
+				push.bakeTexels = kBakeTexels;
 				push.first = (slot.x * cell) | ((slot.y * cell) << 16u);
 				push.frameTexels = (kTexels >> slot.size) >> level;
 				rhi->cmdPushConstants(cmd, mPackPipeline, ShaderStage::Fragment, &push, sizeof(push));

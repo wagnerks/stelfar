@@ -10,8 +10,8 @@
 layout(vertices = 3) out;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 layout(location = 0) in vec3 vWorld[];
 layout(location = 1) in vec2 TexCoords[];

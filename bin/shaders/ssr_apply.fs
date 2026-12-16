@@ -11,8 +11,8 @@ layout(SFE_SET(0, 1)) uniform sampler2D sceneDepth;
 layout(SFE_SET(0, 2)) uniform sampler2D gAlbedoSpec;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 // The view distance of what is drawn at a full-size pixel, negative where nothing is.
 float viewZ(ivec2 pixel) {

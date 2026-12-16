@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_gpu_scene_steps.glsl"
 // One level of the depth pyramid: every texel is the farthest depth under it in the level below (the depth
 // texture for level 0). Levels are stored one after another in a buffer (made so before the RHI had storage images).
 layout(local_size_x = 16, local_size_y = 16) in;
@@ -11,15 +12,8 @@ layout(SFE_SET(0, 2), std430) buffer Pyramid {
 };
 
 SFE_PUSH_BLOCK HizStep {
-    uint srcOffset;
-    uint srcWidth;
-    uint srcHeight;
-    uint dstOffset;
-    uint dstWidth;
-    uint dstHeight;
-    uint fromTexture; // 0 the level below, 1 depthTexture, 2 one layer of depthArray
-    uint layer;
-} step;
+    SfeHizStep step;
+};
 
 void main() {
     uvec2 p = gl_GlobalInvocationID.xy;

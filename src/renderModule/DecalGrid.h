@@ -7,6 +7,7 @@
 
 #include "mathModule/Forward.h"
 #include "mathModule/Vector.h"
+#include "renderModule/GpuShared.h"
 
 namespace SFE::Render {
 	// A picture laid on whatever lies inside a box. The box's space is the one of the set it is in (Decals.h): a model as
@@ -30,14 +31,8 @@ namespace SFE::Render {
 		float cover = 0.f;
 	};
 
-	// As std430 lays out SfeDecal (sfe_decals.glsl).
-	struct GpuDecal {
-		float rows[3][4]; // the set's space to the box's, -1..1 across it
-		float tint[4];    // a: strength
-		float params[4];  // picture, roughness, metallic, relief
-		float more[4];    // sharp, cover
-	};
-	static_assert(sizeof(GpuDecal) == 96, "must match the std430 SfeDecal (sfe_decals.glsl)");
+	// A decal as the shaders read it: SfeDecal, written once in sfe_decals.glsl.
+#include "../../bin/shaders/sfe_decals.glsl"
 
 	namespace DecalDetail {
 		struct V { float x, y, z; };
@@ -59,7 +54,7 @@ namespace SFE::Render {
 			u = unit(u, { 1.f, 0.f, 0.f });
 			return { u, cross(n, u), n };
 		}
-		inline void row(float out[4], V axis, float half, V at) {
+		inline void row(vec4& out, V axis, float half, V at) {
 			const float h = (std::max)(half, 1e-4f);
 			out[0] = axis.x / h;
 			out[1] = axis.y / h;
@@ -68,23 +63,16 @@ namespace SFE::Render {
 		}
 	}
 
-	inline GpuDecal gpuDecal(const Decal& d) {
+	inline SfeDecal gpuDecal(const Decal& d) {
 		const auto a = DecalDetail::axes(d);
 		const auto at = DecalDetail::of(d.at);
-		GpuDecal g{};
+		SfeDecal g{};
 		DecalDetail::row(g.rows[0], a.u, d.halfWidth, at);
 		DecalDetail::row(g.rows[1], a.v, d.halfHeight, at);
 		DecalDetail::row(g.rows[2], a.n, d.halfDepth, at);
-		g.tint[0] = d.tint.x;
-		g.tint[1] = d.tint.y;
-		g.tint[2] = d.tint.z;
-		g.tint[3] = d.strength;
-		g.params[0] = static_cast<float>(d.picture);
-		g.params[1] = d.roughness;
-		g.params[2] = d.metallic;
-		g.params[3] = d.relief;
-		g.more[0] = d.sharp;
-		g.more[1] = d.cover;
+		g.tint = Math::Vec4(d.tint.x, d.tint.y, d.tint.z, d.strength);
+		g.params = Math::Vec4(static_cast<float>(d.picture), d.roughness, d.metallic, d.relief);
+		g.more = Math::Vec4(d.sharp, d.cover, 0.f, 0.f);
 		return g;
 	}
 
@@ -97,7 +85,7 @@ namespace SFE::Render {
 	// A set without decals has a header of zeros.
 	struct DecalStreams {
 		std::vector<uint32_t> grid;
-		std::vector<GpuDecal> records;
+		std::vector<SfeDecal> records;
 	};
 
 	inline constexpr uint32_t kDecalHeader = 8;

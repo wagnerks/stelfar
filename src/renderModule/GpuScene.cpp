@@ -1,4 +1,4 @@
-﻿#include "GpuScene.h"
+#include "GpuScene.h"
 
 #include <algorithm>
 #include <chrono>
@@ -41,13 +41,15 @@
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::Render {
+#include "../../bin/shaders/sfe_gpu_scene_steps.glsl"
+#include "../../bin/shaders/sfe_gpu_pack.glsl"
 	namespace {
-		// The pixels a coarser level may change in the shadow views (CullParams::lodPixels): a silhouette cast on the ground
+		// The pixels a coarser level may change in the shadow views (SfeCullView::lodPixels): a silhouette cast on the ground
 		// hides what the simplifier changed, and the cascades draw the scene several times more. Twice the camera's.
 		float& kShadowLodPixels = Params::value("Shadows", "lod pixels", 4.f, { .help = "The pixels a coarser level of a "
 			"model may change in the sun's shadow and the other shadow views, on a screen 1080 lines high as Render/lod "
 			"pixels (a far cascade doubles it): smaller keeps the shadows' detail further.", .min = 0.25f, .max = 16.f });
-		// And the widest a caster's piece may be there for a level that has none of it left (CullParams::lodLostPixels).
+		// And the widest a caster's piece may be there for a level that has none of it left (SfeCullView::lodLostPixels).
 		float& kShadowLodLostPixels = Params::value("Shadows", "lod lost pixels", 1.f, { .help = "The widest a piece of a "
 			"model may be in the sun's shadow and the other shadow views, in the texels of Shadows/lod pixels, for a coarser "
 			"level that has none of it left to be drawn: smaller keeps thin branches' shadows further.", .min = 0.05f, .max = 16.f });
@@ -96,108 +98,13 @@ namespace SFE::Render {
 		}
 	}
 
-	// Mirrors CullView in shaders/sfe_view_cull.glsl, which every cull reads its view from.
-	struct GpuScene::CullParams {
-		uint32_t mode = 0; // 0: planes, 1: spheres
-		uint32_t shapeCount = 0;
-		uint32_t batchCount = 0;
-		// Each step doubles the error on screen a level may have: a far cascade's, the sky cover's view.
-		uint32_t lodBias = 0;
-		float shapes[GpuScene::kMaxSpheres * 4]{};
-		float viewProj[16]{};
-		uint32_t occlusion = 0; // 0 none, 1 and 2 the phases of cullVisibleLastFrame and cullOccluded
-		uint32_t depthWidth = 0;
-		uint32_t depthHeight = 0;
-		uint32_t levels = 0;
-		uint32_t levelOffsets[16]{};
-		// xyz the player camera, w the pixels one unit of radius covers at one unit of distance. Every view
-		// gets the player's, shadow cascades included: a cascade that picked its levels from the light's
-		// distance would draw the coarsest mesh into the shadow right under the camera.
-		float lodOrigin[4]{};
-		// A shadow cascade's texels per metre, 0 for any other view: casters under minTexels across are left out,
-		// and no level of detail finer than a texel is drawn.
-		float texelsPerMetre = 0.f;
-		float minTexels = 0.f;
-		// The copy the dense patch is drawn over (TerrainPatch::host; the G-buffer's alone, else none), and the metres from
-		// the camera past which the ground's chunks (BatchKind::Ground) are drawn a level coarser than their size on screen
-		// asks for.
-		uint32_t patchHost = ecss::INVALID_ID;
-		uint32_t patchPad = 0;
-		float groundLodDistance = 0.f;
-		// The pixels on screen a coarser level may change (sfeLodPixelsPerUnit's screen), and as many texels in a shadow map:
-		// the camera's (GraphicsSettings::lodPixels), the shadow views' their own (kShadowLodPixels).
-		float lodPixels = 2.f;
-		// The widest a piece may look, as many pixels or texels, for a level that has none of it left (GpuMesh::lodLost):
-		// the camera's (GraphicsSettings::lodLostPixels), the shadow views' their own (kShadowLodLostPixels).
-		float lodLostPixels = 1.f;
-		// The camera's views': a copy fewer pixels across than this, on a screen 1080 lines high, is not drawn, nor a cell of
-		// the scene's tree walked into whose largest copy is (Params Geometry/leastPixels, there in the picture's own); 0 none,
-		// as in every other view.
-		float leastPixels = 0.f;
-		// The square the dense patch is drawn over (TerrainPatch::square: xy its least x and z, z its side; 0 none): the
-		// patch's host reaching into it is drawn at its full detail (sfePatchHostWhole).
-		float patchSquare[4]{};
-		// Not 0: the pixels the visible instances cover on a screen of screenWidth x screenHeight by viewProj, into the view's
-		// screen box (cullFrustum with a ScreenBox).
-		uint32_t screenMeasured = 0;
-		uint32_t screenWidth = 0;
-		uint32_t screenHeight = 0;
-		uint32_t screenPad = 0;
-	};
-
 	namespace {
-		using SceneInstance = GpuScene::InstanceRecord;
-		using Batch = GpuScene::BatchRecord;
-		static_assert(sizeof(GpuMesh) == 128 && sizeof(SceneInstance) == 16 && sizeof(Batch) == 16);
-
-		struct HizStep {
-			uint32_t srcOffset = 0;
-			uint32_t srcWidth = 0;
-			uint32_t srcHeight = 0;
-			uint32_t dstOffset = 0;
-			uint32_t dstWidth = 0;
-			uint32_t dstHeight = 0;
-			uint32_t fromTexture = 0; // 0 the level below, 1 a depth texture, 2 a layer of a depth array
-			uint32_t layer = 0;
-		};
-
-		// Mirrors GlassStep in gpu_glass.cs: the sort's stage and range, and the way the camera looks.
-		struct GlassStep {
-			uint32_t stage = 0;
-			uint32_t count = 0;
-			uint32_t paddedCount = 0;
-			uint32_t j = 0;
-			uint32_t k = 0;
-			uint32_t base = 0;
-			uint32_t pad[2]{};
-			float forward[4]{};
-		};
-		static_assert(sizeof(GlassStep) == 48); // forward at 32
 
 		constexpr uint32_t kLocalSize = 16;
 		constexpr uint32_t kGlassLocalSize = 64;
 		constexpr uint32_t kNeedLocalSize = 64;
 
-		// Mirrors NeedStep in gpu_need.cs.
-		struct NeedStep {
-			float eye[4]{};
-			uint32_t batchCount = 0;
-			uint32_t words = 0;
-			uint32_t pass = 0;
-			float nearest = 0.f;
-			float lead = 0.f;
-			uint32_t seenKnown = 0;
-			uint32_t materialWords = 0;
-			uint32_t meshBase = 0;
-			uint32_t meshWords = 0;
-			float pixelsPerUnit = 0.f;
-			float levelScale = 1.f;
-			uint32_t patchHost = ecss::INVALID_ID;
-			float patchSquare[4]{};
-			uint32_t pad[4]{};
-		};
-		static_assert(sizeof(NeedStep) == 96);
-		constexpr uint32_t kCommandStride = 20;
+		constexpr uint32_t kCommandStride = sizeof(SfeDrawCommand);
 
 		void retire(const BufferHandle buffer) {
 			if (!buffer) {
@@ -219,11 +126,8 @@ namespace SFE::Render {
 			return (std::max)(1u, Engine::instance()->rhi()->framesInFlight());
 		}
 
-		void setPlane(float* out, const FrustumModule::Plane& plane) {
-			out[0] = plane.normal.x;
-			out[1] = plane.normal.y;
-			out[2] = plane.normal.z;
-			out[3] = plane.distance;
+		void setPlane(vec4& out, const FrustumModule::Plane& plane) {
+			out = { plane.normal.x, plane.normal.y, plane.normal.z, plane.distance };
 		}
 
 		// The census of what the culls drew (DrawCensus.h). Armed by armDrawCensus; GpuScene::update turns the next frame's
@@ -579,7 +483,7 @@ namespace SFE::Render {
 		ComputePipelineDesc hizDesc;
 		hizDesc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/hiz.cs"));
 		hizDesc.descriptorSetLayouts = { mHizLayout };
-		hizDesc.pushConstantSize = sizeof(HizStep);
+		hizDesc.pushConstantSize = sizeof(SfeHizStep);
 		mHizPipeline = rhi->createComputePipeline(hizDesc);
 
 		TextureDesc emptyDepth;
@@ -612,7 +516,7 @@ namespace SFE::Render {
 		ComputePipelineDesc glassDesc;
 		glassDesc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/gpu_glass.cs"));
 		glassDesc.descriptorSetLayouts = { mGlassLayout };
-		glassDesc.pushConstantSize = sizeof(GlassStep);
+		glassDesc.pushConstantSize = sizeof(SfeGlassStep);
 		mGlassPipeline = rhi->createComputePipeline(glassDesc);
 
 		DescriptorSetLayoutDesc needLayout;
@@ -630,7 +534,7 @@ namespace SFE::Render {
 		ComputePipelineDesc needDesc;
 		needDesc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/gpu_need.cs"));
 		needDesc.descriptorSetLayouts = { mNeedLayout };
-		needDesc.pushConstantSize = sizeof(NeedStep);
+		needDesc.pushConstantSize = sizeof(SfeNeedStep);
 		mNeedPipeline = rhi->createComputePipeline(needDesc);
 		mCopies->init();
 		mClusters->init();
@@ -973,8 +877,8 @@ namespace SFE::Render {
 		++data.layout;
 		// Groups back to back and their batches with them, each with a quarter spare. References hold a group,
 		// a batch inside it and a slot inside that, so none of them moves.
-		std::vector<InstanceRecord> packed;
-		std::vector<BatchRecord> batches;
+		std::vector<SfeSceneInstance> packed;
+		std::vector<SfeBatch> batches;
 		std::vector<BatchState> states;
 		packed.reserve(data.liveInstances + data.liveInstances / 4 + data.batchMirror.size() * 4);
 		data.ownedInstances = 0;
@@ -1620,7 +1524,7 @@ namespace SFE::Render {
 		}
 		shape.binned = true;
 		// By its voxels' numbering of the parts: one left out has no bins and the default material.
-		std::vector<SceneCopies::PartRecord> records(shape.voxelParts.size());
+		std::vector<SfeTreePart> records(shape.voxelParts.size());
 		for (size_t v = 0; v < shape.voxelParts.size(); ++v) {
 			const uint32_t i = shape.voxelParts[v];
 			if (i == UINT32_MAX) {
@@ -1704,7 +1608,7 @@ namespace SFE::Render {
 				continue;
 			}
 			data.layoutSent = data.layout;
-			std::vector<SceneCopies::BinRecord> bins;
+			std::vector<SfeTreeBin> bins;
 			bins.reserve(data.bins.size());
 			for (const auto& bin : data.bins) {
 				bins.push_back({ data.groups[bin.group].firstBatch + bin.local, bin.mesh });
@@ -1795,8 +1699,8 @@ namespace SFE::Render {
 
 	void GpuScene::sendClusterTables(ListData& data, const List list) {
 		data.clusterLayoutSent = data.layout;
-		std::vector<SceneClusters::BatchRecord> batches;
-		std::vector<SceneClusters::DrawRecord> draws;
+		std::vector<SfeClusterBatch> batches;
+		std::vector<SfeClusterDraw> draws;
 		for (const auto& group : data.groups) {
 			if (!group.clustered || group.clusterBatch >= group.batchCount) {
 				continue;
@@ -1903,7 +1807,7 @@ namespace SFE::Render {
 	}
 
 	void GpuScene::addInstance(std::vector<InstanceRef>& refs, const ecss::EntityId entity, const List list, const uint32_t group,
-		const uint32_t batchKey, const InstanceRecord& record)
+		const uint32_t batchKey, const SfeSceneInstance& record)
 	{
 		auto& data = mLists[static_cast<size_t>(list)];
 		auto& groupState = data.groupStates[group];
@@ -2065,22 +1969,22 @@ namespace SFE::Render {
 			}
 			dirty.ranges.clear();
 		};
-		upload(data.instances, data.instanceGpuCapacity, data.instanceMirror.size(), sizeof(InstanceRecord), data.instanceMirror.data(),
+		upload(data.instances, data.instanceGpuCapacity, data.instanceMirror.size(), sizeof(SfeSceneInstance), data.instanceMirror.data(),
 			data.instanceDirty, data.uploadedInstances);
-		upload(data.batches, data.batchGpuCapacity, data.batchMirror.size(), sizeof(BatchRecord), data.batchMirror.data(),
+		upload(data.batches, data.batchGpuCapacity, data.batchMirror.size(), sizeof(SfeBatch), data.batchMirror.data(),
 			data.batchDirty, data.uploadedBatches);
 		data.instanceCount = static_cast<uint32_t>(data.instanceMirror.size());
 		data.batchCount = static_cast<uint32_t>(data.batchMirror.size());
 	}
-	GpuScene::CullParams GpuScene::frustumParams(const FrustumModule::Frustum& frustum) const {
-		CullParams params;
+	SfeCullView GpuScene::frustumParams(const FrustumModule::Frustum& frustum) const {
+		SfeCullView params{};
 		params.shapeCount = 6;
-		setPlane(params.shapes + 0, frustum.leftFace);
-		setPlane(params.shapes + 4, frustum.rightFace);
-		setPlane(params.shapes + 8, frustum.topFace);
-		setPlane(params.shapes + 12, frustum.bottomFace);
-		setPlane(params.shapes + 16, frustum.nearFace);
-		setPlane(params.shapes + 20, frustum.farFace);
+		setPlane(params.shapes[0], frustum.leftFace);
+		setPlane(params.shapes[1], frustum.rightFace);
+		setPlane(params.shapes[2], frustum.topFace);
+		setPlane(params.shapes[3], frustum.bottomFace);
+		setPlane(params.shapes[4], frustum.nearFace);
+		setPlane(params.shapes[5], frustum.farFace);
 		return params;
 	}
 
@@ -2091,7 +1995,7 @@ namespace SFE::Render {
 
 	bool GpuScene::cullFrustum(const CommandListHandle cmd, const List list, View& view, const FrustumModule::Frustum& frustum, const ScreenBox& screen) {
 		auto params = frustumParams(frustum);
-		std::memcpy(params.viewProj, &screen.viewProj, sizeof(params.viewProj));
+		params.viewProj = screen.viewProj;
 		params.screenMeasured = 1;
 		params.screenWidth = screen.width;
 		params.screenHeight = screen.height;
@@ -2124,7 +2028,7 @@ namespace SFE::Render {
 					if (Math::dot(plane->normal, lightTravel) <= 0.f && params.shapeCount < kMaxSpheres) {
 						auto widened = *plane;
 						widened.distance += 1.f;
-						setPlane(params.shapes + params.shapeCount * 4, widened);
+						setPlane(params.shapes[params.shapeCount], widened);
 						++params.shapeCount;
 					}
 				}
@@ -2135,7 +2039,7 @@ namespace SFE::Render {
 				for (auto plane : onlyTheView ? grazedPlanes(camera, lightTravel) : std::vector<FrustumModule::Plane>{}) {
 					if (params.shapeCount < kMaxSpheres) {
 						plane.distance += 1.f;
-						setPlane(params.shapes + params.shapeCount * 4, plane);
+						setPlane(params.shapes[params.shapeCount], plane);
 						++params.shapeCount;
 					}
 				}
@@ -2183,7 +2087,7 @@ namespace SFE::Render {
 			return false;
 		}
 		auto params = frustumParams(frustum);
-		std::memcpy(params.viewProj, &viewProj, sizeof(params.viewProj));
+		params.viewProj = viewProj;
 		// The pyramid this phase is tested against is the next frame's first phase's, and so is its matrix.
 		std::memcpy(view.pyramidViewProj, &viewProj, sizeof(view.pyramidViewProj));
 		view.pyramidKept = true;
@@ -2246,7 +2150,7 @@ namespace SFE::Render {
 		rhi->cmdBindPipeline(cmd, mHizPipeline);
 		rhi->cmdBindDescriptorSets(cmd, mHizPipeline, 0, &view.pyramidSets[slot], 1);
 		for (uint32_t level = 0; level < view.levels; ++level) {
-			HizStep step;
+			SfeHizStep step{};
 			const auto [w, h] = levelSize(level);
 			if (level == 0) {
 				step.fromTexture = fromArray ? 2u : 1u;
@@ -2269,13 +2173,11 @@ namespace SFE::Render {
 
 	bool GpuScene::cullSpheres(const CommandListHandle cmd, const List list, View& view, const std::vector<Math::Vec4>& spheres) {
 		const auto count = static_cast<uint32_t>((std::min)(spheres.size(), size_t{ kMaxSpheres }));
-		CullParams params;
+		SfeCullView params{};
 		params.mode = 1;
 		params.shapeCount = count;
 		for (uint32_t i = 0; i < count; ++i) {
-			for (int c = 0; c < 4; ++c) {
-				params.shapes[i * 4 + c] = spheres[i][c];
-			}
+			params.shapes[i] = spheres[i];
 		}
 		return count != 0 && cull(cmd, list, view, params);
 	}
@@ -2283,7 +2185,7 @@ namespace SFE::Render {
 	// Where the levels are chosen from, and how many pixels of screen height a unit of radius covers a unit
 	// away (sfe_lod.glsl's screen, not the frame's). The player's camera and projection whatever the view being culled: a
 	// shadow cascade picking its levels from the light would put the coarsest mesh in the shadow directly under the camera.
-	void GpuScene::fillLodOrigin(CullParams& params) {
+	void GpuScene::fillLodOrigin(SfeCullView& params) {
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		if (!renderSystem) {
 			return;
@@ -2297,8 +2199,7 @@ namespace SFE::Render {
 		params.lodLostPixels = (std::max)(data.graphics.lodLostPixels, 0.01f);
 	}
 
-	uint32_t GpuScene::prepareView(View& view, const uint32_t instances, const uint32_t commands, const CullParams& params) {
-		static_assert(sizeof(CullParams) == 496); // sfe_view_cull.glsl's CullView, std430: patchSquare at 464, screenMeasured at 480
+	uint32_t GpuScene::prepareView(View& view, const uint32_t instances, const uint32_t commands, const SfeCullView& params) {
 		auto* rhi = Engine::instance()->rhi();
 		if (!view.visible || view.visibleCapacity < instances) {
 			retire(view.visible);
@@ -2318,7 +2219,7 @@ namespace SFE::Render {
 			view.boundIds.resize(frameSlots() * 2);
 		}
 		if (!view.params[slot]) {
-			view.params[slot] = createBuffer(sizeof(CullParams), BufferUsage::Storage, CpuAccess::Write, nullptr, "GpuScene view");
+			view.params[slot] = createBuffer(sizeof(SfeCullView), BufferUsage::Storage, CpuAccess::Write, nullptr, "GpuScene view");
 		}
 		rhi->updateBuffer(view.params[slot], 0, sizeof(params), &params);
 		return slot;
@@ -2364,7 +2265,7 @@ namespace SFE::Render {
 		return true;
 	}
 
-	bool GpuScene::cull(const CommandListHandle cmd, const List list, View& view, CullParams& params) {
+	bool GpuScene::cull(const CommandListHandle cmd, const List list, View& view, SfeCullView& params) {
 		const int slot = dispatchCull(cmd, list, view, params);
 		copyCensus(cmd);
 		if (slot < 0) {
@@ -2383,7 +2284,7 @@ namespace SFE::Render {
 		return true;
 	}
 
-	int GpuScene::dispatchCull(const CommandListHandle cmd, const List list, View& view, CullParams& params, const ShadowSide& side) {
+	int GpuScene::dispatchCull(const CommandListHandle cmd, const List list, View& view, SfeCullView& params, const ShadowSide& side) {
 		// The view's depth pyramid as every cull reads it (sfe_view_cull.glsl), wherever it has one: the second phase is tested
 		// against it, and the clusters' first against the one kept from the last frame, by the matrix that one was made by.
 		if (view.pyramid) {
@@ -2515,7 +2416,7 @@ namespace SFE::Render {
 			in.cull.spheres = params.mode == 1;
 			in.cull.shapeCount = (std::min)(params.shapeCount, static_cast<uint32_t>(in.cull.shapes.size()));
 			for (uint32_t i = 0; i < in.cull.shapeCount; ++i) {
-				in.cull.shapes[i] = { params.shapes[i * 4], params.shapes[i * 4 + 1], params.shapes[i * 4 + 2], params.shapes[i * 4 + 3] };
+				in.cull.shapes[i] = params.shapes[i];
 			}
 			in.cull.mask = 1u << treeList;
 			in.cull.from = { params.lodOrigin[0], params.lodOrigin[2] };
@@ -2585,7 +2486,7 @@ namespace SFE::Render {
 			const bool kept = params.occlusion == 1 && view.pyramidKept && view.pyramid;
 			in.occlusion = params.occlusion == 2 || kept;
 			in.pyramid = in.occlusion ? view.pyramid : BufferHandle{};
-			std::memcpy(in.occlusionViewProj, params.occlusion == 2 ? params.viewProj : view.pyramidViewProj, sizeof(in.occlusionViewProj));
+			std::memcpy(in.occlusionViewProj, params.occlusion == 2 ? static_cast<const void*>(&params.viewProj) : view.pyramidViewProj, sizeof(in.occlusionViewProj));
 			mClusters->cull(cmd, view.clusters, in);
 		}
 
@@ -2632,8 +2533,8 @@ namespace SFE::Render {
 		}
 		// Each group's commands 256 to a stretch (sfe_gpu_pack.glsl), one stretch for a group with none so that its
 		// count is written.
-		constexpr uint32_t kStretch = 256;
-		constexpr uint32_t kHead = 8;
+		constexpr uint32_t kStretch = kSfePackStretch;
+		constexpr uint32_t kHead = sizeof(SfePackHead) / sizeof(uint32_t);
 		std::vector<uint32_t> words(kHead + groups * 4);
 		uint32_t stretches = 0;
 		for (uint32_t g = 0; g < groups; ++g) {
@@ -2642,8 +2543,9 @@ namespace SFE::Render {
 			words[kHead + g * 4 + 2] = stretches;
 			stretches += (std::max)((data.groups[g].batchCount + kStretch - 1) / kStretch, 1u);
 		}
-		words[0] = groups;
-		words[3] = stretches;
+		SfePackHead head{};
+		head.groupCount = groups;
+		head.stretchCount = stretches;
 		for (const auto& [view, slot] : views) {
 			if (!view->counts || view->countCapacity < groups * 2) {
 				retire(view->counts);
@@ -2670,9 +2572,10 @@ namespace SFE::Render {
 			if (!view->packParams[slot]) {
 				view->packParams[slot] = createBuffer((kHead + view->packCapacity * 4) * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::Write, nullptr, "GpuScene pack");
 			}
-			words[1] = secondPhase ? view->secondPhaseOffset : 0u;
-			words[2] = secondPhase ? groups : 0u;
-			words[4] = secondPhase ? stretches : 0u;
+			head.commandOffset = secondPhase ? view->secondPhaseOffset : 0u;
+			head.countOffset = secondPhase ? groups : 0u;
+			head.sumOffset = secondPhase ? stretches : 0u;
+			std::memcpy(words.data(), &head, sizeof(head));
 			rhi->updateBuffer(view->packParams[slot], 0, words.size() * sizeof(uint32_t), words.data());
 			if (!view->packSets[slot]) {
 				view->packSets[slot] = rhi->allocateDescriptorSet(mPackLayout);
@@ -2752,7 +2655,7 @@ namespace SFE::Render {
 			});
 		}
 
-		GlassStep step;
+		SfeGlassStep step{};
 		step.count = count;
 		for (int i = 0; i < 3; ++i) {
 			step.forward[i] = viewDir[i];
@@ -2946,7 +2849,7 @@ namespace SFE::Render {
 		}
 		// The camera's pixels the levels are picked by, and a caster's as many of them as the shadow views' own pixels make
 		// it (prepareView): whichever of the two asks the finer level.
-		CullParams lod;
+		SfeCullView lod{};
 		fillLodOrigin(lod);
 		const float shadowScale = (std::max)(lod.lodPixels / (std::max)(kShadowLodPixels, 0.01f),
 			lod.lodLostPixels / (std::max)(kShadowLodLostPixels, 0.01f));
@@ -2957,7 +2860,7 @@ namespace SFE::Render {
 			bool textures;
 		};
 		constexpr std::array<Measured, 3> kMeasured = { { { List::GBuffer, true }, { List::Transparent, true }, { List::Shadow, false } } };
-		NeedStep step;
+		SfeNeedStep step{};
 		step.eye[0] = eye.x;
 		step.eye[1] = eye.y;
 		step.eye[2] = eye.z;

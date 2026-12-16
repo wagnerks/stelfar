@@ -12,7 +12,7 @@
 // its own (the engine's tests): the order its vertices are laid in, the ranges of the shared buffers given out and taken
 // back, and the rule of which level each chain holds within a budget (MeshStreaming.h, MeshVaoRegistry).
 namespace SFE::MeshStreaming {
-	// The most levels a chain has: the full mesh and GpuMesh::kMaxLodErrors coarser ones.
+	// The most levels a chain has: the full mesh and kSfeMeshLodErrors coarser ones.
 	constexpr uint32_t kMostLevels = 7;
 
 	// The order a chain's vertices are laid in on the device: those its coarsest level uses first, then those each finer

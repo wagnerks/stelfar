@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_taa_block.glsl"
 // What the device's own upscaler takes beside the picture (TAAPass::resolveByDriver), on the resolve's set and constants
 // (taa.fs's): as it is (or SFE_UPSCALE_MOTION) each render pixel's motion, SFE_UPSCALE_DEPTH the depth at the picture's
 // size.
@@ -10,14 +11,8 @@ layout(SFE_SET(0, 3)) uniform sampler2D velocity;   // the g-buffer's: a point's
 layout(SFE_SET(0, 4)) uniform sampler2D gbufferDepth;
 
 layout(SFE_SET(0, 15), std140) uniform PushConstants {
-    mat4 prevPV;
-    mat4 curPV;
-    vec2 resolution; // the render's size
-    float blend;
-    int reset;
-    mat4 skyBefore;  // from this frame's far plane to last frame's screen, by the camera's turn alone (TAAPass.cpp)
-    vec4 jitter;     // xy: this frame's jitter in the render's pixels (a point at uv u drawn at u + jitter / its size)
-} params;
+    SfeTaaBlock params;
+};
 
 #ifndef SFE_UPSCALE_DEPTH
 layout(location = 0) out vec2 Motion;

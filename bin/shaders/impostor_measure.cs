@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_impostor_steps.glsl"
 // How far a shape's impostor strays from its triangles (renderModule/PictureMeasure.h), from each way it is measured from
 // (kSfeImpostorTests, sfeImpostorTestPlace) a work group: the triangles' picture from there, which the bake made past its
 // frames (impostor_bake.vs), against the impostor's from there as impostor.fs draws it (sfe_impostor_hit.glsl) from the
@@ -21,11 +22,8 @@ layout(SFE_SET(0, 2), std430) writeonly buffer Measured {
 
 // SceneImpostors::MeasurePush: the job's first float in `measured`, and the shape's impostor kind (kSfeImpostorHemi).
 SFE_PUSH_BLOCK ImpostorMeasure {
-    uint first;
-    uint flags;
-    uint pad0;
-    uint pad1;
-} job;
+    SfeImpostorMeasure job;
+};
 
 vec4 sfeImpostorReadColour(uint frame, vec2 uv) {
     return textureLod(bakeColour, vec3(uv, float(frame)), 0.0);

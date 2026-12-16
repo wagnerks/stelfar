@@ -1,9 +1,46 @@
 #ifndef SFE_SCENE_GLSL
 #define SFE_SCENE_GLSL
+#include "sfe_shared.glsl"
 // The scene's copies as every shader that culls, measures or draws them reads them: the transforms and the bones, the copies'
-// records (GpuScene::SceneInstance), the records of the copies drawn, which a draw's instances are (SfeInstance), the draws'
+// records (SfeSceneInstance), the records of the copies drawn, which a draw's instances are (SfeInstance), the draws'
 // commands, and a copy's box in the world. Written once here, so a cull, the streaming's measure and a vertex shader
-// cannot read one copy two ways. Include after sfe.glsl.
+// cannot read one copy two ways; the records are GpuScene's too (GpuScene.h, their C++ home). Include after sfe.glsl.
+
+// One record per drawn instance, addressed by SFE_INSTANCE_ID: what a cull writes for each copy it keeps, and what a
+// clustered draw's records are (sfe_clusters.glsl), whose last two words give the cluster's vertices (sfe_vertex_input.glsl).
+struct SfeInstance {
+    uint entity;     // index into the transform buffer
+    uint material;   // index into sfe_material.glsl's table
+    uint boneOffset; // first of the entity's matrices in the bone buffer
+    uint cluster;    // a cluster's record: where its vertices are; 0 for a copy drawn whole
+};
+
+// A copy in a list of the scene's: its entity, its mesh's entry, its material and its bones.
+struct SfeSceneInstance {
+    uint entity;
+    uint mesh;
+    uint material;
+    uint boneOffset;
+};
+
+// A batch of a list: all its copies of one mesh's entry in one draw group, a range of `instances`.
+struct SfeBatch {
+    uint firstInstance;
+    uint instanceCount;
+    uint mesh;
+    uint kind; // what it is: kSfeBatch* (sfe_batch_kind.glsl, renderModule/BatchKind.h)
+};
+
+// An indexed indirect draw's command, as every backend's indirect draw reads it.
+struct SfeDrawCommand {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int vertexOffset;
+    uint firstInstance;
+};
+
+#ifndef SFE_SHARED_TYPES
 #include "sfe_gpu_meshes.glsl"
 
 // Each entity's transform, by its index.
@@ -17,47 +54,16 @@ layout(SFE_SET(0, 2), std430) readonly buffer bonesMatrices {
     mat4 bones[];
 };
 
-// One record per drawn instance, addressed by SFE_INSTANCE_ID: what a cull writes for each copy it keeps, and what a
-// clustered draw's records are (sfe_clusters.glsl), whose last two words give the cluster's vertices (sfe_vertex_input.glsl).
-struct SfeInstance {
-    uint entity;     // index into the transform buffer
-    uint material;   // index into sfe_material.glsl's table
-    uint boneOffset; // first of the entity's matrices in the bone buffer
-    uint cluster;    // a cluster's record: where its vertices are; 0 for a copy drawn whole
-};
 layout(SFE_SET(0, 3), std430) readonly buffer SfeInstances {
     SfeInstance sfeInstances[];
 };
 
-// A copy in a list of the scene's (GpuScene::SceneInstance): its entity, its mesh's entry, its material and its bones.
-struct SceneInstance {
-    uint entity;
-    uint mesh;
-    uint material;
-    uint boneOffset;
-};
 layout(SFE_SET(0, 27), std430) readonly buffer Instances {
-    SceneInstance instances[];
+    SfeSceneInstance instances[];
 };
 
-// A batch of a list (GpuScene::BatchRecord): all its copies of one mesh's entry in one draw group, a range of `instances`.
-struct Batch {
-    uint firstInstance;
-    uint instanceCount;
-    uint mesh;
-    uint kind; // what it is: kSfeBatch* (sfe_batch_kind.glsl, renderModule/BatchKind.h)
-};
 layout(SFE_SET(0, 28), std430) readonly buffer Batches {
-    Batch batches[];
-};
-
-// An indexed indirect draw's command, as every backend's indirect draw reads it.
-struct DrawCommand {
-    uint indexCount;
-    uint instanceCount;
-    uint firstIndex;
-    int vertexOffset;
-    uint firstInstance;
+    SfeBatch batches[];
 };
 
 // The box (centre, half extents) round a box of `localCenter` and `localExtents` in the space of transform m.
@@ -87,4 +93,5 @@ void sfeCopyWorldBox(GpuMesh mesh, mat4 m, uint boneOffset, out vec3 center, out
     }
     sfeMeshWorldBox(mesh, m, center, extents);
 }
+#endif
 #endif

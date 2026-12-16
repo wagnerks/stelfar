@@ -1,10 +1,13 @@
 #pragma once
 #include <vector>
 #include "mathModule/Forward.h"
+#include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
+	// What taa.fs and upscale_inputs.fs are given: SfeTaaBlock.
+#include "../../../bin/shaders/sfe_taa_block.glsl"
 	class TAAPass : public RenderPass {
 	public:
 		void init(SystemsModule::RenderData& renderDataHandle) override;
@@ -12,23 +15,6 @@ namespace SFE::Render::RenderPasses {
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 
 	private:
-		struct Params {
-			Math::Mat4 prevPV{ 1.f };
-			Math::Mat4 curPV{ 1.f };
-			float resX = 1.f;
-			float resY = 1.f;
-			float blend = 0.92f;
-			int reset = 1;
-			// From a point on this frame's far plane to where its direction was on last frame's screen, by the camera's turn
-			// and projection alone: the sky's history.
-			Math::Mat4 skyBefore{ 1.f };
-			// This frame's jitter in the render's pixels (RenderData::taaJitterX, Y), and 0, 0: where the resolve draws the
-			// render up to a larger picture, each of its pixels is where that jitter put it (taa.fs, SFE_TAA_UP).
-			float jitterX = 0.f;
-			float jitterY = 0.f;
-			float pad0 = 0.f;
-			float pad1 = 0.f;
-		};
 		// Whether the resolve draws the render up to a larger picture now (ViewportData::postW, postH against renderW, renderH).
 		static bool drawsUp();
 		// Whether the device's own upscaler (RenderHardwareInterface::upscaler: DLSS) resolves in this pass's place now, by
@@ -41,7 +27,7 @@ namespace SFE::Render::RenderPasses {
 		bool resolveByDriver(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, DescriptorSetHandle set,
 			const TransientAllocation& params, bool up);
 
-		Params mParams;
+		SfeTaaBlock mParams{};
 		// Last frame's projection by the camera's turn alone, its place left out.
 		Math::Mat4 mTurnBefore{ 1.f };
 		bool mHasTurn = false;

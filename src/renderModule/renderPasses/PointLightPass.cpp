@@ -50,14 +50,12 @@ namespace {
 	// The widest a spot's cone goes, half its angle in degrees: one face's projection runs out towards 90.
 	constexpr float kMaxSpotOuter = 80.f;
 
-	// The face drawn (pointLightMap.vs). Caster opacity and cutoff come from the material table.
-	struct PointShadowPush {
-		int face = 0;
-		float pad[3]{};
-	};
 }
 
 namespace SFE::Render::RenderPasses {
+// The face drawn (pointLightMap.vs, and the voxels' and impostors' point paths): SfePointShadowPush. Caster opacity and
+// cutoff come from the material table.
+#include "../../../bin/shaders/sfe_point_shadow_push.glsl"
 
 PointLightPass::PointLightPass() {
 }
@@ -222,7 +220,7 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData& renderDataHandle) {
 	// Set 3, the application's frame data (UserFrameSet), for what its dissolve hook (sfe_user_dissolve.glsl, in
 	// pointLightMap.fs) reads of its own; both pipelines below are made from this desc.
 	UserFrameSet::instance().extend(pipelineDesc);
-	pipelineDesc.pushConstantSize = sizeof(PointShadowPush);
+	pipelineDesc.pushConstantSize = sizeof(SfePointShadowPush);
 	pipelineDesc.pushConstantStages = ShaderStage::Vertex;
 	// Each pipeline made for each kind of vertex (GpuScene::VertexKind): the casters that hang from no bone, the skin's code
 	// left out (GpuScene::vertexVariant), those that do, and those drawn by their clusters, their vertices pulled and none of
@@ -337,7 +335,7 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 	{
 		// The casters drawn again for each face, its layer picked in the vertex shader. The opaque ones first, depth only,
 		// so their depth is there to reject the cut-out ones behind them.
-		PointShadowPush push;
+		SfePointShadowPush push{};
 		for (size_t face = 0; face < drawn; ++face) {
 			push.face = static_cast<int>(face);
 			PipelineHandle bound{};

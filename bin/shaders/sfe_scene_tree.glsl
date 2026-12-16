@@ -1,19 +1,14 @@
 #ifndef SFE_SCENE_TREE_GLSL
 #define SFE_SCENE_TREE_GLSL
+#include "sfe_shared.glsl"
 // The scene's copies in their tree on the GPU (renderModule/SceneCopies.h): what the walk of a view reads (scene_*.cs) and
-// what draws the voxels it finds (voxel.vs, voxel.fs). Every layout mirrors SceneCopies' records field for field, std430.
-// Included after sfe.glsl. The walk binds these in set 0 with the rest of its own; the voxels' and impostors' draw in set 1
+// what draws the voxels it finds (voxel.vs, voxel.fs). Its records are the C++'s too, std430: SceneTree.h is the home of
+// this text, which SceneCopies and SceneImpostors write by as well. Included after sfe.glsl. The walk binds these in set 0 with the rest of its own; the voxels' and impostors' draw in set 1
 // (SFE_TREE_SET), read only (SFE_TREE_OUT readonly), the pass's frame set being its set 0.
-#ifndef SFE_TREE_SET
-#define SFE_TREE_SET 0
-#endif
-#ifndef SFE_TREE_OUT
-#define SFE_TREE_OUT
-#endif
-
 const uint kSfeTreeNone = 0xFFFFFFFFu;
 
-// A cell of the tree (SceneTree::NodeRecord).
+// A cell of the tree. A cell freed and not taken again has level kSfeTreeNone; its children kSfeTreeNone where none is
+// (SceneTree sets them so: an array has no default here).
 struct SfeTreeNode {
     vec3 lo;
     uint firstItem;
@@ -22,20 +17,20 @@ struct SfeTreeNode {
     vec4 reach;      // least x, least z, most x, most z
     uint mask;
     float largest;
-    uint level;      // kSfeTreeNone: a freed slot
-    uint parent;     // kSfeTreeNone for a root
+    uint level SFE_INIT(kSfeTreeNone);  // kSfeTreeNone: a freed slot
+    uint parent SFE_INIT(kSfeTreeNone); // kSfeTreeNone for a root
     uint children[8];
 };
 
-// A copy in its cell's run (SceneTree::ItemRecord): its box, its object (kSfeTreeNone where no cell holds the slot), its kinds.
+// A copy in its cell's run: its box, its object (kSfeTreeNone where no cell holds the slot), its kinds.
 struct SfeTreeItem {
     vec3 lo;
-    uint object;
+    uint object SFE_INIT(kSfeTreeNone);
     vec3 hi;
     uint mask;
 };
 
-// What a view needs of a cell's aggregate (SceneCopies::CellRecord): what it errs by and the kinds every copy under it is
+// What a view needs of a cell's aggregate: what it errs by and the kinds every copy under it is
 // drawn into when known, and where its bricks lie in the cells' pools when it is there.
 const uint kSfeTreeCellKnown = 1u;    // error and kinds are of the cell as it is now
 const uint kSfeTreeCellStands = 2u;   // and it stands in for what is under it
@@ -57,7 +52,7 @@ struct SfeTreeCell {
 struct SfeTreeShape {
     uint firstPart;
     uint partCount;
-    uint model;
+    uint model SFE_INIT(kSfeTreeNone);
     uint pad;
 };
 
@@ -69,12 +64,12 @@ const uint kSfeTreeClusteredBin = 0x40000000u;
 struct SfeTreePart {
     uint material;
     uint mesh;
-    uint lodCount;
-    uint binPlain;
-    uint binNear;
-    uint binShadow;
-    uint binPlainWorded;
-    uint binNearWorded;
+    uint lodCount SFE_INIT(1u);
+    uint binPlain SFE_INIT(kSfeTreeNone);
+    uint binNear SFE_INIT(kSfeTreeNone);
+    uint binShadow SFE_INIT(kSfeTreeNone);
+    uint binPlainWorded SFE_INIT(kSfeTreeNone);
+    uint binNearWorded SFE_INIT(kSfeTreeNone);
 };
 
 // A model's voxels (VoxelModel) in the models' pools: its levels' records from firstLevel, finest first.
@@ -84,6 +79,7 @@ struct SfeTreeModel {
     uint alone;
     uint pad;
 };
+
 struct SfeTreeLevel {
     vec3 origin;
     float edge;
@@ -92,6 +88,57 @@ struct SfeTreeLevel {
     uint firstVoxel;   // added to each brick's firstVoxel: in the models' voxel pool
     uint pad;
 };
+
+// A shape's impostor (SceneImpostors, sfe_impostor.glsl), by shape: the sphere its frames are pictures of, in the shape's
+// own space; the box round its parts, which its cards are cut to; its layer of the impostors' pictures (kSfeTreeNone while
+// it has none) and its place in it (sfeImpostorPlace); its kind (kSfeImpostorHemi); what the one made strays from the
+// shape by, in its units (sfeImpostorErrorAt of its place's size; 0 while none is), and what its finest would
+// (sfeImpostorError; 0 for a shape that has no impostor); and the material its cards sway as (kSfeTreeNone: they stand
+// still).
+struct SfeTreeImpostor {
+    vec3 centre;
+    float radius;
+    vec3 lo;
+    uint layer SFE_INIT(kSfeTreeNone);
+    vec3 hi;
+    uint flags;
+    float error;
+    uint sway SFE_INIT(kSfeTreeNone);
+    float best;
+    uint place;
+};
+
+// The streaming's measure of the tree's copies (scene_need.cs) for one view.
+struct SfeSceneNeedStep {
+    vec4 eye;            // xyz the player's camera, w the pixels a metre covers a metre away
+    uint itemCount;      // the tree's copies' slots
+    uint words;          // the materials' words: 0 none measured
+    float nearest;
+    float lead;
+    uint seenKnown;      // 1: lastSeen says which were seen; 0: every copy counts as seen
+    uint meshBase;       // where the meshes' words start
+    uint meshWords;      // and how many there are: 0 none measured
+    float pixelsPerUnit; // the pixels a unit of radius covers a unit away (sfeLodPixelsPerUnit, the camera's)
+    float voxelThreshold; // the G-buffer walk's for voxels: 0 none drawn
+    float nearPlane;      // the camera's
+    float cornerCos;      // the cosine of the angle from its axis to a corner of its screen
+    float shadowScale;    // the pixels a caster counts as, of the camera's (gpu_need.cs's levelScale of the shadow list)
+};
+
+#ifndef SFE_SHARED_TYPES
+#ifndef SFE_TREE_SET
+#define SFE_TREE_SET 0
+#endif
+#ifndef SFE_TREE_OUT
+#define SFE_TREE_OUT
+#endif
+
+
+
+
+
+
+
 
 // What a view draws as voxels: a copy at one of its model's levels, or a cell's aggregate.
 const uint kSfeTreeItemCopy = 0u;
@@ -156,24 +203,6 @@ layout(SFE_SET(SFE_TREE_SET, 59), std430) SFE_TREE_OUT buffer TreeBricks {
     uvec4 sfeTreeBricks[];
 };
 
-// A shape's impostor (SceneImpostors, sfe_impostor.glsl), by shape: the sphere its frames are pictures of, in the shape's
-// own space; the box round its parts, which its cards are cut to; its layer of the impostors' pictures (kSfeTreeNone while
-// it has none) and its place in it (sfeImpostorPlace); its kind (kSfeImpostorHemi); what the one made strays from the
-// shape by, in its units (sfeImpostorErrorAt of its place's size; 0 while none is), and what its finest would
-// (sfeImpostorError; 0 for a shape that has no impostor); and the material its cards sway as (kSfeTreeNone: they stand
-// still).
-struct SfeTreeImpostor {
-    vec3 centre;
-    float radius;
-    vec3 lo;
-    uint layer;
-    vec3 hi;
-    uint flags;
-    float error;
-    uint sway;
-    float best;
-    uint place;
-};
 layout(SFE_SET(SFE_TREE_SET, 66), std430) readonly buffer TreeImpostors {
     SfeTreeImpostor sfeTreeImpostors[];
 };
@@ -347,4 +376,5 @@ vec4 sfeTreeEyeIn(mat4 m, vec4 eye) {
     return vec4(normalize(vec3(dot(eye.xyz, m[0].xyz) / dot(m[0].xyz, m[0].xyz), dot(eye.xyz, m[1].xyz) / dot(m[1].xyz, m[1].xyz),
         dot(eye.xyz, m[2].xyz) / dot(m[2].xyz, m[2].xyz))), 0.0);
 }
+#endif
 #endif

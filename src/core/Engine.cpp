@@ -576,7 +576,7 @@ namespace SFE {
 				const auto table = MeshVaoRegistry::instance()->meshTable();
 				constexpr size_t kVertexBytes = sizeof(VertexStreams::Place) + sizeof(VertexStreams::Surface) + sizeof(VertexStreams::Skin);
 				struct Level { uint64_t meshes = 0, vertices = 0, triangles = 0, bytes = 0; };
-				Level levels[GpuMesh::kMaxLodErrors + 1]{};
+				Level levels[kSfeMeshLodErrors + 1]{};
 				Level skinned, clustered, all;
 				std::vector<uint64_t> chains;
 				double coarsest = 0.0;
@@ -595,12 +595,12 @@ namespace SFE {
 						const double share = first.indexCount ? static_cast<double>(mesh.indexCount) / first.indexCount : 1.0;
 						coarsest += share * first.vertexCount * kVertexBytes + mesh.indexCount * 4.0;
 					}
-					add(levels[(std::min)(size_t{ mesh.lodIndex }, GpuMesh::kMaxLodErrors)]);
+					add(levels[(std::min)(size_t{ mesh.lodIndex }, size_t{ kSfeMeshLodErrors })]);
 					add(all);
 					if (mesh.skinned) {
 						add(skinned);
 					}
-					if (mesh.clusterRoot != GpuMesh::kNoClusters) {
+					if (mesh.clusterRoot != kSfeNoClusters) {
 						add(clustered);
 					}
 					if (mesh.lodIndex == 0) {

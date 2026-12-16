@@ -17,6 +17,7 @@
 #include "componentsModule/TransformComponent.h"
 #include "systemsModule/SystemBase.h"
 #include "renderModule/renderPasses/RenderPass.h"
+#include "renderModule/GpuShared.h"
 #include "renderModule/DeviceLife.h"
 #include "renderModule/FrameBlackboard.h"
 #include "renderModule/AmbientVolumes.h"
@@ -33,6 +34,10 @@ namespace SFE {
 	}
 }
 
+namespace SFE::Render {
+#include "../../../bin/shaders/sfe_render_matrices.glsl"
+}
+
 namespace SFE::SystemsModule {
 
 	enum class RenderMode {
@@ -41,36 +46,8 @@ namespace SFE::SystemsModule {
 		NORMALS,
 	};
 
-	struct RenderMatrices {
-		Math::Mat4 projection = {};
-		Math::Mat4 view = {};
-		Math::Mat4 PV = {}; // jittered, what the rasterizer uses
-		// Unjittered, this frame and the last: the G-buffer's motion vectors are the difference of the two, and
-		// the jitter would show up in them as a wobble that TAA then chases.
-		Math::Mat4 PVNoJitter = {};
-		Math::Mat4 prevPVNoJitter = {};
-		// The scene's wind for the vertex shaders: xz the unit direction it blows along, y its strength, w the clock in
-		// seconds. The one before is last frame's, so a swaying leaf's motion vector is right too.
-		Math::Vec4 wind = {};
-		Math::Vec4 windBefore = {};
-		// Of the matrices above, as the GPU gets them: screen passes put world positions back together from depth.
-		Math::Mat4 invProjection = {};
-		Math::Mat4 invView = {};
-		// The ground drawn dense near the camera (TerrainPatch) as its producer published it in prepare: x how deep it is
-		// lowered at most, w its host (a float, -1 none), its mesh's grid and its square; its heights are binding 35 of the
-		// frame set. Written after every pass's prepare (updateTerrainPatch). Mirrors SFE_SHARED_MATRICES (sfe.glsl) member
-		// for member.
-		Math::Vec4 patchDeepest = {};
-		Math::Vec4 patchGrid = {};
-		Math::Vec4 patchSquare = {};
-		// The picture drawn: width and height in pixels, then one over each. Written with the three above.
-		Math::Vec4 screen = {};
-		// The way towards the sun, of unit length, w 1 (0 with no sun this frame: then straight up). Written with them.
-		Math::Vec4 sun = {};
-		// x the levels the surfaces' textures are read finer by, where the temporal resolve draws the render up (-1 at
-		// half). Written with them.
-		Math::Vec4 detail = {};
-	};
+	// The camera's block every shader reads (SharedMatrices): SfeRenderMatrices.
+	using Render::SfeRenderMatrices;
 
 	struct GraphicsSettings {
 		bool ssao = true;
@@ -189,8 +166,8 @@ namespace SFE::SystemsModule {
 		FrustumModule::Frustum mCamFrustum;
 		FrustumModule::Frustum mNextCamFrustum;
 
-		RenderMatrices current;
-		RenderMatrices next;
+		SfeRenderMatrices current;
+		SfeRenderMatrices next;
 		Math::Mat4 prevPV = {};
 
 		Math::Vec3 mCameraPos = {};
@@ -467,7 +444,7 @@ namespace SFE::SystemsModule {
 		// The frame's part on the device's thread (Render::DeviceThread), the main one going on with the next frame's
 		// systems meanwhile: the uploads, the frame recorded and shown -- the scene as gatherScene took it, the passes as
 		// each gathered, the channels as they were staged.
-		void renderOnDevice(bool resized, const RenderMatrices& gpuMatrices);
+		void renderOnDevice(bool resized, const SfeRenderMatrices& gpuMatrices);
 		void renderFrame();
 		bool shouldRunPass(size_t passIndex) const;
 		// `entry` put at `index` in the list, its pass not made yet.

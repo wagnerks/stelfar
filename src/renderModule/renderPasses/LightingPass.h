@@ -16,28 +16,15 @@ namespace SFE::Render {
 }
 
 namespace SFE::Render::RenderPasses {
+	// The deferred shading's numbers and lights (SfeDeferredBlock, SfePointLight) and the sun's shadow block (SfeSunShadow).
+#include "../../../bin/shaders/sfe_deferred_block.glsl"
+#include "../../../bin/shaders/sfe_sun_shadow.glsl"
 	class LightingPass : public RenderPass {
 	public:
-		struct CascadData {
-			// x 1/resolution, y world size of one texel, z depth bias, w samples
-			Math::Vec4 cascade;
-			// x light-space depth extent of the cascade, so the shader can turn a depth difference
-			// into a world distance; the rest is spare. std140 gives the array a 32 byte stride
-			// with two vec4s, which is what this struct is.
-			Math::Vec4 cascadeExtra;
-		};
-		struct CascadedShadowBlock {
-			Math::Vec4 direction_intensity; // xyz direction, w intensity
-			Math::Vec4 color_and_misc;
-			CascadData data[6];
-			Math::Vec4 cascadeSplits;
-			Math::Vec4 cascadeSplits2;
-			Math::Vec4 firstWhole; // x CsmFrame::firstWhole
-		};
 		// The sun shadow block (sfe_sun_shadow.glsl) of this frame's cascades, for every pass that looks the shadow up:
 		// this one, and SunShadowPass before it.
 		static void fillCascadedShadows(const SystemsModule::RenderData& renderDataHandle, const CsmFrame& csm,
-			CascadedShadowBlock& block);
+			SfeSunShadow& block);
 
 		LightingPass();
 		void init(SystemsModule::RenderData& renderDataHandle) override;
@@ -61,47 +48,8 @@ namespace SFE::Render::RenderPasses {
 		};
 		void updateTextures(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, const UboBlocks& blocks);
 
-		struct DrawData
-		{
-			float viewPosX = 0.f, viewPosY = 0.f, viewPosZ = 0.f;
-			float shadowIntensity = 1.f;
-			float fogStart = 0.f;
-			float fogEnd = 0.f;
-			int   pointLightsSize = 0;
-			int   cascadeCount = 0;
-			float ambientX = 0.f, ambientY = 0.f, ambientZ = 0.f;
-			float ssaoAmount = 1.f;
-			float viewDirX = 0.f, viewDirY = 0.f, viewDirZ = 1.f;
-			float iblStrength = 1.f;
-			float shadowAmbient = 0.42f;
-			float padLook0 = 0.f; // SSS wrap
-			float padLook1 = 0.f; // SSS strength
-			// Backend-parity debugging: non-zero makes deferred_shading.fs output one isolated
-			// term instead of the lit result, so each term can be diffed on its own. Reuses the
-			// last free pad slot, so the UBO layout does not change.
-			float debugTerm = 0.f;
-			// The soft sheen and rim light on rough dielectrics; 0 with GraphicsSettings::sheen off.
-			float sheenStrength = 0.f;
-			float rimStrength = 0.f;
-			// The TAA frame for noise that moves every frame, or -1 without TAA to resolve it.
-			float taaFrame = -1.f;
-			float reserved = 0.f;
-			// The sky's light overhead a fill of a surface's shade is given for (MaterialComponent::fillLight): the fill
-			// goes as the sky's light now against it (deferred_shading.fs). 0: as given, whatever the sky.
-			float fillSky = 0.f;
-			// GraphicsSettings::ssaoSun.
-			float ssaoSun = 0.f;
-			float volumeCount = 0.f;
-			float volumePadding = 0.f;
-			decltype(AmbientVolumes::volumes) volumes{};
-			// What stands over the scene (SkyCoverPass): world to its map, and x the share of the sky it takes, 0 without
-			// the map, y the lift.
-			Math::Mat4 skyCoverMatrix{ 1.f };
-			Math::Vec4 skyCover{};
-		};
-
-		CascadedShadowBlock cascadedShadowData;
-		DrawData drawData;
+		SfeSunShadow cascadedShadowData{};
+		SfeDeferredBlock drawData{};
 
 		Held<DescriptorSetLayoutHandle> mTexSetLayout;
 		Held<DescriptorSetLayoutHandle> mUboSetLayout;
@@ -110,28 +58,7 @@ namespace SFE::Render::RenderPasses {
 		Held<PipelineHandle> pipeline;
 		Held<RenderPassHandle> renderPass;
 
-		struct PointLight {
-			Math::Vec3 Position;
-			float pad0 = 0.f;
-			Math::Vec2 texelSize;
-			float bias = 0.f;
-			int samples = 0;
-			float radius = 0.f;
-			int offset = 0;
-			float pad1 = 0.f;
-			float pad2 = 0.f;
-			Math::Vec3 Color;
-			float Linear = 0.f;
-			float Quadratic = 0.f;
-			int Type = 0; // 0 a point light, 1 a spot, 2 a directional light past the key one
-			int Layers = 0;
-			float cosInner = 1.f;
-			Math::Vec3 Direction;
-			float cosOuter = 0.f;
-		};
-		static_assert(sizeof(PointLight) == 96);
-
-		PointLight pointLight[12];
+		SfePointLight pointLight[kSfePointLights]{};
 
 		Held<TextureHandle> mDummyPointShadow;
 		Held<SamplerHandle> mDummyPointShadowSampler;

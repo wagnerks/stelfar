@@ -178,14 +178,14 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	}
 
 	// The lighting's own block (it fills it again for itself), but for the samples.
-	LightingPass::CascadedShadowBlock block{};
+	SfeSunShadow block{};
 	LightingPass::fillCascadedShadows(renderDataHandle, *csm, block);
 	for (auto& cascade : block.data) {
 		cascade.cascade.w = settings.samples;
 	}
 	const auto shadows = rhi->allocTransient(block);
 	const auto matrices = Utils::allocMatrices(csm->lightSpaceMatrices, CsmFrame::kMaxCascades);
-	const auto params = rhi->allocTransient(PassParams{ .tolerance = (std::max)(settings.tolerance, 1e-4f),
+	const auto params = rhi->allocTransient(SfeSunShadowPass{ .tolerance = (std::max)(settings.tolerance, 1e-4f),
 		.contactLength = (std::max)(settings.contactLength, 0.f), .contactThickness = (std::max)(settings.contactThickness, 1e-3f),
 		.leastTexels = (std::max)(settings.leastTexels, 0.25f), .foliageThrough = (std::max)(settings.foliageThrough, 0.f) });
 	if (slot.shadows.id != shadows.buffer.id) {
@@ -198,7 +198,7 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	}
 	if (slot.params.id != params.buffer.id) {
 		slot.params = params.buffer;
-		writes.push_back({ .set = slot.maskSet, .binding = 7, .buffers{ { params.buffer, 0, sizeof(PassParams) } } });
+		writes.push_back({ .set = slot.maskSet, .binding = 7, .buffers{ { params.buffer, 0, sizeof(SfeSunShadowPass) } } });
 	}
 	if (!writes.empty()) {
 		rhi->updateDescriptorSets(writes);

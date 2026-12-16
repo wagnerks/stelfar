@@ -15,14 +15,11 @@
 
 using namespace SFE::Render::RenderPasses;
 
-namespace {
-	// sky_cover_rays.fs's.
-	struct RaysPush {
-		SFE::Math::Mat4 matrix{ 1.f };
-		float cover[4]{}; // the lift
-	};
-	static_assert(sizeof(RaysPush) == 80);
+namespace SFE::Render {
+	// What its passes over the map are pushed: SfeSkyCoverMap.
+#include "../../../bin/shaders/sfe_sky_cover_push.glsl"
 }
+using SFE::Render::SfeSkyCoverMap;
 
 void SkyCoverRaysPass::init(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
@@ -63,7 +60,7 @@ void SkyCoverRaysPass::init(SystemsModule::RenderData& renderDataHandle) {
 	desc.depthStencilState.depthWrite = false;
 	desc.renderPass = mPass;
 	desc.descriptorSetLayouts = { mLayout };
-	desc.pushConstantSize = sizeof(RaysPush);
+	desc.pushConstantSize = sizeof(SfeSkyCoverMap);
 	desc.pushConstantStages = ShaderStage::Fragment;
 	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
 	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/sky_cover_rays.fs"));
@@ -167,7 +164,7 @@ void SkyCoverRaysPass::render(SystemsModule::RenderData& renderDataHandle, Rende
 		});
 	}
 
-	RaysPush push;
+	SfeSkyCoverMap push{};
 	push.matrix = cover->matrix();
 	push.cover[0] = cover->lift();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();

@@ -144,22 +144,16 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 
 	auto& frame = renderDataHandle.frame;
 
-	mParams.viewPosX = renderDataHandle.mCameraPos.x;
-	mParams.viewPosY = renderDataHandle.mCameraPos.y;
-	mParams.viewPosZ = renderDataHandle.mCameraPos.z;
+	mParams.viewPos = renderDataHandle.mCameraPos;
 	mParams.roughness = renderDataHandle.graphics.glassRoughness;
 	{
 		const auto& screen = Engine::instance()->getWindow()->getScreenData();
-		mParams.resolutionX = screen.renderW > 0 ? static_cast<float>(screen.renderW) : 1.f;
-		mParams.resolutionY = screen.renderH > 0 ? static_cast<float>(screen.renderH) : 1.f;
+		mParams.resolution.x = screen.renderW > 0 ? static_cast<float>(screen.renderW) : 1.f;
+		mParams.resolution.y = screen.renderH > 0 ? static_cast<float>(screen.renderH) : 1.f;
 	}
 	if (const auto* csm = frame.data<CsmFrame>(FrameId::Csm)) {
-		mParams.lightX = csm->lightDirection.x;
-		mParams.lightY = csm->lightDirection.y;
-		mParams.lightZ = csm->lightDirection.z;
-		mParams.colorX = csm->lightColor.x;
-		mParams.colorY = csm->lightColor.y;
-		mParams.colorZ = csm->lightColor.z;
+		mParams.lightDir = csm->lightDirection;
+		mParams.lightColor = csm->lightColor;
 	}
 	// Per-material ior, opacity and tint come from the material table; the rest is the same for every draw.
 	const auto params = rhi->allocTransient(mParams);
@@ -173,7 +167,7 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 		WriteDescriptor w{};
 		w.set = materialSet;
 		w.binding = 15;
-		w.buffers.push_back({ params.buffer, 0, sizeof(Params) });
+		w.buffers.push_back({ params.buffer, 0, sizeof(SfeTransparentBlock) });
 		writes.push_back(std::move(w));
 	}
 	if (frame.texture(FrameId::IblPrefilter)) {

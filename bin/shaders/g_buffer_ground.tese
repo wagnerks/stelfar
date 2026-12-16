@@ -10,8 +10,8 @@ layout(triangles, fractional_odd_spacing, ccw) in;
 invariant gl_Position;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 #include "sfe_lod.glsl"
 #include "sfe_ground_patch.glsl"

@@ -1,21 +1,18 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_dof_block.glsl"
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
 
 layout(SFE_SET(0, 0)) uniform sampler2D sceneHdr;
 layout(SFE_SET(0, 1)) uniform sampler2D sceneDepth;
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 layout(SFE_SET(0, 15), std140) uniform PushConstants {
-    vec3 viewPos;
-    float focusDistance;
-    float focusRange;
-    float maxBlur;
-    vec2 resolution;
-} params;
+    SfeDofBlock params;
+};
 
 const vec2 kPoisson[8] = vec2[](
     vec2(-0.707,  0.707),

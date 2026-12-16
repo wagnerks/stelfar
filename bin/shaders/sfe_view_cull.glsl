@@ -1,22 +1,25 @@
 #ifndef SFE_VIEW_CULL_GLSL
 #define SFE_VIEW_CULL_GLSL
+#include "sfe_shared.glsl"
 // A view's cull as every pass that culls for a view reads it: the copies drawn one by one (gpu_cull.cs), the glass
-// (gpu_glass.cs), the scene's tree (sfe_scene_walk.glsl) and the clusters (sfe_clusters.glsl). The view (GpuScene::CullParams),
-// the depth pyramid, and the tests a box or a sphere is put to, each by the rule of sfe_scene_cull.glsl, whose text the CPU's
-// walk of the tree (SceneTree::walk) is compiled from too: a test is written once, here, for every one of them. Included
-// after sfe.glsl.
-#include "sfe_scene_cull.glsl"
+// (gpu_glass.cs), the scene's tree (sfe_scene_walk.glsl) and the clusters (sfe_clusters.glsl). The view (SfeCullView, which
+// GpuScene fills: GpuScene.h is its C++ home), the depth pyramid, and the tests a box or a sphere is put to, each by the
+// rule of sfe_scene_cull.glsl, whose text the CPU's walk of the tree (SceneTree::walk) is compiled from too: a test is
+// written once, here, for every one of them. Included after sfe.glsl.
+
+// The most planes or spheres a view is cut by.
+const uint kSfeViewShapes = 16u;
 
 // mode 0: shapes are planes (xyz the normal pointing in, w the distance), inside where dot(n, p) + w >= 0.
 // mode 1: shapes are spheres (xyz the centre, w the radius), seen where a box touches any of them.
 // occlusion 0: no test against the depth pyramid. 1: the first phase, the copies seen last frame. 2: the second, everything
 // else the pyramid of the first's depth does not hide.
-layout(SFE_SET(0, 31), std430) readonly buffer CullView {
+struct SfeCullView {
     uint mode;
     uint shapeCount;
     uint batchCount;
     uint lodBias;
-    vec4 shapes[16];
+    vec4 shapes[kSfeViewShapes];
     mat4 viewProj;
     uint occlusion;
     // The view's depth pyramid (Pyramid): the depth texture it was made of and its levels, wherever the view has one.
@@ -32,13 +35,13 @@ layout(SFE_SET(0, 31), std430) readonly buffer CullView {
     // The copy the dense patch is drawn over (TerrainPatch::host; the G-buffer's alone, sfePatchHostWhole), and the metres
     // from the camera past which the ground's chunks (kSfeBatchGround, the G-buffer's alone) are drawn a level coarser
     // than their size on screen asks for.
-    uint patchHost;
-    uint _patchPad;
+    uint patchHost SFE_INIT(0xFFFFFFFFu);
+    uint patchPad;
     float groundLodDistance;
     // The pixels on screen a coarser level may change, and as many texels in a shadow map.
-    float lodPixels;
+    float lodPixels SFE_INIT(2.f);
     // The widest a piece may look, as many pixels or texels, for a level that has none of it left.
-    float lodLostPixels;
+    float lodLostPixels SFE_INIT(1.f);
     // The camera's views': a copy fewer pixels across than this, on a screen 1080 lines high, is not drawn; 0 none.
     float leastPixels;
     // The square the dense patch is drawn over (TerrainPatch::square: xy its least x and z, z its side; 0 none).
@@ -49,7 +52,14 @@ layout(SFE_SET(0, 31), std430) readonly buffer CullView {
     uint screenWidth;
     uint screenHeight;
     uint screenPad;
-} view;
+};
+
+#ifndef SFE_SHARED_TYPES
+#include "sfe_scene_cull.glsl"
+
+layout(SFE_SET(0, 31), std430) readonly buffer CullView {
+    SfeCullView view;
+};
 
 // Level 0 is half the depth texture; each level halves the one before, down to 1x1, laid one after another from
 // levelOffsets (GpuScene::buildDepthPyramid).
@@ -168,4 +178,5 @@ bool sfeViewOccluded(mat4 pyramidViewProj, vec3 c, vec3 e) {
     }
     return depth > farthest;
 }
+#endif
 #endif

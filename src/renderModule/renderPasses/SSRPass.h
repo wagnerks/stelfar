@@ -1,10 +1,13 @@
 #pragma once
 #include <vector>
+#include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
 #include "renderModule/renderPasses/FinalDepthTargets.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
+	// What ssr.fs is given: SfeSsrBlock.
+#include "../../../bin/shaders/sfe_ssr_block.glsl"
 	class SSRPass : public RenderPass {
 	public:
 		void init(SystemsModule::RenderData& renderDataHandle) override;
@@ -12,18 +15,8 @@ namespace SFE::Render::RenderPasses {
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 
 	private:
-		struct Params {
-			float viewPosX = 0.f;
-			float viewPosY = 0.f;
-			float viewPosZ = 0.f;
-			float maxDistance = 12.f;
-			float resolutionX = 1.f;
-			float resolutionY = 1.f;
-			float thickness = 0.4f;
-			float stride = 0.35f;
-		};
 
-		Params mParams;
+		SfeSsrBlock mParams{};
 		// The reflections marched at half size (ssr.fs), then laid over the picture where it is (ssr_apply.fs, blended).
 		Held<TextureHandle> mHalf;
 		Held<SamplerHandle> mSampler;

@@ -14,6 +14,7 @@
 #include "assetsModule/modelModule/BoundingVolume.h"
 #include "componentsModule/MaterialComponent.h"
 #include "renderModule/GeometryBudget.h"
+#include "renderModule/GpuShared.h"
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE {
@@ -21,6 +22,8 @@ namespace SFE {
 }
 
 namespace SFE::Render {
+#include "../../bin/shaders/sfe_scene.glsl"
+#include "../../bin/shaders/sfe_view_cull.glsl"
 	class GpuMaterialTable;
 	class SceneCopies;
 	struct SceneCopiesView;
@@ -419,25 +422,12 @@ namespace SFE::Render {
 		// The copies in the scene's tree.
 		const SceneCopies& copies() const { return *mCopies; }
 
-		static constexpr uint32_t kMaxSpheres = 16;
+		static constexpr uint32_t kMaxSpheres = kSfeViewShapes;
 		// Instances per batch before another batch of the same mesh is started. Glass stays one batch: it is sorted as one.
 		// The cull walks a batch's instances in one GPU invocation, so this is its serial loop: at 1024 one cull of
 		// 1284 skinned instances took 0.42 ms of GPU time, at 64 0.055 ms, at 16 0.02 ms.
 		static constexpr uint32_t kMaxBatchInstances = 16;
 
-		// Mirror the std430 structs in shaders/gpu_cull.cs and gpu_glass.cs.
-		struct InstanceRecord {
-			uint32_t entity = 0;
-			uint32_t mesh = 0;
-			uint32_t material = 0;
-			uint32_t boneOffset = 0; // RenderSystem::boneRange
-		};
-		struct BatchRecord {
-			uint32_t firstInstance = 0;
-			uint32_t instanceCount = 0;
-			uint32_t mesh = 0;
-			uint32_t kind = 0; // BatchKind, as a word
-		};
 
 	private:
 		// Who owns an instance slot: the entity and the index of the slot's reference in mEntityRefs.
@@ -481,8 +471,8 @@ namespace SFE::Render {
 
 			std::vector<GroupState> groupStates;
 			std::unordered_map<std::string, uint32_t> groupByKey;
-			std::vector<InstanceRecord> instanceMirror;
-			std::vector<BatchRecord> batchMirror;
+			std::vector<SfeSceneInstance> instanceMirror;
+			std::vector<SfeBatch> batchMirror;
 			std::vector<BatchState> batchStates;
 			uint32_t liveInstances = 0;
 			// Slots some batch or group still owns, spare room included; the rest were left behind by moves.
@@ -493,10 +483,10 @@ namespace SFE::Render {
 			DirtyRanges instanceDirty;
 			DirtyRanges batchDirty;
 			// What was uploaded, when tracking.
-			std::vector<InstanceRecord> uploadedInstances;
-			std::vector<BatchRecord> uploadedBatches;
+			std::vector<SfeSceneInstance> uploadedInstances;
+			std::vector<SfeBatch> uploadedBatches;
 
-			// The bins of the copies in the scene's tree: a batch each (BatchRecord::pad 1), a group's batch `local` drawing
+			// The bins of the copies in the scene's tree: a batch each (SfeBatch::pad 1), a group's batch `local` drawing
 			// `mesh`, whole chains of a mesh's levels side by side; by (group, chain's first mesh) the chain's first. `layout`
 			// is raised by whatever moves batches (growGroup, compact) or adds bins: the tree is told their places again.
 			struct BinPlace {
@@ -594,7 +584,7 @@ namespace SFE::Render {
 		// those already near while within twice the reach, so one at its edge is not moved between groups every frame.
 		std::vector<ecss::EntityId> nearFadeEntities(const Math::Vec3& camera, float cameraNear) const;
 		uint32_t groupFor(List list, const std::string& key, DrawGroup&& prototype);
-		void addInstance(std::vector<InstanceRef>& refs, ecss::EntityId entity, List list, uint32_t group, uint32_t batchKey, const InstanceRecord& record);
+		void addInstance(std::vector<InstanceRef>& refs, ecss::EntityId entity, List list, uint32_t group, uint32_t batchKey, const SfeSceneInstance& record);
 		void removeInstance(const InstanceRef& ref);
 		void growBatch(ListData& data, uint32_t batch, uint32_t capacity);
 		void growGroup(ListData& data, uint32_t group, uint32_t capacity);
@@ -602,18 +592,17 @@ namespace SFE::Render {
 		void uploadList(ListData& data, const char* name);
 		// First slot and count of a glass group's one batch.
 		std::pair<uint32_t, uint32_t> transparentRange(uint32_t group) const;
-		struct CullParams;
-		CullParams frustumParams(const FrustumModule::Frustum& frustum) const;
-		bool cull(CommandListHandle cmd, List list, View& view, CullParams& params);
+		SfeCullView frustumParams(const FrustumModule::Frustum& frustum) const;
+		bool cull(CommandListHandle cmd, List list, View& view, SfeCullView& params);
 		// The cull's dispatch alone, without the pack after it: the slot of its params, or -1 when nothing is drawn.
-		int dispatchCull(CommandListHandle cmd, List list, View& view, CullParams& params, const ShadowSide& side = {});
+		int dispatchCull(CommandListHandle cmd, List list, View& view, SfeCullView& params, const ShadowSide& side = {});
 		// The cull's commands of one phase packed, a group's live ones first, for each view with the slot of its cull:
 		// every view's stretches counted, a barrier, then every view's written. After a barrier on the culls.
 		void pack(CommandListHandle cmd, const ListData& data, const std::vector<std::pair<View*, uint32_t>>& views, bool secondPhase);
 		// Grows the view's output buffers to `instances` / `commands` entries and writes its parameters. Returns the
 		// index of this frame's (and phase's) params and set.
-		static void fillLodOrigin(CullParams& params);
-		uint32_t prepareView(View& view, uint32_t instances, uint32_t commands, const CullParams& params);
+		static void fillLodOrigin(SfeCullView& params);
+		uint32_t prepareView(View& view, uint32_t instances, uint32_t commands, const SfeCullView& params);
 
 		std::atomic<bool> mDirty{ true };
 		std::array<ListData, static_cast<size_t>(List::Count)> mLists;

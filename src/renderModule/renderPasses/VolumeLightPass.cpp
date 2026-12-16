@@ -102,9 +102,7 @@ void VolumeLightPass::render(SystemsModule::RenderData& renderDataHandle, SFE::R
 	}
 
 	const auto* csm = frame.data<SFE::Render::CsmFrame>(SFE::Render::FrameId::Csm);
-	mParams.viewX = renderDataHandle.mCameraPos.x;
-	mParams.viewY = renderDataHandle.mCameraPos.y;
-	mParams.viewZ = renderDataHandle.mCameraPos.z;
+	mParams.viewPos = renderDataHandle.mCameraPos;
 	mParams.density = renderDataHandle.graphics.volumetricDensity;
 	mParams.anisotropy = renderDataHandle.graphics.volumetricAnisotropy;
 	mParams.intensity = renderDataHandle.graphics.volumetricIntensity;
@@ -113,11 +111,9 @@ void VolumeLightPass::render(SystemsModule::RenderData& renderDataHandle, SFE::R
 		return;
 	}
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	mParams.resX = static_cast<float>(screen.renderW);
-	mParams.resY = static_cast<float>(screen.renderH);
-	mParams.lightX = csm->lightDirection.x;
-	mParams.lightY = csm->lightDirection.y;
-	mParams.lightZ = csm->lightDirection.z;
+	mParams.resolution.x = static_cast<float>(screen.renderW);
+	mParams.resolution.y = static_cast<float>(screen.renderH);
+	mParams.lightDir = csm->lightDirection;
 	mParams.cascadeCount = static_cast<int>(csm->shadowCascades.size());
 	mParams.firstCascade = static_cast<int>(csm->firstWhole);
 	const auto params = rhi->allocTransient(mParams);
@@ -156,7 +152,7 @@ void VolumeLightPass::render(SystemsModule::RenderData& renderDataHandle, SFE::R
 		SFE::Render::WriteDescriptor w{};
 		w.set = mMarchSet;
 		w.binding = 15;
-		w.buffers.push_back({ params.buffer, 0, sizeof(Params) });
+		w.buffers.push_back({ params.buffer, 0, sizeof(SfeVolumetricBlock) });
 		marchWrites.push_back(std::move(w));
 	}
 	rhi->updateDescriptorSets(marchWrites);

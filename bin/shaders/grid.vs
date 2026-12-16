@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_grid_push.glsl"
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aTexCoords;
@@ -12,14 +13,12 @@ layout(location = 4) out vec4 vClip;
 layout(location = 5) out vec4 vPrevClip;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 SFE_PUSH_BLOCK PushConstants {
-    vec4 cameraPos;
-    float farPlane;
-    float nearPlane;
-} pc;
+    SfeGridPush pc;
+};
 
 void main() {
     float s = max(pc.farPlane * 0.7, 200.0);

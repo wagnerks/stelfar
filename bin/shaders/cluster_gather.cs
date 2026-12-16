@@ -23,9 +23,9 @@ void main() {
     // No return before the barrier: every invocation of the group reaches it, a group past the list's batches or with no
     // copies with nothing to do (Direct3D 11's compiler takes no barrier behind a branch on what was read).
     bool live = e < params.entries;
-    uvec4 entry = live ? sfeClusterBatches[e] : uvec4(0u);
-    uint at = params.phaseOffset + entry.x;
-    DrawCommand command = DrawCommand(0u, 0u, 0u, 0, 0u);
+    SfeClusterBatch entry = live ? sfeClusterBatches[e] : SfeClusterBatch(0u, 0u, 0u, 0u);
+    uint at = params.phaseOffset + entry.batch;
+    SfeDrawCommand command = SfeDrawCommand(0u, 0u, 0u, 0, 0u);
     if (live) {
         command = commands[at];
     }
@@ -42,7 +42,7 @@ void main() {
             break;
         }
         SfeInstance copy = visible[command.firstInstance + k];
-        sfeClusterJobs[2u * job] = uvec4(copy.entity, copy.material, entry.z, entry.y);
+        sfeClusterJobs[2u * job] = uvec4(copy.entity, copy.material, entry.mesh, entry.draw);
         sfeClusterJobs[2u * job + 1u] = uvec4(copy.boneOffset, 0u, 0u, 0u);
     }
 }

@@ -38,7 +38,7 @@ namespace SFE::Render {
 		float clampedHigh(const float v) {
 			return v <= kFar ? (std::max)(v, -kFar) : kFar;
 		}
-		float radiusOf(const float lo[3], const float hi[3]) {
+		float radiusOf(const vec3& lo, const vec3& hi) {
 			return sfeSceneRadius(sfeSceneHalf(lo[0], hi[0]), sfeSceneHalf(lo[1], hi[1]), sfeSceneHalf(lo[2], hi[2]));
 		}
 		// Ranges sorted and joined where they touch or lie within a few slots of each other.
@@ -55,8 +55,10 @@ namespace SFE::Render {
 			}
 			return out;
 		}
-		SceneTree::NodeRecord freedRecord() {
-			return {};
+		SfeTreeNode freedRecord() {
+			SfeTreeNode record{};
+			std::fill(std::begin(record.children), std::end(record.children), kSfeTreeNone);
+			return record;
 		}
 	}
 
@@ -104,7 +106,7 @@ namespace SFE::Render {
 		return out;
 	}
 
-	bool SceneTree::boxSeen(const View& view, const float lo[3], const float hi[3]) {
+	bool SceneTree::boxSeen(const View& view, const vec3& lo, const vec3& hi) {
 		const float cx = sfeSceneMid(lo[0], hi[0]);
 		const float cy = sfeSceneMid(lo[1], hi[1]);
 		const float cz = sfeSceneMid(lo[2], hi[2]);
@@ -130,20 +132,20 @@ namespace SFE::Render {
 		return false;
 	}
 
-	bool SceneTree::seenAcross(const View& view, const float radius, const float lo[3], const float hi[3]) {
+	bool SceneTree::seenAcross(const View& view, const float radius, const vec3& lo, const vec3& hi) {
 		const float nearest = sfeSceneBoxDistance(sfeSceneMid(lo[0], hi[0]), sfeSceneMid(lo[1], hi[1]), sfeSceneMid(lo[2], hi[2]), sfeSceneHalf(lo[0], hi[0]),
 			sfeSceneHalf(lo[1], hi[1]), sfeSceneHalf(lo[2], hi[2]), view.eye.x, view.eye.y, view.eye.z);
 		return sfeSceneSeenAcross(radius, nearest, view.pixelsPerUnit, view.leastPixels);
 	}
 
-	bool SceneTree::itemTaken(const View& view, const ItemRecord& record, const Reach& reach) {
+	bool SceneTree::itemTaken(const View& view, const SfeTreeItem& record, const Reach& reach) {
 		const float radius = radiusOf(record.lo, record.hi);
 		return sfeSceneWanted(record.mask, view.mask) && sfeSceneInReach(reach.x, reach.z, reach.reach, view.from.x, view.from.y)
 			&& sfeSceneLargeEnough(radius, view.texelsPerMetre, view.minTexels) && seenAcross(view, radius, record.lo, record.hi)
 			&& boxSeen(view, record.lo, record.hi);
 	}
 
-	bool SceneTree::cellTaken(const View& view, const NodeRecord& record) {
+	bool SceneTree::cellTaken(const View& view, const SfeTreeNode& record) {
 		return sfeSceneWanted(record.mask, view.mask) && sfeSceneCellInReach(record.reach[0], record.reach[1], record.reach[2], record.reach[3], view.from.x, view.from.y)
 			&& sfeSceneLargeEnough(record.largest, view.texelsPerMetre, view.minTexels) && seenAcross(view, record.largest, record.lo, record.hi)
 			&& boxSeen(view, record.lo, record.hi);
@@ -151,7 +153,7 @@ namespace SFE::Render {
 
 	bool SceneTree::takes(const View& view, const Item& item) {
 		const Item s = sane(item);
-		ItemRecord record;
+		SfeTreeItem record{};
 		for (int axis = 0; axis < 3; ++axis) {
 			record.lo[axis] = s.lo[axis];
 			record.hi[axis] = s.hi[axis];
@@ -174,7 +176,7 @@ namespace SFE::Render {
 		return std::ldexp(mOptions.cell, static_cast<int>(level));
 	}
 
-	SceneTree::Key SceneTree::keyOf(const ItemRecord& record) const {
+	SceneTree::Key SceneTree::keyOf(const SfeTreeItem& record) const {
 		const float edge = (std::max)({ record.hi[0] - record.lo[0], record.hi[1] - record.lo[1], record.hi[2] - record.lo[2] });
 		Key key;
 		key.level = levelOf(edge);
@@ -285,7 +287,7 @@ namespace SFE::Render {
 	}
 
 	void SceneTree::moveRun(const uint32_t node, const uint32_t capacity) {
-		NodeRecord& record = mNodes[node];
+		SfeTreeNode& record = mNodes[node];
 		Node& info = mInfo[node];
 		const uint32_t oldFirst = record.firstItem;
 		const uint32_t oldCapacity = info.capacity;
@@ -302,7 +304,7 @@ namespace SFE::Render {
 		}
 		if (oldCapacity > 0) {
 			for (uint32_t i = 0; i < count; ++i) {
-				mItems[oldFirst + i] = ItemRecord{};
+				mItems[oldFirst + i] = SfeTreeItem{};
 			}
 			dirtyItems(oldFirst, oldFirst + count);
 			release(oldFirst, oldCapacity);
@@ -314,7 +316,7 @@ namespace SFE::Render {
 
 	void SceneTree::removeAt(const uint32_t object) {
 		const Where where = mWhere[object];
-		NodeRecord& record = mNodes[where.node];
+		SfeTreeNode& record = mNodes[where.node];
 		ownDrop(mInfo[where.node].own, mItems[where.slot], mReach[where.slot]);
 		const uint32_t last = record.firstItem + record.itemCount - 1;
 		if (where.slot != last) {
@@ -323,7 +325,7 @@ namespace SFE::Render {
 			mWhere[mItems[where.slot].object].slot = where.slot;
 			dirtyItems(where.slot, where.slot + 1);
 		}
-		mItems[last] = ItemRecord{};
+		mItems[last] = SfeTreeItem{};
 		mReach[last] = Reach{};
 		dirtyItems(last, last + 1);
 		--record.itemCount;
@@ -337,7 +339,7 @@ namespace SFE::Render {
 		if (count == 0) {
 			return;
 		}
-		std::vector<ItemRecord> records(count);
+		std::vector<SfeTreeItem> records(count);
 		std::vector<Reach> reaches(count);
 		std::vector<Key> keys(count);
 		const auto prepare = [&](const size_t i) {
@@ -461,7 +463,7 @@ namespace SFE::Render {
 			if (needed > mInfo[node].capacity) {
 				moveRun(node, (std::max)(kLeastSlots, std::bit_ceil(needed)));
 			}
-			NodeRecord& record = mNodes[node];
+			SfeTreeNode& record = mNodes[node];
 			const uint32_t first = record.firstItem + record.itemCount;
 			for (size_t k = run; k < end; ++k) {
 				const uint32_t i = entering[k];
@@ -507,7 +509,7 @@ namespace SFE::Render {
 		return own;
 	}
 
-	void SceneTree::ownTake(Own& own, const ItemRecord& item, const Reach& r) {
+	void SceneTree::ownTake(Own& own, const SfeTreeItem& item, const Reach& r) {
 		if (own.stale) {
 			return; // measured again from the copies anyway
 		}
@@ -537,7 +539,7 @@ namespace SFE::Render {
 		}
 	}
 
-	void SceneTree::ownDrop(Own& own, const ItemRecord& item, const Reach& r) {
+	void SceneTree::ownDrop(Own& own, const SfeTreeItem& item, const Reach& r) {
 		if (own.stale) {
 			return;
 		}
@@ -563,7 +565,7 @@ namespace SFE::Render {
 
 	SceneTree::Own SceneTree::ownOf(const uint32_t node) const {
 		Own own = emptyOwn();
-		const NodeRecord& record = mNodes[node];
+		const SfeTreeNode& record = mNodes[node];
 		for (uint32_t slot = record.firstItem; slot < record.firstItem + record.itemCount; ++slot) {
 			ownTake(own, mItems[slot], mReach[slot]);
 		}
@@ -572,14 +574,14 @@ namespace SFE::Render {
 
 	SceneTree::Aggregate SceneTree::combined(const Own& own, const uint32_t node) const {
 		Aggregate a;
-		std::copy(std::begin(own.lo), std::end(own.lo), a.lo);
-		std::copy(std::begin(own.hi), std::end(own.hi), a.hi);
+		std::copy(std::begin(own.lo), std::end(own.lo), std::begin(a.lo));
+		std::copy(std::begin(own.hi), std::end(own.hi), std::begin(a.hi));
 		if (own.anywhere > 0) {
 			a.reach[0] = a.reach[1] = -kSfeSceneAnywhere;
 			a.reach[2] = a.reach[3] = kSfeSceneAnywhere;
 		}
 		else {
-			std::copy(std::begin(own.reach), std::end(own.reach), a.reach);
+			std::copy(std::begin(own.reach), std::end(own.reach), std::begin(a.reach));
 		}
 		a.mask = 0;
 		for (uint32_t kind = 0; kind < 32; ++kind) {
@@ -590,7 +592,7 @@ namespace SFE::Render {
 			if (child == kNone) {
 				continue;
 			}
-			const NodeRecord& c = mNodes[child];
+			const SfeTreeNode& c = mNodes[child];
 			for (int axis = 0; axis < 3; ++axis) {
 				a.lo[axis] = (std::min)(a.lo[axis], c.lo[axis]);
 				a.hi[axis] = (std::max)(a.hi[axis], c.hi[axis]);
@@ -661,7 +663,7 @@ namespace SFE::Render {
 			}
 			for (size_t i = 0; i < cells.size(); ++i) {
 				const uint32_t node = cells[i];
-				NodeRecord& record = mNodes[node];
+				SfeTreeNode& record = mNodes[node];
 				const bool hasChild = std::any_of(std::begin(record.children), std::end(record.children), [](const uint32_t c) { return c != kNone; });
 				if (record.itemCount == 0 && !hasChild) {
 					removeNode(node);
@@ -669,17 +671,17 @@ namespace SFE::Render {
 				}
 				const Aggregate& a = fresh[i];
 				Aggregate now;
-				std::copy(std::begin(record.lo), std::end(record.lo), now.lo);
-				std::copy(std::begin(record.hi), std::end(record.hi), now.hi);
-				std::copy(std::begin(record.reach), std::end(record.reach), now.reach);
+				std::copy(std::begin(record.lo), std::end(record.lo), std::begin(now.lo));
+				std::copy(std::begin(record.hi), std::end(record.hi), std::begin(now.hi));
+				std::copy(std::begin(record.reach), std::end(record.reach), std::begin(now.reach));
 				now.mask = record.mask;
 				now.largest = record.largest;
 				if (now == a) {
 					continue;
 				}
-				std::copy(std::begin(a.lo), std::end(a.lo), record.lo);
-				std::copy(std::begin(a.hi), std::end(a.hi), record.hi);
-				std::copy(std::begin(a.reach), std::end(a.reach), record.reach);
+				std::copy(std::begin(a.lo), std::end(a.lo), std::begin(record.lo));
+				std::copy(std::begin(a.hi), std::end(a.hi), std::begin(record.hi));
+				std::copy(std::begin(a.reach), std::end(a.reach), std::begin(record.reach));
 				record.mask = a.mask;
 				record.largest = a.largest;
 				dirtyNode(node);
@@ -708,7 +710,7 @@ namespace SFE::Render {
 			const uint32_t node = stack.back();
 			stack.pop_back();
 			++counted.nodes;
-			const NodeRecord& record = mNodes[node];
+			const SfeTreeNode& record = mNodes[node];
 			if (!cellTaken(view, record)) {
 				continue;
 			}
@@ -746,7 +748,7 @@ namespace SFE::Render {
 		size_t live = 0;
 		size_t items = 0;
 		for (uint32_t node = 0; node < mNodes.size(); ++node) {
-			const NodeRecord& record = mNodes[node];
+			const SfeTreeNode& record = mNodes[node];
 			const Node& info = mInfo[node];
 			if (record.level == kNone) {
 				continue;
@@ -794,7 +796,7 @@ namespace SFE::Render {
 				if (slotOwned[slot]++) {
 					return fail("slot " + std::to_string(slot) + " is in two runs");
 				}
-				const ItemRecord& item = mItems[slot];
+				const SfeTreeItem& item = mItems[slot];
 				if (slot >= record.firstItem + record.itemCount) {
 					if (item.object != kNone) {
 						return fail("slot " + std::to_string(slot) + " past its cell's copies holds one");
@@ -814,9 +816,9 @@ namespace SFE::Render {
 			}
 			const Aggregate a = measuredOf(node);
 			Aggregate now;
-			std::copy(std::begin(record.lo), std::end(record.lo), now.lo);
-			std::copy(std::begin(record.hi), std::end(record.hi), now.hi);
-			std::copy(std::begin(record.reach), std::end(record.reach), now.reach);
+			std::copy(std::begin(record.lo), std::end(record.lo), std::begin(now.lo));
+			std::copy(std::begin(record.hi), std::end(record.hi), std::begin(now.hi));
+			std::copy(std::begin(record.reach), std::end(record.reach), std::begin(now.reach));
 			now.mask = record.mask;
 			now.largest = record.largest;
 			if (!(now == a)) {

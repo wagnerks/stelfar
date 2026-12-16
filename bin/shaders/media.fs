@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_media_block.glsl"
 #include "sfe_environment.glsl"
 #include "sfe_medium.glsl"
 #include "sfe_volume_light.glsl"
@@ -7,19 +8,12 @@ layout(location = 0) in vec2 vNdc;
 layout(location = 0) out vec4 FragColor; // rgb the light added, a what is left of the image behind
 layout(SFE_SET(0, 7)) uniform sampler2D sceneDepth;
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 layout(SFE_SET(0, 20)) uniform sampler2D environment;
-const int kSfeMediaOtherLights = 3;
-const int kSfeMedia = 16;
 layout(SFE_SET(0, 15), std140) uniform MediaBlock {
-    SFE_LIGHT_PARAMS
-    vec4 view;  // far plane, the settings' gain on the environment, other lights, media
-    vec4 light; // the key light's radiance and the shadow grid's reach (0 if none)
-    vec4 otherToLight[kSfeMediaOtherLights];
-    vec4 otherRadiance[kSfeMediaOtherLights];
-    SfeMedium media[kSfeMedia];
-} fog;
+    SfeMediaBlock fog;
+};
 const float PI = 3.14159265;
 // Metres a ray that shows the background is looked along.
 const float kBackgroundDistance = 4000.0;
@@ -31,12 +25,12 @@ const float kBackgroundDistance = 4000.0;
 vec3 sfeMediumLight(vec3 dir, float g) {
     // The environment from all round, weighed by the phase: a medium scattering forwards (g towards 1) shows mostly the
     // light from behind it along the ray, the environment that way; one scattering every way alike, its mean.
-    vec3 light = fog.ambient.rgb;
-    if (fog.eye.w > 0.5) {
+    vec3 light = fog.sky.ambient.rgb;
+    if (fog.sky.eye.w > 0.5) {
         light = mix(light, sfeEnvironment(environment, dir) * fog.view.y, clamp(g, 0.0, 1.0));
     }
-    if (fog.toKey.w > 0.5) {
-        light += fog.keyRadiance.rgb * sfePhase(dot(dir, fog.toKey.xyz), g);
+    if (fog.sky.toKey.w > 0.5) {
+        light += fog.sky.keyRadiance.rgb * sfePhase(dot(dir, fog.sky.toKey.xyz), g);
     }
     for (int i = 0; i < int(fog.view.z); ++i) {
         light += fog.otherRadiance[i].rgb * sfePhase(dot(dir, fog.otherToLight[i].xyz), g);
@@ -48,7 +42,7 @@ vec3 sfeMediumLight(vec3 dir, float g) {
 float sfeMediumNoise(SfeMedium m, vec3 eye, vec3 dir, float reach) {
     float scale = m.noiseScale.x;
     if (scale <= 0.0 || m.noise.w <= 0.0) return 1.0;
-    vec3 at = eye + dir * min(reach, 4.0 * scale) - m.noise.xyz * fog.keyRadiance.w;
+    vec3 at = eye + dir * min(reach, 4.0 * scale) - m.noise.xyz * fog.sky.keyRadiance.w;
     // Read across the layer's axis, so its pattern lies along its plane; a shell's and a box's across the world's Y.
     vec3 axis = int(m.axisShape.w + 0.5) == 0 ? m.axisShape.xyz : vec3(0.0, 1.0, 0.0);
     vec3 u = normalize(abs(axis.y) < 0.99 ? cross(axis, vec3(0.0, 1.0, 0.0)) : cross(axis, vec3(1.0, 0.0, 0.0)));
@@ -58,14 +52,14 @@ float sfeMediumNoise(SfeMedium m, vec3 eye, vec3 dir, float reach) {
 
 void main() {
     vec2 uv = vNdc * 0.5 + 0.5;
-    vec3 camera = fog.eye.xyz;
+    vec3 camera = fog.sky.eye.xyz;
     vec3 surface = sfeScenePosition(sceneDepth, uv, matrices.invProjection, matrices.invView);
     bool background = dot(surface, surface) <= 1e-6;
-    bool environmentShown = fog.eye.w > 0.5;
+    bool environmentShown = fog.sky.eye.w > 0.5;
     float reach = background ? max(fog.view.x, kBackgroundDistance) : distance(surface, camera);
     vec3 dir = (surface - camera) / max(reach, 1e-5);
     if (background) {
-        vec4 far = fog.invViewProj * vec4(vNdc, 0.5, 1.0);
+        vec4 far = fog.sky.invViewProj * vec4(vNdc, 0.5, 1.0);
         dir = normalize(far.xyz / far.w);
     }
     bool grid = fog.light.w > 0.0;

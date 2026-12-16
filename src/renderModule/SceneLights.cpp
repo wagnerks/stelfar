@@ -33,8 +33,8 @@ namespace SFE::Render {
 		return lights;
 	}
 
-	LightParams lightParams(const SystemsModule::RenderData& renderData) {
-		LightParams out;
+	SfeLightParams lightParams(const SystemsModule::RenderData& renderData) {
+		SfeLightParams out{};
 		// Unjittered, of the camera's turn and projection alone: what it gives back is a direction from the eye. With the
 		// eye's place in it too, a thousand metres from the world's middle, the floats' rounding of its inverse turned the
 		// direction another way by up to half a pixel each frame the eye moved: a background trembled as one walked.

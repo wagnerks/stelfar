@@ -121,11 +121,6 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	pipelineDesc.descriptorSetLayouts = { mTexSetLayout, mUboSetLayout };
 	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/deferred_shading.fs"));
-	// deferred_shading.fs's PushConstants: the array of convex volumes.
-	static_assert(offsetof(DrawData, volumes) == 112);
-	// And what stands over the scene right after the four of them.
-	static_assert(offsetof(DrawData, skyCoverMatrix) == 816);
-	static_assert(offsetof(DrawData, skyCover) == 880);
 	// What the application's lighting hook (sfe_user_lighting.glsl) reads of its own is in the user frame set, set 3.
 	UserFrameSet::instance().extend(pipelineDesc);
 	pipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
@@ -262,7 +257,7 @@ void LightingPass::resize(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void LightingPass::fillCascadedShadows(const SystemsModule::RenderData& renderDataHandle, const CsmFrame& csm,
-	CascadedShadowBlock& block) {
+	SfeSunShadow& block) {
 	block.direction_intensity.xyz = csm.lightDirection;
 	block.direction_intensity.w = csm.shadowsIntensity;
 	block.color_and_misc.xyz = csm.lightColor;
@@ -307,7 +302,7 @@ void LightingPass::fillCascadedShadows(const SystemsModule::RenderData& renderDa
 
 void LightingPass::gather(SystemsModule::RenderData& data) {
 	drawData.volumeCount = static_cast<float>(data.ambient.count);
-	std::copy_n(data.ambient.volumes.begin(), data.ambient.count, drawData.volumes.begin());
+	std::copy_n(data.ambient.volumes.begin(), data.ambient.count, drawData.volumes);
 }
 
 void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
@@ -362,25 +357,19 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 
 	if (csm && !csm->shadowCascadeLevels.empty()) {
 		const auto& lightColor = csm->lightColor;
-		drawData.ambientX = lightColor.x;
-		drawData.ambientY = lightColor.y;
-		drawData.ambientZ = lightColor.z;
+		drawData.ambientColor = lightColor;
 		drawData.cascadeCount = static_cast<int>(csm->shadowCascades.size());
 		drawData.shadowIntensity = csm->shadowsIntensity;
 
 		fillCascadedShadows(renderDataHandle, *csm, cascadedShadowData);
 	}
 
-	drawData.fogEnd = Engine::instance()->getWindow()->getScreenData().far;
+	drawData.drawDistance = Engine::instance()->getWindow()->getScreenData().far;
 	drawData.fogStart = Engine::instance()->getWindow()->getScreenData().far * renderDataHandle.graphics.fogStart;
 	drawData.ssaoAmount = renderDataHandle.graphics.ssao ? 1.f : 0.f;
 	drawData.ssaoSun = renderDataHandle.graphics.ssaoSun;
-	drawData.viewPosX = renderDataHandle.mCameraPos.x;
-	drawData.viewPosY = renderDataHandle.mCameraPos.y;
-	drawData.viewPosZ = renderDataHandle.mCameraPos.z;
-	drawData.viewDirX = renderDataHandle.mViewDir.x;
-	drawData.viewDirY = renderDataHandle.mViewDir.y;
-	drawData.viewDirZ = renderDataHandle.mViewDir.z;
+	drawData.viewPos = renderDataHandle.mCameraPos;
+	drawData.viewDir = renderDataHandle.mViewDir;
 	drawData.iblStrength = renderDataHandle.graphics.iblStrength;
 	drawData.shadowAmbient = renderDataHandle.graphics.shadowAmbient;
 	drawData.padLook0 = renderDataHandle.graphics.sssWrap;
@@ -528,8 +517,8 @@ void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, R
 		addImage(24, mDummySkyCoverMap, mNearestSampler, slotSets.skyCoverMap);
 	}
 
-	addBuffer(15, blocks.drawData.buffer, slotSets.pc, sizeof(DrawData));
-	addBuffer(9, blocks.cascadedShadows.buffer, slotSets.shadows, sizeof(CascadedShadowBlock));
+	addBuffer(15, blocks.drawData.buffer, slotSets.pc, sizeof(SfeDeferredBlock));
+	addBuffer(9, blocks.cascadedShadows.buffer, slotSets.shadows, sizeof(SfeSunShadow));
 	addBuffer(10, blocks.pointLights.buffer, slotSets.pointLights, sizeof(pointLight));
 	addBuffer(5, renderDataHandle.cameraMatricesUBO, slotSets.cam);
 

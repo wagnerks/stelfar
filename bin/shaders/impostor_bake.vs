@@ -1,6 +1,7 @@
 #version 450 core
 #extension GL_ARB_shader_viewport_layer_array : require
 #include "sfe.glsl"
+#include "sfe_impostor_steps.glsl"
 #include "sfe_impostor.glsl"
 // A shape's impostor's frames (SceneImpostors' bake): a part's mesh drawn once a frame, an instance a frame, into the
 // frame's layer of the bake's targets -- looked at from the frame's way round the shape (sfeImpostorDecode of its place on
@@ -18,12 +19,8 @@ layout(location = 7) in vec2 aTexCoords1;
 // they are over its upper half alone (kSfeImpostorHemi); the part's material's entry, and the part as the shape's voxels
 // number it.
 SFE_PUSH_BLOCK ImpostorBake {
-    vec4 sphere;
-    uint flags;
-    uint material;
-    uint part;
-    uint pad;
-} bake;
+    SfeImpostorBake bake;
+};
 
 layout(location = 0) out vec3 vPos;     // in the shape's space
 layout(location = 1) out vec2 vUv;

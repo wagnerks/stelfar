@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_taa_block.glsl"
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
 
@@ -10,14 +11,8 @@ layout(SFE_SET(0, 2)) uniform sampler2D sceneDepth; // 1 where nothing was drawn
 layout(SFE_SET(0, 3)) uniform sampler2D velocity;
 
 layout(SFE_SET(0, 15), std140) uniform PushConstants {
-    mat4 prevPV;
-    mat4 curPV;
-    vec2 resolution;
-    float blend;
-    int reset;
-    mat4 skyBefore; // from this frame's far plane to last frame's screen, by the camera's turn alone (TAAPass.cpp)
-    vec4 jitter;    // xy: this frame's jitter in the render's pixels (a point at uv u drawn at u + jitter / its size)
-} params;
+    SfeTaaBlock params;
+};
 
 // The clamp works in YCoCg because the interesting axis is brightness: a neighbourhood box in RGB is a
 // cube around three correlated channels and ends up far larger than the colours actually present, so a

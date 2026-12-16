@@ -8,8 +8,8 @@ layout(location = 6) in vec4 aWeights;
 #include "sfe_scene.glsl"
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 void main() {
     SfeInstance instance = sfeInstances[SFE_INSTANCE_ID];

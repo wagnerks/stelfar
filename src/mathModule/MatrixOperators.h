@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include <type_traits>
+
 #include "MatrixOperations.h"
 
 namespace SFE::Math {
@@ -28,21 +30,25 @@ namespace SFE::Math {
 
 
 	template <typename T, typename OtherT, size_t Rows, size_t Columns>
+	requires std::is_arithmetic_v<OtherT>
 	inline Matrix<T, Rows, Columns> operator*(const Matrix<T, Rows, Columns>& a, OtherT b) {
 		return multiply(a, b);
 	}
 
 	template <typename T, typename OtherT, size_t Rows, size_t Columns>
+	requires std::is_arithmetic_v<OtherT>
 	inline Matrix<T, Rows, Columns> operator/(const Matrix<T, Rows, Columns>& a, OtherT b) {
 		return divide(a, b);
 	}
 
 	template <typename T, typename OtherT, size_t Rows, size_t Columns>
+	requires std::is_arithmetic_v<OtherT>
 	inline Matrix<T, Rows, Columns> operator-(const Matrix<T, Rows, Columns>& a, OtherT b) {
 		return subtract(a, b);
 	}
 
 	template <typename T, typename OtherT, size_t Rows, size_t Columns>
+	requires std::is_arithmetic_v<OtherT>
 	inline Matrix<T, Rows, Columns> operator+(const Matrix<T, Rows, Columns>& a, OtherT b) {
 		return add(a, b);
 	}

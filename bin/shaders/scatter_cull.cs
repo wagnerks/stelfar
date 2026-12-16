@@ -22,22 +22,6 @@ layout(SFE_SET(0, 2), std430) readonly buffer ScatterPool {
     SfeScatterPlaced pool[];
 };
 
-// Mirrors ScatterPass::CullHead.
-struct SfeScatterCullHead {
-    vec4 eye;         // xyz the camera; w pixels a metre a metre away on a screen 1080 lines high
-    vec4 pixels;      // x Scatter/reachPixels, y fullPixels, z cardsPixels, w fewestPixels
-    vec4 more;        // x the share of its reach a thing shrinks away from; y the wind; z Scatter/shadowTexels; w metres round the eye's view a shadow still counts in (below 0: all)
-    vec4 light;       // xyz the way the light travels
-    vec4 faces[6];    // the eye's view
-    uvec4 counts;     // x chunks, y shapes, z cascades, w flags: 1 zones in colour
-    uvec4 lists;      // x shapes drawn before the solid ones; y keys all told; z where in `words` the far ones' ranges start, w the far ones
-    uvec4 far;        // x the far ones all told; y a bit for each cascade drawn for this frame's view alone
-    vec4 rowX[6];     // each cascade's light's x row, and y row
-    vec4 rowY[6];
-    vec4 perMetre[2]; // each cascade's NDC a metre, four to a vec4
-    vec4 texels[2];   // and its texels a metre
-    vec4 shadowPixels; // x Scatter/shadowCardsTexels, y shadowFewestTexels, z shadowFullTexels (0 none)
-};
 // The head, then each chunk drawn (x its first thing in the pool, y how many it has room for, z the cascades it is in, a
 // bit each, w its slot: how many it holds, slotCounts), then each shape's far ones (first, count) two shapes a word, then
 // the far ones, two words each.

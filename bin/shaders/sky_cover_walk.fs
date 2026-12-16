@@ -1,5 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_sky_cover_push.glsl"
 // The share of the sky's light left by what stands over the scene (sfe_sky_cover.glsl) at the pixels sky_cover_mark.fs
 // marked, each walking its own rays and weighing them by its own facing, as the lighting once did at every pixel. Shaded
 // only where the mark passed the depth test (tested before the shader, never written), so the few marked pixels make
@@ -13,13 +14,12 @@ layout(SFE_SET(0, 1)) uniform sampler2D gNormal;
 layout(SFE_SET(0, 2)) uniform sampler2DShadow skyCoverMap;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
-    SFE_SHARED_MATRICES
-} matrices;
+    SfeRenderMatrices matrices;
+};
 
 SFE_PUSH_BLOCK PushConstants {
-    mat4 matrix; // world to the map
-    vec4 cover;  // x the lift
-} pc;
+    SfeSkyCoverMap pc;
+};
 
 #define SFE_SKY_COVER_MATRIX pc.matrix
 #include "sfe_sky_cover_map.glsl"

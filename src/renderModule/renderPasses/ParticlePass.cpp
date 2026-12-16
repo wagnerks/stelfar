@@ -1,4 +1,4 @@
-﻿#include "ParticlePass.h"
+#include "ParticlePass.h"
 
 #include <algorithm>
 #include <array>
@@ -19,26 +19,22 @@
 
 using namespace SFE::Render::RenderPasses;
 
+namespace SFE::Render {
+	// What the lit particles read of the light: SfeSpriteBlock, SfeLiquidBlock.
+#include "../../../bin/shaders/sfe_particle_light.glsl"
+}
+
 namespace {
-	using SFE::Render::Particles::GpuCatcher;
-	using SFE::Render::Particles::GpuParticle;
+	using SFE::Render::Particles::SfeCatcher;
+	using SFE::Render::Particles::SfeParticle;
 	using SFE::Render::Particles::kCatchers;
 	using SFE::Render::Particles::kMaxCaught;
 	using SFE::Render::Particles::kShapeWords;
 	using SFE::Render::Particles::kCapacity;
 	using SFE::Render::Particles::kMaxSpawn;
 
-	// Mirrors particles.cs's Push.
-	struct StepPush {
-		float dt = 0.f;
-		uint32_t start = 0;
-		uint32_t count = 0;
-		float windSpeed = 0.f;
-		uint32_t catchers = 0;
-	};
-	// The drops caught in a frame slot (particles.cs's SfeCaught): the count and three words to keep the rest aligned,
-	// then two vec4 each.
-	constexpr size_t kCaughtHead = 4 * sizeof(uint32_t);
+	// The drops caught in a frame slot (particles.cs's SfeCaught): its head, then two vec4 each.
+	constexpr size_t kCaughtHead = sizeof(SFE::Render::Particles::SfeCaughtHead);
 	constexpr size_t kCaughtSize = kCaughtHead + kMaxCaught * 8 * sizeof(float);
 
 	// Metres a second of a wind of strength 1 (SharedMatrices.wind), what drifting particles are carried at.
@@ -115,7 +111,7 @@ void ParticlePass::init(SystemsModule::RenderData&) {
 	ComputePipelineDesc step;
 	step.compute = keep(mShaders, rhi->loadShader(ShaderStage::Compute, "shaders/particles.cs"));
 	step.descriptorSetLayouts = { mStepLayout };
-	step.pushConstantSize = sizeof(StepPush);
+	step.pushConstantSize = sizeof(SFE::Render::Particles::SfeParticleStep);
 	mStep = own(rhi->createComputePipeline(step));
 
 	mQuad = own(makeQuad());
@@ -145,8 +141,8 @@ void ParticlePass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	if (SFE::Clocks::restarting()) {
 		mHead = 0;
 		if (mParticles) {
-			static const std::vector<GpuParticle> none(kCapacity);
-			rhi->updateBuffer(mParticles, 0, sizeof(GpuParticle) * kCapacity, none.data());
+			static const std::vector<SfeParticle> none(kCapacity);
+			rhi->updateBuffer(mParticles, 0, sizeof(SfeParticle) * kCapacity, none.data());
 		}
 	}
 	// What the drops and the motes are drawn from, each frame: none until the first frame one lives.
@@ -179,9 +175,9 @@ void ParticlePass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		return;
 	}
 	if (!mParticles) {
-		const std::vector<GpuParticle> none(kCapacity);
+		const std::vector<SfeParticle> none(kCapacity);
 		BufferDesc desc;
-		desc.size = sizeof(GpuParticle) * kCapacity;
+		desc.size = sizeof(SfeParticle) * kCapacity;
 		desc.usage = BufferUsage::Storage;
 		desc.cpuAccess = CpuAccess::None;
 		desc.debugName = "particles";
@@ -189,14 +185,14 @@ void ParticlePass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		frame.set(FrameId::ParticleBuffer, { .buffer = mParticles });
 	}
 	const BufferHandle particles = mParticles;
-	const auto block = rhi->allocTransient(sizeof(GpuParticle) * kMaxSpawn);
+	const auto block = rhi->allocTransient(sizeof(SfeParticle) * kMaxSpawn);
 	if (!block) {
 		return;
 	}
 	const auto count = static_cast<uint32_t>(spawned.size());
-	std::memcpy(block.data, spawned.data(), sizeof(GpuParticle) * count);
+	std::memcpy(block.data, spawned.data(), sizeof(SfeParticle) * count);
 	// The catchers where they are now, a shape given anew put in.
-	std::array<GpuCatcher, kCatchers> catchers;
+	std::array<SfeCatcher, kCatchers> catchers{};
 	std::array<uint64_t, kCatchers> versions{};
 	const uint32_t catching = Particles::catchers(catchers, versions);
 	for (uint32_t id = 0; id < kCatchers; ++id) {
@@ -212,14 +208,19 @@ void ParticlePass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		return;
 	}
 	std::memcpy(placed.data, catchers.data(), sizeof(catchers));
-	const StepPush push{ dt, mHead, count, kWindSpeed, catching };
+	SFE::Render::Particles::SfeParticleStep push{};
+	push.dt = dt;
+	push.start = mHead;
+	push.count = count;
+	push.windSpeed = kWindSpeed;
+	push.catchers = catching;
 	mHead = (mHead + count) % kCapacity;
 
 	const DescriptorSetHandle stepSet = mStepSets[slot];
 	const DescriptorSetHandle chipSet = mChipSets[slot];
 	rhi->updateDescriptorSets({
 		{ .set = stepSet, .binding = 1, .buffers{ { particles } } },
-		{ .set = stepSet, .binding = 2, .buffers{ { block.buffer, 0, sizeof(GpuParticle) * kMaxSpawn } } },
+		{ .set = stepSet, .binding = 2, .buffers{ { block.buffer, 0, sizeof(SfeParticle) * kMaxSpawn } } },
 		{ .set = stepSet, .binding = 3, .buffers{ { mShapes } } },
 		{ .set = stepSet, .binding = 4, .buffers{ { placed.buffer, 0, sizeof(catchers) } } },
 		{ .set = stepSet, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
@@ -258,15 +259,6 @@ void ParticlePass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	rhi->cmdEndRenderPass(cmd);
 }
 
-namespace {
-	// Mirrors particle_sprite.vs's SpriteBlock.
-	struct SpriteParams {
-		SFE::Render::LightParams sky;
-		float view[4]{};
-		float sunFrom[4]{}; // x the first cascade the sun is looked up in (CsmFrame::firstWhole)
-	};
-}
-
 void ParticleSpritePass::init(SystemsModule::RenderData&) {
 	auto* rhi = Engine::instance()->rhi();
 	mRenderPass = own(createFinalDepthRenderPass());
@@ -303,7 +295,7 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	FUNCTION_BENCHMARK;
 	auto& frame = renderDataHandle.frame;
 	const auto particles = frame.buffer(FrameId::ParticleBuffer);
-	SpriteParams params;
+	SFE::Render::SfeSpriteBlock params{};
 	if (!mPipeline || !particles || !Particles::alive(Engine::instance()->animationClock())) {
 		return;
 	}
@@ -331,7 +323,7 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		{ .set = set, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
 		{ .set = set, .binding = 8, .images{ { shadow, frame.sampler(FrameId::ShadowCsm) } } },
 		{ .set = set, .binding = 11, .buffers{ { matrices.buffer, 0, sizeof(Math::Mat4) * CsmFrame::kMaxCascades } } },
-		{ .set = set, .binding = 15, .buffers{ { block.buffer, 0, sizeof(SpriteParams) } } },
+		{ .set = set, .binding = 15, .buffers{ { block.buffer, 0, sizeof(SFE::Render::SfeSpriteBlock) } } },
 		{ .set = set, .binding = 4, .images{ { sceneDepth, frame.sampler(FrameId::SceneDepth) } } },
 	});
 
@@ -350,15 +342,6 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 }
 
 namespace {
-	// Mirrors particle_liquid_surface.fs's LiquidBlock.
-	struct LiquidParams {
-		SFE::Render::LightParams sky;
-		float view[4]{};
-		// As the scene is lit (LightingPass): x how much of the AO it takes, y how far out of the sun a side turned away
-		// from it is, z what of the sky's light reaches into a shadow.
-		float shade[4]{};
-		float sunFrom[4]{}; // x the first cascade the sun is looked up in (CsmFrame::firstWhole)
-	};
 	SFE::Render::SamplerHandle linearSampler() {
 		SFE::Render::SamplerDesc linear;
 		linear.minFilter = SFE::Render::FilterMode::Linear;
@@ -548,7 +531,7 @@ void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle
 	const auto how = frame.texture(FrameId::LiquidHow);
 	const auto where = frame.texture(FrameId::LiquidWhere);
 	const auto facing = frame.texture(FrameId::LiquidFacing);
-	LiquidParams params;
+	SFE::Render::SfeLiquidBlock params{};
 	if (!mSurface || !how || !where || !facing) {
 		return;
 	}
@@ -597,7 +580,7 @@ void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle
 		{ .set = surfaceSet, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
 		{ .set = surfaceSet, .binding = 8, .images{ { shadow, frame.sampler(FrameId::ShadowCsm) } } },
 		{ .set = surfaceSet, .binding = 11, .buffers{ { matrices.buffer, 0, sizeof(Math::Mat4) * CsmFrame::kMaxCascades } } },
-		{ .set = surfaceSet, .binding = 15, .buffers{ { block.buffer, 0, sizeof(LiquidParams) } } },
+		{ .set = surfaceSet, .binding = 15, .buffers{ { block.buffer, 0, sizeof(SFE::Render::SfeLiquidBlock) } } },
 		{ .set = surfaceSet, .binding = 9, .images{ { prefilter, frame.sampler(FrameId::IblPrefilter) } } },
 		{ .set = surfaceSet, .binding = 10, .images{ { brdf, frame.sampler(FrameId::IblBrdf) } } },
 	});

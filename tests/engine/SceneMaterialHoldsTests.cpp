@@ -25,8 +25,8 @@ namespace SFE::EngineTests {
 			return id;
 		}
 
-		bool sameEntry(const Render::GpuMaterial& a, const Render::GpuMaterial& b) {
-			return std::memcmp(&a, &b, sizeof(Render::GpuMaterial)) == 0;
+		bool sameEntry(const Render::SfeMaterial& a, const Render::SfeMaterial& b) {
+			return std::memcmp(&a, &b, sizeof(Render::SfeMaterial)) == 0;
 		}
 	}
 

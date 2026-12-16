@@ -1,13 +1,13 @@
 #version 450 core
 #include "sfe.glsl"
+#include "sfe_debug_push.glsl"
 layout (location = 0) in vec3 aPos;
 layout (location = 1) in vec3 aNormal;
 layout (location = 2) in vec4 aColor;
 
 SFE_PUSH_BLOCK Push {
-    vec4 viewPos;
-    mat4 PVM;
-} pc;
+    SfeDebugTriangles pc;
+};
 
 layout(location = 0) out vec3 fragPos;
 layout(location = 1) out vec3 normal;
