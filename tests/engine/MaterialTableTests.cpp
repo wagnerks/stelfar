@@ -544,6 +544,36 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(table.liveEntries(), 0u);
 	}
 
+	// A fill with no picture of its own carries bit 2048 as well as 1024, which the surfaces, the voxels and the impostors
+	// read to light its shade in the colour the surface is drawn in (sfeGBufferOwnFill): a thing coloured by its numbers
+	// and the application's hook keeps its colours in the shade. A fill with a picture in its EMISSIVE slot is that picture
+	// (a drawn crown's), and a glow is none.
+	TEST(MaterialTable, AFillWithNoPictureOfItsOwnIsInTheSurfacesColour) {
+		Render::GpuMaterialTable table;
+		MaterialComponent piece;
+		piece.emissive = Math::Vec3{ 0.3f, 0.3f, 0.3f };
+		piece.fillLight = true;
+		::AssetsModule::Texture picture;
+		picture.texture = Render::TextureHandle{ 7 };
+		auto crown = piece;
+		crown.materials.addMaterial({ SFE::EMISSIVE, &picture, 0 });
+		auto lamp = piece;
+		lamp.fillLight = false;
+		const auto bits = [&](const uint32_t index) { return static_cast<uint32_t>(table.entry(index).mapMask + 0.5f); };
+		const auto pieceIndex = table.acquire(piece);
+		const auto crownIndex = table.acquire(crown);
+		const auto lampIndex = table.acquire(lamp);
+		EXPECT_NE(bits(pieceIndex) & 2048u, 0u) << "a fill with no picture of its own";
+		EXPECT_NE(bits(pieceIndex) & 1024u, 0u) << "a fill with no picture is still a fill";
+		EXPECT_NE(bits(crownIndex) & 1024u, 0u) << "a fill with a picture";
+		EXPECT_EQ(bits(crownIndex) & 2048u, 0u) << "a fill with a picture is in the picture's colour";
+		EXPECT_EQ(bits(lampIndex) & (1024u | 2048u), 0u) << "a glow";
+		table.release(pieceIndex);
+		table.release(crownIndex);
+		table.release(lampIndex);
+		EXPECT_EQ(table.liveEntries(), 0u);
+	}
+
 	// A node's glTF extras "fillLight" make the own light of each of its materials a fill of its shade, cut-out or not (a
 	// crown's leaves and its bark): not a node that does not say so or says 0.
 	TEST(EngineTest, ANodesExtrasMakeItsOwnLightAFill) {

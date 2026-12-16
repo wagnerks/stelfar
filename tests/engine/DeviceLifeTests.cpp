@@ -39,20 +39,12 @@ namespace SFE::EngineTests {
 			return *ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		}
 
-		// A scene of a root with a sky and a lake under it, as a game's scene has them, loaded: its root.
-		ecss::EntityId loadLake() {
+		// A scene of a root with a sky, as a game's scene has them, loaded: its root.
+		ecss::EntityId loadSky() {
 			Json::Value file;
 			file["id"] = "device life scene";
-			file["Properties"]["SkyComponent"]["sun_elevation"] = 40.f;
-			Json::Value lake;
-			lake["id"] = "lake";
-			lake["Properties"]["TransformComponent"]["Pos"] = Json::arrayValue;
-			for (int i = 0; i < 3; ++i) {
-				lake["Properties"]["TransformComponent"]["Pos"].append(0.f);
-			}
-			lake["Properties"]["WaterComponent"]["size"] = 40.f;
-			file["Children"].append(lake);
-			const auto path = std::filesystem::temp_directory_path() / "sfe_device_life_lake.json";
+			file["Properties"]["EnvironmentComponent"]["elevation"] = 40.f;
+			const auto path = std::filesystem::temp_directory_path() / "sfe_device_life_sky.json";
 			{
 				std::ofstream out(path);
 				out << file.toStyledString();
@@ -111,10 +103,10 @@ namespace SFE::EngineTests {
 			takeOutScene(root);
 			step(2);
 		});
-		root = loadLake();
+		root = loadSky();
 		ASSERT_NE(root, ecss::INVALID_ID) << "the scene did not load";
 		step(3);
-		ASSERT_TRUE(renderer().passOn("Water")) << "the lake did not make its pass";
+		ASSERT_TRUE(renderer().passOn("Environment")) << "the sky did not make its pass";
 		const auto names = Render::DeviceLife::names();
 		ASSERT_FALSE(names.empty()) << "no part keeps anything on the device";
 		const auto sunBefore = suns();
@@ -125,7 +117,7 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(first.rfind("None -> None", 0), 0u) << "the device was not made anew: " << first;
 		EXPECT_FALSE(Render::DeviceLife::ended());
 		step(kSettle);
-		EXPECT_TRUE(renderer().passOn("Water")) << "the lake's pass was not made again";
+		EXPECT_TRUE(renderer().passOn("Environment")) << "the sky's pass was not made again";
 		const auto heldFirst = front().live();
 
 		// Again: what every part makes again is what it made the first time, nothing more.
@@ -201,7 +193,7 @@ namespace SFE::EngineTests {
 			takeOutScene(root);
 			step(2);
 		});
-		root = loadLake();
+		root = loadSky();
 		ASSERT_NE(root, ecss::INVALID_ID) << "the scene did not load";
 		step(3);
 		constexpr int kChanges = 100;
@@ -228,7 +220,7 @@ namespace SFE::EngineTests {
 			EXPECT_EQ(now, first) << "after " << change << " changes the device holds otherwise than after " << kLookEvery << ":"
 				<< differences(first, now);
 		}
-		EXPECT_TRUE(renderer().passOn("Water")) << "the lake's pass was not made again";
+		EXPECT_TRUE(renderer().passOn("Environment")) << "the sky's pass was not made again";
 		// The engine's own memory per change, past the first looks: a few hundred KiB of a heap's own growth at most.
 		constexpr int kCounted = kChanges - kLookEvery;
 		const double perChange = (privateMiB() - memoryFirst) / kCounted;

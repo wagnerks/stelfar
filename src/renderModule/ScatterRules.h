@@ -53,6 +53,13 @@ namespace SFE::Render::ScatterRules {
 		return (std::min)(1.f / std::sqrt(keep), most) * (1.f - smoothstep(0.75f * kept, kept, lot));
 	}
 
+	// Metres out to which a layer's things are drawn whole, before fewer of them stand for the rest: where the least size
+	// its kinds are seen as, `leastSize`, falls under the thinning's pixels (metresAt); all of `reach`, the farthest its
+	// kinds are drawn, where its things tile the ground (Scatter::Layer::tiles), none of which thin.
+	inline float wholeTo(const float leastSize, const float reach, const bool tiles, const float pixelsPerMetre, const float fullPixels) {
+		return tiles ? reach : metresAt(leastSize, pixelsPerMetre, fullPixels);
+	}
+
 	// The band of a chunk whose nearest point is `nearest` metres from the eye, its layer's things whole within `full`
 	// metres (the nearest any of its kinds starts to thin): 0 out to twice it, one more for each doubling after.
 	inline int band(const float nearest, const float full) {

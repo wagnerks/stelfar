@@ -132,6 +132,23 @@ namespace SFE::ScatterTests {
 		EXPECT_GT(metresAt(0.6f, 2.f * kPixelsPerMetre, 8.7f), metresAt(0.6f, kPixelsPerMetre, 8.7f));
 	}
 
+	// A layer's things are whole out to where its least kind falls under the thinning's pixels; a layer that tiles the
+	// ground (Scatter::Layer::tiles) out to all of its reach, however small its things are, so all of what it draws is in
+	// the first band, whose slots hold every cell's thing (bandRoom 1): none of its cells is left out.
+	TEST(ScatterRules, ALayerThatTilesIsWholeToItsReach) {
+		constexpr float kReach = 29.f;
+		EXPECT_NEAR(wholeTo(0.6f, 90.f, false, kPixelsPerMetre, 26.f), 30.f, 0.5f);
+		EXPECT_FLOAT_EQ(wholeTo(0.6f, 90.f, false, kPixelsPerMetre, 26.f), metresAt(0.6f, kPixelsPerMetre, 26.f));
+		EXPECT_FLOAT_EQ(wholeTo(0.05f, kReach, true, kPixelsPerMetre, 26.f), kReach);
+		EXPECT_FLOAT_EQ(wholeTo(5.f, kReach, true, kPixelsPerMetre, 26.f), kReach);
+		const float full = wholeTo(0.05f, kReach, true, kPixelsPerMetre, 26.f);
+		for (float d = 0.f; d <= kReach; d += 0.5f) {
+			EXPECT_EQ(band(d, full), 0) << d;
+			EXPECT_FLOAT_EQ(thinned(0.999f, d * d, full, 1.f), 1.f) << d;
+		}
+		EXPECT_FLOAT_EQ(bandRoom(band(kReach, full)), 1.f);
+	}
+
 	// A chunk's band: the first out to twice the distance things start to thin, one more each doubling after; a band
 	// starts where its chunks are no nearer.
 	TEST(ScatterRules, BandsDoubleFromWhereThingsThin) {

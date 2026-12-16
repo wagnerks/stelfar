@@ -471,13 +471,18 @@ void main() {
     // A body's inside (a cut-out of bit 256 seen from behind) lies in its own shade: none of the light its outside gives off.
     const bool inside = cutout && (maps & 256u) != 0u && !gl_FrontFacing;
     const vec3 ownLight = inside ? vec3(0.0) : vec3(pc.emissiveR, pc.emissiveG, pc.emissiveB);
-    gEmissive = sfeGBufferEmissive(ownLight, texture_emissive, uvOf(128u));
-    // Under a decal the light the surface gives off is the decal's colour, as paint over a glowing surface glows in its own
-    // colour: the light of its own texture under it shone through a decal laid over it (a dark patch of bark over a light
-    // bark that gives off a little of its colour showed the light bark's marks through it).
-    gEmissive.rgb = mix(gEmissive.rgb, ownLight * decaled, sfeDecalCovered);
-    // Bit 1024: that light is a fill of its shade, dimmed with the sky's (MaterialComponent::fillLight).
-    gEmissive.a = (maps & 1024u) != 0u ? 1.0 : 0.0;
+    if ((maps & kSfeOwnColourFill) != 0u) {
+        // A fill with no picture of its own: the shade in the colour the surface is drawn in here, decals and all.
+        gEmissive = sfeGBufferOwnFill(ownLight, linAlb);
+    } else {
+        gEmissive = sfeGBufferEmissive(ownLight, texture_emissive, uvOf(128u));
+        // Under a decal the light the surface gives off is the decal's colour, as paint over a glowing surface glows in
+        // its own colour: the light of its own texture under it shone through a decal laid over it (a dark patch of bark
+        // over a light bark that gives off a little of its colour showed the light bark's marks through it).
+        gEmissive.rgb = mix(gEmissive.rgb, ownLight * decaled, sfeDecalCovered);
+        // Bit 1024: that light is a fill of its shade, dimmed with the sky's (MaterialComponent::fillLight).
+        gEmissive.a = (maps & 1024u) != 0u ? 1.0 : 0.0;
+    }
 }
 
 #endif

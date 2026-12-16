@@ -89,18 +89,24 @@ uint shapeCount() { return frame.head.counts.y; }
 float reachOf(SfeScatterModel model) {
     return model.seen.x * model.seen.y * frame.head.eye.w / max(frame.head.pixels.x, 1e-3);
 }
+// A model of a layer that tiles the ground (measure.z) is whole out to its reach: none of it thins.
 float fullOf(SfeScatterModel model) {
+    if (model.measure.z > 0.5) {
+        return reachOf(model);
+    }
     return min(model.seen.x * frame.head.eye.w / max(frame.head.pixels.y, 1e-3), reachOf(model));
 }
 
 // The ball a thing stays in, swaying in the wind: round halfway up it, as far as its farthest point and as far again as
 // the vertices can move one -- pushed or laid over by the application by about its height, leant by the wind by at most
-// 1.92 times the wind's strength times its sway times its height squared.
+// 1.92 times the wind's strength times its sway times its height squared. One that tiles the ground keeps its spread
+// whatever its scale (its height alone), so its farthest point is no nearer than at scale 1.
 vec4 bounds(SfeScatterPlaced placed, SfeScatterModel model) {
     float height = model.measure.x * placed.posScale.w;
     float wind = frame.head.more.y * model.seen.w;
+    float spread = model.measure.z > 0.5 ? max(placed.posScale.w, 1.0) : placed.posScale.w;
     return vec4(placed.posScale.x, placed.posScale.y + 0.5 * height, placed.posScale.z,
-        model.measure.y * placed.posScale.w + 2.2 * height + 1.92 * wind * height * height);
+        model.measure.y * spread + 2.2 * height + 1.92 * wind * height * height);
 }
 
 struct Kept {
@@ -145,8 +151,10 @@ bool keep(SfeScatterPlaced placed, out Kept kept) {
     if (kept.placed.posScale.w <= 0.0) {
         return false;
     }
-    // Its level by how big it looks as it is grown: its height in pixels on a screen 1080 lines high.
-    float height = model.measure.x * kept.placed.posScale.w;
+    // Its level by how big it looks as it is grown: its height in pixels on a screen 1080 lines high. One that tiles the
+    // ground by its own height, whatever its scale: its blades are as wide however tall it is put, and a short one drawn by
+    // its fewest cards, widened, would lay broad leaves over the ground.
+    float height = model.measure.x * (model.measure.z > 0.5 ? 1.0 : kept.placed.posScale.w);
     vec3 toEye = placed.posScale.xyz + vec3(0.0, 0.5 * height, 0.0) - frame.head.eye.xyz;
     float pixels = height * frame.head.eye.w / max(length(toEye), 0.01);
     kept.level = pixels >= frame.head.pixels.z ? 0u : pixels >= frame.head.pixels.w ? 1u : 2u;
@@ -313,14 +321,17 @@ void sortChunk(bool put) {
             if (texels < frame.head.more.z || !onMap(b, s)) {
                 continue;
             }
-            uint byTexels = texels >= frame.head.shadowPixels.x ? 0u : texels >= frame.head.shadowPixels.y ? 1u : 2u;
+            // Its level in the map as in the eye's: one that tiles the ground by its own height, whatever its scale.
+            float levelTexels = model.measure.z > 0.5 ? model.measure.x * frame.head.texels[s / 4u][s % 4u] : texels;
+            uint byTexels = levelTexels >= frame.head.shadowPixels.x ? 0u : levelTexels >= frame.head.shadowPixels.y ? 1u : 2u;
             uint level = max(kept.level, byTexels);
             // Fewer stand for the rest in a map too, by its height in the map's texels as the eye thins them by their
             // distance (shadowFullTexels the full, the eye's fullPixels): the shadow of a few widened covers as the many
-            // did, whose blades were each a fraction of a texel. Thinned no less than the eye thinned it already.
+            // did, whose blades were each a fraction of a texel. Thinned no less than the eye thinned it already. One
+            // that tiles the ground is never thinned: its fewer would leave holes in its shadow too.
             SfeScatterPlaced casting = kept.placed;
             float full = frame.head.shadowPixels.z;
-            if (full > 0.0 && texels < full) {
+            if (full > 0.0 && texels < full && model.measure.z < 0.5) {
                 float past = full * full / (texels * texels);
                 if (past > kept.thinned) {
                     float was = sfeScatterThinned(kept.placed.more.z, kept.thinned, 1.0, model.seen.z);

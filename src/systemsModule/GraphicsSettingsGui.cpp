@@ -22,12 +22,12 @@ namespace SFE::SystemsModule {
 		bool changed = false;
 		// Until moved, the sliders start from the scene's own sun and wind.
 		const auto sky = Render::Atmosphere::sceneSky(false);
-		float hours = gfx.timeOfDay >= 0.f ? gfx.timeOfDay : (sky ? sky->timeOfDay() : 12.f);
+		float hours = gfx.timeOfDay >= 0.f ? gfx.timeOfDay : (sky ? sky->hour : 12.f);
 		if (ImGui::SliderFloat("time of day", &hours, 0.f, 24.f, "%.1f h")) {
 			gfx.timeOfDay = hours;
 			changed = true;
 		}
-		const auto wind = Render::Atmosphere::sceneWind(false);
+		const auto wind = Render::Atmosphere::sceneField(false);
 		float strength = gfx.windStrength >= 0.f ? gfx.windStrength : (wind ? wind->strength : 0.f);
 		if (ImGui::SliderFloat("wind", &strength, 0.f, 1.f, "%.2f")) {
 			gfx.windStrength = strength;

@@ -1,23 +1,27 @@
 #pragma once
 
 #include <vector>
+#include "componentsModule/MediumComponent.h"
 
 #include "renderModule/Held.h"
 #include "renderModule/renderPasses/FinalDepthTargets.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
-	// Mist lying on the water and a thin haze in the distance, for a scene with a SkyComponent, and the fade into that
-	// haze where the view distance ends.
-	// Both are fog of an exact thickness along each view ray -- the mist thinning out exponentially with height above
-	// the water line, drifting in patches with the wind -- lit by the sky and the sun, and blended over the finished
-	// image after the water.
-	class MistPass : public RenderPass {
+	// Integrates participating media and the optional shadowed light grid in one composite.
+	class MediaPass : public RenderPass {
 	public:
+		static bool active(const SystemsModule::RenderData& data);
+		void gather(SystemsModule::RenderData& data) override;
 		void init(SystemsModule::RenderData& renderDataHandle) override;
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 
 	private:
+		struct Volume {
+			ComponentsModule::MediumComponent medium;
+			Math::Vec3 origin;
+		};
+		std::vector<Volume> mVolumes;
 		FinalDepthTargets mTargets;
 		Held<RenderPassHandle> mRenderPass;
 		Held<PipelineHandle> mPipeline;

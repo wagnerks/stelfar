@@ -8,7 +8,6 @@
 #include "assetsModule/modelModule/BoundingVolume.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/Vertex.h"
-#include "componentsModule/ShelterComponent.h"
 #include "core/Clocks.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
@@ -381,7 +380,7 @@ void SkyCoverPass::drawEye(SystemsModule::RenderData& renderDataHandle, const Co
 	push.eye[2] = renderDataHandle.mCameraPos.z;
 	push.eye[3] = lift();
 	push.cover[0] = strength();
-	push.cover[1] = 1.f - ComponentsModule::ShelterComponent::eyeAdapts;
+	push.cover[1] = 1.f - renderDataHandle.ambient.eyeAdaptation;
 	RenderPassBeginInfo begin;
 	begin.renderPass = mEyePass;
 	begin.framebuffer = mEyeFbo;

@@ -25,7 +25,6 @@
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Decals.h"
 #include "renderModule/DeviceThread.h"
-#include "renderModule/WaterWaves.h"
 
 #include "CameraSystem.h"
 #include "OcTreeSystem.h"
@@ -163,7 +162,7 @@ namespace SFE::SystemsModule {
 			constexpr const char* kGraphics = "Graphics";
 			Params::bind(kGraphics, "ssao", gfx.ssao, { .help = "The ambient occlusion's pass (SSAOPass) on or off." });
 			Params::bind(kGraphics, "ssr", gfx.ssr, { .help = "The screen-space reflections' pass (SSRPass) on or off." });
-			Params::bind(kGraphics, "volumetric", gfx.volumetric, { .help = "The light in the air (VolumetricPass) on or off." });
+			Params::bind(kGraphics, "volumetric", gfx.volumetric, { .help = "The light in the air (VolumeLightPass) on or off." });
 			Params::bind(kGraphics, "taa", gfx.taa, { .help = "The temporal anti-aliasing (TAAPass) on or off; --no-taa holds "
 				"it off for the run." });
 			Params::bind(kGraphics, "dof", gfx.dof, { .help = "The depth of field (DoFPass) on or off." });
@@ -319,6 +318,7 @@ namespace SFE::SystemsModule {
 		// elsewhere draws another picture. Then the entries kept in the list's order, the passes that are to exist made
 		// with the rest of its part on the device; the others are made the first frame they are to (settlePasses), the
 		// scene being loaded after this.
+		mFrameInputs = std::move(passes.frameInputs);
 		for (const auto& error : passes.errors()) {
 			LogsModule::Logger::LOG_FATAL(false, "RenderSystem: the pass list was not built as asked: %s", error.c_str());
 		}
@@ -527,16 +527,12 @@ namespace SFE::SystemsModule {
 		{
 			// Wrapped so the float keeps its precision in a long session; the sway jumps once an hour.
 			const float seconds = static_cast<float>(std::fmod(Engine::instance()->animationClock(), 3600.0));
-			const auto wind = Render::Atmosphere::sceneWind();
-			const auto along = wind ? wind->blowing() : Math::Vec2{ 1.f, 0.f };
-			mRenderData.current.wind = { along.x, wind ? wind->strength : 0.f, along.y, seconds };
+			const auto wind = Render::Atmosphere::sceneField();
+			const auto along = wind ? wind->horizontalDirection() : Math::Vec2{ 1.f, 0.f };
+			mRenderData.current.wind = { along.x, wind ? Math::length(wind->horizontal()) : 0.f, along.y, seconds };
 			// Nothing moved from the last frame when the pictures start again: the clock was set, not run.
 			const bool fresh = windBefore.w == 0.f || Clocks::restarting();
 			mRenderData.current.windBefore = fresh ? mRenderData.current.wind : windBefore;
-			// The waves the scene's own wind raises (not the settings' look of it): what floats rides them too.
-			const auto own = Render::Atmosphere::sceneWind(false);
-			const auto ownWay = own ? own->blowing() : Math::Vec2{ 1.f, 0.f };
-			Render::WaterWaves::raise(ownWay.x, ownWay.y, own ? own->strength : 0.f);
 		}
 		mRenderData.cameraProjection = mRenderData.nextCameraProjection;
 
@@ -583,6 +579,11 @@ namespace SFE::SystemsModule {
 		// and the wind.
 		Engine::instance()->publishFrame();
 		Render::Atmosphere::takeFrame();
+		mRenderData.ambient = {};
+		mRenderData.mistBaseHeight = 0.f;
+		for (const auto& gather : mFrameInputs) {
+			gather(mRenderData);
+		}
 
 		// What changed of the scene, read while the world's read lock holds it.
 		if (frameLock) {

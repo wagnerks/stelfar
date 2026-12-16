@@ -1,6 +1,6 @@
 #pragma once
 
-#include "rhi/RenderHardwareInterface.h"
+#include "renderModule/Held.h"
 
 namespace SFE::SystemsModule {
 	struct RenderData;
@@ -20,4 +20,28 @@ namespace SFE::Render::RenderPasses {
 
 	// Loads and keeps an RGBA16F colour and a 24-bit depth, the attachments FinalDepthTargets holds.
 	RenderPassHandle createFinalDepthRenderPass();
+
+	// A layer of refractive surfaces. Colour includes all earlier layers. Depth is the immutable
+	// SceneDepthPass snapshot, so that writing the nearest face cannot feed back into the shader.
+	class TransparentLayer {
+	public:
+		void init(SystemsModule::RenderData& data, AddressMode edge = AddressMode::ClampToEdge);
+		void resize(SystemsModule::RenderData& data);
+		static void layout(DescriptorSetLayoutDesc& desc);
+		RenderPassHandle pass() const { return mPass; }
+		bool prepare(const SystemsModule::RenderData& data);
+		WriteDescriptor colour(DescriptorSetHandle set) const;
+		WriteDescriptor depth(DescriptorSetHandle set) const;
+		void begin(CommandListHandle cmd) const;
+
+	private:
+		FinalDepthTargets mTargets;
+		Held<RenderPassHandle> mPass;
+		Held<SamplerHandle> mLinear;
+		Held<TextureHandle> mCopy;
+		Held<FramebufferHandle> mCopyFbo;
+		FramebufferHandle mSource, mDestination;
+		TextureHandle mDepth;
+		SamplerHandle mNearest;
+	};
 }

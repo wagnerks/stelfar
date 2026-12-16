@@ -10,7 +10,7 @@
 
 namespace SFE::Render {
 	// Eight words an application keeps for each entity, for its shaders: g_buffer.vs reads them by the entity's id from
-	// binding 37 of set 0 (GlassPass's set too) and hands them on flat to the fragment shader (sfe_words.glsl: vWords
+	// binding 37 of set 0 (TransparentPass's set too) and hands them on flat to the fragment shader (sfe_words.glsl: vWords
 	// words 0-3, vWordsMore 4-7). Word 7 is the writer's kind, a nonzero number of its own. Any system writes, any thread;
 	// an entity's words go when it does (RenderSystem, ENTITY_DESTROYED, before its id can be taken again).
 	class EntityUser {

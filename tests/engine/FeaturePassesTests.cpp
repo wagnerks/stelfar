@@ -8,11 +8,11 @@
 #include <json/value.h>
 
 #include "EngineTestFixture.h"
+#include "propertiesModule/SceneComponents.h"
 #include "componentsModule/MaterialComponent.h"
 #include "componentsModule/MeshComponent.h"
-#include "componentsModule/SkyComponent.h"
+#include "componentsModule/EnvironmentComponent.h"
 #include "componentsModule/TransformComponent.h"
-#include "componentsModule/WaterComponent.h"
 #include "componentsModule/Hierarchy.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "renderModule/Particles.h"
@@ -76,39 +76,21 @@ namespace SFE::EngineTests {
 			return after;
 		}
 
-		// An entity of the world with a water and a sky, as a scene would give them.
-		ecss::EntityId lakeUnderSky() {
-			auto& registry = ECSHandler::registry();
-			const auto id = registry.takeEntity();
-			registry.addComponent<TransformComponent>(id, id);
-			registry.addComponent<ComponentsModule::WaterComponent>(id);
-			registry.addComponent<ComponentsModule::SkyComponent>(id);
-			return id;
-		}
-
 		// An entity of the world with a sky alone.
 		ecss::EntityId sky() {
 			auto& registry = ECSHandler::registry();
 			const auto id = registry.takeEntity();
 			registry.addComponent<TransformComponent>(id, id);
-			registry.addComponent<ComponentsModule::SkyComponent>(id);
+			registry.addComponent<ComponentsModule::EnvironmentComponent>(id);
 			return id;
 		}
 
-		// A scene file of a root with a sky and a lake under it, as a game's scene has them, loaded: its root.
-		ecss::EntityId loadLake() {
+		// A scene file of a root with a sky, as a game's scene has them, loaded: its root.
+		ecss::EntityId loadSky() {
 			Json::Value file;
-			file["id"] = "lake scene";
-			file["Properties"]["SkyComponent"]["sun_elevation"] = 40.f;
-			Json::Value lake;
-			lake["id"] = "lake";
-			lake["Properties"]["TransformComponent"]["Pos"] = Json::arrayValue;
-			for (int i = 0; i < 3; ++i) {
-				lake["Properties"]["TransformComponent"]["Pos"].append(0.f);
-			}
-			lake["Properties"]["WaterComponent"]["size"] = 40.f;
-			file["Children"].append(lake);
-			const auto path = std::filesystem::temp_directory_path() / "sfe_feature_passes_lake.json";
+			file["id"] = "sky scene";
+			file["Properties"]["EnvironmentComponent"]["elevation"] = 40.f;
+			const auto path = std::filesystem::temp_directory_path() / "sfe_feature_passes_sky.json";
 			{
 				std::ofstream out(path);
 				out << file.toStyledString();
@@ -130,7 +112,7 @@ namespace SFE::EngineTests {
 			ECSHandler::destroyEntities(made);
 		}
 
-		const std::vector<std::string> kSky = { "Water", "Underwater", "Sky", "Mist" };
+		const std::vector<std::string> kSky = { "Environment", "Media" };
 	}
 
 	// With nothing in the world to draw and the settings as they are, no pass of the scene's features exists, nor
@@ -141,15 +123,16 @@ namespace SFE::EngineTests {
 		const int frames = renderSystem.renderedFrames();
 		step(3);
 		EXPECT_EQ(renderSystem.renderedFrames(), frames + 3);
-		for (const char* name : { "Water", "Underwater", "Glass", "Sky", "Mist", "ParticleSprites", "ParticleClearLiquid" }) {
+		for (const char* name : { "Transparent", "Environment", "ParticleSprites", "ParticleClearLiquid" }) {
 			EXPECT_FALSE(renderSystem.passOn(name)) << name << " exists with nothing to draw";
 		}
 		// The engine's own sky cover takes none of the sky: no map is drawn.
 		EXPECT_EQ(Render::RenderPasses::SkyCoverPass::strength(), 0.f);
 		EXPECT_FALSE(renderSystem.passOn("SkyCover"));
 		const auto& graphics = renderSystem.getRenderData().graphics;
+		EXPECT_EQ(renderSystem.passOn("Media"), graphics.volumetric);
 		const std::pair<const char*, bool> settings[] = { { "SSAO", graphics.ssao }, { "SSS", graphics.sss },
-			{ "ContactGI", graphics.contactGi }, { "SSR", graphics.ssr }, { "Volumetric", graphics.volumetric },
+			{ "ContactGI", graphics.contactGi }, { "SSR", graphics.ssr }, { "VolumeLight", graphics.volumetric },
 			{ "TAA", graphics.taa }, { "DoF", graphics.dof } };
 		for (const auto& [name, on] : settings) {
 			EXPECT_EQ(renderSystem.passOn(name), on) << name;
@@ -163,54 +146,62 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(renderSystem.renderPassNames(), Render::defaultPasses().names());
 	}
 
-	// A water under a sky makes the water's passes and the sky's on the next frame, in their places; gone, they go,
+	// A sky makes its passes on the next frame, in their places; gone, they go,
 	// everything they made with them: a second time round leaves the RHI as the first left it.
-	TEST(FeaturePasses, AWaterUnderASkyMakesThemAndTakesThemAway) {
+	TEST(FeaturePasses, SkyActivatesAndReleasesItsPasses) {
 		auto& renderSystem = renderer();
-		ecss::EntityId lake = ecss::INVALID_ID;
+		auto& option = renderSystem.graphicsSettings().volumetric;
+		const bool saved = option;
+		const Finally restore([&] { option = saved; step(2); });
+		option = false;
+		ecss::EntityId skyScene = ecss::INVALID_ID;
 		const Finally takeOut([&] {
-			if (lake != ecss::INVALID_ID) {
-				ECSHandler::destroyEntity(lake);
+			if (skyScene != ecss::INVALID_ID) {
+				ECSHandler::destroyEntity(skyScene);
 			}
 			step(3);
 		});
 		std::vector<bool> madeOn;
 		const auto cycle = [&] {
-			lake = lakeUnderSky();
+			skyScene = sky();
 			step(1);
 			for (const auto& name : kSky) {
 				madeOn.push_back(renderSystem.passOn(name));
 			}
-			ECSHandler::destroyEntity(lake);
-			lake = ecss::INVALID_ID;
+			ECSHandler::destroyEntity(skyScene);
+			skyScene = ecss::INVALID_ID;
 			step(3);
 			for (const auto& name : kSky) {
-				EXPECT_FALSE(renderSystem.passOn(name)) << name << " outlived the water and the sky";
+				EXPECT_FALSE(renderSystem.passOn(name)) << name << " outlived the sky";
 			}
 			return live();
 		};
 		const auto before = settled(cycle);
 		madeOn.clear();
 		const auto after = cycle();
-		EXPECT_EQ(after, before) << "a water and a sky made and taken away left behind (by kind): " << said(after) << " against "
+		EXPECT_EQ(after, before) << "a sky made and taken away left behind (by kind): " << said(after) << " against "
 			<< said(before);
 		ASSERT_EQ(madeOn.size(), kSky.size());
 		for (size_t i = 0; i < kSky.size(); ++i) {
-			EXPECT_TRUE(madeOn[i]) << kSky[i] << " was not made by a water under a sky";
+			EXPECT_TRUE(madeOn[i]) << kSky[i] << " was not made by a sky";
 		}
 		const auto names = renderSystem.renderPassNames();
 		EXPECT_EQ(names, Render::defaultPasses().names()) << "a pass made later is not in its place";
 	}
 
 	// The same through a scene loaded, and its entities destroyed.
-	TEST(FeaturePasses, ALoadedLakeMakesThemAndTakesThemAway) {
+	TEST(FeaturePasses, LoadedSkyActivatesAndReleasesItsPasses) {
 		auto& renderSystem = renderer();
+		auto& option = renderSystem.graphicsSettings().volumetric;
+		const bool saved = option;
+		const Finally restore([&] { option = saved; step(2); });
+		option = false;
 		ecss::EntityId root = ecss::INVALID_ID;
 		const Finally takeOut([&] {
 			takeOutScene(root);
 			step(3);
 		});
-		root = loadLake();
+		root = loadSky();
 		ASSERT_NE(root, ecss::INVALID_ID) << "the scene did not load";
 		step(1);
 		for (const auto& name : kSky) {
@@ -222,6 +213,108 @@ namespace SFE::EngineTests {
 		for (const auto& name : kSky) {
 			EXPECT_FALSE(renderSystem.passOn(name)) << name << " outlived the scene";
 		}
+	}
+
+	TEST(EnvironmentFields, VectorFieldProjectsToTheHorizontalPlane) {
+		ComponentsModule::VectorFieldComponent field{ { 0.f, 3.f, 4.f }, 10.f };
+		EXPECT_FLOAT_EQ(field.value().y, 6.f);
+		EXPECT_FLOAT_EQ(field.horizontal().y, 8.f);
+		field.direction = { 0.f, 0.f, 0.f };
+		EXPECT_EQ(field.value(), Math::Vec3{});
+	}
+
+	TEST(EnvironmentFields, AmbientTransmissionUsesTheDarkestActiveVolume) {
+		Render::AmbientVolumes volumes;
+		const Math::Vec3 point{};
+		EXPECT_FLOAT_EQ(volumes.transmission(point), 1.f);
+		Render::AmbientVolume volume;
+		for (auto& plane : volume.planes) {
+			plane = { 0.f, 0.f, 0.f, 1.f };
+		}
+		for (float pass : { 0.9f, 0.2f, 0.7f, 0.3f }) {
+			volume.attenuation.x = pass;
+			EXPECT_TRUE(volumes.add(volume));
+		}
+		EXPECT_FALSE(volumes.add(volume));
+		EXPECT_FLOAT_EQ(volumes.transmission(point), 0.2f);
+	}
+
+	TEST(FeaturePasses, LocalMediumWorksWithoutSkyOrShadowGrid) {
+		auto& system = renderer();
+		auto& option = system.graphicsSettings().volumetric;
+		const bool saved = option;
+		auto& registry = ECSHandler::registry();
+		const auto id = registry.takeEntity();
+		const Finally remove([&] {
+			ECSHandler::destroyEntity(id);
+			option = saved;
+			step(2);
+		});
+		option = false;
+		registry.addComponent<TransformComponent>(id, id);
+		using Medium = ComponentsModule::MediumComponent;
+		using Serializer = PropertiesModule::ComponentSerializer<Medium>;
+		Json::Value fields;
+		fields["radius"] = 15.f;
+		fields["inner_radius"] = 5.f;
+		fields["absorption"] = 0.25f;
+		fields["anisotropy"] = -0.2f;
+		Serializer::load(id, fields);
+		bool found = false;
+		for (const auto& [entity, medium] : registry.view<const Medium>()) {
+			if (entity == id && medium) {
+				found = true;
+				Json::Value savedFields;
+				Serializer::save(*medium, savedFields);
+				for (const auto& key : fields.getMemberNames()) {
+					EXPECT_EQ(savedFields[key], fields[key]) << key;
+				}
+			}
+		}
+		ASSERT_TRUE(found);
+		step(2);
+		EXPECT_TRUE(system.passOn("Media"));
+		EXPECT_FALSE(system.passOn("Environment"));
+		EXPECT_FALSE(system.passOn("VolumeLight"));
+		for (const auto& [entity, medium] : registry.view<Medium>()) {
+			if (entity == id && medium) {
+				medium->density = 0.f;
+			}
+		}
+		step(2);
+		EXPECT_FALSE(system.passOn("Media"));
+	}
+
+	// Transmission is a mesh material, including in a world without a sky.
+	TEST(FeaturePasses, TransmissionUsesTheTransparentListWithoutSky) {
+		auto& registry = ECSHandler::registry();
+		auto& system = renderer();
+		const auto id = registry.takeEntity();
+		const Finally remove([&] {
+			ECSHandler::destroyEntity(id);
+			step(2);
+		});
+		registry.addComponent<TransformComponent>(id, id);
+		registry.addComponent<MeshComponent>(id)->meshGraph.root().value = { (1u << 21) + 42, 0, 0, 3, 3 };
+		auto material = registry.addComponent<ComponentsModule::MaterialComponent>(id);
+		material->transparent = true;
+		material->castsShadow = false;
+		material->fragmentShader = "shaders/transmission.fs";
+		material->ior = 1.333f;
+		SystemsModule::TasksManager::instance()->notify({ id, SystemsModule::MESH_UPDATED });
+		const auto list = Render::GpuScene::List::Transparent;
+		for (int n = 0; n < 300 && !system.scene().instances(list); ++n) {
+			step();
+		}
+		step(1);
+		ASSERT_GT(system.scene().instances(list), 0u);
+		EXPECT_TRUE(system.passOn("Transparent"));
+		EXPECT_FALSE(system.passOn("Environment"));
+		bool found = false;
+		for (const auto& group : system.scene().groups(list)) {
+			found |= group.fragmentShader == "shaders/transmission.fs";
+		}
+		EXPECT_TRUE(found);
 	}
 
 	// Glass in the scene makes the glass pass on the next frame, its pipelines as it draws; the last glass gone, the
@@ -251,16 +344,16 @@ namespace SFE::EngineTests {
 		bool drawn = true;
 		const auto cycle = [&] {
 			glass = spawnGlass();
-			for (int frame = 0; frame < 300 && scene.instances(Render::GpuScene::List::Glass) == 0; ++frame) {
+			for (int frame = 0; frame < 300 && scene.instances(Render::GpuScene::List::Transparent) == 0; ++frame) {
 				step();
 			}
 			step(1);
-			drawn = drawn && scene.instances(Render::GpuScene::List::Glass) > 0 && renderSystem.passOn("Glass");
+			drawn = drawn && scene.instances(Render::GpuScene::List::Transparent) > 0 && renderSystem.passOn("Transparent");
 			ECSHandler::destroyEntity(glass);
 			glass = ecss::INVALID_ID;
 			step(2);
-			EXPECT_EQ(scene.instances(Render::GpuScene::List::Glass), 0u);
-			EXPECT_FALSE(renderSystem.passOn("Glass")) << "the glass pass outlived the last glass";
+			EXPECT_EQ(scene.instances(Render::GpuScene::List::Transparent), 0u);
+			EXPECT_FALSE(renderSystem.passOn("Transparent")) << "the glass pass outlived the last glass";
 			return live();
 		};
 		const auto before = settled(cycle);
@@ -317,7 +410,7 @@ namespace SFE::EngineTests {
 			renderSystem.removeRenderPass(added.back());
 			added.pop_back();
 		}
-		EXPECT_EQ(features, 17u) << "the engine's features are not the seventeen of the list";
+		EXPECT_EQ(features, 15u);
 	}
 
 	// The particles' pass and the liquid's are there before anything is let go, made with the renderer: the frame that

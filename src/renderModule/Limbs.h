@@ -14,7 +14,7 @@ namespace SFE::Render {
 	// A model names them in a file beside it, <model less its extension>.limbs (the tree converter's, scripts/tree_lab/
 	// to_model.py), and each of its vertices its own limb in its colour (Vertex3D::color, glTF COLOR_0: red and green two
 	// base-256 digits, each in the middle of its step). Every model's limbs are kept here back to back in one buffer,
-	// binding 38 of set 0 (GlassPass's, CascadedShadowPass's and SkyCoverPass's sets too), which a vertex shader that
+	// binding 38 of set 0 (TransparentPass's, CascadedShadowPass's and SkyCoverPass's sets too), which a vertex shader that
 	// defines SFE_WIND_LIMBS reads (sfe_wind.glsl's sfeWindLimbs, by the rule in sfe_limbs.glsl); the first record holds
 	// the numbers they are all moved by, Params group Wind.
 	class Limbs {

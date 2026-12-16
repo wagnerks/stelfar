@@ -12,7 +12,7 @@
 #include "componentsModule/DebugDataComponent.h"
 #include "componentsModule/Hierarchy.h"
 #include "componentsModule/LightSourceComponent.h"
-#include "componentsModule/SkyComponent.h"
+#include "componentsModule/EnvironmentComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/BinaryCache.h"
 #include "propertiesModule/SceneFilter.h"
@@ -74,8 +74,8 @@ namespace SFE::EngineTests {
 		ecss::EntityId loadSky(const float elevation, const float azimuth) {
 			Json::Value file;
 			file["id"] = "sky";
-			file["Properties"]["SkyComponent"]["sun_elevation"] = elevation;
-			file["Properties"]["SkyComponent"]["sun_azimuth"] = azimuth;
+			file["Properties"]["EnvironmentComponent"]["elevation"] = elevation;
+			file["Properties"]["EnvironmentComponent"]["azimuth"] = azimuth;
 			return loadWritten(file, "sfe_scene_events_sky_test.json");
 		}
 		// Taken out a few frames before the next test: the sky light baked again of no sky by then.
@@ -257,13 +257,13 @@ namespace SFE::EngineTests {
 		const auto sun = theSun();
 		ASSERT_NE(sun, ecss::INVALID_ID) << "no sun the shadows are cast from";
 		// A sun that stands elsewhere than the sun does now, so the test cannot pass by its standing there already.
-		ComponentsModule::SkyComponent file;
-		file.sunAzimuth = 133.f;
+		ComponentsModule::EnvironmentComponent file;
+		file.azimuth = 133.f;
 		{
 			const auto transform = registry.pinComponent<const TransformComponent>(sun);
 			ASSERT_TRUE(transform);
 			for (const float elevation : { 21.5f, 33.25f }) {
-				file.sunElevation = elevation;
+				file.elevation = elevation;
 				if (!(transform->getRotate() == file.sunRotation())) {
 					break;
 				}
@@ -271,9 +271,9 @@ namespace SFE::EngineTests {
 			ASSERT_FALSE(transform->getRotate() == file.sunRotation());
 		}
 
-		const auto root = loadSky(file.sunElevation, file.sunAzimuth);
+		const auto root = loadSky(file.elevation, file.azimuth);
 		const Finally takeOut([root] { takeOutScene(root, kSkySettles); });
-		ASSERT_TRUE(registry.hasComponent<ComponentsModule::SkyComponent>(root)) << "the scene did not load";
+		ASSERT_TRUE(registry.hasComponent<ComponentsModule::EnvironmentComponent>(root)) << "the scene did not load";
 		// The scene's sky as the passes see it.
 		const auto sky = Render::Atmosphere::sceneSky();
 		ASSERT_TRUE(sky);
@@ -307,12 +307,12 @@ namespace SFE::EngineTests {
 
 		const auto root = loadSky(21.5f, 133.f);
 		const Finally takeOut([root] { takeOutScene(root, kSkySettles); });
-		ASSERT_TRUE(registry.hasComponent<ComponentsModule::SkyComponent>(root)) << "the scene did not load";
+		ASSERT_TRUE(registry.hasComponent<ComponentsModule::EnvironmentComponent>(root)) << "the scene did not load";
 		step(3);
 		EXPECT_EQ(irradiance(), before) << "the scene's sky baked a frame behind, not when told of";
 
-		if (auto sky = registry.pinComponent<ComponentsModule::SkyComponent>(root)) {
-			sky->sunElevation += 20.f;
+		if (auto sky = registry.pinComponent<ComponentsModule::EnvironmentComponent>(root)) {
+			sky->elevation += 20.f;
 		}
 		step(3);
 		EXPECT_NE(irradiance(), before) << "a sky that changed not baked again";

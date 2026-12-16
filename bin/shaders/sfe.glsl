@@ -350,6 +350,12 @@ vec4 sfeGBufferEmissive(vec3 emissive, sampler2D map, vec2 uv) {
     }
     return vec4(emissive * pow(texture(map, uv).rgb, vec3(2.2)), 0.0);
 }
+// A fill with no picture of its own (bit 2048 of the map mask, GpuMaterialTable): its shade lit in the surface's own colour
+// as it is drawn (`albedo`, linear: its maps, its decals, the application's look over it), `share` of it, a fill (alpha 1).
+const uint kSfeOwnColourFill = 2048u;
+vec4 sfeGBufferOwnFill(vec3 share, vec3 albedo) {
+    return vec4(share * albedo, 1.0);
+}
 
 #endif
 

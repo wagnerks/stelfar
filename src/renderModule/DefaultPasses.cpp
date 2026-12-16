@@ -15,19 +15,19 @@
 #include "renderModule/renderPasses/DoFPass.h"
 #include "renderModule/renderPasses/FinalPass.h"
 #include "renderModule/renderPasses/GeometryPass.h"
-#include "renderModule/renderPasses/GlassPass.h"
+#include "renderModule/renderPasses/TransparentPass.h"
 #include "renderModule/renderPasses/GUIPass.h"
 #include "renderModule/renderPasses/ImpostorBakePass.h"
 #include "renderModule/renderPasses/ImGuiPass.h"
 #include "renderModule/renderPasses/LightingPass.h"
-#include "renderModule/renderPasses/MistPass.h"
+#include "renderModule/renderPasses/MediaPass.h"
 #include "renderModule/renderPasses/ParticlePass.h"
 #include "renderModule/renderPasses/PointLightPass.h"
 #include "renderModule/renderPasses/ScatterPass.h"
 #include "renderModule/renderPasses/SceneDepthPass.h"
 #include "renderModule/renderPasses/SkyCoverPass.h"
 #include "renderModule/renderPasses/SkyCoverRaysPass.h"
-#include "renderModule/renderPasses/SkyPass.h"
+#include "renderModule/renderPasses/EnvironmentPass.h"
 #include "renderModule/renderPasses/SSAOPass.h"
 #include "renderModule/renderPasses/SSRPass.h"
 #include "renderModule/renderPasses/SSSPass.h"
@@ -36,8 +36,7 @@
 #include "renderModule/renderPasses/SunShadowPass.h"
 #include "renderModule/renderPasses/TAAPass.h"
 #include "renderModule/renderPasses/TextOverlayPass.h"
-#include "renderModule/renderPasses/VolumetricPass.h"
-#include "renderModule/renderPasses/WaterPass.h"
+#include "renderModule/renderPasses/VolumeLightPass.h"
 
 namespace SFE::Render {
 	namespace {
@@ -49,7 +48,7 @@ namespace SFE::Render {
 			return [setting](const RenderData& data) { return data.graphics.*setting; };
 		}
 
-		// While the scene has a sky (a SkyComponent), as the sky's passes ask it in render (Atmosphere::skyParams).
+		// While the scene has a sky (a EnvironmentComponent), as the sky's passes ask it in render (Atmosphere::skyParams).
 		bool underSky(const RenderData&) {
 			return Atmosphere::sceneSky(false).has_value();
 		}
@@ -59,11 +58,10 @@ namespace SFE::Render {
 			return RenderPasses::SkyCoverPass::strength() > 0.f;
 		}
 
-		// While the scene's glass list has an instance: glass goes with the last of it, not with its group, which stays
-		// until the list is built again.
-		bool glassInScene(const RenderData&) {
+		// The transparent list can keep empty groups. Activate the pass only for live instances.
+		bool transparentInScene(const RenderData&) {
 			auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
-			return renderSystem && renderSystem->scene().instances(GpuScene::List::Glass) > 0;
+			return renderSystem && renderSystem->scene().instances(GpuScene::List::Transparent) > 0;
 		}
 
 		// From the first particle let go, for good: what is let go comes and goes with play (a step in the water, a wheel
@@ -113,15 +111,13 @@ namespace SFE::Render {
 		list.append(PassEntry::feature<SkyCoverRaysPass>(
 			"SkyCoverRays", skyCovered, { SkyCoverRaysPass::kRays, SkyCoverRaysPass::kOwn }));
 		list.append(PassEntry::of<LightingPass>("Lighting"));
-		list.append(PassEntry::feature<SkyPass>("Sky", underSky));
+		list.append(PassEntry::feature<EnvironmentPass>("Environment", underSky));
 		list.append(PassEntry::feature<SSSPass>("SSS", whileOn(&GraphicsSettings::sss)));
 		list.append(PassEntry::feature<ContactGIPass>("ContactGI", whileOn(&GraphicsSettings::contactGi)));
 		list.append(PassEntry::feature<SSRPass>("SSR", whileOn(&GraphicsSettings::ssr)));
-		list.append(PassEntry::feature<WaterPass>("Water", waterUnderSky));
-		list.append(PassEntry::feature<MistPass>("Mist", underSky));
-		list.append(PassEntry::feature<GlassPass>("Glass", glassInScene));
-		list.append(PassEntry::feature<VolumetricPass>("Volumetric", whileOn(&GraphicsSettings::volumetric)));
-		list.append(PassEntry::feature<UnderwaterPass>("Underwater", waterUnderSky));
+		list.append(PassEntry::feature<VolumeLightPass>("VolumeLight", whileOn(&GraphicsSettings::volumetric), { VolumeLightPass::kLight }));
+		list.append(PassEntry::feature<MediaPass>("Media", MediaPass::active));
+		list.append(PassEntry::feature<TransparentPass>("Transparent", transparentInScene));
 		list.append(PassEntry::feature<TAAPass>("TAA", whileOn(&GraphicsSettings::taa)));
 		list.append(PassEntry::feature<ParticleClearLiquidPass>("ParticleClearLiquid", underSky, {}, liquid));
 		list.append(PassEntry::feature<ParticleSpritePass>("ParticleSprites", underSky, {}, { FrameId::ParticleBuffer }));

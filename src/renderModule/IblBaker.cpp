@@ -183,26 +183,26 @@ namespace SFE::Render {
 		// drawn in: they only whiten the sky in proportion to how much of it they cover.
 		constexpr float kSkyLightCap = 0.9f;
 
-		F3 outdoorColor(F3 dir, const ComponentsModule::SkyComponent& sky, float sunIntensity) {
+		F3 outdoorColor(F3 dir, const ComponentsModule::EnvironmentComponent& sky, float sunIntensity) {
 			const auto toSun = sky.toSun();
 			const auto sky3 = [&](const Math::Vec3& d) {
-				auto clear = Atmosphere::radiance(d, toSun) * (Atmosphere::kSkyBrightness * sunIntensity);
+				auto clear = Atmosphere::radiance(d, toSun) * (Atmosphere::brightness() * sunIntensity);
 				// The glow right around the sun is the sun itself as far as lighting goes, and the direct light already
 				// carries it: left in, a low sun washes every slope facing it out to beige.
 				const float peak = (std::max)({ clear.x, clear.y, clear.z });
 				if (peak > kSkyLightCap) {
 					clear = clear * (kSkyLightCap / peak);
 				}
-				const float grey = (clear.x + clear.y + clear.z) / 3.f * 1.6f;
-				const float cover = std::clamp(sky.cloudCoverage, 0.f, 1.f) * 0.55f;
-				return F3{ clear.x + (grey - clear.x) * cover, clear.y + (grey - clear.y) * cover, clear.z + (grey - clear.z) * cover };
+				const float grey = (clear.x + clear.y + clear.z) / 3.f;
+				const float cover = std::clamp(sky.ambientDesaturation, 0.f, 1.f);
+				return F3{ (clear.x + (grey - clear.x) * cover) * sky.ambientGain, (clear.y + (grey - clear.y) * cover) * sky.ambientGain, (clear.z + (grey - clear.z) * cover) * sky.ambientGain };
 			};
 			dir = norm(dir);
 			if (dir.y >= 0.f) {
 				return sky3({ dir.x, dir.y, dir.z });
 			}
 			// The ground (the sky's groundAlbedo) lit by the sun and the sky above it.
-			const auto sun = Atmosphere::sunTransmittance(toSun) * (sunIntensity * sky.sunThrough * (std::max)(toSun.y, 0.f));
+			const auto sun = Atmosphere::sunTransmittance(toSun) * (sunIntensity * sky.directTransmission * (std::max)(toSun.y, 0.f));
 			const F3 zenith = sky3({ 0.f, 1.f, 0.f });
 			const F3 irradiance = add(F3{ sun.x, sun.y, sun.z }, mul(zenith, kPi));
 			const F3 ground = mul(mul(F3{ sky.groundAlbedo.x, sky.groundAlbedo.y, sky.groundAlbedo.z }, irradiance), 1.f / kPi);
@@ -217,7 +217,7 @@ namespace SFE::Render {
 		}
 	}
 
-	IblTexels computeIbl(const std::optional<ComponentsModule::SkyComponent>& sky, const float sunIntensity) {
+	IblTexels computeIbl(const std::optional<ComponentsModule::EnvironmentComponent>& sky, const float sunIntensity) {
 		IblTexels texels;
 		std::vector<float> env(6 * kEnvSize * kEnvSize * 4);
 		for (int face = 0; face < 6; ++face) {

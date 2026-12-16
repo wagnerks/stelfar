@@ -7,8 +7,8 @@
   backend can be changed while the game runs. Shaders are GLSL, compiled to SPIR-V at run time and cached: Vulkan takes
   it, Direct3D is given HLSL and OpenGL GLSL written back from it.
 - A GPU-driven deferred renderer (`renderModule/`, `RenderSystem`): culling and mesh LOD on the GPU, cascaded sun
-  shadows, sky light from a procedural sky, SSAO, SSR, water (its wind's waves the same for what floats on it:
-  `renderModule/WaterWaves.h`), mist, glass, particles, TAA and the rest of `Render::defaultPasses()`. The temporal
+  shadows, sky light from a procedural sky, SSAO, SSR, transparent materials, mist,
+  particles, TAA and the rest of `Render::defaultPasses()`. The temporal
   resolve draws a render made smaller than the window up to it (the render scale), by its own resolve or by the
   device's own upscaler where there is one: DLSS through NVIDIA's NGX under Vulkan (`RenderHardwareInterface::upscaler`,
   `cmdUpscale`, `rhi/Upscale.h`; `Graphics/upscaler`: 0 the own, 1 the device's drawing up, 2 always; `Graphics/upscaler

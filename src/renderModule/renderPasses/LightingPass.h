@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "renderModule/Held.h"
+#include "renderModule/AmbientVolumes.h"
 #include "renderModule/renderPasses/RenderPass.h"
 #include "renderModule/IblBaker.h"
 #include "multithreading/Tasks.h"
@@ -84,23 +85,15 @@ namespace SFE::Render::RenderPasses {
 			float rimStrength = 0.f;
 			// The TAA frame for noise that moves every frame, or -1 without TAA to resolve it.
 			float taaFrame = -1.f;
-			// The scene sky's cloud coverage, for the shadows the clouds cast on the ground.
-			float cloudCoverage = 0.f;
+			float reserved = 0.f;
 			// The sky's light overhead a fill of a surface's shade is given for (MaterialComponent::fillLight): the fill
 			// goes as the sky's light now against it (deferred_shading.fs). 0: as given, whatever the sky.
 			float fillSky = 0.f;
 			// GraphicsSettings::ssaoSun.
 			float ssaoSun = 0.f;
-			float shelterCount = 0.f;
-			// ShelterComponent::kSoft: the metres from a shelter's walls and roof over which its inside comes in.
-			float shelterSoft = 0.f;
-			// The ShelterComponents in the scene, the first kMostShelters.
-			static constexpr int kMostShelters = 4;
-			struct Shelter {
-				Math::Mat4 toLocal{};  // world to the shelter's own space
-				Math::Vec4 box{};      // x width, y the ridge's height, z length, w the eaves' height
-				Math::Vec4 sky{};      // x the share of the sky's light that comes in
-			} shelters[kMostShelters];
+			float volumeCount = 0.f;
+			float volumePadding = 0.f;
+			decltype(AmbientVolumes::volumes) volumes{};
 			// What stands over the scene (SkyCoverPass): world to its map, and x the share of the sky it takes, 0 without
 			// the map, y the lift.
 			Math::Mat4 skyCoverMatrix{ 1.f };
@@ -156,8 +149,8 @@ namespace SFE::Render::RenderPasses {
 		IblMaps mIbl;
 		IblMaps mIblSpare; // what the next bake is written into, then swapped with mIbl
 		// What the sky light was baked from, and the bake under way on a worker.
-		std::array<float, 8> mIblKey{};
-		std::array<float, 8> mIblShown{}; // what the maps bound were baked from
+		std::array<float, 9> mIblKey{};
+		std::array<float, 9> mIblShown{}; // what the maps bound were baked from
 		SFE::Tasks::Future<IblTexels> mIblBaking;
 		// Whether the sky light shown is not the sky's now (lightBehind), and the frame whose sky that is (the device's thread
 		// writes them, the first first), told to what waits for the picture.
@@ -169,7 +162,7 @@ namespace SFE::Render::RenderPasses {
 		// mIbl bound for the frames to come.
 		void useSkyLight(SystemsModule::RenderData& renderDataHandle);
 		void updateSkyLight(SystemsModule::RenderData& renderDataHandle);
-		static std::array<float, 8> skyLightKey(const SystemsModule::RenderData& renderDataHandle);
+		static std::array<float, 9> skyLightKey(const SystemsModule::RenderData& renderDataHandle);
 
 		struct BoundImage {
 			TextureHandle texture;
@@ -190,7 +183,6 @@ namespace SFE::Render::RenderPasses {
 			BoundImage sunShadow{};
 			BoundImage pointShadow{};
 			BoundImage outlines{};
-			BoundImage clouds{};
 			BoundImage csm{};
 			BoundImage csmDepth{};
 			BoundImage skyCover{};

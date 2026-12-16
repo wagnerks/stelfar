@@ -42,7 +42,8 @@ void main() {
     vec3 root = pose.rootScale.xyz;
     float c = pose.turn.x;
     float s = pose.turn.y;
-    vec3 local = aPos * pose.rootScale.w;
+    // One of a layer that tiles the ground (Scatter::Layer::tiles) is scaled in height alone: its spread is its cell's.
+    vec3 local = shapes[shape].tint.w > 0.5 ? vec3(aPos.x, aPos.y * pose.rootScale.w, aPos.z) : aPos * pose.rootScale.w;
     local = vec3(local.x * c - local.z * s, local.y, local.x * s + local.z * c);
     vec3 normal = vec3(aNormal.x * c - aNormal.z * s, aNormal.y, aNormal.x * s + aNormal.z * c);
     vec2 away = vec2(0.0);

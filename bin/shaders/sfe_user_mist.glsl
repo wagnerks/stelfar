@@ -1,9 +1,9 @@
 #ifndef SFE_USER_MIST_GLSL
 #define SFE_USER_MIST_GLSL
-// A hook of mist.fs: a medium of the application's own along the view ray, besides the engine's mist and haze. An
-// application stands in for this file with one of the same name in its content's shaders/. mist.fs includes it at file
-// scope after all its own declarations and before main, so a body here may read everything mist.fs declares: its
-// MistBlock `fog`, the shared matrices, the scene depth, the sky, PI and the helpers of sfe.glsl. It may declare its
+// A hook of media.fs: a medium of the application's own along the view ray, besides the engine's mist and haze. An
+// application stands in for this file with one of the same name in its content's shaders/. media.fs includes it at file
+// scope after all its own declarations and before main, so a body here may read everything media.fs declares: its
+// MediaBlock `fog`, the shared matrices, the scene depth, the sky, PI and the helpers of sfe.glsl. It may declare its
 // own frame data in the user frame set, set 3, bindings 40-63 (UserFrameSet.h), which every pipeline compiling this
 // hook lays out and binds.
 //

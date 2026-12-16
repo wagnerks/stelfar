@@ -17,7 +17,6 @@
 #include "renderModule/TextRenderer.h"
 #include "renderModule/Utils.h"
 #include "renderModule/renderPasses/SkyCoverPass.h"
-#include "componentsModule/ShelterComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
 #include "systemsModule/systems/CameraSystem.h"
@@ -36,13 +35,7 @@ namespace {
 	constexpr uint32_t kBloomTile = 16;
 	uint32_t gFrame = 0;
 
-	// A number to tune (Params), read here only: static, it is bound once and for good.
-	const bool kEyeAdaptsBound = [] {
-		SFE::Params::bind("Shelter", "eye adapts", ShelterComponent::eyeAdapts, { .help = "How much of a shelter's dark, "
-			"and of what stands over the eye (SkyCoverPass), the eye makes up, in stops: 1 all of it, as auto exposure does "
-			"out in the open." });
-		return true;
-	}();
+
 }
 
 SFE::Render::Held<SFE::Render::PipelineHandle> FinalPass::makeFullscreen(SFE::Render::RenderHardwareInterface* rhi, RenderPassHandle renderPass, const char* vsPath, const char* fsPath) {
@@ -404,14 +397,7 @@ void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render:
 }
 
 void FinalPass::gather(SystemsModule::RenderData& renderDataHandle) {
-	float skyIn = 1.f;
-	for (const auto& [id, shelter, transform] : ECSHandler::registry().view<const ShelterComponent, const TransformComponent>()) {
-		if (shelter && transform) {
-			const auto local = Math::inverseAffine(transform->getTransform()) * Math::Vec4{ renderDataHandle.mCameraPos, 1.f };
-			skyIn = (std::min)(skyIn, 1.f + (shelter->sky - 1.f) * shelter->inside({ local.x, local.y, local.z }));
-		}
-	}
-	mSkyIn = skyIn;
+	mSkyIn = renderDataHandle.ambient.transmission(renderDataHandle.mCameraPos);
 	if (auto* cameras = ECSHandler::getSystem<SystemsModule::CameraSystem>()) {
 		if (const auto transform = ECSHandler::registry().pinComponent<const TransformComponent>(cameras->getCurrentCamera())) {
 			mCameraPos = transform->getPos(true);
@@ -435,7 +421,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	mPostParams.bloomStrength = gfx.bloom ? gfx.bloomStrength : 0.f;
 	mPostParams.exposure = gfx.exposure;
 	if (const auto sky = Render::Atmosphere::sceneSky()) {
-		mPostParams.exposure *= 1.f - sky->gloom;
+		mPostParams.exposure *= sky->exposureScale;
 	}
 	mPostParams.ca = gfx.chromaticAberration;
 	mPostParams.sharpness = gfx.sharpness;
@@ -468,7 +454,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	mPostParams.extra[0] = gfx.sunRays;
 	mPostParams.extra[2] = gfx.timeGrade;
 	// The eye under a roof makes up only part of the dark the roof keeps the sky's light out by.
-	mPostParams.extra[1] = std::pow((std::max)(mSkyIn, 1e-3f), 1.f - ShelterComponent::eyeAdapts);
+	mPostParams.extra[1] = std::pow((std::max)(mSkyIn, 1e-3f), 1.f - renderDataHandle.ambient.eyeAdaptation);
 	// A debug term carries a value to be read off the image, not a picture to be graded. Exposure
 	// silently rescales it, which turns any absolute reading into nonsense.
 	if (Render::debugView() != 0) {

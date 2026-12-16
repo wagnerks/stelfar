@@ -194,8 +194,9 @@ namespace SFE::PropertiesModule {
 		// frame, so being read again is all they need.
 		std::unordered_map<std::string, PropertiesSystem::Reloadable>& reloadables() {
 			static std::unordered_map<std::string, PropertiesSystem::Reloadable> table{
-				{ "SkyComponent", { [](ecss::EntityId, const Json::Value&) { return true; }, {} } },
-				{ "WindComponent", { [](ecss::EntityId, const Json::Value&) { return true; }, {} } },
+				{ "EnvironmentComponent", { [](ecss::EntityId, const Json::Value&) { return true; }, {} } },
+				{ "MediumComponent", { [](ecss::EntityId, const Json::Value&) { return true; }, {} } },
+				{ "VectorFieldComponent", { [](ecss::EntityId, const Json::Value&) { return true; }, {} } },
 			};
 			return table;
 		}

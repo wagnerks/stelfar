@@ -688,7 +688,7 @@ void ScatterPass::State::loadModels() {
 					shape.row.tint[0] = material.baseColor.x;
 					shape.row.tint[1] = material.baseColor.y;
 					shape.row.tint[2] = material.baseColor.z;
-					shape.row.tint[3] = 1.f;
+					shape.row.tint[3] = layer.decl.tiles ? 1.f : 0.f;
 					shape.row.shape[2] = solid ? 1.f : 0.f;
 					shape.row.shape[3] = static_cast<float>(models.size());
 					shapes.push_back(shape);
@@ -735,6 +735,10 @@ void ScatterPass::State::loadModels() {
 		}
 		layer.meanSize = layer.decl.kinds.empty() ? 0.f : sizes / static_cast<float>(layer.decl.kinds.size());
 		layer.cells = (std::max)(1, static_cast<int>(kChunk / layer.decl.spacing));
+		if (layer.decl.tiles && std::fabs(kChunk / static_cast<float>(layer.cells) - layer.decl.spacing) > 1e-3f * layer.decl.spacing) {
+			LogsModule::Logger::LOG_WARNING("Scatter: layer '%s' tiles the ground, but its cells are %.4f metres apart, not its %.4f: a chunk's %g metres hold no whole number of them",
+				layer.decl.name.c_str(), kChunk / static_cast<float>(layer.cells), layer.decl.spacing, kChunk);
+		}
 		if (layer.decl.skyline && skylineLayer < 0) {
 			skylineLayer = static_cast<int>(l);
 		}
@@ -782,6 +786,7 @@ void ScatterPass::State::loadModels() {
 		row.seen[3] = decl.sway;
 		row.measure[0] = model.height;
 		row.measure[1] = model.reach;
+		row.measure[2] = layers[kind.layer].decl.tiles ? 1.f : 0.f;
 		row.more[0] = model.firstShape;
 		row.more[1] = model.shapes;
 		row.more[2] = decl.word;
@@ -1453,7 +1458,7 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 				layer.reach = (std::max)(layer.reach, Rules::metresAt(s.kinds[k].size * decl.stands, ppu, numbers.reachPixels));
 			}
 		}
-		layer.full = Rules::metresAt(layer.leastSize, ppu, numbers.fullPixels);
+		layer.full = Rules::wholeTo(layer.leastSize, layer.reach, layer.decl.tiles, ppu, numbers.fullPixels);
 		layer.fadeFrom = layer.reach * numbers.fadeFrom;
 		gStats.layers[l] = { (std::min)(layer.full, layer.reach), layer.fadeFrom, layer.reach };
 	}

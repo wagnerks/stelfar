@@ -20,7 +20,7 @@ SFE_SKY_COVER_FN float sfeSkyCoverRingTan(uint ring) {
 }
 
 // The heights over the point at which a ray asks the map, in lifts: the first at the lift itself, below which nothing
-// counts (grass, a body, a car's roof, a tent's under its own ShelterComponent), then every 1.4 of it to ten lifts and
+// counts (grass, a body, a car's roof, low occluders with local attenuation), then every 1.4 of it to ten lifts and
 // more, over a pine's crown at the lift of 3 m. Evenly, not further apart the higher: a ray passes over a wood between
 // two of them only where a wood's top is less than 1.4 lifts over the height at which the ray reaches it.
 SFE_SKY_COVER_FN float sfeSkyCoverRise(uint tap) {

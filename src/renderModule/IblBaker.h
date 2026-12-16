@@ -2,7 +2,7 @@
 #include <optional>
 #include <vector>
 
-#include "componentsModule/SkyComponent.h"
+#include "componentsModule/EnvironmentComponent.h"
 #include "rhi/RenderHardwareInterface.h"
 #include "renderModule/Held.h"
 
@@ -24,7 +24,7 @@ namespace SFE::Render {
 		std::vector<float> brdfLut;
 	};
 	// Worked out on any thread from `sky` (none: the studio environment), most of what a bake costs.
-	IblTexels computeIbl(const std::optional<ComponentsModule::SkyComponent>& sky, float sunIntensity);
+	IblTexels computeIbl(const std::optional<ComponentsModule::EnvironmentComponent>& sky, float sunIntensity);
 	// On the render thread: into `maps`, made the first time and written over after.
 	void uploadIbl(RenderHardwareInterface* rhi, const IblTexels& texels, IblMaps& maps);
 }

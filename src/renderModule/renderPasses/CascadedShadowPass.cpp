@@ -262,7 +262,7 @@ void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 		// An outdoor scene places the sun itself, and the air it shines through colours it.
 		if (const auto sky = Render::Atmosphere::sceneSky()) {
 			placeSun(*transform, sky->sunRotation());
-			worldLight->setLightColor(Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->sunThrough);
+			worldLight->setLightColor(Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->directTransmission);
 		} else {
 			placeSun(*transform, { -32.f, 28.f, 8.f });
 		}
@@ -278,7 +278,7 @@ void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 			placeSun(*sun, sky->sunRotation());
 		}
 		if (auto light = ECSHandler::registry().pinComponent<LightSourceComponent>(mShadowSource)) {
-			light->setLightColor(Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->sunThrough);
+			light->setLightColor(Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->directTransmission);
 		}
 	});
 
@@ -554,8 +554,7 @@ void CascadedShadowPass::gather(SystemsModule::RenderData& renderDataHandle) {
 	// The sun moves with the time of day, and once it is down the moon takes its place: the same light from the other
 	// side of the sky, faint and cold, so the night has a direction to it and the trees still lay shadows.
 	if (const auto sky = Render::Atmosphere::sceneSky()) {
-		const float night = std::clamp((0.04f - sky->toSun().y) / 0.1f, 0.f, 1.f);
-		const auto rotation = night > 0.5f ? sky->moonRotation() : sky->sunRotation();
+		const auto rotation = sky->secondary ? sky->secondary->rotation : sky->sunRotation();
 		if (rotation != mSunRotation) {
 			mSunRotation = rotation;
 			if (auto transform = ECSHandler::registry().pinComponent<TransformComponent>(mShadowSource)) {
@@ -563,11 +562,8 @@ void CascadedShadowPass::gather(SystemsModule::RenderData& renderDataHandle) {
 			}
 		}
 		if (auto light = ECSHandler::registry().pinComponent<LightSourceComponent>(mShadowSource)) {
-			const auto sun = Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->sunThrough;
-			// Moonlight is sunlight bounced off a grey rock: a thousandth of it, and blue to the eye at that level.
-			const Math::Vec3 moon{ 0.55f * 0.02f, 0.65f * 0.02f, 1.0f * 0.02f };
-			// Through the same clouds as the sun's: under a deck it lays no shadows and draws no shafts in the air.
-			light->setLightColor(night > 0.5f ? moon * (night * sky->sunThrough) : sun);
+			const auto sun = Render::Atmosphere::sunTransmittance(sky->toSun()) * sky->directTransmission;
+			light->setLightColor(sky->secondary ? sky->secondary->color : sun);
 		}
 	}
 
@@ -937,7 +933,7 @@ void CascadedShadowPass::updateRenderData(SystemsModule::RenderData& renderDataH
 	mData.shadowsIntensity = shadowsComp->shadowIntensity;
 	// Under cloud the shadows go with the sun that casts them.
 	if (const auto sky = Render::Atmosphere::sceneSky()) {
-		mData.shadowsIntensity *= 0.2f + 0.8f * sky->sunThrough;
+		mData.shadowsIntensity *= sky->shadowStrength;
 	}
 
 	renderDataHandle.frame.setData(FrameId::Csm, &mData);

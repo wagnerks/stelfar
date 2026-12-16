@@ -20,7 +20,6 @@ layout(SFE_SET(0, 23)) uniform sampler2D gEmissive; // the light surfaces give o
 layout(SFE_SET(0, 12)) uniform samplerCube irradianceMap;
 layout(SFE_SET(0, 13)) uniform samplerCube prefilterMap;
 layout(SFE_SET(0, 14)) uniform sampler2D brdfLUT;
-layout(SFE_SET(0, 21)) uniform sampler2D cloudLayer;
 // The sun's shadow over what is drawn, 0 lit and 1 in shadow (SunShadowPass, sun_shadow.fs): looked up there with its
 // disk turned a sixteenth each over a 4x4 block and averaged back over the block, so it leaves no grain; a texel for
 // every pixel up to 2160 lines, every second each way from there (sfeFullSizePixels), brought back by `upsampled`.
@@ -32,11 +31,10 @@ layout(SFE_SET(0, 22)) uniform usampler2D skyCoverRays;
 // rest.
 layout(SFE_SET(0, 24)) uniform sampler2D skyCoverOwn;
 
-// A ShelterComponent, as LightingPass::DrawData::Shelter has it.
-struct Shelter {
-    mat4 toLocal; // world to its own space
-    vec4 box;     // x width, y the ridge's height, z length, w the eaves' height
-    vec4 sky;     // x the share of the sky's light that comes in
+struct AmbientVolume {
+    mat4 toLocal;
+    vec4 planes[6];
+    vec4 attenuation;
 };
 
 layout(SFE_SET(1, 15), std140) uniform PushConstants {
@@ -60,31 +58,30 @@ layout(SFE_SET(1, 15), std140) uniform PushConstants {
     float sheenStrength;
     float rimStrength;
     float taaFrame;  // -1 without TAA
-    float cloudCoverage;
+    float reserved;
     float fillSky; // the sky's light overhead a fill of a shade is given for (MaterialComponent::fillLight), 0 as given
     float ssaoSun; // the share of the AO the sun's light takes
-    float shelterCount;
-    float shelterSoft; // ShelterComponent::kSoft, metres
-    // The ShelterComponents, the first four.
-    Shelter shelters[4];
+    float volumeCount;
+    float volumePadding;
+    AmbientVolume volumes[4];
     // What stands over the scene (SkyCoverPass): world to its map, and x the share of the sky it takes (0: no map), y
     // the lift (sfe_sky_cover.glsl).
     mat4 skyCoverMatrix;
     vec4 skyCover;
 } pc;
 
-// The share of the sky's light that reaches `at` under the shelters (ShelterComponent::inside, over pc.shelterSoft, its
-// kSoft): what is inside one takes only its share, what is out in the open all of it.
+// Same half-spaces and fade as AmbientVolume::weight for camera exposure.
 float skyOpen(vec3 at) {
     float open = 1.0;
-    for (int i = 0; i < int(pc.shelterCount + 0.5); ++i) {
-        vec3 local = (pc.shelters[i].toLocal * vec4(at, 1.0)).xyz;
-        vec4 box = pc.shelters[i].box;
-        float halfWide = max(box.x * 0.5, 1e-3);
-        float across = abs(local.x);
-        float roof = box.w + (box.y - box.w) * (1.0 - across / halfWide);
-        float depth = min(min(halfWide - across, box.z * 0.5 - abs(local.z)), roof - local.y);
-        open = min(open, mix(1.0, pc.shelters[i].sky.x, smoothstep(0.0, pc.shelterSoft, depth)));
+    for (int i = 0; i < int(pc.volumeCount); ++i) {
+        vec4 p = pc.volumes[i].toLocal * vec4(at, 1.0);
+        vec2 fade = pc.volumes[i].attenuation.xy;
+        float width = max(fade.y, 1e-5);
+        float depth = width;
+        for (int j = 0; j < 6; ++j) {
+            depth = min(depth, dot(pc.volumes[i].planes[j], p));
+        }
+        open = min(open, mix(1.0, fade.x, smoothstep(0.0, width, depth)));
     }
     return open;
 }
@@ -430,7 +427,7 @@ void main() {
     const vec3 FragPos = sfeScenePosition(sceneDepth, TexCoords, matrices.invProjection, matrices.invView);
     const vec4 normalSample = texture(gNormal, TexCoords);
     const vec3 nSample = normalSample.rgb;
-    // Nothing drawn here (the sky, which SkyPass paints over): black, as the end of the shader would have written it
+    // Nothing drawn here (the sky, drawn by the background pass): black, as the end of the shader would have written it
     // after lighting it and filtering the shadow for nothing. The debug views still go through.
     if (dot(nSample, nSample) < 0.01 && pc.debugTerm < 0.5) {
         FragColor = vec4(0.0, 0.0, 0.0, 1.0);

@@ -192,9 +192,15 @@ void main() {
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, texture(texture_occlusion, uvAo, matrices.patchDeepest.w), kSfeOcclusionChannel));
     // A body's inside (bit 256 seen from behind) lies in its own shade: none of the light its outside gives off.
     const bool inside = (maps & 256u) != 0u && !gl_FrontFacing;
-    gEmissive = sfeGBufferEmissive(inside ? vec3(0.0) : vec3(pc.emissiveR, pc.emissiveG, pc.emissiveB), texture_emissive, uvOf(128u));
-    // Bit 1024: that light is a fill of its shade, dimmed with the sky's (MaterialComponent::fillLight).
-    gEmissive.a = (maps & 1024u) != 0u ? 1.0 : 0.0;
+    const vec3 ownLight = inside ? vec3(0.0) : vec3(pc.emissiveR, pc.emissiveG, pc.emissiveB);
+    if ((maps & kSfeOwnColourFill) != 0u) {
+        // A fill with no picture of its own: the shade in the colour the leaf is drawn in here.
+        gEmissive = sfeGBufferOwnFill(ownLight, linAlb);
+    } else {
+        gEmissive = sfeGBufferEmissive(ownLight, texture_emissive, uvOf(128u));
+        // Bit 1024: that light is a fill of its shade, dimmed with the sky's (MaterialComponent::fillLight).
+        gEmissive.a = (maps & 1024u) != 0u ? 1.0 : 0.0;
+    }
 #endif
 }
 

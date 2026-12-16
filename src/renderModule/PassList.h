@@ -13,8 +13,8 @@ namespace SFE::Render {
 	// it exists, the frames it runs on, and the frame's keys it gives others and needs of them.
 	//
 	// Two facts, at two paces:
-	// - `on`: whether the pass exists. A setting (a GraphicsSettings switch) or a fact of the scene's content (a water, a
-	//   sky, glass, a drop ever let go): it changes when the settings or the scene do, never with the frame. Asked every
+	// - `on`: whether the pass exists. A setting (a GraphicsSettings switch) or a fact of the scene's content (a sky,
+	//   a transparent mesh, a drop ever let go): it changes when the settings or the scene do, never with the frame. Asked every
 	//   frame before the frame is recorded (RenderSystem::settlePasses): come true, the pass is made and initialised and
 	//   draws that frame; gone false, it is destroyed and everything it held goes with it -- its objects held through
 	//   Render::Held, its screen targets from Render::Resources -- what it shares staying while another holder does. A
@@ -61,9 +61,13 @@ namespace SFE::Render {
 	// errors(), which RenderSystem reports as it is made; so are a key a pass needs that no enabled pass before it gives,
 	// and a key two of them give. The list is the order, writers before readers: nothing is sorted. Order, the two
 	// predicates and the keys are all a pass gets from the list; a replacement keeps what others find a pass by besides
-	// its name (WaterPass finds LightingPass by type, CascadedShadowPass the ShadowCasterPass ones).
+	// its name (CascadedShadowPass the ShadowCasterPass ones).
 	class PassList {
 	public:
+		// Application snapshots taken on the main thread before feature predicates are evaluated.
+		// These also run when the frame has no instance of the corresponding pass yet.
+		std::vector<std::function<void(SystemsModule::RenderData&)>> frameInputs;
+
 		bool append(PassEntry entry);
 		bool insertAfter(std::string_view anchor, PassEntry entry);
 		bool insertAfter(std::string_view anchor, std::vector<PassEntry> run);   // in its order, the first right after
@@ -85,7 +89,7 @@ namespace SFE::Render {
 
 	// The engine's passes in draw order: the core, which always exists, and the features, each existing while its setting
 	// is on (GraphicsSettings' ssao, ssr, volumetric, taa, dof, sss, contactGi) or while the scene has what it draws (a
-	// water under a sky, a sky, glass, particles or a drop ever let go). ImGui runs on a frame shown on the screen, Debug
+	// sky, transparent meshes, particles or a drop ever let go). ImGui runs on a frame shown on the screen, Debug
 	// on all but a frame that goes to the editor alone; TextOverlay in it, disabled.
 	PassList defaultPasses();
 }

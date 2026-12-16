@@ -17,7 +17,6 @@
 #include "imgui.h"
 #include "componentsModule/LightSourceComponent.h"
 #include "componentsModule/ModelComponent.h"
-#include "componentsModule/ShelterComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
@@ -34,15 +33,15 @@ namespace {
 	// Whether the sky light baked from `shown` (LightingPass::skyLightKey) is not the one `now` makes: its sun moved
 	// (Atmosphere::sunMoved), or what else it is made from changed -- the clouds, the sun through them, the ground's colour.
 	// The sun's strength goes with its height, which the first tells.
-	bool lightBehind(const std::array<float, 8>& shown, const std::array<float, 8>& now) {
-		const auto toSun = [](const std::array<float, 8>& key) {
-			SkyComponent sky;
-			sky.sunElevation = key[0];
-			sky.sunAzimuth = key[1];
+	bool lightBehind(const std::array<float, 9>& shown, const std::array<float, 9>& now) {
+		const auto toSun = [](const std::array<float, 9>& key) {
+			SFE::ComponentsModule::EnvironmentComponent sky;
+			sky.elevation = key[0];
+			sky.azimuth = key[1];
 			return sky.toSun();
 		};
 		return SFE::Render::Atmosphere::sunMoved(toSun(shown), toSun(now)) || shown[2] != now[2] || shown[4] != now[4]
-			|| shown[5] != now[5] || shown[6] != now[6] || shown[7] != now[7];
+			|| shown[5] != now[5] || shown[6] != now[6] || shown[7] != now[7] || shown[8] != now[8];
 	}
 }
 
@@ -81,7 +80,6 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	texLayoutDesc.bindings.emplace_back(12, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(13, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(14, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
-	texLayoutDesc.bindings.emplace_back(21, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(22, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(23, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(24, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
@@ -138,11 +136,11 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	pipelineDesc.descriptorSetLayouts = { mTexSetLayout, mUboSetLayout };
 	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/deferred_shading.fs"));
-	// deferred_shading.fs's PushConstants: the shelters right after shelterSoft.
-	static_assert(offsetof(DrawData, shelters) == 112);
+	// deferred_shading.fs's PushConstants: the array of convex volumes.
+	static_assert(offsetof(DrawData, volumes) == 112);
 	// And what stands over the scene right after the four of them.
-	static_assert(offsetof(DrawData, skyCoverMatrix) == 496);
-	static_assert(offsetof(DrawData, skyCover) == 560);
+	static_assert(offsetof(DrawData, skyCoverMatrix) == 816);
+	static_assert(offsetof(DrawData, skyCover) == 880);
 	// What the application's lighting hook (sfe_user_lighting.glsl) reads of its own is in the user frame set, set 3.
 	UserFrameSet::instance().extend(pipelineDesc);
 	pipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
@@ -243,13 +241,13 @@ void LightingPass::useSkyLight(SystemsModule::RenderData& renderDataHandle) {
 	}
 }
 
-std::array<float, 8> LightingPass::skyLightKey(const SystemsModule::RenderData& renderDataHandle) {
+std::array<float, 9> LightingPass::skyLightKey(const SystemsModule::RenderData& renderDataHandle) {
 	const auto sky = SFE::Render::Atmosphere::sceneSky();
 	if (!sky) {
 		return {};
 	}
-	return { sky->sunElevation, sky->sunAzimuth, sky->cloudCoverage, renderDataHandle.graphics.sunIntensity, sky->sunThrough,
-		sky->groundAlbedo.x, sky->groundAlbedo.y, sky->groundAlbedo.z };
+	return { sky->elevation, sky->azimuth, sky->ambientDesaturation, renderDataHandle.graphics.sunIntensity, sky->directTransmission,
+		sky->groundAlbedo.x, sky->groundAlbedo.y, sky->groundAlbedo.z, sky->ambientGain };
 }
 
 void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
@@ -328,18 +326,9 @@ void LightingPass::fillCascadedShadows(const SystemsModule::RenderData& renderDa
 	block.firstWhole = { static_cast<float>(csm.firstWhole), 0.f, 0.f, 0.f };
 }
 
-void LightingPass::gather(SystemsModule::RenderData&) {
-	int shelters = 0;
-	for (const auto& [id, shelter, transform] : ECSHandler::registry().view<const ShelterComponent, const TransformComponent>()) {
-		if (shelter && transform && shelters < DrawData::kMostShelters) {
-			auto& to = drawData.shelters[shelters++];
-			to.toLocal = Math::inverseAffine(transform->getTransform());
-			to.box = { shelter->size.x, shelter->size.y, shelter->size.z, shelter->eaves };
-			to.sky = { shelter->sky, 0.f, 0.f, 0.f };
-		}
-	}
-	drawData.shelterCount = static_cast<float>(shelters);
-	drawData.shelterSoft = ShelterComponent::kSoft;
+void LightingPass::gather(SystemsModule::RenderData& data) {
+	drawData.volumeCount = static_cast<float>(data.ambient.count);
+	std::copy_n(data.ambient.volumes.begin(), data.ambient.count, drawData.volumes.begin());
 }
 
 void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
@@ -412,10 +401,6 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	drawData.sheenStrength = renderDataHandle.graphics.sheen ? renderDataHandle.graphics.sheenStrength : 0.f;
 	drawData.rimStrength = renderDataHandle.graphics.rimStrength;
 	drawData.taaFrame = renderDataHandle.graphics.taa ? static_cast<float>(renderDataHandle.taaFrame % 4096) : -1.f;
-	{
-		Atmosphere::SkyParams sky;
-		drawData.cloudCoverage = Atmosphere::skyParams(renderDataHandle, sky) ? sky.toSun[3] : 0.f;
-	}
 	// What stands over the scene, once its map is drawn and its rays walked out of this frame's pixels
 	// (SkyCoverRaysPass); found by type, as it goes when its strength is 0.
 	drawData.skyCover = {};
@@ -520,11 +505,6 @@ void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, R
 	}
 	addImage(10, frame.texture(SunShadowPass::kMask), frame.sampler(SunShadowPass::kMask), slotSets.sunShadow);
 
-	{
-		// The cloud layer, for the shadows the clouds lay over the ground.
-		const auto clouds = Atmosphere::cloudTexture();
-		addImage(21, clouds.texture, clouds.sampler, slotSets.clouds);
-	}
 	addBuffer(3, blocks.pointMatrices.buffer, slotSets.pointMat, sizeof(Math::Mat4) * PointShadowFrame::kMaxShadowFaces);
 	addImage(7, frame.texture(FrameId::ShadowPoint), frame.sampler(FrameId::ShadowPoint), slotSets.pointShadow);
 

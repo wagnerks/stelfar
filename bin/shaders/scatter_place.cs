@@ -89,6 +89,10 @@ float sfeScatterRandom(SfeScatterCell cell, uint salt) {
 uint sfeScatterHash(SfeScatterCell cell, uint salt) {
     return sfeScatterCellHash(cell.grid.x, cell.grid.y, salt);
 }
+// The cell's middle, world x and z: where a layer that tiles the ground (Scatter::Layer::tiles) puts its thing.
+vec2 sfeScatterMiddle(SfeScatterCell cell) {
+    return cell.corner + 0.5 * cell.spacing;
+}
 // A point of the cell's own, world x and z, by two salts.
 vec2 sfeScatterPoint(SfeScatterCell cell, uint saltX, uint saltZ) {
     return cell.corner + vec2(sfeScatterRandom(cell, saltX), sfeScatterRandom(cell, saltZ)) * cell.spacing;

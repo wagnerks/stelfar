@@ -63,6 +63,14 @@ namespace SFE::Render::Scatter {
 		uint32_t grows = 0;
 		// Its things drawn on the line of the ground against the sky past their reach, as skyline() picks them. One layer.
 		bool skyline = false;
+		// Its things tile the ground (a lawn's turf, a carpet of moss): each of its models as wide as its cells are apart,
+		// put one a cell at its middle (sfeScatterMiddle), the cells a whole number of a 16 metre chunk (so `spacing`
+		// divides 16). So none of them thin: each is drawn whole out to its kind's reach, none dropped nor grown for
+		// others (fewer standing for the rest would leave holes in it), and a thing's scale is its height alone, its
+		// spread staying its cell's as it is put taller or shorter and as it fades, sinking into the ground. Its level
+		// (cards, fewest) goes by its model's own height, whatever its scale, its blades as narrow however tall it is put;
+		// and it has no phase of its own in the gusts' flutter, which would part one tile from the next.
+		bool tiles = false;
 	};
 
 	// Before the renderer is made, main thread. False, logged, for one with no kinds, a name taken, or while a renderer

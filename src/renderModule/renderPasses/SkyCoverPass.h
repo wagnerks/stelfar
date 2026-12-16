@@ -19,7 +19,7 @@ namespace SFE::Render::RenderPasses {
 		// The map, compared (sampler2DShadow): 1 where nothing stands above the depth asked.
 		static constexpr const char* kMap = "skyCover.map";
 		// One texel, r: the share of the exposure the eye keeps for what stands over it, the sky left at the eye to the power
-		// of the stops it does not make up of it (ShelterComponent::eyeAdapts); FinalPass eases it into its adaptation.
+		// of the stops it does not make up of it (AmbientVolumes::eyeAdaptation); FinalPass eases it into its adaptation.
 		static constexpr const char* kEye = "skyCover.eye";
 		// The share of the sky's light what stands over a point takes from it, 0..1.
 		static float& strength();

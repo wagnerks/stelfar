@@ -9,11 +9,10 @@
 #include "componentsModule/LightSourceComponent.h"
 #include "componentsModule/PhysicsComponent.h"
 #include "componentsModule/MaterialComponent.h"
-#include "componentsModule/SkyComponent.h"
-#include "componentsModule/WaterComponent.h"
+#include "componentsModule/EnvironmentComponent.h"
 #include "componentsModule/AudioSourceComponent.h"
-#include "componentsModule/WindComponent.h"
-#include "componentsModule/ShelterComponent.h"
+#include "componentsModule/MediumComponent.h"
+#include "componentsModule/VectorFieldComponent.h"
 
 namespace SFE::PropertiesModule {
 #define TYPE_NAME(type)									\
@@ -43,9 +42,8 @@ namespace SFE::PropertiesModule {
 	TYPE_NAME(AABBComponent);
 	TYPE_NAME(PhysicsComponent);
 	TYPE_NAME(MaterialComponent);
-	TYPE_NAME(SkyComponent);
-	TYPE_NAME(WaterComponent);
-	TYPE_NAME(WindComponent);
-	TYPE_NAME(ShelterComponent);
+	TYPE_NAME(EnvironmentComponent);
+	TYPE_NAME(MediumComponent);
+	TYPE_NAME(VectorFieldComponent);
 	TYPE_NAME(AudioSourceComponent);
 }

@@ -334,98 +334,81 @@ namespace SFE::PropertiesModule {
 		}
 	}
 
-	// ===== SkyComponent =======================================================
+	// ===== EnvironmentComponent =======================================================
 
-	void ComponentSerializer<SkyComponent>::save(const SkyComponent& component, Json::Value& data) {
-		data["sun_elevation"] = component.sunElevation;
-		data["sun_azimuth"] = component.sunAzimuth;
-		data["cloud_coverage"] = component.cloudCoverage;
+	void ComponentSerializer<EnvironmentComponent>::save(const EnvironmentComponent& component, Json::Value& data) {
+		data["elevation"] = component.elevation;
+		data["azimuth"] = component.azimuth;
 		data["mist"] = component.mist;
 		data["mist_height"] = component.mistHeight;
 		data["haze"] = component.haze;
-		data["latitude"] = component.latitude;
-		data["declination"] = component.declination;
-		data["noon"] = component.noon;
 		data["ground_albedo"] = Json::Value(Json::arrayValue);
 		data["ground_albedo"].append(component.groundAlbedo.x);
 		data["ground_albedo"].append(component.groundAlbedo.y);
 		data["ground_albedo"].append(component.groundAlbedo.z);
 	}
 
-	void ComponentSerializer<SkyComponent>::load(ecss::EntityId entity, const Json::Value& data) {
-		auto component = ECSHandler::registry().addComponent<SkyComponent>(entity);
+	void ComponentSerializer<EnvironmentComponent>::load(ecss::EntityId entity, const Json::Value& data) {
+		auto component = ECSHandler::registry().addComponent<EnvironmentComponent>(entity);
 		if (!component) {
 			return;
 		}
-		component->sunElevation = data.get("sun_elevation", component->sunElevation).asFloat();
-		component->sunAzimuth = data.get("sun_azimuth", component->sunAzimuth).asFloat();
-		component->cloudCoverage = data.get("cloud_coverage", component->cloudCoverage).asFloat();
+		component->elevation = data.get("elevation", component->elevation).asFloat();
+		component->azimuth = data.get("azimuth", component->azimuth).asFloat();
 		component->mist = data.get("mist", component->mist).asFloat();
 		component->mistHeight = data.get("mist_height", component->mistHeight).asFloat();
 		component->haze = data.get("haze", component->haze).asFloat();
-		component->latitude = data.get("latitude", component->latitude).asFloat();
-		component->declination = data.get("declination", component->declination).asFloat();
-		component->noon = data.get("noon", component->noon).asFloat();
 		if (auto val = JsonUtils::getValueArray(data, "ground_albedo")) {
 			component->groundAlbedo = JsonUtils::getVec3(*val);
 		}
 	}
 
-	// ===== WaterComponent =====================================================
-
-	void ComponentSerializer<WaterComponent>::save(const WaterComponent& component, Json::Value& data) {
-		data["size"] = component.size;
-		data["clarity"] = component.clarity;
-		data["drift"] = component.drift;
+	void ComponentSerializer<MediumComponent>::save(const MediumComponent& component, Json::Value& data) {
+		data["radius"] = component.radius;
+		data["inner_radius"] = component.innerRadius;
+		data["scale_height"] = component.scaleHeight;
+		data["density"] = component.density;
+		data["scattering"] = component.scattering;
+		data["absorption"] = component.absorption;
+		data["anisotropy"] = component.anisotropy;
+		data["color"] = Json::Value(Json::arrayValue);
+		data["color"].append(component.color.x);
+		data["color"].append(component.color.y);
+		data["color"].append(component.color.z);
 	}
 
-	void ComponentSerializer<WaterComponent>::load(ecss::EntityId entity, const Json::Value& data) {
-		auto component = ECSHandler::registry().addComponent<WaterComponent>(entity);
+	void ComponentSerializer<MediumComponent>::load(ecss::EntityId entity, const Json::Value& data) {
+		auto component = ECSHandler::registry().addComponent<MediumComponent>(entity);
 		if (!component) {
 			return;
 		}
-		component->size = data.get("size", component->size).asFloat();
-		component->clarity = data.get("clarity", component->clarity).asFloat();
-		component->drift = data.get("drift", component->drift).asFloat();
+		component->radius = data.get("radius", component->radius).asFloat();
+		component->innerRadius = data.get("inner_radius", component->innerRadius).asFloat();
+		component->scaleHeight = data.get("scale_height", component->scaleHeight).asFloat();
+		component->density = data.get("density", component->density).asFloat();
+		component->scattering = data.get("scattering", component->scattering).asFloat();
+		component->absorption = data.get("absorption", component->absorption).asFloat();
+		component->anisotropy = data.get("anisotropy", component->anisotropy).asFloat();
+		if (auto val = JsonUtils::getValueArray(data, "color")) {
+			component->color = JsonUtils::getVec3(*val);
+		}
 	}
 
-	// ===== WindComponent ======================================================
-
-	void ComponentSerializer<WindComponent>::save(const WindComponent& component, Json::Value& data) {
-		data["direction"] = component.direction;
+	void ComponentSerializer<VectorFieldComponent>::save(const VectorFieldComponent& component, Json::Value& data) {
+		data["direction"] = Json::Value(Json::arrayValue);
+		data["direction"].append(component.direction.x);
+		data["direction"].append(component.direction.y);
+		data["direction"].append(component.direction.z);
 		data["strength"] = component.strength;
 	}
 
-	void ComponentSerializer<WindComponent>::load(ecss::EntityId entity, const Json::Value& data) {
-		auto component = ECSHandler::registry().addComponent<WindComponent>(entity);
-		if (!component) {
-			return;
+	void ComponentSerializer<VectorFieldComponent>::load(ecss::EntityId entity, const Json::Value& data) {
+		if (auto field = ECSHandler::registry().addComponent<VectorFieldComponent>(entity)) {
+			if (auto val = JsonUtils::getValueArray(data, "direction")) {
+				field->direction = JsonUtils::getVec3(*val);
+			}
+			field->strength = data.get("strength", field->strength).asFloat();
 		}
-		component->direction = data.get("direction", component->direction).asFloat();
-		component->strength = data.get("strength", component->strength).asFloat();
-	}
-
-	// ===== ShelterComponent ===================================================
-
-	void ComponentSerializer<ShelterComponent>::save(const ShelterComponent& component, Json::Value& data) {
-		data["size"] = Json::Value(Json::arrayValue);
-		data["size"].append(component.size.x);
-		data["size"].append(component.size.y);
-		data["size"].append(component.size.z);
-		data["eaves"] = component.eaves;
-		data["sky"] = component.sky;
-	}
-
-	void ComponentSerializer<ShelterComponent>::load(ecss::EntityId entity, const Json::Value& data) {
-		auto component = ECSHandler::registry().addComponent<ShelterComponent>(entity);
-		if (!component) {
-			return;
-		}
-		if (auto val = JsonUtils::getValueArray(data, "size")) {
-			component->size = JsonUtils::getVec3(*val);
-		}
-		component->eaves = data.get("eaves", component->eaves).asFloat();
-		component->sky = data.get("sky", component->sky).asFloat();
 	}
 
 	// ===== AudioSourceComponent ===============================================
@@ -489,10 +472,9 @@ namespace SFE::PropertiesModule {
 			// After ModelBinding::bind(): the values are written through into the mesh materials
 			// it just built.
 			entryFor<MaterialComponent>(LoadPhase::AfterBind),
-			entryFor<SkyComponent>(LoadPhase::Direct),
-			entryFor<WaterComponent>(LoadPhase::Direct),
-			entryFor<WindComponent>(LoadPhase::Direct),
-			entryFor<ShelterComponent>(LoadPhase::Direct),
+			entryFor<EnvironmentComponent>(LoadPhase::Direct),
+			entryFor<MediumComponent>(LoadPhase::Direct),
+			entryFor<VectorFieldComponent>(LoadPhase::Direct),
 			entryFor<AudioSourceComponent>(LoadPhase::Direct),
 		};
 	}

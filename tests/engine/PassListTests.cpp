@@ -42,8 +42,8 @@ namespace SFE::EngineTests {
 
 		// The engine's passes in draw order, as the renderer drew them before the list was its own (the old table).
 		const Names kTodays = { "AnimationCompute", "ImpostorBake", "CascadedShadow", "SkyCover", "PointLight", "Geometry", "Scatter",
-			"GroundShade", "Particles", "ParticleLiquid", "SceneDepth", "SSAO", "SunShadow", "SkyCoverRays", "Lighting", "Sky", "SSS", "ContactGI",
-			"SSR", "Water", "Mist", "Glass", "Volumetric", "Underwater", "TAA", "ParticleClearLiquid", "ParticleSprites", "DoF", "Final",
+			"GroundShade", "Particles", "ParticleLiquid", "SceneDepth", "SSAO", "SunShadow", "SkyCoverRays", "Lighting", "Environment", "SSS", "ContactGI",
+			"SSR", "VolumeLight", "Media", "Transparent", "TAA", "ParticleClearLiquid", "ParticleSprites", "DoF", "Final",
 			"PixelCost", "GUI", "Debug", "ImGui" };
 	}
 
@@ -205,7 +205,7 @@ namespace SFE::EngineTests {
 			return found ? found->runs : PassEntry::Runs{};
 		};
 		const std::pair<const char*, bool GraphicsSettings::*> settings[] = {
-			{ "SSAO", &GraphicsSettings::ssao }, { "SSR", &GraphicsSettings::ssr }, { "Volumetric", &GraphicsSettings::volumetric },
+			{ "SSAO", &GraphicsSettings::ssao }, { "SSR", &GraphicsSettings::ssr }, { "VolumeLight", &GraphicsSettings::volumetric },
 			{ "TAA", &GraphicsSettings::taa }, { "DoF", &GraphicsSettings::dof }, { "SSS", &GraphicsSettings::sss },
 			{ "ContactGI", &GraphicsSettings::contactGi },
 		};

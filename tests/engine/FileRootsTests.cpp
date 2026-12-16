@@ -14,6 +14,8 @@
 #include "core/BinaryCache.h"
 #include "core/FileSystem.h"
 #include "rhi/SpirvCompiler.h"
+#include "rhi/SpirvReflect.h"
+#include "renderModule/renderPasses/FinalDepthTargets.h"
 
 namespace SFE::EngineTests {
 	namespace {
@@ -158,6 +160,45 @@ namespace SFE::EngineTests {
 		ASSERT_TRUE(host);
 		EXPECT_EQ(taken(host->loadShaderSource("shaders/turned.fs?SFE_ROUND=1&PLAIN")), defined);
 		EXPECT_EQ(taken(expanded("shaders/turned.fs")), "// about it\n  #version 450 core\nhook\nbody\n");
+	}
+
+	TEST(ShaderInclude, MediaCompositionAndShadowGridCompile) {
+		for (const char* path : { "shaders/deferred_shading.fs", "shaders/environment.fs", "shaders/media.fs", "shaders/volumetric.fs", "shaders/volumetric_blur.fs" }) {
+			SCOPED_TRACE(path);
+			const auto source = expanded(path);
+			ASSERT_FALSE(source.empty());
+			const auto code = Render::compileSpirv(Render::ShaderStage::Fragment, path, source, {});
+			ASSERT_FALSE(code.empty());
+			ASSERT_TRUE(Render::reflectSpirv(code).ok);
+			EXPECT_FALSE(Render::glslForOpenGl(Render::ShaderStage::Fragment, path, source, {}).empty());
+		}
+	}
+
+	TEST(ShaderInclude, TransparentMaterialsCompileWithSceneColourAndDepth) {
+		for (const char* path : { "shaders/glass.fs", "shaders/transmission.fs" }) {
+			SCOPED_TRACE(path);
+			const auto source = expanded(path);
+			ASSERT_FALSE(source.empty());
+			const auto code = Render::compileSpirv(Render::ShaderStage::Fragment, path, source, {});
+			ASSERT_FALSE(code.empty());
+			const auto reflection = Render::reflectSpirv(code);
+			ASSERT_TRUE(reflection.ok);
+			Render::DescriptorSetLayoutDesc inputs;
+			Render::RenderPasses::TransparentLayer::layout(inputs);
+			ASSERT_EQ(inputs.bindings.size(), 2u);
+			for (const auto& input : inputs.bindings) {
+				// Default glass can leave the opaque depth unused.
+				if (std::string_view(path) == "shaders/glass.fs" && input.binding == 12u) {
+					continue;
+				}
+				bool read = false;
+				for (const auto& r : reflection.resources) {
+					read |= r.used && r.set == 0 && r.binding == input.binding && r.kind == Render::SpirvResourceKind::Texture;
+				}
+				EXPECT_TRUE(read) << "missing transparent input " << input.binding;
+			}
+			EXPECT_FALSE(Render::glslForOpenGl(Render::ShaderStage::Fragment, path, source, {}).empty());
+		}
 	}
 
 	// A file included inside an #if that leaves it out is there for the includes after it, as a preprocessor has it: a part

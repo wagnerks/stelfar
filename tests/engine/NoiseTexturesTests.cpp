@@ -77,76 +77,15 @@ namespace SFE::EngineTests {
 		}
 	}
 
-	// The volumes the clouds are carved from: their size, each channel spread over the whole 0..1, and wrapping.
-	TEST(NoiseTextures, TheCloudVolumesFillTheirRangeAndWrap) {
-		const auto shape = timed("cloud shape", NoiseTextures::kCloudShapeSide, NoiseTextures::cloudShape);
-		constexpr uint32_t n = NoiseTextures::kCloudShapeSide;
-		ASSERT_EQ(shape.size(), static_cast<size_t>(n) * n * n * 4);
-		for (int c = 0; c < 4; ++c) {
-			EXPECT_NEAR(shareUpTo(shape, c, 0), 0.005, 0.004) << "channel " << c;
-			EXPECT_NEAR(1.0 - shareUpTo(shape, c, 254), 0.005, 0.004) << "channel " << c;
-			expectWraps({ shape, n, c }, "cloud shape");
-		}
-		const auto detail = timed("cloud detail", NoiseTextures::kCloudDetailSide, NoiseTextures::cloudDetail);
-		constexpr uint32_t d = NoiseTextures::kCloudDetailSide;
-		ASSERT_EQ(detail.size(), static_cast<size_t>(d) * d * d * 4);
-		for (int c = 0; c < 3; ++c) {
-			expectWraps({ detail, d, c }, "cloud detail");
-		}
-		EXPECT_EQ(shareUpTo(detail, 3, 254), 0.0) << "the detail's alpha is 1";
-		EXPECT_EQ(detail, NoiseTextures::cloudDetail()) << "made the same twice";
-	}
-
-	TEST(NoiseTextures, TheCloudWeatherFillsItsRangeAndWraps) {
-		const auto weather = timed("cloud weather", NoiseTextures::kCloudWeatherSide, NoiseTextures::cloudWeather);
-		constexpr uint32_t n = NoiseTextures::kCloudWeatherSide;
-		ASSERT_EQ(weather.size(), static_cast<size_t>(n) * n * 4);
-		for (int c = 0; c < 3; ++c) {
-			EXPECT_NEAR(shareUpTo(weather, c, 0), 0.005, 0.004) << "channel " << c;
-			expectWraps({ weather, n, c }, "cloud weather");
-		}
-	}
-
-	// The cloud layer: where the clouds are flattened, so a threshold on it is the share of sky left clear; the lumps over
-	// the whole 0..1; the billows' solid laid out in its slices, the rest of the alpha 1.
-	TEST(NoiseTextures, TheCloudLayersCoverIsFlatAndItWraps) {
-		const auto layer = timed("cloud layer", NoiseTextures::kCloudLayerSide, NoiseTextures::cloudLayer);
-		constexpr uint32_t n = NoiseTextures::kCloudLayerSide;
-		ASSERT_EQ(layer.size(), static_cast<size_t>(n) * n * 4);
-		for (const int value : { 63, 127, 191 }) {
-			EXPECT_NEAR(shareUpTo(layer, 0, value), (value + 1) / 256.0, 0.01) << "the cover's share up to " << value;
-		}
-		EXPECT_LE(shareUpTo(layer, 1, 0), 0.01);
-		EXPECT_GT(1.0 - shareUpTo(layer, 1, 254), 0.0);
-		for (int c = 0; c < 3; ++c) {
-			expectWraps({ layer, n, c }, "cloud layer");
-		}
-		// The solid's 128 slices of 128 texels, 16 to a row: eight rows from the top, the alpha 1 under them.
-		const Slice alpha{ layer, n, 3 };
-		int least = 255;
-		for (uint32_t y = 0; y < 1024; ++y) {
-			for (uint32_t x = 0; x < n; ++x) {
-				least = (std::min)(least, alpha.at(x, y));
-			}
-		}
-		EXPECT_EQ(least, 0);
-		for (uint32_t y = 1024; y < n; y += 97) {
-			EXPECT_EQ(alpha.at(y % n, y), 255);
-		}
-		// A slice's border is its far side: the texel left of its first column is its last.
-		EXPECT_EQ(alpha.at(0, 5), alpha.at(126, 5));
-		EXPECT_EQ(alpha.at(127, 5), alpha.at(1, 5));
-	}
-
-	// The water's fine ripple: slopes either way about level, the steepest 0.5% held at the ends, b and a 1, wrapping.
-	TEST(NoiseTextures, TheWaterRippleIsLevelOnAverageAndWraps) {
-		const auto ripple = timed("water ripple", NoiseTextures::kWaterRippleSide, NoiseTextures::waterRipple);
-		constexpr uint32_t n = NoiseTextures::kWaterRippleSide;
+	// The periodic slope map: slopes either way about level, the steepest 0.5% held at the ends, b and a 1, wrapping.
+	TEST(NoiseTextures, PeriodicSlopesAreLevelOnAverageAndWrap) {
+		const auto ripple = timed("periodic slopes", 512u, [] { return NoiseTextures::periodicSlopes(512, 4.0, 0.03, 0.5, 220, 6112026); });
+		constexpr uint32_t n = 512u;
 		ASSERT_EQ(ripple.size(), static_cast<size_t>(n) * n * 4);
 		for (int c = 0; c < 2; ++c) {
 			EXPECT_NEAR(shareUpTo(ripple, c, 127), 0.5, 0.03) << "channel " << c;
 			EXPECT_LT(shareUpTo(ripple, c, 0) + 1.0 - shareUpTo(ripple, c, 254), 0.01) << "channel " << c;
-			expectWraps({ ripple, n, c }, "water ripple");
+			expectWraps({ ripple, n, c }, "periodic slopes");
 		}
 		EXPECT_EQ(shareUpTo(ripple, 2, 254), 0.0);
 		EXPECT_EQ(shareUpTo(ripple, 3, 254), 0.0);

@@ -37,7 +37,7 @@ namespace SFE::Render {
 			GBuffer, // opaque surfaces, grouped by pipeline and textures
 			Shadow,  // every caster, grouped by cutout and mask texture
 			Outline, // entities with OutlineComponent, one group
-			Glass,   // transparent surfaces, a group and one batch a fragment shader, each drawn sorted by sortGlass
+			Transparent, // transparent surfaces, a group and one batch a fragment shader, each drawn sorted by sortTransparent
 			Count
 		};
 
@@ -306,7 +306,7 @@ namespace SFE::Render {
 
 		// Culls one group of the glass list and sorts what is left far to near into `view`: command i draws the i-th
 		// farthest instance, culled ones trail with no instances. Draw with drawSorted. Outside a render pass.
-		bool sortGlass(CommandListHandle cmd, View& view, uint32_t group, const FrustumModule::Frustum& frustum, const Math::Vec3& cameraPos,
+		bool sortTransparent(CommandListHandle cmd, View& view, uint32_t group, const FrustumModule::Frustum& frustum, const Math::Vec3& cameraPos,
 			const Math::Vec3& viewDir);
 		void drawSorted(CommandListHandle cmd, const View& view, uint32_t group) const;
 
@@ -563,7 +563,7 @@ namespace SFE::Render {
 		// UINT32_MAX), as glass, into the G-buffer. `caster` the mesh it casts with (the glass proxy for glass that has one).
 		const RenderMeshData& casterOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) const;
 		uint32_t shadowGroupOf(const RenderMeshData& caster, const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material);
-		uint32_t glassGroupOf(const ComponentsModule::MaterialComponent& material);
+		uint32_t transparentGroupOf(const ComponentsModule::MaterialComponent& material);
 		uint32_t gbufferGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material, bool worded, bool nearFade);
 		void resolveShape(Shape& shape, GpuMaterialTable& materials);
 		void addPlaced(ecss::EntityId id, const Placed& placed, GpuMaterialTable& materials);
@@ -600,7 +600,7 @@ namespace SFE::Render {
 		void compact(ListData& data);
 		void uploadList(ListData& data, const char* name);
 		// First slot and count of a glass group's one batch.
-		std::pair<uint32_t, uint32_t> glassRange(uint32_t group) const;
+		std::pair<uint32_t, uint32_t> transparentRange(uint32_t group) const;
 		struct CullParams;
 		CullParams frustumParams(const FrustumModule::Frustum& frustum) const;
 		bool cull(CommandListHandle cmd, List list, View& view, CullParams& params);

@@ -1,7 +1,7 @@
 #version 450 core
 #include "sfe.glsl"
 #include "sfe_material.glsl"
-#include "sfe_glass.glsl"
+#include "sfe_transparent.glsl"
 // What an application lays on the glass (sfe_user_glass.glsl; the engine's defaults lay nothing).
 #include "sfe_user_glass.glsl"
 

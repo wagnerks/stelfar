@@ -33,7 +33,7 @@ namespace SFE::Render::MaterialRules {
 	}
 
 	// The fragment shader a transparent material is drawn with: its own, or glass when it keeps a G-buffer default.
-	inline std::string glassShader(const ComponentsModule::MaterialComponent& material) {
+	inline std::string transparentShader(const ComponentsModule::MaterialComponent& material) {
 		const auto& own = material.fragmentShader;
 		const bool gBuffer = own.empty() || own == ComponentsModule::DefaultGBufferFS || own == ComponentsModule::DefaultGBufferMaskedFS
 			|| own == ComponentsModule::DefaultGBufferSolidFS;

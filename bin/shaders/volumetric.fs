@@ -1,12 +1,11 @@
 #version 450 core
 #include "sfe.glsl"
-#include "sfe_sky.glsl"
+#include "sfe_medium.glsl"
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
 
 layout(SFE_SET(0, 0)) uniform sampler2D sceneDepth;
 layout(SFE_SET(0, 8)) uniform sampler2DArrayShadow shadowMap;
-layout(SFE_SET(0, 21)) uniform sampler2D cloudLayer;
 
 layout(SFE_SET(0, 11), std140) uniform LightSpaceMatrices {
     mat4 lightSpaceMatrices[6];
@@ -26,19 +25,10 @@ layout(SFE_SET(0, 15), std140) uniform PushConstants {
     vec2 resolution;
     int cascadeCount;
     float maxDistance;
-    float cloudCoverage;
     int firstCascade; // the first that holds every caster towards the sun (CsmFrame::firstWhole): those before it, only what stands near them
 } params;
 
 const int STEPS = 16;
-const float PI = 3.14159265;
-
-float henyeyGreenstein(float cosTheta, float g) {
-    float g2 = g * g;
-    float denom = pow(max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4), 1.5);
-    return (1.0 - g2) / (4.0 * PI * denom);
-}
-
 // A point on the ray in every cascade's light space is linear in the distance along it (the light's projection is
 // orthographic): each cascade's start and step are worked out once for the ray, not once a step.
 vec4 cascadeStart[6];
@@ -88,10 +78,11 @@ void main() {
     // averages the block back together: sixteen times the steps, and nothing of the pattern left, still or moving.
     float t = sfeBlockNoise(gl_FragCoord.xy).x * stepLen;
     vec3 L = normalize(-params.lightDir);
-    float phase = henyeyGreenstein(dot(rayDir, L), clamp(params.anisotropy, -0.9, 0.9));
+    float phase = sfePhase(dot(rayDir, L), clamp(params.anisotropy, -0.9, 0.9));
     float inScatter = 0.0;
     float trans = 1.0;
     float dens = max(params.density, 0.0);
+    float stepTrans = exp(-dens * stepLen);
     float lit = 0.0;
     int cc = params.cascadeCount < 1 ? 4 : params.cascadeCount;
     for (int c = 0; c < cc; ++c) {
@@ -102,8 +93,8 @@ void main() {
     for (int i = 0; i < STEPS; ++i) {
         float vis = sunVisibility(min(t, rayLen));
         lit += vis;
-        inScatter += params.intensity * dens * phase * vis * stepLen * trans;
-        trans *= exp(-dens * stepLen);
+        inScatter += params.intensity * phase * vis * (1.0 - stepTrans) * trans;
+        trans *= stepTrans;
         t += stepLen;
     }
 
@@ -111,7 +102,7 @@ void main() {
     // shade -- under the trees -- keeps its light, which is where the shafts are seen.
     float shaded = 1.0 - lit / float(STEPS);
     float shafts = mix(0.2, 1.0, smoothstep(0.05, 0.5, shaded));
-    // The light as one number, its colour the same for every ray (volumetric_apply.fs puts it back on), so the texel has
+    // The light as one number, its colour the same for every ray (media.fs puts it back on), so the texel has
     // room for how far its ray went: the apply takes a texel at a pixel only where its ray ends about where the pixel's
     // own does.
     FragColor = vec4(inScatter * shafts, mix(1.0, trans, shafts), rayLen, 0.0);

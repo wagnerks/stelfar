@@ -1,7 +1,7 @@
 #version 450 core
 #include "sfe.glsl"
 // What the eye does not make up of the dark that what stands over it keeps the sky's light out by (SkyCoverPass): the
-// share of the sky left at the eye, to the power of the stops the eye does not make up (ShelterComponent::eyeAdapts,
+// share of the sky left at the eye, to the power of the stops the eye does not make up (AmbientVolumes::eyeAdaptation,
 // as under a roof). One texel; luminance_adapt.fs eases it, sfe_tonemap.glsl's exposure takes it.
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;

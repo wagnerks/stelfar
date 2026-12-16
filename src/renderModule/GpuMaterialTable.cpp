@@ -13,6 +13,16 @@
 
 namespace SFE::Render {
 	namespace {
+		// Whether `materials` lay a picture of the surface's own light (its EMISSIVE slot holds one).
+		bool hasOwnLightPicture(const ComponentsModule::Materials& materials) {
+			for (uint8_t i = 0; i < materials.materialsCount; ++i) {
+				if (materials.material[i].slot == SFE::EMISSIVE && materials.material[i].texture) {
+					return true;
+				}
+			}
+			return false;
+		}
+
 		// The rules the passes used to apply per draw, resolved once per material.
 		GpuMaterial makeGpuMaterial(const ComponentsModule::MaterialComponent& src) {
 			const float cutoff = MaterialRules::cutoutCutoff(src.alphaCutoff, src.alphaFromMaps, src.fragmentShader);
@@ -21,7 +31,7 @@ namespace SFE::Render {
 			m.metallic = src.metallic;
 			m.mapMask = MaterialRules::gBufferMapMask(src.materials, src.alphaFromMaps);
 			// How it moves in the wind, for the vertex shaders: bit 32 a tree, bit 64 a plant.
-			m.mapMask += src.sway == ComponentsModule::Sway::Tree ? 32.f : src.sway == ComponentsModule::Sway::Plant ? 64.f : 0.f;
+			m.mapMask += src.sway == ComponentsModule::Sway::Bend ? 32.f : src.sway == ComponentsModule::Sway::Flutter ? 64.f : 0.f;
 			// Bit 128 the ground, whose mesh is put out of sight where it is drawn dense (sfeGroundUnderPatch).
 			m.mapMask += src.ground ? 128.f : 0.f;
 			// Bit 256 a cut-out bounding a body (MaterialComponent::thick): its back faces lit as its inside, no sun through.
@@ -30,6 +40,12 @@ namespace SFE::Render {
 			m.mapMask += src.edgeFade ? 512.f : 0.f;
 			// Bit 1024 its own light a fill of its shade, dimmed with the sky's (MaterialComponent::fillLight).
 			m.mapMask += src.fillLight ? 1024.f : 0.f;
+			// Bit 2048 a fill with no picture of its own: it lights the shade in the surface's own colour as it is drawn --
+			// its maps, its decals, the application's look over it -- times `emissive` (sfeGBufferOwnFill), near and far
+			// alike, where a voxel or an impostor has no maps to read a picture from. A thing coloured by its numbers and
+			// the application's hook (a rusted, dirtied piece) keeps its colours in the shade, each patch its own. A fill
+			// with a picture (a drawn crown's) is that picture times `emissive`, as a glow is.
+			m.mapMask += src.fillLight && !hasOwnLightPicture(src.materials) ? 2048.f : 0.f;
 			m.alphaCutoff = src.alphaDither ? 1.78f : cutoff;
 			m.uvSel = MaterialRules::gBufferUvSel(src.materials);
 			m.channels = MaterialRules::gBufferChannels(src.materials);

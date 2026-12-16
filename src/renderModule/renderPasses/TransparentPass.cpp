@@ -1,4 +1,4 @@
-﻿#include "GlassPass.h"
+﻿#include "TransparentPass.h"
 
 #include <algorithm>
 #include <cmath>
@@ -30,26 +30,14 @@
 
 using namespace SFE::Render::RenderPasses;
 
-void GlassPass::init(SystemsModule::RenderData& renderDataHandle) {
+void TransparentPass::init(SystemsModule::RenderData& renderDataHandle) {
 
 	auto* rhi = Engine::instance()->rhi();
 
-	SamplerDesc samplerDesc;
-	samplerDesc.minFilter = FilterMode::Linear;
-	samplerDesc.magFilter = FilterMode::Linear;
-	// Off-screen refraction must not ClampToEdge — that stretches the last
-	// column/row into a visible frame. Mirror keeps real scene content.
-	samplerDesc.addressU = AddressMode::MirrorRepeat;
-	samplerDesc.addressV = AddressMode::MirrorRepeat;
-	samplerDesc.addressW = AddressMode::MirrorRepeat;
-	mSampler = own(rhi->createSampler(samplerDesc));
-	resize(renderDataHandle);
-
-	// Into the picture, tested against the scene's depth (FinalDepthTargets).
-	mRenderPass = own(createFinalDepthRenderPass());
+	mLayer.init(renderDataHandle, AddressMode::MirrorRepeat);
 
 	DescriptorSetLayoutDesc layoutDesc;
-	layoutDesc.bindings.emplace_back(6, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+	TransparentLayer::layout(layoutDesc);
 	layoutDesc.bindings.emplace_back(13, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.push_back({ 16, DescriptorType::CombinedImageSampler, ShaderStage::Fragment, static_cast<uint32_t>(GpuMaterialTable::kGlassTextureSlots) });
 	layoutDesc.bindings.emplace_back(1, DescriptorType::StorageBuffer, ShaderStage::Vertex);
@@ -79,7 +67,7 @@ void GlassPass::init(SystemsModule::RenderData& renderDataHandle) {
 	pipelineDesc.blend.enabled = true;
 	pipelineDesc.blend.srcColor = BlendFactor::One;
 	pipelineDesc.blend.dstColor = BlendFactor::OneMinusSrcAlpha;
-	pipelineDesc.renderPass = mRenderPass;
+	pipelineDesc.renderPass = mLayer.pass();
 	pipelineDesc.descriptorSetLayouts = { mLayout };
 	// Set 3, the application's frame data (UserFrameSet), for what its glass hook (sfe_user_glass.glsl) reads of its own;
 	// every pipeline pipelineFor makes is a copy of this desc.
@@ -87,11 +75,11 @@ void GlassPass::init(SystemsModule::RenderData& renderDataHandle) {
 	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/g_buffer.vs"));
 }
 
-void GlassPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	screenTarget(*renderDataHandle.resources, kSceneCopy, mSceneCopy, mSceneCopyFbo, {});
+void TransparentPass::resize(SystemsModule::RenderData& renderDataHandle) {
+	mLayer.resize(renderDataHandle);
 }
 
-SFE::Render::PipelineHandle GlassPass::pipelineFor(const std::string& vertexShader, const std::string& fragmentShader, bool depthOnly) {
+SFE::Render::PipelineHandle TransparentPass::pipelineFor(const std::string& vertexShader, const std::string& fragmentShader, bool depthOnly) {
 	const auto key = vertexShader + '|' + (depthOnly ? fragmentShader + "|depth" : fragmentShader);
 	if (const auto it = mPipelines.find(key); it != mPipelines.end()) {
 		return it->second.get();
@@ -112,19 +100,17 @@ SFE::Render::PipelineHandle GlassPass::pipelineFor(const std::string& vertexShad
 	// A missing shader is remembered too, as nothing drawn: otherwise it is compiled again every frame.
 	const auto pipeline = desc.shaders.vertex && desc.shaders.fragment ? rhi->createGraphicsPipeline(desc) : PipelineHandle{};
 	if (!pipeline) {
-		LogsModule::Logger::LOG_WARNING("Glass shader missing: %s or %s", vertexShader.c_str(), fragmentShader.c_str());
+		LogsModule::Logger::LOG_WARNING("Transparent shader missing: %s or %s", vertexShader.c_str(), fragmentShader.c_str());
 	}
 	mPipelines.emplace(key, own(pipeline));
 	return pipeline;
 }
 
-void GlassPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
+void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
 	FUNCTION_BENCHMARK;
 
 	auto* rhi = Engine::instance()->rhi();
-	const auto glassFbo = mTargets.get(renderDataHandle, mRenderPass);
-	const auto srcFbo = renderDataHandle.frame.framebuffer(FrameId::Final);
-	if (!glassFbo || !srcFbo) {
+	if (!mLayer.prepare(renderDataHandle)) {
 		return;
 	}
 
@@ -133,7 +119,7 @@ void GlassPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 	auto& scene = renderSystem->scene();
 	const auto materials = renderSystem->materials().upload();
-	const auto& groups = scene.groups(GpuScene::List::Glass);
+	const auto& groups = scene.groups(GpuScene::List::Transparent);
 	if (mGroups.size() < groups.size()) {
 		mGroups.resize(groups.size());
 	}
@@ -147,7 +133,7 @@ void GlassPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	std::vector<Drawn> drawn;
 	for (uint32_t group = 0; group < groups.size(); ++group) {
 		const auto pipeline = pipelineFor(groups[group].vertexShader, groups[group].fragmentShader);
-		if (pipeline && scene.sortGlass(cmd, mGroups[group].view, group, renderDataHandle.mCamFrustum, renderDataHandle.mCameraPos,
+		if (pipeline && scene.sortTransparent(cmd, mGroups[group].view, group, renderDataHandle.mCamFrustum, renderDataHandle.mCameraPos,
 			renderDataHandle.mViewDir)) {
 			drawn.push_back({ group, pipeline, groups[group].solid ? pipelineFor(groups[group].vertexShader, groups[group].fragmentShader, true) : PipelineHandle{} });
 		}
@@ -179,60 +165,55 @@ void GlassPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	const auto params = rhi->allocTransient(mParams);
 
 	// The inputs every group's set has; each also has its own visible list.
-	const DescriptorSetHandle glassSet{};
+	const DescriptorSetHandle materialSet{};
 	std::vector<WriteDescriptor> writes;
+	writes.push_back(mLayer.colour(materialSet));
+	writes.push_back(mLayer.depth(materialSet));
 	{
 		WriteDescriptor w{};
-		w.set = glassSet;
-		w.binding = 6;
-		w.images.push_back({ mSceneCopy, mSampler });
-		writes.push_back(std::move(w));
-	}
-	{
-		WriteDescriptor w{};
-		w.set = glassSet;
+		w.set = materialSet;
 		w.binding = 15;
 		w.buffers.push_back({ params.buffer, 0, sizeof(Params) });
 		writes.push_back(std::move(w));
 	}
 	if (frame.texture(FrameId::IblPrefilter)) {
 		WriteDescriptor w{};
-		w.set = glassSet;
+		w.set = materialSet;
 		w.binding = 13;
 		w.images.push_back({ frame.texture(FrameId::IblPrefilter), frame.sampler(FrameId::IblPrefilter) });
 		writes.push_back(std::move(w));
 	}
 	if (renderDataHandle.cameraMatricesUBO) {
 		WriteDescriptor w{};
-		w.set = glassSet;
+		w.set = materialSet;
 		w.binding = 5;
 		w.buffers.push_back({ renderDataHandle.cameraMatricesUBO });
 		writes.push_back(std::move(w));
 	}
 	if (renderDataHandle.transformsSSBO) {
 		WriteDescriptor w{};
-		w.set = glassSet;
+		w.set = materialSet;
 		w.binding = 1;
 		w.buffers.push_back({ renderDataHandle.transformsSSBO });
 		writes.push_back(std::move(w));
 	}
 	if (renderDataHandle.bonesSSBO) {
 		WriteDescriptor w{};
-		w.set = glassSet;
+		w.set = materialSet;
 		w.binding = 2;
 		w.buffers.push_back({ renderDataHandle.bonesSSBO });
 		writes.push_back(std::move(w));
 	}
 	if (renderDataHandle.prevTransformsSSBO) {
 		WriteDescriptor w{};
-		w.set = glassSet;
+		w.set = materialSet;
 		w.binding = 8;
 		w.buffers.push_back({ renderDataHandle.prevTransformsSSBO });
 		writes.push_back(std::move(w));
 	}
 	if (renderDataHandle.prevBonesSSBO) {
 		WriteDescriptor w{};
-		w.set = glassSet;
+		w.set = materialSet;
 		w.binding = 9;
 		w.buffers.push_back({ renderDataHandle.prevBonesSSBO });
 		writes.push_back(std::move(w));
@@ -242,7 +223,7 @@ void GlassPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		const auto* white = SFE::Render::whiteTexel();
 		const auto textures = renderSystem->materials().glassTextures();
 		WriteDescriptor albedo{};
-		albedo.set = glassSet;
+		albedo.set = materialSet;
 		albedo.binding = 16;
 		for (size_t i = 0; i < GpuMaterialTable::kGlassTextureSlots; ++i) {
 			const auto tex = i < textures.size() && textures[i] ? textures[i] : white->texture;
@@ -250,9 +231,9 @@ void GlassPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		}
 		writes.push_back(std::move(albedo));
 	}
-	writes.push_back({ .set = glassSet, .binding = 7, .buffers{ { materials } } });
-	writes.push_back({ .set = glassSet, .binding = 37, .buffers{ { EntityUser::instance().buffer() } } });
-	writes.push_back({ .set = glassSet, .binding = 38, .buffers{ { Limbs::instance().buffer() } } });
+	writes.push_back({ .set = materialSet, .binding = 7, .buffers{ { materials } } });
+	writes.push_back({ .set = materialSet, .binding = 37, .buffers{ { EntityUser::instance().buffer() } } });
+	writes.push_back({ .set = materialSet, .binding = 38, .buffers{ { Limbs::instance().buffer() } } });
 	// One set per frame slot: its inputs (the scene copy's transient parameters, the visible list) differ per
 	// frame, and writing a set the previous frame still binds costs a copy of it.
 	const auto slot = rhi->frameInFlight() % (std::max)(1u, rhi->framesInFlight());
@@ -271,16 +252,7 @@ void GlassPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	}
 	rhi->updateDescriptorSets(all);
 
-	const int w = Engine::instance()->getWindow()->getScreenData().renderW;
-	const int h = Engine::instance()->getWindow()->getScreenData().renderH;
-	RenderPassBeginInfo beginInfo;
-	beginInfo.framebuffer = glassFbo;
-	beginInfo.renderPass = mRenderPass;
-	beginInfo.width = w;
-	beginInfo.height = h;
-
-	rhi->cmdBlit(cmd, srcFbo, mSceneCopyFbo, BlitMask::Color, BlitFilter::Nearest);
-	rhi->cmdBeginRenderPass(cmd, beginInfo);
+	mLayer.begin(cmd);
 	const auto* meshes = SFE::MeshVaoRegistry::instance();
 	for (const auto& [group, pipeline, depthFirst] : drawn) {
 		for (const auto& one : { depthFirst, pipeline }) {

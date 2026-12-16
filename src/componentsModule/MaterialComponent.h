@@ -5,7 +5,7 @@
 #include <string>
 
 #include "assetsModule/modelModule/Material.h"
-#include "componentsModule/WindComponent.h"
+#include "componentsModule/SurfaceMotion.h"
 #include "ecss/Types.h"
 #include "mathModule/Forward.h"
 #include "rhi/RenderHardwareInterface.h"
@@ -27,7 +27,7 @@ namespace SFE::ComponentsModule {
 	// A furred surface's shells (SFE::Fur) over DefaultGBufferVS's: GeometryPass draws them after its group.
 	inline constexpr const char* DefaultGBufferFurVS = "shaders/g_buffer_fur.vs";
 	inline constexpr const char* DefaultGBufferFurFS = "shaders/g_buffer_fur.fs";
-	// A transparent material's, unless it names one of its own (GlassPass).
+	// A transparent material's, unless it names one of its own (TransparentPass).
 	inline constexpr const char* DefaultGlassFS = "shaders/glass.fs";
 	// How a material is drawn into the G-buffer (MaterialRules::drawClass): Solid, Cutout where its shader discards by its
 	// alpha (the cut-out turn, after the solid surfaces), Ground the ground (last, and under the dense patch).
@@ -64,11 +64,11 @@ namespace SFE::ComponentsModule {
 		std::string name;
 		std::string vertexShader = DefaultGBufferVS;
 		std::string fragmentShader = DefaultGBufferFS;
-		// Drawn over the lit scene, blended (GlassPass): as glass, or by a fragment shader of its own when it names one
-		// (with sfe_glass.glsl's inputs, not the G-buffer's).
+		// Drawn over the lit scene, blended (TransparentPass): as glass, or by a fragment shader of its own when it names one
+		// (with sfe_transparent.glsl's inputs).
 		bool transparent = false;
 		// Transparent, and seen as one surface: its nearest only, none of it through the rest of it -- a hand's fingers
-		// not through its palm (GlassPass lays its depth first).
+		// not through its palm (TransparentPass lays its depth first).
 		bool solidGlass = false;
 		bool alphaFromMaps = false;
 		bool alphaDither = false;

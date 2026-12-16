@@ -779,7 +779,7 @@ namespace SFE::Render {
 		}
 		uploadList(mLists[static_cast<size_t>(List::GBuffer)], "GpuScene gbuffer");
 		uploadList(mLists[static_cast<size_t>(List::Shadow)], "GpuScene shadow");
-		uploadList(mLists[static_cast<size_t>(List::Glass)], "GpuScene glass");
+		uploadList(mLists[static_cast<size_t>(List::Transparent)], "GpuScene transparent");
 		uploadList(mLists[static_cast<size_t>(List::Outline)], "GpuScene outline");
 
 		// After the lists: every mesh an instance refers to already exists by then. The streamed meshes' levels changed first
@@ -808,9 +808,22 @@ namespace SFE::Render {
 	}
 
 	void GpuScene::rebuildAll(GpuMaterialTable& materials) {
-		// Every instance acquires its material again below, and every shape its own.
-		materials.reset();
+		// Every instance acquires its material again below, and every shape its own; the holds they had are given back
+		// after, each once, as the instances and shapes going would give them back. Not the table wiped: what draws by
+		// itself holds its entries too (a pass with materials of its own), and a wiped table handed the indices it held to
+		// whatever material came next, which it then drew with. Given back only after the new holds are taken, every
+		// material keeps its index and its textures stay held throughout.
+		std::vector<uint32_t> held;
+		for (const auto& [entity, refs] : mEntityRefs) {
+			for (const auto& ref : refs) {
+				const auto& data = mLists[static_cast<size_t>(ref.list)];
+				held.push_back(data.instanceMirror[data.batchMirror[data.groups[ref.group].firstBatch + ref.batch].firstInstance + ref.slot].material);
+			}
+		}
 		for (auto& shape : mShapes) {
+			for (const auto& resolved : shape.resolved) {
+				held.push_back(resolved.material);
+			}
 			shape.resolved.clear();
 			shape.binned = false;
 		}
@@ -851,6 +864,9 @@ namespace SFE::Render {
 		// Adding one at a time grew every batch by doubling; lay them out again at the size they ended up.
 		for (auto& data : mLists) {
 			compact(data);
+		}
+		for (const auto index : held) {
+			materials.release(index, true);
 		}
 	}
 
@@ -979,8 +995,8 @@ namespace SFE::Render {
 
 	const RenderMeshData& GpuScene::casterOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) const {
 		// Glass casts through the glass proxy when there is one; a transparent surface of a shader of its own, its own shape.
-		const auto glassShader = material.transparent ? MaterialRules::glassShader(material) : std::string{};
-		return glassShader == ComponentsModule::DefaultGlassFS && mGlassShadowProxy ? mGlassShadowProxy : mesh;
+		const auto transparentShader = material.transparent ? MaterialRules::transparentShader(material) : std::string{};
+		return transparentShader == ComponentsModule::DefaultGlassFS && mGlassShadowProxy ? mGlassShadowProxy : mesh;
 	}
 
 	uint32_t GpuScene::shadowGroupOf(const RenderMeshData& caster, const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) {
@@ -1013,19 +1029,19 @@ namespace SFE::Render {
 		return groupFor(List::Shadow, key, std::move(group));
 	}
 
-	uint32_t GpuScene::glassGroupOf(const ComponentsModule::MaterialComponent& material) {
-		// A group and one batch a pair of shaders whatever the mesh, and another for it solid: sortGlass orders each
-		// one's instances by depth. The vertex shader the material's own (GlassPass::pipelineFor).
-		const auto glassShader = MaterialRules::glassShader(material);
+	uint32_t GpuScene::transparentGroupOf(const ComponentsModule::MaterialComponent& material) {
+		// A group and one batch a pair of shaders whatever the mesh, and another for it solid: sortTransparent orders each
+		// one's instances by depth. The vertex shader the material's own (TransparentPass::pipelineFor).
+		const auto transparentShader = MaterialRules::transparentShader(material);
 		DrawGroup group;
 		group.vertexShader = material.vertexShader.empty() ? std::string(ComponentsModule::DefaultGBufferVS) : material.vertexShader;
-		group.fragmentShader = glassShader;
+		group.fragmentShader = transparentShader;
 		group.solid = material.solidGlass;
 		// Sorted together whatever their meshes, so drawn by the skin's variant, which draws the rigid ones as well:
 		// glass is little of a scene.
 		group.skinned = true;
-		const auto key = group.vertexShader + '|' + glassShader;
-		return groupFor(List::Glass, material.solidGlass ? key + "|solid" : key, std::move(group));
+		const auto key = group.vertexShader + '|' + transparentShader;
+		return groupFor(List::Transparent, material.solidGlass ? key + "|solid" : key, std::move(group));
 	}
 
 	uint32_t GpuScene::gbufferGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material, const bool worded,
@@ -1106,7 +1122,7 @@ namespace SFE::Render {
 				return;
 			}
 			if (mat && mat->transparent) {
-				addInstance(refs, entity, List::Glass, glassGroupOf(material), 0, { entity, mesh.meshId, materialIndex(), boneOffset });
+				addInstance(refs, entity, List::Transparent, transparentGroupOf(material), 0, { entity, mesh.meshId, materialIndex(), boneOffset });
 				return;
 			}
 			const auto index = gbufferGroupOf(mesh, material, hasWords, nearFade);
@@ -1268,7 +1284,8 @@ namespace SFE::Render {
 		for (size_t i = 0; i < shape.parts.size(); ++i) {
 			const auto& part = shape.parts[i];
 			auto& resolved = shape.resolved[i];
-			// The shape's own hold: an index its copies hold again, kept while the table is (rebuildAll resets both).
+			// The shape's own hold: an index its copies hold again, kept until the scene is built again (rebuildAll gives
+			// it back once the shape has taken it again).
 			resolved.material = materials.acquire(part.material, true);
 			resolved.shadow = shadowGroupOf(casterOf(part.mesh, part.material), part.mesh, part.material);
 			if (resolved.shadow != UINT32_MAX) {
@@ -1278,7 +1295,7 @@ namespace SFE::Render {
 				continue;
 			}
 			if (part.material.transparent) {
-				resolved.glass = glassGroupOf(part.material);
+				resolved.glass = transparentGroupOf(part.material);
 				shape.glass = true;
 				continue;
 			}
@@ -1346,7 +1363,7 @@ namespace SFE::Render {
 				}
 			}
 			if (resolved.glass != UINT32_MAX) {
-				add(List::Glass, resolved.glass, 0, mesh.meshId);
+				add(List::Transparent, resolved.glass, 0, mesh.meshId);
 			}
 			if (const auto group = resolved.gbuffer[(worded ? 2 : 0) + (nearFade ? 1 : 0)]; group != UINT32_MAX) {
 				const uint32_t levels = levelsIn(mLists[static_cast<size_t>(List::GBuffer)].groups[group], mesh);
@@ -1872,7 +1889,7 @@ namespace SFE::Render {
 	{
 		auto& data = mLists[static_cast<size_t>(list)];
 		auto& groupState = data.groupStates[group];
-		const uint32_t maxInstances = list == List::Glass ? UINT32_MAX : kMaxBatchInstances;
+		const uint32_t maxInstances = list == List::Transparent ? UINT32_MAX : kMaxBatchInstances;
 		auto& keyBatches = data.groupStates[group].batchesByKey[batchKey];
 		uint32_t local = UINT32_MAX;
 		// The newest first: that is where instances were last added, and the others are usually full.
@@ -2375,7 +2392,7 @@ namespace SFE::Render {
 		params.lodPixels *= mBudget.scale();
 		params.lodLostPixels *= mBudget.scale();
 		// The camera's views alone: a caster's speck is the cascades' (minTexels), and an outline is drawn whatever its size.
-		if (list == List::GBuffer || list == List::Glass) {
+		if (list == List::GBuffer || list == List::Transparent) {
 			auto* window = Engine::instance()->getWindow();
 			const float lines = window ? static_cast<float>((std::max)(1, window->getScreenData().postH)) : 1080.f;
 			params.leastPixels = kLeastPixels * 1080.f / lines;
@@ -2667,12 +2684,12 @@ namespace SFE::Render {
 		}
 	}
 
-	bool GpuScene::sortGlass(const CommandListHandle cmd, View& view, const uint32_t group, const FrustumModule::Frustum& frustum,
+	bool GpuScene::sortTransparent(const CommandListHandle cmd, View& view, const uint32_t group, const FrustumModule::Frustum& frustum,
 		const Math::Vec3& cameraPos, const Math::Vec3& viewDir) {
-		const auto& data = mLists[static_cast<size_t>(List::Glass)];
+		const auto& data = mLists[static_cast<size_t>(List::Transparent)];
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		const auto transforms = renderSystem ? renderSystem->transformsBuffer() : BufferHandle{};
-		const auto [base, count] = glassRange(group);
+		const auto [base, count] = transparentRange(group);
 		if (count == 0 || !mGlassPipeline || !mMeshes || !transforms) {
 			return false;
 		}
@@ -2685,7 +2702,7 @@ namespace SFE::Render {
 		if (!view.keys || view.keyCapacity < padded) {
 			retire(view.keys);
 			view.keyCapacity = padded;
-			view.keys = createBuffer(padded * 2 * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene glass keys");
+			view.keys = createBuffer(padded * 2 * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene transparent keys");
 		}
 
 		float shapes[32]{};
@@ -2762,8 +2779,8 @@ namespace SFE::Render {
 		return true;
 	}
 
-	std::pair<uint32_t, uint32_t> GpuScene::glassRange(const uint32_t group) const {
-		const auto& data = mLists[static_cast<size_t>(List::Glass)];
+	std::pair<uint32_t, uint32_t> GpuScene::transparentRange(const uint32_t group) const {
+		const auto& data = mLists[static_cast<size_t>(List::Transparent)];
 		if (group >= data.groups.size() || data.groups[group].batchCount == 0) {
 			return { 0, 0 };
 		}
@@ -2772,7 +2789,7 @@ namespace SFE::Render {
 	}
 
 	void GpuScene::drawSorted(const CommandListHandle cmd, const View& view, const uint32_t group) const {
-		const auto count = glassRange(group).second;
+		const auto count = transparentRange(group).second;
 		if (count == 0) {
 			return;
 		}
@@ -2928,7 +2945,7 @@ namespace SFE::Render {
 			List list;
 			bool textures;
 		};
-		constexpr std::array<Measured, 3> kMeasured = { { { List::GBuffer, true }, { List::Glass, true }, { List::Shadow, false } } };
+		constexpr std::array<Measured, 3> kMeasured = { { { List::GBuffer, true }, { List::Transparent, true }, { List::Shadow, false } } };
 		NeedStep step;
 		step.eye[0] = eye.x;
 		step.eye[1] = eye.y;
@@ -2982,7 +2999,7 @@ namespace SFE::Render {
 			step.batchCount = data.batchCount;
 			step.seenKnown = list == List::Shadow ? 2u : known ? 1u : 0u;
 			step.materialWords = listMaterials;
-			step.levelScale = list == List::Shadow ? shadowScale : list == List::Glass ? -1.f : 1.f;
+			step.levelScale = list == List::Shadow ? shadowScale : list == List::Transparent ? -1.f : 1.f;
 			// The G-buffer's ground within the square it is drawn dense over, at its full level (prepareView).
 			step.groundFirst = 0;
 			step.groundEnd = 0;

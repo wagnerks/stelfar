@@ -19,6 +19,7 @@
 #include "renderModule/renderPasses/RenderPass.h"
 #include "renderModule/DeviceLife.h"
 #include "renderModule/FrameBlackboard.h"
+#include "renderModule/AmbientVolumes.h"
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/GpuScene.h"
 
@@ -176,6 +177,8 @@ namespace SFE::SystemsModule {
 	};
 
 	struct RenderData {
+		Render::AmbientVolumes ambient;
+		float mistBaseHeight = 0.f; // world height of the reference density
 		FrustumModule::Frustum mCamFrustum;
 		FrustumModule::Frustum mNextCamFrustum;
 
@@ -514,6 +517,7 @@ namespace SFE::SystemsModule {
 		// It keeps no target alive: they go with the passes holding them, whichever goes first.
 		std::unique_ptr<Render::Resources> mResources;
 		// The list's enabled entries in its order, and each one's pass while it exists (null while it does not).
+		std::vector<std::function<void(RenderData&)>> mFrameInputs;
 		std::vector<Render::PassEntry> mPassEntries;
 		std::vector<std::unique_ptr<Render::RenderPass>> mRenderPasses;
 		std::vector<std::string> mPassNames; // one per entry, same order

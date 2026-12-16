@@ -234,6 +234,8 @@ void main() {
         gAlbedoSpec.rgb = vec3(0.1, 0.75, 0.15);
     }
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - open);
-    gEmissive = vec4(0.0);
+    // A fill with no picture of its own is its shade in its own colour far as near; nothing else of its own light, which
+    // an impostor has no picture to read.
+    gEmissive = (maps & kSfeOwnColourFill) != 0u ? sfeGBufferOwnFill(vec3(m.emissiveR, m.emissiveG, m.emissiveB), linAlb) : vec4(0.0);
 #endif
 }

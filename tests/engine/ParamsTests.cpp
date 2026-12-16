@@ -6,7 +6,6 @@
 #include <string>
 
 #include "EngineTestFixture.h"
-#include "componentsModule/ShelterComponent.h"
 #include "core/Params.h"
 #include "renderModule/DebugView.h"
 #include "renderModule/renderPasses/SunShadowPass.h"
@@ -323,7 +322,6 @@ namespace SFE::EngineTests {
 	// reads them and starting at the code's value; the two main.cpp's --no-taa and --debug-term set, of their type; and
 	// what is this run's only, not the file's to set.
 	TEST(Params, TheEngineRegistersItsNumbersUnderTheirKeys) {
-		using ComponentsModule::ShelterComponent;
 		using Render::RenderPasses::SunShadowPass;
 		auto* render = ECSHandler::systemManager().getSystem<SystemsModule::RenderSystem>();
 		auto* audio = ECSHandler::systemManager().getSystem<SystemsModule::AudioSystem>();
@@ -334,13 +332,11 @@ namespace SFE::EngineTests {
 		// root the run has.
 		const auto wasGfx = gfx;
 		const auto wasShadows = SunShadowPass::settings;
-		const float wasEye = ShelterComponent::eyeAdapts;
 		const auto wasAudio = audio->settings;
 		const int wasTerm = Render::debugView();
 		const Finally restore([&] {
 			gfx = wasGfx;
 			SunShadowPass::settings = wasShadows;
-			ShelterComponent::eyeAdapts = wasEye;
 			audio->settings = wasAudio;
 			Render::debugView() = wasTerm;
 		});
@@ -389,7 +385,6 @@ namespace SFE::EngineTests {
 			{ "Shadows", "blur tolerance", &SunShadowPass::settings.tolerance, 0.01f },
 			// Leaves shadowed or not, as before it was a number: the game's file lights its foliage as a body.
 			{ "Shadows", "foliage through", &SunShadowPass::settings.foliageThrough, 0.f },
-			{ "Shelter", "eye adapts", &ShelterComponent::eyeAdapts, 0.5f },
 			{ "Audio", "hrtf", &audio->settings.hrtf, audioCode.hrtf },
 			{ "Audio", "reverb wet", &audio->settings.reverb, audioCode.reverb },
 			{ "Audio", "air absorption", &audio->settings.airAbsorption, audioCode.airAbsorption },

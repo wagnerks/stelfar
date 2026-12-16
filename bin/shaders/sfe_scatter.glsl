@@ -50,7 +50,8 @@ struct SfeScatterPlaced {
 // A model (ScatterPass::ModelRow): its kind's numbers, its size, its shapes. std430.
 struct SfeScatterModel {
     vec4 seen;    // x metres it is seen as (Scatter::Kind::size), y how far out it stands (stands), z the most it is grown (mostGrown), w its sway
-    vec4 measure; // x metres it stands at scale 1, y metres from halfway up it to its farthest point
+    vec4 measure; // x metres it stands at scale 1, y metres from halfway up it to its farthest point, z 1 where its layer
+                  // tiles the ground (Scatter::Layer::tiles: whole out to its reach, its scale its height alone)
     uvec4 more;   // x its first shape, y how many, z its kind's word, w its layer
 };
 // A shape: one mesh of a model, drawn by its own draws (ScatterPass::ShapeRow). std430.
@@ -61,7 +62,8 @@ struct SfeScatterShape {
     uvec4 textures;   // x its colour's slot of scatterTextures; y its heights', z its normals' (kSfeScatterNone none); w the heights' channel
     vec4 relief;      // x depth, metres (0 none); y where on it the mesh lies, 0..1; z edge pixels; w metres it is displaced to
     vec4 relief2;     // x the parallax's steps, y how much of the sun its heights shut out, z its roughness, w its specular
-    vec4 tint;        // rgb its material's colour factor, multiplying its colour's texture (linear)
+    vec4 tint;        // rgb its material's colour factor, multiplying its colour's texture (linear); w 1 where its
+                      // model's scale is its height alone (Scatter::Layer::tiles), its spread its cell's
 };
 // Each thing's pose as it is drawn this frame (ScatterPass::kPoseBytes), the engine's and the application's
 // (sfeUserScatterPose).
@@ -113,7 +115,10 @@ SfeScatterThing sfeScatterThingOf(SfeScatterPlaced placed, SfeScatterModel model
     thing.yaw = placed.more.x;
     thing.shade = placed.more.y;
     thing.lot = placed.more.z;
-    thing.phase = placed.more.z * 6.2831853;
+    // Its own phase in the gusts' flutter (scatter_pose.cs) and its own way (SfeScatterPose::turn.zw); none for one of a
+    // layer that tiles the ground (Scatter::Layer::tiles), which moves as the ground under it does, the gusts' waves alone:
+    // a tile of its own swaying its own way would part from the next and open a seam of ground between them.
+    thing.phase = model.measure.z > 0.5 ? 0.0 : placed.more.z * 6.2831853;
     thing.model = bits & 0xffffu;
     thing.word = bits >> 16u;
     thing.kindWord = model.more.z;

@@ -285,6 +285,8 @@ void main() {
         gAlbedoSpec.rgb = tint * ((octave & 1) == 0 ? 1.0 : 0.45);
     }
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - voxel.occlusion);
-    gEmissive = vec4(0.0);
+    // A fill with no picture of its own is its shade in its own colour far as near; nothing else of its own light, which
+    // a voxel has no picture to read.
+    gEmissive = (maps & kSfeOwnColourFill) != 0u ? sfeGBufferOwnFill(vec3(m.emissiveR, m.emissiveG, m.emissiveB), linAlb) : vec4(0.0);
 #endif
 }

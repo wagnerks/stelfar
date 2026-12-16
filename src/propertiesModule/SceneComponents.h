@@ -7,11 +7,10 @@
 #include "componentsModule/LightSourceComponent.h"
 #include "componentsModule/MaterialComponent.h"
 #include "componentsModule/ModelComponent.h"
-#include "componentsModule/ShelterComponent.h"
-#include "componentsModule/SkyComponent.h"
+#include "componentsModule/EnvironmentComponent.h"
 #include "componentsModule/TransformComponent.h"
-#include "componentsModule/WaterComponent.h"
-#include "componentsModule/WindComponent.h"
+#include "componentsModule/MediumComponent.h"
+#include "componentsModule/VectorFieldComponent.h"
 
 namespace SFE::PropertiesModule {
 #define SCENE_COMPONENT_SERIALIZER(type)												\
@@ -26,10 +25,9 @@ namespace SFE::PropertiesModule {
 	SCENE_COMPONENT_SERIALIZER(LightSourceComponent)
 	SCENE_COMPONENT_SERIALIZER(CascadeShadowComponent)
 	SCENE_COMPONENT_SERIALIZER(MaterialComponent)
-	SCENE_COMPONENT_SERIALIZER(SkyComponent)
-	SCENE_COMPONENT_SERIALIZER(WaterComponent)
-	SCENE_COMPONENT_SERIALIZER(WindComponent)
-	SCENE_COMPONENT_SERIALIZER(ShelterComponent)
+	SCENE_COMPONENT_SERIALIZER(EnvironmentComponent)
+	SCENE_COMPONENT_SERIALIZER(MediumComponent)
+	SCENE_COMPONENT_SERIALIZER(VectorFieldComponent)
 	SCENE_COMPONENT_SERIALIZER(AudioSourceComponent)
 
 #undef SCENE_COMPONENT_SERIALIZER
