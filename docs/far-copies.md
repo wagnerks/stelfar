@@ -136,9 +136,11 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   `GpuScene::VertexKind::Clustered`, a skinned group's `ClusteredSkinned` its bones and weights too; its pipelines have no
   vertex input) and is otherwise the same shader: the material, the words, the wind, the skin. The draws stay indirect -- no mesh shaders, which Direct3D 11 has none of -- and as many as
   before: a group's one command. The lists grow to what the views asked for a few frames back.
-- **Specks.** A copy the cull takes one by one -- a moving one, a skinned one, any not in the tree -- fewer than
-  `Geometry/leastPixels` (2) pixels of the picture across, from its nearest point, is not drawn in the camera's views
-  (`gpu_cull.cs`): it would cost its whole mesh's vertices for a speck. Its shadow is the cascades' (their `minTexels`).
+- **Specks.** A copy fewer than `Geometry/leastPixels` (2) pixels of the picture across, from its nearest point, is not
+  drawn in the camera's views in any form, and a cell of the tree whose largest copy is so small even at the cell's
+  nearest point is not walked into (`sfeSceneSeenAcross`, `sfe_scene_cull.glsl`: the cull's one by one in
+  `gpu_cull.cs`, the tree's walk, and `SceneTree`'s on the CPU): it would cost its whole mesh's vertices, or a cell's
+  walk and voxels, for a speck. So an application gives small things no distance of their own to save their cost. Its shadow is the cascades' (their `minTexels`).
 - **The error budget.** `Geometry/budgetMs` (0, off: the errors as set, the mode every comparison is made in) is the
   GPU's milliseconds the passes drawing the scene's views (Geometry, CascadedShadow, SkyCover, PointLight) may take.
   Over it every error the views pick their levels and voxels by grows, under it shrinks back to its own

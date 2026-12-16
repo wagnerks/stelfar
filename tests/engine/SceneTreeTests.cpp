@@ -140,7 +140,14 @@ namespace SFE::SceneTreeTests {
 		View view;
 		const float kind = unit(rng);
 		if (kind < 0.5f) {
-			view = perspectiveView(eye, forward, 30.f + unit(rng) * 70.f, 1.78f, 0.05f + unit(rng), 50.f + unit(rng) * 5000.f);
+			const float fov = 30.f + unit(rng) * 70.f;
+			view = perspectiveView(eye, forward, fov, 1.78f, 0.05f + unit(rng), 50.f + unit(rng) * 5000.f);
+			// A camera's least pixels, half of them: none, or up to a speck of 16.
+			if (unit(rng) < 0.5f) {
+				view.eye = eye;
+				view.pixelsPerUnit = 1080.f / (2.f * std::tan(fov * 0.5f * kPi / 180.f));
+				view.leastPixels = unit(rng) * 16.f;
+			}
 		}
 		else if (kind < 0.8f) {
 			view = cascadeView(eye + forward * 50.f, Math::Vec3{ 0.3f, -0.8f, 0.4f + unit(rng) }, 5.f + unit(rng) * 500.f, 2048.f, eye);
@@ -676,6 +683,39 @@ namespace SFE::SceneTreeTests {
 		EXPECT_FALSE(sfeSceneLargeEnough(0.1f, 4.f, 1.f));
 		EXPECT_TRUE(sfeSceneLargeEnough(0.25f, 4.f, 1.f));
 		EXPECT_FALSE(sfeSceneWanted(2u, 5u));
+		// A unit box at the origin: 0 from inside it, 3 from (4, 0, 0), 5 from (4, 5, 0).
+		EXPECT_FLOAT_EQ(sfeSceneBoxDistance(0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 0.5f, -0.5f, 0.f), 0.f);
+		EXPECT_FLOAT_EQ(sfeSceneBoxDistance(0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 4.f, 0.f, 0.f), 3.f);
+		EXPECT_FLOAT_EQ(sfeSceneBoxDistance(0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 4.f, 5.f, 0.f), 5.f);
+		// 0.5 across at 1000 pixels a unit: 5 pixels 100 away, 0.5 pixels 1000 away; under 2 is left out; none asked takes it.
+		EXPECT_TRUE(sfeSceneSeenAcross(0.25f, 100.f, 1000.f, 2.f));
+		EXPECT_FALSE(sfeSceneSeenAcross(0.25f, 1000.f, 1000.f, 2.f));
+		EXPECT_TRUE(sfeSceneSeenAcross(0.25f, 1000.f, 1000.f, 0.f));
+		EXPECT_TRUE(sfeSceneSeenAcross(0.25f, 0.f, 1000.f, 2.f));
+	}
+
+	// A pebble is drawn near the camera and left out far off, where it is a speck; a tree as far is drawn, and the walk goes
+	// into the cell that holds them both for it.
+	TEST(SceneTree, ASpeckIsLeftOutTheTreeBesideItIsNot) {
+		SceneTree tree;
+		const auto item = [](const Math::Vec3& at, const float half) {
+			Item i;
+			for (int a = 0; a < 3; ++a) {
+				i.lo[a] = at[a] - half;
+				i.hi[a] = at[a] + half;
+			}
+			i.mask = 1u;
+			return i;
+		};
+		tree.set(std::vector<uint32_t>{ 0, 1, 2 }, std::vector<Item>{ item({ 0.f, 0.f, -20.f }, 0.1f), item({ 0.f, 0.f, -2000.f }, 0.1f), item({ 2.f, 0.f, -2000.f }, 10.f) });
+		View view = perspectiveView({ 0.f, 0.f, 0.f }, { 0.f, 0.f, -1.f }, 60.f, 1.78f, 0.1f, 5000.f);
+		view.mask = 1u;
+		view.eye = Math::Vec3{ 0.f };
+		view.pixelsPerUnit = 1080.f / (2.f * std::tan(30.f * kPi / 180.f));
+		view.leastPixels = 2.f;
+		EXPECT_EQ(walked(tree, view), (std::vector<uint32_t>{ 0, 2 }));
+		view.leastPixels = 0.f;
+		EXPECT_EQ(walked(tree, view), (std::vector<uint32_t>{ 0, 1, 2 }));
 	}
 
 	// The rule's text compiles as a compute shader, as the GPU's walk will take it.
@@ -693,6 +733,7 @@ void main() {
     values[18] = sfeSceneCellInReach(values[19], values[20], values[21], values[22], values[23], values[24]) ? 1.0 : 0.0;
     values[25] = sfeSceneLargeEnough(sfeSceneRadius(ex, ex, ex), values[26], values[27]) ? 1.0 : 0.0;
     values[28] = sfeSceneWanted(uint(values[29]), uint(values[30])) ? kSfeSceneAnywhere : 0.0;
+    values[31] = sfeSceneSeenAcross(values[32], sfeSceneBoxDistance(cx, cx, cx, ex, ex, ex, values[33], values[34], values[35]), values[36], values[37]) ? 1.0 : 0.0;
 }
 )";
 		EXPECT_FALSE(Render::compileSpirv(Render::ShaderStage::Compute, "scene_cull_test", source, std::filesystem::path{}).empty());

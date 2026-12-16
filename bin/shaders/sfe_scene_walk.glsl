@@ -209,17 +209,28 @@ bool sfeTreeSeen(vec3 c, vec3 e) {
     return false;
 }
 
+// Whether something of `radius` anywhere in the box lo..hi spans the camera's least pixels (sfeSceneSeenAcross), from the
+// box's nearest point to the eye: a cell whose largest copy is a speck even there is not walked into.
+bool sfeTreeSeenAcross(float radius, vec3 lo, vec3 hi) {
+    vec3 c = (lo + hi) * 0.5;
+    vec3 e = (hi - lo) * 0.5;
+    return sfeSceneSeenAcross(radius, sfeSceneBoxDistance(c.x, c.y, c.z, e.x, e.y, e.z, view.lodOrigin.x, view.lodOrigin.y, view.lodOrigin.z),
+        view.lodOrigin.w, view.leastPixels);
+}
+
 // SceneTree::cellTaken and its take of a copy: the copies in this tree are drawn at any distance, so a copy's reach always is.
 bool sfeTreeCellTaken(SfeTreeNode node) {
     return sfeSceneWanted(node.mask, walk.viewMask)
         && sfeSceneCellInReach(node.reach.x, node.reach.y, node.reach.z, node.reach.w, view.lodOrigin.x, view.lodOrigin.z)
         && sfeSceneLargeEnough(node.largest, view.texelsPerMetre, view.minTexels)
+        && sfeTreeSeenAcross(node.largest, node.lo, node.hi)
         && sfeTreeSeen((node.lo + node.hi) * 0.5, (node.hi - node.lo) * 0.5);
 }
 bool sfeTreeItemTaken(SfeTreeItem item) {
     vec3 e = (item.hi - item.lo) * 0.5;
     return item.object != kSfeTreeNone && sfeSceneWanted(item.mask, walk.viewMask)
         && sfeSceneLargeEnough(sfeSceneRadius(e.x, e.y, e.z), view.texelsPerMetre, view.minTexels)
+        && sfeTreeSeenAcross(sfeSceneRadius(e.x, e.y, e.z), item.lo, item.hi)
         && sfeTreeSeen((item.lo + item.hi) * 0.5, e);
 }
 

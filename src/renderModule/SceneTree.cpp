@@ -130,14 +130,23 @@ namespace SFE::Render {
 		return false;
 	}
 
+	bool SceneTree::seenAcross(const View& view, const float radius, const float lo[3], const float hi[3]) {
+		const float nearest = sfeSceneBoxDistance(sfeSceneMid(lo[0], hi[0]), sfeSceneMid(lo[1], hi[1]), sfeSceneMid(lo[2], hi[2]), sfeSceneHalf(lo[0], hi[0]),
+			sfeSceneHalf(lo[1], hi[1]), sfeSceneHalf(lo[2], hi[2]), view.eye.x, view.eye.y, view.eye.z);
+		return sfeSceneSeenAcross(radius, nearest, view.pixelsPerUnit, view.leastPixels);
+	}
+
 	bool SceneTree::itemTaken(const View& view, const ItemRecord& record, const Reach& reach) {
+		const float radius = radiusOf(record.lo, record.hi);
 		return sfeSceneWanted(record.mask, view.mask) && sfeSceneInReach(reach.x, reach.z, reach.reach, view.from.x, view.from.y)
-			&& sfeSceneLargeEnough(radiusOf(record.lo, record.hi), view.texelsPerMetre, view.minTexels) && boxSeen(view, record.lo, record.hi);
+			&& sfeSceneLargeEnough(radius, view.texelsPerMetre, view.minTexels) && seenAcross(view, radius, record.lo, record.hi)
+			&& boxSeen(view, record.lo, record.hi);
 	}
 
 	bool SceneTree::cellTaken(const View& view, const NodeRecord& record) {
 		return sfeSceneWanted(record.mask, view.mask) && sfeSceneCellInReach(record.reach[0], record.reach[1], record.reach[2], record.reach[3], view.from.x, view.from.y)
-			&& sfeSceneLargeEnough(record.largest, view.texelsPerMetre, view.minTexels) && boxSeen(view, record.lo, record.hi);
+			&& sfeSceneLargeEnough(record.largest, view.texelsPerMetre, view.minTexels) && seenAcross(view, record.largest, record.lo, record.hi)
+			&& boxSeen(view, record.lo, record.hi);
 	}
 
 	bool SceneTree::takes(const View& view, const Item& item) {

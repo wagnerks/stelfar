@@ -100,6 +100,11 @@ namespace SFE::Render {
 			// A shadow map's texels a metre, and the fewest a thing has to span to be drawn into it; 0 for other views.
 			float texelsPerMetre = 0.f;
 			float minTexels = 0.f;
+			// The camera's views: the eye, its screen's pixels a unit one unit away, and the fewest pixels across a thing has
+			// to span to be drawn (sfeSceneSeenAcross); leastPixels 0 for other views, which take any size.
+			Math::Vec3 eye{ 0.f };
+			float pixelsPerUnit = 0.f;
+			float leastPixels = 0.f;
 
 			// A frustum's six planes, in the order the scene's cull takes them.
 			static View of(const FrustumModule::Frustum& frustum);
@@ -205,6 +210,8 @@ namespace SFE::Render {
 
 		static Item sane(const Item& item);
 		static bool boxSeen(const View& view, const float lo[3], const float hi[3]);
+		// Whether something of `radius` in the box lo..hi spans the view's least pixels from the box's nearest point.
+		static bool seenAcross(const View& view, float radius, const float lo[3], const float hi[3]);
 		static bool itemTaken(const View& view, const ItemRecord& record, const Reach& reach);
 		uint32_t levelOf(float edge) const;
 		float edgeOf(uint32_t level) const;

@@ -9,6 +9,7 @@ namespace SFE::Render::SceneCullRule {
 	using uint = std::uint32_t;
 	inline float abs(const float v) { return std::fabs(v); }
 	inline float sqrt(const float v) { return std::sqrt(v); }
+	inline float max(const float a, const float b) { return a > b ? a : b; }
 #define SFE_SCENE_FN inline
 #include "../../bin/shaders/sfe_scene_cull.glsl"
 #undef SFE_SCENE_FN

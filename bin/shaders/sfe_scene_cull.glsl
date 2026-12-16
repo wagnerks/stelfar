@@ -68,6 +68,21 @@ SFE_SCENE_FN bool sfeSceneLargeEnough(float radius, float texelsPerMetre, float 
     return texelsPerMetre <= 0.0f || radius * texelsPerMetre >= minTexels;
 }
 
+// The distance from a point (px, py, pz) to a box (centre c, half extents e): 0 inside it.
+SFE_SCENE_FN float sfeSceneBoxDistance(float cx, float cy, float cz, float ex, float ey, float ez, float px, float py, float pz) {
+    float dx = max(abs(px - cx) - ex, 0.0f);
+    float dy = max(abs(py - cy) - ey, 0.0f);
+    float dz = max(abs(pz - cz) - ez, 0.0f);
+    return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// Whether something of `radius`, `nearest` from the eye at its nearest, spans at least `leastPixels` across on a camera's
+// screen of `pixelsPerUnit` pixels a unit one unit away: one smaller is a speck, costing its whole mesh, or a cell's walk
+// and its voxels, for a pixel or two. leastPixels 0: any size, as every view but the camera's takes; and the eye within it.
+SFE_SCENE_FN bool sfeSceneSeenAcross(float radius, float nearest, float pixelsPerUnit, float leastPixels) {
+    return leastPixels <= 0.0f || nearest <= 0.0f || 2.0f * radius * pixelsPerUnit >= leastPixels * nearest;
+}
+
 // Whether something drawn into the kinds `mask` (the scene's lists: the G-buffer, the shadows, ...) is wanted by a view that
 // draws the kinds `viewMask`.
 SFE_SCENE_FN bool sfeSceneWanted(uint mask, uint viewMask) {

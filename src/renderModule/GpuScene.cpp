@@ -66,9 +66,9 @@ namespace SFE::Render {
 			"distance lies still after it moved before it goes back in the scene's tree: while it moves it is the lists', culled "
 			"one by one, and the tree's cells are not made again under it every frame.", .min = 0.f, .max = 30.f });
 		float& kLeastPixels = Params::value("Geometry", "leastPixels", 2.f, { .help = "The fewest pixels of the picture a copy "
-			"drawn on its own -- a moving one, a skinned one, any not in the scene's tree -- spans across for the camera to draw "
-			"it: one smaller costs its whole mesh's vertices for a speck. Its shadow is the cascades' (Shadows/min texels); 0 "
-			"draws every one.", .min = 0.f, .max = 8.f });
+			"spans across for the camera to draw it, in any form, and a cell of the scene's tree its largest copy for the walk to go "
+			"into it: one smaller costs its mesh's vertices, or its cell's walk and voxels, for a speck. So the scene needs no "
+			"distance of its own for anything small. Its shadow is the cascades' (Shadows/min texels); 0 draws every one.", .min = 0.f, .max = 8.f });
 		float& kVoxelPixels = Params::value("Geometry", "voxelPixels", 2.f, { .help = "The pixels, on a screen 1080 lines high, "
 			"the scene's voxels may err by: a copy or a cell of the scene's tree is drawn as voxels from where its voxels' edge "
 			"shows no larger. Smaller keeps the triangles further.", .min = 0.25f, .max = 16.f });
@@ -130,8 +130,9 @@ namespace SFE::Render {
 		// The widest a piece may look, as many pixels or texels, for a level that has none of it left (GpuMesh::lodLost):
 		// the camera's (GraphicsSettings::lodLostPixels), the shadow views' their own (kShadowLodLostPixels).
 		float lodLostPixels = 1.f;
-		// The camera's views': a copy fewer pixels across than this, on a screen 1080 lines high, is not drawn (Params
-		// Geometry/leastPixels, there in the picture's own); 0 none, as in every other view.
+		// The camera's views': a copy fewer pixels across than this, on a screen 1080 lines high, is not drawn, nor a cell of
+		// the scene's tree walked into whose largest copy is (Params Geometry/leastPixels, there in the picture's own); 0 none,
+		// as in every other view.
 		float leastPixels = 0.f;
 		// The square the dense patch is drawn over (TerrainPatch::square: xy its least x and z, z its side; 0 none): the
 		// patch's host reaching into it is drawn at its full detail (sfePatchHostWhole).
@@ -2501,6 +2502,9 @@ namespace SFE::Render {
 			in.cull.from = { params.lodOrigin[0], params.lodOrigin[2] };
 			in.cull.texelsPerMetre = params.texelsPerMetre;
 			in.cull.minTexels = params.minTexels;
+			in.cull.eye = { params.lodOrigin[0], params.lodOrigin[1], params.lodOrigin[2] };
+			in.cull.pixelsPerUnit = params.lodOrigin[3];
+			in.cull.leastPixels = params.leastPixels;
 			in.eye = { params.lodOrigin[0], params.lodOrigin[1], params.lodOrigin[2] };
 			const auto& viewMatrix = render.current.view;
 			in.forward = -Math::Vec3{ viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2] };
