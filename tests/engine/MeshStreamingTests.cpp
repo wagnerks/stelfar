@@ -34,6 +34,7 @@ namespace SFE::MeshStreamingTests {
 	using MeshStreaming::FreeRanges;
 	using MeshStreaming::Piece;
 	using MeshStreaming::kMostLevels;
+	using MeshStreaming::kWholePixels;
 	using MeshStreaming::LevelOrder;
 	using MeshStreaming::levelFor;
 	using MeshStreaming::levelOrder;
@@ -325,6 +326,21 @@ namespace SFE::MeshStreamingTests {
 			EXPECT_LE(level, last);
 			last = level;
 		}
+	}
+
+	// A copy that asks for its full level whatever its size (kWholePixels: the ground within the square drawn dense, the
+	// glass) gets it even where the coarser levels stray by nothing -- flat ground's, which any finite pixels take at the
+	// coarsest -- and keeps it while the unseen give way only part of the way.
+	TEST(MeshStreaming, AWholeAskHoldsTheFullLevelOfAFlatChain) {
+		Chain flat = chain(5, 1000, 0.f);
+		flat.errors.fill(0.f);
+		const Screen screen{ 2.f, 1.f };
+		EXPECT_EQ(levelFor(flat, 1.0e30f, screen), 4u) << "a flat chain at any finite size: its coarsest";
+		EXPECT_EQ(levelFor(flat, kWholePixels, screen), 0u);
+		flat.need = kWholePixels;
+		EXPECT_EQ(MeshStreaming::wantedLevel(flat, {}, screen), 0u);
+		EXPECT_EQ(MeshStreaming::wantedLevel(flat, { 1.f, 0.5f }, screen), 0u) << "the unseen halved: still whole";
+		EXPECT_EQ(MeshStreaming::wantedLevel(flat, { 1.f, 0.f }, screen), 4u) << "none of the unseen held: the coarsest";
 	}
 
 	// All that is asked fits: each chain to the level its copies ask, nothing let go of that is asked.

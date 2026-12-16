@@ -140,8 +140,14 @@ namespace SFE::MeshStreaming {
 		bool askedNow() const { return need > 0.f || seen > 0.f || pinned < kMostLevels; }
 	};
 
+	// What a copy that asks for its full level whatever its size asks for, as its pixels (gpu_need.cs: the glass, the
+	// ground within the square drawn dense, which the culls draw whole). Not "very large": a chain whose coarser levels
+	// stray by nothing (flat ground's) is drawn at its coarsest by any finite pixels.
+	constexpr float kWholePixels = 3.0e38f;
+
 	// The level the scene's culls draw a copy covering `pixels` across at (sfe_lod.glsl's sfeLodLevel, sfeLodAllowed of
-	// the screen's pixels): the coarsest whose error and loss are within them. 0 pixels: the coarsest.
+	// the screen's pixels): the coarsest whose error and loss are within them. 0 pixels: the coarsest; kWholePixels: the
+	// full level.
 	uint32_t levelFor(const Chain& chain, float pixels, Screen screen);
 
 	// The shares of the copies' pixels the levels are held for, so that what all ask for fits the budget: `unseen` of what

@@ -117,10 +117,9 @@ namespace SFE::Render {
 		// and no level of detail finer than a texel is drawn.
 		float texelsPerMetre = 0.f;
 		float minTexels = 0.f;
-		// The ground's batches in the G-buffer list, groundFirst up to groundEnd, none in any other, and the metres from
-		// the camera past which its chunks are drawn a level coarser than their size on screen asks for.
-		uint32_t groundFirst = 0;
-		uint32_t groundEnd = 0;
+		// The metres from the camera past which the ground's chunks (the G-buffer's batches of kind kGroundBatch) are drawn
+		// a level coarser than their size on screen asks for.
+		uint32_t groundPad[2]{};
 		float groundLodDistance = 0.f;
 		// The pixels on screen a coarser level may change (sfeLodPixelsPerUnit's screen), and as many texels in a shadow map:
 		// the camera's (GraphicsSettings::lodPixels), the shadow views' their own (kShadowLodPixels).
@@ -176,13 +175,15 @@ namespace SFE::Render {
 			uint32_t meshWords = 0;
 			float pixelsPerUnit = 0.f;
 			float levelScale = 1.f;
-			uint32_t groundFirst = 0;
+			uint32_t groundPad = 0;
 			float groundSquare[4]{};
-			uint32_t groundEnd = 0;
-			uint32_t pad[3]{};
+			uint32_t pad[4]{};
 		};
 		static_assert(sizeof(NeedStep) == 96);
 		constexpr uint32_t kCommandStride = 20;
+		// A batch's kind (its record's pad) of the G-buffer's ground, the batches of every group of it whatever their order:
+		// gpu_cull.cs's Batch.
+		constexpr uint32_t kGroundBatch = 4;
 
 		void retire(const BufferHandle buffer) {
 			if (!buffer) {
@@ -1906,8 +1907,13 @@ namespace SFE::Render {
 			local = data.groups[group].batchCount++;
 			keyBatches.push_back(local);
 			const uint32_t global = data.groups[group].firstBatch + local;
-			// A clustered group's (pad 2) culled as any, its copies then the cluster pass's jobs, none picked a level.
-			data.batchMirror[global] = { static_cast<uint32_t>(data.instanceMirror.size()), 0, record.mesh, data.groups[group].clustered ? 2u : 0u };
+			// A clustered group's (pad 2) culled as any, its copies then the cluster pass's jobs, none picked a level. The
+			// G-buffer's ground (kGroundBatch, never clustered) known by each batch of every group of it: the cull draws its
+			// chunks within the square drawn dense at their full level, and the need asks for it (gpu_cull.cs, gpu_need.cs).
+			const auto& owner = data.groups[group];
+			const uint32_t kind = owner.clustered ? 2u
+				: list == List::GBuffer && owner.drawClass == ComponentsModule::DrawClass::Ground ? kGroundBatch : 0u;
+			data.batchMirror[global] = { static_cast<uint32_t>(data.instanceMirror.size()), 0, record.mesh, kind };
 			data.batchStates[global] = {};
 		}
 
@@ -2401,8 +2407,6 @@ namespace SFE::Render {
 		if (list == List::GBuffer) {
 			for (const auto& group : data.groups) {
 				if (group.drawClass == ComponentsModule::DrawClass::Ground) {
-					params.groundFirst = group.firstBatch;
-					params.groundEnd = group.firstBatch + group.batchCount;
 					params.groundLodDistance = renderSystem->getRenderData().graphics.terrainLodDistance;
 					const auto& square = terrainPatch().square;
 					params.groundSquare[0] = square.x;
@@ -3001,14 +3005,10 @@ namespace SFE::Render {
 			step.materialWords = listMaterials;
 			step.levelScale = list == List::Shadow ? shadowScale : list == List::Transparent ? -1.f : 1.f;
 			// The G-buffer's ground within the square it is drawn dense over, at its full level (prepareView).
-			step.groundFirst = 0;
-			step.groundEnd = 0;
 			std::fill(std::begin(step.groundSquare), std::end(step.groundSquare), 0.f);
 			if (list == List::GBuffer) {
 				for (const auto& group : data.groups) {
 					if (group.drawClass == ComponentsModule::DrawClass::Ground) {
-						step.groundFirst = group.firstBatch;
-						step.groundEnd = group.firstBatch + group.batchCount;
 						const auto& square = terrainPatch().square;
 						step.groundSquare[0] = square.x;
 						step.groundSquare[1] = square.y;

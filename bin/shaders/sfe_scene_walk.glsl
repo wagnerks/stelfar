@@ -48,8 +48,8 @@ layout(SFE_SET(0, 31), std430) readonly buffer CullView {
     vec4 lodOrigin;
     float texelsPerMetre;
     float minTexels;
-    uint groundFirst;
-    uint groundEnd;
+    uint _groundPad0;
+    uint _groundPad1;
     float groundLodDistance;
     float lodPixels;
     float lodLostPixels;

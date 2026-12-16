@@ -27,7 +27,7 @@ struct Batch {
     uint mesh;
     // 1: a bin of the scene's tree, whose command the tree's walk writes; 2: a batch of a clustered group, its copies at
     // the mesh's own level, drawn by their clusters (sfe_clusters.glsl); 3: a clustered group's draw, whose command the
-    // cluster pass writes (GpuScene::DrawGroup::clustered).
+    // cluster pass writes (GpuScene::DrawGroup::clustered); 4: a batch of the G-buffer's ground (DrawClass::Ground).
     uint _pad;
 };
 layout(SFE_SET(0, 28), std430) readonly buffer Batches {
@@ -77,10 +77,10 @@ layout(SFE_SET(0, 31), std430) readonly buffer CullView {
     // A shadow cascade's texels per metre, 0 for other views, and the fewest texels a caster must span.
     float texelsPerMetre;
     float minTexels;
-    // The ground's batches, groundFirst up to groundEnd (none outside the G-buffer list), and the metres from the
-    // camera past which its chunks are drawn a level coarser than their size on screen asks for.
-    uint groundFirst;
-    uint groundEnd;
+    // The metres from the camera past which the ground's chunks (its batches, _pad 4, the G-buffer's alone) are drawn a
+    // level coarser than their size on screen asks for.
+    uint _groundPad0;
+    uint _groundPad1;
     float groundLodDistance;
     // The pixels on screen a coarser level may change, and as many texels in a shadow map.
     float lodPixels;
@@ -300,14 +300,15 @@ void main() {
             uint level = sfeLodLevel(mesh.lodErrors, mesh.lodLost, mesh.lodCount, allowed, allowedLost);
             // A far ground chunk is still large on screen, but seen nearly edge on its triangles are slivers a pixel
             // or two high, shaded mostly for nothing: past the distance it keeps about half of them.
-            if (b >= view.groundFirst && b < view.groundEnd && distance > view.groundLodDistance) {
+            bool ground = batch._pad == 4u;
+            if (ground && distance > view.groundLodDistance) {
                 level = min(level + 1u, mesh.lodCount - 1u);
             }
             // A ground chunk reaching into the square the ground is drawn dense over is drawn whole: that ground hides
             // the mesh by putting its vertices inside the square under it, which takes the mesh's own vertices. A coarser
             // level's large triangles -- flat ground's, whose levels lose nothing -- half under and half over stood up
             // out of it and fell away past it.
-            if (b >= view.groundFirst && b < view.groundEnd && view.groundSquare.z > 0.0) {
+            if (ground && view.groundSquare.z > 0.0) {
                 vec2 least = view.groundSquare.xy - extents.xz;
                 vec2 most = view.groundSquare.xy + view.groundSquare.zz + extents.xz;
                 if (all(greaterThanEqual(center.xz, least)) && all(lessThanEqual(center.xz, most))) {

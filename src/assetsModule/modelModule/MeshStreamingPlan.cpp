@@ -394,17 +394,28 @@ namespace SFE::MeshStreaming {
 		if (!(pixels > 0.f)) {
 			return levels - 1;
 		}
+		if (pixels >= kWholePixels) {
+			return 0;
+		}
 		// sfeLodAllowed of a copy whose diameter covers `pixels`: the screen's pixels over them.
 		const float across = (std::max)(pixels, 1e-6f);
 		return Render::LodRule::sfeLodLevel(chain.errors.data(), chain.lost.data(), levels, screen.lodPixels / across,
 			screen.lodLostPixels / across);
 	}
 
+	namespace {
+		// `pixels` a copy asks for with `share` of them held (Fit): a whole ask stays whole while any of it is held.
+		float heldPixels(const float pixels, const float share) {
+			return pixels >= kWholePixels && share > 0.f ? pixels : pixels * share;
+		}
+	}
+
 	uint32_t wantedLevel(const Chain& chain, const Fit fit, const Screen screen) {
 		if (!chain.askedNow()) {
 			return std::clamp(chain.levels, 1u, kMostLevels);
 		}
-		const uint32_t asked = (std::min)(levelFor(chain, chain.need * fit.unseen, screen), levelFor(chain, chain.seen * fit.seen, screen));
+		const uint32_t asked = (std::min)(levelFor(chain, heldPixels(chain.need, fit.unseen), screen),
+			levelFor(chain, heldPixels(chain.seen, fit.seen), screen));
 		return (std::min)(asked, chain.pinned);
 	}
 
@@ -488,7 +499,7 @@ namespace SFE::MeshStreaming {
 		});
 		const auto seenShort = [&](const Change& change) {
 			const auto& chain = chains[change.chain];
-			return chain.seen > 0.f && levelFor(chain, chain.seen * fit.seen, settings.screen) < held[change.chain];
+			return chain.seen > 0.f && levelFor(chain, heldPixels(chain.seen, fit.seen), settings.screen) < held[change.chain];
 		};
 		std::stable_sort(finer.begin(), finer.end(), [&](const Change& a, const Change& b) {
 			const bool bareA = held[a.chain] >= levelsOf(a.chain);

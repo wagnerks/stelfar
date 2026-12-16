@@ -29,7 +29,7 @@ struct Batch {
     uint firstInstance;
     uint instanceCount;
     uint mesh;
-    uint _pad;
+    uint _pad; // 4: a batch of the G-buffer's ground (gpu_cull.cs's Batch)
 };
 layout(SFE_SET(0, 28), std430) readonly buffer Batches {
     Batch batches[];
@@ -69,9 +69,10 @@ SFE_PUSH_BLOCK NeedStep {
     float pixelsPerUnit; // the pixels a unit of radius covers a unit away (sfeLodPixelsPerUnit, the camera's)
     float levelScale;    // the pixels this list's copies count as, of the camera's: a shadow view's, whose levels are coarser;
                          // under 0, a list drawn at the full level whatever the size (glass)
-    uint groundFirst;    // the ground's batches in this list, groundFirst up to groundEnd: one within the square the ground
-    vec4 groundSquare;   // is drawn dense over (xy its least corner, z its side) asks for its full level, as the cull draws it
-    uint groundEnd;
+    uint _groundPad;
+    vec4 groundSquare;   // the ground's batches' (_pad 4) copies within the square it is drawn dense over (xy its least
+                         // corner, z its side) ask for their full level, as the cull draws them
+    uint _groundPad1;
     uint _pad0;
     uint _pad1;
     uint _pad2;
@@ -101,7 +102,7 @@ void main() {
     }
     vec3 meshCenter = (mesh.boundsMin + mesh.boundsMax) * 0.5;
     vec3 meshExtents = (mesh.boundsMax - mesh.boundsMin) * 0.5;
-    bool ground = id >= step.groundFirst && id < step.groundEnd;
+    bool ground = batch._pad == 4u;
     for (uint i = 0u; i < batch.instanceCount; ++i) {
         uint slot = batch.firstInstance + i;
         SceneInstance instance = instances[slot];
@@ -142,12 +143,15 @@ void main() {
         if (levels) {
             // From its box's centre, as the cull picks its level (sfeLodAllowed), less the lead.
             float distance = max(length(center - step.eye.xyz) - step.lead, 1e-3);
-            float pixels = step.levelScale < 0.0 ? 3.0e38 : 2.0 * length(extents) * step.pixelsPerUnit / distance * step.levelScale;
+            // kWholePixels (MeshStreamingPlan.h): its full level whatever its size, even where its coarser levels stray by
+            // nothing.
+            const float kWholePixels = 3.0e38;
+            float pixels = step.levelScale < 0.0 ? kWholePixels : 2.0 * length(extents) * step.pixelsPerUnit / distance * step.levelScale;
             if (ground && step.groundSquare.z > 0.0) {
                 vec2 least = step.groundSquare.xy - extents.xz - vec2(step.lead);
                 vec2 most = step.groundSquare.xy + step.groundSquare.zz + extents.xz + vec2(step.lead);
                 if (all(greaterThanEqual(center.xz, least)) && all(lessThanEqual(center.xz, most))) {
-                    pixels = 3.0e38;
+                    pixels = kWholePixels;
                 }
             }
             if (full) {
