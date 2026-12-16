@@ -29,10 +29,6 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 const int STEPS = 32;
 const int REFINE = 6;
 
-float ign(vec2 p) {
-    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-}
-
 vec3 fresnelSchlick(float cosTheta, vec3 F0) {
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
@@ -105,12 +101,12 @@ void main() {
 
     float maxDist = max(params.maxDistance, 1.0);
     float stepLen = max(maxDist / float(STEPS), 0.08);
-    stepLen *= mix(0.96, 1.04, ign(gl_FragCoord.xy));
+    stepLen *= mix(0.96, 1.04, sfeInterleavedGradientNoise(gl_FragCoord.xy, 0u));
     float thickness = max(params.thickness, stepLen * 1.25);
 
     // The march by its distance along R: the ray's clip position and view distance are linear in it, so each step is
     // additions and one depth fetch instead of five matrix products.
-    float start = 0.08 + ign(gl_FragCoord.yx) * 0.04;
+    float start = 0.08 + sfeInterleavedGradientNoise(gl_FragCoord.yx, 0u) * 0.04;
     vec4 clipAt = matrices.PV * vec4(worldPos + R * start, 1.0);
     vec4 clipAlong = matrices.PV * vec4(R, 0.0);
     float viewZAt = -(matrices.view * vec4(worldPos + R * start, 1.0)).z;

@@ -41,7 +41,7 @@ void main() {
         if (job >= params.jobCapacity) {
             break;
         }
-        VisibleInstance copy = visible[command.firstInstance + k];
+        SfeInstance copy = visible[command.firstInstance + k];
         sfeClusterJobs[2u * job] = uvec4(copy.entity, copy.material, entry.z, entry.y);
         sfeClusterJobs[2u * job + 1u] = uvec4(copy.boneOffset, 0u, 0u, 0u);
     }

@@ -40,15 +40,6 @@ layout(SFE_SET(0, 37), std430) readonly buffer SfeEntityWords {
     uvec4 sfeEntityWords[];
 };
 
-layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
-    mat4 model[];
-};
-
-// Every armature's bones back to back; an instance's start at its boneOffset.
-layout(SFE_SET(0, 2), std430) readonly buffer bonesMatrices {
-    mat4 bones[];
-};
-
 // The same two, as they were last frame.
 layout(SFE_SET(0, 8), std430) readonly buffer prevModelMatrices {
     mat4 prevModel[];

@@ -4,53 +4,16 @@
 // in order and packs the visible ones at the start of its range, so no two invocations share a write.
 layout(local_size_x = 16) in;
 
-layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
-    mat4 model[];
-};
-
-#include "sfe_gpu_meshes.glsl"
+#include "sfe_scene.glsl"
 #include "sfe_lod.glsl"
 #include "sfe_batch_kind.glsl"
 #include "sfe_patch_host.glsl"
 #include "sfe_view_cull.glsl"
 
-struct SceneInstance {
-    uint entity;
-    uint mesh;
-    uint material;
-    uint boneOffset;
-};
-layout(SFE_SET(0, 27), std430) readonly buffer Instances {
-    SceneInstance instances[];
-};
-
-struct Batch {
-    uint firstInstance;
-    uint instanceCount;
-    uint mesh;
-    uint kind; // what it is: kSfeBatch* (sfe_batch_kind.glsl, renderModule/BatchKind.h)
-};
-layout(SFE_SET(0, 28), std430) readonly buffer Batches {
-    Batch batches[];
-};
-
-struct VisibleInstance {
-    uint entity;
-    uint material;
-    uint boneOffset;
-    uint _pad;
-};
 layout(SFE_SET(0, 29), std430) writeonly buffer Visible {
-    VisibleInstance visible[];
+    SfeInstance visible[];
 };
 
-struct DrawCommand {
-    uint indexCount;
-    uint instanceCount;
-    uint firstIndex;
-    int vertexOffset;
-    uint firstInstance;
-};
 layout(SFE_SET(0, 30), std430) writeonly buffer Commands {
     DrawCommand commands[];
 };
@@ -74,13 +37,6 @@ layout(SFE_SET(0, 32), std430) buffer LastVisible {
     uint lastVisible[];
 };
 
-// A skinned mesh with pose bounds (skinned = 2 + slot) reads them from the matrix `slot + 1` before its bones:
-// column 0 xyz the minimum, column 1 the maximum, and a minimum above the maximum when nothing wrote them yet.
-layout(SFE_SET(0, 2), std430) readonly buffer bonesMatrices {
-    mat4 bones[];
-};
-
-// Without pose bounds, skinned bounds are inflated (sfeSkinnedInflated).
 
 // The box's pixels grown into screenBox; a box reaching behind the eye covers the whole screen.
 void coverScreen(vec3 center, vec3 extents) {
@@ -109,7 +65,7 @@ void coverScreen(vec3 center, vec3 extents) {
 // A batch's instances (GpuScene::kMaxBatchInstances at most, but the glass's) given to its draw nearest the player's
 // camera first, so the near ones hide the far before these are shaded: kept here, ordered, then written.
 #define SFE_SORTED_MOST 16u
-VisibleInstance sortedOut[SFE_SORTED_MOST];
+SfeInstance sortedOut[SFE_SORTED_MOST];
 float sortedKey[SFE_SORTED_MOST];
 
 void main() {
@@ -126,8 +82,6 @@ void main() {
         return;
     }
     GpuMesh mesh = meshes[batch.mesh];
-    vec3 meshCenter = (mesh.boundsMin + mesh.boundsMax) * 0.5;
-    vec3 meshExtents = (mesh.boundsMax - mesh.boundsMin) * 0.5;
 
     uint count = 0u;
     bool sorts = batch.instanceCount <= SFE_SORTED_MOST;
@@ -135,22 +89,9 @@ void main() {
         uint slot = batch.firstInstance + i;
         SceneInstance instance = instances[slot];
         mat4 m = model[instance.entity];
-        vec3 localCenter = meshCenter;
-        vec3 localExtents = meshExtents;
-        bool inflate = mesh.skinned != 0u;
-        if (mesh.skinned >= 2u && instance.boneOffset >= mesh.skinned - 1u) {
-            mat4 pose = bones[instance.boneOffset - (mesh.skinned - 1u)];
-            if (pose[0].x <= pose[1].x) {
-                localCenter = (pose[0].xyz + pose[1].xyz) * 0.5;
-                localExtents = (pose[1].xyz - pose[0].xyz) * 0.5;
-                inflate = false;
-            }
-        }
-        vec3 center = (m * vec4(localCenter, 1.0)).xyz;
-        vec3 extents = abs(m[0].xyz) * localExtents.x + abs(m[1].xyz) * localExtents.y + abs(m[2].xyz) * localExtents.z;
-        if (inflate) {
-            extents = sfeSkinnedInflated(extents);
-        }
+        vec3 center;
+        vec3 extents;
+        sfeCopyWorldBox(mesh, m, instance.boneOffset, center, extents);
         // The mesh table holds one entry per level and the scene registers the instance once under each, so
         // every batch is asked whether this instance belongs to it at this distance and exactly one says yes.
         // Seen by the view, in its reach, in a shadow map no smaller than a texel or so, and on the camera's views no speck
@@ -197,7 +138,7 @@ void main() {
             if (view.screenMeasured != 0u) {
                 coverScreen(center, extents);
             }
-            VisibleInstance shown = VisibleInstance(instance.entity, instance.material, instance.boneOffset, 0u);
+            SfeInstance shown = SfeInstance(instance.entity, instance.material, instance.boneOffset, 0u);
             if (sorts) {
                 vec3 away = center - view.lodOrigin.xyz;
                 float key = dot(away, away);

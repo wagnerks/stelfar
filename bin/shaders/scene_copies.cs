@@ -178,10 +178,9 @@ void main() {
             bool clustered = (bin & kSfeTreeClusteredBin) != 0u;
             bin &= ~kSfeTreeClusteredBin;
             GpuMesh mesh = meshes[part.mesh];
-            vec3 meshCenter = (mesh.boundsMin + mesh.boundsMax) * 0.5;
-            vec3 meshExtents = (mesh.boundsMax - mesh.boundsMin) * 0.5;
-            vec3 center = (m * vec4(meshCenter, 1.0)).xyz;
-            vec3 extents = abs(m[0].xyz) * meshExtents.x + abs(m[1].xyz) * meshExtents.y + abs(m[2].xyz) * meshExtents.z;
+            vec3 center;
+            vec3 extents;
+            sfeMeshWorldBox(mesh, m, center, extents);
             if (!sfeViewBoxSeen(center, extents)) {
                 continue;
             }

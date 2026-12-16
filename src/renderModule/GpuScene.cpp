@@ -161,6 +161,19 @@ namespace SFE::Render {
 			uint32_t layer = 0;
 		};
 
+		// Mirrors GlassStep in gpu_glass.cs: the sort's stage and range, and the way the camera looks.
+		struct GlassStep {
+			uint32_t stage = 0;
+			uint32_t count = 0;
+			uint32_t paddedCount = 0;
+			uint32_t j = 0;
+			uint32_t k = 0;
+			uint32_t base = 0;
+			uint32_t pad[2]{};
+			float forward[4]{};
+		};
+		static_assert(sizeof(GlassStep) == 48); // forward at 32
+
 		constexpr uint32_t kLocalSize = 16;
 		constexpr uint32_t kGlassLocalSize = 64;
 		constexpr uint32_t kNeedLocalSize = 64;
@@ -587,6 +600,7 @@ namespace SFE::Render {
 		DescriptorSetLayoutDesc glassLayout;
 		glassLayout.bindings = {
 			{ 1, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 2, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 26, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 27, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 29, DescriptorType::StorageBuffer, ShaderStage::Compute },
@@ -598,12 +612,13 @@ namespace SFE::Render {
 		ComputePipelineDesc glassDesc;
 		glassDesc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/gpu_glass.cs"));
 		glassDesc.descriptorSetLayouts = { mGlassLayout };
-		glassDesc.pushConstantSize = 24;
+		glassDesc.pushConstantSize = sizeof(GlassStep);
 		mGlassPipeline = rhi->createComputePipeline(glassDesc);
 
 		DescriptorSetLayoutDesc needLayout;
 		needLayout.bindings = {
 			{ 1, DescriptorType::StorageBuffer, ShaderStage::Compute },
+			{ 2, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 26, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 27, DescriptorType::StorageBuffer, ShaderStage::Compute },
 			{ 28, DescriptorType::StorageBuffer, ShaderStage::Compute },
@@ -2719,12 +2734,15 @@ namespace SFE::Render {
 			view.sets[slot] = rhi->allocateDescriptorSet(mGlassLayout);
 		}
 
-		const std::array<uint32_t, 12> ids = { transforms.id, mMeshes.id, data.instances.id, view.keys.id, view.visible.id, view.commands.id, view.params[slot].id, 1, 0, 0, 0, 0 };
+		// The bones: a skinned glass copy is judged by its pose, as the cull judges it (sfeCopyWorldBox).
+		const auto bones = renderSystem->bonesBuffer() ? renderSystem->bonesBuffer() : mEmptyBuffer;
+		const std::array<uint32_t, 12> ids = { transforms.id, mMeshes.id, data.instances.id, view.keys.id, view.visible.id, view.commands.id, view.params[slot].id, 1, bones.id, 0, 0, 0 };
 		if (ids != view.boundIds[slot]) {
 			view.boundIds[slot] = ids;
 			const auto set = view.sets[slot];
 			rhi->updateDescriptorSets({
 				{ .set = set, .binding = 1, .buffers{ { transforms } } },
+				{ .set = set, .binding = 2, .buffers{ { bones } } },
 				{ .set = set, .binding = 26, .buffers{ { mMeshes } } },
 				{ .set = set, .binding = 27, .buffers{ { data.instances } } },
 				{ .set = set, .binding = 29, .buffers{ { view.visible } } },
@@ -2734,17 +2752,7 @@ namespace SFE::Render {
 			});
 		}
 
-		struct GlassStep {
-			uint32_t stage = 0;
-			uint32_t count = 0;
-			uint32_t paddedCount = 0;
-			uint32_t j = 0;
-			uint32_t k = 0;
-			uint32_t base = 0;
-			uint32_t pad[2]{};
-			float forward[4]{};
-		} step;
-		static_assert(sizeof(GlassStep) == 48); // gpu_glass.cs's GlassStep: forward at 32
+		GlassStep step;
 		step.count = count;
 		for (int i = 0; i < 3; ++i) {
 			step.forward[i] = viewDir[i];
@@ -2879,6 +2887,8 @@ namespace SFE::Render {
 		auto* rhi = Engine::instance()->rhi();
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		const auto transforms = renderSystem ? renderSystem->transformsBuffer() : BufferHandle{};
+		// The bones: a skinned copy asks for what its pose shows, as the cull judges it (sfeCopyWorldBox).
+		const auto bones = renderSystem && renderSystem->bonesBuffer() ? renderSystem->bonesBuffer() : mEmptyBuffer;
 		if (!mNeedPipeline || !mMeshes || !transforms) {
 			// Asked for and not to be made: nothing will come of it to wait for.
 			if (materials > 0) {
@@ -2971,11 +2981,12 @@ namespace SFE::Render {
 			// caster's, by its shadows alone, none.
 			const bool known = list == List::GBuffer && seen.list == List::GBuffer && seen.lastVisible;
 			const auto last = known ? seen.lastVisible : mEmptyBuffer;
-			const std::array<uint32_t, 7> ids = { transforms.id, mMeshes.id, instances.id, batches.id, reach.id, slot.work.id, last.id };
+			const std::array<uint32_t, 8> ids = { transforms.id, mMeshes.id, instances.id, batches.id, reach.id, slot.work.id, last.id, bones.id };
 			if (ids != slot.boundIds[i]) {
 				slot.boundIds[i] = ids;
 				rhi->updateDescriptorSets({
 					{ .set = slot.sets[i], .binding = 1, .buffers{ { transforms } } },
+					{ .set = slot.sets[i], .binding = 2, .buffers{ { bones } } },
 					{ .set = slot.sets[i], .binding = 26, .buffers{ { mMeshes } } },
 					{ .set = slot.sets[i], .binding = 27, .buffers{ { instances } } },
 					{ .set = slot.sets[i], .binding = 28, .buffers{ { batches } } },

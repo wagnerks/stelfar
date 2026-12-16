@@ -44,10 +44,10 @@ void main() {
         vec3 lo;
         vec3 hi;
         sfeTreeBoxBounds(brick, box, lo, hi);
-        vec3 localCenter = origin + (lo + hi) * 0.5 * edge;
-        vec3 localExtents = (hi - lo) * 0.5 * edge;
-        vec3 center = (m * vec4(localCenter, 1.0)).xyz;
-        vec3 extents = abs(m[0].xyz) * localExtents.x + abs(m[1].xyz) * localExtents.y + abs(m[2].xyz) * localExtents.z + vec3(kSfeTreeSwayReach);
+        vec3 center;
+        vec3 extents;
+        sfeWorldBox(m, origin + (lo + hi) * 0.5 * edge, (hi - lo) * 0.5 * edge, center, extents);
+        extents += vec3(kSfeTreeSwayReach);
         if (!sfeViewBoxSeen(center, extents)) {
             continue;
         }

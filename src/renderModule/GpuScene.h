@@ -705,7 +705,7 @@ namespace SFE::Render {
 			uint32_t meshWords = 0;
 			uint64_t frame = 0;         // the frame (SFE::Pending's) whose world it measured
 			std::array<DescriptorSetHandle, 3> sets{};
-			std::array<std::array<uint32_t, 7>, 3> boundIds{};
+			std::array<std::array<uint32_t, 8>, 3> boundIds{};
 		};
 		DescriptorSetLayoutHandle mNeedLayout;
 		PipelineHandle mNeedPipeline;

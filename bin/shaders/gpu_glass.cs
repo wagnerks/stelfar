@@ -7,40 +7,13 @@
 //   2 emit: write the visible records and one draw command per sorted position
 layout(local_size_x = 64) in;
 
-layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
-    mat4 model[];
-};
-
-#include "sfe_gpu_meshes.glsl"
+#include "sfe_scene.glsl"
 #include "sfe_view_cull.glsl"
 
-struct SceneInstance {
-    uint entity;
-    uint mesh;
-    uint material;
-    uint boneOffset;
-};
-layout(SFE_SET(0, 27), std430) readonly buffer Instances {
-    SceneInstance instances[];
-};
-
-struct VisibleInstance {
-    uint entity;
-    uint material;
-    uint boneOffset;
-    uint _pad;
-};
 layout(SFE_SET(0, 29), std430) writeonly buffer Visible {
-    VisibleInstance visible[];
+    SfeInstance visible[];
 };
 
-struct DrawCommand {
-    uint indexCount;
-    uint instanceCount;
-    uint firstIndex;
-    int vertexOffset;
-    uint firstInstance;
-};
 layout(SFE_SET(0, 30), std430) writeonly buffer Commands {
     DrawCommand commands[];
 };
@@ -86,13 +59,9 @@ void main() {
         SceneInstance instance = instances[step.base + i];
         GpuMesh mesh = meshes[instance.mesh];
         mat4 m = model[instance.entity];
-        vec3 localCenter = (mesh.boundsMin + mesh.boundsMax) * 0.5;
-        vec3 localExtents = (mesh.boundsMax - mesh.boundsMin) * 0.5;
-        vec3 center = (m * vec4(localCenter, 1.0)).xyz;
-        vec3 extents = abs(m[0].xyz) * localExtents.x + abs(m[1].xyz) * localExtents.y + abs(m[2].xyz) * localExtents.z;
-        if (mesh.skinned != 0u) {
-            extents = sfeSkinnedInflated(extents);
-        }
+        vec3 center;
+        vec3 extents;
+        sfeCopyWorldBox(mesh, m, instance.boneOffset, center, extents);
         // The bounds' centre, not the entity origin: submeshes of one entity, and imported glass whose pivot
         // sits at the origin, would all share one depth and fall back to slot order.
         float depth = dot(center - view.lodOrigin.xyz, step.forward.xyz);
@@ -132,6 +101,6 @@ void main() {
         return;
     }
     GpuMesh mesh = meshes[instance.mesh + first.lodHeld];
-    visible[i] = VisibleInstance(instance.entity, instance.material, instance.boneOffset, 0u);
+    visible[i] = SfeInstance(instance.entity, instance.material, instance.boneOffset, 0u);
     commands[i] = DrawCommand(mesh.indexCount, 1u, mesh.firstIndex, int(mesh.firstVertex), i);
 }

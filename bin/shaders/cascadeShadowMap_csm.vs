@@ -15,15 +15,6 @@ layout(location = 3) flat out uint vMaterial;
 layout(location = 4) flat out float vPiece; // see g_buffer.vs
 layout(location = 5) out vec2 vAcross;      // metres across the light, see cascadeShadowMap.fs
 
-layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
-    mat4 model[];
-};
-
-// Every armature's bones back to back; an instance's start at its boneOffset.
-layout(SFE_SET(0, 2), std430) readonly buffer bonesMatrices {
-    mat4 bones[];
-};
-
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
     SFE_SHARED_MATRICES
 } matrices;

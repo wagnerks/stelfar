@@ -9,32 +9,9 @@
 // way. Pass 0 empties `need` first, one invocation a word.
 layout(local_size_x = 64) in;
 
-layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
-    mat4 model[];
-};
-
-#include "sfe_gpu_meshes.glsl"
+#include "sfe_scene.glsl"
+#include "sfe_scene_cull.glsl"
 #include "sfe_patch_host.glsl"
-
-struct SceneInstance {
-    uint entity;
-    uint mesh;
-    uint material;
-    uint boneOffset;
-};
-layout(SFE_SET(0, 27), std430) readonly buffer Instances {
-    SceneInstance instances[];
-};
-
-struct Batch {
-    uint firstInstance;
-    uint instanceCount;
-    uint mesh;
-    uint kind; // gpu_cull.cs's Batch
-};
-layout(SFE_SET(0, 28), std430) readonly buffer Batches {
-    Batch batches[];
-};
 
 // By the instance's entity: how far from the player's camera across the ground it is drawn (GpuScene::place); 0, or past
 // the buffer's end, at any distance. A copy past it is a stand-in's, drawn by another pass that asks nothing of these.
@@ -101,8 +78,6 @@ void main() {
     if ((!full && step.seenKnown != 1u) || (!textures && !levels)) {
         return;
     }
-    vec3 meshCenter = (mesh.boundsMin + mesh.boundsMax) * 0.5;
-    vec3 meshExtents = (mesh.boundsMax - mesh.boundsMin) * 0.5;
     for (uint i = 0u; i < batch.instanceCount; ++i) {
         uint slot = batch.firstInstance + i;
         SceneInstance instance = instances[slot];
@@ -119,14 +94,14 @@ void main() {
                 continue;
             }
         }
-        vec3 center = (m * vec4(meshCenter, 1.0)).xyz;
-        vec3 extents = abs(m[0].xyz) * meshExtents.x + abs(m[1].xyz) * meshExtents.y + abs(m[2].xyz) * meshExtents.z;
-        if (mesh.skinned != 0u) {
-            extents = sfeSkinnedInflated(extents);
-        }
+        // Its box as the cull judges it, a skinned copy's by its pose.
+        vec3 center;
+        vec3 extents;
+        sfeCopyWorldBox(mesh, m, instance.boneOffset, center, extents);
         if (textures && 4u * instance.material + 3u < step.materialWords) {
             // From its box's nearest point, less the lead, never under the nearest counted.
-            float distance = max(length(max(abs(center - step.eye.xyz) - extents, vec3(0.0))) - step.lead, step.nearest);
+            float distance = max(sfeSceneBoxDistance(center.x, center.y, center.z, extents.x, extents.y, extents.z, step.eye.x, step.eye.y,
+                step.eye.z) - step.lead, step.nearest);
             float scale = max(length(m[0].xyz), max(length(m[1].xyz), length(m[2].xyz)));
             // TextureStreaming::pixelsPerUv.
             float perMetre = step.eye.w / distance;

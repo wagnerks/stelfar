@@ -9,10 +9,6 @@ layout(location = 4) flat in float vPiece;
 
 layout(SFE_SET(1, 4)) uniform sampler2D texture_diffuse1;
 
-float ign(vec2 p) {
-    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-}
-
 void main() {
     SfeMaterial material = sfeMaterials[vMaterial];
     float cutoff = abs(material.shadowCutoff);
@@ -35,7 +31,7 @@ void main() {
         }
     }
     float opacity = clamp(material.casterOpacity, 0.0, 1.0);
-    if (opacity < 0.999 && ign(gl_FragCoord.xy) > opacity) {
+    if (opacity < 0.999 && sfeInterleavedGradientNoise(gl_FragCoord.xy, 0u) > opacity) {
         discard;
     }
 }

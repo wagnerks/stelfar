@@ -4,17 +4,13 @@
 // scene_args.cs, scene_copies.cs, scene_bins.cs, scene_scatter.cs, scene_bricks.cs. What they share: the tree, the view's
 // cull and its tests (sfe_view_cull.glsl, as every cull reads them), its walk's own numbers, and what each pass hands the next.
 // Included after sfe.glsl.
-#include "sfe_gpu_meshes.glsl"
+#include "sfe_scene.glsl"
 #include "sfe_lod.glsl"
 #include "sfe_view_cull.glsl"
 #include "sfe_cluster_lod.glsl"
 #include "sfe_voxel.glsl"
 #include "sfe_impostor.glsl"
 #include "sfe_scene_tree.glsl"
-
-layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
-    mat4 model[];
-};
 
 layout(SFE_SET(0, 40), std430) readonly buffer TreeNodes {
     SfeTreeNode sfeTreeNodes[];
@@ -95,21 +91,8 @@ layout(SFE_SET(0, 56), std430) buffer TreeBinCounts {
     uint sfeTreeBinCounts[];
 };
 
-struct VisibleInstance {
-    uint entity;
-    uint material;
-    uint boneOffset;
-    uint _pad;
-};
 layout(SFE_SET(0, 57), std430) writeonly buffer Visible {
-    VisibleInstance visible[];
-};
-struct DrawCommand {
-    uint indexCount;
-    uint instanceCount;
-    uint firstIndex;
-    int vertexOffset;
-    uint firstInstance;
+    SfeInstance visible[];
 };
 layout(SFE_SET(0, 58), std430) writeonly buffer Commands {
     DrawCommand commands[];

@@ -13,17 +13,10 @@
 // names (the pool's skin words, MeshVaoRegistry's ClusterPoolPart) out of the copy's bones -- for culling round where each
 // carries it (sfeClusterPosedSphere), for its detail at the nearest of them (sfeClusterPosedPixels) --, a cluster one bone
 // carries culled by its cone turned with that bone, and its record giving the copy's bones for its vertices' skin.
-#include "sfe_gpu_meshes.glsl"
+#include "sfe_scene.glsl"
 #include "sfe_cluster_lod.glsl"
 #include "sfe_view_cull.glsl"
 
-layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
-    mat4 model[];
-};
-// The copies' bones, a copy's from its boneOffset, each a bone's pose times its offset: the mesh's rest space to the posed.
-layout(SFE_SET(0, 2), std430) readonly buffer SfeClusterPoses {
-    mat4 sfeClusterPoses[];
-};
 // The pool's skin words: a skinned mesh's clusters' records of bones, four words each (the list of its own, of its own
 // group's, of its parent's, and 1 where one bone carries it), and the lists, each its count and its bones (kSfeClusterNoBone
 // for none); a list by where its count lies, 0 the empty one.
@@ -144,24 +137,11 @@ layout(SFE_SET(0, 95), std430) readonly buffer ClusterDraws {
     uvec2 sfeClusterDraws[];
 };
 
-struct VisibleInstance {
-    uint entity;
-    uint material;
-    uint boneOffset;
-    uint _pad;
-};
 // The view's visible instances: the batches' copies read from, the clusters' records written to (sfe_vertex_input.glsl's
 // record: its entity and material, then where its vertex list starts in the pool and where its mesh's vertices start; a
 // skinned mesh's the copy's bones and where its vertex list starts, the list beginning with where its mesh's vertices do).
 layout(SFE_SET(0, 29), std430) buffer Visible {
-    VisibleInstance visible[];
-};
-struct DrawCommand {
-    uint indexCount;
-    uint instanceCount;
-    uint firstIndex;
-    int vertexOffset;
-    uint firstInstance;
+    SfeInstance visible[];
 };
 // The view's culled commands, before gpu_pack.cs packs them (the second phase's after the first's).
 layout(SFE_SET(0, 30), std430) buffer Commands {
@@ -190,7 +170,7 @@ bool sfeClusterConeCulls(vec4 cone, mat4 m, vec3 centre, float radius, bool towa
 
 // A copy's bone, the identity for a vertex no bone moves.
 mat4 sfeClusterBone(uint boneOffset, uint bone) {
-    return bone == kSfeClusterNoBone ? mat4(1.0) : sfeClusterPoses[boneOffset + bone];
+    return bone == kSfeClusterNoBone ? mat4(1.0) : bones[boneOffset + bone];
 }
 // What a bone stretches a radius by: its turn's longest column, as sfeClusterStretch takes a transform's.
 float sfeClusterBoneStretch(mat4 bone) {
@@ -266,8 +246,8 @@ void sfeClusterDraw(uint id, SfeCluster cluster, SfeClusterCopy copy) {
     }
     uint local = atomicAdd(sfeClusterDrawCounts[2u * copy.draw], cluster.triangleCount);
     visible[params.region + slot] = copy.skinned
-        ? VisibleInstance(copy.entity, copy.material, copy.boneOffset, cluster.firstVertex)
-        : VisibleInstance(copy.entity, copy.material, cluster.firstVertex, meshes[cluster.mesh].firstVertex);
+        ? SfeInstance(copy.entity, copy.material, copy.boneOffset, cluster.firstVertex)
+        : SfeInstance(copy.entity, copy.material, cluster.firstVertex, meshes[cluster.mesh].firstVertex);
     sfeClusterPending[slot] = uvec4(id, copy.draw, local, 0u);
 }
 

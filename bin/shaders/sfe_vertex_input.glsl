@@ -62,10 +62,10 @@ void sfeFetchVertex() {
     SfeInstance record = sfeInstances[index / kSfeClusterCorners];
 #ifdef SFE_RIGID
     sfeClusterMeshVertex = sfeClusterVertices[record.boneOffset + index % kSfeClusterCorners];
-    uint v = record._pad + sfeClusterMeshVertex;
+    uint v = record.cluster + sfeClusterMeshVertex;
 #else
-    sfeClusterMeshVertex = sfeClusterVertices[record._pad + 1u + index % kSfeClusterCorners];
-    uint v = sfeClusterVertices[record._pad] + sfeClusterMeshVertex;
+    sfeClusterMeshVertex = sfeClusterVertices[record.cluster + 1u + index % kSfeClusterCorners];
+    uint v = sfeClusterVertices[record.cluster] + sfeClusterMeshVertex;
 #endif
     uint p = v * 8u;
     aPos = uintBitsToFloat(uvec3(sfeVertexPlaces[p], sfeVertexPlaces[p + 1u], sfeVertexPlaces[p + 2u]));

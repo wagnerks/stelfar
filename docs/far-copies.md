@@ -32,7 +32,8 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   drawn one by one (`gpu_cull.cs`), the glass, the tree's walk, the clusters -- reads the view and the depth pyramid as
   one block and puts a box or a sphere to the same tests (`sfe_view_cull.glsl`: in the view's planes or spheres, in reach,
   large enough for a cascade, no speck, behind the pyramid), each by that rule; the scatter's cull takes its planes' test
-  from it too.
+  from it too. What they read of a copy -- its transform, bones, records, its draws' commands and its box in the world,
+  a skinned copy's by its pose -- is `sfe_scene.glsl`, as the streaming's measure and the vertex shaders read it.
   The tree is on only where the walk's pipelines are made on the device (`SceneCopies::made`,
   `RenderHardwareInterface::pipelineMade`: OpenGL makes a pipeline asked for off its context's thread later, and its
   driver links none that reads more storage buffers in a stage than it has, NVIDIA's 16 against the walk's 16 to 31):

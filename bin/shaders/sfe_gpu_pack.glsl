@@ -7,13 +7,7 @@
 // alone, a tenth of a millisecond for the G-buffer's.
 #define SFE_PACK_STRETCH 256u
 
-struct DrawCommand {
-    uint indexCount;
-    uint instanceCount;
-    uint firstIndex;
-    int vertexOffset;
-    uint firstInstance;
-};
+#include "sfe_scene.glsl"
 
 // Per batch, as the cull wrote it (gpu_cull.cs); this phase's commandOffset in.
 layout(SFE_SET(0, 30), std430) readonly buffer Culled {

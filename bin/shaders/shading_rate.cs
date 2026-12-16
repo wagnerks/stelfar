@@ -20,8 +20,9 @@ layout(SFE_SET(0, 15), std140) uniform Params {
 
 shared vec3 sums[64]; // across, down, pairs
 
+// What a picture's texel shows as on screen, clamped to it: sfeLuma of the displayable part.
 float luma(vec3 c) {
-    return dot(clamp(c, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
+    return sfeLuma(clamp(c, 0.0, 1.0));
 }
 
 void main() {

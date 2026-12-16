@@ -9,11 +9,8 @@
 // (scene_copies.cs), and its chain may let go of even its coarsest (MeshStreaming).
 layout(local_size_x = 64) in;
 
-layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
-    mat4 model[];
-};
-
-#include "sfe_gpu_meshes.glsl"
+#include "sfe_scene.glsl"
+#include "sfe_scene_cull.glsl"
 #include "sfe_cluster_lod.glsl"
 #include "sfe_scene_tree.glsl"
 
@@ -97,13 +94,13 @@ void main() {
         if (!textures && !levels) {
             continue;
         }
-        vec3 meshCenter = (mesh.boundsMin + mesh.boundsMax) * 0.5;
-        vec3 meshExtents = (mesh.boundsMax - mesh.boundsMin) * 0.5;
-        vec3 center = (m * vec4(meshCenter, 1.0)).xyz;
-        vec3 extents = abs(m[0].xyz) * meshExtents.x + abs(m[1].xyz) * meshExtents.y + abs(m[2].xyz) * meshExtents.z;
+        vec3 center;
+        vec3 extents;
+        sfeMeshWorldBox(mesh, m, center, extents);
         if (textures) {
             // From its box's nearest point, less the lead, never under the nearest counted (TextureStreaming::pixelsPerUv).
-            float distance = max(length(max(abs(center - step.eye.xyz) - extents, vec3(0.0))) - step.lead, step.nearest);
+            float distance = max(sfeSceneBoxDistance(center.x, center.y, center.z, extents.x, extents.y, extents.z, step.eye.x, step.eye.y,
+                step.eye.z) - step.lead, step.nearest);
             float perMetre = step.eye.w / distance;
             float perUv = perMetre * mesh.uvMetres * scale;
             atomicMax(need[4u * part.material], floatBitsToUint(perUv));

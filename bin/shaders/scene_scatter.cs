@@ -13,5 +13,5 @@ void main() {
     if (part.y >= sfeTreeBinCounts[2u * part.x]) {
         return;
     }
-    visible[walk.region + sfeTreeBinCounts[2u * part.x + 1u] + part.y] = VisibleInstance(part.z, part.w, 0u, 0u);
+    visible[walk.region + sfeTreeBinCounts[2u * part.x + 1u] + part.y] = SfeInstance(part.z, part.w, 0u, 0u);
 }

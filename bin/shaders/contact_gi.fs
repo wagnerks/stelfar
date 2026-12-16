@@ -28,10 +28,6 @@ const int CONTACT_STEPS = 16;
 const int GI_SAMPLES = 8;
 const float GOLDEN = 2.399963229728653;
 
-float ign(vec2 p) {
-    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-}
-
 float viewZ(vec3 world) {
     return -(matrices.view * vec4(world, 1.0)).z;
 }
@@ -137,7 +133,7 @@ void main() {
     vec3 N = normalize(texture(gNormal, TexCoords).xyz);
     vec3 albedo = texture(gAlbedoSpec, TexCoords).rgb;
     vec3 L = normalize(-params.lightDir);
-    float noise = ign(gl_FragCoord.xy);
+    float noise = sfeInterleavedGradientNoise(gl_FragCoord.xy, 0u);
 
     float contact = contactShadow(world, N, L, noise);
     float shadowMul = mix(1.0, 0.55, clamp(contact * params.contactStrength, 0.0, 1.0));

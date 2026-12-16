@@ -19,9 +19,7 @@
 // than its foot), the picture with it: impostor.fs looks into it from where the card stood still. Not in a point light's
 // map, where no caster sways (pointLightMap.vs).
 
-layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
-    mat4 model[];
-};
+#include "sfe_scene.glsl"
 #if !defined(SFE_IMPOSTOR_POINT)
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
     SFE_SHARED_MATRICES

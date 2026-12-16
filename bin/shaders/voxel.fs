@@ -35,10 +35,8 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 layout(location = 12) in vec4 vClip;
 layout(location = 13) in vec4 vPrevClip;
 layout(location = 14) flat in vec4 vGrid;
-// The copies' transforms: a cell's voxel is put back in the space of the copy it was made of.
-layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
-    mat4 model[];
-};
+// The copies' transforms (sfe_scene.glsl): a cell's voxel is put back in the space of the copy it was made of.
+#include "sfe_scene.glsl"
 // The scene's depth is reversed: a hit behind the face is nearer 0.
 layout(depth_less) out float gl_FragDepth;
 layout(location = 0) out vec4 gMaterial;
