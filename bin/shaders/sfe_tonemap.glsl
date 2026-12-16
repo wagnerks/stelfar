@@ -58,8 +58,8 @@ float exposureScale() {
         return 1.0;
     }
     vec4 eye = texture(adaptation, vec2(0.5));
-    // Under a roof, and under what stands over the eye, it makes up only part of the dark (extra.y, b).
-    return clamp(kExposureKey / max(exp(eye.r), 1e-4), 0.35, 8.0) * params.extra.y * eye.b;
+    // Under a roof, and under what stands over the eye, it makes up only part of the dark (b, SkyCoverPass::kEye).
+    return clamp(kExposureKey / max(exp(eye.r), 1e-4), 0.35, 8.0) * eye.b;
 }
 
 // `gain` the white balance times the exposure: the same for every pixel and every tap, so worked out once.

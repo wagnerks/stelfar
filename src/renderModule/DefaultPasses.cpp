@@ -58,6 +58,11 @@ namespace SFE::Render {
 			return RenderPasses::SkyCoverPass::strength() > 0.f;
 		}
 
+		// While anything keeps some sky out of where the eye stands: what stands over it or an enclosure.
+		bool skyKeptOut(const RenderData& data) {
+			return skyCovered(data) || data.ambient.count > 0;
+		}
+
 		// The transparent list can keep empty groups. Activate the pass only for live instances.
 		bool transparentInScene(const RenderData&) {
 			auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
@@ -94,7 +99,7 @@ namespace SFE::Render {
 		// The scene's impostors wanted made, before any view draws them.
 		list.append(PassEntry::of<ImpostorBakePass>("ImpostorBake"));
 		list.append(PassEntry::of<CascadedShadowPass>("CascadedShadow"));
-		list.append(PassEntry::feature<SkyCoverPass>("SkyCover", skyCovered, { SkyCoverPass::kMap, SkyCoverPass::kEye }));
+		list.append(PassEntry::feature<SkyCoverPass>("SkyCover", skyKeptOut, { SkyCoverPass::kMap, SkyCoverPass::kEye }));
 		list.append(PassEntry::of<PointLightPass>("PointLight"));
 		list.append(PassEntry::of<GeometryPass>("Geometry"));
 		// The scatter's things (Render::Scatter: grass, flowers, reeds), into the G-buffer over the scene's opaque meshes

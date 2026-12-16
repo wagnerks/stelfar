@@ -69,8 +69,9 @@ layout(SFE_SET(1, 15), std140) uniform PushConstants {
     vec4 skyCover;
 } pc;
 
-// Same half-spaces and fade as AmbientVolume::weight for camera exposure.
-float skyOpen(vec3 at) {
+// The share of the sky the enclosures round `at` leave (a shelter's roof and walls: RenderData::ambient), by the rule
+// AmbientVolumes::transmission keeps for the eye's (SkyCoverPass::kEye).
+float enclosuresOpen(vec3 at) {
     float open = 1.0;
     for (int i = 0; i < int(pc.volumeCount); ++i) {
         vec4 p = pc.volumes[i].toLocal * vec4(at, 1.0);
@@ -586,28 +587,28 @@ void main() {
     ao = mix(ao, 1.0, clearcoat) * materialAO;
     vec3 ambient = kD * diffuse * ao + specular;
     ambient *= mix(pc.shadowAmbient, 1.0, sunVisible);
-    // Under a roof the sky comes in only so far. Tested a little off the surface, out along its normal: a tent's
-    // canvas from outside is under the open sky, the same canvas from inside under the roof.
-    const float skyIn = skyOpen(FragPos + Normal * 0.25);
-    ambient *= skyIn;
-    // And what stands over it takes its share: a wood's crowns from its floor and its trunks, a crown's outer leaves from
-    // its inner ones (SkyCoverPass, sfe_sky_cover.glsl; its rays walked by SkyCoverRaysPass, weighed here). All the sky
-    // again towards the map's edge.
+    // The share of the sky that reaches here, one for all that keeps it out (the surface's own, above, apart): the
+    // enclosures round it -- tested a little off the surface, out along its normal: a tent's canvas from outside is
+    // under the open sky, the same canvas from inside under the roof -- and what stands over it: a wood's crowns from
+    // its floor and its trunks, a crown's outer leaves from its inner ones (SkyCoverPass, sfe_sky_cover.glsl; its rays
+    // walked by SkyCoverRaysPass, weighed here), all the sky again towards the map's edge. The eye's exposure takes the
+    // same two where it stands (SkyCoverPass::kEye).
+    const float enclosed = enclosuresOpen(FragPos + Normal * 0.25);
     float skyLeft = 1.0;
     const vec2 onMap = (pc.skyCoverMatrix * vec4(FragPos, 1.0)).xy;
     const float edge = smoothstep(0.7, 0.95, max(abs(onMap.x), abs(onMap.y)));
     if (pc.skyCover.x > 0.0 && edge < 1.0) {
-        const float open = skyCoverLeft(Normal);
-        skyLeft = mix(1.0, open, pc.skyCover.x * (1.0 - edge));
-        ambient *= skyLeft;
+        skyLeft = mix(1.0, skyCoverLeft(Normal), pc.skyCover.x * (1.0 - edge));
     }
+    const float skyVisible = enclosed * skyLeft;
+    ambient *= skyVisible;
     // A metal does not gather light, it shows what is round it: in the shade or under a wood's crowns the world it
-    // mirrors is still lit, so neither takes its reflection. Only a roof does (skyIn).
-    ambient += specular * metallic * skyIn * (1.0 - mix(pc.shadowAmbient, 1.0, sunVisible) * skyLeft);
+    // mirrors is still lit, so neither takes its reflection. Only an enclosure does.
+    ambient += specular * metallic * enclosed * (1.0 - mix(pc.shadowAmbient, 1.0, sunVisible) * skyLeft);
 
     // Backend-parity debugging: isolate one term so it can be captured and diffed on its own.
     // 1 shadow factor, 2 ambient/IBL, 3 direct light, 4 albedo, 5 normal, 6 AO (SSAO x material), 7 irradiance,
-    // 8 prefiltered reflection, 9 brdf LUT, 15 the material's occlusion map alone, 16 the sky left by what stands over it.
+    // 8 prefiltered reflection, 9 brdf LUT, 15 the material's occlusion map alone, 16 the share of the sky that reaches it.
     if (pc.debugTerm > 0.5) {
         int term = int(pc.debugTerm + 0.5);
         vec3 dbg = vec3(0.0);
@@ -621,7 +622,7 @@ void main() {
         else if (term == 8) dbg = prefilteredColor;
         else if (term == 9) dbg = vec3(brdf, 0.0);
         else if (term == 15) dbg = vec3(materialAO);
-        else if (term == 16) dbg = vec3(skyLeft);
+        else if (term == 16) dbg = vec3(skyVisible);
         else if (term == 14) {
             // R = hardware comparison sampler result, G = manual compare on the same texel,
             // B = stored depth. If R and G disagree the comparison sampler is the problem.
@@ -711,7 +712,7 @@ void main() {
     const float inShade = clamp((1.0 - sunVisible) / max(pc.shadowIntensity, 1e-3), 0.0, 1.0);
     const float skyNow = dot(texture(irradianceMap, vec3(0.0, 1.0, 0.0)).rgb * pc.iblStrength, vec3(0.2126, 0.7152, 0.0722));
     const float skyShare = pc.fillSky > 0.0 ? skyNow / pc.fillSky : 1.0;
-    lighting += ownLight.rgb * mix(1.0, skyIn * skyLeft * inShade * ao * skyShare, ownLight.a);
+    lighting += ownLight.rgb * mix(1.0, skyVisible * inShade * ao * skyShare, ownLight.a);
 
     const float outlines = texture(gOutlines, TexCoords).b;
     vec3 fogColor = pc.ambientColor * 0.15 + vec3(0.08, 0.10, 0.14);

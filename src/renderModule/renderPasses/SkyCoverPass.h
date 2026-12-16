@@ -11,15 +11,17 @@ namespace SFE::Render::RenderPasses {
 	// lighting): the depth of the topmost of what casts a shadow, seen from straight above over a square round the eye --
 	// the scene's casters and those of every ShadowCasterPass that draws into a far cascade, the leaves cut out as in the
 	// sun's (a crown is as open to the sky as it is to the sun). Drawn again when the eye has gone a quarter of the way to
-	// its edge, and every so often for what moves; read by LightingPass, which finds it by type. And every frame, what the
-	// eye leaves of the exposure for what stands over it (kEye), as it does under a roof. Exists while its strength is
-	// above 0 (Params "Sky cover"): the engine's own is 0, which leaves the sky's light as it was.
+	// its edge, and every so often for what moves; read by LightingPass, which finds it by type. And every frame, the one
+	// share of the sky the eye stands in -- what stands over it and the enclosures round it (RenderData::ambient) -- and
+	// what of the dark that makes the eye leaves to the exposure (kEye). Exists while either keeps some sky out: its
+	// strength above 0 (Params "Sky cover"; the engine's own is 0, and the map is then left empty) or an enclosure given.
 	class SkyCoverPass : public RenderPass {
 	public:
 		// The map, compared (sampler2DShadow): 1 where nothing stands above the depth asked.
 		static constexpr const char* kMap = "skyCover.map";
-		// One texel, r: the share of the exposure the eye keeps for what stands over it, the sky left at the eye to the power
-		// of the stops it does not make up of it (AmbientVolumes::eyeAdaptation); FinalPass eases it into its adaptation.
+		// One texel, r: the share of the exposure the eye keeps for the sky kept out of where it stands, the sky left there
+		// (by what stands over it and the enclosures round it) to the power of the stops it does not make up of it
+		// (AmbientVolumes::eyeAdaptation); FinalPass eases it into its adaptation.
 		static constexpr const char* kEye = "skyCover.eye";
 		// The share of the sky's light what stands over a point takes from it, 0..1.
 		static float& strength();
@@ -69,6 +71,7 @@ namespace SFE::Render::RenderPasses {
 
 		Math::Mat4 mMatrix{ 1.f };
 		bool mDrawn = false;
+		bool mCleared = false; // the map cleared, open everywhere, while only the enclosures keep the sky out
 		Math::Vec3 mCentre{}; // where it was drawn round, on its grid
 		float mReach = 0.f;   // and how far each way
 		double mDrawnAt = 0.0; // on the simulation's clock

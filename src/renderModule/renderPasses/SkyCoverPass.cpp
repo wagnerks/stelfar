@@ -56,7 +56,7 @@ namespace {
 	struct EyePush {
 		SFE::Math::Mat4 matrix{ 1.f };
 		float eye[4]{};   // where it is, and the lift
-		float cover[4]{}; // the strength, the stops the eye does not make up
+		float cover[4]{}; // the strength, the stops the eye does not make up, the share the enclosures round it leave
 	};
 	static_assert(sizeof(EyePush) == 96);
 }
@@ -247,7 +247,21 @@ void SkyCoverPass::render(SystemsModule::RenderData& renderDataHandle, CommandLi
 	const Math::Vec3 centre{ (std::floor(eye.x / step) + 0.5f) * step, std::round(eye.y / kHeightStep) * kHeightStep,
 		(std::floor(eye.z / step) + 0.5f) * step };
 	const double now = SFE::Clocks::simulation();
-	if (!mDrawn || centre != mCentre || reachNow != mReach || SFE::Clocks::restarting() || now < mDrawnAt
+	if (strength() <= 0.f) {
+		// Only the enclosures keep the sky out: the map stays empty, open everywhere, for the eye's texel to read.
+		mDrawn = false;
+		if (!mCleared) {
+			RenderPassBeginInfo begin;
+			begin.renderPass = mRenderPass;
+			begin.framebuffer = mFbo;
+			begin.width = static_cast<int>(kResolution);
+			begin.height = static_cast<int>(kResolution);
+			Engine::instance()->rhi()->cmdBeginRenderPass(cmd, begin);
+			Engine::instance()->rhi()->cmdEndRenderPass(cmd);
+			mCleared = true;
+		}
+	}
+	else if (!mDrawn || centre != mCentre || reachNow != mReach || SFE::Clocks::restarting() || now < mDrawnAt
 		|| now - mDrawnAt >= static_cast<double>(refresh())) {
 		drawMap(renderDataHandle, cmd, centre, reachNow);
 		mDrawnAt = now;
@@ -381,6 +395,7 @@ void SkyCoverPass::drawEye(SystemsModule::RenderData& renderDataHandle, const Co
 	push.eye[3] = lift();
 	push.cover[0] = strength();
 	push.cover[1] = 1.f - renderDataHandle.ambient.eyeAdaptation;
+	push.cover[2] = renderDataHandle.ambient.transmission(renderDataHandle.mCameraPos);
 	RenderPassBeginInfo begin;
 	begin.renderPass = mEyePass;
 	begin.framebuffer = mEyeFbo;

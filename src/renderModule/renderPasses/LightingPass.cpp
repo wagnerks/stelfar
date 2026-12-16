@@ -35,7 +35,7 @@ int& SFE::Render::debugView() {
 	static int& view = SFE::Params::value(kDebugViewGroup, kDebugViewName, 0, { .help = "What the lighting draws instead of the "
 		"lit picture (deferred_shading.fs's debugTerm): 0 the picture, 1 shadow, 2 ambient, 3 direct light, 4 albedo, "
 		"5 normals, 6 AO, 7 irradiance, 8 reflection, 9 BRDF, 10-14 the shadow's cascades, 15 the material's AO, 16 the share "
-		"of the sky's light left by what stands over it (SkyCoverPass).", .min = 0.f, .max = 16.f, .transient = true });
+		"of the sky's light that reaches it past the enclosures round it and what stands over it (SkyCoverPass).", .min = 0.f, .max = 16.f, .transient = true });
 	return view;
 }
 

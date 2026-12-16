@@ -379,7 +379,8 @@ void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render:
 	const uint32_t next = 1 - mAdaptedCurrent;
 	const auto& previous = mAdaptedValid ? mAdapted[mAdaptedCurrent].texture : mLuminance.back().texture;
 	const auto adaptSet = sets[mLuminance.size()];
-	// What the eye leaves of the exposure for what stands over it, white (all of it) without the sky cover.
+	// What the eye leaves of the exposure for the sky kept out of where it stands (SkyCoverPass), white (all of it) while
+	// nothing keeps any out.
 	auto eyeCover = renderDataHandle.frame.texture(SkyCoverPass::kEye);
 	if (!eyeCover) {
 		if (const auto* white = SFE::Render::whiteTexel()) {
@@ -397,7 +398,6 @@ void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render:
 }
 
 void FinalPass::gather(SystemsModule::RenderData& renderDataHandle) {
-	mSkyIn = renderDataHandle.ambient.transmission(renderDataHandle.mCameraPos);
 	if (auto* cameras = ECSHandler::getSystem<SystemsModule::CameraSystem>()) {
 		if (const auto transform = ECSHandler::registry().pinComponent<const TransformComponent>(cameras->getCurrentCamera())) {
 			mCameraPos = transform->getPos(true);
@@ -452,8 +452,6 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	mPostParams.sunHeight = keyHeight;
 	mPostParams.extra[0] = gfx.sunRays;
 	mPostParams.extra[2] = gfx.timeGrade;
-	// The eye under a roof makes up only part of the dark the roof keeps the sky's light out by.
-	mPostParams.extra[1] = std::pow((std::max)(mSkyIn, 1e-3f), 1.f - renderDataHandle.ambient.eyeAdaptation);
 	// A debug term carries a value to be read off the image, not a picture to be graded. Exposure
 	// silently rescales it, which turns any absolute reading into nonsense.
 	if (Render::debugView() != 0) {

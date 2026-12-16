@@ -20,7 +20,6 @@ namespace SFE::Render::RenderPasses {
 	private:
 		// The shader modules its pipelines are made of, let go of with it.
 		std::vector<Held<ShaderModuleHandle>> mShaders;
-		float mSkyIn = 1.f;
 		Math::Vec3 mCameraPos{};
 		Math::Vec3 mCameraRot{};
 		Held<PipelineHandle> makeFullscreen(RenderHardwareInterface* rhi, RenderPassHandle renderPass, const char* vsPath, const char* fsPath);

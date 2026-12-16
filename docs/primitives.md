@@ -59,13 +59,19 @@ water body is a mesh with such a material and a box medium for what is under its
 
 ## Ambient visibility
 
-How much of the environment's light reaches a point is one term in the lighting, the product of three sources, each
-for its own scale:
-- the screen's (`SSAOPass`): what stands next to the point;
-- the overhead map's (`OverheadOcclusionPass`, `OverheadOcclusionRaysPass`): what stands over it within a few hundred
-  metres, a wood's crowns over its floor, looked for along rays round the local up;
-- occlusion volumes (`OcclusionVolumeComponent`): a convex volume of up to six planes with how much of the light it
-  lets in and over how far its edge softens (a tent, a shed, a cave's mouth).
+How much of the environment's light reaches a point is one share in the lighting (`deferred_shading.fs`), the product
+of what keeps the sky out, each for its own scale:
+- enclosures (`RenderData::ambient`, `AmbientVolumes`): convex volumes of up to six planes, each with how much of the
+  light it lets in and over how far its edge softens (a tent, a shed, a cave's mouth), given by the application each
+  frame (`frameInputs`);
+- what stands over the point (`SkyCoverPass`, its rays `SkyCoverRaysPass`): within the map's reach round the eye, a
+  wood's crowns over its floor, looked for along rays round the up;
+- and the surface's own, apart from the sky: what stands next to it on the screen (`SSAOPass`) and its material's
+  occlusion map.
+
+The eye's exposure takes the same share where it stands (`SkyCoverPass::kEye`: what stands over the eye and the
+enclosures round it, to the power of the stops the eye does not make up), eased with its adaptation. The pass is there
+while either keeps some sky out; with only enclosures its map stays empty.
 
 ## Particles
 
