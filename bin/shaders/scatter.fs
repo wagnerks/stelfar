@@ -50,8 +50,8 @@ void main() {
     bool solid = shape.shape.z > 0.5;
     // First, while the quad's pixels are all here: a solid one's relief.
     vec2 uv = vUv;
-    // Footprints of the output's pixels, not the render's, when TAA resolves up (sfe.glsl, patchDeepest.w).
-    const float bias = matrices.patchDeepest.w;
+    // Footprints of the output's pixels, not the render's, when TAA resolves up (sfe.glsl, detail.x).
+    const float bias = matrices.detail.x;
     vec2 dx = dFdx(vUv) * exp2(bias);
     vec2 dy = dFdy(vUv) * exp2(bias);
     vec3 N = normalize(vNormal);

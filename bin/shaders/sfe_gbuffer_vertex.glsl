@@ -115,7 +115,7 @@ void main() {
     } else {
         worldPos.xyz += sfeWindSway(worldPos.xyz, model[index][3].xyz, instance.material, matrices.wind);
     }
-    worldPos.xyz = sfeGroundUnderPatch(worldPos.xyz, instance.material);
+    worldPos.xyz = sfeUnderPatch(worldPos.xyz, instance.entity);
 
     FragPos = worldPos.xyz;
     TexCoords = aTexCoords;
@@ -186,7 +186,7 @@ void main() {
     } else {
         prevWorld.xyz += sfeWindSway(prevWorld.xyz, prevModel[index][3].xyz, instance.material, matrices.windBefore);
     }
-    prevWorld.xyz = sfeGroundUnderPatch(prevWorld.xyz, instance.material);
+    prevWorld.xyz = sfeUnderPatch(prevWorld.xyz, instance.entity);
 #ifdef SFE_GBUFFER_FUR
     prevWorld.xyz += furOffset;
 #endif

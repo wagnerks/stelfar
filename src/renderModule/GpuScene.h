@@ -369,7 +369,8 @@ namespace SFE::Render {
 		// For tests: keep a copy of every upload, so validate() also checks the GPU buffers hold the layout.
 		// For tests: batches holding instances of `mesh`, and the most instances in one batch.
 		size_t batchesOfMesh(List list, uint32_t mesh) const;
-		// For tests: the groups of `list` the entity's instances are in, each once.
+		// The groups of `list` the entity's instances are in, each once, in the order they were added: the dense patch's
+		// host's (GeometryPass draws the patch with its first), and for tests.
 		std::vector<uint32_t> groupsOf(List list, ecss::EntityId entity) const;
 		uint32_t largestBatch(List list) const;
 		void trackUploads(bool track) {
@@ -435,7 +436,7 @@ namespace SFE::Render {
 			uint32_t firstInstance = 0;
 			uint32_t instanceCount = 0;
 			uint32_t mesh = 0;
-			uint32_t pad = 0;
+			uint32_t kind = 0; // BatchKind, as a word
 		};
 
 	private:

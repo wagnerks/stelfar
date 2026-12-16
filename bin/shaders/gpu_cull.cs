@@ -10,6 +10,8 @@ layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
 
 #include "sfe_gpu_meshes.glsl"
 #include "sfe_lod.glsl"
+#include "sfe_batch_kind.glsl"
+#include "sfe_patch_host.glsl"
 
 struct SceneInstance {
     uint entity;
@@ -25,10 +27,7 @@ struct Batch {
     uint firstInstance;
     uint instanceCount;
     uint mesh;
-    // 1: a bin of the scene's tree, whose command the tree's walk writes; 2: a batch of a clustered group, its copies at
-    // the mesh's own level, drawn by their clusters (sfe_clusters.glsl); 3: a clustered group's draw, whose command the
-    // cluster pass writes (GpuScene::DrawGroup::clustered); 4: a batch of the G-buffer's ground (DrawClass::Ground).
-    uint _pad;
+    uint kind; // what it is: kSfeBatch* (sfe_batch_kind.glsl, renderModule/BatchKind.h)
 };
 layout(SFE_SET(0, 28), std430) readonly buffer Batches {
     Batch batches[];
@@ -77,10 +76,11 @@ layout(SFE_SET(0, 31), std430) readonly buffer CullView {
     // A shadow cascade's texels per metre, 0 for other views, and the fewest texels a caster must span.
     float texelsPerMetre;
     float minTexels;
-    // The metres from the camera past which the ground's chunks (its batches, _pad 4, the G-buffer's alone) are drawn a
-    // level coarser than their size on screen asks for.
-    uint _groundPad0;
-    uint _groundPad1;
+    // The copy the dense patch is drawn over (TerrainPatch::host; the G-buffer's alone, sfePatchHostWhole), and the metres
+    // from the camera past which the ground's chunks (kSfeBatchGround, the G-buffer's alone) are drawn a level coarser
+    // than their size on screen asks for.
+    uint patchHost;
+    uint _patchPad;
     float groundLodDistance;
     // The pixels on screen a coarser level may change, and as many texels in a shadow map.
     float lodPixels;
@@ -88,9 +88,8 @@ layout(SFE_SET(0, 31), std430) readonly buffer CullView {
     float lodLostPixels;
     // The camera's views': a copy fewer pixels across than this, on a screen 1080 lines high, is not drawn; 0 none.
     float leastPixels;
-    // The square the ground is drawn dense over near the camera (TerrainPatch::square: xy its least x and z, z its side;
-    // 0 none).
-    vec4 groundSquare;
+    // The square the dense patch is drawn over (TerrainPatch::square: xy its least x and z, z its side; 0 none).
+    vec4 patchSquare;
     // Not 0: the pixels each visible instance's bounds cover on a screen of screenWidth x screenHeight by viewProj grown into
     // screenBox (GpuScene::ScreenBox).
     uint screenMeasured;
@@ -236,10 +235,10 @@ void main() {
         return;
     }
     Batch batch = batches[b];
-    // A bin of the scene's tree (_pad 1, SceneCopies) or a clustered group's draw (3): its command is the tree's walk's
+    // A bin of the scene's tree (SceneCopies) or a clustered group's draw: its command is the tree's walk's
     // (scene_bins.cs) or the cluster pass's (cluster_draws.cs), which run after this and write it again; none drawn where
     // none does.
-    if (batch._pad == 1u || batch._pad == 3u) {
+    if (batch.kind == kSfeBatchTreeBin || batch.kind == kSfeBatchClusterDraw) {
         commands[view.occlusion == 2u ? view.batchCount + b : b] = DrawCommand(0u, 0u, 0u, 0, 0u);
         return;
     }
@@ -290,7 +289,7 @@ void main() {
             draw = draw && (nearest <= 0.0 || 2.0 * radius * view.lodOrigin.w >= view.leastPixels * nearest);
         }
         // A clustered group's copy is drawn at the mesh's own level: its clusters pick their detail (cluster_walk.cs).
-        if (mesh.lodCount > 1u && batch._pad != 2u) {
+        if (mesh.lodCount > 1u && batch.kind != kSfeBatchClustered) {
             float distance = max(length(center - view.lodOrigin.xyz), 1e-3);
             // A level is drawn once what it changes is under lodPixels, the player's pixels or a cascade's texels, and
             // what it has lost altogether under lodLostPixels (sfe_lod.glsl, the rule a pass drawing its own instances
@@ -300,20 +299,12 @@ void main() {
             uint level = sfeLodLevel(mesh.lodErrors, mesh.lodLost, mesh.lodCount, allowed, allowedLost);
             // A far ground chunk is still large on screen, but seen nearly edge on its triangles are slivers a pixel
             // or two high, shaded mostly for nothing: past the distance it keeps about half of them.
-            bool ground = batch._pad == 4u;
-            if (ground && distance > view.groundLodDistance) {
+            if (batch.kind == kSfeBatchGround && distance > view.groundLodDistance) {
                 level = min(level + 1u, mesh.lodCount - 1u);
             }
-            // A ground chunk reaching into the square the ground is drawn dense over is drawn whole: that ground hides
-            // the mesh by putting its vertices inside the square under it, which takes the mesh's own vertices. A coarser
-            // level's large triangles -- flat ground's, whose levels lose nothing -- half under and half over stood up
-            // out of it and fell away past it.
-            if (ground && view.groundSquare.z > 0.0) {
-                vec2 least = view.groundSquare.xy - extents.xz;
-                vec2 most = view.groundSquare.xy + view.groundSquare.zz + extents.xz;
-                if (all(greaterThanEqual(center.xz, least)) && all(lessThanEqual(center.xz, most))) {
-                    level = 0u;
-                }
+            // The copy the dense patch is drawn over, where it reaches into the patch's square: whole.
+            if (sfePatchHostWhole(instance.entity, view.patchHost, view.patchSquare, center, extents, 0.0)) {
+                level = 0u;
             }
             // No finer than its chain holds on the device: the finest it has, whole, till the one asked for is there
             // (MeshStreaming); none where it holds none (lodHeld is its levels' count then, which no level's index is).

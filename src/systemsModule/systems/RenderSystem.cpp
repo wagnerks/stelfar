@@ -851,17 +851,22 @@ namespace SFE::SystemsModule {
 			"a screen 1080 lines high (whatever the frame's own) the shape the application gives the ground drawn dense (sfeUserGroundOffset: a rut, a print) may "
 			"stray from the pieces its tessellation cuts the mesh's triangles into: more, fewer pieces where it bends, "
 			"cheaper and coarser.", .min = 0.05f, .max = 16.f });
-		// The first lane's w: the levels of detail the surfaces' textures are read finer by where the temporal resolve draws
+		// The last lane's x: the levels of detail the surfaces' textures are read finer by where the temporal resolve draws
 		// the render up (log2 of the render's width over the picture's, -1 at half): each read as the picture's own pixel
 		// would, the detail the resolve gathers over the frames there to gather (sfe_gbuffer_surface.glsl, the ground's).
 		const float textureBias = window.postW > window.renderW
 			? std::log2(static_cast<float>(window.renderW) / static_cast<float>(window.postW)) : 0.f;
-		const Math::Vec4 lanes[] = { { patch.deepest, edgePixels, strayPixels, textureBias }, patch.grid, patch.square, { width, height, 1.f / width, 1.f / height }, sun };
+		// The first lane's w: the copy the patch is drawn over (sfeUnderPatch), as a float, whole up to 2^24 entities (a
+		// whole number's bits in a float lane are lost on D3D11); -1 none.
+		const float host = patch.host == ecss::INVALID_ID ? -1.f : static_cast<float>(patch.host);
+		const Math::Vec4 lanes[] = { { patch.deepest, edgePixels, strayPixels, host }, patch.grid, patch.square,
+			{ width, height, 1.f / width, 1.f / height }, sun, { textureBias, 0.f, 0.f, 0.f } };
 		static_assert(offsetof(RenderMatrices, patchGrid) == offsetof(RenderMatrices, patchDeepest) + sizeof(Math::Vec4)
 			&& offsetof(RenderMatrices, patchSquare) == offsetof(RenderMatrices, patchDeepest) + 2 * sizeof(Math::Vec4)
 			&& offsetof(RenderMatrices, screen) == offsetof(RenderMatrices, patchDeepest) + 3 * sizeof(Math::Vec4)
 			&& offsetof(RenderMatrices, sun) == offsetof(RenderMatrices, patchDeepest) + 4 * sizeof(Math::Vec4)
-			&& sizeof(RenderMatrices) == 560, "the last five lanes of SFE_SHARED_MATRICES (sfe.glsl), 560 bytes in all");
+			&& offsetof(RenderMatrices, detail) == offsetof(RenderMatrices, patchDeepest) + 5 * sizeof(Math::Vec4)
+			&& sizeof(RenderMatrices) == 576, "the last six lanes of SFE_SHARED_MATRICES (sfe.glsl), 576 bytes in all");
 		rhi->updateBuffer(cameraMatricesUBO, offsetof(RenderMatrices, patchDeepest), sizeof(lanes), lanes);
 		updatePostCamera(lanes);
 		// Rewritten only when the producer publishes other heights.
@@ -1427,7 +1432,7 @@ namespace SFE::SystemsModule {
 		return true;
 	}
 
-	void RenderSystem::updatePostCamera(const Math::Vec4 (&lanes)[5]) {
+	void RenderSystem::updatePostCamera(const Math::Vec4 (&lanes)[6]) {
 		const auto& screen = Engine::instance()->getWindow()->getScreenData();
 		if (!mRenderData.cameraMatricesPostUBO || (screen.postW == screen.renderW && screen.postH == screen.renderH)) {
 			return;
@@ -1444,6 +1449,7 @@ namespace SFE::SystemsModule {
 		const float h = static_cast<float>((std::max)(1, screen.postH));
 		post.screen = { w, h, 1.f / w, 1.f / h };
 		post.sun = lanes[4];
+		post.detail = lanes[5];
 		Engine::instance()->rhi()->updateBuffer(mRenderData.cameraMatricesPostUBO, 0, sizeof(RenderMatrices), &post);
 	}
 

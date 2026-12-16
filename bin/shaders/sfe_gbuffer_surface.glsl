@@ -94,10 +94,10 @@ void sfeTriplanar(sampler2D albedo, sampler2D normals, float repeat, bool rotate
         uvY = uvY.yx;
         uvZ = uvZ.yx;
     }
-    colour = texture(albedo, uvX, matrices.patchDeepest.w).rgb * w.x + texture(albedo, uvY, matrices.patchDeepest.w).rgb * w.y + texture(albedo, uvZ, matrices.patchDeepest.w).rgb * w.z;
-    vec3 tX = texture(normals, uvX, matrices.patchDeepest.w).xyz * 2.0 - 1.0;
-    vec3 tY = texture(normals, uvY, matrices.patchDeepest.w).xyz * 2.0 - 1.0;
-    vec3 tZ = texture(normals, uvZ, matrices.patchDeepest.w).xyz * 2.0 - 1.0;
+    colour = texture(albedo, uvX, matrices.detail.x).rgb * w.x + texture(albedo, uvY, matrices.detail.x).rgb * w.y + texture(albedo, uvZ, matrices.detail.x).rgb * w.z;
+    vec3 tX = texture(normals, uvX, matrices.detail.x).xyz * 2.0 - 1.0;
+    vec3 tY = texture(normals, uvY, matrices.detail.x).xyz * 2.0 - 1.0;
+    vec3 tZ = texture(normals, uvZ, matrices.detail.x).xyz * 2.0 - 1.0;
     // OpenGL's green, up the picture, as a model's normal map: against each projection's v.
     tX.y = -tX.y;
     tY.y = -tY.y;
@@ -123,11 +123,11 @@ vec2 uvOf(uint bit) {
 // A map of the material's read where the bit's set puts it: the first set's with the derivatives of its unmoved place.
 vec4 sfeMap(sampler2D map, uint bit) {
     if ((uint(pc.uvSel + 0.5) & bit) != 0u) {
-        return texture(map, TexCoords1, matrices.patchDeepest.w);
+        return texture(map, TexCoords1, matrices.detail.x);
     }
-    // Read finer where the temporal resolve draws the render up (matrices.patchDeepest.w, RenderSystem): as the picture's own
+    // Read finer where the temporal resolve draws the render up (matrices.detail.x, RenderSystem): as the picture's own
     // pixel would read it, the resolve gathering the detail over the frames.
-    const float finer = exp2(matrices.patchDeepest.w);
+    const float finer = exp2(matrices.detail.x);
     return textureGrad(map, sfeUv0, sfeUv0Dx * finer, sfeUv0Dy * finer);
 }
 
@@ -289,7 +289,7 @@ void main() {
     }
     uint uvBits = uint(pc.uvSel + 0.5);
     if ((uvBits & 1u) == 0u && (uvBits & 6u) != 0u) {
-        mask = min(mask, texture(texture_diffuse1, TexCoords1, matrices.patchDeepest.w).a);
+        mask = min(mask, texture(texture_diffuse1, TexCoords1, matrices.detail.x).a);
     }
 #ifdef SFE_GBUFFER_STYLE_MASK
     // A game's own look over what is cut out: sfeStyleMask, declared before this file is included and defined after,

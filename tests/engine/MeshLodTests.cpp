@@ -396,16 +396,21 @@ namespace SFE::MeshLodTests {
 		}
 	}
 
-	// A ground chunk reaching into the square the ground is drawn dense over (TerrainPatch) is drawn at its full detail
-	// whatever its levels lose: the dense ground hides the mesh by putting the mesh's own vertices inside the square under
-	// it. Flat ground lost nothing to its coarsest level and was drawn so under the camera, its large triangles half under
-	// and half over the square's edge.
-	TEST(LodRule, AGroundChunkUnderTheDenseGroundIsDrawnWhole) {
+	// The copy the dense patch is drawn over (TerrainPatch::host), where it reaches into the patch's square, is drawn at
+	// its full detail whatever its levels lose, and asks the streaming for it: the patch hides the mesh by putting the
+	// mesh's own vertices inside the square under it. Flat ground lost nothing to its coarsest level and was drawn so under
+	// the camera, its large triangles half under and half over the square's edge.
+	TEST(LodRule, ThePatchHostUnderThePatchIsDrawnWhole) {
 		std::string cull;
 		ASSERT_TRUE(FileSystem::readFile("shaders/gpu_cull.cs", cull));
-		const auto square = cull.find("view.groundSquare.z > 0.0");
-		ASSERT_NE(square, std::string::npos) << "gpu_cull.cs no longer knows the dense ground's square";
-		const auto whole = cull.find("level = 0u;", square);
+		const auto host = cull.find("sfePatchHostWhole(instance.entity, view.patchHost, view.patchSquare");
+		ASSERT_NE(host, std::string::npos) << "gpu_cull.cs no longer knows the patch's host";
+		std::string need;
+		ASSERT_TRUE(FileSystem::readFile("shaders/gpu_need.cs", need));
+		const auto asks = need.find("sfePatchHostWhole(instance.entity, step.patchHost, step.patchSquare");
+		ASSERT_NE(asks, std::string::npos) << "gpu_need.cs no longer asks for the patch's host whole";
+		EXPECT_NE(need.find("pixels = kWholePixels;", asks), std::string::npos);
+		const auto whole = cull.find("level = 0u;", host);
 		EXPECT_NE(whole, std::string::npos);
 		EXPECT_LT(cull.find("draw = draw && level == mesh.lodIndex;"), std::string::npos);
 		EXPECT_GT(cull.find("draw = draw && level == mesh.lodIndex;"), whole) << "the level is picked after it is drawn";

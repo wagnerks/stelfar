@@ -57,8 +57,9 @@ namespace SFE::SystemsModule {
 		Math::Mat4 invProjection = {};
 		Math::Mat4 invView = {};
 		// The ground drawn dense near the camera (TerrainPatch) as its producer published it in prepare: x how deep it is
-		// lowered at most, its mesh's grid and its square; its heights are binding 35 of the frame set. Written after every
-		// pass's prepare (updateTerrainPatch). Mirrors SFE_SHARED_MATRICES (sfe.glsl) member for member.
+		// lowered at most, w its host (a float, -1 none), its mesh's grid and its square; its heights are binding 35 of the
+		// frame set. Written after every pass's prepare (updateTerrainPatch). Mirrors SFE_SHARED_MATRICES (sfe.glsl) member
+		// for member.
 		Math::Vec4 patchDeepest = {};
 		Math::Vec4 patchGrid = {};
 		Math::Vec4 patchSquare = {};
@@ -66,6 +67,9 @@ namespace SFE::SystemsModule {
 		Math::Vec4 screen = {};
 		// The way towards the sun, of unit length, w 1 (0 with no sun this frame: then straight up). Written with them.
 		Math::Vec4 sun = {};
+		// x the levels the surfaces' textures are read finer by, where the temporal resolve draws the render up (-1 at
+		// half). Written with them.
+		Math::Vec4 detail = {};
 	};
 
 	struct GraphicsSettings {
@@ -497,7 +501,7 @@ namespace SFE::SystemsModule {
 		// heights at binding 35.
 		void updateTerrainPatch();
 		// This frame's camera block without the jitter, the screen lane the resolved picture's (cameraMatricesPostUBO).
-		void updatePostCamera(const Math::Vec4 (&lanes)[5]);
+		void updatePostCamera(const Math::Vec4 (&lanes)[6]);
 		// Each entity's words (EntityUser) written since the last frame up, and binding 37 the store's buffer.
 		void updateEntityWords();
 		void createGpuFrameResources(uint32_t slot);

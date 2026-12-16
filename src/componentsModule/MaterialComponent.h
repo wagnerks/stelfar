@@ -105,9 +105,9 @@ namespace SFE::ComponentsModule {
 		bool shadowOnly = false;
 		// Drawn, but casting no shadow: a flame.
 		bool castsShadow = true;
-		// A ground seen from above (DrawClass::Ground): drawn after everything else, its back faces culled, its own mesh put
-		// out of sight under the dense patch near the camera (TerrainPatch) and a level coarser past
-		// GraphicsSettings::terrainLodDistance. Set by whoever makes the ground's material.
+		// A ground seen from above (DrawClass::Ground): drawn after everything else, its back faces culled, and a level
+		// coarser past GraphicsSettings::terrainLodDistance. Set by whoever makes the ground's material. Which mesh the dense
+		// patch near the camera is drawn over is the patch's (TerrainPatch::host), not the material's.
 		bool ground = false;
 		// The application's own numbers for its shaders, eight a material (SfeMaterial::user): the engine passes them on and
 		// never reads them; what each lane means is the shader's that draws the material.

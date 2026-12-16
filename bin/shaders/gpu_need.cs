@@ -14,6 +14,7 @@ layout(SFE_SET(0, 1), std430) readonly buffer modelMatrices {
 };
 
 #include "sfe_gpu_meshes.glsl"
+#include "sfe_patch_host.glsl"
 
 struct SceneInstance {
     uint entity;
@@ -29,7 +30,7 @@ struct Batch {
     uint firstInstance;
     uint instanceCount;
     uint mesh;
-    uint _pad; // 4: a batch of the G-buffer's ground (gpu_cull.cs's Batch)
+    uint kind; // gpu_cull.cs's Batch
 };
 layout(SFE_SET(0, 28), std430) readonly buffer Batches {
     Batch batches[];
@@ -69,10 +70,10 @@ SFE_PUSH_BLOCK NeedStep {
     float pixelsPerUnit; // the pixels a unit of radius covers a unit away (sfeLodPixelsPerUnit, the camera's)
     float levelScale;    // the pixels this list's copies count as, of the camera's: a shadow view's, whose levels are coarser;
                          // under 0, a list drawn at the full level whatever the size (glass)
-    uint _groundPad;
-    vec4 groundSquare;   // the ground's batches' (_pad 4) copies within the square it is drawn dense over (xy its least
-                         // corner, z its side) ask for their full level, as the cull draws them
-    uint _groundPad1;
+    uint patchHost;      // the copy the dense patch is drawn over, and the patch's square (xy its least corner, z its side; 0
+    vec4 patchSquare;    // none): where that copy reaches into it, it asks for its full level, as the cull draws it
+                         // (sfePatchHostWhole), the G-buffer's alone
+    uint _patchPad;
     uint _pad0;
     uint _pad1;
     uint _pad2;
@@ -102,7 +103,6 @@ void main() {
     }
     vec3 meshCenter = (mesh.boundsMin + mesh.boundsMax) * 0.5;
     vec3 meshExtents = (mesh.boundsMax - mesh.boundsMin) * 0.5;
-    bool ground = batch._pad == 4u;
     for (uint i = 0u; i < batch.instanceCount; ++i) {
         uint slot = batch.firstInstance + i;
         SceneInstance instance = instances[slot];
@@ -144,15 +144,11 @@ void main() {
             // From its box's centre, as the cull picks its level (sfeLodAllowed), less the lead.
             float distance = max(length(center - step.eye.xyz) - step.lead, 1e-3);
             // kWholePixels (MeshStreamingPlan.h): its full level whatever its size, even where its coarser levels stray by
-            // nothing.
+            // nothing -- the glass, and the copy the dense patch is drawn over within its square.
             const float kWholePixels = 3.0e38;
             float pixels = step.levelScale < 0.0 ? kWholePixels : 2.0 * length(extents) * step.pixelsPerUnit / distance * step.levelScale;
-            if (ground && step.groundSquare.z > 0.0) {
-                vec2 least = step.groundSquare.xy - extents.xz - vec2(step.lead);
-                vec2 most = step.groundSquare.xy + step.groundSquare.zz + extents.xz + vec2(step.lead);
-                if (all(greaterThanEqual(center.xz, least)) && all(lessThanEqual(center.xz, most))) {
-                    pixels = kWholePixels;
-                }
+            if (sfePatchHostWhole(instance.entity, step.patchHost, step.patchSquare, center, extents, step.lead)) {
+                pixels = kWholePixels;
             }
             if (full) {
                 atomicMax(need[step.meshBase + 2u * chain], floatBitsToUint(pixels));

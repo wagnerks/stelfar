@@ -177,9 +177,10 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(offsetof(GpuMaterial, user), 128u);
 	}
 
-	// An entry is what the shaders read of the material it was acquired for: the application's lanes as they are, the
-	// dissolve, and the ground's bit 128 of the map mask. A plain material has none of them.
-	TEST(MaterialTable, EntryCarriesTheLanesTheDissolveAndTheGround) {
+	// An entry is what the shaders read of the material it was acquired for: the application's lanes as they are and the
+	// dissolve. A plain material has none of them. The ground marks nothing in it: which mesh the dense patch hides is the
+	// patch's (TerrainPatch::host), not its material's.
+	TEST(MaterialTable, EntryCarriesTheLanesAndTheDissolveNotTheGround) {
 		Render::GpuMaterialTable table;
 		MaterialComponent marked;
 		marked.user = { Math::Vec4{ 1.f, 2.f, 3.f, 4.f }, Math::Vec4{ 5.f, 6.f, 7.f, -8.f } };
@@ -196,14 +197,13 @@ namespace SFE::EngineTests {
 			EXPECT_EQ(entry.user[i], lanes[i]) << "lane " << i;
 		}
 		EXPECT_EQ(entry.dissolve, 0.25f);
-		EXPECT_NE(static_cast<uint32_t>(entry.mapMask + 0.5f) & 128u, 0u);
 
 		const auto none = table.entry(plainIndex);
 		for (size_t i = 0; i < 8; ++i) {
 			EXPECT_EQ(none.user[i], 0.f) << "lane " << i;
 		}
 		EXPECT_EQ(none.dissolve, 0.f);
-		EXPECT_EQ(static_cast<uint32_t>(none.mapMask + 0.5f) & 128u, 0u);
+		EXPECT_EQ(entry.mapMask, none.mapMask);
 
 		table.release(markedIndex);
 		table.release(plainIndex);

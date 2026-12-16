@@ -645,7 +645,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 	}
 	// Each turn's groups by their pipeline, then their textures: a pipeline bound once for all its groups, where in the
 	// list's order the groups of a few pipelines took turns, and one was bound again nearly every group. The ground's
-	// as they are: its patch goes with the first.
+	// as they are.
 	// A turn listed as the last time it was sorted (most frames, and the second phase after the first) takes that order
 	// again: compared in one walk, not sorted anew.
 	static std::array<std::vector<Listed>, 4> lastListed;
@@ -688,6 +688,13 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 	weights.assign(1, 0);
 	patchPipelines.clear();
 	const auto& patch = terrainPatch();
+	// The dense patch goes with the first G-buffer group of the copy it is drawn over (TerrainPatch::host): drawn with its
+	// textures and fragment shader, in its turn, before it.
+	uint32_t patchGroup = UINT32_MAX;
+	if (patch.square.z > 0.f) {
+		const auto hostGroups = scene.groupsOf(GpuScene::List::GBuffer, patch.host);
+		patchGroup = hostGroups.empty() ? UINT32_MAX : hostGroups.front();
+	}
 	for (const auto turn : { Turn::Solid, Turn::Prepass, Turn::Cutout, Turn::Ground })
 	for (const auto& entry : turns[static_cast<size_t>(turn)]) {
 		const size_t index = entry.listed & ~kLaid;
@@ -702,10 +709,10 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 			slot.textureKey = group.textureKey;
 			slot.textures = made;
 		}
-		// The ground drawn dense near the camera (TerrainPatch, as its producer published it), with the terrain's textures,
-		// once: the terrain's own mesh is put out of sight under it (sfe_ground_patch.glsl), and drawn after it is rejected
-		// there before it is shaded. With the first phase, so the second's occlusion test has it.
-		const bool drawPatch = turn == Turn::Ground && !secondPhase && !patched;
+		// The dense patch (TerrainPatch, as its producer published it), with its host's textures, once: the host's own mesh
+		// is put out of sight under it (sfeUnderPatch), and drawn after it is rejected there before it is shaded. With the
+		// first phase, so the second's occlusion test has it.
+		const bool drawPatch = index == patchGroup && !secondPhase && !patched;
 		patched = patched || drawPatch;
 		// A material whose shader is drawn in rounds (Render::Rounds), once a round: the patch's rounds all before the mesh's,
 		// which is put out of sight under it. Its vertex shaders hand on no words (g_buffer_ground.vs, .tese).

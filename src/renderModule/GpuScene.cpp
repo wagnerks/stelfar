@@ -35,6 +35,7 @@
 #include "renderModule/SceneClusters.h"
 #include "renderModule/SceneCopies.h"
 #include "renderModule/UserFrameSet.h"
+#include "renderModule/BatchKind.h"
 #include "renderModule/TerrainPatch.h"
 #include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -117,9 +118,11 @@ namespace SFE::Render {
 		// and no level of detail finer than a texel is drawn.
 		float texelsPerMetre = 0.f;
 		float minTexels = 0.f;
-		// The metres from the camera past which the ground's chunks (the G-buffer's batches of kind kGroundBatch) are drawn
-		// a level coarser than their size on screen asks for.
-		uint32_t groundPad[2]{};
+		// The copy the dense patch is drawn over (TerrainPatch::host; the G-buffer's alone, else none), and the metres from
+		// the camera past which the ground's chunks (BatchKind::Ground) are drawn a level coarser than their size on screen
+		// asks for.
+		uint32_t patchHost = ecss::INVALID_ID;
+		uint32_t patchPad = 0;
 		float groundLodDistance = 0.f;
 		// The pixels on screen a coarser level may change (sfeLodPixelsPerUnit's screen), and as many texels in a shadow map:
 		// the camera's (GraphicsSettings::lodPixels), the shadow views' their own (kShadowLodPixels).
@@ -130,9 +133,9 @@ namespace SFE::Render {
 		// The camera's views': a copy fewer pixels across than this, on a screen 1080 lines high, is not drawn (Params
 		// Geometry/leastPixels, there in the picture's own); 0 none, as in every other view.
 		float leastPixels = 0.f;
-		// The square the ground is drawn dense over near the camera (TerrainPatch::square: xy its least x and z, z its side; 0
-		// none): a ground chunk reaching into it is drawn at its full detail.
-		float groundSquare[4]{};
+		// The square the dense patch is drawn over (TerrainPatch::square: xy its least x and z, z its side; 0 none): the
+		// patch's host reaching into it is drawn at its full detail (sfePatchHostWhole).
+		float patchSquare[4]{};
 		// Not 0: the pixels the visible instances cover on a screen of screenWidth x screenHeight by viewProj, into the view's
 		// screen box (cullFrustum with a ScreenBox).
 		uint32_t screenMeasured = 0;
@@ -175,15 +178,12 @@ namespace SFE::Render {
 			uint32_t meshWords = 0;
 			float pixelsPerUnit = 0.f;
 			float levelScale = 1.f;
-			uint32_t groundPad = 0;
-			float groundSquare[4]{};
+			uint32_t patchHost = ecss::INVALID_ID;
+			float patchSquare[4]{};
 			uint32_t pad[4]{};
 		};
 		static_assert(sizeof(NeedStep) == 96);
 		constexpr uint32_t kCommandStride = 20;
-		// A batch's kind (its record's pad) of the G-buffer's ground, the batches of every group of it whatever their order:
-		// gpu_cull.cs's Batch.
-		constexpr uint32_t kGroundBatch = 4;
 
 		void retire(const BufferHandle buffer) {
 			if (!buffer) {
@@ -974,9 +974,10 @@ namespace SFE::Render {
 				auto& state = data.batchStates[draw.firstBatch + i];
 				const auto start = static_cast<uint32_t>(packed.size());
 				packed.insert(packed.end(), data.instanceMirror.begin() + batch.firstInstance, data.instanceMirror.begin() + batch.firstInstance + batch.instanceCount);
-				// A bin of the tree (pad 1) holds none: the walk puts its copies in the view's region; nor a clustered group's
-				// own (pad 3), whose clusters the cluster pass puts in its region.
-				state.capacity = batch.pad == 1 || batch.pad == 3 ? 0u : batch.instanceCount + batch.instanceCount / 4 + 4;
+				// A bin of the tree holds none: the walk puts its copies in the view's region; nor a clustered group's
+				// own draw, whose clusters the cluster pass puts in its region.
+				state.capacity = batch.kind == batchWord(BatchKind::TreeBin) || batch.kind == batchWord(BatchKind::ClusterDraw) ? 0u
+					: batch.instanceCount + batch.instanceCount / 4 + 4;
 				packed.resize(start + state.capacity);
 				batch.firstInstance = start;
 				data.ownedInstances += state.capacity;
@@ -1583,7 +1584,7 @@ namespace SFE::Render {
 			}
 			const uint32_t local = data.groups[group].batchCount++;
 			const uint32_t global = data.groups[group].firstBatch + local;
-			data.batchMirror[global] = { static_cast<uint32_t>(data.instanceMirror.size()), 0, mesh + level, 1 };
+			data.batchMirror[global] = { static_cast<uint32_t>(data.instanceMirror.size()), 0, mesh + level, batchWord(BatchKind::TreeBin) };
 			data.batchStates[global] = {};
 			data.batchDirty.add(global, global + 1);
 			data.bins.push_back({ group, local, mesh + level });
@@ -1872,12 +1873,12 @@ namespace SFE::Render {
 			data.groups.push_back(std::move(prototype));
 			data.groupStates.push_back({});
 			growGroup(data, it->second, 4);
-			// A clustered group's batch the cluster pass writes its one command into (pad 3): no instance joins it, the flat
+			// A clustered group's batch the cluster pass writes its one command into (BatchKind::ClusterDraw): no instance joins it, the flat
 			// cull leaves it.
 			if (auto& group = data.groups[it->second]; group.clustered) {
 				group.clusterBatch = group.batchCount++;
 				const uint32_t global = group.firstBatch + group.clusterBatch;
-				data.batchMirror[global] = { static_cast<uint32_t>(data.instanceMirror.size()), 0, 0, 3 };
+				data.batchMirror[global] = { static_cast<uint32_t>(data.instanceMirror.size()), 0, 0, batchWord(BatchKind::ClusterDraw) };
 				data.batchStates[global] = {};
 				data.batchDirty.add(global, global + 1);
 			}
@@ -1907,12 +1908,11 @@ namespace SFE::Render {
 			local = data.groups[group].batchCount++;
 			keyBatches.push_back(local);
 			const uint32_t global = data.groups[group].firstBatch + local;
-			// A clustered group's (pad 2) culled as any, its copies then the cluster pass's jobs, none picked a level. The
-			// G-buffer's ground (kGroundBatch, never clustered) known by each batch of every group of it: the cull draws its
-			// chunks within the square drawn dense at their full level, and the need asks for it (gpu_cull.cs, gpu_need.cs).
+			// A clustered group's culled as any, its copies then the cluster pass's jobs, none picked a level. The G-buffer's
+			// ground (never clustered) known by each batch of every group of it.
 			const auto& owner = data.groups[group];
-			const uint32_t kind = owner.clustered ? 2u
-				: list == List::GBuffer && owner.drawClass == ComponentsModule::DrawClass::Ground ? kGroundBatch : 0u;
+			const uint32_t kind = batchWord(owner.clustered ? BatchKind::Clustered
+				: list == List::GBuffer && owner.drawClass == ComponentsModule::DrawClass::Ground ? BatchKind::Ground : BatchKind::Plain);
 			data.batchMirror[global] = { static_cast<uint32_t>(data.instanceMirror.size()), 0, record.mesh, kind };
 			data.batchStates[global] = {};
 		}
@@ -2286,7 +2286,7 @@ namespace SFE::Render {
 	}
 
 	uint32_t GpuScene::prepareView(View& view, const uint32_t instances, const uint32_t commands, const CullParams& params) {
-		static_assert(sizeof(CullParams) == 496); // gpu_cull.cs's CullView, std430: groundSquare at 464, screenMeasured at 480
+		static_assert(sizeof(CullParams) == 496); // gpu_cull.cs's CullView, std430: patchSquare at 464, screenMeasured at 480
 		auto* rhi = Engine::instance()->rhi();
 		if (!view.visible || view.visibleCapacity < instances) {
 			retire(view.visible);
@@ -2403,18 +2403,14 @@ namespace SFE::Render {
 			const float lines = window ? static_cast<float>((std::max)(1, window->getScreenData().postH)) : 1080.f;
 			params.leastPixels = kLeastPixels * 1080.f / lines;
 		}
-		// The G-buffer only: the shadow views draw the ground a level or two coarser already.
+		// The G-buffer only: the shadow views draw the ground a level or two coarser already, and the patch's host as any.
 		if (list == List::GBuffer) {
-			for (const auto& group : data.groups) {
-				if (group.drawClass == ComponentsModule::DrawClass::Ground) {
-					params.groundLodDistance = renderSystem->getRenderData().graphics.terrainLodDistance;
-					const auto& square = terrainPatch().square;
-					params.groundSquare[0] = square.x;
-					params.groundSquare[1] = square.y;
-					params.groundSquare[2] = square.z;
-					break;
-				}
-			}
+			params.groundLodDistance = renderSystem->getRenderData().graphics.terrainLodDistance;
+			const auto& patch = terrainPatch();
+			params.patchHost = patch.host;
+			params.patchSquare[0] = patch.square.x;
+			params.patchSquare[1] = patch.square.y;
+			params.patchSquare[2] = patch.square.z;
 		}
 		view.secondPhaseOffset = data.batchCount;
 		const uint32_t commands = occlusion ? data.batchCount * 2 : data.batchCount;
@@ -2518,7 +2514,7 @@ namespace SFE::Render {
 			// A pixel of the picture in the threshold's pixels, those of a screen 1080 lines high (a flat view's texel is none):
 			// the most an impostor's texel shows as to be as sharp as the triangles -- what the atlas's room left goes to. The
 			// picture's pixel as a surface's texture is read by: the resolve's output's where it draws the render up
-			// (ViewportData::postH, which the textures' finer reads follow, patchDeepest.w); none without a window.
+			// (ViewportData::postH, which the textures' finer reads follow, detail.x); none without a window.
 			auto* window = Engine::instance()->getWindow();
 			const float lines = window ? static_cast<float>((std::max)(1, window->getScreenData().postH)) : 1080.f;
 			in.sharp = in.perspective ? 1080.f / lines * std::exp2(static_cast<float>(params.lodBias)) : 0.f;
@@ -2589,7 +2585,7 @@ namespace SFE::Render {
 			take.entity.resize(data.batchCount);
 			take.group.resize(data.batchCount);
 			for (uint32_t b = 0; b < data.batchCount && b < data.batchMirror.size(); ++b) {
-				take.mesh[b] = data.batchMirror[b].pad == 3 ? kCensusClusters : data.batchMirror[b].mesh;
+				take.mesh[b] = data.batchMirror[b].kind == batchWord(BatchKind::ClusterDraw) ? kCensusClusters : data.batchMirror[b].mesh;
 				take.entity[b] = b < data.batchStates.size() && !data.batchStates[b].owners.empty() ? data.batchStates[b].owners.front().entity : 0;
 			}
 			for (const auto& group : data.groups) {
@@ -3004,18 +3000,15 @@ namespace SFE::Render {
 			step.seenKnown = list == List::Shadow ? 2u : known ? 1u : 0u;
 			step.materialWords = listMaterials;
 			step.levelScale = list == List::Shadow ? shadowScale : list == List::Transparent ? -1.f : 1.f;
-			// The G-buffer's ground within the square it is drawn dense over, at its full level (prepareView).
-			std::fill(std::begin(step.groundSquare), std::end(step.groundSquare), 0.f);
+			// The G-buffer's copy the dense patch is drawn over, within its square, at its full level (prepareView).
+			step.patchHost = ecss::INVALID_ID;
+			std::fill(std::begin(step.patchSquare), std::end(step.patchSquare), 0.f);
 			if (list == List::GBuffer) {
-				for (const auto& group : data.groups) {
-					if (group.drawClass == ComponentsModule::DrawClass::Ground) {
-						const auto& square = terrainPatch().square;
-						step.groundSquare[0] = square.x;
-						step.groundSquare[1] = square.y;
-						step.groundSquare[2] = square.z;
-						break;
-					}
-				}
+				const auto& patch = terrainPatch();
+				step.patchHost = patch.host;
+				step.patchSquare[0] = patch.square.x;
+				step.patchSquare[1] = patch.square.y;
+				step.patchSquare[2] = patch.square.z;
 			}
 			rhi->cmdPushConstants(cmd, mNeedPipeline, ShaderStage::Compute, &step, sizeof(step));
 			rhi->cmdDispatch(cmd, (data.batchCount + kNeedLocalSize - 1) / kNeedLocalSize, 1, 1);

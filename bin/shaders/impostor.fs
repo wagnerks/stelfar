@@ -120,8 +120,8 @@ void main() {
 #if defined(SFE_IMPOSTOR_CASCADE) || defined(SFE_IMPOSTOR_POINT)
     const float finer = 0.0;
 #else
-    // By the picture's pixels, where the resolve draws the render up: as the surfaces' textures are read (patchDeepest.w).
-    float finer = matrices.patchDeepest.w;
+    // By the picture's pixels, where the resolve draws the render up: as the surfaces' textures are read (detail.x).
+    float finer = matrices.detail.x;
 #endif
     float lod = floor(clamp(log2(max(footprint * texels / span, 1e-6)) + finer, 0.0, float(kSfeImpostorLevels - 1u - size)) + 0.5);
     // The ray through the card's point, in the shape's space, from the centre.

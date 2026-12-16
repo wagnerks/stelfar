@@ -175,6 +175,11 @@ is described in its header.
   pixels; on ground nothing has touched it now costs what the mesh does (a meadow's G-buffer 4.5 -> 3.5 ms), and on a
   dirt road rutted all over, cut where its ruts bend rather than wherever pressed, 2.5 -> 1.8 ms (the mesh 1.2).
   Without the device's tessellation, the mesh's triangles pressed in at their corners.
+  The producer names the copy the patch is drawn over (`TerrainPatch::host`, the heightfield model's entity); the engine
+  knows that mesh by the copy alone, never by its material or draw class: where it reaches into the square it is drawn at
+  its full level and its streaming asks for that level (`sfePatchHostWhole`, `MeshStreaming::kWholePixels`), its vertices
+  strictly inside the square go under the patch (`sfeUnderPatch`), and the patch is drawn with its first G-buffer group's
+  textures and fragment shader. Another mesh of the ground's material (a bank's overhanging turf) is drawn as it is.
 - **Material data** (`componentsModule/MaterialComponent.h`, `assetsModule/modelModule/Material.h`): two user `vec4` a
   material (`user`), four texture slots `USER0`-`USER3`, `dissolve`, and the draw class (`DrawClass`: `Solid`,
   `Cutout`, `Ground`). A system that changes an entity's material or mesh says so with `TasksManager`'s

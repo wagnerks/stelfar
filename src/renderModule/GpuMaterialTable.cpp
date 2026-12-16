@@ -32,8 +32,6 @@ namespace SFE::Render {
 			m.mapMask = MaterialRules::gBufferMapMask(src.materials, src.alphaFromMaps);
 			// How it moves in the wind, for the vertex shaders: bit 32 a tree, bit 64 a plant.
 			m.mapMask += src.sway == ComponentsModule::Sway::Bend ? 32.f : src.sway == ComponentsModule::Sway::Flutter ? 64.f : 0.f;
-			// Bit 128 the ground, whose mesh is put out of sight where it is drawn dense (sfeGroundUnderPatch).
-			m.mapMask += src.ground ? 128.f : 0.f;
 			// Bit 256 a cut-out bounding a body (MaterialComponent::thick): its back faces lit as its inside, no sun through.
 			m.mapMask += src.thick ? 256.f : 0.f;
 			// Bit 512 crossed cards that fade turned edge-on to the eye (MaterialComponent::edgeFade).
