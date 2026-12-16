@@ -354,12 +354,14 @@ void main() {
 #ifdef SFE_GBUFFER_STYLE
     // A game's own look over the surface: a shader that defines SFE_GBUFFER_STYLE declares sfeStyleSurface before
     // including this file and defines it after. It gets the colour as read, the normal, and the coat written below with
-    // its last channel (one of sfe.glsl's markers, kSfeGlint..., and what that channel says there: sfeGBufferMaterial),
+    // its last channel, and the shading model (sfe.glsl's kSfeShade..., sfeGBufferMaterial: kSfeShadeLit as it comes),
     // and turns them into its look before anything below is worked out from them.
     float coat = pc.clearcoat;
     float coatRough = pc.clearcoatRough;
-    sfeStyleSurface(texture_diffuse1, uvDiff, diffLod, diff.rgb, Nw, coat, coatRough);
+    uint shading = kSfeShadeLit;
+    sfeStyleSurface(texture_diffuse1, uvDiff, diffLod, diff.rgb, Nw, coat, coatRough, shading);
 #else
+    uint shading = kSfeShadeLit;
     float coat = pc.clearcoat;
     const float coatRough = pc.clearcoatRough;
 #endif
@@ -453,14 +455,18 @@ void main() {
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(Nw, roughness, normalLen), 0.04, 1.0);
     // Cut-out surfaces are leaves, needles and grass: they let the sun through, a body of needles (bit 256) a little less
     // and none where it is thick (sfeBodyThrough: its thickness in the subsurface's place, which a cut-out never reads).
+    const bool leaf = cutout && pc.clearcoat < 0.01 && (maps & 256u) == 0u;
     float lastChannel = cutout && pc.clearcoat < 0.01
-        ? ((maps & 256u) == 0u ? kSfeTranslucentFoliage : sfeBodyThrough(sfeMap(texture_subsurface, 32u).g))
+        ? (leaf ? kSfeTranslucentFoliage : sfeBodyThrough(sfeMap(texture_subsurface, 32u).g))
         : clamp(coatRough, 0.04, 1.0);
-    // A furred material's skin and strands, with no coat of their own: fur's mark (kSfeFur).
-    if (pc.fur.x > 0.0 && coat < 0.5 / 255.0) {
-        coat = kSfeFur;
+    if (shading == kSfeShadeLit && leaf) {
+        shading = kSfeShadeLeaf;
     }
-    gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(coat, 0.0, 1.0), lastChannel);
+    // A furred material's skin and strands, with no coat of their own, are fur's (kSfeShadeFur).
+    if (shading == kSfeShadeLit && pc.fur.x > 0.0 && coat < 0.5 / 31.0) {
+        shading = kSfeShadeFur;
+    }
+    gMaterial = sfeGBufferMaterial(metallic, specF, shading, shading == kSfeShadeLit ? coat : 0.0, lastChannel);
 #ifdef SFE_GBUFFER_FUR
     // Low among the strands the sky's light is shut out as well, over what the occlusion map shuts out.
     float furOpen = 1.0 - 0.5 * (1.0 - vFurHeight) * pc.fur2.y;

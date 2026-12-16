@@ -101,7 +101,7 @@ void main() {
         N = normalize(mix(N, vec3(0.0, 1.0, 0.0), 0.35));
     }
 
-    gMaterial = sfeGBufferMaterial(0.0, shape.relief2.w, 0.0, solid ? 0.04 : kSfeTranslucentFoliage);
+    gMaterial = sfeGBufferMaterial(0.0, shape.relief2.w, solid ? kSfeShadeLit : kSfeShadeLeaf, 0.0, solid ? 0.04 : kSfeTranslucentFoliage);
     gNormal = vec4(N, (1.0 - gl_FragCoord.z) / gl_FragCoord.w);
     gAlbedoSpec = vec4(mix(pow(colour.rgb, vec3(2.2)) * shape.tint.rgb * vColour * foot, vZone.rgb * 0.6, 0.8 * vZone.w), shape.relief2.z);
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 0.0, selfShade);

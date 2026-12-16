@@ -22,7 +22,7 @@ void main() {
     if (length(vUv) > edge) {
         discard;
     }
-    gMaterial = sfeGBufferMaterial(0.0, 0.5, 0.0, 0.04);
+    gMaterial = sfeGBufferMaterial(0.0, 0.5, kSfeShadeLit, 0.0, 0.04);
     gNormal = vec4(vNormal, (1.0 - gl_FragCoord.z) / gl_FragCoord.w);
     gAlbedoSpec = vec4(vAlbedo, 0.55);
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 0.0);

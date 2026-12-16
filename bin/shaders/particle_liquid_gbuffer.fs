@@ -37,7 +37,7 @@ void main() {
     float depth = 1.0 - gl_FragDepth;
     vec4 turned = texture(facing, TexCoords);
     vec3 faceView = dot(turned.xyz, turned.xyz) > 1e-8 ? normalize(turned.xyz) : vec3(0.0, 0.0, 1.0);
-    gMaterial = sfeGBufferMaterial(0.0, 0.5, 0.0, 0.04);
+    gMaterial = sfeGBufferMaterial(0.0, 0.5, kSfeShadeLit, 0.0, 0.04);
     gNormal = vec4(normalize(mat3(matrices.invView) * faceView), depth * clip.w);
     gAlbedoSpec = vec4(here.rgb / held, clamp(turned.w / held, 0.0, 1.0));
     // As sfeGBufferVelocity has it: the motion (sfeVelocity, the drops'), no occlusion map.

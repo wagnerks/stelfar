@@ -49,7 +49,7 @@ void main() {
     gNormal.xyz = geomN;
     gAlbedoSpec.rgb = pc.tint;
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(geomN, pc.matRoughness, 1.0), 0.04, 1.0);
-    gMaterial = sfeGBufferMaterial(0.0, clamp(pc.specFactor, 0.0, 1.0), 0.0, 0.04);
+    gMaterial = sfeGBufferMaterial(0.0, pc.specFactor, kSfeShadeLit, 0.0, 0.04);
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 0.0);
     gEmissive = sfeGBufferEmissive(vec3(pc.emissiveR, pc.emissiveG, pc.emissiveB), texture_emissive, TexCoords);
 }

@@ -188,7 +188,8 @@ void main() {
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(geomN, roughness, normalLen), 0.04, 1.0);
     // Leaves let the sun through, a body of needles (bit 256) a little less, and none where it is thick (sfeBodyThrough).
     const float through = (maps & 256u) == 0u ? kSfeTranslucentFoliage : sfeBodyThrough(texture(texture_subsurface, uvSss, matrices.patchDeepest.w).g);
-    gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(coat, 0.0, 1.0), pc.clearcoat < 0.01 ? through : clamp(pc.clearcoatRough, 0.04, 1.0));
+    const bool leaf = pc.clearcoat < 0.01 && (maps & 256u) == 0u;
+    gMaterial = sfeGBufferMaterial(metallic, specF, leaf ? kSfeShadeLeaf : kSfeShadeLit, coat, pc.clearcoat < 0.01 ? through : clamp(pc.clearcoatRough, 0.04, 1.0));
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, texture(texture_occlusion, uvAo, matrices.patchDeepest.w), kSfeOcclusionChannel));
     // A body's inside (bit 256 seen from behind) lies in its own shade: none of the light its outside gives off.
     const bool inside = (maps & 256u) != 0u && !gl_FrontFacing;

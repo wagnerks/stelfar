@@ -224,9 +224,10 @@ void main() {
         roughness = max(roughness, 0.78);
     }
     uint maps = uint(m.mapMask + 0.5);
-    float lastChannel = cutout && m.clearcoat < 0.01 ? ((maps & 256u) == 0u ? kSfeTranslucentFoliage : sfeBodyThrough(0.0))
+    const bool leaf = cutout && m.clearcoat < 0.01 && (maps & 256u) == 0u;
+    float lastChannel = cutout && m.clearcoat < 0.01 ? (leaf ? kSfeTranslucentFoliage : sfeBodyThrough(0.0))
         : clamp(m.clearcoatRough, 0.04, 1.0);
-    gMaterial = sfeGBufferMaterial(clamp(metallic, 0.0, 1.0), clamp(specF, 0.0, 1.0), clamp(coat, 0.0, 1.0), lastChannel);
+    gMaterial = sfeGBufferMaterial(metallic, specF, leaf ? kSfeShadeLeaf : kSfeShadeLit, coat, lastChannel);
     gNormal = vec4(Nw, (1.0 - gl_FragDepth) * clip.w);
     gAlbedoSpec = vec4(linAlb, clamp(roughness, 0.04, 1.0));
     // What it is, at a look (Params Geometry/showVoxels): an impostor green.

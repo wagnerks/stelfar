@@ -131,7 +131,7 @@ namespace SFE::Render {
 	namespace FrameId {
 		constexpr const char* GBufferFbo = "gbuffer.fbo";
 		constexpr const char* GBufferOutlineFbo = "gbuffer.outlineFbo";
-		// RGBA8: metallic, specular factor, clearcoat, clearcoat roughness; see sfeGBufferMaterial.
+		// RGBA8: metallic, specular factor, the shading model and its share (a clearcoat), and a second number it takes; see sfeGBufferMaterial.
 		constexpr const char* GBufferMaterial = "gbuffer.material";
 		// R32F, the depth buffer copied once the G-buffer is complete; see sfeScenePosition.
 		constexpr const char* SceneDepth = "scene.depth";

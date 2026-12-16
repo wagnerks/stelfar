@@ -143,9 +143,9 @@ void main() {
     gNormal.a = (1.0 - gl_FragCoord.z) / gl_FragCoord.w;
     gAlbedoSpec.rgb = albedo;
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(N, roughness, 1.0), 0.04, 1.0);
-    // Dry ground: the specular factor 0.08, the ground's class (kSfeGround), and no occlusion of its own in the
+    // Dry ground: the specular factor 0.08, the ground's model (kSfeShadeGround), and no occlusion of its own in the
     // velocity target's b.
-    gMaterial = sfeGBufferMaterial(0.0, 0.08, kSfeGround, 0.04);
+    gMaterial = sfeGBufferMaterial(0.0, 0.08, kSfeShadeGround, 0.0, 0.04);
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 0.0);
     gEmissive = vec4(0.0);
 }

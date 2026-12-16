@@ -22,7 +22,7 @@ layout(SFE_SET(0, 16), std430) buffer GlareSeen {
     uint glareSeenAt[3];
 };
 
-// What is far brighter than anything lit: a glint mirroring the sun (kSfeGlint).
+// What is far brighter than anything lit: a glint mirroring the sun (kSfeShadeGlint).
 const float kGlare = 60.0;
 const uint kGlareFrames = 1u << 20;
 

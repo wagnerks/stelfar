@@ -45,7 +45,7 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 // sixteen back together): in shadow where the walk passes behind something drawn, by less than params.contactThickness
 // (behind more it passes behind it, not through it). A leaf or a blade of grass is a card drawn from both sides with no
 // thickness to pass through, and its own light through it (Shadows/leaf light): it neither casts it nor takes it; nor
-// do fur's strands cast it (kSfeFur), their own shade among them is their own. Fades
+// do fur's strands cast it (kSfeShadeFur), their own shade among them is their own. Fades
 // out over the walk's last third, where the cascades take over.
 float contactShadow(vec3 worldPos, vec3 normal, float step) {
     const int STEPS = 8;

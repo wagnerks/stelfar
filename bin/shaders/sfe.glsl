@@ -138,15 +138,42 @@ vec2 sfeCosSin(float a) {
     return vec2(c, s);
 }
 
-// The G-buffer's first target, RGBA8: metallic, specular factor, clearcoat, clearcoat roughness. A surface with no
-// clearcoat has no use for its roughness: there that channel says how much sunlight it lets through, as leaves and
-// blades of grass do (0.04, what everything else writes, is none).
-vec4 sfeGBufferMaterial(float metallic, float specFactor, float clearcoat, float clearcoatRough) {
-    return clamp(vec4(metallic, specFactor, clearcoat, clearcoatRough), 0.0, 1.0);
+// The G-buffer's first target, RGBA8: x metallic, y specular factor, z the shading model and a share it takes, w a second
+// number the model takes. z holds the model in its top three bits and the share, in 31 steps of 0..1, in its lower five
+// (sfeGBufferMaterial; sfeShading, sfeCoat read them back). The lighting, the AO, the contact shadow and the particles
+// each go by the model, and what each does with it is told where it is read.
+// - kSfeShadeLit: the usual. The share is its clearcoat; w the coat's roughness, or, with no coat, how much sunlight it
+//   lets through (0.04 none): a body of needles (sfeBodyThrough).
+const uint kSfeShadeLit = 0u;
+// - kSfeShadeLeaf: a leaf or a blade of grass. Lets the sun through (w, kSfeTranslucentFoliage); thin to the ambient
+//   occlusion (ssao.fs, foliageFloor) and to the contact shadow (sun_shadow.fs).
+const uint kSfeShadeLeaf = 1u;
+// - kSfeShadeGlint: shaded as it is, and where it mirrors the sun into the eye it flashes, blinding (a bald crown).
+const uint kSfeShadeGlint = 2u;
+// - kSfeShadeGround: shaded as it is, and told apart as the ground by the lighting, the particles and an application's
+//   hooks (sfeUserLitAlbedo's `ground`).
+const uint kSfeShadeGround = 3u;
+// - kSfeShadeFur: fur (SFE::Fur), its strands and the skin among them, shaded as they are. Thin as a leaf: its strands
+//   one in front of another neither shut the sky's light out of each other in the ambient occlusion (ssao.fs: no darker
+//   than a leaf, foliageFloor) nor cast the contact shadow (sun_shadow.fs). Its own shade down among its strands is its
+//   own (sfe_gbuffer_surface.glsl, SFE_GBUFFER_FUR): a fur's shells, each a pixel deeper than the last, stood to the
+//   ambient occlusion as a deep, close-packed grille, and a wolf's coat went dark brown.
+const uint kSfeShadeFur = 4u;
+vec4 sfeGBufferMaterial(float metallic, float specFactor, uint shading, float share, float second) {
+    const float packed = float((shading << 5u) | uint(round(clamp(share, 0.0, 1.0) * 31.0))) / 255.0;
+    return vec4(clamp(metallic, 0.0, 1.0), clamp(specFactor, 0.0, 1.0), packed, clamp(second, 0.0, 1.0));
 }
+uint sfeShading(vec4 material) {
+    return uint(round(material.z * 255.0)) >> 5u;
+}
+// The share sfeGBufferMaterial was given: the clearcoat of a kSfeShadeLit surface.
+float sfeCoat(vec4 material) {
+    return float(uint(round(material.z * 255.0)) & 31u) / 31.0;
+}
+// How much sunlight a leaf lets through (kSfeShadeLeaf's w).
 const float kSfeTranslucentFoliage = 0.7;
 // A body of needles (a cut-out of bit 256, MaterialComponent::thick) lets the sun through as its tufts and rim do, a
-// little less than a leaf. Not foliage to sfeIsFoliage. (At 0.45, a third of a leaf's, a spruce's boughs against the sun
+// little less than a leaf; it is kSfeShadeLit, not a leaf to sfeIsFoliage. (At 0.45, a third of a leaf's, a spruce's boughs against the sun
 // stood as flat dark green as in the shade.)
 const float kSfeTranslucentBody = 0.66;
 // What a body of needles writes where it is `thick` (0..1) of its thickness (its thickness texture, in the subsurface's
@@ -171,27 +198,14 @@ vec3 sfeThroughColour(vec3 albedo) {
     const vec3 c = max(vec3(grey) + (albedo - vec3(grey)) * kSfeThroughSaturate, vec3(0.0)) * kSfeThroughTint;
     return c * (grey / max(dot(c, lum), 1e-5));
 }
-// A leaf or a blade of grass, by the G-buffer's material: no coat, and the translucent foliage's mark.
 bool sfeIsFoliage(vec4 material) {
-    return material.z < 0.5 / 255.0 && abs(material.w - kSfeTranslucentFoliage) < 1.5 / 255.0;
+    return sfeShading(material) == kSfeShadeLeaf;
 }
-// A clearcoat of exactly this is no coat but a glint: the surface is shaded as it is, and where it mirrors the sun into
-// the eye it flashes, blinding (a bald crown). Too thin for any coat to use.
-const float kSfeGlint = 1.0 / 255.0;
-// And this, the ground: shaded as it is, and told apart as the ground by the lighting, the particles and an
-// application's hooks (sfeUserLitAlbedo's `ground`).
-const float kSfeGround = 3.0 / 255.0;
-bool sfeIsGround(float clearcoat) {
-    return abs(clearcoat - kSfeGround) < 0.5 / 255.0;
+bool sfeIsGround(vec4 material) {
+    return sfeShading(material) == kSfeShadeGround;
 }
-// And this, fur (SFE::Fur): its strands and the skin among them, shaded as they are. Thin as a leaf: its strands one in
-// front of another neither shut the sky's light out of each other in the ambient occlusion (ssao.fs: no darker than a
-// leaf, foliageFloor) nor cast the contact shadow (sun_shadow.fs). Its own shade down among its strands is its own
-// (sfe_gbuffer_surface.glsl, SFE_GBUFFER_FUR): a fur's shells, each a pixel deeper than the last, stood to the ambient
-// occlusion as a deep, close-packed grille, and a wolf's coat went dark brown.
-const float kSfeFur = 5.0 / 255.0;
 bool sfeIsFur(vec4 material) {
-    return abs(material.z - kSfeFur) < 0.5 / 255.0;
+    return sfeShading(material) == kSfeShadeFur;
 }
 
 // The scene's depth buffer is reversed, in 32 bits of float: 1 on the near plane, 0 on the far one, the nearer the larger.

@@ -443,14 +443,14 @@ void main() {
     vec4 pbr = texture(gMaterial, TexCoords);
     float metallic = pbr.x;
     float specFactor = pbr.y;
-    float clearcoat = pbr.z;
-    const bool glint = abs(clearcoat - kSfeGlint) < 0.5 / 255.0;
-    const bool ground = sfeIsGround(clearcoat);
-    if (glint || ground || sfeIsFur(pbr)) {
-        clearcoat = 0.0;
-    }
+    // How it is shaded (sfe.glsl, kSfeShade...): a coat only on the usual surface.
+    const uint shading = sfeShading(pbr);
+    const bool glint = shading == kSfeShadeGlint;
+    const bool ground = shading == kSfeShadeGround;
+    float clearcoat = shading == kSfeShadeLit ? sfeCoat(pbr) : 0.0;
     // Leaves and blades let the sun through (see sfeGBufferMaterial).
-    const float translucency = clearcoat < 0.01 ? smoothstep(0.1, 1.0, pbr.w) : 0.0;
+    const float translucency = (shading == kSfeShadeLeaf || shading == kSfeShadeLit) && clearcoat < 0.01
+        ? smoothstep(0.1, 1.0, pbr.w) : 0.0;
     // The application's say in the albedo, before anything below reads it (sfeUserLitAlbedo).
     sfeUserLitAlbedo(FragPos, ground, metallic, albedo);
     float ccRough = max(pbr.w, 0.04);

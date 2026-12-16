@@ -50,7 +50,7 @@ float computeLinearDepth(vec3 pos) {
 }
 
 void main() {
-    gMaterial = sfeGBufferMaterial(0.0, 1.0, 0.0, 0.04);
+    gMaterial = sfeGBufferMaterial(0.0, 1.0, kSfeShadeLit, 0.0, 0.04);
     gNormal.xyz = vec3(0.0, 1.0, 0.0);
     gNormal.a = (1.0 - gl_FragCoord.z) / gl_FragCoord.w;
 

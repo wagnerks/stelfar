@@ -138,7 +138,7 @@ void main() {
             vec2 uv = clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5;
             if (clip.w > 0.05 && all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {
                 vec3 shown = sfeDepthBufferPosition(sceneDepth, uv, matrices.invProjection, matrices.invView);
-                if (shown != vec3(0.0) && distance(shown, p.lying.xyz) < kShownNear && sfeIsGround(textureLod(gMaterial, uv, 0.0).z)) {
+                if (shown != vec3(0.0) && distance(shown, p.lying.xyz) < kShownNear && sfeIsGround(textureLod(gMaterial, uv, 0.0))) {
                     p.colour.rgb = textureLod(gAlbedo, uv, 0.0).rgb * -p.lying.w;
                 }
             }
