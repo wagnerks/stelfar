@@ -10,6 +10,7 @@
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "assetsModule/modelModule/Terrain.h"
 #include "componentsModule/HeightfieldComponent.h"
+#include "componentsModule/FieldComponent.h"
 #include "componentsModule/Hierarchy.h"
 #include "componentsModule/ModelComponent.h"
 #include "componentsModule/TransformComponent.h"
@@ -493,5 +494,31 @@ namespace SFE::EngineTests {
 		EXPECT_TRUE(barAwake) << "met before the step woke it";
 		EXPECT_LT(static_cast<float>((putAt - there).Length()), 1e-4f) << "met where it was before it was put";
 		EXPECT_FALSE(goneThere);
+	}
+
+	// The world falls by its gravity field, the Earth's while it has none, and again once the field is gone.
+	TEST(Physics, TheWorldFallsByItsGravityField) {
+		auto* physics = ECSHandler::getSystem<SystemsModule::PhysicsSystem>();
+		ASSERT_NE(physics, nullptr);
+		const auto gravity = [&] {
+			const auto g = physics->world().GetGravity();
+			return Math::Vec3{ g.GetX(), g.GetY(), g.GetZ() };
+		};
+		step();
+		EXPECT_EQ(gravity(), (Math::Vec3{ 0.f, -9.81f, 0.f })) << "with no field, not the Earth's";
+
+		auto& registry = ECSHandler::registry();
+		const auto id = registry.takeEntity();
+		registry.addComponent<TransformComponent>(id, id);
+		*registry.addComponent<ComponentsModule::FieldComponent>(id) = { .role = ComponentsModule::FieldComponent::Role::Gravity,
+			.direction = { 0.f, -1.f, 0.f }, .strength = 1.62f };
+		step();
+		const auto moon = gravity();
+		EXPECT_NEAR(moon.y, -1.62f, 1e-5f) << "not the field's";
+		EXPECT_NEAR(moon.x, 0.f, 1e-6f);
+
+		ECSHandler::destroyEntity(id);
+		step();
+		EXPECT_EQ(gravity(), (Math::Vec3{ 0.f, -9.81f, 0.f })) << "the field gone, not the Earth's again";
 	}
 }

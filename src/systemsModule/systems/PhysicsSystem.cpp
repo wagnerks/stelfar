@@ -26,6 +26,7 @@
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "propertiesModule/SceneEvents.h"
+#include "systemsModule/Fields.h"
 #include "systemsModule/TerrainCollider.h"
 #include "systemsModule/WakeReached.h"
 #include "logsModule/logger.h"
@@ -90,6 +91,8 @@ namespace SFE::SystemsModule {
 		// litter has many more contacts than bodies, and a contact over the limit is dropped: what it held up falls
 		// through.
 		constexpr JPH::uint kMaxBodies = 65536;
+		// Metres a second each second down, with no gravity field in the world.
+		constexpr float kEarthGravity = 9.81f;
 		constexpr JPH::uint kMaxBodyPairs = 65536;
 		constexpr JPH::uint kMaxContacts = 65536;
 		// How far round a static collider replaced what moves is woken (metres): what lay on it, or now lies in it.
@@ -252,7 +255,7 @@ namespace SFE::SystemsModule {
 		mJobs = std::make_unique<Tasks::JoltJobs>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, threads + 1, priority);
 		mWorld = std::make_unique<JPH::PhysicsSystem>();
 		mWorld->Init(kMaxBodies, 0, kMaxBodyPairs, kMaxContacts, mBroadPhase, mObjectVsBroadPhase, mObjectPairs);
-		mWorld->SetGravity({ 0.f, -9.81f, 0.f });
+		mWorld->SetGravity({ 0.f, -kEarthGravity, 0.f });
 		// Each step listener (a vehicle: its wheels met) a job of its own, so the vehicles go side by side.
 		auto settings = mWorld->GetPhysicsSettings();
 		settings.mStepListenersBatchSize = 1;
@@ -317,6 +320,15 @@ namespace SFE::SystemsModule {
 		if (!mStepped.load(std::memory_order_acquire)) {
 			std::lock_guard lock(mStepping);
 			mStepped.store(true, std::memory_order_release);
+		}
+		{
+			// The world's gravity, from its gravity fields (FieldComponent, docs/primitives.md: Fields) at its middle: a
+			// uniform field whole; with none, the Earth's. Every body falls the same way (Jolt has one gravity a world).
+			const auto g = Fields::any(Fields::Role::Gravity) ? Fields::at(Fields::Role::Gravity, { 0.f, 0.f, 0.f })
+				: Math::Vec3{ 0.f, -kEarthGravity, 0.f };
+			if (mWorld->GetGravity() != JPH::Vec3(g.x, g.y, g.z)) {
+				mWorld->SetGravity({ g.x, g.y, g.z });
+			}
 		}
 		{
 			SFE_PROFILE_ZONE("Physics swap static");

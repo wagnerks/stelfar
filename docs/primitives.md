@@ -75,20 +75,20 @@ while either keeps some sky out; with only enclosures its map stays empty.
 
 ## Particles
 
-A particle is let go with a look, which is how it is drawn, not what it is:
-- `Piece`: a small lit solid, into the G-buffer, lit as the scene is;
-- `Puff`: a soft blob laid over the picture, lit by the lights and the environment;
-- `Streak`: a glowing speck drawn out along its way;
-- `Liquid`: a blob of a liquid, run together with those near it into one body.
+A particle is let go with a look (`Particles::Look`), drawn where the look needs it:
+- `Chip`: a small lit solid, into the G-buffer, lit as the scene is;
+- `Mote` (a soft puff) and `Spark` (a glowing speck streaked along its way): over the resolved picture after TAA, which
+  would smear what crosses a pixel a frame to nothing (`ParticleSpritePass`);
+- `Drop`: a blob of a liquid, laid into one field the picture's size so that drops near each other run together into
+  one body (`ParticleLiquidPass`); what of it stops the light into the G-buffer, the clear of it over the picture after
+  TAA (`ParticleClearLiquidPass`).
 
-What is opaque of them (pieces, thick liquids) is drawn into the G-buffer; what is seen through (puffs, streaks, clear
-liquids) is drawn into the transparent layer with the rest of it, sorted with it.
+They are not the transparent layer's: that is drawn before TAA, and its things one by one.
 
 ## Scatter
 
-Things scattered over a surface (`Render::Scatter`) grow on any entity with a `ScatterComponent` and a surface: a
-heightfield (`HeightfieldComponent`), placed by its heights, or a mesh, placed by its triangles' area. Any number of
-them at once, each with the layers it names. They grow along the surface's normal and lean with the local up.
+Things scattered over a heightfield (`Render::Scatter`) grow on the first entity with a `ScatterComponent` and a
+`HeightfieldComponent`, each with the layers it names, placed by its heights; they grow along the ground's normal.
 
 ## Fields
 
@@ -96,7 +96,7 @@ A field is a value every point of space has: `FieldComponent` on an entity, with
 - uniform: one vector everywhere (a flat world's gravity, a steady wind);
 - radial: towards (or away from) the transform's origin, scaled by distance as the field asks (a planet's gravity).
 
-The roles the engine reads are `Gravity` (and from it the local up, against it) and `Wind`. `Render::Fields::at(role,
-point)` answers on the CPU, `sfeFieldAt` in a shader. The physics pulls each body by the gravity at it; the wind, the
-scatter's lean, the overhead occlusion's rays and the media's layers take their up from it. With no gravity field the
-up is +Y and nothing falls.
+The roles the engine reads are `Gravity` (and from it the local up, against it) and `Wind`. `SFE::Fields::at(role,
+point)` answers on the CPU. The physics takes the gravity at the world's middle for every body (Jolt has one gravity a
+world): a uniform field whole; with none, the Earth's, 9.81 m/s² down. The wind, the media's layers and the levels
+the application reads (`Fields::levelWind`) take their up from it; with no gravity field the up is +Y.
