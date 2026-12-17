@@ -20,7 +20,9 @@ is described in its header.
   (`sfeUserSurface`, early, and `sfeUserSurfaceLate`); dissolve (`sfeUserDissolveKeeps`, `sfeUserDissolved`: what of a
   dissolving piece stays and in what colour, in the surface and in the shadow passes); glass (`sfeUserGlass`);
   lighting (`sfeUserLitAlbedo`, `sfeUserSunShadow`, `sfeUserAir`); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`);
-  ground (`sfeUserGroundOffset`). A G-buffer shader of the application's own that defines `SFE_GBUFFER_DEPTH` or
+  ground (`sfeUserGroundOffset`); specks round the camera and their outlines (`sfeUserFieldSpeck`, `sfeUserOutline` in
+  `sfe_user_speck.glsl`: a field's speck worked out from its number, the time and the field's words; `Particles::field`
+  gives the fields, docs/primitives.md "Particles"). A G-buffer shader of the application's own that defines `SFE_GBUFFER_DEPTH` or
   `SFE_GBUFFER_STYLE` before it includes `sfe_gbuffer_surface.glsl` gives the surface a depth or a look of its own.
 - **Whole numbers in a shader's data**: a whole number a buffer or a struct keeps (an index, flags, a model's number)
   goes in a `uint` or `int` lane of its own, never in a float's bits (`uintBitsToFloat(model | word << 16)`): a small

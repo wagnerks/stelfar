@@ -14,9 +14,11 @@ A light is an entity: a `LightSourceComponent` and a `TransformComponent`. A dir
 along its transform's -Z; a sun and a moon are two of them, placed, coloured and dimmed by the application each frame
 (the engine has no time of day). Any number of directional lights light the scene and the media.
 
-The brightest directional light is the key light: the cascaded shadows are cast from it (`CascadedShadowPass`, on an
-entity of its own that turns with it), as dark as its `shadow_strength`. The others light the scene unshadowed. A sun
-setting under a rising moon hands the shadows over by itself, as the moon grows the brighter.
+The brightest directional light that casts shadows (`mWithShadows`) is the key light: the cascaded shadows are cast from
+it (`CascadedShadowPass`, on an entity of its own that turns with it), as dark as its `shadow_strength`. The others light
+the scene unshadowed, and so does one that casts none however bright it is -- a flash of lightning never takes the
+shadows from the moon. A sun setting under a rising moon hands the shadows over by itself, as the moon grows the
+brighter.
 
 The engine makes no light of its own. A scene with none is lit by its environment alone.
 
@@ -77,13 +79,22 @@ while either keeps some sky out; with only enclosures its map stays empty.
 
 A particle is let go with a look (`Particles::Look`), drawn where the look needs it:
 - `Chip`: a small lit solid, into the G-buffer, lit as the scene is;
-- `Mote` (a soft puff) and `Spark` (a glowing speck streaked along its way): over the resolved picture after TAA, which
-  would smear what crosses a pixel a frame to nothing (`ParticleSpritePass`);
+- `Mote` (a soft puff: round, curled by drifting noise as smoke is, or of an outline of the application's) and `Spark`
+  (a glowing speck streaked along its way): over the resolved picture after TAA, which would smear what crosses a pixel
+  a frame to nothing (`ParticleSpritePass`);
 - `Drop`: a blob of a liquid, laid into one field the picture's size so that drops near each other run together into
   one body (`ParticleLiquidPass`); what of it stops the light into the G-buffer, the clear of it over the picture after
   TAA (`ParticleClearLiquidPass`).
 
 They are not the transparent layer's: that is drawn before TAA, and its things one by one.
+
+A field of specks round the camera (`Particles::field`: dust in the air, a swarm, rain) is drawn with the motes and the
+sparks, in the same draw: nothing of it is stored or moved, each speck worked out where it is drawn from its number,
+the time and the field's words by the application's hook (`sfeUserFieldSpeck`, `sfe_user_speck.glsl`). Every speck,
+the particles' and the fields', is laid out, lit and faded into what is behind it alike (`sfe_speck.glsl`): its own
+glow, and what it gives back of the key light where its shadows let it, of the sky, and of the lamps and the other
+directional lights (`Render::sceneLights`, as the lit scene has them), spread evenly or forwards as a speck in the air
+scatters it.
 
 ## Scatter
 

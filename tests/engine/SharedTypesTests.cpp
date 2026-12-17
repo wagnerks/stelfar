@@ -41,6 +41,7 @@ namespace SFE::EngineTests::Shared {
 #include "sfe_particle.glsl"
 #include "sfe_particle_light.glsl"
 #include "sfe_pixel_cost.glsl"
+#include "sfe_point_light.glsl"
 #include "sfe_point_shadow_push.glsl"
 #include "sfe_post.glsl"
 #include "sfe_render_matrices.glsl"
@@ -90,7 +91,6 @@ namespace SFE::EngineTests {
 			SFE_SHARED("sfe_debug_push.glsl", SfeDebugLines),
 			SFE_SHARED("sfe_decals.glsl", SfeDecal),
 			SFE_SHARED("sfe_deferred_block.glsl", SfeDeferredBlock),
-			SFE_SHARED("sfe_deferred_block.glsl", SfePointLight),
 			SFE_SHARED("sfe_dof_block.glsl", SfeDofBlock),
 			SFE_SHARED("sfe_environment.glsl", SfeLightParams),
 			SFE_SHARED("sfe_environment.glsl", SfeEnvironmentBlock),
@@ -111,10 +111,12 @@ namespace SFE::EngineTests {
 			SFE_SHARED("sfe_particle.glsl", SfeCatcher),
 			SFE_SHARED("sfe_particle.glsl", SfeCaughtHead),
 			SFE_SHARED("sfe_particle.glsl", SfeParticleStep),
+			SFE_SHARED("sfe_particle.glsl", SfeField),
 			SFE_SHARED("sfe_particle_light.glsl", SfeSpriteBlock),
 			SFE_SHARED("sfe_particle_light.glsl", SfeLiquidBlock),
 			SFE_SHARED("sfe_pixel_cost.glsl", SfePixelCostClear),
 			SFE_SHARED("sfe_pixel_cost.glsl", SfePixelCostView),
+			SFE_SHARED("sfe_point_light.glsl", SfePointLight),
 			SFE_SHARED("sfe_point_shadow_push.glsl", SfePointShadowPush),
 			SFE_SHARED("sfe_post.glsl", SfePostBlock),
 			SFE_SHARED("sfe_render_matrices.glsl", SfeRenderMatrices),

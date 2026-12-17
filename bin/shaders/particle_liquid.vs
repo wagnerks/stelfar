@@ -47,7 +47,7 @@ void main() {
         return;
     }
     float own = 0.5 * size;
-    float reach = max(p.liquid.y, kLeastReach);
+    float reach = max(p.detail.y, kLeastReach);
     vec3 toEye = normalize(matrices.invView[3].xyz - p.posAge.xyz);
     vec3 across = matrices.invView[0].xyz;
     vec3 along = matrices.invView[1].xyz;
@@ -76,7 +76,7 @@ void main() {
         // out (liquid.w, of its size), as much wider as holds as much of it.
         vec3 up = dot(p.lying.xyz, p.lying.xyz) > 1e-6 ? normalize(p.lying.xyz) : vec3(0.0, 1.0, 0.0);
         float settled = 1.0 - exp(-max(p.posAge.w - p.lying.w, 0.0) / kSettling);
-        float thick = own * mix(1.0, 2.0 * p.liquid.w, settled);
+        float thick = own * mix(1.0, 2.0 * p.detail.w, settled);
         float wide = own * sqrt(own / max(thick, 1e-5));
         vec3 level = cross(up, toEye);
         across = dot(level, level) > 1e-6 ? normalize(level) : across;
@@ -101,12 +101,12 @@ void main() {
     // Where its middle was the last frame: back along its way by the frame's time.
     float frame = max(matrices.wind.w - matrices.windBefore.w, 0.0);
     vMoving = sfeVelocity(matrices.PVNoJitter * vec4(p.posAge.xyz, 1.0), matrices.prevPVNoJitter * vec4(p.posAge.xyz - p.velLife.xyz * frame, 1.0));
-    vLiquid = vec4(p.colour.rgb, p.liquid.x);
+    vLiquid = vec4(p.colour.rgb, p.detail.x);
     // The field (1 - r^2)^n of a ball's: n such that it holds kSfeLiquidSurface at the drop's body, so a drop on its
     // own is its own size however far its liquid reaches. Reaching further, it falls
     // off as a bell, so drops near each other run together smoothly; reaching hardly past the drop, it holds up to near
     // its edge and drops away there, so they only join where they touch, in lumps.
-    vShape = vec4(reach, log(kSfeLiquidSurface) / log(1.0 - 1.0 / (reach * reach)), own, p.liquid.z);
+    vShape = vec4(reach, log(kSfeLiquidSurface) / log(1.0 - 1.0 / (reach * reach)), own, p.detail.z);
     vMiddle = (matrices.view * vec4(p.posAge.xyz, 1.0)).xyz;
     mat3 toView = mat3(matrices.view);
     vRow0 = toView * axis0 / extent.x;

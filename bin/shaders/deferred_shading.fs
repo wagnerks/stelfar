@@ -471,25 +471,14 @@ void main() {
     }
     for (int idx = 0; idx < pc.pointLightsSize; idx++) {
         const SfePointLight light = plb.pointLight[idx];
-        const float distance = length(light.Position - FragPos);
-        const float k = distance / light.radius;
-        if (k >= 1.0) {
+        // Its reach and a spot's cone as everything lit by it has them (sfePointLightReach).
+        vec3 Lp;
+        const float reach = sfePointLightReach(light, FragPos, Lp);
+        if (reach <= 0.0 || dot(Normal, Lp) <= 0.001) {
             continue;
         }
-        const vec3 Lp = normalize(light.Position - FragPos);
-        if (dot(Normal, Lp) <= 0.001) {
-            continue;
-        }
-        // A spot lights its cone alone, fading out over the cone's edge.
-        const float cone = light.Type == 1 ? smoothstep(light.cosOuter, light.cosInner, dot(-Lp, light.Direction)) : 1.0;
-        if (cone <= 0.0) {
-            continue;
-        }
-        const float lit = cone * (1.0 - PointLightCalculation(light, FragPos, Normal));
-        float window = 1.0 - k * k * k * k;
-        window *= window;
-        const float attenuation = window / (1.0 + light.Linear * distance + light.Quadratic * distance * distance);
-        Lpoint += lit * cookTorrance(Normal, V, Lp, albedo, F0, roughness, metallic, light.Color * attenuation, f90);
+        const float lit = 1.0 - PointLightCalculation(light, FragPos, Normal);
+        Lpoint += lit * cookTorrance(Normal, V, Lp, albedo, F0, roughness, metallic, light.Color * reach, f90);
     }
 
     Lo += flash;

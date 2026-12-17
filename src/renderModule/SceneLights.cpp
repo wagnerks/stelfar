@@ -7,6 +7,7 @@
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
+#include "renderModule/FrameBlackboard.h"
 #include "mathModule/MatrixOperations.h"
 #include "renderModule/Environment.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -30,7 +31,52 @@ namespace SFE::Render {
 		std::stable_sort(lights.begin(), lights.end(), [&](const auto& a, const auto& b) {
 			return luminance(a.radiance) > luminance(b.radiance);
 		});
+		// The key the brightest that casts shadows: a flash brighter than the moon lights beside it, not as it.
+		if (const auto key = std::find_if(lights.begin(), lights.end(), [](const auto& light) { return light.castsShadows; });
+			key != lights.end()) {
+			std::rotate(lights.begin(), key, key + 1);
+		}
 		return lights;
+	}
+
+	int sceneLights(const SystemsModule::RenderData& renderData, SfePointLight (&out)[kSfePointLights]) {
+		int count = 0;
+		if (const auto* point = renderData.frame.data<PointShadowFrame>(FrameId::PointShadow)) {
+			for (const auto& lit : point->lights) {
+				if (count >= kSfePointLights) {
+					break;
+				}
+				auto& light = out[count++];
+				light = {};
+				light.Position = lit.position;
+				light.texelSize = lit.texelSize;
+				light.bias = lit.bias;
+				light.samples = lit.samples;
+				light.radius = lit.radius;
+				light.offset = lit.firstFace;
+				light.Layers = lit.faces;
+				light.Type = lit.spot ? 1 : 0;
+				light.Direction = lit.direction;
+				light.cosInner = lit.cosInner;
+				light.cosOuter = lit.cosOuter;
+				light.Color = lit.color;
+				light.Linear = lit.linear;
+				light.Quadratic = lit.quadratic;
+			}
+		}
+		// The directional lights past the key one, which the cascades are cast from: along Direction from afar, in no
+		// shadow. No reach: what loops over the lamps passes them over.
+		for (size_t i = 1; i < renderData.directional.size() && count < kSfePointLights; ++i) {
+			const auto& lit = renderData.directional[i];
+			auto& light = out[count++];
+			light = {};
+			light.Type = 2;
+			light.radius = 1e-6f;
+			light.Position = { 0.f, -1e9f, 0.f };
+			light.Direction = lit.toLight * -1.f;
+			light.Color = lit.radiance;
+		}
+		return count;
 	}
 
 	SfeLightParams lightParams(const SystemsModule::RenderData& renderData) {

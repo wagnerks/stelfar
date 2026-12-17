@@ -23,6 +23,8 @@ namespace SFE::Render::Particles {
 		};
 		std::array<Held, kCatchers> gCatchers;
 		std::vector<Caught> gCaught;
+		// The fields round the camera, as last given.
+		std::array<Field, kFields> gFields{};
 
 		// A point evenly anywhere in the ball of radius 1.
 		Math::Vec3 inBall(std::mt19937& random) {
@@ -63,10 +65,10 @@ namespace SFE::Render::Particles {
 			p.motion[1] = burst.drag;
 			p.motion[2] = burst.bounce;
 			p.motion[3] = burst.floor;
-			p.liquid[0] = burst.density;
-			p.liquid[1] = burst.reach;
-			p.liquid[2] = burst.rough;
-			p.liquid[3] = burst.settle;
+			p.detail[0] = burst.look == Look::Mote ? static_cast<float>(burst.outline) : burst.density;
+			p.detail[1] = burst.reach;
+			p.detail[2] = burst.rough;
+			p.detail[3] = burst.settle;
 			if (burst.colourOf) {
 				p.lying[0] = burst.colourOf->x;
 				p.lying[1] = burst.colourOf->y;
@@ -195,5 +197,32 @@ namespace SFE::Render::Particles {
 		if (gCaught.size() > 4 * kMaxCaught) {
 			gCaught.erase(gCaught.begin(), gCaught.end() - 4 * kMaxCaught);
 		}
+	}
+
+	void field(const uint32_t id, const Field& field) {
+		if (id >= kFields) {
+			return;
+		}
+		std::lock_guard lock(gMutex);
+		gFields[id] = field;
+	}
+
+	uint32_t fields(SfeField (&out)[kSfeFields], const uint32_t first, uint32_t& specks) {
+		std::lock_guard lock(gMutex);
+		uint32_t count = 0;
+		specks = 0;
+		for (const auto& field : gFields) {
+			if (field.count == 0) {
+				continue;
+			}
+			auto& to = out[count++];
+			to = {};
+			to.kind = { field.kind, field.count, first + specks, 0u };
+			for (uint32_t w = 0; w < kFieldWords; ++w) {
+				to.words[w] = field.words[w];
+			}
+			specks += field.count;
+		}
+		return count;
 	}
 }

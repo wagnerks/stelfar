@@ -4,7 +4,7 @@
 // Shared with C++: renderModule/Particles.h is its home (renderModule/GpuShared.h).
 
 // One particle (renderModule/Particles.h): moved in particles.cs, drawn by particle_chip.vs (chips),
-// particle_liquid.vs (drops) and particle_sprite.vs.
+// particle_liquid.vs (drops) and particle_sprite.vs (motes, sparks).
 struct SfeParticle {
     vec4 posAge;  // xyz where, w seconds since it was let go
     vec4 velLife; // xyz how it goes, w how long it lives: 0 for none
@@ -12,11 +12,29 @@ struct SfeParticle {
     vec4 shape;   // x size, metres across; y metres a second it grows; z its look; w a random number of its own
     vec4 motion;  // x the share of gravity on it, y how quickly it takes the wind's speed, z what it keeps of its speed
                   // into a surface, w the height it is gone below
-    vec4 liquid;  // a drop's: x how much of the light through it its liquid stops, of it a metre; y how far round it
+    vec4 detail;  // a drop's: x how much of the light through it its liquid stops, of it a metre; y how far round it
                   // gathers with others, of its size; z how rough its face is, 0 a mirror; w how thick it spreads
-                  // out to lying, of its size
+                  // out to lying, of its size. A mote's: x its outline (sfe_speck.glsl, kSfeSpeck*)
     vec4 lying;   // a drop come to rest (particles.cs): xyz which way what it lies on faces, w its age then; let go to
                   // take its colour from the picture (Burst::colourOf): xyz where, w minus the share of it it is
+};
+
+// A speck's outline, what it is cut to over its square (particle_sprite.fs): round and soft; curled and frayed by
+// drifting noise the more the older it is (smoke, steam); a streak, soft across and fading at its ends as far as its
+// shape's z says (rain, a bolt); from kSfeSpeckUser on the application's own (sfeUserOutline, sfe_user_speck.glsl).
+const uint kSfeSpeckRound = 0u;
+const uint kSfeSpeckCurled = 1u;
+const uint kSfeSpeckStreak = 2u;
+const uint kSfeSpeckUser = 16u;
+
+// A field of specks round the camera (Particles::field): nothing stored, each worked out where it is drawn from its
+// number and the time by the application's sfeUserFieldSpeck (sfe_user_speck.glsl).
+const int kSfeFields = 8;
+const int kSfeFieldWords = 12;
+struct SfeField {
+    uvec4 kind;                  // x the application's kind of it, y how many specks, z its first speck's instance
+                                 // among all the sprites drawn (after the particles'), w nought
+    vec4 words[kSfeFieldWords];  // the application's, as it says for the kind
 };
 
 // The catchers (Particles::catchers): the world into each one's frame, its low corner and cells' metres (w), its

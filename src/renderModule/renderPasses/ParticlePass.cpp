@@ -14,13 +14,17 @@
 #include "renderModule/GBuffer.h"
 #include "renderModule/Particles.h"
 #include "renderModule/RenderResources.h"
+#include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 using namespace SFE::Render::RenderPasses;
 
 namespace SFE::Render {
-	// What the lit particles read of the light: SfeSpriteBlock, SfeLiquidBlock.
+	// What the lit particles read of the light: SfeSpriteBlock, SfeLiquidBlock; the particles' own (SfeField) are
+	// Particles.h's, the lights' (SfePointLight) SceneLights.h's.
+	using Particles::SfeField;
+	using Particles::kSfeFields;
 #include "../../../bin/shaders/sfe_particle_light.glsl"
 }
 
@@ -259,9 +263,49 @@ void ParticlePass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	rhi->cmdEndRenderPass(cmd);
 }
 
+namespace {
+	// The side of the square of lattice cells a curled speck's noise reads its corners from (particle_sprite.fs's
+	// kSpeckNoiseCells): the cells from -256 to 255 each way, which hold every cell its noise reaches.
+	constexpr uint32_t kNoiseCells = 512;
+
+	// sfeCellHash (sfe.glsl) as the value sfeValueNoise makes of it, in [0, 1): the same bits as the shader's.
+	float cellHash(const uint32_t x, const uint32_t y) {
+		uint32_t h = (x * 1664525u) ^ (y * 1013904223u * 747796405u) ^ 2891336453u;
+		h ^= h >> 16u;
+		h *= 2246822519u;
+		h ^= h >> 13u;
+		h *= 3266489917u;
+		h ^= h >> 16u;
+		return static_cast<float>(h >> 8u) / 16777216.f;
+	}
+}
+
 void ParticleSpritePass::init(SystemsModule::RenderData&) {
 	auto* rhi = Engine::instance()->rhi();
 	mRenderPass = own(createFinalDepthRenderPass());
+
+	// The noise's lattice, hashed once here rather than four times for each of the nine noise samples of every pixel.
+	// Past the middle a texel holds the cell below 0 that repeating puts there, its number wrapped as the shader's
+	// uvec2(ivec2) has it.
+	std::vector<float> hashes(static_cast<size_t>(kNoiseCells) * kNoiseCells);
+	for (uint32_t y = 0; y < kNoiseCells; ++y) {
+		for (uint32_t x = 0; x < kNoiseCells; ++x) {
+			hashes[static_cast<size_t>(y) * kNoiseCells + x] =
+				cellHash(x < kNoiseCells / 2 ? x : x - kNoiseCells, y < kNoiseCells / 2 ? y : y - kNoiseCells);
+		}
+	}
+	TextureDesc noise;
+	noise.width = kNoiseCells;
+	noise.height = kNoiseCells;
+	noise.format = TextureFormat::R32F;
+	noise.debugName = "Speck noise";
+	mNoise = own(rhi->createTexture(noise, hashes.data()));
+	SamplerDesc repeat;
+	repeat.minFilter = FilterMode::Nearest;
+	repeat.magFilter = FilterMode::Nearest;
+	repeat.addressU = AddressMode::Repeat;
+	repeat.addressV = AddressMode::Repeat;
+	mRepeat = own(rhi->createSampler(repeat));
 
 	DescriptorSetLayoutDesc layout;
 	layout.bindings.emplace_back(1, DescriptorType::StorageBuffer, ShaderStage::Vertex);
@@ -269,7 +313,8 @@ void ParticleSpritePass::init(SystemsModule::RenderData&) {
 	layout.bindings.emplace_back(8, DescriptorType::CombinedImageSampler, ShaderStage::Vertex);
 	layout.bindings.emplace_back(11, DescriptorType::UniformBufferDynamic, ShaderStage::Vertex);
 	layout.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Vertex);
-	layout.bindings.emplace_back(4, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+	layout.bindings.emplace_back(4, DescriptorType::CombinedImageSampler, ShaderStage::Vertex | ShaderStage::Fragment);
+	layout.bindings.emplace_back(16, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layout));
 	mSets.resize((std::max)(1u, rhi->framesInFlight()));
 	for (auto& set : mSets) {
@@ -280,12 +325,14 @@ void ParticleSpritePass::init(SystemsModule::RenderData&) {
 	auto desc = quadPipeline();
 	desc.depthStencilState.depthWrite = false;
 	desc.depthStencilState.depthCompareOp = CompareOp::GreaterEqual;
-	// Premultiplied: a mote hides what is behind it as much as it covers; a spark only adds its light.
+	// Premultiplied: a speck adds its light and hides as much of what is behind it as it covers.
 	desc.blend.enabled = true;
 	desc.blend.srcColor = BlendFactor::One;
 	desc.blend.dstColor = BlendFactor::OneMinusSrcAlpha;
 	desc.renderPass = mRenderPass;
 	desc.descriptorSetLayouts = { mLayout };
+	// Set 3, the application's frame data, for its hook (sfe_user_speck.glsl).
+	UserFrameSet::instance().extend(desc);
 	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/particle_sprite.vs"));
 	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/particle_sprite.fs"));
 	mPipeline = own(rhi->createGraphicsPipeline(desc));
@@ -296,7 +343,15 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	auto& frame = renderDataHandle.frame;
 	const auto particles = frame.buffer(FrameId::ParticleBuffer);
 	SFE::Render::SfeSpriteBlock params{};
-	if (!mPipeline || !particles || !Particles::alive(Engine::instance()->animationClock())) {
+	if (!mPipeline || !particles) {
+		return;
+	}
+	// The particles' instances first, then the fields' specks: those past kCapacity; the particles' left out while none
+	// lives.
+	const bool alive = Particles::alive(Engine::instance()->animationClock());
+	uint32_t specks = 0;
+	const uint32_t fields = Particles::fields(params.fields, kCapacity, specks);
+	if (!alive && specks == 0) {
 		return;
 	}
 	params.sky = lightParams(renderDataHandle);
@@ -313,6 +368,8 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	params.view[2] = static_cast<float>(csm->shadowCascades.size());
 	params.view[3] = renderDataHandle.graphics.sunIntensity;
 	params.sunFrom[0] = static_cast<float>(csm->firstWhole);
+	const int lights = sceneLights(renderDataHandle, params.lights);
+	params.counts = { fields, static_cast<uint32_t>(lights), kCapacity, 0u };
 
 	auto* rhi = Engine::instance()->rhi();
 	const auto matrices = Utils::allocMatrices(csm->lightSpaceMatrices, CsmFrame::kMaxCascades);
@@ -325,6 +382,7 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		{ .set = set, .binding = 11, .buffers{ { matrices.buffer, 0, sizeof(Math::Mat4) * CsmFrame::kMaxCascades } } },
 		{ .set = set, .binding = 15, .buffers{ { block.buffer, 0, sizeof(SFE::Render::SfeSpriteBlock) } } },
 		{ .set = set, .binding = 4, .images{ { sceneDepth, frame.sampler(FrameId::SceneDepth) } } },
+		{ .set = set, .binding = 16, .images{ { mNoise, mRepeat } } },
 	});
 
 	RenderPassBeginInfo begin;
@@ -337,7 +395,9 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	rhi->cmdBindVertexBuffer(cmd, 0, mQuad);
 	const uint32_t offsets[] = { matrices.offset, block.offset };
 	rhi->cmdBindDescriptorSets(cmd, mPipeline, 0, &set, 1, offsets, 2);
-	rhi->cmdDraw(cmd, 6, kCapacity);
+	UserFrameSet::instance().bind(cmd, mPipeline);
+	const uint32_t first = alive ? 0u : kCapacity;
+	rhi->cmdDraw(cmd, 6, kCapacity + specks - first, 0, first);
 	rhi->cmdEndRenderPass(cmd);
 }
 

@@ -8,6 +8,7 @@
 #include "renderModule/AmbientVolumes.h"
 #include "renderModule/renderPasses/RenderPass.h"
 #include "renderModule/IblBaker.h"
+#include "renderModule/SceneLights.h"
 #include "multithreading/Tasks.h"
 #include "core/Pending.h"
 
@@ -16,7 +17,8 @@ namespace SFE::Render {
 }
 
 namespace SFE::Render::RenderPasses {
-	// The deferred shading's numbers and lights (SfeDeferredBlock, SfePointLight) and the sun's shadow block (SfeSunShadow).
+	// The deferred shading's numbers (SfeDeferredBlock; its lights are SceneLights.h's SfePointLight) and the sun's shadow
+	// block (SfeSunShadow).
 #include "../../../bin/shaders/sfe_deferred_block.glsl"
 #include "../../../bin/shaders/sfe_sun_shadow.glsl"
 	class LightingPass : public RenderPass {

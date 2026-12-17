@@ -11,8 +11,9 @@ namespace SFE::SystemsModule {
 }
 
 // The scene's directional lights (docs/primitives.md, Lights): every entity with a DIRECTIONAL LightSourceComponent and a
-// transform, shining along the transform's forward. The brightest is the key light: it casts the cascaded shadows
-// (CascadedShadowPass), and what lights a medium, a particle or a puff by one light alone takes it.
+// transform, shining along the transform's forward. The brightest of those that cast shadows is the key light: it casts
+// the cascaded shadows (CascadedShadowPass), and what lights a medium, a particle or a puff by one light alone takes it.
+// One without shadows (a flash) is never the key, however bright: it lights as the lamps do, in no shadow.
 namespace SFE::Render {
 	struct DirectionalLight {
 		Math::Vec3 toLight;    // unit, from the scene towards the light
@@ -23,8 +24,16 @@ namespace SFE::Render {
 		ecss::EntityId id = ecss::INVALID_ID;
 	};
 
-	// The lights of the scene now, brightest first. Main thread: RenderSystem keeps them in RenderData::directional.
+	// The lights of the scene now, the key first, then the rest brightest first. Main thread: RenderSystem keeps them in
+	// RenderData::directional.
 	std::vector<DirectionalLight> gatherDirectionalLights(float gain);
+
+	// The lights beside the key one, as every pass lit by them has them: SfePointLight, written once in
+	// sfe_point_light.glsl.
+#include "../../bin/shaders/sfe_point_light.glsl"
+	// Into `out`, render thread: the point lights and spots this frame lights (PointShadowFrame, nearest first), then the
+	// directional lights past the key one, as far as kSfePointLights holds; how many.
+	int sceneLights(const SystemsModule::RenderData& renderData, SfePointLight (&out)[kSfePointLights]);
 
 	// What a shader reads of the lights and the environment for one light alone: SfeLightParams, written once in
 	// sfe_environment.glsl with the environment pass's block.

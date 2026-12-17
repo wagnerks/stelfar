@@ -111,8 +111,11 @@ namespace SFE::Render::RenderPasses {
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 	};
 
-	// The motes and the sparks drawn over the resolved picture after TAA, with its depth: TAA would smear what moves this
-	// fast across a pixel to nothing.
+	// Every speck over the resolved picture after TAA, with its depth (sfe_speck.glsl): the motes and the sparks among the
+	// particles, and the fields' specks round the camera (Particles::field), in one draw, laid out, lit and cut alike --
+	// lit by the key light where its shadows let it, the sky, and the lights beside the key (Render::sceneLights). TAA
+	// would smear what moves this fast across a pixel to nothing. The application's hook (sfe_user_speck.glsl) reads its
+	// frame data (UserFrameSet). Nothing while no particle lives and no field has a speck.
 	class ParticleSpritePass : public RenderPass {
 	public:
 		void init(SystemsModule::RenderData& renderDataHandle) override;
@@ -125,6 +128,9 @@ namespace SFE::Render::RenderPasses {
 		Held<DescriptorSetLayoutHandle> mLayout;
 		std::vector<Held<DescriptorSetHandle>> mSets; // one per frame slot
 		Held<BufferHandle> mQuad;
+		// The noise's lattice a curled speck is frayed by, hashed once (particle_sprite.fs's speckNoise), read repeating.
+		Held<TextureHandle> mNoise;
+		Held<SamplerHandle> mRepeat;
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 	};
 }

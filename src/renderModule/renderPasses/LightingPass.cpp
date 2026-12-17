@@ -314,46 +314,8 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	auto& frame = renderDataHandle.frame;
 	const auto* point = frame.data<PointShadowFrame>(FrameId::PointShadow);
 	const auto* csm = frame.data<CsmFrame>(FrameId::Csm);
-	drawData.pointLightsSize = 0;
-	if (point) {
-		for (const auto& lit : point->lights) {
-			if (drawData.pointLightsSize >= static_cast<int>(std::size(pointLight))) {
-				break;
-			}
-			auto& light = pointLight[drawData.pointLightsSize++];
-			light.Position = lit.position;
-			light.texelSize = lit.texelSize;
-			light.bias = lit.bias;
-			light.samples = lit.samples;
-			light.radius = lit.radius;
-			light.offset = lit.firstFace;
-			light.Layers = lit.faces;
-			light.Type = lit.spot ? 1 : 0;
-			light.Direction = lit.direction;
-			light.cosInner = lit.cosInner;
-			light.cosOuter = lit.cosOuter;
-
-			light.Color = lit.color;
-			light.Linear = lit.linear;
-			light.Quadratic = lit.quadratic;
-		}
-	}
-
-	// The directional lights past the key one, which the cascades are cast from, lit as the lamps are, in no shadow.
-	for (size_t i = 1; i < renderDataHandle.directional.size(); ++i) {
-		if (drawData.pointLightsSize >= static_cast<int>(std::size(pointLight))) {
-			break;
-		}
-		const auto& lit = renderDataHandle.directional[i];
-		auto& light = pointLight[drawData.pointLightsSize++];
-		light = {};
-		light.Type = 2;
-		// No reach: the lamps' loop of the lighting passes it over.
-		light.radius = 1e-6f;
-		light.Position = { 0.f, -1e9f, 0.f };
-		light.Direction = lit.toLight * -1.f;
-		light.Color = lit.radiance;
-	}
+	// The lamps in view and the directional lights past the key one, as everything lit by them has them.
+	drawData.pointLightsSize = sceneLights(renderDataHandle, pointLight);
 
 	if (csm && !csm->shadowCascadeLevels.empty()) {
 		const auto& lightColor = csm->lightColor;
