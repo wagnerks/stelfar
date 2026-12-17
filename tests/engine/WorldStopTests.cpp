@@ -3,7 +3,6 @@
 
 #include "EngineTestFixture.h"
 #include "core/Clocks.h"
-#include "core/InputFocus.h"
 #include "core/WorldStop.h"
 #include "systemsModule/SystemManager.h"
 
@@ -15,26 +14,6 @@ namespace {
 	struct Kept : Counted {};
 	struct Stopped : Counted {};
 	struct Ticking : Counted {};
-
-	using SFE::CoreModule::InputEventType;
-	using SFE::CoreModule::InputKey;
-
-	// Says what keys it heard.
-	struct Listener : SFE::CoreModule::InputObserver {
-		Listener() {
-			onKeyEvent = [this](InputKey key, InputEventType type) {
-				heard.push_back(std::to_string(static_cast<int>(key)) + (type == InputEventType::PRESS ? " down" : type == InputEventType::RELEASE ? " up" : " held"));
-			};
-		}
-		std::vector<std::string> heard;
-	};
-
-	void key(const InputKey which, const bool down) {
-		SFE::CoreModule::InputHandler::injectKey(static_cast<int>(which), static_cast<int>(down ? InputEventType::PRESS : InputEventType::RELEASE));
-	}
-
-	const std::string kA = std::to_string(static_cast<int>(InputKey::KEY_A));
-	const std::string kB = std::to_string(static_cast<int>(InputKey::KEY_B));
 }
 
 namespace SFE::EngineTests {
@@ -99,51 +78,5 @@ namespace SFE::EngineTests {
 		systems.update(kFrameTime);
 		EXPECT_EQ(stopped->runs, 2);
 		EXPECT_EQ(ticking->runs, 2) << "what it did not tick was caught up";
-	}
-
-	// Taken, the input goes to the one alone; what the others held down they are told let go of then, so nothing goes on
-	// walking, and held on past the letting go it is not told pressed again.
-	TEST(InputFocus, TakenItGoesToTheOneAlone) {
-		Listener world;
-		Listener menu;
-		key(InputKey::KEY_A, true);
-		EXPECT_EQ(world.heard, std::vector<std::string>{ kA + " down" });
-		EXPECT_EQ(menu.heard, std::vector<std::string>{ kA + " down" });
-		world.heard.clear();
-		menu.heard.clear();
-
-		CoreModule::InputFocus::take(&menu);
-		const Finally done([&] { CoreModule::InputFocus::letGo(&menu); });
-		EXPECT_EQ(world.heard, std::vector<std::string>{ kA + " up" }) << "not told it was let go";
-		EXPECT_TRUE(menu.heard.empty()) << "the one taking it heard the others told";
-		world.heard.clear();
-
-		key(InputKey::KEY_B, true);
-		key(InputKey::KEY_B, false);
-		EXPECT_TRUE(world.heard.empty()) << "the rest heard a key while it was taken";
-		EXPECT_EQ(menu.heard, (std::vector<std::string>{ kB + " down", kB + " up" }));
-
-		CoreModule::InputFocus::letGo(&menu);
-		menu.heard.clear();
-		key(InputKey::KEY_B, true);
-		key(InputKey::KEY_B, false);
-		key(InputKey::KEY_A, false);
-		EXPECT_EQ(world.heard, (std::vector<std::string>{ kB + " down", kB + " up", kA + " up" }));
-		EXPECT_EQ(menu.heard, (std::vector<std::string>{ kB + " down", kB + " up", kA + " up" }));
-	}
-
-	// A claimed key goes to the one who claimed it, the rest to everyone as ever.
-	TEST(InputFocus, AClaimedKeyGoesToWhoClaimedIt) {
-		Listener first;
-		Listener second;
-		CoreModule::InputFocus::claim(&first, InputKey::KEY_A);
-		CoreModule::InputFocus::claim(&second, InputKey::KEY_A);
-		const Finally done([&] { CoreModule::InputFocus::unclaim(&first, InputKey::KEY_A); });
-		key(InputKey::KEY_A, true);
-		key(InputKey::KEY_A, false);
-		key(InputKey::KEY_B, true);
-		key(InputKey::KEY_B, false);
-		EXPECT_EQ(first.heard, (std::vector<std::string>{ kA + " down", kA + " up", kB + " down", kB + " up" }));
-		EXPECT_EQ(second.heard, (std::vector<std::string>{ kB + " down", kB + " up" })) << "the second claim took it";
 	}
 }

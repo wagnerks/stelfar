@@ -14,48 +14,116 @@
 #include "systemsModule/systems/CameraSystem.h"
 
 namespace SFE::Render {
+	namespace {
+		const Input::Action kDrag = Input::declare("gizmo_drag", { "LMB" });
+	}
+
+	// Over the world's listeners: while the pointer is on one of its handles, or it is dragged, the button is the gizmo's.
+	struct Gizmo::Hook {
+		Gizmo* owner = nullptr;
+		Input::Listener listener{ 1000 };
+	};
+
 	Gizmo::Gizmo() {
-		onMouseBtnEvent = [this](Math::DVec2 mousePos, CoreModule::MouseButton btn, CoreModule::InputEventType eventType) {
-			if (mCurrentMode == GizmoMode::NONE || !ECSHandler::registry().contains(mEntity) || mHoveredAxis == NONE) {
-				return;
+		listen();
+	}
+
+	Gizmo::Gizmo(const Gizmo& other) {
+		copyState(other);
+		listen();
+	}
+
+	Gizmo::Gizmo(Gizmo&& other) noexcept : mHook(std::move(other.mHook)) {
+		copyState(other);
+		if (mHook) {
+			mHook->owner = this;
+		}
+	}
+
+	Gizmo& Gizmo::operator=(const Gizmo& other) {
+		if (this != &other) {
+			copyState(other);
+		}
+		return *this;
+	}
+
+	Gizmo& Gizmo::operator=(Gizmo&& other) noexcept {
+		if (this != &other) {
+			copyState(other);
+			mHook = std::move(other.mHook);
+			if (mHook) {
+				mHook->owner = this;
 			}
+		}
+		return *this;
+	}
 
-			if (btn == CoreModule::MouseButton::MOUSE_BUTTON_LEFT && eventType == CoreModule::InputEventType::PRESS) {
-				mMousePos = { static_cast<float>(mousePos.x), static_cast<float>(mousePos.y)};
+	Gizmo::~Gizmo() = default;
 
-				mActiveAxis = mHoveredAxis;
+	void Gizmo::listen() {
+		mHook = std::make_unique<Hook>();
+		mHook->owner = this;
+		auto* hook = mHook.get();
+		hook->listener.hear(kDrag);
+		hook->listener.onAction = [hook](Input::Action, Input::Edge edge) { hook->owner->pressed(edge); };
+		hook->listener.onPointer = [hook](Math::DVec2 at, Math::DVec2) { hook->owner->pointed(at); };
+	}
 
-				mIntersectionStartPos = findHoveredGizmo(mCurrentMode).second;
-				mIntersectionCurrentPos = mIntersectionStartPos;
+	void Gizmo::copyState(const Gizmo& other) {
+		mEntity = other.mEntity;
+		mActiveAxis = other.mActiveAxis;
+		mHoveredAxis = other.mHoveredAxis;
+		mCurrentMode = other.mCurrentMode;
+		mStartPos = other.mStartPos;
+		mIntersectionStartPos = other.mIntersectionStartPos;
+		mIntersectionCurrentPos = other.mIntersectionCurrentPos;
+		mStartScale = other.mStartScale;
+		mMousePos = other.mMousePos;
+		mQuad = other.mQuad;
+		mText = other.mText;
+	}
 
-				const auto transformComp = ECSHandler::registry().pinComponent<const TransformComponent>(mEntity);
-
-				mStartPos = transformComp->getPos(true);
-				mStartScale = transformComp->getScale();
-			}
-			else {
-				mActiveAxis = Axis::NONE;
-			}
-		};
-
-		onMouseEvent = [this](Math::DVec2 mousePos, Math::DVec2 mouseOffset) {
-			if (mCurrentMode == GizmoMode::NONE || !ECSHandler::registry().contains(mEntity)) {
-				return;
-			}
-
+	void Gizmo::pressed(const Input::Edge edge) {
+		if (edge == Input::Edge::Repeat || mCurrentMode == GizmoMode::NONE || !ECSHandler::registry().contains(mEntity) || mHoveredAxis == NONE) {
+			return;
+		}
+		if (edge == Input::Edge::Press) {
+			const auto mousePos = Input::pointer();
 			mMousePos = { static_cast<float>(mousePos.x), static_cast<float>(mousePos.y) };
-			if (mActiveAxis == Axis::NONE) {
-				mHoveredAxis = findHoveredGizmo(mCurrentMode).first;
+
+			mActiveAxis = mHoveredAxis;
+
+			mIntersectionStartPos = findHoveredGizmo(mCurrentMode).second;
+			mIntersectionCurrentPos = mIntersectionStartPos;
+
+			const auto transformComp = ECSHandler::registry().pinComponent<const TransformComponent>(mEntity);
+
+			mStartPos = transformComp->getPos(true);
+			mStartScale = transformComp->getScale();
+		}
+		else {
+			mActiveAxis = Axis::NONE;
+		}
+	}
+
+	void Gizmo::pointed(const Math::DVec2 mousePos) {
+		if (mCurrentMode == GizmoMode::NONE || !ECSHandler::registry().contains(mEntity)) {
+			return;
+		}
+
+		mMousePos = { static_cast<float>(mousePos.x), static_cast<float>(mousePos.y) };
+		if (mActiveAxis == Axis::NONE) {
+			mHoveredAxis = findHoveredGizmo(mCurrentMode).first;
+			mHook->listener.take(kDrag, mHoveredAxis != NONE);
+		}
+		else {
+			switch (mCurrentMode) {
+			case GizmoMode::MOVE: processMove(); break;
+			case GizmoMode::ROTATE: processRotate(); break;
+			case GizmoMode::SCALE: processScale(); break;
+			default:;
 			}
-			else {
-				switch (mCurrentMode) {
-				case GizmoMode::MOVE: processMove(); break;
-				case GizmoMode::ROTATE: processRotate(); break;
-				case GizmoMode::SCALE: processScale(); break;
-				default:;
-				}
-			}
-		};
+		}
 	}
 
 	void Gizmo::update() {

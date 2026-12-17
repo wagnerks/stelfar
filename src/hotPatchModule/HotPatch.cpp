@@ -1,11 +1,11 @@
 #include "hotPatchModule/HotPatch.h"
 
+#include "core/Input.h"
 #include "core/Params.h"
 #include "debugModule/DebugPanels.h"
 #include "hotPatchModule/Patcher.h"
 #include "logsModule/logger.h"
 
-#include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <json/json.h>
 
@@ -435,25 +435,26 @@ namespace SFE::HotPatch {
 		}
 		watchParam();
 		DebugPanels::add("Engine", "Hot patch", drawPanel, { 360.f, 200.f });
+		// Kept as long as the program runs: the keys ask for a patch from any frame on.
+		static Input::Listener listener;
+		static const Input::Action patch = Input::declare("hot_patch", { "Ctrl+Alt+F11" });
+		listener.hear(patch);
+		listener.onAction = [](Input::Action, Input::Edge edge) {
+			if (edge != Input::Edge::Press) {
+				return;
+			}
+			bool build = false;
+			{
+				Service& s = service();
+				std::lock_guard lock(s.mutex);
+				build = !s.settings.build.empty();
+			}
+			ask(build);
+		};
 	}
 
-	void frame(GLFWwindow* window) {
+	void frame() {
 		Service& s = service();
-		if (window) {
-			static bool held = false;
-			const auto down = [window](int a, int b) { return glfwGetKey(window, a) == GLFW_PRESS || glfwGetKey(window, b) == GLFW_PRESS; };
-			const bool chord = glfwGetKey(window, GLFW_KEY_F11) == GLFW_PRESS && down(GLFW_KEY_LEFT_CONTROL, GLFW_KEY_RIGHT_CONTROL)
-				&& down(GLFW_KEY_LEFT_ALT, GLFW_KEY_RIGHT_ALT);
-			if (chord && !held) {
-				bool build = false;
-				{
-					std::lock_guard lock(s.mutex);
-					build = !s.settings.build.empty();
-				}
-				ask(build);
-			}
-			held = chord;
-		}
 		const bool watch = watchParam();
 		if (watch != s.watch) {
 			s.watch = watch;

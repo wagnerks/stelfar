@@ -22,6 +22,9 @@ namespace SFE {
 		// The application's numbers file under the content root (SFE::Params::setFile): read before any system is made,
 		// written by the Tweaks window's save. Empty: none -- every number stays as the code has it.
 		std::string numbersFile;
+		// The application's controls' file under the content root (Input::readFile): which keys and buttons give each
+		// action, read before any system is made. Empty: none -- each action has the controls its declaration gives it.
+		std::string controlsFile;
 		// The font a model's text is set in where the model names none (ModelText), as content paths go. Empty: the
 		// engine's own (Fonts::kBuiltIn).
 		std::string modelTextFont;

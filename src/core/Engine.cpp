@@ -17,6 +17,7 @@
 #include "Clocks.h"
 #include "Core.h"
 #include "EngineConfig.h"
+#include "Input.h"
 #include "InputHandler.h"
 #include "KeyNames.h"
 #include "Pacing.h"
@@ -199,6 +200,10 @@ namespace SFE {
 		// as it is made, gets the file's. The debug view first, so --debug-term's value is taken now.
 		Render::debugView();
 		Params::load();
+		// The keys and buttons each action is given by (EngineConfig::controlsFile), before anything hears one.
+		if (!mConfig->controlsFile.empty()) {
+			Input::readFile(mConfig->controlsFile);
+		}
 		if (activeGraphicsBackend() == GraphicsBackend::OpenGL) {
 			glfwMakeContextCurrent(mWindow->getWindow());
 		}
@@ -872,6 +877,17 @@ namespace SFE {
 				}
 				return name + (down ? " held" : " let go");
 			});
+		// What gives each action (Input.h), as a script finds the key to press for one.
+		bridge->addCommand("controls", "Every action and the keys and buttons that give it: {\"action\": controls, ...}.",
+			[](const Json::Value&) -> std::string {
+				Json::Value all(Json::objectValue);
+				for (const auto action : Input::actions()) {
+					all[Input::nameOf(action)] = Input::controlsText(action);
+				}
+				Json::StreamWriterBuilder writer;
+				writer["indentation"] = "";
+				return Json::writeString(writer, all);
+			});
 	}
 
 	void Engine::update() {
@@ -956,7 +972,7 @@ namespace SFE {
 		// New code for the running program, put in here, before any system of the frame runs (HotPatch.h).
 		{
 			SFE_PROFILE_ZONE("Hot patch");
-			HotPatch::frame(getMainWindow());
+			HotPatch::frame();
 		}
 		// The frame before, finished on the GPU, taken into a video being made, as long as it was drawn over.
 		Render::VideoRecorder::instance().frame(mDeltaTime);

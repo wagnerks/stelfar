@@ -1,7 +1,8 @@
 ﻿#pragma once
 #include <array>
+#include <memory>
 
-#include "core/InputHandler.h"
+#include "core/Input.h"
 #include "componentsModule/TransformComponent.h"
 #include "ecss/Types.h"
 #include "mathModule/Geometry.h"
@@ -28,9 +29,16 @@ namespace SFE::Render {
 		SCALE
 	};
 
-	class Gizmo : public CoreModule::InputObserver {
+	// Dragged by gizmo_drag (the left button) on an axis the pointer is over; the button is its own while it is over one.
+	class Gizmo {
 	public:
 		Gizmo();
+		// Copied or moved -- a component's storage moves it --, its listener is told which gizmo it is for.
+		Gizmo(const Gizmo& other);
+		Gizmo(Gizmo&& other) noexcept;
+		Gizmo& operator=(const Gizmo& other);
+		Gizmo& operator=(Gizmo&& other) noexcept;
+		~Gizmo();
 		void setEntity(ecss::EntityId newId) { mEntity = newId; }
 		void update();
 
@@ -39,6 +47,13 @@ namespace SFE::Render {
 		}
 		GizmoMode getMode() const { return mCurrentMode; }
 	private:
+		struct Hook;
+		std::unique_ptr<Hook> mHook;
+		void listen();
+		void copyState(const Gizmo& other);
+		void pressed(Input::Edge edge);
+		void pointed(Math::DVec2 at);
+
 		std::pair<Axis, Math::Vec3> findHoveredGizmo(GizmoMode mode) const;
 
 		ecss::EntityId mEntity = ecss::INVALID_ID;

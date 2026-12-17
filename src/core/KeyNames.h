@@ -16,4 +16,9 @@ namespace SFE::CoreModule {
 	std::optional<MouseButton> buttonNamed(std::string_view name);
 	// Every name keyNamed knows, for a command to list: "A-Z, 0-9, F1-F12, SHIFT, ...".
 	std::string keyNames();
+	// A key by the name a file gives it, in any case: keyNamed's names or the shown ones ("Esc", "PageUp", "Num+").
+	InputKey keyCalled(std::string_view name);
+	// A key or a button as a hint on the screen shows it: "E", "Space", "Esc", "PageUp", "LMB".
+	std::string keyShown(InputKey key);
+	std::string buttonShown(MouseButton button);
 }

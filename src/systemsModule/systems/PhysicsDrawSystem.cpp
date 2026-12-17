@@ -25,6 +25,7 @@ namespace SFE::SystemsModule {
 		// How far round the camera, either way, the worlds are drawn: a terrain's field is kilometres of triangles.
 		static float& kReach = Params::value("Physics draw", "reach", 20.f,
 			{ .help = "How far round the camera, metres either way, F3 draws what the physics worlds hold.", .min = 5.f, .max = 1000.f });
+		const Input::Action kShow = Input::declare("physics_view", { "F3" });
 
 		Math::Vec3 point(const JPH::Float3& from) {
 			return { from.x, from.y, from.z };
@@ -32,8 +33,9 @@ namespace SFE::SystemsModule {
 	}
 
 	PhysicsDrawSystem::PhysicsDrawSystem() {
-		onKeyEvent = [](CoreModule::InputKey key, CoreModule::InputEventType type) {
-			if (key == CoreModule::InputKey::KEY_F3 && type == CoreModule::InputEventType::PRESS) {
+		mInput.hear(kShow);
+		mInput.onAction = [](Input::Action, Input::Edge edge) {
+			if (edge == Input::Edge::Press) {
 				sShow.store(!sShow.load(std::memory_order_relaxed), std::memory_order_relaxed);
 			}
 		};

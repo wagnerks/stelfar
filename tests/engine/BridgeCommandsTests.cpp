@@ -11,6 +11,7 @@
 #include <json/value.h>
 
 #include "EngineTestFixture.h"
+#include "core/Input.h"
 #include "core/InputHandler.h"
 #include "core/KeyNames.h"
 #include "core/Params.h"
@@ -79,23 +80,24 @@ namespace SFE::EngineTests {
 			std::filesystem::path mDir;
 		};
 
-		// What a listener of the input hears: the keys, the mouse's buttons and its wheel.
-		class Listener : public CoreModule::InputObserver {
+		// What a listener of the input hears: actions given by a key and by the mouse's buttons, and its wheel.
+		const Input::Action kByW = Input::declare("test_bridge_w", { "W" });
+		const Input::Action kByButtons[] = { Input::declare("test_bridge_lmb", { "LMB" }), Input::declare("test_bridge_rmb", { "RMB" }),
+			Input::declare("test_bridge_mmb", { "MMB" }) };
+		class Listener : public Input::Listener {
 		public:
 			Listener() {
-				onKeyEvent = [this](CoreModule::InputKey key, CoreModule::InputEventType type) {
-					heard.emplace_back(key, type);
+				hear({ kByW, kByButtons[0], kByButtons[1], kByButtons[2] });
+				onAction = [this](Input::Action action, Input::Edge edge) {
+					(action == kByW ? heard : clicked).emplace_back(action, edge);
 				};
-				onMouseBtnEvent = [this](Math::DVec2, CoreModule::MouseButton button, CoreModule::InputEventType type) {
-					clicked.emplace_back(button, type);
-				};
-				onScrollEvent = [this](Math::DVec2 offset) {
-					turned.emplace_back(offset.x, offset.y);
+				onWheel = [this](float notches) {
+					turned.push_back(notches);
 				};
 			}
-			std::vector<std::pair<CoreModule::InputKey, CoreModule::InputEventType>> heard;
-			std::vector<std::pair<CoreModule::MouseButton, CoreModule::InputEventType>> clicked;
-			std::vector<std::pair<double, double>> turned;
+			std::vector<std::pair<Input::Action, Input::Edge>> heard;
+			std::vector<std::pair<Input::Action, Input::Edge>> clicked;
+			std::vector<float> turned;
 		};
 	}
 
@@ -221,12 +223,9 @@ namespace SFE::EngineTests {
 		}
 	}
 
-	// A key, a mouse button or the wheel sent by the command reaches every listener of the input, as the window's does:
-	// held and let go, turned either way. A name of no key or button says which there are, and nothing is heard.
+	// A key, a mouse button or the wheel sent by the command reaches every listener of what they give, as the window's
+	// do: held and let go, turned either way. A name of no key or button says which there are, and nothing is heard.
 	TEST(BridgeCommands, PressReachesEveryListener) {
-		using CoreModule::InputEventType;
-		using CoreModule::InputKey;
-		using CoreModule::MouseButton;
 		Listener first;
 		Listener second;
 		Json::Value args;
@@ -248,15 +247,13 @@ namespace SFE::EngineTests {
 		wheel["wheel"] = -2;
 		EXPECT_EQ(run("press", wheel), "press: wheel turned -2");
 
-		const std::vector<std::pair<InputKey, InputEventType>> keys = {
-			{ InputKey::KEY_W, InputEventType::PRESS }, { InputKey::KEY_W, InputEventType::RELEASE },
+		using Input::Edge;
+		const std::vector<std::pair<Input::Action, Edge>> keys = { { kByW, Edge::Press }, { kByW, Edge::Release } };
+		const std::vector<std::pair<Input::Action, Edge>> buttons = {
+			{ kByButtons[0], Edge::Press }, { kByButtons[0], Edge::Release }, { kByButtons[1], Edge::Press }, { kByButtons[1], Edge::Release },
+			{ kByButtons[2], Edge::Press }, { kByButtons[2], Edge::Release },
 		};
-		const std::vector<std::pair<MouseButton, InputEventType>> buttons = {
-			{ MouseButton::MOUSE_BUTTON_LEFT, InputEventType::PRESS }, { MouseButton::MOUSE_BUTTON_LEFT, InputEventType::RELEASE },
-			{ MouseButton::MOUSE_BUTTON_RIGHT, InputEventType::PRESS }, { MouseButton::MOUSE_BUTTON_RIGHT, InputEventType::RELEASE },
-			{ MouseButton::MOUSE_BUTTON_MIDDLE, InputEventType::PRESS }, { MouseButton::MOUSE_BUTTON_MIDDLE, InputEventType::RELEASE },
-		};
-		const std::vector<std::pair<double, double>> turned = { { 0.0, 2.0 }, { 0.0, -2.0 } };
+		const std::vector<float> turned = { 2.f, -2.f };
 		for (const auto* listener : { &first, &second }) {
 			EXPECT_EQ(listener->heard, keys);
 			EXPECT_EQ(listener->clicked, buttons);

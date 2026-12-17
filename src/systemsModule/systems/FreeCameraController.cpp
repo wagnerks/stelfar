@@ -18,6 +18,14 @@ namespace SFE::SystemsModule {
 		float& kMovementSpeed = Params::value("Camera", "free flight speed", 100.f,
 			{ .help = "How fast the free camera flies, metres a second.", .min = 0.1f, .max = 200.f });
 		constexpr float kMouseSensitivity = 0.1f;
+
+		const Input::Action kForward = Input::declare("free_camera_forward", { "W" });
+		const Input::Action kBack = Input::declare("free_camera_back", { "S" });
+		const Input::Action kLeft = Input::declare("free_camera_left", { "A" });
+		const Input::Action kRight = Input::declare("free_camera_right", { "D" });
+		const Input::Action kUp = Input::declare("free_camera_up", { "Space" });
+		const Input::Action kDown = Input::declare("free_camera_down", { "Shift" });
+		const Input::Action kLook = Input::declare("free_camera_look", { "MMB", "Alt+LMB" });
 	}
 
 	FreeCameraController::FreeCameraController() {
@@ -28,20 +36,9 @@ namespace SFE::SystemsModule {
 		initKeyEvents();
 	}
 
-	bool FreeCameraController::keyDown(CoreModule::InputKey key) const {
-		const int k = static_cast<int>(key);
-		if (k < 0 || k >= kKeyCount) {
-			return false;
-		}
-		return mPressed[static_cast<size_t>(k)].load(std::memory_order_relaxed);
-	}
-
-	void FreeCameraController::setKeyDown(CoreModule::InputKey key, bool down) {
-		const int k = static_cast<int>(key);
-		if (k < 0 || k >= kKeyCount) {
-			return;
-		}
-		mPressed[static_cast<size_t>(k)].store(down, std::memory_order_relaxed);
+	void FreeCameraController::setEnabled(const bool enabled) {
+		mEnabled.store(enabled, std::memory_order_relaxed);
+		mInput.setOn(enabled);
 	}
 
 	void FreeCameraController::update(float dt) {
@@ -51,23 +48,13 @@ namespace SFE::SystemsModule {
 			return;
 		}
 		auto cam = mCameras->getCurrentCamera();
-		if (keyDown(CoreModule::InputKey::KEY_W)) {
-			processKeyboard(cam, FreeFly::Move::Forward, dt);
-		}
-		if (keyDown(CoreModule::InputKey::KEY_S)) {
-			processKeyboard(cam, FreeFly::Move::Backward, dt);
-		}
-		if (keyDown(CoreModule::InputKey::KEY_A)) {
-			processKeyboard(cam, FreeFly::Move::Left, dt);
-		}
-		if (keyDown(CoreModule::InputKey::KEY_D)) {
-			processKeyboard(cam, FreeFly::Move::Right, dt);
-		}
-		if (keyDown(CoreModule::InputKey::KEY_SPACE)) {
-			processKeyboard(cam, FreeFly::Move::Up, dt);
-		}
-		if (keyDown(CoreModule::InputKey::KEY_LEFT_SHIFT)) {
-			processKeyboard(cam, FreeFly::Move::Down, dt);
+		constexpr std::pair<const Input::Action*, FreeFly::Move> kMoves[] = { { &kForward, FreeFly::Move::Forward },
+			{ &kBack, FreeFly::Move::Backward }, { &kLeft, FreeFly::Move::Left }, { &kRight, FreeFly::Move::Right },
+			{ &kUp, FreeFly::Move::Up }, { &kDown, FreeFly::Move::Down } };
+		for (const auto& [action, move] : kMoves) {
+			if (mInput.held(*action)) {
+				processKeyboard(cam, move, dt);
+			}
 		}
 	}
 
@@ -77,7 +64,7 @@ namespace SFE::SystemsModule {
 		if (!enabled()) {
 			return;
 		}
-		const bool want = mmbLook.load(std::memory_order_relaxed) || altLook.load(std::memory_order_relaxed);
+		const bool want = mInput.held(kLook);
 		if (want == processMouse) {
 			return;
 		}
@@ -88,55 +75,17 @@ namespace SFE::SystemsModule {
 	}
 
 	void FreeCameraController::initKeyEvents() {
-		onKeyEvent = [this](CoreModule::InputKey key, CoreModule::InputEventType type) {
-			if (type == SFE::CoreModule::InputEventType::PRESS) {
-				setKeyDown(key, true);
-			}
-			else if (type == SFE::CoreModule::InputEventType::RELEASE) {
-				setKeyDown(key, false);
-			}
-			if (key == CoreModule::InputKey::KEY_LEFT_ALT || key == CoreModule::InputKey::KEY_RIGHT_ALT) {
-				if (type == CoreModule::InputEventType::PRESS && lmbDown.load(std::memory_order_relaxed)) {
-					altLook.store(true, std::memory_order_relaxed);
-				}
-				if (type == CoreModule::InputEventType::RELEASE) {
-					altLook.store(false, std::memory_order_relaxed);
-				}
+		mInput.hear({ kForward, kBack, kLeft, kRight, kUp, kDown, kLook });
+		mInput.onAction = [this](Input::Action action, Input::Edge edge) {
+			if (action == kLook && edge != Input::Edge::Repeat) {
 				refreshMouseLook();
 			}
 		};
-
-		onMouseBtnEvent = [this](Math::DVec2 mPos, CoreModule::MouseButton btn, CoreModule::InputEventType action) {
-			GLFWwindow* glfwWindow = Engine::instance()->getMainWindow();
-			if (!glfwWindow) {
-				return;
-			}
-			const bool press = action == CoreModule::InputEventType::PRESS;
-			const bool release = action == CoreModule::InputEventType::RELEASE;
-			if (btn == CoreModule::MouseButton::MOUSE_BUTTON_LEFT) {
-				lmbDown.store(press, std::memory_order_relaxed);
-				if (press && (keyDown(CoreModule::InputKey::KEY_LEFT_ALT) || keyDown(CoreModule::InputKey::KEY_RIGHT_ALT))) {
-					altLook.store(true, std::memory_order_relaxed);
-				}
-				if (release) {
-					altLook.store(false, std::memory_order_relaxed);
-				}
-			}
-			if (btn == CoreModule::MouseButton::MOUSE_BUTTON_MIDDLE) {
-				mmbLook.store(press, std::memory_order_relaxed);
-				if (release) {
-					mmbLook.store(false, std::memory_order_relaxed);
-				}
-			}
-			refreshMouseLook();
+		mInput.onPointer = [this](Math::DVec2, Math::DVec2 by) {
+			processMouseMovement(static_cast<float>(by.x), static_cast<float>(by.y));
 		};
-
-		onMouseEvent = [this](Math::DVec2 mPos, Math::DVec2 mouseOffset) {
-			processMouseMovement(static_cast<float>(mouseOffset.x), static_cast<float>(mouseOffset.y));
-		};
-
-		onScrollEvent = [this](Math::DVec2 scrollOffset) {
-			processMouseScroll(static_cast<float>(scrollOffset.y));
+		mInput.onWheel = [this](float notches) {
+			processMouseScroll(notches);
 		};
 	}
 

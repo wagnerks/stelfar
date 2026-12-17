@@ -10,7 +10,8 @@
 - **How it is asked.** The bridge command `hotPatch`: `{"build": true}` builds and patches, `{"scan": true}` patches in
   what something else rebuilt, `{"watch": true}` patches whenever object files are rewritten, `{}` says where it is and
   what the last request came to (`{"find": "part of a name"}`: the functions given new code with that in their names).
-  In the program itself: Ctrl+Alt+F11, or the debug window "Hot patch".
+  In the program itself: the action `hot_patch` (Ctrl+Alt+F11 unless the controls' file says otherwise), or the debug
+  window "Hot patch".
 - **What it does.** The object files newer than the program (by the PDB's list of them) are read and linked into memory
   within 2 GB of the program: each of their functions compared with the program's of its name (the bytes, and where
   each relocation leads), those the same left as they are, the rest given their new code -- the old one made to jump to

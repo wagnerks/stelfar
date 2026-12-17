@@ -5,7 +5,6 @@
 namespace Json {
 	class Value;
 }
-struct GLFWwindow;
 
 // The running program's code patched as it is rebuilt (Patcher.h), as the engine offers it: the application says how its
 // object files are rebuilt (EngineConfig::hotPatchBuild); "build" runs that and patches in what it rebuilt, "scan"
@@ -18,11 +17,12 @@ namespace SFE::HotPatch {
 		// program itself, which is in use while it runs. Empty: no "build", only what something else rebuilt.
 		std::string build;
 	};
-	// Once, on the main thread, before the first frame. Adds its window to the debug UI ("Hot patch").
-	void configure(const Settings& settings);
-	// The main thread, each frame: a patch ready is put in. Ctrl+Alt+F11 in the window asks for "build" (or "scan", no
+	// Once, on the main thread, before the first frame. Adds its window to the debug UI ("Hot patch"), and hears the
+	// action hot_patch (Ctrl+Alt+F11 unless the controls' file says otherwise), which asks for "build" (or "scan", no
 	// build command named).
-	void frame(GLFWwindow* window);
+	void configure(const Settings& settings);
+	// The main thread, each frame: a patch ready is put in.
+	void frame();
 	void shutdown();
 
 	// The bridge command "hotPatch".
