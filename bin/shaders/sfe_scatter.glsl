@@ -59,7 +59,8 @@ struct SfeScatterBlock {
 // What a draw of the things is pushed: a light's view into its shadow map, or the eye's.
 struct SfeScatterDraw {
     mat4 viewProj; // a light's, into a shadow map
-    vec4 params;   // x 1 into a light's view; y into a shadow map the pieces a metre a relief is cut into at most (0 the eye's cut alone); z 1 the relief displaced by the tessellation
+    vec4 params;   // x 1 into a light's view; y into a shadow map the pieces a metre a relief is cut into at most (0 the eye's cut alone); z 1 the relief displaced by the tessellation;
+                   // w Scatter/tileFlattest
 };
 
 // What the cull (scatter_cull.cs) is told of the frame, before its words.

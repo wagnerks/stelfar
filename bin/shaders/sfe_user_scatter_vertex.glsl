@@ -11,7 +11,14 @@
 // how far aside it is pushed besides the wind (away, metres along x and z); its colour (the pose's look.rgb). After it
 // the engine leans it by the wind -- the higher up the further, by its height squared, as much as its kind's sway.
 //
-// The engine's own: as it is.
+// sfeUserScatterTileShare is asked, for a thing of a layer that tiles the ground (Scatter::Layer::tiles), the share of
+// its scale it stands at the point `at` of its cell: metres from where it stands along the world's x and z. Its height
+// may so go by the place across its cell rather than one for the whole of it, its edge running as the place does.
+//
+// The engine's own: as it is, all of it as tall.
 void sfeUserScatterVertex(SfeScatterPose pose, bool solid, inout vec3 local, inout vec3 normal, inout vec2 away, inout vec3 colour) {
+}
+float sfeUserScatterTileShare(SfeScatterPose pose, vec2 at) {
+    return 1.0;
 }
 #endif

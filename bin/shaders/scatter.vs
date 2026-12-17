@@ -42,8 +42,21 @@ void main() {
     vec3 root = pose.rootScale.xyz;
     float c = pose.turn.x;
     float s = pose.turn.y;
-    // One of a layer that tiles the ground (Scatter::Layer::tiles) is scaled in height alone: its spread is its cell's.
-    vec3 local = shapes[shape].tint.w > 0.5 ? vec3(aPos.x, aPos.y * pose.rootScale.w, aPos.z) : aPos * pose.rootScale.w;
+    // One of a layer that tiles the ground (Scatter::Layer::tiles) is scaled in height alone, its spread its cell's, and
+    // its height goes by the point of its cell (sfeUserScatterTileShare, the application's), so that its edge, where the
+    // application has it end, runs as the place does rather than round its squares. Put shorter at a point it is drawn
+    // shorter there, its blades leaning flatter, down to Scatter/tileFlattest of its height (draw.params.w), and shorter
+    // than that it is drawn that tall and sinks into the ground by the rest: squashed to nothing its blades would lie on
+    // the ground at their whole length, a mat of slivers seen wherever the ground drawn dips under the scatter's own;
+    // sunk from any height, short grass would be the tips of tall grass. It sinks as a whole, its root with it, after the
+    // application's hook and the wind have bent it about its root as it stands.
+    vec3 local = aPos * pose.rootScale.w;
+    if (shapes[shape].tint.w > 0.5) {
+        float tall = max(pose.rootScale.w * sfeUserScatterTileShare(pose, vec2(aPos.x * c - aPos.z * s, aPos.x * s + aPos.z * c)), 0.0);
+        float drawn = max(tall, draw.params.w);
+        local = vec3(aPos.x, aPos.y * drawn, aPos.z);
+        root.y -= (drawn - tall) * shapes[shape].shape.x;
+    }
     local = vec3(local.x * c - local.z * s, local.y, local.x * s + local.z * c);
     vec3 normal = vec3(aNormal.x * c - aNormal.z * s, aNormal.y, aNormal.x * s + aNormal.z * c);
     vec2 away = vec2(0.0);

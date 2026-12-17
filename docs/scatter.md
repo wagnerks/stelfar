@@ -27,7 +27,9 @@ stand for the rest further off, their levels, their shadows and the far ones on 
   first, `Scatter/placePerFrame` a frame, into a slot of one pool as big as the chunk's band keeps: the first band
   out to twice where the layer's things start to thin, each further one twice as far, keeping a quarter as many
   (`ScatterRules::band`, `worthPlacing`, `bandRoom`). A chunk is placed again when it comes nearer than its band or
-  two bands further off; a prop with a collider (`ModelComponent::collider`) keeps its footprint clear.
+  two bands further off; a prop with a collider (`ModelComponent::collider`) keeps its footprint clear: mesh by mesh, the
+  rectangle round its box's corners laid on the ground, along the model's axis that lies flattest (a side of the box
+  taken alone lies along nothing where the box is flat across it, a sign's board, and held a strip through the field).
 - **Drawn.** Each frame the things of the chunks in view are sorted on the GPU into lists by shape and level, the
   eye's and each cascade's (`scatter_cull.cs`), posed (`scatter_pose.cs`) and drawn by indirect draws into the
   G-buffer and the sun's cascades. A thing is drawn while it stands `Scatter/reachPixels` tall on a screen 1080 lines
@@ -35,6 +37,14 @@ stand for the rest further off, their levels, their shadows and the far ones on 
   each grown for them (`ScatterRules::thinned`): the same share of the ground covered, the triangles falling with the
   square of the distance. Into a cascade a thing goes where it spans `shadowTexels` of its texels and its shadow falls
   within `shadowSeen` metres of the eye's view.
+- **A layer that tiles the ground** (`Layer::tiles`: a lawn's turf, a carpet of grass or moss) has each of its models as
+  wide as its cells are apart, one a cell, none thinned, its level by its model's own height. Its scale is its height,
+  and that may go by the point of its cell (`sfeUserScatterTileShare`, the vertex hook's), its edge running as the place
+  does rather than round its squares: put taller it is drawn taller; put shorter at a point, by the application or as
+  it shrinks away at its reach, it is drawn shorter there down to `Scatter/tileFlattest` of its height, its blades
+  leaning flatter, and shorter than that it sinks into the ground by the rest (`scatter.vs`). Squashed to nothing its leaning blades
+  would lie flat at their whole length on the ground, seen wherever the ground drawn dips under the field's heights;
+  sunk from any height, short grass would be the tips of tall grass. 1 (the default): it only sinks.
 - **The far ones.** One layer (`Layer::skyline`) goes on past its reach where the ground meets the sky: the line found
   on the workers from the field's heights and what the application says stands over them (`Scatter::skyline`'s
   `StandsOver`, a forest's crowns), the cells near it on lattices twice as coarse each doubling of the distance
