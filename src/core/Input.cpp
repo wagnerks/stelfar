@@ -20,6 +20,7 @@ namespace SFE::Input {
 		struct Declared {
 			std::string name;
 			std::vector<Control> own;     // as the code declared it
+			std::vector<Control> given;   // as the controls' file gives it, or its own: what it is put back to
 			std::vector<Control> bound;   // what gives it now
 		};
 
@@ -316,7 +317,8 @@ namespace SFE::Input {
 		std::vector<std::string> names(controls.begin(), controls.end());
 		one.own = parse(one.name, names);
 		const auto file = router.fromFile.find(one.name);
-		one.bound = file == router.fromFile.end() ? one.own : parse(one.name, file->second);
+		one.given = file == router.fromFile.end() ? one.own : parse(one.name, file->second);
+		one.bound = one.given;
 		router.declared.push_back(std::move(one));
 		return static_cast<Action>(router.declared.size() - 1);
 	}
@@ -386,6 +388,34 @@ namespace SFE::Input {
 		}
 	}
 
+	std::vector<Control> defaultsOf(const Action action) {
+		auto& router = Router::get();
+		std::lock_guard lock(router.mutex);
+		return action < router.declared.size() ? router.declared[action].given : std::vector<Control>{};
+	}
+
+	std::optional<Control> Catch::told(const Control& control, const Edge edge) {
+		const uint8_t own = control.kind == Control::Kind::Key ? modOf(static_cast<CoreModule::InputKey>(control.code)) : 0;
+		if (edge == Edge::Repeat) {
+			return std::nullopt;
+		}
+		if (edge == Edge::Release) {
+			// Let go with nothing pressed since: the modifier alone. It is told held of itself; bound, it asks no other.
+			if (own && mModifier.valid() && mModifier.kind == control.kind && mModifier.code == control.code) {
+				const auto caught = mModifier;
+				clear();
+				return caught;
+			}
+			return std::nullopt;
+		}
+		if (own) {
+			mModifier = { control.kind, control.code, static_cast<uint8_t>(control.mods & ~own) };
+			return std::nullopt;
+		}
+		clear();
+		return control;
+	}
+
 	bool readFile(const std::filesystem::path& path) {
 		Json::Value root;
 		if (!FileSystem::readJson(path.string(), root) || !root.isObject()) {
@@ -405,7 +435,8 @@ namespace SFE::Input {
 			}
 			router.fromFile[name] = names;
 			if (const auto action = named(name); action != kNoAction) {
-				bind(action, parse(name, names));
+				router.declared[action].given = parse(name, names);
+				bind(action, router.declared[action].given);
 			}
 		}
 		return true;

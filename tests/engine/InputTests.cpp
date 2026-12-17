@@ -240,4 +240,70 @@ namespace SFE {
 		EXPECT_EQ(heard.told(), (Said{ "test_file_before down", "test_file_before up", "test_file_before down", "test_file_before up" }));
 		std::filesystem::remove_all(dir);
 	}
+	// What an action is put back to is what gave it before any bind: the file's where it names it, the code's own where
+	// not; a bind changes what gives it, never that.
+	TEST(Input, AnActionIsPutBackToWhatTheFileGaveIt) {
+		const auto own = Input::declare("test_default_own", { "F7" });
+		const auto dir = std::filesystem::temp_directory_path() / "sfe_input_default_test";
+		std::filesystem::create_directories(dir);
+		const auto file = dir / "controls.json";
+		{
+			std::ofstream out(file);
+			out << R"({"test_default_filed": ["F9", "Shift+F9"]})";
+		}
+		ASSERT_TRUE(Input::readFile(file));
+		const auto filed = Input::declare("test_default_filed", { "F10" });
+		EXPECT_EQ(Input::defaultsOf(own), (std::vector<Input::Control>{ Input::controlNamed("F7") }));
+		EXPECT_EQ(Input::defaultsOf(filed), (std::vector<Input::Control>{ Input::controlNamed("F9"), Input::controlNamed("Shift+F9") }));
+		Input::bind(filed, { Input::controlNamed("F11") });
+		EXPECT_EQ(Input::controlsText(filed), "F11");
+		EXPECT_EQ(Input::defaultsOf(filed).size(), 2u) << "a bind is no default";
+		Input::bind(filed, Input::defaultsOf(filed));
+		EXPECT_EQ(Input::controlsText(filed), "F9, Shift+F9");
+		EXPECT_TRUE(Input::defaultsOf(Input::kNoAction).empty());
+		std::filesystem::remove_all(dir);
+	}
+
+	// A control caught to be bound: a key or a button as pressed, with the modifiers held with it; a modifier alone
+	// once let go with nothing pressed meanwhile. Told as a menu taking everything hears it.
+	TEST(Input, TheNextControlIsCaughtWithItsModifiers) {
+		Input::Listener menu(100);
+		Input::Catch caught;
+		std::vector<std::string> got;
+		menu.onControl = [&](const Input::Control& control, Input::Edge edge) {
+			if (const auto one = caught.told(control, edge)) {
+				got.push_back(Input::nameOf(*one));
+			}
+		};
+		menu.takeAll();
+		const Finally away([&] { menu.takeAll(false); });
+
+		press(InputKey::KEY_LEFT_SHIFT);
+		EXPECT_TRUE(got.empty()) << "a modifier held may still be the start of more";
+		press(InputKey::KEY_TAB);
+		letGo(InputKey::KEY_TAB);
+		letGo(InputKey::KEY_LEFT_SHIFT);
+		EXPECT_EQ(got, (std::vector<std::string>{ "Shift+Tab" })) << "the modifier let go after is nothing of its own";
+
+		got.clear();
+		press(InputKey::KEY_RIGHT_CONTROL);
+		key(InputKey::KEY_RIGHT_CONTROL, InputEventType::REPEAT);
+		letGo(InputKey::KEY_RIGHT_CONTROL);
+		EXPECT_EQ(got, (std::vector<std::string>{ "RCtrl" })) << "a modifier alone asks no other";
+
+		got.clear();
+		press(InputKey::KEY_LEFT_ALT);
+		CoreModule::InputHandler::mouseBtnInput(static_cast<int>(MouseButton::MOUSE_BUTTON_LEFT), static_cast<int>(InputEventType::PRESS), 0);
+		CoreModule::InputHandler::mouseBtnInput(static_cast<int>(MouseButton::MOUSE_BUTTON_LEFT), static_cast<int>(InputEventType::RELEASE), 0);
+		letGo(InputKey::KEY_LEFT_ALT);
+		press(InputKey::KEY_E);
+		letGo(InputKey::KEY_E);
+		EXPECT_EQ(got, (std::vector<std::string>{ "Alt+LMB", "E" }));
+
+		got.clear();
+		press(InputKey::KEY_LEFT_SHIFT);
+		caught.clear();
+		letGo(InputKey::KEY_LEFT_SHIFT);
+		EXPECT_TRUE(got.empty()) << "held before the catch began, it is nothing caught";
+	}
 }

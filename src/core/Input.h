@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -55,6 +56,9 @@ namespace SFE::Input {
 	std::string controlsText(Action action);
 	// Its controls from now on; what is held of the old ones is let go.
 	void bind(Action action, std::vector<Control> controls);
+	// What gave it before any bind: the controls' file's, or the code's own where the file does not name it. What a
+	// player's change of it is put back to.
+	std::vector<Control> defaultsOf(Action action);
 
 	// The controls' file, a content path: {"use": ["E"], "next_ball": ["Tab"], "orbit": ["MMB", "Alt+LMB"]}, read now and
 	// kept for every action declared after. A name of no control is said in the log and left out. False when it cannot be
@@ -65,6 +69,20 @@ namespace SFE::Input {
 	Math::DVec2 pointer();
 
 	enum class Edge : uint8_t { Press, Repeat, Release };
+
+	// The next control the player gives, caught to be bound ("press a key"): told each control as a listener taking
+	// everything hears it (Listener::onControl), it gives back a key or a button as it is pressed with the modifiers held
+	// with it, "Shift+E"; a modifier alone once it is let go with nothing pressed meanwhile, "Shift", as held it may still
+	// be the start of "Shift+E".
+	class Catch {
+	public:
+		std::optional<Control> told(const Control& control, Edge edge);
+		// Begun again: a modifier pressed before is no longer the start of anything.
+		void clear() { mModifier = {}; }
+
+	private:
+		Control mModifier;  // a modifier pressed and nothing since, as it would be bound
+	};
 
 	// Something that hears actions: a system, a pass, a menu. A control gives the actions some listener hears, those
 	// asking the most modifiers held of them; while no listener takes the control (take, takeAll), every listener that
