@@ -17,7 +17,6 @@
 #include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
 #include "systemsModule/TerrainCollider.h"
-#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/PhysicsSystem.h"
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -146,8 +145,7 @@ namespace SFE::EngineTests {
 
 		std::vector<ecss::EntityId> loaded;
 		// Taken out however the test ends, unless its own last checks did it: the bodies first -- an entity destroyed leaves
-		// its own standing, as nothing tells the physics of it -- then the entities, off the octree as reloadScene takes
-		// them out.
+		// its own standing, as nothing tells the physics of it -- then the entities, as reloadScene takes them out.
 		const auto takeBodiesOut = [&] {
 			for (const auto entity : loaded) {
 				physics->replaceStatic(entity, {});
@@ -156,9 +154,6 @@ namespace SFE::EngineTests {
 			step();
 		};
 		const auto takeEntitiesOut = [&] {
-			if (auto* octree = ECSHandler::getSystem<SystemsModule::OcTreeSystem>()) {
-				octree->detach(loaded);
-			}
 			ECSHandler::destroyEntities(loaded);
 			step();
 			loaded.clear();
@@ -332,8 +327,7 @@ namespace SFE::EngineTests {
 		SystemsModule::PhysicsSystem told;
 		ASSERT_TRUE(laidAtTheOrderTest(told).empty()) << "something stands where the test's colliders go";
 
-		// Taken out however the test ends: the bodies the engine's two worlds were told of, then the entities, off the
-		// octree.
+		// Taken out however the test ends: the bodies the engine's two worlds were told of, then the entities.
 		std::vector<ecss::EntityId> made;
 		const Finally takeOut([&] {
 			for (const auto entity : made) {
@@ -341,9 +335,6 @@ namespace SFE::EngineTests {
 				loose->replaceStatic(entity, {});
 			}
 			step();
-			if (auto* octree = ECSHandler::getSystem<SystemsModule::OcTreeSystem>()) {
-				octree->detach(made);
-			}
 			ECSHandler::destroyEntities(made);
 			step();
 		});

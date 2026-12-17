@@ -25,7 +25,6 @@
 #include "renderModule/RenderResources.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
-#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 using namespace SFE::Render::RenderPasses;

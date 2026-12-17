@@ -71,8 +71,8 @@ namespace SFE::Render {
 			// is the material's own, which may make its own; the rest drawn by the variant that reads none
 			// (fragmentVariant). Any group but the G-buffer's as it is.
 			bool worded = true;
-			// Its entities' bounds come near enough the camera for the near fade (sfeNearFaded) to reach them, or they hold
-			// no place in the scene's octree to tell: drawn by the fragment shader as it is, its fade's discard in it; the
+			// Its entities' boxes come near enough the camera for the near fade (sfeNearFaded) to reach them, or they have
+			// no box yet to tell: drawn by the fragment shader as it is, its fade's discard in it; the
 			// rest by the variant without (fragmentVariant), which keeps the early depth test. G-buffer only.
 			bool nearFade = true;
 			// Shadow
@@ -178,6 +178,8 @@ namespace SFE::Render {
 		// its instances carry is no longer the one its range has (RenderSystem::boneRange; bones it had none of when it
 		// was added), not at every pose -- every animated entity tells of one every frame.
 		void markBones(ecss::EntityId entity);
+		// Any thread. The entity's box in the world (AABBComponent) is new: where it stands is read again for the near fade.
+		void markBounds(ecss::EntityId entity);
 		// Copies of a model drawn without an entity each: many of a few models (a forest's trees, its bushes), each at an id
 		// of the registry's that holds no components, drawn by the same culls, groups and shaders as an entity of the model
 		// with those materials would be, for a small part of an entity's cost to put in and take away. A shape is the
@@ -580,9 +582,14 @@ namespace SFE::Render {
 		void rebuildAll(GpuMaterialTable& materials);
 		void addEntity(ecss::EntityId entity, GpuMaterialTable& materials);
 		void removeEntity(ecss::EntityId entity);
-		// The entities whose bounds (the scene's octree's) come within reach of the near fade round `camera`, sorted:
+		// The copies, entities and placed alike, whose boxes come within reach of the near fade round `camera`, sorted:
 		// those already near while within twice the reach, so one at its edge is not moved between groups every frame.
 		std::vector<ecss::EntityId> nearFadeEntities(const Math::Vec3& camera, float cameraNear) const;
+		// Where a copy stands (mSpots): its box put in the squares it covers, in place of where it stood; dropped, out of them.
+		void setSpot(ecss::EntityId id, const Math::Vec3& centre, const Math::Vec3& half);
+		void dropSpot(ecss::EntityId id);
+		// An entity's spot from its box in the world (AABBComponent, its meshes' boxes together); dropped where it has none.
+		void spotEntity(ecss::EntityId entity);
 		uint32_t groupFor(List list, const std::string& key, DrawGroup&& prototype);
 		void addInstance(std::vector<InstanceRef>& refs, ecss::EntityId entity, List list, uint32_t group, uint32_t batchKey, const SfeSceneInstance& record);
 		void removeInstance(const InstanceRef& ref);
@@ -618,6 +625,7 @@ namespace SFE::Render {
 		std::mutex mPendingMutex;
 		std::vector<ecss::EntityId> mPending;
 		std::vector<ecss::EntityId> mPendingBones; // markBones', under mPendingMutex
+		std::vector<ecss::EntityId> mPendingBounds; // markBounds', under mPendingMutex
 		std::vector<ecss::EntityId> mOutlined;
 		// The entities near the camera, sorted: drawn by the near fade's groups (DrawGroup::nearFade, nearFadeEntities).
 		std::vector<ecss::EntityId> mNearFade;
@@ -655,8 +663,19 @@ namespace SFE::Render {
 		// Ids unplaced by an update, taken again by later copies (place).
 		std::vector<ecss::EntityId> mFreed;
 		std::mutex mFreedMutex;
-		// The placed copies by the 16 m square of the ground their origin is on, for the near fade.
-		std::unordered_map<int64_t, std::vector<ecss::EntityId>> mPlacedCells;
+		// Where every copy drawn stands, entity or placed, for the near fade: its box in the world, by id, and the ids by the
+		// 16 m squares of the ground each one's box covers, every square it covers; a box over more squares than a few
+		// (kWideSquares) in a list of the wide ones, which every look round goes through.
+		struct Spot {
+			Math::Vec3 centre{ 0.f };
+			Math::Vec3 half{ 0.f };
+			int x0 = 0, z0 = 0, x1 = -1, z1 = -1; // the squares it is in; none while x1 < x0
+			bool wide = false;
+			bool known = false;
+		};
+		std::vector<Spot> mSpots;
+		std::unordered_map<int64_t, std::vector<ecss::EntityId>> mSquares;
+		std::vector<ecss::EntityId> mWide;
 		// How far from the player's camera each id is drawn (place's reach; 0 any distance), by id, bound to the culls at 34.
 		std::vector<float> mReach;
 		DirtyRanges mReachDirty;

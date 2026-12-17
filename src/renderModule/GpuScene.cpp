@@ -4,9 +4,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <mutex>
+#include <shared_mutex>
 #include <tuple>
 #include <unordered_map>
 
@@ -18,7 +20,6 @@
 #include "assetsModule/modelModule/VertexStreams.h"
 #include "componentsModule/ModelComponent.h"
 #include "componentsModule/MeshComponent.h"
-#include "componentsModule/OcTreeComponent.h"
 #include "componentsModule/OutlineComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
@@ -28,6 +29,7 @@
 #include "core/Params.h"
 #include "core/Pending.h"
 #include "debugModule/Profiler.h"
+#include "logsModule/logger.h"
 #include "renderModule/ShadowSweep.h"
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/LodRule.h"
@@ -37,7 +39,6 @@
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/BatchKind.h"
 #include "renderModule/TerrainPatch.h"
-#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::Render {
@@ -589,10 +590,12 @@ namespace SFE::Render {
 		}
 		std::vector<ecss::EntityId> pending;
 		std::vector<ecss::EntityId> bones;
+		std::vector<ecss::EntityId> bounds;
 		{
 			std::lock_guard lock(mPendingMutex);
 			pending.swap(mPending);
 			bones.swap(mPendingBones);
+			bounds.swap(mPendingBounds);
 		}
 		// Of those told of a pose, only the ones whose instances carry another bone offset than their range's now: the
 		// rest would be taken out and put back as they were (~90 animated entities a frame, ~0.85 ms).
@@ -626,7 +629,16 @@ namespace SFE::Render {
 			std::set_symmetric_difference(outlined.begin(), outlined.end(), mOutlined.begin(), mOutlined.end(), std::back_inserter(pending));
 			mOutlined = std::move(outlined);
 		}
-		// So too the entities near the camera (nearFadeEntities, a handful): whoever came near or went is read again, into
+		// Where the entities whose boxes moved stand now (markBounds); a placed copy's own place says where it stands, and an
+		// entity not drawn has no spot to move.
+		std::sort(bounds.begin(), bounds.end());
+		bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
+		for (const auto entity : bounds) {
+			if (mEntityRefs.contains(entity) && !mPlaced.contains(entity)) {
+				spotEntity(entity);
+			}
+		}
+		// So too the copies near the camera (nearFadeEntities, a handful): whoever came near or went is read again, into
 		// its groups with the near fade or without.
 		if (auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>()) {
 			SFE_PROFILE_ZONE("Scene near fade");
@@ -728,6 +740,11 @@ namespace SFE::Render {
 		mPendingBones.push_back(entity);
 	}
 
+	void GpuScene::markBounds(const ecss::EntityId entity) {
+		std::lock_guard lock(mPendingMutex);
+		mPendingBounds.push_back(entity);
+	}
+
 	void GpuScene::rebuildAll(GpuMaterialTable& materials) {
 		// Every instance acquires its material again below, and every shape its own; the holds they had are given back
 		// after, each once, as the instances and shapes going would give them back. Not the table wiped: what draws by
@@ -768,6 +785,12 @@ namespace SFE::Render {
 			data.batchDirty.all();
 		}
 		mEntityRefs.clear();
+		// The entities' spots with their instances: each found again as it is added.
+		for (size_t id = 0; id < mSpots.size(); ++id) {
+			if (mSpots[id].known && !mPlaced.contains(static_cast<ecss::EntityId>(id))) {
+				dropSpot(static_cast<ecss::EntityId>(id));
+			}
+		}
 		for (auto [entity, transform, meshComp] : ECSHandler::registry().view<const ComponentsModule::TransformMatComp, const MeshComponent>()) {
 			if (transform && meshComp) {
 				addEntity(entity, materials);
@@ -1021,9 +1044,11 @@ namespace SFE::Render {
 		// Its words (EntityUser), for the G-buffer's shaders: the scene reads it again when they come or go
 		// (RenderSystem, EntityUser::takeKindChanges).
 		const bool hasWords = EntityUser::instance().get(entity)[EntityUser::kKind] != 0;
-		// Near the camera, or with no place in the octree to tell whether it is: its G-buffer groups keep the near fade.
-		const bool nearFade = !registry.hasComponent<OcTreeComponent>(entity)
-			|| std::binary_search(mNearFade.begin(), mNearFade.end(), entity);
+		// Where it stands, for the near fade; near the camera, or with no box yet to tell whether it is: its G-buffer groups
+		// keep the near fade.
+		spotEntity(entity);
+		const bool boxed = static_cast<size_t>(entity) < mSpots.size() && mSpots[entity].known;
+		const bool nearFade = !boxed || std::binary_search(mNearFade.begin(), mNearFade.end(), entity);
 		auto& refs = mEntityRefs[entity];
 
 		meshComp->forEachDrawMesh(matComp.get(), [&](const RenderMeshData& mesh, const MaterialComponent* mat) {
@@ -1083,13 +1108,15 @@ namespace SFE::Render {
 	}
 
 	namespace {
-		// The 16 m square of the ground a placed copy's origin is on (GpuScene::mPlacedCells).
-		constexpr float kPlacedCell = 16.f;
-		int64_t placedCell(const int x, const int z) {
+		// The squares of the ground the copies' spots are kept by (GpuScene::mSquares), metres a side.
+		constexpr float kSquare = 16.f;
+		// A box over more squares than this is a wide one's (GpuScene::mWide): a building, a road's mesh, a lake.
+		constexpr double kWideSquares = 64.0;
+		int64_t squareKey(const int x, const int z) {
 			return (static_cast<int64_t>(x) << 32) ^ static_cast<uint32_t>(z);
 		}
-		int64_t placedCellAt(const Math::Vec3& at) {
-			return placedCell(static_cast<int>(std::floor(at.x / kPlacedCell)), static_cast<int>(std::floor(at.z / kPlacedCell)));
+		int squareOf(const float at) {
+			return static_cast<int>(std::floor(at / kSquare));
 		}
 	}
 
@@ -1316,17 +1343,6 @@ namespace SFE::Render {
 	}
 
 	void GpuScene::applyPlacedChanges(GpuMaterialTable& materials) {
-		const auto cellOf = [](const Placed& placed) {
-			return placedCellAt(Math::Vec3{ placed.transform[3].x, placed.transform[3].y, placed.transform[3].z });
-		};
-		const auto leaveCell = [&](const ecss::EntityId id, const Placed& placed) {
-			if (const auto cell = mPlacedCells.find(cellOf(placed)); cell != mPlacedCells.end()) {
-				std::erase(cell->second, id);
-				if (cell->second.empty()) {
-					mPlacedCells.erase(cell);
-				}
-			}
-		};
 		// Where a copy goes now, in the tree or the lists: its instances taken away and given again when that changes, or
 		// when `again` (its parts drawn otherwise: posed, unposed, its bones' room taken anew).
 		const auto rehome = [&](const ecss::EntityId id, Placed& placed, const bool again) {
@@ -1357,7 +1373,7 @@ namespace SFE::Render {
 				boundPlaced(placed);
 				placed.inTree = treeWanted(placed, materials);
 				auto& stored = mPlaced[change.id] = placed;
-				mPlacedCells[cellOf(stored)].push_back(change.id);
+				setSpot(change.id, stored.centre, stored.half);
 				removeEntity(change.id);
 				addPlaced(change.id, stored, materials);
 				setReachOf(change.id, change.reach);
@@ -1372,7 +1388,6 @@ namespace SFE::Render {
 					if (found->second.inTree) {
 						mTreeTouched.push_back(change.id);
 					}
-					leaveCell(change.id, found->second);
 					mPlaced.erase(found);
 					removeEntity(change.id);
 					setReachOf(change.id, 0.f);
@@ -1391,10 +1406,9 @@ namespace SFE::Render {
 				break;
 			case PlacedChange::Kind::Move:
 				if (found != mPlaced.end()) {
-					leaveCell(change.id, found->second);
 					found->second.transform = change.transform;
 					boundPlaced(found->second);
-					mPlacedCells[cellOf(found->second)].push_back(change.id);
+					setSpot(change.id, found->second.centre, found->second.half);
 					mMoved.push_back(change.id);
 					// The lists' while it moves: out of the tree at its first move, back once it has lain still (below).
 					mMoving[change.id] = now;
@@ -1412,6 +1426,7 @@ namespace SFE::Render {
 					const bool wasInTree = found->second.inTree;
 					found->second.shape = change.shape;
 					boundPlaced(found->second);
+					setSpot(change.id, found->second.centre, found->second.half);
 					found->second.inTree = treeWanted(found->second, materials);
 					if (wasInTree || found->second.inTree) {
 						mTreeTouched.push_back(change.id);
@@ -1637,6 +1652,10 @@ namespace SFE::Render {
 	}
 
 	void GpuScene::removeEntity(const ecss::EntityId entity) {
+		// An entity's spot goes with its instances; a placed copy's is its place's (applyPlacedChanges).
+		if (!mPlaced.contains(entity)) {
+			dropSpot(entity);
+		}
 		const auto it = mEntityRefs.find(entity);
 		if (it == mEntityRefs.end()) {
 			return;
@@ -1734,54 +1753,111 @@ namespace SFE::Render {
 		const float reach = nearFadeReach(cameraNear);
 		const float keep = 2.f * reach;
 		std::vector<ecss::EntityId> near;
-		auto* octrees = ECSHandler::getSystem<SystemsModule::OcTreeSystem>();
-		const auto apart = [&](const Math::Vec3& centre, const Math::Vec3& half) {
+		const auto look = [&](const ecss::EntityId id) {
+			const auto& spot = mSpots[id];
 			// How far the camera is outside the box, 0 inside.
-			const Math::Vec3 out{ (std::max)(std::abs(camera.x - centre.x) - half.x, 0.f), (std::max)(std::abs(camera.y - centre.y) - half.y, 0.f),
-				(std::max)(std::abs(camera.z - centre.z) - half.z, 0.f) };
-			return Math::length(out);
+			const Math::Vec3 out{ (std::max)(std::abs(camera.x - spot.centre.x) - spot.half.x, 0.f),
+				(std::max)(std::abs(camera.y - spot.centre.y) - spot.half.y, 0.f), (std::max)(std::abs(camera.z - spot.centre.z) - spot.half.z, 0.f) };
+			const float distance = Math::length(out);
+			if (distance <= reach || (distance <= keep && std::binary_search(mNearFade.begin(), mNearFade.end(), id))) {
+				near.push_back(id);
+			}
 		};
-		FrustumModule::AABB box;
-		box.center = camera;
-		box.extents = Math::Vec3{ keep };
-		if (octrees) {
-			octrees->forEachOctreeInAABB(box, [&](SystemsModule::OcTreeSystem::SysOcTree& tree) {
-				auto lock = tree.readLock();
-				tree.forEachObject([&](const auto& object) {
-					const float distance = apart(object.pos, object.size);
-					if (distance <= reach || (distance <= keep && std::binary_search(mNearFade.begin(), mNearFade.end(), object.data))) {
-						near.push_back(object.data);
-					}
-				}, [&](const Math::Vec3& nodePos, const float nodeSize, const auto&) {
-					return SystemsModule::OcTreeSystem::SysOcTree::isAABBInBoxAny(camera, Math::Vec3{ keep }, nodePos, nodeSize);
-				});
-			});
-		}
-		// And the copies placed without an entity, by the squares of the ground round the camera.
-		const int x0 = static_cast<int>(std::floor((camera.x - keep) / kPlacedCell));
-		const int x1 = static_cast<int>(std::floor((camera.x + keep) / kPlacedCell));
-		const int z0 = static_cast<int>(std::floor((camera.z - keep) / kPlacedCell));
-		const int z1 = static_cast<int>(std::floor((camera.z + keep) / kPlacedCell));
-		// A copy is as wide as its crown: those standing two squares off may still reach over the camera.
-		constexpr int kReachOver = 2;
-		for (int z = z0 - kReachOver; z <= z1 + kReachOver; ++z) {
-			for (int x = x0 - kReachOver; x <= x1 + kReachOver; ++x) {
-				const auto cell = mPlacedCells.find(placedCell(x, z));
-				if (cell == mPlacedCells.end()) {
-					continue;
-				}
-				for (const auto id : cell->second) {
-					const auto& placed = mPlaced.at(id);
-					const float distance = apart(placed.centre, placed.half);
-					if (distance <= reach || (distance <= keep && std::binary_search(mNearFade.begin(), mNearFade.end(), id))) {
-						near.push_back(id);
+		// The squares round the camera, each copy in every square its box covers; and the wide ones.
+		for (int z = squareOf(camera.z - keep); z <= squareOf(camera.z + keep); ++z) {
+			for (int x = squareOf(camera.x - keep); x <= squareOf(camera.x + keep); ++x) {
+				if (const auto square = mSquares.find(squareKey(x, z)); square != mSquares.end()) {
+					for (const auto id : square->second) {
+						look(id);
 					}
 				}
 			}
 		}
+		for (const auto id : mWide) {
+			look(id);
+		}
 		std::sort(near.begin(), near.end());
 		near.erase(std::unique(near.begin(), near.end()), near.end());
 		return near;
+	}
+
+	void GpuScene::setSpot(const ecss::EntityId id, const Math::Vec3& centre, const Math::Vec3& half) {
+		if (static_cast<size_t>(id) >= mSpots.size()) {
+			mSpots.resize(static_cast<size_t>(id) + 1 + static_cast<size_t>(id) / 4);
+		}
+		// Wide where it covers too many squares, or where its box is not a number or past any square.
+		const double across = (std::floor((static_cast<double>(centre.x) + half.x) / kSquare) - std::floor((static_cast<double>(centre.x) - half.x) / kSquare) + 1.0)
+			* (std::floor((static_cast<double>(centre.z) + half.z) / kSquare) - std::floor((static_cast<double>(centre.z) - half.z) / kSquare) + 1.0);
+		const bool wide = !(across <= kWideSquares);
+		Spot spot{ centre, half };
+		spot.known = true;
+		spot.wide = wide;
+		if (!wide) {
+			spot.x0 = squareOf(centre.x - half.x);
+			spot.x1 = squareOf(centre.x + half.x);
+			spot.z0 = squareOf(centre.z - half.z);
+			spot.z1 = squareOf(centre.z + half.z);
+		}
+		auto& was = mSpots[id];
+		// In the same squares: only its box changes.
+		if (was.known && was.wide == spot.wide && was.x0 == spot.x0 && was.x1 == spot.x1 && was.z0 == spot.z0 && was.z1 == spot.z1) {
+			was = spot;
+			return;
+		}
+		dropSpot(id);
+		mSpots[id] = spot;
+		if (wide) {
+			mWide.push_back(id);
+			return;
+		}
+		for (int z = spot.z0; z <= spot.z1; ++z) {
+			for (int x = spot.x0; x <= spot.x1; ++x) {
+				mSquares[squareKey(x, z)].push_back(id);
+			}
+		}
+	}
+
+	void GpuScene::dropSpot(const ecss::EntityId id) {
+		if (static_cast<size_t>(id) >= mSpots.size() || !mSpots[id].known) {
+			return;
+		}
+		auto& spot = mSpots[id];
+		if (spot.wide) {
+			std::erase(mWide, id);
+		}
+		for (int z = spot.z0; z <= spot.z1; ++z) {
+			for (int x = spot.x0; x <= spot.x1; ++x) {
+				if (const auto square = mSquares.find(squareKey(x, z)); square != mSquares.end()) {
+					std::erase(square->second, id);
+					if (square->second.empty()) {
+						mSquares.erase(square);
+					}
+				}
+			}
+		}
+		spot = {};
+	}
+
+	void GpuScene::spotEntity(const ecss::EntityId entity) {
+		Math::Vec3 lo{ std::numeric_limits<float>::max() };
+		Math::Vec3 hi{ std::numeric_limits<float>::lowest() };
+		bool any = false;
+		if (auto box = ECSHandler::registry().pinComponent<ComponentsModule::AABBComponent>(entity)) {
+			std::shared_lock lock(box->mtx);
+			for (const auto& aabb : box->aabbs) {
+				for (int axis = 0; axis < 3; ++axis) {
+					lo[axis] = (std::min)(lo[axis], aabb.center[axis] - aabb.extents[axis]);
+					hi[axis] = (std::max)(hi[axis], aabb.center[axis] + aabb.extents[axis]);
+				}
+				any = true;
+			}
+		}
+		if (any) {
+			setSpot(entity, (lo + hi) * 0.5f, (hi - lo) * 0.5f);
+		}
+		else {
+			dropSpot(entity);
+		}
 	}
 
 	uint32_t GpuScene::groupFor(const List list, const std::string& key, DrawGroup&& prototype) {

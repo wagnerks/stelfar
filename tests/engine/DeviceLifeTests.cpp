@@ -14,7 +14,6 @@
 #include "propertiesModule/PropertiesSystem.h"
 #include "renderModule/DeviceLife.h"
 #include "rhi/RhiSwitch.h"
-#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 #ifdef _WIN32
@@ -68,9 +67,6 @@ namespace SFE::EngineTests {
 			}
 			auto made = Hierarchy::descendants(root);
 			made.insert(made.begin(), root);
-			if (auto* octree = ECSHandler::getSystem<SystemsModule::OcTreeSystem>()) {
-				octree->detach(made);
-			}
 			ECSHandler::destroyEntities(made);
 		}
 

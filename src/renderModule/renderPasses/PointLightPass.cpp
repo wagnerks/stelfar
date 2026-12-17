@@ -19,7 +19,6 @@
 #include "ecss/Registry.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
-#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 #include "systemsModule/SystemManager.h"
 

@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <cstdint>
 
 #include <miniaudio.h>
@@ -45,6 +46,18 @@ namespace SFE::SystemsModule {
 		float& kRingWidth = Params::value("Audio", "room ring q", 2.5f, { .help = "How narrow each of a room's own notes "
 			"is (the filter's Q): soft walls ring broad, hard ones narrow.", .min = 0.5f, .max = 10.f });
 		constexpr float kSpeedOfSound = 343.f;
+		// What stands between a sound in the world and the listener (AudioSystem::setObstacles): what each thing across the
+		// way leaves of it, and of its highs. Read every frame.
+		float& kObstacleGain = Params::value("Audio", "obstacle gain", 0.9f, { .help = "What of a sound's volume each "
+			"thing between it and the listener (a tree, a wall) leaves.", .min = 0.f, .max = 1.f });
+		float& kObstacleHighs = Params::value("Audio", "obstacle highs", 0.8f, { .help = "What of the highest a sound is "
+			"heard up to each thing between it and the listener leaves: 0.8, 16 kHz past one, 10 past two.", .min = 0.f, .max = 1.f });
+		float& kObstacleLeastHighs = Params::value("Audio", "obstacle least highs", 700.f, { .help = "Hz: the dullest "
+			"what stands between a sound and the listener makes it, however much does.", .min = 20.f, .max = 20000.f });
+		float& kObstacleLook = Params::value("Audio", "obstacle look", 0.2f, { .help = "Seconds between looks at what "
+			"stands between each sound in the world and the listener; what is heard eases to what is found over one.",
+			.min = 0.02f, .max = 2.f });
+		constexpr float kAllHighs = 20000.f;
 
 		void setPosition(ma_sound* sound, const Math::Vec3& pos) {
 			ma_sound_set_position(sound, pos.x, pos.y, pos.z);
@@ -432,14 +445,24 @@ namespace SFE::SystemsModule {
 		Sound sound;
 		ma_lpf_node filter{};
 		bool filterReady = false;
-		float cutoff = 0.f;
+		float cutoff = 0.f; // the filter's now
 		ma_uint32 channels = 2;
 		ma_uint32 sampleRate = 48000;
-		// What it is heard through, if anything, and how setVoice last asked for it to be heard.
+		// What it is heard through, if anything, and how it was last asked to be heard.
 		Ear* ear = nullptr;
 		bool walled = false; // heard through the walls now
 		bool spatial = true;
 		bool reverb = true;
+		float volume = 0.f;          // as asked
+		float askedCutoff = kAllHighs;
+		// What stands between it and the listener: as last found, and as heard now (eased to it); when it is looked at
+		// next (AudioSystem::mClock), and whether it has been since it came into the world.
+		float obstacles = 0.f;
+		float heardObstacles = 0.f;
+		double lookAt = 0.0;
+		bool looked = false;
+		// Played once and let go of (a one-shot): taken away as it ends.
+		bool loose = false;
 
 		// The last node of its own chain: what goes on to the device or to an ear.
 		ma_node* out() {
@@ -508,7 +531,7 @@ namespace SFE::SystemsModule {
 		std::unique_ptr<Voice, VoiceDeleter> voice(new Voice);
 		voice->channels = ma_engine_get_channels(mEngine.get());
 		voice->sampleRate = ma_engine_get_sample_rate(mEngine.get());
-		voice->cutoff = 20000.f;
+		voice->cutoff = kAllHighs;
 		const auto config = ma_lpf_node_config_init(voice->channels, voice->sampleRate, voice->cutoff, 2);
 		if (ma_lpf_node_init(ma_engine_get_node_graph(mEngine.get()), &config, nullptr, &voice->filter) == MA_SUCCESS) {
 			voice->filterReady = true;
@@ -525,27 +548,78 @@ namespace SFE::SystemsModule {
 	}
 
 	void AudioSystem::setVoice(const uint32_t id, const VoiceParams& params) {
-		const auto it = mVoices.find(id);
-		if (it == mVoices.end()) {
-			return;
+		if (const auto it = mVoices.find(id); it != mVoices.end()) {
+			set(*it->second, params);
 		}
-		auto& voice = *it->second;
+	}
+
+	void AudioSystem::set(Voice& voice, const VoiceParams& params) {
 		auto* sound = voice.sound.get();
 		ma_sound_set_spatialization_enabled(sound, params.spatial);
 		setPosition(sound, params.pos);
-		ma_sound_set_volume(sound, params.volume);
 		ma_sound_set_pitch(sound, params.pitch);
 		ma_sound_set_min_distance(sound, params.minDistance);
 		ma_sound_set_max_distance(sound, params.maxDistance);
-		// Refiltered only for a change that can be heard.
-		if (voice.filterReady && std::abs(params.cutoff - voice.cutoff) > voice.cutoff * 0.05f) {
-			voice.cutoff = params.cutoff;
-			const auto config = ma_lpf_config_init(ma_format_f32, voice.channels, voice.sampleRate, params.cutoff, 2);
-			ma_lpf_node_reinit(&config, &voice.filter);
-		}
+		voice.volume = params.volume;
+		voice.askedCutoff = params.cutoff;
 		voice.spatial = params.spatial;
 		voice.reverb = params.reverb;
-		route(sound, voice.out(), voice.ear, voice.walled, voice.spatial, voice.reverb);
+		// Come into the world: what stands between it and the listener found at once, heard as it is.
+		if (!voice.spatial) {
+			voice.obstacles = voice.heardObstacles = 0.f;
+			voice.looked = false;
+		}
+		else if (!voice.looked) {
+			voice.obstacles = voice.heardObstacles = obstaclesAt(params.pos);
+			voice.lookAt = mClock + kObstacleLook;
+			voice.looked = true;
+		}
+		heard(voice);
+		route(voice);
+	}
+
+	void AudioSystem::heard(Voice& voice) {
+		const auto past = obstructed(voice.spatial ? voice.heardObstacles : 0.f);
+		ma_sound_set_volume(voice.sound.get(), voice.volume * past.gain);
+		const float cutoff = (std::min)(voice.askedCutoff, past.cutoff);
+		// Refiltered only for a change that can be heard.
+		if (voice.filterReady && std::abs(cutoff - voice.cutoff) > voice.cutoff * 0.05f) {
+			voice.cutoff = cutoff;
+			const auto config = ma_lpf_config_init(ma_format_f32, voice.channels, voice.sampleRate, cutoff, 2);
+			ma_lpf_node_reinit(&config, &voice.filter);
+		}
+	}
+
+	AudioSystem::Obstructed AudioSystem::obstructed(const float obstacles) {
+		if (!(obstacles > 0.f)) {
+			return {};
+		}
+		return { std::pow(kObstacleGain, obstacles), (std::max)(kAllHighs * std::pow(kObstacleHighs, obstacles), (std::min)(kObstacleLeastHighs, kAllHighs)) };
+	}
+
+	float AudioSystem::obstaclesAt(const Math::Vec3& at) const {
+		if (!mEngine || mObstacles.empty()) {
+			return 0.f;
+		}
+		const auto listener = ma_engine_listener_get_position(mEngine.get(), 0);
+		const Math::Vec3 from{ listener.x, listener.y, listener.z };
+		float count = 0.f;
+		for (const auto& [owner, obstacles] : mObstacles) {
+			count += (std::max)(obstacles(from, at), 0.f);
+		}
+		return count;
+	}
+
+	void AudioSystem::setObstacles(const void* owner, Obstacles obstacles) {
+		std::erase_if(mObstacles, [owner](const auto& one) { return one.first == owner; });
+		if (obstacles) {
+			mObstacles.emplace_back(owner, std::move(obstacles));
+		}
+	}
+
+	float AudioSystem::obstaclesOf(const uint32_t id) const {
+		const auto it = mVoices.find(id);
+		return it != mVoices.end() && it->second->spatial ? it->second->heardObstacles : 0.f;
 	}
 
 	void AudioSystem::setEnclosure(const Enclosure& enclosure) {
@@ -650,7 +724,13 @@ namespace SFE::SystemsModule {
 		}
 	}
 
-	void AudioSystem::route(ma_sound* sound, ma_node* out, Ear*& ear, bool& walled, const bool spatial, const bool reverb) {
+	void AudioSystem::route(Voice& voice) {
+		ma_sound* sound = voice.sound.get();
+		ma_node* out = voice.out();
+		Ear*& ear = voice.ear;
+		bool& walled = voice.walled;
+		const bool spatial = voice.spatial;
+		const bool reverb = voice.reverb;
 		const ma_vec3f pos = ma_sound_get_position(sound);
 		// Where it is heard from: through the walls of the room the listener is in, when it sounds outside it.
 		const bool behind = mWalls && spatial && outside(mEnclosure, Math::Vec3(pos.x, pos.y, pos.z));
@@ -720,14 +800,6 @@ namespace SFE::SystemsModule {
 		}
 	}
 
-	void AudioSystem::stop(Sound& sound, Ear*& ear) {
-		sound.reset();
-		if (ear) {
-			ear->release();
-			ear = nullptr;
-		}
-	}
-
 	void AudioSystem::update(float dt) {
 		if (!mEngine) {
 			return;
@@ -753,6 +825,7 @@ namespace SFE::SystemsModule {
 			}
 		}
 		++mFrame;
+		mClock += dt;
 		updateListener();
 		if (mSpatial && mSpatial->reverbReady) {
 			// All the reverb gives is wet: its volume is the wet level.
@@ -762,78 +835,79 @@ namespace SFE::SystemsModule {
 		for (auto [entity, source, transform] : ECSHandler::registry().view<AudioSourceComponent, const TransformComponent>()) {
 			auto it = mSources.find(entity);
 			if (it != mSources.end() && (!source->mPlaying || it->second.path != source->mPath || it->second.stream != source->mStream)) {
-				stop(it->second.sound, it->second.ear);
+				mVoices.erase(it->second.voice);
 				mSources.erase(it);
 				it = mSources.end();
 			}
 			if (!source->mPlaying) {
 				continue;
 			}
-
-			bool starting = false;
 			if (it == mSources.end()) {
 				auto sound = loadSound(source->mPath, source->mStream);
 				if (!sound) {
 					source->mPlaying = false;
 					continue;
 				}
-				it = mSources.emplace(entity, Source{ std::move(sound), source->mPath, source->mStream }).first;
-				starting = true;
+				// Started at no volume, set below before it is heard: not from the world's origin at full volume.
+				const uint32_t voice = addVoice(std::move(sound), source->mLoop);
+				it = mSources.emplace(entity, Source{ voice, source->mPath, source->mStream }).first;
 			}
-			else if (ma_sound_at_end(it->second.sound.get())) {
-				stop(it->second.sound, it->second.ear);
+			else if (voiceEnded(it->second.voice)) {
+				mVoices.erase(it->second.voice);
 				mSources.erase(it);
 				source->mPlaying = false;
 				continue;
 			}
-
-			auto* sound = it->second.sound.get();
 			it->second.seenFrame = mFrame;
-			ma_sound_set_pitch(sound, source->mPitch);
-			ma_sound_set_looping(sound, source->mLoop);
-			ma_sound_set_spatialization_enabled(sound, source->mSpatial);
-			ma_sound_set_min_distance(sound, source->mMinDistance);
-			ma_sound_set_max_distance(sound, source->mMaxDistance);
-			float volume = source->mVolume;
-			if (transform) {
-				const Math::Vec3 pos(transform->copyTransform()[3]);
-				setPosition(sound, pos);
-				// miniaudio's falloff only levels out at the far distance, it never goes quiet: the last fifth of the way
-				// fades it to nothing, or a fire is heard faintly across the whole map.
-				if (source->mSpatial) {
-					const auto listener = ma_engine_listener_get_position(mEngine.get(), 0);
-					const float distance = Math::length(pos - Math::Vec3(listener.x, listener.y, listener.z));
-					const float fade = (std::max)(0.2f * source->mMaxDistance, 0.01f);
-					volume *= std::clamp((source->mMaxDistance - distance) / fade, 0.f, 1.f);
-				}
+			auto& voice = *mVoices.at(it->second.voice);
+			ma_sound_set_looping(voice.sound.get(), source->mLoop);
+			VoiceParams params;
+			const ma_vec3f was = ma_sound_get_position(voice.sound.get());
+			params.pos = transform ? Math::Vec3(transform->copyTransform()[3]) : Math::Vec3{ was.x, was.y, was.z };
+			params.volume = source->mVolume;
+			params.pitch = source->mPitch;
+			params.spatial = source->mSpatial;
+			params.minDistance = source->mMinDistance;
+			params.maxDistance = source->mMaxDistance;
+			// miniaudio's falloff only levels out at the far distance, it never goes quiet: the last fifth of the way
+			// fades it to nothing, or a fire is heard faintly across the whole map.
+			if (transform && source->mSpatial) {
+				const auto listener = ma_engine_listener_get_position(mEngine.get(), 0);
+				const float distance = Math::length(params.pos - Math::Vec3(listener.x, listener.y, listener.z));
+				const float fade = (std::max)(0.2f * source->mMaxDistance, 0.01f);
+				params.volume *= std::clamp((source->mMaxDistance - distance) / fade, 0.f, 1.f);
 			}
-			ma_sound_set_volume(sound, volume);
-			route(sound, sound, it->second.ear, it->second.walled, source->mSpatial, true);
-			// Started once it is set and sent where it is heard, not from the world's origin at full volume.
-			if (starting) {
-				ma_sound_start(sound);
-			}
+			set(voice, params);
 		}
 
 		// Sources whose component or entity is gone.
-		for (auto& [entity, source] : mSources) {
-			if (source.seenFrame != mFrame) {
-				stop(source.sound, source.ear);
+		std::erase_if(mSources, [this](const auto& source) {
+			if (source.second.seenFrame == mFrame) {
+				return false;
 			}
-		}
-		std::erase_if(mSources, [](const auto& source) { return !source.second.sound; });
-		// One-shots that have ended; the others turned to where the listener now is.
-		for (auto& shot : mOneShots) {
-			if (ma_sound_at_end(shot.sound.get()) || !ma_sound_is_playing(shot.sound.get())) {
-				stop(shot.sound, shot.ear);
+			mVoices.erase(source.second.voice);
+			return true;
+		});
+		// Every voice: a one-shot that has ended let go of; the rest heard past what stands between them and the listener,
+		// looked at again once a look, and turned to where the listener now is.
+		const float ease = (std::min)(dt / (std::max)(kObstacleLook, 1e-3f), 1.f);
+		for (auto it = mVoices.begin(); it != mVoices.end();) {
+			auto& voice = *it->second;
+			if (voice.loose && (ma_sound_at_end(voice.sound.get()) || !ma_sound_is_playing(voice.sound.get()))) {
+				it = mVoices.erase(it);
+				continue;
 			}
-			else {
-				route(shot.sound.get(), shot.sound.get(), shot.ear, shot.walled, true, true);
+			if (voice.spatial && voice.looked) {
+				if (mClock >= voice.lookAt) {
+					const ma_vec3f at = ma_sound_get_position(voice.sound.get());
+					voice.obstacles = obstaclesAt({ at.x, at.y, at.z });
+					voice.lookAt = mClock + kObstacleLook;
+				}
+				voice.heardObstacles += (voice.obstacles - voice.heardObstacles) * ease;
 			}
-		}
-		std::erase_if(mOneShots, [](const OneShot& shot) { return !shot.sound; });
-		for (auto& [id, voice] : mVoices) {
-			route(voice->sound.get(), voice->out(), voice->ear, voice->walled, voice->spatial, voice->reverb);
+			heard(voice);
+			route(voice);
+			++it;
 		}
 	}
 
@@ -866,22 +940,25 @@ namespace SFE::SystemsModule {
 		ma_engine_listener_set_world_up(mEngine.get(), 0, up.x, up.y, up.z);
 	}
 
-	void AudioSystem::startOneShot(Sound sound) {
-		OneShot shot{ std::move(sound) };
-		// Sent where it is heard before it starts.
-		route(shot.sound.get(), shot.sound.get(), shot.ear, shot.walled, true, true);
-		ma_sound_start(shot.sound.get());
-		mOneShots.push_back(std::move(shot));
+	void AudioSystem::startOneShot(Sound sound, const Math::Vec3& pos, const float volume) {
+		const float pitch = ma_sound_get_pitch(sound.get());
+		const uint32_t id = addVoice(std::move(sound), false);
+		auto& voice = *mVoices.at(id);
+		voice.loose = true;
+		VoiceParams params;
+		params.pos = pos;
+		params.volume = volume;
+		params.pitch = pitch;
+		// As far as miniaudio hears a sound by itself (its own defaults): quieter the further off, to any distance.
+		params.minDistance = 1.f;
+		params.maxDistance = std::numeric_limits<float>::max();
+		set(voice, params);
 	}
 
 	void AudioSystem::playOneShot(std::string_view path, const Math::Vec3& pos, float volume) {
-		auto sound = loadSound(path, false);
-		if (!sound) {
-			return;
+		if (auto sound = loadSound(path, false)) {
+			startOneShot(std::move(sound), pos, volume);
 		}
-		setPosition(sound.get(), pos);
-		ma_sound_set_volume(sound.get(), volume);
-		startOneShot(std::move(sound));
 	}
 
 	void AudioSystem::playSlice(std::string_view path, const float start, const float length, const Math::Vec3& pos, const float volume, const float pitch) {
@@ -890,9 +967,7 @@ namespace SFE::SystemsModule {
 			return;
 		}
 		cut(sound.get(), start, length, pitch);
-		setPosition(sound.get(), pos);
-		ma_sound_set_volume(sound.get(), volume);
-		startOneShot(std::move(sound));
+		startOneShot(std::move(sound), pos, volume);
 	}
 
 	void AudioSystem::cut(ma_sound* sound, const float start, const float length, const float pitch) {
@@ -1062,7 +1137,11 @@ namespace SFE::SystemsModule {
 
 	bool AudioSystem::isPlaying(ecss::EntityId entity) const {
 		const auto it = mSources.find(entity);
-		return it != mSources.end() && ma_sound_is_playing(it->second.sound.get());
+		if (it == mSources.end()) {
+			return false;
+		}
+		const auto voice = mVoices.find(it->second.voice);
+		return voice != mVoices.end() && ma_sound_is_playing(voice->second->sound.get());
 	}
 
 	void AudioSystem::setMasterVolume(float volume) {

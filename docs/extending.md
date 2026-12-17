@@ -136,10 +136,12 @@ is described in its header.
   `Geometry` / `wordless` off draws every one by the variant that reads them, to compare.
 - **Near fade** (`sfe.glsl`, `sfeNearFaded`): a surface a few centimetres from the eye is dithered away so the camera
   never sees into it. Its discard turns off early-Z for every pixel the shader draws, so only what comes near the camera
-  is drawn with it: GpuScene asks the octree each frame for the entities whose boxes lie within a few near planes of the
-  camera (`nearFadeEntities`, kept a little longer as the camera goes) and draws them in groups of their own
-  (`DrawGroup::nearFade`); the rest by the fragment shader's `SFE_NO_NEAR_FADE` variant, and an entity with no place in
-  the octree, which nothing can say is far, keeps it. A wood's solid surfaces drew a quarter faster.
+  is drawn with it: GpuScene keeps where every copy it draws stands, entities and placed copies alike -- each one's box
+  by the 16 m squares of the ground it covers (`mSpots`, `mSquares`; a box over many squares in a list of the wide
+  ones), an entity's from its AABBComponent as AABB_UPDATED tells of a move (`markBounds`) -- and each frame takes those
+  whose boxes lie within a few near planes of the camera (`nearFadeEntities`, kept a little longer as the camera goes),
+  drawn in groups of their own (`DrawGroup::nearFade`); the rest by the fragment shader's `SFE_NO_NEAR_FADE` variant,
+  and an entity with no box yet, which nothing can say is far, keeps it. A wood's solid surfaces drew a quarter faster.
 - **Decals** (`renderModule/Decals.h`): pictures laid on a surface and worked into its colour, normal and roughness where
   the surface works those out (`sfe_decals.glsl`). A model's are in the file beside it, `<model>.decals.json`, in its rest
   position, so they ride on the parts they lie on; the world's, for a ground shader to read with `sfeDecals(kSfeWorldDecals, ...)`,

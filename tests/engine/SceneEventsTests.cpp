@@ -21,7 +21,6 @@
 #include "core/Pending.h"
 #include "renderModule/Environment.h"
 #include "renderModule/FrameBlackboard.h"
-#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::EngineTests {
@@ -56,16 +55,13 @@ namespace SFE::EngineTests {
 			return root;
 		}
 
-		// What a scene made, taken out: off the octree, destroyed, and `frames` frames run after.
+		// What a scene made, taken out: destroyed, and `frames` frames run after.
 		void takeOutScene(const ecss::EntityId root, const int frames) {
 			if (root == ecss::INVALID_ID) {
 				return;
 			}
 			auto made = Hierarchy::descendants(root);
 			made.insert(made.begin(), root);
-			if (auto* octree = ECSHandler::getSystem<SystemsModule::OcTreeSystem>()) {
-				octree->detach(made);
-			}
 			ECSHandler::destroyEntities(made);
 			step(frames);
 		}
@@ -237,9 +233,6 @@ namespace SFE::EngineTests {
 			}
 			auto made = Hierarchy::descendants(root);
 			made.insert(made.begin(), root);
-			if (auto* octree = ECSHandler::getSystem<SystemsModule::OcTreeSystem>()) {
-				octree->detach(made);
-			}
 			ECSHandler::destroyEntities(made);
 			step();
 		});

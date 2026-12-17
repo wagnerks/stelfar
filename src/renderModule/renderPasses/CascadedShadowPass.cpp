@@ -49,7 +49,6 @@
 #include "mathModule/Forward.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
-#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/SystemManager.h"
 #include "logsModule/logger.h"
 

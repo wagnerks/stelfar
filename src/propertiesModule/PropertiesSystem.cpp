@@ -22,10 +22,8 @@
 #include "componentsModule/MaterialComponent.h"
 #include "componentsModule/MeshComponent.h"
 #include "componentsModule/ModelComponent.h"
-#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/PhysicsSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
-#include "componentsModule/OcTreeComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "componentsModule/Hierarchy.h"
 #include "core/ECSHandler.h"
@@ -57,7 +55,6 @@ namespace SFE::PropertiesModule {
 			auto entity = ECSHandler::registry().takeEntity();
 			auto aabbCmp = ECSHandler::addComponent<SFE::ComponentsModule::AABBComponent>(entity);
 			aabbCmp->aabbScale = 1.f;
-			ECSHandler::addComponent<OcTreeComponent>(entity);
 			auto modelComp = ECSHandler::addComponent<ModelComponent>(entity, entity);
 			modelComp->mPath = path;
 			modelComp->boneMatrices = model->getDefaultBoneMatrices();
@@ -569,7 +566,7 @@ namespace SFE::PropertiesModule {
 		Reload reload;
 		auto kept = reloadNode(scene.root, scene.read, fresh, reload);
 
-		// What went from the file taken out with its children: off the octree, then destroyed.
+		// What went from the file taken out with its children, destroyed.
 		if (!reload.gone.empty()) {
 			std::vector<ecss::EntityId> doomed;
 			for (const auto entity : reload.gone) {
@@ -584,9 +581,6 @@ namespace SFE::PropertiesModule {
 				if (auto* render = ECSHandler::getSystem<SystemsModule::RenderSystem>()) {
 					worldLock = render->lockWorldMutate();
 				}
-			}
-			if (auto* octree = ECSHandler::getSystem<SystemsModule::OcTreeSystem>()) {
-				octree->detach(doomed);
 			}
 			ECSHandler::destroyEntities(doomed);
 		}
@@ -650,7 +644,6 @@ namespace SFE::PropertiesModule {
 		}
 
 		ECSHandler::registry().addComponent<ComponentsModule::AABBComponent>(entity);
-		ECSHandler::registry().addComponent<OcTreeComponent>(entity);
 		applyProperties(entity, properties);
 		ECSHandler::registry().addComponent<IsDrawableComponent>(entity);
 		ModelBinding::bind(entity);

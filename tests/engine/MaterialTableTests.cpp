@@ -17,7 +17,6 @@
 #include "componentsModule/MaterialComponent.h"
 #include "componentsModule/MeshComponent.h"
 #include "componentsModule/ModelComponent.h"
-#include "componentsModule/OcTreeComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/FileSystem.h"
 #include "core/Params.h"
@@ -31,7 +30,6 @@
 #include "renderModule/MaterialRules.h"
 #include "renderModule/MaterialTextures.h"
 #include "systemsModule/TasksManager.h"
-#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::EngineTests {
@@ -55,7 +53,7 @@ namespace SFE::EngineTests {
 		}
 
 		// Frames until the G-buffer list holds `batches` batches of `mesh`, as many as the spawned entities take to
-		// reach the scene through the transform, AABB and octree workers.
+		// reach the scene through the transform and AABB workers.
 		size_t stepUntil(const uint32_t mesh, const size_t batches) {
 			const auto& scene = ECSHandler::getSystem<SystemsModule::RenderSystem>()->scene();
 			for (int frame = 0; frame < 300 && scene.batchesOfMesh(GpuScene::List::GBuffer, mesh) < batches; ++frame) {
@@ -1185,8 +1183,9 @@ namespace SFE::EngineTests {
 	}
 
 	// The near fade's discard (sfe.glsl) is drawn only for what comes near the camera: an entity whose box the camera is in
-	// is drawn by a group with it, one 100 m away by a group without, and one with no place in the octree, which nothing
-	// can say is far, by a group with it.
+	// is drawn by a group with it, one 100 m away by a group without, and one with no box, which nothing can say is far, by
+	// a group with it. The far one brought to the camera is drawn with it from then on: where an entity stands is followed
+	// as its box moves (AABB_UPDATED, GpuScene::markBounds).
 	TEST(EngineTest, OnlyWhatIsNearTheCameraKeepsTheNearFade) {
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		ASSERT_NE(renderSystem, nullptr);
@@ -1201,7 +1200,6 @@ namespace SFE::EngineTests {
 			registry.addComponent<ComponentsModule::AABBComponent>(id)->defaultAabbs = {
 				FrustumModule::AABB(Math::Vec3{ -0.2f }, Math::Vec3{ 0.2f })
 			};
-			registry.addComponent<OcTreeComponent>(id);
 			auto transform = registry.pinComponent<TransformComponent>(id);
 			transform->setPos(at);
 			transform->markDirty();
@@ -1211,9 +1209,6 @@ namespace SFE::EngineTests {
 		const auto far = placed(camera + Math::Vec3{ 100.f, 0.f, 0.f });
 		const auto unplaced = spawn(kMesh, material);
 		const Finally takeOut([near, far, unplaced] {
-			if (auto* octree = ECSHandler::getSystem<SystemsModule::OcTreeSystem>()) {
-				octree->detach({ near, far });
-			}
 			ECSHandler::destroyEntity(near);
 			ECSHandler::destroyEntity(far);
 			ECSHandler::destroyEntity(unplaced);
@@ -1235,7 +1230,17 @@ namespace SFE::EngineTests {
 		}
 		EXPECT_EQ(fades(near), 1) << "the entity the camera stands in was drawn without the near fade";
 		EXPECT_EQ(fades(far), 0) << "the entity 100 m away was drawn with the near fade";
-		EXPECT_EQ(fades(unplaced), 1) << "the entity with no place in the octree was drawn without the near fade";
+		EXPECT_EQ(fades(unplaced), 1) << "the entity with no box was drawn without the near fade";
+
+		{
+			auto transform = registry.pinComponent<TransformComponent>(far);
+			transform->setPos(camera);
+			transform->markDirty();
+		}
+		for (int frame = 0; frame < 300 && fades(far) != 1; ++frame) {
+			step();
+		}
+		EXPECT_EQ(fades(far), 1) << "the entity brought to the camera was still drawn without the near fade";
 		EXPECT_TRUE(scene.validate());
 	}
 

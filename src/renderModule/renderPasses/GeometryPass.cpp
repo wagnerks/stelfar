@@ -37,7 +37,6 @@
 #include "ecss/Registry.h"
 #include "logsModule/logger.h"
 #include "systemsModule/systems/CameraSystem.h"
-#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 #include "systemsModule/SystemManager.h"
 

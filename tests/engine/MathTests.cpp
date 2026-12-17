@@ -7,6 +7,7 @@
 #include "mathModule/Geometry.h"
 #include "mathModule/Projection.h"
 #include "mathModule/Utils.h"
+#include "assetsModule/modelModule/BoundingVolume.h"
 
 // Pure math: no engine state, checked by invariants and hand-computed values rather than another library.
 namespace SFE::MathTests {
@@ -344,11 +345,6 @@ namespace SFE::MathTests {
 	}
 }
 
-#include <random>
-#include <set>
-
-#include "containersModule/OcTree.h"
-
 namespace SFE::MathTests {
 	TEST(MathFrustum, CullFacesClassifiesInsideCrossingAndOutside) {
 		const auto frustum = FrustumModule::createFrustum(orthoRH_NO(-10.f, 10.f, -10.f, 10.f, 1.f, 100.f));
@@ -363,84 +359,5 @@ namespace SFE::MathTests {
 
 		faces = FrustumModule::kAllFrustumFaces;
 		EXPECT_FALSE(FrustumModule::cullFrustumFaces(frustum, Vec3{0.f, 0.f, 10.f}, Vec3{1.f}, faces));
-	}
-
-	// The masked walk must visit exactly what a test of every object against every face accepts.
-	TEST(MathFrustum, OctreeWalkMatchesBruteForce) {
-		using Tree = OcTree<int, 5, 256>;
-		Tree tree(Vec3{0.f, 256.f, 0.f});
-
-		std::mt19937 rng(7);
-		std::uniform_real_distribution<float> coord(-20.f, 276.f);
-		std::uniform_real_distribution<float> extent(0.1f, 12.f);
-		std::vector<std::pair<Vec3, Vec3>> objects;
-		for (int i = 0; i < 4000; ++i) {
-			const Vec3 pos{coord(rng), coord(rng) - 10.f, coord(rng)};
-			const Vec3 size{extent(rng), extent(rng), extent(rng)};
-			if (tree.insert(pos, size, i)) {
-				objects.emplace_back(pos, size);
-			}
-			else {
-				objects.emplace_back(Vec3{}, Vec3{-1.f});
-			}
-		}
-
-		const Mat4 view = inverseAffine(translate(Mat4{1.f}, Vec3{-30.f, 120.f, 300.f}) * Quat::fromEulerDegrees(Vec3{-10.f, -35.f, 0.f}).toMat4());
-		for (const Mat4& projection : {perspectiveRH_NO(radians(60.f), 1.6f, 0.5f, 250.f), orthoRH_NO(-60.f, 60.f, -40.f, 40.f, 1.f, 400.f)}) {
-			const auto frustum = FrustumModule::createFrustum(projection * view);
-
-			std::set<int> walked;
-			tree.forEachObjectInsideFrustum(frustum, [&walked](int id) { walked.insert(id); });
-
-			std::set<int> expected;
-			for (int i = 0; i < static_cast<int>(objects.size()); ++i) {
-				if (objects[i].second.x >= 0.f && FrustumModule::AABB::isOnFrustum(frustum, objects[i].first, objects[i].second)) {
-					expected.insert(i);
-				}
-			}
-
-			EXPECT_FALSE(expected.empty());
-			EXPECT_LT(expected.size(), objects.size());
-			EXPECT_EQ(walked, expected);
-		}
-	}
-}
-
-namespace SFE::MathTests {
-	std::vector<Vec3> octreeCells(const Vec3& lo, const Vec3& hi) {
-		std::vector<Vec3> cells;
-		forEachOctreeCell(FrustumModule::AABB(lo, hi), 4096.f, [&cells](const Vec3& corner) { cells.push_back(corner); });
-		return cells;
-	}
-
-	TEST(OcTreeGrid, CellsCoverTheBoxAndNothingElse) {
-		EXPECT_EQ(octreeCells({10.f, 10.f, 10.f}, {20.f, 20.f, 20.f}), (std::vector<Vec3>{{0.f, 4096.f, 0.f}}));
-		// ending exactly on a boundary stays in one cell
-		EXPECT_EQ(octreeCells({0.f, 0.f, 0.f}, {4096.f, 4096.f, 4096.f}).size(), 1u);
-		EXPECT_EQ(octreeCells({4090.f, 10.f, 10.f}, {4100.f, 20.f, 20.f}), (std::vector<Vec3>{{0.f, 4096.f, 0.f}, {4096.f, 4096.f, 0.f}}));
-		// within half a unit of a boundary, on the negative side
-		EXPECT_EQ(octreeCells({-0.4f, -0.4f, -0.4f}, {-0.2f, -0.2f, -0.2f}), (std::vector<Vec3>{{-4096.f, 0.f, -4096.f}}));
-		EXPECT_TRUE(octreeCells({0.f, 0.f, 0.f}, {1e6f, 1.f, 1.f}).empty());
-
-		// every tree the grid names accepts the box
-		const FrustumModule::AABB box({4000.f, -50.f, -30.f}, {4200.f, 70.f, 10.f});
-		size_t cells = 0;
-		forEachOctreeCell(box, 4096.f, [&](const Vec3& corner) {
-			OcTree<int, 5, 4096> tree(corner);
-			EXPECT_TRUE(tree.insert(box.center, box.extents, 1));
-			++cells;
-		});
-		EXPECT_EQ(cells, 8u);
-	}
-
-	TEST(OcTreeGrid, RayFindsObjectsInDeepNodes) {
-		OcTree<int, 5, 256> tree(Vec3{0.f, 256.f, 0.f});
-		ASSERT_TRUE(tree.insert({200.f, 50.f, 30.f}, {2.f, 2.f, 2.f}, 1));
-		ASSERT_TRUE(tree.insert({20.f, 200.f, 220.f}, {2.f, 2.f, 2.f}, 2));
-
-		const auto hits = tree.findCollisions({200.f, 50.f, 250.f}, {0.f, 0.f, -1.f});
-		ASSERT_EQ(hits.size(), 1u);
-		EXPECT_EQ(hits.front().second.data, 1);
-		EXPECT_TRUE(tree.findCollisions({100.f, 100.f, 250.f}, {0.f, 0.f, -1.f}).empty());
 	}
 }

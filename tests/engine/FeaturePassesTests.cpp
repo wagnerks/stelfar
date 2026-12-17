@@ -21,7 +21,6 @@
 #include "rhi/RhiSwitch.h"
 #include "rhi/NullRHI.h"
 #include "systemsModule/TasksManager.h"
-#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 #include "renderModule/renderPasses/CascadedShadowPass.h"
 // Last: it brings <windows.h>, whose near/far macros no header after it may meet.
@@ -122,9 +121,6 @@ namespace SFE::EngineTests {
 			}
 			auto made = Hierarchy::descendants(root);
 			made.insert(made.begin(), root);
-			if (auto* octree = ECSHandler::getSystem<SystemsModule::OcTreeSystem>()) {
-				octree->detach(made);
-			}
 			ECSHandler::destroyEntities(made);
 		}
 

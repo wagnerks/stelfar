@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -14,8 +15,11 @@ struct ma_resource_manager;
 struct ma_sound;
 
 namespace SFE::SystemsModule {
-	// Plays AudioSourceComponents and one-shot sounds through miniaudio, heard from the AudioListenerComponent or,
-	// without one, the current camera. Runs on the main thread after the camera has moved.
+	// Plays AudioSourceComponents, one-shot sounds and the voices other systems drive through miniaudio, heard from the
+	// AudioListenerComponent or, without one, the current camera. Runs on the main thread after the camera has moved.
+	// Every sound it plays is one of its voices, whatever started it: each goes through a low-pass filter of its own, and
+	// one in the world is heard past what stands between it and the listener (setObstacles) and through the walls of the
+	// room the listener is in (setEnclosure).
 	//
 	// A sound in the world is heard through Steam Audio from the direction it comes from (an HRTF, for headphones),
 	// duller the further off it is, with the reverb after it: see Settings.
@@ -56,8 +60,26 @@ namespace SFE::SystemsModule {
 		std::vector<std::pair<float, float>> findCalls(std::string_view path, float gap, float maxLength);
 		bool isPlaying(ecss::EntityId entity) const;
 
-		// Voices: sounds another system drives itself, each through a low-pass filter so what stands between it and
-		// the listener can muffle it. `stream` for long loops. 0 when the file cannot be opened.
+		// What stands between the listener and a sound in the world, as whatever knows of it tells: how many things lie
+		// across the straight way from `listener` to `sound` -- a forest's trees, a wall -- each leaving a share of the sound
+		// and less of its highs (obstructed). Asked on the main thread, of every sound in the world once a Params Audio
+		// "obstacle look" seconds, and of each as it starts; what all those set say is added up. One for each `owner`: set
+		// again it is replaced, set empty it is taken away (as its owner goes).
+		using Obstacles = std::function<float(const Math::Vec3& listener, const Math::Vec3& sound)>;
+		void setObstacles(const void* owner, Obstacles obstacles);
+		// What of a sound gets past `obstacles` things between it and the listener: its volume times `gain`, and none of it
+		// above `cutoff` Hz (Params Audio "obstacle gain", "obstacle highs", "obstacle least highs"). None: all of it.
+		struct Obstructed {
+			float gain = 1.f;
+			float cutoff = 20000.f;
+		};
+		static Obstructed obstructed(float obstacles);
+		// How many things stand between a voice and the listener as it is heard now (eased over a look to what was last
+		// found, so it is never heard to step); 0 for one not in the world, or gone.
+		float obstaclesOf(uint32_t voice) const;
+
+		// Voices: sounds another system drives itself, each through a low-pass filter of its own. `stream` for long loops.
+		// 0 when the file cannot be opened.
 		struct VoiceParams {
 			Math::Vec3 pos{};
 			float volume = 1.f;
@@ -125,32 +147,31 @@ namespace SFE::SystemsModule {
 		struct Walls;
 		struct WallsDeleter { void operator()(Walls* walls) const; };
 
+		struct Voice;
+		// An AudioSourceComponent playing: the voice it plays as.
 		struct Source {
-			Sound sound;
+			uint32_t voice = 0;
 			std::string path;
 			bool stream = false;
 			uint64_t seenFrame = 0;
-			Ear* ear = nullptr;
-			bool walled = false; // heard through the walls now
-		};
-		struct OneShot {
-			Sound sound;
-			Ear* ear = nullptr;
-			bool walled = false;
 		};
 
 		// `residentOnly`: only the file's resident made (decoded on miniaudio's own thread), no sound to play.
 		Sound loadSound(std::string_view path, bool stream, bool residentOnly = false);
 		void updateListener();
-		// Sends a playing sound on through an ear or straight to the device, as the settings and the sound have it,
-		// and turns its ear towards it; through the walls first when it sounds outside the room the listener is in
-		// (`walled` says where it goes now). `out` is the last node of the sound's own chain: the sound, or a voice's filter.
-		void route(ma_sound* sound, void* out, Ear*& ear, bool& walled, bool spatial, bool reverb);
-		// The sound before its ear: the sound feeds the ear, which the next sound may take once it is free.
-		void stop(Sound& sound, Ear*& ear);
-		void startOneShot(Sound sound);
-		// A loaded sound made a voice, started at no volume until setVoice: its id.
+		// Sends a playing voice on through an ear or straight to the device, as the settings and the voice have it,
+		// and turns its ear towards it; through the walls first when it sounds outside the room the listener is in.
+		void route(Voice& voice);
+		// A loaded sound made a voice, started at no volume until it is set: its id.
 		uint32_t addVoice(Sound sound, bool loop);
+		// A voice set as its owner asks (VoiceParams), and heard past what stands between it and the listener.
+		void set(Voice& voice, const VoiceParams& params);
+		// Its volume and filter as asked, less what stands between (obstructed).
+		void heard(Voice& voice);
+		// How many things stand between the listener and `at` (setObstacles).
+		float obstaclesAt(const Math::Vec3& at) const;
+		// A sound played once and let go of: a voice of its own, taken away when it ends.
+		void startOneShot(Sound sound, const Math::Vec3& pos, float volume);
 		// A sound set to play `length` seconds from `start` at `pitch`, faded in and out.
 		void cut(ma_sound* sound, float start, float length, float pitch);
 
@@ -170,12 +191,12 @@ namespace SFE::SystemsModule {
 		// a few milliseconds on the main thread, a stall every few seconds among many sounds.
 		std::unordered_map<std::string, Sound> mResident;
 		std::unordered_map<ecss::EntityId, Source> mSources;
-		std::vector<OneShot> mOneShots;
-		struct Voice;
 		struct VoiceDeleter { void operator()(Voice* voice) const; };
 		std::unordered_map<uint32_t, std::unique_ptr<Voice, VoiceDeleter>> mVoices;
 		uint32_t mNextVoice = 1;
 		uint64_t mFrame = 0;
+		double mClock = 0.0; // seconds of update's, the world's own (none while it is stopped)
+		std::vector<std::pair<const void*, Obstacles>> mObstacles;
 		float mMasterVolume = 1.f;
 	};
 }

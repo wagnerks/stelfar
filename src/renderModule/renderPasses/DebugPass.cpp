@@ -13,7 +13,6 @@
 #include "renderModule/FrameBlackboard.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/CameraSystem.h"
-#include "systemsModule/systems/OcTreeSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 #include "systemsModule/SystemManager.h"
 
@@ -112,16 +111,6 @@ namespace SFE::Render::RenderPasses {
 	DebugPass::~DebugPass() {}
 
 	void DebugPass::gather(SystemsModule::RenderData&) {
-		if (const auto octreeSys = ECSHandler::getSystem<SystemsModule::OcTreeSystem>()) {
-			if (octreeSys->drawOctrees) {
-				for (auto& [pos, tree] : octreeSys->mOctrees) {
-					(void)pos;
-					auto lock = tree.readLock();
-					tree.drawOctree(octreeSys->drawObjAABB);
-				}
-			}
-		}
-
 		for (auto [entId, gizmoComp] : ECSHandler::registry().view<ComponentsModule::GizmoComponent>()) {
 			gizmoComp->gizmo.setEntity(entId);
 			gizmoComp->gizmo.update();

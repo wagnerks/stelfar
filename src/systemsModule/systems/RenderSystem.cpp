@@ -28,7 +28,6 @@
 #include "renderModule/DeviceThread.h"
 
 #include "CameraSystem.h"
-#include "OcTreeSystem.h"
 #include "systemsModule/SystemManager.h"
 #include "renderModule/PassList.h"
 #include "core/EngineConfig.h"
@@ -304,7 +303,7 @@ namespace SFE::SystemsModule {
 		}
 	}
 
-	RenderSystem::RenderSystem(Render::PassList passes) : System({ SFE::SystemsModule::TaskType::TRAHSFORM_RELOADED , SFE::SystemsModule::TaskType::ARMATURE_UPDATED, ANIMATION_UPDATED, MATERIAL_UPDATED, MESH_UPDATED, ENTITY_DESTROYED }),
+	RenderSystem::RenderSystem(Render::PassList passes) : System({ SFE::SystemsModule::TaskType::TRAHSFORM_RELOADED , SFE::SystemsModule::TaskType::ARMATURE_UPDATED, ANIMATION_UPDATED, MATERIAL_UPDATED, MESH_UPDATED, ENTITY_DESTROYED, AABB_UPDATED }),
 		mResources(std::make_unique<Render::Resources>()) {
 		mRenderData.resources = mResources.get();
 		// Before anything reads them: some passes read theirs as they are made, below.
@@ -481,7 +480,7 @@ namespace SFE::SystemsModule {
 		waitDeviceFrame();
 		mRenderData.graphics = mGraphics;
 
-		// Systems that ran earlier this frame may have queued asynchronous work (AABB, octree) that the
+		// Systems that ran earlier this frame may have queued asynchronous work (AABB) that the
 		// culling below reads; a still picture lets it finish so what is drawn does not depend on scheduling.
 		if (Clocks::stillPicture()) {
 			Tasks::waitIdle();
@@ -1240,6 +1239,10 @@ namespace SFE::SystemsModule {
 		}
 		else if (task.type == MESH_UPDATED) {
 			mScene.markEntity(task.entity);
+		}
+		else if (task.type == AABB_UPDATED) {
+			// Where it stands now, for the near fade (GpuScene::markBounds).
+			mScene.markBounds(task.entity);
 		}
 		else if (task.type == ENTITY_DESTROYED) {
 			// Told before the id can be taken again: a new entity under it starts with no words.

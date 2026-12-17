@@ -193,7 +193,7 @@ namespace SFE::EngineTests {
 		for (uint32_t i = 0; i < 3000; ++i) {
 			ids.push_back(spawn(i));
 		}
-		// As many frames as the spawned meshes take to reach the scene -- through the transform, AABB and octree workers
+		// As many frames as the spawned meshes take to reach the scene -- through the transform and AABB workers
 		// first, a frame or more each, more while the pool is busy -- counted alone, in a world that holds nothing else.
 		// Then as many more as the lists take to settle once the last is in. A scene that packed its lists again every
 		// frame would never settle, so the check below would still catch it.

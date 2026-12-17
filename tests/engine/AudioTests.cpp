@@ -249,6 +249,57 @@ namespace SFE::EngineTests {
 		audio()->stopVoice(voice);
 	}
 
+	// What stands between a sound and the listener: nothing leaves all of it; each thing across the way a share of its
+	// volume and of the highest it is heard up to (Params Audio's obstacle numbers: 0.9, 0.8), never duller than the
+	// least (700 Hz).
+	TEST(AudioTest, EachThingBetweenTakesAShareAndTheHighs) {
+		using SystemsModule::AudioSystem;
+		EXPECT_EQ(AudioSystem::obstructed(0.f).gain, 1.f);
+		EXPECT_EQ(AudioSystem::obstructed(0.f).cutoff, 20000.f);
+		EXPECT_NEAR(AudioSystem::obstructed(2.f).gain, 0.81f, 1e-4f);
+		EXPECT_NEAR(AudioSystem::obstructed(2.f).cutoff, 12800.f, 1.f);
+		EXPECT_NEAR(AudioSystem::obstructed(40.f).cutoff, 700.f, 1e-3f) << "no duller than the least";
+		EXPECT_LT(AudioSystem::obstructed(3.f).gain, AudioSystem::obstructed(2.f).gain);
+	}
+
+	// Every sound in the world is heard past what stands between it and the listener, as whoever knows of it tells
+	// (setObstacles): found as it starts, eased to what is found after as it moves; a sound not in the world never is;
+	// what an owner told goes with it.
+	TEST(AudioTest, ASoundInTheWorldIsHeardPastWhatStandsBetween) {
+		ASSERT_TRUE(audio());
+		const auto wav = writeWav().string();
+		const int owner = 0;
+		// Three things stand between the listener and anything past x 50.
+		audio()->setObstacles(&owner, [](const Math::Vec3&, const Math::Vec3& sound) { return sound.x > 50.f ? 3.f : 0.f; });
+		const uint32_t voice = audio()->startVoice(wav, true, false);
+		ASSERT_NE(voice, 0u);
+		SystemsModule::AudioSystem::VoiceParams params;
+		params.pos = { 100.f, 0.f, 0.f };
+		audio()->setVoice(voice, params);
+		EXPECT_FLOAT_EQ(audio()->obstaclesOf(voice), 3.f) << "not found as it started";
+
+		params.pos = { 0.f, 0.f, 0.f };
+		audio()->setVoice(voice, params);
+		for (int frame = 0; frame < 600 && audio()->obstaclesOf(voice) > 0.01f; ++frame) {
+			step();
+		}
+		EXPECT_LT(audio()->obstaclesOf(voice), 0.01f) << "still heard behind what it moved out from behind";
+
+		params.pos = { 100.f, 0.f, 0.f };
+		params.spatial = false;
+		audio()->setVoice(voice, params);
+		EXPECT_EQ(audio()->obstaclesOf(voice), 0.f) << "music and the UI are not in the world";
+
+		audio()->setObstacles(&owner, {});
+		const uint32_t after = audio()->startVoice(wav, true, false);
+		ASSERT_NE(after, 0u);
+		params.spatial = true;
+		audio()->setVoice(after, params);
+		EXPECT_EQ(audio()->obstaclesOf(after), 0.f) << "what its owner took away still stood between";
+		audio()->stopVoice(voice);
+		audio()->stopVoice(after);
+	}
+
 	// The mass law: walls hold back nothing up to the frequency their weight sets, the lighter the higher -- a tent's
 	// canvas about 370 Hz, sheet steel about 32.
 	TEST(AudioTest, HeavierWallsHoldBackLowerSounds) {

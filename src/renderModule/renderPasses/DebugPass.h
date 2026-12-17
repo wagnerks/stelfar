@@ -15,7 +15,7 @@ namespace SFE::Render::RenderPasses {
 		DebugPass();
 		~DebugPass();
 		void init(SystemsModule::RenderData& renderDataHandle) override;
-		// The octrees and gizmos drawn into the debug shapes, and the frame's shapes (Utils) taken: what is drawn after
+		// The gizmos drawn into the debug shapes, and the frame's shapes (Utils) taken: what is drawn after
 		// is the next frame's.
 		void gather(SystemsModule::RenderData& renderDataHandle) override;
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;

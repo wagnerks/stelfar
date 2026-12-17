@@ -353,7 +353,7 @@ namespace SFE::SystemsModule {
 		// The screen targets the passes hold, by name.
 		const Render::Resources& resources() const;
 
-		// Readers (AABBSystem, OcTreeSystem) skip a frame while the world is changed off the main thread (a scene reload
+		// Readers (AABBSystem) skip a frame while the world is changed off the main thread (a scene reload
 		// destroying entities). Mutate sets the flag first, then waits for in-flight readers, so a waiting mutate never
 		// blocks readers already running.
 		class WorldReadGuard {

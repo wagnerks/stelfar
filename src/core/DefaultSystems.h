@@ -13,7 +13,7 @@ namespace SFE::Render {
 // The engine's ready bricks: an application calls those it wants, in its order (its entry point puts them together:
 // engine/README.md, "Putting the engine together").
 namespace SFE::Modules {
-	void addSceneCore();   // TransformSystem, OcTreeSystem, AABBSystem: task workers, before any entity they must hear of
+	void addSceneCore();   // TransformSystem, AABBSystem: task workers, before any entity they must hear of
 	void addCamera();      // CameraSystem: the current camera, a default one made (reads the window: after createWindow)
 	void addFreeCamera();  // FreeCameraController, on (after addCamera; before whatever takes the camera over)
 	bool loadScene(const std::string& path);  // the scene whole ("scene" in the load trace); empty: nothing, true
