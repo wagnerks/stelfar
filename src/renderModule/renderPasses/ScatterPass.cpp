@@ -1311,11 +1311,31 @@ std::array<float, 4> ScatterPass::State::mapAt(const float localX, const float l
 	if (mapSide <= 0) {
 		return {};
 	}
+	// Going between the four texels round the point, as sfeScatterMap (scatter_place.cs) reads it.
 	const float half = field.size * 0.5f;
-	const int tx = std::clamp(static_cast<int>((localX + half) / field.size * static_cast<float>(mapSide)), 0, mapSide - 1);
-	const int ty = std::clamp(static_cast<int>((1.f - (localZ + half) / field.size) * static_cast<float>(mapSide)), 0, mapSide - 1);
-	const auto* texel = &mapTexels[(static_cast<size_t>(ty) * mapSide + tx) * 4];
-	return { texel[0] / 255.f, texel[1] / 255.f, texel[2] / 255.f, texel[3] / 255.f };
+	const float side = static_cast<float>(mapSide);
+	const float atX = (localX + half) / field.size * side - 0.5f;
+	const float atY = (1.f - (localZ + half) / field.size) * side - 0.5f;
+	const float lowX = std::floor(atX);
+	const float lowY = std::floor(atY);
+	const float fx = atX - lowX;
+	const float fy = atY - lowY;
+	const auto texel = [&](const float x, const float y) {
+		const int tx = std::clamp(static_cast<int>(x), 0, mapSide - 1);
+		const int ty = std::clamp(static_cast<int>(y), 0, mapSide - 1);
+		return &mapTexels[(static_cast<size_t>(ty) * mapSide + tx) * 4];
+	};
+	const auto* a = texel(lowX, lowY);
+	const auto* b = texel(lowX + 1.f, lowY);
+	const auto* c = texel(lowX, lowY + 1.f);
+	const auto* d = texel(lowX + 1.f, lowY + 1.f);
+	std::array<float, 4> out{};
+	for (int i = 0; i < 4; ++i) {
+		const float top = static_cast<float>(a[i]) + (static_cast<float>(b[i]) - static_cast<float>(a[i])) * fx;
+		const float bottom = static_cast<float>(c[i]) + (static_cast<float>(d[i]) - static_cast<float>(c[i])) * fx;
+		out[i] = (top + (bottom - top) * fy) / 255.f;
+	}
+	return out;
 }
 
 float ScatterPass::State::groundAt(const float localX, const float localZ) const {

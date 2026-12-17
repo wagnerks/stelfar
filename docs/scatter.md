@@ -19,7 +19,8 @@ stand for the rest further off, their levels, their shadows and the far ones on 
 - **Its hooks.** Shaders of the content's of the same names stand in for the engine's (`sfe_user_scatter_*.glsl`,
   their files say what each is given), each with the application's frame data (`UserFrameSet`): the map of the whole
   field (`sfeUserScatterMap`, four numbers a point, baked once and read back: a layer's chunk none of its `grows`
-  channels reach is never placed), a cell's things (`sfeUserScatterGrow`: where each is rooted, its scale, turn,
+  channels reach is never placed; read by `sfeScatterMap`, and on the CPU for the far ones, going between the four
+  texels round a point, never one texel held over its whole square, which edged what grows by it in squares), a cell's things (`sfeUserScatterGrow`: where each is rooted, its scale, turn,
   shade, model and word, by `sfeScatterPut`), whether a thing shows now (`sfeUserScatterShown`), its pose this frame
   (`sfeUserScatterPose`: two vec4s of the application's own after the engine's) and a vertex as the pose moves it
   (`sfeUserScatterVertex`). The engine's own grow nothing.

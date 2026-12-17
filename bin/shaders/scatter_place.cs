@@ -96,11 +96,20 @@ bool sfeScatterOnField(vec2 local) {
     float halfSize = scatter.field.w * 0.5;
     return abs(local.x) < halfSize && abs(local.y) < halfSize;
 }
-// The application's map at `local`, its texel there.
+// The application's map at `local`, going between its four texels round it: read by the one texel the point falls in, a
+// texel's numbers held over the whole of it, and what grows by them -- a lawn tiled by them most -- ended along its
+// texels' sides, in squares as wide as a texel (Scatter::Layer::tiles at the edge of a meadow on sand).
 vec4 sfeScatterMap(vec2 local) {
     ivec2 side = textureSize(scatterMap, 0);
-    vec2 uv = (local + scatter.field.w * 0.5) / scatter.field.w;
-    return texelFetch(scatterMap, clamp(ivec2(uv * vec2(side)), ivec2(0), side - 1), 0);
+    vec2 at = (local + scatter.field.w * 0.5) / scatter.field.w * vec2(side) - 0.5;
+    ivec2 low = ivec2(floor(at));
+    vec2 f = at - vec2(low);
+    ivec2 most = side - 1;
+    vec4 a = texelFetch(scatterMap, clamp(low, ivec2(0), most), 0);
+    vec4 b = texelFetch(scatterMap, clamp(low + ivec2(1, 0), ivec2(0), most), 0);
+    vec4 c = texelFetch(scatterMap, clamp(low + ivec2(0, 1), ivec2(0), most), 0);
+    vec4 d = texelFetch(scatterMap, clamp(low + ivec2(1, 1), ivec2(0), most), 0);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 // Whether world x, z is under a prop the things keep off (a model with a collider, ScatterPass::findProps).
 bool sfeScatterCovered(SfeScatterCell cell, vec2 world) {
