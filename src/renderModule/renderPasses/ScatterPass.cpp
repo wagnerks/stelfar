@@ -29,6 +29,7 @@
 #include "core/Engine.h"
 #include "core/FileSystem.h"
 #include "core/Pending.h"
+#include "core/Params.h"
 #include "debugModule/Benchmark.h"
 #include "debugModule/DebugPanels.h"
 #include "debugModule/Profiler.h"
@@ -58,6 +59,13 @@ using SFE::Render::SfeScatterPose;
 using SFE::Render::SfeScatterBlock;
 using SFE::Render::SfeScatterDraw;
 using SFE::Render::SfeScatterCullHead;
+
+namespace {
+	// A layer that tiles the ground (Scatter::Layer::tiles) put shorter at a point is drawn shorter there down to this share
+	// of its height, its blades leaning no flatter than that, and sinks into the ground by the rest (scatter.vs).
+	float& kTileFlattest = SFE::Params::value("Scatter", "tileFlattest", 1.f,
+		{ .help = "The least share of its height a tile of a layer that tiles the ground is drawn at as it is put shorter; shorter still it sinks into the ground by the rest (1: it only sinks).", .min = 0.f, .max = 1.f });
+}
 using SFE::Render::SfeScatterJob;
 using SFE::Render::kSfeScatterTextures;
 
@@ -1150,23 +1158,53 @@ void ScatterPass::State::findProps() {
 				lo[i] = mesh->aabb.center[i] - mesh->aabb.extents[i];
 				hi[i] = mesh->aabb.center[i] + mesh->aabb.extents[i];
 			}
+			// Its box's corners laid on the ground, scale, turn and all, and the rectangle round them along the model's axis
+			// that lies flattest: a side of the box taken alone lies along nothing where the box is flat across it (a sign's
+			// board, a dial's figure) or where the model's turn stands it on end, and a footprint along nothing held every
+			// point across it, a strip of bare ground through the whole field.
 			const auto& m = matrix->mTransform;
-			const Math::Vec3 middle = (lo + hi) * 0.5f;
-			const Math::Vec3 centre = Math::Vec3(m[3]) + Math::Vec3(m[0]) * middle.x + Math::Vec3(m[1]) * middle.y + Math::Vec3(m[2]) * middle.z;
+			float onGround[8][2];
+			for (int c = 0; c < 8; ++c) {
+				const Math::Vec3 corner{ (c & 1) ? hi.x : lo.x, (c & 2) ? hi.y : lo.y, (c & 4) ? hi.z : lo.z };
+				const Math::Vec3 at = Math::Vec3(m[3]) + Math::Vec3(m[0]) * corner.x + Math::Vec3(m[1]) * corner.y + Math::Vec3(m[2]) * corner.z;
+				onGround[c][0] = at.x;
+				onGround[c][1] = at.z;
+			}
+			float axis[2] = { 1.f, 0.f };
+			float flattest = 0.f;
+			for (int a = 0; a < 3; ++a) {
+				const Math::Vec3 side(m[a]);
+				const float length = std::hypot(side.x, side.z);
+				if (length > flattest) {
+					flattest = length;
+					axis[0] = side.x / length;
+					axis[1] = side.z / length;
+				}
+			}
+			const float across[2] = { -axis[1], axis[0] };
+			float lowAlong = 1e30f;
+			float highAlong = -1e30f;
+			float lowAcross = 1e30f;
+			float highAcross = -1e30f;
+			for (const auto& point : onGround) {
+				const float along = point[0] * axis[0] + point[1] * axis[1];
+				const float side = point[0] * across[0] + point[1] * across[1];
+				lowAlong = (std::min)(lowAlong, along);
+				highAlong = (std::max)(highAlong, along);
+				lowAcross = (std::min)(lowAcross, side);
+				highAcross = (std::max)(highAcross, side);
+			}
+			const float midAlong = (lowAlong + highAlong) * 0.5f;
+			const float midAcross = (lowAcross + highAcross) * 0.5f;
 			Footprint footprint;
-			footprint.x = centre.x;
-			footprint.z = centre.z;
-			// Its sides as the transform lays them on the ground, scale and all.
-			const Math::Vec3 sideX = Math::Vec3(m[0]) * ((hi.x - lo.x) * 0.5f);
-			const Math::Vec3 sideZ = Math::Vec3(m[2]) * ((hi.z - lo.z) * 0.5f);
-			const float lengthX = (std::max)(std::hypot(sideX.x, sideX.z), 1e-4f);
-			const float lengthZ = (std::max)(std::hypot(sideZ.x, sideZ.z), 1e-4f);
-			footprint.alongX[0] = sideX.x / lengthX;
-			footprint.alongX[1] = sideX.z / lengthX;
-			footprint.alongZ[0] = sideZ.x / lengthZ;
-			footprint.alongZ[1] = sideZ.z / lengthZ;
-			footprint.half[0] = lengthX + kPropMargin;
-			footprint.half[1] = lengthZ + kPropMargin;
+			footprint.x = axis[0] * midAlong + across[0] * midAcross;
+			footprint.z = axis[1] * midAlong + across[1] * midAcross;
+			footprint.alongX[0] = axis[0];
+			footprint.alongX[1] = axis[1];
+			footprint.alongZ[0] = across[0];
+			footprint.alongZ[1] = across[1];
+			footprint.half[0] = (highAlong - lowAlong) * 0.5f + kPropMargin;
+			footprint.half[1] = (highAcross - lowAcross) * 0.5f + kPropMargin;
 			propsNow.push_back(footprint);
 		}
 	}
@@ -1951,6 +1989,7 @@ void ScatterPass::State::drawThings(const CommandListHandle cmd, const PipelineH
 	auto* rhi = Engine::instance()->rhi();
 	const auto& own = slotsInFlight[slot];
 	const auto all = static_cast<uint32_t>(shapes.size());
+	params.params[3] = std::clamp(kTileFlattest, 0.f, 1.f);
 	// The cards and the solid ones without a relief on `cards`; the solid ones on `relief`, tessellated, where there is
 	// one. Each its list of draws, those with things in them, as many as the list says.
 	for (const bool solidTurn : { false, true }) {
