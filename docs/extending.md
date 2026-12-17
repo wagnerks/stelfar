@@ -248,6 +248,12 @@ is described in its header.
   is kept by. The patch cuts the mesh's own triangles, split as each cell is, so a crease along either diagonal stays an
   edge. Moved by more than a cell, a fold falls differently in each row of the grid: what hangs out is a model
   of its own. `g_buffer_ground.vs` hands on no entity's words (0s, `sfe_words.glsl`).
+- **The ground's height** (`systemsModule/Ground.h`, `SFE::Ground`): what every system asks the ground's height of, any
+  thread. `laid(x, z)` is the scene's heightfields where their entities stand (`heightfieldHeight`, the triangles drawn
+  and collided with; GroundSystem takes them with each scene), `at(x, z)` that and how far each owner says it has
+  moved the ground there (`setMoved`: pressed in, dug, heaped) -- the game's marks (`GroundMarksSystem::heightAt`), which
+  it gives the physics too, so what stands by `at` stands where the bodies meet the ground. What builds from a
+  heightfield's own description (its mesh, the scene's placements as it is loaded) reads `heightfieldHeight` itself.
 - **Sky** (`componentsModule/SkyComponent.h`): the sun's path is the scene's data -- `latitude`, `declination`, `noon`
   and `ground_albedo`.
 - **What stands over the scene** (`SkyCoverPass`, `SkyCoverRaysPass`, Params group "Sky cover"): the sky's light a

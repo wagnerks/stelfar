@@ -14,6 +14,7 @@
 #include "systemsModule/systems/AudioSystem.h"
 #include "systemsModule/systems/CameraSystem.h"
 #include "systemsModule/systems/FreeCameraController.h"
+#include "systemsModule/systems/GroundSystem.h"
 #include "systemsModule/systems/PhysicsDrawSystem.h"
 #include "systemsModule/systems/PhysicsSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -24,6 +25,7 @@ namespace SFE::Modules {
 		auto& systems = ECSHandler::systemManager();
 		systems.createSystem<SystemsModule::TransformSystem>();
 		systems.createSystem<SystemsModule::AABBSystem>();
+		systems.createSystem<SystemsModule::GroundSystem>();
 	}
 
 	void addCamera() {
