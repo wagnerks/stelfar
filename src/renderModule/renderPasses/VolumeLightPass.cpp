@@ -73,8 +73,8 @@ void VolumeLightPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mBlurLayout = own(rhi->createDescriptorSetLayout(blurLayout));
 	mBlurSet = own(rhi->allocateDescriptorSet(mBlurLayout));
 
-	mMarchPipeline = own(makeFs(rhi, mRenderPass, mMarchLayout, "shaders/deferred_shading.vs", "shaders/volumetric.fs", mShaders));
-	mBlurPipeline = own(makeFs(rhi, mRenderPass, mBlurLayout, "shaders/deferred_shading.vs", "shaders/volumetric_blur.fs", mShaders));
+	mMarchPipeline = own(makeFs(rhi, mRenderPass, mMarchLayout, "shaders/fullscreen.vs", "shaders/volumetric.fs", mShaders));
+	mBlurPipeline = own(makeFs(rhi, mRenderPass, mBlurLayout, "shaders/fullscreen.vs", "shaders/volumetric_blur.fs", mShaders));
 }
 
 void VolumeLightPass::resize(SystemsModule::RenderData& renderDataHandle) {

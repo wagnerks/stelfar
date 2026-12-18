@@ -50,7 +50,7 @@ void SSAOPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mainPipelineDesc.cullMode = CullMode::None;
 	mainPipelineDesc.renderPass = main;
 	mainPipelineDesc.descriptorSetLayouts = { mainTexSetLayout };
-	mainPipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/ssao.vs"));
+	mainPipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
 	mainPipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/ssao.fs"));
 	mainPipeline = own(rhi->createGraphicsPipeline(mainPipelineDesc));
 

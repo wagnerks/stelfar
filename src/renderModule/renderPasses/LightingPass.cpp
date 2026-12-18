@@ -119,7 +119,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	pipelineDesc.depthStencilState.depthWrite = false;
 	pipelineDesc.renderPass = renderPass;
 	pipelineDesc.descriptorSetLayouts = { mTexSetLayout, mUboSetLayout };
-	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
+	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/deferred_shading.fs"));
 	// What the application's lighting hook (sfe_user_lighting.glsl) reads of its own is in the user frame set, set 3.
 	UserFrameSet::instance().extend(pipelineDesc);

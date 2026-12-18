@@ -133,15 +133,6 @@ float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 No
 
 #include "sfe_pbr.glsl"
 
-vec2 calculateIllumination(vec3 lightDir, vec3 normal){
-    const float illumination = -dot(normal, lightDir);
-    float illuminationKoef = illumination;
-    if (illuminationKoef < 0.0){
-        illuminationKoef = 0.0;
-    }
-    return vec2(illumination, 1.0 - illuminationKoef);
-}
-
 // What `source` worked out a texel for every `stride`-th pixel each way says at this pixel (the AO, ssao.fs: every second
 // up to 2160 lines, every fourth from there; the sun's shadow, sun_shadow.fs: every pixel, every second from there), this
 // pixel's surface `z` metres from the eye along the view, a leaf or not: from the (up to) four texels round it, each by

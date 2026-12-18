@@ -72,8 +72,8 @@ namespace SFE::Render::RenderPasses {
 			});
 
 		GraphicsPipelineDesc debugPipelineDesc{};
-		debugPipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/simpleColoredTriangle.vs"));
-		debugPipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/simpleColoredTriangle.fs"));
+		debugPipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/debug_triangles.vs"));
+		debugPipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/debug_triangles.fs"));
 		debugPipelineDesc.topology = PrimitiveTopology::Triangles;
 		debugPipelineDesc.cullMode = CullMode::None;
 		debugPipelineDesc.frontFace = FrontFace::CounterClockWise;
@@ -91,8 +91,8 @@ namespace SFE::Render::RenderPasses {
 		trianglesPipeline = own(rhi->createGraphicsPipeline(debugPipelineDesc));
 
 		GraphicsPipelineDesc linePipelineDesc;
-		linePipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/xyzLines.vs"));
-		linePipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/colored_lines.fs"));
+		linePipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/debug_lines.vs"));
+		linePipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/debug_lines.fs"));
 		linePipelineDesc.layout = lineLayout;
 		linePipelineDesc.topology = PrimitiveTopology::Lines;
 		linePipelineDesc.cullMode = CullMode::None;
@@ -183,65 +183,6 @@ namespace SFE::Render::RenderPasses {
 		}
 
 		rhi->cmdEndRenderPass(cmd);
-	}
-
-	PipelineHandle DebugPass::getTrianglePipeline(bool blend, bool depthTest, bool cull, std::pair<BlendFactor, BlendFactor> blendFactors)
-	{
-		PipelineDesc desc;
-		desc.blend = blend;
-		desc.depthTest = depthTest;
-		desc.cull = cull;
-		desc.blendFactors = blendFactors;
-
-		if (!trianglesPipelinesCache.contains(desc)) {
-			GraphicsPipelineDesc debugPipelineDesc{};
-			auto* rhi = Engine::instance()->rhi();
-			debugPipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/simpleColoredTriangle.vs"));
-			debugPipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/simpleColoredTriangle.fs"));
-			debugPipelineDesc.renderPass = debugRenderPass;
-			debugPipelineDesc.pushConstantSize = sizeof(SfeDebugTriangles);
-			debugPipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
-
-			debugPipelineDesc.topology = PrimitiveTopology::Triangles;
-			debugPipelineDesc.cullMode = cull ? CullMode::Back : CullMode::None;
-			debugPipelineDesc.frontFace = FrontFace::CounterClockWise;
-			debugPipelineDesc.fillMode = PolygonFillMode::Fill;
-			debugPipelineDesc.depthStencilState.depthTest = depthTest;
-			debugPipelineDesc.depthStencilState.depthWrite = depthTest;
-			debugPipelineDesc.depthStencilState.depthCompareOp = CompareOp::Less;
-			debugPipelineDesc.blend.enabled = blend;
-			if (blend) {
-				debugPipelineDesc.blend.srcColor = blendFactors.first;
-				debugPipelineDesc.blend.dstColor = blendFactors.second;
-			}
-			debugPipelineDesc.layout = VertexLayoutDesc{};
-			debugPipelineDesc.layout.bindings.push_back({ 0, sizeof(SFE::Vertex3D), VertexInputRate::PerVertex });
-			debugPipelineDesc.layout.attributes.push_back({
-				0,                            // location 0
-				0,
-				VertexFormat::Float3,         // vec3 position
-				static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, position)),
-				false                         // normalized
-				});
-			debugPipelineDesc.layout.attributes.push_back({
-				1,                            // location 1
-				0,
-				VertexFormat::Float3,         // vec3 normal
-				static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, normal)),
-				true                          // normalized = true
-				});
-			debugPipelineDesc.layout.attributes.push_back({
-				2,                            // location 2
-				0,
-				VertexFormat::Float4,         // vec4 color
-				static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, color)),
-				true                          // normalized = true
-				});
-
-			trianglesPipelinesCache[desc] = own(rhi->createGraphicsPipeline(debugPipelineDesc));
-		}
-
-		return trianglesPipelinesCache[desc];
 	}
 }
 

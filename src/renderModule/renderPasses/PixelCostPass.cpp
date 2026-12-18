@@ -68,7 +68,7 @@ void PixelCostPass::init(SystemsModule::RenderData& renderDataHandle) {
 		desc.descriptorSetLayouts = { mViewLayout };
 		desc.pushConstantSize = sizeof(SfePixelCostView);
 		desc.pushConstantStages = ShaderStage::Fragment;
-		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
+		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
 		desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/pixel_cost_view.fs"));
 		if (desc.shaders.vertex && desc.shaders.fragment) {
 			mViewPipeline = own(rhi->createGraphicsPipeline(desc));

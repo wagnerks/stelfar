@@ -51,7 +51,7 @@ namespace {
 		desc.cullMode = CullMode::None;
 		desc.renderPass = pass;
 		desc.descriptorSetLayouts = { setLayout };
-		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/ssao.vs"));
+		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
 		desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, fragment));
 		return own(rhi->createGraphicsPipeline(desc));
 	}

@@ -57,7 +57,7 @@ void ContactGIPass::init(SystemsModule::RenderData& renderDataHandle) {
 	pipelineDesc.depthStencilState.depthWrite = false;
 	pipelineDesc.renderPass = mRenderPass;
 	pipelineDesc.descriptorSetLayouts = { mLayout };
-	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
+	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/contact_gi.fs"));
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 }

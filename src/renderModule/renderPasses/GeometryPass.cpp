@@ -957,7 +957,7 @@ SFE::Render::PipelineHandle GeometryPass::roundsLeftPipeline(const uint32_t roun
 		auto* rhi = Engine::instance()->rhi();
 		auto desc = mGBufferPipelineDesc;
 		desc.shaders = {};
-		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
+		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
 		desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, Rounds::leftShader(round)));
 		if (!desc.shaders.vertex || !desc.shaders.fragment || desc.descriptorSetLayouts.empty()) {
 			return {};

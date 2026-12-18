@@ -30,14 +30,9 @@ SFE_SKY_COVER_FN float sfeSkyCoverRise(uint tap) {
 // The rays, numbered ring by ring from the zenith's, six to a ring.
 #define SFE_SKY_COVER_RAYS 18u
 
-// Ray `ray`'s angle round the zenith: 60 degrees between a ring's rays, each ring turned a third of that from the one inside it.
-SFE_SKY_COVER_FN float sfeSkyCoverAzimuth(uint ray) {
-    uint ring = ray / 6u;
-    return (float(ray - ring * 6u) + float(ring) / 3.0f) * 1.0471976f;
-}
-
 // How far ray `ray` runs along x and along z for each metre it rises: its ring's tangent times the cosine and the sine of
-// its azimuth, written out (SkyCoverTests holds them to the two), as the lighting weighs all the rays at every pixel and
+// its angle round the zenith (60 degrees between a ring's rays, each ring turned a third of that from the one inside it),
+// written out (SkyCoverTests holds them to the two), as the lighting weighs all the rays at every pixel and
 // worked those sines out there each time.
 const float kSfeSkyCoverRunX[18] = {
     0.4472136f, 0.223606781f, -0.223606838f, -0.4472136f, -0.223606724f, 0.223606895f,

@@ -62,7 +62,7 @@ void SkyCoverRaysPass::init(SystemsModule::RenderData& renderDataHandle) {
 	desc.descriptorSetLayouts = { mLayout };
 	desc.pushConstantSize = sizeof(SfeSkyCoverMap);
 	desc.pushConstantStages = ShaderStage::Fragment;
-	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
+	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
 	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/sky_cover_rays.fs"));
 	mPipeline = own(rhi->createGraphicsPipeline(desc));
 

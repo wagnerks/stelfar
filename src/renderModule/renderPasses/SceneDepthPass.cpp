@@ -42,7 +42,7 @@ void SceneDepthPass::init(SystemsModule::RenderData& renderDataHandle) {
 	desc.depthStencilState.depthWrite = false;
 	desc.renderPass = mRenderPass;
 	desc.descriptorSetLayouts = { mLayout };
-	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
+	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
 	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/scene_depth.fs"));
 	mPipeline = own(rhi->createGraphicsPipeline(desc));
 }

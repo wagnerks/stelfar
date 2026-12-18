@@ -427,7 +427,7 @@ namespace {
 		desc.depthStencilState.depthWrite = false;
 		desc.renderPass = renderPass;
 		desc.descriptorSetLayouts = { layout };
-		desc.shaders.vertex = keep(shaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
+		desc.shaders.vertex = keep(shaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
 		desc.shaders.fragment = keep(shaders, rhi->loadShader(ShaderStage::Fragment, fragment));
 		return desc;
 	}

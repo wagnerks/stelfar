@@ -113,11 +113,11 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 		bloom.descriptorSetLayouts = { mBloomLayout };
 		mBloomPipeline = own(rhi->createComputePipeline(bloom));
 	}
-	mPostPipeline = makeFullscreen(rhi, mDisplayPass, "shaders/deferred_shading.vs", "shaders/post.fs");
-	mTonePipeline = makeFullscreen(rhi, mBloomPass, "shaders/deferred_shading.vs", "shaders/post_tonemap.fs");
-	mLuminanceLogPipeline = makeFullscreen(rhi, mBloomPass, "shaders/deferred_shading.vs", "shaders/luminance_log.fs");
-	mLuminanceDownPipeline = makeFullscreen(rhi, mBloomPass, "shaders/deferred_shading.vs", "shaders/luminance_down.fs");
-	mAdaptPipeline = makeFullscreen(rhi, mBloomPass, "shaders/deferred_shading.vs", "shaders/luminance_adapt.fs");
+	mPostPipeline = makeFullscreen(rhi, mDisplayPass, "shaders/fullscreen.vs", "shaders/post.fs");
+	mTonePipeline = makeFullscreen(rhi, mBloomPass, "shaders/fullscreen.vs", "shaders/post_tonemap.fs");
+	mLuminanceLogPipeline = makeFullscreen(rhi, mBloomPass, "shaders/fullscreen.vs", "shaders/luminance_log.fs");
+	mLuminanceDownPipeline = makeFullscreen(rhi, mBloomPass, "shaders/fullscreen.vs", "shaders/luminance_down.fs");
+	mAdaptPipeline = makeFullscreen(rhi, mBloomPass, "shaders/fullscreen.vs", "shaders/luminance_adapt.fs");
 	const auto target = [&](const uint32_t size) {
 		TextureDesc desc;
 		desc.width = size;

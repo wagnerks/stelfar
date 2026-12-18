@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include <map>
+#include <vector>
 
 #include "renderModule/Utils.h"
 #include "rhi/RenderHardwareInterface.h"
@@ -24,61 +24,6 @@ namespace SFE::Render::RenderPasses {
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 		decltype(Utils::renderTriangles) mTriangles;
 		decltype(Utils::renderVertices) mVertices;
-
-		PipelineHandle getTrianglePipeline(bool blend, bool depthTest, bool cull, std::pair<BlendFactor, BlendFactor> blendFactors);
-		struct PipelineDesc
-		{
-			friend bool operator<(const PipelineDesc& lhs, const PipelineDesc& rhs)
-			{
-				if (lhs.blend < rhs.blend)
-					return true;
-				if (rhs.blend < lhs.blend)
-					return false;
-				if (lhs.depthTest < rhs.depthTest)
-					return true;
-				if (rhs.depthTest < lhs.depthTest)
-					return false;
-				if (lhs.cull < rhs.cull)
-					return true;
-				if (rhs.cull < lhs.cull)
-					return false;
-				return lhs.blendFactors < rhs.blendFactors;
-			}
-
-			friend bool operator<=(const PipelineDesc& lhs, const PipelineDesc& rhs)
-			{
-				return !(rhs < lhs);
-			}
-
-			friend bool operator>(const PipelineDesc& lhs, const PipelineDesc& rhs)
-			{
-				return rhs < lhs;
-			}
-
-			friend bool operator>=(const PipelineDesc& lhs, const PipelineDesc& rhs)
-			{
-				return !(lhs < rhs);
-			}
-
-			bool blend;
-			bool depthTest;
-			bool cull;
-			std::pair<BlendFactor, BlendFactor> blendFactors;
-
-			friend bool operator==(const PipelineDesc& lhs, const PipelineDesc& rhs)
-			{
-				return lhs.blend == rhs.blend
-					&& lhs.depthTest == rhs.depthTest
-					&& lhs.cull == rhs.cull
-					&& lhs.blendFactors == rhs.blendFactors;
-			}
-
-			friend bool operator!=(const PipelineDesc& lhs, const PipelineDesc& rhs)
-			{
-				return !(lhs == rhs);
-			}
-		};
-		std::map<PipelineDesc, Held<PipelineHandle>> trianglesPipelinesCache;
 
 		SfeDebugTriangles drawDataTriangles{};
 		SfeDebugLines drawDataLines{};

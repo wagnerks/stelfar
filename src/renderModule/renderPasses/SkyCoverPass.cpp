@@ -221,7 +221,7 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	eyeDesc.descriptorSetLayouts = { mEyeLayout };
 	eyeDesc.pushConstantSize = sizeof(SfeSkyCoverEye);
 	eyeDesc.pushConstantStages = ShaderStage::Fragment;
-	eyeDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/deferred_shading.vs"));
+	eyeDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
 	eyeDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/sky_cover_eye.fs"));
 	mEyePipeline = own(rhi->createGraphicsPipeline(eyeDesc));
 

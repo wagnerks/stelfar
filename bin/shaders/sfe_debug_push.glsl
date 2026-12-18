@@ -1,8 +1,7 @@
 #ifndef SFE_DEBUG_PUSH_GLSL
 #define SFE_DEBUG_PUSH_GLSL
 #include "sfe_shared.glsl"
-// What DebugPass pushes its draws: the triangles' (simpleColoredTriangle.vs, .fs) and the lines' (xyzLines.vs,
-// colored_lines.fs).
+// What DebugPass pushes its draws: the triangles' (debug_triangles.vs, .fs) and the lines' (debug_lines.vs, .fs).
 // Shared with C++: renderModule/renderPasses/DebugPass.h is its home (renderModule/GpuShared.h).
 
 // The triangles: the eye, and projection times view.

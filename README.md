@@ -39,8 +39,8 @@ Tint gives linear transmission per metre at unit opacity. Opacity scales optical
 has no measured path. Closed meshes can set `solidGlass` to draw only their nearest face.
 The material works without a sky. Geometry displacement and volume shading are separate effects.
 
-A custom fragment shader includes `sfe.glsl`, `sfe_material.glsl`, then `sfe_transparent.glsl`. Existing
-`sfe_glass.glsl` includes still work. Set 0 provides the colour at the start of the layer at binding 6
+A custom fragment shader includes `sfe.glsl`, `sfe_material.glsl`, then `sfe_transparent.glsl`.
+Set 0 provides the colour at the start of the layer at binding 6
 (`sceneCopy`) and the opaque depth snapshot at 12 (`sceneDepth`, 1 for the background). The live depth
 attachment is reserved for depth testing and writes. Output premultiplied colour, with alpha 1 when the
 shader has already composited the background. The pass name and GPU list are now `Transparent`.

@@ -87,7 +87,7 @@ void TAAPass::init(SystemsModule::RenderData& renderDataHandle) {
 	pipelineDesc.depthStencilState.depthWrite = false;
 	pipelineDesc.renderPass = mRenderPass;
 	pipelineDesc.descriptorSetLayouts = { mLayout };
-	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Vertex, "shaders/deferred_shading.vs"));
+	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Vertex, "shaders/fullscreen.vs"));
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Fragment, "shaders/taa.fs"));
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 	// Drawing up: every pixel of the picture gets the depth of the render's pixel it is drawn from.
