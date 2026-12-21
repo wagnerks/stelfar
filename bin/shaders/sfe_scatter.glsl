@@ -29,7 +29,8 @@ struct SfeScatterModel {
 
 // A shape: one mesh of a model, drawn by its own draws. std430.
 struct SfeScatterShape {
-    vec4 shape;       // x metres it stands at scale 1, y metres from halfway up it to its farthest point, z 1 solid, w its model
+    vec4 shape;       // x metres it stands at scale 1, y metres from halfway up it to its farthest point, z 1 solid, of cards minus
+                      // how much light comes through them (Material::translucency), w its model
     uvec4 firstIndex; // by level (every card, the biggest, the fewest); w its first vertex
     uvec4 indexCount; // by level; w the shape drawn at this place in the draw order (the solid ones after the cards)
     uvec4 textures;   // x its colour's slot of scatterTextures; y its heights', z its normals' (kSfeScatterNone none); w the heights' channel

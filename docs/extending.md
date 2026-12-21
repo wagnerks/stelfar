@@ -19,7 +19,8 @@ is described in its header.
   the engine does with what it returns; an application puts its own copy under `shaders/` in its root. Surface
   (`sfeUserSurface`, early, `sfeUserSurfaceLate`, and `sfeUserSkin`: how much a texel of skin scatters); dissolve (`sfeUserDissolveKeeps`, `sfeUserDissolved`: what of a
   dissolving piece stays and in what colour, in the surface and in the shadow passes); glass (`sfeUserGlass`);
-  lighting (`sfeUserLitSurface`: what a surface is lit with, its albedo and roughness, how much it mirrors, its sheen;
+  lighting (`sfeUserLitSurface`: what a surface is lit with, its albedo and roughness, how much it mirrors, its sheen,
+  the colour of the light that comes through it;
   `sfeUserSunShadow`, `sfeUserAir`, `sfeUserOutlined`: how an outline is drawn); the finished picture's grade
   (`sfeUserGrade`, in the tonemap); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`);
   ground (`sfeUserGroundOffset`); specks round the camera and their outlines (`sfeUserFieldSpeck`, `sfeUserOutline` in
@@ -259,8 +260,15 @@ is described in its header.
   moved the ground there (`setMoved`: pressed in, dug, heaped) -- the game's marks (`GroundMarksSystem::heightAt`), which
   it gives the physics too, so what stands by `at` stands where the bodies meet the ground. What builds from a
   heightfield's own description (its mesh, the scene's placements as it is loaded) reads `heightfieldHeight` itself.
-- **Sky** (`componentsModule/SkyComponent.h`): the sun's path is the scene's data -- `latitude`, `declination`, `noon`
-  and `ground_albedo`.
+- **Light through a thin sheet** (`MaterialComponent::translucency`, 0 none, 1 all): the share of the scattered light behind
+  a surface that comes through it, which the engine never guesses, neither from the alpha nor from a name: a leaf, a blade,
+  a sheet of paper say it, a chain-link fence cut out by its alpha as a leaf is does not. A glTF material says it as the
+  format does (`KHR_materials_diffuse_transmission`, `diffuseTransmissionFactor`). Such a sheet (`thin()`: not where it
+  bounds a body, `thick`) is lit from both its sides, keeps more of the sky's light among others like it (Params `AO/thin
+  floor`), dims the sun behind it by the metres of it (`Shadows/thin through`) and casts a shadow with light in it
+  (`Shadows/thin light`). What colour comes through is the application's (`SfeLitSurface::through`, the albedo by itself).
+- **The sky** is the application's own: it sets the light (`LightSourceComponent`), what surrounds the scene
+  (`Render::Environment::set`), its media (`MediumComponent`) and draws what it has of its own in passes of its own.
 - **What stands over the scene** (`SkyCoverPass`, `SkyCoverRaysPass`, Params group "Sky cover"): the sky's light a
   point gets is the share of 18 rays up out of it that leave the map of what stands over the scene, weighed by the
   point's facing. The rule is one, `bin/shaders/sfe_sky_cover.glsl`, C++ and GLSL alike (`SkyCoverRule.h`), and which

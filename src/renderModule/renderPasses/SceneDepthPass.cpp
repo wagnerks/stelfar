@@ -32,18 +32,7 @@ void SceneDepthPass::init(SystemsModule::RenderData& renderDataHandle) {
 		mSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
 	}
 
-	GraphicsPipelineDesc desc;
-	desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-	desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, position)), false);
-	desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	desc.topology = PrimitiveTopology::Triangles;
-	desc.cullMode = CullMode::None;
-	desc.depthStencilState.depthTest = false;
-	desc.depthStencilState.depthWrite = false;
-	desc.renderPass = mRenderPass;
-	desc.descriptorSetLayouts = { mLayout };
-	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/scene_depth.fs"));
+	auto desc = Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/scene_depth.fs");
 	mPipeline = own(rhi->createGraphicsPipeline(desc));
 }
 

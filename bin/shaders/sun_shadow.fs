@@ -27,7 +27,7 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 #define SFE_SUN_SHADOW_TURN sfeBlockNoise(gl_FragCoord.xy)
 #define SFE_SUN_SHADOW_HANDOVER sfeBlockNoise(gl_FragCoord.xy).x
 #define SFE_SUN_SHADOW_LEAST_TEXELS params.leastTexels
-#define SFE_SUN_SHADOW_FOLIAGE_THROUGH params.foliageThrough
+#define SFE_SUN_SHADOW_THIN_THROUGH params.thinThrough
 // Eight samples a pixel to the blocker search and eight steps to the contact walk below, as the filter's disk takes
 // (Shadows/samples): the blur's sixteen turns make 128 of each a block. At 4K 16 each took the pass 1.16-1.20 ms, 8
 // 0.73-0.79, the shadow no further from 16's than 16's from itself a few seconds later, its penumbrae at 2x alike.
@@ -41,7 +41,7 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 // depth), the steps set off by the pixel's place in its 4x4 block as the cascades' disk is turned (the blur puts the
 // sixteen back together): in shadow where the walk passes behind something drawn, by less than params.contactThickness
 // (behind more it passes behind it, not through it). A leaf or a blade of grass is a card drawn from both sides with no
-// thickness to pass through, and its own light through it (Shadows/leaf light): it neither casts it nor takes it; nor
+// thickness to pass through, and its own light through it (Shadows/thin light): it neither casts it nor takes it; nor
 // do fur's strands cast it (kSfeShadeFur), their own shade among them is their own. Fades
 // out over the walk's last third, where the cascades take over.
 float contactShadow(vec3 worldPos, vec3 normal, float step) {
@@ -83,7 +83,7 @@ float contactShadow(vec3 worldPos, vec3 normal, float step) {
         }
         // What it passed behind, only once it has: read at every step, the material cost more than the walk.
         vec4 met = textureLod(gMaterial, uv, 0.0);
-        if (sfeIsFoliage(met) || sfeIsFur(met)) {
+        if (sfeIsThin(met) || sfeIsFur(met)) {
             continue;
         }
         shadow = max(shadow, 1.0 - smoothstep(0.67, 1.0, t));
@@ -109,9 +109,9 @@ void main() {
     // Everywhere, turned from the sun or not: a normal map's bumps turn single pixels of the ground away from a low sun,
     // and the blur takes them in with the rest.
     const vec4 material = texture(gMaterial, TexCoords);
-    const bool foliage = sfeIsFoliage(material);
-    float shadow = ShadowCascadedCalculation(FragPos, Normal, foliage, sfeScatters(nSample, material.r));
-    if (!foliage && shadow < 1.0) {
+    const bool thin = sfeIsThin(material);
+    float shadow = ShadowCascadedCalculation(FragPos, Normal, thin, sfeScatters(nSample, material.r));
+    if (!thin && shadow < 1.0) {
         shadow = max(shadow, contactShadow(FragPos, Normal, SFE_SUN_SHADOW_TURN.x));
     }
     FragColor = shadow;

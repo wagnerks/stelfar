@@ -70,6 +70,30 @@ TransientAllocation Utils::allocMatrices(const std::vector<Math::Mat4>& matrices
 	return allocation;
 }
 
+VertexLayoutDesc Utils::quadLayout() {
+	VertexLayoutDesc layout;
+	layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
+	layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, position)), false);
+	layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, texCoords)), false);
+	return layout;
+}
+
+GraphicsPipelineDesc Utils::screenPipeline(std::vector<Held<ShaderModuleHandle>>& shaders, const RenderPassHandle renderPass,
+	std::vector<DescriptorSetLayoutHandle> sets, const char* fragment, const char* vertex) {
+	auto* rhi = Engine::instance()->rhi();
+	GraphicsPipelineDesc desc;
+	desc.layout = quadLayout();
+	desc.topology = PrimitiveTopology::Triangles;
+	desc.cullMode = CullMode::None;
+	desc.depthStencilState.depthTest = false;
+	desc.depthStencilState.depthWrite = false;
+	desc.renderPass = renderPass;
+	desc.descriptorSetLayouts = std::move(sets);
+	desc.shaders.vertex = keep(shaders, rhi->loadShader(ShaderStage::Vertex, vertex));
+	desc.shaders.fragment = keep(shaders, rhi->loadShader(ShaderStage::Fragment, fragment));
+	return desc;
+}
+
 void Utils::renderQuad(CommandListHandle cmd) {
 	// Made as it is first drawn, let go of with the device and made again as it is next drawn.
 	static BufferHandle quadVBO;

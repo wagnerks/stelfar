@@ -13,20 +13,6 @@
 
 using namespace SFE::Render::RenderPasses;
 
-namespace {
-	SFE::Render::GraphicsPipelineDesc screenPipeline(SFE::Render::RenderPassHandle renderPass, SFE::Render::DescriptorSetLayoutHandle layout) {
-		SFE::Render::GraphicsPipelineDesc desc;
-		desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(SFE::Vertex2D)), SFE::Render::VertexInputRate::PerVertex);
-		desc.layout.attributes.emplace_back(0, 0, SFE::Render::VertexFormat::Float2, static_cast<uint32_t>(offsetof(SFE::Vertex2D, position)), false);
-		desc.layout.attributes.emplace_back(1, 0, SFE::Render::VertexFormat::Float2, static_cast<uint32_t>(offsetof(SFE::Vertex2D, texCoords)), false);
-		desc.topology = SFE::Render::PrimitiveTopology::Triangles;
-		desc.cullMode = SFE::Render::CullMode::None;
-		desc.renderPass = renderPass;
-		desc.descriptorSetLayouts = { layout };
-		return desc;
-	}
-}
-
 void EnvironmentPass::init(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
 	mRenderPass = own(createFinalDepthRenderPass());
@@ -40,12 +26,9 @@ void EnvironmentPass::init(SystemsModule::RenderData& renderDataHandle) {
 		set = own(rhi->allocateDescriptorSet(mLayout));
 	}
 
-	auto desc = screenPipeline(mRenderPass, mLayout);
+	auto desc = Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/environment.fs", "shaders/atmosphere.vs");
 	desc.depthStencilState.depthTest = true;
-	desc.depthStencilState.depthWrite = false;
 	desc.depthStencilState.depthCompareOp = CompareOp::GreaterEqual;
-	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/atmosphere.vs"));
-	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/environment.fs"));
 	mPipeline = own(rhi->createGraphicsPipeline(desc));
 
 }

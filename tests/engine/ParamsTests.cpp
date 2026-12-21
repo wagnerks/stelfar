@@ -340,7 +340,6 @@ namespace SFE::EngineTests {
 			audio->settings = wasAudio;
 			Render::debugView() = wasTerm;
 		});
-		gfx.windStrength = 0.25f;
 		Render::debugView() = 3;
 		{
 			const TempRoot root("{}");
@@ -362,12 +361,12 @@ namespace SFE::EngineTests {
 			{ "AO", "thickness", &gfx.ssaoThickness, code.ssaoThickness },
 			{ "AO", "intensity", &gfx.ssaoIntensity, code.ssaoIntensity },
 			{ "AO", "sun share", &gfx.ssaoSun, code.ssaoSun },
-			{ "AO", "foliage floor", &gfx.ssaoFoliageFloor, code.ssaoFoliageFloor },
+			{ "AO", "thin floor", &gfx.ssaoThinFloor, code.ssaoThinFloor },
 			{ "Shadows", "sun width", &gfx.shadowSunWidth, code.shadowSunWidth },
 			{ "Shadows", "penumbra most", &gfx.shadowPenumbraMost, code.shadowPenumbraMost },
 			{ "Shadows", "slope bias", &gfx.shadowSlopeBias, code.shadowSlopeBias },
 			{ "Shadows", "slope bias most", &gfx.shadowSlopeBiasMost, code.shadowSlopeBiasMost },
-			{ "Shadows", "leaf light", &gfx.shadowLeafLight, code.shadowLeafLight },
+			{ "Shadows", "thin light", &gfx.shadowThinLight, code.shadowThinLight },
 			{ "Shadows", "refresh rate", &gfx.shadowRefreshRate, code.shadowRefreshRate },
 			{ "Light", "sky", &gfx.iblStrength, code.iblStrength },
 			{ "Light", "shadow fill", &gfx.shadowAmbient, code.shadowAmbient },
@@ -378,12 +377,12 @@ namespace SFE::EngineTests {
 			{ "Skin", "scatter radius", &gfx.sssRadius, code.sssRadius },
 			{ "Render", "lod pixels", &gfx.lodPixels, code.lodPixels },
 			{ "Terrain", "coarser past", &gfx.terrainLodDistance, code.terrainLodDistance },
-			{ "Foliage", "depth prepass", &gfx.foliagePrepass, code.foliagePrepass },
+			{ "Geometry", "cut-out prepass", &gfx.cutoutPrepass, code.cutoutPrepass },
 			// And the rest the game bound, kept where they were.
 			{ "Shadows", "samples", &SunShadowPass::settings.samples, 8.f },
 			{ "Shadows", "blur tolerance", &SunShadowPass::settings.tolerance, 0.01f },
 			// Leaves shadowed or not, as before it was a number: the game's file lights its foliage as a body.
-			{ "Shadows", "foliage through", &SunShadowPass::settings.foliageThrough, 0.f },
+			{ "Shadows", "thin through", &SunShadowPass::settings.thinThrough, 0.f },
 			{ "Audio", "hrtf", &audio->settings.hrtf, audioCode.hrtf },
 			{ "Audio", "reverb wet", &audio->settings.reverb, audioCode.reverb },
 			{ "Audio", "air absorption", &audio->settings.airAbsorption, audioCode.airAbsorption },
@@ -405,16 +404,13 @@ namespace SFE::EngineTests {
 		// --debug-term's: an int, the view the lighting draws (Render::debugView).
 		EXPECT_EQ(seenOf("Render", "debug view").type, Params::Type::Int);
 		EXPECT_EQ(seenOf("Render", "debug view").value, 3.0) << "the debug view is not the engine's, or a reload reset it";
-		EXPECT_EQ(Params::findFloat("Graphics", "wind"), &gfx.windStrength);
-		EXPECT_EQ(gfx.windStrength, 0.25f) << "a reload reset a number of this run only";
 
 		// A file sets the number that is its to set, and none of those that are this run's only.
 		{
-			const TempRoot root(R"({"Graphics": {"taa": false, "wind": 0.9}, "Render": {"debug view": 5}})");
+			const TempRoot root(R"({"Graphics": {"taa": false}, "Render": {"debug view": 5}})");
 			ASSERT_TRUE(Params::load());
 		}
 		EXPECT_FALSE(gfx.taa) << "the file's taa was not read into the settings";
-		EXPECT_EQ(gfx.windStrength, 0.25f) << "the wind was read from the file";
 		EXPECT_EQ(Render::debugView(), 3) << "the debug view was read from the file";
 	}
 

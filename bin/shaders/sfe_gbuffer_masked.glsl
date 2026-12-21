@@ -1,7 +1,7 @@
 #ifndef SFE_GBUFFER_MASKED_GLSL
 #define SFE_GBUFFER_MASKED_GLSL
-// The G-buffer surface of a cut-out material, leaves and grass cards: g_buffer_masked.fs. With the foliage pre-pass
-// (GeometryPass, GraphicsSettings::foliagePrepass) g_buffer_masked_depth.fs defines SFE_GBUFFER_PREPASS and keeps the
+// The G-buffer surface of a cut-out material, leaves, a fence, grass cards: g_buffer_masked.fs. With the cut-out pre-pass
+// (GeometryPass, GraphicsSettings::cutoutPrepass) g_buffer_masked_depth.fs defines SFE_GBUFFER_PREPASS and keeps the
 // cut alone, to lay the depth, and g_buffer_masked_early.fs shades the surface where that depth is its own. One text
 // for the three, so the pre-pass cuts exactly where the surface does: anywhere else a pixel would keep a leaf's depth
 // with nothing shaded at it, or lose the leaf. The application has its say over the surface as over the default one
@@ -168,34 +168,38 @@ void main() {
     } else if ((maps & 4u) != 0u) {
         roughness = 1.0 - sfeChannel(pc.channels, texture(texture_specular1, uvSpec, matrices.detail.x), kSfeSpecularChannel);
     }
-    float metallic = 0.0;
-    // The application's look over the leaf (sfe_user_surface.glsl), as over the default surface's cut-out: it keeps its
-    // own normal, no metal, its specular capped and its roughness floored after.
+    float metallic = pc.matMetallic;
+    if ((maps & 2u) != 0u) {
+        metallic = sfeChannel(pc.channels, texture(texture_metallic, uvMetal, matrices.detail.x), kSfeMetallicChannel);
+    }
+    // The application's look over it (sfe_user_surface.glsl), as over the default surface's cut-out: it keeps its own
+    // normal.
     vec3 userN = geomN;
     sfeUserSurface(linAlb, userN, roughness, metallic);
     gAlbedoSpec.rgb = linAlb;
-    metallic = 0.0;
+    metallic *= 1.0 - clamp(pc.clearcoat, 0.0, 1.0);
+    if ((maps & 8u) != 0u) {
+        metallic = 0.0;
+    }
 
     float specF = pc.specFactor;
     if ((maps & 1u) != 0u && (maps & 4u) != 0u) {
         specF *= sfeChannel(pc.channels, texture(texture_specular1, uvSpec, matrices.detail.x), kSfeSpecularChannel);
     }
-    specF = min(specF, 0.18);
     float coat = pc.clearcoat;
     sfeUserSurfaceLate(roughness, metallic, specF, coat);
-    roughness = max(roughness, 0.78);
 
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(geomN, roughness, normalLen), 0.04, 1.0);
-    // Leaves let the sun through, a body of needles (bit 256) a little less, and none where it is thick (sfeBodyThrough).
-    const float through = (maps & 256u) == 0u ? kSfeTranslucentFoliage : sfeBodyThrough(texture(texture_subsurface, uvSss, matrices.detail.x).g);
-    const bool leaf = pc.clearcoat < 0.01 && (maps & 256u) == 0u;
-    gMaterial = sfeGBufferMaterial(metallic, specF, leaf ? kSfeShadeLeaf : kSfeShadeLit, coat, pc.clearcoat < 0.01 ? through : clamp(pc.clearcoatRough, 0.04, 1.0));
+    // How much light comes through it, under no coat: less where a body (bit 256) is thick. A thin sheet (bit 16) is shaded as one.
+    const float through = sfeThrough(pc.relief2.x, (maps & 256u) != 0u ? texture(texture_subsurface, uvSss, matrices.detail.x).g : 0.0);
+    const bool thin = pc.clearcoat < 0.01 && (maps & 16u) != 0u;
+    gMaterial = sfeGBufferMaterial(metallic, specF, thin ? kSfeShadeThin : kSfeShadeLit, coat, pc.clearcoat < 0.01 ? through : clamp(pc.clearcoatRough, 0.04, 1.0));
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, texture(texture_occlusion, uvAo, matrices.detail.x), kSfeOcclusionChannel));
     // A body's inside (bit 256 seen from behind) lies in its own shade: none of the light its outside gives off.
     const bool inside = (maps & 256u) != 0u && !gl_FrontFacing;
     const vec3 ownLight = inside ? vec3(0.0) : vec3(pc.emissiveR, pc.emissiveG, pc.emissiveB);
     if ((maps & kSfeOwnColourFill) != 0u) {
-        // A fill with no picture of its own: the shade in the colour the leaf is drawn in here.
+        // A fill with no picture of its own: the shade in the colour it is drawn in here.
         gEmissive = sfeGBufferOwnFill(ownLight, linAlb);
     } else {
         gEmissive = sfeGBufferEmissive(ownLight, texture_emissive, uvOf(128u));

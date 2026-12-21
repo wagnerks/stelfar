@@ -7,10 +7,10 @@
 // nothing is left of the pattern on a surface and nothing changes from frame to frame. A texel of the input stands for the
 // full-size pixel at `scale` times its place, its position from that pixel's depth exactly, so a texel by an edge is
 // weighed by the surface it was worked out for. Written with it, in green, how far that surface is from the eye along the
-// view, negative on a leaf, 0 where nothing was drawn: what a reader bringing it back to each pixel weighs the texels by,
+// view, negative on a thin sheet (sfeIsThin), 0 where nothing was drawn: what a reader bringing it back to each pixel weighs the texels by,
 // with no read of the full-size depth and material at each (deferred_shading.fs, upsampled).
 // A work group a tile of 16 x 16 texels: the tile and the two texels round it read once into shared memory (where each
-// texel is, whether it is a leaf, its value), and each texel's taps taken from there. As a fragment a texel, each texel
+// texel is, whether it is thin, its value), and each texel's taps taken from there. As a fragment a texel, each texel
 // read the depth, the material and the input 79 times, and worked out where each tap was again.
 layout(local_size_x = 16, local_size_y = 16) in;
 
@@ -29,7 +29,7 @@ SFE_PUSH_BLOCK BlockBlurParams {
 
 const int kTile = 16;
 const int kSide = kTile + 4; // two texels each side: the 5 x 5 taps
-shared vec4 sPlace[kSide * kSide]; // xyz where it is, in view space; w 1 a leaf, 0 not, -1 nothing drawn
+shared vec4 sPlace[kSide * kSide]; // xyz where it is, in view space; w 1 thin, 0 not, -1 nothing drawn
 shared float sValue[kSide * kSide];
 shared vec3 sNormal[kSide * kSide]; // as drawn, in the world
 
@@ -41,8 +41,8 @@ void main() {
         const ivec2 t = clamp(origin + ivec2(i % kSide, i / kSide), ivec2(0), size - 1);
         bool sky;
         const vec3 at = sfeSceneViewPosition(sceneDepth, (vec2(t * params.scale) + 0.5) * texelFull, matrices.invProjection, sky);
-        const float leaf = sfeIsFoliage(texelFetch(gMaterial, t * params.scale, 0)) ? 1.0 : 0.0;
-        sPlace[i] = vec4(at, sky ? -1.0 : leaf);
+        const float thin = sfeIsThin(texelFetch(gMaterial, t * params.scale, 0)) ? 1.0 : 0.0;
+        sPlace[i] = vec4(at, sky ? -1.0 : thin);
         sValue[i] = texelFetch(source, t, 0).r;
         const vec3 normal = texelFetch(gNormal, t * params.scale, 0).rgb;
         sNormal[i] = normal * inversesqrt(max(dot(normal, normal), 1e-10));
@@ -72,7 +72,7 @@ void main() {
         sfeSurfaceStep(p0, sPlace[middle + 1], sPlace[middle + 2], sPlace[middle - 1], sPlace[middle - 2]),
         sfeSurfaceStep(p0, sPlace[middle + kSide], sPlace[middle + 2 * kSide], sPlace[middle - kSide], sPlace[middle - 2 * kSide]));
     const float tolerance = params.tolPerMetre * -p0.z + params.tolBase;
-    const float leaf = centre.w;
+    const float thin = centre.w;
     float sum = 0.0;
     float wsum = 0.0;
     for (int y = -2; y <= 2; ++y) {
@@ -85,16 +85,16 @@ void main() {
             const vec3 away = tap.xyz - p0;
             // Leaves and blades are cards at every angle, blurred together as the one body they are lit as.
             const float off = dot(away, facing) / tolerance;
-            const float onIt = leaf > 0.5 ? exp(-off * off)
+            const float onIt = thin > 0.5 ? exp(-off * off)
                 : sfeOnSurface(away, facing, tolerance, -p0.z) * sfeFacesAlike(sNormal[middle], sNormal[k]);
             // Half weight on the outer ring: the two texels four apart are the same sixteenth of the 4x4 block, so every
             // sixteenth counts once, centred.
             float w = (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0) * onIt;
             // A leaf or a blade: the two are not blurred into each other, or a tuft's grey spreads on the ground round it.
-            w *= tap.w == leaf ? 1.0 : 0.02;
+            w *= tap.w == thin ? 1.0 : 0.02;
             sum += sValue[k] * w;
             wsum += w;
         }
     }
-    imageStore(blurred, t, vec4(wsum > 1e-6 ? sum / wsum : sValue[middle], leaf > 0.5 ? p0.z : -p0.z, 0.0, 0.0));
+    imageStore(blurred, t, vec4(wsum > 1e-6 ? sum / wsum : sValue[middle], thin > 0.5 ? p0.z : -p0.z, 0.0, 0.0));
 }

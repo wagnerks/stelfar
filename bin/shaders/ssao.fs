@@ -41,9 +41,9 @@ vec3 viewAt(vec2 uv, out bool sky) {
     return sfeSceneViewPosition(sceneDepth, uv, matrices.invProjection, sky);
 }
 
-// A leaf or a blade of grass.
-float foliageAt(vec2 uv) {
-    return sfeIsFoliage(textureLod(gMaterial, uv, 0.0)) ? 1.0 : 0.0;
+// A thin sheet that light comes through: a leaf, a blade of grass.
+float thinAt(vec2 uv) {
+    return sfeIsThin(textureLod(gMaterial, uv, 0.0)) ? 1.0 : 0.0;
 }
 
 // Fur's strands or the skin among them (kSfeShadeFur).
@@ -99,7 +99,7 @@ void main() {
     // half the flat ground round it stood over it and went grey. A blade or a leaf (by its material: a card's own
     // normal is sideways) is shaded as the ground under it, by what stands over it.
     const vec3 up = normalize(mat3(matrices.view) * vec3(0.0, 1.0, 0.0));
-    vec3 n = foliageAt(uv) > 0.0 ? up : plane;
+    vec3 n = thinAt(uv) > 0.0 ? up : plane;
 
     vec3 V = normalize(-p);
     float radiusPx = params.radius * 0.5 * abs(matrices.projection[1][1]) * fullSize.y / max(-p.z, 1e-3);
@@ -148,7 +148,7 @@ void main() {
             vec3 sp = viewAt(uvP, skyS);
             if (!skyS) {
                 float h = horizonCos(sp - p, V, lowPlus, vec3(0.0));
-                if (h > hcPlus && foliageAt(uvP) > 0.0) {
+                if (h > hcPlus && thinAt(uvP) > 0.0) {
                     h = horizonCos(sp - p, V, lowPlus, up * GRASS_HEIGHT);
                 }
                 hcPlus = max(hcPlus, h);
@@ -157,7 +157,7 @@ void main() {
             vec3 sm = viewAt(uvM, skyS);
             if (!skyS) {
                 float h = horizonCos(sm - p, V, lowMinus, vec3(0.0));
-                if (h > hcMinus && foliageAt(uvM) > 0.0) {
+                if (h > hcMinus && thinAt(uvM) > 0.0) {
                     h = horizonCos(sm - p, V, lowMinus, up * GRASS_HEIGHT);
                 }
                 hcMinus = max(hcMinus, h);
@@ -173,5 +173,5 @@ void main() {
     visibility = clamp(visibility / float(SLICES), 0.0, 1.0);
     // Leaves and blades are never more than a little grey: they are thin, light comes through them. Nor is fur: its
     // strands shut the light out of each other as its own shade has it (kSfeShadeFur).
-    FragColor = max(pow(visibility, params.power), params.foliageFloor * max(foliageAt(uv), furAt(uv) ? 1.0 : 0.0));
+    FragColor = max(pow(visibility, params.power), params.thinFloor * max(thinAt(uv), furAt(uv) ? 1.0 : 0.0));
 }

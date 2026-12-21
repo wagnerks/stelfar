@@ -94,7 +94,7 @@ namespace SFE::Render::RenderPasses {
 		// A G-buffer group's pipelines, by its place in the scene's list (GpuScene keeps a group where it was first put):
 		// its shaders' variant names put together and looked up once, not at every draw of every frame. Resolved again when
 		// what they come of changes: the group at that place, the fill mode, the wordless switch, whether it is laid by the
-		// foliage pre-pass, the shaders reloaded (roundsOf).
+		// cut-out pre-pass, the shaders reloaded (roundsOf).
 		struct Resolved {
 			std::string vertexShader; // the group's own, as it was resolved
 			std::string fragmentShader;

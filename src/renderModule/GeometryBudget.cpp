@@ -1,3 +1,4 @@
+#include "mathModule/Easing.h"
 #include "renderModule/GeometryBudget.h"
 
 #include <algorithm>
@@ -14,7 +15,7 @@ namespace SFE::Render {
 		}
 		// A hitch moves it no further than a quarter of a second does.
 		seconds = std::clamp(std::isfinite(seconds) ? seconds : 0.f, 0.f, 0.25f);
-		mSmoothed = mSmoothed < 0.f ? ms : mSmoothed + (ms - mSmoothed) * (1.f - std::exp(-seconds / kSmoothing));
+		mSmoothed = mSmoothed < 0.f ? ms : mSmoothed + (ms - mSmoothed) * Math::eased(1.f / kSmoothing, seconds);
 
 		const float most = std::log2((std::max)(settings.most, 1.f));
 		const float off = std::abs(std::log2((std::max)(mSmoothed, 1e-6f) / settings.budgetMs));

@@ -172,10 +172,10 @@ void main() {
         z = max(z, -1.0);
     }
     gl_FragDepth = clamp(max(z * 0.5 + 0.5, gl_FragCoord.z), 0.0, 1.0);
-    // Its leaves' holes in the sun's map, at the hit's place across the light (cascadeShadowMap_csm.vs's vAcross).
+    // Its thin sheets' holes in the sun's map, at the hit's place across the light (cascadeShadowMap_csm.vs's vAcross).
     vec3 world = (vToWorld * vec4(point, 1.0)).xyz;
     vec2 across = vec2(dot(world, vLightX), dot(world, vLightY));
-    if (sfeLeafHole(sfeMaterials[material].mapMask, across, params.leafLight)) {
+    if (sfeLightHole(sfeMaterials[material].mapMask, across, params.thinLight)) {
         discard;
     }
 #elif defined(SFE_IMPOSTOR_POINT)
@@ -215,19 +215,14 @@ void main() {
     sfeUserSurface(linAlb, Nw, roughness, metallic);
     if (cutout) {
         Nw = N;
-        metallic = 0.0;
     }
-    float specF = cutout ? min(m.specFactor, 0.18) : m.specFactor;
+    float specF = m.specFactor;
     float coat = 0.0;
     sfeUserSurfaceLate(roughness, metallic, specF, coat);
-    if (cutout) {
-        roughness = max(roughness, 0.78);
-    }
     uint maps = uint(m.mapMask + 0.5);
-    const bool leaf = cutout && m.clearcoat < 0.01 && (maps & 256u) == 0u;
-    float lastChannel = cutout && m.clearcoat < 0.01 ? (leaf ? kSfeTranslucentFoliage : sfeBodyThrough(0.0))
-        : clamp(m.clearcoatRough, 0.04, 1.0);
-    gMaterial = sfeGBufferMaterial(metallic, specF, leaf ? kSfeShadeLeaf : kSfeShadeLit, coat, lastChannel);
+    const bool thin = m.clearcoat < 0.01 && (maps & 16u) != 0u;
+    float lastChannel = m.clearcoat < 0.01 ? sfeThrough(m.relief2.x, 0.0) : clamp(m.clearcoatRough, 0.04, 1.0);
+    gMaterial = sfeGBufferMaterial(metallic, specF, thin ? kSfeShadeThin : kSfeShadeLit, coat, lastChannel);
     gNormal = vec4(Nw, (1.0 - gl_FragDepth) * clip.w);
     gAlbedoSpec = vec4(linAlb, clamp(roughness, 0.04, 1.0));
     // What it is, at a look (Params Geometry/showVoxels): an impostor green.

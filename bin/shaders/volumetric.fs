@@ -73,7 +73,12 @@ void main() {
     float phase = sfePhase(dot(rayDir, L), clamp(params.anisotropy, -0.9, 0.9));
     float inScatter = 0.0;
     float trans = 1.0;
-    float dens = max(params.density, 0.0);
+    // As thick as the media the ray goes through, on the whole of it: their optical depth over its length.
+    float depth = 0.0;
+    for (int i = 0; i < params.mediaCount; ++i) {
+        depth += sfeMediumLength(params.media[i], origin, rayDir, rayLen) * params.media[i].optical.z;
+    }
+    float dens = max(params.density, 0.0) * depth / max(rayLen, 1e-3);
     float stepTrans = exp(-dens * stepLen);
     float lit = 0.0;
     int cc = params.cascadeCount < 1 ? 4 : params.cascadeCount;

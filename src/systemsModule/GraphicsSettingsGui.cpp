@@ -4,7 +4,6 @@
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "core/Params.h"
-#include "systemsModule/Fields.h"
 #include "renderModule/DebugView.h"
 #include "renderModule/PixelCost.h"
 #include "systemsModule/systems/AudioSystem.h"
@@ -18,19 +17,6 @@
 #include <sstream>
 
 namespace SFE::SystemsModule {
-	bool environmentSliders(GraphicsSettings& gfx) {
-		bool changed = false;
-		// Until moved, the slider starts from the scene's own wind at the eye.
-		auto* render = ECSHandler::getSystem<RenderSystem>();
-		const auto eye = render ? render->getRenderData().mCameraPos : Math::Vec3{};
-		float strength = gfx.windStrength >= 0.f ? gfx.windStrength : Fields::levelWind(eye, false).strength;
-		if (ImGui::SliderFloat("wind", &strength, 0.f, 1.f, "%.2f")) {
-			gfx.windStrength = strength;
-			changed = true;
-		}
-		return changed;
-	}
-
 	void volumeSlider() {
 		auto* audio = ECSHandler::getSystem<AudioSystem>();
 		if (!audio) {
@@ -107,7 +93,6 @@ namespace SFE::SystemsModule {
 			changed |= ImGui::SliderFloat("view distance", &gfx.viewDistance, 100.f, 5000.f, "%.0f m", ImGuiSliderFlags_Logarithmic);
 			changed |= ImGui::SliderFloat("lod pixels", &gfx.lodPixels, 0.25f, 8.f, "%.2f");
 			changed |= ImGui::SliderFloat("lod lost pixels", &gfx.lodLostPixels, 0.05f, 8.f, "%.2f");
-			changed |= environmentSliders(gfx);
 		}
 
 		if (ImGui::CollapsingHeader("Debug view")) {
@@ -177,7 +162,7 @@ namespace SFE::SystemsModule {
 
 		if (ImGui::CollapsingHeader("SSR / Volume")) {
 			changed |= ImGui::SliderFloat("ssr distance", &gfx.ssrDistance, 2.f, 80.f, "%.1f");
-			changed |= ImGui::SliderFloat("vol density", &gfx.volumetricDensity, 0.f, 0.08f, "%.4f");
+			changed |= ImGui::SliderFloat("vol density", &gfx.volumetricDensity, 0.f, 8.f, "%.2f");
 			changed |= ImGui::SliderFloat("vol intensity", &gfx.volumetricIntensity, 0.f, 8.f, "%.2f");
 			changed |= ImGui::SliderFloat("vol anisotropy", &gfx.volumetricAnisotropy, -0.9f, 0.9f, "%.2f");
 			changed |= ImGui::SliderFloat("vol distance", &gfx.volumetricDistance, 10.f, 200.f, "%.1f");
@@ -235,7 +220,6 @@ namespace SFE::SystemsModule {
 		root["warmth"] = gfx.warmth;
 		root["saturation"] = gfx.saturation;
 		root["contrast"] = gfx.contrast;
-		root["windStrength"] = gfx.windStrength;
 		root["glassRoughness"] = gfx.glassRoughness;
 		root["sheenStrength"] = gfx.sheenStrength;
 		root["rimStrength"] = gfx.rimStrength;
@@ -298,7 +282,6 @@ namespace SFE::SystemsModule {
 		f("warmth", gfx.warmth);
 		f("saturation", gfx.saturation);
 		f("contrast", gfx.contrast);
-		f("windStrength", gfx.windStrength);
 		f("glassRoughness", gfx.glassRoughness);
 		f("sheenStrength", gfx.sheenStrength);
 		f("rimStrength", gfx.rimStrength);

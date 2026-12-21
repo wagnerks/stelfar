@@ -87,8 +87,6 @@ namespace SFE::Render::MaterialRules {
 		if (alphaFromMaps) {
 			mask += 8.f;
 		}
-		// Bit 16 is free: it said the albedo came from a texture, for the G-buffer to guess skin by its colour. Skin is the
-		// material's own word now (MaterialComponent::skin).
 		return mask;
 	}
 
@@ -188,6 +186,7 @@ namespace SFE::Render::MaterialRules {
 		mix(static_cast<uint64_t>(material.dissolve * 4096.f));
 		mix(material.decalSet);
 		mix(material.ground ? 1ull : 0ull);
+		mix(static_cast<uint64_t>(std::clamp(material.translucency, 0.f, 1.f) * 4096.f));
 		mix(material.thick ? 1ull : 0ull);
 		mix(material.edgeFade ? 1ull : 0ull);
 		mix(material.fillLight ? 1ull : 0ull);

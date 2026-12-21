@@ -284,7 +284,7 @@ namespace SFE::EngineTests {
 
 	// A model bound again keeps every field changed on its meshes' materials since, with none excepted: the application's
 	// lanes and the ground (a coat, a ghost's wrist, a soak line, a ground), the name, solidGlass (a ghost), castsShadow
-	// (an outline, a web, a flame), dissolve (a withered plant), thick, edgeFade, fillLight and skin (a character's). A field
+	// (an outline, a web, a flame), dissolve (a withered plant), thick, translucency, edgeFade, fillLight and skin (a character's). A field
 	// nobody changed still is the model's.
 	TEST(EngineTest, AReBindKeepsWhatWasChanged) {
 		auto& registry = ECSHandler::registry();
@@ -312,6 +312,7 @@ namespace SFE::EngineTests {
 				material.castsShadow = !material.castsShadow;
 				material.dissolve = 0.5f;
 				material.thick = !material.thick;
+				material.translucency = 0.4f;
 				material.edgeFade = !material.edgeFade;
 				material.fillLight = !material.fillLight;
 				material.skin = 1.f - material.skin;
@@ -335,6 +336,7 @@ namespace SFE::EngineTests {
 			EXPECT_EQ(material.castsShadow, !given[i].castsShadow) << "mesh " << i << ": castsShadow was dropped";
 			EXPECT_EQ(material.dissolve, 0.5f) << "mesh " << i << ": dissolve was dropped";
 			EXPECT_EQ(material.thick, !given[i].thick) << "mesh " << i << ": thick was dropped";
+			EXPECT_EQ(material.translucency, 0.4f) << "mesh " << i << ": translucency was dropped";
 			EXPECT_EQ(material.edgeFade, !given[i].edgeFade) << "mesh " << i << ": edgeFade was dropped";
 			EXPECT_EQ(material.fillLight, !given[i].fillLight) << "mesh " << i << ": fillLight was dropped";
 			EXPECT_EQ(material.skin, 1.f - given[i].skin) << "mesh " << i << ": skin was dropped";
@@ -409,6 +411,34 @@ namespace SFE::EngineTests {
 		EXPECT_FALSE(seen["bark"]);
 		EXPECT_FALSE(seen["leaf"]);
 		EXPECT_FALSE(seen["off"]);
+	}
+
+	// How much of the light behind a material comes through it (MaterialComponent::translucency) is its entry's relief2.x, and
+	// a sheet that lets any through carries bit 16 of the map mask, by which it is shaded as one: not by being cut out, nor
+	// where it bounds a body.
+	TEST(MaterialTable, LightThroughIsItsOwnNumberNotTheCutOuts) {
+		Render::GpuMaterialTable table;
+		MaterialComponent fence;
+		fence.alphaCutoff = 0.5f;
+		auto leaf = fence;
+		leaf.translucency = 0.7f;
+		auto bough = leaf;
+		bough.thick = true;
+		MaterialComponent blade;
+		blade.translucency = 0.7f;
+		const auto thin = [&](const uint32_t index) { return (static_cast<uint32_t>(table.entry(index).mapMask + 0.5f) & 16u) != 0u; };
+		const auto fenceIndex = table.acquire(fence), leafIndex = table.acquire(leaf), boughIndex = table.acquire(bough), bladeIndex = table.acquire(blade);
+		EXPECT_NE(fenceIndex, leafIndex);
+		EXPECT_FALSE(thin(fenceIndex)) << "a cut-out taken for a thin sheet";
+		EXPECT_EQ(table.entry(fenceIndex).relief2[0], 0.f);
+		EXPECT_TRUE(thin(leafIndex));
+		EXPECT_FLOAT_EQ(table.entry(leafIndex).relief2[0], 0.7f);
+		EXPECT_FALSE(thin(boughIndex)) << "a body taken for a thin sheet";
+		EXPECT_FLOAT_EQ(table.entry(boughIndex).relief2[0], 0.7f);
+		EXPECT_TRUE(thin(bladeIndex)) << "a thin sheet has to be cut out no more";
+		for (const auto index : { fenceIndex, leafIndex, boughIndex, bladeIndex }) {
+			table.release(index);
+		}
 	}
 
 	// A material whose own light is a fill of its shade (MaterialComponent::fillLight) carries bit 1024 of the map mask,
@@ -634,8 +664,41 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(seen["stone"], std::make_pair(false, false));
 	}
 
+	// A glTF material lets through the share of the light its file says (KHR_materials_diffuse_transmission), each its own; one
+	// that says nothing, cut out or not, none.
+	TEST(EngineTest, AGltfMaterialLetsThroughTheLightItsFileSays) {
+		const auto file = std::filesystem::temp_directory_path() / "sfe_light_through.gltf";
+		std::ofstream(file, std::ios::binary | std::ios::trunc) << R"({
+ "asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_diffuse_transmission"],
+ "buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+ "bufferViews": [{"buffer": 0, "byteLength": 36}],
+ "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+ "materials": [
+  {"name": "never used"},
+  {"name": "leaf", "alphaMode": "MASK", "extensions": {"KHR_materials_diffuse_transmission": {"diffuseTransmissionFactor": 0.7}}},
+  {"name": "fence", "alphaMode": "MASK"},
+  {"name": "paper", "extensions": {"KHR_materials_diffuse_transmission": {"diffuseTransmissionFactor": 0.25}}}],
+ "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 3}, {"attributes": {"POSITION": 0}, "material": 1}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "material": 2}]}],
+ "nodes": [{"name": "tree", "mesh": 0}, {"name": "fence", "mesh": 1}],
+ "scenes": [{"nodes": [0, 1]}], "scene": 0
+})";
+		const auto* model = AssetsModule::ModelLoader::instance()->load(file.string());
+		ASSERT_NE(model, nullptr) << file.string() << " did not load";
+		std::map<std::string, float> seen; // a material's name: the share it lets through
+		for (const auto& node : model->getMeshTree()) {
+			if (!node.value.mesh.vertices.empty()) {
+				seen[node.value.material.name] = node.value.material.translucency;
+			}
+		}
+		ASSERT_EQ(seen.size(), 3u);
+		EXPECT_FLOAT_EQ(seen["leaf"], 0.7f);
+		EXPECT_FLOAT_EQ(seen["paper"], 0.25f);
+		EXPECT_EQ(seen["fence"], 0.f);
+	}
+
 	// A thick cut-out's thickness texture (KHR_materials_volume) is read into the subsurface's place, where the G-buffer
-	// takes how thick the body is at each texel and lets no sun through where it is as thick as it gets (sfeBodyThrough);
+	// takes how thick the body is at each texel and lets no light through where it is as thick as it gets (sfeThrough);
 	// one with no texture has none there, and a thin leaf none.
 	TEST(EngineTest, AThickCutOutsThicknessTextureIsReadIntoTheSubsurfacePlace) {
 		const auto dir = std::filesystem::temp_directory_path();

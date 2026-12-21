@@ -430,7 +430,7 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	// Cut-out casters are cards more often than not -- leaves, grass -- one polygon thick: culling either side leaves
 	// half of them out of the shadow, depending on which way each faces the sun.
 	pipelineDesc.cullMode = CullMode::None;
-	// Its own shader for the holes a tree's or a plant's leaves let the sun through (leafLight), the same as the cut-out's.
+	// Its own shader for the holes a tree's or a plant's leaves let the sun through (thinLight), the same as the cut-out's.
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_solid.fs"));
 	make(pipelineCutoutSolid, vertex);
 
@@ -792,7 +792,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		// sfe_cascade_push.glsl's, the casters' and the voxels'.
 		SfeCascadePush push{};
 		push.cascadeLayer = static_cast<int>(layer);
-		push.leafLight = renderDataHandle.graphics.shadowLeafLight;
+		push.thinLight = renderDataHandle.graphics.shadowThinLight;
 		push.nearOnly = layer < mData.firstWhole ? 1.f : 0.f;
 		const float depthBiasMost = layer < mCascadesNow.size()
 			? renderDataHandle.graphics.shadowSlopeBiasMost / (std::max)(mCascadesNow[layer].depthRange, 1e-4f) : 0.f;

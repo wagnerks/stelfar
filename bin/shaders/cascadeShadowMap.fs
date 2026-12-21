@@ -18,7 +18,7 @@ void main() {
     if (sfeCasterCutOut(material, texture_diffuse1, TexCoords, TexCoords1, vPiece)) {
         discard;
     }
-    if (sfeLeafHole(material.mapMask, vAcross, params.leafLight)) {
+    if (sfeLightHole(material.mapMask, vAcross, params.thinLight)) {
         discard;
     }
     float opacity = clamp(material.casterOpacity, 0.0, 1.0);

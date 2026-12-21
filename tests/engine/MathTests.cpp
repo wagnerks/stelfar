@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include "mathModule/Easing.h"
+#include "mathModule/JoltConversions.h"
 #include "mathModule/Forward.h"
 #include "mathModule/Geometry.h"
 #include "mathModule/Projection.h"
@@ -44,6 +46,36 @@ namespace SFE::MathTests {
 	}
 
 	const Mat4 kTrs = translate(Mat4{1.f}, Vec3{1.f, -2.f, 3.f}) * axisAngle(Vec3{1.f, 2.f, 3.f}, 0.7f).toMat4() * scale(Mat4{1.f}, Vec3{2.f, 0.5f, 3.f});
+
+	// A thing that eases after another gets as near to it in one step of a time as in many: the frames' length moves nothing.
+	TEST(MathEasing, TheSameWayHoweverTheTimeIsCut) {
+		const float whole = Math::eased(4.f, 0.5f);
+		float left = 1.f;
+		for (int i = 0; i < 50; ++i) {
+			left *= 1.f - Math::eased(4.f, 0.01f);
+		}
+		EXPECT_NEAR(1.f - left, whole, 1e-5f);
+		EXPECT_NEAR(whole, 0.8646647f, 1e-6f);
+		EXPECT_EQ(Math::eased(4.f, 0.f), 0.f);
+		EXPECT_EQ(Math::eased(4.f, -1.f), 0.f) << "a step back in time moved it away";
+		EXPECT_EQ(Math::eased(4.f, 1e6f), 1.f) << "it went past";
+	}
+
+	// The physics' vectors and turns are the engine's, there and back; a bone's matrix that scales gives its turn alone.
+	TEST(MathJolt, ThereAndBack) {
+		const Math::Vec3 v{ 1.f, -2.f, 3.f };
+		EXPECT_TRUE(Math::ofJolt(Math::joltOf(v)) == v);
+		EXPECT_TRUE(Math::ofJoltPoint(Math::joltPointOf(v)) == v);
+		const auto turn = Math::Quaternion<float>::fromAxisAngle({ 0.f, 1.f, 0.f }, Math::radians(90.f));
+		const auto back = Math::ofJolt(Math::joltOf(turn));
+		EXPECT_EQ(back.w, turn.w);
+		EXPECT_EQ(back.y, turn.y);
+		const auto along = turn.rotateVector({ 0.f, 0.f, 1.f });
+		const auto same = Math::ofJolt(Math::joltOf(turn) * JPH::Vec3::sAxisZ());
+		EXPECT_NEAR(Math::length(along - same), 0.f, 1e-5f);
+		const auto scaled = Math::scale(turn.toMat4(), Math::Vec3{ 2.f, 3.f, 0.5f });
+		EXPECT_NEAR(Math::length(Math::ofJolt(Math::joltTurnOf(scaled) * JPH::Vec3::sAxisZ()) - along), 0.f, 1e-5f);
+	}
 
 	TEST(MathVector, Arithmetic) {
 		Vec3 a{1.f, 2.f, 3.f};

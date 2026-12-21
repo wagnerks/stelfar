@@ -434,7 +434,7 @@ void main() {
         roughness = 0.48;
     }
     metallic *= 1.0 - clamp(pc.clearcoat, 0.0, 1.0);
-    if ((maps & 8u) != 0u || cutout) {
+    if ((maps & 8u) != 0u) {
         metallic = 0.0;
     }
 
@@ -442,25 +442,18 @@ void main() {
     if ((maps & 1u) != 0u && (maps & 4u) != 0u) {
         specF *= sfeChannel(pc.channels, sfeMap(texture_specular1, 4u), kSfeSpecularChannel);
     }
-    if (cutout) {
-        specF = min(specF, 0.18);
-    }
     // The application's last word on the roughness, the metalness, the specular factor and the coat
-    // (sfe_user_surface.glsl), before a cut-out's roughness floor and the clamps they are written with.
+    // (sfe_user_surface.glsl), before the clamps they are written with.
     sfeUserSurfaceLate(roughness, metallic, specF, coat);
-    if (cutout) {
-        roughness = max(roughness, 0.78);
-    }
 
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(Nw, roughness, normalLen), 0.04, 1.0);
-    // Cut-out surfaces are leaves, needles and grass: they let the sun through, a body of needles (bit 256) a little less
-    // and none where it is thick (sfeBodyThrough: its thickness in the subsurface's place, which a cut-out never reads).
-    const bool leaf = cutout && pc.clearcoat < 0.01 && (maps & 256u) == 0u;
-    float lastChannel = cutout && pc.clearcoat < 0.01
-        ? (leaf ? kSfeTranslucentFoliage : sfeBodyThrough(sfeMap(texture_subsurface, 32u).g))
+    // How much light comes through it, under no coat: less where a body is thick (its thickness in the subsurface's place, which
+    // a cut-out never reads). A thin sheet (bit 16) is shaded as one.
+    const bool body = cutout && (maps & 256u) != 0u;
+    float lastChannel = pc.clearcoat < 0.01 ? sfeThrough(pc.relief2.x, body ? sfeMap(texture_subsurface, 32u).g : 0.0)
         : clamp(coatRough, 0.04, 1.0);
-    if (shading == kSfeShadeLit && leaf) {
-        shading = kSfeShadeLeaf;
+    if (shading == kSfeShadeLit && pc.clearcoat < 0.01 && (maps & 16u) != 0u) {
+        shading = kSfeShadeThin;
     }
     // A furred material's skin and strands, with no coat of their own, are fur's (kSfeShadeFur).
     if (shading == kSfeShadeLit && pc.fur.x > 0.0 && coat < 0.5 / 31.0) {

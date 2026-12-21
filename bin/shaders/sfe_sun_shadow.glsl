@@ -106,9 +106,9 @@ float litAt(int layer, vec2 uv, float depth, float texels) {
     return mix(mix(lit.w, lit.z, f.x), mix(lit.x, lit.y, f.x), f.y);
 }
 
-// The same four texels for a leaf in foliage: lit by what is left of the sun past the metres the map keeps of what
+// The same four texels for a thin sheet among others like it (a leaf in a crown): lit by what is left of the sun past the metres the map keeps of what
 // stands before it towards the sun, exp(-metres / through). A crown is clumps of cards crossed every way, each card in
-// the map (holed by the leaf light, sfeLeafHole), so a leaf deep in its clump lies under the clump's own sunward cards.
+// the map (holed by the thin light, sfeLightHole), so a leaf deep in its clump lies under the clump's own sunward cards.
 // Shadowed or not by them, the cards cut sharp-edged shadows across each other: half a leaf lit and half not, a clump's
 // core black, the crossing showing. As a body the sun fades from a clump's sunward side into it, and lit from behind a
 // clump glows at its rim, where there is least of it between the leaf and the sun; what stands a metre and more over it
@@ -122,11 +122,11 @@ float throughAt(int layer, vec2 uv, float depth, float texels, float depthRange,
     return mix(mix(lit.w, lit.z, f.x), mix(lit.x, lit.y, f.x), f.y);
 }
 
-// Metres of foliage over which the sun dies in it, for a leaf card (sampleCascade, throughAt); 0, a leaf is shadowed or
-// not as anything else is. The includer may say it as SFE_SUN_SHADOW_FOLIAGE_THROUGH (sun_shadow.fs, from SunShadowPass's
-// settings); the water's own lookup (water.fs) has no leaves.
-#ifndef SFE_SUN_SHADOW_FOLIAGE_THROUGH
-#define SFE_SUN_SHADOW_FOLIAGE_THROUGH 0.0
+// Metres of thin sheets over which the sun dies among them, for one of them (sampleCascade, throughAt); 0, it is
+// shadowed or not as anything else is. The includer may say it as SFE_SUN_SHADOW_THIN_THROUGH (sun_shadow.fs, from SunShadowPass's
+// settings); the water's own lookup (water.fs) has none.
+#ifndef SFE_SUN_SHADOW_THIN_THROUGH
+#define SFE_SUN_SHADOW_THIN_THROUGH 0.0
 #endif
 
 // The filter's least radius, texels: an edge sharper than the map can draw it showed the map's texels as stairs along
@@ -136,8 +136,8 @@ float throughAt(int layer, vec2 uv, float depth, float texels, float depthRange,
 #define SFE_SUN_SHADOW_LEAST_TEXELS 1.5
 #endif
 
-// `leastUv`: the filter's least radius (sampleCascade). `through`: a leaf's metres of foliage (throughAt), 0 for anything
-// else. `gapFrom`: as blockerGap's.
+// `leastUv`: the filter's least radius (sampleCascade). `through`: a thin sheet's metres of others like it (throughAt), 0
+// for anything else. `gapFrom`: as blockerGap's.
 float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float leastUv, float through, float gapFrom) {
     if (projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0 ||
         projCoords.z < 0.0 || projCoords.z > 1.0) {
@@ -244,7 +244,7 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     vec3 at = worldPos + mix(Normal * off, sunward * (off + reach), away);
     vec3 proj = worldToShadowUv(layer, at);
     float bias = (card ? 1.0 : 0.1) * cascadedShadow.data[layer].cascade.z * worldTexel / depthRange;
-    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, card ? float(SFE_SUN_SHADOW_FOLIAGE_THROUGH) : 0.0, 0.0);
+    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, card ? float(SFE_SUN_SHADOW_THIN_THROUGH) : 0.0, 0.0);
 }
 
 bool shadowUvOk(vec3 proj) {
@@ -279,7 +279,7 @@ int selectCascade(vec3 worldPos, int cc, out float edge) {
 // `from`, the point where that map begins on the way to the sun of the point the shadow is for, `toNear` metres up from
 // it: looked up in the first whole cascade, or the first after it whose square holds it. Everything there is far enough
 // over the point for its shadow to be as soft as a shadow gets, which that map draws whole (CascadedShadowPass::
-// firstWhole). A leaf is shadowed by it as anything else (no foliage through): what stands that far over it is no part
+// firstWhole). A thin sheet is shadowed by it as anything else (no `through`): what stands that far over it is no part
 // of its own clump.
 float sampleBeyond(vec3 from, float toNear, float scatter) {
     int cc = int(cascadedShadow.color_and_misc.w + 0.5);

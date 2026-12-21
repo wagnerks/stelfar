@@ -48,7 +48,7 @@ namespace SFE::Render {
 }
 
 namespace {
-	// The foliage pre-pass (drawGBuffer): g_buffer_masked.fs's cut alone, into the depth, and then the surface shaded
+	// The cut-out pre-pass (drawGBuffer): g_buffer_masked.fs's cut alone, into the depth, and then the surface shaded
 	// where that depth is its own. All three are sfe_gbuffer_masked.glsl, so they cut alike.
 	constexpr const char* kMaskedDepthFS = "shaders/g_buffer_masked_depth.fs";
 	constexpr const char* kMaskedEarlyFS = "shaders/g_buffer_masked_early.fs";
@@ -218,18 +218,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 		set.set = own(rhi->allocateDescriptorSet(mTexSetLayoutOutlines));
 	}
 
-	GraphicsPipelineDesc outlinePDesc;
-	outlinePDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/g_outline.vs"));
-	outlinePDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/g_outline.fs"));
-	outlinePDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), Render::VertexInputRate::PerVertex);
-	outlinePDesc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-	outlinePDesc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	outlinePDesc.topology = PrimitiveTopology::Triangles;
-	outlinePDesc.cullMode = CullMode::None;
-	outlinePDesc.depthStencilState.depthTest = false;
-	outlinePDesc.depthStencilState.depthWrite = false;
-	outlinePDesc.renderPass = outlineRenderPass;
-	outlinePDesc.descriptorSetLayouts = { mTexSetLayoutOutlines };
+	auto outlinePDesc = Utils::screenPipeline(mShaders, outlineRenderPass, { mTexSetLayoutOutlines }, "shaders/g_outline.fs", "shaders/g_outline.vs");
 	outlinePipeline = own(rhi->createGraphicsPipeline(outlinePDesc));
 
 	initGrid(frameLayout);
@@ -598,11 +587,11 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 	// so a leaf hidden behind a trunk is only rejected before shading if the trunk's depth is already there. The ground
 	// last of all: it covers most of the view and costs the most a pixel, and where what stands on it hides it, it is
 	// then rejected before it is shaded.
-	// With the foliage pre-pass (GraphicsSettings::foliagePrepass) the leaves of g_buffer_masked.fs lay their depth
-	// after the solid surfaces, with nothing but their cut, and are then shaded only where that depth is their own:
+	// With the cut-out pre-pass (GraphicsSettings::cutoutPrepass) what g_buffer_masked.fs draws lays its depth
+	// after the solid surfaces, with nothing but their cut, and is then shaded only where that depth is its own:
 	// once a pixel, rather than once for every leaf card over it. Other cut-out surfaces cut in shaders of their own,
 	// which a pre-pass would have to match exactly, so they are drawn as before; and so is wireframe.
-	const bool prepass = renderSystem->getRenderData().graphics.foliagePrepass > 0.5f && fillMode == PolygonFillMode::Fill;
+	const bool prepass = renderSystem->getRenderData().graphics.cutoutPrepass > 0.5f && fillMode == PolygonFillMode::Fill;
 	enum class Turn { Solid, Prepass, Cutout, Ground };
 	bool patched = false;
 	static bool& wordless = SFE::Params::value("Geometry", "wordless", true, { .help = "Whether the entities no words reach "
@@ -963,10 +952,7 @@ SFE::Render::PipelineHandle GeometryPass::roundsLeftPipeline(const uint32_t roun
 			return {};
 		}
 		// Utils::renderQuad's.
-		desc.layout = {};
-		desc.layout.bindings.push_back({ 0, sizeof(Vertex2D), Render::VertexInputRate::PerVertex });
-		desc.layout.attributes.push_back({ 0, 0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false });
-		desc.layout.attributes.push_back({ 1, 0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false });
+		desc.layout = Utils::quadLayout();
 		desc.cullMode = CullMode::None;
 		desc.fillMode = PolygonFillMode::Fill;
 		desc.pushConstantSize = 0;
@@ -1101,7 +1087,7 @@ SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& 
 	if (cullBack) {
 		desc.cullMode = CullMode::Back;
 	}
-	// The foliage pre-pass (drawGBuffer): the cut into the depth alone; then the leaves shaded over it where it is
+	// The cut-out pre-pass (drawGBuffer): the cut into the depth alone; then the surface shaded over it where it is
 	// exactly theirs, tested before they are shaded (g_buffer_masked_early.fs), the depth left as it is. Either in any of
 	// its variants (GpuScene::fragmentVariant: the shader's name, then its defines after '?').
 	const std::string_view fsFile = std::string_view(fs).substr(0, fs.find('?'));

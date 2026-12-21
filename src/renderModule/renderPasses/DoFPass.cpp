@@ -42,18 +42,7 @@ void DoFPass::init(SystemsModule::RenderData& renderDataHandle) {
 		mSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
 	}
 
-	SFE::Render::GraphicsPipelineDesc pipelineDesc;
-	pipelineDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(SFE::Vertex2D)), SFE::Render::VertexInputRate::PerVertex);
-	pipelineDesc.layout.attributes.emplace_back(0, 0, SFE::Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, position)), false);
-	pipelineDesc.layout.attributes.emplace_back(1, 0, SFE::Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, texCoords)), false);
-	pipelineDesc.topology = SFE::Render::PrimitiveTopology::Triangles;
-	pipelineDesc.cullMode = SFE::Render::CullMode::None;
-	pipelineDesc.depthStencilState.depthTest = false;
-	pipelineDesc.depthStencilState.depthWrite = false;
-	pipelineDesc.renderPass = mRenderPass;
-	pipelineDesc.descriptorSetLayouts = { mLayout };
-	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Fragment, "shaders/dof.fs"));
+	auto pipelineDesc = SFE::Render::Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/dof.fs");
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 }
 

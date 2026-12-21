@@ -34,7 +34,7 @@ struct SfeMaterial {
     float decalSet;         // which decals lie on it (sfe_decals.glsl), 0 for none; see MaterialComponent::decalSet
     vec4 user[2];           // the application's own, eight a material (MaterialComponent::user); never read here
     vec4 relief;            // its relief (MaterialComponent::relief): x depth in metres (0 none), y mid, z steps, w shade
-    vec4 relief2;           // x unused (its map's channel is kSfeHeightChannel's), y flags (1 parallax,
+    vec4 relief2;           // x how much light comes through it (MaterialComponent::translucency), y flags (1 parallax,
                             // 2 depth offset, 4 displaced, 8 inverted), z the tessellation's edge in pixels, w metres it reaches
     vec2 uvScale SFE_INIT(vec2(1.f)); // the first set's texture coordinates times this (MaterialComponent::uvScale)
     float skin;             // how much of it is skin, 0..1 (MaterialComponent::skin): the scatter under it (sfeUserSkin)

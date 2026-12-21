@@ -12,6 +12,7 @@
 #include "componentsModule/MaterialComponent.h"
 #include "componentsModule/MeshComponent.h"
 #include "renderModule/Environment.h"
+#include "renderModule/Media.h"
 #include "systemsModule/Fields.h"
 #include "componentsModule/TransformComponent.h"
 #include "componentsModule/Hierarchy.h"
@@ -260,12 +261,12 @@ namespace SFE::EngineTests {
 		// Two winds add up; what blows along the up is no part of the level wind.
 		field({ .role = Field::Role::Wind, .direction = { 0.f, 0.f, 2.f }, .strength = 0.3f }, {});
 		field({ .role = Field::Role::Wind, .direction = up, .strength = 0.4f }, {});
-		const auto wind = Fields::at(Field::Role::Wind, point, false);
+		const auto wind = Fields::at(Field::Role::Wind, point);
 		EXPECT_NEAR(Math::length(wind), 0.5f, 1e-5f);
-		const auto level = Fields::levelWind(point, false);
+		const auto level = Fields::levelWind(point);
 		EXPECT_NEAR(level.strength, 0.3f, 1e-5f);
 		EXPECT_NEAR(level.direction.z, 1.f, 1e-5f);
-		EXPECT_EQ(Fields::at(Field::Role::Gravity, point, false), pull) << "a wind added to the gravity";
+		EXPECT_EQ(Fields::at(Field::Role::Gravity, point), pull) << "a wind added to the gravity";
 	}
 
 	// The environment's map folds every direction onto the square and back, and a bake reads back what was given.
@@ -337,6 +338,13 @@ namespace SFE::EngineTests {
 			}
 		}
 		ASSERT_TRUE(found);
+		// What the air and the shafts of light in it are both worked out from.
+		EXPECT_TRUE(Render::Media::any());
+		const auto media = Render::Media::gather();
+		ASSERT_EQ(media.size(), 1u);
+		EXPECT_FLOAT_EQ(media[0].originRadius.w, 15.f);
+		EXPECT_FLOAT_EQ(media[0].optical.x, 5.f);
+		EXPECT_FLOAT_EQ(media[0].optical.w, 0.25f) << "its absorption times its density";
 		step(2);
 		EXPECT_TRUE(system.passOn("Media"));
 		EXPECT_FALSE(system.passOn("Environment"));
@@ -346,6 +354,8 @@ namespace SFE::EngineTests {
 				medium->density = 0.f;
 			}
 		}
+		EXPECT_FALSE(Render::Media::any());
+		EXPECT_TRUE(Render::Media::gather().empty()) << "air with nothing in it";
 		step(2);
 		EXPECT_FALSE(system.passOn("Media"));
 	}

@@ -171,7 +171,7 @@ void main() {
     }
     roughness = pc.clearcoat > 0.5 ? 0.48 : roughness;
     metallic *= 1.0 - clamp(pc.clearcoat, 0.0, 1.0);
-    if ((maps & 8u) != 0u || cutout) {
+    if ((maps & 8u) != 0u) {
         metallic = 0.0;
     }
     float open = sfeChannel(pc.channels, sfeBakeMap(texture_occlusion, 64u), kSfeOcclusionChannel);

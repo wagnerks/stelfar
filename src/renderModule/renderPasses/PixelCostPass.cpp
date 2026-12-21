@@ -56,20 +56,9 @@ void PixelCostPass::init(SystemsModule::RenderData& renderDataHandle) {
 		mViewSets.push_back(own(rhi->allocateDescriptorSet(mViewLayout)));
 	}
 	{
-		GraphicsPipelineDesc desc;
-		desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-		desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-		desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-		desc.topology = PrimitiveTopology::Triangles;
-		desc.cullMode = CullMode::None;
-		desc.depthStencilState.depthTest = false;
-		desc.depthStencilState.depthWrite = false;
-		desc.renderPass = mViewPass;
-		desc.descriptorSetLayouts = { mViewLayout };
+		auto desc = Utils::screenPipeline(mShaders, mViewPass, { mViewLayout }, "shaders/pixel_cost_view.fs");
 		desc.pushConstantSize = sizeof(SfePixelCostView);
 		desc.pushConstantStages = ShaderStage::Fragment;
-		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-		desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/pixel_cost_view.fs"));
 		if (desc.shaders.vertex && desc.shaders.fragment) {
 			mViewPipeline = own(rhi->createGraphicsPipeline(desc));
 		}

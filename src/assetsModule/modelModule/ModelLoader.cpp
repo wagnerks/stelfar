@@ -5,6 +5,7 @@
 #include <assimp/GltfMaterial.h>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
+#include <json/value.h>
 
 #include "Animation.h"
 #include "ClusterMesh.h"
@@ -416,6 +417,30 @@ SFE::Math::Mat4 ModelLoader::assimpMatToMat4(const aiMatrix4x4& from) {
 }
 
 namespace {
+	// What Assimp does not carry over of a glTF material, put on its material here for readMaterialData: the factor of
+	// KHR_materials_diffuse_transmission, how much of the light behind a surface comes through it scattered. By the material's name,
+	// as Assimp numbers materials in the order it meets them.
+	constexpr const char* kDiffuseTransmission = "$mat.gltf.diffuseTransmission.factor";
+	void readDiffuseTransmission(const aiScene& scene, const std::string& path) {
+		if (!path.ends_with(".gltf")) {
+			return;
+		}
+		const auto gltf = SFE::FileSystem::readJson(path);
+		for (const auto& material : gltf["materials"]) {
+			const auto& factor = material["extensions"]["KHR_materials_diffuse_transmission"]["diffuseTransmissionFactor"];
+			if (!factor.isNumeric()) {
+				continue;
+			}
+			const float value = std::clamp(factor.asFloat(), 0.f, 1.f);
+			const auto name = material.get("name", "").asString();
+			for (unsigned int i = 0; i < scene.mNumMaterials; ++i) {
+				if (name == scene.mMaterials[i]->GetName().C_Str()) {
+					scene.mMaterials[i]->AddProperty(&value, 1, kDiffuseTransmission, 0, 0);
+				}
+			}
+		}
+	}
+
 	const aiScene* readScene(Assimp::Importer& import, const std::string& path) {
 		import.SetPropertyBool(AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS, false);
 		const unsigned flags = aiProcess_Triangulate | aiProcess_FlipUVs
@@ -425,6 +450,7 @@ namespace {
 			SFE::LogsModule::Logger::LOG_ERROR("ASSIMP:: %s", import.GetErrorString());
 			return nullptr;
 		}
+		readDiffuseTransmission(*scene, path);
 		return scene;
 	}
 
@@ -1295,6 +1321,8 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 	float transmission = 0.f;
 	assimpMaterial->Get(AI_MATKEY_TRANSMISSION_FACTOR, transmission);
 
+	assimpMaterial->Get(kDiffuseTransmission, 0, 0, material.translucency);
+
 	const std::string nl = toLowerCopy(n);
 	const std::string meshLower = toLowerCopy(meshName);
 	const bool nameGlass = !gltfPbr && (looksLikeGlass(nl) || looksLikeGlass(meshLower));
@@ -1377,7 +1405,7 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 		}
 		// And how thick that body is at each texel: its thickness texture's green, a share of the factor. Where it is as
 		// thick as the factor no sun comes through (a twig drawn among the needles), where it is not thick at all as much
-		// as through any body (sfeBodyThrough). In the subsurface's place, which a cut-out never reads for its own; none
+		// as the material lets through (sfeThrough). In the subsurface's place, which a cut-out never reads for its own; none
 		// there reads as no thickness anywhere.
 		aiString thicknessFile;
 		unsigned int thicknessUv = 0;
@@ -1482,25 +1510,6 @@ void ModelLoader::readVerticesData(std::vector<SFE::Vertex3D>& vertices, unsigne
 			vertex.biTangent = SFE::Math::cross(vertex.normal, vertex.tangent);
 		}
 	}
-}
-
-int ModelLoader::extractLodLevel(const std::string& meshName) {
-	if (meshName.size() <= 4) {
-		return 0;
-	}
-
-	auto i = meshName.size() - 4;
-	for (; i > 0; i--) {
-		if (meshName[i] == '_' && meshName[i + 1] == 'L' && meshName[i + 2] == 'O' && meshName[i + 3] == 'D') {
-			break;
-		}
-	}
-
-	if (i == 0) {
-		return 0;
-	}
-
-	return std::atoi(meshName.substr(i + 4, meshName.size() - i).c_str());
 }
 
 void ModelLoader::processMesh(aiMesh* assimpMesh, const aiScene* scene, const std::string& directory, const std::string& atlasStem, SFE::MeshObject3D& meshObject, Armature& armature) {

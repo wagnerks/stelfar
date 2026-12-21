@@ -54,6 +54,7 @@ namespace SFE::ModelCacheTests {
 		p.material.thick = vertices % 2 == 0;
 		p.material.edgeFade = vertices % 3 == 0;
 		p.material.fillLight = vertices % 5 == 0;
+		p.material.translucency = static_cast<float>(vertices % 3) * 0.35f;
 		p.material.relief.depth = vertices % 2 == 0 ? 0.02f * static_cast<float>(vertices % 7 + 1) : 0.f;
 		p.material.relief.mid = 0.25f;
 		p.material.relief.displace = vertices % 4 == 0;
@@ -165,6 +166,7 @@ namespace SFE::ModelCacheTests {
 			EXPECT_EQ(a.material.thick, b.material.thick) << a.nodeName;
 			EXPECT_EQ(a.material.edgeFade, b.material.edgeFade) << a.nodeName;
 			EXPECT_EQ(a.material.fillLight, b.material.fillLight) << a.nodeName;
+			EXPECT_EQ(a.material.translucency, b.material.translucency) << a.nodeName;
 			EXPECT_EQ(a.material.relief.depth, b.material.relief.depth) << a.nodeName;
 			EXPECT_EQ(a.material.relief.mid, b.material.relief.mid) << a.nodeName;
 			EXPECT_EQ(a.material.relief.displace, b.material.relief.displace) << a.nodeName;

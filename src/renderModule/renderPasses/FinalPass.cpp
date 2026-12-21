@@ -40,21 +40,10 @@ namespace {
 }
 
 SFE::Render::Held<SFE::Render::PipelineHandle> FinalPass::makeFullscreen(SFE::Render::RenderHardwareInterface* rhi, RenderPassHandle renderPass, const char* vsPath, const char* fsPath) {
-	GraphicsPipelineDesc pipelineDesc;
-	pipelineDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-	pipelineDesc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-	pipelineDesc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	pipelineDesc.topology = PrimitiveTopology::Triangles;
-	pipelineDesc.cullMode = CullMode::None;
-	pipelineDesc.depthStencilState.depthTest = false;
-	pipelineDesc.depthStencilState.depthWrite = false;
-	pipelineDesc.renderPass = renderPass;
-	pipelineDesc.descriptorSetLayouts = { mLayout };
+	auto pipelineDesc = Utils::screenPipeline(mShaders, renderPass, { mLayout }, fsPath, vsPath);
 	// What the application's grade (sfe_user_grade.glsl, in post.fs and post_tonemap.fs) reads of its own is in the user
 	// frame set, set 3.
 	UserFrameSet::instance().extend(pipelineDesc);
-	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, vsPath));
-	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, fsPath));
 	return own(rhi->createGraphicsPipeline(pipelineDesc));
 }
 

@@ -209,20 +209,9 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mEyeLayout = own(rhi->createDescriptorSetLayout(eyeLayoutDesc));
 	mEyeSet = own(rhi->allocateDescriptorSet(mEyeLayout));
 	rhi->updateDescriptorSets({ { .set = mEyeSet, .binding = 0, .images{ { mDepth.get(), mCompare.get() } } } });
-	GraphicsPipelineDesc eyeDesc;
-	eyeDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-	eyeDesc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-	eyeDesc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	eyeDesc.topology = PrimitiveTopology::Triangles;
-	eyeDesc.cullMode = CullMode::None;
-	eyeDesc.depthStencilState.depthTest = false;
-	eyeDesc.depthStencilState.depthWrite = false;
-	eyeDesc.renderPass = mEyePass;
-	eyeDesc.descriptorSetLayouts = { mEyeLayout };
+	auto eyeDesc = Utils::screenPipeline(mShaders, mEyePass, { mEyeLayout }, "shaders/sky_cover_eye.fs");
 	eyeDesc.pushConstantSize = sizeof(SfeSkyCoverEye);
 	eyeDesc.pushConstantStages = ShaderStage::Fragment;
-	eyeDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	eyeDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/sky_cover_eye.fs"));
 	mEyePipeline = own(rhi->createGraphicsPipeline(eyeDesc));
 
 	renderDataHandle.frame.set(kMap, { .texture = mDepth, .sampler = mCompare });
@@ -311,7 +300,7 @@ void SkyCoverPass::drawMap(SystemsModule::RenderData& renderDataHandle, const Co
 	rhi->cmdBeginRenderPass(cmd, begin);
 	if (visible) {
 		SfeCascadePush push{};
-		push.leafLight = renderDataHandle.graphics.shadowLeafLight;
+		push.thinLight = renderDataHandle.graphics.shadowThinLight;
 		const auto maskSet = [&](TextureHandle texture) -> DescriptorSetHandle {
 			if (texture && rhi->getNativeTextureId(texture) == 0) {
 				texture = {};
