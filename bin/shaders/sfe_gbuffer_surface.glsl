@@ -237,9 +237,22 @@ SfeFurStrand sfeFurStrand(float h) {
 }
 #endif
 
+// The slope of the smoothed normal against the triangle at `at`: none over a flat face, much towards the corners of a
+// coarse round thing's.
+float sfeLeanOf(vec3 smoothed, vec3 at) {
+    const vec3 across = cross(dFdx(at), dFdy(at));
+    const float size = length(across);
+    if (!(size > 0.0)) {
+        return 0.0;
+    }
+    const float along = min(abs(dot(smoothed, across)) / size, 1.0);
+    return sqrt(1.0 - along * along) / max(along, 0.01);
+}
+
 void main() {
-    // First: its derivatives before any pixel of the quad has gone its own way.
+    // First: their derivatives before any pixel of the quad has gone its own way.
     sfeSurfaceRelief();
+    const float lean = sfeLeanOf(normalize(TBN[2]), FragPos);
     if (sfeNearFaded(gl_FragCoord)) {
         discard;
     }
@@ -474,9 +487,9 @@ void main() {
 #ifdef SFE_GBUFFER_FUR
     // Low among the strands the sky's light is shut out as well, over what the occlusion map shuts out.
     float furOpen = 1.0 - 0.5 * (1.0 - vFurHeight) * pc.fur2.y;
-    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, sfeMap(texture_occlusion, 64u), kSfeOcclusionChannel) * furOpen, sfeReliefShade);
+    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, sfeMap(texture_occlusion, 64u), kSfeOcclusionChannel) * furOpen, sfeReliefShade, lean);
 #else
-    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, sfeMap(texture_occlusion, 64u), kSfeOcclusionChannel), sfeReliefShade);
+    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, sfeMap(texture_occlusion, 64u), kSfeOcclusionChannel), sfeReliefShade, lean);
 #endif
     // A body's inside (a cut-out of bit 256 seen from behind) lies in its own shade: none of the light its outside gives off.
     const bool inside = cutout && (maps & 256u) != 0u && !gl_FrontFacing;

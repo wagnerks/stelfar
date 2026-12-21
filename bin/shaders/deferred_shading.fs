@@ -339,6 +339,11 @@ float skyCoverLeft(vec3 normal) {
 // few steps towards the sun over the surface the depth gives (its plane without the normal maps), its height summed from the
 // slopes its drawn normals have against that plane, and how far any of it stands over the ray from here. A step that lands on
 // another surface (the depth far from where the walk is) ends it; too short a walk on the screen is not made.
+// A coarse mesh's smoothed normal leans off its triangle by itself, no relief in it (sfeGBufferVelocity's `lean`): summed as
+// a slope it is a bulge that is not there, so at each step the most it can have made of the height is taken off, and
+// what the drawn triangles themselves rise over the plane here, whose shade is the cast shadow's: without it
+// a coarse mesh's triangles, a hand's above all, stood in the shade of their own smoothing, each to its edges -- dark
+// squares on the skin that came and went as it turned in the sun.
 // A step no longer on the screen than kSfeReliefStepPixels, and the walk shortened where kSfeReliefMostSteps of them do not
 // reach as far: the slope is read at one pixel and stands for the step's whole stride, so a stone's rim a pixel or two wide
 // read by steps 1.5 cm apart stood up as a wall 1.5 cm high, and every step that met a rim threw a sliver of shade of its
@@ -385,6 +390,7 @@ float sfeReliefShade(vec3 P, vec3 L) {
     float reach = kSfeReliefReach * min(1.0, float(steps) * kSfeReliefStepPixels / pixels);
     float stride = reach / float(steps);
     float height = 0.0;
+    float bulge = 0.0; // the height the smoothing may have made up to here
     float most = -1.0;
     for (int s = 1; s <= steps; ++s) {
         vec3 Q = P + T * (stride * float(s));
@@ -403,7 +409,8 @@ float sfeReliefShade(vec3 P, vec3 L) {
             break;
         }
         height -= dot(normalize(n), T) / facing * stride;
-        most = max(most, height - rise * stride * float(s));
+        bulge += sfeLeanKept(texture(gVelocity, uv).a) * stride;
+        most = max(most, height - rise * stride * float(s) - bulge - max(dot(there - P, G), 0.0));
     }
     return smoothstep(0.0, kSfeReliefSoft, most) * shown;
 }
@@ -668,12 +675,13 @@ void main() {
         float wrap = max(pc.padLook0, 0.0);
         float str = max(pc.padLook1, 0.0);
         float nDotL = dot(Normal, Lsun);
-        float trans = max(-nDotL, 0.0);
         float wrapL = clamp((nDotL + wrap) / max(1.0 + wrap, 1e-3), 0.0, 1.0);
         vec3 scatter = albedo * vec3(0.55, 0.22, 0.16);
-        vec3 sssL = scatter * sunColour * 3.14159265
-            * (trans * 0.9 + wrapL * 0.25) * sssW * str;
-        lighting += sssL * mix(shadowFactor, 1.0, trans * 0.5);
+        // Round the edge the sun leaves and no further: light goes a few millimetres under the skin (SSSPass spreads it),
+        // not through a hand. Let through whatever stood behind, the side turned from the sun glowed orange, brighter the
+        // further it was turned, a forearm like an ear.
+        vec3 sssL = scatter * sunColour * 3.14159265 * wrapL * 0.25 * sssW * str;
+        lighting += sssL * shadowFactor;
     }
 
     // Sheen: a soft wrapped light and a rim on rough dielectrics, strongest on the roughest, by the sun's colour
