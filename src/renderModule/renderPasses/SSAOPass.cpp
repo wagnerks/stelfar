@@ -146,7 +146,7 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 
 	// A texel of the AO stands for the full-size pixel at mSsaoPixels times its place (ssao.fs); open sky is unoccluded.
 	const BlockBlur::Inputs inputs{ .source = { mData.mSsaoColorBuffer, mData.sampler }, .depth = { gPos, gPosSamp },
-		.material = { gMat, gMatSamp }, .camera = renderDataHandle.cameraMatricesUBO, .target = mData.mSsaoColorBufferBlur };
+		.material = { gMat, gMatSamp }, .normal = { gNrm, gNrmSamp }, .camera = renderDataHandle.cameraMatricesUBO, .target = mData.mSsaoColorBufferBlur };
 	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = 0.01f, .tolBase = 0.02f, .skyValue = 1.f, .scale = mSsaoPixels },
 		static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 }

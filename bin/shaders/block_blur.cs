@@ -1,6 +1,7 @@
 #version 450 core
 #include "sfe.glsl"
 #include "sfe_block_blur.glsl"
+#include "sfe_surface_plane.glsl"
 // The blur after a pass whose pattern each texel of a 4x4 block takes its own sixteenth of (sfeBlockNoise): after ssao.fs
 // (SSAOPass) and sun_shadow.fs (SunShadowPass), by Render::BlockBlur. It averages exactly one block back together, so
 // nothing is left of the pattern on a surface and nothing changes from frame to frame. A texel of the input stands for the
@@ -20,6 +21,7 @@ layout(SFE_SET(0, 3), std140) uniform SharedMatrices {
     SfeRenderMatrices matrices;
 };
 layout(SFE_SET(0, 4), rg16f) uniform writeonly image2D blurred;
+layout(SFE_SET(0, 5)) uniform sampler2D gNormal;
 
 SFE_PUSH_BLOCK BlockBlurParams {
     SfeBlockBlur params;
@@ -29,6 +31,7 @@ const int kTile = 16;
 const int kSide = kTile + 4; // two texels each side: the 5 x 5 taps
 shared vec4 sPlace[kSide * kSide]; // xyz where it is, in view space; w 1 a leaf, 0 not, -1 nothing drawn
 shared float sValue[kSide * kSide];
+shared vec3 sNormal[kSide * kSide]; // as drawn, in the world
 
 void main() {
     const ivec2 size = textureSize(source, 0);
@@ -41,6 +44,8 @@ void main() {
         const float leaf = sfeIsFoliage(texelFetch(gMaterial, t * params.scale, 0)) ? 1.0 : 0.0;
         sPlace[i] = vec4(at, sky ? -1.0 : leaf);
         sValue[i] = texelFetch(source, t, 0).r;
+        const vec3 normal = texelFetch(gNormal, t * params.scale, 0).rgb;
+        sNormal[i] = normal * inversesqrt(max(dot(normal, normal), 1e-10));
     }
     memoryBarrierShared();
     barrier();
@@ -60,24 +65,12 @@ void main() {
 
     // A tap is weighed by how far it lies off the centre's plane (from the depth round it), not by how far it is: on the
     // ground seen low neighbouring texels are metres apart along it, and a plain distance left the blur only the texels
-    // beside, across the view, so the noise stood in streaks. Off the plane by more than a few centimetres a metre of
-    // distance (an edge, what stands behind) it counts for nothing. The texels beside, as the edge of the input has them
-    // (the tile holds them clamped to it).
-    const vec4 px = sPlace[middle + 1];
-    const vec4 py = sPlace[middle + kSide];
-    const vec4 mx = sPlace[middle - 1];
-    const vec4 my = sPlace[middle - kSide];
-    const vec3 dpx = (px.w < -0.5 ? vec3(0.0) : px.xyz) - p0;
-    const vec3 dpy = (py.w < -0.5 ? vec3(0.0) : py.xyz) - p0;
-    const vec3 dmx = (mx.w < -0.5 ? vec3(0.0) : mx.xyz) - p0;
-    const vec3 dmy = (my.w < -0.5 ? vec3(0.0) : my.xyz) - p0;
-    const vec3 dx = px.w < -0.5 || (mx.w >= -0.5 && abs(dmx.z) < abs(dpx.z)) ? -dmx : dpx;
-    const vec3 dy = py.w < -0.5 || (my.w >= -0.5 && abs(dmy.z) < abs(dpy.z)) ? -dmy : dpy;
-    vec3 plane = cross(dx, dy);
-    const float plane2 = dot(plane, plane);
-    // Degenerate only for the angle between the two steps, not their size: a millimetre a pixel near the eye made the
-    // cross product smaller than any fixed bound, and the ground there turned to face the eye in a hard line.
-    plane = plane2 > 1e-8 * dot(dx, dx) * dot(dy, dy) ? plane * inversesqrt(plane2) : vec3(0.0, 0.0, 1.0);
+    // beside, across the view, so the noise stood in streaks. Off the plane by an angle (sfeOnSurface: a crease, a sole's
+    // edge), or by more than a few centimetres a metre of distance (what stands behind), or drawn facing another way
+    // (sfeFacesAlike), it counts for nothing.
+    const vec3 facing = sfeSurfaceFacing(
+        sfeSurfaceStep(p0, sPlace[middle + 1], sPlace[middle + 2], sPlace[middle - 1], sPlace[middle - 2]),
+        sfeSurfaceStep(p0, sPlace[middle + kSide], sPlace[middle + 2 * kSide], sPlace[middle - kSide], sPlace[middle - 2 * kSide]));
     const float tolerance = params.tolPerMetre * -p0.z + params.tolBase;
     const float leaf = centre.w;
     float sum = 0.0;
@@ -89,10 +82,14 @@ void main() {
             if (tap.w < -0.5) {
                 continue;
             }
-            const float off = dot(tap.xyz - p0, plane) / tolerance;
+            const vec3 away = tap.xyz - p0;
+            // Leaves and blades are cards at every angle, blurred together as the one body they are lit as.
+            const float off = dot(away, facing) / tolerance;
+            const float onIt = leaf > 0.5 ? exp(-off * off)
+                : sfeOnSurface(away, facing, tolerance, -p0.z) * sfeFacesAlike(sNormal[middle], sNormal[k]);
             // Half weight on the outer ring: the two texels four apart are the same sixteenth of the 4x4 block, so every
             // sixteenth counts once, centred.
-            float w = (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0) * exp(-off * off);
+            float w = (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0) * onIt;
             // A leaf or a blade: the two are not blurred into each other, or a tuft's grey spreads on the ground round it.
             w *= tap.w == leaf ? 1.0 : 0.02;
             sum += sValue[k] * w;

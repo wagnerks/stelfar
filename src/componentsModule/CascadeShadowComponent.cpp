@@ -274,11 +274,15 @@ namespace SFE::ComponentsModule {
 		// straight line wherever that plane met the floor -- visible on the last cascade, which has nothing past it
 		// to hide the cut. Across a circle of this radius the ground can fall back by up to its diameter.
 		const float zFarPad = (std::max)(zRange * (std::clamp)(farMultiplier, 0.5f, 3.f) * 0.25f, radius * 2.f);
-		minZ -= zNearPad;
-		maxZ += zFarPad;
+		// The light looks down -Z: the corner nearest the sun has the greatest z, and the planes are distances ahead of it.
+		// Taken as they came (near the least z, far the greatest) the box was the slice's mirrored about the light's eye, a
+		// metre from its middle: each plane two metres off, and by as much as the slice is longer to one side. The map
+		// nearest the eye, whose far pad is about two metres, ended inside its own slice.
+		const float zNear = -maxZ - zNearPad;
+		const float zFar = -minZ + zFarPad;
 
 		if (depthRange) {
-			*depthRange = (std::max)(maxZ - minZ, 1e-4f);
+			*depthRange = (std::max)(zFar - zNear, 1e-4f);
 		}
 		if (worldPerTexelOut) {
 			*worldPerTexelOut = worldPerTexel;
@@ -288,7 +292,7 @@ namespace SFE::ComponentsModule {
 		}
 
 		// OpenGL clip Z [-1, 1]. Vulkan RHI matches it via VK_EXT_depth_clip_control.
-		const auto ortho = Math::orthoRH_NO(minX, maxX, minY, maxY, minZ, maxZ);
+		const auto ortho = Math::orthoRH_NO(minX, maxX, minY, maxY, zNear, zFar);
 		if (cullingMatrix) {
 			*cullingMatrix = ortho * lightView;
 		}

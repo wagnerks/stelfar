@@ -100,16 +100,21 @@ float TechniqueVogelPoint(SfePointLight light, int layer, vec3 projCoords) {
 float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 Normal) {//return 0.0 - light, 1.0 - dark
     const vec3 lightDir = normalize(light.Position - fragPosWorldSpace);
     const float nDotL = clamp(dot(Normal, lightDir), 0.0, 1.0);
-    // texelSize is the PCF kernel, not 1/mapSize. Cap the old 0.0035 NDC default —
-    // that plus a second z+bias sample is what detached contact shadows (peter panning).
+    // texelSize is the PCF kernel, not 1/mapSize.
     const float mapTexel = 1.0 / 1024.0;
-    const float ndcBias = min(max(light.bias, 0.0), mapTexel * 1.5);
-    const float zBias = max(ndcBias, mapTexel * 0.6) * mix(2.0, 0.35, nDotL);
+    // The light's bias as texels of its map, held between a little over half and one and a half; more the more the light
+    // grazes.
+    const float biasTexels = clamp(light.bias / mapTexel, 0.6, 1.5) * mix(2.0, 0.35, nDotL);
     // Looked up from a little off the surface, along its normal, by about the filter's width there (the faces' texels
     // widen with the distance): ground the light grazes shaded itself, darker under the cube's side faces than under
     // the one straight below, with an edge between.
     const float reach = length(light.Position - fragPosWorldSpace);
-    const vec3 receiver = fragPosWorldSpace + Normal * reach * (light.texelSize.x + mapTexel) * 2.0 * sqrt(1.0 - nDotL * nDotL);
+    // And towards the light by the bias, in the metres a texel is there (two a metre of the way, across a face's 90
+    // degrees). Taken off the map's depth, as it was, it was a share of a depth that crowds towards the near plane: the
+    // metres it stood for grew with the square of the way, some thirty centimetres to a metre ten metres from a lamp, and
+    // whatever is smaller than that -- a bottle, a foot, a fence's rail -- cast no shadow there, or one apart from it.
+    const vec3 receiver = fragPosWorldSpace + (Normal * (light.texelSize.x + mapTexel) * sqrt(1.0 - nDotL * nDotL)
+        + lightDir * mapTexel * biasTexels) * 2.0 * reach;
 
     int layer = 0;
     vec3 projCoords = vec3(0.0);
@@ -127,10 +132,10 @@ float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 No
         return 0.0;
     }
 
-    projCoords.z -= zBias;
     return TechniqueVogelPoint(light, layer, projCoords);
 }
 
+#include "sfe_surface_plane.glsl"
 #include "sfe_pbr.glsl"
 
 // What `source` worked out a texel for every `stride`-th pixel each way says at this pixel (the AO, ssao.fs: every second
@@ -141,7 +146,25 @@ float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 No
 // the ground's light, in a rim round it. Where none of the four lies on it (a blade, a twig thinner than a texel), those of
 // the sixteen round that do; where none of those either, the one of the four nearest it in depth.
 // (Read from the full-size depth and material at each texel instead, the bog's lighting at 4K was 0.08 ms the longer.)
-float upsampled(sampler2D source, int stride, float z, bool leaf) {
+// `bySurface` (the sun's shadow; the AO runs on over a crease as it is): where the four differ (a shadow's edge, a
+// crease) each counts only as far as its pixel lies on this one's surface by the angle and the drawn normal too
+// (sfeOnSurface, sfeFacesAlike): by depth alone a lit wall lent the shadowed floor at its foot its light. Read off the
+// full-size depth there alone: the four are within a tenth of each other over nearly all of a picture.
+vec4 pixelPlace(ivec2 at) {
+    const ivec2 size = textureSize(sceneDepth, 0);
+    bool sky;
+    const vec3 place = sfeSceneViewPosition(sceneDepth, (vec2(clamp(at, ivec2(0), size - 1)) + 0.5) / vec2(size), matrices.invProjection, sky);
+    return vec4(place, sky ? -1.0 : 1.0);
+}
+vec3 pixelNormal(ivec2 at) {
+    const vec3 normal = texelFetch(gNormal, min(at, textureSize(gNormal, 0) - 1), 0).rgb;
+    return normal * inversesqrt(max(dot(normal, normal), 1e-10));
+}
+float onPixelSurface(ivec2 at, vec3 here, vec3 facing, vec3 normal, float tolerance, float eye) {
+    const vec4 there = pixelPlace(at);
+    return there.w < -0.5 ? 0.0 : sfeOnSurface(there.xyz - here, facing, tolerance, eye) * sfeFacesAlike(normal, pixelNormal(at));
+}
+float upsampled(sampler2D source, int stride, float z, bool leaf, const bool bySurface) {
     ivec2 f = ivec2(gl_FragCoord.xy);
     if (stride == 1) {
         return texelFetch(source, f, 0).r;
@@ -184,6 +207,18 @@ float upsampled(sampler2D source, int stride, float z, bool leaf) {
     const ivec2 at[4] = ivec2[](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1));
     const float r4[4] = float[](rs.w, rs.z, rs.x, rs.y);
     const float g4[4] = float[](gs.w, gs.z, gs.x, gs.y);
+    const vec4 span = abs(rs - nearest0);
+    const bool differ = bySurface && !leaf && max(max(span.x, span.y), max(span.z, span.w)) > 0.1;
+    vec3 here = vec3(0.0);
+    vec3 facing = vec3(0.0, 0.0, 1.0);
+    vec3 normal = vec3(0.0);
+    if (differ) {
+        here = pixelPlace(f).xyz;
+        facing = sfeSurfaceFacing(
+            sfeSurfaceStep(here, pixelPlace(f + ivec2(1, 0)), pixelPlace(f + ivec2(2, 0)), pixelPlace(f - ivec2(1, 0)), pixelPlace(f - ivec2(2, 0))),
+            sfeSurfaceStep(here, pixelPlace(f + ivec2(0, 1)), pixelPlace(f + ivec2(0, 2)), pixelPlace(f - ivec2(0, 1)), pixelPlace(f - ivec2(0, 2))));
+        normal = pixelNormal(f);
+    }
     for (int k = 0; k < 4; ++k) {
         ivec2 ij = at[k];
         if (ij.x > odd.x || ij.y > odd.y) {
@@ -194,6 +229,9 @@ float upsampled(sampler2D source, int stride, float z, bool leaf) {
         float dz = tg == 0.0 ? 1e30 : abs(abs(tg) - z);
         float near = (ij.x == 0 ? 1.0 - along.x : along.x) * (ij.y == 0 ? 1.0 - along.y : along.y);
         float onIt = exp(-(dz / tolerance) * (dz / tolerance));
+        if (differ) {
+            onIt *= onPixelSurface((i0 + ij) * stride, here, facing, normal, tolerance, z);
+        }
         // Nor a blade's from the ground under it, or the ground's from the blade (block_blur.cs).
         float w = near * onIt * ((tg < 0.0) == leaf ? 1.0 : 0.02);
         sum += (tr - nearest0) * w;
@@ -207,10 +245,11 @@ float upsampled(sampler2D source, int stride, float z, bool leaf) {
     if (matched < 0.1) {
         // None of them lies on this pixel's surface (a blade, a twig thinner than a texel): those of the texels a step
         // further round that do, alike, as a thing beside it like it is lit and shut in as it is. The sixteen by four
-        // gathers, each of the 2x2 round a corner, where all lie inside; by sixteen clamped fetches at the edges.
+        // gathers, each of the 2x2 round a corner, where all lie inside; by sixteen clamped fetches at the edges and where
+        // the surface is told by more than the depth.
         float wideSum = 0.0;
         float wideW = 0.0;
-        if (all(greaterThan(i0, ivec2(0))) && all(lessThan(i0 + 2, most + 1))) {
+        if (!differ && all(greaterThan(i0, ivec2(0))) && all(lessThan(i0 + 2, most + 1))) {
             for (int q = 0; q < 4; ++q) {
                 vec2 corner = vec2(i0 + ivec2(q & 1, q >> 1) * 2) * texelSize;
                 vec4 wr = textureGather(source, corner, 0);
@@ -226,9 +265,13 @@ float upsampled(sampler2D source, int stride, float z, bool leaf) {
         else {
             for (int j = -1; j <= 2; ++j) {
                 for (int i = -1; i <= 2; ++i) {
-                    vec2 texel = texelFetch(source, clamp(i0 + ivec2(i, j), ivec2(0), most), 0).rg;
+                    ivec2 place = clamp(i0 + ivec2(i, j), ivec2(0), most);
+                    vec2 texel = texelFetch(source, place, 0).rg;
                     float off = texel.g == 0.0 || (texel.g < 0.0) != leaf ? 1e30 : abs(abs(texel.g) - z) / tolerance;
                     float w = exp(-off * off);
+                    if (differ && w > 1e-3) {
+                        w *= onPixelSurface(place * stride, here, facing, normal, tolerance, z);
+                    }
                     wideSum += (texel.r - nearest0) * w;
                     wideW += w;
                 }
@@ -432,7 +475,7 @@ void main() {
     bool viewSky;
     const float viewZ = -sfeSceneViewPosition(sceneDepth, TexCoords, matrices.invProjection, viewSky).z;
     const bool leafHere = sfeIsFoliage(pbr);
-    const float AmbientOcclusion = upsampled(ssao, int(sfeHalfSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, leafHere);
+    const float AmbientOcclusion = upsampled(ssao, int(sfeHalfSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, leafHere, false);
     // The material's own occlusion map: it darkens the sky's light and the reflections, never the sun or the lamps.
     const float materialAO = 1.0 - texture(gVelocity, TexCoords).b;
 
@@ -467,7 +510,7 @@ void main() {
     // shadow ended at that edge and the wrapped light came on there at once: a hard, ragged line down a face.
     // The application's say past where the cascades reach (sfeUserSunShadow).
     const float shadow = sfeUserSunShadow(FragPos, Normal,
-        upsampled(sunShadowMask, int(sfeFullSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, leafHere));
+        upsampled(sunShadowMask, int(sfeFullSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, leafHere, true));
 
     // A point light (a fire, a lantern) is its own: its shadow darkens only its light, never the sun's or the sky's,
     // and the sun's shadow leaves it alone. It dies away before its radius rather than ending there in a ring.
