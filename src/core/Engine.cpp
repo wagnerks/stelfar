@@ -1,5 +1,6 @@
 ﻿#include "Engine.h"
 #include "core/LoadTrace.h"
+#include "renderModule/LoadBar.h"
 
 #include <algorithm>
 #include <chrono>
@@ -218,6 +219,10 @@ namespace SFE {
 					mWindow->setShouldClose(true);
 				}
 			}
+			else {
+				// The rest of the load shown on the window as it goes, till start() hands the window to the renderer.
+				Render::LoadBar::start();
+			}
 		}
 		mCore.init();
 
@@ -225,6 +230,8 @@ namespace SFE {
 	}
 
 	void Engine::start() {
+		// The load's bar off the window, its picture let go of, before the device goes to its own thread.
+		Render::LoadBar::stop();
 		// Settled at the first update, for every tick system whenever it was added: stepped from the frame for a fixed step
 		// or a capture, each on a thread of its own in real time.
 		const bool wallClock = realTime(*mConfig);

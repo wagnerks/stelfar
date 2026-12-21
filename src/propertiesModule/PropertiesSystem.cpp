@@ -28,6 +28,7 @@
 #include "componentsModule/Hierarchy.h"
 #include "core/ECSHandler.h"
 #include "core/LoadTrace.h"
+#include "core/LoadProgress.h"
 #include "core/BinaryCache.h"
 #include "core/Params.h"
 #include "logsModule/logger.h"
@@ -488,7 +489,8 @@ namespace SFE::PropertiesModule {
 		Json::Value read;
 		if (auto& ahead = sceneAhead(); ahead && ahead->path == path) {
 			LoadTrace::Step step("scene file waited for");
-			ahead->done.wait();
+			// Seconds, in one wait: the window kept answering and the load's bar going meanwhile.
+			LoadProgress::wait(ahead->done);
 			read = std::move(ahead->read);
 			ahead.reset();
 		}

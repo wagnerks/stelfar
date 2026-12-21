@@ -7,10 +7,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include <GLFW/glfw3.h>
-
 #include "Engine.h"
 #include "FileSystem.h"
+#include "LoadProgress.h"
 #include "logsModule/logger.h"
 
 namespace SFE {
@@ -52,29 +51,22 @@ namespace SFE {
 			}
 		}
 
-		// The window's events taken as a stage of a load on the main thread begins and ends: a load is many seconds on that
-		// thread, it took none of them, and five seconds in Windows called the game hung. No oftener than kPumpEvery, so
-		// a load of many small stages pays nothing for it; none where there is no window (the None backend, a test).
-		constexpr auto kPumpEvery = std::chrono::milliseconds(100);
+		bool onMainThread() {
+			return Singleton<Engine>::isAlive() && Engine::isMainThread();
+		}
+
+		// The window kept answering as a stage of a load on the main thread begins and ends (LoadProgress::keepAlive).
 		void pumpWindow() {
-			if (!Singleton<Engine>::isAlive() || !Engine::isMainThread()) {
-				return;
+			if (onMainThread()) {
+				LoadProgress::keepAlive();
 			}
-			GLFWwindow* window = Engine::instance()->getMainWindow();
-			if (!window) {
-				return;
-			}
-			static auto last = std::chrono::steady_clock::now();
-			const auto now = std::chrono::steady_clock::now();
-			if (now - last < kPumpEvery) {
-				return;
-			}
-			last = now;
-			glfwPollEvents();
 		}
 	}
 
 	LoadTrace::Step::Step(std::string name) : mName(std::move(name)) {
+		if (onMainThread()) {
+			LoadProgress::stageBegan(mName);
+		}
 		pumpWindow();
 		leaveBreadcrumb(mName);
 		// Taken after the breadcrumb, so writing it is not timed as part of the stage.
@@ -84,6 +76,9 @@ namespace SFE {
 	LoadTrace::Step::~Step() {
 		const std::chrono::duration<double> spent = std::chrono::steady_clock::now() - mStart;
 		add(mName, spent.count());
+		if (onMainThread()) {
+			LoadProgress::stageEnded(mName);
+		}
 		pumpWindow();
 	}
 
@@ -117,6 +112,7 @@ namespace SFE {
 	}
 
 	void LoadTrace::report(std::string_view what) {
+		LoadProgress::end(what);
 		auto& all = gathered();
 		std::vector<std::pair<std::string, double>> rows;
 		std::vector<std::pair<std::string, long long>> counted;
