@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -25,7 +26,7 @@ namespace SFE::SystemsModule {
 	// world is made holds is taken when it is made, a scene loaded after when it is told of (SceneLoaded) -- every entity
 	// with a HeightfieldComponent as a field of its heights (TerrainCollider), every model with a collider as its finest
 	// level's triangles -- and an entity's are built again when the scene is read again (PropertiesSystem::reloadScene,
-	// replaceStatic); each world its own. An application's upright capsules (addStaticCapsules) go by the same rule. The
+	// replaceStatic). An application's upright capsules (addStaticCapsules) go by the same rule. The
 	// heightfield is made finer where an application asks (setFineGround). Moving things step at a fixed rate from
 	// update(), which runs on the physics tick thread (or stepped from the frame, for a fixed-step run or a capture). The
 	// ECS is read on the main thread only: when the world is made, when a scene is told of, and by staticShapes on its
@@ -37,9 +38,11 @@ namespace SFE::SystemsModule {
 		static constexpr JPH::ObjectLayer kMoving = PhysicsLayers::kMoving;
 		static constexpr JPH::ObjectLayer kHeld = PhysicsLayers::kHeld;
 		static constexpr JPH::ObjectLayer kCharacter = PhysicsLayers::kCharacter;
+		static constexpr JPH::ObjectLayer kFirm = PhysicsLayers::kFirm;
+		static constexpr JPH::ObjectLayer kWalked = PhysicsLayers::kWalked;
 
-		// The main world: the characters and what they hold, few things moving at once, stepped by kMainThreads workers
-		// besides its own thread.
+		// All that moves, the characters and the many loose bodies a game strews about alike, stepped by half the machine's
+		// threads, less its own, its jobs behind what a frame waits for (Normal).
 		PhysicsSystem();
 		// A world whose steps are spread over `threads` workers besides its own thread, its jobs at `priority` among the
 		// workers' other tasks.
@@ -65,8 +68,8 @@ namespace SFE::SystemsModule {
 
 		// An entity's static collider as shapes, where `world` puts it: its heightfield's (TerrainCollider), else its
 		// model's finest level of detail when that has a collider, else none (an entity gone, too). Built with these, for
-		// the scene read again (PropertiesSystem::reloadScene), a set for each world: the heightfield's field is cut into
-		// by that world's finer ground.
+		// the scene read again (PropertiesSystem::reloadScene), a set for each world there is: the heightfield's field is cut
+		// into by that world's finer ground.
 		static std::vector<JPH::ShapeRefC> staticShapes(ecss::EntityId entity, const Math::Mat4& world);
 		// The static bodies made from an entity replaced with bodies of `shapes` -- none: just taken out -- and what
 		// lay on either woken. Main thread; they change over at the start of the next update, between steps.
@@ -83,11 +86,12 @@ namespace SFE::SystemsModule {
 
 		// Called on the physics thread before every fixed step with its length: the place for anything that moves
 		// through the world with it, such as a character controller. Any thread: it joins at the start of the next update.
-		// Those added InOrder are called in the order they were added; those added Last after all of them and after what
+		// Those added First are called before all others, the place for what only follows where the step before left the
+		// bodies. Those added InOrder are called in the order they were added; those added Last after all of them and after what
 		// the step wakes (wakeReached), in the order they were added, right before the world steps: the place for what must
 		// meet the bodies as the step begins with them -- which there are, where each is and in what shape, which are awake
 		// --, such as a constraint laid against them as they are then. Nothing moves, makes or takes away a body after them.
-		enum class StepTurn { InOrder, Last };
+		enum class StepTurn { First, InOrder, Last };
 		void addStepCallback(std::function<void(float)> callback, StepTurn turn = StepTurn::InOrder);
 		// Inside a step callback: the time the step brings the world to, on the simulation's clock (Clocks::simulation;
 		// the wall clock while the world runs in real time). Steps that run back to back in one update still get times a
@@ -102,14 +106,21 @@ namespace SFE::SystemsModule {
 		};
 		Stats stats() const { return { mStepMs.load(std::memory_order_relaxed), mBodyCount.load(std::memory_order_relaxed), mActiveCount.load(std::memory_order_relaxed) }; }
 
+		// The world between two steps, for a thread not to wait on one: held (owns_lock) while nothing steps it, and no step
+		// begins while it is -- for a query or two, no more. Not held, it is stepping: every body is locked till it is done,
+		// and a query would wait that long; what asks goes by what it was last told instead. Never from a step callback.
+		std::shared_lock<std::shared_mutex> quiet() const { return { mUpdating, std::try_to_lock }; }
+
 		JPH::PhysicsSystem& world() { return *mWorld; }
 		JPH::TempAllocator& tempAllocator() { return *mTempAllocator; }
 		const JPH::ObjectVsBroadPhaseLayerFilter& broadPhaseFilter() const;
 		const JPH::ObjectLayerPairFilter& layerPairFilter() const;
 
 		// Where a ray from `from` along `direction` (not normalised: its length is the reach) first hits something,
-		// as a fraction of that reach. Physics thread, from a step callback: not while the world is stepping.
+		// as a fraction of that reach. Physics thread, from a step callback: not while the world is stepping. And the first
+		// of what stops a character walking (PhysicsLayers::Walk): not what lies loose.
 		std::optional<float> castRay(const Math::Vec3& from, const Math::Vec3& direction) const;
+		std::optional<float> castWalk(const Math::Vec3& from, const Math::Vec3& direction) const;
 
 	private:
 		void addStaticColliders();
@@ -134,12 +145,14 @@ namespace SFE::SystemsModule {
 		// Whether the world has begun stepping, and the lock its first update and a scene laid in at once take turns with
 		// (the scene listener, addStaticCapsules).
 		std::mutex mStepping;
+		mutable std::shared_mutex mUpdating; // held while the world steps (quiet)
 		std::atomic<bool> mStepped{ false };
 		std::unique_ptr<JPH::TempAllocator> mTempAllocator;
 		std::unique_ptr<Tasks::JoltJobs> mJobs;
 		std::unique_ptr<JPH::PhysicsSystem> mWorld;
-		std::vector<std::function<void(float)>> mStepCallbacks;     // the physics thread's
-		std::vector<std::function<void(float)>> mLastStepCallbacks; // and those added Last
+		std::vector<std::function<void(float)>> mFirstStepCallbacks; // the physics thread's, those added First
+		std::vector<std::function<void(float)>> mStepCallbacks;
+		std::vector<std::function<void(float)>> mLastStepCallbacks;
 		// Added since the last update, with their turn, under the mutex: a system set up while the physics already ticks
 		// registers then.
 		std::vector<std::pair<StepTurn, std::function<void(float)>>> mNewStepCallbacks;
@@ -178,15 +191,5 @@ namespace SFE::SystemsModule {
 		std::atomic<uint32_t> mBodyCount{ 0 };
 		std::atomic<uint32_t> mActiveCount{ 0 };
 		double mStepTime = 0.0;
-	};
-
-	// A second Jolt world, stepped on a thread of its own at the same rate, standing on the same static colliders: for
-	// the many loose bodies a game strews about (litter, debris). However many of them tumble at once and however long
-	// its steps take, the main world -- the characters -- steps on undisturbed. The two worlds do not touch: what moves
-	// in both (a character) is a body in each, a kinematic one here that pushes the loose bodies it walks into.
-	class LoosePhysicsSystem final : public PhysicsSystem {
-	public:
-		// Stepped by half the machine's threads, less its own, its jobs behind what a frame waits for (Normal).
-		LoosePhysicsSystem();
 	};
 }

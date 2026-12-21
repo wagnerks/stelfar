@@ -35,9 +35,11 @@
 namespace SFE::SystemsModule {
 	namespace {
 		constexpr float kStep = 1.f / 60.f;
-		// The main world's workers: a few characters and what they hold move in it, two are plenty. Each world had half
-		// the machine's threads, and the main world's sat idle beside the loose one's on the same cores.
-		constexpr int kMainThreads = 2;
+
+		// All there is but what only the walks meet.
+		struct NotWalked final : JPH::ObjectLayerFilter {
+			bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer != PhysicsLayers::kWalked; }
+		};
 
 		// Jolt's allocator, factory and type registry are process-wide and set up once.
 		void initJolt() {
@@ -247,7 +249,8 @@ namespace SFE::SystemsModule {
 		}
 	}
 
-	PhysicsSystem::PhysicsSystem() : PhysicsSystem(kMainThreads) {}
+	PhysicsSystem::PhysicsSystem()
+		: PhysicsSystem((std::max)(1, static_cast<int>(std::thread::hardware_concurrency()) / 2 - 1), Tasks::Priority::Normal) {}
 
 	PhysicsSystem::PhysicsSystem(const int threads, const Tasks::Priority priority) {
 		initJolt();
@@ -298,9 +301,6 @@ namespace SFE::SystemsModule {
 		PropertiesModule::forgetSceneListeners(this);
 	}
 
-	LoosePhysicsSystem::LoosePhysicsSystem()
-		: PhysicsSystem((std::max)(1, static_cast<int>(std::thread::hardware_concurrency()) / 2 - 1), Tasks::Priority::Normal) {}
-
 	const JPH::ObjectVsBroadPhaseLayerFilter& PhysicsSystem::broadPhaseFilter() const {
 		return mObjectVsBroadPhase;
 	}
@@ -315,6 +315,7 @@ namespace SFE::SystemsModule {
 	}
 
 	void PhysicsSystem::update(float dt) {
+		const std::unique_lock updating(mUpdating);
 		// From here on the world steps, and a scene loaded after goes in through replaceStatic; one being laid in at once
 		// (the constructor's listener) is finished first.
 		if (!mStepped.load(std::memory_order_acquire)) {
@@ -341,7 +342,7 @@ namespace SFE::SystemsModule {
 		{
 			std::lock_guard lock(mStepCallbacksMutex);
 			for (auto& [turn, callback] : mNewStepCallbacks) {
-				(turn == StepTurn::Last ? mLastStepCallbacks : mStepCallbacks).push_back(std::move(callback));
+				(turn == StepTurn::First ? mFirstStepCallbacks : turn == StepTurn::Last ? mLastStepCallbacks : mStepCallbacks).push_back(std::move(callback));
 			}
 			mNewStepCallbacks.clear();
 		}
@@ -352,6 +353,9 @@ namespace SFE::SystemsModule {
 			// What is left over after this step is time the world has not reached yet.
 			mStepTime = now - (mAccumulated - kStep);
 			const double started = Engine::clockSeconds();
+			for (const auto& callback : mFirstStepCallbacks) {
+				callback(kStep);
+			}
 			for (const auto& callback : mStepCallbacks) {
 				callback(kStep);
 			}
@@ -379,7 +383,16 @@ namespace SFE::SystemsModule {
 	std::optional<float> PhysicsSystem::castRay(const Math::Vec3& from, const Math::Vec3& direction) const {
 		JPH::RRayCast ray{ JPH::RVec3(from.x, from.y, from.z), JPH::Vec3(direction.x, direction.y, direction.z) };
 		JPH::RayCastResult hit;
-		if (mWorld->GetNarrowPhaseQuery().CastRay(ray, hit)) {
+		if (mWorld->GetNarrowPhaseQuery().CastRay(ray, hit, {}, NotWalked{})) {
+			return hit.mFraction;
+		}
+		return std::nullopt;
+	}
+
+	std::optional<float> PhysicsSystem::castWalk(const Math::Vec3& from, const Math::Vec3& direction) const {
+		JPH::RRayCast ray{ JPH::RVec3(from.x, from.y, from.z), JPH::Vec3(direction.x, direction.y, direction.z) };
+		JPH::RayCastResult hit;
+		if (mWorld->GetNarrowPhaseQuery().CastRay(ray, hit, {}, PhysicsLayers::Walk{}, PhysicsLayers::WalkBodies{})) {
 			return hit.mFraction;
 		}
 		return std::nullopt;

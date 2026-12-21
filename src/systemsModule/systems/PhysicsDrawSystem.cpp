@@ -65,7 +65,7 @@ namespace SFE::SystemsModule {
 		}
 	}
 
-	void PhysicsDrawSystem::drawWorld(PhysicsSystem* physics, const Math::Vec4& colour) const {
+	void PhysicsDrawSystem::drawWorld(PhysicsSystem* physics, const Math::Vec4& stops, const Math::Vec4& loose) const {
 		if (!physics) {
 			return;
 		}
@@ -87,6 +87,7 @@ namespace SFE::SystemsModule {
 				continue;
 			}
 			const JPH::Body& body = hold.GetBody();
+			const auto& colour = PhysicsLayers::WalkBodies{}.ShouldCollideLocked(body) ? stops : loose;
 			if (const JPH::AABox bounds = body.GetWorldSpaceBounds(); bounds.Overlaps(reach)) {
 				edges(body, bounds.Intersect(reach), [&colour](const Math::Vec3& a, const Math::Vec3& b) { Render::Utils::renderLine(a, b, colour, 1.f); });
 			}
@@ -97,7 +98,6 @@ namespace SFE::SystemsModule {
 		if (!sShow.load(std::memory_order_relaxed)) {
 			return;
 		}
-		drawWorld(ECSHandler::getSystem<PhysicsSystem>(), { 0.35f, 0.8f, 1.f, 0.6f });
-		drawWorld(ECSHandler::getSystem<LoosePhysicsSystem>(), { 1.f, 0.55f, 0.15f, 0.6f });
+		drawWorld(ECSHandler::getSystem<PhysicsSystem>(), { 0.35f, 0.8f, 1.f, 0.6f }, { 1.f, 0.55f, 0.15f, 0.6f });
 	}
 }
