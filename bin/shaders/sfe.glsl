@@ -343,15 +343,25 @@ vec2 sfeVelocity(vec4 clipNow, vec4 clipBefore) {
 }
 
 // The velocity target: rg the motion (sfeVelocity, read by taa.fs), b how much a material's occlusion map shuts out the
-// ambient light (0 none: the clear and every surface without one), a unused.
+// ambient light (0 none: the clear and every surface without one), a the surface's own shade or its lean (below).
 vec4 sfeGBufferVelocity(vec4 clipNow, vec4 clipBefore, float occlusion) {
     return vec4(sfeVelocity(clipNow, clipBefore), clamp(occlusion, 0.0, 1.0), 0.0);
 }
 // The same, with how much of the sun the surface's own relief shuts out at this pixel, worked out from its height map (a
 // ground's stones), which the lighting takes as a shadow in place of the one it reads off the normals (a over 1); below 0
-// where the surface worked none out, and the lighting reads it off the normals there as for any other surface (a 0).
+// where the surface worked none out, and the lighting reads it off the normals there as for any other surface (a under 1).
+// `lean`: the slope of the smoothed normal, before any map, against the triangle it is drawn over (sfeLeanOf), which the
+// lighting takes off what the normals say there: a triangle is flat however its smoothed normal leans.
+vec4 sfeGBufferVelocity(vec4 clipNow, vec4 clipBefore, float occlusion, float selfShade, float lean) {
+    return vec4(sfeVelocity(clipNow, clipBefore), clamp(occlusion, 0.0, 1.0),
+        selfShade < 0.0 ? min(lean / (lean + 1.0), 0.99) : 1.0 + clamp(selfShade, 0.0, 1.0));
+}
 vec4 sfeGBufferVelocity(vec4 clipNow, vec4 clipBefore, float occlusion, float selfShade) {
-    return vec4(sfeVelocity(clipNow, clipBefore), clamp(occlusion, 0.0, 1.0), selfShade < 0.0 ? 0.0 : 1.0 + clamp(selfShade, 0.0, 1.0));
+    return sfeGBufferVelocity(clipNow, clipBefore, occlusion, selfShade, 0.0);
+}
+// The lean back from the velocity target's a: none where that is a shade given.
+float sfeLeanKept(float a) {
+    return a < 1.0 ? a / (1.0 - min(a, 0.99)) : 0.0;
 }
 
 // The emissive target: rgb the light a surface gives off itself, its material's `emissive` times its emissive texture

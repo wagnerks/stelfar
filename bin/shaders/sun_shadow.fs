@@ -44,10 +44,12 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 // thickness to pass through, and its own light through it (Shadows/leaf light): it neither casts it nor takes it; nor
 // do fur's strands cast it (kSfeShadeFur), their own shade among them is their own. Fades
 // out over the walk's last third, where the cascades take over.
-float contactShadow(vec3 worldPos, vec3 normal, float step) {
+// Nor does it start from a triangle turned from the sun (`flatWay`, the way it faces) under a smoothed normal that still
+// faces it: the walk goes into the thing itself there, and met it.
+float contactShadow(vec3 worldPos, vec3 normal, vec3 flatWay, float step) {
     const int STEPS = 8;
     vec3 sunward = -normalize(cascadedShadow.direction_intensity.xyz);
-    float facing = dot(normal, sunward);
+    float facing = smoothstep(0.0, kTerminatorBand, min(dot(normal, sunward), dot(flatWay, sunward)));
     if (facing <= 0.0 || params.contactLength <= 0.0) {
         return 0.0;
     }
@@ -88,7 +90,30 @@ float contactShadow(vec3 worldPos, vec3 normal, float step) {
         }
         shadow = max(shadow, 1.0 - smoothstep(0.67, 1.0, t));
     }
-    return shadow;
+    return shadow * facing;
+}
+
+// The way the triangle drawn at `at` (its position P) faces, off the depth round it: on each axis the neighbour nearer
+// in depth, so an edge does not bend it (as ssao.fs takes it). `normal` where there is none to be had.
+vec3 drawnWay(ivec2 at, vec3 P, vec3 normal) {
+    const vec2 size = vec2(textureSize(sceneDepth, 0));
+    vec3 along[2];
+    for (int axis = 0; axis < 2; ++axis) {
+        const ivec2 one = axis == 0 ? ivec2(1, 0) : ivec2(0, 1);
+        const vec2 uvBack = (vec2(max(at - one, ivec2(0))) + 0.5) / size;
+        const vec2 uvOn = (vec2(min(at + one, ivec2(size) - 1)) + 0.5) / size;
+        const float here = texelFetch(sceneDepth, at, 0).r;
+        const bool back = abs(textureLod(sceneDepth, uvBack, 0.0).r - here) < abs(textureLod(sceneDepth, uvOn, 0.0).r - here);
+        const vec3 other = sfeScenePosition(sceneDepth, back ? uvBack : uvOn, matrices.invProjection, matrices.invView);
+        along[axis] = back ? P - other : other - P;
+    }
+    const vec3 way = cross(along[0], along[1]);
+    const float size2 = dot(way, way);
+    if (!(size2 > 1e-8 * dot(along[0], along[0]) * dot(along[1], along[1]))) {
+        return normal;
+    }
+    // Towards the eye, as what is drawn faces it.
+    return way * inversesqrt(size2) * (dot(way, matrices.invView[3].xyz - P) < 0.0 ? -1.0 : 1.0);
 }
 
 void main() {
@@ -110,9 +135,10 @@ void main() {
     // and the blur takes them in with the rest.
     const vec4 material = texture(gMaterial, TexCoords);
     const bool foliage = sfeIsFoliage(material);
-    float shadow = ShadowCascadedCalculation(FragPos, Normal, foliage, sfeScatters(nSample, material.r));
+    const vec3 flatWay = foliage ? Normal : drawnWay(min(ivec2(gl_FragCoord.xy) * stride, full - 1), FragPos, Normal);
+    float shadow = ShadowCascadedCalculation(FragPos, Normal, flatWay, foliage, sfeScatters(nSample, material.r));
     if (!foliage && shadow < 1.0) {
-        shadow = max(shadow, contactShadow(FragPos, Normal, SFE_SUN_SHADOW_TURN.x));
+        shadow = max(shadow, contactShadow(FragPos, Normal, flatWay, SFE_SUN_SHADOW_TURN.x));
     }
     FragColor = shadow;
 }
