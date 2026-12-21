@@ -28,23 +28,15 @@ vec3 agx(vec3 color) {
     return agxContrast((color - minEv) / (maxEv - minEv));
 }
 
-// The grade, in AgX's own space, then back to display: contrast as a power around the middle, saturation around the
-// luminance.
+#include "sfe_user_grade.glsl"
+
+// The grade, in AgX's own space, then back to display: contrast as a power around the middle, the application's own
+// (sfeUserGrade), saturation around the luminance.
 vec3 agxToDisplay(vec3 color) {
     color = pow(max(color, vec3(0.0)), vec3(params.contrast));
     float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
     float saturation = params.saturation;
-    // The time of day: a low sun warms the lights and leaves the shade cool, midday is as it is, and after dusk the
-    // colour drains out of everything towards blue.
-    if (params.extra.z > 0.0) {
-        float sunY = params.sunHeight;
-        float golden = (1.0 - smoothstep(0.04, 0.45, sunY)) * smoothstep(-0.12, 0.02, sunY) * params.extra.z;
-        float night = (1.0 - smoothstep(-0.14, 0.02, sunY)) * params.extra.z;
-        float lights = smoothstep(0.25, 0.85, luma);
-        color += (vec3(0.05, 0.015, -0.045) * lights - vec3(0.02, 0.0, -0.03) * (1.0 - lights)) * golden;
-        color += vec3(-0.015, 0.0, 0.03) * night * (1.0 - lights);
-        saturation *= 1.0 + 0.08 * golden - 0.35 * night;
-    }
+    sfeUserGrade(luma, color, saturation);
     color = luma + saturation * (max(color, vec3(0.0)) - luma);
     const mat3 fromAgx = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438,
                               -0.0980208811401368, 1.15190312990417, -0.0980434501171241,

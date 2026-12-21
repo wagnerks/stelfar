@@ -1,6 +1,6 @@
 #ifndef SFE_USER_SURFACE_GLSL
 #define SFE_USER_SURFACE_GLSL
-// An application's own say over the G-buffer's surfaces, in two calls: the default one (sfe_gbuffer_surface.glsl), a
+// An application's own say over the G-buffer's surfaces, in two calls and one for skin: the default one (sfe_gbuffer_surface.glsl), a
 // cut-out's (sfe_gbuffer_masked.glsl) and a voxel's (voxel.fs), so that what it makes of a surface is the same at every
 // distance and on every kind of material. An application stands in for this file with one of the same name in its
 // content's shaders/. The surface includes it at file scope after all its own declarations and before main, so a body
@@ -16,7 +16,7 @@
 // style, times the material's own colour), its world normal (after the normal map, the clear coat's flattening and a
 // triplanar texture's normals), and the roughness and the metalness as the material and its maps give them. It may
 // change all four and may discard the fragment. The surface then dissolves a piece of a cut-out material
-// (sfe_user_dissolve.glsl), takes a cut-out's normal from its geometry, guesses skin from the albedo, writes the albedo
+// (sfe_user_dissolve.glsl), takes a cut-out's normal from its geometry, asks how much skin scatters (sfeUserSkin), writes the albedo
 // and the normal, and works the roughness and the metalness on for the scatter under the skin, the clear coat, the maps
 // and a cut-out.
 //
@@ -43,10 +43,19 @@
 // impostor is of. It calls
 // both and writes as the triangles' surface does: a cut-out keeps its own normal and is floored at its roughness after.
 //
-// The engine's own: the surface as its material and maps give it.
+// sfeUserSkin is asked only of a material that is skin (MaterialComponent::skin, `skin`, over 0) and not a cut-out, by the
+// default surface alone: how much the texel of linear albedo `linAlb` (sfeUserSurface's) scatters the light under it, 0 to 1.
+// Where one texture has the skin and what is not skin on it (eyes, teeth, brows), an application tells them apart here; a
+// SUBSURFACE map, which says it texel by texel, needs none of it and is taken where it gives more.
+//
+// The engine's own: the surface as its material and maps give it, skin all of it as much as the material says.
 void sfeUserSurface(inout vec3 linAlb, inout vec3 Nw, inout float roughness, inout float metallic) {
 }
 
 void sfeUserSurfaceLate(inout float roughness, inout float metallic, inout float specF, inout float coat) {
+}
+
+float sfeUserSkin(vec3 linAlb, float skin) {
+    return skin;
 }
 #endif

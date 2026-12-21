@@ -15,6 +15,7 @@
 #include "systemsModule/Fields.h"
 #include "renderModule/DebugView.h"
 #include "renderModule/TextRenderer.h"
+#include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
 #include "renderModule/renderPasses/SkyCoverPass.h"
 #include "componentsModule/TransformComponent.h"
@@ -49,6 +50,9 @@ SFE::Render::Held<SFE::Render::PipelineHandle> FinalPass::makeFullscreen(SFE::Re
 	pipelineDesc.depthStencilState.depthWrite = false;
 	pipelineDesc.renderPass = renderPass;
 	pipelineDesc.descriptorSetLayouts = { mLayout };
+	// What the application's grade (sfe_user_grade.glsl, in post.fs and post_tonemap.fs) reads of its own is in the user
+	// frame set, set 3.
+	UserFrameSet::instance().extend(pipelineDesc);
 	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, vsPath));
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, fsPath));
 	return own(rhi->createGraphicsPipeline(pipelineDesc));
@@ -448,10 +452,9 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		}
 		mPostParams.sunColor.xyz = key->radiance;
 	}
-	// The key light's height over the level at the eye, which the time of day grade goes by.
-	mPostParams.sunHeight = keyHeight;
+	// The key light's height over the level at the eye, for the application's grade (sfe_user_grade.glsl).
+	mPostParams.keyHeight = keyHeight;
 	mPostParams.extra.x = gfx.sunRays;
-	mPostParams.extra.z = gfx.timeGrade;
 	// A debug term carries a value to be read off the image, not a picture to be graded. Exposure
 	// silently rescales it, which turns any absolute reading into nonsense.
 	if (Render::debugView() != 0) {
@@ -521,6 +524,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		rhi->cmdBeginRenderPass(cmd, beginInfo);
 		rhi->cmdBindPipeline(cmd, mTonePipeline);
 		rhi->cmdBindDescriptorSets(cmd, mTonePipeline, 0, toneSet.address(), 1, &post.offset, 1);
+		UserFrameSet::instance().bind(cmd, mTonePipeline);
 		Utils::renderQuad(cmd);
 		rhi->cmdEndRenderPass(cmd);
 	}
@@ -572,6 +576,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		rhi->cmdBeginRenderPass(cmd, beginInfo);
 		rhi->cmdBindPipeline(cmd, mPostPipeline);
 		rhi->cmdBindDescriptorSets(cmd, mPostPipeline, 0, mPostSet.address(), 1, &post.offset, 1);
+		UserFrameSet::instance().bind(cmd, mPostPipeline);
 		Utils::renderQuad(cmd);
 		// Unless the player turned the frame's timings off (Window::display). Where they show is kept clear of the debug UI's
 		// windows while they are on, the debug UI up or not, so the windows that open with it find them there (counted from

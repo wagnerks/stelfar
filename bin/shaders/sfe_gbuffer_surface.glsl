@@ -406,11 +406,11 @@ void main() {
         if (sss < 0.001) {
             sss = sfeMap(texture_subsurface, 32u).a;
         }
-        // Skin scatters as much as the material says it is skin (MaterialComponent::skin), each texel by its warmth;
-        // nothing else does, however brown: earth, bark, wood, a hide. Lighting and the SSS pass read the result from the
-        // normal's length.
+        // Skin scatters as much as the material says it is skin (MaterialComponent::skin), each texel as the application
+        // has it (sfeUserSkin); nothing else does, however brown: earth, bark, wood, a hide. Lighting and the SSS pass read
+        // the result from the normal's length.
         if (pc.skin > 0.0) {
-            sss = max(sss, pc.skin * sfeSkinSss(linAlb, 0.0));
+            sss = max(sss, sfeUserSkin(linAlb, pc.skin));
         }
     }
 #ifdef SFE_GBUFFER_FUR

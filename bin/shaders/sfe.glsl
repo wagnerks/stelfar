@@ -151,7 +151,7 @@ const uint kSfeShadeLeaf = 1u;
 // - kSfeShadeGlint: shaded as it is, and where it mirrors the sun into the eye it flashes, blinding (a bald crown).
 const uint kSfeShadeGlint = 2u;
 // - kSfeShadeGround: shaded as it is, and told apart as the ground by the lighting, the particles and an application's
-//   hooks (sfeUserLitAlbedo's `ground`).
+//   hooks (SfeLitSurface::ground).
 const uint kSfeShadeGround = 3u;
 // - kSfeShadeFur: fur (SFE::Fur), its strands and the skin among them, shaded as they are. Thin as a leaf: its strands
 //   one in front of another neither shut the sky's light out of each other in the ambient occlusion (ssao.fs: no darker
@@ -318,17 +318,6 @@ float sfeLuma(vec3 color) {
 float sfeScatters(vec3 gNormalSample, float metallic) {
     return dot(gNormalSample, gNormalSample) < 1e-6 ? 0.0
         : clamp((1.0 - length(gNormalSample)) * 2.0, 0.0, 1.0) * (1.0 - metallic);
-}
-
-// How much a texel of skin (a material whose SfeMaterial::skin says it is) scatters the light under it, 0 to 1, by its
-// linear albedo: as much as it is warm, red over green and blue, where blood shows through; none where it is dark or
-// grey, the eyes, the teeth, the brows drawn on the same texture. Only ever for skin: a brown surface is as warm.
-float sfeSkinSss(vec3 albedo, float metallic) {
-    float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-    float warm = clamp((albedo.r - albedo.g) * 3.5, 0.0, 1.0);
-    warm *= smoothstep(0.03, 0.10, luma);
-    warm *= smoothstep(0.0, 0.04, albedo.r - albedo.b);
-    return (1.0 - metallic) * warm;
 }
 
 // Where a pixel moved since last frame, in UV: history belongs at TexCoords - velocity. Both clip positions

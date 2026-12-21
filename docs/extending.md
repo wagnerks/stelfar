@@ -17,9 +17,11 @@ is described in its header.
   engine writes -- caches, compiled SPIR-V, captures, `sfe_fatal.log` -- goes under the application's root.
 - **Shader hooks**: the files `bin/shaders/sfe_user_*.glsl` are empty defaults, each saying where it is called and what
   the engine does with what it returns; an application puts its own copy under `shaders/` in its root. Surface
-  (`sfeUserSurface`, early, and `sfeUserSurfaceLate`); dissolve (`sfeUserDissolveKeeps`, `sfeUserDissolved`: what of a
+  (`sfeUserSurface`, early, `sfeUserSurfaceLate`, and `sfeUserSkin`: how much a texel of skin scatters); dissolve (`sfeUserDissolveKeeps`, `sfeUserDissolved`: what of a
   dissolving piece stays and in what colour, in the surface and in the shadow passes); glass (`sfeUserGlass`);
-  lighting (`sfeUserLitAlbedo`, `sfeUserSunShadow`, `sfeUserAir`); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`);
+  lighting (`sfeUserLitSurface`: what a surface is lit with, its albedo and roughness, how much it mirrors, its sheen;
+  `sfeUserSunShadow`, `sfeUserAir`, `sfeUserOutlined`: how an outline is drawn); the finished picture's grade
+  (`sfeUserGrade`, in the tonemap); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`);
   ground (`sfeUserGroundOffset`); specks round the camera and their outlines (`sfeUserFieldSpeck`, `sfeUserOutline` in
   `sfe_user_speck.glsl`: a field's speck worked out from its number, the time and the field's words; `Particles::field`
   gives the fields, docs/primitives.md "Particles"). A G-buffer shader of the application's own that defines `SFE_GBUFFER_DEPTH` or
@@ -231,11 +233,12 @@ is described in its header.
   `furDensity`, `furThickness`, `furDroop`, `furRootShade`, `furFar`, `furMap` the length map beside it); the
   Material preview's ball takes it too.
 - **Skin** (`MaterialComponent::skin`, 0..1): how much of a material is skin. The G-buffer scatters the light under it
-  (`sfe_gbuffer_surface.glsl`), each texel as much as it is warm (`sfeSkinSss`: red over green and blue; the eyes, the
-  teeth and the brows drawn on the same texture do not), times `skin`, in the normal's length that the lighting and the
+  (`sfe_gbuffer_surface.glsl`) that much, or as much as the application's `sfeUserSkin` makes of it texel by texel (the
+  eyes, the teeth and the brows drawn on the same texture are not skin), in the normal's length that the lighting and the
   SSS pass read. Nothing else scatters so, whatever its colour: it used to be guessed from the albedo, which took earth,
   mud, bark and wood for skin, orange and waxy. A model gives it in its node's glTF extras (`skin`); an application sets
-  it on the materials it knows are skin. A `SUBSURFACE` map still gives its own amount, texel by texel.
+  it on the materials it knows are skin. A `SUBSURFACE` map still gives its own amount, texel by texel. The light that
+  comes out from under it is tinted by `SfeLitSurface::underTint` (`sfeUserLitSurface`).
 - **Heightfield** (`componentsModule/HeightfieldComponent.h`): heights of any producer, which the physics collides with;
   its mesh `AssetsModule::heightfieldModel` and its height `heightfieldHeight` (`assetsModule/modelModule/Terrain.h`).
   Its `shifts` move samples in the drawn mesh alone, x, y and z, and its `diagonals` say how each cell is split:

@@ -152,7 +152,6 @@ namespace SFE::SystemsModule {
 			changed |= ImGui::SliderFloat("IBL", &gfx.iblStrength, 0.f, 2.f, "%.2f");
 			changed |= ImGui::SliderFloat("shadow fill", &gfx.shadowAmbient, 0.f, 1.f, "%.2f");
 			changed |= ImGui::SliderFloat("bloom", &gfx.bloomStrength, 0.f, 2.f, "%.2f");
-			changed |= ImGui::SliderFloat("time of day grade", &gfx.timeGrade, 0.f, 2.f, "%.2f");
 			changed |= ImGui::SliderFloat("sun rays", &gfx.sunRays, 0.f, 3.f, "%.2f");
 		}
 
@@ -184,12 +183,11 @@ namespace SFE::SystemsModule {
 			changed |= ImGui::SliderFloat("vol distance", &gfx.volumetricDistance, 10.f, 200.f, "%.1f");
 		}
 
-		if (ImGui::CollapsingHeader("TAA / DoF / fog")) {
+		if (ImGui::CollapsingHeader("TAA / DoF")) {
 			changed |= ImGui::SliderFloat("history blend", &gfx.taaBlend, 0.5f, 0.99f, "%.2f");
 			changed |= ImGui::SliderFloat("dof focus", &gfx.dofFocus, 1.f, 80.f, "%.1f");
 			changed |= ImGui::SliderFloat("dof range", &gfx.dofRange, 1.f, 80.f, "%.1f");
 			changed |= ImGui::SliderFloat("dof blur", &gfx.dofBlur, 0.f, 16.f, "%.1f");
-			changed |= ImGui::SliderFloat("fog start", &gfx.fogStart, 0.1f, 1.f, "%.2f");
 			changed |= ImGui::SliderFloat("CA", &gfx.chromaticAberration, 0.f, 0.012f, "%.4f");
 			changed |= ImGui::SliderFloat("sharpness", &gfx.sharpness, 0.f, 1.f, "%.2f");
 			changed |= ImGui::SliderFloat("glass roughness", &gfx.glassRoughness, 0.04f, 0.6f, "%.2f");
@@ -230,7 +228,6 @@ namespace SFE::SystemsModule {
 		root["exposure"] = gfx.exposure;
 		root["chromaticAberration"] = gfx.chromaticAberration;
 		root["sharpness"] = gfx.sharpness;
-		root["fogStart"] = gfx.fogStart;
 		root["viewDistance"] = gfx.viewDistance;
 		root["autoExposure"] = gfx.autoExposure;
 		root["adaptationSpeed"] = gfx.adaptationSpeed;
@@ -255,7 +252,6 @@ namespace SFE::SystemsModule {
 		root["shadowAmbient"] = gfx.shadowAmbient;
 		root["lodPixels"] = gfx.lodPixels;
 		root["lodLostPixels"] = gfx.lodLostPixels;
-		root["timeGrade"] = gfx.timeGrade;
 		root["sunRays"] = gfx.sunRays;
 		Json::StreamWriterBuilder builder;
 		builder["indentation"] = "";
@@ -295,7 +291,6 @@ namespace SFE::SystemsModule {
 		f("exposure", gfx.exposure);
 		f("chromaticAberration", gfx.chromaticAberration);
 		f("sharpness", gfx.sharpness);
-		f("fogStart", gfx.fogStart);
 		f("viewDistance", gfx.viewDistance);
 		b("autoExposure", gfx.autoExposure);
 		f("adaptationSpeed", gfx.adaptationSpeed);
@@ -320,7 +315,6 @@ namespace SFE::SystemsModule {
 		f("shadowAmbient", gfx.shadowAmbient);
 		f("lodPixels", gfx.lodPixels);
 		f("lodLostPixels", gfx.lodLostPixels);
-		f("timeGrade", gfx.timeGrade);
 		f("sunRays", gfx.sunRays);
 	}
 

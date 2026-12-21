@@ -318,24 +318,19 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	drawData.pointLightsSize = sceneLights(renderDataHandle, pointLight);
 
 	if (csm && !csm->shadowCascadeLevels.empty()) {
-		const auto& lightColor = csm->lightColor;
-		drawData.ambientColor = lightColor;
 		drawData.cascadeCount = static_cast<int>(csm->shadowCascades.size());
 		drawData.shadowIntensity = csm->shadowsIntensity;
 
 		fillCascadedShadows(renderDataHandle, *csm, cascadedShadowData);
 	}
 
-	drawData.drawDistance = Engine::instance()->getWindow()->getScreenData().far;
-	drawData.fogStart = Engine::instance()->getWindow()->getScreenData().far * renderDataHandle.graphics.fogStart;
 	drawData.ssaoAmount = renderDataHandle.graphics.ssao ? 1.f : 0.f;
 	drawData.ssaoSun = renderDataHandle.graphics.ssaoSun;
 	drawData.viewPos = renderDataHandle.mCameraPos;
-	drawData.viewDir = renderDataHandle.mViewDir;
 	drawData.iblStrength = renderDataHandle.graphics.iblStrength;
 	drawData.shadowAmbient = renderDataHandle.graphics.shadowAmbient;
-	drawData.padLook0 = renderDataHandle.graphics.sssWrap;
-	drawData.padLook1 = renderDataHandle.graphics.sssStrength;
+	drawData.sssWrap = renderDataHandle.graphics.sssWrap;
+	drawData.sssStrength = renderDataHandle.graphics.sssStrength;
 	// A fill of a surface's shade is the sky's light lifted there (MaterialComponent::fillLight): as bright as the sky
 	// overhead is now against the sky it is given for, as the rest of the shade goes, so at night it is near none.
 	static float& fillSky = Params::value("Light", "fill's sky", 0.f, { .help = "The sky's light overhead (the luminance of "

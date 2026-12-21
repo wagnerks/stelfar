@@ -76,7 +76,7 @@ namespace SFE::SystemsModule {
 		float dofBlur = 3.5f;
 
 		float bloomStrength = 0.12f;
-		float exposure = 1.12f;
+		float exposure = 1.f;
 		float chromaticAberration = 0.f;
 		// Contrast adaptive sharpening after the tonemap: 0 leaves the image as TAA resolved it, 1 is as far
 		// as the filter goes before it starts ringing.
@@ -84,13 +84,12 @@ namespace SFE::SystemsModule {
 		// The eye following the scene's brightness: exposure then only nudges it.
 		bool autoExposure = true;
 		float adaptationSpeed = 1.5f; // per second
-		float flareStrength = 0.6f;
+		float flareStrength = 0.f;
 		// The grade: -1 cool .. 1 warm, and saturation and contrast around 1; none by default.
 		float warmth = 0.f;
 		float saturation = 1.f;
 		float contrast = 1.f;
 
-		float fogStart = 0.82f;
 		// Metres the camera sees at most: its far plane. Past it the scene fades into the haze, and nothing further
 		// out is drawn at all.
 		float viewDistance = 3000.f;
@@ -98,8 +97,9 @@ namespace SFE::SystemsModule {
 		float windStrength = -1.f;
 		float glassRoughness = 0.02f;
 
-		float sheenStrength = 0.85f;
-		float rimStrength = 0.7f;
+		// The sheen's soft light and its rim, on what the application says takes it (sfeUserLitSurface).
+		float sheenStrength = 1.f;
+		float rimStrength = 1.f;
 		float sssWrap = 0.85f;
 		float sssStrength = 0.65f;
 		// Metres a tap of the light spread under the skin (sss.fs), the red reaching three taps.
@@ -112,15 +112,15 @@ namespace SFE::SystemsModule {
 
 		float sunIntensity = 3.2f;
 		float iblStrength = 1.f;
-		float shadowAmbient = 0.42f;
+		float shadowAmbient = 1.f;
 		// The ambient occlusion (ssao.fs, horizon based): how far round a point it looks for what covers it and how thick
 		// it takes what stands in front to be, in metres; the power its visibility is raised to, and the share of it the
 		// sun's light takes as well (painted: a crease is dark in the sun too); the least of it foliage keeps (a leaf, a
 		// blade of grass).
 		float ssaoRadius = 1.5f;
 		float ssaoThickness = 0.5f;
-		float ssaoIntensity = 1.5f;
-		float ssaoSun = 0.7f;
+		float ssaoIntensity = 1.f;
+		float ssaoSun = 0.f;
 		float ssaoFoliageFloor = 0.85f;
 		// The sun's shadow (deferred_shading.fs): sharp where it leaves what casts it, wider the further it falls -- the
 		// sun's width, as the penumbra's metres a metre from the caster -- up to the widest penumbra, metres.
@@ -150,8 +150,6 @@ namespace SFE::SystemsModule {
 		// once (GeometryPass): 1 on, 0 off.
 		float foliagePrepass = 1.f;
 
-		// How much the time of day grades the picture (warm low sun, blue night), 0 none.
-		float timeGrade = 0.f;
 		// Shafts of light from the sun through the gaps in the clouds and the trees, gathered over the bloom pass; 0 none.
 		float sunRays = 0.f;
 	};

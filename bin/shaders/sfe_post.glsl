@@ -7,7 +7,7 @@
 struct SfePostBlock {
     float bloomStrength SFE_INIT(0.62f);
     float exposure SFE_INIT(0.92f);
-    float sunHeight SFE_INIT(1.f);      // the height of the direction to the sun, 1 without a sky: the time of day's grade (sfe_tonemap.glsl)
+    float keyHeight SFE_INIT(1.f);      // how high the key light stands, 1 overhead, 0 level, 1 without one: for the application's grade (sfe_user_grade.glsl)
     float ca SFE_INIT(0.0028f);
     // How hard the sharpening pulls. 0 leaves the image as TAA resolved it; 1 is as far as the filter
     // goes without ringing.
@@ -24,7 +24,7 @@ struct SfePostBlock {
     float adaptSeconds;   // since the last frame; very large to adapt at once
     float adaptSpeed SFE_INIT(1.f);     // how fast the eye follows, per second
     vec4 sunColor;        // rgb radiance of the sun, 0 without an outdoor sky
-    vec4 extra;           // x how strong the sun's rays are, y unused, z how much the time of day grades, w the frame's number for the glare (bloom_extract.fs)
+    vec4 extra;           // x how strong the sun's rays are, yz unused, w the frame's number for the glare (bloom_extract.fs)
 };
 
 #ifndef SFE_SHARED_TYPES

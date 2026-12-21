@@ -201,8 +201,6 @@ namespace SFE::SystemsModule {
 			Params::bind(kGraphics, "contrast", gfx.contrast, { .help = "The grade's contrast, around 1.", .min = 0.5f,
 				.max = 1.5f });
 
-			Params::bind(kGraphics, "fog start", gfx.fogStart, { .help = "The share of the far plane at which the fog begins.",
-				.min = 0.1f, .max = 1.f });
 			Params::bind(kGraphics, "view distance", gfx.viewDistance, { .help = "Metres the camera sees at most: its far "
 				"plane. Past it the scene fades into the haze, and nothing further out is drawn at all.", .min = 100.f,
 				.max = 5000.f });
@@ -211,7 +209,8 @@ namespace SFE::SystemsModule {
 				"wind field's strength; below 0 the scene's own wind.", .min = 0.f, .max = 1.f, .transient = true });
 			Params::bind(kGraphics, "glass roughness", gfx.glassRoughness, { .min = 0.04f, .max = 0.6f });
 
-			// Skin: the sun scattered under it and through it, and the soft light and rim on whatever is rough.
+			// Skin: the sun scattered under it and through it, and the sheen's soft light and rim on what the application
+			// says takes it (sfeUserLitSurface).
 			Params::bind("Skin", "sheen", gfx.sheenStrength, { .min = 0.f, .max = 3.f });
 			Params::bind("Skin", "rim", gfx.rimStrength, { .min = 0.f, .max = 2.f });
 			Params::bind("Skin", "scatter wrap", gfx.sssWrap, { .min = 0.f, .max = 3.f });
@@ -267,8 +266,6 @@ namespace SFE::SystemsModule {
 				"their depth alone before they are shaded, so each pixel of them is shaded once (GeometryPass): 1 on, 0 "
 				"off." });
 
-			Params::bind(kGraphics, "time of day grade", gfx.timeGrade, { .help = "How much the time of day grades the "
-				"picture (warm low sun, blue night).", .min = 0.f, .max = 2.f });
 			Params::bind(kGraphics, "sun rays", gfx.sunRays, { .help = "Shafts of light from the sun through the gaps in "
 				"the clouds and the trees, gathered over the bloom pass.", .min = 0.f, .max = 3.f });
 		}

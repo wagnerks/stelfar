@@ -284,9 +284,25 @@ float skyCoverLeft(vec3 normal) {
     return open / (weights * aroundSum);
 }
 
-// What an application changes in the light of what is drawn: the albedo a surface is lit with, and the air between
-// the eye and it over the fogged colour (sfe_user_lighting.glsl, the engine's defaults change nothing). Here, after
-// every declaration above, so its functions may read them.
+// What a surface is lit with, for the application to change (sfeUserLitSurface): the G-buffer's numbers, then what it may
+// ask of the lighting besides, which comes as the engine lights by itself.
+struct SfeLitSurface {
+    vec3 albedo;     // linear
+    float roughness; // 0.04 to 1
+    float metallic;
+    float specular;  // the specular factor, 1 a dielectric's 4%
+    float coat;      // the clear coat, 0 none
+    bool ground;     // the ground's material (sfeIsGround)
+    float reflects;  // the share of its reflectance (F0) it keeps, 1 all: in the lights' highlights and in the sky's
+    float mirrors;   // the share it keeps of the sky's light it mirrors, 1 all; its coat's apart
+    vec3 coatLight;  // light its coat mirrors besides the sky's, 0 none
+    vec3 underTint;  // what the sun's light that comes out from under it is multiplied by, over its albedo; 1 nothing
+    float sheen;     // how much of the sheen it takes (a soft light and a rim, GraphicsSettings::sheenStrength), 0 none
+};
+
+// What an application changes in the light of what is drawn: what a surface is lit with, the sun's shadow on it, the
+// air between the eye and it, and how an outline is drawn over it (sfe_user_lighting.glsl, the engine's defaults change
+// nothing). Here, after every declaration above, so its functions may read them.
 #include "sfe_user_lighting.glsl"
 
 // A surface's own small relief's shade, read off what the screen holds round the pixel, so that every surface with a normal
@@ -391,8 +407,25 @@ void main() {
     // Leaves and blades let the sun through (see sfeGBufferMaterial).
     const float translucency = (shading == kSfeShadeLeaf || shading == kSfeShadeLit) && clearcoat < 0.01
         ? smoothstep(0.1, 1.0, pbr.w) : 0.0;
-    // The application's say in the albedo, before anything below reads it (sfeUserLitAlbedo).
-    sfeUserLitAlbedo(FragPos, ground, metallic, albedo);
+    // The application's say in what it is lit with, before anything below reads it (sfeUserLitSurface).
+    SfeLitSurface surface;
+    surface.albedo = albedo;
+    surface.roughness = roughness;
+    surface.metallic = metallic;
+    surface.specular = specFactor;
+    surface.coat = clearcoat;
+    surface.ground = ground;
+    surface.reflects = 1.0;
+    surface.mirrors = 1.0;
+    surface.coatLight = vec3(0.0);
+    surface.underTint = vec3(1.0);
+    surface.sheen = 0.0;
+    sfeUserLitSurface(FragPos, surface);
+    albedo = surface.albedo;
+    roughness = clamp(surface.roughness, 0.04, 1.0);
+    metallic = surface.metallic;
+    specFactor = surface.specular;
+    clearcoat = surface.coat;
     float ccRough = max(pbr.w, 0.04);
     // How far this pixel's surface is from the eye along the view, and whether it is a leaf: what the AO and the sun's
     // shadow are brought back to it by.
@@ -404,18 +437,8 @@ void main() {
     const float materialAO = 1.0 - texture(gVelocity, TexCoords).b;
 
     const vec3 V = normalize(pc.viewPos - FragPos);
-    float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-    float darkDiel = (1.0 - metallic) * (1.0 - smoothstep(0.03, 0.22, luma));
-    darkDiel *= 1.0 - smoothstep(0.05, 0.25, clearcoat);
-    // Ground whose specular factor is raised over a dry ground's 0.08 (sfeGBufferMaterial) is filmed with water: as
-    // glossy, however dark what is under the film.
-    if (ground) {
-        darkDiel *= 1.0 - smoothstep(0.15, 0.45, specFactor);
-    }
-    roughness = mix(roughness, max(roughness, 0.62), darkDiel);
-    vec3 F0 = mix(vec3(0.04 * specFactor), albedo, metallic);
-    float f90 = clamp(50.0 * mix(0.04 * specFactor, 1.0, metallic), 0.0, 1.0);
-    F0 *= mix(1.0, 0.35, darkDiel);
+    const vec3 F0 = mix(vec3(0.04 * specFactor), albedo, metallic) * surface.reflects;
+    const float f90 = clamp(50.0 * mix(0.04 * specFactor, 1.0, metallic), 0.0, 1.0);
 
     vec3 Lsun = normalize(-cascadedShadow.direction_intensity.xyz);
     const vec3 sunColour = cascadedShadow.color_and_misc.xyz;
@@ -483,7 +506,8 @@ void main() {
     const float reliefShade = translucency > 0.0 || shadow >= 1.0 ? 0.0 : givenShade >= 1.0 ? givenShade - 1.0 : sfeReliefShade(FragPos, Lsun);
     const float shadowFactor = 1.0 - pc.shadowIntensity * max(shadow, reliefShade);
     Lo *= shadowFactor;
-    // Painted: a crease or the ground under a tent is darker in the sun too, by a share of the AO. The lamps keep theirs.
+    // A crease or the ground under a tent darker in the sun too, by a share of the AO (GraphicsSettings::ssaoSun), as
+    // painted. The lamps keep theirs.
     Lo *= mix(1.0, mix(1.0, AmbientOcclusion, pc.ssaoAmount), pc.ssaoSun);
     Lo += Lpoint;
     // A side turned away from the sun is as much out of it as one under a cast shadow: the ambient and sheen below
@@ -498,7 +522,7 @@ void main() {
     vec3 prefilteredColor = textureLod(prefilterMap, R, roughness * MAX_REFLECTION_LOD).rgb * pc.iblStrength;
     vec2 brdf = texture(brdfLUT, vec2(max(dot(Normal, V), 0.0), roughness)).rg;
     vec3 specular = prefilteredColor * (F * brdf.x + brdf.y);
-    specular *= mix(1.0, 0.12, darkDiel);
+    specular *= surface.mirrors;
     specular *= 1.0 - clearcoat;
     if (clearcoat > 0.01) {
         vec3 Fc0 = vec3(0.04);
@@ -509,7 +533,7 @@ void main() {
         vec3 preCc = textureLod(prefilterMap, R, coatRough * MAX_REFLECTION_LOD).rgb * pc.iblStrength;
         vec2 brdfCc = texture(brdfLUT, vec2(max(dot(Normal, V), 0.0), coatRough)).rg;
         specular += preCc * (Fc * brdfCc.x + brdfCc.y) * clearcoat;
-        specular += Fc * clearcoat * 0.28;
+        specular += Fc * clearcoat * surface.coatLight;
     }
     specular *= materialAO;
     float ao = mix(1.0, AmbientOcclusion, pc.ssaoAmount);
@@ -605,28 +629,27 @@ void main() {
     float sssW = sssAmt;
     vec3 lighting = ambient + Lo;
     if (sssW > 0.05 && metallic < 0.25 && clearcoat < 0.5) {
-        float wrap = max(pc.padLook0, 0.0);
-        float str = max(pc.padLook1, 0.0);
+        float wrap = max(pc.sssWrap, 0.0);
+        float str = max(pc.sssStrength, 0.0);
         float nDotL = dot(Normal, Lsun);
         float trans = max(-nDotL, 0.0);
         float wrapL = clamp((nDotL + wrap) / max(1.0 + wrap, 1e-3), 0.0, 1.0);
-        vec3 scatter = albedo * vec3(0.55, 0.22, 0.16);
+        vec3 scatter = albedo * surface.underTint;
         vec3 sssL = scatter * sunColour * 3.14159265
             * (trans * 0.9 + wrapL * 0.25) * sssW * str;
         lighting += sssL * mix(shadowFactor, 1.0, trans * 0.5);
     }
 
-    // Sheen: a soft wrapped light and a rim on rough dielectrics, strongest on the roughest, by the sun's colour
-    // held to a modest brightness.
-    float fabric = (1.0 - metallic) * mix(0.15, 0.85, clamp(albedoSample.a, 0.04, 1.0)) * (1.0 - clearcoat);
-    if (fabric >= 0.02 && pc.sheenStrength >= 0.01) {
+    // Sheen: a soft wrapped light and a rim on what the application says takes it (SfeLitSurface::sheen), by the sun's
+    // colour held to a modest brightness.
+    if (surface.sheen >= 0.02 && pc.sheenStrength >= 0.01) {
         vec3 sheenLight = sunColour;
         float peak = max(sheenLight.r, max(sheenLight.g, sheenLight.b));
         sheenLight *= peak > 1.0 ? 1.25 / peak : 1.0;
-        float wrap = max(pc.padLook0, 0.0);
+        float wrap = max(pc.sssWrap, 0.0);
         float wrapL = clamp((dot(Normal, Lsun) + wrap) / max(1.0 + wrap, 1e-3), 0.0, 1.0);
         float rim = pow(1.0 - max(dot(Normal, V), 0.0), 3.0) * pc.rimStrength;
-        lighting += vec3(luma) * sheenLight * (wrapL * 0.12 + rim * 0.04) * pc.sheenStrength * fabric * sunVisible;
+        lighting += vec3(sfeLuma(albedo)) * sheenLight * (wrapL * 0.12 + rim * 0.04) * pc.sheenStrength * surface.sheen * sunVisible;
     }
 
     // What glows (a lamp's glass) gives off its own light over what falls on it, in no shadow. A fill of a surface's shade
@@ -643,17 +666,12 @@ void main() {
     const float skyShare = pc.fillSky > 0.0 ? skyNow / pc.fillSky : 1.0;
     lighting += ownLight.rgb * mix(1.0, skyVisible * inShade * ao * skyShare, ownLight.a);
 
-    const float outlines = texture(gOutlines, TexCoords).b;
-    vec3 fogColor = pc.ambientColor * 0.15 + vec3(0.08, 0.10, 0.14);
-    float distFog = smoothstep(pc.fogStart, pc.drawDistance, Depth);
-    float fogFactor = clamp(distFog * 0.45, 0.0, 0.35);
-    vec3 color = mix(lighting, fogColor, fogFactor);
-    // The application's air between the eye and here, over the fogged colour (sfeUserAir).
-    color = sfeUserAir(color, FragPos, V, Depth);
+    // The application's air between the eye and here (sfeUserAir).
+    vec3 color = sfeUserAir(lighting, FragPos, V, Depth);
     if (dot(nSample, nSample) < 0.01) {
         FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
-    color += vec3(0.0, 0.78, 0.86) * outlines * 0.8;
+    color = sfeUserOutlined(color, texture(gOutlines, TexCoords).b);
     FragColor = vec4(color, 1.0);
 }

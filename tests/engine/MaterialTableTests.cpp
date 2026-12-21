@@ -573,9 +573,9 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(seen["off"], 0.f) << "a skin tone that said no taken for skin";
 	}
 
-	// No shader of the engine's takes a surface for skin by its colour: every call of sfeSkinSss, the scatter of a texel of
-	// skin by its warmth, is on a line that weighs it by the material's own skin (SfeMaterial::skin), and the G-buffer's
-	// surface has one.
+	// No shader of the engine's takes a surface for skin by its colour: every call of sfeUserSkin, the application's say in
+	// how much a texel of skin scatters, is on a line that gives it the material's own skin (SfeMaterial::skin), and the
+	// G-buffer's surface has one.
 	TEST(MaterialTable, NoShaderTakesSkinByItsColour) {
 		const auto dir = FileSystem::resolve("shaders/sfe.glsl").parent_path();
 		ASSERT_TRUE(std::filesystem::is_directory(dir)) << dir.string();
@@ -589,7 +589,7 @@ namespace SFE::EngineTests {
 			std::string line;
 			for (int number = 1; std::getline(in, line); ++number) {
 				const auto code = line.substr(0, line.find("//"));
-				if (code.find("sfeSkinSss(") == std::string::npos || code.find("float sfeSkinSss(") != std::string::npos) {
+				if (code.find("sfeUserSkin(") == std::string::npos || code.find("float sfeUserSkin(") != std::string::npos) {
 					continue;
 				}
 				EXPECT_NE(code.find("pc.skin"), std::string::npos)
