@@ -20,6 +20,7 @@ namespace SFE::Render {
 		layout.bindings.emplace_back(2, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
 		layout.bindings.emplace_back(3, DescriptorType::UniformBuffer, ShaderStage::Compute);
 		layout.bindings.emplace_back(4, DescriptorType::StorageImage, ShaderStage::Compute);
+		layout.bindings.emplace_back(5, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
 		mLayout = own(rhi->createDescriptorSetLayout(layout));
 		mShader = own(rhi->loadShader(ShaderStage::Compute, "shaders/block_blur.cs"));
 		if (mShader) {
@@ -58,6 +59,9 @@ namespace SFE::Render {
 		}
 		if (slot.bound.target.id != in.target.id) {
 			writes.push_back({ .set = set, .binding = 4, .images{ { .texture = in.target } } });
+		}
+		if (!same(slot.bound.normal, in.normal)) {
+			writes.push_back({ .set = set, .binding = 5, .images{ in.normal } });
 		}
 		if (!writes.empty()) {
 			rhi->updateDescriptorSets(writes);

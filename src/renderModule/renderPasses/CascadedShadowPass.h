@@ -46,9 +46,12 @@ namespace SFE::Render::RenderPasses {
 		static size_t nearCascades(const std::vector<float>& levels);
 		// What the choice of a frame's cascades (chooseDrawn) knows of one.
 		struct Timing {
-			bool must = false; // drawn this frame whatever the rate: never drawn yet, or the camera has gone from where it was
+			bool must = false; // drawn this frame whatever the rate: never drawn yet, or its map no longer stands for its slice
 			float age = 0.f;   // seconds since it was drawn, this frame's included
 		};
+		// Whether a map drawn with `kept` still stands for one that would be drawn with `now` (each a cascade's light-space
+		// matrix, orthographic): cast by the same light, and the slice it would be fitted to whole in it.
+		static bool mapStands(const Math::Mat4& kept, const Math::Mat4& now);
 		// Which of `cascades` are drawn this frame, a flag each. The first `firstFar` (the near ones) and those that must
 		// be, every frame; a far one once its age times `rate` (a second's, 0: every frame) times its share (a half, a
 		// third) reaches 1, the most overdue first, as many a frame as `budget` holds: what `rate` earns the far ones over
@@ -113,7 +116,6 @@ namespace SFE::Render::RenderPasses {
 			// What the map was last drawn with; a cascade that skips a frame is lit with these.
 			bool drawn = false;
 			float age = 0.f;      // seconds since it was drawn
-			Math::Vec3 drawnFrom; // where the camera was then
 			Math::Mat4 lightSpace;
 			ComponentsModule::ShadowCascade settings;
 		};

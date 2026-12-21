@@ -251,30 +251,27 @@ bool shadowUvOk(vec3 proj) {
     return proj.x >= 0.0 && proj.x <= 1.0 && proj.y >= 0.0 && proj.y <= 1.0 && proj.z >= 0.0 && proj.z <= 1.0;
 }
 
-// The first cascade whose own circle holds this fragment, and how far out in that circle it sits: 0 at
-// the centre, 1 at the rim. Each cascade is fitted to a circle around its slice of the view (the first round the
-// player's body when there is one, RenderData::shadowFocus) -- that is
-// what holds the fit still while the camera turns -- and the square map only circumscribes it, so the
+// The first cascade whose own volume holds this fragment, and how far out in it the fragment sits: 0 in the middle, 1
+// where it ends -- at the rim of its circle, or at the map's near or far plane along the light. Each cascade is fitted to
+// a circle around its slice of the view (the first round the player's body when there is one, RenderData::shadowFocus)
+// -- that is what holds the fit still while the camera turns -- and the square map only circumscribes it, so the
 // circle is the region the cascade was built for. Choosing by distance along the view direction instead,
 // as this did, cuts the ground into slabs across the view, and the step between cascades then runs as a
 // straight band over the floor. A straight line is the one shape the eye finds in a scene that has none.
+// The planes count as the rim does, and the shadow is handed over towards them alike: under a low sun the ground in a
+// circle runs on past the far plane, and where that met the ground the sharp shadow turned to the next one's soft on
+// just such a line.
 int selectCascade(vec3 worldPos, int cc, out float edge) {
+    // Past the last one's volume `edge` stays as it left it, over 1, so the caller has the shadow faded out by there
+    // instead of letting it stop at the edge of the square map.
     edge = 1.0;
     for (int i = 0; i < cc; ++i) {
-        vec3 proj = worldToShadowUv(i, worldPos);
-        if (proj.z < 0.0 || proj.z > 1.0) {
-            continue;
-        }
-        float r = length(proj.xy * 2.0 - 1.0);
-        if (r <= 1.0) {
-            edge = r;
+        vec3 at = worldToShadowUv(i, worldPos) * 2.0 - 1.0;
+        edge = max(length(at.xy), abs(at.z));
+        if (edge <= 1.0) {
             return i;
         }
     }
-    // Past the last circle. The rim distance carries on past 1 here, so the caller can fade the shadow
-    // out instead of letting it stop at the edge of the square map.
-    vec3 last = worldToShadowUv(cc - 1, worldPos);
-    edge = length(last.xy * 2.0 - 1.0);
     return cc - 1;
 }
 

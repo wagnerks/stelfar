@@ -219,7 +219,7 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	// The mask's sixteen turns of the disk put back together, lit where nothing was drawn.
 	const float tolerance = (std::max)(settings.tolerance, 1e-4f);
 	const BlockBlur::Inputs inputs{ .source = { mMask, mSampler }, .depth = { depth, frame.sampler(FrameId::SceneDepth) },
-		.material = { material, frame.sampler(FrameId::GBufferMaterial) }, .camera = renderDataHandle.cameraMatricesUBO,
+		.material = { material, frame.sampler(FrameId::GBufferMaterial) }, .normal = { normal, frame.sampler(FrameId::GBufferNormal) }, .camera = renderDataHandle.cameraMatricesUBO,
 		.target = mBlurred };
 	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = tolerance, .tolBase = 2.f * tolerance, .skyValue = 0.f, .scale = pixels },
 		static_cast<uint32_t>(begin.width), static_cast<uint32_t>(begin.height));

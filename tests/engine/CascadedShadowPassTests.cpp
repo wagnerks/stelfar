@@ -5,6 +5,8 @@
 #include <utility>
 #include <vector>
 
+#include "componentsModule/CascadeShadowComponent.h"
+#include "mathModule/Utils.h"
 #include "renderModule/renderPasses/CascadedShadowPass.h"
 
 // Which of the sun's cascades are near, drawn every frame (CascadedShadowPass::nearCascades): every one that holds any of
@@ -158,5 +160,67 @@ namespace SFE::CascadedShadowPassTests {
 		EXPECT_EQ(CascadedShadowPass::firstWhole(kGame, 4, kLeast, kSunWidth, 0.f), 0u);
 		EXPECT_EQ(CascadedShadowPass::firstWhole(kGame, 4, kLeast, 0.f, kWidest), 0u);
 		EXPECT_EQ(CascadedShadowPass::firstWhole({}, 4, kLeast, kSunWidth, kWidest), 0u);
+	}
+
+	// The box a cascade's map takes of the world along the light (CascadeShadowComponent::getLightSpaceMatrix): the slice
+	// whole between its planes, `pad` of it up-light before the near one and as much ground behind it as the circle is
+	// wide -- whichever way the slice lies along the light, and however small it is.
+	TEST(CascadedShadowPass, ASliceLiesWholeBetweenItsMapsPlanes) {
+		using ComponentsModule::CascadeShadowComponent;
+		for (const float reach : { 0.6f, 6.f, 96.f }) {
+			for (const float towards : { 1.f, -1.f }) { // the view looks down the light, and into it
+				// The light travels down -Z of its view; the eye a metre up-light of the slice's middle, as the pass puts it.
+				std::vector<Math::Vec4> corners;
+				for (const float along : { 0.1f, reach }) {
+					for (const float x : { -along, along }) {
+						for (const float y : { -along, along }) {
+							corners.emplace_back(x, y, towards * -along, 1.f);
+						}
+					}
+				}
+				const float middle = towards * -0.5f * (0.1f + reach);
+				Math::Mat4 view(1);
+				view[3][2] = -middle - 1.f;
+				float range = 0.f;
+				const auto lightSpace = CascadeShadowComponent::getLightSpaceMatrix(corners, view, 1.5f, 1.5f, 2048.f, nullptr, &range);
+				float nearest = 1.f;
+				float farthest = 0.f;
+				for (const auto& corner : corners) {
+					const float depth = (lightSpace * corner).z * 0.5f + 0.5f;
+					nearest = (std::min)(nearest, depth);
+					farthest = (std::max)(farthest, depth);
+				}
+				const float deep = (std::max)(reach - 0.1f, 1.f);
+				EXPECT_NEAR(nearest * range, 1.5f * deep, 0.01f * deep) << reach << " " << towards;
+				EXPECT_GE((1.f - farthest) * range, 2.f * reach) << reach << " " << towards;
+			}
+		}
+	}
+
+	// Whether a map kept from a frame before still stands for its slice (CascadedShadowPass::mapStands).
+	Math::Mat4 mapRound(const float x, const float y, const float half, const float turned = 0.f) {
+		const float c = std::cos(turned);
+		const float s = std::sin(turned);
+		Math::Mat4 view(1); // the light turned about its map's x
+		view[1][1] = c;
+		view[2][1] = -s;
+		view[1][2] = s;
+		view[2][2] = c;
+		return Math::orthoRH_NO(x - half, x + half, y - half, y + half, -100.f, 100.f) * view;
+	}
+
+	TEST(CascadedShadowPass, AMapStandsWhileItsSliceIsWholeInIt) {
+		const auto kept = mapRound(500.f, -300.f, 100.f);
+		EXPECT_TRUE(CascadedShadowPass::mapStands(kept, kept));
+		EXPECT_TRUE(CascadedShadowPass::mapStands(kept, mapRound(508.f, -292.f, 100.f)));
+		// The view turned: the slice's middle swings round the eye, the eye where it was.
+		EXPECT_FALSE(CascadedShadowPass::mapStands(kept, mapRound(516.f, -300.f, 100.f)));
+		EXPECT_FALSE(CascadedShadowPass::mapStands(kept, mapRound(500.f, -285.f, 100.f)));
+	}
+
+	TEST(CascadedShadowPass, AMapOfAnotherLightDoesNotStand) {
+		const auto kept = mapRound(0.f, 0.f, 100.f);
+		EXPECT_TRUE(CascadedShadowPass::mapStands(kept, mapRound(0.f, 0.f, 100.f, 0.002f)));
+		EXPECT_FALSE(CascadedShadowPass::mapStands(kept, mapRound(0.f, 0.f, 100.f, 0.05f)));
 	}
 }

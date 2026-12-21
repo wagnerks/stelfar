@@ -110,8 +110,10 @@ namespace SFE::SystemsModule {
 				for (const auto& name : frame.textureNames()) {
 					const auto tex = frame.texture(name.c_str());
 					if (name == Render::FrameId::ShadowCsmDepth) {
-						// A depth array: the RHI cannot report its layer count, and the engine uses four cascades.
-						for (uint32_t cascade = 0; cascade < 4; ++cascade) {
+						// A depth array: the RHI cannot report its layer count, the cascades' frame can.
+						const auto* csm = frame.data<Render::CsmFrame>(Render::FrameId::Csm);
+						const auto cascades = csm ? static_cast<uint32_t>(csm->shadowCascades.size()) : 0u;
+						for (uint32_t cascade = 0; cascade < cascades; ++cascade) {
 							dump(passIndex, passName, name + ".cascade" + std::to_string(cascade), tex, cascade);
 						}
 						continue;
