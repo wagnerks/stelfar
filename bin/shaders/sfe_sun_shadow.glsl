@@ -192,12 +192,17 @@ vec3 worldToShadowUv(int layer, vec3 worldPos) {
     return proj;
 }
 
-// The most a surface edge-on to the sun is looked up off itself along its normal, metres (sampleCascade).
+// How far a surface is looked up off itself along its normal, metres (sampleCascade): the most a side lit is, edge-on to the
+// sun, and the least a side turned away is there.
 const float kTurnedReachMost = 0.02;
-// How far past the sun's edge (-N.L) a side trades a side lit's push out along its normal for a side turned away's, towards
-// the sun, whole (sampleCascade). None of it before the edge: over the last of the light it went past what stood near, and a
-// shadow on a glove ended in a bright ragged line short of where the light does.
-const float kTurnedOver = 0.02;
+// How far past the sun's edge (-N.L) a side trades a side lit's push out along its normal for a side turned away's, whole
+// (sampleCascade). None of it before the edge: over the last of the light it went past what stood near, and a shadow on a
+// glove ended in a bright ragged line short of where the light does. As far past it as a side turned away takes to be as
+// dark as one under a cast shadow (sfe_pbr.glsl's sfeSunReaching): a shadow let go of sooner ended at the sun's edge
+// against a side still half in the sky's light, a line torn along every bump of the normal map.
+const float kTurnedOver = 0.35;
+// The same for skin, by how much it scatters: the light that wraps round the edge on it is what is to be let past there.
+const float kTurnedOverSkin = 0.02;
 // The light (N.L) over which the contact shadow goes at the sun's edge.
 const float kTerminatorBand = 0.1;
 // Both for skin whole, before the edge, by how much it scatters: the light that wraps round past the sun's edge on it
@@ -228,12 +233,13 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     // never narrower than that (cascadeExtra.w). A shadow's edge on it is as soft, and its texture as sharp as it was.
     // A side turned from the sun is what the map keeps (it draws the sides turned away), so compared with itself it came
     // out lit or shadowed by rounding, triangle by triangle: blotches in the light that wraps on past the sun's edge
-    // (deferred_shading.fs). It is looked up towards the sun only, by the push a side lit is given and the filter's reach
-    // again, clear of itself: shadowed only by what stands between it and the sun. Not out along its normal as a side
-    // lit is: nearly edge-on to the sun that went sideways across the map, onto the texels where the same side stands
-    // nearer the sun by the cotangent of its angle to the light -- a pad's wall turned from the sun at midday shadowed
-    // itself there and not here as its triangles turned, in patches. The one goes over to the other at the sun's edge
-    // (kTurnedOver), on skin over the last of its light (kTerminatorBandSkin).
+    // (deferred_shading.fs). It is looked up from the open air before it, two centimetres out along its normal at the least
+    // and never less than the filter's reach: no part of it is shadowed by itself, nor by what lies against it -- the next
+    // finger, the other side of a fold -- which the light that wraps round comes past; what stands further off between it and
+    // the sun shadows it still. Looked up towards the sun from its own place instead, it met the finger beside it at once, and
+    // the folds between the fingers came out in dark patches with soft edges, cut off where the light on the turned side
+    // began. A side lit goes over to it past the sun's edge (kTurnedOver), on skin over the last of its light
+    // (kTerminatorBandSkin).
     // Turned by its smoothed normal, never by its triangle's own way: a coarse mesh (a face, a hand) has whole triangles
     // turned the other way than the smoothed normal over them. Taken by those, where a shadow falls across the sun's edge
     // (a brow's over the bridge of a nose at midday) some triangles stood in it and the next ones not, each to its edges.
@@ -256,14 +262,12 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     float least = max(float(SFE_SUN_SHADOW_LEAST_TEXELS) * worldTexel, scatter * cascadedShadow.data[layer].cascadeExtra.w);
     float reach = min(least + worldTexel, kTurnedReachMost);
     float off = 0.25 * worldTexel + reach * turned;
-    float away = smoothstep(-kTerminatorBandSkin * scatter, kTurnedOver, facing);
-    // Within the filter's reach the side itself stands nearer the sun by the cotangent of its angle to the light, the
-    // more the nearer it is to edge-on.
-    float slope = card ? 0.0 : min(least * turned / max(facing, 1e-3), kTurnedReachMost);
+    float away = smoothstep(-kTerminatorBandSkin * scatter, mix(kTurnedOver, kTurnedOverSkin, scatter), facing);
+    float air = 0.25 * worldTexel + max(least + worldTexel, kTurnedReachMost) * turned;
 #ifdef SFE_SUN_SHADOW_TERMINATOR
     away = away > SFE_SUN_SHADOW_TERMINATOR ? 1.0 : 0.0;
 #endif
-    vec3 at = worldPos + mix(Normal * off, sunward * (off + max(reach, slope)), away);
+    vec3 at = worldPos + Normal * mix(off, air, away);
     vec3 proj = worldToShadowUv(layer, at);
     float bias = (card ? 1.0 : 0.1) * cascadedShadow.data[layer].cascade.z * worldTexel / depthRange;
     return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, card ? float(SFE_SUN_SHADOW_THIN_THROUGH) : 0.0, 0.0);

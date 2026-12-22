@@ -513,6 +513,16 @@ void main() {
         // Bit 1024: that light is a fill of its shade, dimmed with the sky's (MaterialComponent::fillLight).
         gEmissive.a = (maps & 1024u) != 0u ? 1.0 : 0.0;
     }
+#ifdef SFE_GBUFFER_GLOW
+    // A game's own light of the surface, in place of its material's: a shader that defines SFE_GBUFFER_GLOW declares
+    // sfeSurfaceGlow before including this file and defines it after. It gets the first set's coordinates and how far they go
+    // across one pixel of the finished picture each way, and returns the light the surface gives off there (a lit screen's
+    // picture; sfe_agx.glsl's sfeLightShownAs has it seen as it was drawn).
+    {
+        const float finer = exp2(matrices.detail.x);
+        gEmissive = vec4(sfeSurfaceGlow(sfeUv0, sfeUv0Dx * finer, sfeUv0Dy * finer), 0.0);
+    }
+#endif
 }
 
 #endif
