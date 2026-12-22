@@ -375,7 +375,9 @@ is described in its header.
   What it writes for the main thread, the frame's timings (`RenderDebugInfo`), the main thread reads in the copy taken
   as it waits (`RenderDebugInfo::shown`). A scene loaded or reloaded and a new display wait for the device's frame
   first. While it records the frame the world is closed to it (`core/WorldGuard.h`): an `ECSHandler` access from it,
-  but for `getSystem<RenderSystem>`, is logged to `sfe_fatal.log` with its stack, once a place. A scene listener that
+  but for `getSystem<RenderSystem>`, is logged to `sfe_fatal.log` with its stack, once a place. Entities are destroyed on the main thread only: a
+  physics step or a task hands it the ids, and one destroyed elsewhere is logged there the same way (`Core::init`,
+  the registry's destroy listener). A scene listener that
   makes or fills what the device holds subscribes with `PropertiesModule::ToldOn::Device`.
 
 Deliberately not offered, since no second application asks for them: replacing an engine system with a subclass,
