@@ -274,6 +274,9 @@ is described in its header.
   bounds a body, `thick`) is lit from both its sides, keeps more of the sky's light among others like it (Params `AO/thin
   floor`), dims the sun behind it by the metres of it (`Shadows/thin through`) and casts a shadow with light in it
   (`Shadows/thin light`). What colour comes through is the application's (`SfeLitSurface::through`, the albedo by itself).
+- **A place the sky is darker over** (a storm on one side of the scene, a canyon): `SfeLitSurface::skyLight` is what the
+  sky's light on a surface, given back and mirrored alike, is multiplied by, set by where it stands in
+  `sfeUserLitSurface`; the key light there is `sfeUserSunShadow`'s to take. The lamps are left as they are.
 - **The sky** is the application's own: it sets the light (`LightSourceComponent`), what surrounds the scene
   (`Render::Environment::set`), its media (`MediumComponent`) and draws what it has of its own in passes of its own.
 - **What stands over the scene** (`SkyCoverPass`, `SkyCoverRaysPass`, Params group "Sky cover"): the sky's light a
