@@ -414,31 +414,58 @@ namespace SFE::Params {
 		return names;
 	}
 
-	std::string snapshot() {
-		std::lock_guard lock(guard());
-		std::string text;
-		const auto exact = [](const double v) {
-			char out[32];
-			std::snprintf(out, sizeof(out), "%.17g", v);
-			return std::string(out);
-		};
-		// The file as last read; then only the numbers moved off where they stand (a session, a drag): one registered at
-		// its standing value is where the file and the code put it, whenever it was registered.
-		text = saved().toStyledString();
-		for (const auto& [group, inGroup] : entries()) {
-			for (const auto& [name, entry] : inGroup) {
-				if (!atStanding(entry, group, name)) {
-					text += group + "/" + name + "=" + exact(get(entry)) + "\n";
+	namespace {
+		// The snapshot of the groups `taken` says yes to.
+		template <class Taken>
+		std::string snapshotOf(const Taken& taken) {
+			std::lock_guard lock(guard());
+			const auto exact = [](const double v) {
+				char out[32];
+				std::snprintf(out, sizeof(out), "%.17g", v);
+				return std::string(out);
+			};
+			// The file as last read; then only the numbers moved off where they stand (a session, a drag): one registered at
+			// its standing value is where the file and the code put it, whenever it was registered.
+			Json::Value filed(Json::objectValue);
+			for (const auto& group : saved().isObject() ? saved().getMemberNames() : std::vector<std::string>{}) {
+				if (taken(group)) {
+					filed[group] = saved()[group];
 				}
 			}
-		}
-		for (const auto& [group, inGroup] : waitingSets()) {
-			for (const auto& [name, set] : inGroup) {
-				text += group + "/" + name + " waits " + (set.run ? exact(*set.run) : "-") + " "
-					+ (set.bridge ? exact(*set.bridge) : "-") + "\n";
+			std::string text = filed.toStyledString();
+			for (const auto& [group, inGroup] : entries()) {
+				if (!taken(group)) {
+					continue;
+				}
+				for (const auto& [name, entry] : inGroup) {
+					if (!atStanding(entry, group, name)) {
+						text += group + "/" + name + "=" + exact(get(entry)) + "\n";
+					}
+				}
 			}
+			for (const auto& [group, inGroup] : waitingSets()) {
+				if (!taken(group)) {
+					continue;
+				}
+				for (const auto& [name, set] : inGroup) {
+					text += group + "/" + name + " waits " + (set.run ? exact(*set.run) : "-") + " "
+						+ (set.bridge ? exact(*set.bridge) : "-") + "\n";
+				}
+			}
+			return text;
 		}
-		return text;
+	}
+
+	std::string snapshot() {
+		return snapshotOf([](const std::string&) { return true; });
+	}
+
+	std::string snapshot(const std::span<const std::string_view> groups) {
+		return snapshotOf([groups](const std::string& group) {
+			return std::any_of(groups.begin(), groups.end(), [&group](const std::string_view one) {
+				return one.ends_with('*') ? group.starts_with(one.substr(0, one.size() - 1)) : group == one;
+			});
+		});
 	}
 
 	void setFile(std::string path) {

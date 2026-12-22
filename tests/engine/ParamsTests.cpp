@@ -1,9 +1,11 @@
-﻿#include <chrono>
+﻿#include <array>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <string_view>
 
 #include "EngineTestFixture.h"
 #include "core/Params.h"
@@ -589,5 +591,32 @@ namespace SFE::EngineTests {
 		ASSERT_TRUE(Params::setSession("Test Params snapshot", "not yet", 1.0, Params::Session::UntilReload));
 		EXPECT_NE(Params::snapshot(), before) << "a session value waiting for its number is not in the snapshot";
 		ASSERT_TRUE(Params::load());
+	}
+
+	// The snapshot of some groups: theirs in the file, moved and waiting are in it, and nobody else's.
+	TEST(Params, TheSnapshotOfGroupsChangesOnlyWithTheirNumbers) {
+		using namespace std::string_view_literals;
+		constexpr std::array kMine{ "Test Params mine"sv, "Test Params ours *"sv };
+		const auto of = [&](const std::string& numbers) {
+			TempRoot root(numbers);
+			EXPECT_TRUE(Params::load());
+			return Params::snapshot(kMine);
+		};
+		const auto before = of(R"({ "Test Params mine": { "a": 3.0 }, "Test Params ours one": { "a": 1.0 }, "Test Params other": { "a": 1.0 } })");
+		EXPECT_EQ(of(R"({ "Test Params mine": { "a": 3.0 }, "Test Params ours one": { "a": 1.0 }, "Test Params other": { "a": 2.0 } })"), before)
+			<< "another group's number in the file changed it";
+		EXPECT_NE(of(R"({ "Test Params mine": { "a": 4.0 }, "Test Params ours one": { "a": 1.0 } })"), before);
+		EXPECT_NE(of(R"({ "Test Params mine": { "a": 3.0 }, "Test Params ours one": { "a": 2.0 } })"), before) << "a group named by its beginning is not in it";
+
+		TempRoot root;
+		Params::load();
+		const auto still = Params::snapshot(kMine);
+		Params::value("Test Params other", "moved", 1.f);
+		ASSERT_TRUE(Params::setSession("Test Params other", "moved", 2.0, Params::Session::UntilReload));
+		ASSERT_TRUE(Params::setSession("Test Params other", "waits", 2.0, Params::Session::UntilReload));
+		EXPECT_EQ(Params::snapshot(kMine), still);
+		ASSERT_TRUE(Params::setSession("Test Params ours two", "waits", 2.0, Params::Session::UntilReload));
+		EXPECT_NE(Params::snapshot(kMine), still);
+		Params::load();
 	}
 }

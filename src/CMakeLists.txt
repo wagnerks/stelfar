@@ -189,6 +189,45 @@ macro(sfe_stage_app tgt)
 endmacro()
 # A game's executable calls this itself: sfe_stage_app(MyGame) puts the runtime libraries beside it.
 
+# The code that decides what a piece of work comes to, for a cache of that work to be keyed by (core/CodeIdentity.h):
+#     sfe_code_identity(MyGame world ROOTS src/World.cpp FOLLOW src/ INCLUDES src [GROUPS src/Soil.cpp "Soil *"] [READERS Mine])
+# gives MyGame the constant SFE::CodeIdentity::world, worked out anew by every build (core/code_identity.cmake says what
+# each list is) and compiled again only when it changed. Paths are the caller's own.
+function(sfe_code_identity tgt name)
+	cmake_parse_arguments(PARSE_ARGV 2 _of "" "" "ROOTS;FOLLOW;INCLUDES;GROUPS;READERS")
+	set(_dir "${CMAKE_CURRENT_BINARY_DIR}/code_identity")
+	set(NAME "${name}")
+	set(OUT "${_dir}/${name}.cpp")
+	foreach(_list ROOTS FOLLOW INCLUDES)
+		set(${_list} "")
+		foreach(_path IN LISTS _of_${_list})
+			# Not get_filename_component: a FOLLOW may be the beginning of a name, and its last / counts.
+			if(NOT IS_ABSOLUTE "${_path}")
+				set(_path "${CMAKE_CURRENT_SOURCE_DIR}/${_path}")
+			endif()
+			list(APPEND ${_list} "${_path}")
+		endforeach()
+	endforeach()
+	set(GROUPS "")
+	while(_of_GROUPS)
+		list(POP_FRONT _of_GROUPS _path _group)
+		list(APPEND GROUPS "${CMAKE_CURRENT_SOURCE_DIR}/${_path}" "${_group}")
+	endwhile()
+	set(READERS "${_of_READERS}")
+	set(SALT "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+	set(_text "")
+	foreach(_variable NAME OUT ROOTS FOLLOW INCLUDES GROUPS READERS SALT)
+		string(APPEND _text "set(${_variable} [==[${${_variable}}]==])\n")
+	endforeach()
+	file(CONFIGURE OUTPUT "${_dir}/${name}.settings.cmake" CONTENT "${_text}" @ONLY)
+	set(_run "${CMAKE_COMMAND}" "-DSETTINGS=${_dir}/${name}.settings.cmake" -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/core/code_identity.cmake")
+	execute_process(COMMAND ${_run} COMMAND_ERROR_IS_FATAL ANY)
+	add_custom_target(${tgt}_code_${name} COMMAND ${_run} BYPRODUCTS "${OUT}" VERBATIM COMMENT "The code of ${name}")
+	set_target_properties(${tgt}_code_${name} PROPERTIES FOLDER Generated)
+	target_sources(${tgt} PRIVATE "${OUT}")
+	add_dependencies(${tgt} ${tgt}_code_${name})
+endfunction()
+
 if(MSVC)
 	# Add PDH for SystemLoadHelper + Windows version/UNICODE defines
 	target_compile_definitions(${ENGINE_NAME} PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00)
@@ -318,6 +357,7 @@ if(SFE_BUILD_ENGINE_TESTS)
 	# The engine's content read from engine/bin, the tests' own (engine/tests/assets) laid in a folder of the build's,
 	# where all the run writes goes (EngineTestFixture.h): nothing is written into the engine's sources.
 	target_compile_definitions(engine_tests PRIVATE SFE_ENGINE_TESTS_ENGINE_CONTENT="${ENGINE_PATH}/bin"
-		SFE_ENGINE_TESTS_ASSETS="${ENGINE_PATH}/tests/assets" SFE_ENGINE_TESTS_ROOT="${CMAKE_CURRENT_BINARY_DIR}/engine_tests_root")
+		SFE_ENGINE_TESTS_ASSETS="${ENGINE_PATH}/tests/assets" SFE_ENGINE_TESTS_ROOT="${CMAKE_CURRENT_BINARY_DIR}/engine_tests_root"
+		SFE_ENGINE_TESTS_CMAKE="${CMAKE_COMMAND}" SFE_ENGINE_TESTS_CODE_IDENTITY="${CMAKE_CURRENT_SOURCE_DIR}/core/code_identity.cmake")
 	add_test(NAME engine_tests COMMAND engine_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
