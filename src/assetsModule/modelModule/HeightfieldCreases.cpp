@@ -8,6 +8,7 @@
 
 #include "core/BinaryCache.h"
 #include "core/Params.h"
+#include "mathModule/Smooth.h"
 #include "multithreading/Tasks.h"
 
 namespace AssetsModule {
@@ -41,11 +42,6 @@ namespace AssetsModule {
 			float dz = 0.f;
 			float turn = 0.f;
 		};
-
-		float smooth01(const float from, const float to, const float v) {
-			const float t = std::clamp((v - from) / (to - from), 0.f, 1.f);
-			return t * t * (3.f - 2.f * t);
-		}
 
 		// Twice the signed area of p, q, r on the ground (x, z): below 0 for the grid's own winding (a, c, b).
 		float area2(const float px, const float pz, const float qx, const float qz, const float rx, const float rz) {
@@ -294,7 +290,7 @@ namespace AssetsModule {
 						secondLine = static_cast<int32_t>(second->kink - kinks.data());
 					}
 				}
-				const float share = smooth01(from, full, turn);
+				const float share = SFE::Math::smooth(from, full, turn);
 				if (share <= 0.f) {
 					continue;
 				}

@@ -14,6 +14,8 @@ namespace SFE::Ground {
 	// The ground's height at world x/z as it is: laid, and how far each owner says it has moved there (setMoved). Its
 	// gradient the laid ground's.
 	float at(float x, float z, float* slopeX = nullptr, float* slopeZ = nullptr);
+	// The same, `otherwise` where the world has no field.
+	float atOr(float x, float z, float otherwise);
 
 	// How far the ground at world x/z stands off its laid height, metres up (below 0 pressed in), as `owner` has moved it;
 	// every owner's added up. Asked from any thread. An empty one drops the owner's; it must be dropped before the

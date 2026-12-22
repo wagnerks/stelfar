@@ -171,6 +171,14 @@ namespace SFE {
 		return true;
 	}
 
+	std::string FileSystem::readBytes(std::string_view path) {
+		std::ifstream in(resolve(path), std::ios::binary | std::ios::ate);
+		std::string bytes(in ? static_cast<size_t>(in.tellg()) : 0u, '\0');
+		in.seekg(0);
+		in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+		return in ? bytes : std::string{};
+	}
+
 	bool FileSystem::writeFile(std::string_view path, std::string& file) {
 		const auto written = fileToWrite(path).string();
 		std::ofstream outputFile(written);

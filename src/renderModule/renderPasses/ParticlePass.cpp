@@ -4,6 +4,7 @@
 #include <array>
 #include <cstring>
 
+#include "mathModule/ShaderNoise.h"
 #include "renderModule/MaterialTextures.h"
 #include "assetsModule/modelModule/Vertex.h"
 #include "core/Clocks.h"
@@ -267,17 +268,6 @@ namespace {
 	// The side of the square of lattice cells a curled speck's noise reads its corners from (particle_sprite.fs's
 	// kSpeckNoiseCells): the cells from -256 to 255 each way, which hold every cell its noise reaches.
 	constexpr uint32_t kNoiseCells = 512;
-
-	// sfeCellHash (sfe.glsl) as the value sfeValueNoise makes of it, in [0, 1): the same bits as the shader's.
-	float cellHash(const uint32_t x, const uint32_t y) {
-		uint32_t h = (x * 1664525u) ^ (y * 1013904223u * 747796405u) ^ 2891336453u;
-		h ^= h >> 16u;
-		h *= 2246822519u;
-		h ^= h >> 13u;
-		h *= 3266489917u;
-		h ^= h >> 16u;
-		return static_cast<float>(h >> 8u) / 16777216.f;
-	}
 }
 
 void ParticleSpritePass::init(SystemsModule::RenderData&) {
@@ -291,7 +281,7 @@ void ParticleSpritePass::init(SystemsModule::RenderData&) {
 	for (uint32_t y = 0; y < kNoiseCells; ++y) {
 		for (uint32_t x = 0; x < kNoiseCells; ++x) {
 			hashes[static_cast<size_t>(y) * kNoiseCells + x] =
-				cellHash(x < kNoiseCells / 2 ? x : x - kNoiseCells, y < kNoiseCells / 2 ? y : y - kNoiseCells);
+				Math::ShaderNoise::cornerValue(static_cast<int>(x < kNoiseCells / 2 ? x : x - kNoiseCells), static_cast<int>(y < kNoiseCells / 2 ? y : y - kNoiseCells));
 		}
 	}
 	TextureDesc noise;

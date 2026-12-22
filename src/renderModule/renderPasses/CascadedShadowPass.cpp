@@ -46,6 +46,7 @@
 #include "ecss/Registry.h"
 #include "logsModule/logger.h"
 #include "renderModule/renderPasses/SunShadowPass.h"
+#include "mathModule/Angles.h"
 #include "mathModule/Forward.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
@@ -203,7 +204,6 @@ namespace {
 			auto* made = new SFE::Mesh3D;
 			constexpr int stacks = 6;
 			constexpr int slices = 8;
-			constexpr float pi = 3.14159265f;
 			auto& verts = made->vertices;
 			auto& inds = made->indices;
 			verts.push_back({});
@@ -211,12 +211,12 @@ namespace {
 			verts.back().normal = verts.back().position;
 			for (int i = 1; i < stacks; ++i) {
 				const float v = static_cast<float>(i) / static_cast<float>(stacks);
-				const float phi = v * pi;
+				const float phi = v * SFE::Math::kPi;
 				const float sp = std::sin(phi);
 				const float cp = std::cos(phi);
 				for (int j = 0; j <= slices; ++j) {
 					const float u = static_cast<float>(j) / static_cast<float>(slices);
-					const float theta = u * 2.f * pi;
+					const float theta = u * 2.f * SFE::Math::kPi;
 					SFE::Vertex3D vert{};
 					vert.position = { sp * std::cos(theta), cp, sp * std::sin(theta) };
 					vert.normal = vert.position;

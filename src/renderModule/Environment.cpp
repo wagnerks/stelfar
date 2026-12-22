@@ -10,6 +10,7 @@
 #include "core/Clocks.h"
 #include "core/Engine.h"
 #include "core/Pending.h"
+#include "mathModule/Angles.h"
 #include "multithreading/Tasks.h"
 #include "renderModule/DeviceLife.h"
 
@@ -34,7 +35,7 @@ namespace SFE::Render::Environment {
 		// of it, as the octahedral map's texels do not.
 		void takeMeans(Baked& baked) {
 			constexpr int kDirections = 2048;
-			const float golden = 3.14159265f * (3.f - std::sqrt(5.f));
+			const float golden = Math::kPi * (3.f - std::sqrt(5.f));
 			Math::Vec3 upper{}, all{};
 			int upperCount = 0;
 			for (int i = 0; i < kDirections; ++i) {

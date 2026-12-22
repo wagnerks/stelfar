@@ -107,18 +107,13 @@ namespace SFE::PropertiesModule {
 			return nullptr;
 		}
 
-		inline Math::Vec3 getVec3(const Json::Value& json) {
-			if (json.isArray()) {
-				return { json[0].asFloat(), json[1].asFloat(), json[2].asFloat() };
-			}
-			return {};
+		// Three numbers, and two; `otherwise` where the value is no such list.
+		inline Math::Vec3 getVec3(const Json::Value& json, const Math::Vec3& otherwise = {}) {
+			return json.isArray() && json.size() >= 3 ? Math::Vec3{ json[0].asFloat(), json[1].asFloat(), json[2].asFloat() } : otherwise;
 		}
 
-		inline Math::Vec2 getVec2(const Json::Value& json) {
-			if (json.isArray()) {
-				return { json[0].asFloat(), json[1].asFloat() };
-			}
-			return {};
+		inline Math::Vec2 getVec2(const Json::Value& json, const Math::Vec2& otherwise = {}) {
+			return json.isArray() && json.size() >= 2 ? Math::Vec2{ json[0].asFloat(), json[1].asFloat() } : otherwise;
 		}
 	}
 }

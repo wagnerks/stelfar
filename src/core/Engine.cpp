@@ -724,8 +724,7 @@ namespace SFE {
 					return "none of those meshes in " + args["model"].asString();
 				}
 				const auto vec3 = [&](const char* key, const Math::Vec3& otherwise) {
-					const auto& value = args[key];
-					return value.isArray() ? Math::Vec3{ value[0].asFloat(), value[1].asFloat(), value[2].asFloat() } : otherwise;
+					return PropertiesModule::JsonUtils::getVec3(args[key], otherwise);
 				};
 				const auto sphere = AssetsModule::fitSphere(args.isMember("fitTo") ? meshesOf(args["fitTo"]) : meshes);
 				AssetsModule::SphereUnwrap unwrap;
@@ -779,7 +778,7 @@ namespace SFE {
 					return "entity " + std::to_string(entity) + " has no transform";
 				}
 				const auto vec3 = [](const Json::Value& value) {
-					return value.isArray() ? Math::Vec3{ value[0].asFloat(), value[1].asFloat(), value[2].asFloat() } : Math::Vec3{ value.asFloat() };
+					return value.isArray() ? PropertiesModule::JsonUtils::getVec3(value) : Math::Vec3{ value.asFloat() };
 				};
 				if (args.isMember("pos")) {
 					transform->setPos(vec3(args["pos"]));

@@ -21,7 +21,10 @@ namespace SFE {
 
 		static bool isFileExists(std::string_view path);
 		static bool createDirectories(std::string_view path);
+		// A text file, its lines ended by "\n" alone; false (and said in the log) where it does not read.
 		static bool readFile(std::string_view path, std::string& file);
+		// Any file's bytes as they lie on the disk; empty where it does not read.
+		static std::string readBytes(std::string_view path);
 		static bool writeFile(std::string_view path, std::string& file);
 
 		static bool readJson(std::string_view path, Json::Value& root, bool withComments = false);

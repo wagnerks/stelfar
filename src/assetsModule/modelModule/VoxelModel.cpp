@@ -1472,8 +1472,7 @@ namespace SFE {
 		};
 		textures.key = [](const std::string& path) {
 			ContentHash h;
-			std::string bytes;
-			if (FileSystem::readFile(path, bytes)) {
+			if (const auto bytes = FileSystem::readBytes(path); !bytes.empty()) {
 				h.bytes(bytes.data(), bytes.size());
 			}
 			else {
