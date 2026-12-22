@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <algorithm>
+#include <mutex>
 #include <shared_mutex>
 #include <thread>
 #include <typeinfo>

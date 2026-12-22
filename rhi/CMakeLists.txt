@@ -14,7 +14,6 @@ set_target_properties(sfe_rhi PROPERTIES CXX_STANDARD 23 FOLDER Engine)
 target_include_directories(sfe_rhi
 	PUBLIC
 		"${ENGINE_PATH}"
-		"${ENGINE_PATH}/lib/glfw/include"
 	PRIVATE
 		"${ENGINE_PATH}/lib/vma"
 )
@@ -120,6 +119,10 @@ else()
 	message(STATUS "DLSS: none (SFE_DLSS_SDK)")
 endif()
 
+# GLFW: the engine's own for Windows and the Mac, the system's package anywhere else.
+if(WIN32 OR APPLE)
+	target_include_directories(sfe_rhi PUBLIC "${ENGINE_PATH}/lib/glfw/include")
+endif()
 if(MSVC)
 	target_link_libraries(sfe_rhi PUBLIC "${ENGINE_PATH}/lib/glfw/glfw3.lib")
 elseif(XCODE)
@@ -127,6 +130,9 @@ elseif(XCODE)
 		${ENGINE_PATH}/lib/glfw/lib-arm64/libglfw.3.dylib
 		${ENGINE_PATH}/lib/glfw/lib-arm64/libglfw3.a
 	)
+elseif(NOT APPLE)
+	find_package(glfw3 3.3 REQUIRED)
+	target_link_libraries(sfe_rhi PUBLIC glfw)
 endif()
 
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SFE_RHI_SOURCES})

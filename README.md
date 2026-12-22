@@ -112,6 +112,11 @@ point. The separate geometry-based visibility map continues to handle large-scal
 An application adds the engine with `add_subdirectory`, links `StelForgeEngine` and calls `sfe_stage_app(MyApp)`,
 which puts the runtime libraries beside its executable.
 
+Windows (MSVC) is where an application is played. On Linux (GCC 14) the engine builds for what needs no picture -- tests,
+servers, runs on the None backend -- with jsoncpp, assimp, freetype and GLFW from the system's packages instead of
+`lib/`, and without what is Windows' only: Steam Audio (sounds are panned), hot patching, crash reports, video
+recording, DLSS and Direct3D.
+
 | Option | What it does |
 |---|---|
 | `SFE_BUILD_ENGINE_TESTS` | adds `engine_tests` (googletest, the None backend, no window, content `engine/bin`) |

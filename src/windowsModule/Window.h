@@ -188,6 +188,8 @@ namespace SFE::Render {
 		bool embedInHost(void* ownerHwnd, int screenX, int screenY, int w, int h);
 		void refreshEmbeddedOverlay(void* ownerHwnd, int screenX, int screenY, int w, int h) const;
 		void detachFromHost();
+#else
+		bool isEmbeddedInHost() const { return false; }
 #endif
 
 		std::function<void(int, int)> onFramebufferResize = {};

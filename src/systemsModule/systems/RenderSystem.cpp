@@ -66,8 +66,6 @@
 #include "renderModule/renderPasses/GeometryPass.h"
 #include "renderModule/renderPasses/AnimationComputePass.h"
 #include "containersModule/Vector.h"
-// Last: it brings <windows.h>, whose near/far macros no header after it may meet (GeometryPass.h's GridDrawData).
-#include <debugModule/SystemLoadHelper.h>
 
 namespace SFE::SystemsModule {
 
@@ -471,7 +469,7 @@ namespace SFE::SystemsModule {
 		}
 	}
 
-	void RenderSystem::update(float_t dt) {
+	void RenderSystem::update(float dt) {
 		FUNCTION_BENCHMARK;
 
 		// The frame before off the device's thread first: everything below writes what it reads, and the graphics

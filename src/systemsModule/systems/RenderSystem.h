@@ -288,7 +288,7 @@ namespace SFE::SystemsModule {
 		explicit RenderSystem(Render::PassList passes);
 		~RenderSystem() override;
 
-		void update(float_t dt) override;
+		void update(float dt) override;
 		void debugUpdate(float dt) override;
 		inline void setRenderType(RenderMode type) { mRenderData.mRenderType = type; }
 		inline RenderData& getRenderData() { return mRenderData; }

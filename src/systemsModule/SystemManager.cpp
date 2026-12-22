@@ -267,7 +267,7 @@ namespace ecss {
 		mSteppedTickSystems.push_back({ system });
 	}
 
-	void SystemManager::update(float_t dt) {
+	void SystemManager::update(float dt) {
 		FUNCTION_BENCHMARK;
 
 		// The first update settles how the tick systems run, whenever each was added (addTickSystem), and says once what

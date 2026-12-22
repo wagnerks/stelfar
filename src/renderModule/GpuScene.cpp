@@ -2339,7 +2339,7 @@ namespace SFE::Render {
 	}
 
 	bool GpuScene::cull(const CommandListHandle cmd, const List list, View& view, SfeCullView& params) {
-		const int slot = dispatchCull(cmd, list, view, params);
+		const int slot = dispatchCull(cmd, list, view, params, ShadowSide{});
 		copyCensus(cmd);
 		if (slot < 0) {
 			return false;

@@ -17,7 +17,7 @@ namespace ecss {
 		SystemManager();
 		~SystemManager();
 		
-		void update(float_t dt);
+		void update(float dt);
 		
 		// mSystemsMap is indexed BY type id, never by creation order. SystemTypeCounter hands
 		// out ids lazily on first touch, so a getSystem<X>() from inside another system's

@@ -1,7 +1,7 @@
 ﻿#pragma once
 
 #include "mathModule/Forward.h"
-#include "..\windowsModule\Window.h"
+#include "windowsModule/Window.h"
 
 namespace SFE::CoreModule {
 
