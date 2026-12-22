@@ -1,14 +1,22 @@
 ﻿#pragma once
 #include <functional>
 #include <map>
+#include <optional>
 #include <stack>
 #include <string>
 #include <unordered_map>
-#include <glad/glad.h>
+#include <utility>
+#include <vector>
+
+
 #include <GLFW/glfw3.h>
 
 #include "windowsModule/ViewportData.h"
 #include "containersModule/Singleton.h"
+
+namespace Json {
+	class Value;
+}
 
 constexpr int GLFW_CONTEXT_VER_MAJ = 4;
 #ifdef __APPLE__
@@ -101,17 +109,44 @@ namespace SFE::Render {
 #endif
 		};
 
-		std::map<glfwHintsInt, int> ints{
+		std::map<glfwHintsInt, int> ints{/*
 			{ SFE::Render::CONTEXT_VERSION_MAJOR, GLFW_CONTEXT_VER_MAJ },
 			{ SFE::Render::CONTEXT_VERSION_MINOR, GLFW_CONTEXT_VER_MIN },
-			{ SFE::Render::OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE },
+			{ SFE::Render::OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE },*/
 		};
 
 		std::map<glfwHintsString, std::string> strings;
 
 		void apply();
 	};
-	
+
+	// How the game's window takes the screen: framed, frameless over the whole monitor at the monitor's own mode, or
+	// the monitor itself given to it at a mode of that size.
+	enum class DisplayMode : uint8_t { Windowed, Borderless, Fullscreen };
+	inline constexpr const char* kDisplayModeNames[] = { "windowed", "borderless", "fullscreen" };
+
+	// The player's choice, set in the Graphics panel: the mode, the window's size (the monitor's own when borderless),
+	// the share of it along each side the picture is drawn at (stretched to the window as it goes on the screen), and
+	// whether the frame's timings show in its corner.
+	struct DisplaySettings {
+		DisplayMode mode = DisplayMode::Windowed;
+		int width = 2560;
+		int height = 1440;
+		float scale = 1.f;
+		bool frameInfo = true;
+	};
+	inline constexpr float kLeastRenderScale = 0.25f;
+	// display.json in the folder the game runs from, next to imgui.ini: what it lacks is DisplaySettings' own.
+	DisplaySettings loadDisplaySettings();
+	void saveDisplaySettings(const DisplaySettings& settings);
+	// `settings` with what the json has of {"mode", "width", "height", "frameInfo"} put over it.
+	DisplaySettings displayFromJson(const Json::Value& json, DisplaySettings settings);
+	// What Alt+Enter turns `now` into: the whole screen from a window, a window from the whole screen -- each as the last
+	// display of its kind the window was set to had it (`windowed`, `full`), or, with none yet, borderless or a window
+	// at `now`'s size (setDisplay fits it to the monitor). The share of it drawn and the frame's timings stay as `now` has them.
+	DisplaySettings displayToggled(const DisplaySettings& now, const std::optional<DisplaySettings>& windowed,
+		const std::optional<DisplaySettings>& full);
+
 	class Window {
 	public:
 		Window(const Window& other) = delete;
@@ -122,14 +157,38 @@ namespace SFE::Render {
 		Window() = default;
 		~Window();
 
-		Window(int w, int h, const std::string& title, GLFWwindow* share, WindowHints hints = {});
+		Window(int w, int h, const std::string& title, GLFWwindow* share, const WindowHints& hints = {});
+		// No GLFW window at all, for the None backend: the screen data has the given size, input never arrives
+		// and closing is only a flag.
+		Window(int w, int h, const std::string& title);
 
 		void create(int w, int h, const std::string& title, GLFWwindow* share, WindowHints hints = {});
+		// The window made again in place, with an OpenGL context or with none (`context`), as the graphics device moves to
+		// another backend (RhiSwitch): its size, place, visibility, cursor, title, callbacks and display kept, the rest of
+		// the hints as it was made with. The new one is made before the old one goes: where it cannot be, the old one stays.
+		// Whether a window that has what is asked of it is there now: the new one, or the one as it was (a host's, or one
+		// that could not be made again) where it already has a context or none as asked. A headless one has no window to
+		// make and is true.
+		bool remake(bool context);
 		GLFWwindow* getWindow() const { return mWindow; }
+		const std::string& title() const { return mTitle; }
+		bool isNoApi() const { return mNoApi; }
 		bool isClosing() const;
+		bool isVisible() const;
+		void show() const;
+		void hide() const;
 		void swapBuffers() const;
 		void setInputMode(CursorType type);
-		void close() const;
+		void close();
+		void setShouldClose(bool close);
+
+#ifdef _WIN32
+		void* getNativeHandle() const;
+		bool isEmbeddedInHost() const { return mEmbeddedInHost; }
+		bool embedInHost(void* ownerHwnd, int screenX, int screenY, int w, int h);
+		void refreshEmbeddedOverlay(void* ownerHwnd, int screenX, int screenY, int w, int h) const;
+		void detachFromHost();
+#endif
 
 		std::function<void(int, int)> onFramebufferResize = {};
 		std::function<void(int, int)> onPosChange = {};
@@ -142,11 +201,42 @@ namespace SFE::Render {
 		std::function<void()> onCloseCallback = {};
 
 		CoreModule::ViewportData& getScreenData() { return data; }
+
+		// The display the player set, for a game's own window: null until one is given. A size its mode does not have
+		// on the monitor becomes the mode's largest; a new mode or size is put on the screen by applyDisplay, at the
+		// start of the next frame (Engine::update). Once one is given, Alt+Enter turns it to the whole screen or back
+		// to a window (displayToggled), on every backend, the keys not told to the application.
+		const DisplaySettings* display() const { return mDisplayOwned ? &mDisplay : nullptr; }
+		void setDisplay(DisplaySettings settings);
+		// The sizes the window's monitor has for the mode, largest first: its own modes, and for a framed window the
+		// usual 16:9 sizes as well, the ones that fit on it.
+		std::vector<std::pair<int, int>> displaySizes(DisplayMode mode) const;
+		// The display last set put on the screen, once. True when the picture is to be drawn at another size from now
+		// on (getScreenData's renderW, renderH).
+		bool applyDisplay();
 	private:
+		// The monitor the window is on: the one it fills, or the one under its middle.
+		GLFWmonitor* displayMonitor() const;
 
 		CoreModule::ViewportData data;
+		DisplaySettings mDisplay;
+		bool mDisplayOwned = false;
+		bool mDisplayDirty = false;
+		// The last display of each kind set (setDisplay), for Alt+Enter to go back to; and the Enter key (GLFW's) whose
+		// press it took, its release not told either, 0 none.
+		std::optional<DisplaySettings> mWindowedDisplay;
+		std::optional<DisplaySettings> mFullDisplay;
+		int mEnterTaken = 0;
 
 		GLFWwindow* mWindow = nullptr;
+		WindowHints mHints; // as made with (create), for remake
+		std::string mTitle;
+		bool mNoApi = false;
+		bool mHeadless = false;
+		bool mHeadlessClosing = false;
+#ifdef _WIN32
+		bool mEmbeddedInHost = false;
+#endif
 	};
 
 	static inline std::unordered_map<GLFWwindow*, Window*> windows;
@@ -156,7 +246,7 @@ namespace SFE::Render {
 		~WindowSystem() override;
 		void init() override;
 
-		Window* createWindow(const std::string& windowName, GLFWwindow* share, int w, int h, WindowHints hints = {});
+		Window* createWindow(const std::string& windowName, GLFWwindow* share, int w, int h, const WindowHints& hints = {});
 		void deleteWindow(const std::string& windowName);
 
 		static Window* getCurrentContext() { return contextStack.empty() ? nullptr : contextStack.top(); }

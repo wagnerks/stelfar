@@ -1,143 +1,188 @@
 ﻿#include "DebugPass.h"
 
-#include "imgui.h"
+#include "assetsModule/shaderModule/ShaderBase.h"
 #include "assetsModule/modelModule/ModelLoader.h"
-#include "assetsModule/shaderModule/ShaderController.h"
+#include "assetsModule/modelModule/Vertex.h"
+#include "componentsModule/CascadeShadowComponent.h"
 #include "componentsModule/CameraComponent.h"
 #include "componentsModule/GizmoComponent.h"
 #include "core/ECSHandler.h"
+#include "core/Engine.h"
 #include "debugModule/Benchmark.h"
 #include "ecss/Registry.h"
-#include "glWrapper/Buffer.h"
-#include "glWrapper/CapabilitiesStack.h"
-#include "glWrapper/Draw.h"
-#include "glWrapper/VertexArray.h"
-#include "renderModule/SceneGridFloor.h"
+#include "renderModule/FrameBlackboard.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/CameraSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 #include "systemsModule/SystemManager.h"
-#include "systemsModule/SystemsPriority.h"
+
+#include <algorithm>
+
 
 namespace SFE::Render::RenderPasses {
-	DebugPass::DebugPass() {
-		linesVAO.generate();
-		linesVAO.bind();
-		linesVBO.generate();
-		linesVBO.bind();
+	DebugPass::DebugPass() = default;
 
-		linesVAO.addAttribute(0, 3, GLW::AttributeFType::FLOAT, false, 3 * sizeof(float));
+	void DebugPass::init(SystemsModule::RenderData&) {
+		auto rhi = Engine::instance()->rhi();
 
-		linesVAO.bindDefault();
-		linesVBO.unbind();
+		RenderPassDesc rpd;
+		rpd.colorAttachmentCount = 1;
+		rpd.colorAttachments[0].loadOp = AttachmentLoadOp::Load;
+		rpd.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
+		rpd.colorAttachments[0].format = TextureFormat::RGBA8;
+		debugRenderPass = own(rhi->createRenderPass(rpd));
 
 
-		trianglesVAO.generate();
-		trianglesVAO.bind();
-		trianglesVBO.generate();
-		trianglesVBO.bind();
+		VertexLayoutDesc lineLayout;
+		lineLayout.bindings.push_back({ 0, sizeof(Math::Vec3), VertexInputRate::PerVertex });
+		lineLayout.attributes.push_back({
+			0,
+			0,
+			VertexFormat::Float3,
+			0,
+			false
+			});
 
-		trianglesVAO.addAttribute(0, &SFE::Vertex3D::position, false);
-		trianglesVAO.addAttribute(1,  &SFE::Vertex3D::normal, true);
-		trianglesVAO.addAttribute(2,  &SFE::Vertex3D::color, true);
 
-		trianglesVAO.bindDefault();
-		trianglesVBO.unbind();
+		VertexLayoutDesc triLayout;
+		triLayout.bindings.push_back({ 0, sizeof(SFE::Vertex3D), VertexInputRate::PerVertex });
+
+		triLayout.attributes.push_back({
+			0,
+			0,
+			VertexFormat::Float3,
+			static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, position)),
+			false
+			});
+
+		triLayout.attributes.push_back({
+			1,
+			0,
+			VertexFormat::Float3,
+			static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, normal)),
+			false
+			});
+
+		triLayout.attributes.push_back({
+			2,
+			0,
+			VertexFormat::Float4,
+			static_cast<std::uint32_t>(offsetof(SFE::Vertex3D, color)),
+			false
+			});
+
+		GraphicsPipelineDesc debugPipelineDesc{};
+		debugPipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/debug_triangles.vs"));
+		debugPipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/debug_triangles.fs"));
+		debugPipelineDesc.topology = PrimitiveTopology::Triangles;
+		debugPipelineDesc.cullMode = CullMode::None;
+		debugPipelineDesc.frontFace = FrontFace::CounterClockWise;
+		debugPipelineDesc.fillMode = PolygonFillMode::Fill;
+		debugPipelineDesc.depthStencilState.depthTest = false;
+		debugPipelineDesc.depthStencilState.depthWrite = false;
+		debugPipelineDesc.depthStencilState.depthCompareOp = CompareOp::Less;
+		debugPipelineDesc.blend.enabled = true;
+		debugPipelineDesc.blend.srcColor = BlendFactor::SrcAlpha;
+		debugPipelineDesc.blend.dstColor = BlendFactor::OneMinusSrcAlpha;
+		debugPipelineDesc.layout = triLayout;
+		debugPipelineDesc.renderPass = debugRenderPass;
+		debugPipelineDesc.pushConstantSize = sizeof(SfeDebugTriangles);
+		debugPipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
+		trianglesPipeline = own(rhi->createGraphicsPipeline(debugPipelineDesc));
+
+		GraphicsPipelineDesc linePipelineDesc;
+		linePipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/debug_lines.vs"));
+		linePipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/debug_lines.fs"));
+		linePipelineDesc.layout = lineLayout;
+		linePipelineDesc.topology = PrimitiveTopology::Lines;
+		linePipelineDesc.cullMode = CullMode::None;
+		linePipelineDesc.frontFace = FrontFace::CounterClockWise;
+		linePipelineDesc.fillMode = PolygonFillMode::Fill;
+		linePipelineDesc.depthStencilState.depthTest = false;
+		linePipelineDesc.depthStencilState.depthWrite = false;
+		linePipelineDesc.depthStencilState.depthCompareOp = CompareOp::Less;
+		linePipelineDesc.blend.enabled = false;
+		linePipelineDesc.renderPass = debugRenderPass;
+		linePipelineDesc.pushConstantSize = sizeof(SfeDebugLines);
+		linePipelineDesc.pushConstantStages = ShaderStage::Vertex | ShaderStage::Fragment;
+		linesPipeline = own(rhi->createGraphicsPipeline(linePipelineDesc));
 	}
 
 	DebugPass::~DebugPass() {}
-	
 
-		
-	void DebugPass::render(SystemsModule::RenderData& renderDataHandle) {
-		FUNCTION_BENCHMARK;
-
-		for (auto [entId, gizmoComp] : ECSHandler::registry().forEach<ComponentsModule::GizmoComponent>()) {
+	void DebugPass::gather(SystemsModule::RenderData&) {
+		for (auto [entId, gizmoComp] : ECSHandler::registry().view<ComponentsModule::GizmoComponent>()) {
 			gizmoComp->gizmo.setEntity(entId);
 			gizmoComp->gizmo.update();
 		}
+		mTriangles.clear();
+		mVertices.clear();
+		mTriangles.swap(Utils::renderTriangles);
+		mVertices.swap(Utils::renderVertices);
+	}
 
-		if (!Utils::renderTriangles.empty()) {
-			auto triangleShader = SHADER_CONTROLLER->loadVertexFragmentShader("shaders/simpleColoredTriangle.vs", "shaders/simpleColoredTriangle.fs");
-			triangleShader->use();
-			triangleShader->setUniform("PVM", renderDataHandle.current.PV);
-			triangleShader->setUniform("viewPos", renderDataHandle.mCameraPos);
-			trianglesVBO.bind();
-			trianglesVBO.clear();
-			trianglesVBO.shrinkToFit();
-			for (auto& [data, triangles] : Utils::renderTriangles) {
-				trianglesVBO.allocateData(triangles);
+	void DebugPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
+		FUNCTION_BENCHMARK;
 
-
-				GLW::CapabilitiesStack<GLW::BLEND>::push(data.blend);
-				GLW::CapabilitiesStack<GLW::DEPTH_TEST>::push(data.depthTest);
-				GLW::CapabilitiesStack<GLW::CULL_FACE>::push(data.cull);
-				GLW::BlendFuncStack::push({ GLW::SRC_ALPHA, GLW::ONE_MINUS_SRC_ALPHA });
-				GLW::drawVertices(GLW::TRIANGLES, trianglesVAO.getID(), static_cast<int>(triangles.size()) * 3);
-				GLW::BlendFuncStack::pop();
-				GLW::CapabilitiesStack<GLW::BLEND>::pop();
-				GLW::CapabilitiesStack<GLW::DEPTH_TEST>::pop();
-				GLW::CapabilitiesStack<GLW::CULL_FACE>::pop();
-			}
-			trianglesVBO.unbind();
-
-			Utils::renderTriangles.clear();
+		auto* rhi = Engine::instance()->rhi();
+		auto fb = renderDataHandle.frame.framebuffer(FrameId::Final);
+		if (!fb || (mTriangles.empty() && mVertices.empty())) {
+			mTriangles.clear();
+			mVertices.clear();
+			return;
 		}
-		
 
-		if (!Utils::renderVertices.empty()) {
-			auto coloredLines = SHADER_CONTROLLER->loadVertexFragmentShader("shaders/xyzLines.vs", "shaders/colored_lines.fs");
-			coloredLines->use();
-			coloredLines->setUniform("PVM", renderDataHandle.current.PV);
-			linesVBO.bind();
-			linesVBO.clear();
-			linesVBO.shrinkToFit();
-			for (auto& [data, vertices] : Utils::renderVertices) {
-				coloredLines->setUniform("color", data.color);
+		RenderPassBeginInfo rpBeginInfo;
+		rpBeginInfo.renderPass = debugRenderPass;
+		rpBeginInfo.framebuffer = fb;
+		rpBeginInfo.width = Engine::instance()->getWindow()->getScreenData().postW;
+		rpBeginInfo.height = Engine::instance()->getWindow()->getScreenData().postH;
+		rhi->cmdBeginRenderPass(cmd, rpBeginInfo);
 
-				linesVBO.allocateData(vertices);
-
-
-				GLW::CapabilitiesStack<GLW::BLEND>::push(true);
-				GLW::CapabilitiesStack<GLW::DEPTH_TEST>::push(false);
-				GLW::BlendFuncStack::push({ GLW::SRC_ALPHA, GLW::ONE_MINUS_SRC_ALPHA });
-
-				GLW::LineWidth::push(data.thickness);
-				GLW::drawVertices(data.renderType, linesVAO.getID(), static_cast<int>(vertices.size()), 0, 0);
-				GLW::LineWidth::pop();
-
-				GLW::BlendFuncStack::pop();
-				GLW::CapabilitiesStack<GLW::BLEND>::pop();
-				GLW::CapabilitiesStack<GLW::DEPTH_TEST>::pop();
+		if (!mTriangles.empty() && trianglesPipeline) {
+			drawDataTriangles.PVM = renderDataHandle.current.PV;
+			drawDataTriangles.viewPos = Math::Vec4(renderDataHandle.mCameraPos, 1.f);
+			const size_t triStride = sizeof(Utils::Triangle);
+			rhi->cmdBindPipeline(cmd, trianglesPipeline);
+			rhi->cmdPushConstants(cmd, trianglesPipeline, drawDataTriangles);
+			for (auto& [data, triangles] : mTriangles) {
+				(void)data;
+				if (triangles.empty()) {
+					continue;
+				}
+				const auto vbo = rhi->allocTransient(triangles.size() * triStride);
+				if (!vbo) {
+					continue;
+				}
+				std::memcpy(vbo.data, triangles.data(), triangles.size() * triStride);
+				rhi->cmdBindVertexBuffer(cmd, 0, vbo.buffer, vbo.offset);
+				rhi->cmdDraw(cmd, static_cast<uint32_t>(triangles.size() * 3));
 			}
-			linesVBO.unbind();
-			Utils::renderVertices.clear();
+			mTriangles.clear();
 		}
-		
 
-
-		//static SceneGridFloor grid;
-		//grid.draw();
-
-		auto& renderData = ECSHandler::getSystem<SFE::SystemsModule::RenderSystem>()->getRenderData();
-		CascadeShadowComponent::debugDraw(ECSHandler::registry().getComponent<CascadeShadowComponent>(renderData.mCascadedShadowsPassData->shadows)->getCacheLightSpaceMatrices(), renderData.next.projection, renderData.next.view);
-
-		if (!renderData.mCascadedShadowsPassData->shadowCascadeLevels.empty() && ECSHandler::getSystem<SFE::SystemsModule::RenderSystem>()->isShadowsDebugData()) {
-			auto sh = SHADER_CONTROLLER->loadVertexFragmentShader("shaders/debugQuadDepth.vs", "shaders/debugQuadDepth.fs");
-			sh->use();
-			sh->setUniform("depthMap", 31);
-			
-			auto a = 250.f / Engine::instance()->getWindow()->getScreenData().width;
-			auto b = 250.f / Engine::instance()->getWindow()->getScreenData().height;
-
-			for (auto i = 0; i < renderData.mCascadedShadowsPassData->shadowCascadeLevels.size() - 1; i++) {
-				sh->setUniform("near_plane", renderData.mCascadedShadowsPassData->shadowCascadeLevels[i]);
-				sh->setUniform("far_plane", renderData.mCascadedShadowsPassData->shadowCascadeLevels[i + 1]);
-				sh->setUniform("layer", i);
-
-				Render::Utils::renderQuad(1.f - a, 1.f - (static_cast<float>(i) + 1.f) * b, 1.f, 1.f - static_cast<float>(i) * b);
+		if (!mVertices.empty() && linesPipeline) {
+			rhi->cmdBindPipeline(cmd, linesPipeline);
+			drawDataLines.PVM = renderDataHandle.current.PV;
+			const size_t vertStride = sizeof(Math::Vec3);
+			for (auto& [data, vertices] : mVertices) {
+				drawDataLines.color = data.color;
+				rhi->cmdPushConstants(cmd, linesPipeline, drawDataLines);
+				if (vertices.empty()) {
+					continue;
+				}
+				const auto vbo = rhi->allocTransient(vertices.size() * vertStride);
+				if (!vbo) {
+					continue;
+				}
+				std::memcpy(vbo.data, vertices.data(), vertices.size() * vertStride);
+				rhi->cmdBindVertexBuffer(cmd, 0, vbo.buffer, vbo.offset);
+				rhi->cmdDraw(cmd, static_cast<uint32_t>(vertices.size()));
 			}
+			mVertices.clear();
 		}
+
+		rhi->cmdEndRenderPass(cmd);
 	}
 }
 

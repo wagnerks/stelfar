@@ -1,15 +1,28 @@
-﻿#include "TransformComponent.h"
+#include "TransformComponent.h"
 
-#include "TreeComponent.h"
-#include "multithreading/ThreadPool.h"
-#include "propertiesModule/PropertiesSystem.h"
-#include "propertiesModule/TypeName.h"
+#include <array>
+#include <functional>
+#include <mutex>
+#include <optional>
+
+#include "Hierarchy.h"
+#include "core/ECSHandler.h"
+#include <functional>
+#include <mutex>
 #include "systemsModule/SystemManager.h"
 #include "systemsModule/systems/TransformSystem.h"
 
 namespace SFE::ComponentsModule {
+	namespace {
+		// Outside the component, so it stays trivially copyable. Striped by entity: a collision only makes two
+		// entities wait on each other, and no code holds two of these at once.
+		std::mutex& transformLock(const ecss::EntityId entity) {
+			static std::array<std::mutex, 64> locks;
+			return locks[entity % locks.size()];
+		}
+	}
+
 	const Math::Vec3& TransformComponent::getPos(bool global) const {
-		std::shared_lock lock(mtx);
 		if (global) {
 			return mTransform[3].xyz;
 		}
@@ -26,15 +39,13 @@ namespace SFE::ComponentsModule {
 		setPos({ mPos.x, mPos.y, z });
 	}
 	void TransformComponent::setPos(const Math::Vec3& pos) {
-		std::unique_lock lock(mtx);
-		if (mPos != pos) {	markDirty(); }
-
-		mPos = pos;
+		if (mPos != pos) {
+			change([&] { mPos = pos; });
+		}
 	}
 
 	//x - pitch, y - yaw, z - roll
 	const Math::Vec3& TransformComponent::getRotate() const {
-		std::shared_lock lock(mtx);
 		return mRotate;
 	}
 
@@ -48,19 +59,16 @@ namespace SFE::ComponentsModule {
 		setRotate({ mRotate.x, mRotate.y, z });
 	}
 	void TransformComponent::setRotate(const SFE::Math::Vec3& rotate) {
-		std::unique_lock lock(mtx);
-		if (this->mRotate != rotate) { markDirty(); }
-
-		this->mRotate = rotate;
+		if (mRotate != rotate) {
+			change([&] { mRotate = rotate; });
+		}
 	}
 
 	const Math::Vec3& TransformComponent::getScale() const {
-		std::shared_lock lock(mtx);
 		return mScale;
 	}
 
 	Math::Vec3 TransformComponent::getGlobalScale() const {
-		//return { glm::length(mTransform[0]), glm::length(mTransform[1]), glm::length(mTransform[2]) };
 		return { Math::length(mTransform[0]), Math::length(mTransform[1]), Math::length(mTransform[2]) };
 	}
 	void TransformComponent::setScaleX(float x) {
@@ -73,141 +81,108 @@ namespace SFE::ComponentsModule {
 		setScale({ mScale.x, mScale.y, z });
 	}
 	void TransformComponent::setScale(const SFE::Math::Vec3& scale) {
-		std::unique_lock lock(mtx);
-		if (mScale != scale) { markDirty();	}
-
-		mScale = scale;
+		if (mScale != scale) {
+			change([&] { mScale = scale; });
+		}
 	}
 
 	const Math::Mat4& TransformComponent::getTransform() const {
-		//std::shared_lock lock(mtx);
+		return mTransform;
+	}
+
+	Math::Mat4 TransformComponent::copyTransform() const {
+		std::lock_guard lock(transformLock(getEntityId()));
 		return mTransform;
 	}
 
 	void TransformComponent::setTransform(const SFE::Math::Mat4& transform) {
-		std::unique_lock lock(mtx);
+		std::lock_guard lock(transformLock(getEntityId()));
 		mTransform = transform;
 	}
 
 	Math::Mat4 TransformComponent::getRotationMatrix() const {
-		std::shared_lock lock(mtx);
 		return mRotateQuaternion.toMat4();
 	}
 
 	const Math::Quaternion<float>& TransformComponent::getQuaternion() const {
-		std::shared_lock lock(mtx);
 		return mRotateQuaternion;
 	}
 
+	// The camera and the runtime reload on the main thread while TransformSystem's worker reloads the same component,
+	// so the values, the flag and the matrix change under the component's lock. The parent's matrix is copied and
+	// the children are marked outside it, so no thread ever holds two locks.
 	void TransformComponent::reloadTransform() {
+		std::optional<Math::Mat4> parent;
+		if (const auto parentTransform = ECSHandler::registry().pinComponent<const TransformComponent>(Hierarchy::parent(getEntityId()))) {
+			parent = parentTransform->copyTransform();
+		}
+
 		{
-			auto lock = std::unique_lock(mtx);
+			std::lock_guard lock(transformLock(getEntityId()));
 			if (!mDirty) {
 				return;
 			}
 			mDirty = false;
-
-			mRotateQuaternion.eulerToQuaternion(mRotate);
+			mRotateQuaternion = Math::Quaternion<float>::fromEulerDegrees(mRotate);
+			const auto local = calculateLocalTransform();
+			mTransform = parent ? *parent * local : local;
 		}
-		
-		auto newTransform = calculateLocalTransform();
-		
-		if (const auto tree = ECSHandler::registry().getComponent<TreeComponent>(getEntityId())) {
-			if (const auto parentTransform = ECSHandler::registry().getComponentNotSafe<TransformComponent>(tree->getParent())) {
-				newTransform = parentTransform->getTransform() * newTransform;
-			}
 
-			{
-				auto lock = std::unique_lock(mtx);
-				mTransform = std::move(newTransform);
+		for (const auto child : Hierarchy::children(getEntityId())) {
+			if (auto transformPtr = ECSHandler::registry().pinComponent<TransformComponent>(child)) {
+				transformPtr->markDirty();
 			}
-
-			for (const auto childTransform : tree->getChildren()) {
-				if (auto transformPtr = ECSHandler::registry().getComponentNotSafe<TransformComponent>(childTransform)) {
-					transformPtr->markDirty();
-				}
-			}
-		}
-		else {
-			auto lock = std::unique_lock(mtx);
-			mTransform = std::move(newTransform);
 		}
 	}
 
 	SFE::Math::Mat4 TransformComponent::calculateLocalTransform() const {
-		return Math::Mat4{{1.f, 0.f, 0.f, 0.f}, {0.f,1.f,0.f,0.f}, {0.f,0.f,1.f,0.f}, { mPos .x,mPos.y,mPos.z, 1.f}} * mRotateQuaternion.toMat4() * Math::Mat4{{mScale.x, 0.f, 0.f, 0.f}, { 0.f,mScale.y,0.f,0.f }, { 0.f,0.f,mScale.z,0.f }, { 0.f, 0.f, 0.f, 1.f }};
+		return Math::translate(Math::Mat4{1.f}, mPos) * mRotateQuaternion.toMat4() * Math::scale(Math::Mat4{ 1.f }, mScale);
 	}
 
 	SFE::Math::Mat4 TransformComponent::getViewMatrix() const {
-		std::shared_lock lock(mtx);
-		return inverse(mTransform);;
+		return Math::inverseAffine(copyTransform());
 	}
 
-	SFE::Math::Vec3 TransformComponent::getRight() {
-		std::shared_lock lock(mtx);
+	SFE::Math::Vec3 TransformComponent::getRight() const {
 		return mTransform[0];
 	}
 
-	SFE::Math::Vec3 TransformComponent::getUp() {
-		std::shared_lock lock(mtx);
+	SFE::Math::Vec3 TransformComponent::getUp() const {
 		return mTransform[1];
 	}
 
-	SFE::Math::Vec3 TransformComponent::getBackward() {
-		std::shared_lock lock(mtx);
+	SFE::Math::Vec3 TransformComponent::getBackward() const {
 		return mTransform[2];
 	}
 
-	SFE::Math::Vec3 TransformComponent::getForward() {
-		std::shared_lock lock(mtx);
+	SFE::Math::Vec3 TransformComponent::getForward() const {
 		return -mTransform[2];
 	}
 
+	// Setters call this after writing the value. TransformSystem reloads on a worker as soon as it is notified,
+	// and a reload that ran between the flag and the write rebuilt the matrix from the old value and cleared the
+	// flag, so the new one was never applied: a random handful of spawned models kept their unrotated matrix.
+	// Every change notifies, even when the flag is already up: the flag may belong to an event the worker has
+	// already taken, and skipping the notify left the change with no reload at all -- now and then the sun kept an
+	// identity rotation. The system merges repeated notifications for one entity. A new component does not come
+	// through here: told from its constructor, before the registry had stored it, a worker that took the event at
+	// once found nothing to reload and dropped it, and an entity no setter touched again was never drawn.
 	void TransformComponent::markDirty() {
-		if (mDirty) {
-			return;
-		}
-		mDirty = true;
+		change([] {});
+	}
 
+	void TransformComponent::change(const std::function<void()>& write) {
+		{
+			std::lock_guard lock(transformLock(getEntityId()));
+			write();
+			mDirty = true;
+		}
+		// Outside the lock: a worker woken by it may reload this very component at once.
 		SystemsModule::TasksManager::instance()->notify({ getEntityId(), SystemsModule::TRANSFORM_UPDATE });
 	}
 
 	bool TransformComponent::isDirty() const {
-		std::shared_lock lock(mtx);
+		std::lock_guard lock(transformLock(getEntityId()));
 		return mDirty;
-	}
-
-	void TransformComponent::serialize(Json::Value& data) {
-		std::shared_lock lock(mtx);
-
-		data["Scale"].append(mScale.x);
-		data["Scale"].append(mScale.y);
-		data["Scale"].append(mScale.z);
-
-		data["Pos"].append(mPos.x);
-		data["Pos"].append(mPos.y);
-		data["Pos"].append(mPos.z);
-
-		data["Rotate"].append(mRotate.x);
-		data["Rotate"].append(mRotate.y);
-		data["Rotate"].append(mRotate.z);
-	}
-
-	void TransformComponent::deserialize(const Json::Value& data) {
-		if (auto val = PropertiesModule::JsonUtils::getValueArray(data, "Scale")) {
-			setScale(PropertiesModule::JsonUtils::getVec3(*val));
-		}
-
-		if (auto val = PropertiesModule::JsonUtils::getValueArray(data, "Pos")) {
-			setPos(PropertiesModule::JsonUtils::getVec3(*val));
-		}
-
-		if (auto val = PropertiesModule::JsonUtils::getValueArray(data, "Rotate")) {
-			setRotate(PropertiesModule::JsonUtils::getVec3(*val));
-		}
-	}
-
-	TransformComponent::~TransformComponent() {
-
 	}
 }

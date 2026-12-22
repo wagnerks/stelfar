@@ -1,11 +1,11 @@
 ﻿#pragma once
 
+#include <cstring>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "windowsModule/Window.h"
-#include "assetsModule/shaderModule/Shader.h"
-#include "assetsModule/shaderModule/ShaderController.h"
 #include "core/FileSystem.h"
 #include "logsModule/logger.h"
 #include "mathModule/Forward.h"
@@ -13,22 +13,20 @@
 
 #include <ft2build.h>
 
+#include "assetsModule/FontBytes.h"
 #include "assetsModule/TextureHandler.h"
+#include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/Engine.h"
-#include "glWrapper/BlendStack.h"
-#include "glWrapper/Buffer.h"
-#include "glWrapper/CapabilitiesStack.h"
-#include "glWrapper/Draw.h"
-#include "glWrapper/VertexArray.h"
+#include "renderModule/DeviceLife.h"
 
 #include FT_FREETYPE_H
 
 namespace SFE::Render {
     struct GlyphInfo {
-        Math::IVec2   size;      // Size of glyph
-        Math::IVec2   bearing;   // Offset from baseline to left/top of glyph
-        unsigned int advance;   // Horizontal offset to advance to next glyph
-        std::pair<Math::Vec2, Math::Vec2>   texCoords; //min max glyphCoords in atlas
+        Math::IVec2   size = {};      // Size of glyph
+        Math::IVec2   bearing = {};   // Offset from baseline to left/top of glyph
+        unsigned int advance = {};   // Horizontal offset to advance to next glyph
+        std::pair<Math::Vec2, Math::Vec2>   texCoords = {}; //min max glyphCoords in atlas
     };
 
     struct Font {
@@ -39,13 +37,20 @@ namespace SFE::Render {
             load(path, fontSize);
         }
 
-        void clear() const {
-            if (mAtlasTex) {
-                delete mAtlasTex;
-            }
-    	}
+        // The atlas and its sampler let go of.
+        void clear();
+        // The atlas made again from the font's file, as it was loaded (Render::DeviceLife).
+        void remake() {
+            const auto path = mFontPath;
+            load(path, mFontSize);
+        }
 
         const GlyphInfo& getGlyphData(char c) const {
+            // A font whose file did not read has no glyphs: nothing, of no size.
+            static const GlyphInfo none{};
+            if (mGlyphs.empty()) {
+                return none;
+            }
             if (c >= mGlyphs.size()) {
                 assert(false && "try to draw symbol which is not exists in font");
                 return mGlyphs['?'];
@@ -65,14 +70,16 @@ namespace SFE::Render {
             }
 
             FT_Face face;
-            if (FT_New_Face(ft, path.data(), 0, &face)) {
-                LogsModule::Logger::LOG_FATAL(false, "FREETYPE: Failed to load font %s", path.data());
+            // Kept until the face is done with: FreeType reads the font from them as it draws.
+            const auto bytes = Fonts::bytes(path);
+            if (bytes.empty() || FT_New_Memory_Face(ft, reinterpret_cast<const FT_Byte*>(bytes.data()), static_cast<FT_Long>(bytes.size()), 0, &face)) {
+                LogsModule::Logger::LOG_FATAL(false, "FREETYPE: Failed to load font %s", std::string(path).c_str());
+                FT_Done_FreeType(ft);
                 return;
             }
 
             if (!mFontPath.empty()) {
-                delete mAtlasTex;
-                mAtlasTex = nullptr;
+                clear();
                 mGlyphs.clear();
             }
 
@@ -81,38 +88,42 @@ namespace SFE::Render {
 
             FT_Set_Pixel_Sizes(face, 0, mFontSize);
             mAtlasHeight = calcAtlasHeight(face);
-            mAtlasTex = new GLW::Texture{ GLW::TEXTURE_2D };
-      
-            mAtlasTex->width = atlasSize;
-            mAtlasTex->height = mAtlasHeight;
-            mAtlasTex->parameters.minFilter = GLW::TextureMinFilter::LINEAR;
-            mAtlasTex->parameters.magFilter = GLW::TextureMagFilter::LINEAR;
-            mAtlasTex->parameters.wrap.S = GLW::TextureWrap::CLAMP_TO_EDGE;
-        	mAtlasTex->parameters.wrap.T = GLW::TextureWrap::CLAMP_TO_EDGE;
-            mAtlasTex->pixelFormat = GLW::R8;
-            mAtlasTex->textureFormat = GLW::RED;
-            mAtlasTex->pixelType = GLW::UNSIGNED_BYTE;
-            mAtlasTex->unpackAlignmentMode = GLW::PixelStorageModeValue::BYTE;
-            mAtlasTex->create();
-                        
-            loadGlyphsToAtlas(face);
+            // The glyphs laid out and drawn into the atlas's texels here, the atlas made of them on the device's thread.
+            const auto pixels = loadGlyphsToAtlas(face);
+            TextureDesc tDesc;
+			tDesc.width = atlasSize;
+			tDesc.height = mAtlasHeight;
+			tDesc.format = TextureFormat::R8;
+			tDesc.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
+
+			SamplerDesc samplerDesc;
+			samplerDesc.minFilter = FilterMode::Linear;
+			samplerDesc.magFilter = FilterMode::Linear;
+			samplerDesc.addressU = AddressMode::ClampToEdge;
+			samplerDesc.addressV = AddressMode::ClampToEdge;
+			samplerDesc.compareOp = CompareOp::None;
+            putOnDevice(tDesc, samplerDesc, pixels);
 
             FT_Done_Face(face);
             FT_Done_FreeType(ft);
         }
 
-        unsigned int getAtlas() const { return mAtlasTex ? mAtlasTex->mId : 0; }
-        GLW::Texture* getAtlasTex() const { return mAtlasTex; }
+        TextureHandle getAtlasTex() const { return mAtlasTex; }
+        SamplerHandle getAtlasTexSampler() const { return mAtlasSampler; }
 
     private:
         std::string mFontPath;
 
-        GLW::Texture* mAtlasTex = nullptr; //todo leak
+        TextureHandle mAtlasTex;
+        SamplerHandle mAtlasSampler;
         uint16_t mFontSize = 0;
 
         unsigned int mAtlasHeight = 0;
 
         std::vector<GlyphInfo> mGlyphs;
+
+        // The atlas and its sampler made of `pixels` on the device's thread (DeviceThread), whichever thread asks.
+        void putOnDevice(const TextureDesc& desc, const SamplerDesc& samplerDesc, const std::vector<unsigned char>& pixels);
 
 	    static int calcAtlasHeight(FT_Face face) {
             static int offset = 15;
@@ -143,16 +154,20 @@ namespace SFE::Render {
             return y + rows;
         }
 
-        void loadGlyphsToAtlas(FT_Face face) {
+        // The glyphs laid out in the atlas (mGlyphs) and its texels, R8, atlasSize by mAtlasHeight.
+        std::vector<unsigned char> loadGlyphsToAtlas(FT_Face face) {
             static int offset = 15;
 
             int x = 2, y = 2;
+            if (mAtlasHeight < 1) {
+                mAtlasHeight = 1;
+            }
+            std::vector<unsigned char> pixels(static_cast<size_t>(atlasSize) * mAtlasHeight, 0);
 
             FT_UInt index = 0;
             FT_ULong c = FT_Get_First_Char(face, &index);
 
             unsigned int rows = 0;
-            mAtlasTex->bind();
             while (index) {
                 if (FT_Load_Char(face, c, FT_LOAD_RENDER)) {
                     continue;
@@ -168,8 +183,20 @@ namespace SFE::Render {
                 glyphSize.x = std::max(static_cast<float>(face->glyph->bitmap.width), glyphSize.x);
                 glyphSize.y = std::max(static_cast<float>(face->glyph->bitmap.rows), glyphSize.y);
 
-                mAtlasTex->setSubImageData2D(x, y, face->glyph->bitmap.width, face->glyph->bitmap.rows, face->glyph->bitmap.buffer, GLW::RED);
-
+                const uint32_t gw = face->glyph->bitmap.width;
+                const uint32_t gh = face->glyph->bitmap.rows;
+                const unsigned char* src = face->glyph->bitmap.buffer;
+                const int pitch = face->glyph->bitmap.pitch;
+                if (src && gw > 0 && gh > 0 && pitch != 0 && y + gh <= mAtlasHeight && x + gw <= atlasSize) {
+                    const int absPitch = pitch < 0 ? -pitch : pitch;
+                    for (uint32_t row = 0; row < gh; ++row) {
+                        const unsigned char* rowSrc = pitch < 0
+                            ? src + static_cast<int>(gh - 1 - row) * absPitch
+                            : src + static_cast<int>(row) * absPitch;
+                        std::memcpy(pixels.data() + (y + row) * atlasSize + x, rowSrc, gw);
+                    }
+                }
+                
                 if (mGlyphs.size() <= c) {
                     mGlyphs.resize(c + 1);
                 }
@@ -188,7 +215,7 @@ namespace SFE::Render {
 
                 c = FT_Get_Next_Char(face, c, &index);
             }
-            mAtlasTex->unbind();
+            return pixels;
         }
     };
 
@@ -211,8 +238,22 @@ namespace SFE::Render {
             }
         }
 
+        // Joins the device's life: the atlases let go of with it and made again from their files.
+        void init() override {
+            mDeviceLife = { "fonts", DeviceLife::Layer::Assets, [this] {
+                for (auto& [key, font] : mFonts) {
+                    font.clear();
+                }
+            }, [this] {
+                for (auto& [key, font] : mFonts) {
+                    font.remake();
+                }
+            } };
+        }
+
     protected:
         ~FontsRegistry() override {
+            mDeviceLife = {};
             for (auto& [key, font] : mFonts) {
                 font.clear();
             }
@@ -243,19 +284,20 @@ namespace SFE::Render {
         };
 
         std::unordered_map<FontKey, Font, KeyHasher> mFonts;
+        DeviceLife::Membership mDeviceLife;
     };
 
 	class TextRenderer : public Singleton<TextRenderer> {
 	public:
         template <typename... Args>
-        void renderText(const Math::Vec2& pos, const Math::Vec2& pivot, float scale, Math::Vec3 color, Font* font, const char* msg, const Args&... args) {
+        void renderText(CommandListHandle cmd, const Math::Vec2& pos, const Math::Vec2& pivot, float scale, Math::Vec3 color, Font* font, const char* msg, const Args&... args) {
             constexpr size_t count = sizeof...(args);
             if (count > 0) {
                 msg = formatInternal(msg, args...);
             }
             auto size = calcTextSize(font, scale, msg);
 
-            renderText(std::string(msg), pos.x + -pivot.x * size.x, pos.y + (1.f-pivot.y) * size.y, scale, color, font);
+            renderText(cmd, std::string(msg), pos.x + -pivot.x * size.x, pos.y + (1.f-pivot.y) * size.y, scale, color, font);
         }
         template <typename... Args>
         Math::Vec2 calcTextSize(Font* font, float scale, const char* msg, const Args&... args) {
@@ -292,12 +334,10 @@ namespace SFE::Render {
             return res;
         }
 
-        void renderText(std::string text, float x, float y, float scale, Math::Vec3 color, Font* font) {
-            VBO.bind();
-            VBO.clear();
-            VBO.shrinkToFit();
-            VBO.reserve(text.size());
-
+        void renderText(CommandListHandle cmd, std::string text, float x, float y, float scale, Math::Vec3 color, Font* font) const {
+            if (!textRenderPipeline || !font || !font->getAtlasTex() || text.empty()) {
+                return;
+            }
             const float semiW = Engine::instance()->getWindow()->getScreenData().width * 0.5f;
             const float semiH = Engine::instance()->getWindow()->getScreenData().height * 0.5f;
 
@@ -305,12 +345,17 @@ namespace SFE::Render {
 
             int rowH = 0;
             float curX = x;
+            // Each text's glyphs in a buffer of its own for this frame: every text drawn in one command list shared one
+            // before, and the last written was what all of them drew.
+            std::vector<float> glyphs;
+            glyphs.reserve(text.size() * 24);
             for (int i = 0; i < text.size(); i++) {
                 const auto& ch = font->getGlyphData(text[i]);
                 if (text[i] == '\n') {
                     y -= font->glyphSize.y;
                     curX = x;
                     rowH = 0;
+                    continue;
                 }
                 const float xpos = curX + ch.bearing.x * scale;
                 const float ypos = y - (ch.size.y - ch.bearing.y) * scale;
@@ -325,54 +370,57 @@ namespace SFE::Render {
                 float endX = (xpos + w - semiW) / semiW;
                 float endY = (ypos + h - semiH) / semiH;
 
-                const GlyphVertex vertices[6] = {
-                     {{startX,     endY},        {ch.texCoords.first.x, ch.texCoords.first.y}},
-                     {{startX,     startY},      {ch.texCoords.first.x, ch.texCoords.second.y}},
-                     {{endX,       startY},      {ch.texCoords.second.x, ch.texCoords.second.y}},
-                     
+                const float vertices[24] = {
+                     startX,     endY,        ch.texCoords.first.x, ch.texCoords.first.y,
+                     startX,     startY,      ch.texCoords.first.x, ch.texCoords.second.y,
+                     endX,       startY,      ch.texCoords.second.x, ch.texCoords.second.y,
 
-                     {{startX,    endY},       {ch.texCoords.first.x, ch.texCoords.first.y}},
-                     {{endX,      startY},     {ch.texCoords.second.x, ch.texCoords.second.y}},
-                     {{endX,      endY},       {ch.texCoords.second.x, ch.texCoords.first.y}},
-                     
+
+                     startX,    endY,       ch.texCoords.first.x, ch.texCoords.first.y,
+                     endX,      startY,     ch.texCoords.second.x, ch.texCoords.second.y,
+                     endX,      endY,       ch.texCoords.second.x, ch.texCoords.first.y,
+
                 };
-                VBO.addData(6, vertices);
 
-                // now advance cursors for next glyph (note that advance is number of 1/64 pixels)
-                curX += (ch.advance >> 6) * scale; // bitshift by 6 to get value in pixels (2^6 = 64 (divide amount of 1/64th pixels by 64 to get amount of pixels)) 
+                glyphs.insert(glyphs.end(), std::begin(vertices), std::end(vertices));
+
+                curX += (ch.advance >> 6) * scale;
+            }
+            if (glyphs.empty()) {
+                return;
             }
 
-            VBO.unbind();
-           
-
-            GLW::CapabilitiesStack<GLW::BLEND>::push(true);
-            GLW::BlendFuncStack::push({ GLW::SRC_ALPHA, GLW::ONE_MINUS_SRC_ALPHA });
-            const auto shader = SHADER_CONTROLLER->loadVertexFragmentShader("shaders/text.vs", "shaders/text.fs");
-            shader->use();
-            shader->setUniform("textColor", color);
-            shader->setUniform("text", 24);
-
-            GLW::bindTextureToSlot(24, font->getAtlasTex());
-
-            drawVertices(GLW::TRIANGLES, VAO.getID(), static_cast<int>(text.size() + 1) * 6, 0, 0);
-
-            GLW::CapabilitiesStack<GLW::BLEND>::pop();
-            GLW::BlendFuncStack::pop();
+			auto* rhi = Engine::instance()->rhi();
+			const auto vbo = rhi->allocTransient(glyphs.size() * sizeof(float));
+			if (!vbo) {
+				return;
+			}
+			std::memcpy(vbo.data, glyphs.data(), glyphs.size() * sizeof(float));
+			// And its font's atlas in a set of that font's own, for the same reason.
+			auto& texSet = texSets[font];
+			if (!texSet) {
+				texSet = rhi->allocateDescriptorSet(texSetLayout);
+			}
+			rhi->updateDescriptorSets({ {
+				.set = texSet,
+				.binding = 24,
+				
+				.images = { { font->getAtlasTex(), font->getAtlasTexSampler() } }
+			} });
+			rhi->cmdBindPipeline(cmd, textRenderPipeline);
+			rhi->cmdBindDescriptorSets(cmd, textRenderPipeline, 0, &texSet, 1);
+			rhi->cmdBindVertexBuffer(cmd, 0, vbo.buffer, vbo.offset);
+			rhi->cmdPushConstants(cmd, textRenderPipeline, ShaderStage::Fragment, &color, sizeof(Math::Vec3));
+			rhi->cmdDraw(cmd, static_cast<uint32_t>(glyphs.size() / 4));
         }
 
+		void bindRenderPass(RenderPassHandle rp) {
+			createTextPipeline(rp);
+		}
+
         void init() override {
-            const auto shader = SHADER_CONTROLLER->loadVertexFragmentShader("shaders/text.vs", "shaders/text.fs");
-            shader->use();
-            shader->setUniform("projection", Math::orthoRH_NO(0.0f, static_cast<float>(Engine::instance()->getWindow()->getScreenData().width), 0.f, static_cast<float>(Engine::instance()->getWindow()->getScreenData().height), -1.f, 1.f));
-
-            VAO.generate();
-            VAO.bind();
-            VBO.generate();
-        	VBO.bind();
-
-            VAO.addAttribute(0, 4, GLW::AttributeFType::FLOAT, false, 4 * sizeof(float));
-            VBO.unbind();
-            VAO.bindDefault();
+			makeOnDevice();
+			mDeviceLife = { "text", DeviceLife::Layer::Assets, [this] { letGoOfDevice(); }, [this] { makeOnDevice(); } };
         }
         inline static char msgBuf[2048];
         template <typename... Args>
@@ -381,16 +429,83 @@ namespace SFE::Render {
             return msgBuf;
         }
 	protected:
-        ~TextRenderer() override {}
+        ~TextRenderer() override {
+			mDeviceLife = {};
+			if (Singleton<Engine>::isAlive() && Engine::instance()->rhi() && !DeviceLife::ended()) {
+				letGoOfDevice();
+			}
+		}
 
 	private:
-        struct GlyphVertex {
-            Math::Vec2 pos;
-            Math::Vec2 uv;
-        };
+		void makeOnDevice() {
+			DescriptorSetLayoutDesc texLayoutDesc;
+			texLayoutDesc.bindings.emplace_back(24, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+			texSetLayout = Engine::instance()->rhi()->createDescriptorSetLayout(texLayoutDesc);
+			createTextPipeline({});
+		}
 
-        GLW::VertexArray VAO;
+		// Everything it made on the device let go of; the pass it draws in binds itself again as it is made (bindRenderPass).
+		void letGoOfDevice() {
+			auto* rhi = Engine::instance()->rhi();
+			for (auto& [font, set] : texSets) {
+				rhi->freeDescriptorSet(set);
+			}
+			texSets.clear();
+			if (textRenderPipeline) {
+				rhi->destroyGraphicsPipeline(textRenderPipeline);
+			}
+			for (auto* module : { &textVertex, &textFragment }) {
+				if (*module) {
+					rhi->destroyShaderModule(*module);
+				}
+				*module = {};
+			}
+			if (texSetLayout) {
+				rhi->destroyDescriptorSetLayout(texSetLayout);
+			}
+			textRenderPipeline = {};
+			texSetLayout = {};
+		}
 
-        GLW::Buffer<GLW::ARRAY_BUFFER, GlyphVertex, GLW::DYNAMIC_DRAW> VBO;
+		void createTextPipeline(RenderPassHandle rp) {
+			auto* rhi = Engine::instance()->rhi();
+			if (textRenderPipeline) {
+				rhi->destroyGraphicsPipeline(textRenderPipeline);
+				textRenderPipeline = {};
+			}
+
+			VertexLayoutDesc layoutDesc;
+			layoutDesc.bindings.push_back({ 0, 4 * sizeof(float), VertexInputRate::PerVertex });
+			layoutDesc.attributes.push_back({0, 0, VertexFormat::Float4, 0, false });
+
+			GraphicsPipelineDesc pipelineDesc;
+			// Made once: the pipeline is made again with every pass it draws in, its modules are the same.
+			if (!textVertex) {
+				textVertex = rhi->loadShader(ShaderStage::Vertex, "shaders/text.vs");
+				textFragment = rhi->loadShader(ShaderStage::Fragment, "shaders/text.fs");
+			}
+			pipelineDesc.shaders.vertex = textVertex;
+			pipelineDesc.shaders.fragment = textFragment;
+			pipelineDesc.layout = layoutDesc;
+			pipelineDesc.topology = PrimitiveTopology::Triangles;
+			pipelineDesc.cullMode = CullMode::None;
+			pipelineDesc.frontFace = FrontFace::CounterClockWise;
+			pipelineDesc.fillMode = PolygonFillMode::Fill;
+			pipelineDesc.depthStencilState = { false, false, CompareOp::Less };
+			pipelineDesc.blend = { true, BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha };
+			pipelineDesc.pushConstantSize = 16u;
+			pipelineDesc.pushConstantStages = ShaderStage::Fragment;
+			pipelineDesc.descriptorSetLayouts = { texSetLayout };
+			pipelineDesc.renderPass = rp;
+			textRenderPipeline = rhi->createGraphicsPipeline(pipelineDesc);
+		}
+
+		PipelineHandle textRenderPipeline;
+		ShaderModuleHandle textVertex;
+		ShaderModuleHandle textFragment;
+		DescriptorSetLayoutHandle texSetLayout;
+		mutable std::map<Font*, DescriptorSetHandle> texSets;   // a font's atlas, bound for its texts
+		DeviceLife::Membership mDeviceLife;
 	};
 }
+

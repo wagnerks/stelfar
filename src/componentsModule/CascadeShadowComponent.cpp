@@ -1,18 +1,46 @@
-#include "CascadeShadowComponent.h"
+﻿#include "CascadeShadowComponent.h"
+
+#include <algorithm>
+#include <cmath>
 
 #include "CameraComponent.h"
 #include "TransformComponent.h"
-#include "assetsModule/shaderModule/ShaderController.h"
 #include "core/ECSHandler.h"
-#include "glWrapper/BlendStack.h"
-#include "glWrapper/Buffer.h"
-#include "glWrapper/CapabilitiesStack.h"
-#include "glWrapper/Draw.h"
-#include "glWrapper/VertexArray.h"
+#include "core/Engine.h"
+#include "mathModule/MatrixOperations.h"
+#include "mathModule/Utils.h"
+#include "rhi/GraphicsBackend.h"
 #include "systemsModule/systems/CameraSystem.h"
+#include "windowsModule/Window.h"
 
 
 namespace SFE::ComponentsModule {
+	namespace {
+		// How far the furthest of `corners` is from their centre: the sphere round them, the same however they are turned.
+		float sphereRadius(const std::vector<Math::Vec4>& corners) {
+			Math::Vec3 centre(0.f);
+			for (const auto& corner : corners) {
+				centre.x += corner.x;
+				centre.y += corner.y;
+				centre.z += corner.z;
+			}
+			const float invN = 1.f / static_cast<float>(corners.size());
+			centre.x *= invN;
+			centre.y *= invN;
+			centre.z *= invN;
+			float radius = 0.f;
+			for (const auto& corner : corners) {
+				const float dx = corner.x - centre.x;
+				const float dy = corner.y - centre.y;
+				const float dz = corner.z - centre.z;
+				radius = (std::max)(radius, std::sqrt(dx * dx + dy * dy + dz * dz));
+			}
+			return radius;
+		}
+
+		SFE::Math::Mat4 fitLightSpace(const std::vector<SFE::Math::Vec4>& corners, const SFE::Math::Mat4& lightView, float radius, float nearMultiplier, float farMultiplier, float mapSize, SFE::Math::Mat4* cullingMatrix, float* depthRange, float* worldPerTexelOut, float* nearPadOut);
+	}
+
 	std::vector<Math::Vec4> CascadeShadowComponent::getFrustumCornersWorldSpace(const Math::Mat4& proj, const Math::Mat4& view) {
 		return getFrustumCornersWorldSpace(proj * view);
 	}
@@ -43,74 +71,13 @@ namespace SFE::ComponentsModule {
 		mDirty = true;
 	}
 
-	void CascadeShadowComponent::calculateLightSpaceMatrices(const MathModule::PerspectiveProjection& projection, const Math::Mat4& view) {
-		if (!mLightMatricesCache.empty()) {
-			return;
-		}
-
+	void CascadeShadowComponent::calculateLightSpaceMatrices(const MathModule::PerspectiveProjection& projection, const Math::Mat4& view, const Math::Vec4& focus) {
 		updateCascades(projection);
-		updateLightSpaceMatrices(view);
+		updateLightSpaceMatrices(view, focus);
 	}
 
-	const std::vector<Math::Mat4>& CascadeShadowComponent::getLightSpaceMatrices() {
-		if (!mLightMatricesCache.empty()) {
-			return mLightMatricesCache;
-		}
+	const std::vector<Math::Mat4>& CascadeShadowComponent::getLightSpaceMatrices() const {
 		return mLightSpaceMatrices;
-	}
-
-	void CascadeShadowComponent::serialize(Json::Value& data) {
-		data["cascaded_levels"] = Json::arrayValue;
-
-		for (auto level : shadowCascadeLevels) {
-			data["cascaded_levels"].append(level);
-		}
-
-		data["resolution"] = Json::arrayValue;
-		data["resolution"].append(resolution.x);
-		data["resolution"].append(resolution.y);
-
-		data["cascades"] = Json::arrayValue;
-
-		for (auto& cascade : cascades) {
-			Json::Value cascadeData = Json::objectValue;
-			cascadeData["bias"] = cascade.bias;
-			cascadeData["samples"] = cascade.samples;
-
-			cascadeData["texel_size"].append(cascade.texelSize.x);
-			cascadeData["texel_size"].append(cascade.texelSize.y);
-
-			cascadeData["z_mult"].append(cascade.zMult.x);
-			cascadeData["z_mult"].append(cascade.zMult.y);
-
-			data["cascades"].append(cascadeData);
-		}
-		data["shadow_intensity"] = shadowIntensity;
-	}
-
-	void CascadeShadowComponent::deserialize(const Json::Value& data) {
-		shadowCascadeLevels.clear();
-		for (auto level : data["cascaded_levels"]) {
-			shadowCascadeLevels.emplace_back(level.asFloat());
-		}
-
-		resolution = { data["resolution"][0].asFloat(), data["resolution"][1].asFloat() };
-
-		auto cam = ECSHandler::getSystem<SFE::SystemsModule::CameraSystem>()->getCurrentCamera();
-		auto& cameraProjection = ECSHandler::registry().getComponent<CameraComponent>(cam)->getProjection();
-
-		updateCascades(cameraProjection);
-		int i = 0;
-		for (auto& cascade : cascades) {
-			auto& cascadeData = data["cascades"][i++];
-			cascade.bias = cascadeData["bias"].asFloat();
-			cascade.samples = cascadeData["samples"].asInt();
-
-			cascade.texelSize = { cascadeData["texel_size"][0].asFloat(), cascadeData["texel_size"][1].asFloat() };
-			cascade.zMult = { cascadeData["z_mult"][0].asFloat(), cascadeData["z_mult"][1].asFloat() };
-		}
-
-		shadowIntensity = data["shadow_intensity"].asFloat();
 	}
 
 	void CascadeShadowComponent::updateCascades(const MathModule::PerspectiveProjection& cameraProjection) {
@@ -127,39 +94,81 @@ namespace SFE::ComponentsModule {
 		}
 
 		shadowCascadeLevels.front() = cameraProjection.getNear();
-		shadowCascadeLevels.back() = Engine::instance()->getWindow()->getScreenData().far;
+		// The last level is how far shadows reach, and it is authored. It used to be overwritten with
+		// 70% of the camera far plane, which ties shadow quality to draw distance: at far = 5000 the
+		// outer cascade stretched to 3500 units, so one texel of a 4096 map covered about a metre and
+		// distant shadows turned into steps. Draw distance and shadow distance are separate choices.
+		const float camFar = Engine::instance()->getWindow()->getScreenData().far;
+		const float authoredFar = shadowCascadeLevels.back();
+		const float shadowFar = (std::min)(authoredFar > shadowCascadeLevels.front() ? authoredFar : camFar, camFar);
+		shadowCascadeLevels.back() = shadowFar;
+
+		// The levels between are as authored, held inside the two ends. They were spread over the whole distance by
+		// a formula that overwrote them: the first reached 6 m, and in a sphere round that much of a first person's view
+		// a 1024 map has 1.7 cm texels -- every shadow near the eye blurred.
+		for (size_t i = 1; i + 1 < shadowCascadeLevels.size(); ++i) {
+			shadowCascadeLevels[i] = (std::clamp)(shadowCascadeLevels[i], shadowCascadeLevels.front(), shadowFar);
+		}
 
 		auto fov = cameraProjection.getFOV();
 		auto aspect = cameraProjection.getAspect();
 
 		cascades.resize(shadowCascadeLevels.size() - 1);
 
+		const float cascadeNear = shadowCascadeLevels.front();
 		for (size_t i = 1; i < shadowCascadeLevels.size(); ++i) {
-			cascades[i - 1].viewProjection = { fov, aspect, shadowCascadeLevels[i - 1], shadowCascadeLevels[i] };
+			cascades[i - 1].viewProjection = {
+				fov, aspect, cascadeNear, shadowCascadeLevels[i]
+			};
 		}
 
 	}
 
-	void CascadeShadowComponent::updateLightSpaceMatrices(const Math::Mat4& cameraView) {
+	void CascadeShadowComponent::updateLightSpaceMatrices(const Math::Mat4& cameraView, const Math::Vec4& focus) {
 		mLightSpaceMatrices.clear();
+		if (cascades.empty()) {
+			return;
+		}
+
+		auto tc = ECSHandler::registry().pinComponent<const TransformComponent>(getEntityId());
+		if (!tc) {
+			return;
+		}
+
+		const auto s = Math::normalize(tc->getRight());
+		const auto u = Math::normalize(tc->getUp());
+		const auto f = Math::normalize(tc->getForward());
 
 		for (auto& shadowCascade : cascades) {
-			const auto corners = getFrustumCornersWorldSpace(shadowCascade.viewProjection.getProjectionsMatrix(), cameraView);
-
-			Math::Vec4 frustumCenter = corners[0];
-			for (size_t i = 1u; i < 8; i++) {
-				frustumCenter += corners[i];
+			// The first round the focus, if there is one: the corners of the cube about its sphere, for the map's centre
+			// and the depth it spans, and the sphere's own radius for its width.
+			const bool focused = &shadowCascade == &cascades.front() && focus.w > 0.f;
+			std::vector<Math::Vec4> fitPts;
+			if (focused) {
+				for (const float x : { -focus.w, focus.w }) {
+					for (const float y : { -focus.w, focus.w }) {
+						for (const float z : { -focus.w, focus.w }) {
+							fitPts.emplace_back(focus.x + x, focus.y + y, focus.z + z, 1.f);
+						}
+					}
+				}
 			}
-			frustumCenter /= 8.f;
+			else {
+				fitPts = getFrustumCornersWorldSpace(shadowCascade.viewProjection.getProjectionsMatrix(), cameraView);
+			}
 
-			auto tc = ECSHandler::registry().getComponent<TransformComponent>(getEntityId());
+			Math::Vec3 center(0.f);
+			for (const auto& p : fitPts) {
+				center.x += p.x;
+				center.y += p.y;
+				center.z += p.z;
+			}
+			const float invN = 1.f / static_cast<float>(fitPts.size());
+			center.x *= invN;
+			center.y *= invN;
+			center.z *= invN;
 
-			auto s = Math::normalize(tc->getRight());
-			auto u = Math::normalize(tc->getUp());
-			auto f = Math::normalize(tc->getForward());
-
-			auto eye = Math::Vec3(frustumCenter) - f;
-
+			const Math::Vec3 eye = center - f;
 			Math::Mat4 lightView(1);
 			lightView[0][0] = s.x;
 			lightView[1][0] = s.y;
@@ -170,19 +179,34 @@ namespace SFE::ComponentsModule {
 			lightView[0][2] = -f.x;
 			lightView[1][2] = -f.y;
 			lightView[2][2] = -f.z;
-			lightView[3][0] = -Math::dot(s, eye);
-			lightView[3][1] = -Math::dot(u, eye);
+			// Moved along the light only, not across it: the texels then lie on one grid fixed in the world, which
+			// getLightSpaceMatrix snaps the map to. Moved across with the slice's centre, the grid slid under every
+			// shadow as the camera moved or turned, and their edges shimmered as the head only breathed.
+			lightView[3][0] = 0.f;
+			lightView[3][1] = 0.f;
 			lightView[3][2] = Math::dot(f, eye);
-			
-			auto projViewMatrix = getLightSpaceMatrix(corners, lightView, shadowCascade.zMult.x, shadowCascade.zMult.y);
 
+			// The sphere round the slice from the cascade's projection alone, in the camera's own space: the same to the
+			// last bit every frame, and the texel with it. Measured off the slice's corners in the world, a few hundred
+			// metres out, it came out a few tenths of a millimetre different whenever the eye drifted; and the grid,
+			// counted from the world's origin some thirty thousand texels away, slid two or three texels under every
+			// shadow every frame.
+			const float radius = focused ? focus.w : sphereRadius(getFrustumCornersWorldSpace(shadowCascade.viewProjection.getProjectionsMatrix()));
+			Math::Mat4 cullingMatrix;
+			auto projViewMatrix = fitLightSpace(fitPts, lightView, radius, shadowCascade.zMult.x, shadowCascade.zMult.y, resolution.x, &cullingMatrix, &shadowCascade.depthRange, &shadowCascade.worldPerTexel, &shadowCascade.nearPad);
 			mLightSpaceMatrices.push_back(projViewMatrix);
-
-			shadowCascade.frustum = SFE::FrustumModule::createFrustum(projViewMatrix);
+			shadowCascade.frustum = SFE::FrustumModule::createFrustum(cullingMatrix);
 		}
 	}
 
-	SFE::Math::Mat4 CascadeShadowComponent::getLightSpaceMatrix(const std::vector<SFE::Math::Vec4>& corners, const SFE::Math::Mat4& lightView, float nearMultiplier, float farMultiplier) {
+	SFE::Math::Mat4 CascadeShadowComponent::getLightSpaceMatrix(const std::vector<SFE::Math::Vec4>& corners, const SFE::Math::Mat4& lightView, float nearMultiplier, float farMultiplier, float mapSize, SFE::Math::Mat4* cullingMatrix, float* depthRange, float* worldPerTexelOut) {
+		return fitLightSpace(corners, lightView, sphereRadius(corners), nearMultiplier, farMultiplier, mapSize, cullingMatrix, depthRange, worldPerTexelOut, nullptr);
+	}
+
+	namespace {
+	// The light's box over `corners`: across the light the square round the circle of `radius` (and a margin) about their
+	// centre, on the world's grid of its texels; along it their depth, padded.
+	SFE::Math::Mat4 fitLightSpace(const std::vector<SFE::Math::Vec4>& corners, const SFE::Math::Mat4& lightView, float radius, float nearMultiplier, float farMultiplier, float mapSize, SFE::Math::Mat4* cullingMatrix, float* depthRange, float* worldPerTexelOut, float* nearPadOut) {
 		Math::Vec4 transform = lightView * corners[0];
 		auto minX = transform.x;
 		auto maxX = transform.x;
@@ -196,19 +220,84 @@ namespace SFE::ComponentsModule {
 		for (auto i = 1u; i < corners.size(); i++) {
 			transform = lightView * corners[i];
 
-			minX = std::min(minX, transform.x);
-			maxX = std::max(maxX, transform.x);
+			minX = (std::min)(minX, transform.x);
+			maxX = (std::max)(maxX, transform.x);
 
-			minY = std::min(minY, transform.y);
-			maxY = std::max(maxY, transform.y);
+			minY = (std::min)(minY, transform.y);
+			maxY = (std::max)(maxY, transform.y);
 
-			minZ = std::min(minZ, transform.z);
-			maxZ = std::max(maxZ, transform.z);
+			minZ = (std::min)(minZ, transform.z);
+			maxZ = (std::max)(maxZ, transform.z);
 		}
 
-		auto ortho = SFE::MathModule::OrthoProjection({ minX, minY }, { maxX, maxY }, minZ * nearMultiplier, maxZ * farMultiplier);
+		// The circle round the slice's centre that holds the sphere round its corners: the same size however the camera
+		// turns (the corners stay as far from the centre), so a texel keeps its size. Fitted to the slice's outline
+		// across the light, it grew and shrank as the head nodded, and the grid it snaps to with it.
+		float cx = 0.f;
+		float cy = 0.f;
+		for (const auto& corner : corners) {
+			transform = lightView * corner;
+			cx += transform.x;
+			cy += transform.y;
+		}
+		cx /= static_cast<float>(corners.size());
+		cy /= static_cast<float>(corners.size());
 
-		return ortho.getProjectionsMatrix() * lightView;
+		// Widened before the texel is sized: the map spans res texels, so a margin added after sizing them left the
+		// square 2r wide but starting at cx - 1.15r -- off centre by 0.15r, and the circle the lighting picks the
+		// cascade by cut off ground inside the slice on one side, near the camera, where the next cascade had no
+		// shadow for it.
+		radius *= 1.15f;
+		const float res = mapSize > 1.f ? mapSize : 1024.f;
+		float worldPerTexel = (radius * 2.f) / res;
+		if (worldPerTexel < 1e-6f) {
+			worldPerTexel = 1e-6f;
+		}
+
+		minX = cx - radius;
+		maxX = cx + radius;
+		minY = cy - radius;
+		maxY = cy + radius;
+
+		minX = std::floor(minX / worldPerTexel) * worldPerTexel;
+		minY = std::floor(minY / worldPerTexel) * worldPerTexel;
+		maxX = minX + worldPerTexel * res;
+		maxY = minY + worldPerTexel * res;
+
+		if (minZ > maxZ) {
+			std::swap(minZ, maxZ);
+		}
+		const float zRange = (std::max)(maxZ - minZ, 1.f);
+		const float zNearPad = zRange * (std::clamp)(nearMultiplier, 0.5f, 3.f);
+		// The circle reaches past the slice sideways, and so does the ground under it. Ground inside the circle but
+		// further along the light than any corner of the slice sat behind the far plane, and its shadow ended on a
+		// straight line wherever that plane met the floor -- visible on the last cascade, which has nothing past it
+		// to hide the cut. Across a circle of this radius the ground can fall back by up to its diameter.
+		const float zFarPad = (std::max)(zRange * (std::clamp)(farMultiplier, 0.5f, 3.f) * 0.25f, radius * 2.f);
+		// The light looks down -Z: the corner nearest the sun has the greatest z, and the planes are distances ahead of it.
+		// Taken as they came (near the least z, far the greatest) the box was the slice's mirrored about the light's eye, a
+		// metre from its middle: each plane two metres off, and by as much as the slice is longer to one side. The map
+		// nearest the eye, whose far pad is about two metres, ended inside its own slice.
+		const float zNear = -maxZ - zNearPad;
+		const float zFar = -minZ + zFarPad;
+
+		if (depthRange) {
+			*depthRange = (std::max)(zFar - zNear, 1e-4f);
+		}
+		if (worldPerTexelOut) {
+			*worldPerTexelOut = worldPerTexel;
+		}
+		if (nearPadOut) {
+			*nearPadOut = zNearPad;
+		}
+
+		// OpenGL clip Z [-1, 1]. Vulkan RHI matches it via VK_EXT_depth_clip_control.
+		const auto ortho = Math::orthoRH_NO(minX, maxX, minY, maxY, zNear, zFar);
+		if (cullingMatrix) {
+			*cullingMatrix = ortho * lightView;
+		}
+		return ortho * lightView;
+	}
 	}
 
 	const std::vector<Math::Mat4>& CascadeShadowComponent::getCacheLightSpaceMatrices() {
@@ -224,74 +313,4 @@ namespace SFE::ComponentsModule {
 		mLightMatricesCache.clear();
 	}
 
-	void CascadeShadowComponent::debugDraw(const std::vector<SFE::Math::Mat4>& lightSpaceMatrices, const Math::Mat4& cameraProjection, const Math::Mat4& cameraView) {
-		if (lightSpaceMatrices.empty()) {
-			return;
-		}
-
-		GLW::CapabilitiesStack<GLW::CULL_FACE>::push(false);
-		GLW::CapabilitiesStack<GLW::BLEND>::push(true);
-		GLW::BlendFuncStack::push({ GLW::SRC_ALPHA, GLW::ONE_MINUS_SRC_ALPHA });
-		
-
-		auto debugCascadeShader = SHADER_CONTROLLER->loadVertexFragmentShader("shaders/debugCascadeShader.vs", "shaders/debugCascadeShader.fs");
-		debugCascadeShader->use();
-		debugCascadeShader->setUniform("projection", cameraProjection);
-		debugCascadeShader->setUniform("view", cameraView);
-		drawCascadeVolumeVisualizers(lightSpaceMatrices, debugCascadeShader);
-
-		GLW::CapabilitiesStack<GLW::CULL_FACE>::pop();
-		GLW::CapabilitiesStack<GLW::BLEND>::pop();
-		GLW::BlendFuncStack::pop();
-	}
-
-	void CascadeShadowComponent::drawCascadeVolumeVisualizers(const std::vector<SFE::Math::Mat4>& lightMatrices, SFE::ShaderModule::ShaderBase* shader) {
-		static const GLuint indices[] = {
-			0, 2, 3,
-			0, 3, 1,
-			4, 6, 2,
-			4, 2, 0,
-			5, 7, 6,
-			5, 6, 4,
-			1, 3, 7,
-			1, 7, 5,
-			6, 7, 3,
-			6, 3, 2,
-			1, 5, 4,
-			0, 1, 4
-		};
-
-		static const Math::Vec4 colors[] = {
-			{1.0, 0.0, 0.0, 0.5f},
-			{0.0, 1.0, 0.0, 0.5f},
-			{0.0, 0.0, 1.0, 0.5f},
-		};
-
-		GLW::VertexArrays<8> visualizerVAOs;
-
-		GLW::Buffer<GLW::ARRAY_BUFFER, Math::Vec4> visualizerVBOs[8];
-		GLW::Buffer<GLW::ELEMENT_ARRAY_BUFFER, unsigned int> visualizerEBOs[8];
-
-		visualizerVAOs.generate();
-
-		for (int i = 0; i < lightMatrices.size(); ++i) {
-			const auto corners = CascadeShadowComponent::getFrustumCornersWorldSpace(lightMatrices[i]);
-			visualizerVAOs.bind(i);
-			visualizerVBOs[i].generate();
-			visualizerVBOs[i].bind();
-			visualizerVBOs[i].allocateData(corners);
-
-			visualizerEBOs[i].generate();
-			visualizerEBOs[i].bind();
-			visualizerEBOs[i].allocateData(36, indices);
-			visualizerVAOs.addAttribute<Math::Vec4>(0, 3, GLW::AttributeFType::FLOAT, false);
-
-			shader->setUniform("color", colors[i % 3]);
-			GLW::drawVertices(GLW::TRIANGLES, visualizerVAOs.getID(i), 36);
-		}
-
-		visualizerVAOs.bindDefault();
-		GLW::Buffer<GLW::ARRAY_BUFFER>::bindDefaultBuffer();
-		GLW::Buffer<GLW::ELEMENT_ARRAY_BUFFER>::bindDefaultBuffer();
-	}
 }

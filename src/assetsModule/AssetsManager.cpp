@@ -1,23 +1,37 @@
-﻿#include "AssetsManager.h"
+#include "AssetsManager.h"
 
-#include "memoryModule/Allocators.h"
+#include <filesystem>
+
+#include "core/FileSystem.h"
+
 
 namespace AssetsModule {
-	AssetsManager::AssetsManager() : GlobalMemoryUser(new SFE::MemoryModule::MemoryManager(ASSETS_MEMORY_BUFFER_SIZE)) {
-		auto size = ASSETS_MEMORY_BUFFER_SIZE - 1;
-		auto user = std::type_index(typeid(this)).hash_code();
-		mAssetsAllocator = new SFE::MemoryModule::LinearAllocator();
-		mAssetsAllocator->init(size, allocate(size, user));
+	AssetsManager::~AssetsManager() {
+		for (const auto& [id, asset] : mAssets) {
+			delete asset;
+		}
+		for (auto* asset : mReplaced) {
+			delete asset;
+		}
 	}
 
-	AssetsManager::~AssetsManager() {
-		for (const auto& mAsset : mAssetsMap) {
-			mAsset.second->~Asset();
+	std::string AssetsManager::key(const std::string& path) {
+		return std::filesystem::path(path).lexically_normal().generic_string();
+	}
+
+	void AssetsManager::stamp(Asset& asset) {
+		std::error_code error;
+		const auto written = std::filesystem::last_write_time(SFE::FileSystem::resolve(asset.assetPath), error);
+		asset.onDisk = !error;
+		asset.written = error ? std::filesystem::file_time_type{} : written;
+	}
+
+	bool AssetsManager::changedOnDisk(const Asset& asset) {
+		if (!asset.onDisk) {
+			return false;
 		}
-
-		free(const_cast<void*>(mAssetsAllocator->getStartAddress())); //we allocate memory in global memory addresses, so we need to free it 
-		delete mAssetsAllocator;
-
-		delete mGlobalMemoryManager;
+		std::error_code error;
+		const auto written = std::filesystem::last_write_time(SFE::FileSystem::resolve(asset.assetPath), error);
+		return !error && written != asset.written;
 	}
 }

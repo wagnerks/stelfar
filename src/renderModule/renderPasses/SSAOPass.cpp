@@ -1,206 +1,142 @@
 ﻿#include "SSAOPass.h"
 
-#include <random>
-#include <gtc/random.hpp>
+#include <algorithm>
 
-#include "imgui.h"
-#include "assetsModule/TextureHandler.h"
+#include "assetsModule/shaderModule/ShaderBase.h"
+#include "core/Engine.h"
+#include "renderModule/LodRule.h"
+#include "renderModule/PerFrame.h"
+#include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
-#include "assetsModule/shaderModule/ShaderController.h"
 #include "debugModule/Benchmark.h"
-#include "logsModule/logger.h"
 #include "systemsModule/systems/RenderSystem.h"
-#include "systemsModule/SystemsPriority.h"
 
 using namespace SFE::Render::RenderPasses;
 
-float lerp(float a, float b, float f) {
-	return a + f * (b - a);
+void SSAOPass::init(SystemsModule::RenderData& renderDataHandle) {
+	auto* rhi = Engine::instance()->rhi();
+
+	RenderPassDesc mainRPD;
+	mainRPD.colorAttachmentCount = 1;
+	mainRPD.colorAttachments[0].loadOp = AttachmentLoadOp::Clear;
+	mainRPD.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
+	mainRPD.colorAttachments[0].clearColor = {1.f, 1.f, 1.f, 1.f};
+	mainRPD.colorAttachments[0].format = TextureFormat::R8;
+	main = own(rhi->createRenderPass(mainRPD));
+
+	SamplerDesc samplerDesc;
+	samplerDesc.minFilter = FilterMode::Linear;
+	samplerDesc.magFilter = FilterMode::Linear;
+	mData.sampler = own(rhi->createSampler(samplerDesc));
+
+	Render::DescriptorSetLayoutDesc texLayoutDesc;
+	texLayoutDesc.bindings.emplace_back(0, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
+	texLayoutDesc.bindings.emplace_back(1, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
+	texLayoutDesc.bindings.emplace_back(2, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
+	texLayoutDesc.bindings.emplace_back(3, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Fragment);
+	texLayoutDesc.bindings.emplace_back(5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Fragment);
+	mainTexSetLayout = own(rhi->createDescriptorSetLayout(texLayoutDesc));
+	for (auto& slot : mSlots.make()) {
+		slot.mainSet = own(rhi->allocateDescriptorSet(mainTexSetLayout));
+	}
+	mBlur.init(static_cast<uint32_t>(mSlots.size()));
+
+	auto mainPipelineDesc = Utils::screenPipeline(mShaders, main, { mainTexSetLayout }, "shaders/ssao.fs");
+	mainPipeline = own(rhi->createGraphicsPipeline(mainPipelineDesc));
+
+
+	resize(renderDataHandle);
 }
 
-void SSAOPass::init() {
-	
-	mData.mSsaoFbo.bind();
-
-	// SSAO color buffer
-	mData.mSsaoColorBuffer.width = Engine::instance()->getWindow()->getScreenData().renderW;
-	mData.mSsaoColorBuffer.height = Engine::instance()->getWindow()->getScreenData().renderH;
-	mData.mSsaoColorBuffer.parameters.minFilter = GLW::TextureMinFilter::NEAREST;
-	mData.mSsaoColorBuffer.parameters.magFilter = GLW::TextureMagFilter::NEAREST;
-	mData.mSsaoColorBuffer.pixelFormat = GLW::R8;
-	mData.mSsaoColorBuffer.textureFormat = GLW::RED;
-	mData.mSsaoColorBuffer.pixelType = GLW::FLOAT;
-	mData.mSsaoColorBuffer.create();
-
-	mData.mSsaoColorBufferBlur.width = Engine::instance()->getWindow()->getScreenData().renderW;
-	mData.mSsaoColorBufferBlur.height = Engine::instance()->getWindow()->getScreenData().renderH;
-	mData.mSsaoColorBufferBlur.parameters.minFilter = GLW::TextureMinFilter::NEAREST;
-	mData.mSsaoColorBufferBlur.parameters.magFilter = GLW::TextureMagFilter::NEAREST;
-	mData.mSsaoColorBufferBlur.pixelFormat = GLW::R8;
-	mData.mSsaoColorBufferBlur.textureFormat = GLW::RED;
-	mData.mSsaoColorBufferBlur.pixelType = GLW::FLOAT;
-	mData.mSsaoColorBufferBlur.create();
-	
-	mData.mSsaoFbo.addAttachmentTexture(0, &mData.mSsaoColorBuffer);
-	mData.mSsaoFbo.finalize();
-
-	// and blur stage
-	mData.mSsaoBlurFbo.bind();
-	mData.mSsaoBlurFbo.addAttachmentTexture(0, &mData.mSsaoColorBufferBlur);
-	mData.mSsaoBlurFbo.finalize();
-
-	GLW::Framebuffer::bindDefaultFramebuffer();
-	GLW::Framebuffer::bindDefaultFramebuffer();
-	// generate sample kernel
-	// ----------------------
-
-	std::random_device rd;
-	std::mt19937 generator(rd());
-
-	// Define the distribution for the range -5.0f to 15.0f
-	std::uniform_real_distribution<float> distribution(-1.0f, 1.0f);
-	std::uniform_real_distribution<float> distribution2(0.0f, 1.0f);
-
-	for (unsigned int i = 0; i < 64; ++i) {
-		Math::Vec3 sample(distribution(generator), distribution(generator), distribution2(generator));
-		sample = Math::normalize(Math::Vec3{ sample.x, sample.y, sample.z });
-		sample *= distribution(generator);
-		float scale = float(i) / 64.0f;
-
-		// scale samples s.t. they're more aligned to center of kernel
-		scale = lerp(0.1f, 1.0f, scale * scale);
-		sample *= scale;
-		mData.mSsaoKernel.push_back(sample);
+void SSAOPass::resize(SystemsModule::RenderData& renderDataHandle) {
+	auto& resources = *renderDataHandle.resources;
+	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	// As many texels as a screen 1080 lines high gives it: a quarter of the frame's each way at 4K, a half at 1080.
+	const int pixels = static_cast<int>(LodRule::sfeHalfSizePixels(static_cast<float>(screen.renderH)));
+	if (pixels != mSsaoPixels) {
+		// Its targets asked for over another divisor: what it held let go of first, or they are refused.
+		mData.mSsaoFbo.reset();
+		mData.mSsaoColorBuffer.reset();
+		mData.mSsaoColorBufferBlur.reset();
+		mSsaoPixels = pixels;
 	}
-
-	// generate noise texture
-	// ----------------------
-	std::vector<Math::Vec3> ssaoNoise;
-	for (unsigned int i = 0; i < 16; i++) {
-		Math::Vec3 noise(distribution(generator), distribution(generator), 0.0f);
-		// rotate around z-axis (in tangent space)
-		ssaoNoise.push_back(noise);
+	screenTarget(resources, name() + ".color", mData.mSsaoColorBuffer, mData.mSsaoFbo, main, TextureFormat::R8, pixels);
+	// Written by the blur's compute shader.
+	TargetDesc blurred{ TextureFormat::RG16F, pixels };
+	blurred.usage = TextureUsage::Sampled | TextureUsage::Storage;
+	mData.mSsaoColorBufferBlur = resources.target(name() + ".blur", blurred);
+	mSsaoW = (std::max)(1, screen.renderW / pixels);
+	mSsaoH = (std::max)(1, screen.renderH / pixels);
+	// The main set reads the G-buffer: written again along with it, new as well.
+	for (auto& slot : mSlots) {
+		slot.position = {};
+		slot.normal = {};
 	}
-	mData.mNoiseTexture.width = 4;
-	mData.mNoiseTexture.height = 4;
-	mData.mNoiseTexture.parameters.minFilter = GLW::TextureMinFilter::NEAREST;
-	mData.mNoiseTexture.parameters.magFilter = GLW::TextureMagFilter::NEAREST;
-	mData.mNoiseTexture.pixelFormat = GLW::RGB32F;
-	mData.mNoiseTexture.textureFormat = GLW::RGB;
-	mData.mNoiseTexture.pixelType = GLW::FLOAT;
-	mData.mNoiseTexture.create(ssaoNoise.data());
-
-	auto shaderSSAO = SHADER_CONTROLLER->loadVertexFragmentShader("shaders/ssao.vs", "shaders/ssao.fs");
-	shaderSSAO->use();
-	shaderSSAO->setUniform("gPosition", 0);
-	shaderSSAO->setUniform("gNormal", 1);
-	shaderSSAO->setUniform("texNoise", 2);
-
-	shaderSSAO->setUniform("kernelSize", mData.mKernelSize);
-	shaderSSAO->setUniform("radius", mData.mRadius);
-	shaderSSAO->setUniform("bias", mData.mBias);
-	shaderSSAO->setUniform("noiseScale", Math::Vec2{static_cast<float>(Engine::instance()->getWindow()->getScreenData().renderW) / 4.f, static_cast<float>(Engine::instance()->getWindow()->getScreenData().renderW) / 4.f});
-	for (unsigned int i = 0; i < 64; ++i) {
-		shaderSSAO->setUniform(("samples[" + std::to_string(i) + "]").c_str(), mData.mSsaoKernel[i]);
-	}
-
-	auto shaderSSAOBlur = SHADER_CONTROLLER->loadVertexFragmentShader("shaders/ssao.vs", "shaders/ssao_blur.fs");
-	shaderSSAOBlur->use();
-	shaderSSAOBlur->setUniform("ssaoInput", 0);
-
-	float facL = -1.f / (2.f * mData.sigmaL * mData.sigmaL);
-	shaderSSAOBlur->setUniform("sigmaL", mData.sigmaL);
-	shaderSSAOBlur->setUniform("facL", facL);
-
-	float facS = -1.f / (2.f * mData.sigmaS * mData.sigmaS);
-	shaderSSAOBlur->setUniform("sigmaS", mData.sigmaS);
-	shaderSSAOBlur->setUniform("facS", facS);
-
+	renderDataHandle.frame.set(FrameId::SsaoColor, { .texture = mData.mSsaoColorBuffer, .sampler = mData.sampler });
+	renderDataHandle.frame.set(FrameId::SsaoBlur, { .texture = mData.mSsaoColorBufferBlur, .sampler = mData.sampler });
 }
 
-void SSAOPass::render(SystemsModule::RenderData& renderDataHandle) {
+void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
 	FUNCTION_BENCHMARK
-	auto shaderSSAO = SHADER_CONTROLLER->loadVertexFragmentShader("shaders/ssao.vs", "shaders/ssao.fs");
-	auto shaderSSAOBlur = SHADER_CONTROLLER->loadVertexFragmentShader("shaders/ssao.vs", "shaders/ssao_blur.fs");
-	{
-		/*if (ImGui::BeginMainMenuBar()) {
-			if (ImGui::BeginMenu("Debug")) {
-				if (ImGui::BeginMenu("Systems debug")) {
-					ImGui::Checkbox("SSAO", &ssaoDebugWindow);
-					ImGui::EndMenu();
-				}
-				ImGui::EndMenu();
-			}
-		}
-		ImGui::EndMainMenuBar();*/
+
+	auto* rhi = Engine::instance()->rhi();
+	auto& slot = mSlots.now();
+	const auto gPos = renderDataHandle.frame.texture(FrameId::SceneDepth);
+	const auto gPosSamp = renderDataHandle.frame.sampler(FrameId::SceneDepth);
+	const auto gNrm = renderDataHandle.frame.texture(FrameId::GBufferNormal);
+	const auto gNrmSamp = renderDataHandle.frame.sampler(FrameId::GBufferNormal);
+	// The material: which pixels are leaves and blades (sfeGBufferMaterial), what the ground round a tuft is not shaded by.
+	const auto gMat = renderDataHandle.frame.texture(FrameId::GBufferMaterial);
+	const auto gMatSamp = renderDataHandle.frame.sampler(FrameId::GBufferMaterial);
+	if (slot.position.id != gPos.id || slot.normal.id != gNrm.id || slot.material.id != gMat.id) {
+		slot.position = gPos;
+		slot.normal = gNrm;
+		slot.material = gMat;
+		rhi->updateDescriptorSets({
+			{ .set = slot.mainSet, .binding = 0, .images{ { gPos, gPosSamp } } },
+			{ .set = slot.mainSet, .binding = 1, .images{ { gNrm, gNrmSamp } } },
+			{ .set = slot.mainSet, .binding = 2, .images{ { gMat, gMatSamp } } },
+		});
+	}
+	// Without TAA there is nothing to average the rotation, so a moving pattern would only
+	// read as flicker -- hold it still in that case.
+	const auto& graphics = renderDataHandle.graphics;
+	params.power = graphics.ssaoIntensity;
+	params.thinFloor = graphics.ssaoThinFloor;
+	params.radius = graphics.ssaoRadius;
+	params.thickness = graphics.ssaoThickness;
+	params.frameIndex = renderDataHandle.graphics.taa ? static_cast<float>(renderDataHandle.taaFrame % 8) : 0.f;
+	const auto ssaoParams = rhi->allocTransient(params);
+	if (ssaoParams.buffer.id != slot.mainParamsBufferId) {
+		slot.mainParamsBufferId = ssaoParams.buffer.id;
+		rhi->updateDescriptorSets({ { .set = slot.mainSet, .binding = 3, .buffers{ { ssaoParams.buffer, 0, sizeof(SfeSsaoBlock) } } } });
 	}
 
-	if (ssaoDebugWindow) {
-		if (ImGui::Begin("SSAO", &ssaoDebugWindow)) {
-			shaderSSAO->use();
-			if (ImGui::DragInt("kernelSize", &mData.mKernelSize)) {
-				shaderSSAO->setUniform("kernelSize", mData.mKernelSize);
-			}
-			if (ImGui::DragFloat("radius", &mData.mRadius, 0.01f)) {
-				shaderSSAO->setUniform("radius", mData.mRadius);
-			}
-			if (ImGui::DragFloat("bias", &mData.mBias, 0.001f)) {
-				shaderSSAO->setUniform("BIAS", mData.mBias);
-			}
-			if (ImGui::DragFloat("intencity", &mData.intencity, 0.1f)) {
-				shaderSSAO->setUniform("INTENSITY", mData.intencity);
-			}
-
-			if (ImGui::DragFloat("scale", &mData.scale, 0.1f)) {
-				shaderSSAO->setUniform("SCALE", mData.scale);
-			}
-
-			if (ImGui::DragFloat("sample_rad", &mData.sample_rad, 0.1f)) {
-				shaderSSAO->setUniform("SAMPLE_RAD", mData.sample_rad);
-			}
-
-			if (ImGui::DragFloat("max_distance", &mData.max_distance, 0.1f)) {
-				shaderSSAO->setUniform("MAX_DISTANCE", mData.max_distance);
-			}
-			if (ImGui::DragInt("samples", &mData.samples)) {
-				shaderSSAO->setUniform("SAMPLES", mData.samples);
-			}
-
-			if (ImGui::DragFloat("sigmaS", &mData.sigmaS, 0.01f, 0.000001f)) {
-				shaderSSAOBlur->use();
-				float facS = -1.f / (2.f * mData.sigmaS * mData.sigmaS);
-
-				shaderSSAOBlur->setUniform("sigmaS", mData.sigmaS);
-				shaderSSAOBlur->setUniform("facS", facS);
-			}
-			if (ImGui::DragFloat("sigmaL", &mData.sigmaL, 0.01f, 0.000001f)) {
-				shaderSSAOBlur->use();
-				float facL = -1.f / (2.f * mData.sigmaL * mData.sigmaL);
-				shaderSSAOBlur->setUniform("sigmaL", mData.sigmaL);
-				shaderSSAOBlur->setUniform("facL", facL);
-			}
-		}
-		ImGui::End();
+	if (renderDataHandle.cameraMatricesUBO && slot.camera.id != renderDataHandle.cameraMatricesUBO.id) {
+		slot.camera = renderDataHandle.cameraMatricesUBO;
+		rhi->updateDescriptorSets({
+			{ .set = slot.mainSet, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
+		});
 	}
-	
-	mData.mSsaoFbo.bind();
-	GLW::clear(GLW::ColorBit::COLOR);
-	shaderSSAO->use();
-	shaderSSAO->setUniform("projection", renderDataHandle.current.projection);
 
-	GLW::bindTextureToSlot(0, &renderDataHandle.mGeometryPassData->viewPositionBuffer);
-	GLW::bindTextureToSlot(1, &renderDataHandle.mGeometryPassData->normalBuffer);
-	GLW::bindTextureToSlot(2, &mData.mNoiseTexture);
-	Utils::renderQuad();
-	
+	const int w = mSsaoW > 0 ? mSsaoW : (std::max)(1, Engine::instance()->getWindow()->getScreenData().renderW / mSsaoPixels);
+	const int h = mSsaoH > 0 ? mSsaoH : (std::max)(1, Engine::instance()->getWindow()->getScreenData().renderH / mSsaoPixels);
 
-	mData.mSsaoBlurFbo.bind();
-	GLW::clear(GLW::ColorBit::COLOR);
-	shaderSSAOBlur->use();
-	GLW::bindTextureToSlot(0, &mData.mSsaoColorBuffer);
-	Utils::renderQuad();
+	RenderPassBeginInfo beginInfo;
+	beginInfo.width = w;
+	beginInfo.height = h;
+	beginInfo.framebuffer = mData.mSsaoFbo;
+	beginInfo.renderPass = main;
+	rhi->cmdBeginRenderPass(cmd, beginInfo);
+	rhi->cmdBindPipeline(cmd, mainPipeline);
+	const DescriptorSetHandle mainSet = slot.mainSet;
+	rhi->cmdBindDescriptorSets(cmd, mainPipeline, 0, &mainSet, 1, &ssaoParams.offset, 1);
+	Utils::renderQuad(cmd);
+	rhi->cmdEndRenderPass(cmd);
 
-	mData.mSsaoBlurFbo.bindDefaultFramebuffer();
-	GLW::Framebuffer::bindDefaultFramebuffer();
-	renderDataHandle.mSSAOPassData = &mData;
+	// A texel of the AO stands for the full-size pixel at mSsaoPixels times its place (ssao.fs); open sky is unoccluded.
+	const BlockBlur::Inputs inputs{ .source = { mData.mSsaoColorBuffer, mData.sampler }, .depth = { gPos, gPosSamp },
+		.material = { gMat, gMatSamp }, .normal = { gNrm, gNrmSamp }, .camera = renderDataHandle.cameraMatricesUBO, .target = mData.mSsaoColorBufferBlur };
+	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = 0.01f, .tolBase = 0.02f, .skyValue = 1.f, .scale = mSsaoPixels },
+		static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 }

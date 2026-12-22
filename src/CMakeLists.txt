@@ -1,5 +1,5 @@
-﻿# Add source to this project's executable.
-cmake_minimum_required (VERSION 3.8)
+# Add source to this project's executable.
+cmake_minimum_required (VERSION 3.10)
 
 file(GLOB_RECURSE SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp"
@@ -8,30 +8,108 @@ file(GLOB_RECURSE SRC
 	"${CMAKE_CURRENT_SOURCE_DIR}/*.cc"
 )
 
-set(EXCLUDE_DIR_1 ${CMAKE_CURRENT_SOURCE_DIR}/submodules/JoltPhysics)
+set(EXCLUDE_DIR_1 ${CMAKE_CURRENT_SOURCE_DIR}/submodules/JoltPhysics ${CMAKE_CURRENT_SOURCE_DIR}/submodules/ecss ${CMAKE_CURRENT_SOURCE_DIR}/submodules/meshoptimizer ${CMAKE_CURRENT_SOURCE_DIR}/submodules/miniaudio ${CMAKE_CURRENT_SOURCE_DIR}/submodules/enet)
+# file(GLOB_RECURSE SUBMODULES_FILES "${CMAKE_CURRENT_SOURCE_DIR}/submodules/*")
+# list(REMOVE_ITEM SRC ${SUBMODULES_FILES})
+# file(GLOB_RECURSE SUBMODULES_FILES "${CMAKE_CURRENT_SOURCE_DIR}/submodules/ecss/*")
+# list(REMOVE_ITEM SRC ${SUBMODULES_FILES})
 
 foreach(EXCLUDE_DIR ${EXCLUDE_DIR_1})
-    file(GLOB_RECURSE EXCLUDE_FILES ${EXCLUDE_DIR}/*.cpp ${EXCLUDE_DIR}/*.h ${EXCLUDE_DIR}/*.hpp)
+   	file(GLOB_RECURSE EXCLUDE_FILES ${EXCLUDE_DIR}/*)
     list(REMOVE_ITEM SRC ${EXCLUDE_FILES})
 endforeach()
 
+list(APPEND SRC "${CMAKE_CURRENT_SOURCE_DIR}/assetsModule/modelModule/mikktspace.c")
+
 if (EDITOR)
 	message("-- engine with editor")
-	add_library(${ENGINE_NAME} STATIC ${SRC})
-	add_definitions(-DEDITOR_ENABLED)
 else()
 	message("-- engine without editor")
-	add_executable(${ENGINE_NAME} ${SRC})
 endif()
 
+message("-- engine as library")
+add_library(${ENGINE_NAME} STATIC ${SRC})
+# Extends the RHI value types with the engine's math types; see rhi/RhiTypes.h.
+target_compile_definitions(${ENGINE_NAME} PUBLIC SFE_RHI_USER_CONFIG="core/RhiConfig.h")
+target_link_libraries(${ENGINE_NAME} PUBLIC sfe_rhi)
+
+if(EDITOR)
+	target_compile_definitions(${ENGINE_NAME} PRIVATE EDITOR_ENABLED)
+endif()
+
+# The engine is a library. Whoever builds a game with it brings its own executable, links this and puts the engine
+# together: Engine::init(config), the modules it wants (core/DefaultSystems.h), its own systems, Engine::start().
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SRC})
 
-target_include_directories(${ENGINE_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/submodules")
+add_subdirectory(submodules/ecss)
+target_link_libraries(${ENGINE_NAME} PUBLIC ecss)
+
+# Mesh simplification for the LOD chain the loader builds.
+add_subdirectory(submodules/meshoptimizer)
+target_link_libraries(${ENGINE_NAME} PRIVATE meshoptimizer)
+
+# Audio. miniaudio is one C file; its own CMakeLists also looks for libvorbis/libopus and builds extra nodes, of
+# which the engine takes only the reverb, for AudioSystem's reverb.
+add_library(miniaudio STATIC
+	"${CMAKE_CURRENT_SOURCE_DIR}/submodules/miniaudio/miniaudio.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/submodules/miniaudio/extras/nodes/ma_reverb_node/ma_reverb_node.c"
+)
+target_include_directories(miniaudio PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/submodules/miniaudio")
+target_link_libraries(${ENGINE_NAME} PRIVATE miniaudio)
+
+# Block compression of the textures read from files (TextureHandler): bc7enc's BC7 and rgbcx's BC4, two files of
+# bc7enc_rdo. rgbcx takes its smaller table: BC4 does not use it at all.
+add_library(bc7enc STATIC
+	"${ENGINE_PATH}/lib/bc7enc/bc7enc.cpp"
+	"${ENGINE_PATH}/lib/bc7enc/rgbcx.cpp"
+)
+target_compile_definitions(bc7enc PUBLIC RGBCX_USE_SMALLER_TABLES=1)
+target_include_directories(bc7enc PUBLIC "${ENGINE_PATH}/lib/bc7enc")
+target_link_libraries(${ENGINE_NAME} PRIVATE bc7enc)
+
+# Videos of what is drawn (Render::VideoRecorder): Windows' Media Foundation, its sink writer and H.264 encoder.
+if(WIN32)
+	target_link_libraries(${ENGINE_NAME} PRIVATE mfplat mfreadwrite mfuuid)
+endif()
+
+# Online play over UDP (networkModule/EnetTransport). ENet is a handful of C files; its own CMakeLists builds them the
+# same way, but also sets up install rules and a shared variant the engine has no use for.
+file(GLOB ENET_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/submodules/enet/*.c")
+add_library(enet STATIC ${ENET_SOURCES})
+target_include_directories(enet PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/submodules/enet/include")
+if (WIN32)
+	target_link_libraries(enet PUBLIC ws2_32 winmm)
+endif()
+target_link_libraries(${ENGINE_NAME} PRIVATE enet)
+
+# ecss is header-only and templated, so every translation unit that opens a view has to
+# parse the whole thing, and only a fifth of that is ecss's own code -- the rest is the
+# <vector>/<atomic>/<algorithm>/<memory> closure underneath it. Thirty-one files here
+# include it, most of them transitively through core/ECSHandler.h.
+#
+# Worth 32% of compiler front-end time over a six-file sample, and not a net loss on any
+# single file in it, including files that never name ecss themselves. Re-check with
+# scripts/measure-frontend.ps1 -- and note why that script exists rather than a stopwatch
+# on a full build: see the warning in the top-level CMakeLists.txt.
+#
+# Angle brackets so it is looked up on the include path; a bare name would be taken as a
+# path relative to this directory. mikktspace.c opts out rather than the header being
+# wrapped in a COMPILE_LANGUAGE genex, because the '>' of <ecss/Registry.h> would close the
+# genex early -- and a C compile cannot consume a C++ precompiled header either way.
+target_precompile_headers(${ENGINE_NAME} PRIVATE <ecss/Registry.h>)
+set_source_files_properties(
+	"${CMAKE_CURRENT_SOURCE_DIR}/assetsModule/modelModule/mikktspace.c"
+	PROPERTIES SKIP_PRECOMPILE_HEADERS ON
+)
+
+target_include_directories(${ENGINE_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/submodules/myPhysicsEngine")
 target_include_directories(${ENGINE_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/submodules/JoltPhysics")
 target_include_directories(${ENGINE_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+# The shaders' files: a struct a shader and C++ share is written once in one of them (renderModule/GpuShared.h), and an
+# application's own shared files include the engine's (sfe_shared.glsl) by name.
+target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/bin/shaders")
 
 target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/jsoncpp/include")
-target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/glm")
 target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/stb")
 
 target_link_libraries(${ENGINE_NAME} LINK_PUBLIC Jolt)
@@ -42,76 +120,244 @@ target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/glfw/includ
 target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/assimp/include")
 target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/freetype/include")
 
-if(MSVC)
-	target_link_libraries(${ENGINE_NAME}
-		PUBLIC
+
+
+target_link_libraries(${ENGINE_NAME}
+	PUBLIC
 		glad
 		imgui
-		"${ENGINE_PATH}/lib/glfw/glfw3.lib"
 		OpenGL::GL
-	debug
-		"${ENGINE_PATH}/lib/freetype/lib/win/debug/freetyped.lib"
-	optimized
+	)
+
+# Shared third-party DLLs: IMPORTED location is the source of truth.
+# CMake stages them into out/<Config>/ThirdParty; Windows has no rpath.
+set(SFE_NATIVE_SHARED_LIBS "")
+if(MSVC)
+	add_library(sfe_assimp SHARED IMPORTED GLOBAL)
+	set_target_properties(sfe_assimp PROPERTIES
+		IMPORTED_IMPLIB "${ENGINE_PATH}/lib/assimp/Release/assimp-vc143-mt.lib"
+		IMPORTED_LOCATION "${ENGINE_PATH}/lib/assimp/Release/assimp-vc143-mt.dll"
+	)
+	add_library(sfe_jsoncpp SHARED IMPORTED GLOBAL)
+	set_target_properties(sfe_jsoncpp PROPERTIES
+		IMPORTED_IMPLIB "${ENGINE_PATH}/lib/jsoncpp/lib/release/jsoncpp.lib"
+		IMPORTED_LOCATION "${ENGINE_PATH}/lib/jsoncpp/lib/release/jsoncpp.dll"
+	)
+	# Steam Audio (Apache 2.0): the HRTF and the air absorption AudioSystem hears world sounds through. Delay-loaded, so
+	# a run without an audio device (the None backend, the tests) never loads it.
+	add_library(sfe_phonon SHARED IMPORTED GLOBAL)
+	set_target_properties(sfe_phonon PROPERTIES
+		IMPORTED_IMPLIB "${ENGINE_PATH}/lib/steamaudio/lib/windows-x64/phonon.lib"
+		IMPORTED_LOCATION "${ENGINE_PATH}/lib/steamaudio/lib/windows-x64/phonon.dll"
+	)
+	target_include_directories(${ENGINE_NAME} PRIVATE "${ENGINE_PATH}/lib/steamaudio/include")
+	set(SFE_NATIVE_SHARED_LIBS sfe_assimp sfe_jsoncpp sfe_phonon)
+	set(SFE_NATIVE_SHARED_LIBS "${SFE_NATIVE_SHARED_LIBS}" CACHE INTERNAL "Imported native shared libs")
+endif()
+
+macro(sfe_stage_app tgt)
+	set_target_properties(${tgt} PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${SFE_STAGE_ROOT}/${tgt}/$<CONFIG>"
+		RUNTIME_OUTPUT_DIRECTORY_DEBUG "${SFE_STAGE_ROOT}/${tgt}/Debug"
+		RUNTIME_OUTPUT_DIRECTORY_RELEASE "${SFE_STAGE_ROOT}/${tgt}/Release"
+		RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${SFE_STAGE_ROOT}/${tgt}/RelWithDebInfo"
+		RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${SFE_STAGE_ROOT}/${tgt}/MinSizeRel"
+	)
+	sfe_stage_dxc(${tgt})
+	if(MSVC AND SFE_NATIVE_SHARED_LIBS)
+		foreach(_lib ${SFE_NATIVE_SHARED_LIBS})
+			target_link_options(${tgt} PRIVATE "/DELAYLOAD:$<TARGET_FILE_NAME:${_lib}>")
+		endforeach()
+		target_link_libraries(${tgt} PRIVATE delayimp)
+		set(_dlls)
+		foreach(_lib ${SFE_NATIVE_SHARED_LIBS})
+			list(APPEND _dlls "$<TARGET_FILE:${_lib}>")
+		endforeach()
+		add_custom_command(TARGET ${tgt} POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${tgt}>/ThirdParty"
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_dlls} "$<TARGET_FILE_DIR:${tgt}>/ThirdParty/"
+			COMMENT "Stage ThirdParty DLLs for ${tgt}"
+		)
+	endif()
+	# DLSS's runtime (rhi/CMakeLists.txt): NGX looks for it beside the executable.
+	if(MSVC AND SFE_DLSS_RUNTIME)
+		add_custom_command(TARGET ${tgt} POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SFE_DLSS_RUNTIME}" "$<TARGET_FILE_DIR:${tgt}>/"
+			COMMENT "Stage the DLSS runtime for ${tgt}"
+		)
+	endif()
+endmacro()
+# A game's executable calls this itself: sfe_stage_app(MyGame) puts the runtime libraries beside it.
+
+# The code that decides what a piece of work comes to, for a cache of that work to be keyed by (core/CodeIdentity.h):
+#     sfe_code_identity(MyGame world ROOTS src/World.cpp FOLLOW src/ INCLUDES src [GROUPS src/Soil.cpp "Soil *"] [READERS Mine])
+# gives MyGame the constant SFE::CodeIdentity::world, worked out anew by every build (core/code_identity.cmake says what
+# each list is) and compiled again only when it changed. Paths are the caller's own.
+function(sfe_code_identity tgt name)
+	cmake_parse_arguments(PARSE_ARGV 2 _of "" "" "ROOTS;FOLLOW;INCLUDES;GROUPS;READERS")
+	set(_dir "${CMAKE_CURRENT_BINARY_DIR}/code_identity")
+	set(NAME "${name}")
+	set(OUT "${_dir}/${name}.cpp")
+	foreach(_list ROOTS FOLLOW INCLUDES)
+		set(${_list} "")
+		foreach(_path IN LISTS _of_${_list})
+			# Not get_filename_component: a FOLLOW may be the beginning of a name, and its last / counts.
+			if(NOT IS_ABSOLUTE "${_path}")
+				set(_path "${CMAKE_CURRENT_SOURCE_DIR}/${_path}")
+			endif()
+			list(APPEND ${_list} "${_path}")
+		endforeach()
+	endforeach()
+	set(GROUPS "")
+	while(_of_GROUPS)
+		list(POP_FRONT _of_GROUPS _path _group)
+		list(APPEND GROUPS "${CMAKE_CURRENT_SOURCE_DIR}/${_path}" "${_group}")
+	endwhile()
+	set(READERS "${_of_READERS}")
+	set(SALT "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+	set(_text "")
+	foreach(_variable NAME OUT ROOTS FOLLOW INCLUDES GROUPS READERS SALT)
+		string(APPEND _text "set(${_variable} [==[${${_variable}}]==])\n")
+	endforeach()
+	file(CONFIGURE OUTPUT "${_dir}/${name}.settings.cmake" CONTENT "${_text}" @ONLY)
+	set(_run "${CMAKE_COMMAND}" "-DSETTINGS=${_dir}/${name}.settings.cmake" -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/core/code_identity.cmake")
+	execute_process(COMMAND ${_run} COMMAND_ERROR_IS_FATAL ANY)
+	add_custom_target(${tgt}_code_${name} COMMAND ${_run} BYPRODUCTS "${OUT}" VERBATIM COMMENT "The code of ${name}")
+	set_target_properties(${tgt}_code_${name} PROPERTIES FOLDER Generated)
+	target_sources(${tgt} PRIVATE "${OUT}")
+	add_dependencies(${tgt} ${tgt}_code_${name})
+endfunction()
+
+if(MSVC)
+	# Add PDH for SystemLoadHelper + Windows version/UNICODE defines
+	target_compile_definitions(${ENGINE_NAME} PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00)
+
+	target_link_libraries(${ENGINE_NAME}
+	PUBLIC
+		"${ENGINE_PATH}/lib/glfw/glfw3.lib"
+		ws2_32
+		pdh
 		"${ENGINE_PATH}/lib/freetype/lib/win/release/freetype.lib"
-	debug
-		"${ENGINE_PATH}/lib/jsoncpp/lib/debug/jsoncpp.lib"
-	optimized
-		"${ENGINE_PATH}/lib/jsoncpp/lib/release/jsoncpp.lib"
-	debug
-		"${ENGINE_PATH}/lib/assimp/Debug/assimp-vc143-mtd.lib"
-	optimized
-		"${ENGINE_PATH}/lib/assimp/Release/assimp-vc143-mt.lib"
-	optimized
+		sfe_jsoncpp
+		sfe_assimp
+		sfe_phonon
 		MSVCRT
 	)
+
 	set(CMAKE_EXE_LINKER_FLAGS "/NODEFAULTLIB:MSVCRT")
 	set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
 	set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS} /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
-
-	add_custom_command(TARGET ${ENGINE_NAME}
-	POST_BUILD
-		COMMAND ${CMAKE_COMMAND} -E copy ${ENGINE_PATH}/lib/assimp/Release/assimp-vc143-mt.dll ${CMAKE_SOURCE_DIR}/.
-		COMMAND ${CMAKE_COMMAND} -E copy ${ENGINE_PATH}/lib/assimp/Debug/assimp-vc143-mtd.dll ${CMAKE_SOURCE_DIR}/.
-		COMMAND ${CMAKE_COMMAND} -E copy ${ENGINE_PATH}/lib/jsoncpp/lib/debug/jsoncpp_d.dll ${CMAKE_SOURCE_DIR}/.
-		COMMAND ${CMAKE_COMMAND} -E copy ${ENGINE_PATH}/lib/jsoncpp/lib/release/jsoncpp.dll ${CMAKE_SOURCE_DIR}/.
-	)
 elseif(XCODE)
 	set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++20")
 	add_definitions(-std=c++20)
 
 	target_link_libraries(${ENGINE_NAME}
-		PUBLIC
-		imgui
-		glad
+	PUBLIC
 		${ENGINE_PATH}/lib/glfw/lib-arm64/libglfw.3.dylib
 		${ENGINE_PATH}/lib/glfw/lib-arm64/libglfw3.a
-		
-		OpenGL::GL
 		pthread
 	debug
 		${ENGINE_PATH}/lib/jsoncpp/lib/macos/debug/libjsoncpp.dylib
-	optimized
+		optimized
 		${ENGINE_PATH}/lib/jsoncpp/lib/macos/release/libjsoncpp.dylib
-	debug
+		debug
 		${ENGINE_PATH}/lib/assimp/macos/debug/libassimpd.dylib
-	optimized
+		optimized
 		${ENGINE_PATH}/lib/assimp/macos/release/libassimp.dylib
 	)
 endif()
 
-if(VLD)
-	include_directories("${ENGINE_PATH}/utils/VisualLeakDetector/include")
-	target_link_libraries(${ENGINE_NAME}
-		PUBLIC
-		"${ENGINE_PATH}/utils/VisualLeakDetector/lib/Win64/vld.lib"
-	)
-	add_custom_command(TARGET ${ENGINE_NAME}
-	POST_BUILD
-	COMMAND ${CMAKE_COMMAND} -E copy ${ENGINE_PATH}/utils/VisualLeakDetector/bin/Win64/dbghelp.dll ${ENGINE_PATH}/.
-	COMMAND ${CMAKE_COMMAND} -E copy ${ENGINE_PATH}/utils/VisualLeakDetector/bin/Win64/Microsoft.DTfW.DHL.manifest ${ENGINE_PATH}/.
-	COMMAND ${CMAKE_COMMAND} -E copy ${ENGINE_PATH}/utils/VisualLeakDetector/bin/Win64/vld_x64.dll ${ENGINE_PATH}/.
-	)
-	add_definitions(-DVLD=true)
 
-	message(visual leak detector : ON)
+# RHI conformance suite. Off by default: it fetches googletest and needs a GPU, neither of which
+# an ordinary build of the engine should pay for. Same shape as the ecss suite next door.
+option(SFE_BUILD_RHI_TESTS "Build the RHI conformance tests" OFF)
+# Engine unit tests: the engine on the None backend, no window and no GPU, with a fixed frame step.
+option(SFE_BUILD_ENGINE_TESTS "Build the engine unit tests (no rendering)" OFF)
+
+if(SFE_BUILD_RHI_TESTS OR SFE_BUILD_ENGINE_TESTS)
+	include(CTest)
+	include(FetchContent)
+	set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+	FetchContent_Declare(
+		googletest
+		URL https://github.com/google/googletest/archive/refs/tags/v1.17.0.zip
+		UPDATE_DISCONNECTED TRUE
+		DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+	)
+	set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+	set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+	FetchContent_MakeAvailable(googletest)
+endif()
+
+if(SFE_BUILD_RHI_TESTS)
+	file(GLOB RHI_TEST_SOURCES CONFIGURE_DEPENDS "${ENGINE_PATH}/tests/*.cpp")
+	add_executable(rhi_tests ${RHI_TEST_SOURCES})
+	# Links the RHI and nothing else of the engine. The tests borrow only the header-only math types, through
+	# the same RhiTypes extension the engine uses, for their push-constant structs.
+	# bc7enc: the compressed levels are encoded as TextureHandler encodes them.
+	target_link_libraries(rhi_tests PRIVATE sfe_rhi gtest bc7enc)
+	target_include_directories(rhi_tests PRIVATE
+		"${ENGINE_PATH}/tests"
+		"${CMAKE_CURRENT_SOURCE_DIR}"
+	)
+	target_compile_definitions(rhi_tests PRIVATE SFE_RHI_USER_CONFIG="core/RhiConfig.h")
+	set_target_properties(rhi_tests PROPERTIES CXX_STANDARD 23)
+	# A console subsystem, unlike the editor: the suite reports through stdout.
+	if(MSVC)
+		set_target_properties(rhi_tests PROPERTIES LINK_FLAGS "/SUBSYSTEM:CONSOLE")
+		# The project links with /NODEFAULTLIB:MSVCRT and names the CRT explicitly; the engine target does
+		# that for its consumers, and the suite no longer links the engine.
+		target_link_libraries(rhi_tests PRIVATE MSVCRT)
+	endif()
+	set_target_properties(rhi_tests PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${SFE_STAGE_ROOT}/rhi_tests/$<CONFIG>"
+		RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${SFE_STAGE_ROOT}/rhi_tests/RelWithDebInfo"
+		RUNTIME_OUTPUT_DIRECTORY_RELEASE "${SFE_STAGE_ROOT}/rhi_tests/Release"
+		RUNTIME_OUTPUT_DIRECTORY_DEBUG "${SFE_STAGE_ROOT}/rhi_tests/Debug"
+	)
+	# The tests load their shaders through relative paths, so they only run from the asset root.
+	set_target_properties(rhi_tests PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${ENGINE_PATH}/bin")
+	# Its own shaders read from engine/tests/assets, the engine's (sfe.glsl, which they include) from engine/bin (the
+	# working directory); what it compiles of them cached in the build's folder.
+	target_compile_definitions(rhi_tests PRIVATE SFE_RHI_TESTS_SHADER_CACHE="${CMAKE_CURRENT_BINARY_DIR}/rhi_tests_shader_cache"
+		SFE_RHI_TESTS_ASSETS="${ENGINE_PATH}/tests/assets")
+	sfe_stage_dxc(rhi_tests)
+	add_test(NAME rhi_tests COMMAND rhi_tests WORKING_DIRECTORY "${ENGINE_PATH}/bin")
+endif()
+
+if(SFE_BUILD_ENGINE_TESTS)
+	file(GLOB ENGINE_TEST_SOURCES CONFIGURE_DEPENDS "${ENGINE_PATH}/tests/engine/*.cpp")
+	# Left out of the default build: built when its target is asked for (--target engine_tests); ctest runs it once
+	# built.
+	add_executable(engine_tests EXCLUDE_FROM_ALL ${ENGINE_TEST_SOURCES})
+	target_link_libraries(engine_tests PRIVATE ${ENGINE_NAME} gtest)
+	target_include_directories(engine_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${ENGINE_PATH}/tests/engine")
+	set_target_properties(engine_tests PROPERTIES
+		FOLDER Engine
+		CXX_STANDARD 23
+		VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+	)
+	if(MSVC)
+		set_target_properties(engine_tests PROPERTIES LINK_FLAGS "/SUBSYSTEM:CONSOLE")
+		# The hot patcher reads where each symbol went from the map beside the program (hotPatchModule/LinkerMap.h).
+		target_link_options(engine_tests PRIVATE "/MAP:$<TARGET_FILE_DIR:engine_tests>/engine_tests.map")
+	endif()
+	# What the hot patch test patches (tests/engine/hotPatch/Subject.cpp): in the tests as its version 1, and as 2 to 5,
+	# object files of their own built with them, which the test links into itself as it runs (HotPatchTests.cpp).
+	target_sources(engine_tests PRIVATE "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
+	foreach(_version 2 3 4 5)
+		add_library(engine_tests_hot_patch_v${_version} OBJECT EXCLUDE_FROM_ALL "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
+		target_compile_definitions(engine_tests_hot_patch_v${_version} PRIVATE SFE_HOT_PATCH_VERSION=${_version})
+		set_target_properties(engine_tests_hot_patch_v${_version} PROPERTIES FOLDER Engine CXX_STANDARD 23)
+		add_dependencies(engine_tests engine_tests_hot_patch_v${_version})
+	endforeach()
+	target_compile_definitions(engine_tests PRIVATE SFE_HOT_PATCH_OBJECTS="${CMAKE_CURRENT_BINARY_DIR}" SFE_HOT_PATCH_CONFIG="$<CONFIG>")
+	# Links the whole engine, so it needs the native DLLs next to it like the apps.
+	sfe_stage_app(engine_tests)
+	# The engine's content read from engine/bin, the tests' own (engine/tests/assets) laid in a folder of the build's,
+	# where all the run writes goes (EngineTestFixture.h): nothing is written into the engine's sources.
+	target_compile_definitions(engine_tests PRIVATE SFE_ENGINE_TESTS_ENGINE_CONTENT="${ENGINE_PATH}/bin"
+		SFE_ENGINE_TESTS_ASSETS="${ENGINE_PATH}/tests/assets" SFE_ENGINE_TESTS_ROOT="${CMAKE_CURRENT_BINARY_DIR}/engine_tests_root"
+		SFE_ENGINE_TESTS_CMAKE="${CMAKE_COMMAND}" SFE_ENGINE_TESTS_CODE_IDENTITY="${CMAKE_CURRENT_SOURCE_DIR}/core/code_identity.cmake")
+	add_test(NAME engine_tests COMMAND engine_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()

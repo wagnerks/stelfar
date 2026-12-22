@@ -1,66 +1,31 @@
 ﻿#pragma once
 
-#include <shared_mutex>
+#include <functional>
 
 #include "mathModule/Forward.h"
 #include "mathModule/Quaternion.h"
 
 #include "componentsModule/ComponentBase.h"
-#include "propertiesModule/Serializable.h"
 
 namespace SFE::ComponentsModule {
-	class TransformComponent : public ecss::ComponentInterface, public PropertiesModule::Serializable {
+	/**
+	 * @brief Position, rotation and scale of one entity.
+	 *
+	 * Trivially copyable, and worth keeping that way: this is the component every frame walks,
+	 * so it is the one whose array benefits most from ecss relocating sectors with a memmove
+	 * instead of a move constructor per element.
+	 *
+	 * Setters, reloadTransform and copyTransform take a lock striped by entity and kept outside the
+	 * component: TransformSystem's worker reloads while the main thread sets values and reloads the
+	 * camera. The reference getters are not synchronised; code on another thread than the one
+	 * changing the entity reads copyTransform, or the TransformMatComp copy the worker publishes.
+	 *
+	 * A new one is dirty and tells no one: the registry's add listener tells TransformSystem once
+	 * it is stored (Core::init).
+	 */
+	class TransformComponent : public ecss::ComponentInterface {
 	public:
-		TransformComponent(const TransformComponent& other)
-			: ecss::ComponentInterface(other),
-			  PropertiesModule::Serializable(other),
-			  mDirty(other.mDirty),
-			  mRotateQuaternion(other.mRotateQuaternion),
-			  mTransform(other.mTransform),
-			  mPos(other.mPos),
-			  mScale(other.mScale),
-			  mRotate(other.mRotate) {}
-
-		TransformComponent& operator=(const TransformComponent& other) {
-			if (this == &other)
-				return *this;
-			ecss::ComponentInterface::operator =(other);
-			PropertiesModule::Serializable::operator =(other);
-			mDirty = other.mDirty;
-			mRotateQuaternion = other.mRotateQuaternion;
-			mTransform = other.mTransform;
-			mPos = other.mPos;
-			mScale = other.mScale;
-			mRotate = other.mRotate;
-			return *this;
-		}
-
-		TransformComponent(TransformComponent&& other) noexcept
-			: ecss::ComponentInterface(std::move(other)),
-			  PropertiesModule::Serializable(std::move(other)),
-			  mDirty(other.mDirty),
-			  mRotateQuaternion(std::move(other.mRotateQuaternion)),
-		      mTransform(std::move(other.mTransform)),
-			  mPos(std::move(other.mPos)),
-			  mScale(std::move(other.mScale)),
-			  mRotate(std::move(other.mRotate)){}
-
-		TransformComponent& operator=(TransformComponent&& other) noexcept {
-			if (this == &other)
-				return *this;
-			ecss::ComponentInterface::operator =(std::move(other));
-			PropertiesModule::Serializable::operator =(std::move(other));
-			mDirty = other.mDirty;
-			mTransform = std::move(other.mTransform);
-			mRotateQuaternion = std::move(other.mRotateQuaternion);
-			mPos = std::move(other.mPos);
-			mScale = std::move(other.mScale);
-			mRotate = std::move(other.mRotate);
-			return *this;
-		}
-
-		TransformComponent(ecss::SectorId id) : ComponentInterface(id) { markDirty(); };
-		~TransformComponent() override;
+		TransformComponent(ecss::SectorId id) : ComponentInterface(id) {}
 
 		const Math::Vec3& getPos(bool global = false) const;
 		void setX(float x);
@@ -84,6 +49,8 @@ namespace SFE::ComponentsModule {
 		void setScale(const Math::Vec3& scale);
 
 		const Math::Mat4& getTransform() const;
+		// A whole matrix even while another thread reloads it.
+		Math::Mat4 copyTransform() const;
 		void setTransform(const Math::Mat4& transform);
 
 		Math::Mat4 getRotationMatrix() const;
@@ -91,30 +58,28 @@ namespace SFE::ComponentsModule {
 		Math::Mat4 calculateLocalTransform() const;
 		Math::Mat4 getViewMatrix() const;
 
-		Math::Vec3 getRight();
-		Math::Vec3 getUp();
-		Math::Vec3 getBackward();
-		Math::Vec3 getForward();
+		Math::Vec3 getRight() const;
+		Math::Vec3 getUp() const;
+		Math::Vec3 getBackward() const;
+		Math::Vec3 getForward() const;
 
 		void reloadTransform();
 
 		void markDirty();
 		bool isDirty() const;
 
-		void deserialize(const Json::Value& data) override;
-		void serialize(Json::Value& data) override;
-
 	private:
-		bool mDirty = false;
+		// Writes a value and raises the flag under the lock, then notifies TransformSystem.
+		void change(const std::function<void()>& write);
+
+		bool mDirty = true;
 
 		Math::Quaternion<float> mRotateQuaternion;
 		Math::Mat4 mTransform = Math::Mat4{ 1.f };
 
 		Math::Vec3 mPos = {0.f};
 		Math::Vec3 mScale = { 1.f };
-		Math::Vec3 mRotate = { 0.f }; 
-		
-		mutable std::shared_mutex mtx;
+		Math::Vec3 mRotate = { 0.f };
 	};
 
 	struct TransformMatComp {

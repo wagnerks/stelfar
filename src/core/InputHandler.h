@@ -1,5 +1,4 @@
 ﻿#pragma once
-#include <functional>
 
 #include "mathModule/Forward.h"
 #include "..\windowsModule\Window.h"
@@ -172,47 +171,8 @@ namespace SFE::CoreModule {
 		MOD_NUM_LOCK = 0x0020
 	};
 
-	class InputObserver;
-
-	class InputProvider : public Singleton<InputProvider> {
-		friend Singleton;
-		friend InputObserver;
-	public:
-		inline void fireEvent(InputKey key, InputEventType type) const;
-		inline void fireEvent(Math::DVec2 mousePos, MouseButton key, InputEventType type) const;
-		inline void fireEvent(Math::DVec2 mousePos, Math::DVec2 mouseOffset) const;
-		inline void fireEvent(Math::DVec2 scrollOffset) const;
-
-	private:
-		inline void subscribe(InputObserver* observer);
-		inline void unsubscribe(InputObserver* observer);
-
-		InputProvider() = default;
-
-		std::vector<InputObserver*> mKeyObservers;
-	};
-
-	class InputObserver {
-		friend InputProvider;
-	public:
-		InputObserver(const InputObserver& other);
-		InputObserver(InputObserver&& other) noexcept;
-
-		InputObserver& operator=(const InputObserver& other);
-		InputObserver& operator=(InputObserver&& other) noexcept;
-
-		InputObserver();
-
-		virtual ~InputObserver();
-
-	protected:
-		std::function<void(InputKey, InputEventType)> onKeyEvent;
-		std::function<void(Math::DVec2, MouseButton, InputEventType)> onMouseBtnEvent;
-
-		std::function<void(Math::DVec2)> onScrollEvent;
-		std::function<void(Math::DVec2, Math::DVec2)> onMouseEvent;
-	};
-
+	// The window's input handed on: the keys, the mouse's buttons, its moves and its wheel, as actions to whoever hears
+	// them (core/Input.h). inject* is the same from a command or a test, as though from the window.
 	class InputHandler {
 	public:
 		static void keyCallback(int key, int scancode, int action, int mods);
@@ -220,6 +180,11 @@ namespace SFE::CoreModule {
 		static void scrollCallback(double xOffset, double yOffset);
 		static void mouseBtnInput(int btn, int act, int mode);
 		static void init(Render::Window* window);
+
+		static void injectKey(int key, int action);
+		static void injectMouseMove(double x, double y, double dx, double dy);
+		static void injectMouseBtn(double x, double y, int btn, int action);
+		static void injectScroll(double xOffset, double yOffset);
 
 	private:
 		inline static Math::DVec2 mMousePos = {};

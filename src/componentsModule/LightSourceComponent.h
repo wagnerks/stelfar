@@ -3,7 +3,6 @@
 
 #include "componentsModule/ComponentBase.h"
 #include "mathModule/Forward.h"
-#include "propertiesModule/Serializable.h"
 
 
 namespace SFE::ComponentsModule {
@@ -11,14 +10,14 @@ namespace SFE::ComponentsModule {
 		NONE = 0,
 		DIRECTIONAL,
 		POINT,
-		PERSPECTIVE,
-		WORLD
+		// A cone of light down the entity's -Z (glTF's way), as a lamp's beam: mSpotInner, mSpotOuter. Its shadow is one
+		// face, a point light's six.
+		SPOT
 	};
 	
-	class LightSourceComponent : public ecss::ComponentInterface, public PropertiesModule::Serializable {
+	class LightSourceComponent : public ecss::ComponentInterface {
 	public:
 		LightSourceComponent(ecss::SectorId id , eLightType type);
-		static int getTypeOffset(eLightType type);
 		eLightType getType() const;
 		void setType(eLightType type);
 
@@ -37,15 +36,26 @@ namespace SFE::ComponentsModule {
 		void setSamples(int samples);
 		int getSamples() const;
 
-		void serialize(Json::Value& data) override;
-		void deserialize(const Json::Value& data) override;
 		float mLinear = 0.1f;
 		float mQuadratic = 0.0001f;
 		float mRadius = 100.f;
 		float mNear = 0.1f;
 		bool mWithShadows = true;
+		// How dark its shadow is: 1 whole, below for a light partly spread over the sky (a sun through cloud), 0 none.
+		float mShadowStrength = 1.f;
+		// A spot's cone, half its angle in degrees: lit fully inside mSpotInner, fading out to nothing at mSpotOuter
+		// (at most PointLightPass kMaxSpotOuter).
+		float mSpotInner = 20.f;
+		float mSpotOuter = 30.f;
+		// How much a flame's light wavers, 0 steady: its brightness goes up and down by up to this share, and the light's
+		// centre wanders round the entity (LightSourceComponent.cpp kFlickerSway), so the shadows it throws tremble.
+		float mFlicker = 0.f;
+		// At time t: the brightness as a share of the intensity, and where the light is from the entity. LightingPass and
+		// PointLightPass ask the same time, so the light falls from where its shadows were drawn.
+		float flickerGain(float t) const;
+		SFE::Math::Vec3 flickerShift(float t) const;
 	private:
-		float mBias = 0.004f;
+		float mBias = 0.0002f;
 		SFE::Math::Vec2 mTexelSize = { 0.004f, 0.004f };
 		int mSamples = 32;
 

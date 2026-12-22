@@ -2,19 +2,28 @@
 
 #include <vector>
 
-#include "glWrapper/Framebuffer.h"
+#include "renderModule/BlockBlur.h"
+#include "renderModule/GpuShared.h"
+#include "renderModule/Held.h"
+#include "renderModule/PerFrame.h"
+#include "rhi/RenderHardwareInterface.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
+	// What ssao.fs is given: SfeSsaoBlock.
+#include "../../../bin/shaders/sfe_ssao_block.glsl"
 	class SSAOPass : public RenderPass {
 	public:
 		struct Data {
 			std::vector<Math::Vec3> mSsaoKernel;
-			GLW::Texture mNoiseTexture{GLW::TEXTURE_2D};
-			GLW::Framebuffer mSsaoFbo;
-			GLW::Framebuffer mSsaoBlurFbo;
-			GLW::Texture mSsaoColorBuffer{GLW::TEXTURE_2D};
-			GLW::Texture mSsaoColorBufferBlur{GLW::TEXTURE_2D};
+
+			TextureHandle mNoiseTexture;
+			Held<FramebufferHandle> mSsaoFbo;
+			Held<TextureHandle> mSsaoColorBuffer;
+			Held<TextureHandle> mSsaoColorBufferBlur;
+
+			Held<SamplerHandle> sampler;
+
 			int mKernelSize = 16;
 			float mRadius = 0.5f;
 			float mBias = 0.7f;
@@ -23,16 +32,41 @@ namespace SFE::Render::RenderPasses {
 			float scale = 0.5f;
 			float sample_rad = 1.2f;
 			float max_distance = 0.01f;
-
-			float sigmaS = 1.0f;
-			float sigmaL = 1.2f;
 		};
-		
-		void init() override;
-		void render(SystemsModule::RenderData& renderDataHandle) override;
+
+		void init(SystemsModule::RenderData& renderDataHandle) override;
+		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
+		void resize(SystemsModule::RenderData& renderDataHandle) override;
 	private:
+
+		SfeSsaoBlock params{};
+		// One set per frame slot: the G-buffer it samples alternates with the slot, and writing a set the previous
+		// frame still binds costs a copy of it. Each keeps what it was last written with.
+		struct Slot {
+			Held<Render::DescriptorSetHandle> mainSet;
+			uint32_t mainParamsBufferId = UINT32_MAX;
+			Render::TextureHandle position;
+			Render::TextureHandle normal;
+			Render::TextureHandle material;
+			Render::BufferHandle camera;
+		};
+		PerFrame<Slot> mSlots;
 
 		bool ssaoDebugWindow = false;
 		Data mData{};
+
+		Held<PipelineHandle> mainPipeline;
+
+		Held<RenderPassHandle> main;
+
+		Held<Render::DescriptorSetLayoutHandle> mainTexSetLayout;
+		// The AO's 4x4 pattern averaged back together (block_blur.cs).
+		BlockBlur mBlur;
+		std::vector<Held<ShaderModuleHandle>> mShaders;
+
+		// The AO's size, and the frame's pixels each way a texel of it stands for (sfeHalfSizePixels).
+		int mSsaoW = 0;
+		int mSsaoH = 0;
+		int mSsaoPixels = 2;
 	};
 }

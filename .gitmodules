@@ -10,3 +10,12 @@
 [submodule "lib/imgui"]
 	path = lib/imgui
 	url = https://github.com/wagnerks/imgui
+[submodule "src/submodules/meshoptimizer"]
+	path = src/submodules/meshoptimizer
+	url = https://github.com/zeux/meshoptimizer.git
+[submodule "src/submodules/miniaudio"]
+	path = src/submodules/miniaudio
+	url = https://github.com/mackron/miniaudio.git
+[submodule "src/submodules/enet"]
+	path = src/submodules/enet
+	url = https://github.com/lsalzman/enet.git

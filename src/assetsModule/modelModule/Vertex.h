@@ -1,5 +1,4 @@
 ﻿#pragma once
-#include "ecss/Types.h"
 #include "mathModule/Forward.h"
 
 namespace SFE {
@@ -15,7 +14,7 @@ namespace SFE {
 		int boneIDs[MAX_BONE_INFLUENCE]{ -1,-1,-1,-1 };
 		float weights[MAX_BONE_INFLUENCE]{ 0.f,0.f,0.f,0.f };
 		SFE::Math::Vec4 color;
-		ecss::EntityId entityId;
+		SFE::Math::Vec2 texCoords1;
 	};
 	
 	struct Vertex2D {

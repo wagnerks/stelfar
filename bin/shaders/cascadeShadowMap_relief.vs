@@ -1,0 +1,61 @@
+#version 450 core
+#include "sfe.glsl"
+#include "sfe_skin.glsl"
+#include "sfe_scene.glsl"
+#include "sfe_material_table.glsl"
+#define SFE_WIND_LIMBS
+#include "sfe_wind.glsl"
+// A displaced relief's casters (SFE::Relief::displace), before cascadeShadowMap_relief.tesc and .tese: each vertex
+// placed as cascadeShadowMap_csm.vs places it, skinned and swayed, and left in the world with its normal, for the
+// tessellation to cut and move by the heights as the surface's own is (g_buffer_relief.tese), the cascade's matrix
+// applied after that.
+// Its vertex, from the streams or a visible cluster's (SFE_CLUSTERED); aLimb the limb of a plant it hangs on.
+#include "sfe_vertex_input.glsl"
+
+layout(location = 0) out vec3 vWorld;
+layout(location = 1) out vec2 TexCoords;
+layout(location = 2) out vec2 TexCoords1;
+layout(location = 3) flat out uint vMaterial;
+layout(location = 4) flat out float vPiece; // see g_buffer.vs
+layout(location = 6) out vec3 vNormal;
+
+layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
+    SfeRenderMatrices matrices;
+};
+
+void main() {
+    SFE_FETCH_VERTEX();
+    SfeInstance instance = sfeInstances[SFE_INSTANCE_ID];
+    uint index = instance.entity;
+    vMaterial = instance.material;
+
+    SfeSkin skin = sfeSkinNone();
+    for (int i = 0; i < kSfeBoneInfluences; ++i) {
+        int boneIdx = aBoneIds[i];
+        if (boneIdx < 0) {
+            continue;
+        }
+        sfeSkinAdd(skin, bones[instance.boneOffset + uint(boneIdx)], aWeights[i]);
+    }
+    mat4 BoneTransform = sfeSkinMatrix(skin);
+    mat3 normalMatrix = mat3(model[index]) * mat3(BoneTransform);
+
+    vec4 newPos = BoneTransform * vec4(aPos, 1.0);
+    newPos /= newPos.w;
+
+    vec4 worldPos = model[index] * newPos;
+    vec3 normal = aNormal;
+    if (sfeOnLimb(aLimb)) {
+        vec3 swayed = newPos.xyz;
+        sfeWindLimbs(swayed, normal, aLimb, model[index], matrices.wind);
+        worldPos = model[index] * vec4(swayed, 1.0);
+    } else {
+        worldPos.xyz += sfeWindSway(worldPos.xyz, model[index][3].xyz, instance.material, matrices.wind);
+    }
+    vWorld = worldPos.xyz;
+    vNormal = normalMatrix * normal;
+    TexCoords = aTexCoords;
+    TexCoords1 = aTexCoords1;
+    vPiece = sfePieceKey(uint(SFE_MESH_VERTEX_ID), model[index][3].xyz);
+    gl_Position = worldPos;
+}

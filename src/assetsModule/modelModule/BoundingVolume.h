@@ -1,6 +1,9 @@
 ﻿#pragma once
 
-#include <vector>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
 #include "mathModule/Forward.h"
 
 namespace SFE::FrustumModule {
@@ -18,6 +21,14 @@ namespace SFE::FrustumModule {
 			, distance(Math::dot(normal, p1)) {}
 
 		Plane(const Math::Vec4& p1) : normal(Math::Vec3(p1)), distance(p1.w) {}
+
+		static Plane fromClip(const Math::Vec4& p) {
+			const float mag = Math::length(Math::Vec3{ p });
+			if (mag < 1e-8f) {
+				return {};
+			}
+			return Plane{ Math::Vec4{ p.x / mag, p.y / mag, p.z / mag, p.w / mag } };
+		}
 
 		float getSignedDistanceToPlan(const Math::Vec3& point) const {
 			return Math::dot(normal, point) + distance;
@@ -38,279 +49,96 @@ namespace SFE::FrustumModule {
 		Math::Vec3 maxPoint;
 		AABB generateAABB() const;
 	};
-	//todo add frustum bounding volume
-	struct BoundingVolume {
-		BoundingVolume() = default;
-		BoundingVolume(const Math::Vec3& center) : center(center){}
 
-		virtual ~BoundingVolume() = default;
-
-		virtual bool isOnFrustum(const Frustum& camFrustum, const Math::Mat4& transform) const = 0;
-		virtual bool isOnOrForwardPlan(const Plane& plan) const = 0;
-
-		virtual bool isOnFrustum(const Frustum& camFrustum) const {
-			return isOnOrForwardPlan(camFrustum.leftFace) 
-				&& isOnOrForwardPlan(camFrustum.rightFace) 
-				&& isOnOrForwardPlan(camFrustum.topFace) 
-				&& isOnOrForwardPlan(camFrustum.bottomFace) 
-				&& isOnOrForwardPlan(camFrustum.nearFace) 
-				&& isOnOrForwardPlan(camFrustum.farFace);
-		}
-
-
-		Math::Vec3 calculateGlobalCenter(const Math::Mat4& transform) const {
-			return calculateGlobalCenter(center, transform);
-		}
-
-		static Math::Vec3 calculateGlobalCenter(const Math::Vec3& center, const Math::Mat4& transform) {
-			return { transform * Math::Vec4(center, 1.f) };
-		}
-
-
-
-	public:
-		Math::Vec3 center{ 0.f, 0.f, 0.f };
+	// One bit per face, in this order.
+	inline constexpr std::array<Plane Frustum::*, 6> kFrustumFaces {
+		&Frustum::leftFace, &Frustum::rightFace, &Frustum::topFace, &Frustum::bottomFace, &Frustum::nearFace, &Frustum::farFace
 	};
+	inline constexpr uint8_t kAllFrustumFaces = 0b111111;
 
-	struct Sphere : BoundingVolume {
-		using BoundingVolume::isOnFrustum;
-
-		Sphere() = default;
-		Sphere(const Math::Vec3& center, float radius) : BoundingVolume{ center }, extents(radius) {}
-
-		template<typename Vec3>
-		inline static bool isOnOrForwardPlan(const Plane& plan, const Vec3& center, float radius) {
-			return plan.getSignedDistanceToPlan(center) > -radius;
-		}
-
-		template<typename Vec3>
-		inline static bool isOnFrustum(const Frustum& camFrustum, const Vec3& center, float radius) {
-			return isOnOrForwardPlan(camFrustum.leftFace, center, radius) &&
-				isOnOrForwardPlan(camFrustum.rightFace, center, radius) &&
-				isOnOrForwardPlan(camFrustum.farFace, center, radius) &&
-				isOnOrForwardPlan(camFrustum.nearFace, center, radius) &&
-				isOnOrForwardPlan(camFrustum.topFace, center, radius) &&
-				isOnOrForwardPlan(camFrustum.bottomFace, center, radius);
-		}
-
-		inline bool isOnOrForwardPlan(const Plane& plan) const final {
-			return isOnOrForwardPlan(plan, center, extents);
-		}
-
-		inline bool isOnFrustum(const Frustum& camFrustum, const Math::Mat4& t/*transform*/) const final {
-			//Get global scale thanks to our transform
-			const Math::Vec3& globalScale = {
-				sqrt(t[0][0] * t[0][0] + t[0][1] * t[0][1] + t[0][2] * t[0][2]),
-				sqrt(t[1][0] * t[1][0] + t[1][1] * t[1][1] + t[1][2] * t[1][2]),
-				sqrt(t[2][0] * t[2][0] + t[2][1] * t[2][1] + t[2][2] * t[2][2])
-			};
-
-			//To wrap correctly our shape, we need the maximum scale scalar.
-			const float maxScale = std::max(std::max(globalScale.x, globalScale.y), globalScale.z);
-
-			//Max scale is assuming for the diameter. So, we need the half to apply it to our radius
-			return isOnFrustum(camFrustum, calculateGlobalCenter(t), extents * (maxScale * 0.5f));
-		}
-
-	public:
-		float extents{};
-	};
-
-	struct SquareAABB : BoundingVolume {
-		using BoundingVolume::isOnFrustum;
-
-		SquareAABB() = default;
-		SquareAABB(const Math::Vec3& center, float extent) : BoundingVolume{ center }, extents(extent) {}
-
-		template<typename Vec3>
-		inline static bool isOnOrForwardPlan(const Plane& plan, const Vec3& center, float extent) {
-			// Compute the projection interval radius of b onto L(t) = b.c + t * p.n
-			const float r = extent * (std::abs(plan.normal.x) + std::abs(plan.normal.y) + std::abs(plan.normal.z));
-			return -r <= plan.getSignedDistanceToPlan(center);
-		}
-
-		template<typename Vec3>
-		inline static bool isOnFrustum(const Frustum& camFrustum, const Vec3& center, float size) {
-			return isOnOrForwardPlan(camFrustum.leftFace, center, size)
-				&& isOnOrForwardPlan(camFrustum.rightFace, center, size)
-				&& isOnOrForwardPlan(camFrustum.topFace, center, size)
-				&& isOnOrForwardPlan(camFrustum.bottomFace, center, size)
-				&& isOnOrForwardPlan(camFrustum.nearFace, center, size)
-				&& isOnOrForwardPlan(camFrustum.farFace, center, size);
-		}
-
-		template<typename Vec3>
-		inline static bool isOnFrustumEntirely(const Frustum& camFrustum, const Vec3& center, float halfSize) {
-			Math::Vec3 corners[8];
-			corners[0] = center + Math::Vec3(-halfSize, -halfSize, -halfSize);
-			corners[1] = center + Math::Vec3(halfSize, -halfSize, -halfSize);
-			corners[2] = center + Math::Vec3(halfSize, halfSize, -halfSize);
-			corners[3] = center + Math::Vec3(-halfSize, halfSize, -halfSize);
-			corners[4] = center + Math::Vec3(-halfSize, -halfSize, halfSize);
-			corners[5] = center + Math::Vec3(halfSize, -halfSize, halfSize);
-			corners[6] = center + Math::Vec3(halfSize, halfSize, halfSize);
-			corners[7] = center + Math::Vec3(-halfSize, halfSize, halfSize);
-
-			for (int i = 0; i < 8; i++) {
-				if (!isOnOrForwardPlan(camFrustum.leftFace, corners[i], 0)
-					|| !isOnOrForwardPlan(camFrustum.rightFace, corners[i], 0)
-					|| !isOnOrForwardPlan(camFrustum.topFace, corners[i], 0)
-					|| !isOnOrForwardPlan(camFrustum.bottomFace, corners[i], 0)
-					|| !isOnOrForwardPlan(camFrustum.nearFace, corners[i], 0)
-					|| !isOnOrForwardPlan(camFrustum.farFace, corners[i], 0)) {
-					return false;
-				}
+	// Tests the box against the faces whose bits are set and clears the bits of faces it lies entirely inside.
+	// False as soon as the box is outside one face. Children of a box inherit the cleared bits: a box entirely
+	// inside a face cannot contain anything outside it, so a walk down a tree tests each face only while it cuts.
+	inline bool cullFrustumFaces(const Frustum& frustum, const Math::Vec3& center, const Math::Vec3& extents, uint8_t& faces) {
+		for (size_t i = 0; i < kFrustumFaces.size(); ++i) {
+			const auto bit = static_cast<uint8_t>(1u << i);
+			if (!(faces & bit)) {
+				continue;
 			}
 
-			return true; 
+			const Plane& plane = frustum.*kFrustumFaces[i];
+			// projection radius of the box onto the plane normal, see https://gdbooks.gitbooks.io/3dcollisions/content/Chapter2/static_aabb_plan.html
+			const float radius = extents.x * std::abs(plane.normal.x) + extents.y * std::abs(plane.normal.y) + extents.z * std::abs(plane.normal.z);
+			const float distance = plane.getSignedDistanceToPlan(center);
+			if (distance < -radius) {
+				return false;
+			}
+			if (distance >= radius) {
+				faces &= static_cast<uint8_t>(~bit);
+			}
 		}
+		return true;
+	}
 
-		inline bool isOnOrForwardPlan(const Plane& plan) const final {
-			return isOnOrForwardPlan(plan, center, extents);
-		}
-
-		inline bool isOnFrustum(const Frustum& camFrustum, const Math::Mat4& transform) const final {
-			const Math::Vec3 right	 { transform[0] * extents}; //right
-			const Math::Vec3 up		 { transform[1] * extents}; //up
-			const Math::Vec3 forward {-transform[2] * extents}; //forward
-
-			static constexpr auto I = Math::Vec3{ 1.f, 0.f, 0.f };
-			static constexpr auto J = Math::Vec3{ 0.f, 1.f, 0.f };
-			static constexpr auto K = Math::Vec3{ 0.f, 0.f, 1.f };
-			
-			return isOnFrustum(camFrustum, calculateGlobalCenter(transform), std::max(std::max(
-				std::abs(Math::dot(I, right)) + std::abs(Math::dot(I, up)) + std::abs(Math::dot(I, forward)),
-				std::abs(Math::dot(J, right)) + std::abs(Math::dot(J, up)) + std::abs(Math::dot(J, forward))),
-				std::abs(Math::dot(K, right)) + std::abs(Math::dot(K, up)) + std::abs(Math::dot(K, forward))
-			));
-		};
-
-	public:
-		float extents{};
-	};
-
-
-	struct AABB : BoundingVolume {
-		using BoundingVolume::isOnFrustum;
-
+	struct AABB {
 		AABB() = default;
+		AABB(const Math::Vec3& min, const Math::Vec3& max) : center((max + min) * 0.5f) {
+			const auto e = (max - min) * 0.5f;
+			extents = { std::abs(e.x), std::abs(e.y), std::abs(e.z) };
+		}
+		AABB(const Math::Vec3& inCenter, float iI, float iJ, float iK) : center(inCenter), extents({ iI, iJ, iK }){}
 
-		AABB(const Math::Vec3& min, const Math::Vec3& max) : BoundingVolume{ (max + min) * 0.5f}, extents{ max.x - center.x, max.y - center.y, max.z - center.z } {
-			;
+		AABB transformedBy(const Math::Mat4& m) const {
+			const Math::Vec3 r{ m[0] * extents.x };
+			const Math::Vec3 u{ m[1] * extents.y };
+			const Math::Vec3 f{ m[2] * extents.z };
+			AABB out;
+			out.center = m * center;
+			out.extents = {
+				std::abs(r.x) + std::abs(u.x) + std::abs(f.x),
+				std::abs(r.y) + std::abs(u.y) + std::abs(f.y),
+				std::abs(r.z) + std::abs(u.z) + std::abs(f.z)
+			};
+			return out;
 		}
 
-		AABB(const Math::Vec3& inCenter, float iI, float iJ, float iK) : BoundingVolume{ inCenter }, extents({ iI, iJ, iK }){}
-				
-		inline bool isOnOrForwardPlan(const Plane& plan) const final {
-			return isOnOrForwardPlan(plan, center, extents);
+		static bool isOnFrustum(const Frustum& camFrustum, const Math::Vec3& center, const Math::Vec3& extents) {
+			uint8_t faces = kAllFrustumFaces;
+			return cullFrustumFaces(camFrustum, center, extents, faces);
 		}
 
-		template<typename Vec3>
-		inline static bool isOnOrForwardPlan(const Plane& plan, const Vec3& center, const Vec3& extents) {
-			// see https://gdbooks.gitbooks.io/3dcollisions/content/Chapter2/static_aabb_plan.html
-			// Compute the projection interval radius of b onto L(t) = b.c + t * p.n
-			const float r = extents.x * std::abs(plan.normal.x) + extents.y * std::abs(plan.normal.y) + extents.z * std::abs(plan.normal.z);
-			return -r <= plan.getSignedDistanceToPlan(center);
-		}
-
-		template<typename Vec3>
-		inline static bool isOnFrustum(const Frustum& camFrustum, const Vec3& center, const Vec3& extents) {
-			return isOnOrForwardPlan(camFrustum.leftFace,   center, extents)
-				&& isOnOrForwardPlan(camFrustum.rightFace,  center, extents)
-				&& isOnOrForwardPlan(camFrustum.topFace,    center, extents)
-				&& isOnOrForwardPlan(camFrustum.bottomFace, center, extents)
-				&& isOnOrForwardPlan(camFrustum.nearFace,   center, extents)
-				&& isOnOrForwardPlan(camFrustum.farFace,    center, extents);
-		}
-
-		inline bool isOnFrustum(const Frustum& camFrustum, const Math::Mat4& transform) const final {
-			const Math::Vec3 right	 { transform[0] * extents.x};
-			const Math::Vec3 up		 { transform[1] * extents.y};
-			const Math::Vec3 forward {-transform[2] * extents.z};
-
-			static constexpr auto I = Math::Vec3{ 1.f, 0.f, 0.f };
-			static constexpr auto J = Math::Vec3{ 0.f, 1.f, 0.f };
-			static constexpr auto K = Math::Vec3{ 0.f, 0.f, 1.f };
-
-			return isOnFrustum(camFrustum, calculateGlobalCenter(transform),
-				{
-					std::abs(Math::dot(I, right)) + std::abs(Math::dot(I, up)) + std::abs(Math::dot(I, forward)),
-					std::abs(Math::dot(J, right)) + std::abs(Math::dot(J, up)) + std::abs(Math::dot(J, forward)),
-					std::abs(Math::dot(K, right)) + std::abs(Math::dot(K, up)) + std::abs(Math::dot(K, forward))
-				}
-			);
-		}
-	public:
+		Math::Vec3 center{ 0.f, 0.f, 0.f };
 		Math::Vec3 extents{};
 	};
 
+	// cube given by its centre and half size
+	struct SquareAABB {
+		static bool isOnFrustum(const Frustum& camFrustum, const Math::Vec3& center, float halfSize) {
+			return AABB::isOnFrustum(camFrustum, center, Math::Vec3{ halfSize });
+		}
+	};
 
-	//inline AABB generateAABB(const std::vector<SFE::Vertex3D>& mesh);
-
-	//inline Sphere generateSphereBV(const SFE::Mesh<Vertex3D>& mesh);
-	
 	//https://www.gamedevs.org/uploads/fast-extraction-viewing-frustum-planes-from-world-view-projection-matrix.pdf
+	// Rows combined for NO clip depth [-1, 1]; a _ZO projection would need near = row 2 alone.
 	inline Frustum createFrustum(const Math::Mat4& projView) {
 		Frustum frustum;
 
-		Math::Vec4 left;
-		Math::Vec4 right;
-		Math::Vec4 btm;
-		Math::Vec4 top;
+		const auto row = [&projView](size_t r) {
+			return Math::Vec4{ projView[0][r], projView[1][r], projView[2][r], projView[3][r] };
+		};
+		const Math::Vec4 row0 = row(0);
+		const Math::Vec4 row1 = row(1);
+		const Math::Vec4 row2 = row(2);
+		const Math::Vec4 row3 = row(3);
 
-		Math::Vec4 near;
-		Math::Vec4 far;
+		frustum.leftFace = Plane::fromClip(row3 + row0);
+		frustum.rightFace = Plane::fromClip(row3 - row0);
+		frustum.bottomFace = Plane::fromClip(row3 + row1);
+		frustum.topFace = Plane::fromClip(row3 - row1);
+		frustum.nearFace = Plane::fromClip(row3 + row2);
+		frustum.farFace = Plane::fromClip(row3 - row2);
 
-		left.x = projView[0][3] + projView[0][0];
-		left.y = projView[1][3] + projView[1][0];
-		left.z = projView[2][3] + projView[2][0];
-		left.w = projView[3][3] + projView[3][0];
-		left = Math::normalize(left);
-		
-		right.x = projView[0][3] - projView[0][0];
-		right.y = projView[1][3] - projView[1][0];
-		right.z = projView[2][3] - projView[2][0];
-		right.w = projView[3][3] - projView[3][0];
-		right = Math::normalize(right);
-
-		btm.x = projView[0][3] + projView[0][1];
-		btm.y = projView[1][3] + projView[1][1];
-		btm.z = projView[2][3] + projView[2][1];
-		btm.w = projView[3][3] + projView[3][1];
-		btm = Math::normalize(btm);
-
-		top.x = projView[0][3] - projView[0][1];
-		top.y = projView[1][3] - projView[1][1];
-		top.z = projView[2][3] - projView[2][1];
-		top.w = projView[3][3] - projView[3][1];
-		top = Math::normalize(top);
-
-		near.x = projView[0][3] + projView[0][2];
-		near.y = projView[1][3] + projView[1][2];
-		near.z = projView[2][3] + projView[2][2];
-		near.w = projView[3][3] + projView[3][2];
-		near = Math::normalize(near);
-
-		far.x = projView[0][3] - projView[0][2];
-		far.y = projView[1][3] - projView[1][2];
-		far.z = projView[2][3] - projView[2][2];
-		far.w = projView[3][3] - projView[3][2];
-		far = Math::normalize(far);
-
-		frustum.leftFace = { left };
-		frustum.rightFace = { right };
-
-		frustum.bottomFace = { btm };
-		frustum.topFace = { top };
-
-		frustum.nearFace = { near };
-		frustum.farFace = { far };
-
-
-
-
-		// NDC coordinates of frustum corners
-		static std::vector<Math::Vec4> ndcCorners = {
+		static constexpr std::array<Math::Vec4, 8> ndcCorners = {
 			Math::Vec4(-1.0f, -1.0f, -1.0f, 1.0f), // Near bottom left
 			Math::Vec4(1.0f, -1.0f, -1.0f, 1.0f), // Near bottom right
 			Math::Vec4(-1.0f,  1.0f, -1.0f, 1.0f), // Near top left
@@ -321,28 +149,18 @@ namespace SFE::FrustumModule {
 			Math::Vec4(1.0f,  1.0f,  1.0f, 1.0f)  // Far top right
 		};
 
-		// Inverse view-projection matrix
-		Math::Mat4 invViewProj = Math::inverse(projView);
+		const Math::Mat4 invViewProj = Math::inverse(projView);
 
-		frustum.minPoint = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
-		frustum.maxPoint = { -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max() };
+		frustum.minPoint = Math::Vec3{ std::numeric_limits<float>::max() };
+		frustum.maxPoint = Math::Vec3{ std::numeric_limits<float>::lowest() };
 
-
-		// Transform NDC coordinates to world coordinates
 		for (const Math::Vec4& ndcCorner : ndcCorners) {
-			Math::Vec4 worldCoord = invViewProj * ndcCorner;
-			worldCoord /= worldCoord.w; // Homogeneous divide
+			const Math::Vec4 worldCoord = invViewProj * ndcCorner;
+			const Math::Vec3 point = worldCoord.xyz / worldCoord.w; // Homogeneous divide
 
-			frustum.minPoint.x = std::min(frustum.minPoint.x, worldCoord.x);
-			frustum.minPoint.y = std::min(frustum.minPoint.y, worldCoord.y);
-			frustum.minPoint.z = std::min(frustum.minPoint.z, worldCoord.z);
-
-			frustum.maxPoint.x = std::max(frustum.maxPoint.x, worldCoord.x);
-			frustum.maxPoint.y = std::max(frustum.maxPoint.y, worldCoord.y);
-			frustum.maxPoint.z = std::max(frustum.maxPoint.z, worldCoord.z);
+			frustum.minPoint = Math::componentMin(frustum.minPoint, point);
+			frustum.maxPoint = Math::componentMax(frustum.maxPoint, point);
 		}
-
-
 
 		return frustum;
 	}

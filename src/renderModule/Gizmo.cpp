@@ -5,57 +5,125 @@
 #include "Utils.h"
 #include "assetsModule/modelModule/ModelLoader.h"
 #include "componentsModule/TransformComponent.h"
-#include "componentsModule/TreeComponent.h"
+#include "componentsModule/Hierarchy.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
-#include "mathModule/CameraUtils.h"
+#include "systemsModule/systems/CameraUtils.h"
 #include "myPhysicsEngine/Physics.h"
 #include "renderPasses/GUIPass.h"
 #include "systemsModule/systems/CameraSystem.h"
 
 namespace SFE::Render {
+	namespace {
+		const Input::Action kDrag = Input::declare("gizmo_drag", { "LMB" });
+	}
+
+	// Over the world's listeners: while the pointer is on one of its handles, or it is dragged, the button is the gizmo's.
+	struct Gizmo::Hook {
+		Gizmo* owner = nullptr;
+		Input::Listener listener{ 1000 };
+	};
+
 	Gizmo::Gizmo() {
-		onMouseBtnEvent = [this](Math::DVec2 mousePos, CoreModule::MouseButton btn, CoreModule::InputEventType eventType) {
-			if (mCurrentMode == GizmoMode::NONE || !ECSHandler::registry().contains(mEntity) || mHoveredAxis == NONE) {
-				return;
+		listen();
+	}
+
+	Gizmo::Gizmo(const Gizmo& other) {
+		copyState(other);
+		listen();
+	}
+
+	Gizmo::Gizmo(Gizmo&& other) noexcept : mHook(std::move(other.mHook)) {
+		copyState(other);
+		if (mHook) {
+			mHook->owner = this;
+		}
+	}
+
+	Gizmo& Gizmo::operator=(const Gizmo& other) {
+		if (this != &other) {
+			copyState(other);
+		}
+		return *this;
+	}
+
+	Gizmo& Gizmo::operator=(Gizmo&& other) noexcept {
+		if (this != &other) {
+			copyState(other);
+			mHook = std::move(other.mHook);
+			if (mHook) {
+				mHook->owner = this;
 			}
+		}
+		return *this;
+	}
 
-			if (btn == CoreModule::MouseButton::MOUSE_BUTTON_LEFT && eventType == CoreModule::InputEventType::PRESS) {
-				mMousePos = { static_cast<float>(mousePos.x), static_cast<float>(mousePos.y)};
+	Gizmo::~Gizmo() = default;
 
-				mActiveAxis = mHoveredAxis;
+	void Gizmo::listen() {
+		mHook = std::make_unique<Hook>();
+		mHook->owner = this;
+		auto* hook = mHook.get();
+		hook->listener.hear(kDrag);
+		hook->listener.onAction = [hook](Input::Action, Input::Edge edge) { hook->owner->pressed(edge); };
+		hook->listener.onPointer = [hook](Math::DVec2 at, Math::DVec2) { hook->owner->pointed(at); };
+	}
 
-				mIntersectionStartPos = findHoveredGizmo(mCurrentMode).second;
-				mIntersectionCurrentPos = mIntersectionStartPos;
+	void Gizmo::copyState(const Gizmo& other) {
+		mEntity = other.mEntity;
+		mActiveAxis = other.mActiveAxis;
+		mHoveredAxis = other.mHoveredAxis;
+		mCurrentMode = other.mCurrentMode;
+		mStartPos = other.mStartPos;
+		mIntersectionStartPos = other.mIntersectionStartPos;
+		mIntersectionCurrentPos = other.mIntersectionCurrentPos;
+		mStartScale = other.mStartScale;
+		mMousePos = other.mMousePos;
+		mQuad = other.mQuad;
+		mText = other.mText;
+	}
 
-				const auto transformComp = ECSHandler::registry().getComponent<TransformComponent>(mEntity);
-
-				mStartPos = transformComp->getPos(true);
-				mStartScale = transformComp->getScale();
-			}
-			else {
-				mActiveAxis = Axis::NONE;
-			}
-		};
-
-		onMouseEvent = [this](Math::DVec2 mousePos, Math::DVec2 mouseOffset) {
-			if (mCurrentMode == GizmoMode::NONE || !ECSHandler::registry().contains(mEntity)) {
-				return;
-			}
-
+	void Gizmo::pressed(const Input::Edge edge) {
+		if (edge == Input::Edge::Repeat || mCurrentMode == GizmoMode::NONE || !ECSHandler::registry().contains(mEntity) || mHoveredAxis == NONE) {
+			return;
+		}
+		if (edge == Input::Edge::Press) {
+			const auto mousePos = Input::pointer();
 			mMousePos = { static_cast<float>(mousePos.x), static_cast<float>(mousePos.y) };
-			if (mActiveAxis == Axis::NONE) {
-				mHoveredAxis = findHoveredGizmo(mCurrentMode).first;
+
+			mActiveAxis = mHoveredAxis;
+
+			mIntersectionStartPos = findHoveredGizmo(mCurrentMode).second;
+			mIntersectionCurrentPos = mIntersectionStartPos;
+
+			const auto transformComp = ECSHandler::registry().pinComponent<const TransformComponent>(mEntity);
+
+			mStartPos = transformComp->getPos(true);
+			mStartScale = transformComp->getScale();
+		}
+		else {
+			mActiveAxis = Axis::NONE;
+		}
+	}
+
+	void Gizmo::pointed(const Math::DVec2 mousePos) {
+		if (mCurrentMode == GizmoMode::NONE || !ECSHandler::registry().contains(mEntity)) {
+			return;
+		}
+
+		mMousePos = { static_cast<float>(mousePos.x), static_cast<float>(mousePos.y) };
+		if (mActiveAxis == Axis::NONE) {
+			mHoveredAxis = findHoveredGizmo(mCurrentMode).first;
+			mHook->listener.take(kDrag, mHoveredAxis != NONE);
+		}
+		else {
+			switch (mCurrentMode) {
+			case GizmoMode::MOVE: processMove(); break;
+			case GizmoMode::ROTATE: processRotate(); break;
+			case GizmoMode::SCALE: processScale(); break;
+			default:;
 			}
-			else {
-				switch (mCurrentMode) {
-				case GizmoMode::MOVE: processMove(); break;
-				case GizmoMode::ROTATE: processRotate(); break;
-				case GizmoMode::SCALE: processScale(); break;
-				default:;
-				}
-			}
-		};
+		}
 	}
 
 	void Gizmo::update() {
@@ -63,13 +131,13 @@ namespace SFE::Render {
 			return;
 		}
 
-		const auto transform = ECSHandler::registry().getComponent<TransformComponent>(mEntity);
+		const auto transform = ECSHandler::registry().pinComponent<const TransformComponent>(mEntity);
 		if (!transform) {
 			return;
 		}
 
 		const auto& entityPos = transform->getPos(true);
-		const auto& cameraPos = ECSHandler::registry().getComponent<TransformComponent>(ECSHandler::getSystem<SystemsModule::CameraSystem>()->getCurrentCamera())->getPos(true);
+		const auto& cameraPos = ECSHandler::registry().pinComponent<const TransformComponent>(ECSHandler::getSystem<SystemsModule::CameraSystem>()->getCurrentCamera())->getPos(true);
 		//to save perspective in case of plane moves if there is active axis - use start pos
 		mScaleCoef = Math::distance(cameraPos, mActiveAxis ? mStartPos : entityPos) * mScaleFactor;
 
@@ -92,9 +160,9 @@ namespace SFE::Render {
 		}
 
 		const auto camera = ECSHandler::getSystem<SystemsModule::CameraSystem>()->getCurrentCamera();
-		const auto mouseRay = Math::calcMouseRay(camera, mMousePos);
+		const auto mouseRay = CameraUtils::calcMouseRay(camera, mMousePos);
 
-		const auto transformComp = ECSHandler::registry().getComponent<TransformComponent>(mEntity);
+		const auto transformComp = ECSHandler::registry().pinComponent<const TransformComponent>(mEntity);
 		if (!transformComp) {
 			return {};
 		}
@@ -105,7 +173,7 @@ namespace SFE::Render {
 			return {};
 		}
 
-		const auto cameraTransform = ECSHandler::registry().getComponent<TransformComponent>(camera);
+		const auto cameraTransform = ECSHandler::registry().pinComponent<const TransformComponent>(camera);
 
 		if (mode == GizmoMode::ROTATE) {
 			const auto innerCollideRadius = (mGizmoRadius - mTipRadius) * mScaleCoef;
@@ -130,9 +198,9 @@ namespace SFE::Render {
 			}
 		}
 		else {
-			auto resX = findIntersectionRayWithPlane({ entityPos ,mAxisDirection[X] }, getMouseRayPlane(mouseRay, X, cameraTransform, mouseRay.a));
-			auto resY = findIntersectionRayWithPlane({ entityPos ,mAxisDirection[Y] }, getMouseRayPlane(mouseRay, Y, cameraTransform, mouseRay.a));
-			auto resZ = findIntersectionRayWithPlane({ entityPos ,mAxisDirection[Z] }, getMouseRayPlane(mouseRay, Z, cameraTransform, mouseRay.a));
+			auto resX = findIntersectionRayWithPlane({ entityPos ,mAxisDirection[X] }, getMouseRayPlane(mouseRay, X, cameraTransform.get(), mouseRay.a));
+			auto resY = findIntersectionRayWithPlane({ entityPos ,mAxisDirection[Y] }, getMouseRayPlane(mouseRay, Y, cameraTransform.get(), mouseRay.a));
+			auto resZ = findIntersectionRayWithPlane({ entityPos ,mAxisDirection[Z] }, getMouseRayPlane(mouseRay, Z, cameraTransform.get(), mouseRay.a));
 
 			{
 				const auto XD = PhysicsEngine::Physics::distancePointToLine(resX, mouseRay.a, mouseRay.direction);
@@ -176,7 +244,7 @@ namespace SFE::Render {
 		}
 
 		if (mode == GizmoMode::SCALE || mode == GizmoMode::ROTATE) {
-			const auto intersectionPos = findIntersectionRayWithPlane(mouseRay, getCamPlane(XYZ, cameraTransform, entityPos));
+			const auto intersectionPos = findIntersectionRayWithPlane(mouseRay, getCamPlane(XYZ, cameraTransform.get(), entityPos));
 			const auto distance = Math::distance(entityPos, intersectionPos);
 			if (distance < (mGizmoRadius + mCommonGizmoOffset + mTipRadius) * mScaleCoef && distance > (mGizmoRadius + mCommonGizmoOffset - mTipRadius) * mScaleCoef) {
 				return { Axis::XYZ , intersectionPos };
@@ -188,14 +256,14 @@ namespace SFE::Render {
 
 	void Gizmo::processMove() {
 		const auto camera = ECSHandler::getSystem<SystemsModule::CameraSystem>()->getCurrentCamera();
-		const auto mouseRay = Math::calcMouseRay(camera, mMousePos);
+		const auto mouseRay = CameraUtils::calcMouseRay(camera, mMousePos);
 
-		const auto cameraTransform = ECSHandler::registry().getComponent<TransformComponent>(camera);
-		const auto transformComp = ECSHandler::registry().getComponent<TransformComponent>(mEntity);
+		const auto cameraTransform = ECSHandler::registry().pinComponent<const TransformComponent>(camera);
+		const auto transformComp = ECSHandler::registry().pinComponent<TransformComponent>(mEntity);
 		const auto& entityPos = transformComp->getPos(true);
 
 		if (isLineAxis(mActiveAxis)) {
-			mIntersectionCurrentPos = findIntersectionRayWithPlane({ entityPos, mAxisDirection[mActiveAxis] }, getMouseRayPlane(mouseRay, mActiveAxis, cameraTransform, mouseRay.a));
+			mIntersectionCurrentPos = findIntersectionRayWithPlane({ entityPos, mAxisDirection[mActiveAxis] }, getMouseRayPlane(mouseRay, mActiveAxis, cameraTransform.get(), mouseRay.a));
 		}
 		else {
 			mIntersectionCurrentPos = findIntersectionRayWithPlane(mouseRay, mPlanes[mActiveAxis] + entityPos);
@@ -206,13 +274,11 @@ namespace SFE::Render {
 
 		mIntersectionStartPos = mIntersectionCurrentPos;
 
-		if (const auto treeComp = ECSHandler::registry().getComponent<TreeComponent>(mEntity)) {
-			if (const auto parentTransform = ECSHandler::registry().getComponent<TransformComponent>(treeComp->getParent())) {
-				const auto transform = inverse(parentTransform->getTransform());
+		if (const auto parentTransform = ECSHandler::registry().pinComponent<const TransformComponent>(Hierarchy::parent(mEntity))) {
+			const auto transform = inverse(parentTransform->copyTransform());
 
-				curPos = transform * curPos;
-				startPos = transform * startPos;
-			}
+			curPos = transform * Math::Vec4(curPos, 1.f);
+			startPos = transform * Math::Vec4(startPos, 1.f);
 		}
 
 		transformComp->setPos(transformComp->getPos() + curPos - startPos);
@@ -220,20 +286,20 @@ namespace SFE::Render {
 
 	void Gizmo::processScale() {
 		const auto camera = ECSHandler::getSystem<SystemsModule::CameraSystem>()->getCurrentCamera();
-		const auto mouseRay = Math::calcMouseRay(camera, mMousePos);
+		const auto mouseRay = CameraUtils::calcMouseRay(camera, mMousePos);
 
-		const auto cameraTransform = ECSHandler::registry().getComponent<TransformComponent>(camera);
-		const auto transformComp = ECSHandler::registry().getComponent<TransformComponent>(mEntity);
+		const auto cameraTransform = ECSHandler::registry().pinComponent<const TransformComponent>(camera);
+		const auto transformComp = ECSHandler::registry().pinComponent<TransformComponent>(mEntity);
 		const auto& entityPos = transformComp->getPos(true);
 
 		if (isLineAxis(mActiveAxis)) {
-			mIntersectionCurrentPos = findIntersectionRayWithPlane({ entityPos, mAxisDirection[mActiveAxis] }, getMouseRayPlane(mouseRay, mActiveAxis, cameraTransform, mouseRay.a));
+			mIntersectionCurrentPos = findIntersectionRayWithPlane({ entityPos, mAxisDirection[mActiveAxis] }, getMouseRayPlane(mouseRay, mActiveAxis, cameraTransform.get(), mouseRay.a));
 		}
 		else if (mActiveAxis != XYZ) {
 			mIntersectionCurrentPos = findIntersectionRayWithPlane(mouseRay, mPlanes[mActiveAxis] + entityPos);
 		}
 		else {
-			mIntersectionCurrentPos = findIntersectionRayWithPlane(mouseRay, getCamPlane(XYZ, cameraTransform, entityPos));
+			mIntersectionCurrentPos = findIntersectionRayWithPlane(mouseRay, getCamPlane(XYZ, cameraTransform.get(), entityPos));
 		}
 
 		auto scaleDir = transformComp->getQuaternion().globalToLocal(mAxisDirection[mActiveAxis]);
@@ -249,14 +315,14 @@ namespace SFE::Render {
 
 	void Gizmo::processRotate() {
 		const auto camera = ECSHandler::getSystem<SystemsModule::CameraSystem>()->getCurrentCamera();
-		const auto mouseRay = Math::calcMouseRay(camera, mMousePos);
+		const auto mouseRay = CameraUtils::calcMouseRay(camera, mMousePos);
 
-		const auto cameraTransform = ECSHandler::registry().getComponent<TransformComponent>(camera);
-		const auto transformComp = ECSHandler::registry().getComponent<TransformComponent>(mEntity);
+		const auto cameraTransform = ECSHandler::registry().pinComponent<const TransformComponent>(camera);
+		const auto transformComp = ECSHandler::registry().pinComponent<TransformComponent>(mEntity);
 		auto entityPos = transformComp->getPos(true);
 
 		auto oldPos = entityPos + Math::normalize(mIntersectionCurrentPos - entityPos) * mGizmoRadius;
-		mIntersectionCurrentPos = findIntersectionRayWithPlane(mouseRay, isLineAxis(mActiveAxis) ? mPlanes[mActiveAxis] + entityPos : getCamPlane(XYZ, cameraTransform, entityPos));
+		mIntersectionCurrentPos = findIntersectionRayWithPlane(mouseRay, isLineAxis(mActiveAxis) ? mPlanes[mActiveAxis] + entityPos : getCamPlane(XYZ, cameraTransform.get(), entityPos));
 		auto newPos = entityPos + Math::normalize(mIntersectionCurrentPos - entityPos) * mGizmoRadius;
 
 		auto difAngle = Math::calcAngleOnCircle(Math::distance(oldPos, newPos), mGizmoRadius);
@@ -267,19 +333,18 @@ namespace SFE::Render {
 			}
 		}
 		else {
-			const auto camTrans = inverse(cameraTransform->getTransform());
-			oldPos = camTrans * oldPos;
-			newPos = camTrans * newPos;
-			entityPos = camTrans * entityPos;
+			const auto camTrans = Math::inverseAffine(cameraTransform->copyTransform());
+			oldPos = camTrans * Math::Vec4(oldPos, 1.f);
+			newPos = camTrans * Math::Vec4(newPos, 1.f);
+			entityPos = camTrans * Math::Vec4(entityPos, 1.f);
 
 			if (Math::cross(oldPos - entityPos, newPos - entityPos).z > 0.f) {
 				difAngle = -difAngle;
 			}
 		}
 
-		Math::Quaternion<float> q;
-		q.eulerToQuaternion((isLineAxis(mActiveAxis) ? mAxisDirection[mActiveAxis] : cameraTransform->getForward()) * Math::degrees(difAngle));
-		q = q * transformComp->getQuaternion();
+		const auto axis = isLineAxis(mActiveAxis) ? mAxisDirection[mActiveAxis] : cameraTransform->getForward();
+		const auto q = Math::Quaternion<float>::fromAxisAngle(axis, difAngle) * transformComp->getQuaternion();
 		transformComp->setRotate(Math::degrees(q.toEuler()));
 	}
 
@@ -301,7 +366,7 @@ namespace SFE::Render {
 			Utils::renderCircle(pos, ROTATE_ROTATIONS[Y], scale, mGizmoRadius, { mColors[Axis::Y], mAlpha.y }, 64);
 			Utils::renderCircle(pos, ROTATE_ROTATIONS[Z], scale, mGizmoRadius, { mColors[Axis::Z], mAlpha.z }, 64);
 
-			Utils::renderCircle(pos, ECSHandler::registry().getComponent<TransformComponent>(camera)->getQuaternion(), scale, mGizmoRadius + mCommonGizmoOffset, {1.f, 1.f, 1.f, mAlphaCommonGizmo }, 64);
+			Utils::renderCircle(pos, ECSHandler::registry().pinComponent<const TransformComponent>(camera)->getQuaternion(), scale, mGizmoRadius + mCommonGizmoOffset, {1.f, 1.f, 1.f, mAlphaCommonGizmo }, 64);
 		}
 		else {
 			const Math::Quaternion<float>* rotation = nullptr;
@@ -328,13 +393,13 @@ namespace SFE::Render {
 				prevAngle = Math::degrees(Math::calcAngleBetweenVectors(mIntersectionStartPos - pos, mAxisDirection[axis]));
 			}
 			else if (mActiveAxis == XYZ) {
-				const auto cameraTransform = ECSHandler::registry().getComponent<TransformComponent>(camera);
-				rotation = &ECSHandler::registry().getComponent<TransformComponent>(camera)->getQuaternion();
+				const auto cameraTransform = ECSHandler::registry().pinComponent<const TransformComponent>(camera);
+				rotation = &cameraTransform->getQuaternion();
 
-				const auto camTrans = inverse(cameraTransform->getTransform());
-				const Math::Vec3 localOldPos = camTrans * oldPos;
-				const Math::Vec3 localNewPos = camTrans * newPos;
-				const Math::Vec3 localEntityPos = camTrans * pos;
+				const auto camTrans = Math::inverseAffine(cameraTransform->copyTransform());
+				const Math::Vec3 localOldPos = camTrans * Math::Vec4(oldPos, 1.f);
+				const Math::Vec3 localNewPos = camTrans * Math::Vec4(newPos, 1.f);
+				const Math::Vec3 localEntityPos = camTrans * Math::Vec4(pos, 1.f);
 
 				if (Math::cross(localOldPos - localEntityPos, localNewPos - localEntityPos).z > 0.f) {
 					difAngle = 2.0f * Math::pi<float>() - difAngle;
@@ -368,7 +433,7 @@ namespace SFE::Render {
 
 			const Math::Mat4 scaleMat = Math::scale(Math::Mat4{ 1.f }, Math::Vec3{mScaleCoef});
 			const auto camera = ECSHandler::getSystem<SystemsModule::CameraSystem>()->getCurrentCamera();
-			Utils::renderCircle(pos, ECSHandler::registry().getComponent<TransformComponent>(camera)->getQuaternion(), scaleMat, mGizmoRadius + mCommonGizmoOffset, {1.f, 1.f, 1.f, mAlphaCommonGizmo }, 64);
+			Utils::renderCircle(pos, ECSHandler::registry().pinComponent<const TransformComponent>(camera)->getQuaternion(), scaleMat, mGizmoRadius + mCommonGizmoOffset, {1.f, 1.f, 1.f, mAlphaCommonGizmo }, 64);
 		}
 		else {
 			Utils::renderLine(mStartPos, mIntersectionCurrentPos, { 0.f,0.f,0.f,mHintAlpha }, 1.f);
@@ -463,15 +528,10 @@ namespace SFE::Render {
 
 	//utils
 	Math::Vec3 Gizmo::findIntersectionRayWithPlane(const Math::Ray& ray, const PhysicsEngine::Triangle& plane) {
-		bool parallel = false;
-		const auto res = PhysicsEngine::Physics::findIntersectionLinePlane(ray.a, ray.a + ray.direction, plane, parallel);
-		if (parallel) {
-			return {};
-		}
-		return res;
+		return Math::intersectLinePlane(ray, plane.a, Math::cross(plane.c - plane.a, plane.b - plane.a)).value_or(Math::Vec3{});
 	}
 
-	PhysicsEngine::Triangle Gizmo::getMouseRayPlane(const Math::Ray& ray, Axis plane, TransformComponent* cameraTransform, const Math::Vec3& initialPos) {
+	PhysicsEngine::Triangle Gizmo::getMouseRayPlane(const Math::Ray& ray, Axis plane, const TransformComponent* cameraTransform, const Math::Vec3& initialPos) {
 		switch (plane) {
 		case X: return getMouseRayPlane(ray, YZ, cameraTransform, initialPos);
 		case Y: return getMouseRayPlane(ray, XZ, cameraTransform, initialPos);
@@ -483,7 +543,7 @@ namespace SFE::Render {
 		}
 	}
 
-	PhysicsEngine::Triangle Gizmo::getCamPlane(Axis plane, TransformComponent* cameraTransform, const Math::Vec3& initialPos) {
+	PhysicsEngine::Triangle Gizmo::getCamPlane(Axis plane, const TransformComponent* cameraTransform, const Math::Vec3& initialPos) {
 		switch (plane) {
 		case X: return getCamPlane(YZ, cameraTransform, initialPos);
 		case Y: return getCamPlane(XZ, cameraTransform, initialPos);
@@ -506,7 +566,7 @@ namespace SFE::Render {
 		};
 
 		auto drawQuad = [this](const Math::Vec3& pos, Axis axis, float start, float end, const Math::Vec4& color) {
-			Utils::renderQuad(Math::Vec3{start, start, 0.f}, Math::Vec3{end, end, 0.f}, PLANE_ROTATIONS[axis].toMat4(), pos, color);
+			Utils::renderQuad(Render::CommandListHandle{}, Math::Vec3{start, start, 0.f}, Math::Vec3{end, end, 0.f}, PLANE_ROTATIONS[axis].toMat4(), pos, color);
 		};
 
 		const float start = mPlaneQaudOffset * mScaleCoef;
@@ -593,7 +653,7 @@ namespace SFE::Render {
 	void Gizmo::drawPos(const Math::Vec3& pos, const Math::Vec4& color, float size) const {
 		const auto camera = ECSHandler::getSystem<SystemsModule::CameraSystem>()->getCurrentCamera();
 		const Math::Mat4 scale = Math::scale(Math::Mat4{ 1.f }, Math::Vec3{mScaleCoef});
-		const auto& rotation = ECSHandler::registry().getComponent<TransformComponent>(camera)->getQuaternion();
+		const auto& rotation = ECSHandler::registry().pinComponent<const TransformComponent>(camera)->getQuaternion();
 
 		Utils::renderCircleFilled(pos, rotation, scale, size, color, 32);
 		Utils::renderCircle(pos, rotation, scale, size, { color.xyz, color.a * 1.2f }, 64, 0.5f);
@@ -610,7 +670,7 @@ namespace SFE::Render {
 			return;
 		}
 
-		const auto font = Render::FontsRegistry::instance()->getFont("fonts/DroidSans.ttf", 18);
+		const auto font = Render::FontsRegistry::instance()->getFont(SFE::Fonts::kBuiltIn, 18);
 
 		if (mQuad == ecss::INVALID_ID) {
 			mQuad = RenderPasses::GUIPass::registry.takeEntity();
@@ -653,7 +713,7 @@ namespace SFE::Render {
 			return;
 		}
 
-		const auto font = Render::FontsRegistry::instance()->getFont("fonts/DroidSans.ttf", 18);
+		const auto font = Render::FontsRegistry::instance()->getFont(SFE::Fonts::kBuiltIn, 18);
 
 		if (mQuad == ecss::INVALID_ID) {
 			mQuad = RenderPasses::GUIPass::registry.takeEntity();

@@ -1,0 +1,270 @@
+﻿#include "rhi/RenderHardwareInterface.h"
+
+#include <cstddef>
+#include <mutex>
+
+#include "rhi/RhiLog.h"
+#include "rhi/RhiReadback.h"
+#include <unordered_set>
+
+namespace SFE::Render {
+	ShaderModuleHandle RenderHardwareInterface::loadShader(const ShaderStage stage, const std::string_view path) {
+		ShaderModuleDesc desc;
+		desc.stage = stage;
+		desc.name = std::string(path);
+		if (m_host) {
+			desc.source = m_host->loadShaderSource(path);
+		}
+		return createShaderModule(desc);
+	}
+
+	void RenderHardwareInterface::cmdCopyBufferRegions(const CommandListHandle cmd, const BufferHandle src, const BufferHandle dst,
+		const BufferCopy* regions, const size_t count) {
+		for (size_t i = 0; i < count; ++i) {
+			cmdCopyBuffer(cmd, src, dst, regions[i].srcOffset, regions[i].dstOffset, regions[i].size);
+		}
+	}
+
+	void RenderHardwareInterface::cmdGpuMark(const CommandListHandle cmd, const char* label, const bool endsPass) {
+		// The pipeline drawn with since the last mark has its span closed first: a pass's own mark then ends its rest.
+		if (endsPass && mMarkedShader) {
+			writeGpuMark(cmd, mMarkedShader, false);
+		}
+		mMarkedShader = nullptr;
+		mMarkedList = cmd;
+		writeGpuMark(cmd, label, endsPass);
+	}
+
+	void RenderHardwareInterface::pipelineBound(const CommandListHandle cmd, const char* label) {
+		if (!m_gpuShaderMarks.load(std::memory_order_relaxed) || cmd.id != mMarkedList.id || label == mMarkedShader) {
+			return;
+		}
+		writeGpuMark(cmd, mMarkedShader, false);
+		mMarkedShader = label;
+	}
+
+	const char* RenderHardwareInterface::pipelineLabel(const std::string_view first, const std::string_view second) {
+		const auto bare = [](const std::string_view name) {
+			const auto slash = name.find_last_of("/\\");
+			return slash == std::string_view::npos ? name : name.substr(slash + 1);
+		};
+		std::string label(bare(first));
+		if (!second.empty()) {
+			label += " | ";
+			label += bare(second);
+		}
+		static std::mutex mutex;
+		static auto* kept = new std::unordered_set<std::string>; // a node each: the text stays where it is
+		std::lock_guard lock(mutex);
+		return kept->insert(std::move(label)).first->c_str();
+	}
+
+	void RenderHardwareInterface::trackTextureMemory(TextureDesc& desc, const bool created) {
+		const auto role = (desc.usage & TextureUsage::DepthStencilAttachment) ? TextureRole::Depth
+			: (desc.usage & TextureUsage::ColorAttachment) ? TextureRole::Target : TextureRole::Sampled;
+		const auto kind = role == TextureRole::Depth ? MemoryKind::Depth : role == TextureRole::Target ? MemoryKind::Targets : MemoryKind::Textures;
+		const auto bytes = textureBytes(desc);
+		track(kind, static_cast<int64_t>(bytes), created);
+		if (created) {
+			// Kept for good, a node each so the text stays where it is: a texture's description points at it while it lives,
+			// and the groups are keyed by it.
+			static std::mutex mutex;
+			static auto* kept = new std::unordered_set<std::string>;
+			std::string name = desc.debugName && *desc.debugName ? std::string(desc.debugName)
+				: "unnamed " + std::to_string(desc.width) + "x" + std::to_string(desc.height) + " format " + std::to_string(static_cast<int>(desc.format));
+			std::lock_guard lock(mutex);
+			desc.debugName = kept->insert(std::move(name)).first->c_str();
+		}
+		std::lock_guard lock(m_textureGroupsMutex);
+		const auto key = std::make_pair(desc.debugName, role);
+		auto& tally = m_textureGroups[key];
+		if (created) {
+			++tally.count;
+			tally.bytes += bytes;
+		}
+		else if (tally.count <= 1) {
+			m_textureGroups.erase(key);
+		}
+		else {
+			--tally.count;
+			tally.bytes -= (std::min)(tally.bytes, bytes);
+		}
+	}
+
+	std::vector<RenderHardwareInterface::TextureGroup> RenderHardwareInterface::textureGroups() const {
+		std::vector<TextureGroup> groups;
+		{
+			std::lock_guard lock(m_textureGroupsMutex);
+			for (const auto& [key, tally] : m_textureGroups) {
+				groups.push_back({ key.first ? key.first : "", key.second, tally.count, tally.bytes });
+			}
+		}
+		std::sort(groups.begin(), groups.end(), [](const TextureGroup& a, const TextureGroup& b) { return a.bytes > b.bytes; });
+		return groups;
+	}
+
+	void RenderHardwareInterface::publishGpuSpans(const GpuMarkLabel* labels, const double* atMs, const uint32_t count) {
+		mGpuSpans.clear();
+		for (uint32_t i = 1; i < count; ++i) {
+			mGpuSpans.push_back({ labels[i].label, labels[i].endsPass, atMs[i] - atMs[i - 1] });
+		}
+	}
+
+	uint32_t madeMipLevels(const TextureDesc& desc) {
+		const uint32_t asked = (std::max)(1u, desc.mipLevels);
+		if (desc.sampleCount > 1) {
+			return 1;
+		}
+		if (desc.dimension == TextureDimension::Tex3D) {
+			if (asked > 1) {
+				RhiLog::warning("RHI: a Tex3D texture is made with one mip level, not the %u asked for", asked);
+			}
+			return 1;
+		}
+		return asked;
+	}
+
+	bool isDepthFormat(const TextureFormat format) {
+		switch (format) {
+		case TextureFormat::DEPTH_COMPONENT16:
+		case TextureFormat::DEPTH_COMPONENT24:
+		case TextureFormat::DEPTH_COMPONENT32:
+		case TextureFormat::DEPTH_COMPONENT32F:
+		case TextureFormat::DEPTH24_STENCIL8:
+		case TextureFormat::DEPTH32F_STENCIL8:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	bool hasStencil(const TextureFormat format) {
+		return format == TextureFormat::DEPTH24_STENCIL8 || format == TextureFormat::DEPTH32F_STENCIL8;
+	}
+
+	bool isIntegerFormat(const TextureFormat format) {
+		return integerFormat(format).channels > 0;
+	}
+
+	bool buildsMipChain(const TextureFormat format) {
+		return !isIntegerFormat(format) && !isDepthFormat(format) && !isBlockCompressed(format) && format != TextureFormat::RGB9_E5;
+	}
+
+	bool takesTexelsAtCreation(const TextureDesc& desc, const void* data) {
+		if (!data) {
+			return false;
+		}
+		const bool taken = desc.dimension == TextureDimension::Tex3D || (desc.dimension == TextureDimension::Tex2D && desc.sampleCount <= 1);
+		if (!taken) {
+			RhiLog::error("RHI: texels given to createTexture are taken for a single-sampled 2D texture or a volume; %s",
+				desc.sampleCount > 1 ? "a multisampled one is drawn into"
+				: desc.dimension == TextureDimension::Cube ? "a cube's faces are written by updateCubeFace"
+				: "an array's layers are written by updateTexture");
+		}
+		return taken;
+	}
+
+	bool writeFits(const WriteDescriptor& write, const DescriptorSetLayoutBinding& declared) {
+		const size_t count = (std::max)(write.buffers.size(), write.images.size());
+		if (static_cast<size_t>(write.arrayElement) + count <= (std::max)(1u, declared.count)) {
+			return true;
+		}
+		RhiLog::error("updateDescriptorSets: binding %u: %zu elements from %u past its %u", write.binding, count, write.arrayElement,
+			(std::max)(1u, declared.count));
+		return false;
+	}
+
+	BlitKind blitKind(const TextureDesc& src, const uint32_t srcWidth, const uint32_t srcHeight, const TextureDesc& dst,
+		const uint32_t dstWidth, const uint32_t dstHeight, const bool depth)
+	{
+		const bool sameSize = srcWidth == dstWidth && srcHeight == dstHeight;
+		const uint32_t srcSamples = (std::max)(1u, src.sampleCount);
+		const uint32_t dstSamples = (std::max)(1u, dst.sampleCount);
+		if (sameSize && src.format == dst.format && srcSamples == dstSamples) {
+			return BlitKind::Copy;
+		}
+		if (srcSamples > 1) {
+			if (!depth && dstSamples == 1 && sameSize && src.format == dst.format) {
+				return BlitKind::Resolve;
+			}
+			RhiLog::error("RHI: a blit from a multisampled %s is resolved only into one sample of its size and format", depth ? "depth" : "colour");
+			return BlitKind::Refused;
+		}
+		if (dstSamples > 1) {
+			RhiLog::error("RHI: a blit into a multisampled attachment is a copy of one of its size, format and samples");
+			return BlitKind::Refused;
+		}
+		if (src.dimension != TextureDimension::Tex2D) {
+			RhiLog::error("RHI: a scaled blit is from a plain 2D texture");
+			return BlitKind::Refused;
+		}
+		if (isIntegerFormat(src.format) || isIntegerFormat(dst.format) || isBlockCompressed(src.format) || isBlockCompressed(dst.format)) {
+			RhiLog::error("RHI: a scaled blit is of neither an integer nor a block compressed format");
+			return BlitKind::Refused;
+		}
+		if (depth && src.format != dst.format) {
+			RhiLog::error("RHI: a depth is blitted only into its own format");
+			return BlitKind::Refused;
+		}
+		return BlitKind::Scale;
+	}
+
+	RhiRect passViewport(const RenderPassBeginInfo& info, const uint32_t fbWidth, const uint32_t fbHeight) {
+		RhiRect rect;
+		rect.x = info.x;
+		rect.y = info.y;
+		rect.width = info.width > 0 ? info.width : (std::max)(1, static_cast<int>(fbWidth) - info.x);
+		rect.height = info.height > 0 ? info.height : (std::max)(1, static_cast<int>(fbHeight) - info.y);
+		return rect;
+	}
+
+	RhiRect passArea(const RenderPassBeginInfo& info, const uint32_t fbWidth, const uint32_t fbHeight) {
+		const RhiRect asked = passViewport(info, fbWidth, fbHeight);
+		const int w = (std::max)(1, static_cast<int>(fbWidth));
+		const int h = (std::max)(1, static_cast<int>(fbHeight));
+		RhiRect rect;
+		rect.x = std::clamp(asked.x, 0, w - 1);
+		rect.y = std::clamp(asked.y, 0, h - 1);
+		rect.width = std::clamp((std::min)(asked.x + asked.width, w) - rect.x, 1, w - rect.x);
+		rect.height = std::clamp((std::min)(asked.y + asked.height, h) - rect.y, 1, h - rect.y);
+		return rect;
+	}
+
+	bool RenderHardwareInterface::readbackTexture(const TextureHandle tex, std::vector<uint8_t>& rgba, int& width, int& height,
+		const uint32_t layer, const ReadbackRows rows)
+	{
+		if (!readTexture(tex, rgba, width, height, layer)) {
+			return false;
+		}
+		if (rows == ReadbackRows::Image && width > 0 && height > 1) {
+			const size_t rowBytes = static_cast<size_t>(width) * 4u;
+			for (int top = 0, bottom = height - 1; top < bottom; ++top, --bottom) {
+				std::swap_ranges(rgba.begin() + static_cast<ptrdiff_t>(rowBytes * static_cast<size_t>(top)),
+					rgba.begin() + static_cast<ptrdiff_t>(rowBytes * static_cast<size_t>(top + 1)),
+					rgba.begin() + static_cast<ptrdiff_t>(rowBytes * static_cast<size_t>(bottom)));
+			}
+		}
+		return true;
+	}
+
+	TextureHandle RenderHardwareInterface::createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) {
+		const auto texture = createTexture(desc, nullptr);
+		if (!texture) {
+			return texture;
+		}
+		for (uint32_t mip = 0; mip < levels.size(); ++mip) {
+			updateTexture(texture, 0, 0, (std::max)(1u, desc.width >> mip), (std::max)(1u, desc.height >> mip), desc.format, levels[mip], mip);
+		}
+		return texture;
+	}
+
+	void RenderHardwareInterface::updateCubeMip(const TextureHandle tex, const uint32_t mip, const void* packed6Faces, const size_t faceBytes) {
+		if (!packed6Faces || faceBytes == 0) {
+			return;
+		}
+		const auto* bytes = static_cast<const std::byte*>(packed6Faces);
+		for (uint32_t face = 0; face < 6; ++face) {
+			updateCubeFace(tex, face, mip, bytes + face * faceBytes);
+		}
+	}
+}

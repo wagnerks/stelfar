@@ -2,14 +2,16 @@
 
 #include <string>
 #include "assert.h"
-#include "componentsModule/ActionComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "componentsModule/ModelComponent.h"
 #include "componentsModule/CascadeShadowComponent.h"
 #include "componentsModule/CameraComponent.h"
 #include "componentsModule/LightSourceComponent.h"
 #include "componentsModule/PhysicsComponent.h"
-#include "componentsModule/OcclusionComponent.h"
+#include "componentsModule/MaterialComponent.h"
+#include "componentsModule/AudioSourceComponent.h"
+#include "componentsModule/MediumComponent.h"
+#include "componentsModule/FieldComponent.h"
 
 namespace SFE::PropertiesModule {
 #define TYPE_NAME(type)									\
@@ -35,9 +37,11 @@ namespace SFE::PropertiesModule {
 	TYPE_NAME(CascadeShadowComponent);
 	TYPE_NAME(CameraComponent);
 	TYPE_NAME(AnimationComponent);
-	TYPE_NAME(ActionComponent);
 	TYPE_NAME(LightSourceComponent);
 	TYPE_NAME(AABBComponent);
 	TYPE_NAME(PhysicsComponent);
-	TYPE_NAME(OcclusionComponent);
+	TYPE_NAME(MaterialComponent);
+	TYPE_NAME(MediumComponent);
+	TYPE_NAME(FieldComponent);
+	TYPE_NAME(AudioSourceComponent);
 }

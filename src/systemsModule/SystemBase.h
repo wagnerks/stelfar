@@ -1,13 +1,16 @@
 ﻿#pragma once
 
+#include <algorithm>
 #include <shared_mutex>
+#include <thread>
+#include <typeinfo>
 
 #include "ecss/Types.h"
 #include <vector>
 
 #include "TasksManager.h"
 #include "containersModule/SparseSet.h"
-#include "multithreading/ThreadPool.h"
+#include "multithreading/Tasks.h"
 
 namespace ecss {
 	class SystemTypeCounter {
@@ -26,6 +29,7 @@ namespace ecss {
 		friend class SystemManager;
 
 	public:
+		virtual ~System() = default;
 		virtual void update(float dt) {}
 		virtual void debugUpdate(float dt) {}
 		virtual void updateAsync(const std::vector<SectorId>& entitiesToProcess) {}
@@ -70,31 +74,53 @@ namespace ecss {
 		}
 
 		virtual void onNotify() {
-			std::shared_lock lock(mMutex);
-			if (mIsWorking) {
+			// mIsWorking only changes under mMutex, together with the worker's last sync. A notification
+			// either reaches the running worker's next sync or finds it finished and starts a new one.
+			// Setting it after releasing the lock left a window where both sides assumed the other would
+			// pick the entity up, and one was silently never processed -- a random object missing from
+			// the octree for the rest of the run.
+			std::unique_lock lock(mMutex);
+			if (mIsWorking || mAsyncStopped) {
+				return;
+			}
+			sync();
+			if (mEntitiesToProcess.empty()) {
 				return;
 			}
 			mIsWorking = true;
+			lock.unlock();
 
-			sync();
-			if (mEntitiesToProcess.empty()) {
-				mIsWorking = false;
-				return;
-			}
-
-			SFE::ThreadPool::instance()->addTask([this] {
-				while (!mEntitiesToProcess.empty()) {
+			const auto started = SFE::Tasks::run([this] {
+				for (;;) {
 					updateAsync(mEntitiesToProcess);
-					std::unique_lock lock(mMutex);
-					sync();//synced
-					//separate thread added something which can be synced
-					//mEntitiesToProcess empty but here is entities to be synced
+					std::unique_lock workerLock(mMutex);
+					sync();
+					if (mEntitiesToProcess.empty() || mAsyncStopped) {
+						mIsWorking = false;
+						return;
+					}
 				}
-				//it go here to set isWorking false
-				//at this time onNotify called and mIsWorking was true
-				//it was returned, no sync was called, isworking set false, but 
+			}, SFE::Tasks::Priority::Normal, typeid(*this).name());
+			// Workers that are stopping take no task; nothing would ever clear the flag and stopAsync would wait forever.
+			if (!started.valid()) {
+				std::unique_lock failLock(mMutex);
 				mIsWorking = false;
-			});
+			}
+		}
+
+		// The pool task above calls back into this system, so the system must not be deleted while one is queued or
+		// running. Turns away new async work and waits for the current worker to finish its batch.
+		void stopAsync() {
+			for (;;) {
+				{
+					std::unique_lock lock(mMutex);
+					mAsyncStopped = true;
+					if (!mIsWorking) {
+						return;
+					}
+				}
+				std::this_thread::yield();
+			}
 		}
 
 		void notify(SFE::SystemsModule::Task task) override {
@@ -137,6 +163,7 @@ namespace ecss {
 
 	private:
 		std::atomic_bool mIsWorking = false;
+		bool mAsyncStopped = false; // under mMutex
 		std::shared_mutex mMutex;
 	};
 }

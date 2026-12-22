@@ -1,307 +1,195 @@
-﻿#pragma once
+#pragma once
+
+#include <atomic>
+
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <shared_mutex>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+#include <optional>
 
 #include <Jolt/Jolt.h>
-
-// Jolt includes
-#include <Jolt/RegisterTypes.h>
-#include <Jolt/Core/Factory.h>
 #include <Jolt/Core/TempAllocator.h>
-#include <Jolt/Core/JobSystemThreadPool.h>
-#include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
-#include <Jolt/Physics/Collision/Shape/BoxShape.h>
-#include <Jolt/Physics/Collision/Shape/SphereShape.h>
-#include <Jolt/Physics/Body/BodyCreationSettings.h>
-#include <Jolt/Physics/Body/BodyActivationListener.h>
+#include <Jolt/Physics/Collision/Shape/Shape.h>
 
-// STL includes
-#include <iostream>
-#include <cstdarg>
-#include <thread>
-
+#include "mathModule/Forward.h"
+#include "multithreading/JoltJobs.h"
+#include "systemsModule/PhysicsLayers.h"
 #include "systemsModule/SystemBase.h"
-#include "componentsModule/PhysicsComponent.h"
-#include "core/ECSHandler.h"
-#include "mathModule/Quaternion.h"
-
-// Disable common warnings triggered by Jolt, you can use JPH_SUPPRESS_WARNING_PUSH / JPH_SUPPRESS_WARNING_POP to store and restore the warning state
-JPH_SUPPRESS_WARNINGS
-
-// If you want your code to compile using single or double precision write 0.0_r to get a Real value that compiles to double or float depending if JPH_DOUBLE_PRECISION is set or not.
-using namespace JPH::literals;
-
-namespace JPH {
-	inline Quat toQuat(const SFE::Math::Quaternion<float>& q) {
-		return { q.x, q.y, q.z, q.w };
-	}
-
-	inline Vec3 toVec3(const SFE::Math::Vec3& v) {
-		return { v.x, v.y, v.z };
-	}
-
-	inline SFE::Math::Vec3 toVec3(const Vec3& v) {
-		return { v.GetX(), v.GetY(), v.GetZ()};
-	}
-}
-
-
-// Callback for traces, connect this to your own trace function if you have one
-static void TraceImpl(const char* inFMT, ...) {
-	// Format the message
-	va_list list;
-	va_start(list, inFMT);
-	char buffer[1024];
-	vsnprintf(buffer, sizeof(buffer), inFMT, list);
-	va_end(list);
-
-	// Print to the TTY
-	std::cout << buffer << std::endl;
-}
-
-#ifdef JPH_ENABLE_ASSERTS
-
-// Callback for asserts, connect this to your own assert handler if you have one
-static bool AssertFailedImpl(const char* inExpression, const char* inMessage, const char* inFile, JPH::uint inLine) {
-	// Print to the TTY
-	std::cout << inFile << ":" << inLine << ": (" << inExpression << ") " << (inMessage != nullptr ? inMessage : "") << std::endl;
-
-	// Breakpoint
-	return true;
-};
-
-#endif // JPH_ENABLE_ASSERTS
-
-// Layer that objects can be in, determines which other objects it can collide with
-// Typically you at least want to have 1 layer for moving bodies and 1 layer for static bodies, but you can have more
-// layers if you want. E.g. you could have a layer for high detail collision (which is not used by the physics simulation
-// but only if you do collision testing).
-namespace Layers {
-	static constexpr JPH::ObjectLayer NON_MOVING = 0;
-	static constexpr JPH::ObjectLayer MOVING = 1;
-	static constexpr JPH::ObjectLayer NUM_LAYERS = 2;
-};
-
-/// Class that determines if two object layers can collide
-class ObjectLayerPairFilterImpl : public JPH::ObjectLayerPairFilter {
-public:
-	bool ShouldCollide(JPH::ObjectLayer inObject1, JPH::ObjectLayer inObject2) const override {
-		switch (inObject1)
-		{
-		case Layers::NON_MOVING:
-			return inObject2 == Layers::MOVING; // Non moving only collides with moving
-		case Layers::MOVING:
-			return true; // Moving collides with everything
-		default:
-			JPH_ASSERT(false);
-			return false;
-		}
-	}
-};
-
-// Each broadphase layer results in a separate bounding volume tree in the broad phase. You at least want to have
-// a layer for non-moving and moving objects to avoid having to update a tree full of static objects every frame.
-// You can have a 1-on-1 mapping between object layers and broadphase layers (like in this case) but if you have
-// many object layers you'll be creating many broad phase trees, which is not efficient. If you want to fine tune
-// your broadphase layers define JPH_TRACK_BROADPHASE_STATS and look at the stats reported on the TTY.
-namespace BroadPhaseLayers {
-	static constexpr JPH::BroadPhaseLayer NON_MOVING(0);
-	static constexpr JPH::BroadPhaseLayer MOVING(1);
-	static constexpr JPH::uint NUM_LAYERS(2);
-};
-
-// BroadPhaseLayerInterface implementation
-// This defines a mapping between object and broadphase layers.
-class BPLayerInterfaceImpl final : public JPH::BroadPhaseLayerInterface {
-public:
-	BPLayerInterfaceImpl() {
-		// Create a mapping table from object to broad phase layer
-		mObjectToBroadPhase[Layers::NON_MOVING] = BroadPhaseLayers::NON_MOVING;
-		mObjectToBroadPhase[Layers::MOVING] = BroadPhaseLayers::MOVING;
-	}
-
-	JPH::uint GetNumBroadPhaseLayers() const override {
-		return BroadPhaseLayers::NUM_LAYERS;
-	}
-
-	JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer inLayer) const override	{
-		JPH_ASSERT(inLayer < Layers::NUM_LAYERS);
-		return mObjectToBroadPhase[inLayer];
-	}
-
-#if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
-	const char* GetBroadPhaseLayerName(JPH::BroadPhaseLayer inLayer) const override	{
-		switch ((JPH::BroadPhaseLayer::Type)inLayer)
-		{
-		case (JPH::BroadPhaseLayer::Type)BroadPhaseLayers::NON_MOVING:	return "NON_MOVING";
-		case (JPH::BroadPhaseLayer::Type)BroadPhaseLayers::MOVING:		return "MOVING";
-		default:													JPH_ASSERT(false); return "INVALID";
-		}
-	}
-#endif // JPH_EXTERNAL_PROFILE || JPH_PROFILE_ENABLED
-
-private:
-	JPH::BroadPhaseLayer	mObjectToBroadPhase[Layers::NUM_LAYERS];
-};
-
-/// Class that determines if an object layer can collide with a broadphase layer
-class ObjectVsBroadPhaseLayerFilterImpl : public JPH::ObjectVsBroadPhaseLayerFilter {
-public:
-	bool ShouldCollide(JPH::ObjectLayer inLayer1, JPH::BroadPhaseLayer inLayer2) const override	{
-		switch (inLayer1)
-		{
-		case Layers::NON_MOVING:
-			return inLayer2 == BroadPhaseLayers::MOVING;
-		case Layers::MOVING:
-			return true;
-		default:
-			JPH_ASSERT(false);
-			return false;
-		}
-	}
-};
-
-// An example contact listener
-class MyContactListener : public JPH::ContactListener
-{
-public:
-	// See: ContactListener
-	JPH::ValidateResult	OnContactValidate(const JPH::Body& inBody1, const JPH::Body& inBody2, JPH::RVec3Arg inBaseOffset, const JPH::CollideShapeResult& inCollisionResult) override {
-		std::cout << "Contact validate callback" << std::endl;
-		// Allows you to ignore a contact before it is created (using layers to not make objects collide is cheaper!)
-		return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
-	}
-
-	void OnContactAdded(const JPH::Body& inBody1, const JPH::Body& inBody2, const JPH::ContactManifold& inManifold, JPH::ContactSettings& ioSettings) override {
-		std::cout << "A contact was added" << std::endl;
-	}
-
-	void OnContactPersisted(const JPH::Body& inBody1, const JPH::Body& inBody2, const JPH::ContactManifold& inManifold, JPH::ContactSettings& ioSettings) override {
-		std::cout << "A contact was persisted" << std::endl;
-	}
-
-	void OnContactRemoved(const JPH::SubShapeIDPair& inSubShapePair) override {
-		std::cout << "A contact was removed" << std::endl;
-	}
-};
-
-// An example activation listener
-class MyBodyActivationListener : public JPH::BodyActivationListener {
-public:
-	void OnBodyActivated(const JPH::BodyID& inBodyID, JPH::uint64 inBodyUserData) override {
-		std::cout << "A body got activated" << std::endl;
-	}
-
-	void OnBodyDeactivated(const JPH::BodyID& inBodyID, JPH::uint64 inBodyUserData) override {
-		std::cout << "A body went to sleep" << std::endl;
-	}
-};
-
 
 namespace SFE::SystemsModule {
-	class Physics : public ecss::System {
+	// The Jolt world. Its static colliders come from the scenes, each by replaceStatic: what a scene loaded before the
+	// world is made holds is taken when it is made, a scene loaded after when it is told of (SceneLoaded) -- every entity
+	// with a HeightfieldComponent as a field of its heights (TerrainCollider), every model with a collider as its finest
+	// level's triangles -- and an entity's are built again when the scene is read again (PropertiesSystem::reloadScene,
+	// replaceStatic). An application's upright capsules (addStaticCapsules) go by the same rule. The
+	// heightfield is made finer where an application asks (setFineGround). Moving things step at a fixed rate from
+	// update(), which runs on the physics tick thread (or stepped from the frame, for a fixed-step run or a capture). The
+	// ECS is read on the main thread only: when the world is made, when a scene is told of, and by staticShapes on its
+	// caller's thread.
+	class PhysicsSystem : public ecss::System {
 	public:
+		// The layers of PhysicsLayers.h, by the names the code calls them.
+		static constexpr JPH::ObjectLayer kStatic = PhysicsLayers::kStatic;
+		static constexpr JPH::ObjectLayer kMoving = PhysicsLayers::kMoving;
+		static constexpr JPH::ObjectLayer kHeld = PhysicsLayers::kHeld;
+		static constexpr JPH::ObjectLayer kCharacter = PhysicsLayers::kCharacter;
+		static constexpr JPH::ObjectLayer kFirm = PhysicsLayers::kFirm;
+		static constexpr JPH::ObjectLayer kWalked = PhysicsLayers::kWalked;
 
-		JPH::PhysicsSystem* physics_system;
-
-		// This is the max amount of rigid bodies that you can add to the physics system. If you try to add more you'll get an error.
-		// Note: This value is low because this is a simple test. For a real project use something in the order of 65536.
-		const JPH::uint cMaxBodies = 102400;
-
-		// This determines how many mutexes to allocate to protect rigid bodies from concurrent access. Set it to 0 for the default settings.
-		const JPH::uint cNumBodyMutexes = 0;
-
-		// This is the max amount of body pairs that can be queued at any time (the broad phase will detect overlapping
-		// body pairs based on their bounding boxes and will insert them into a queue for the narrowphase). If you make this buffer
-		// too small the queue will fill up and the broad phase jobs will start to do narrow phase work. This is slightly less efficient.
-		// Note: This value is low because this is a simple test. For a real project use something in the order of 65536.
-		const JPH::uint cMaxBodyPairs = 102400;
-
-		// This is the maximum size of the contact constraint buffer. If more contacts (collisions between bodies) are detected than this
-		// number then these contacts will be ignored and bodies will start interpenetrating / fall through the world.
-		// Note: This value is low because this is a simple test. For a real project use something in the order of 10240.
-		const JPH::uint cMaxContactConstraints = 102400;
-
-		// Create mapping table from object layer to broadphase layer
-		// Note: As this is an interface, PhysicsSystem will take a reference to this so this instance needs to stay alive!
-		BPLayerInterfaceImpl broad_phase_layer_interface;
-
-		// Create class that filters object vs broadphase layers
-		// Note: As this is an interface, PhysicsSystem will take a reference to this so this instance needs to stay alive!
-		ObjectVsBroadPhaseLayerFilterImpl object_vs_broadphase_layer_filter;
-
-		// Create class that filters object vs object layers
-		// Note: As this is an interface, PhysicsSystem will take a reference to this so this instance needs to stay alive!
-		ObjectLayerPairFilterImpl object_vs_object_layer_filter;
-
-		// We need a temp allocator for temporary allocations during the physics update. We're
-		// pre-allocating 10 MB to avoid having to do allocations during the physics update.
-		// B.t.w. 10 MB is way too much for this example but it is a typical value you can use.
-		// If you don't want to pre-allocate you can also use TempAllocatorMalloc to fall back to
-		// malloc / free.
-		JPH::TempAllocatorImpl* temp_allocator;
-
-		// We need a job system that will execute physics jobs on multiple threads. Typically
-		// you would implement the JobSystem interface yourself and let Jolt Physics run on top
-		// of your own job scheduler. JobSystemThreadPool is an example implementation.
-		JPH::JobSystemThreadPool* job_system;
-
-		// A body activation listener gets notified when bodies activate and go to sleep
-		// Note that this is called from a job so whatever you do here needs to be thread safe.
-		// Registering one is entirely optional.	
-		MyBodyActivationListener body_activation_listener;
-
-		// A contact listener gets notified when bodies (are about to) collide, and when they separate again.
-			// Note that this is called from a job so whatever you do here needs to be thread safe.
-			// Registering one is entirely optional.
-		MyContactListener contact_listener;
-
-		Physics() {
-			
-			// Register allocation hook
-			JPH::RegisterDefaultAllocator();
-
-			// Install callbacks
-			JPH::Trace = TraceImpl;
-			JPH_IF_ENABLE_ASSERTS(JPH::AssertFailed = AssertFailedImpl;)
-
-			// Create a factory
-				JPH::Factory::sInstance = new JPH::Factory();
-
-			// Register all Jolt physics types
-			JPH::RegisterTypes();
-
-			temp_allocator = new JPH::TempAllocatorImpl(100 * 1024 * 1024);
-
-			physics_system = new JPH::PhysicsSystem();
-			
-
-			job_system = new JPH::JobSystemThreadPool(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, JPH::thread::hardware_concurrency() - 1);
-			// Now we can create the actual physics system.
-			
-			physics_system->Init(cMaxBodies, cNumBodyMutexes, cMaxBodyPairs, cMaxContactConstraints, broad_phase_layer_interface, object_vs_broadphase_layer_filter, object_vs_object_layer_filter);
-
-			
-			physics_system->SetBodyActivationListener(&body_activation_listener);
-
-			physics_system->SetGravity({ 0.f,-100.f,0.f });
-			physics_system->SetContactListener(&contact_listener);
-		}
-
-		~Physics() override {
-			// Unregisters all types with the factory and cleans up the default material
-			JPH::UnregisterTypes();
-
-			// Destroy the factory
-			delete JPH::Factory::sInstance;
-			JPH::Factory::sInstance = nullptr;
-
-			delete temp_allocator;
-			delete job_system;
-
-			delete physics_system;
-		}
-
+		// All that moves, the characters and the many loose bodies a game strews about alike, stepped by half the machine's
+		// threads, less its own, its jobs behind what a frame waits for (Normal).
+		PhysicsSystem();
+		// A world whose steps are spread over `threads` workers besides its own thread, its jobs at `priority` among the
+		// workers' other tasks.
+		explicit PhysicsSystem(int threads, Tasks::Priority priority = Tasks::Priority::High);
+		~PhysicsSystem() override;
 		void update(float dt) override;
-		void debugUpdate(float dt) override;
+
+		/// @brief An upright capsule standing in the world: where its foot is, how thick and how tall, and what the application
+		/// calls it -- its capsule shape's own user data (JPH::Shape::GetUserData; GetSubShapeUserData of the compound it is
+		/// batched into, by the sub-shape met), for what meets it (a contact, a cast, a shape filter) to say which it is; 0
+		/// for none.
+		struct StaticCapsule {
+			Math::Vec3 base;
+			float radius = 0.f;
+			float height = 0.f;
+			uint32_t user = 0;
+		};
+		// Upright capsules an application brings -- the trunks of its trees, its boulders -- batched by where they stand
+		// into static compounds. By the rule of the scenes' colliders: what `source` reports is taken when it is given, and
+		// every source given is asked again when a scene is loaded after (SceneLoaded), its compounds standing in for the
+		// ones before. Main thread; a world that has not stepped yet takes them at once, one that has between two steps.
+		void addStaticCapsules(std::function<void(std::vector<StaticCapsule>&)> source);
+
+		// An entity's static collider as shapes, where `world` puts it: its heightfield's (TerrainCollider), else its
+		// model's finest level of detail when that has a collider, else none (an entity gone, too). Built with these, for
+		// the scene read again (PropertiesSystem::reloadScene), a set for each world there is: the heightfield's field is cut
+		// into by that world's finer ground.
+		static std::vector<JPH::ShapeRefC> staticShapes(ecss::EntityId entity, const Math::Mat4& world);
+		// The static bodies made from an entity replaced with bodies of `shapes` -- none: just taken out -- and what
+		// lay on either woken. Main thread; they change over at the start of the next update, between steps.
+		void replaceStatic(ecss::EntityId entity, std::vector<JPH::ShapeRefC> shapes);
+		// The heightfield's collider made finer over a square of its cells, `cells` across from cell (x, z) (as its
+		// heights count their samples, x along x and z along z): the square cut out of it for good and
+		// `field` (TerrainCollider::fine over it) laid there instead. Given again at the same place, it takes the place
+		// of the one before; setFineHeights gives part of it anew. Any thread; they change over at the start of the next
+		// update, between steps, in the order given, and what lies where the ground moved is woken to meet it: within
+		// `lower` (where the field is under the heightfield it takes the place of) and where the heights given anew moved.
+		// Gone if the heightfield's collider is built anew.
+		void setFineGround(int x, int z, int cells, JPH::ShapeRefC field, const JPH::AABox& lower);
+		void setFineHeights(int x, int z, int u, int v, int width, int height, std::vector<float> heights);
+
+		// Called on the physics thread before every fixed step with its length: the place for anything that moves
+		// through the world with it, such as a character controller. Any thread: it joins at the start of the next update.
+		// Those added First are called before all others, the place for what only follows where the step before left the
+		// bodies. Those added InOrder are called in the order they were added; those added Last after all of them and after what
+		// the step wakes (wakeReached), in the order they were added, right before the world steps: the place for what must
+		// meet the bodies as the step begins with them -- which there are, where each is and in what shape, which are awake
+		// --, such as a constraint laid against them as they are then. Nothing moves, makes or takes away a body after them.
+		enum class StepTurn { First, InOrder, Last };
+		void addStepCallback(std::function<void(float)> callback, StepTurn turn = StepTurn::InOrder);
+		// Inside a step callback: the time the step brings the world to, on the simulation's clock (Clocks::simulation;
+		// the wall clock while the world runs in real time). Steps that run back to back in one update still get times a
+		// step apart, so what follows them can be eased smoothly.
+		double stepTime() const { return mStepTime; }
+		// What a step costs, eased over the last second or so: milliseconds for the step callbacks and the world's
+		// update, and the bodies in the world, awake and all.
+		struct Stats {
+			float stepMs = 0.f;
+			uint32_t bodies = 0;
+			uint32_t activeBodies = 0;
+		};
+		Stats stats() const { return { mStepMs.load(std::memory_order_relaxed), mBodyCount.load(std::memory_order_relaxed), mActiveCount.load(std::memory_order_relaxed) }; }
+
+		// The world between two steps, for a thread not to wait on one: held (owns_lock) while nothing steps it, and no step
+		// begins while it is -- for a query or two, no more. Not held, it is stepping: every body is locked till it is done,
+		// and a query would wait that long; what asks goes by what it was last told instead. Never from a step callback.
+		std::shared_lock<std::shared_mutex> quiet() const { return { mUpdating, std::try_to_lock }; }
+
+		JPH::PhysicsSystem& world() { return *mWorld; }
+		JPH::TempAllocator& tempAllocator() { return *mTempAllocator; }
+		const JPH::ObjectVsBroadPhaseLayerFilter& broadPhaseFilter() const;
+		const JPH::ObjectLayerPairFilter& layerPairFilter() const;
+
+		// Where a ray from `from` along `direction` (not normalised: its length is the reach) first hits something,
+		// as a fraction of that reach. Physics thread, from a step callback: not while the world is stepping. And the first
+		// of what stops a character walking (PhysicsLayers::Walk): not what lies loose.
+		std::optional<float> castRay(const Math::Vec3& from, const Math::Vec3& direction) const;
+		std::optional<float> castWalk(const Math::Vec3& from, const Math::Vec3& direction) const;
+
+	private:
+		void addStaticColliders();
+		// What replaceStatic was given, and the capsules asked for anew, in place of what stood there. Physics thread,
+		// between steps.
+		void swapStatic();
+		// What setFineGround was given, laid in; and whether `shapes`, just made `made` for `entity`, are the
+		// heightfield's (its field then the one cut into). Physics thread.
+		void swapFine();
+		void noteTerrain(ecss::EntityId entity, const std::vector<JPH::ShapeRefC>& shapes, const std::vector<JPH::BodyID>& made);
+		void dropFine();
+		// Every capsule source asked, and what they report batched into static compounds by where it stands. Main thread.
+		std::vector<JPH::ShapeRefC> capsuleShapes() const;
+		// The capsules' bodies taken out and bodies of `shapes` put in their place. Main thread before the world steps,
+		// the physics thread after.
+		void placeCapsules(std::vector<JPH::ShapeRefC> shapes);
+
+		// Jolt keeps references to these three: declared before the world, so they outlive it.
+		PhysicsLayers::BroadPhase mBroadPhase;
+		PhysicsLayers::ObjectVsBroadPhase mObjectVsBroadPhase;
+		PhysicsLayers::ObjectPairs mObjectPairs;
+		// Whether the world has begun stepping, and the lock its first update and a scene laid in at once take turns with
+		// (the scene listener, addStaticCapsules).
+		std::mutex mStepping;
+		mutable std::shared_mutex mUpdating; // held while the world steps (quiet)
+		std::atomic<bool> mStepped{ false };
+		std::unique_ptr<JPH::TempAllocator> mTempAllocator;
+		std::unique_ptr<Tasks::JoltJobs> mJobs;
+		std::unique_ptr<JPH::PhysicsSystem> mWorld;
+		std::vector<std::function<void(float)>> mFirstStepCallbacks; // the physics thread's, those added First
+		std::vector<std::function<void(float)>> mStepCallbacks;
+		std::vector<std::function<void(float)>> mLastStepCallbacks;
+		// Added since the last update, with their turn, under the mutex: a system set up while the physics already ticks
+		// registers then.
+		std::vector<std::pair<StepTurn, std::function<void(float)>>> mNewStepCallbacks;
+		std::mutex mStepCallbacksMutex;
+		std::vector<std::function<void(std::vector<StaticCapsule>&)>> mCapsuleSources; // the main thread's
+		// The static bodies of the heightfields and the props, by the entity each was made from, and the capsules': the
+		// physics thread's after construction. What replaceStatic left for it, and the capsules asked for anew, under the
+		// mutex.
+		std::unordered_map<ecss::EntityId, std::vector<JPH::BodyID>> mStatic;
+		std::vector<JPH::BodyID> mCapsuleBodies;
+		std::mutex mReplacedMutex;
+		std::vector<std::pair<ecss::EntityId, std::vector<JPH::ShapeRefC>>> mReplaced;
+		std::optional<std::vector<JPH::ShapeRefC>> mReplacedCapsules;
+		// The heightfield's body and its shape (TerrainCollider) -- the last one built -- and the finer ground laid on it
+		// by place: the physics thread's. What setFineGround left for it, under the mutex.
+		struct FineGround {
+			int x = 0;
+			int z = 0;
+			int cells = 0;
+			JPH::ShapeRefC field; // laid; none: part of it given anew
+			JPH::AABox lower;
+			int u = 0;
+			int v = 0;
+			int width = 0;
+			int height = 0;
+			std::vector<float> heights;
+		};
+		ecss::EntityId mTerrainEntity = ecss::INVALID_ID;
+		JPH::BodyID mTerrainBody;
+		JPH::ShapeRefC mTerrainShape;
+		std::unordered_map<uint64_t, JPH::BodyID> mFine;
+		std::mutex mFineMutex;
+		std::vector<FineGround> mFineGiven;
+		float mAccumulated = 0.f;
+		std::atomic<float> mStepMs{ 0.f };
+		std::atomic<uint32_t> mBodyCount{ 0 };
+		std::atomic<uint32_t> mActiveCount{ 0 };
+		double mStepTime = 0.0;
 	};
 }

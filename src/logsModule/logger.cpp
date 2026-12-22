@@ -1,4 +1,5 @@
 #include "logger.h"
+#include "CrashReport.h"
 
 #include <cassert>
 #ifdef __APPLE__
@@ -8,11 +9,26 @@
 #endif
 
 #include "chrono"
+#include "core/FileSystem.h"
 #include <sstream>
 #include <ctime>
 #include <iomanip>
+#include <cstdio>
 
 using namespace SFE::LogsModule;
+
+std::wstring to_wstring_utf8(const std::string& str)
+{
+	int size_needed = MultiByteToWideChar(CP_UTF8, 0, str.c_str(),
+		(int)str.size(), NULL, 0);
+
+	std::wstring wstr(size_needed, 0);
+
+	MultiByteToWideChar(CP_UTF8, 0, str.c_str(),
+		(int)str.size(), &wstr[0], size_needed);
+
+	return wstr;
+}
 
 void Logger::logMessage(const eLogLevel level, const char* msg) {
 	auto t = time(nullptr);
@@ -53,11 +69,20 @@ void Logger::logMessage(const eLogLevel level, const char* msg) {
 		oss << "FATAL:  ";
 	}
 	oss << msg << "\n";
+	CrashReport::remember(oss.str().c_str());
 #ifdef __APPLE__
 	os_log_with_type(OS_LOG_DEFAULT, os_log_type_t(logType), "%s", oss.str().c_str());
 #else
-	OutputDebugString(oss.str().c_str());
+	OutputDebugString(to_wstring_utf8(oss.str()).c_str());
 #endif
+	if (level == eLogLevel::FATAL || level == eLogLevel::ERROR_) {
+		// Under the application's root, as every write is: never into the engine's folder, where a run of the engine's own
+		// tests leaves a log of this name.
+		if (FILE* logFile = fopen((SFE::FileSystem::root() / "sfe_fatal.log").string().c_str(), "a")) {
+			fputs(oss.str().c_str(), logFile);
+			fclose(logFile);
+		}
+	}
 	if (level == eLogLevel::FATAL) {
 		assert(false && msg);
 	}

@@ -1,47 +1,31 @@
-#version 430 core
-layout (location = 0) in vec3 aPos;
-layout (location = 5) in ivec4 aBoneIds;
-layout (location = 6) in vec4 aWeights;
+#version 450 core
+#include "sfe.glsl"
+#include "sfe_skin.glsl"
+layout(location = 0) in vec3 aPos;
+layout(location = 5) in ivec4 aBoneIds;
+layout(location = 6) in vec4 aWeights;
 
-layout (location = 7) in uint entityIdx;
+#include "sfe_scene.glsl"
 
-layout(std140, binding = 5) uniform SharedMatrices {
-    mat4 projection;
-    mat4 view;
-    mat4 PV;
-} matrices;
-
-layout(std430, binding = 10) buffer modelMatrices
-{
-    mat4 model[];
+layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
+    SfeRenderMatrices matrices;
 };
 
-const int MAX_BONES = 100;
-const int MAX_BONE_INFLUENCE = 4;
+void main() {
+    SfeInstance instance = sfeInstances[SFE_INSTANCE_ID];
+    uint index = instance.entity;
 
-layout(std430, binding = 11) buffer bonesMatrices
-{
-    mat4 bones[][MAX_BONES];
-};
-
-void main()
-{
-    mat4 BoneTransform = mat4(0.0f);
-    bool withBones = false;
-    for(int i = 0 ; i < MAX_BONE_INFLUENCE ; i++) {
+    SfeSkin skin = sfeSkinNone();
+    for (int i = 0; i < kSfeBoneInfluences; ++i) {
         int boneIdx = aBoneIds[i];
-        if(boneIdx == -1 || boneIdx >= MAX_BONES){
-             continue;
+        if (boneIdx < 0) {
+            continue;
         }
-        withBones = true;
-        BoneTransform += bones[entityIdx][boneIdx] * aWeights[i];
+        sfeSkinAdd(skin, bones[instance.boneOffset + uint(boneIdx)], aWeights[i]);
     }
-    if (!withBones){
-        BoneTransform = mat4(1.f);
-    }
-    
+    mat4 BoneTransform = sfeSkinMatrix(skin);
+
     vec4 totalPosition = BoneTransform * vec4(aPos.xyz, 1.0);
     totalPosition /= totalPosition.w;
-
-    gl_Position = matrices.PV * (model[entityIdx] * totalPosition);
+    gl_Position = matrices.PV * (model[index] * totalPosition);
 }

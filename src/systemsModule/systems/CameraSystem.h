@@ -1,41 +1,24 @@
 ﻿#pragma once
 
-#include "core/InputHandler.h"
+#include "mathModule/Forward.h"
 #include "systemsModule/SystemBase.h"
 
 namespace SFE::SystemsModule {
-	enum CameraMovement {
-		FORWARD,
-		BACKWARD,
-		LEFT,
-		RIGHT,
-		TOP,
-		BOTTOM
-	};
-
-
-	class CameraSystem : public ecss::System, CoreModule::InputObserver {
+	// The current camera, which everything draws and hears from: a default one made, placeCamera to put it.
+	// It moves nothing by itself: FreeCameraController flies it, an application's controller (a character) carries it.
+	class CameraSystem : public ecss::System {
 	public:
 		CameraSystem();
-		void update(float_t dt) override;
-
-		void processMouseMovement(float xoffset, float yoffset, bool constrainPitch = true);
-		void processMouseScroll(float yoffset);
 
 		void setCurrentCamera(ecss::EntityId camera);
 		ecss::EntityId getCurrentCamera() const;
 
-		bool processMouse = false;
-		float movementSpeed = 100.f;
-		float mouseSensitivity = 0.1f;
-	
+		// Puts the current camera at `pos` turned by `rotate` (Euler degrees) and tells everyone who follows it.
+		void placeCamera(const Math::Vec3& pos, const Math::Vec3& rotate);
+
 	private:
-		void initKeyEvents();
-		void processKeyboard(ecss::EntityId camera, CameraMovement direction, float deltaTime);
 		ecss::EntityId mCurrentCamera = ecss::INVALID_ID;
 
 		ecss::EntityId mDefaultCamera = ecss::INVALID_ID;
-
-		std::map<CoreModule::InputKey, bool> isPressed;
 	};
 }

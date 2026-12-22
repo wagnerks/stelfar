@@ -3,7 +3,37 @@
 /*.dll
 *.pdb
 /*.lib
-build
+build/
+out/
 bin/imgui.ini
 imgui.ini
 Microsoft.DTfW.DHL.manifest
+.*/
+# rhi_tests' SPIR-V cache, shaders/vulkan under where it runs (RhiTestFixture.h): the engine itself keeps its compiled
+# SPIR-V with the application's other caches, in cache/spirv under its root. A tracked copy goes stale and the cache,
+# trusting its .hash sidecar, serves it.
+bin/shaders/vulkan/*.spv
+bin/shaders/vulkan/*.spv.hash
+# The Direct3D backends' compiled shaders in that cache (D3DShaderCompiler.cpp): DXBC, DXIL, the HLSL dumped by
+# SFE_D3D_HLSL=1 and the HLSL of a shader that failed to compile.
+bin/shaders/vulkan/dxbc/
+bin/shaders/vulkan/dxil/
+bin/shaders/vulkan/hlsl/
+bin/shaders/vulkan/failed/
+# The same cache, written by rhi_tests when run from the repository's root: its cache is shaders/vulkan under where
+# it runs (RhiTestFixture.h).
+/shaders/vulkan/
+
+# compare-backends.ps1 output: rewritten by every run.
+bin/compare/
+
+# The caches of a run whose root is bin/ -- the engine's own tests: BinaryCache and compiled SPIR-V, rebuilt when missing.
+bin/cache/
+
+# compare-rooms output and the perf runs' scratch files: written by the test runs.
+bin/compare_rooms/
+bin/p*.txt
+bin/perf_*.txt
+
+# What the runs write as they go: crash, fatal and repro logs.
+bin/*.log
