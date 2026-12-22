@@ -200,6 +200,34 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(made.changes[0].first, 4u);
 	}
 
+	// A texture held for a reader of its own keeps the levels that shows whatever the budget and the fit, and no finer than
+	// they take: read in with no room at all, never let go of for the others, and its tail once nothing holds it.
+	TEST(TextureStreaming, HeldAsFineAsItsReaderShows) {
+		auto held = picture(4, 0.f);
+		held.held = 400.f; // 512 texels
+		EXPECT_EQ(wantedLevel(held, Fit{ 0.f, 0.f }), 2u);
+		PlanSettings settings;
+		settings.budget = 1;
+		const auto read = plan({ held }, settings, Fit{}, 0.0);
+		ASSERT_EQ(read.changes.size(), 1u);
+		EXPECT_EQ(read.changes[0].first, 2u);
+
+		// Asked for finer by the screen too, with no room for that: as far as it is held.
+		auto both = held;
+		both.need = both.seen = 2048.f;
+		both.first = 4;
+		const auto most = plan({ both }, settings, Fit{}, 0.0);
+		ASSERT_EQ(most.changes.size(), 1u);
+		EXPECT_EQ(most.changes[0].first, 2u);
+
+		held.first = 2;
+		EXPECT_TRUE(plan({ held }, settings, Fit{}, 1000.0).changes.empty());
+		held.held = 0.f;
+		const auto dropped = plan({ held }, settings, Fit{}, 1000.0);
+		ASSERT_EQ(dropped.changes.size(), 1u);
+		EXPECT_EQ(dropped.changes[0].first, 4u);
+	}
+
 	// A texture held whole is read whole whatever the budget; one being changed is left alone and counts against the
 	// changes at once.
 	TEST(TextureStreaming, PinnedAndBusy) {

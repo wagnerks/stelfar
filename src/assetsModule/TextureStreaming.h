@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "rhi/RenderHardwareInterface.h"
@@ -20,7 +21,8 @@ namespace AssetsModule {
 	// material, the most pixels a unit of its mesh's UV covers on screen at the nearest any of its copies stands, in every
 	// direction, less a lead for how fast the camera moves. A pass drawing copies of materials by itself tells the same of
 	// them (Copies). A texture asks for as many texels across as the most of its materials do (TextureStreamingPlan.h); a
-	// material held by anything whose copies are not measured or told holds its textures whole, as does a Held (a bake).
+	// material held by anything whose copies are not measured or told holds its textures whole; a Held holds what it names
+	// whole, or as finely as it says it draws it (a bake).
 	//
 	// How levels change: the levels wanted are read from the cache on a worker, made a texture of their own there, and
 	// traded with what the texture's handle holds (RenderHardwareInterface::exchangeTextures), the old ones let go of once
@@ -119,23 +121,34 @@ namespace AssetsModule {
 			uint64_t mTold = 0; // the frame of the last tell; 0: never
 		};
 
-		// Textures a pass draws by itself, not through the scene's culls (an impostor's bake), held whole while this is:
-		// every level read in. Any thread.
+		// A material something draws by itself for a while, by its GpuMaterialTable index, and the most pixels a unit of its
+		// mesh's UV and a metre cover there.
+		struct Drawn {
+			uint32_t material = 0;
+			float perUv = 0.f;
+			float perMetre = 0.f;
+		};
+
+		// Textures something draws by itself, not through the scene's culls, held while this is, whatever the budget: named by
+		// themselves whole, every level read in; by the materials drawn (an impostor's bake) as finely as those pixels show
+		// them. Any thread.
 		class Held {
 		public:
 			Held() = default;
 			explicit Held(const std::vector<SFE::Render::TextureHandle>& textures);
+			explicit Held(const std::vector<Drawn>& materials);
 			~Held();
 			Held(Held&& other) noexcept;
 			Held& operator=(Held&& other) noexcept;
 			Held(const Held&) = delete;
 			Held& operator=(const Held&) = delete;
-			// Whether every one of them has all its levels on the device.
+			// Whether every one of them has all the levels held on the device.
 			bool ready() const;
 
 		private:
 			void release();
-			std::vector<uint32_t> mIds;
+			// By handle id, the texels across held: infinite for the whole.
+			std::vector<std::pair<uint32_t, float>> mTextures;
 		};
 
 		// The streamed textures shown coarser than they are asked for, or to be read again: none once every one shows as
