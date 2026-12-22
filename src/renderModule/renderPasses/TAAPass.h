@@ -3,6 +3,7 @@
 #include "mathModule/Forward.h"
 #include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -61,7 +62,7 @@ namespace SFE::Render::RenderPasses {
 		Held<PipelineHandle> mDepthPipeline;
 		Held<FramebufferHandle> mDepthFbo;
 		Held<DescriptorSetLayoutHandle> mLayout;
-		std::vector<Held<DescriptorSetHandle>> mSets; // one per frame slot
+		FrameSets mSets;
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 	};
 }

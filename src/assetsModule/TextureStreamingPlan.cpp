@@ -19,16 +19,6 @@ namespace AssetsModule::TextureStreaming {
 		return level;
 	}
 
-	namespace {
-		// The two shares as one step, 0 to 2: from 2 down the unseen give way, from 1 down the seen.
-		Fit fitAt(const float step) {
-			return { std::clamp(step, 0.f, 1.f), std::clamp(step - 1.f, 0.f, 1.f) };
-		}
-		float stepOf(const Fit fit) {
-			return fit.seen < 1.f ? (std::max)(0.f, fit.seen) : 1.f + std::clamp(fit.unseen, 0.f, 1.f);
-		}
-	}
-
 	uint32_t wantedLevel(const Streamed& texture, const Fit fit) {
 		if (texture.pinned) {
 			return 0;
@@ -59,40 +49,16 @@ namespace AssetsModule::TextureStreaming {
 			out.held += bytes[(std::min)(texture.first, texture.levels)];
 		}
 		const auto held = [&](const size_t i, const uint32_t first) { return from[i][(std::min)(first, textures[i].levels)]; };
-		const auto asked = [&](const float step) {
-			const Fit fit = fitAt(step);
+		const auto asked = [&](const Fit fit) {
 			uint64_t bytes = 0;
 			for (size_t i = 0; i < textures.size(); ++i) {
 				bytes += held(i, wantedLevel(textures[i], fit));
 			}
 			return bytes;
 		};
-		// The largest step whose asks are within `limit`: 2 where every need whole is, 0 where not even the tails are (the
-		// asks at 0: every tail, the pinned whole). Halved toward it, as the asks only grow with the step; 25 halvings put
-		// it within a texel in 16 million of a level's edge.
-		const auto stepWithin = [&](const uint64_t limit) {
-			if (asked(2.f) <= limit) {
-				return 2.f;
-			}
-			float low = 0.f;
-			float high = 2.f;
-			for (int halving = 0; halving < 25; ++halving) {
-				const float middle = 0.5f * (low + high);
-				(asked(middle) <= limit ? low : high) = middle;
-			}
-			return low;
-		};
-
-		// The largest step whose asks fit, raised past the last plan's only as far as that fits well inside (lowerAt).
-		const float lastStep = stepOf(last);
-		float step = stepWithin(settings.budget);
-		if (step > lastStep) {
-			const auto well = static_cast<uint64_t>(static_cast<double>(settings.budget) * settings.lowerAt);
-			step = (std::max)(lastStep, stepWithin(well));
-		}
-		const Fit fit = fitAt(step);
+		const Fit fit = Streaming::fitWithin(settings.budget, settings.lowerAt, last, asked);
 		out.fit = fit;
-		out.asked = asked(step);
+		out.asked = asked(fit);
 
 		size_t busy = 0;
 		std::vector<Change> finer;

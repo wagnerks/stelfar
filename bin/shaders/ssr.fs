@@ -2,6 +2,7 @@
 #include "sfe.glsl"
 #include "sfe_ssr_block.glsl"
 #include "sfe_lod.glsl"
+#include "sfe_fresnel.glsl"
 layout(location = 0) out vec4 FragColor;
 
 layout(SFE_SET(0, 0)) uniform sampler2D sceneDepth;
@@ -25,10 +26,6 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 // pass on a meadow, and the picture was copied whole for the few pixels it changed.
 const int STEPS = 32;
 const int REFINE = 6;
-
-vec3 fresnelSchlick(float cosTheta, vec3 F0) {
-    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-}
 
 float screenFade(vec2 uv) {
     vec2 fade = smoothstep(0.0, 0.12, uv) * smoothstep(0.0, 0.12, 1.0 - uv);

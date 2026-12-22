@@ -2,6 +2,7 @@
 #include <vector>
 #include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -39,10 +40,10 @@ namespace SFE::Render::RenderPasses {
 		Held<RenderPassHandle> mViewPass;
 		Held<SamplerHandle> mNearest;
 		Held<DescriptorSetLayoutHandle> mViewLayout;
-		std::vector<Held<DescriptorSetHandle>> mViewSets; // one per frame slot
+		FrameSets mViewSets;
 		Held<PipelineHandle> mViewPipeline;
 		Held<DescriptorSetLayoutHandle> mClearLayout;
-		std::vector<Held<DescriptorSetHandle>> mClearSets; // one per frame slot
+		FrameSets mClearSets;
 		Held<PipelineHandle> mClearPipeline;
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 	};

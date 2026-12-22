@@ -17,6 +17,7 @@
 #include "renderModule/GBuffer.h"
 #include "renderModule/MaterialRounds.h"
 #include "renderModule/MaterialTextures.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/RenderParts.h"
 #include "renderModule/TerrainPatch.h"
 #include "renderModule/UserFrameSet.h"
@@ -77,7 +78,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mInited = true;
 
 	auto rhi = Engine::instance()->rhi();
-	mGpuFrames = (std::max)(1u, rhi->framesInFlight());
+	mGpuFrames = frameSlots();
 	mFrames.resize(mGpuFrames);
 	auto* renderSystem = ECSHandler::getSystem<SFE::SystemsModule::RenderSystem>();
 	const auto frameLayout = renderDataHandle.frameSetLayout
@@ -105,9 +106,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 		rateLayout.bindings.emplace_back(2, DescriptorType::StorageImage, ShaderStage::Compute);
 		rateLayout.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Compute);
 		mRateLayout = own(rhi->createDescriptorSetLayout(rateLayout));
-		for (uint32_t i = 0; i < mGpuFrames; ++i) {
-			mRateSets.push_back(own(rhi->allocateDescriptorSet(mRateLayout)));
-		}
+		mRateSets = frameSets(mRateLayout);
 		SamplerDesc linear;
 		linear.minFilter = FilterMode::Linear;
 		linear.magFilter = FilterMode::Linear;
@@ -124,9 +123,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	DescriptorSetLayoutDesc roundsClearLayout;
 	roundsClearLayout.bindings.emplace_back(0, DescriptorType::StorageBuffer, ShaderStage::Compute);
 	mRoundsClearLayout = own(rhi->createDescriptorSetLayout(roundsClearLayout));
-	for (uint32_t i = 0; i < mGpuFrames; ++i) {
-		mRoundsClearSets.push_back(own(rhi->allocateDescriptorSet(mRoundsClearLayout)));
-	}
+	mRoundsClearSets = frameSets(mRoundsClearLayout);
 	ComputePipelineDesc roundsClear;
 	roundsClear.compute = keep(mShaders, rhi->loadShader(ShaderStage::Compute, "shaders/rounds_clear.cs"));
 	roundsClear.descriptorSetLayouts = { mRoundsClearLayout };
@@ -201,10 +198,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 		gBufferOutlinePDesc.descriptorSetLayouts = { frameLayout };
 		// One set per frame slot, like the outline texture set below: their inputs alternate per slot, and writing
 		// a set the previous frame still binds costs a copy of it.
-		mOutlineFrameSets.resize(mGpuFrames);
-		for (auto& set : mOutlineFrameSets) {
-			set = own(rhi->allocateDescriptorSet(frameLayout));
-		}
+		mOutlineFrameSets = frameSets(frameLayout);
 	}
 	gBufferOutlinePipeline = own(rhi->createGraphicsPipeline(gBufferOutlinePDesc));
 
@@ -333,7 +327,7 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 void GeometryPass::publish(SystemsModule::RenderData& renderDataHandle) {
 	auto& frame = renderDataHandle.frame;
 	const auto s = mSampler;
-	const auto& slot = mFrames[Engine::instance()->rhi()->frameInFlight() % mGpuFrames];
+	const auto& slot = mFrames[frameSlot()];
 	frame.set(FrameId::GBufferFbo, { .framebuffer = slot.gFramebuffer });
 	frame.set(FrameId::GBufferOutlineFbo, { .framebuffer = outlineFramebuffer });
 	frame.set(FrameId::GBufferMaterial, { .texture = slot.materialBuffer, .sampler = s });
@@ -353,7 +347,7 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 
 	publish(renderDataHandle);
 	auto rhi = Engine::instance()->rhi();
-	const auto& slot = mFrames[rhi->frameInFlight() % mGpuFrames];
+	const auto& slot = mFrames[frameSlot()];
 	const bool wireframe = renderDataHandle.mRenderType == SystemsModule::RenderMode::WIREFRAME;
 
 	RenderPassBeginInfo geometryPassBegin;
@@ -474,8 +468,8 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		beginGBuf.height = rh;
 		rhi->cmdBeginRenderPass(cmd, beginGBuf);
 		rhi->cmdBindPipeline(cmd, gBufferOutlinePipeline);
-		const auto outlineFrameSet = mOutlineFrameSets[rhi->frameInFlight() % mGpuFrames];
-		auto& outlineTextures = mTexSetsOutlines[rhi->frameInFlight() % mGpuFrames];
+		const auto outlineFrameSet = mOutlineFrameSets.now();
+		auto& outlineTextures = mTexSetsOutlines[frameSlot()];
 		if (outlineFrameSet && renderDataHandle.transformsSSBO) {
 			rhi->updateDescriptorSets({
 				{
@@ -810,7 +804,7 @@ void GeometryPass::shadeGround(SystemsModule::RenderData& renderDataHandle, cons
 	auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 	auto& scene = renderSystem->scene();
 	const auto& groups = scene.groups(GpuScene::List::GBuffer);
-	const auto& slot = mFrames[rhi->frameInFlight() % mGpuFrames];
+	const auto& slot = mFrames[frameSlot()];
 	const auto frameSet = renderSystem->frameSetHandle();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	RenderPassBeginInfo begin;
@@ -834,7 +828,7 @@ void GeometryPass::shadeGround(SystemsModule::RenderData& renderDataHandle, cons
 	if (words > 0 && words <= mRoundsLeftWords && mRoundsClearPipeline) {
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::FragmentShader, PipelineStage::Compute,
 			AccessMask::ShaderRead | AccessMask::ShaderWrite, AccessMask::ShaderWrite });
-		const auto clearSet = mRoundsClearSets[rhi->frameInFlight() % mGpuFrames];
+		const auto clearSet = mRoundsClearSets.now();
 		rhi->updateDescriptorSets({ { .set = clearSet, .binding = 0, .buffers{ { mRoundsLeft } } } });
 		rhi->cmdBindPipeline(cmd, mRoundsClearPipeline);
 		rhi->cmdBindDescriptorSets(cmd, mRoundsClearPipeline, 0, clearSet.address(), 1);
@@ -1209,7 +1203,7 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 	} params{ { static_cast<float>((std::max)(1, screen.renderW)), static_cast<float>((std::max)(1, screen.renderH)),
 		static_cast<float>(rhi->shadingRateTexel()), error } };
 	const auto uniforms = rhi->allocTransient(params);
-	const auto set = mRateSets[rhi->frameInFlight() % mRateSets.size()];
+	const auto set = mRateSets.now();
 	std::vector<WriteDescriptor> writes(4);
 	writes[0].set = set;
 	writes[0].binding = 0;

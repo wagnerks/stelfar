@@ -419,16 +419,6 @@ namespace SFE::MeshStreaming {
 		return (std::min)(asked, chain.pinned);
 	}
 
-	namespace {
-		// The two shares as one step, 0 to 2: from 2 down the unseen give way, from 1 down the seen.
-		Fit fitAt(const float step) {
-			return { std::clamp(step, 0.f, 1.f), std::clamp(step - 1.f, 0.f, 1.f) };
-		}
-		float stepOf(const Fit fit) {
-			return fit.seen < 1.f ? (std::max)(0.f, fit.seen) : 1.f + std::clamp(fit.unseen, 0.f, 1.f);
-		}
-	}
-
 	Plan plan(const std::vector<Chain>& chains, const PlanSettings& settings, const Fit last, const double now) {
 		Plan out;
 		const size_t count = chains.size();
@@ -443,41 +433,17 @@ namespace SFE::MeshStreaming {
 			held[i] = (std::min)(chains[i].held, levelsOf(i));
 			out.held += bytesAt(i, held[i]);
 		}
-		const auto asked = [&](const float step) {
-			const Fit fit = fitAt(step);
+		const auto asked = [&](const Fit fit) {
 			uint64_t bytes = 0;
 			for (size_t i = 0; i < count; ++i) {
 				bytes += bytesAt(i, wantedLevel(chains[i], fit, settings.screen));
 			}
 			return bytes;
 		};
-		// The largest step whose asks are within `limit`: 2 where every need whole is, 0 where not even the coarsest are
-		// (the asks at 0: every chain asked for at its coarsest, the pinned at theirs). Halved toward it, as the asks only
-		// grow with the step.
-		const auto stepWithin = [&](const uint64_t limit) {
-			if (asked(2.f) <= limit) {
-				return 2.f;
-			}
-			float low = 0.f;
-			float high = 2.f;
-			for (int halving = 0; halving < 25; ++halving) {
-				const float middle = 0.5f * (low + high);
-				(asked(middle) <= limit ? low : high) = middle;
-			}
-			return low;
-		};
-
-		// The largest step whose asks fit, raised past the last plan's only as far as that fits well inside (lowerAt).
-		const auto well = static_cast<uint64_t>(static_cast<double>(settings.budget) * settings.lowerAt);
-		const float lastStep = stepOf(last);
-		float step = stepWithin(settings.budget);
-		if (step > lastStep) {
-			step = (std::max)(lastStep, stepWithin(well));
-		}
-		const Fit fit = fitAt(step);
+		const Fit fit = AssetsModule::Streaming::fitWithin(settings.budget, settings.lowerAt, last, asked);
 		out.fit = fit;
-		out.asked = asked(step);
-		out.least = asked(0.f);
+		out.asked = asked(fit);
+		out.least = asked(AssetsModule::Streaming::fitAt(0.f));
 		out.over = out.least > settings.budget;
 
 		std::vector<uint32_t> want(count);
@@ -587,6 +553,7 @@ namespace SFE::MeshStreaming {
 		// The coarsest levels of the chains none asks for taken back, those asked for last first, once all that is asked for
 		// is held and each fits well inside the budget -- as are those just let go of that fit so after all.
 		if (allHeld) {
+			const auto well = static_cast<uint64_t>(static_cast<double>(settings.budget) * settings.lowerAt);
 			std::vector<size_t> back;
 			for (size_t i = 0; i < count; ++i) {
 				if (to[i] >= levelsOf(i) && !chains[i].askedNow()) {

@@ -30,6 +30,7 @@
 #include "core/Pending.h"
 #include "debugModule/Profiler.h"
 #include "logsModule/logger.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/ShadowSweep.h"
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/LodRule.h"
@@ -121,10 +122,6 @@ namespace SFE::Render {
 			desc.cpuAccess = access;
 			desc.debugName = name;
 			return Engine::instance()->rhi()->createBuffer(desc, data);
-		}
-
-		uint32_t frameSlots() {
-			return (std::max)(1u, Engine::instance()->rhi()->framesInFlight());
 		}
 
 		void setPlane(vec4& out, const FrustumModule::Plane& plane) {
@@ -2204,7 +2201,7 @@ namespace SFE::Render {
 			view.pyramid = createBuffer(total * sizeof(float), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene depth pyramid");
 		}
 
-		const uint32_t slot = rhi->frameInFlight() % frameSlots();
+		const uint32_t slot = frameSlot();
 		if (view.pyramidSets.size() < frameSlots()) {
 			view.pyramidSets.resize(frameSlots());
 			view.pyramidBoundIds.resize(frameSlots());
@@ -2288,7 +2285,7 @@ namespace SFE::Render {
 			view.commands = createBuffer(view.commandCapacity * kCommandStride, BufferUsage::Storage | BufferUsage::Indirect, CpuAccess::None, nullptr, "GpuScene commands");
 		}
 
-		const uint32_t slot = rhi->frameInFlight() % frameSlots() * 2 + (params.occlusion == 2 ? 1u : 0u);
+		const uint32_t slot = frameSlot() * 2 + (params.occlusion == 2 ? 1u : 0u);
 		if (view.params.size() < frameSlots() * 2) {
 			view.params.resize(frameSlots() * 2);
 			view.sets.resize(frameSlots() * 2);
@@ -2415,12 +2412,12 @@ namespace SFE::Render {
 		// asked room for.
 		const uint32_t treeList = list == List::GBuffer ? SceneCopies::kGBuffer : list == List::Shadow ? SceneCopies::kShadow : SceneCopies::kNone;
 		const bool walks = treeList != SceneCopies::kNone && mCopies->binCount(treeList) > 0;
-		const uint32_t treeSlot = rhi->frameInFlight() % frameSlots() * 2 + (params.occlusion == 2 ? 1u : 0u);
+		const uint32_t treeSlot = frameSlot() * 2 + (params.occlusion == 2 ? 1u : 0u);
 		// The clusters of the clustered groups between the two, as many as its cluster passes asked room for (the same in
 		// both phases of a frame).
 		const bool clustered = treeList != SceneCopies::kNone && mClusters->drawCount(treeList) > 0;
 		const uint32_t clusterRegion = clustered
-			? mClusters->prepare(view.clusters, rhi->frameInFlight() % frameSlots(), params.occlusion != 2) : 0u;
+			? mClusters->prepare(view.clusters, frameSlot(), params.occlusion != 2) : 0u;
 		const uint32_t region = walks ? mCopies->prepare(view.tree, treeSlot) : 0u;
 		const uint32_t slot = prepareView(view, data.instanceCount + clusterRegion + region, commands, params);
 		if (!view.culled || view.culledCapacity < commands) {
@@ -2526,7 +2523,7 @@ namespace SFE::Render {
 		if (clustered && renderSystem) {
 			SceneClusters::CullInputs in;
 			in.list = treeList;
-			in.frameSlot = rhi->frameInFlight() % frameSlots();
+			in.frameSlot = frameSlot();
 			in.phase = params.occlusion;
 			in.transforms = transforms;
 			in.meshes = mMeshes;

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "StreamingFit.h"
 #include "rhi/RenderHardwareInterface.h"
 
 namespace AssetsModule::TextureStreaming {
@@ -43,10 +44,7 @@ namespace AssetsModule::TextureStreaming {
 	// for, `seen` of what those seen on the last frame do. The unseen give way first, down to nothing (every texture at what
 	// its seen users ask, its tail where none is seen), and only then the seen; within each, a texture whose need is least
 	// over a level's texels gives that level up first, the nearest keeping theirs longest. Both 1: every need whole.
-	struct Fit {
-		float seen = 1.f;
-		float unseen = 1.f;
-	};
+	using Fit = Streaming::Fit;
 
 	// The coarsest level of `texture` whose larger side still has `texels`: 0 when only the whole has, the tail when even
 	// that has more.

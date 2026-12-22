@@ -22,6 +22,7 @@
 #include "mathModule/MatrixOperators.h"
 #include "renderModule/EntityUser.h"
 #include "renderModule/Limbs.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
@@ -229,11 +230,11 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 	writes.push_back({ .set = materialSet, .binding = 38, .buffers{ { Limbs::instance().buffer() } } });
 	// One set per frame slot: its inputs (the scene copy's transient parameters, the visible list) differ per
 	// frame, and writing a set the previous frame still binds costs a copy of it.
-	const auto slot = rhi->frameInFlight() % (std::max)(1u, rhi->framesInFlight());
+	const auto slot = frameSlot();
 	std::vector<WriteDescriptor> all;
 	for (const auto& [group, pipeline, depthFirst] : drawn) {
 		auto& sets = mGroups[group].sets;
-		sets.resize((std::max)(1u, rhi->framesInFlight()));
+		sets.resize(frameSlots());
 		if (!sets[slot]) {
 			sets[slot] = own(rhi->allocateDescriptorSet(mLayout));
 		}

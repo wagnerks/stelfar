@@ -6,6 +6,7 @@
 #include "renderModule/BlockBlur.h"
 #include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -53,7 +54,7 @@ namespace SFE::Render::RenderPasses {
 			BufferHandle matrices;
 			BufferHandle params;
 		};
-		std::vector<Slot> mSlots;
+		PerFrame<Slot> mSlots;
 
 		Held<DescriptorSetLayoutHandle> mMaskSetLayout;
 		Held<RenderPassHandle> mMaskPass;

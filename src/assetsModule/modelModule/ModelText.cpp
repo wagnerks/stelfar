@@ -1,5 +1,7 @@
 #include "ModelText.h"
 
+#include "Extras.h"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -38,18 +40,6 @@ namespace AssetsModule::ModelText {
 			return codes;
 		}
 
-		// The numbers of `extras`' `key`, none if it has none.
-		std::vector<float> numbersOf(const std::map<std::string, std::string>& extras, const char* key) {
-			std::vector<float> numbers;
-			if (const auto found = extras.find(key); found != extras.end()) {
-				std::istringstream text(found->second);
-				for (float number; text >> number;) {
-					numbers.push_back(number);
-				}
-			}
-			return numbers;
-		}
-
 		float linear(float srgb) {
 			return srgb <= 0.04045f ? srgb / 12.92f : std::pow((srgb + 0.055f) / 1.055f, 2.4f);
 		}
@@ -57,7 +47,7 @@ namespace AssetsModule::ModelText {
 		// `node`'s text as a mesh in its own space, false if there is nothing to draw.
 		bool written(const SFE::MeshObject3D& node, SFE::MeshObject3D& out) {
 			const auto& extras = node.extras;
-			const auto size = numbersOf(extras, "size");
+			const auto size = extraNumbers(extras, "size");
 			if (size.size() != 2 || size[0] <= 0.f || size[1] <= 0.f) {
 				SFE::LogsModule::Logger::LOG_ERROR("ModelText: %s has a text but no `size` \"w h\"", node.nodeName.c_str());
 				return false;
@@ -163,9 +153,9 @@ namespace AssetsModule::ModelText {
 			material.name = "text";
 			material[SFE::DIFFUSE] = SFE::MaterialTexture{ picture, SFE::DIFFUSE, SFE::DIFFUSE, 0 };
 			material[SFE::DIFFUSE].path = picture->assetPath;
-			const auto colour = numbersOf(extras, "colour");
+			const auto colour = extraNumbers(extras, "colour");
 			material.baseColor = colour.size() == 3 ? Vec3{ linear(colour[0]), linear(colour[1]), linear(colour[2]) } : Vec3{ 1.f };
-			const auto wear = numbersOf(extras, "wear");
+			const auto wear = extraNumbers(extras, "wear");
 			// Its field cut at half, at its glyphs' own edges; worn, further in (kTextFS).
 			material.alphaCutoff = 0.5f + 0.5f * std::clamp(wear.empty() ? 0.f : wear[0], 0.f, 0.9f);
 			material.roughness = 0.6f;

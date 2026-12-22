@@ -12,6 +12,7 @@
 #include "renderModule/Environment.h"
 #include "renderModule/DebugView.h"
 #include "renderModule/IblBaker.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -80,8 +81,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	uboLayoutDesc.bindings.emplace_back(15, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Fragment);
 	mUboSetLayout = own(rhi->createDescriptorSetLayout(uboLayoutDesc));
 
-	mSlots.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& slot : mSlots) {
+	for (auto& slot : mSlots.make()) {
 		slot.texSet = own(rhi->allocateDescriptorSet(mTexSetLayout));
 		slot.uboSet = own(rhi->allocateDescriptorSet(mUboSetLayout));
 	}
@@ -372,7 +372,7 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, const UboBlocks& blocks)
 {
 	auto rhi = Engine::instance()->rhi();
-	auto& slotSets = mSlots[rhi->frameInFlight() % mSlots.size()];
+	auto& slotSets = mSlots.now();
 	const DescriptorSetHandle texSet = slotSets.texSet;
 	const DescriptorSetHandle uboSet = slotSets.uboSet;
 

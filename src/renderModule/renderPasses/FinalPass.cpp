@@ -11,6 +11,7 @@
 #include "core/Params.h"
 #include "debugModule/DebugPanels.h"
 #include "debugModule/ProcessMemory.h"
+#include "renderModule/PerFrame.h"
 #include "rhi/GraphicsBackend.h"
 #include "systemsModule/Fields.h"
 #include "renderModule/DebugView.h"
@@ -80,11 +81,9 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	}
 	// One set per frame slot: what it binds alternates with the slot, and writing a set the previous
 	// frame still binds costs a copy of it.
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mBloomSets.push_back(own(rhi->allocateDescriptorSet(mBloomLayout)));
-		mPostSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
-		mToneSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
-	}
+	mBloomSets = frameSets(mBloomLayout);
+	mPostSets = frameSets(mLayout);
+	mToneSets = frameSets(mLayout);
 
 	RenderPassDesc bloomRp;
 	bloomRp.colorAttachmentCount = 1;
@@ -134,8 +133,7 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	}
 	mAdapted[0] = target(1);
 	mAdapted[1] = target(1);
-	mAdaptSets.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& sets : mAdaptSets) {
+	for (auto& sets : mAdaptSets.make()) {
 		for (size_t i = 0; i < mLuminance.size() + 1; ++i) {
 			sets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
 		}
@@ -348,7 +346,7 @@ void FinalPass::drawOverlay(const Render::CommandListHandle cmd, const int scree
 void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render::CommandListHandle cmd, const TextureHandle src,
 	const TransientAllocation& post) {
 	auto* rhi = Engine::instance()->rhi();
-	auto& sets = mAdaptSets[rhi->frameInFlight() % mAdaptSets.size()];
+	auto& sets = mAdaptSets.now();
 	const auto position = renderDataHandle.frame.texture(FrameId::SceneDepth);
 	const auto run = [&](const PipelineHandle pipeline, const DescriptorSetHandle set, const Target& target, std::vector<WriteDescriptor> writes) {
 		writes.push_back({ .set = set, .binding = 15, .buffers{ { post.buffer, 0, sizeof(SfePostBlock) } } });
@@ -406,8 +404,8 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		}
 
 	auto* rhi = Engine::instance()->rhi();
-	const auto mBloomSet = mBloomSets[rhi->frameInFlight() % mBloomSets.size()];
-	const auto mPostSet = mPostSets[rhi->frameInFlight() % mPostSets.size()];
+	const auto mBloomSet = mBloomSets.now();
+	const auto mPostSet = mPostSets.now();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	auto& gfx = renderDataHandle.graphics;
 
@@ -498,7 +496,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	}
 
 	if (mTonePipeline) {
-		const auto toneSet = mToneSets[rhi->frameInFlight() % mToneSets.size()];
+		const auto toneSet = mToneSets.now();
 		rhi->updateDescriptorSets({
 			{ .set = toneSet, .binding = 0, .images{ { src, mSampler } } },
 			{ .set = toneSet, .binding = 1, .images{ { mBloomTex, mSampler } } },

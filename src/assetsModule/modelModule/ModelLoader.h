@@ -57,7 +57,7 @@ namespace AssetsModule {
 
 		static void readBonesData(std::vector<SFE::Vertex3D>& vertices, aiMesh* mesh, Armature& armature);
 		static void finalizeArmature(const aiScene* scene, Armature& armature);
-		static void readMaterialData(SFE::Material& material, aiMaterial* assimpMaterial, const std::string& directory, const std::string& atlasStem, const std::string& meshName);
+		static void readMaterialData(SFE::Material& material, aiMaterial* assimpMaterial, const std::string& directory, const std::string& atlasStem);
 		static void readIndicesData(std::vector<unsigned>& vector, unsigned numFaces, aiFace* faces);
 		static void readVerticesData(std::vector<SFE::Vertex3D>& vector, unsigned numVertices, aiMesh* aiMesh);
 

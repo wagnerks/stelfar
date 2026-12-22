@@ -7,6 +7,7 @@
 #include "assetsModule/shaderModule/ShaderReloads.h"
 #include "core/Engine.h"
 #include "logsModule/logger.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/PixelCost.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
@@ -47,14 +48,11 @@ void PixelCostPass::init(SystemsModule::RenderData& renderDataHandle) {
 	viewRp.colorAttachments[0].format = TextureFormat::RGBA8;
 	mViewPass = own(rhi->createRenderPass(viewRp));
 
-	const auto slots = (std::max)(1u, rhi->framesInFlight());
 	DescriptorSetLayoutDesc viewLayout;
 	viewLayout.bindings.emplace_back(0, DescriptorType::StorageBuffer, ShaderStage::Fragment);
 	viewLayout.bindings.emplace_back(1, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	mViewLayout = own(rhi->createDescriptorSetLayout(viewLayout));
-	for (uint32_t i = 0; i < slots; ++i) {
-		mViewSets.push_back(own(rhi->allocateDescriptorSet(mViewLayout)));
-	}
+	mViewSets = frameSets(mViewLayout);
 	{
 		auto desc = Utils::screenPipeline(mShaders, mViewPass, { mViewLayout }, "shaders/pixel_cost_view.fs");
 		desc.pushConstantSize = sizeof(SfePixelCostView);
@@ -67,9 +65,7 @@ void PixelCostPass::init(SystemsModule::RenderData& renderDataHandle) {
 	DescriptorSetLayoutDesc clearLayout;
 	clearLayout.bindings.emplace_back(0, DescriptorType::StorageBuffer, ShaderStage::Compute);
 	mClearLayout = own(rhi->createDescriptorSetLayout(clearLayout));
-	for (uint32_t i = 0; i < slots; ++i) {
-		mClearSets.push_back(own(rhi->allocateDescriptorSet(mClearLayout)));
-	}
+	mClearSets = frameSets(mClearLayout);
 	if (const auto shader = keep(mShaders, rhi->loadShader(ShaderStage::Compute, "shaders/pixel_cost_clear.cs"))) {
 		ComputePipelineDesc desc;
 		desc.compute = shader;
@@ -158,7 +154,7 @@ void PixelCostPass::render(SystemsModule::RenderData& renderDataHandle, CommandL
 	}
 	auto* rhi = Engine::instance()->rhi();
 	auto& frame = renderDataHandle.frame;
-	const auto slot = rhi->frameInFlight() % mViewSets.size();
+	const auto slot = frameSlot();
 	const auto picture = frame.texture(FrameId::Final);
 	// Shown once it holds a whole frame's: the first frame's buffer is as it was made, cleared after it.
 	if (mCleared && picture && mViewPipeline) {

@@ -2,6 +2,7 @@
 #include <vector>
 #include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render {
@@ -53,14 +54,14 @@ namespace SFE::Render::RenderPasses {
 		Held<PipelineHandle> mPostPipeline;
 		// The frame through the tonemap alone, for the sharpening to read its neighbours from.
 		Held<PipelineHandle> mTonePipeline;
-		std::vector<Held<DescriptorSetHandle>> mToneSets; // one per frame slot
+		FrameSets mToneSets;
 		Held<TextureHandle> mToneTex;
 		Held<FramebufferHandle> mToneFbo;
 		Held<RenderPassHandle> mBloomPass;
 		Held<RenderPassHandle> mDisplayPass;
 		Held<DescriptorSetLayoutHandle> mLayout;
-		std::vector<Held<DescriptorSetHandle>> mBloomSets; // one per frame slot
-		std::vector<Held<DescriptorSetHandle>> mPostSets; // one per frame slot
+		FrameSets mBloomSets;
+		FrameSets mPostSets;
 		Held<SamplerHandle> mSampler;
 
 		// The post shaders' block (sfe_post.glsl).
@@ -81,7 +82,7 @@ namespace SFE::Render::RenderPasses {
 		Held<PipelineHandle> mLuminanceLogPipeline;
 		Held<PipelineHandle> mLuminanceDownPipeline;
 		Held<PipelineHandle> mAdaptPipeline;
-		std::vector<std::vector<Held<DescriptorSetHandle>>> mAdaptSets; // per frame slot, one per step
+		PerFrame<std::vector<Held<DescriptorSetHandle>>> mAdaptSets; // per frame slot, one per step
 
 		Held<TextureHandle> mBloomTex; // written by bloom_extract.cs
 		// The frames a glare source was last seen in (bloom_extract.cs).

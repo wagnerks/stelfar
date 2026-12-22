@@ -6,6 +6,7 @@
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
 #include "renderModule/FrameBlackboard.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
 
@@ -28,9 +29,7 @@ void SceneDepthPass::init(SystemsModule::RenderData& renderDataHandle) {
 	DescriptorSetLayoutDesc layoutDesc;
 	layoutDesc.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
-	}
+	mSets = frameSets(mLayout);
 
 	auto desc = Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/scene_depth.fs");
 	mPipeline = own(rhi->createGraphicsPipeline(desc));
@@ -47,7 +46,7 @@ void SceneDepthPass::render(SystemsModule::RenderData& renderDataHandle, Command
 	if (!depth || !mPipeline) {
 		return;
 	}
-	const auto set = mSets[rhi->frameInFlight() % mSets.size()];
+	const auto set = mSets.now();
 	rhi->updateDescriptorSets({ { .set = set, .binding = 0, .images{ { depth, mNearest } } } });
 
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();

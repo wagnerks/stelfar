@@ -5,6 +5,7 @@
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/Engine.h"
 #include "renderModule/LodRule.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "debugModule/Benchmark.h"
@@ -35,8 +36,7 @@ void SSAOPass::init(SystemsModule::RenderData& renderDataHandle) {
 	texLayoutDesc.bindings.emplace_back(3, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Fragment);
 	mainTexSetLayout = own(rhi->createDescriptorSetLayout(texLayoutDesc));
-	mSlots.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& slot : mSlots) {
+	for (auto& slot : mSlots.make()) {
 		slot.mainSet = own(rhi->allocateDescriptorSet(mainTexSetLayout));
 	}
 	mBlur.init(static_cast<uint32_t>(mSlots.size()));
@@ -80,7 +80,7 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	FUNCTION_BENCHMARK
 
 	auto* rhi = Engine::instance()->rhi();
-	auto& slot = mSlots[rhi->frameInFlight() % mSlots.size()];
+	auto& slot = mSlots.now();
 	const auto gPos = renderDataHandle.frame.texture(FrameId::SceneDepth);
 	const auto gPosSamp = renderDataHandle.frame.sampler(FrameId::SceneDepth);
 	const auto gNrm = renderDataHandle.frame.texture(FrameId::GBufferNormal);

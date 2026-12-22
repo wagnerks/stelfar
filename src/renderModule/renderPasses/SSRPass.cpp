@@ -3,6 +3,7 @@
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/Engine.h"
 #include "renderModule/LodRule.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "debugModule/Benchmark.h"
@@ -37,9 +38,7 @@ void SSRPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 	// One set per frame slot: what it binds alternates with the slot, and writing a set the previous
 	// frame still binds costs a copy of it.
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
-	}
+	mSets = frameSets(mLayout);
 
 	auto pipelineDesc = Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/ssr.fs");
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
@@ -51,9 +50,7 @@ void SSRPass::init(SystemsModule::RenderData& renderDataHandle) {
 	applyLayout.bindings.emplace_back(2, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	applyLayout.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Fragment);
 	mApplyLayout = own(rhi->createDescriptorSetLayout(applyLayout));
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mApplySets.push_back(own(rhi->allocateDescriptorSet(mApplyLayout)));
-	}
+	mApplySets = frameSets(mApplyLayout);
 	mOverPass = own(createFinalDepthRenderPass());
 	pipelineDesc.renderPass = mOverPass;
 	pipelineDesc.descriptorSetLayouts = { mApplyLayout };
@@ -78,7 +75,7 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 	FUNCTION_BENCHMARK;
 
 	auto* rhi = Engine::instance()->rhi();
-	const DescriptorSetHandle mSet = mSets[rhi->frameInFlight() % mSets.size()];
+	const DescriptorSetHandle mSet = mSets.now();
 	auto& frame = renderDataHandle.frame;
 	auto src = frame.texture(FrameId::Final);
 	if (!src) {
@@ -165,7 +162,7 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
-	const DescriptorSetHandle applySet = mApplySets[rhi->frameInFlight() % mApplySets.size()];
+	const DescriptorSetHandle applySet = mApplySets.now();
 	std::vector<WriteDescriptor> applyWrites = {
 		{ .set = applySet, .binding = 0, .images{ { mHalf, mSampler } } },
 		{ .set = applySet, .binding = 1, .images{ { frame.texture(FrameId::SceneDepth), frame.sampler(FrameId::SceneDepth) } } },

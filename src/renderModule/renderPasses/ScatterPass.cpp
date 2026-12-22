@@ -1,3 +1,4 @@
+#include "renderModule/PerFrame.h"
 #include "renderModule/renderPasses/ScatterPass.h"
 
 #include <algorithm>
@@ -802,7 +803,7 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		return;
 	}
 	auto& user = UserFrameSet::instance();
-	const auto slots = (std::max)(1u, rhi->framesInFlight());
+	const auto slots = frameSlots();
 
 	// The map: baked once, the first frame a field is there for it (its texture and framebuffer are the field's).
 	{

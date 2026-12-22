@@ -6,6 +6,7 @@
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
 #include "renderModule/Environment.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/SceneLights.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
@@ -21,10 +22,7 @@ void EnvironmentPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layoutDesc.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(20, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
-	mSets.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& set : mSets) {
-		set = own(rhi->allocateDescriptorSet(mLayout));
-	}
+	mSets = frameSets(mLayout);
 
 	auto desc = Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/environment.fs", "shaders/atmosphere.vs");
 	desc.depthStencilState.depthTest = true;
@@ -49,7 +47,7 @@ void EnvironmentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 	auto* rhi = Engine::instance()->rhi();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	const auto block = rhi->allocTransient(params);
-	const DescriptorSetHandle set = mSets[rhi->frameInFlight() % mSets.size()];
+	const DescriptorSetHandle set = mSets.now();
 	rhi->updateDescriptorSets({
 		{ .set = set, .binding = 15, .buffers{ { block.buffer, 0, sizeof(params) } } },
 		{ .set = set, .binding = 20, .images{ { environment.texture, environment.sampler } } },

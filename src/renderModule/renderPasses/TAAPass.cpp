@@ -8,6 +8,7 @@
 #include "core/Engine.h"
 #include "core/Params.h"
 #include "debugModule/Benchmark.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "rhi/Upscale.h"
@@ -74,9 +75,7 @@ void TAAPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 	// One set per frame slot: what it binds alternates with the slot, and writing a set the previous
 	// frame still binds costs a copy of it.
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
-	}
+	mSets = frameSets(mLayout);
 
 	auto pipelineDesc = SFE::Render::Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/taa.fs");
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
@@ -271,7 +270,7 @@ void TAAPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 	if (byDriver() != mForDriver) {
 		makeTargets(renderDataHandle, byDriver());
 	}
-	const DescriptorSetHandle mSet = mSets[rhi->frameInFlight() % mSets.size()];
+	const DescriptorSetHandle mSet = mSets.now();
 	auto& frame = renderDataHandle.frame;
 	const auto src = frame.texture(SFE::Render::FrameId::Final);
 	const auto pos = frame.texture(SFE::Render::FrameId::SceneDepth);

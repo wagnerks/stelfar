@@ -8,6 +8,7 @@
 #include "debugModule/Benchmark.h"
 #include "renderModule/Environment.h"
 #include "renderModule/Media.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/SceneLights.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
@@ -45,10 +46,7 @@ void MediaPass::init(SystemsModule::RenderData&) {
 	layoutDesc.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(20, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
-	mSets.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& set : mSets) {
-		set = own(rhi->allocateDescriptorSet(mLayout));
-	}
+	mSets = frameSets(mLayout);
 
 	auto desc = Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/media.fs", "shaders/atmosphere.vs");
 	// The shader gives the light the fog adds and, in alpha, how much of what is behind it gets through.
@@ -95,7 +93,7 @@ void MediaPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 
 	auto* rhi = Engine::instance()->rhi();
 	const auto block = rhi->allocTransient(params);
-	const DescriptorSetHandle set = mSets[rhi->frameInFlight() % mSets.size()];
+	const DescriptorSetHandle set = mSets.now();
 	rhi->updateDescriptorSets({
 		{ .set = set, .binding = 1, .images{ { grid ? grid : position, mNearest } } },
 		{ .set = set, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },

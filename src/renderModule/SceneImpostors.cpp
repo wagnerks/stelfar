@@ -28,6 +28,7 @@
 #include "renderModule/LodRule.h"
 #include "renderModule/MaterialRules.h"
 #include "renderModule/MaterialTextures.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/UserFrameSet.h"
 #include "runtimeBridge/RuntimeBridge.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -1186,7 +1187,7 @@ namespace SFE::Render {
 	void SceneImpostors::bake(const CommandListHandle cmd) {
 		auto* rhi = device();
 		// The sets of the parts made a few frames ago, done with.
-		const uint32_t slots = (std::max)(1u, rhi->framesInFlight());
+		const uint32_t slots = frameSlots();
 		++mDeviceFrame;
 		while (!mSpentSets.empty() && mSpentSets.front().first + slots + 1 <= mDeviceFrame) {
 			rhi->freeDescriptorSet(mSpentSets.front().second);
@@ -1197,7 +1198,7 @@ namespace SFE::Render {
 		if (mMeasureSlots.size() < slots) {
 			mMeasureSlots.resize(slots);
 		}
-		auto& measures = mMeasureSlots[rhi->frameInFlight() % slots];
+		auto& measures = mMeasureSlots[frameSlot()];
 		if (!measures.jobs.empty()) {
 			if (const auto* words = static_cast<const float*>(rhi->mapBuffer(measures.buffer, MapMode::Read))) {
 				for (size_t j = 0; j < measures.jobs.size(); ++j) {

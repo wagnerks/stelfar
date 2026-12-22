@@ -4,6 +4,7 @@
 #include <mutex>
 #include <utility>
 
+#include "core/LoadTrace.h"
 #include "renderModule/DeviceThread.h"
 
 namespace SFE::PropertiesModule {
@@ -35,6 +36,14 @@ namespace SFE::PropertiesModule {
 		auto& all = table();
 		std::lock_guard lock(all.mutex);
 		all.listeners.push_back(std::make_shared<Listener>(Listener{ owner, std::move(listener), on }));
+	}
+
+	void takeWorld(const void* owner, const char* name, std::function<void()> take) {
+		take();
+		onSceneLoaded(owner, [name = std::string(name), take = std::move(take)](const SceneLoaded&) {
+			LoadTrace::Step trace(name);
+			take();
+		});
 	}
 
 	void forgetSceneListeners(const void* owner) {

@@ -8,6 +8,7 @@
 #include "core/Engine.h"
 #include "debugModule/Profiler.h"
 #include "mathModule/Vector.h"
+#include "renderModule/PerFrame.h"
 
 namespace SFE::Render {
 	namespace {
@@ -17,10 +18,6 @@ namespace SFE::Render {
 
 		RenderHardwareInterface* device() {
 			return Engine::instance()->rhi();
-		}
-
-		uint32_t frameSlots() {
-			return (std::max)(1u, device()->framesInFlight());
 		}
 
 		void retire(BufferHandle& buffer) {

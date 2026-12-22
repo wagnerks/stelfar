@@ -164,9 +164,6 @@ namespace SFE {
 		bool transparent = false;
 		bool alphaCutout = false;
 		bool alphaFromMaps = false;
-		bool alphaDither = false;
-		bool hasDiffuseAlpha = false;
-		bool gltfPbr = false;
 		float opacity = 1.f;
 		float ior = 1.5f;
 		float roughness = 0.5f;

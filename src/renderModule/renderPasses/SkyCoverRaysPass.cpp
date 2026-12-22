@@ -8,6 +8,7 @@
 #include "debugModule/Benchmark.h"
 #include "renderModule/FrameBlackboard.h"
 #include "renderModule/LodRule.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "renderModule/renderPasses/SkyCoverPass.h"
@@ -45,8 +46,7 @@ void SkyCoverRaysPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layoutDesc.bindings.emplace_back(2, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
-	mSlots.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& slot : mSlots) {
+	for (auto& slot : mSlots.make()) {
 		slot.set = own(rhi->allocateDescriptorSet(mLayout));
 	}
 
@@ -138,7 +138,7 @@ void SkyCoverRaysPass::render(SystemsModule::RenderData& renderDataHandle, Rende
 		return;
 	}
 
-	auto& slot = mSlots[rhi->frameInFlight() % mSlots.size()];
+	auto& slot = mSlots.now();
 	if (slot.depth.id != depth.id || slot.normal.id != normal.id || slot.map.id != map.id
 		|| slot.camera.id != renderDataHandle.cameraMatricesUBO.id) {
 		slot.depth = depth;

@@ -7,6 +7,7 @@
 #include "core/Params.h"
 #include "debugModule/Benchmark.h"
 #include "renderModule/LodRule.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/Utils.h"
 #include "renderModule/renderPasses/LightingPass.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -83,8 +84,7 @@ void SunShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	maskDesc.bindings.emplace_back(7, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	mMaskSetLayout = own(rhi->createDescriptorSetLayout(maskDesc));
 
-	mSlots.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& slot : mSlots) {
+	for (auto& slot : mSlots.make()) {
 		slot.maskSet = own(rhi->allocateDescriptorSet(mMaskSetLayout));
 	}
 	mBlur.init(static_cast<uint32_t>(mSlots.size()));
@@ -146,7 +146,7 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 		return;
 	}
 
-	auto& slot = mSlots[rhi->frameInFlight() % mSlots.size()];
+	auto& slot = mSlots.now();
 	const auto depth = frame.texture(FrameId::SceneDepth);
 	const auto normal = frame.texture(FrameId::GBufferNormal);
 	const auto material = frame.texture(FrameId::GBufferMaterial);

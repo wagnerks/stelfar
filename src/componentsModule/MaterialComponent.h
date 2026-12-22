@@ -71,6 +71,8 @@ namespace SFE::ComponentsModule {
 		// not through its palm (TransparentPass lays its depth first).
 		bool solidGlass = false;
 		bool alphaFromMaps = false;
+		// A cut-out let through by its alpha's share, stippled (hair, fur in cards), not cut at the cutoff. The application's to
+		// say: no model file has a word for it.
 		bool alphaDither = false;
 		float opacity = 1.f;
 		float ior = 1.5f;
@@ -166,7 +168,6 @@ namespace SFE::ComponentsModule {
 		out.name = src.name;
 		out.transparent = src.transparent;
 		out.alphaFromMaps = src.alphaFromMaps;
-		out.alphaDither = src.alphaDither;
 		out.opacity = src.opacity;
 		out.ior = src.ior;
 		out.roughness = src.roughness;

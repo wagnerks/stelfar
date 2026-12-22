@@ -4,7 +4,8 @@ What an application adds to the engine goes through the channels below, none of 
 is described in its header.
 
 - **One world rule** (`propertiesModule/SceneEvents.h`): a system or pass takes what is there when it is made, and is
-  told of every scene loaded after (`SceneLoaded`). The engine's own go by it, and an application's should too.
+  told of every scene loaded after (`SceneLoaded`). The engine's own go by it, and an application's should too. A
+  system says it in one call, `takeWorld(this, "MySystem", take)`.
 - **Placed copies** (`renderModule/GpuScene.h`, `RenderSystem::scene()`): many copies of a model drawn with no entity's
   components -- a forest, a field of stones: `addShape` once (the model's parts, `ModelBinding::meshesOf`), then `place`
   each copy with its transform and a reach, the culls drawing it only within that of the player's camera; `unplace`,

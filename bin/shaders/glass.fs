@@ -2,12 +2,9 @@
 #include "sfe.glsl"
 #include "sfe_material.glsl"
 #include "sfe_transparent.glsl"
+#include "sfe_fresnel.glsl"
 // What an application lays on the glass (sfe_user_glass.glsl; the engine's defaults lay nothing).
 #include "sfe_user_glass.glsl"
-
-vec3 fresnelSchlick(float cosTheta, vec3 f0) {
-    return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-}
 
 vec2 toUv(vec3 worldPos, out float clipW) {
     vec4 clip = matrices.PV * vec4(worldPos, 1.0);

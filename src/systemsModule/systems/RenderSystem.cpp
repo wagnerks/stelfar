@@ -1,4 +1,5 @@
 ﻿#include "RenderSystem.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/Utils.h"
 #include "rhi/RhiSwitch.h"
 
@@ -346,7 +347,7 @@ namespace SFE::SystemsModule {
 	void RenderSystem::makeOnDevice() {
 		auto* rhi = Engine::instance()->rhi();
 		// As many frames in flight as this device has.
-		mGpuFrames = (std::max)(1u, rhi->framesInFlight());
+		mGpuFrames = Render::frameSlots();
 		mCameraUbo.assign(mGpuFrames, {});
 		mCameraUboPost.assign(mGpuFrames, {});
 		mFrameSet.assign(mGpuFrames, {});
@@ -811,7 +812,7 @@ namespace SFE::SystemsModule {
 			return;
 		}
 		auto* rhi = Engine::instance()->rhi();
-		const uint32_t slot = rhi->frameInFlight() % mGpuFrames;
+		const uint32_t slot = Render::frameSlot();
 		cameraMatricesUBO = mCameraUbo[slot];
 		frameSet = mFrameSet[slot];
 		mRenderData.transformsSSBO = transforms;

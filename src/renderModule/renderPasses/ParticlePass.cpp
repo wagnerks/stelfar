@@ -9,6 +9,7 @@
 #include "core/Clocks.h"
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/SceneLights.h"
 #include "renderModule/FrameBlackboard.h"
 #include "renderModule/GBuffer.h"
@@ -74,7 +75,6 @@ namespace {
 
 void ParticlePass::init(SystemsModule::RenderData&) {
 	auto* rhi = Engine::instance()->rhi();
-	const auto slots = (std::max)(1u, rhi->framesInFlight());
 
 	DescriptorSetLayoutDesc stepLayout;
 	stepLayout.bindings.emplace_back(1, DescriptorType::StorageBuffer, ShaderStage::Compute);
@@ -94,9 +94,9 @@ void ParticlePass::init(SystemsModule::RenderData&) {
 	chipLayout.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Vertex);
 	mChipLayout = own(rhi->createDescriptorSetLayout(chipLayout));
 
-	for (uint32_t i = 0; i < slots; ++i) {
-		mStepSets.push_back(own(rhi->allocateDescriptorSet(mStepLayout)));
-		mChipSets.push_back(own(rhi->allocateDescriptorSet(mChipLayout)));
+	mStepSets = frameSets(mStepLayout);
+	mChipSets = frameSets(mChipLayout);
+	for (uint32_t i = 0; i < frameSlots(); ++i) {
 		BufferDesc caught;
 		caught.size = kCaughtSize;
 		caught.usage = BufferUsage::Storage;
@@ -151,7 +151,7 @@ void ParticlePass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	}
 	// What the drops and the motes are drawn from, each frame: none until the first frame one lives.
 	renderDataHandle.frame.set(FrameId::ParticleBuffer, { .buffer = mParticles });
-	const auto slot = rhi->frameInFlight() % mStepSets.size();
+	const auto slot = frameSlot();
 	// What this slot's last step caught, done with now that the slot comes round again: told on.
 	if (const auto* head = static_cast<const uint32_t*>(rhi->mapBuffer(mCaught[slot], MapMode::Read))) {
 		const uint32_t count = head[0];
@@ -316,10 +316,7 @@ void ParticleSpritePass::init(SystemsModule::RenderData&) {
 	layout.bindings.emplace_back(4, DescriptorType::CombinedImageSampler, ShaderStage::Vertex | ShaderStage::Fragment);
 	layout.bindings.emplace_back(16, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layout));
-	mSets.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& set : mSets) {
-		set = own(rhi->allocateDescriptorSet(mLayout));
-	}
+	mSets = frameSets(mLayout);
 
 	mQuad = own(makeQuad());
 	auto desc = quadPipeline();
@@ -374,7 +371,7 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	auto* rhi = Engine::instance()->rhi();
 	const auto matrices = Utils::allocMatrices(csm->lightSpaceMatrices, CsmFrame::kMaxCascades);
 	const auto block = rhi->allocTransient(params);
-	const DescriptorSetHandle set = mSets[rhi->frameInFlight() % mSets.size()];
+	const DescriptorSetHandle set = mSets.now();
 	rhi->updateDescriptorSets({
 		{ .set = set, .binding = 1, .buffers{ { particles } } },
 		{ .set = set, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
@@ -439,10 +436,8 @@ void ParticleLiquidPass::init(SystemsModule::RenderData& renderDataHandle) {
 	}
 	opaqueLayout.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Fragment);
 	mOpaqueLayout = own(rhi->createDescriptorSetLayout(opaqueLayout));
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mFieldSets.push_back(own(rhi->allocateDescriptorSet(mFieldLayout)));
-		mOpaqueSets.push_back(own(rhi->allocateDescriptorSet(mOpaqueLayout)));
-	}
+	mFieldSets = frameSets(mFieldLayout);
+	mOpaqueSets = frameSets(mOpaqueLayout);
 
 	mQuad = own(makeQuad());
 	// Every ball adds its liquid to the field, whatever is in front of it there.
@@ -496,7 +491,7 @@ void ParticleLiquidPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		return;
 	}
 	auto* rhi = Engine::instance()->rhi();
-	const auto slot = rhi->frameInFlight() % mFieldSets.size();
+	const auto slot = frameSlot();
 	const DescriptorSetHandle fieldSet = mFieldSets[slot];
 	const DescriptorSetHandle opaqueSet = mOpaqueSets[slot];
 	rhi->updateDescriptorSets({
@@ -552,9 +547,7 @@ void ParticleClearLiquidPass::init(SystemsModule::RenderData& renderDataHandle) 
 	surfaceLayout.bindings.emplace_back(11, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	surfaceLayout.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	mSurfaceLayout = own(rhi->createDescriptorSetLayout(surfaceLayout));
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mSurfaceSets.push_back(own(rhi->allocateDescriptorSet(mSurfaceLayout)));
-	}
+	mSurfaceSets = frameSets(mSurfaceLayout);
 	mSurface = own(rhi->createGraphicsPipeline(Utils::screenPipeline(mShaders, mSurfacePass, { mSurfaceLayout }, "shaders/particle_liquid_surface.fs")));
 }
 
@@ -600,7 +593,7 @@ void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle
 	auto* rhi = Engine::instance()->rhi();
 	const auto matrices = Utils::allocMatrices(csm->lightSpaceMatrices, CsmFrame::kMaxCascades);
 	const auto block = rhi->allocTransient(params);
-	const DescriptorSetHandle surfaceSet = mSurfaceSets[rhi->frameInFlight() % mSurfaceSets.size()];
+	const DescriptorSetHandle surfaceSet = mSurfaceSets.now();
 	const auto sceneSampler = frame.sampler(FrameId::SceneDepth);
 	// The scene's AO, as the lighting takes it (LightingPass): none without it.
 	auto ao = frame.texture(FrameId::SsaoBlur);
