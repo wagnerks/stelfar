@@ -194,10 +194,13 @@ vec3 worldToShadowUv(int layer, vec3 worldPos) {
 
 // The most a surface edge-on to the sun is looked up off itself along its normal, metres (sampleCascade).
 const float kTurnedReachMost = 0.02;
-// The light (N.L) over which a side lit trades its push out along its normal for a side turned away's, towards the sun
-// (sampleCascade).
+// How far past the sun's edge (-N.L) a side trades a side lit's push out along its normal for a side turned away's, towards
+// the sun, whole (sampleCascade). None of it before the edge: over the last of the light it went past what stood near, and a
+// shadow on a glove ended in a bright ragged line short of where the light does.
+const float kTurnedOver = 0.02;
+// The light (N.L) over which the contact shadow goes at the sun's edge.
 const float kTerminatorBand = 0.1;
-// The same for skin whole, by how much it scatters: the light that wraps round past the sun's edge on it
+// Both for skin whole, before the edge, by how much it scatters: the light that wraps round past the sun's edge on it
 // (deferred_shading.fs) is as wide, and a fold just turned to the sun, in the shadow of the one beside it, came out a dark
 // scrap among skin turned from the sun and lit by that light: under the eyes, by the triangle.
 const float kTerminatorBandSkin = 0.4;
@@ -229,8 +232,8 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     // again, clear of itself: shadowed only by what stands between it and the sun. Not out along its normal as a side
     // lit is: nearly edge-on to the sun that went sideways across the map, onto the texels where the same side stands
     // nearer the sun by the cotangent of its angle to the light -- a pad's wall turned from the sun at midday shadowed
-    // itself there and not here as its triangles turned, in patches. A side lit trades its push out for this one over
-    // the last of its light (sfeTerminatorBand), so the two meet at the sun's edge.
+    // itself there and not here as its triangles turned, in patches. The one goes over to the other at the sun's edge
+    // (kTurnedOver), on skin over the last of its light (kTerminatorBandSkin).
     // Turned by its smoothed normal, never by its triangle's own way: a coarse mesh (a face, a hand) has whole triangles
     // turned the other way than the smoothed normal over them. Taken by those, where a shadow falls across the sun's edge
     // (a brow's over the bridge of a nose at midday) some triangles stood in it and the next ones not, each to its edges.
@@ -253,7 +256,7 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     float least = max(float(SFE_SUN_SHADOW_LEAST_TEXELS) * worldTexel, scatter * cascadedShadow.data[layer].cascadeExtra.w);
     float reach = min(least + worldTexel, kTurnedReachMost);
     float off = 0.25 * worldTexel + reach * turned;
-    float away = smoothstep(-sfeTerminatorBand(scatter), 0.0, facing);
+    float away = smoothstep(-kTerminatorBandSkin * scatter, kTurnedOver, facing);
     // Within the filter's reach the side itself stands nearer the sun by the cotangent of its angle to the light, the
     // more the nearer it is to edge-on.
     float slope = card ? 0.0 : min(least * turned / max(facing, 1e-3), kTurnedReachMost);
