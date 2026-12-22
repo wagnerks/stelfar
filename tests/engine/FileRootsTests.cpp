@@ -363,4 +363,16 @@ namespace SFE::EngineTests {
 		ASSERT_TRUE(host);
 		EXPECT_EQ(normal(host->shaderCacheDir()), normal(roots.content() / "cache/spirv"));
 	}
+
+	// A file's bytes as they lie on the disk: a text file read as such loses its line ends' returns and all past the first
+	// byte 26, which is how every PNG begins.
+	TEST(FileRoots, AFilesBytesAreReadWhole) {
+		const auto file = std::filesystem::temp_directory_path()
+			/ ("sfe_bytes_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bin");
+		const std::string bytes("\x89PNG\r\n\x1a\n\0after", 14);
+		std::ofstream(file, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+		EXPECT_EQ(FileSystem::readBytes(file.string()), bytes);
+		std::filesystem::remove(file);
+		EXPECT_EQ(FileSystem::readBytes(file.string()), "") << "none there";
+	}
 }

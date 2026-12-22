@@ -5,6 +5,7 @@
 #include <json/value.h>
 
 #include "EngineTestFixture.h"
+#include "propertiesModule/PropertiesSystem.h"
 #include "systemsModule/GraphicsSettingsGui.h"
 
 // The graphics settings as JSON and back (graphicsToJson / graphicsFromJson): what an editor sends with EditorProtocol's
@@ -82,5 +83,22 @@ namespace SFE::EngineTests {
 		EXPECT_FALSE(SystemsModule::graphicsFromJson(std::string(R"({"exposure": 0.3)"), untouched));
 		EXPECT_FALSE(SystemsModule::graphicsFromJson(std::string(), untouched));
 		EXPECT_EQ(untouched.exposure, 2.f) << "text that is not JSON changed the settings";
+	}
+
+	// A place or a way written as a list of numbers; what is not one is what the caller has instead.
+	TEST(JsonVectors, AreReadOrLeftAsTheyWere) {
+		using namespace PropertiesModule;
+		Json::Value list(Json::arrayValue);
+		list.append(1.5f);
+		list.append(-2);
+		const Math::Vec3 otherwise{ 7.f, 8.f, 9.f };
+		EXPECT_EQ(JsonUtils::getVec3(list, otherwise).x, 7.f) << "two numbers are no place";
+		EXPECT_EQ(JsonUtils::getVec2(list).y, -2.f);
+		list.append(3.f);
+		const auto read = JsonUtils::getVec3(list, otherwise);
+		EXPECT_EQ(read.x, 1.5f);
+		EXPECT_EQ(read.y, -2.f);
+		EXPECT_EQ(read.z, 3.f);
+		EXPECT_EQ(JsonUtils::getVec3(Json::Value(), otherwise).z, 9.f);
 	}
 }

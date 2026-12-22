@@ -4,6 +4,8 @@
 #include <cmath>
 #include <vector>
 
+#include "mathModule/Angles.h"
+
 #include "renderModule/Environment.h"
 
 namespace SFE::Render {
@@ -14,7 +16,6 @@ namespace SFE::Render {
 		constexpr int kPreMips = 5;
 		constexpr int kLutSize = 128;
 		constexpr int kSamples = 32;
-		constexpr float kPi = 3.14159265f;
 
 		struct F3 {
 			float x, y, z;
@@ -141,7 +142,7 @@ namespace SFE::Render {
 
 		F3 importanceSampleGGX(float xi1, float xi2, F3 n, float roughness) {
 			const float a = roughness * roughness;
-			const float phi = 2.f * kPi * xi1;
+			const float phi = 2.f * Math::kPi * xi1;
 			const float cosTheta = std::sqrt((1.f - xi2) / (1.f + (a * a - 1.f) * xi2));
 			const float sinTheta = std::sqrt(1.f - cosTheta * cosTheta);
 			const F3 h{
@@ -230,9 +231,9 @@ namespace SFE::Render {
 					const int phiSteps = 16;
 					const int thetaSteps = 8;
 					for (int ip = 0; ip < phiSteps; ++ip) {
-						const float phi = (static_cast<float>(ip) + 0.5f) / static_cast<float>(phiSteps) * 2.f * kPi;
+						const float phi = (static_cast<float>(ip) + 0.5f) / static_cast<float>(phiSteps) * 2.f * Math::kPi;
 						for (int it = 0; it < thetaSteps; ++it) {
-							const float theta = (static_cast<float>(it) + 0.5f) / static_cast<float>(thetaSteps) * 0.5f * kPi;
+							const float theta = (static_cast<float>(it) + 0.5f) / static_cast<float>(thetaSteps) * 0.5f * Math::kPi;
 							const float sinT = std::sin(theta);
 							const float cosT = std::cos(theta);
 							const F3 l = norm(add(add(mul(tangent, std::cos(phi) * sinT), mul(bitangent, std::sin(phi) * sinT)), mul(n, cosT)));
@@ -240,7 +241,7 @@ namespace SFE::Render {
 							weight += cosT * sinT;
 						}
 					}
-					writeRgba(irr, ((face * kIrrSize + y) * kIrrSize + x) * 4, mul(acc, kPi / weight));
+					writeRgba(irr, ((face * kIrrSize + y) * kIrrSize + x) * 4, mul(acc, Math::kPi / weight));
 				}
 			}
 		}
