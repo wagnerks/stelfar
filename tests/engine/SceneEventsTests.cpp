@@ -431,5 +431,11 @@ namespace SFE::EngineTests {
 		inputs = "second";
 		EXPECT_TRUE(loadOnce());
 		EXPECT_EQ(ran, 2) << "the filter did not run for other inputs";
+		// Two programs loading the scene by turns, each with inputs of its own.
+		inputs = "first";
+		EXPECT_TRUE(loadOnce());
+		inputs = "second";
+		EXPECT_TRUE(loadOnce());
+		EXPECT_EQ(ran, 2) << "the scene kept for some inputs was taken away by the one kept for others";
 	}
 }

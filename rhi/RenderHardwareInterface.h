@@ -1162,6 +1162,7 @@ namespace SFE::Render
 		// The device's own temporal upscaler where the build has one and the device takes it -- DLSS through NGX on an NVIDIA
 		// card under Vulkan (SFE_DLSS_SDK) -- by its name; nullptr where there is none. cmdUpscale records it outside a render
 		// pass, the picture at the render's size drawn up into `desc.output` (rhi/Upscale.h); false, nothing recorded.
+		// It starts beside the application's load and takes seconds; asked before it has, this waits for it.
 		virtual const char* upscaler() const { return nullptr; }
 		virtual bool cmdUpscale(CommandListHandle cmd, const UpscaleDesc& desc) { (void)cmd; (void)desc; return false; }
 		// Exact readback of one texture's level 0 -- full resolution, no rescale, converted to RGBA8 by one rule on every

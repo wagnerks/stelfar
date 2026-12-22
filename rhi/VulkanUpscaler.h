@@ -1,7 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <thread>
 #include <vector>
 
 #include <vulkan/vulkan.h>
@@ -18,14 +20,21 @@ namespace SFE::Render {
 		// none added, where it has not (or the build has no DLSS).
 		static bool addInstanceExtensions(std::vector<const char*>& extensions, const std::function<bool(const char*)>& has);
 		// The device's: added where `device` has every one; false, none added, where it has not.
-		static bool addDeviceExtensions(VkInstance instance, VkPhysicalDevice device, std::vector<const char*>& extensions);
+		static bool addDeviceExtensions(VkPhysicalDevice device, std::vector<const char*>& extensions);
 
-		// NGX on the device, after it is made with both kinds of extensions; whether DLSS can run on it, said once in the
-		// log either way. `retire` lets go of a feature once every frame recorded before has finished.
-		bool init(VkInstance instance, VkPhysicalDevice physical, VkDevice device, std::function<void(std::function<void()>)> retire);
-		// Before the device goes, with it idle.
+		// NGX started on the device, after it is made with both kinds of extensions, on a thread of its own: it checks the
+		// signature of every library the driver has for it, 3 to 4 s, which the application's load need not stand still for.
+		// Whether DLSS can run on the device is said once in the log either way. `retire` lets go of a feature once every
+		// frame recorded before has finished.
+		void start(VkInstance instance, VkPhysicalDevice physical, VkDevice device, std::function<void(std::function<void()>)> retire);
+		// Before the device goes, with it idle; a start still under way is waited for.
 		void shutdown();
-		bool available() const { return mAvailable; }
+		// Whether DLSS can run on the device: known once the start is over, waited for until then. So a load asks it as late
+		// as it can (at the first frame), and never gets another answer later.
+		bool available() const {
+			mStarted.wait(false);
+			return mAvailable;
+		}
 
 		// A texture as NGX reads or writes it.
 		struct Image {
@@ -43,7 +52,11 @@ namespace SFE::Render {
 			const Image& motion, const Image& output);
 
 	private:
-		bool mAvailable = false;
+		bool startNow(VkInstance instance, VkPhysicalDevice physical, VkDevice device);
+
+		std::jthread mStarting;
+		std::atomic<bool> mStarted = true; // none under way
+		bool mAvailable = false; // written by the start, read once it is over
 		std::function<void(std::function<void()>)> mRetire;
 		VkDevice mDevice = VK_NULL_HANDLE;
 		void* mParams = nullptr;  // NVSDK_NGX_Parameter
