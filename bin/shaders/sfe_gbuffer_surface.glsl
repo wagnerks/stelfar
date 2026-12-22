@@ -58,6 +58,7 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 #endif
 
 #include "sfe_relief.glsl"
+#include "sfe_fragment_pixels.glsl"
 
 #define pc sfeMaterials[vMaterial]
 
@@ -68,6 +69,17 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 vec2 sfeUv0;
 vec2 sfeUv0Dx;
 vec2 sfeUv0Dy;
+
+// The levels a map read by its implicit derivatives is read finer by: where the temporal resolve draws the render up
+// (matrices.detail.x), and by the fragment's size (sfeFragmentPixels).
+float sfeMapBias() {
+#ifdef SFE_COARSE_SHADING
+    const vec2 pixels = sfeFragmentPixels();
+    return matrices.detail.x - log2(min(pixels.x, pixels.y));
+#else
+    return matrices.detail.x;
+#endif
+}
 // How much of the sun the relief shuts out here (sfeReliefShadow, times the material's shade), below 0 for none worked
 // out; and metres along the eye's ray from the mesh to where it met the relief.
 float sfeReliefShade = -1.0;
@@ -94,10 +106,11 @@ void sfeTriplanar(sampler2D albedo, sampler2D normals, float repeat, bool rotate
         uvY = uvY.yx;
         uvZ = uvZ.yx;
     }
-    colour = texture(albedo, uvX, matrices.detail.x).rgb * w.x + texture(albedo, uvY, matrices.detail.x).rgb * w.y + texture(albedo, uvZ, matrices.detail.x).rgb * w.z;
-    vec3 tX = texture(normals, uvX, matrices.detail.x).xyz * 2.0 - 1.0;
-    vec3 tY = texture(normals, uvY, matrices.detail.x).xyz * 2.0 - 1.0;
-    vec3 tZ = texture(normals, uvZ, matrices.detail.x).xyz * 2.0 - 1.0;
+    const float bias = sfeMapBias();
+    colour = texture(albedo, uvX, bias).rgb * w.x + texture(albedo, uvY, bias).rgb * w.y + texture(albedo, uvZ, bias).rgb * w.z;
+    vec3 tX = texture(normals, uvX, bias).xyz * 2.0 - 1.0;
+    vec3 tY = texture(normals, uvY, bias).xyz * 2.0 - 1.0;
+    vec3 tZ = texture(normals, uvZ, bias).xyz * 2.0 - 1.0;
     // OpenGL's green, up the picture, as a model's normal map: against each projection's v.
     tX.y = -tX.y;
     tY.y = -tY.y;
@@ -123,7 +136,7 @@ vec2 uvOf(uint bit) {
 // A map of the material's read where the bit's set puts it: the first set's with the derivatives of its unmoved place.
 vec4 sfeMap(sampler2D map, uint bit) {
     if ((uint(pc.uvSel + 0.5) & bit) != 0u) {
-        return texture(map, TexCoords1, matrices.detail.x);
+        return texture(map, TexCoords1, sfeMapBias());
     }
     // Read finer where the temporal resolve draws the render up (matrices.detail.x, RenderSystem): as the picture's own
     // pixel would read it, the resolve gathering the detail over the frames.
@@ -136,8 +149,9 @@ vec4 sfeMap(sampler2D map, uint bit) {
 // mesh is displaced by the relief (flag 4) the parallax takes only what the displacement leaves, far off.
 void sfeSurfaceRelief() {
     sfeUv0 = TexCoords * pc.uvScale;
-    sfeUv0Dx = dFdx(sfeUv0);
-    sfeUv0Dy = dFdy(sfeUv0);
+    const vec2 pixels = sfeFragmentPixels();
+    sfeUv0Dx = dFdx(sfeUv0) / pixels.x;
+    sfeUv0Dy = dFdy(sfeUv0) / pixels.y;
     SfeReliefFrame frame = sfeReliefFrame(vSurface, sfeUv0, TBN[2]);
     float depth = pc.relief.x;
     if (depth <= 0.0) {
@@ -289,7 +303,7 @@ void main() {
     }
     uint uvBits = uint(pc.uvSel + 0.5);
     if ((uvBits & 1u) == 0u && (uvBits & 6u) != 0u) {
-        mask = min(mask, texture(texture_diffuse1, TexCoords1, matrices.detail.x).a);
+        mask = min(mask, texture(texture_diffuse1, TexCoords1, sfeMapBias()).a);
     }
 #ifdef SFE_GBUFFER_STYLE_MASK
     // A game's own look over what is cut out: sfeStyleMask, declared before this file is included and defined after,
