@@ -377,6 +377,13 @@ float sfeReliefShade(vec3 P, vec3 L) {
     if (lift <= 0.02 || along < 0.05) {
         return 0.0;
     }
+    // Where the sun stands over the triangle here by no more than its smoothed normal leans off it, how high the sun is over
+    // the surface is not known: the walk went along the triangle, any slope met was over it, and all of it was in shade.
+    float lean = sfeLeanKept(texture(gVelocity, TexCoords).a);
+    float sure = lean > 0.0 ? smoothstep(lean, 2.0 * lean, lift / along) : 1.0;
+    if (sure <= 0.0) {
+        return 0.0;
+    }
     T /= along;
     float rise = lift / along;
     vec4 a = matrices.PV * vec4(P, 1.0);
@@ -412,7 +419,7 @@ float sfeReliefShade(vec3 P, vec3 L) {
         bulge += sfeLeanKept(texture(gVelocity, uv).a) * stride;
         most = max(most, height - rise * stride * float(s) - bulge - max(dot(there - P, G), 0.0));
     }
-    return smoothstep(0.0, kSfeReliefSoft, most) * shown;
+    return smoothstep(0.0, kSfeReliefSoft, most) * shown * sure;
 }
 
 void main() {

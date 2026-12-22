@@ -197,10 +197,16 @@ const float kTurnedReachMost = 0.02;
 // The light (N.L) over which a side lit trades its push out along its normal for a side turned away's, towards the sun
 // (sampleCascade).
 const float kTerminatorBand = 0.1;
+// The same for skin whole, by how much it scatters: the light that wraps round past the sun's edge on it
+// (deferred_shading.fs) is as wide, and a fold just turned to the sun, in the shadow of the one beside it, came out a dark
+// scrap among skin turned from the sun and lit by that light: under the eyes, by the triangle.
+const float kTerminatorBandSkin = 0.4;
+float sfeTerminatorBand(float scatter) {
+    return mix(kTerminatorBand, kTerminatorBandSkin, scatter);
+}
 
-// `card`: a blade or a leaf, drawn into the map from both sides. `Flat`: the way the triangle drawn there faces, `Normal`
-// where the caller does not know it.
-float sampleCascade(int layer, vec3 worldPos, vec3 Normal, vec3 Flat, bool card, float scatter) {
+// `card`: a blade or a leaf, drawn into the map from both sides.
+float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scatter) {
     // Compared flat, with the point's own depth: of a closed shape the map keeps only the sides turned from the sun
     // (CascadedShadowPass culls those facing it), so a side being lit is never in it to shadow itself -- but for a
     // coarse mesh's triangle just turned from the sun while its smoothed normal still faces it, which the casters' slope
@@ -224,11 +230,13 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, vec3 Flat, bool card,
     // lit is: nearly edge-on to the sun that went sideways across the map, onto the texels where the same side stands
     // nearer the sun by the cotangent of its angle to the light -- a pad's wall turned from the sun at midday shadowed
     // itself there and not here as its triangles turned, in patches. A side lit trades its push out for this one over
-    // the last kTerminatorBand of its light, so the two meet at the sun's edge.
-    // Turned from the sun by its smoothed normal or by its triangle's own way (Flat), whichever is further: a coarse mesh
-    // (a hand's, seen from the eyes) has whole triangles turned from the sun while the smoothed normal over them still
-    // faces it. The map keeps such a one, and taken for a side lit it shadowed itself, all of it and nothing past its
-    // edges: dark triangles and squares on the skin, coming and going as the hand turned.
+    // the last of its light (sfeTerminatorBand), so the two meet at the sun's edge.
+    // Turned by its smoothed normal, never by its triangle's own way: a coarse mesh (a face, a hand) has whole triangles
+    // turned the other way than the smoothed normal over them. Taken by those, where a shadow falls across the sun's edge
+    // (a brow's over the bridge of a nose at midday) some triangles stood in it and the next ones not, each to its edges.
+    // SFE_SUN_SHADOW_TERMINATOR, 0 to 1, where the includer blurs what it reads: each pixel then looks up from one of the
+    // two places, more of them from the second the nearer the sun's edge, and the shadow goes softly there; from a place
+    // between the two it changed over at one line.
     float worldTexel = cascadedShadow.data[layer].cascade.y;
     float uvTexel = max(cascadedShadow.data[layer].cascade.x, 1.0 / 4096.0);
     float depthRange = max(cascadedShadow.data[layer].cascadeExtra.x, 1e-4);
@@ -240,15 +248,18 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, vec3 Flat, bool card,
     if (card && dot(Normal, sunward) < 0.0) {
         Normal = -Normal;
     }
-    float facing = -(card ? dot(Normal, sunward) : min(dot(Normal, sunward), dot(Flat, sunward)));
+    float facing = -dot(Normal, sunward);
     float turned = sqrt(max(1.0 - facing * facing, 0.0));
     float least = max(float(SFE_SUN_SHADOW_LEAST_TEXELS) * worldTexel, scatter * cascadedShadow.data[layer].cascadeExtra.w);
     float reach = min(least + worldTexel, kTurnedReachMost);
     float off = 0.25 * worldTexel + reach * turned;
-    float away = smoothstep(-kTerminatorBand, 0.0, facing);
+    float away = smoothstep(-sfeTerminatorBand(scatter), 0.0, facing);
     // Within the filter's reach the side itself stands nearer the sun by the cotangent of its angle to the light, the
     // more the nearer it is to edge-on.
     float slope = card ? 0.0 : min(least * turned / max(facing, 1e-3), kTurnedReachMost);
+#ifdef SFE_SUN_SHADOW_TERMINATOR
+    away = away > SFE_SUN_SHADOW_TERMINATOR ? 1.0 : 0.0;
+#endif
     vec3 at = worldPos + mix(Normal * off, sunward * (off + max(reach, slope)), away);
     vec3 proj = worldToShadowUv(layer, at);
     float bias = (card ? 1.0 : 0.1) * cascadedShadow.data[layer].cascade.z * worldTexel / depthRange;
@@ -311,8 +322,8 @@ float sampleBeyond(vec3 from, float toNear, float scatter) {
 
 // The sun's shadow by cascade `layer` (sampleCascade); by one that holds only what stands near it, and what stands
 // further towards the sun (sampleBeyond).
-float cascadeShadow(int layer, vec3 worldPos, vec3 Normal, vec3 Flat, bool card, float scatter) {
-    float shadow = sampleCascade(layer, worldPos, Normal, Flat, card, scatter);
+float cascadeShadow(int layer, vec3 worldPos, vec3 Normal, bool card, float scatter) {
+    float shadow = sampleCascade(layer, worldPos, Normal, card, scatter);
     if (float(layer) >= cascadedShadow.firstWhole.x - 0.5 || shadow >= 1.0) {
         return shadow;
     }
@@ -322,8 +333,8 @@ float cascadeShadow(int layer, vec3 worldPos, vec3 Normal, vec3 Flat, bool card,
 }
 
 // `card`: a blade or a leaf (sampleCascade). `scatter`: how much the surface scatters light under it, 0 to 1
-// (sfeScatters). `Flat`: the way the triangle drawn there faces (sampleCascade).
-float ShadowCascadedCalculation(vec3 fragPosWorldSpace, vec3 Normal, vec3 Flat, bool card, float scatter)
+// (sfeScatters).
+float ShadowCascadedCalculation(vec3 fragPosWorldSpace, vec3 Normal, bool card, float scatter)
 {
     int cc = int(cascadedShadow.color_and_misc.w + 0.5);
     if (cc < 1) {
@@ -350,10 +361,10 @@ float ShadowCascadedCalculation(vec3 fragPosWorldSpace, vec3 Normal, vec3 Flat, 
     // a pixel reading the other map still.
 #ifdef SFE_SUN_SHADOW_HANDOVER
     if (fade) {
-        return cascadeShadow(blend > float(SFE_SUN_SHADOW_HANDOVER) ? layer + 1 : layer, fragPosWorldSpace, Normal, Flat, card, scatter);
+        return cascadeShadow(blend > float(SFE_SUN_SHADOW_HANDOVER) ? layer + 1 : layer, fragPosWorldSpace, Normal, card, scatter);
     }
 #endif
-    float shadow = cascadeShadow(layer, fragPosWorldSpace, Normal, Flat, card, scatter);
+    float shadow = cascadeShadow(layer, fragPosWorldSpace, Normal, card, scatter);
     if (layer + 1 >= cc) {
         // Nothing past the last cascade to hand over to. Left alone, the shadow stops wherever its square
         // map ends -- four straight lines across the ground, slanted with the light rather than the view.
@@ -361,7 +372,7 @@ float ShadowCascadedCalculation(vec3 fragPosWorldSpace, vec3 Normal, vec3 Flat, 
         return shadow * (1.0 - smoothstep(0.8, 1.0, edge));
     }
 
-    return fade ? mix(shadow, cascadeShadow(layer + 1, fragPosWorldSpace, Normal, Flat, card, scatter), blend) : shadow;
+    return fade ? mix(shadow, cascadeShadow(layer + 1, fragPosWorldSpace, Normal, card, scatter), blend) : shadow;
 }
 
 #endif

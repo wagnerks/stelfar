@@ -26,6 +26,7 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 #define SFE_SUN_SHADOW_MATRICES SFE_SET(0, 6)
 #define SFE_SUN_SHADOW_TURN sfeBlockNoise(gl_FragCoord.xy)
 #define SFE_SUN_SHADOW_HANDOVER sfeBlockNoise(gl_FragCoord.xy).x
+#define SFE_SUN_SHADOW_TERMINATOR sfeBlockNoise(gl_FragCoord.xy).y
 #define SFE_SUN_SHADOW_LEAST_TEXELS params.leastTexels
 #define SFE_SUN_SHADOW_FOLIAGE_THROUGH params.foliageThrough
 // Eight samples a pixel to the blocker search and eight steps to the contact walk below, as the filter's disk takes
@@ -44,12 +45,26 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 // thickness to pass through, and its own light through it (Shadows/leaf light): it neither casts it nor takes it; nor
 // do fur's strands cast it (kSfeShadeFur), their own shade among them is their own. Fades
 // out over the walk's last third, where the cascades take over.
-// Nor does it start from a triangle turned from the sun (`flatWay`, the way it faces) under a smoothed normal that still
-// faces it: the walk goes into the thing itself there, and met it.
-float contactShadow(vec3 worldPos, vec3 normal, vec3 flatWay, float step) {
+// Nor is what the walk meets of the surface it set out from a shadow on it (sameSurface; `flatWay` is the way the triangle
+// drawn here faces): a face is one round thing drawn by flat triangles, and where the sun goes along it the next one stands
+// over the walk from this one, a fold that is not there, its shadow a triangle: a nose's bridge, the lids' folds, a wrist.
+const float kContactBend = 0.1;
+
+// How far the point met, `away` from here and drawn with the normal `there`, is of the surface here, 1 to 0: the two face
+// alike, and the way between them is square to the mean of their normals, as any two points' of a surface bending evenly from
+// the one to the other are. Off it by a sine of kContactBend, and by what the triangle here is off its smoothed normal
+// (`lean`, a sine too), it is still that; by twice it, a thing of its own.
+float sameSurface(vec3 away, vec3 here, vec3 there, float lean) {
+    const vec3 between = here + there;
+    const float most = kContactBend + lean;
+    const float off = abs(dot(away, between)) * inversesqrt(max(dot(away, away) * dot(between, between), 1e-12));
+    return (1.0 - smoothstep(most, 2.0 * most, off)) * smoothstep(0.7, 0.9, dot(here, there));
+}
+
+float contactShadow(vec3 worldPos, vec3 normal, vec3 flatWay, float scatter, float step) {
     const int STEPS = 8;
     vec3 sunward = -normalize(cascadedShadow.direction_intensity.xyz);
-    float facing = smoothstep(0.0, kTerminatorBand, min(dot(normal, sunward), dot(flatWay, sunward)));
+    float facing = smoothstep(0.0, sfeTerminatorBand(scatter), dot(normal, sunward));
     if (facing <= 0.0 || params.contactLength <= 0.0) {
         return 0.0;
     }
@@ -64,7 +79,10 @@ float contactShadow(vec3 worldPos, vec3 normal, vec3 flatWay, float step) {
         length((end.xy / end.w - start.xy / start.w) * 0.5 * vec2(textureSize(sceneDepth, 0))) < 2.0) {
         return 0.0; // the walk is under two pixels long on screen
     }
-    at += (mat3(matrices.view) * normal) * pixel;
+    const vec3 from = at;
+    const vec3 here = mat3(matrices.view) * normal;
+    const float lean = length(cross(normal, flatWay));
+    at += here * pixel;
     float shadow = 0.0;
     for (int i = 0; i < STEPS; ++i) {
         float t = (float(i) + step) / float(STEPS);
@@ -88,7 +106,9 @@ float contactShadow(vec3 worldPos, vec3 normal, vec3 flatWay, float step) {
         if (sfeIsFoliage(met) || sfeIsFur(met)) {
             continue;
         }
-        shadow = max(shadow, 1.0 - smoothstep(0.67, 1.0, t));
+        const vec3 metNormal = textureLod(gNormal, uv, 0.0).xyz;
+        const vec3 there = mat3(matrices.view) * (metNormal * inversesqrt(max(dot(metNormal, metNormal), 1e-10)));
+        shadow = max(shadow, (1.0 - smoothstep(0.67, 1.0, t)) * (1.0 - sameSurface(drawn - from, here, there, lean)));
     }
     return shadow * facing;
 }
@@ -136,9 +156,10 @@ void main() {
     const vec4 material = texture(gMaterial, TexCoords);
     const bool foliage = sfeIsFoliage(material);
     const vec3 flatWay = foliage ? Normal : drawnWay(min(ivec2(gl_FragCoord.xy) * stride, full - 1), FragPos, Normal);
-    float shadow = ShadowCascadedCalculation(FragPos, Normal, flatWay, foliage, sfeScatters(nSample, material.r));
+    const float scatter = sfeScatters(nSample, material.r);
+    float shadow = ShadowCascadedCalculation(FragPos, Normal, foliage, scatter);
     if (!foliage && shadow < 1.0) {
-        shadow = max(shadow, contactShadow(FragPos, Normal, flatWay, SFE_SUN_SHADOW_TURN.x));
+        shadow = max(shadow, contactShadow(FragPos, Normal, flatWay, scatter, SFE_SUN_SHADOW_TURN.x));
     }
     FragColor = shadow;
 }
