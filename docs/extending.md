@@ -294,6 +294,12 @@ is described in its header.
   before any system is made; a session layer (the bridge's `tweak`, the command line) that is never saved. A reset goes
   back to the file's value, or the code's where the file has none. The engine's code defaults are neutral: a look is
   the file's.
+- **Slow work kept between starts** (`core/BinaryCache.h`, `core/CodeIdentity.h`): a file whose name is a hash of all the
+  work follows from -- its inputs, and its code. The code is a constant the build makes: `sfe_code_identity(MyApp world
+  ROOTS .. FOLLOW .. INCLUDES ..)` hashes the sources the work is written in and what they include within the folders
+  named, and the groups of numbers those read; `CodeIdentity::of(CodeIdentity::world)` goes into the key. So a build that
+  touched none of it finds what was kept, and one that did works it out anew. A scene filter's inputs
+  (`propertiesModule/SceneFilter.h`) take it the same way.
 - **What is left to load** (`core/Pending.h`, `SFE::Pending`): a part that loads or makes what the picture needs over
   frames -- in the background, or a share a frame -- tells how much it has left by a `Pending::Source` that lives as long
   as it does, a count it can give cheaply on the main thread, and the frame that count takes in: a part that learns what

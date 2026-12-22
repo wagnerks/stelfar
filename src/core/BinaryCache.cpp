@@ -9,33 +9,7 @@
 
 #include "core/FileSystem.h"
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
 namespace SFE::BinaryCache {
-	std::string build() {
-		std::filesystem::path exe;
-#ifdef _WIN32
-		wchar_t name[MAX_PATH]{};
-		const DWORD length = GetModuleFileNameW(nullptr, name, MAX_PATH);
-		exe = std::filesystem::path(std::wstring(name, length));
-#else
-		std::error_code linkError;
-		exe = std::filesystem::read_symlink("/proc/self/exe", linkError);
-#endif
-		std::error_code ec;
-		const auto size = std::filesystem::file_size(exe, ec);
-		const auto written = std::filesystem::last_write_time(exe, ec).time_since_epoch().count();
-		return exe.string() + "|" + std::to_string(size) + "|" + std::to_string(written);
-	}
-
 	void keepNewest(const std::string_view name, const size_t many) {
 		const std::string prefix = std::string(name) + "_";
 		std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
