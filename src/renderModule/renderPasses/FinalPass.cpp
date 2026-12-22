@@ -386,6 +386,7 @@ void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render:
 	});
 	mAdaptedCurrent = next;
 	mAdaptedValid = true;
+	renderDataHandle.frame.set(kEye, { .texture = mAdapted[next].texture, .sampler = mSampler });
 }
 
 void FinalPass::gather(SystemsModule::RenderData& renderDataHandle) {

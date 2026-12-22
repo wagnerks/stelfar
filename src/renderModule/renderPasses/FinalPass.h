@@ -14,6 +14,9 @@ namespace SFE::Render::RenderPasses {
 #include "../../../bin/shaders/sfe_post.glsl"
 	class FinalPass : public RenderPass {
 	public:
+		// The eye as adapted (luminance_adapt.fs, one texel: sfeEyeExposure), for others to know how the picture is exposed: this
+		// frame's from here on, the last one's to what is drawn before.
+		static constexpr const char* kEye = "final.eye";
 		void init(SystemsModule::RenderData& renderDataHandle) override;
 		// How much of the sky's light reaches the eye under the scene's shelters; where the camera is and which way it
 		// looks, for the debug overlay.

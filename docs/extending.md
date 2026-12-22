@@ -26,8 +26,11 @@ is described in its header.
   (`sfeUserGrade`, in the tonemap); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`);
   ground (`sfeUserGroundOffset`); specks round the camera and their outlines (`sfeUserFieldSpeck`, `sfeUserOutline` in
   `sfe_user_speck.glsl`: a field's speck worked out from its number, the time and the field's words; `Particles::field`
-  gives the fields, docs/primitives.md "Particles"). A G-buffer shader of the application's own that defines `SFE_GBUFFER_DEPTH` or
-  `SFE_GBUFFER_STYLE` before it includes `sfe_gbuffer_surface.glsl` gives the surface a depth or a look of its own.
+  gives the fields, docs/primitives.md "Particles"). A G-buffer shader of the application's own that defines `SFE_GBUFFER_DEPTH`,
+  `SFE_GBUFFER_STYLE` or `SFE_GBUFFER_GLOW` before it includes `sfe_gbuffer_surface.glsl` gives the surface a depth, a look
+  or a light of its own. A lit screen, which must be seen on the finished picture as its picture was drawn, gives off
+  `sfeLightShownAs` of it (`sfe_agx.glsl`, the tonemap's arithmetic and the way back through it) over the picture's gain,
+  the eye's part of which is `FinalPass::kEye` of the frame before.
 - **Whole numbers in a shader's data**: a whole number a buffer or a struct keeps (an index, flags, a model's number)
   goes in a `uint` or `int` lane of its own, never in a float's bits (`uintBitsToFloat(model | word << 16)`): a small
   one there is a denormal float, its exponent's bits nought, and Direct3D 11's compiler (FXC) takes it for nought and

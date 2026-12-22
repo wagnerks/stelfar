@@ -26,6 +26,9 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 // pass on a meadow, and the picture was copied whole for the few pixels it changed.
 const int STEPS = 32;
 const int REFINE = 6;
+// Nearer the eye than this, metres, the march starts finer, in proportion to how near: what is held up to the eyes is seen
+// by the millimetre, and its neighbours stand centimetres off it.
+const float WHOLE_FROM = 2.0;
 
 float screenFade(vec2 uv) {
     vec2 fade = smoothstep(0.0, 0.12, uv) * smoothstep(0.0, 0.12, 1.0 - uv);
@@ -100,13 +103,17 @@ void main() {
     }
 
     float maxDist = max(params.maxDistance, 1.0);
-    float stepLen = max(maxDist / float(STEPS), 0.08);
-    stepLen *= mix(0.96, 1.04, sfeInterleavedGradientNoise(gl_FragCoord.xy, 0u));
-    float thickness = max(params.thickness, stepLen * 1.25);
+    float reach = max(maxDist, 0.08 * float(STEPS)) * mix(0.96, 1.04, sfeInterleavedGradientNoise(gl_FragCoord.xy, 0u));
+    // The steps all one length, but close to the eye, where the first is as much shorter and they lengthen to the same reach.
+    // A step's length is also how thick what it meets is taken to be, seen as it is from the front alone: of one length
+    // everywhere, a ray off a finger went behind the phone in the hand, 25 cm from the eye, and hit it from there, here and
+    // not there by the noise.
+    float fine = clamp(distance(params.viewPos, worldPos) / WHOLE_FROM, 0.02, 1.0);
+    float lengthen = 1.0 - log(fine) / log(float(STEPS));
 
     // The march by its distance along R: the ray's clip position and view distance are linear in it, so each step is
     // additions and one depth fetch instead of five matrix products.
-    float start = 0.08 + sfeInterleavedGradientNoise(gl_FragCoord.yx, 0u) * 0.04;
+    float start = (0.08 + sfeInterleavedGradientNoise(gl_FragCoord.yx, 0u) * 0.04) * fine;
     vec4 clipAt = matrices.PV * vec4(worldPos + R * start, 1.0);
     vec4 clipAlong = matrices.PV * vec4(R, 0.0);
     float viewZAt = -(matrices.view * vec4(worldPos + R * start, 1.0)).z;
@@ -117,7 +124,8 @@ void main() {
 
     for (int i = 0; i < STEPS; ++i) {
         float before = along;
-        along += stepLen;
+        along = reach * pow(float(i + 1) / float(STEPS), lengthen);
+        float thickness = max(params.thickness * fine, (along - before) * 1.25);
         if (start + along > maxDist) {
             break;
         }
@@ -135,8 +143,8 @@ void main() {
             continue;
         }
 
-        hit = true;
         hitUV = uv;
+        float gap = viewZAt + viewZAlong * along - sampledZ;
         float lo = before;
         float hi = along;
         for (int k = 0; k < REFINE; ++k) {
@@ -149,10 +157,17 @@ void main() {
             if (midZ >= 0.0 && closerThanSurface(viewZAt + viewZAlong * mid, midZ, thickness)) {
                 hi = mid;
                 hitUV = midUV;
+                gap = viewZAt + viewZAlong * mid - midZ;
             } else {
                 lo = mid;
             }
         }
+        // Met where the ray went through it: there the ray and what is seen come as near as the halving brought them. Come in
+        // past the edge of something nearer the eye, the ray stays as far behind it as it was, and goes on.
+        if (gap > 4.0 * (hi - lo) + 0.002 * sampledZ) {
+            continue;
+        }
+        hit = true;
         break;
     }
 
