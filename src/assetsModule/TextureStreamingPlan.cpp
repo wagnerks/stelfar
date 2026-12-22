@@ -7,20 +7,19 @@ namespace AssetsModule::TextureStreaming {
 		return pixelsPerMetre / (std::max)(distance, nearest) * metresPerUv * scale;
 	}
 
-	namespace {
-		// The coarsest level of `texture` whose larger side still has `need` texels, never past its tail.
-		uint32_t levelFor(const Streamed& texture, const float need) {
-			if (!(need > 0.f)) {
-				return texture.tail;
-			}
-			const uint32_t side = (std::max)(texture.width, texture.height);
-			uint32_t level = 0;
-			while (level < texture.tail && static_cast<float>((std::max)(1u, side >> (level + 1))) >= need) {
-				++level;
-			}
-			return level;
+	uint32_t levelFor(const Streamed& texture, const float texels) {
+		if (!(texels > 0.f)) {
+			return texture.tail;
 		}
+		const uint32_t side = (std::max)(texture.width, texture.height);
+		uint32_t level = 0;
+		while (level < texture.tail && static_cast<float>((std::max)(1u, side >> (level + 1))) >= texels) {
+			++level;
+		}
+		return level;
+	}
 
+	namespace {
 		// The two shares as one step, 0 to 2: from 2 down the unseen give way, from 1 down the seen.
 		Fit fitAt(const float step) {
 			return { std::clamp(step, 0.f, 1.f), std::clamp(step - 1.f, 0.f, 1.f) };
@@ -34,7 +33,7 @@ namespace AssetsModule::TextureStreaming {
 		if (texture.pinned) {
 			return 0;
 		}
-		return (std::min)(levelFor(texture, texture.need * fit.unseen), levelFor(texture, texture.seen * fit.seen));
+		return (std::min)({ levelFor(texture, texture.held), levelFor(texture, texture.need * fit.unseen), levelFor(texture, texture.seen * fit.seen) });
 	}
 
 	uint64_t heldBytes(const Streamed& texture, const uint32_t first) {
@@ -142,15 +141,20 @@ namespace AssetsModule::TextureStreaming {
 			after -= held(change.texture, texture.first) - held(change.texture, change.first);
 			--room;
 		}
-		// Read: each that fits with what is held after the drops, the pinned whatever.
-		for (const auto& change : finer) {
+		// Read: each that fits with what is held after the drops, the pinned whatever, and what is held for a reader of its own
+		// as far as that takes.
+		for (auto change : finer) {
 			if (room == 0) {
 				break;
 			}
 			const auto& texture = textures[change.texture];
-			const uint64_t more = held(change.texture, change.first) - held(change.texture, texture.first);
+			uint64_t more = held(change.texture, change.first) - held(change.texture, texture.first);
 			if (!texture.pinned && after + more > settings.budget) {
-				continue;
+				change.first = levelFor(texture, texture.held);
+				if (change.first >= texture.first) {
+					continue;
+				}
+				more = held(change.texture, change.first) - held(change.texture, texture.first);
 			}
 			out.changes.push_back(change);
 			after += more;
