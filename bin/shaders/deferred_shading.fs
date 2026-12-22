@@ -343,6 +343,7 @@ struct SfeLitSurface {
     vec3 coatLight;  // light its coat mirrors besides the sky's, 0 none
     vec3 through;    // the colour of the light that comes through it from behind (MaterialComponent::translucency), its albedo unless said
     vec3 underTint;  // what the sun's light that comes out from under it is multiplied by, over its albedo; 1 nothing
+    vec3 skyLight;   // what the sky's light on it, given back and mirrored, is multiplied by, 1 as it is: a place the sky is darker over
     float sheen;     // how much of the sheen it takes (a soft light and a rim, GraphicsSettings::sheenStrength), 0 none
 };
 
@@ -483,6 +484,7 @@ void main() {
     surface.coatLight = vec3(0.0);
     surface.underTint = vec3(1.0);
     surface.through = albedo;
+    surface.skyLight = vec3(1.0);
     surface.sheen = 0.0;
     sfeUserLitSurface(FragPos, surface);
     albedo = surface.albedo;
@@ -634,6 +636,7 @@ void main() {
     // A metal does not gather light, it shows what is round it: in the shade or under a wood's crowns the world it
     // mirrors is still lit, so neither takes its reflection. Only an enclosure does.
     ambient += specular * metallic * enclosed * (1.0 - mix(pc.shadowAmbient, 1.0, sunVisible) * skyLeft);
+    ambient *= surface.skyLight;
 
     // Backend-parity debugging: isolate one term so it can be captured and diffed on its own.
     // 1 shadow factor, 2 ambient/IBL, 3 direct light, 4 albedo, 5 normal, 6 AO (SSAO x material), 7 irradiance,
@@ -741,7 +744,7 @@ void main() {
     const float inShade = clamp((1.0 - sunVisible) / max(pc.shadowIntensity, 1e-3), 0.0, 1.0);
     const float skyNow = dot(texture(irradianceMap, vec3(0.0, 1.0, 0.0)).rgb * pc.iblStrength, vec3(0.2126, 0.7152, 0.0722));
     const float skyShare = pc.fillSky > 0.0 ? skyNow / pc.fillSky : 1.0;
-    lighting += ownLight.rgb * mix(1.0, skyVisible * inShade * ao * skyShare, ownLight.a);
+    lighting += ownLight.rgb * mix(vec3(1.0), surface.skyLight * (skyVisible * inShade * ao * skyShare), ownLight.a);
 
     // The application's air between the eye and here (sfeUserAir).
     vec3 color = sfeUserAir(lighting, FragPos, V, Depth);
