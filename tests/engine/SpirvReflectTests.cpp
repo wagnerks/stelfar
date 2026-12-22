@@ -1,12 +1,14 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -746,13 +748,63 @@ void main() {
 		ASSERT_FALSE(first.empty());
 		ASSERT_FALSE(second.empty());
 		EXPECT_NE(first, second);
-		EXPECT_TRUE(std::filesystem::exists(dir / "turned.fs_SFE_ROUND_0.spv"));
-		EXPECT_TRUE(std::filesystem::exists(dir / "turned.fs_SFE_ROUND_1.spv"));
+		size_t kept = 0;
+		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+			const auto file = entry.path().filename().string();
+			EXPECT_TRUE(file.starts_with("turned.fs_SFE_ROUND_0.") || file.starts_with("turned.fs_SFE_ROUND_1.")) << file;
+			EXPECT_TRUE(file.ends_with(".spv")) << file;
+			++kept;
+		}
+		EXPECT_EQ(kept, 2u);
 		bool compiledAgain = false;
 		const auto again = compileSpirv(ShaderStage::Fragment, "shaders/turned.fs?SFE_ROUND=0", source(0), dir,
 			[&compiledAgain] { compiledAgain = true; });
 		EXPECT_FALSE(compiledAgain);
 		EXPECT_EQ(again, first);
+		std::filesystem::remove_all(dir, ec);
+	}
+
+	// Two programs that share a cache folder and have a shader of one name each (checkouts of one application) take turns:
+	// neither compiles what it has compiled before. Past the last few texts of a name the longest unused go.
+	TEST(SpirvCache, TextsOfOneNameAreKeptEach) {
+		const auto dir = std::filesystem::temp_directory_path() / "sfe_spirv_texts";
+		std::error_code ec;
+		std::filesystem::remove_all(dir, ec);
+		int compiled = 0;
+		const auto ask = [&](const int text) {
+			const auto source = "#version 450 core\nlayout(location = 0) out vec4 colour;\nvoid main() { colour = vec4("
+				+ std::to_string(text) + ".0); }\n";
+			return compileSpirv(ShaderStage::Fragment, "shaders/shared.fs", source, dir, [&compiled] { ++compiled; });
+		};
+		const auto one = ask(1);
+		const auto two = ask(2);
+		ASSERT_FALSE(one.empty());
+		EXPECT_NE(one, two);
+		for (int turn = 0; turn < 3; ++turn) {
+			EXPECT_EQ(ask(1), one);
+			EXPECT_EQ(ask(2), two);
+		}
+		EXPECT_EQ(compiled, 2);
+
+		// Another shader's, whose name begins as this one's does, is no text of it.
+		std::ofstream(dir / "shared.fs_WIDE.0123456789abcdef.spv") << "kept";
+		// The first is used all along, the second never again.
+		for (int text = 3; text < 40; ++text) {
+			ask(text);
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			ask(1);
+		}
+		EXPECT_EQ(compiled, 39);
+		size_t files = 0;
+		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+			files += entry.path().filename().string().starts_with("shared.fs.") ? 1 : 0;
+		}
+		EXPECT_EQ(files, 16u);
+		EXPECT_TRUE(std::filesystem::exists(dir / "shared.fs_WIDE.0123456789abcdef.spv"));
+		ask(1);
+		EXPECT_EQ(compiled, 39);
+		ask(2);
+		EXPECT_EQ(compiled, 40);
 		std::filesystem::remove_all(dir, ec);
 	}
 }

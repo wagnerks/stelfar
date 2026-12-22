@@ -11,10 +11,10 @@
 
 namespace SFE::Render {
 	// GLSL -> SPIR-V with in-process shaderc. `source` is include-expanded GLSL; `name` is only used for
-	// the cache file name and messages. With a cache directory, <cacheDir>/<basename>.spv is reused while
-	// its .hash sidecar matches the source, so any change to the text -- an included file too -- rebuilds
-	// it. An empty directory compiles every time. `beforeCompile` runs only when a compile actually
-	// happens. Returns an empty vector on failure: never the previous, stale binary.
+	// the cache file name and messages. With a cache directory it is kept as <cacheDir>/<basename>.<hash of
+	// the text>.spv, so any change to the text -- an included file too -- compiles anew and leaves what
+	// other texts of the name made, the last few of them. An empty directory compiles every time.
+	// `beforeCompile` runs only when a compile actually happens. Returns an empty vector on failure: never the previous, stale binary.
 	std::vector<uint32_t> compileSpirv(ShaderStage stage, std::string_view name, const std::string& source,
 		const std::filesystem::path& cacheDir, const std::function<void()>& beforeCompile = {});
 
@@ -23,7 +23,7 @@ namespace SFE::Render {
 	// reaches -- its functions, and the blocks, textures and images it uses. A driver that gives every block a shader
 	// declares a unit of its own, used or not (NVIDIA's OpenGL: 16 storage blocks a stage), then binds what a shader
 	// uses, whatever a header shared by many declares. Names are kept, so the program finds each by its name as before.
-	// The SPIR-V cached as compileSpirv's, under <basename>.gl.spv. Empty on failure, said in the log.
+	// The SPIR-V cached as compileSpirv's, under <basename>.gl.<hash>.spv. Empty on failure, said in the log.
 	std::string glslForOpenGl(ShaderStage stage, std::string_view name, const std::string& source,
 		const std::filesystem::path& cacheDir);
 
