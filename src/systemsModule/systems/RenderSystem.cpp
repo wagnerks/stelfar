@@ -110,8 +110,10 @@ namespace SFE::SystemsModule {
 				for (const auto& name : frame.textureNames()) {
 					const auto tex = frame.texture(name.c_str());
 					if (name == Render::FrameId::ShadowCsmDepth) {
-						// A depth array: the RHI cannot report its layer count, and the engine uses four cascades.
-						for (uint32_t cascade = 0; cascade < 4; ++cascade) {
+						// A depth array: the RHI cannot report its layer count, the cascades' frame can.
+						const auto* csm = frame.data<Render::CsmFrame>(Render::FrameId::Csm);
+						const auto cascades = csm ? static_cast<uint32_t>(csm->shadowCascades.size()) : 0u;
+						for (uint32_t cascade = 0; cascade < cascades; ++cascade) {
 							dump(passIndex, passName, name + ".cascade" + std::to_string(cascade), tex, cascade);
 						}
 						continue;
@@ -172,7 +174,9 @@ namespace SFE::SystemsModule {
 			Params::bind(kGraphics, "contact gi", gfx.contactGi, { .help = "The contact GI (ContactGIPass) on or off." });
 
 			Params::bind(kGraphics, "ssr distance", gfx.ssrDistance, { .min = 2.f, .max = 80.f });
-			Params::bind(kGraphics, "vol density", gfx.volumetricDensity, { .min = 0.f, .max = 0.08f });
+			Params::bind(kGraphics, "vol density", gfx.volumetricDensity, { .help = "How many times as thick the air is to "
+				"the sun's shafts of light as the scene's media are (MediumComponent: haze, mist, fog): 1 as thick, 0 no shafts.",
+				.min = 0.f, .max = 8.f });
 			Params::bind(kGraphics, "vol intensity", gfx.volumetricIntensity, { .min = 0.f, .max = 8.f });
 			Params::bind(kGraphics, "vol anisotropy", gfx.volumetricAnisotropy, { .min = -0.9f, .max = 0.9f });
 			Params::bind(kGraphics, "vol distance", gfx.volumetricDistance, { .min = 10.f, .max = 200.f });
@@ -201,17 +205,13 @@ namespace SFE::SystemsModule {
 			Params::bind(kGraphics, "contrast", gfx.contrast, { .help = "The grade's contrast, around 1.", .min = 0.5f,
 				.max = 1.5f });
 
-			Params::bind(kGraphics, "fog start", gfx.fogStart, { .help = "The share of the far plane at which the fog begins.",
-				.min = 0.1f, .max = 1.f });
 			Params::bind(kGraphics, "view distance", gfx.viewDistance, { .help = "Metres the camera sees at most: its far "
 				"plane. Past it the scene fades into the haze, and nothing further out is drawn at all.", .min = 100.f,
 				.max = 5000.f });
-			// Below 0 the scene's own: this run's only, or one drag and a save would hold the wind for good.
-			Params::bind(kGraphics, "wind", gfx.windStrength, { .help = "0 still air, 1 a strong breeze, in place of each "
-				"wind field's strength; below 0 the scene's own wind.", .min = 0.f, .max = 1.f, .transient = true });
 			Params::bind(kGraphics, "glass roughness", gfx.glassRoughness, { .min = 0.04f, .max = 0.6f });
 
-			// Skin: the sun scattered under it and through it, and the soft light and rim on whatever is rough.
+			// Skin: the sun scattered under it and through it, and the sheen's soft light and rim on what the application
+			// says takes it (sfeUserLitSurface).
 			Params::bind("Skin", "sheen", gfx.sheenStrength, { .min = 0.f, .max = 3.f });
 			Params::bind("Skin", "rim", gfx.rimStrength, { .min = 0.f, .max = 2.f });
 			Params::bind("Skin", "scatter wrap", gfx.sssWrap, { .min = 0.f, .max = 3.f });
@@ -237,8 +237,8 @@ namespace SFE::SystemsModule {
 				"raised to." });
 			Params::bind("AO", "sun share", gfx.ssaoSun, { .help = "The share of the ambient occlusion the sun's light takes "
 				"as well (painted: a crease is dark in the sun too)." });
-			Params::bind("AO", "foliage floor", gfx.ssaoFoliageFloor, { .help = "The least of the ambient occlusion foliage "
-				"keeps (a leaf, a blade of grass)." });
+			Params::bind("AO", "thin floor", gfx.ssaoThinFloor, { .help = "The least of the ambient occlusion a "
+				"thin sheet that light comes through keeps (a leaf, a blade of grass)." });
 			Params::bind("Shadows", "sun width", gfx.shadowSunWidth, { .help = "The sun's width, as the penumbra's metres a "
 				"metre from the caster: the shadow is sharp where it leaves what casts it, wider the further it falls." });
 			Params::bind("Shadows", "penumbra most", gfx.shadowPenumbraMost, { .help = "The widest penumbra of the sun's "
@@ -248,8 +248,8 @@ namespace SFE::SystemsModule {
 				"shadow itself in facets along the edge the light leaves." });
 			Params::bind("Shadows", "slope bias most", gfx.shadowSlopeBiasMost, { .help = "The most the casters' depth is "
 				"pushed off the sun by the slope bias, metres." });
-			Params::bind("Shadows", "leaf light", gfx.shadowLeafLight, { .help = "The share of the sun a tree's or a plant's "
-				"leaves let through to what lies under them (cascadeShadowMap.fs)." });
+			Params::bind("Shadows", "thin light", gfx.shadowThinLight, { .help = "The share of the sun thin sheets, a tree's "
+				"leaves, let through to what lies under them (sfeLightHole)." });
 			Params::bind("Shadows", "refresh rate", gfx.shadowRefreshRate, { .help = "How many times a second each cascade "
 				"of the sun's shadow is drawn anew at most, 0 every frame (CascadedShadowPass)." });
 
@@ -263,12 +263,10 @@ namespace SFE::SystemsModule {
 				.min = 0.05f, .max = 8.f });
 			Params::bind("Terrain", "coarser past", gfx.terrainLodDistance, { .help = "Metres from the eye to a chunk of "
 				"the ground past which it is drawn a level coarser (about half its triangles)." });
-			Params::bind("Foliage", "depth prepass", gfx.foliagePrepass, { .help = "The foliage's cut-out leaves drawn for "
-				"their depth alone before they are shaded, so each pixel of them is shaded once (GeometryPass): 1 on, 0 "
-				"off." });
+			Params::bind("Geometry", "cut-out prepass", gfx.cutoutPrepass, { .help = "What is cut out by its alpha (leaves, "
+				"a fence) drawn for its depth alone before it is shaded, so each pixel of it is shaded once (GeometryPass): 1 "
+				"on, 0 off." });
 
-			Params::bind(kGraphics, "time of day grade", gfx.timeGrade, { .help = "How much the time of day grades the "
-				"picture (warm low sun, blue night).", .min = 0.f, .max = 2.f });
 			Params::bind(kGraphics, "sun rays", gfx.sunRays, { .help = "Shafts of light from the sun through the gaps in "
 				"the clouds and the trees, gathered over the bloom pass.", .min = 0.f, .max = 3.f });
 		}

@@ -1,5 +1,8 @@
 #include <atomic>
 #include <cmath>
+#include <fstream>
+#include <string>
+#include <thread>
 #include <vector>
 
 #include "EngineTestFixture.h"
@@ -717,6 +720,36 @@ namespace SFE::EngineTests {
 		step(2);
 		EXPECT_TRUE(scene.validate());
 		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 0u);
+	}
+
+	// Entities are destroyed on the main thread only: one destroyed on another goes all the same, and is said in the
+	// error log, once a place; on the main thread nothing is said.
+	TEST(EngineTest, EntityDestroyedOffTheMainThreadIsSaid) {
+		auto& registry = ECSHandler::registry();
+		const auto said = [] {
+			std::ifstream file(FileSystem::root() / "sfe_fatal.log");
+			int lines = 0;
+			for (std::string line; std::getline(file, line);) {
+				lines += line.find("destroyed off the main thread") != std::string::npos ? 1 : 0;
+			}
+			return lines;
+		};
+		const int before = said();
+		registry.destroyEntity(registry.takeEntity());
+		std::vector<ecss::EntityId> pair{ registry.takeEntity(), registry.takeEntity() };
+		registry.destroyEntities(pair);
+		EXPECT_EQ(said(), before);
+
+		std::vector<ecss::EntityId> ids{ registry.takeEntity(), registry.takeEntity(), registry.takeEntity() };
+		std::thread([&] {
+			for (const auto id : ids) {
+				registry.destroyEntity(id);
+			}
+		}).join();
+		EXPECT_EQ(said(), before + 1);
+		for (const auto id : ids) {
+			EXPECT_FALSE(registry.contains(id));
+		}
 	}
 
 	// An entity destroyed a frame or two after it was spawned, the way spawnModel builds one, leaves no instance

@@ -648,7 +648,7 @@ void ScatterPass::State::loadModels() {
 					shape.row.tint[1] = material.baseColor.y;
 					shape.row.tint[2] = material.baseColor.z;
 					shape.row.tint[3] = layer.decl.tiles ? 1.f : 0.f;
-					shape.row.shape[2] = solid ? 1.f : 0.f;
+					shape.row.shape[2] = solid ? 1.f : -std::clamp(material.translucency, 0.f, 1.f);
 					shape.row.shape[3] = static_cast<float>(models.size());
 					shapes.push_back(shape);
 				}
@@ -815,18 +815,7 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		layoutDesc.bindings.emplace_back(17, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 		s.mapLayout = rhi->createDescriptorSetLayout(layoutDesc);
 		s.mapSet = rhi->allocateDescriptorSet(s.mapLayout);
-		GraphicsPipelineDesc desc;
-		desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-		desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, position)), false);
-		desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, texCoords)), false);
-		desc.cullMode = CullMode::None;
-		desc.topology = PrimitiveTopology::Triangles;
-		desc.depthStencilState.depthTest = false;
-		desc.depthStencilState.depthWrite = false;
-		desc.renderPass = s.mapPass;
-		desc.descriptorSetLayouts = { s.mapLayout };
-		desc.shaders.vertex = keep(s.shaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-		desc.shaders.fragment = keep(s.shaders, rhi->loadShader(ShaderStage::Fragment, "shaders/scatter_map.fs"));
+		auto desc = Utils::screenPipeline(s.shaders, s.mapPass, { s.mapLayout }, "shaders/scatter_map.fs");
 		user.extend(desc);
 		s.mapPipeline = rhi->createGraphicsPipeline(desc);
 	}

@@ -85,9 +85,16 @@ namespace SFE::ComponentsModule {
 		// The light it gives off by itself (a lamp's glass, a lit screen), times its EMISSIVE texture: added to the lit
 		// colour, never shadowed. None by default.
 		Math::Vec3 emissive{ 0.f, 0.f, 0.f };
-		// A cut-out surface that bounds a body rather than a thin leaf (a tuft of needles drawn as its outside): its back
+		// How much of the light falling on its other side a surface lets through, scattered, 0 none to 1: a leaf, a sheet of
+		// paper, cloth. Over 0 it is thin (thin()): lit from behind it glows, in the colour the application gives that light
+		// (SfeLitSurface::through), and the ambient occlusion and the shadows take it for a sheet among others, not a wall. Said by
+		// whoever knows what it is, its glTF material (KHR_materials_diffuse_transmission's factor) or the application: a cut-out does not
+		// say it, as a chain-link fence and a grille are cut out too.
+		float translucency = 0.f;
+		// A cut-out surface that bounds a body rather than a thin sheet (a tuft of needles drawn as its outside): its back
 		// faces are the inside of that body, lit with their normals turned round, so the underside of a bough is in its own
-		// shade; and no sun comes through it. A thin leaf's two sides share one normal and glow lit from behind.
+		// shade. Light comes through it by `translucency`, less where its thickness (its SUBSURFACE map) is more. A thin
+		// sheet's two sides share one normal.
 		bool thick = false;
 		// A cut-out of cards crossed about a clump (a drawn crown's): each card fades, dithered, as it turns edge-on to the
 		// eye, where its picture would be squashed into a dark streak across the clump; one of three crossed square to
@@ -135,11 +142,15 @@ namespace SFE::ComponentsModule {
 		Math::Vec2 uvScale{ 1.f, 1.f };
 		// Its fur (SFE::Fur): none while its length is 0.
 		SFE::Fur fur;
-		// How much of it is skin, 0 none to 1: the light scatters under its texels as under skin, each texel as much as it
-		// is warm (sfeSkinSss: blood under the skin, where the eyes, the teeth and the brows drawn on the same texture are
-		// not), times this. Said by whoever knows it is skin: its node's glTF extras "skin", or the application. A brown
+		// How much of it is skin, 0 none to 1: the light scatters under its texels as under skin, as much as this or as the
+		// application makes of it texel by texel (sfeUserSkin: the eyes, the teeth and the brows drawn on the same texture
+		// are not skin). Said by whoever knows it is skin: its node's glTF extras "skin", or the application. A brown
 		// surface is not skin by its colour: earth, bark, wood and a deer's hide stay as they are.
 		float skin = 0.f;
+		// Whether it is a thin sheet that light comes through, rather than a body.
+		bool thin() const {
+			return translucency > 0.f && !thick;
+		}
 		// Whether its fur is drawn: under the default vertex shader, whose shells the fur's are; not the ground.
 		bool furred() const {
 			return fur.length > 0.f && fur.shells >= 1.f && !ground && (vertexShader.empty() || vertexShader == DefaultGBufferVS);
@@ -166,6 +177,7 @@ namespace SFE::ComponentsModule {
 		out.clearcoatRough = src.clearcoatRough;
 		out.tint = src.baseColor;
 		out.emissive = src.emissive;
+		out.translucency = src.translucency;
 		out.thick = src.thick;
 		out.edgeFade = src.edgeFade;
 		out.fillLight = src.fillLight;

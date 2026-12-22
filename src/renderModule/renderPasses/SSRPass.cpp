@@ -41,18 +41,7 @@ void SSRPass::init(SystemsModule::RenderData& renderDataHandle) {
 		mSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
 	}
 
-	GraphicsPipelineDesc pipelineDesc;
-	pipelineDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), Render::VertexInputRate::PerVertex);
-	pipelineDesc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-	pipelineDesc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	pipelineDesc.topology = PrimitiveTopology::Triangles;
-	pipelineDesc.cullMode = CullMode::None;
-	pipelineDesc.depthStencilState.depthTest = false;
-	pipelineDesc.depthStencilState.depthWrite = false;
-	pipelineDesc.renderPass = mRenderPass;
-	pipelineDesc.descriptorSetLayouts = { mLayout };
-	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/ssr.fs"));
+	auto pipelineDesc = Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/ssr.fs");
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 
 	// Laid over the picture: the picture times one less the alpha, plus the colour (ssr_apply.fs).

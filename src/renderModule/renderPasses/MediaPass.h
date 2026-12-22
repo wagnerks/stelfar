@@ -1,9 +1,9 @@
 ﻿#pragma once
 
 #include <vector>
-#include "componentsModule/MediumComponent.h"
 
 #include "renderModule/Held.h"
+#include "renderModule/Media.h"
 #include "renderModule/renderPasses/FinalDepthTargets.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
@@ -18,11 +18,7 @@ namespace SFE::Render::RenderPasses {
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 
 	private:
-		struct Volume {
-			ComponentsModule::MediumComponent medium;
-			Math::Mat4 transform;
-		};
-		std::vector<Volume> mVolumes;
+		std::vector<SfeMedium> mMedia;
 		FinalDepthTargets mTargets;
 		Held<RenderPassHandle> mRenderPass;
 		Held<PipelineHandle> mPipeline;

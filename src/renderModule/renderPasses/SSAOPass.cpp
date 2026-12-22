@@ -41,17 +41,7 @@ void SSAOPass::init(SystemsModule::RenderData& renderDataHandle) {
 	}
 	mBlur.init(static_cast<uint32_t>(mSlots.size()));
 
-	GraphicsPipelineDesc mainPipelineDesc;
-	Render::VertexLayoutDesc& layout = mainPipelineDesc.layout;
-	layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), Render::VertexInputRate::PerVertex);
-	layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-	layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	mainPipelineDesc.topology = PrimitiveTopology::Triangles;
-	mainPipelineDesc.cullMode = CullMode::None;
-	mainPipelineDesc.renderPass = main;
-	mainPipelineDesc.descriptorSetLayouts = { mainTexSetLayout };
-	mainPipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	mainPipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/ssao.fs"));
+	auto mainPipelineDesc = Utils::screenPipeline(mShaders, main, { mainTexSetLayout }, "shaders/ssao.fs");
 	mainPipeline = own(rhi->createGraphicsPipeline(mainPipelineDesc));
 
 
@@ -112,7 +102,7 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	// read as flicker -- hold it still in that case.
 	const auto& graphics = renderDataHandle.graphics;
 	params.power = graphics.ssaoIntensity;
-	params.foliageFloor = graphics.ssaoFoliageFloor;
+	params.thinFloor = graphics.ssaoThinFloor;
 	params.radius = graphics.ssaoRadius;
 	params.thickness = graphics.ssaoThickness;
 	params.frameIndex = renderDataHandle.graphics.taa ? static_cast<float>(renderDataHandle.taaFrame % 8) : 0.f;
@@ -146,7 +136,7 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 
 	// A texel of the AO stands for the full-size pixel at mSsaoPixels times its place (ssao.fs); open sky is unoccluded.
 	const BlockBlur::Inputs inputs{ .source = { mData.mSsaoColorBuffer, mData.sampler }, .depth = { gPos, gPosSamp },
-		.material = { gMat, gMatSamp }, .camera = renderDataHandle.cameraMatricesUBO, .target = mData.mSsaoColorBufferBlur };
+		.material = { gMat, gMatSamp }, .normal = { gNrm, gNrmSamp }, .camera = renderDataHandle.cameraMatricesUBO, .target = mData.mSsaoColorBufferBlur };
 	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = 0.01f, .tolBase = 0.02f, .skyValue = 1.f, .scale = mSsaoPixels },
 		static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 }

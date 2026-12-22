@@ -2,6 +2,7 @@
 #include <vector>
 #include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
+#include "renderModule/Media.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -10,6 +11,7 @@ namespace SFE::Render::RenderPasses {
 	class VolumeLightPass : public RenderPass {
 	public:
 		static constexpr const char* kLight = "media.light";
+		void gather(SystemsModule::RenderData& data) override;
 		void init(SystemsModule::RenderData& renderDataHandle) override;
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
@@ -17,6 +19,7 @@ namespace SFE::Render::RenderPasses {
 	private:
 
 		SfeVolumetricBlock mParams{};
+		std::vector<SfeMedium> mMedia;
 		Held<TextureHandle> mMarchTex;
 		Held<FramebufferHandle> mMarchFbo;
 		// The march's blocks put back together (volumetric_blur.fs), for the apply to read.

@@ -53,6 +53,10 @@ drifts at, in world metres a second). Every medium is lit by every directional l
 and by the environment, and all of them are integrated by one pass (`MediaPass`, `media.fs`) the same way. An
 application that needs a density no shape gives defines `sfeUserMedium` (`sfe_user_medium.glsl`).
 
+The shafts of light among what casts shadows (`VolumeLightPass`, `volumetric.fs`) stand in the same media
+(`Render::Media::gather`): they are as thick as the haze a ray goes through, times `Graphics/vol density`, and there are
+none where there is no medium. A density of `sfeUserMedium`'s own is not in them.
+
 ## Transparent layer
 
 What lets the picture behind it through is drawn by one pass, `TransparentPass`, nearest last: a material that

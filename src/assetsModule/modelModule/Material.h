@@ -183,6 +183,9 @@ namespace SFE {
 		// A cut-out surface that bounds a body (glTF KHR_materials_volume with a thickness), not a thin leaf: a tuft of
 		// needles drawn as its outside. See MaterialComponent::thick.
 		bool thick = false;
+		// How much of the light behind it comes through it, 0 none to 1 (glTF's KHR_materials_diffuse_transmission factor). See
+		// MaterialComponent::translucency.
+		float translucency = 0.f;
 		// A cut-out of crossed cards that fades as a card turns edge-on to the eye (its node's glTF extras "edgeFade").
 		// See MaterialComponent::edgeFade.
 		bool edgeFade = false;

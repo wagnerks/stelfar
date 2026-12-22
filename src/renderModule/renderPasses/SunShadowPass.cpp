@@ -34,25 +34,16 @@ namespace {
 		Params::bind("Shadows", "least texels", SunShadowPass::settings.leastTexels, { .help = "The least radius of the "
 			"cascades' filter, texels: smaller is sharper, until the map's texels show as stairs along a shadow's edge.",
 			.min = 0.5f, .max = 6.f });
-		Params::bind("Shadows", "foliage through", SunShadowPass::settings.foliageThrough, { .help = "Metres of foliage "
-			"over which the sun dies in it: a leaf takes exp(-d / this) of the sun, d the metres the shadow map keeps of "
+		Params::bind("Shadows", "thin through", SunShadowPass::settings.thinThrough, { .help = "Metres of thin sheets (a crown's leaves) "
+			"over which the sun dies among them: each takes exp(-d / this) of the sun, d the metres the shadow map keeps of "
 			"what stands before it towards the sun, so a clump of crossed cards is lit as a body, not cut by its own cards' "
-			"shadows (sfe_sun_shadow.glsl); 0, a leaf is shadowed or not as anything else is.", .min = 0.f, .max = 2.f });
+			"shadows (sfe_sun_shadow.glsl); 0, each is shadowed or not as anything else is.", .min = 0.f, .max = 2.f });
 		return true;
 	}();
 
 	Held<PipelineHandle> fullScreenPipeline(std::vector<Held<ShaderModuleHandle>>& mShaders, RenderPassHandle pass, DescriptorSetLayoutHandle setLayout, const char* fragment) {
 		auto* rhi = Engine::instance()->rhi();
-		GraphicsPipelineDesc desc;
-		desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-		desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-		desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-		desc.topology = PrimitiveTopology::Triangles;
-		desc.cullMode = CullMode::None;
-		desc.renderPass = pass;
-		desc.descriptorSetLayouts = { setLayout };
-		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-		desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, fragment));
+		auto desc = Utils::screenPipeline(mShaders, pass, { setLayout }, fragment);
 		return own(rhi->createGraphicsPipeline(desc));
 	}
 
@@ -187,7 +178,7 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	const auto matrices = Utils::allocMatrices(csm->lightSpaceMatrices, CsmFrame::kMaxCascades);
 	const auto params = rhi->allocTransient(SfeSunShadowPass{ .tolerance = (std::max)(settings.tolerance, 1e-4f),
 		.contactLength = (std::max)(settings.contactLength, 0.f), .contactThickness = (std::max)(settings.contactThickness, 1e-3f),
-		.leastTexels = (std::max)(settings.leastTexels, 0.25f), .foliageThrough = (std::max)(settings.foliageThrough, 0.f) });
+		.leastTexels = (std::max)(settings.leastTexels, 0.25f), .thinThrough = (std::max)(settings.thinThrough, 0.f) });
 	if (slot.shadows.id != shadows.buffer.id) {
 		slot.shadows = shadows.buffer;
 		writes.push_back({ .set = slot.maskSet, .binding = 5, .buffers{ { shadows.buffer, 0, sizeof(block) } } });
@@ -219,7 +210,7 @@ void SunShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::
 	// The mask's sixteen turns of the disk put back together, lit where nothing was drawn.
 	const float tolerance = (std::max)(settings.tolerance, 1e-4f);
 	const BlockBlur::Inputs inputs{ .source = { mMask, mSampler }, .depth = { depth, frame.sampler(FrameId::SceneDepth) },
-		.material = { material, frame.sampler(FrameId::GBufferMaterial) }, .camera = renderDataHandle.cameraMatricesUBO,
+		.material = { material, frame.sampler(FrameId::GBufferMaterial) }, .normal = { normal, frame.sampler(FrameId::GBufferNormal) }, .camera = renderDataHandle.cameraMatricesUBO,
 		.target = mBlurred };
 	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = tolerance, .tolBase = 2.f * tolerance, .skyValue = 0.f, .scale = pixels },
 		static_cast<uint32_t>(begin.width), static_cast<uint32_t>(begin.height));

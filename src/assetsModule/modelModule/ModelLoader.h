@@ -52,8 +52,6 @@ namespace AssetsModule {
 		static std::vector<std::string> textureFileCandidates(const std::string& raw, const std::string& directory);
 		static std::tuple<SFE::Tree<SFE::MeshObject3D>, Armature> loadModel(const aiScene* scene, const std::string& path);
 
-		static int extractLodLevel(const std::string& meshName);
-
 		static void processNode(aiNode* node, const aiScene* scene, const std::string& directory, const std::string& atlasStem, SFE::Tree<SFE::MeshObject3D>& meshes, Armature& armature);
 		static void processMesh(aiMesh* assimpMesh, const aiScene* scene, const std::string& directory, const std::string& atlasStem, SFE::MeshObject3D& rawModel, Armature& armature);
 

@@ -12,28 +12,25 @@ struct SfeDeferredBlock {
     vec3 viewPos;
     float shadowIntensity SFE_INIT(1.f);
 
-    float fogStart;
-    float drawDistance; // the far plane
     int pointLightsSize;
     int cascadeCount;
-
-    vec3 ambientColor;
     float ssaoAmount SFE_INIT(1.f);
+    float ssaoSun; // the share of the AO the sun's light takes
 
-    vec3 viewDir SFE_INIT(vec3(0.f, 0.f, 1.f));
     float iblStrength SFE_INIT(1.f);
-    float shadowAmbient SFE_INIT(0.42f);
-    float padLook0; // SSS wrap
-    float padLook1; // SSS strength
+    float shadowAmbient SFE_INIT(1.f);
+    float fillSky; // the sky's light overhead a fill of a shade is given for (MaterialComponent::fillLight), 0 as given
     float debugTerm;
+
+    float sssWrap; // how far the sun's light goes round what scatters it under itself, and the sheen's
+    float sssStrength;
     float sheenStrength;
     float rimStrength;
+
     float taaFrame SFE_INIT(-1.f); // -1 without TAA
-    float reserved;
-    float fillSky; // the sky's light overhead a fill of a shade is given for (MaterialComponent::fillLight), 0 as given
-    float ssaoSun; // the share of the AO the sun's light takes
     float volumeCount;
-    float volumePadding;
+    float reserved0;
+    float reserved1;
     SfeAmbientVolume volumes[kSfeAmbientVolumes];
     // What stands over the scene (SkyCoverPass): world to its map, and x the share of the sky it takes (0: no map), y
     // the lift (sfe_sky_cover.glsl).

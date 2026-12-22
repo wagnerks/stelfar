@@ -22,6 +22,21 @@ namespace SFE::EngineTests {
 		}
 	}
 
+	// The engine grades nothing by itself: a picture's look is the application's, in its numbers file.
+	TEST(GraphicsSettings, TheCodesOwnLookIsNeutral) {
+		const SystemsModule::GraphicsSettings code;
+		EXPECT_EQ(code.exposure, 1.f);
+		EXPECT_EQ(code.warmth, 0.f);
+		EXPECT_EQ(code.saturation, 1.f);
+		EXPECT_EQ(code.contrast, 1.f);
+		EXPECT_EQ(code.flareStrength, 0.f);
+		EXPECT_EQ(code.sunRays, 0.f);
+		EXPECT_EQ(code.iblStrength, 1.f);
+		EXPECT_EQ(code.shadowAmbient, 1.f) << "the sky's light is dimmed in the sun's shade";
+		EXPECT_EQ(code.ssaoIntensity, 1.f);
+		EXPECT_EQ(code.ssaoSun, 0.f) << "the ambient occlusion darkens the sun's light";
+	}
+
 	// Settings off their defaults, written and read back into defaults, are written the same: no field is lost or
 	// changed on the way. A field the settings lack is passed over, and text that is not JSON changes nothing.
 	TEST(GraphicsJson, RoundTrips) {
@@ -31,8 +46,7 @@ namespace SFE::EngineTests {
 		set.dof = true;
 		set.exposure = 0.75f;
 		set.warmth = -0.3f;
-		set.timeGrade = 0.5f;
-		set.windStrength = 0.25f;
+		set.flareStrength = 0.5f;
 		set.sssRadius = 0.004f;
 		set.lodPixels = 3.5f;
 		set.lodLostPixels = 0.75f;
@@ -44,16 +58,15 @@ namespace SFE::EngineTests {
 		EXPECT_TRUE(back.dof);
 		EXPECT_EQ(back.exposure, 0.75f);
 		EXPECT_EQ(back.warmth, -0.3f);
-		EXPECT_EQ(back.timeGrade, 0.5f);
-		EXPECT_EQ(back.windStrength, 0.25f);
+		EXPECT_EQ(back.flareStrength, 0.5f);
 		EXPECT_EQ(back.sssRadius, 0.004f);
 		EXPECT_EQ(back.lodPixels, 3.5f);
 		EXPECT_EQ(back.lodLostPixels, 0.75f);
 
 		const auto root = parsed(json);
 		ASSERT_TRUE(root.isObject());
-		EXPECT_EQ(root.size(), 49u);
-		for (const char* gone : { "grassDensity", "grassDistance", "lodDetail", "airLife", "airLifeAmount", "stylise" }) {
+		EXPECT_EQ(root.size(), 46u);
+		for (const char* gone : { "grassDensity", "grassDistance", "lodDetail", "airLife", "airLifeAmount", "stylise", "fogStart", "timeGrade", "windStrength" }) {
 			EXPECT_FALSE(root.isMember(gone)) << gone << " is written, though GraphicsSettings has it no longer";
 		}
 

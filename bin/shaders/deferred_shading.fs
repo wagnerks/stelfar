@@ -88,7 +88,9 @@ float TechniqueVogelPoint(SfePointLight light, int layer, vec3 projCoords) {
 
     for (int i = 0; i < sampleCount; i++) {
         const vec2 offset = vogel_disk_sample(uint(i), sampleCount, angle) * light.texelSize;
-        const float lit = texture(PointLightShadowMapArray, vec4(projCoords.xy + offset, layer + light.offset, projCoords.z));
+        // The map's one level asked for by no gradients: with the pixel's own, Direct3D 11's compiler can only take the
+        // lamps' loop unrolled, all of what a lamp does in it twelve times over (40 s, and then none, X3511).
+        const float lit = textureGrad(PointLightShadowMapArray, vec4(projCoords.xy + offset, layer + light.offset, projCoords.z), vec2(0.0), vec2(0.0));
         shadow += 1.0 - lit;
     }
 
@@ -100,16 +102,21 @@ float TechniqueVogelPoint(SfePointLight light, int layer, vec3 projCoords) {
 float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 Normal) {//return 0.0 - light, 1.0 - dark
     const vec3 lightDir = normalize(light.Position - fragPosWorldSpace);
     const float nDotL = clamp(dot(Normal, lightDir), 0.0, 1.0);
-    // texelSize is the PCF kernel, not 1/mapSize. Cap the old 0.0035 NDC default —
-    // that plus a second z+bias sample is what detached contact shadows (peter panning).
+    // texelSize is the PCF kernel, not 1/mapSize.
     const float mapTexel = 1.0 / 1024.0;
-    const float ndcBias = min(max(light.bias, 0.0), mapTexel * 1.5);
-    const float zBias = max(ndcBias, mapTexel * 0.6) * mix(2.0, 0.35, nDotL);
+    // The light's bias as texels of its map, held between a little over half and one and a half; more the more the light
+    // grazes.
+    const float biasTexels = clamp(light.bias / mapTexel, 0.6, 1.5) * mix(2.0, 0.35, nDotL);
     // Looked up from a little off the surface, along its normal, by about the filter's width there (the faces' texels
     // widen with the distance): ground the light grazes shaded itself, darker under the cube's side faces than under
     // the one straight below, with an edge between.
     const float reach = length(light.Position - fragPosWorldSpace);
-    const vec3 receiver = fragPosWorldSpace + Normal * reach * (light.texelSize.x + mapTexel) * 2.0 * sqrt(1.0 - nDotL * nDotL);
+    // And towards the light by the bias, in the metres a texel is there (two a metre of the way, across a face's 90
+    // degrees). Taken off the map's depth, as it was, it was a share of a depth that crowds towards the near plane: the
+    // metres it stood for grew with the square of the way, some thirty centimetres to a metre ten metres from a lamp, and
+    // whatever is smaller than that -- a bottle, a foot, a fence's rail -- cast no shadow there, or one apart from it.
+    const vec3 receiver = fragPosWorldSpace + (Normal * (light.texelSize.x + mapTexel) * sqrt(1.0 - nDotL * nDotL)
+        + lightDir * mapTexel * biasTexels) * 2.0 * reach;
 
     int layer = 0;
     vec3 projCoords = vec3(0.0);
@@ -127,21 +134,39 @@ float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 No
         return 0.0;
     }
 
-    projCoords.z -= zBias;
     return TechniqueVogelPoint(light, layer, projCoords);
 }
 
+#include "sfe_surface_plane.glsl"
 #include "sfe_pbr.glsl"
 
 // What `source` worked out a texel for every `stride`-th pixel each way says at this pixel (the AO, ssao.fs: every second
 // up to 2160 lines, every fourth from there; the sun's shadow, sun_shadow.fs: every pixel, every second from there), this
-// pixel's surface `z` metres from the eye along the view, a leaf or not: from the (up to) four texels round it, each by
-// how near it is (bilinear) and as far as it lies on this pixel's own surface, by the distance and the leaf block_blur.cs
+// pixel's surface `z` metres from the eye along the view, a thin sheet or not: from the (up to) four texels round it, each by
+// how near it is (bilinear) and as far as it lies on this pixel's own surface, by the distance and the thinness block_blur.cs
 // wrote with each: by plain bilinear weights a texel past an edge lent the ground behind a thing its shade, or the thing
 // the ground's light, in a rim round it. Where none of the four lies on it (a blade, a twig thinner than a texel), those of
 // the sixteen round that do; where none of those either, the one of the four nearest it in depth.
 // (Read from the full-size depth and material at each texel instead, the bog's lighting at 4K was 0.08 ms the longer.)
-float upsampled(sampler2D source, int stride, float z, bool leaf) {
+// `bySurface` (the sun's shadow; the AO runs on over a crease as it is): where the four differ (a shadow's edge, a
+// crease) each counts only as far as its pixel lies on this one's surface by the angle and the drawn normal too
+// (sfeOnSurface, sfeFacesAlike): by depth alone a lit wall lent the shadowed floor at its foot its light. Read off the
+// full-size depth there alone: the four are within a tenth of each other over nearly all of a picture.
+vec4 pixelPlace(ivec2 at) {
+    const ivec2 size = textureSize(sceneDepth, 0);
+    bool sky;
+    const vec3 place = sfeSceneViewPosition(sceneDepth, (vec2(clamp(at, ivec2(0), size - 1)) + 0.5) / vec2(size), matrices.invProjection, sky);
+    return vec4(place, sky ? -1.0 : 1.0);
+}
+vec3 pixelNormal(ivec2 at) {
+    const vec3 normal = texelFetch(gNormal, min(at, textureSize(gNormal, 0) - 1), 0).rgb;
+    return normal * inversesqrt(max(dot(normal, normal), 1e-10));
+}
+float onPixelSurface(ivec2 at, vec3 here, vec3 facing, vec3 normal, float tolerance, float eye) {
+    const vec4 there = pixelPlace(at);
+    return there.w < -0.5 ? 0.0 : sfeOnSurface(there.xyz - here, facing, tolerance, eye) * sfeFacesAlike(normal, pixelNormal(at));
+}
+float upsampled(sampler2D source, int stride, float z, bool thin, const bool bySurface) {
     ivec2 f = ivec2(gl_FragCoord.xy);
     if (stride == 1) {
         return texelFetch(source, f, 0).r;
@@ -184,6 +209,18 @@ float upsampled(sampler2D source, int stride, float z, bool leaf) {
     const ivec2 at[4] = ivec2[](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1));
     const float r4[4] = float[](rs.w, rs.z, rs.x, rs.y);
     const float g4[4] = float[](gs.w, gs.z, gs.x, gs.y);
+    const vec4 span = abs(rs - nearest0);
+    const bool differ = bySurface && !thin && max(max(span.x, span.y), max(span.z, span.w)) > 0.1;
+    vec3 here = vec3(0.0);
+    vec3 facing = vec3(0.0, 0.0, 1.0);
+    vec3 normal = vec3(0.0);
+    if (differ) {
+        here = pixelPlace(f).xyz;
+        facing = sfeSurfaceFacing(
+            sfeSurfaceStep(here, pixelPlace(f + ivec2(1, 0)), pixelPlace(f + ivec2(2, 0)), pixelPlace(f - ivec2(1, 0)), pixelPlace(f - ivec2(2, 0))),
+            sfeSurfaceStep(here, pixelPlace(f + ivec2(0, 1)), pixelPlace(f + ivec2(0, 2)), pixelPlace(f - ivec2(0, 1)), pixelPlace(f - ivec2(0, 2))));
+        normal = pixelNormal(f);
+    }
     for (int k = 0; k < 4; ++k) {
         ivec2 ij = at[k];
         if (ij.x > odd.x || ij.y > odd.y) {
@@ -194,11 +231,14 @@ float upsampled(sampler2D source, int stride, float z, bool leaf) {
         float dz = tg == 0.0 ? 1e30 : abs(abs(tg) - z);
         float near = (ij.x == 0 ? 1.0 - along.x : along.x) * (ij.y == 0 ? 1.0 - along.y : along.y);
         float onIt = exp(-(dz / tolerance) * (dz / tolerance));
+        if (differ) {
+            onIt *= onPixelSurface((i0 + ij) * stride, here, facing, normal, tolerance, z);
+        }
         // Nor a blade's from the ground under it, or the ground's from the blade (block_blur.cs).
-        float w = near * onIt * ((tg < 0.0) == leaf ? 1.0 : 0.02);
+        float w = near * onIt * ((tg < 0.0) == thin ? 1.0 : 0.02);
         sum += (tr - nearest0) * w;
         wsum += w;
-        matched += onIt * ((tg < 0.0) == leaf ? 1.0 : 0.0);
+        matched += onIt * ((tg < 0.0) == thin ? 1.0 : 0.0);
         if (dz < nearestDz) {
             nearestDz = dz;
             nearest = tr;
@@ -207,16 +247,17 @@ float upsampled(sampler2D source, int stride, float z, bool leaf) {
     if (matched < 0.1) {
         // None of them lies on this pixel's surface (a blade, a twig thinner than a texel): those of the texels a step
         // further round that do, alike, as a thing beside it like it is lit and shut in as it is. The sixteen by four
-        // gathers, each of the 2x2 round a corner, where all lie inside; by sixteen clamped fetches at the edges.
+        // gathers, each of the 2x2 round a corner, where all lie inside; by sixteen clamped fetches at the edges and where
+        // the surface is told by more than the depth.
         float wideSum = 0.0;
         float wideW = 0.0;
-        if (all(greaterThan(i0, ivec2(0))) && all(lessThan(i0 + 2, most + 1))) {
+        if (!differ && all(greaterThan(i0, ivec2(0))) && all(lessThan(i0 + 2, most + 1))) {
             for (int q = 0; q < 4; ++q) {
                 vec2 corner = vec2(i0 + ivec2(q & 1, q >> 1) * 2) * texelSize;
                 vec4 wr = textureGather(source, corner, 0);
                 vec4 wg = textureGather(source, corner, 1);
                 for (int c = 0; c < 4; ++c) {
-                    float off = wg[c] == 0.0 || (wg[c] < 0.0) != leaf ? 1e30 : abs(abs(wg[c]) - z) / tolerance;
+                    float off = wg[c] == 0.0 || (wg[c] < 0.0) != thin ? 1e30 : abs(abs(wg[c]) - z) / tolerance;
                     float w = exp(-off * off);
                     wideSum += (wr[c] - nearest0) * w;
                     wideW += w;
@@ -226,9 +267,13 @@ float upsampled(sampler2D source, int stride, float z, bool leaf) {
         else {
             for (int j = -1; j <= 2; ++j) {
                 for (int i = -1; i <= 2; ++i) {
-                    vec2 texel = texelFetch(source, clamp(i0 + ivec2(i, j), ivec2(0), most), 0).rg;
-                    float off = texel.g == 0.0 || (texel.g < 0.0) != leaf ? 1e30 : abs(abs(texel.g) - z) / tolerance;
+                    ivec2 place = clamp(i0 + ivec2(i, j), ivec2(0), most);
+                    vec2 texel = texelFetch(source, place, 0).rg;
+                    float off = texel.g == 0.0 || (texel.g < 0.0) != thin ? 1e30 : abs(abs(texel.g) - z) / tolerance;
                     float w = exp(-off * off);
+                    if (differ && w > 1e-3) {
+                        w *= onPixelSurface(place * stride, here, facing, normal, tolerance, z);
+                    }
                     wideSum += (texel.r - nearest0) * w;
                     wideW += w;
                 }
@@ -284,9 +329,26 @@ float skyCoverLeft(vec3 normal) {
     return open / (weights * aroundSum);
 }
 
-// What an application changes in the light of what is drawn: the albedo a surface is lit with, and the air between
-// the eye and it over the fogged colour (sfe_user_lighting.glsl, the engine's defaults change nothing). Here, after
-// every declaration above, so its functions may read them.
+// What a surface is lit with, for the application to change (sfeUserLitSurface): the G-buffer's numbers, then what it may
+// ask of the lighting besides, which comes as the engine lights by itself.
+struct SfeLitSurface {
+    vec3 albedo;     // linear
+    float roughness; // 0.04 to 1
+    float metallic;
+    float specular;  // the specular factor, 1 a dielectric's 4%
+    float coat;      // the clear coat, 0 none
+    bool ground;     // the ground's material (sfeIsGround)
+    float reflects;  // the share of its reflectance (F0) it keeps, 1 all: in the lights' highlights and in the sky's
+    float mirrors;   // the share it keeps of the sky's light it mirrors, 1 all; its coat's apart
+    vec3 coatLight;  // light its coat mirrors besides the sky's, 0 none
+    vec3 through;    // the colour of the light that comes through it from behind (MaterialComponent::translucency), its albedo unless said
+    vec3 underTint;  // what the sun's light that comes out from under it is multiplied by, over its albedo; 1 nothing
+    float sheen;     // how much of the sheen it takes (a soft light and a rim, GraphicsSettings::sheenStrength), 0 none
+};
+
+// What an application changes in the light of what is drawn: what a surface is lit with, the sun's shadow on it, the
+// air between the eye and it, and how an outline is drawn over it (sfe_user_lighting.glsl, the engine's defaults change
+// nothing). Here, after every declaration above, so its functions may read them.
 #include "sfe_user_lighting.glsl"
 
 // A surface's own small relief's shade, read off what the screen holds round the pixel, so that every surface with a normal
@@ -332,6 +394,13 @@ float sfeReliefShade(vec3 P, vec3 L) {
     if (lift <= 0.02 || along < 0.05) {
         return 0.0;
     }
+    // Where the sun stands over the triangle here by no more than its smoothed normal leans off it, how high the sun is over
+    // the surface is not known: the walk went along the triangle, any slope met was over it, and all of it was in shade.
+    float lean = sfeLeanKept(texture(gVelocity, TexCoords).a);
+    float sure = lean > 0.0 ? smoothstep(lean, 2.0 * lean, lift / along) : 1.0;
+    if (sure <= 0.0) {
+        return 0.0;
+    }
     T /= along;
     float rise = lift / along;
     vec4 a = matrices.PV * vec4(P, 1.0);
@@ -367,7 +436,7 @@ float sfeReliefShade(vec3 P, vec3 L) {
         bulge += sfeLeanKept(texture(gVelocity, uv).a) * stride;
         most = max(most, height - rise * stride * float(s) - bulge - max(dot(there - P, G), 0.0));
     }
-    return smoothstep(0.0, kSfeReliefSoft, most) * shown;
+    return smoothstep(0.0, kSfeReliefSoft, most) * shown * sure;
 }
 
 void main() {
@@ -395,34 +464,45 @@ void main() {
     const bool glint = shading == kSfeShadeGlint;
     const bool ground = shading == kSfeShadeGround;
     float clearcoat = shading == kSfeShadeLit ? sfeCoat(pbr) : 0.0;
-    // Leaves and blades let the sun through (see sfeGBufferMaterial).
-    const float translucency = (shading == kSfeShadeLeaf || shading == kSfeShadeLit) && clearcoat < 0.01
+    // Hair mirrors the lights in a band across it, not as the surface it lies in would (kSfeShadeHair).
+    const float hairSheen = shading == kSfeShadeHair ? sfeCoat(pbr) : 0.0;
+    const vec3 hairWay = shading == kSfeShadeHair ? sfeHairWay(Normal, pbr.w) : vec3(0.0);
+    // What lets the sun through (see sfeThrough).
+    const float translucency = (shading == kSfeShadeThin || shading == kSfeShadeLit) && clearcoat < 0.01
         ? smoothstep(0.1, 1.0, pbr.w) : 0.0;
-    // The application's say in the albedo, before anything below reads it (sfeUserLitAlbedo).
-    sfeUserLitAlbedo(FragPos, ground, metallic, albedo);
+    // The application's say in what it is lit with, before anything below reads it (sfeUserLitSurface).
+    SfeLitSurface surface;
+    surface.albedo = albedo;
+    surface.roughness = roughness;
+    surface.metallic = metallic;
+    surface.specular = specFactor;
+    surface.coat = clearcoat;
+    surface.ground = ground;
+    surface.reflects = 1.0;
+    surface.mirrors = 1.0;
+    surface.coatLight = vec3(0.0);
+    surface.underTint = vec3(1.0);
+    surface.through = albedo;
+    surface.sheen = 0.0;
+    sfeUserLitSurface(FragPos, surface);
+    albedo = surface.albedo;
+    roughness = clamp(surface.roughness, 0.04, 1.0);
+    metallic = surface.metallic;
+    specFactor = surface.specular;
+    clearcoat = surface.coat;
     float ccRough = max(pbr.w, 0.04);
-    // How far this pixel's surface is from the eye along the view, and whether it is a leaf: what the AO and the sun's
+    // How far this pixel's surface is from the eye along the view, and whether it is a thin sheet: what the AO and the sun's
     // shadow are brought back to it by.
     bool viewSky;
     const float viewZ = -sfeSceneViewPosition(sceneDepth, TexCoords, matrices.invProjection, viewSky).z;
-    const bool leafHere = sfeIsFoliage(pbr);
-    const float AmbientOcclusion = upsampled(ssao, int(sfeHalfSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, leafHere);
+    const bool thinHere = sfeIsThin(pbr);
+    const float AmbientOcclusion = upsampled(ssao, int(sfeHalfSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, thinHere, false);
     // The material's own occlusion map: it darkens the sky's light and the reflections, never the sun or the lamps.
     const float materialAO = 1.0 - texture(gVelocity, TexCoords).b;
 
     const vec3 V = normalize(pc.viewPos - FragPos);
-    float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-    float darkDiel = (1.0 - metallic) * (1.0 - smoothstep(0.03, 0.22, luma));
-    darkDiel *= 1.0 - smoothstep(0.05, 0.25, clearcoat);
-    // Ground whose specular factor is raised over a dry ground's 0.08 (sfeGBufferMaterial) is filmed with water: as
-    // glossy, however dark what is under the film.
-    if (ground) {
-        darkDiel *= 1.0 - smoothstep(0.15, 0.45, specFactor);
-    }
-    roughness = mix(roughness, max(roughness, 0.62), darkDiel);
-    vec3 F0 = mix(vec3(0.04 * specFactor), albedo, metallic);
-    float f90 = clamp(50.0 * mix(0.04 * specFactor, 1.0, metallic), 0.0, 1.0);
-    F0 *= mix(1.0, 0.35, darkDiel);
+    const vec3 F0 = mix(vec3(0.04 * specFactor), albedo, metallic) * surface.reflects;
+    const float f90 = clamp(50.0 * mix(0.04 * specFactor, 1.0, metallic), 0.0, 1.0);
 
     vec3 Lsun = normalize(-cascadedShadow.direction_intensity.xyz);
     const vec3 sunColour = cascadedShadow.color_and_misc.xyz;
@@ -430,6 +510,9 @@ void main() {
         Normal, V, Lsun,
         albedo, F0, roughness, metallic,
         sunColour * PI, f90);
+    if (hairSheen > 0.0) {
+        Lo += hairSheen * sunColour * PI * sfeHairSheen(hairWay, V, Lsun, albedo, roughness) * smoothstep(-0.2, 0.5, dot(Normal, Lsun));
+    }
     // A glint mirrors the sun whole, over a spot a few pixels across (a sharper one falls between pixels and TAA takes
     // it for a firefly); the glare in bloom_extract.fs turns it into a star.
     vec3 flash = vec3(0.0);
@@ -437,13 +520,13 @@ void main() {
         flash = cookTorrance(Normal, V, Lsun, vec3(0.0), vec3(1.0), 0.3, 0.0, sunColour * PI, 1.0);
     }
 
-    // Leaves and blades let the sun through: lit from behind they glow in the colour of the light through them
-    // (sfeThroughColour), most where the eye looks towards the sun through them. In shadow like the rest of the direct
+    // What lets the sun through, a leaf or a sheet of paper, glows lit from behind in the colour of the light through it
+    // (SfeLitSurface::through), most where the eye looks towards the sun through it. In shadow like the rest of the direct
     // light.
     if (translucency > 0.0) {
         const float behind = max(dot(-Normal, Lsun), 0.0);
         const float intoSun = pow(max(dot(-V, Lsun), 0.0), 6.0);
-        Lo += sfeThroughColour(albedo) * sunColour * translucency * (behind * kSfeThroughBehind + intoSun * kSfeThroughIntoSun);
+        Lo += surface.through * sunColour * translucency * (behind * kSfeThroughBehind + intoSun * kSfeThroughIntoSun);
     }
 
     // Everywhere, turned from the sun or not: what wraps on past where the sun leaves a surface (the light under the
@@ -451,7 +534,7 @@ void main() {
     // shadow ended at that edge and the wrapped light came on there at once: a hard, ragged line down a face.
     // The application's say past where the cascades reach (sfeUserSunShadow).
     const float shadow = sfeUserSunShadow(FragPos, Normal,
-        upsampled(sunShadowMask, int(sfeFullSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, leafHere));
+        upsampled(sunShadowMask, int(sfeFullSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, thinHere, true));
 
     // A point light (a fire, a lantern) is its own: its shadow darkens only its light, never the sun's or the sky's,
     // and the sun's shadow leaves it alone. It dies away before its radius rather than ending there in a ring.
@@ -465,6 +548,9 @@ void main() {
         const vec3 Ld = -light.Direction;
         if (light.Type == 2 && dot(Normal, Ld) > 0.001) {
             Lpoint += cookTorrance(Normal, V, Ld, albedo, F0, roughness, metallic, light.Color * PI, f90);
+            if (hairSheen > 0.0) {
+                Lpoint += hairSheen * light.Color * PI * sfeHairSheen(hairWay, V, Ld, albedo, roughness) * dot(Normal, Ld);
+            }
         }
     }
     for (int idx = 0; idx < pc.pointLightsSize; idx++) {
@@ -477,6 +563,9 @@ void main() {
         }
         const float lit = 1.0 - PointLightCalculation(light, FragPos, Normal);
         Lpoint += lit * cookTorrance(Normal, V, Lp, albedo, F0, roughness, metallic, light.Color * reach, f90);
+        if (hairSheen > 0.0) {
+            Lpoint += lit * hairSheen * light.Color * reach * sfeHairSheen(hairWay, V, Lp, albedo, roughness) * dot(Normal, Lp);
+        }
     }
 
     Lo += flash;
@@ -490,7 +579,8 @@ void main() {
     const float reliefShade = translucency > 0.0 || shadow >= 1.0 ? 0.0 : givenShade >= 1.0 ? givenShade - 1.0 : sfeReliefShade(FragPos, Lsun);
     const float shadowFactor = 1.0 - pc.shadowIntensity * max(shadow, reliefShade);
     Lo *= shadowFactor;
-    // Painted: a crease or the ground under a tent is darker in the sun too, by a share of the AO. The lamps keep theirs.
+    // A crease or the ground under a tent darker in the sun too, by a share of the AO (GraphicsSettings::ssaoSun), as
+    // painted. The lamps keep theirs.
     Lo *= mix(1.0, mix(1.0, AmbientOcclusion, pc.ssaoAmount), pc.ssaoSun);
     Lo += Lpoint;
     // A side turned away from the sun is as much out of it as one under a cast shadow: the ambient and sheen below
@@ -505,8 +595,11 @@ void main() {
     vec3 prefilteredColor = textureLod(prefilterMap, R, roughness * MAX_REFLECTION_LOD).rgb * pc.iblStrength;
     vec2 brdf = texture(brdfLUT, vec2(max(dot(Normal, V), 0.0), roughness)).rg;
     vec3 specular = prefilteredColor * (F * brdf.x + brdf.y);
-    specular *= mix(1.0, 0.12, darkDiel);
+    specular *= surface.mirrors;
     specular *= 1.0 - clearcoat;
+    // Hair mirrors the sky as far as it does the lights: a lock seen along itself would be grey with it, and one down
+    // among the others sees none.
+    specular *= shading == kSfeShadeHair ? hairSheen : 1.0;
     if (clearcoat > 0.01) {
         vec3 Fc0 = vec3(0.04);
         vec3 sunCol = sunColour * PI;
@@ -516,7 +609,7 @@ void main() {
         vec3 preCc = textureLod(prefilterMap, R, coatRough * MAX_REFLECTION_LOD).rgb * pc.iblStrength;
         vec2 brdfCc = texture(brdfLUT, vec2(max(dot(Normal, V), 0.0), coatRough)).rg;
         specular += preCc * (Fc * brdfCc.x + brdfCc.y) * clearcoat;
-        specular += Fc * clearcoat * 0.28;
+        specular += Fc * clearcoat * surface.coatLight;
     }
     specular *= materialAO;
     float ao = mix(1.0, AmbientOcclusion, pc.ssaoAmount);
@@ -612,11 +705,11 @@ void main() {
     float sssW = sssAmt;
     vec3 lighting = ambient + Lo;
     if (sssW > 0.05 && metallic < 0.25 && clearcoat < 0.5) {
-        float wrap = max(pc.padLook0, 0.0);
-        float str = max(pc.padLook1, 0.0);
+        float wrap = max(pc.sssWrap, 0.0);
+        float str = max(pc.sssStrength, 0.0);
         float nDotL = dot(Normal, Lsun);
         float wrapL = clamp((nDotL + wrap) / max(1.0 + wrap, 1e-3), 0.0, 1.0);
-        vec3 scatter = albedo * vec3(0.55, 0.22, 0.16);
+        vec3 scatter = albedo * surface.underTint;
         // Round the edge the sun leaves and no further: light goes a few millimetres under the skin (SSSPass spreads it),
         // not through a hand. Let through whatever stood behind, the side turned from the sun glowed orange, brighter the
         // further it was turned, a forearm like an ear.
@@ -624,17 +717,16 @@ void main() {
         lighting += sssL * shadowFactor;
     }
 
-    // Sheen: a soft wrapped light and a rim on rough dielectrics, strongest on the roughest, by the sun's colour
-    // held to a modest brightness.
-    float fabric = (1.0 - metallic) * mix(0.15, 0.85, clamp(albedoSample.a, 0.04, 1.0)) * (1.0 - clearcoat);
-    if (fabric >= 0.02 && pc.sheenStrength >= 0.01) {
+    // Sheen: a soft wrapped light and a rim on what the application says takes it (SfeLitSurface::sheen), by the sun's
+    // colour held to a modest brightness.
+    if (surface.sheen >= 0.02 && pc.sheenStrength >= 0.01) {
         vec3 sheenLight = sunColour;
         float peak = max(sheenLight.r, max(sheenLight.g, sheenLight.b));
         sheenLight *= peak > 1.0 ? 1.25 / peak : 1.0;
-        float wrap = max(pc.padLook0, 0.0);
+        float wrap = max(pc.sssWrap, 0.0);
         float wrapL = clamp((dot(Normal, Lsun) + wrap) / max(1.0 + wrap, 1e-3), 0.0, 1.0);
         float rim = pow(1.0 - max(dot(Normal, V), 0.0), 3.0) * pc.rimStrength;
-        lighting += vec3(luma) * sheenLight * (wrapL * 0.12 + rim * 0.04) * pc.sheenStrength * fabric * sunVisible;
+        lighting += vec3(sfeLuma(albedo)) * sheenLight * (wrapL * 0.12 + rim * 0.04) * pc.sheenStrength * surface.sheen * sunVisible;
     }
 
     // What glows (a lamp's glass) gives off its own light over what falls on it, in no shadow. A fill of a surface's shade
@@ -651,17 +743,12 @@ void main() {
     const float skyShare = pc.fillSky > 0.0 ? skyNow / pc.fillSky : 1.0;
     lighting += ownLight.rgb * mix(1.0, skyVisible * inShade * ao * skyShare, ownLight.a);
 
-    const float outlines = texture(gOutlines, TexCoords).b;
-    vec3 fogColor = pc.ambientColor * 0.15 + vec3(0.08, 0.10, 0.14);
-    float distFog = smoothstep(pc.fogStart, pc.drawDistance, Depth);
-    float fogFactor = clamp(distFog * 0.45, 0.0, 0.35);
-    vec3 color = mix(lighting, fogColor, fogFactor);
-    // The application's air between the eye and here, over the fogged colour (sfeUserAir).
-    color = sfeUserAir(color, FragPos, V, Depth);
+    // The application's air between the eye and here (sfeUserAir).
+    vec3 color = sfeUserAir(lighting, FragPos, V, Depth);
     if (dot(nSample, nSample) < 0.01) {
         FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
-    color += vec3(0.0, 0.78, 0.86) * outlines * 0.8;
+    color = sfeUserOutlined(color, texture(gOutlines, TexCoords).b);
     FragColor = vec4(color, 1.0);
 }

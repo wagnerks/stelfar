@@ -10,28 +10,36 @@
 // (UserFrameSet.h), which every pipeline compiling this hook lays out and binds. A copy cannot take this file in by its
 // name: the name leads to the copy itself.
 
-// The albedo a surface is lit with, at the world position FragPos; ground is true on the ground's material
-// (sfeIsGround), metallic is the G-buffer's. Called once a pixel, before anything reads the albedo: the sun's and the
-// point lights' direct light, the F0, the ambient light, the sheen, the light under the skin and the debug view of the
-// albedo all take what it hands back. The G-buffer itself keeps the albedo it has (the reflections read that).
-void sfeUserLitAlbedo(vec3 FragPos, bool ground, float metallic, inout vec3 albedo) {
+// What the surface at the world position FragPos is lit with (SfeLitSurface, deferred_shading.fs, which says what each
+// of its numbers is and how it comes). Called once a pixel, before anything reads them: the sun's and the point lights'
+// direct light, the ambient light, the sheen, the light under the skin and the debug view of the albedo all take what it
+// hands back; `ground` is only told. The G-buffer itself keeps what it has (the reflections on the screen read that). A
+// look the application gives its materials wherever they lie -- dark things matt, cloth and dust catching a soft light --
+// is a rule here.
+void sfeUserLitSurface(vec3 FragPos, inout SfeLitSurface surface) {
 }
 
 // The sun's shadow over the surface at the world position FragPos (Normal its normal) as the lighting takes it, 0 lit and
 // 1 in shadow: `cascades` is theirs (SunShadowPass's mask), which fades out past the last of them. Called once a
-// pixel, after sfeUserLitAlbedo and before the sun's light is shaded: the direct light and how far the ambient dims with
+// pixel, after sfeUserLitSurface and before the sun's light is shaded: the direct light and how far the ambient dims with
 // it (sfeSunReaching) both take what it hands back. An application can carry a shadow of its own on where the cascades
 // do not reach (a coarse one of the land and of what stands on it, far off).
 float sfeUserSunShadow(vec3 FragPos, vec3 Normal, float cascades) {
     return cascades;
 }
 
-// The colour of the pixel once lit and fogged, with whatever is in the air between the eye (pc.viewPos) and FragPos
+// The colour of the pixel once lit, with whatever is in the air between the eye (pc.viewPos) and FragPos
 // over it: V is the unit vector from FragPos towards the eye, Depth how far FragPos is along the view. Called after
-// sfeUserLitAlbedo of the same pixel (so what that keeps in a variable at file scope is there to read), and not in a
+// sfeUserLitSurface of the same pixel (so what that keeps in a variable at file scope is there to read), and not in a
 // debug view. The outlines go over what it returns.
 vec3 sfeUserAir(vec3 color, vec3 FragPos, vec3 V, float Depth) {
     return color;
+}
+
+// The colour of the pixel with an outline over it (OutlineComponent): `outline` is how much of one there is here, 0 none
+// to 1. Called last of a pixel's, not in a debug view.
+vec3 sfeUserOutlined(vec3 color, float outline) {
+    return color + vec3(outline);
 }
 
 #endif

@@ -208,9 +208,9 @@ void main() {
             vec3 surface = sfeDepthBufferPosition(sceneDepth, uv, matrices.invProjection, matrices.invView);
             float radius = sfeParticleSize(p) * 0.5;
             float behind = distance(at, eye) - distance(surface, eye);
-            // A leaf or a blade of grass is too thin to stop it: it goes on through, down into the grass.
+            // A thin sheet, a leaf or a blade of grass, is too thin to stop it: it goes on through, down into the grass.
             if (surface != vec3(0.0) && behind > -radius && behind < kThickness + length(v) * pc.dt
-                && !sfeIsFoliage(textureLod(gMaterial, uv, 0.0))) {
+                && !sfeIsThin(textureLod(gMaterial, uv, 0.0))) {
                 vec3 n = textureLod(gNormal, uv, 0.0).rgb;
                 n = dot(n, n) > 1e-6 ? normalize(n) : vec3(0.0, 1.0, 0.0);
                 // A drop that sticks strikes what it comes at from before it, not what it set off from (a tread going

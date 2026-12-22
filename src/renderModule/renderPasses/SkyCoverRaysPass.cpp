@@ -50,20 +50,9 @@ void SkyCoverRaysPass::init(SystemsModule::RenderData& renderDataHandle) {
 		slot.set = own(rhi->allocateDescriptorSet(mLayout));
 	}
 
-	GraphicsPipelineDesc desc;
-	desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-	desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-	desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	desc.topology = PrimitiveTopology::Triangles;
-	desc.cullMode = CullMode::None;
-	desc.depthStencilState.depthTest = false;
-	desc.depthStencilState.depthWrite = false;
-	desc.renderPass = mPass;
-	desc.descriptorSetLayouts = { mLayout };
+	auto desc = Utils::screenPipeline(mShaders, mPass, { mLayout }, "shaders/sky_cover_rays.fs");
 	desc.pushConstantSize = sizeof(SfeSkyCoverMap);
 	desc.pushConstantStages = ShaderStage::Fragment;
-	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/sky_cover_rays.fs"));
 	mPipeline = own(rhi->createGraphicsPipeline(desc));
 
 	// The own walk: -1 where nothing is walked; the depth cleared to the farthest, the marked pixels put nearest.

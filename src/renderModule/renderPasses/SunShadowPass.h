@@ -21,7 +21,7 @@ namespace SFE::Render::RenderPasses {
 		// Tuned by eye: the samples of the filter's disk at each pixel (4..16; a block has sixteen times as many); metres
 		// off the centre's plane, a metre from the eye, past which a texel counts for little in the blur; the contact
 		// shadow's walk toward the sun, metres, and how thick what it meets is taken to be (sun_shadow.fs); the filter's
-		// least radius, texels; metres of foliage over which the sun dies in it, 0 a leaf shadowed or not as anything else
+		// least radius, texels; metres of thin sheets over which the sun dies among them, 0 each shadowed or not as anything else
 		// (sfe_sun_shadow.glsl).
 		struct Settings {
 			float samples;
@@ -29,7 +29,7 @@ namespace SFE::Render::RenderPasses {
 			float contactLength;
 			float contactThickness;
 			float leastTexels;
-			float foliageThrough;
+			float thinThrough;
 		};
 		static Settings settings;
 

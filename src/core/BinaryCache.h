@@ -11,16 +11,17 @@ namespace SFE::BinaryCache {
 	// What was slow to build and is the same every run for the same inputs, kept in cache/ under the application's root
 	// (FileSystem::root).
 	// A file is named by a hash of everything it was built from, so changed inputs just miss; a change to the code that
-	// builds it needs that code's own version bumped into the hash.
+	// builds it needs that code's own version bumped into the hash, or that code's identity in it (CodeIdentity.h).
 
 	uint64_t hash(std::string_view text, uint64_t seed = 14695981039346656037ull);
 	// cache/<name>_<key hex>.bin under FileSystem::root(), never looked for behind it.
 	std::string path(std::string_view name, uint64_t key);
-	// The program running, as built: its executable's path, size and time written. Put into a key in place of a version,
-	// it misses after every build -- for work whose result the whole of the code decides (a world laid out by it).
-	std::string build();
-	// Every other file of `name` (cache/<name>_*.bin) taken away: what a key that has moved on (a new build) left.
-	void keepOnly(std::string_view name, uint64_t key);
+	// Every file of `name` (cache/<name>_*.bin) but the `many` last made or used taken away: what keys that have moved on
+	// (a build after another) left. Not down to one: several programs may keep theirs in one folder by turns, and each
+	// would take away the others'.
+	void keepNewest(std::string_view name, size_t many);
+	// A kept file that was read, counted by keepNewest as of now.
+	void used(const std::string& path);
 
 	class Writer {
 	public:

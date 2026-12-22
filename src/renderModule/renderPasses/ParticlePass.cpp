@@ -413,24 +413,6 @@ namespace {
 
 	// A pass over the whole picture into `renderPass`, `fragment` drawing it: its quad's corners and where in the picture
 	// each is. Its modules kept in `shaders`.
-	SFE::Render::GraphicsPipelineDesc screenPipeline(SFE::Render::RenderPassHandle renderPass, SFE::Render::DescriptorSetLayoutHandle layout,
-		const char* fragment, std::vector<SFE::Render::Held<SFE::Render::ShaderModuleHandle>>& shaders) {
-		using namespace SFE::Render;
-		auto* rhi = SFE::Engine::instance()->rhi();
-		GraphicsPipelineDesc desc;
-		desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(SFE::Vertex2D)), VertexInputRate::PerVertex);
-		desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(SFE::Vertex2D, position)), false);
-		desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(SFE::Vertex2D, texCoords)), false);
-		desc.topology = PrimitiveTopology::Triangles;
-		desc.cullMode = CullMode::None;
-		desc.depthStencilState.depthTest = false;
-		desc.depthStencilState.depthWrite = false;
-		desc.renderPass = renderPass;
-		desc.descriptorSetLayouts = { layout };
-		desc.shaders.vertex = keep(shaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-		desc.shaders.fragment = keep(shaders, rhi->loadShader(ShaderStage::Fragment, fragment));
-		return desc;
-	}
 }
 
 void ParticleLiquidPass::init(SystemsModule::RenderData& renderDataHandle) {
@@ -477,7 +459,7 @@ void ParticleLiquidPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mField = own(rhi->createGraphicsPipeline(balls));
 
 	// Its surface into the G-buffer, hiding what is further there.
-	auto opaque = screenPipeline(mGBufferPass, mOpaqueLayout, "shaders/particle_liquid_gbuffer.fs", mShaders);
+	auto opaque = Utils::screenPipeline(mShaders, mGBufferPass, { mOpaqueLayout }, "shaders/particle_liquid_gbuffer.fs");
 	opaque.depthStencilState.depthTest = true;
 	opaque.depthStencilState.depthWrite = true;
 	opaque.depthStencilState.depthCompareOp = CompareOp::Greater;
@@ -573,7 +555,7 @@ void ParticleClearLiquidPass::init(SystemsModule::RenderData& renderDataHandle) 
 	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
 		mSurfaceSets.push_back(own(rhi->allocateDescriptorSet(mSurfaceLayout)));
 	}
-	mSurface = own(rhi->createGraphicsPipeline(screenPipeline(mSurfacePass, mSurfaceLayout, "shaders/particle_liquid_surface.fs", mShaders)));
+	mSurface = own(rhi->createGraphicsPipeline(Utils::screenPipeline(mShaders, mSurfacePass, { mSurfaceLayout }, "shaders/particle_liquid_surface.fs")));
 }
 
 void ParticleClearLiquidPass::resize(SystemsModule::RenderData& renderDataHandle) {

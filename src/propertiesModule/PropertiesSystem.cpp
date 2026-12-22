@@ -30,7 +30,6 @@
 #include "core/LoadTrace.h"
 #include "core/LoadProgress.h"
 #include "core/BinaryCache.h"
-#include "core/Params.h"
 #include "logsModule/logger.h"
 #include <filesystem>
 #include <json/reader.h>
@@ -131,8 +130,8 @@ namespace SFE::PropertiesModule {
 			return true;
 		}
 
-		// The scene file at `path` as the filter makes it: from the cache where the filter has inputs and none of them,
-		// the file, the numbers or the build changed since it was kept (setSceneFilter).
+		// The scene file at `path` as the filter makes it: from the cache where the filter has inputs and neither they nor
+		// the file changed since it was kept (setSceneFilter).
 		Json::Value filteredScene(const std::string& path) {
 			if (!sceneFilter() || !sceneInputs()) {
 				auto read = FileSystem::readJson(path);
@@ -143,20 +142,19 @@ namespace SFE::PropertiesModule {
 			if (!FileSystem::readFile(path, text)) {
 				return {};
 			}
-			std::string keyed = text;
-			for (const auto& part : { sceneInputs()(), Params::snapshot(), BinaryCache::build() }) {
-				keyed += '\0';
-				keyed += part;
-			}
-			const auto key = BinaryCache::hash(keyed);
+			const auto key = BinaryCache::hash(text + '\0' + sceneInputs()());
 			const auto name = "scene_" + std::filesystem::path(path).stem().string();
 			const auto file = BinaryCache::path(name, key);
+			// A scene is kept as made by the last few inputs it was loaded with: another program of the same content (another
+			// checkout's, a run with a number of its own) comes and goes without this one's made anew.
+			constexpr size_t kKeptScenes = 16;
 			{
 				LoadTrace::Step step("scene from the cache");
 				std::string kept;
 				BinaryCache::Reader reader(file);
 				reader.text(kept);
 				if (Json::Value scene; reader && parseJson(kept, scene) && scene.isObject()) {
+					BinaryCache::used(file);
 					return scene;
 				}
 			}
@@ -171,7 +169,7 @@ namespace SFE::PropertiesModule {
 			BinaryCache::Writer writer(file);
 			writer.text(Json::writeString(builder, scene));
 			if (writer.commit()) {
-				BinaryCache::keepOnly(name, key);
+				BinaryCache::keepNewest(name, kKeptScenes);
 			}
 			return scene;
 		}

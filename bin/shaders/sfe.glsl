@@ -39,14 +39,12 @@ float sfeHash12(vec2 p) {
     return float(v.x >> 8u) / 16777216.0;
 }
 
-// A hole a tree's or a plant's leaf card lets the sun through in the sun's shadow map: wherever the 2 cm cell across the
-// light (`across`, metres) draws under `leafLight`. The same cell for every leaf along a ray, so the share holds however
-// many leaves deep the crown is (each leaf holed by itself let leafLight to the power of the leaves through); fixed in
-// the world, so it does not crawl as the view moves the cascades. Bits 32 and 64 of the map mask: a tree's or a plant's
-// sway; none in bit 256's, a body of needles (MaterialComponent::thick), which lets no sun through.
-bool sfeLeafHole(float mapMask, vec2 across, float leafLight) {
-    const uint mask = uint(mapMask + 0.5);
-    return (mask & 96u) != 0u && (mask & 256u) == 0u && sfeHash12(floor(across / 0.02)) < leafLight;
+// A hole a thin sheet lets the sun through in the sun's shadow map (a leaf card): wherever the 2 cm cell across the light
+// (`across`, metres) draws under `share`. The same cell for every sheet along a ray, so the share holds however many of
+// them deep a crown is (each leaf holed by itself let the share to the power of the leaves through); fixed in the world,
+// so it does not crawl as the view moves the cascades. Bit 16 of the map mask: a thin sheet (MaterialComponent::thin).
+bool sfeLightHole(float mapMask, vec2 across, float share) {
+    return (uint(mapMask + 0.5) & 16u) != 0u && sfeHash12(floor(across / 0.02)) < share;
 }
 
 // 0..1 for a vertex of a model standing at `origin`, passed on flat so each triangle takes its first (or, on OpenGL,
@@ -143,22 +141,27 @@ vec2 sfeCosSin(float a) {
 // (sfeGBufferMaterial; sfeShading, sfeCoat read them back). The lighting, the AO, the contact shadow and the particles
 // each go by the model, and what each does with it is told where it is read.
 // - kSfeShadeLit: the usual. The share is its clearcoat; w the coat's roughness, or, with no coat, how much sunlight it
-//   lets through (0.04 none): a body of needles (sfeBodyThrough).
+//   lets through (sfeThrough): a body of needles.
 const uint kSfeShadeLit = 0u;
-// - kSfeShadeLeaf: a leaf or a blade of grass. Lets the sun through (w, kSfeTranslucentFoliage); thin to the ambient
-//   occlusion (ssao.fs, foliageFloor) and to the contact shadow (sun_shadow.fs).
-const uint kSfeShadeLeaf = 1u;
+// - kSfeShadeThin: a thin sheet that light comes through (MaterialComponent::thin): a leaf, a blade of grass, paper. w how
+//   much of the sun it lets through (sfeThrough); thin to the ambient occlusion (ssao.fs, thinFloor), to the contact
+//   shadow (sun_shadow.fs) and to the particles, which pass it.
+const uint kSfeShadeThin = 1u;
 // - kSfeShadeGlint: shaded as it is, and where it mirrors the sun into the eye it flashes, blinding (a bald crown).
 const uint kSfeShadeGlint = 2u;
 // - kSfeShadeGround: shaded as it is, and told apart as the ground by the lighting, the particles and an application's
-//   hooks (sfeUserLitAlbedo's `ground`).
+//   hooks (SfeLitSurface::ground).
 const uint kSfeShadeGround = 3u;
-// - kSfeShadeFur: fur (SFE::Fur), its strands and the skin among them, shaded as they are. Thin as a leaf: its strands
+// - kSfeShadeFur: fur (SFE::Fur), its strands and the skin among them, shaded as they are. Thin as a sheet: its strands
 //   one in front of another neither shut the sky's light out of each other in the ambient occlusion (ssao.fs: no darker
-//   than a leaf, foliageFloor) nor cast the contact shadow (sun_shadow.fs). Its own shade down among its strands is its
+//   than a thin sheet, thinFloor) nor cast the contact shadow (sun_shadow.fs). Its own shade down among its strands is its
 //   own (sfe_gbuffer_surface.glsl, SFE_GBUFFER_FUR): a fur's shells, each a pixel deeper than the last, stood to the
 //   ambient occlusion as a deep, close-packed grille, and a wolf's coat went dark brown.
 const uint kSfeShadeFur = 4u;
+// - kSfeShadeHair: a strand or a lock of hair. It mirrors light as a strand does, in a band across the hair (sfeHairSheen,
+//   sfe_pbr.glsl) rather than a spot: its share is how strong the sheen is, w which way the hair goes (sfeHairWayPacked).
+//   Its own shade among the rest is its own, as fur's is: thin as fur to the ambient occlusion and the contact shadow.
+const uint kSfeShadeHair = 5u;
 vec4 sfeGBufferMaterial(float metallic, float specFactor, uint shading, float share, float second) {
     const float packed = float((shading << 5u) | uint(round(clamp(share, 0.0, 1.0) * 31.0))) / 255.0;
     return vec4(clamp(metallic, 0.0, 1.0), clamp(specFactor, 0.0, 1.0), packed, clamp(second, 0.0, 1.0));
@@ -170,42 +173,41 @@ uint sfeShading(vec4 material) {
 float sfeCoat(vec4 material) {
     return float(uint(round(material.z * 255.0)) & 31u) / 31.0;
 }
-// How much sunlight a leaf lets through (kSfeShadeLeaf's w).
-const float kSfeTranslucentFoliage = 0.7;
-// A body of needles (a cut-out of bit 256, MaterialComponent::thick) lets the sun through as its tufts and rim do, a
-// little less than a leaf; it is kSfeShadeLit, not a leaf to sfeIsFoliage. (At 0.45, a third of a leaf's, a spruce's boughs against the sun
-// stood as flat dark green as in the shade.)
-const float kSfeTranslucentBody = 0.66;
-// What a body of needles writes where it is `thick` (0..1) of its thickness (its thickness texture, in the subsurface's
-// place, ModelLoader): as much as kSfeTranslucentBody where it is not thick at all, none -- 0.04, what every surface that
-// lets nothing through writes -- where it is as thick as it gets (a twig drawn among its needles: lit from behind, a dark
-// line through a glowing bough).
-float sfeBodyThrough(float thick) {
-    return mix(kSfeTranslucentBody, 0.04, clamp(thick, 0.0, 1.0));
+// What a surface that lets light through writes as its second number: `translucency` (the material's,
+// MaterialComponent::translucency) less as it is `thick` (0..1 of its thickness map's), and 0.04, none, for one that lets nothing
+// through or is as thick as it gets (a twig drawn among its needles: lit from behind, a dark line through a glowing bough).
+float sfeThrough(float translucency, float thick) {
+    return max(translucency * (1.0 - clamp(thick, 0.0, 1.0)), 0.04);
 }
-// The light a leaf lets through is its colour once more over and yellower than the light it gives back: lit from behind,
-// a green leaf glows a clear yellow-green. Its colour kSfeThroughSaturate times as far from its grey, tinted
-// kSfeThroughTint, as bright as the leaf.
-const float kSfeThroughSaturate = 1.6;
-const vec3 kSfeThroughTint = vec3(1.35, 1.0, 0.45);
-// How much of the sun it lets through: lit square from behind, and more where the eye looks at the sun through it.
-// (0.55 and 1.1: a leaf against the sun glowed no brighter than one lit from the front.)
+// How much of the sun that comes through is seen: lit square from behind, and more where the eye looks at the sun through it.
+// (0.55 and 1.1: a leaf against the sun glowed no brighter than one lit from the front.) In what colour is the lighting's
+// SfeLitSurface::through.
 const float kSfeThroughBehind = 0.9;
 const float kSfeThroughIntoSun = 1.6;
-vec3 sfeThroughColour(vec3 albedo) {
-    const vec3 lum = vec3(0.2126, 0.7152, 0.0722);
-    const float grey = dot(albedo, lum);
-    const vec3 c = max(vec3(grey) + (albedo - vec3(grey)) * kSfeThroughSaturate, vec3(0.0)) * kSfeThroughTint;
-    return c * (grey / max(dot(c, lum), 1e-5));
-}
-bool sfeIsFoliage(vec4 material) {
-    return sfeShading(material) == kSfeShadeLeaf;
+bool sfeIsThin(vec4 material) {
+    return sfeShading(material) == kSfeShadeThin;
 }
 bool sfeIsGround(vec4 material) {
     return sfeShading(material) == kSfeShadeGround;
 }
+// Fur's strands or hair's.
 bool sfeIsFur(vec4 material) {
-    return sfeShading(material) == kSfeShadeFur;
+    const uint shading = sfeShading(material);
+    return shading == kSfeShadeFur || shading == kSfeShadeHair;
+}
+// Which way hair goes (kSfeShadeHair), root to tip, along the surface that faces `normal`: as a turn round it from a way
+// worked out from the normal alone, 0 to 1. Taken back with the normal the G-buffer has.
+mat2x3 sfeHairFrame(vec3 normal) {
+    const vec3 aside = normalize(abs(normal.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), normal) : cross(vec3(1.0, 0.0, 0.0), normal));
+    return mat2x3(aside, cross(normal, aside));
+}
+float sfeHairWayPacked(vec3 normal, vec3 way) {
+    const vec2 turn = way * sfeHairFrame(normal);
+    return dot(turn, turn) > 1e-10 ? fract(atan(turn.y, turn.x) / 6.2831853 + 1.0) : 0.0;
+}
+vec3 sfeHairWay(vec3 normal, float packed) {
+    const float turn = packed * 6.2831853;
+    return sfeHairFrame(normal) * vec2(cos(turn), sin(turn));
 }
 
 // The scene's depth buffer is reversed, in 32 bits of float: 1 on the near plane, 0 on the far one, the nearer the larger.
@@ -318,17 +320,6 @@ float sfeLuma(vec3 color) {
 float sfeScatters(vec3 gNormalSample, float metallic) {
     return dot(gNormalSample, gNormalSample) < 1e-6 ? 0.0
         : clamp((1.0 - length(gNormalSample)) * 2.0, 0.0, 1.0) * (1.0 - metallic);
-}
-
-// How much a texel of skin (a material whose SfeMaterial::skin says it is) scatters the light under it, 0 to 1, by its
-// linear albedo: as much as it is warm, red over green and blue, where blood shows through; none where it is dark or
-// grey, the eyes, the teeth, the brows drawn on the same texture. Only ever for skin: a brown surface is as warm.
-float sfeSkinSss(vec3 albedo, float metallic) {
-    float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-    float warm = clamp((albedo.r - albedo.g) * 3.5, 0.0, 1.0);
-    warm *= smoothstep(0.03, 0.10, luma);
-    warm *= smoothstep(0.0, 0.04, albedo.r - albedo.b);
-    return (1.0 - metallic) * warm;
 }
 
 // Where a pixel moved since last frame, in UV: history belongs at TexCoords - velocity. Both clip positions
