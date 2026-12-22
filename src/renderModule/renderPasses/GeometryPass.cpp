@@ -1183,7 +1183,7 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 		"may (SFE_COARSE_SHADING) shade a block of pixels at once where the frame before was plain enough there "
 		"(shading_rate.cs): off, every pixel shaded alone." });
 	static float& error = SFE::Params::value("Render", "coarseError", 0.05f, { .help = "How much two pixels side by side "
-		"may differ on the mean over a block (of 0..1 of the picture's brightness, as shown) for one fragment to shade both: "
+		"may differ over a block, root of the mean square (of 0..1 of the picture's brightness, as shown), for one fragment to shade both: "
 		"the higher, the more of the picture shaded coarsely. The picture's shadows and what is drawn over the G-buffer "
 		"count as well, though a coarse G-buffer blurs neither.", .min = 0.f, .max = 0.2f });
 	auto* rhi = Engine::instance()->rhi();

@@ -71,7 +71,10 @@ is described in its header.
   takes the whole block) or writes its own depth. GeometryPass makes the rate image before the G-buffer
   (`updateShadingRate`, `shading_rate.cs`, a work group a block: a texel a block
   of 16 x 16, judged from the last frame's picture where each pixel was, by the velocity): a block goes two wide or two
-  high where its pixels side by side differ by less than `Render/coarseError` on the mean. `Render/coarseShading` off, or
+  high where its pixels side by side differ by less than `Render/coarseError`, root of the mean square, so a few strong
+  strokes on a plain face (a dial's print) keep it fine. Such a shader reads its maps by the derivatives of one pixel,
+  its own over `sfeFragmentPixels()` (`sfe_fragment_pixels.glsl`): read by the coarse fragment's, the detail that would
+  bring the block back to fine is never drawn. `Render/coarseShading` off, or
   a device without VK_KHR_fragment_shading_rate (`SFE_NO_SHADING_RATE=1` leaves it off), shades every pixel alone. A
   pipeline asks for it by `GraphicsPipelineDesc::coarseShading`, in a pass with `RenderPassDesc::shadingRate` and a
   framebuffer with `FramebufferDesc::shadingRate`.
