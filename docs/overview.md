@@ -19,7 +19,7 @@
   opaque grey one to BC4 (a texture array's layers all alike: a grey one among colour ones as colour), a model's
   streamed level by level as the screen asks for them (textures-streamed.md); scenes in JSON
   (`propertiesModule/`).
-- Physics on Jolt in two worlds (`PhysicsSystem`, and `LoosePhysicsSystem` ticked 60 times a second), audio on
+- Physics on Jolt in one world (`PhysicsSystem`, ticked 60 times a second), audio on
   miniaudio with Steam Audio, a network on enet. The audio is heard only while the window is shown: a program run with
   its window hidden (a test, a capture, one served to tools) plays its sounds as ever, silent at the output.
 - The runtime bridge (`runtimeBridge/`), through which a running program takes commands, 21 of them the engine's own;

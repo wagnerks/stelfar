@@ -57,11 +57,10 @@ namespace SFE::Modules {
 	void addPhysics() {
 		auto& systems = ECSHandler::systemManager();
 		systems.createSystem<SystemsModule::PhysicsSystem>();
-		systems.createSystem<SystemsModule::LoosePhysicsSystem>();
 		systems.createSystem<SystemsModule::PhysicsDrawSystem>();
-		// Both worlds tick 60 times a second: each on a thread of its own, or stepped from the frame for a fixed step or a
-		// capture (Engine::start). A capture steps them too, so a body resting on the ground rests on it in the picture.
-		systems.addTickSystems<SystemsModule::PhysicsSystem, SystemsModule::LoosePhysicsSystem>(60);
+		// The world ticks 60 times a second: on a thread of its own, or stepped from the frame for a fixed step or a
+		// capture (Engine::start). A capture steps it too, so a body resting on the ground rests on it in the picture.
+		systems.addTickSystems<SystemsModule::PhysicsSystem>(60);
 	}
 
 	void addAudio() {

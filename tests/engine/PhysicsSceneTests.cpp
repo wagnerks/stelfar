@@ -131,17 +131,14 @@ namespace SFE::EngineTests {
 
 	// A scene loaded once the engine is up stands in the physics as static colliders, by the rule every system goes by --
 	// take what is there, listen for what is loaded after: at once in a world that has not stepped, taken from the
-	// registry by one made after, and by the next frame in the engine's two, which have stepped (replaceStatic). Its
+	// registry by one made after, and by the next frame in the engine's, which has stepped (replaceStatic). Its
 	// bodies and entities are taken out after.
 	TEST(Physics, StaticCollidersFromALoadedScene) {
 		auto* physics = ECSHandler::getSystem<SystemsModule::PhysicsSystem>();
-		auto* loose = ECSHandler::getSystem<SystemsModule::LoosePhysicsSystem>();
 		ASSERT_NE(physics, nullptr);
-		ASSERT_NE(loose, nullptr);
-		// The engine's worlds have stepped, whatever ran before.
+		// The engine's world has stepped, whatever ran before.
 		step();
 		ASSERT_FALSE(hitsTheCube(*physics)) << "something stands where the cube goes";
-		ASSERT_FALSE(hitsTheCube(*loose)) << "something stands where the cube goes";
 
 		std::vector<ecss::EntityId> loaded;
 		// Taken out however the test ends, unless its own last checks did it: the bodies first -- an entity destroyed leaves
@@ -149,7 +146,6 @@ namespace SFE::EngineTests {
 		const auto takeBodiesOut = [&] {
 			for (const auto entity : loaded) {
 				physics->replaceStatic(entity, {});
-				loose->replaceStatic(entity, {});
 			}
 			step();
 		};
@@ -186,33 +182,28 @@ namespace SFE::EngineTests {
 		}
 
 		step();
-		EXPECT_TRUE(hitsTheCube(*physics)) << "not in the main world by the next frame";
-		EXPECT_TRUE(hitsTheCube(*loose)) << "not in the loose world by the next frame";
+		EXPECT_TRUE(hitsTheCube(*physics)) << "not in the engine's world by the next frame";
 		EXPECT_FALSE(hitsBesideIt(*physics));
 
 		takeBodiesOut();
 		EXPECT_FALSE(hitsTheCube(*physics)) << "its bodies outlived it";
-		EXPECT_FALSE(hitsTheCube(*loose)) << "its bodies outlived it";
 		takeEntitiesOut();
 	}
 
 	// A heightfield collides with no model to draw it, by the same rule as the scenes' colliders: taken by a world made
 	// once it is there, a field of its heights (TerrainCollider) where its transform puts it, the height the field's
-	// triangles have there; and by the engine's two worlds, which have stepped, when they are told of it as a scene
-	// loaded after them, by the next frame.
+	// triangles have there; and by the engine's world, which has stepped, when it is told of it as a scene
+	// loaded after it, by the next frame.
 	TEST(Physics, AHeightfieldCollidesWithoutAModel) {
 		auto& registry = ECSHandler::registry();
 		auto* physics = ECSHandler::getSystem<SystemsModule::PhysicsSystem>();
-		auto* loose = ECSHandler::getSystem<SystemsModule::LoosePhysicsSystem>();
 		ASSERT_NE(physics, nullptr);
-		ASSERT_NE(loose, nullptr);
 		step();
 		ASSERT_FALSE(groundUnder(*physics, kFieldAt + 3.f, kFieldAt + 5.f)) << "something stands where the heightfield goes";
 
 		const auto entity = registry.takeEntity();
 		const Finally takeOut([&] {
 			physics->replaceStatic(entity, {});
-			loose->replaceStatic(entity, {});
 			step();
 			ECSHandler::destroyEntity(entity);
 			step();
@@ -246,11 +237,9 @@ namespace SFE::EngineTests {
 
 		PropertiesModule::emitSceneLoaded({ "", entity, { entity } });
 		step();
-		for (const auto* each : { static_cast<const SystemsModule::PhysicsSystem*>(physics), static_cast<const SystemsModule::PhysicsSystem*>(loose) }) {
-			const auto ground = groundUnder(*each, kFieldAt + 3.f, kFieldAt + 5.f);
-			ASSERT_TRUE(ground) << "not taken when told of by the next frame";
-			EXPECT_NEAR(*ground, expected, kFieldHeightNear);
-		}
+		const auto ground = groundUnder(*physics, kFieldAt + 3.f, kFieldAt + 5.f);
+		ASSERT_TRUE(ground) << "not taken when told of by the next frame";
+		EXPECT_NEAR(*ground, expected, kFieldHeightNear);
 	}
 
 	// An application's upright capsules go by the scenes' rule too: what a source reports is in the world at once while
@@ -316,9 +305,7 @@ namespace SFE::EngineTests {
 	TEST(Physics, ASceneToldLaterLaysWhatOneThereLays) {
 		auto& registry = ECSHandler::registry();
 		auto* physics = ECSHandler::getSystem<SystemsModule::PhysicsSystem>();
-		auto* loose = ECSHandler::getSystem<SystemsModule::LoosePhysicsSystem>();
 		ASSERT_NE(physics, nullptr);
-		ASSERT_NE(loose, nullptr);
 		constexpr const char* kCube = "models/cube.fbx";
 		ASSERT_NE(AssetsModule::ModelLoader::instance()->load(kCube), nullptr) << kCube << " did not load";
 		step();
@@ -327,12 +314,11 @@ namespace SFE::EngineTests {
 		SystemsModule::PhysicsSystem told;
 		ASSERT_TRUE(laidAtTheOrderTest(told).empty()) << "something stands where the test's colliders go";
 
-		// Taken out however the test ends: the bodies the engine's two worlds were told of, then the entities.
+		// Taken out however the test ends: the bodies the engine's world was told of, then the entities.
 		std::vector<ecss::EntityId> made;
 		const Finally takeOut([&] {
 			for (const auto entity : made) {
 				physics->replaceStatic(entity, {});
-				loose->replaceStatic(entity, {});
 			}
 			step();
 			ECSHandler::destroyEntities(made);

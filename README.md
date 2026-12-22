@@ -16,7 +16,7 @@ chooses the engine's systems and passes, puts its own among them and brings its 
   mist, glass, particles, things scattered over the ground, TAA and DLSS.
 - **Assets** (`src/assetsModule/`): models through assimp with a cache and levels of detail (meshoptimizer), textures
   compressed to BC7/BC4, textures and meshes streamed within a budget, scenes in JSON.
-- **Physics** on Jolt in two worlds, **audio** on miniaudio with Steam Audio, **network** on enet.
+- **Physics** on Jolt in one world, **audio** on miniaudio with Steam Audio, **network** on enet.
 - **Tools**: the runtime bridge (commands to a running program), the ImGui debug UI, `SFE::Params` (tunable numbers),
   code patched while it runs (Windows, MSVC).
 
