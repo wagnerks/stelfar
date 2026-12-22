@@ -88,7 +88,9 @@ float TechniqueVogelPoint(SfePointLight light, int layer, vec3 projCoords) {
 
     for (int i = 0; i < sampleCount; i++) {
         const vec2 offset = vogel_disk_sample(uint(i), sampleCount, angle) * light.texelSize;
-        const float lit = texture(PointLightShadowMapArray, vec4(projCoords.xy + offset, layer + light.offset, projCoords.z));
+        // The map's one level asked for by no gradients: with the pixel's own, Direct3D 11's compiler can only take the
+        // lamps' loop unrolled, all of what a lamp does in it twelve times over (40 s, and then none, X3511).
+        const float lit = textureGrad(PointLightShadowMapArray, vec4(projCoords.xy + offset, layer + light.offset, projCoords.z), vec2(0.0), vec2(0.0));
         shadow += 1.0 - lit;
     }
 
