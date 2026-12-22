@@ -159,6 +159,10 @@ const uint kSfeShadeGround = 3u;
 //   own (sfe_gbuffer_surface.glsl, SFE_GBUFFER_FUR): a fur's shells, each a pixel deeper than the last, stood to the
 //   ambient occlusion as a deep, close-packed grille, and a wolf's coat went dark brown.
 const uint kSfeShadeFur = 4u;
+// - kSfeShadeHair: a strand or a lock of hair. It mirrors light as a strand does, in a band across the hair (sfeHairSheen,
+//   sfe_pbr.glsl) rather than a spot: its share is how strong the sheen is, w which way the hair goes (sfeHairWayPacked).
+//   Its own shade among the rest is its own, as fur's is: thin as fur to the ambient occlusion and the contact shadow.
+const uint kSfeShadeHair = 5u;
 vec4 sfeGBufferMaterial(float metallic, float specFactor, uint shading, float share, float second) {
     const float packed = float((shading << 5u) | uint(round(clamp(share, 0.0, 1.0) * 31.0))) / 255.0;
     return vec4(clamp(metallic, 0.0, 1.0), clamp(specFactor, 0.0, 1.0), packed, clamp(second, 0.0, 1.0));
@@ -204,8 +208,24 @@ bool sfeIsFoliage(vec4 material) {
 bool sfeIsGround(vec4 material) {
     return sfeShading(material) == kSfeShadeGround;
 }
+// Fur's strands or hair's.
 bool sfeIsFur(vec4 material) {
-    return sfeShading(material) == kSfeShadeFur;
+    const uint shading = sfeShading(material);
+    return shading == kSfeShadeFur || shading == kSfeShadeHair;
+}
+// Which way hair goes (kSfeShadeHair), root to tip, along the surface that faces `normal`: as a turn round it from a way
+// worked out from the normal alone, 0 to 1. Taken back with the normal the G-buffer has.
+mat2x3 sfeHairFrame(vec3 normal) {
+    const vec3 aside = normalize(abs(normal.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), normal) : cross(vec3(1.0, 0.0, 0.0), normal));
+    return mat2x3(aside, cross(normal, aside));
+}
+float sfeHairWayPacked(vec3 normal, vec3 way) {
+    const vec2 turn = way * sfeHairFrame(normal);
+    return dot(turn, turn) > 1e-10 ? fract(atan(turn.y, turn.x) / 6.2831853 + 1.0) : 0.0;
+}
+vec3 sfeHairWay(vec3 normal, float packed) {
+    const float turn = packed * 6.2831853;
+    return sfeHairFrame(normal) * vec2(cos(turn), sin(turn));
 }
 
 // The scene's depth buffer is reversed, in 32 bits of float: 1 on the near plane, 0 on the far one, the nearer the larger.
@@ -343,15 +363,25 @@ vec2 sfeVelocity(vec4 clipNow, vec4 clipBefore) {
 }
 
 // The velocity target: rg the motion (sfeVelocity, read by taa.fs), b how much a material's occlusion map shuts out the
-// ambient light (0 none: the clear and every surface without one), a unused.
+// ambient light (0 none: the clear and every surface without one), a the surface's own shade or its lean (below).
 vec4 sfeGBufferVelocity(vec4 clipNow, vec4 clipBefore, float occlusion) {
     return vec4(sfeVelocity(clipNow, clipBefore), clamp(occlusion, 0.0, 1.0), 0.0);
 }
 // The same, with how much of the sun the surface's own relief shuts out at this pixel, worked out from its height map (a
 // ground's stones), which the lighting takes as a shadow in place of the one it reads off the normals (a over 1); below 0
-// where the surface worked none out, and the lighting reads it off the normals there as for any other surface (a 0).
+// where the surface worked none out, and the lighting reads it off the normals there as for any other surface (a under 1).
+// `lean`: the slope of the smoothed normal, before any map, against the triangle it is drawn over (sfeLeanOf), which the
+// lighting takes off what the normals say there: a triangle is flat however its smoothed normal leans.
+vec4 sfeGBufferVelocity(vec4 clipNow, vec4 clipBefore, float occlusion, float selfShade, float lean) {
+    return vec4(sfeVelocity(clipNow, clipBefore), clamp(occlusion, 0.0, 1.0),
+        selfShade < 0.0 ? min(lean / (lean + 1.0), 0.99) : 1.0 + clamp(selfShade, 0.0, 1.0));
+}
 vec4 sfeGBufferVelocity(vec4 clipNow, vec4 clipBefore, float occlusion, float selfShade) {
-    return vec4(sfeVelocity(clipNow, clipBefore), clamp(occlusion, 0.0, 1.0), selfShade < 0.0 ? 0.0 : 1.0 + clamp(selfShade, 0.0, 1.0));
+    return sfeGBufferVelocity(clipNow, clipBefore, occlusion, selfShade, 0.0);
+}
+// The lean back from the velocity target's a: none where that is a shade given.
+float sfeLeanKept(float a) {
+    return a < 1.0 ? a / (1.0 - min(a, 0.99)) : 0.0;
 }
 
 // The emissive target: rgb the light a surface gives off itself, its material's `emissive` times its emissive texture

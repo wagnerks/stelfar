@@ -75,6 +75,12 @@ void main() {
     }
     vec3 albedo = albedoSample.rgb;
     vec4 pbr = texture(gMaterial, TexCoords);
+    // Hair mirrors in a band across its strands (kSfeShadeHair), and fur's strands shut the picture out of each other:
+    // seen edge on, a lock was a mirror of the road behind it.
+    if (sfeIsFur(pbr)) {
+        FragColor = vec4(0.0);
+        return;
+    }
     float metallic = pbr.x;
     float specFactor = pbr.y;
 

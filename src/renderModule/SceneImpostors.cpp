@@ -209,7 +209,7 @@ namespace SFE::Render {
 		uint64_t job = 0;          // the job last set to make it: only its measure makes the pending place its own
 		bool measured = false;     // what it was last made of measured (most): it strays by that, not a texel alone
 		std::array<float, kScales> most{};
-		bool waiting = false;      // that place taken, its textures held till they are whole
+		bool waiting = false;      // that place taken, its textures held till they are as fine as it draws them
 		uint64_t wanted = 0;       // the frame a walk last wanted it in
 		uint32_t need = kSizes;    // the size of place wanted then (kSizes: none)
 		std::array<uint32_t, kSizes> copiesAt{}; // the copies that wanted it then, by the coarsest size of place that would do
@@ -217,8 +217,9 @@ namespace SFE::Render {
 		uint32_t share = kSizes;   // the size of place it is to have (plan), kSizes for none
 		float depth = 0.f;         // the nearest it was wanted at then
 		uint64_t failed = 0;       // the frame its textures were found gone, 0 never
+		// Its parts' textures, as finely as the bake shows them, and their meshes at the levels they are baked at (bakeLevel), held from the place taken
+		// till its bake is drawn: handed to its job once it has one.
 		AssetsModule::TextureStreaming::Held held;
-		// Its parts' meshes at the levels they are baked at (bakeLevel), held from the place taken till its bake is drawn.
 		MeshStreaming::Held levels;
 	};
 
@@ -237,7 +238,8 @@ namespace SFE::Render {
 			ComponentsModule::Materials materials;
 		};
 		std::vector<Part> parts;
-		// Its parts' levels, held as they are till it is drawn.
+		// Its parts' textures and their meshes' levels, held as fine as it draws them till it is drawn.
+		AssetsModule::TextureStreaming::Held textures;
 		MeshStreaming::Held levels;
 	};
 
@@ -990,7 +992,7 @@ namespace SFE::Render {
 			return;
 		}
 
-		// Those whose textures are whole now are made, the nearest first, as many a frame as allowed.
+		// Those whose textures are as fine as they are drawn now are made, the nearest first, as many a frame as allowed.
 		const size_t most = static_cast<size_t>(std::clamp(kBakes, 1, static_cast<int>(kMostJobs)));
 		std::vector<uint32_t> waiting;
 		for (uint32_t shape = 0; shape < mShapes.size(); ++shape) {
@@ -1022,6 +1024,7 @@ namespace SFE::Render {
 				continue;
 			}
 			Job job = jobOf(shape);
+			job.textures = std::move(state.held);
 			job.levels = std::move(state.levels);
 			job.id = ++mJobIds;
 			state.job = job.id;
@@ -1081,19 +1084,16 @@ namespace SFE::Render {
 			state.pending = slot;
 			state.waiting = true;
 			++given;
-			std::vector<TextureHandle> textures;
-			for (const auto& part : state.source.parts) {
-				const auto& materials = part.material.materials;
-				for (uint8_t m = 0; m < materials.materialsCount; ++m) {
-					if (const auto texture = materials.material[m].device()) {
-						textures.push_back(texture);
-					}
-				}
-			}
-			state.held = AssetsModule::TextureStreaming::Held(textures);
 			Math::Vec3 centre;
 			float radius = 0.f;
 			sphereOf(state.source.lo, state.source.hi, centre, radius);
+			// Its textures as finely as the bake's pixels show them, a frame across its sphere.
+			const float perMetre = radius > 0.f ? static_cast<float>(kBakeTexels) / (2.f * radius) : 0.f;
+			std::vector<AssetsModule::TextureStreaming::Drawn> drawn;
+			for (const auto& part : state.source.parts) {
+				drawn.push_back({ part.entry, perMetre * MeshVaoRegistry::instance()->meshEntry(part.mesh.meshId).uvMetres, perMetre });
+			}
+			state.held = AssetsModule::TextureStreaming::Held(drawn);
 			std::vector<std::pair<uint32_t, uint32_t>> levels;
 			for (const auto& part : state.source.parts) {
 				levels.emplace_back(part.mesh.meshId, bakeLevel(*MeshVaoRegistry::instance(), part, radius));

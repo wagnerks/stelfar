@@ -58,6 +58,7 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 #endif
 
 #include "sfe_relief.glsl"
+#include "sfe_fragment_pixels.glsl"
 
 #define pc sfeMaterials[vMaterial]
 
@@ -68,6 +69,17 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 vec2 sfeUv0;
 vec2 sfeUv0Dx;
 vec2 sfeUv0Dy;
+
+// The levels a map read by its implicit derivatives is read finer by: where the temporal resolve draws the render up
+// (matrices.detail.x), and by the fragment's size (sfeFragmentPixels).
+float sfeMapBias() {
+#ifdef SFE_COARSE_SHADING
+    const vec2 pixels = sfeFragmentPixels();
+    return matrices.detail.x - log2(min(pixels.x, pixels.y));
+#else
+    return matrices.detail.x;
+#endif
+}
 // How much of the sun the relief shuts out here (sfeReliefShadow, times the material's shade), below 0 for none worked
 // out; and metres along the eye's ray from the mesh to where it met the relief.
 float sfeReliefShade = -1.0;
@@ -94,10 +106,11 @@ void sfeTriplanar(sampler2D albedo, sampler2D normals, float repeat, bool rotate
         uvY = uvY.yx;
         uvZ = uvZ.yx;
     }
-    colour = texture(albedo, uvX, matrices.detail.x).rgb * w.x + texture(albedo, uvY, matrices.detail.x).rgb * w.y + texture(albedo, uvZ, matrices.detail.x).rgb * w.z;
-    vec3 tX = texture(normals, uvX, matrices.detail.x).xyz * 2.0 - 1.0;
-    vec3 tY = texture(normals, uvY, matrices.detail.x).xyz * 2.0 - 1.0;
-    vec3 tZ = texture(normals, uvZ, matrices.detail.x).xyz * 2.0 - 1.0;
+    const float bias = sfeMapBias();
+    colour = texture(albedo, uvX, bias).rgb * w.x + texture(albedo, uvY, bias).rgb * w.y + texture(albedo, uvZ, bias).rgb * w.z;
+    vec3 tX = texture(normals, uvX, bias).xyz * 2.0 - 1.0;
+    vec3 tY = texture(normals, uvY, bias).xyz * 2.0 - 1.0;
+    vec3 tZ = texture(normals, uvZ, bias).xyz * 2.0 - 1.0;
     // OpenGL's green, up the picture, as a model's normal map: against each projection's v.
     tX.y = -tX.y;
     tY.y = -tY.y;
@@ -123,7 +136,7 @@ vec2 uvOf(uint bit) {
 // A map of the material's read where the bit's set puts it: the first set's with the derivatives of its unmoved place.
 vec4 sfeMap(sampler2D map, uint bit) {
     if ((uint(pc.uvSel + 0.5) & bit) != 0u) {
-        return texture(map, TexCoords1, matrices.detail.x);
+        return texture(map, TexCoords1, sfeMapBias());
     }
     // Read finer where the temporal resolve draws the render up (matrices.detail.x, RenderSystem): as the picture's own
     // pixel would read it, the resolve gathering the detail over the frames.
@@ -136,8 +149,9 @@ vec4 sfeMap(sampler2D map, uint bit) {
 // mesh is displaced by the relief (flag 4) the parallax takes only what the displacement leaves, far off.
 void sfeSurfaceRelief() {
     sfeUv0 = TexCoords * pc.uvScale;
-    sfeUv0Dx = dFdx(sfeUv0);
-    sfeUv0Dy = dFdy(sfeUv0);
+    const vec2 pixels = sfeFragmentPixels();
+    sfeUv0Dx = dFdx(sfeUv0) / pixels.x;
+    sfeUv0Dy = dFdy(sfeUv0) / pixels.y;
     SfeReliefFrame frame = sfeReliefFrame(vSurface, sfeUv0, TBN[2]);
     float depth = pc.relief.x;
     if (depth <= 0.0) {
@@ -237,9 +251,22 @@ SfeFurStrand sfeFurStrand(float h) {
 }
 #endif
 
+// The slope of the smoothed normal against the triangle at `at`: none over a flat face, much towards the corners of a
+// coarse round thing's.
+float sfeLeanOf(vec3 smoothed, vec3 at) {
+    const vec3 across = cross(dFdx(at), dFdy(at));
+    const float size = length(across);
+    if (!(size > 0.0)) {
+        return 0.0;
+    }
+    const float along = min(abs(dot(smoothed, across)) / size, 1.0);
+    return sqrt(1.0 - along * along) / max(along, 0.01);
+}
+
 void main() {
-    // First: its derivatives before any pixel of the quad has gone its own way.
+    // First: their derivatives before any pixel of the quad has gone its own way.
     sfeSurfaceRelief();
+    const float lean = sfeLeanOf(normalize(TBN[2]), FragPos);
     if (sfeNearFaded(gl_FragCoord)) {
         discard;
     }
@@ -289,7 +316,7 @@ void main() {
     }
     uint uvBits = uint(pc.uvSel + 0.5);
     if ((uvBits & 1u) == 0u && (uvBits & 6u) != 0u) {
-        mask = min(mask, texture(texture_diffuse1, TexCoords1, matrices.detail.x).a);
+        mask = min(mask, texture(texture_diffuse1, TexCoords1, sfeMapBias()).a);
     }
 #ifdef SFE_GBUFFER_STYLE_MASK
     // A game's own look over what is cut out: sfeStyleMask, declared before this file is included and defined after,
@@ -354,7 +381,8 @@ void main() {
 #ifdef SFE_GBUFFER_STYLE
     // A game's own look over the surface: a shader that defines SFE_GBUFFER_STYLE declares sfeStyleSurface before
     // including this file and defines it after. It gets the colour as read, the normal, and the coat written below with
-    // its last channel, and the shading model (sfe.glsl's kSfeShade..., sfeGBufferMaterial: kSfeShadeLit as it comes),
+    // its last channel, and the shading model (sfe.glsl's kSfeShade..., sfeGBufferMaterial: kSfeShadeLit as it comes;
+    // of kSfeShadeHair the coat is its sheen and TBN[0] the way it goes),
     // and turns them into its look before anything below is worked out from them.
     float coat = pc.clearcoat;
     float coatRough = pc.clearcoatRough;
@@ -459,6 +487,9 @@ void main() {
     float lastChannel = cutout && pc.clearcoat < 0.01
         ? (leaf ? kSfeTranslucentFoliage : sfeBodyThrough(sfeMap(texture_subsurface, 32u).g))
         : clamp(coatRough, 0.04, 1.0);
+    if (shading == kSfeShadeHair) {
+        lastChannel = sfeHairWayPacked(normalize(Nw), TBN[0]);
+    }
     if (shading == kSfeShadeLit && leaf) {
         shading = kSfeShadeLeaf;
     }
@@ -466,13 +497,13 @@ void main() {
     if (shading == kSfeShadeLit && pc.fur.x > 0.0 && coat < 0.5 / 31.0) {
         shading = kSfeShadeFur;
     }
-    gMaterial = sfeGBufferMaterial(metallic, specF, shading, shading == kSfeShadeLit ? coat : 0.0, lastChannel);
+    gMaterial = sfeGBufferMaterial(metallic, specF, shading, shading == kSfeShadeLit || shading == kSfeShadeHair ? coat : 0.0, lastChannel);
 #ifdef SFE_GBUFFER_FUR
     // Low among the strands the sky's light is shut out as well, over what the occlusion map shuts out.
     float furOpen = 1.0 - 0.5 * (1.0 - vFurHeight) * pc.fur2.y;
-    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, sfeMap(texture_occlusion, 64u), kSfeOcclusionChannel) * furOpen, sfeReliefShade);
+    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, sfeMap(texture_occlusion, 64u), kSfeOcclusionChannel) * furOpen, sfeReliefShade, lean);
 #else
-    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, sfeMap(texture_occlusion, 64u), kSfeOcclusionChannel), sfeReliefShade);
+    gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 1.0 - sfeChannel(pc.channels, sfeMap(texture_occlusion, 64u), kSfeOcclusionChannel), sfeReliefShade, lean);
 #endif
     // A body's inside (a cut-out of bit 256 seen from behind) lies in its own shade: none of the light its outside gives off.
     const bool inside = cutout && (maps & 256u) != 0u && !gl_FrontFacing;

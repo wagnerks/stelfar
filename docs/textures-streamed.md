@@ -51,8 +51,9 @@ application's numbers file). So does a far copy of one (`distantTexture`), withi
   let go of first, those asked for longest ago first, and kept `keep seconds` while there is room; the finer ones are
   read those most levels short first, at most `changes at once` under way.
 - **Held whole.** A material held by anything that neither measures nor tells its copies (`GpuMaterialTable::acquire`
-  without `measured`) holds its textures whole, and so does a `TextureStreaming::Held` (a bake, which waits for
-  `ready()`). `stream` off holds every one whole, and a model's textures are then read whole as they load.
+  without `measured`) holds its textures whole, and so does a `TextureStreaming::Held` of textures. A `Held` of
+  materials (`Drawn`: an impostor's bake, which waits for `ready()`) holds them only as finely as the pixels it draws them
+  at show them, whatever the budget, and lets go of them once drawn. `stream` off holds every one whole, and a model's textures are then read whole as they load.
 - **Looking at it.** The bridge command `textures` and the debug window Engine/Textures: every texture read from a
   file, the levels the device holds of it and the first one asked for, what it takes, the models holding it, sums by
   kind and folder; each streamed one's need, all its users' and its seen ones' (`need`, `seen`, texels across); the
