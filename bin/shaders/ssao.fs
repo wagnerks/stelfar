@@ -46,7 +46,7 @@ float thinAt(vec2 uv) {
     return sfeIsThin(textureLod(gMaterial, uv, 0.0)) ? 1.0 : 0.0;
 }
 
-// Fur's strands or the skin among them (kSfeShadeFur).
+// Fur's strands or the skin among them, or hair's (kSfeShadeFur, kSfeShadeHair).
 bool furAt(vec2 uv) {
     return sfeIsFur(textureLod(gMaterial, uv, 0.0));
 }

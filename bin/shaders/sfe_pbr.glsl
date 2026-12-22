@@ -45,6 +45,20 @@ vec3 cookTorrance(vec3 N, vec3 V, vec3 L, vec3 albedo, vec3 F0, float roughness,
     return (kD * albedo / PI + specular) * radiance * NdotL;
 }
 
+// What hair going `T` (root to tip) mirrors of light from L into the eye: a strand mirrors it into a cone round itself, so
+// the light lies in a band across hair, where the way half between the light and the eye is square to it. After
+// Marschner's two lobes: off the outside of the strand, white, its band moved towards the root as the scales of a hair
+// lift; and off its far side inside, twice as wide, in the hair's colour, towards the tip. `roughness` how wide.
+vec3 sfeHairSheen(vec3 T, vec3 V, vec3 L, vec3 albedo, float roughness) {
+    const float wide = mix(0.08, 0.45, clamp(roughness, 0.0, 1.0));
+    const float tilt = asin(clamp(dot(T, normalize(V + L)), -1.0, 1.0));
+    const float outer = (tilt + 0.09) / wide;
+    const float inner = (tilt - 0.13) / (2.0 * wide);
+    const float peak = 0.3989 / wide;
+    const vec3 colour = sqrt(albedo / max(max(albedo.r, max(albedo.g, albedo.b)), 1e-4) * max(albedo, vec3(1e-4)));
+    return 0.25 * peak * (0.05 * exp(-0.5 * outer * outer) + 0.25 * colour * exp(-0.5 * inner * inner));
+}
+
 // How much of the sun reaches a face: as much as the shadows let through (`shadow`), and a side turned away from it
 // (`NdotL`, the face's normal on the way to the sun) as much out of it as one under a cast shadow, by
 // `shadowIntensity`, over a wide range of angles: a normal map's bumps swing the normal across the terminator, and a

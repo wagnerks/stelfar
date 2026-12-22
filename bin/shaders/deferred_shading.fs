@@ -88,7 +88,9 @@ float TechniqueVogelPoint(SfePointLight light, int layer, vec3 projCoords) {
 
     for (int i = 0; i < sampleCount; i++) {
         const vec2 offset = vogel_disk_sample(uint(i), sampleCount, angle) * light.texelSize;
-        const float lit = texture(PointLightShadowMapArray, vec4(projCoords.xy + offset, layer + light.offset, projCoords.z));
+        // The map's one level asked for by no gradients: with the pixel's own, Direct3D 11's compiler can only take the
+        // lamps' loop unrolled, all of what a lamp does in it twelve times over (40 s, and then none, X3511).
+        const float lit = textureGrad(PointLightShadowMapArray, vec4(projCoords.xy + offset, layer + light.offset, projCoords.z), vec2(0.0), vec2(0.0));
         shadow += 1.0 - lit;
     }
 
@@ -354,6 +356,11 @@ struct SfeLitSurface {
 // few steps towards the sun over the surface the depth gives (its plane without the normal maps), its height summed from the
 // slopes its drawn normals have against that plane, and how far any of it stands over the ray from here. A step that lands on
 // another surface (the depth far from where the walk is) ends it; too short a walk on the screen is not made.
+// A coarse mesh's smoothed normal leans off its triangle by itself, no relief in it (sfeGBufferVelocity's `lean`): summed as
+// a slope it is a bulge that is not there, so at each step the most it can have made of the height is taken off, and
+// what the drawn triangles themselves rise over the plane here, whose shade is the cast shadow's: without it
+// a coarse mesh's triangles, a hand's above all, stood in the shade of their own smoothing, each to its edges -- dark
+// squares on the skin that came and went as it turned in the sun.
 // A step no longer on the screen than kSfeReliefStepPixels, and the walk shortened where kSfeReliefMostSteps of them do not
 // reach as far: the slope is read at one pixel and stands for the step's whole stride, so a stone's rim a pixel or two wide
 // read by steps 1.5 cm apart stood up as a wall 1.5 cm high, and every step that met a rim threw a sliver of shade of its
@@ -387,6 +394,13 @@ float sfeReliefShade(vec3 P, vec3 L) {
     if (lift <= 0.02 || along < 0.05) {
         return 0.0;
     }
+    // Where the sun stands over the triangle here by no more than its smoothed normal leans off it, how high the sun is over
+    // the surface is not known: the walk went along the triangle, any slope met was over it, and all of it was in shade.
+    float lean = sfeLeanKept(texture(gVelocity, TexCoords).a);
+    float sure = lean > 0.0 ? smoothstep(lean, 2.0 * lean, lift / along) : 1.0;
+    if (sure <= 0.0) {
+        return 0.0;
+    }
     T /= along;
     float rise = lift / along;
     vec4 a = matrices.PV * vec4(P, 1.0);
@@ -400,6 +414,7 @@ float sfeReliefShade(vec3 P, vec3 L) {
     float reach = kSfeReliefReach * min(1.0, float(steps) * kSfeReliefStepPixels / pixels);
     float stride = reach / float(steps);
     float height = 0.0;
+    float bulge = 0.0; // the height the smoothing may have made up to here
     float most = -1.0;
     for (int s = 1; s <= steps; ++s) {
         vec3 Q = P + T * (stride * float(s));
@@ -418,9 +433,10 @@ float sfeReliefShade(vec3 P, vec3 L) {
             break;
         }
         height -= dot(normalize(n), T) / facing * stride;
-        most = max(most, height - rise * stride * float(s));
+        bulge += sfeLeanKept(texture(gVelocity, uv).a) * stride;
+        most = max(most, height - rise * stride * float(s) - bulge - max(dot(there - P, G), 0.0));
     }
-    return smoothstep(0.0, kSfeReliefSoft, most) * shown;
+    return smoothstep(0.0, kSfeReliefSoft, most) * shown * sure;
 }
 
 void main() {
@@ -448,6 +464,9 @@ void main() {
     const bool glint = shading == kSfeShadeGlint;
     const bool ground = shading == kSfeShadeGround;
     float clearcoat = shading == kSfeShadeLit ? sfeCoat(pbr) : 0.0;
+    // Hair mirrors the lights in a band across it, not as the surface it lies in would (kSfeShadeHair).
+    const float hairSheen = shading == kSfeShadeHair ? sfeCoat(pbr) : 0.0;
+    const vec3 hairWay = shading == kSfeShadeHair ? sfeHairWay(Normal, pbr.w) : vec3(0.0);
     // What lets the sun through (see sfeThrough).
     const float translucency = (shading == kSfeShadeThin || shading == kSfeShadeLit) && clearcoat < 0.01
         ? smoothstep(0.1, 1.0, pbr.w) : 0.0;
@@ -491,6 +510,9 @@ void main() {
         Normal, V, Lsun,
         albedo, F0, roughness, metallic,
         sunColour * PI, f90);
+    if (hairSheen > 0.0) {
+        Lo += hairSheen * sunColour * PI * sfeHairSheen(hairWay, V, Lsun, albedo, roughness) * smoothstep(-0.2, 0.5, dot(Normal, Lsun));
+    }
     // A glint mirrors the sun whole, over a spot a few pixels across (a sharper one falls between pixels and TAA takes
     // it for a firefly); the glare in bloom_extract.fs turns it into a star.
     vec3 flash = vec3(0.0);
@@ -526,6 +548,9 @@ void main() {
         const vec3 Ld = -light.Direction;
         if (light.Type == 2 && dot(Normal, Ld) > 0.001) {
             Lpoint += cookTorrance(Normal, V, Ld, albedo, F0, roughness, metallic, light.Color * PI, f90);
+            if (hairSheen > 0.0) {
+                Lpoint += hairSheen * light.Color * PI * sfeHairSheen(hairWay, V, Ld, albedo, roughness) * dot(Normal, Ld);
+            }
         }
     }
     for (int idx = 0; idx < pc.pointLightsSize; idx++) {
@@ -538,6 +563,9 @@ void main() {
         }
         const float lit = 1.0 - PointLightCalculation(light, FragPos, Normal);
         Lpoint += lit * cookTorrance(Normal, V, Lp, albedo, F0, roughness, metallic, light.Color * reach, f90);
+        if (hairSheen > 0.0) {
+            Lpoint += lit * hairSheen * light.Color * reach * sfeHairSheen(hairWay, V, Lp, albedo, roughness) * dot(Normal, Lp);
+        }
     }
 
     Lo += flash;
@@ -569,6 +597,9 @@ void main() {
     vec3 specular = prefilteredColor * (F * brdf.x + brdf.y);
     specular *= surface.mirrors;
     specular *= 1.0 - clearcoat;
+    // Hair mirrors the sky as far as it does the lights: a lock seen along itself would be grey with it, and one down
+    // among the others sees none.
+    specular *= shading == kSfeShadeHair ? hairSheen : 1.0;
     if (clearcoat > 0.01) {
         vec3 Fc0 = vec3(0.04);
         vec3 sunCol = sunColour * PI;
@@ -677,12 +708,13 @@ void main() {
         float wrap = max(pc.sssWrap, 0.0);
         float str = max(pc.sssStrength, 0.0);
         float nDotL = dot(Normal, Lsun);
-        float trans = max(-nDotL, 0.0);
         float wrapL = clamp((nDotL + wrap) / max(1.0 + wrap, 1e-3), 0.0, 1.0);
         vec3 scatter = albedo * surface.underTint;
-        vec3 sssL = scatter * sunColour * 3.14159265
-            * (trans * 0.9 + wrapL * 0.25) * sssW * str;
-        lighting += sssL * mix(shadowFactor, 1.0, trans * 0.5);
+        // Round the edge the sun leaves and no further: light goes a few millimetres under the skin (SSSPass spreads it),
+        // not through a hand. Let through whatever stood behind, the side turned from the sun glowed orange, brighter the
+        // further it was turned, a forearm like an ear.
+        vec3 sssL = scatter * sunColour * 3.14159265 * wrapL * 0.25 * sssW * str;
+        lighting += sssL * shadowFactor;
     }
 
     // Sheen: a soft wrapped light and a rim on what the application says takes it (SfeLitSurface::sheen), by the sun's
