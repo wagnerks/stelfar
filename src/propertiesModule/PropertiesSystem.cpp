@@ -151,12 +151,16 @@ namespace SFE::PropertiesModule {
 			const auto key = BinaryCache::hash(keyed);
 			const auto name = "scene_" + std::filesystem::path(path).stem().string();
 			const auto file = BinaryCache::path(name, key);
+			// A scene is kept as laid out for the last few builds and numbers it was loaded with: another program of the same
+			// content (another checkout's, a run with a number of its own) comes and goes without this one's laid out anew.
+			constexpr size_t kKeptScenes = 16;
 			{
 				LoadTrace::Step step("scene from the cache");
 				std::string kept;
 				BinaryCache::Reader reader(file);
 				reader.text(kept);
 				if (Json::Value scene; reader && parseJson(kept, scene) && scene.isObject()) {
+					BinaryCache::used(file);
 					return scene;
 				}
 			}
@@ -171,7 +175,7 @@ namespace SFE::PropertiesModule {
 			BinaryCache::Writer writer(file);
 			writer.text(Json::writeString(builder, scene));
 			if (writer.commit()) {
-				BinaryCache::keepOnly(name, key);
+				BinaryCache::keepNewest(name, kKeptScenes);
 			}
 			return scene;
 		}

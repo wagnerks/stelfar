@@ -20,6 +20,10 @@ namespace SFE::Render::RenderPasses {
 		// Whether the device's own upscaler (RenderHardwareInterface::upscaler: DLSS) resolves in this pass's place now, by
 		// Graphics/upscaler: 0 never, 1 drawing up, 2 always.
 		bool byDriver() const;
+		// A full-screen draw with the pass's own inputs, the fragment shader and the render pass left to name.
+		GraphicsPipelineDesc fullscreenPipeline();
+		// The passes and pipelines the driver's upscaler is given its inputs by, at the first frame it resolves.
+		void makeDriverPasses();
 		// The history targets and what is built over them: storage too where the driver's upscaler writes them.
 		void makeTargets(SystemsModule::RenderData& renderDataHandle, bool forDriver);
 		// The driver's upscaler in the resolve's place: the motion it takes made, it drawn, and the depth at the picture's

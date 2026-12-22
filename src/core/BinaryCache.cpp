@@ -1,8 +1,11 @@
 #include "BinaryCache.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <thread>
+#include <utility>
 
 #include "core/FileSystem.h"
 
@@ -33,17 +36,28 @@ namespace SFE::BinaryCache {
 		return exe.string() + "|" + std::to_string(size) + "|" + std::to_string(written);
 	}
 
-	void keepOnly(const std::string_view name, const uint64_t key) {
-		const std::filesystem::path kept = path(name, key);
+	void keepNewest(const std::string_view name, const size_t many) {
 		const std::string prefix = std::string(name) + "_";
+		std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
 		std::error_code ec;
-		for (const auto& entry : std::filesystem::directory_iterator(kept.parent_path(), ec)) {
+		for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(path(name, 0)).parent_path(), ec)) {
 			const auto file = entry.path().filename().string();
-			if (entry.path() != kept && file.size() == prefix.size() + 16 + 4 && file.starts_with(prefix) && file.ends_with(".bin")) {
-				std::error_code removeError;
-				std::filesystem::remove(entry.path(), removeError);
+			if (file.size() == prefix.size() + 16 + 4 && file.starts_with(prefix) && file.ends_with(".bin")) {
+				// One taken away meanwhile by another program has no time: the oldest, and gone already.
+				std::error_code timeError;
+				files.emplace_back(entry.last_write_time(timeError), entry.path());
 			}
 		}
+		std::sort(files.begin(), files.end(), std::greater<>());
+		for (size_t i = many; i < files.size(); ++i) {
+			std::error_code removeError;
+			std::filesystem::remove(files[i].second, removeError);
+		}
+	}
+
+	void used(const std::string& path) {
+		std::error_code ec;
+		std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), ec);
 	}
 
 	uint64_t hash(const std::string_view text, uint64_t seed) {

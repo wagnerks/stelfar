@@ -4,6 +4,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <iterator>
 #include <string>
 
 #include "rhi/RhiLog.h"
@@ -68,6 +69,33 @@ namespace SFE::Render {
 		};
 		constexpr const char* kModeNames[] = { "ultra performance", "performance", "balanced", "quality", "DLAA" };
 		constexpr size_t kModeCount = sizeof(kModes) / sizeof(kModes[0]);
+
+		// What NGX asks of the device for DLSS, as its GetFeatureDeviceExtensionRequirements names them. Named here, not asked
+		// for: the first question to NGX about a device loads and checks its libraries, 3 s the device would wait to be made.
+		// Where NGX comes to ask for others (another SDK), it does not start, and sayMissingExtensions names them.
+		constexpr const char* kDeviceExtensions[] = {
+			VK_NVX_BINARY_IMPORT_EXTENSION_NAME,
+			VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME,
+			VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME,
+			VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
+		};
+
+		// Where DLSS would not start on a device made for it: what NGX asks of the device past kDeviceExtensions, if that is why.
+		void sayMissingExtensions(VkInstance instance, VkPhysicalDevice device) {
+			const auto info = discovery();
+			uint32_t count = 0;
+			VkExtensionProperties* wanted = nullptr;
+			if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(instance, device, &info, &count, &wanted))) {
+				return;
+			}
+			for (uint32_t i = 0; i < count; ++i) {
+				if (std::none_of(std::begin(kDeviceExtensions), std::end(kDeviceExtensions),
+						[&](const char* name) { return std::strcmp(name, wanted[i].extensionName) == 0; })) {
+					RhiLog::error("VulkanRHI: DLSS asks for %s, which the device was made without (VulkanUpscaler.cpp, kDeviceExtensions)",
+						wanted[i].extensionName);
+				}
+			}
+		}
 	}
 
 	bool VulkanUpscaler::addInstanceExtensions(std::vector<const char*>& extensions, const std::function<bool(const char*)>& has) {
@@ -96,51 +124,43 @@ namespace SFE::Render {
 		return true;
 	}
 
-	bool VulkanUpscaler::addDeviceExtensions(VkInstance instance, VkPhysicalDevice device, std::vector<const char*>& extensions) {
-		const auto info = discovery();
-		NVSDK_NGX_FeatureRequirement requirement{};
-		if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetFeatureRequirements(instance, device, &info, &requirement))
-			|| requirement.FeatureSupported != NVSDK_NGX_FeatureSupportResult_Supported) {
-			RhiLog::info("VulkanRHI: the device has no DLSS (%d)", static_cast<int>(requirement.FeatureSupported));
-			return false;
-		}
-		uint32_t count = 0;
-		VkExtensionProperties* wanted = nullptr;
-		if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(instance, device, &info, &count, &wanted))) {
-			RhiLog::info("VulkanRHI: DLSS's device extensions could not be had: no DLSS");
-			return false;
-		}
+	bool VulkanUpscaler::addDeviceExtensions(VkPhysicalDevice device, std::vector<const char*>& extensions) {
 		uint32_t available = 0;
 		vkEnumerateDeviceExtensionProperties(device, nullptr, &available, nullptr);
 		std::vector<VkExtensionProperties> has(available);
 		vkEnumerateDeviceExtensionProperties(device, nullptr, &available, has.data());
-		for (uint32_t i = 0; i < count; ++i) {
+		for (const char* wanted : kDeviceExtensions) {
 			const bool there = std::any_of(has.begin(), has.end(),
-				[&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, wanted[i].extensionName) == 0; });
+				[&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, wanted) == 0; });
 			if (!there) {
-				RhiLog::info("VulkanRHI: the device has no %s for DLSS: no DLSS", wanted[i].extensionName);
+				RhiLog::info("VulkanRHI: the device has no %s for DLSS: no DLSS", wanted);
 				return false;
 			}
 		}
-		auto& names = keptNames();
-		std::string said;
-		for (uint32_t i = 0; i < count; ++i) {
-			const bool already = std::any_of(extensions.begin(), extensions.end(),
-				[&](const char* name) { return std::strcmp(name, wanted[i].extensionName) == 0; });
-			said += std::string(said.empty() ? "" : ", ") + wanted[i].extensionName;
-			if (!already) {
-				names.emplace_back(wanted[i].extensionName);
-				extensions.push_back(names.back().c_str());
+		for (const char* wanted : kDeviceExtensions) {
+			if (std::none_of(extensions.begin(), extensions.end(), [&](const char* name) { return std::strcmp(name, wanted) == 0; })) {
+				extensions.push_back(wanted);
 			}
 		}
-		RhiLog::info("VulkanRHI: DLSS's device extensions: %s", said.c_str());
 		return true;
 	}
 
-	bool VulkanUpscaler::init(VkInstance instance, VkPhysicalDevice physical, VkDevice device,
+	void VulkanUpscaler::start(VkInstance instance, VkPhysicalDevice physical, VkDevice device,
 		std::function<void(std::function<void()>)> retire) {
 		mRetire = std::move(retire);
 		mDevice = device;
+		mStarted = false;
+		mStarting = std::jthread([this, instance, physical, device] {
+			mAvailable = startNow(instance, physical, device);
+			if (!mAvailable) {
+				sayMissingExtensions(instance, physical);
+			}
+			mStarted = true;
+			mStarted.notify_all();
+		});
+	}
+
+	bool VulkanUpscaler::startNow(VkInstance instance, VkPhysicalDevice physical, VkDevice device) {
 		const auto result = NVSDK_NGX_VULKAN_Init_with_ProjectID(kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, kEngineVersion,
 			dataPath().c_str(), instance, physical, device, vkGetInstanceProcAddr, vkGetDeviceProcAddr);
 		if (NVSDK_NGX_FAILED(result)) {
@@ -165,12 +185,14 @@ namespace SFE::Render {
 			NVSDK_NGX_VULKAN_Shutdown1(device);
 			return false;
 		}
-		mAvailable = true;
 		RhiLog::info("VulkanRHI: DLSS available");
 		return true;
 	}
 
 	void VulkanUpscaler::shutdown() {
+		if (mStarting.joinable()) {
+			mStarting.join();
+		}
 		if (mFeature) {
 			NVSDK_NGX_VULKAN_ReleaseFeature(static_cast<NVSDK_NGX_Handle*>(mFeature));
 			mFeature = nullptr;
@@ -187,7 +209,7 @@ namespace SFE::Render {
 
 	bool VulkanUpscaler::evaluate(VkCommandBuffer cmd, VkDevice device, const UpscaleDesc& desc, const Image& color,
 		const Image& depth, const Image& motion, const Image& output) {
-		if (!mAvailable || !mParams) {
+		if (!available() || !mParams) {
 			return false;
 		}
 		auto* params = static_cast<NVSDK_NGX_Parameter*>(mParams);
@@ -298,8 +320,8 @@ namespace SFE::Render {
 	}
 #else
 	bool VulkanUpscaler::addInstanceExtensions(std::vector<const char*>&, const std::function<bool(const char*)>&) { return false; }
-	bool VulkanUpscaler::addDeviceExtensions(VkInstance, VkPhysicalDevice, std::vector<const char*>&) { return false; }
-	bool VulkanUpscaler::init(VkInstance, VkPhysicalDevice, VkDevice, std::function<void(std::function<void()>)>) { return false; }
+	bool VulkanUpscaler::addDeviceExtensions(VkPhysicalDevice, std::vector<const char*>&) { return false; }
+	void VulkanUpscaler::start(VkInstance, VkPhysicalDevice, VkDevice, std::function<void(std::function<void()>)>) {}
 	void VulkanUpscaler::shutdown() {}
 	bool VulkanUpscaler::evaluate(VkCommandBuffer, VkDevice, const UpscaleDesc&, const Image&, const Image&, const Image&, const Image&) {
 		return false;

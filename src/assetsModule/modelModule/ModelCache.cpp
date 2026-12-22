@@ -23,10 +23,13 @@ namespace AssetsModule::ModelCache {
 		// file's name takes in too, so that one is caught without.
 		constexpr int kVersion = 19; // 5: Material::thick; 6: a thick cut-out's thickness texture; 7: Material::edgeFade; 8: Material::fillLight; 9: Material::relief and uvScale; 10: Material::fur; 11: Material::skin; 12: a slot's channels, and the relief's channel gone; 13: levels drop narrow loose pieces (MeshLod's strokeWidth); 14: their error as they strayed (13 took it before it was made); 15: every level in the vertex cache's order; 16: a closed piece's width by its cross-sections; 17: Mesh::lodLost; 18: lost strokes alone; 19: closed ones
 
+		// By the file the path finds as well as by its name: two content roots with one cache folder (checkouts of one
+		// application), or a file put in front of another of its name, keep a file each. By the name alone they had one
+		// between them, and each root's run read every model anew and wrote it over the other's.
 		std::string fileOf(const std::string& path) {
-			const auto key = std::format("model v{} meshopt {} sizes {} {} {} {} {} {} {} | {}", kVersion, MESHOPTIMIZER_VERSION,
+			const auto key = std::format("model v{} meshopt {} sizes {} {} {} {} {} {} {} | {} | {}", kVersion, MESHOPTIMIZER_VERSION,
 				sizeof(SFE::Vertex3D), sizeof(SFE::MeshObject3D), sizeof(SFE::Material), sizeof(SFE::MaterialTexture),
-				sizeof(Armature), sizeof(Bone), sizeof(BoneAnimationKeys), path);
+				sizeof(Armature), sizeof(Bone), sizeof(BoneAnimationKeys), path, SFE::FileSystem::resolve(path).string());
 			return SFE::BinaryCache::path("model", SFE::BinaryCache::hash(key));
 		}
 
@@ -331,12 +334,6 @@ namespace AssetsModule::ModelCache {
 		if (!reader) {
 			return false;
 		}
-		// The file the path finds now: another content root may have one of the name since.
-		std::string resolved;
-		io(reader, resolved);
-		if (!reader || resolved != SFE::FileSystem::resolve(path).string()) {
-			return false;
-		}
 		const auto files = count(reader, 0);
 		for (uint64_t i = 0; i < files; ++i) {
 			Source was;
@@ -373,8 +370,6 @@ namespace AssetsModule::ModelCache {
 			}
 		}
 		Writer writer(fileOf(path));
-		auto resolved = SFE::FileSystem::resolve(path).string();
-		io(writer, resolved);
 		io(writer, seen);
 		io(writer, const_cast<SFE::Tree<SFE::MeshObject3D>&>(meshes));
 		io(writer, const_cast<Armature&>(armature));

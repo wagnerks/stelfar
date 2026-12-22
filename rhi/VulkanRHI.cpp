@@ -267,9 +267,9 @@ namespace SFE::Render {
 		if (!made) {
 			return false;
 		}
-		// DLSS where the device was made with what it asks for; a feature it lets go of waits for the frames that drew with it.
+		// DLSS where the device was made with what it asks for, started beside the rest of the load; a feature it lets go of waits for the frames that drew with it.
 		if (m_upscalerDevice) {
-			m_upscaler.init(m_instance, m_physicalDevice, m_device, [this](std::function<void()> release) { retire(std::move(release)); });
+			m_upscaler.start(m_instance, m_physicalDevice, m_device, [this](std::function<void()> release) { retire(std::move(release)); });
 		}
 
 		m_inited = true;
@@ -819,7 +819,7 @@ namespace SFE::Render {
 			}
 		}
 		// What DLSS asks of the device, where it has it all.
-		m_upscalerDevice = m_upscalerInstance && VulkanUpscaler::addDeviceExtensions(m_instance, m_physicalDevice, deviceExtensions);
+		m_upscalerDevice = m_upscalerInstance && VulkanUpscaler::addDeviceExtensions(m_physicalDevice, deviceExtensions);
 		VkDeviceCreateInfo createInfo{};
 		createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 		createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
