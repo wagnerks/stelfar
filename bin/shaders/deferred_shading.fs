@@ -431,6 +431,9 @@ void main() {
     const bool glint = shading == kSfeShadeGlint;
     const bool ground = shading == kSfeShadeGround;
     float clearcoat = shading == kSfeShadeLit ? sfeCoat(pbr) : 0.0;
+    // Hair mirrors the lights in a band across it, not as the surface it lies in would (kSfeShadeHair).
+    const float hairSheen = shading == kSfeShadeHair ? sfeCoat(pbr) : 0.0;
+    const vec3 hairWay = shading == kSfeShadeHair ? sfeHairWay(Normal, pbr.w) : vec3(0.0);
     // Leaves and blades let the sun through (see sfeGBufferMaterial).
     const float translucency = (shading == kSfeShadeLeaf || shading == kSfeShadeLit) && clearcoat < 0.01
         ? smoothstep(0.1, 1.0, pbr.w) : 0.0;
@@ -466,6 +469,9 @@ void main() {
         Normal, V, Lsun,
         albedo, F0, roughness, metallic,
         sunColour * PI, f90);
+    if (hairSheen > 0.0) {
+        Lo += hairSheen * sunColour * PI * sfeHairSheen(hairWay, V, Lsun, albedo, roughness) * smoothstep(-0.2, 0.5, dot(Normal, Lsun));
+    }
     // A glint mirrors the sun whole, over a spot a few pixels across (a sharper one falls between pixels and TAA takes
     // it for a firefly); the glare in bloom_extract.fs turns it into a star.
     vec3 flash = vec3(0.0);
@@ -501,6 +507,9 @@ void main() {
         const vec3 Ld = -light.Direction;
         if (light.Type == 2 && dot(Normal, Ld) > 0.001) {
             Lpoint += cookTorrance(Normal, V, Ld, albedo, F0, roughness, metallic, light.Color * PI, f90);
+            if (hairSheen > 0.0) {
+                Lpoint += hairSheen * light.Color * PI * sfeHairSheen(hairWay, V, Ld, albedo, roughness) * dot(Normal, Ld);
+            }
         }
     }
     for (int idx = 0; idx < pc.pointLightsSize; idx++) {
@@ -513,6 +522,9 @@ void main() {
         }
         const float lit = 1.0 - PointLightCalculation(light, FragPos, Normal);
         Lpoint += lit * cookTorrance(Normal, V, Lp, albedo, F0, roughness, metallic, light.Color * reach, f90);
+        if (hairSheen > 0.0) {
+            Lpoint += lit * hairSheen * light.Color * reach * sfeHairSheen(hairWay, V, Lp, albedo, roughness) * dot(Normal, Lp);
+        }
     }
 
     Lo += flash;
@@ -543,6 +555,9 @@ void main() {
     vec3 specular = prefilteredColor * (F * brdf.x + brdf.y);
     specular *= mix(1.0, 0.12, darkDiel);
     specular *= 1.0 - clearcoat;
+    // Hair mirrors the sky as far as it does the lights: a lock seen along itself would be grey with it, and one down
+    // among the others sees none.
+    specular *= shading == kSfeShadeHair ? hairSheen : 1.0;
     if (clearcoat > 0.01) {
         vec3 Fc0 = vec3(0.04);
         vec3 sunCol = sunColour * PI;

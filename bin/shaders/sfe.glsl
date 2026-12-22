@@ -159,6 +159,10 @@ const uint kSfeShadeGround = 3u;
 //   own (sfe_gbuffer_surface.glsl, SFE_GBUFFER_FUR): a fur's shells, each a pixel deeper than the last, stood to the
 //   ambient occlusion as a deep, close-packed grille, and a wolf's coat went dark brown.
 const uint kSfeShadeFur = 4u;
+// - kSfeShadeHair: a strand or a lock of hair. It mirrors light as a strand does, in a band across the hair (sfeHairSheen,
+//   sfe_pbr.glsl) rather than a spot: its share is how strong the sheen is, w which way the hair goes (sfeHairWayPacked).
+//   Its own shade among the rest is its own, as fur's is: thin as fur to the ambient occlusion and the contact shadow.
+const uint kSfeShadeHair = 5u;
 vec4 sfeGBufferMaterial(float metallic, float specFactor, uint shading, float share, float second) {
     const float packed = float((shading << 5u) | uint(round(clamp(share, 0.0, 1.0) * 31.0))) / 255.0;
     return vec4(clamp(metallic, 0.0, 1.0), clamp(specFactor, 0.0, 1.0), packed, clamp(second, 0.0, 1.0));
@@ -204,8 +208,24 @@ bool sfeIsFoliage(vec4 material) {
 bool sfeIsGround(vec4 material) {
     return sfeShading(material) == kSfeShadeGround;
 }
+// Fur's strands or hair's.
 bool sfeIsFur(vec4 material) {
-    return sfeShading(material) == kSfeShadeFur;
+    const uint shading = sfeShading(material);
+    return shading == kSfeShadeFur || shading == kSfeShadeHair;
+}
+// Which way hair goes (kSfeShadeHair), root to tip, along the surface that faces `normal`: as a turn round it from a way
+// worked out from the normal alone, 0 to 1. Taken back with the normal the G-buffer has.
+mat2x3 sfeHairFrame(vec3 normal) {
+    const vec3 aside = normalize(abs(normal.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), normal) : cross(vec3(1.0, 0.0, 0.0), normal));
+    return mat2x3(aside, cross(normal, aside));
+}
+float sfeHairWayPacked(vec3 normal, vec3 way) {
+    const vec2 turn = way * sfeHairFrame(normal);
+    return dot(turn, turn) > 1e-10 ? fract(atan(turn.y, turn.x) / 6.2831853 + 1.0) : 0.0;
+}
+vec3 sfeHairWay(vec3 normal, float packed) {
+    const float turn = packed * 6.2831853;
+    return sfeHairFrame(normal) * vec2(cos(turn), sin(turn));
 }
 
 // The scene's depth buffer is reversed, in 32 bits of float: 1 on the near plane, 0 on the far one, the nearer the larger.

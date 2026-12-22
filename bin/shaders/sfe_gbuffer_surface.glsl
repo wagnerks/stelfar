@@ -354,7 +354,8 @@ void main() {
 #ifdef SFE_GBUFFER_STYLE
     // A game's own look over the surface: a shader that defines SFE_GBUFFER_STYLE declares sfeStyleSurface before
     // including this file and defines it after. It gets the colour as read, the normal, and the coat written below with
-    // its last channel, and the shading model (sfe.glsl's kSfeShade..., sfeGBufferMaterial: kSfeShadeLit as it comes),
+    // its last channel, and the shading model (sfe.glsl's kSfeShade..., sfeGBufferMaterial: kSfeShadeLit as it comes;
+    // of kSfeShadeHair the coat is its sheen and TBN[0] the way it goes),
     // and turns them into its look before anything below is worked out from them.
     float coat = pc.clearcoat;
     float coatRough = pc.clearcoatRough;
@@ -459,6 +460,9 @@ void main() {
     float lastChannel = cutout && pc.clearcoat < 0.01
         ? (leaf ? kSfeTranslucentFoliage : sfeBodyThrough(sfeMap(texture_subsurface, 32u).g))
         : clamp(coatRough, 0.04, 1.0);
+    if (shading == kSfeShadeHair) {
+        lastChannel = sfeHairWayPacked(normalize(Nw), TBN[0]);
+    }
     if (shading == kSfeShadeLit && leaf) {
         shading = kSfeShadeLeaf;
     }
@@ -466,7 +470,7 @@ void main() {
     if (shading == kSfeShadeLit && pc.fur.x > 0.0 && coat < 0.5 / 31.0) {
         shading = kSfeShadeFur;
     }
-    gMaterial = sfeGBufferMaterial(metallic, specF, shading, shading == kSfeShadeLit ? coat : 0.0, lastChannel);
+    gMaterial = sfeGBufferMaterial(metallic, specF, shading, shading == kSfeShadeLit || shading == kSfeShadeHair ? coat : 0.0, lastChannel);
 #ifdef SFE_GBUFFER_FUR
     // Low among the strands the sky's light is shut out as well, over what the occlusion map shuts out.
     float furOpen = 1.0 - 0.5 * (1.0 - vFurHeight) * pc.fur2.y;
