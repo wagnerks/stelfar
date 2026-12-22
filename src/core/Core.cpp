@@ -1,5 +1,10 @@
 ﻿#include "Core.h"
 
+#include <mutex>
+#include <stacktrace>
+#include <string>
+#include <unordered_set>
+
 #include "ECSHandler.h"
 #include "Engine.h"
 #include "imgui.h"
@@ -20,6 +25,25 @@
 #include "systemsModule/TasksManager.h"
 
 namespace SFE::CoreModule {
+	namespace {
+		// An entity destroyed off the main thread: the world is that thread's, and two threads destroying one entity
+		// could take from under a third the id it was just given again. Said once a place, with its calls.
+		void destroyedOffMain(const ecss::EntityId entity) {
+			const auto calls = std::stacktrace::current(1, 8);
+			static std::mutex mutex;
+			static std::unordered_set<size_t> said;
+			{
+				std::lock_guard lock(mutex);
+				if (!said.insert(std::hash<std::stacktrace>{}(calls)).second) {
+					return;
+				}
+			}
+			const auto from = std::to_string(calls);
+			LogsModule::Logger::LOG_ERROR("entity %u destroyed off the main thread (hand its id to the main thread), from:\n%s",
+				static_cast<unsigned>(entity), from.c_str());
+		}
+	}
+
 	void Core::update(float dt) {
 		FUNCTION_BENCHMARK;
 
@@ -47,6 +71,9 @@ namespace SFE::CoreModule {
 		// Systems that keep state per entity hear of every destroy, including one made straight on the registry: one
 		// that went unheard left its instances drawn where it stood.
 		ECSHandler::registry().setDestroyListener([](ecss::EntityId entity, void*) {
+			if (!Engine::isMainThread()) [[unlikely]] {
+				destroyedOffMain(entity);
+			}
 			SFE::SystemsModule::TasksManager::instance()->notify({ entity, SFE::SystemsModule::TaskType::ENTITY_DESTROYED });
 		});
 		// A new transform is reloaded, and its render copy made, once the registry has stored it: TransformSystem's worker
