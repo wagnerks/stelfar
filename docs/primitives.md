@@ -44,6 +44,10 @@ if (const auto sky = Render::Environment::photograph("skies/sunset.hdr")) {
 }
 ```
 
+A white matte surface under an even environment is as bright as the environment, so what stands before it is lit as it
+is. `Graphics/matte light` is how many times that matte surfaces take, 1 unless the application says otherwise; what mirrors
+is left alone.
+
 What used to be numbers of an environment component is the application's to apply inside its function or elsewhere:
 - the sky's colour, the ground's bounce under the horizon, a grey overcast: inside radiance(direction);
 - how much of the sun gets through the air: the sun light's own colour and intensity;

@@ -311,6 +311,20 @@ namespace SFE::EngineTests {
 
 	// A few texels far brighter than the rest are spread over what a rough surface mirrors: every texel of a rough level
 	// is near its neighbours, none a spark. An even light comes through every level as it was.
+	// A white wall under an even sky is as bright as the sky: neither brighter nor darker than what it stands before.
+	TEST(EnvironmentFields, AMatteSurfaceIsAsBrightAsAnEvenSky) {
+		Render::Environment::set([](const Math::Vec3&) { return Math::Vec3{ 0.5f, 0.7f, 0.9f }; });
+		const auto lit = Render::computeIbl(Render::Environment::baked().get(), 1.f);
+		const auto twice = Render::computeIbl(Render::Environment::baked().get(), 1.f, 2.f);
+		Render::Environment::clear();
+		for (size_t i = 0; i < lit.irradiance.size(); i += 4) {
+			ASSERT_NEAR(lit.irradiance[i], 0.5f, 0.005f);
+			ASSERT_NEAR(lit.irradiance[i + 1], 0.7f, 0.005f);
+			ASSERT_NEAR(lit.irradiance[i + 2], 0.9f, 0.005f);
+			ASSERT_NEAR(twice.irradiance[i], 1.f, 0.01f);
+		}
+	}
+
 	TEST(EnvironmentFields, RoughReflectionsHaveNoSparks) {
 		const Finally clear([] { Render::Environment::clear(); });
 		Render::Environment::clear();

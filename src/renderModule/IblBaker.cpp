@@ -254,7 +254,7 @@ namespace SFE::Render {
 		}
 	}
 
-	IblTexels computeIbl(const Environment::Baked* environment, const float gain) {
+	IblTexels computeIbl(const Environment::Baked* environment, const float gain, const float matte) {
 		IblTexels texels;
 		EnvCube env;
 		if (environment) {
@@ -308,7 +308,7 @@ namespace SFE::Render {
 							weight += cosT * sinT;
 						}
 					}
-					writeRgba(irr, ((face * kIrrSize + y) * kIrrSize + x) * 4, mul(acc, Math::kPi / weight));
+					writeRgba(irr, ((face * kIrrSize + y) * kIrrSize + x) * 4, mul(acc, matte / weight));
 				}
 			}
 		}

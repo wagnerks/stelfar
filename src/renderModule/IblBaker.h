@@ -26,7 +26,9 @@ namespace SFE::Render {
 		int size = 0; // the reflections' cube's side, its largest mip's
 	};
 	// Worked out on any thread from the environment's bake times `gain` (none: a studio's light), most of what a bake costs.
-	IblTexels computeIbl(const Environment::Baked* environment, float gain);
+	// The irradiance is what a white matte surface gives off in that light -- under an even one as bright as the light
+	// itself -- times `matte`.
+	IblTexels computeIbl(const Environment::Baked* environment, float gain, float matte = 1.f);
 	// On the render thread: into `maps`, made the first time and written over after.
 	void uploadIbl(RenderHardwareInterface* rhi, const IblTexels& texels, IblMaps& maps);
 }
