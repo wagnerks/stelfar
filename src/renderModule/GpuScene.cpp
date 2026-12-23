@@ -2690,8 +2690,9 @@ namespace SFE::Render {
 		}
 		auto* rhi = Engine::instance()->rhi();
 
+		const uint32_t sides = count * 2; // each copy's inner side and its outer one
 		uint32_t padded = 1;
-		while (padded < count) {
+		while (padded < sides) {
 			padded <<= 1;
 		}
 		if (!view.keys || view.keyCapacity < padded) {
@@ -2705,7 +2706,7 @@ namespace SFE::Render {
 		for (int i = 0; i < 3; ++i) {
 			params.lodOrigin[i] = cameraPos[i];
 		}
-		const uint32_t slot = prepareView(view, count * 2, count * 2, params); // its inner side and its outer one
+		const uint32_t slot = prepareView(view, sides, sides, params);
 		if (!view.sets[slot]) {
 			view.sets[slot] = rhi->allocateDescriptorSet(mGlassLayout);
 		}
@@ -2753,7 +2754,7 @@ namespace SFE::Render {
 			}
 		}
 		step.stage = 2;
-		dispatch(count);
+		dispatch(sides);
 
 		rhi->cmdPipelineBarrier(cmd, {
 			PipelineStage::Compute,

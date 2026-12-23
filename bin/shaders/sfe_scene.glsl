@@ -15,7 +15,7 @@ struct SfeInstance {
     uint cluster;    // a cluster's record: where its vertices are; for a copy drawn whole 0, or the side of it drawn (kSfe...Side)
 };
 
-// The side a transparent copy is drawn by (gpu_glass.cs draws the two one after the other): in its record, and handed on
+// The side a transparent copy is drawn by (gpu_glass.cs draws the two apart): in its record, and handed on
 // in the top bits of vMaterial, which sfe_transparent.glsl takes off.
 const uint kSfeOuterSide = 0x80000000u;
 const uint kSfeInnerSide = 0x40000000u;

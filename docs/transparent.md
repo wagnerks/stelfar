@@ -18,8 +18,8 @@ A wall mirrors at both its sides, a body at the one the light comes in by. A `cl
 bumps, with a roughness of its own: rough glass under a polished coat mirrors sharply. Metal lets nothing through: its share
 of a material is a surface, whatever the transmission.
 
-Every transparent mesh is drawn by its inner side first and its outer one over it, so the far wall of a vessel stays behind
-the near one; one whose back is never seen (a closed one) by its outer side alone.
+Every transparent mesh is drawn by its inner side and by its outer one apart, so the far wall of a vessel stays behind what
+is in it, and the near one before it; one whose back is never seen (a closed one) by its outer side alone.
 
 A glTF gives these by itself: `KHR_materials_transmission` with its texture, `KHR_materials_volume` for `thick`, `KHR_materials_ior`,
 `KHR_materials_clearcoat`, and an alpha under one for the opacity. A `BLEND` material whose alpha is only in its texture is
@@ -57,6 +57,8 @@ already put the background in.
 
 ## Order
 
-Each group of one shader sorts its own instances back to front, and they share one copy of the colour behind them, so
+Each group of one shader sorts its own instances back to front: the inner side of each by the far end of its box along the
+view, the outer side by the near end. A mesh is one thing to it: panes or bottles standing apart want a mesh each, or one
+that stands behind something may be drawn over it. The instances share one copy of the colour behind them, so
 groups that overlap do not refract each other. An application that draws other surfaces at another point of the frame
 uses the same inputs (`TransparentLayer`); each layer copies its own colour, into a shared target.
