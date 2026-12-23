@@ -5,7 +5,7 @@
 // file with one of the same name in its content's shaders/. media.fs includes it at file scope after all its own
 // declarations and before main, so a body here may read everything media.fs declares: its MediaBlock `fog`, the shared
 // matrices (their wind), the scene depth and the helpers of sfe.glsl. It may declare its own frame data in the user
-// frame set, set 3, bindings 40-63 (UserFrameSet.h), which every pipeline compiling this hook lays out and binds.
+// frame set, set 3, bindings 40-71 (UserFrameSet.h), which every pipeline compiling this hook lays out and binds.
 //
 // sfeUserMedium is given the camera's position, the ray's unit direction and how far along it the pass looks (metres up
 // to whatever the pixel shows, or the background's distance). It returns the medium's optical depth along that stretch,

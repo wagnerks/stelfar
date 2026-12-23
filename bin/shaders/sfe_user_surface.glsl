@@ -8,7 +8,7 @@
 // vPiece, vRest), the material's textures, its entry pc in the material table (whose user lanes, pc.user, are the
 // application's), uvOf and the helpers of sfe.glsl and sfe_material.glsl. It may declare inputs of its own at locations
 // the vertex shader writes (an entity's words in sfe_words.glsl), its own frame data in the user frame set, set 3,
-// bindings 40-63 (UserFrameSet.h), which every pipeline compiling this hook lays out and binds, and file-scope
+// bindings 40-71 (UserFrameSet.h), which every pipeline compiling this hook lays out and binds, and file-scope
 // variables to carry what the first call finds over to the second. It reads nothing that a shader including the surface
 // declares after its include.
 //

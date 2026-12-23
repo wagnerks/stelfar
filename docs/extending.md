@@ -133,7 +133,7 @@ is described in its header.
   no shader read it but for the limb Limbs::attach marks in it, now an attribute of its own (`aLimb`, location 8,
   sfe_wind.glsl's `sfeOnLimb`). At 4K, 2026-12-02: the cascades 0.04-0.06 ms less (forest 1.45 -> 1.39, bog 1.60 ->
   1.54), the G-buffer as before (its vertices are not what it waits on); the forest and the bog in still air the same.
-- **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
+- **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-71, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
   hook or reads it, a compute one as well (`extend(ComputePipelineDesc&)`: a dispatch that works out from what the
   application publishes what its draws read).
@@ -157,7 +157,7 @@ is described in its header.
 - **Decals** (`renderModule/Decals.h`): pictures laid on a surface and worked into its colour, normal and roughness where
   the surface works those out (`sfe_decals.glsl`). A model's are in the file beside it, `<model>.decals.json`, in its rest
   position, so they ride on the parts they lie on; the world's, for a ground shader to read with `sfeDecals(kSfeWorldDecals, ...)`,
-  in the file beside the scene or through the `decal` bridge command. They take bindings 61-63 of the user frame set.
+  in the file beside the scene or through the `decal` bridge command. They take bindings 61-63 of the user frame set, which an application leaves alone.
 - **Limbs** (`renderModule/Limbs.h`): what of a plant sways in the wind about where it hangs -- a trunk, its branches,
   their twigs, each sprig of leaves -- each with its pivot, its axis, its holder, how far the wind of `kSfeLimbWindRef`
   pushes it, its own beat, a sprig's flutter about its stalk, and where along it it bends (its sag as u^bend). A

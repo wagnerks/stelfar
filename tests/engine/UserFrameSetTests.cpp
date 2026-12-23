@@ -177,13 +177,13 @@ namespace SFE::EngineTests {
 		}
 	}
 
-	// Only 40-63, each once, one uniform block, and a block or buffer of whole vec4s; nothing once the set is made.
+	// Only 40-71, each once, one uniform block, and a block or buffer of whole vec4s; nothing once the set is made.
 	TEST(UserFrameSet, DeclaresOnlyItsRange) {
 		using Kind = UserFrameSet::Kind;
 		UserFrameSet set;
 		EXPECT_FALSE(set.declare(declared(39, Kind::Texture2D)));
-		EXPECT_FALSE(set.declare(declared(64, Kind::Texture2D)));
-		EXPECT_TRUE(set.declare(declared(63, Kind::StorageBuffer, UserFrameSet::Fill::Zero, 16)));
+		EXPECT_FALSE(set.declare(declared(72, Kind::Texture2D)));
+		EXPECT_TRUE(set.declare(declared(71, Kind::StorageBuffer, UserFrameSet::Fill::Zero, 16)));
 		EXPECT_TRUE(set.declare(declared(40, Kind::Texture2D)));
 		EXPECT_FALSE(set.declare(declared(40, Kind::Texture2DArray))) << "declared already";
 		EXPECT_TRUE(set.declare(declared(41, Kind::UniformBlock, UserFrameSet::Fill::Zero, 32)));
@@ -199,7 +199,7 @@ namespace SFE::EngineTests {
 		for (const auto& binding : set.declared()) {
 			bindings.push_back(binding.binding);
 		}
-		EXPECT_EQ(bindings, (std::vector<uint32_t>{ 40, 41, 63 })) << "in binding order";
+		EXPECT_EQ(bindings, (std::vector<uint32_t>{ 40, 41, 71 })) << "in binding order";
 		set.destroy();
 	}
 

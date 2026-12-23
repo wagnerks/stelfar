@@ -53,6 +53,7 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 };
 
 #include "sfe_ground_patch.glsl"
+#include "sfe_from_eye.glsl"
 
 #ifdef SFE_GBUFFER_FUR
 // A furred surface's shell (SFE::Fur, GeometryPass): which of how many is drawn, pushed for each; the fur's length over
@@ -91,6 +92,8 @@ void main() {
     precise vec4 newPos = BoneTransform * vec4(aPos.xyz, 1.0);
     newPos /= newPos.w;
     precise vec4 worldPos = model[index] * newPos;
+    // The same from the model's own origin, for its place on the screen (sfeClipFromEye).
+    precise vec3 onModel = mat3(model[index]) * newPos.xyz;
     vSurface = worldPos.xyz - model[index][3].xyz;
     vRest = aPos;
     vRestNormal = aNormal;
@@ -106,10 +109,15 @@ void main() {
     if (limbed) {
         sfeWindLimbs(swayed, normal, aLimb, model[index], matrices.wind);
         worldPos = model[index] * vec4(swayed, 1.0);
+        onModel = mat3(model[index]) * swayed;
     } else {
-        worldPos.xyz += sfeWindSway(worldPos.xyz, model[index][3].xyz, instance.material, matrices.wind);
+        vec3 sway = sfeWindSway(worldPos.xyz, model[index][3].xyz, instance.material, matrices.wind);
+        worldPos.xyz += sway;
+        onModel += sway;
     }
-    worldPos.xyz = sfeUnderPatch(worldPos.xyz, instance.entity);
+    vec3 under = sfeUnderPatch(worldPos.xyz, instance.entity);
+    onModel += under - worldPos.xyz;
+    worldPos.xyz = under;
 
     FragPos = worldPos.xyz;
     TexCoords = aTexCoords;
@@ -155,6 +163,7 @@ void main() {
         vec3 hang = down - N * min(dot(down, N), 0.0);
         furOffset = furLength * (N * vFurHeight + hang * (furM.fur2.x * vFurHeight * vFurHeight));
         worldPos.xyz += furOffset;
+        onModel += furOffset;
         FragPos = worldPos.xyz;
     }
 #endif
@@ -162,8 +171,10 @@ void main() {
     // Where this vertex was last frame, through last frame's pose and transform.
     vec4 prevPos = prevBoneTransform * vec4(aPos.xyz, 1.0);
     prevPos /= prevPos.w;
-    vClip = matrices.PVNoJitter * worldPos;
+    precise vec3 fromEye = (model[index][3].xyz - matrices.eye.xyz) + onModel;
+    vClip = sfeClipFromEye(matrices.PVNoJitter, fromEye);
     vec4 prevWorld = prevModel[index] * prevPos;
+    precise vec3 onModelBefore = mat3(prevModel[index]) * prevPos.xyz;
     if (limbed) {
         // Its limbs walked again as they were last frame only where the wind can have moved it since by pixels enough
         // to be seen (sfeWindLimbsSpeed; on a screen 1080 lines high, sfeLodPixelsPerUnit); elsewhere where it was
@@ -177,16 +188,19 @@ void main() {
             sfeWindLimbs(was, wasNormal, aLimb, prevModel[index], matrices.windBefore);
         }
         prevWorld = prevModel[index] * vec4(was, 1.0);
+        onModelBefore = mat3(prevModel[index]) * was;
     } else {
-        prevWorld.xyz += sfeWindSway(prevWorld.xyz, prevModel[index][3].xyz, instance.material, matrices.windBefore);
+        vec3 swayBefore = sfeWindSway(prevWorld.xyz, prevModel[index][3].xyz, instance.material, matrices.windBefore);
+        prevWorld.xyz += swayBefore;
+        onModelBefore += swayBefore;
     }
-    prevWorld.xyz = sfeUnderPatch(prevWorld.xyz, instance.entity);
+    onModelBefore += sfeUnderPatch(prevWorld.xyz, instance.entity) - prevWorld.xyz;
 #ifdef SFE_GBUFFER_FUR
-    prevWorld.xyz += furOffset;
+    onModelBefore += furOffset;
 #endif
-    vPrevClip = matrices.prevPVNoJitter * prevWorld;
+    vPrevClip = sfeClipFromEye(matrices.prevPVNoJitter, (prevModel[index][3].xyz - matrices.eyeBefore.xyz) + onModelBefore);
 
-    precise vec4 clipPos = matrices.PV * worldPos;
+    precise vec4 clipPos = sfeClipFromEye(matrices.PV, fromEye);
     gl_Position = clipPos;
     SFE_SCENE_CLIP(gl_Position);
 }

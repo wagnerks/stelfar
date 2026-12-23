@@ -5,7 +5,7 @@
 // where one of the channels it names (Layer::grows) is above 0 somewhere. An application stands in for this file with
 // one of the same name in its content's shaders/. It is included at file scope after sfe.glsl and sfe_scatter.glsl, so a
 // body here reads the field (sfeScatterGround) and the helpers of both; and its own frame data in the user frame set,
-// set 3, bindings 40-63 (UserFrameSet.h), which the pipeline compiling this hook lays out and binds.
+// set 3, bindings 40-71 (UserFrameSet.h), which the pipeline compiling this hook lays out and binds.
 //
 // sfeUserScatterMap is given a point of the field, x/z from its middle, metres.
 //
