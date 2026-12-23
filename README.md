@@ -3,28 +3,40 @@
 A C++23 game engine built as a static library: a GPU-driven deferred renderer over Vulkan, Direct3D 12, Direct3D 11 and
 OpenGL, a data-oriented ECS, physics, audio and network.
 
-![A chrome samurai in a transparent robe on a beach at sunrise, drawn by the engine](docs/images/samurai.webp)
+![A chrome samurai in a transparent robe in a wet alley among neon signs at night, drawn by the engine](docs/images/samurai.webp)
 
 | ![A turbofan engine on its stand in a hangar](docs/images/turbine.webp) | ![An hourglass with a heart in it, glass and liquid, on a table in an old hall](docs/images/heartglass.webp) | ![A 1938 sports car on the cobbles of a castle's yard](docs/images/car.webp) |
 |---|---|---|
 
-Recorded from the engine, not retouched. Each stands in a place made of one photograph: the
-[environment](docs/primitives.md#environment) that lights it and is mirrored in it, its sun, where it has one, taken out as
-a directional light, and what is round the model -- the ground is lit as any other surface, so the shadows fall on it. The
-stand under the turbofan and the table were made for it. The saturation and the contrast are raised a little by the engine's
-own numbers. The photographs are from [Poly Haven](https://polyhaven.com), CC0:
-[Umhlanga Sunrise](https://polyhaven.com/a/umhlanga_sunrise) by Greg Zaal,
+Recorded from the engine, not retouched. The samurai's alley is all models, lit by twelve point lights with shadows and by
+an [environment](docs/primitives.md#environment) rendered in Blender from the middle of the same alley; the signs in the
+puddles are the engine's reflections. The other three stand each in a place made of one photograph: the environment that
+lights it and is mirrored in it, its sun, where it has one, taken out as a directional light, and what is round the model --
+the ground is lit as any other surface, so the shadows fall on it. The stand under the turbofan and the table were made for
+it. The saturation and the contrast are raised a little by the engine's own numbers. The photographs are from
+[Poly Haven](https://polyhaven.com), CC0:
 [Hangar Interior](https://polyhaven.com/a/hangar_interior) by Dimitrios Savva and Jarod Guest,
 [Old Hall](https://polyhaven.com/a/old_hall) by Sergej Majboroda,
 [Furstenstein](https://polyhaven.com/a/furstenstein) by Grzegorz Wronkowski. The models are
 other people's work, under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
 [Cyber Samurai](https://sketchfab.com/3d-models/cyber-samurai-26ccafaddb2745ceb56ae5cfc65bfed5) by KhoaMinh
-(its eyes made brighter and bluer, its robe given a clear coat),
+(its eyes made brighter and bluer, its robe given a clear coat and a thickness),
 [Turbine | Turbofan Engine](https://sketchfab.com/3d-models/turbine-turbofan-engine-349790f8fdbe4d82bbd04240d8c9a5fb) by
 blenderbirb, [The Steampunk Heartglass](https://sketchfab.com/3d-models/the-steampunk-heartglass-fbx-341229405f3a4da8aef5fd43c3b8cdfa)
 by RomarovArt (its three glass balls made a mesh each), [ZIS-101A Sport (1938)](https://sketchfab.com/3d-models/zis-101a-sport-1938-a361c0f7b7e041fc8f3437a5cbec681a)
-by Comrade1280 (its ground plane left out).
+by Comrade1280 (its ground plane left out). The alley is put together of
+[Japanese street at night](https://sketchfab.com/3d-models/japanese-street-at-night-fb1bdcd71a5544d699379d2d13dd1171) by
+AFX/CGMotion 3DModel Maker (its far wall taken away, its ground made wet),
+[Cyberpunk Noodle Kiosk](https://sketchfab.com/3d-models/cyberpunk-noodle-kiosk-environment-prop-443d2448daf441ffa7cfdcce8169610e)
+by Marina Belov,
+[Cyberpunk station](https://sketchfab.com/3d-models/cyberpunk-station-36a716f3ce0c47f2a37a424789414b90) by
+Daniel.Orlando.Tapia (its walls made dark),
+[Game Ready Japanese Small Vertical Neon Sign](https://sketchfab.com/3d-models/game-ready-japanese-small-vertical-neon-sign-5849c107ecb7472bb1eef028f5b97f0d)
+by Alex Bes and
+[Japanese Neon Street Sign](https://sketchfab.com/3d-models/japanese-neon-street-sign-c91524e74c8c463ca3ddf71bc73911db) by
+Jackmcm (both in several colours), the glow of them all set anew; the neon tubes on the walls and the towers behind were
+made for it.
 
 It is a library in the full sense. It has no editor project to open and no main loop that takes your program over, and it
 knows nothing of any game: your application makes the window, picks the engine's systems and render passes it wants, puts
