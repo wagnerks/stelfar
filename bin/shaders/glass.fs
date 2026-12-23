@@ -6,16 +6,10 @@
 // What an application lays on the glass (sfe_user_glass.glsl; the engine's defaults lay nothing).
 #include "sfe_user_glass.glsl"
 
-// How far a body of glass throws what is seen through it, metres: about its own thickness, of a thing held in a hand or
-// two. What stands nearer behind it is bent by no more than the way to it.
-const float kBodyReach = 0.25;
-// How much more blue is bent than green, and green than red.
-const float kDispersion = 0.03;
-
 // A transparent surface (MaterialComponent::transparent): as much glass as its material's transmission and that map say,
 // the rest of it a surface lit as any other and laid over what is behind by its opacity. Glass is a wall that filters what
-// is behind it, whatever that is, other glass too, and mirrors what is round it; a body of it (MaterialComponent::thick)
-// bends the opaque picture behind as well. A clear coat (MaterialComponent::clearcoat) lies over either, smooth over its
+// is behind it, whatever that is, other glass too, and mirrors what is round it; what a body of it (MaterialComponent::thickness)
+// bends has been bent in that picture already (glass_bend.fs, glass_bent.fs). A clear coat (MaterialComponent::clearcoat) lies over either, smooth over its
 // bumps, and mirrors by a roughness of its own.
 
 // What a wall mirrors of the light: at the side it comes in by and, of what goes on, at the side it leaves by, back and
@@ -37,17 +31,11 @@ void main() {
 
     vec4 albedoTexel = sfeTransparentTexel(material.albedoSlot, 1u);
     vec3 albedo = material.tint * pow(max(albedoTexel.rgb, vec3(0.0)), vec3(2.2));
-    // Its roughness and its metal, each times what its picture says of it: one picture for both, as glTF packs them.
-    float roughness = material.matRoughness;
-    float metallic = material.matMetallic;
-    if (material.transparent.z > 0.5) {
-        vec4 texel = sfeTransparentTexel(material.transparent.z, 8u);
-        roughness *= sfeChannel(material.channels, texel, kSfeRoughnessChannel);
-        metallic *= (uint(material.mapMask + 0.5) & 2u) != 0u ? sfeChannel(material.channels, texel, kSfeMetallicChannel) : 1.0;
-    }
+    vec2 roughMetal = sfeTransparentRoughMetal(material);
+    float metallic = roughMetal.y;
     // No smoother than the picture says glass is, and as rough as the normals inside the pixel spread its highlight.
-    roughness = sfeFilteredRoughness(N, clamp(max(roughness, params.roughness), 0.045, 1.0), shortened);
-    float transmission = material.transparent.x * sfeTransparentTexel(material.transparent.w, 256u).r * (1.0 - metallic);
+    float roughness = sfeFilteredRoughness(N, clamp(max(roughMetal.x, params.roughness), 0.045, 1.0), shortened);
+    float transmission = sfeTransmission(material, metallic);
     bool body = (uint(material.mapMask + 0.5) & 256u) != 0u;
     float walled = body ? 0.0 : transmission;
 
@@ -90,26 +78,17 @@ void main() {
     // As glass: what it lets through, filtered by its colour as far as its opacity says: glTF's thin wall, of whose light a
     // share as large as the alpha comes out times the colour, the rest as it was.
     vec3 through = mix(vec3(1.0), clamp(albedo, vec3(0.0), vec3(1.0)), covers) * (vec3(1.0) - F) * (vec3(1.0) - coatMirrors);
-    vec2 straight = gl_FragCoord.xy / params.resolution;
-    vec3 behind;
-    if (body) {
-        float path;
-        vec2 bent = sfeSeenThrough(refract(-V, N, 1.0 / ior), kBodyReach, path) - straight;
-        behind = vec3(texture(sceneCopy, straight + bent * (1.0 - kDispersion)).r, texture(sceneCopy, straight + bent).g,
-            texture(sceneCopy, straight + bent * (1.0 + kDispersion)).b);
-    } else {
-        behind = textureLod(sceneCopy, straight, 0.0).rgb;
-    }
+    vec3 behind = textureLod(sceneCopy, gl_FragCoord.xy / params.resolution, 0.0).rgb;
     // What the application lays on the glass (sfe_user_glass.glsl): it may change what shows through; x how clouded the
     // glass is, y how much of it is hidden under `over`, a colour already lit.
     vec3 shown = behind * through;
     vec3 over;
     vec2 laid = sfeUserGlass(N, params.lightColor, nDotL, shown, over);
-    // A wall lets the picture itself through, everything drawn behind it so far: the blend dims it by the least any of its
-    // colours is let through by, and what the others are let through by more is added from the opaque picture. A body, or
-    // a clouded wall, puts what is behind it in itself.
+    // It lets the picture itself through, everything drawn behind it so far: the blend dims it by the least any of its
+    // colours is let through by, and what the others are let through by more is added from the opaque picture. A clouded one
+    // puts what is behind it in itself.
     float least = min(through.r, min(through.g, through.b));
-    float own = body ? 1.0 : clamp(laid.x, 0.0, 1.0);
+    float own = clamp(laid.x, 0.0, 1.0);
     vec3 glass = mix(behind * (through - vec3(least)), shown, own);
     float glassCovers = mix(1.0 - least, 1.0, own);
 

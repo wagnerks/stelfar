@@ -51,7 +51,7 @@ namespace SFE::ModelCacheTests {
 		p.material[NORMALS].channels = { 2, { 3, 1 } };
 		p.material.alphaCutout = true;
 		p.material.roughness = 0.7f;
-		p.material.thick = vertices % 2 == 0;
+		p.material.thickness = vertices % 2 == 0 ? 0.02f : 0.f;
 		p.material.edgeFade = vertices % 3 == 0;
 		p.material.fillLight = vertices % 5 == 0;
 		p.material.translucency = static_cast<float>(vertices % 3) * 0.35f;
@@ -164,7 +164,7 @@ namespace SFE::ModelCacheTests {
 			}
 			EXPECT_EQ(a.material.alphaCutout, b.material.alphaCutout) << a.nodeName;
 			EXPECT_EQ(a.material.roughness, b.material.roughness) << a.nodeName;
-			EXPECT_EQ(a.material.thick, b.material.thick) << a.nodeName;
+			EXPECT_EQ(a.material.thickness, b.material.thickness) << a.nodeName;
 			EXPECT_EQ(a.material.edgeFade, b.material.edgeFade) << a.nodeName;
 			EXPECT_EQ(a.material.fillLight, b.material.fillLight) << a.nodeName;
 			EXPECT_EQ(a.material.translucency, b.material.translucency) << a.nodeName;

@@ -73,7 +73,7 @@ namespace SFE::PropertiesModule::ModelBinding {
 			keep(given.user, changed.user, fresh.user);
 			keep(given.dissolve, changed.dissolve, fresh.dissolve);
 			keep(given.translucency, changed.translucency, fresh.translucency);
-			keep(given.thick, changed.thick, fresh.thick);
+			keep(given.thickness, changed.thickness, fresh.thickness);
 			keep(given.edgeFade, changed.edgeFade, fresh.edgeFade);
 			keep(given.fillLight, changed.fillLight, fresh.fillLight);
 			keep(given.skin, changed.skin, fresh.skin);

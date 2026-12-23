@@ -36,8 +36,10 @@ namespace SFE::Render {
 			// Bit 16 a thin sheet that light comes through (MaterialComponent::thin); how much of it is relief2.x.
 			m.mapMask += src.thin() ? 16.f : 0.f;
 			m.relief2[0] = std::clamp(src.translucency, 0.f, 1.f);
-			// Bit 256 a cut-out bounding a body (MaterialComponent::thick): its back faces lit as its inside.
-			m.mapMask += src.thick ? 256.f : 0.f;
+			// Bit 256 bounding a body (MaterialComponent::thickness): a cut-out's back faces lit as its inside, glass bending
+			// what is behind it as far as the body is thick.
+			m.mapMask += src.thick() ? 256.f : 0.f;
+			m.fur2[3] = (std::max)(0.f, src.thickness);
 			// Bit 512 crossed cards that fade turned edge-on to the eye (MaterialComponent::edgeFade).
 			m.mapMask += src.edgeFade ? 512.f : 0.f;
 			// Bit 1024 its own light a fill of its shade, dimmed with the sky's (MaterialComponent::fillLight).

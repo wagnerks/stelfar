@@ -494,6 +494,51 @@ namespace SFE::EngineTests {
 		EXPECT_TRUE(found);
 	}
 
+	// A body of glass has its group bend what is behind it, drawn or not by the walls it is sorted among; a wall alone bends nothing.
+	TEST(FeaturePasses, ABodyOfGlassBendsWhatIsBehindIt) {
+		auto& registry = ECSHandler::registry();
+		auto& scene = renderer().scene();
+		const auto list = Render::GpuScene::List::Transparent;
+		const auto bends = [&] {
+			bool any = false;
+			for (const auto& group : scene.groups(list)) {
+				any |= group.bends;
+				EXPECT_TRUE(!group.bends || group.fragmentShader == ComponentsModule::DefaultGlassFS) << group.fragmentShader;
+			}
+			return any;
+		};
+		std::vector<ecss::EntityId> made;
+		const Finally remove([&] {
+			for (const auto id : made) {
+				ECSHandler::destroyEntity(id);
+			}
+			step(2);
+		});
+		const bool before = bends();
+		const auto spawn = [&](const float thickness) {
+			const auto was = scene.instances(list);
+			const auto id = registry.takeEntity();
+			made.push_back(id);
+			registry.addComponent<TransformComponent>(id, id);
+			registry.addComponent<MeshComponent>(id)->meshGraph.root().value = { (1u << 21) + 43, 0, 0, 3, 3 };
+			ComponentsModule::MaterialComponent material;
+			material.transparent = true;
+			material.transmission = 1.f;
+			material.thickness = thickness;
+			*registry.addComponent<ComponentsModule::MaterialComponent>(id) = material;
+			SystemsModule::TasksManager::instance()->notify({ id, SystemsModule::MESH_UPDATED });
+			for (int n = 0; n < 300 && scene.instances(list) == was; ++n) {
+				step();
+			}
+			step(1);
+			EXPECT_GT(scene.instances(list), was);
+		};
+		spawn(0.f);
+		EXPECT_EQ(bends(), before) << "a wall of glass bends";
+		spawn(0.05f);
+		EXPECT_TRUE(bends());
+	}
+
 	// Glass in the scene makes the glass pass on the next frame, its pipelines as it draws; the last glass gone, the
 	// pass goes, and all it made with it.
 	TEST(FeaturePasses, GlassGoesWithTheLastOfIt) {

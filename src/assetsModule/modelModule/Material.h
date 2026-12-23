@@ -183,9 +183,9 @@ namespace SFE {
 		// glTF emissiveFactor times its emissive strength: the light the surface gives off, in the lighting's units, times
 		// the emissive texture where there is one. None by default.
 		Math::Vec3 emissive{ 0.f, 0.f, 0.f };
-		// A cut-out or transparent surface that bounds a body (glTF KHR_materials_volume with a thickness), not a thin leaf
-		// or a pane: a tuft of needles drawn as its outside, a lens. See MaterialComponent::thick.
-		bool thick = false;
+		// Metres thick the body is that a cut-out or transparent surface bounds (glTF KHR_materials_volume's thickness): a tuft
+		// of needles drawn as its outside, a lens; 0 a thin leaf, a pane. See MaterialComponent::thickness.
+		float thickness = 0.f;
 		// How much of the light behind it comes through it, 0 none to 1 (glTF's KHR_materials_diffuse_transmission factor). See
 		// MaterialComponent::translucency.
 		float translucency = 0.f;

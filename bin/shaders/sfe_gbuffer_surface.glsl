@@ -424,7 +424,7 @@ void main() {
     float sss = 0.0;
     if (cutout) {
         Nw = normalize(TBN[2]);
-        // A cut-out bounding a body (bit 256, MaterialComponent::thick) seen from behind is that body's inside.
+        // A cut-out bounding a body (bit 256, MaterialComponent::thickness) seen from behind is that body's inside.
         if ((maps & 256u) != 0u && !gl_FrontFacing) {
             Nw = -Nw;
         }

@@ -189,7 +189,7 @@ namespace SFE::Render::MaterialRules {
 		mix(material.decalSet);
 		mix(material.ground ? 1ull : 0ull);
 		mix(static_cast<uint64_t>(std::clamp(material.translucency, 0.f, 1.f) * 4096.f));
-		mix(material.thick ? 1ull : 0ull);
+		mix(static_cast<uint64_t>((std::max)(material.thickness, 0.f) * 65536.f));
 		mix(material.edgeFade ? 1ull : 0ull);
 		mix(material.fillLight ? 1ull : 0ull);
 		mix(static_cast<uint64_t>(std::clamp(material.skin, 0.f, 1.f) * 4096.f));

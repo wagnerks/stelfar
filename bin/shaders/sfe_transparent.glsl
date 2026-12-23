@@ -59,6 +59,22 @@ vec4 sfeTransparentTexel(float slot, uint uvBit) {
     return texture(albedoMaps[uint(slot + 0.5)], uv);
 }
 
+// Its roughness (x) and its metal (y), each times what its picture says of it: one picture for both, as glTF packs them.
+vec2 sfeTransparentRoughMetal(SfeMaterial m) {
+    vec2 both = vec2(m.matRoughness, m.matMetallic);
+    if (m.transparent.z > 0.5) {
+        vec4 texel = sfeTransparentTexel(m.transparent.z, 8u);
+        both.x *= sfeChannel(m.channels, texel, kSfeRoughnessChannel);
+        both.y *= (uint(m.mapMask + 0.5) & 2u) != 0u ? sfeChannel(m.channels, texel, kSfeMetallicChannel) : 1.0;
+    }
+    return both;
+}
+
+// How much of it is glass here (MaterialComponent::transmission and its map), none of its metal.
+float sfeTransmission(SfeMaterial m, float metallic) {
+    return m.transparent.x * sfeTransparentTexel(m.transparent.w, 256u).r * (1.0 - metallic);
+}
+
 // A normal the eye cannot see (a silhouette's, a bump's) turned as far as it can.
 vec3 sfeSeenNormal(vec3 N, vec3 V) {
     float away = dot(N, V);
@@ -97,7 +113,8 @@ vec3 sfeTransparentNormal(vec3 V, out float shortened, out vec3 unbumped) {
 
 // Where in the picture behind (sceneCopy) the eye's ray from this surface ends, bent to `ray`: followed to the opaque
 // thing behind, `reach` metres at most (0: to that thing however far, and unbent where there is none). `path` is how far
-// behind the surface that thing is, 0 for none.
+// behind the surface that thing is, 0 for none. Where the bent ray would end on something before this surface it is bent
+// by as much less as keeps it off, so that the foreground's silhouette is not dragged across the surface.
 vec2 sfeSeenThrough(vec3 ray, float reach, out float path) {
     vec2 uv = gl_FragCoord.xy / params.resolution;
     float z = textureLod(sceneDepth, uv, 0.0).r;
@@ -105,13 +122,16 @@ vec2 sfeSeenThrough(vec3 ray, float reach, out float path) {
     float along = reach <= 0.0 ? path : path > 0.0 ? min(path, reach) : reach;
     vec4 projected = matrices.PV * vec4(FragPos + ray * along, 1.0);
     if (projected.w > 0.0 && along > 0.0) {
-        vec2 bent = projected.xy / projected.w * 0.5 + 0.5;
-        // A bend onto the foreground would drag its silhouette across the surface.
-        if (all(greaterThanEqual(bent, vec2(0.0))) && all(lessThanEqual(bent, vec2(1.0)))) {
+        vec2 bend = projected.xy / projected.w * 0.5 + 0.5 - uv;
+        for (float share = 1.0; share > 0.2; share *= 0.5) {
+            vec2 bent = uv + bend * share;
+            if (any(lessThan(bent, vec2(0.0))) || any(greaterThan(bent, vec2(1.0)))) {
+                continue;
+            }
             float behind = textureLod(sceneDepth, bent, 0.0).r;
             if (behind > 1.0 - gl_FragCoord.z && (behind < 1.0 || reach > 0.0)) {
-                uv = bent;
-                path = behind < 1.0 ? length(sfeScenePosition(sceneDepth, uv, matrices.invProjection, matrices.invView) - FragPos) : 0.0;
+                path = behind < 1.0 ? length(sfeScenePosition(sceneDepth, bent, matrices.invProjection, matrices.invView) - FragPos) : 0.0;
+                return bent;
             }
         }
     }

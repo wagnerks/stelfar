@@ -21,6 +21,7 @@
 #include "mathModule/VectorOperations.h"
 #include "mathModule/MatrixOperators.h"
 #include "renderModule/EntityUser.h"
+#include "renderModule/GBuffer.h"
 #include "renderModule/Limbs.h"
 #include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
@@ -29,6 +30,12 @@
 #include "systemsModule/systems/RenderSystem.h"
 
 using namespace SFE::Render::RenderPasses;
+
+namespace {
+	// glass_bent.fs's inputs: the picture behind, and how far aside it is seen.
+	constexpr uint32_t kBentPicture = 0;
+	constexpr uint32_t kBends = 1;
+}
 
 void TransparentPass::init(SystemsModule::RenderData& renderDataHandle) {
 
@@ -77,10 +84,39 @@ void TransparentPass::init(SystemsModule::RenderData& renderDataHandle) {
 
 void TransparentPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	mLayer.resize(renderDataHandle);
+	// Made again at the new size by the next glass that bends.
+	mBends.reset();
 }
 
-SFE::Render::PipelineHandle TransparentPass::pipelineFor(const std::string& vertexShader, const std::string& fragmentShader, bool depthOnly) {
-	const auto key = vertexShader + '|' + (depthOnly ? fragmentShader + "|depth" : fragmentShader);
+bool TransparentPass::prepareBends(SystemsModule::RenderData& renderDataHandle) {
+	auto* rhi = Engine::instance()->rhi();
+	if (!mBendPass) {
+		RenderPassDesc desc;
+		desc.colorAttachmentCount = 1;
+		desc.colorAttachments[0].loadOp = AttachmentLoadOp::Clear;
+		desc.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
+		desc.colorAttachments[0].format = TextureFormat::RG16F;
+		desc.hasDepthStencil = true;
+		desc.depthAttachment.loadOp = AttachmentLoadOp::Load;
+		desc.depthAttachment.storeOp = AttachmentStoreOp::Store;
+		desc.depthAttachment.format = kGBufferDepthFormat;
+		desc.depthAttachment.clipZeroToOne = true;
+		mBendPass = own(rhi->createRenderPass(desc));
+
+		DescriptorSetLayoutDesc layout;
+		layout.bindings.emplace_back(kBentPicture, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+		layout.bindings.emplace_back(kBends, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+		mBentLayout = own(rhi->createDescriptorSetLayout(layout));
+		mBentPipeline = own(rhi->createGraphicsPipeline(Utils::screenPipeline(mShaders, mLayer.pass(), { mBentLayout }, "shaders/glass_bent.fs")));
+	}
+	if (!mBends) {
+		mBends = renderDataHandle.resources->target(name() + ".bends", { TextureFormat::RG16F });
+	}
+	return mBends && mBentPipeline;
+}
+
+SFE::Render::PipelineHandle TransparentPass::pipelineFor(const std::string& vertexShader, const std::string& fragmentShader, const Draws draws) {
+	const auto key = vertexShader + '|' + fragmentShader + (draws == Draws::Depth ? "|depth" : draws == Draws::Bend ? "|bend" : "");
 	if (const auto it = mPipelines.find(key); it != mPipelines.end()) {
 		return it->second.get();
 	}
@@ -92,10 +128,14 @@ SFE::Render::PipelineHandle TransparentPass::pipelineFor(const std::string& vert
 	}
 	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, fragmentShader));
 	// Only where it is, through the shader's own discards: the colour under it is kept as it is.
-	if (depthOnly) {
+	if (draws == Draws::Depth) {
 		desc.depthStencilState.depthWrite = true;
 		desc.blend.srcColor = BlendFactor::Zero;
 		desc.blend.dstColor = BlendFactor::One;
+	}
+	if (draws == Draws::Bend) {
+		desc.blend.dstColor = BlendFactor::One;
+		desc.renderPass = mBendPass;
 	}
 	// A missing shader is remembered too, as nothing drawn: otherwise it is compiled again every frame.
 	const auto pipeline = desc.shaders.vertex && desc.shaders.fragment ? rhi->createGraphicsPipeline(desc) : PipelineHandle{};
@@ -129,13 +169,22 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 		uint32_t group;
 		PipelineHandle pipeline;
 		PipelineHandle depthFirst;
+		PipelineHandle bend;
 	};
+	bool bends = false;
 	std::vector<Drawn> drawn;
 	for (uint32_t group = 0; group < groups.size(); ++group) {
 		const auto pipeline = pipelineFor(groups[group].vertexShader, groups[group].fragmentShader);
 		if (pipeline && scene.sortTransparent(cmd, mGroups[group].view, group, renderDataHandle.mCamFrustum, renderDataHandle.mCameraPos,
 			renderDataHandle.mViewDir)) {
-			drawn.push_back({ group, pipeline, groups[group].solid ? pipelineFor(groups[group].vertexShader, groups[group].fragmentShader, true) : PipelineHandle{} });
+			auto& one = drawn.emplace_back(Drawn{ .group = group, .pipeline = pipeline });
+			if (groups[group].solid) {
+				one.depthFirst = pipelineFor(groups[group].vertexShader, groups[group].fragmentShader, Draws::Depth);
+			}
+			if (groups[group].bends && prepareBends(renderDataHandle)) {
+				one.bend = pipelineFor(groups[group].vertexShader, "shaders/glass_bend.fs", Draws::Bend);
+				bends = bends || one.bend;
+			}
 		}
 	}
 	if (drawn.empty()) {
@@ -232,7 +281,8 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 	// frame, and writing a set the previous frame still binds costs a copy of it.
 	const auto slot = frameSlot();
 	std::vector<WriteDescriptor> all;
-	for (const auto& [group, pipeline, depthFirst] : drawn) {
+	for (const auto& one : drawn) {
+		const auto group = one.group;
 		auto& sets = mGroups[group].sets;
 		sets.resize(frameSlots());
 		if (!sets[slot]) {
@@ -244,24 +294,62 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 		}
 		all.push_back({ .set = sets[slot], .binding = 3, .buffers{ { mGroups[group].view.visible } } });
 	}
+	if (bends) {
+		mBentSets.resize(frameSlots());
+		if (!mBentSets[slot]) {
+			mBentSets[slot] = own(rhi->allocateDescriptorSet(mBentLayout));
+		}
+		auto picture = mLayer.colour(mBentSets[slot]);
+		picture.binding = kBentPicture;
+		all.push_back(std::move(picture));
+		all.push_back({ .set = mBentSets[slot], .binding = kBends, .images{ { mBends, frame.sampler(FrameId::SceneDepth) } } });
+	}
 	rhi->updateDescriptorSets(all);
 
-	mLayer.begin(cmd);
 	const auto* meshes = SFE::MeshVaoRegistry::instance();
-	for (const auto& [group, pipeline, depthFirst] : drawn) {
-		for (const auto& one : { depthFirst, pipeline }) {
-			if (!one) {
-				continue;
-			}
-			rhi->cmdBindPipeline(cmd, one);
-			meshes->bindVertexBuffers(cmd);
-			rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
-			const DescriptorSetHandle set = mGroups[group].sets[slot];
-			rhi->cmdBindDescriptorSets(cmd, one, 0, &set, 1, &params.offset, 1);
-			// The application's frame data, after the pass's own set (UserFrameSet::bind).
-			UserFrameSet::instance().bind(cmd, one);
-			scene.drawSorted(cmd, mGroups[group].view, group);
+	const auto draw = [&](const uint32_t group, const PipelineHandle pipeline) {
+		if (!pipeline) {
+			return;
 		}
+		rhi->cmdBindPipeline(cmd, pipeline);
+		meshes->bindVertexBuffers(cmd);
+		rhi->cmdBindIndexBuffer(cmd, meshes->indexBuffer(), IndexType::Uint32, 0);
+		const DescriptorSetHandle set = mGroups[group].sets[slot];
+		rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &set, 1, &params.offset, 1);
+		// The application's frame data, after the pass's own set (UserFrameSet::bind).
+		UserFrameSet::instance().bind(cmd, pipeline);
+		scene.drawSorted(cmd, mGroups[group].view, group);
+	};
+
+	// The picture behind bent once by all the glass over it, before any of that is drawn: how far each body of it throws
+	// the eye's ray is added up, whatever their order, and the opaque picture put through the sum. The layers then filter
+	// and mirror over it as walls do, so none hides another, and what is laid on them stays where it is.
+	const FramebufferHandle bendsTarget = bends
+		? renderDataHandle.resources->framebuffer(mBends, frame.texture(FrameId::GBufferDepth), mBendPass) : FramebufferHandle{};
+	if (bendsTarget) {
+		RenderPassBeginInfo begin;
+		begin.framebuffer = bendsTarget;
+		begin.renderPass = mBendPass;
+		begin.width = static_cast<int>(mParams.resolution.x);
+		begin.height = static_cast<int>(mParams.resolution.y);
+		rhi->cmdBeginRenderPass(cmd, begin);
+		for (const auto& one : drawn) {
+			draw(one.group, one.bend);
+		}
+		rhi->cmdEndRenderPass(cmd);
+
+		mLayer.begin(cmd);
+		rhi->cmdBindPipeline(cmd, mBentPipeline);
+		const DescriptorSetHandle set = mBentSets[slot];
+		rhi->cmdBindDescriptorSets(cmd, mBentPipeline, 0, &set, 1, nullptr, 0);
+		Utils::renderQuad(cmd);
+		rhi->cmdEndRenderPass(cmd);
+	}
+
+	mLayer.begin(cmd);
+	for (const auto& one : drawn) {
+		draw(one.group, one.depthFirst);
+		draw(one.group, one.pipeline);
 	}
 	rhi->cmdEndRenderPass(cmd);
 }

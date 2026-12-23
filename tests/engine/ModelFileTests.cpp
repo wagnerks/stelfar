@@ -76,11 +76,11 @@ namespace SFE::EngineTests {
 		}
 		ASSERT_EQ(by.size(), std::size(materials));
 		EXPECT_TRUE(by["wall"].transparent);
-		EXPECT_FALSE(by["wall"].thick);
+		EXPECT_EQ(by["wall"].thickness, 0.f);
 		EXPECT_FLOAT_EQ(by["wall"].transmission, 0.5f);
 		EXPECT_FLOAT_EQ(by["wall"].opacity, 0.25f);
 		EXPECT_TRUE(by["body"].transparent);
-		EXPECT_TRUE(by["body"].thick);
+		EXPECT_FLOAT_EQ(by["body"].thickness, 0.1f);
 		EXPECT_TRUE(by["film"].transparent);
 		EXPECT_FALSE(by["film"].alphaCutout);
 		EXPECT_EQ(by["film"].transmission, 0.f);

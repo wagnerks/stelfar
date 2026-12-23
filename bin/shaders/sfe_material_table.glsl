@@ -40,7 +40,8 @@ struct SfeMaterial {
     float skin;             // how much of it is skin, 0..1 (MaterialComponent::skin): the scatter under it (sfeUserSkin)
     float channels;         // which channel of its texture each map is read from: sfeChannel, sfeNormalTexel
     vec4 fur;               // its fur (MaterialComponent::fur): x length in metres (0 none), y shells, z density, w thickness
-    vec4 fur2;              // x droop, y root shade, z metres it is drawn to
+    vec4 fur2;              // x droop, y root shade, z metres it is drawn to; w not its fur's: metres thick the body
+                            // it bounds is (MaterialComponent::thickness), 0 a thin sheet
     vec4 transparent;       // transparent: x how much of the light in it goes on through it (MaterialComponent::transmission);
                             // y normal map, z roughness, w transmission among the textures albedoSlot is in, 0 none
 };

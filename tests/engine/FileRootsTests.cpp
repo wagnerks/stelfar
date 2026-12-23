@@ -176,7 +176,7 @@ namespace SFE::EngineTests {
 	}
 
 	TEST(ShaderInclude, TransparentMaterialsCompileWithSceneColourAndDepth) {
-		for (const char* path : { "shaders/glass.fs", "shaders/transmission.fs" }) {
+		for (const char* path : { "shaders/glass.fs", "shaders/glass_bend.fs", "shaders/transmission.fs" }) {
 			SCOPED_TRACE(path);
 			const auto source = expanded(path);
 			ASSERT_FALSE(source.empty());
@@ -188,8 +188,9 @@ namespace SFE::EngineTests {
 			Render::RenderPasses::TransparentLayer::layout(inputs);
 			ASSERT_EQ(inputs.bindings.size(), 2u);
 			for (const auto& input : inputs.bindings) {
-				// Default glass can leave the opaque depth unused.
-				if (std::string_view(path) == "shaders/glass.fs" && input.binding == 12u) {
+				// Glass leaves the opaque depth to its bend, and that leaves the colour to it.
+				if ((std::string_view(path) == "shaders/glass.fs" && input.binding == 12u)
+					|| (std::string_view(path) == "shaders/glass_bend.fs" && input.binding == 6u)) {
 					continue;
 				}
 				bool read = false;

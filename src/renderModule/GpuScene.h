@@ -82,6 +82,7 @@ namespace SFE::Render {
 			bool transparent = false;  // drawn as the glass shadow proxy; point lights skip it
 			// Glass
 			bool solid = false;        // its nearest surface alone (MaterialComponent::solidGlass)
+			bool bends = false;        // the engine's glass, a body of it among it (MaterialComponent::thickness): it bends what is behind
 
 			uint32_t firstBatch = 0;
 			uint32_t batchCount = 0;

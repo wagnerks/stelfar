@@ -983,7 +983,11 @@ namespace SFE::Render {
 		// glass is little of a scene.
 		group.skinned = true;
 		const auto key = group.vertexShader + '|' + transparentShader;
-		return groupFor(List::Transparent, material.solidGlass ? key + "|solid" : key, std::move(group));
+		const auto index = groupFor(List::Transparent, material.solidGlass ? key + "|solid" : key, std::move(group));
+		if (material.thick() && transparentShader == ComponentsModule::DefaultGlassFS) {
+			mLists[static_cast<size_t>(List::Transparent)].groups[index].bends = true;
+		}
+		return index;
 	}
 
 	uint32_t GpuScene::gbufferGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material, const bool worded,
