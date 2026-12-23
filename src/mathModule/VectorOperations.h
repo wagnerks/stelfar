@@ -122,8 +122,7 @@ namespace SFE::Math {
 	// Rodrigues' formula; axis must be unit length
 	template<typename T>
 	[[nodiscard]] inline Vector<T, 3> rotate(const Vector<T, 3>& v, T angle, const Vector<T, 3>& axis) {
-		const T c = Portable::cos(angle);
-		const T s = Portable::sin(angle);
+		const auto [s, c] = Portable::sinCos(angle);
 		return v * c + cross(axis, v) * s + axis * (dot(axis, v) * (static_cast<T>(1) - c));
 	}
 

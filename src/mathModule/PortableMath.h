@@ -13,10 +13,10 @@
 // turns on the last bit. What the library may be asked for there as well, exact everywhere: sqrt, floor, ceil, round, lround,
 // fmod, remainder, abs.
 //
-// Of a float each is worked out in double and rounded once: the float nearest the true value but for one in some hundred
-// millions. Of a double, within two of the last place.
+// Of a float each is worked out in double and rounded once: the float nearest the true value but for one in some ten
+// millions (Quick, about as fast as the systems' libraries). Of a double, within two of the last place.
 //
-// The series are those of fdlibm (e_exp.c, e_log.c, k_sin.c, k_cos.c, e_rem_pio2.c, s_atan.c):
+// A double's series are those of fdlibm (e_exp.c, e_log.c, k_sin.c, k_cos.c, e_rem_pio2.c, s_atan.c):
 //   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
 //   Developed at SunSoft, a Sun Microsystems, Inc. business.
 //   Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved.
@@ -199,54 +199,300 @@ namespace SFE::Math::Portable {
 		}
 	}
 
+	// The same of floats, faster: the float an exact double, what is left of it past the nearest place of a table small enough
+	// for a short series, whose pieces wait for each other as little as can be (Estrin's order: a processor works out several
+	// at once). The series go through Chebyshev's points of their stretch, within 1e-15 of the function there. What lies past
+	// their reach (endless, no number, too large) is Detail's.
+	namespace Quick {
+		using Detail::kPi;
+		constexpr double kHalfPi = 1.57079632679489655800e+00;
+		constexpr double kEndless = std::numeric_limits<double>::infinity();
+		// What a double under 2^51 added to it is rounded by to a whole number, its low bits that number.
+		constexpr double kShift = 6755399441055744.0;
+
+		// The bits of 2 to each thirty-second, less what the thirty-seconds' own count adds to them; and (2^(r / 32) - 1) / r, r
+		// within a half.
+		constexpr uint64_t kTwos[] = {
+			0x3ff0000000000000ull, 0x3fefd9b0d3158574ull, 0x3fefb5586cf9890full, 0x3fef9301d0125b51ull, 0x3fef72b83c7d517bull, 0x3fef54873168b9aaull,
+			0x3fef387a6e756238ull, 0x3fef1e9df51fdee1ull, 0x3fef06fe0a31b715ull, 0x3feef1a7373aa9cbull, 0x3feedea64c123422ull, 0x3feece086061892dull,
+			0x3feebfdad5362a27ull, 0x3feeb42b569d4f82ull, 0x3feeab07dd485429ull, 0x3feea47eb03a5585ull, 0x3feea09e667f3bcdull, 0x3fee9f75e8ec5f74ull,
+			0x3feea11473eb0187ull, 0x3feea589994cce13ull, 0x3feeace5422aa0dbull, 0x3feeb737b0cdc5e5ull, 0x3feec49182a3f090ull, 0x3feed503b23e255dull,
+			0x3feee89f995ad3adull, 0x3feeff76f2fb5e47ull, 0x3fef199bdd85529cull, 0x3fef3720dcef9069ull, 0x3fef5818dcfba487ull, 0x3fef7c97337b9b5full,
+			0x3fefa4afa2a490daull, 0x3fefd0765b6e4540ull,
+		};
+		constexpr double kExp[] = { 0.02166084939249829, 0.0002345961981994449, 1.6938509724285119e-06, 9.172607532092245e-09, 3.9737238568525983e-11 };
+		// e to `x`.
+		inline float exp(const double x) {
+			if (!(std::fabs(x) < 110.0)) {
+				return static_cast<float>(Detail::exp(x));
+			}
+			const double steps = x * 4.61662413084468283841e+01; // 32 / ln 2
+			const double shifted = steps + kShift;
+			const auto whole = std::bit_cast<uint64_t>(shifted);
+			const double r = steps - (shifted - kShift);
+			const double r2 = r * r;
+			const double two = std::bit_cast<double>(kTwos[whole & 31] + (whole << 47));
+			return static_cast<float>(two + two * (r * kExp[0] + r2 * ((kExp[1] + r * kExp[2]) + r2 * (kExp[3] + r * kExp[4]))));
+		}
+
+		// A number near the middle of each thirty-second of a doubling, turned over, and the logarithm of what it was turned
+		// over from; and (ln(1 + r) - r) / r^2, r within a sixty-fourth.
+		struct Logarithm {
+			double over;
+			double of;
+		};
+		constexpr Logarithm kLogs[] = {
+			{ 1.4222221374511719, -0.35222053398470554 }, { 1.3913040161132812, -0.33024144845196934 }, { 1.3617019653320312, -0.30873536244031663 },
+			{ 1.3333330154418945, -0.2876818340331734 }, { 1.3061227798461914, -0.26706303856875346 }, { 1.2799997329711914, -0.2468598693152473 },
+			{ 1.2549018859863281, -0.22705739103069952 }, { 1.230769157409668, -0.20763930517359794 }, { 1.2075471878051758, -0.1885911847087111 },
+			{ 1.185185432434082, -0.16989924541163243 }, { 1.1636362075805664, -0.1515497640167412 }, { 1.142857551574707, -0.13353175025232733 },
+			{ 1.1228065490722656, -0.11583139829252123 }, { 1.1034479141235352, -0.09843974498765252 }, { 1.0847454071044922, -0.0813453116283524 },
+			{ 1.066666603088379, -0.06453846153292463 }, { 1.049180030822754, -0.048008936064257844 }, { 1.0322580337524414, -0.031748668512257466 },
+			{ 1.0158729553222656, -0.015748297363492616 }, { 1.0, 0.0 }, { 0.9696969985961914, 0.030771628864431744 },
+			{ 0.9411764144897461, 0.06062468142108139 }, { 0.9142856597900391, 0.08961221829433369 }, { 0.8888893127441406, 0.11778255881933894 },
+			{ 0.8648653030395508, 0.14518150320514564 }, { 0.8421049118041992, 0.1718506741592597 }, { 0.8205127716064453, 0.19782580293456642 },
+			{ 0.8000001907348633, 0.22314331289565909 }, { 0.7804880142211914, 0.24783589568371575 }, { 0.7619047164916992, 0.2719337750882883 },
+			{ 0.7441864013671875, 0.2954637360567914 }, { 0.7272729873657227, 0.3184533734907299 },
+		};
+		constexpr double kLog[] = { -0.5, 0.33333333333351023, -0.2500000000001592, 0.1999999942032225, -0.16666666144953557, 0.1429046265012278, -0.1250427354773067 };
+		// Of a float over nothing and not endless; in double.
+		inline double log(const double x) {
+			constexpr uint64_t kFirst = 0x3FE6400000000000ull; // the first of the table's: 0.6953125
+			const auto bits = std::bit_cast<uint64_t>(x);
+			const uint64_t past = bits - kFirst;
+			const Logarithm& place = kLogs[(past >> 47) & 31];
+			const auto twos = static_cast<double>(static_cast<int64_t>(past) >> 52);
+			// To the bit: a float's 24 by the table's 21.
+			const double r = std::bit_cast<double>(bits - (past & 0xFFF0000000000000ull)) * place.over - 1.0;
+			const double r2 = r * r;
+			const double series = (kLog[0] + r * kLog[1]) + r2 * ((kLog[2] + r * kLog[3]) + r2 * ((kLog[4] + r * kLog[5]) + r2 * kLog[6]));
+			return (twos * 6.93147180559945286227e-01 + place.of) + (r + r2 * series);
+		}
+
+		// An angle under kWidest less the nearest whole number of quarter turns, of which the last two bits count.
+		constexpr float kWidest = 1e6f;
+		struct Angle {
+			double r;
+			uint64_t quarter;
+		};
+		inline Angle angle(const double x) {
+			const double shifted = x * 6.36619772367581382433e-01 + kShift;
+			const double quarters = shifted - kShift;
+			return { (x - quarters * 1.57079632673412561417e+00) - quarters * 6.07710050650619224932e-11, std::bit_cast<uint64_t>(shifted) };
+		}
+
+		// (sin r - r) / r^3 and (cos r - 1 + r^2 / 2) / r^4 by r^2, r within an eighth of a turn.
+		constexpr double kSine[] = { -0.16666666666666666, 0.008333333333330936, -0.00019841269836740532, 2.7557316093198404e-06, -2.5051129896450185e-08, 1.5917988979397435e-10 };
+		constexpr double kCosine[] = { 0.041666666666666664, -0.0013888888888887389, 2.48015872987544e-05, -2.755731726587808e-07, 2.087614504941318e-09, -1.1382544645349108e-11 };
+		inline double sine(const double r) {
+			const double z = r * r;
+			const double z2 = z * z;
+			return r + r * z * ((kSine[0] + z * kSine[1]) + z2 * ((kSine[2] + z * kSine[3]) + z2 * (kSine[4] + z * kSine[5])));
+		}
+		inline double cosine(const double r) {
+			const double z = r * r;
+			const double z2 = z * z;
+			return (1.0 - 0.5 * z) + z2 * ((kCosine[0] + z * kCosine[1]) + z2 * ((kCosine[2] + z * kCosine[3]) + z2 * (kCosine[4] + z * kCosine[5])));
+		}
+		// An angle of no whole quarter turn, as most are: itself what is left of it.
+		constexpr float kEighth = 0.785398f;
+		// What the sine is times in each quarter; the cosine, in the one before.
+		constexpr double kSigns[] = { 1.0, 1.0, -1.0, -1.0, 1.0 };
+
+		// (asin s - s) / s^3 by s^2, s up to a half.
+		constexpr double kArcsine[] = {
+			0.1666666666666665, 0.07500000000020764, 0.044642857103423646, 0.03038194736709848,
+			0.02237204763174451, 0.017355259955786323, 0.013929652902326633, 0.011875494382636922,
+			0.0078029494773533175, 0.01603551434914882, -0.010749050339697808, 0.028169218060881414,
+		};
+		inline double arcsine(const double s, const double z) {
+			const double z2 = z * z;
+			const double z4 = z2 * z2;
+			const double first = (kArcsine[0] + z * kArcsine[1]) + z2 * (kArcsine[2] + z * kArcsine[3]);
+			const double second = (kArcsine[4] + z * kArcsine[5]) + z2 * (kArcsine[6] + z * kArcsine[7]);
+			const double third = (kArcsine[8] + z * kArcsine[9]) + z2 * (kArcsine[10] + z * kArcsine[11]);
+			return s + s * z * (first + z4 * (second + z4 * third));
+		}
+		// Past a half, by the angle's half: asin x = a quarter turn - 2 asin sqrt((1 - x) / 2).
+		inline double asin(const double x) {
+			const double size = std::fabs(x);
+			if (size <= 0.5) {
+				return arcsine(x, x * x);
+			}
+			const double z = 0.5 * (1.0 - size);
+			const double angle = kHalfPi - 2.0 * arcsine(std::sqrt(z), z);
+			return x < 0.0 ? -angle : angle;
+		}
+		inline double acos(const double x) {
+			if (std::fabs(x) <= 0.5) {
+				return kHalfPi - arcsine(x, x * x);
+			}
+			const double z = 0.5 * (1.0 - std::fabs(x));
+			const double angle = 2.0 * arcsine(std::sqrt(z), z);
+			return x < 0.0 ? kPi - angle : angle;
+		}
+
+		// The angles whose tangents are the sixteenths, and (atan r - r) / r^3 by r^2, r within a thirty-second.
+		constexpr double kArctangents[] = {
+			0.0, 0.06241880999595735, 0.12435499454676144, 0.18534794999569476, 0.24497866312686414, 0.3028848683749714,
+			0.35877067027057225, 0.4124104415973873, 0.4636476090008061, 0.5123894603107377, 0.5585993153435624, 0.6022873461349642,
+			0.6435011087932844, 0.6823165548747481, 0.7188299996216245, 0.7531512809621944, 0.7853981633974483,
+		};
+		constexpr double kArctangent[] = { -0.33333333333333265, 0.19999999997757525, -0.14285703027769284, 0.11093021283167893 };
+		// The angle whose tangent is `a` over `b`, two floats over nothing and not endless: its own less the nearest sixteenth's.
+		inline double atan(const double a, const double b) {
+			const bool steep = a > b;
+			const double low = steep ? b : a;
+			const double high = steep ? a : b;
+			const double shifted = low / high * 16.0 + kShift;
+			const double sixteenths = (shifted - kShift) * 0.0625;
+			const double r = (low - sixteenths * high) / (high + sixteenths * low);
+			const double z = r * r;
+			const double angle = kArctangents[std::bit_cast<uint64_t>(shifted) & 31]
+				+ (r + r * z * ((kArctangent[0] + z * kArctangent[1]) + z * z * (kArctangent[2] + z * kArctangent[3])));
+			return steep ? kHalfPi - angle : angle;
+		}
+	}
+
 	// What a call of <cmath>'s with these comes to: float for floats alone, double for anything else.
 	template<class... T>
 	using Result = std::conditional_t<(std::is_same_v<T, float> && ...), float, double>;
 
 	template<class T>
 	Result<T> sin(const T x) {
+		if constexpr (std::is_same_v<T, float>) {
+			if (std::fabs(x) < Quick::kEighth) {
+				return static_cast<float>(Quick::sine(x));
+			}
+			if (std::fabs(x) < Quick::kWidest) {
+				const auto at = Quick::angle(x);
+				return static_cast<float>(Quick::kSigns[at.quarter & 3] * ((at.quarter & 1) ? Quick::cosine(at.r) : Quick::sine(at.r)));
+			}
+		}
 		return static_cast<Result<T>>(Detail::sin(static_cast<double>(x)));
 	}
 
 	template<class T>
 	Result<T> cos(const T x) {
+		if constexpr (std::is_same_v<T, float>) {
+			if (std::fabs(x) < Quick::kEighth) {
+				return static_cast<float>(Quick::cosine(x));
+			}
+			if (std::fabs(x) < Quick::kWidest) {
+				const auto at = Quick::angle(x);
+				return static_cast<float>(Quick::kSigns[(at.quarter & 3) + 1] * ((at.quarter & 1) ? Quick::sine(at.r) : Quick::cosine(at.r)));
+			}
+		}
 		return static_cast<Result<T>>(Detail::cos(static_cast<double>(x)));
+	}
+
+	// Both of one angle, to the bit what sin and cos give, for little more than one of them.
+	template<class T>
+	struct SineCosine {
+		T sin;
+		T cos;
+	};
+	template<class T>
+	SineCosine<Result<T>> sinCos(const T x) {
+		if constexpr (std::is_same_v<T, float>) {
+			if (std::fabs(x) < Quick::kEighth) {
+				return { static_cast<float>(Quick::sine(x)), static_cast<float>(Quick::cosine(x)) };
+			}
+			if (std::fabs(x) < Quick::kWidest) {
+				const auto at = Quick::angle(x);
+				const double sine = Quick::sine(at.r);
+				const double cosine = Quick::cosine(at.r);
+				const double forSine = Quick::kSigns[at.quarter & 3];
+				const double forCosine = Quick::kSigns[(at.quarter & 3) + 1];
+				if (at.quarter & 1) {
+					return { static_cast<float>(forSine * cosine), static_cast<float>(forCosine * sine) };
+				}
+				return { static_cast<float>(forSine * sine), static_cast<float>(forCosine * cosine) };
+			}
+		}
+		return { sin(x), cos(x) };
 	}
 
 	template<class T>
 	Result<T> tan(const T x) {
+		if constexpr (std::is_same_v<T, float>) {
+			if (std::fabs(x) < Quick::kEighth) {
+				return static_cast<float>(Quick::sine(x) / Quick::cosine(x));
+			}
+			if (std::fabs(x) < Quick::kWidest) {
+				const auto at = Quick::angle(x);
+				const double sine = Quick::sine(at.r);
+				const double cosine = Quick::cosine(at.r);
+				return static_cast<float>((at.quarter & 1) ? -cosine / sine : sine / cosine);
+			}
+		}
 		return static_cast<Result<T>>(Detail::sin(static_cast<double>(x)) / Detail::cos(static_cast<double>(x)));
 	}
 
 	template<class T>
 	Result<T> atan(const T x) {
+		if constexpr (std::is_same_v<T, float>) {
+			if (const double size = std::fabs(static_cast<double>(x)); size > 0.0 && size < Quick::kEndless) {
+				const double angle = Quick::atan(size, 1.0);
+				return static_cast<float>(x < 0.f ? -angle : angle);
+			}
+		}
 		return static_cast<Result<T>>(Detail::atan(static_cast<double>(x)));
 	}
 
 	template<class Y, class X>
 	Result<Y, X> atan2(const Y y, const X x) {
+		if constexpr (std::is_same_v<Result<Y, X>, float>) {
+			const double up = std::fabs(static_cast<double>(y));
+			const double along = std::fabs(static_cast<double>(x));
+			if (up > 0.0 && along > 0.0 && up < Quick::kEndless && along < Quick::kEndless) {
+				const double steep = Quick::atan(up, along);
+				const double angle = x < 0.f ? Detail::kPi - steep : steep;
+				return static_cast<float>(y < 0.f ? -angle : angle);
+			}
+		}
 		return static_cast<Result<Y, X>>(Detail::atan2(static_cast<double>(y), static_cast<double>(x)));
 	}
 
 	template<class T>
 	Result<T> asin(const T x) {
 		const auto at = static_cast<double>(x);
-		return static_cast<Result<T>>(Detail::atan2(at, std::sqrt((1.0 - at) * (1.0 + at))));
+		if constexpr (std::is_same_v<T, float>) {
+			return static_cast<float>(Quick::asin(at));
+		}
+		else {
+			return Detail::atan2(at, std::sqrt((1.0 - at) * (1.0 + at)));
+		}
 	}
 
 	template<class T>
 	Result<T> acos(const T x) {
 		const auto at = static_cast<double>(x);
-		return static_cast<Result<T>>(Detail::atan2(std::sqrt((1.0 - at) * (1.0 + at)), at));
+		if constexpr (std::is_same_v<T, float>) {
+			return static_cast<float>(Quick::acos(at));
+		}
+		else {
+			return Detail::atan2(std::sqrt((1.0 - at) * (1.0 + at)), at);
+		}
 	}
 
 	template<class T>
 	Result<T> exp(const T x) {
-		return static_cast<Result<T>>(Detail::exp(static_cast<double>(x)));
+		if constexpr (std::is_same_v<T, float>) {
+			return Quick::exp(static_cast<double>(x));
+		}
+		else {
+			return Detail::exp(static_cast<double>(x));
+		}
 	}
 
 	template<class T>
 	Result<T> log(const T x) {
+		if constexpr (std::is_same_v<T, float>) {
+			if (x > 0.f && static_cast<double>(x) < Quick::kEndless) {
+				return static_cast<float>(Quick::log(static_cast<double>(x)));
+			}
+		}
 		return static_cast<Result<T>>(Detail::log(static_cast<double>(x)));
 	}
 
@@ -254,6 +500,9 @@ namespace SFE::Math::Portable {
 	inline float pow(const float base, const float to) {
 		if (to == 0.f || base == 1.f) {
 			return 1.f;
+		}
+		if (base > 0.f && static_cast<double>(base) < Quick::kEndless) {
+			return Quick::exp(static_cast<double>(to) * Quick::log(static_cast<double>(base)));
 		}
 		const bool whole = std::floor(to) == to;
 		const bool odd = whole && std::fabs(std::fmod(to, 2.f)) == 1.f;

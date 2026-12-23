@@ -157,18 +157,16 @@ namespace SFE::Math {
 
 		[[nodiscard]] static Quaternion fromAxisAngle(const Vector<T, 3>& axis, T angle) {
 			const T half = angle * static_cast<T>(0.5);
-			return { Portable::cos(half), Math::normalize(axis) * Portable::sin(half) };
+			const auto turn = Portable::sinCos(half);
+			return { turn.cos, Math::normalize(axis) * turn.sin };
 		}
 
 		// radians: roll about X, pitch about Y, yaw about Z, applied in that order
 		[[nodiscard]] static Quaternion fromEuler(const Vector<T, 3>& euler) {
 			const T half = static_cast<T>(0.5);
-			const T cr = Portable::cos(euler.x * half);
-			const T sr = Portable::sin(euler.x * half);
-			const T cp = Portable::cos(euler.y * half);
-			const T sp = Portable::sin(euler.y * half);
-			const T cy = Portable::cos(euler.z * half);
-			const T sy = Portable::sin(euler.z * half);
+			const auto [sr, cr] = Portable::sinCos(euler.x * half);
+			const auto [sp, cp] = Portable::sinCos(euler.y * half);
+			const auto [sy, cy] = Portable::sinCos(euler.z * half);
 
 			return {
 				cy * cp * cr + sy * sp * sr,

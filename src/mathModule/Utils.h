@@ -69,9 +69,7 @@ namespace SFE::Math {
 	template<typename T>
 	Matrix<T, 4, 4> rotate(Matrix<T, 4, 4> const& m, T angle, Vector<T, 3> const& v)
 	{
-		T const a = angle;
-		T const c = Portable::cos(a);
-		T const s = Portable::sin(a);
+		auto const [s, c] = Portable::sinCos(angle);
 
 		Vector<T, 3> axis(normalize(v));
 		Vector<T, 3> temp(axis * (T(1) - c));
@@ -100,8 +98,7 @@ namespace SFE::Math {
 	// counter-clockwise, applied first like rotate() for Mat4: m * R
 	template<typename T>
 	Matrix<T, 3, 3> rotate(Matrix<T, 3, 3> m, T angle) {
-		const T c = Portable::cos(angle);
-		const T s = Portable::sin(angle);
+		const auto [s, c] = Portable::sinCos(angle);
 		const auto column0 = m[0];
 		m[0] = column0 * c + m[1] * s;
 		m[1] = m[1] * c - column0 * s;

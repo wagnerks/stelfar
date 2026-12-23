@@ -25,12 +25,12 @@ namespace SFE::Math {
 	}
 	// The way it faces, along the ground.
 	inline Vec3 wayAt(const float yaw) {
-		return { Portable::sin(yaw), 0.f, Portable::cos(yaw) };
+		const auto [s, c] = Portable::sinCos(yaw);
+		return { s, 0.f, c };
 	}
 	// A way told in its space (z ahead, y up), as it goes in the world.
 	inline Vec3 turnedUpright(const Vec3& v, const float yaw) {
-		const float s = Portable::sin(yaw);
-		const float c = Portable::cos(yaw);
+		const auto [s, c] = Portable::sinCos(yaw);
 		return { c * v.x + s * v.z, v.y, c * v.z - s * v.x };
 	}
 }

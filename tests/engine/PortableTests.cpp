@@ -151,6 +151,46 @@ namespace SFE::EngineTests {
 		EXPECT_NEAR(P::sin(1e9), std::sin(1e9), 1e-6);
 	}
 
+	// A float's way (Quick) and a double's (Detail) are two: over every size a float has, each comes to the same number, and
+	// where one takes over from the other nothing jumps.
+	TEST(Portable, AFloatIsWorkedOutAsItsDoubleIs) {
+		const auto same = [](const char* name, const auto& of, const float x) {
+			const float got = of(x);
+			const auto nearest = static_cast<float>(of(static_cast<double>(x)));
+			EXPECT_LE(apart(got, nearest), 1) << name << " of " << x;
+			return got != nearest && !(std::isnan(got) && std::isnan(nearest));
+		};
+		int off = 0;
+		const auto all = [&](const float x) {
+			off += same("sin", [](const auto v) { return P::sin(v); }, x);
+			off += same("cos", [](const auto v) { return P::cos(v); }, x);
+			off += same("tan", [](const auto v) { return P::tan(v); }, x);
+			off += same("asin", [](const auto v) { return P::asin(v); }, x);
+			off += same("acos", [](const auto v) { return P::acos(v); }, x);
+			off += same("atan", [](const auto v) { return P::atan(v); }, x);
+			off += same("exp", [](const auto v) { return P::exp(v); }, x);
+			off += same("log", [](const auto v) { return P::log(v); }, x);
+			const auto [sine, cosine] = P::sinCos(x);
+			EXPECT_EQ(apart(sine, P::sin(x)), 0) << x;
+			EXPECT_EQ(apart(cosine, P::cos(x)), 0) << x;
+		};
+		for (uint64_t bits = 0; bits < (1ull << 32); bits += 9973) {
+			all(std::bit_cast<float>(static_cast<uint32_t>(bits)));
+		}
+		for (const float edge : { 0.785398f, 0.78539816f, 0.5f, 1.f, 1.5707964f, 3.1415927f, 1e6f, 110.f, 88.72284f, 103.97208f, 0.6953125f, 1.17549435e-38f }) {
+			float below = edge;
+			float above = edge;
+			for (int i = 0; i < 40; ++i) {
+				for (const float x : { below, above, -below, -above }) {
+					all(x);
+				}
+				below = std::nextafter(below, 0.f);
+				above = std::nextafter(above, std::numeric_limits<float>::infinity());
+			}
+		}
+		EXPECT_LE(off, 2) << "not the nearest float";
+	}
+
 	TEST(Portable, DrawsAreTheSameOnEverySystem) {
 		std::mt19937 random(3);
 		Sum sum;
