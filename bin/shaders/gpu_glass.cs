@@ -1,11 +1,11 @@
 #version 450 core
 #include "sfe.glsl"
 #include "sfe_gpu_scene_steps.glsl"
-// Glass blends over what is behind it, so it is drawn far to near, one command per instance. Three
+// Glass blends over what is behind it, so it is drawn far to near, instance by instance. Three
 // stages over the same buffers, chosen by the push constants:
 //   0 key:  cull each instance against the view and write its distance along the view direction
 //   1 sort: one compare-exchange step of a bitonic sort, far first, culled instances last
-//   2 emit: write the visible records and one draw command per sorted position
+//   2 emit: write the visible records and the draw commands, two per sorted position: its inner side, then its outer one
 layout(local_size_x = 64) in;
 
 #include "sfe_scene.glsl"
@@ -81,8 +81,11 @@ void main() {
         return;
     }
     SortKey key = keys[i];
+    uint inner = i * 2u;
+    uint outer = inner + 1u;
+    commands[inner] = SfeDrawCommand(0u, 0u, 0u, 0, inner);
+    commands[outer] = SfeDrawCommand(0u, 0u, 0u, 0, outer);
     if (key.depth == kCulled) {
-        commands[i] = SfeDrawCommand(0u, 0u, 0u, 0, i);
         return;
     }
     SfeSceneInstance instance = instances[key.instance];
@@ -90,12 +93,16 @@ void main() {
     // not at all while it holds none (MeshStreaming).
     GpuMesh first = meshes[instance.mesh];
     if (first.lodHeld >= first.lodCount) {
-        commands[i] = SfeDrawCommand(0u, 0u, 0u, 0, i);
         return;
     }
     GpuMesh mesh = meshes[instance.mesh + first.lodHeld];
-    // A closed surface by its outer side alone, as the opaque ones are: its far wall's back is no more seen than theirs, and
-    // blended in the mesh's own order it came out over the near wall here and under it there, in patches.
-    visible[i] = SfeInstance(instance.entity, instance.material, instance.boneOffset, first.oneSided != 0u ? kSfeOuterSide : 0u);
-    commands[i] = SfeDrawCommand(mesh.indexCount, 1u, mesh.firstIndex, int(mesh.firstVertex), i);
+    // Its far walls are seen from inside and its near ones from outside, so its inner side goes first and its outer one over
+    // it: blended in the mesh's own order the far wall came out over the near one here and under it there, in patches. A
+    // closed surface by its outer side alone, as the opaque ones are.
+    if (first.oneSided == 0u) {
+        visible[inner] = SfeInstance(instance.entity, instance.material, instance.boneOffset, kSfeInnerSide);
+        commands[inner] = SfeDrawCommand(mesh.indexCount, 1u, mesh.firstIndex, int(mesh.firstVertex), inner);
+    }
+    visible[outer] = SfeInstance(instance.entity, instance.material, instance.boneOffset, kSfeOuterSide);
+    commands[outer] = SfeDrawCommand(mesh.indexCount, 1u, mesh.firstIndex, int(mesh.firstVertex), outer);
 }

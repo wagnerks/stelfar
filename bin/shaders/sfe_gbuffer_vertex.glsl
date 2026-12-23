@@ -72,7 +72,7 @@ void main() {
     uint index = instance.entity;
     vMaterial = instance.material;
 #ifndef SFE_CLUSTERED
-    vMaterial |= instance.cluster; // kSfeOuterSide, a transparent surface's; 0 for the rest
+    vMaterial |= instance.cluster; // the side a transparent surface is drawn by (kSfe...Side); 0 for the rest
 #endif
 
     SfeSkin skin = sfeSkinNone();

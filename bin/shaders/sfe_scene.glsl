@@ -12,12 +12,13 @@ struct SfeInstance {
     uint entity;     // index into the transform buffer
     uint material;   // index into sfe_material.glsl's table
     uint boneOffset; // first of the entity's matrices in the bone buffer
-    uint cluster;    // a cluster's record: where its vertices are; for a copy drawn whole 0, or kSfeOuterSide
+    uint cluster;    // a cluster's record: where its vertices are; for a copy drawn whole 0, or the side of it drawn (kSfe...Side)
 };
 
-// A copy of the transparent surfaces' drawn by its outer side alone (gpu_glass.cs): in its record, and handed on in the top
-// bit of vMaterial, which sfe_transparent.glsl takes off.
+// The side a transparent copy is drawn by (gpu_glass.cs draws the two one after the other): in its record, and handed on
+// in the top bits of vMaterial, which sfe_transparent.glsl takes off.
 const uint kSfeOuterSide = 0x80000000u;
+const uint kSfeInnerSide = 0x40000000u;
 
 // A copy in a list of the scene's: its entity, its mesh's entry, its material and its bones.
 struct SfeSceneInstance {

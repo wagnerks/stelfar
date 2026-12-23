@@ -2705,7 +2705,7 @@ namespace SFE::Render {
 		for (int i = 0; i < 3; ++i) {
 			params.lodOrigin[i] = cameraPos[i];
 		}
-		const uint32_t slot = prepareView(view, count, count, params);
+		const uint32_t slot = prepareView(view, count * 2, count * 2, params); // its inner side and its outer one
 		if (!view.sets[slot]) {
 			view.sets[slot] = rhi->allocateDescriptorSet(mGlassLayout);
 		}
@@ -2778,7 +2778,7 @@ namespace SFE::Render {
 		if (count == 0) {
 			return;
 		}
-		Engine::instance()->rhi()->cmdDrawIndexedIndirect(cmd, view.commands, 0, count, kCommandStride);
+		Engine::instance()->rhi()->cmdDrawIndexedIndirect(cmd, view.commands, 0, count * 2, kCommandStride);
 	}
 
 	void GpuScene::draw(const CommandListHandle cmd, const View& view, const DrawGroup& group, const bool secondPhase) const {

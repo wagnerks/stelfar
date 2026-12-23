@@ -309,8 +309,8 @@ namespace SFE::Render {
 			uint32_t layer = UINT32_MAX);
 		bool cullOccluded(CommandListHandle cmd, List list, View& view, const FrustumModule::Frustum& frustum, const Math::Mat4& viewProj);
 
-		// Culls one group of the glass list and sorts what is left far to near into `view`: command i draws the i-th
-		// farthest instance, culled ones trail with no instances. Draw with drawSorted. Outside a render pass.
+		// Culls one group of the glass list and sorts what is left far to near into `view`: commands 2i and 2i + 1 draw the
+		// inner and the outer side of the i-th farthest instance, culled ones trail with no instances. Draw with drawSorted. Outside a render pass.
 		bool sortTransparent(CommandListHandle cmd, View& view, uint32_t group, const FrustumModule::Frustum& frustum, const Math::Vec3& cameraPos,
 			const Math::Vec3& viewDir);
 		void drawSorted(CommandListHandle cmd, const View& view, uint32_t group) const;

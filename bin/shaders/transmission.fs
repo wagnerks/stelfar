@@ -6,7 +6,7 @@
 // A refracting interface on an ordinary mesh. The opaque hit estimates the
 // distance travelled inside the medium. Tint is linear transmission per metre.
 void main() {
-    if (sfeInnerSide() || sfeNearFaded(gl_FragCoord)) {
+    if (sfeOtherSide() || sfeNearFaded(gl_FragCoord)) {
         discard;
     }
     SfeMaterial m = sfeMaterials[vMaterial];

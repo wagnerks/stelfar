@@ -26,8 +26,8 @@ layout(location = 1) in vec2 TexCoords;
 layout(location = 2) in mat3 TBN;
 layout(location = 5) in vec2 TexCoords1;
 layout(location = 6) flat in uint sfeSidedMaterial;
-// The material's index in the table, the side it is drawn by taken off (kSfeOuterSide).
-#define vMaterial (sfeSidedMaterial & 0x7FFFFFFFu)
+// The material's index in the table, the side it is drawn by taken off (sfe_scene.glsl's kSfe...Side).
+#define vMaterial (sfeSidedMaterial & 0x3FFFFFFFu)
 
 layout(location = 0) out vec4 FragColor;
 
@@ -45,9 +45,10 @@ layout(SFE_SET(0, 15), std140) uniform PushConstants {
     SfeTransparentBlock params;
 };
 
-// Whether this is the inner side of a surface drawn by its outer side alone: nothing of it is drawn.
-bool sfeInnerSide() {
-    return sfeSidedMaterial > 0x7FFFFFFFu && !gl_FrontFacing;
+// Whether this is not the side the surface is being drawn by: a surface is drawn twice, its inner side and then its outer
+// one over it (a closed one by the outer alone), and every transparent shader discards the other's first of all.
+bool sfeOtherSide() {
+    return (sfeSidedMaterial & (gl_FrontFacing ? 0x40000000u : 0x80000000u)) != 0u;
 }
 
 // A map of the material's, its slot in the array, on the set of texture coordinates its bit of uvSel says
@@ -58,10 +59,17 @@ vec4 sfeTransparentTexel(float slot, uint uvBit) {
     return texture(albedoMaps[uint(slot + 0.5)], uv);
 }
 
+// A normal the eye cannot see (a silhouette's, a bump's) turned as far as it can.
+vec3 sfeSeenNormal(vec3 N, vec3 V) {
+    float away = dot(N, V);
+    return away < 0.02 ? normalize(N + V * (0.02 - away)) : N;
+}
+
 // The surface's normal turned to the eye, its normal map in it. Which side is seen is the face's to say, not the
 // normal's: at a silhouette a smooth normal looks away from an eye that still sees the face. `shortened` is how much
-// the map's texels under the pixel agree (sfeFilteredRoughness), 1 with no map.
-vec3 sfeTransparentNormal(vec3 V, out float shortened) {
+// the map's texels under the pixel agree (sfeFilteredRoughness), 1 with no map; `unbumped` the normal with no map in it,
+// a coat's over the bumps.
+vec3 sfeTransparentNormal(vec3 V, out float shortened, out vec3 unbumped) {
     SfeMaterial m = sfeMaterials[vMaterial];
     // A face is told from none by how much of its sides' lengths the cross keeps, not by its own size: half a metre
     // from the eye (a windscreen from the seat) a pixel's sides are a third of a millimetre, their cross far under
@@ -76,6 +84,7 @@ vec3 sfeTransparentNormal(vec3 V, out float shortened) {
     vec3 N = smoothed ? normalize(TBN[2]) : face;
     float side = dot(N, face) < 0.0 ? -1.0 : 1.0;
     shortened = 1.0;
+    unbumped = sfeSeenNormal(N * side, V);
     vec4 texel = sfeTransparentTexel(m.transparent.y, 2u);
     if (m.transparent.y > 0.5 && smoothed && dot(TBN[0], TBN[0]) > 1e-4) {
         vec3 map = sfeNormalTexel(m.channels, texel) * 2.0 - 1.0;
@@ -83,10 +92,7 @@ vec3 sfeTransparentNormal(vec3 V, out float shortened) {
         shortened = min(1.0, length(map));
         N = normalize(TBN * map);
     }
-    N *= side;
-    // A normal the eye cannot see (a silhouette's, a bump's) is turned as far as it can.
-    float away = dot(N, V);
-    return away < 0.02 ? normalize(N + V * (0.02 - away)) : N;
+    return sfeSeenNormal(N * side, V);
 }
 
 // Where in the picture behind (sceneCopy) the eye's ray from this surface ends, bent to `ray`: followed to the opaque

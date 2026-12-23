@@ -14,12 +14,16 @@ most among all the transparent materials in the scene. How much of it is glass i
 - **0, a surface** lit by the environment and the sun, laid over what is behind it by its `opacity`: a coloured film, a
   liquid. The sun's shadows do not fall on it.
 
-Metal lets nothing through: its share of a material is a surface, whatever the transmission. A mesh whose back is never seen (a
-closed one) is drawn by its outer side alone, its far wall not over its near one.
+A wall mirrors at both its sides, a body at the one the light comes in by. A `clearcoat` lies over either, smooth over the
+bumps, with a roughness of its own: rough glass under a polished coat mirrors sharply. Metal lets nothing through: its share
+of a material is a surface, whatever the transmission.
+
+Every transparent mesh is drawn by its inner side first and its outer one over it, so the far wall of a vessel stays behind
+the near one; one whose back is never seen (a closed one) by its outer side alone.
 
 A glTF gives these by itself: `KHR_materials_transmission` with its texture, `KHR_materials_volume` for `thick`, `KHR_materials_ior`,
-and an alpha under one for the opacity. A `BLEND` material whose alpha is only in its texture is cut out by it instead.
-What is seen through rough glass is not blurred.
+`KHR_materials_clearcoat`, and an alpha under one for the opacity. A `BLEND` material whose alpha is only in its texture is
+cut out by it instead. What is seen through rough glass is not blurred.
 
 ## A refracting surface
 
@@ -45,7 +49,8 @@ A closed mesh with `solidGlass` on is drawn by its nearest face only.
 
 ## A shader of your own
 
-It includes `sfe.glsl`, `sfe_material.glsl` and then `sfe_transparent.glsl`, in that order. Set 0 gives it the colour behind
+It includes `sfe.glsl`, `sfe_material.glsl` and then `sfe_transparent.glsl`, in that order, and first of all discards the side
+it is not drawn by: `if (sfeOtherSide()) { discard; }`, or its surfaces are blended twice. Set 0 gives it the colour behind
 the layer at binding 6 (`sceneCopy`) and the opaque depth at binding 12 (`sceneDepth`, 1 for the background); the live
 depth attachment is for the depth test and writes only. It outputs premultiplied colour, with an alpha of 1 when it has
 already put the background in.
