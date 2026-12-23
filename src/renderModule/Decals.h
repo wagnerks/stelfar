@@ -24,9 +24,9 @@ namespace SFE::Render {
 	// Their data goes by the user frame set, in bindings of the engine's own there (UserFrameSet::declareOwn).
 	class Decals {
 	public:
-		static constexpr uint32_t kRecordsBinding = 64; // storage buffer, SfeDecal
-		static constexpr uint32_t kGridBinding = 65;    // storage buffer, DecalStreams::grid
-		static constexpr uint32_t kPicturesBinding = 66;// sampler2DArray
+		static constexpr uint32_t kRecordsBinding = 96; // storage buffer, SfeDecal
+		static constexpr uint32_t kGridBinding = 97;    // storage buffer, DecalStreams::grid
+		static constexpr uint32_t kPicturesBinding = 98;// sampler2DArray
 		static constexpr uint32_t kWorld = 1;           // the world's set
 		static constexpr uint32_t kPictureSide = 512;   // every picture is made this size, its levels below it
 

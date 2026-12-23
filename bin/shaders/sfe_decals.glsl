@@ -14,13 +14,13 @@ struct SfeDecal {
 };
 
 #ifndef SFE_SHARED_TYPES
-layout(SFE_SET(3, 64), std430) readonly buffer SfeDecalRecords {
+layout(SFE_SET(3, 96), std430) readonly buffer SfeDecalRecords {
     SfeDecal sfeDecalRecords[];
 };
-layout(SFE_SET(3, 65), std430) readonly buffer SfeDecalGrid {
+layout(SFE_SET(3, 97), std430) readonly buffer SfeDecalGrid {
     uint sfeDecalGrid[];  // DecalGrid.h says what is where
 };
-layout(SFE_SET(3, 66)) uniform sampler2DArray sfeDecalPictures;
+layout(SFE_SET(3, 98)) uniform sampler2DArray sfeDecalPictures;
 
 const uint kSfeWorldDecals = 1u;  // the world's set (Decals::kWorld)
 
