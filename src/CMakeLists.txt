@@ -41,8 +41,12 @@ endif()
 # together: Engine::init(config), the modules it wants (core/DefaultSystems.h), its own systems, Engine::start().
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SRC})
 
+# What ecss does the same way for every component type is compiled once, in a library of its own, and not again in each
+# file that uses a registry, the application's among them.
+set(ECSS_BUILD_STATIC ON)
 add_subdirectory(submodules/ecss)
 target_link_libraries(${ENGINE_NAME} PUBLIC ecss)
+set_target_properties(ecss PROPERTIES FOLDER Dependencies)
 
 # Mesh simplification for the LOD chain the loader builds.
 add_subdirectory(submodules/meshoptimizer)
@@ -82,7 +86,7 @@ if (WIN32)
 endif()
 target_link_libraries(${ENGINE_NAME} PRIVATE enet)
 
-# ecss is header-only and templated, so every translation unit that opens a view has to
+# What ecss leaves in its headers is templated, so every translation unit that opens a view has to
 # parse the whole thing, and only a fifth of that is ecss's own code -- the rest is the
 # <vector>/<atomic>/<algorithm>/<memory> closure underneath it. Thirty-one files here
 # include it, most of them transitively through core/ECSHandler.h.

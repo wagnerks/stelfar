@@ -10,6 +10,9 @@ if(MSVC)
 	foreach(_lang C CXX)
 		string(REPLACE "/MDd" "/MD" CMAKE_${_lang}_FLAGS_DEBUG "${CMAKE_${_lang}_FLAGS_DEBUG}")
 		string(REPLACE "/MTd" "/MT" CMAKE_${_lang}_FLAGS_DEBUG "${CMAKE_${_lang}_FLAGS_DEBUG}")
+		# RelWithDebInfo inlines what Release does. CMake's /Ob1 leaves out every function not written inline, the
+		# standard library's among them: a walk over three components of ecss took four times as long.
+		string(REPLACE "/Ob1" "/Ob2" CMAKE_${_lang}_FLAGS_RELWITHDEBINFO "${CMAKE_${_lang}_FLAGS_RELWITHDEBINFO}")
 	endforeach()
 endif()
 
