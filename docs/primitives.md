@@ -31,6 +31,19 @@ otherwise (`Render::Environment::set`, given again when it changes). The engine 
 everything that reads the environment from that map: the background where nothing is drawn, the ambient light and the
 reflections (`IblBaker`), the media's light from all round.
 
+The map is as fine as `set` is told: 128 texels each way unless it says otherwise, enough for a sky's gradients. What has
+detail to be seen in the background or in chrome wants more, at the price of the bake and of memory: 1024 for a photograph.
+
+`Render::Environment::photograph` reads one: an `.hdr` panorama by longitude and latitude, as an environment, with the sun
+taken out of it as a directional light's direction and colour. The application gives both:
+
+```cpp
+if (const auto sky = Render::Environment::photograph("skies/sunset.hdr")) {
+	Render::Environment::set(sky->radiance, sky->size);
+	// a directional light shining from sky->toSun, its colour sky->sun
+}
+```
+
 What used to be numbers of an environment component is the application's to apply inside its function or elsewhere:
 - the sky's colour, the ground's bounce under the horizon, a grey overcast: inside radiance(direction);
 - how much of the sun gets through the air: the sun light's own colour and intensity;

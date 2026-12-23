@@ -75,8 +75,13 @@ namespace SFE::Render::RenderPasses {
 		struct Target {
 			Held<TextureHandle> texture;
 			Held<FramebufferHandle> fbo;
-			uint32_t size = 0;
+			uint32_t width = 0;
+			uint32_t height = 0;
 		};
+		Target makeTarget(const char* name, uint32_t width, uint32_t height);
+		// `pipeline` over the whole of `target`, reading what `writes` puts in `set` and the post block.
+		void fill(Render::CommandListHandle cmd, PipelineHandle pipeline, DescriptorSetHandle set, const Target& target,
+			std::vector<WriteDescriptor> writes, const TransientAllocation& post);
 		void adapt(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, TextureHandle src, const TransientAllocation& post);
 		std::vector<Target> mLuminance;
 		Target mAdapted[2];
@@ -86,6 +91,16 @@ namespace SFE::Render::RenderPasses {
 		Held<PipelineHandle> mLuminanceDownPipeline;
 		Held<PipelineHandle> mAdaptPipeline;
 		PerFrame<std::vector<Held<DescriptorSetHandle>>> mAdaptSets; // per frame slot, one per step
+
+		// The wide glow ("Graphics/glow"), drawn only while it is on: what is brighter than white, halved level by level, then
+		// gathered back up from the coarsest into mGlowUp[0].
+		void glow(Render::CommandListHandle cmd, TextureHandle src, const TransientAllocation& post);
+		std::vector<Target> mGlowDown;
+		std::vector<Target> mGlowUp;
+		Held<PipelineHandle> mGlowExtractPipeline;
+		Held<PipelineHandle> mGlowDownPipeline;
+		Held<PipelineHandle> mGlowUpPipeline;
+		PerFrame<std::vector<Held<DescriptorSetHandle>>> mGlowSets; // per frame slot, one per step
 
 		Held<TextureHandle> mBloomTex; // written by bloom_extract.cs
 		// The frames a glare source was last seen in (bloom_extract.cs).

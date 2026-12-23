@@ -8,10 +8,12 @@
 #include <json/value.h>
 
 #include "EngineTestFixture.h"
+#include "mathModule/Angles.h"
 #include "propertiesModule/SceneComponents.h"
 #include "componentsModule/MaterialComponent.h"
 #include "componentsModule/MeshComponent.h"
 #include "renderModule/Environment.h"
+#include "renderModule/IblBaker.h"
 #include "renderModule/Media.h"
 #include "systemsModule/Fields.h"
 #include "componentsModule/TransformComponent.h"
@@ -286,6 +288,92 @@ namespace SFE::EngineTests {
 		EXPECT_NEAR(baked->mean.y, 0.5f, 1e-4f);
 		EXPECT_NEAR(baked->upperMean.x, 1.f, 0.02f);
 		EXPECT_NEAR(baked->mean.x, 0.5f, 0.02f);
+	}
+
+	// As fine as it was asked for, another size on the device as well, and the reflections' cube with it.
+	TEST(EnvironmentFields, TheMapsAreAsFineAsAsked) {
+		const Finally clear([] { Render::Environment::clear(); });
+		Render::Environment::clear();
+		// A stripe of light a degree wide: told from its surroundings by a fine map alone.
+		const auto stripe = [](const Math::Vec3& dir) { return Math::Vec3{ std::fabs(dir.x) < 0.0087f ? 1.f : 0.f }; };
+		Render::Environment::set(stripe, 1024);
+		const auto fine = Render::Environment::baked();
+		ASSERT_TRUE(fine);
+		EXPECT_EQ(fine->size, 1024u);
+		EXPECT_NEAR(fine->sample({ 0.f, 0.f, -1.f }).x, 1.f, 0.01f);
+		EXPECT_NEAR(fine->sample(Math::normalize(Math::Vec3{ 0.03f, 0.f, -1.f })).x, 0.f, 0.01f);
+		EXPECT_EQ(Render::computeIbl(fine.get(), 1.f).size, 512);
+		Render::Environment::clear();
+		Render::Environment::set(stripe);
+		EXPECT_EQ(Render::Environment::baked()->size, Render::Environment::kSize);
+		EXPECT_EQ(Render::computeIbl(Render::Environment::baked().get(), 1.f).size, 64);
+	}
+
+	// A few texels far brighter than the rest are spread over what a rough surface mirrors: every texel of a rough level
+	// is near its neighbours, none a spark. An even light comes through every level as it was.
+	TEST(EnvironmentFields, RoughReflectionsHaveNoSparks) {
+		const Finally clear([] { Render::Environment::clear(); });
+		Render::Environment::clear();
+		Render::Environment::set([](const Math::Vec3& dir) {
+			return Math::Vec3{ Math::dot(dir, Math::normalize(Math::Vec3{ 0.4f, 0.5f, -0.7f })) > 0.9999f ? 5000.f : 1.f };
+		}, 512);
+		const auto lit = Render::computeIbl(Render::Environment::baked().get(), 1.f);
+		for (size_t mip = 2; mip < lit.prefilter.size(); ++mip) {
+			const auto& level = lit.prefilter[mip];
+			const size_t side = static_cast<size_t>(lit.size) >> mip;
+			for (size_t face = 0; face < 6; ++face) {
+				for (size_t y = 0; y < side; ++y) {
+					for (size_t x = 0; x + 1 < side; ++x) {
+						const size_t i = ((face * side + y) * side + x) * 4;
+						const float a = level[i], b = level[i + 4];
+						ASSERT_LT((std::max)(a, b), 2.5f * (std::min)(a, b) + 1.f) << "level " << mip << ", face " << face << ", " << x << " " << y;
+					}
+				}
+			}
+		}
+		Render::Environment::clear();
+		Render::Environment::set([](const Math::Vec3&) { return Math::Vec3{ 0.5f }; });
+		for (const auto& level : Render::computeIbl(Render::Environment::baked().get(), 2.f).prefilter) {
+			for (size_t i = 0; i < level.size(); i += 4) {
+				ASSERT_NEAR(level[i], 1.f, 1e-3f);
+			}
+		}
+	}
+
+	// A photograph's sun is a light of its own, where it stands and as bright as it was; the picture keeps the rest.
+	TEST(EnvironmentFields, APhotographGivesItsSunApart) {
+		constexpr int kWidth = 256, kHeight = 128;
+		// An even sky of 0.5 with a sun of 2 x 2 texels at the right of the middle, up; RGBE, each texel 4 bytes.
+		std::string file = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 128 +X 256\n";
+		for (int y = 0; y < kHeight; ++y) {
+			for (int x = 0; x < kWidth; ++x) {
+				const bool sun = (x == 191 || x == 192) && (y == 31 || y == 32);
+				const unsigned char texel[4] = { 128, 128, 128, static_cast<unsigned char>(sun ? 128 + 13 : 128) }; // 4096, 0.5
+				file.append(reinterpret_cast<const char*>(texel), 4);
+			}
+		}
+		const auto path = std::filesystem::temp_directory_path() / "sfe_photograph.hdr";
+		std::ofstream(path, std::ios::binary) << file;
+		const Finally gone([path] { std::error_code error; std::filesystem::remove(path, error); });
+
+		const auto photograph = Render::Environment::photograph(path.string());
+		ASSERT_TRUE(photograph);
+		EXPECT_EQ(photograph->size, 256u);
+		// A quarter round to the right of straight ahead (-Z), half way up.
+		const auto expected = Math::normalize(Math::Vec3{ 1.f, 1.f, 0.f });
+		EXPECT_GT(Math::dot(photograph->toSun, expected), 0.9998f);
+		const float solidAngle = 4.f * (2.f * Math::kPi / kWidth) * (Math::kPi / kHeight) * std::sin(Math::kPi * 0.25f);
+		EXPECT_NEAR(photograph->sun.x, 4096.f * solidAngle / Math::kPi, 0.05f * 4096.f * solidAngle / Math::kPi);
+		EXPECT_NEAR(photograph->radiance({ 0.f, 0.f, -1.f }).x, 0.5f, 0.01f);
+		EXPECT_LT(photograph->radiance(expected).x, 400.f);
+		EXPECT_GT(photograph->radiance(expected).x, 5.f);
+
+		// Turned a quarter to the right the same sun is behind.
+		const auto turned = Render::Environment::photograph(path.string(), 90.f);
+		ASSERT_TRUE(turned);
+		EXPECT_GT(Math::dot(turned->toSun, Math::normalize(Math::Vec3{ 0.f, 1.f, 1.f })), 0.9998f);
+		EXPECT_NEAR(turned->radiance(turned->toSun).x, photograph->radiance(photograph->toSun).x, 0.1f * photograph->radiance(photograph->toSun).x);
+		EXPECT_FALSE(Render::Environment::photograph("no/such/sky.hdr"));
 	}
 
 	TEST(EnvironmentFields, AmbientTransmissionUsesTheDarkestActiveVolume) {
