@@ -27,6 +27,7 @@ namespace SFE::Network {
 		void poll(std::vector<Event>& events) override;
 		void disconnect(Peer peer) override;
 		float roundTrip(Peer peer) const override;
+		float silentFor(Peer peer) const override;
 
 	private:
 		// Lets ENet send, receive and answer; what came goes to mCame. Under mMutex.

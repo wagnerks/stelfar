@@ -39,5 +39,8 @@ namespace SFE::Network {
 		virtual void disconnect(Peer peer) = 0;
 		// Seconds a message takes there and back, as the transport measures it.
 		virtual float roundTrip(Peer peer) const = 0;
+		// Seconds since anything at all came from a peer, the transport's own answers too: one that is there answers a few
+		// times a second, however busy its application is.
+		virtual float silentFor(Peer peer) const = 0;
 	};
 }

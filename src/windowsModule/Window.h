@@ -199,6 +199,7 @@ namespace SFE::Render {
 		std::function<void(int, int, int)> mouseButtonCallback = {};
 		std::function<void(double, double)> cursorPosCallback = {};
 		std::function<void(double, double)> scrollCallback = {};
+		std::function<void(unsigned int)> characterCallback = {};
 
 		std::function<void()> onCloseCallback = {};
 

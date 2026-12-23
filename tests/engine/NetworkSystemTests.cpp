@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <thread>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -87,6 +89,60 @@ namespace SFE::EngineTests {
 		EXPECT_FALSE(client.worldsDiffer());
 		host.setWorld(7);
 		EXPECT_TRUE(till(host, client, [&] { return client.worldsDiffer(); }));
+	}
+
+	// One who has gone without a word is silent; one who is only busy is not, its transport answers for it.
+	TEST(NetworkSystem, WhoIsGoneIsSilentAndWhoIsBusyIsNot) {
+		constexpr uint16_t kPort = 47117;
+		Network::EnetTransport host;
+		if (!host.host("127.0.0.1", kPort, 2)) {
+			GTEST_SKIP() << "port " << kPort << " is taken";
+		}
+		Network::EnetTransport busy;
+		ASSERT_TRUE(busy.connect("127.0.0.1", kPort));
+		std::vector<Network::Transport::Event> there;
+		for (const auto end = std::chrono::steady_clock::now() + 5s; there.empty() && std::chrono::steady_clock::now() < end; std::this_thread::sleep_for(2ms)) {
+			host.poll(there);
+		}
+		ASSERT_EQ(there.size(), 1u);
+		// Never polled, for longer than ENet leaves between its own questions.
+		float longest = 0.f;
+		for (int i = 0; i < 600; ++i) {
+			host.poll(there);
+			longest = (std::max)(longest, host.silentFor(there[0].peer));
+			std::this_thread::sleep_for(2ms);
+		}
+		EXPECT_LT(longest, 1.f);
+		EXPECT_GT(longest, 0.f);
+	}
+
+	TEST(NetworkSystem, OneDroppedIsGoneAtOnceAndTheirNumberIsFree) {
+		constexpr uint16_t kPort = 47118;
+		Network::NetworkSystem host(hosting(kPort));
+		if (host.role() != Network::Role::Host) {
+			GTEST_SKIP() << "port " << kPort << " is taken";
+		}
+		std::vector<Network::PlayerId> left;
+		host.onLeft([&](Network::PlayerId player) { left.push_back(player); });
+		int heard = 0;
+		host.on(Network::kFirstGameMessage, [&](Network::PlayerId, Network::NetReader&) { ++heard; });
+		Network::NetworkSystem first(joining(kPort));
+		ASSERT_TRUE(till(host, first, [&] { return first.joined() && host.players().size() == 2; }));
+		EXPECT_EQ(host.silentFor(Network::kHostPlayer), 0.f);
+		host.drop(first.localPlayer());
+		EXPECT_EQ(host.players(), std::vector<Network::PlayerId>{ Network::kHostPlayer }) << "at once, not when their transport answers";
+		EXPECT_EQ(left, std::vector<Network::PlayerId>{ 1 });
+		// What they still say is nobody's, and their leaving is not told twice.
+		first.sendToHost(Network::kFirstGameMessage, Network::Transport::Channel::Reliable, Network::NetWriter{});
+		aWhile(host, first);
+		EXPECT_EQ(heard, 0);
+		EXPECT_EQ(left.size(), 1u);
+		Network::NetworkSystem second(joining(kPort));
+		ASSERT_TRUE(till(host, second, [&] { return second.joined(); }));
+		EXPECT_EQ(second.localPlayer(), 1);
+		host.drop(Network::kHostPlayer);
+		host.drop(7);
+		EXPECT_EQ(host.players().size(), 2u) << "neither itself nor one who is not there";
 	}
 
 	// As a game that loads or builds its shaders does: joined, and nothing asked of the network for long after.

@@ -179,12 +179,14 @@ namespace SFE::CoreModule {
 		static void mouseCallback(double xPos, double yPos);
 		static void scrollCallback(double xOffset, double yOffset);
 		static void mouseBtnInput(int btn, int act, int mode);
+		static void characterCallback(unsigned int character);
 		static void init(Render::Window* window);
 
 		static void injectKey(int key, int action);
 		static void injectMouseMove(double x, double y, double dx, double dy);
 		static void injectMouseBtn(double x, double y, int btn, int action);
 		static void injectScroll(double xOffset, double yOffset);
+		static void injectCharacter(char32_t character);
 
 	private:
 		inline static Math::DVec2 mMousePos = {};

@@ -27,6 +27,7 @@ namespace SFE::Network {
 		void poll(std::vector<Event>& events) override;
 		void disconnect(Peer peer) override { mInner->disconnect(peer); }
 		float roundTrip(Peer peer) const override { return mInner->roundTrip(peer) + mConditions.lagMs / 1000.f; }
+		float silentFor(Peer peer) const override { return mInner->silentFor(peer); }
 
 	private:
 		struct Waiting {

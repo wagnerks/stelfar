@@ -59,6 +59,10 @@ namespace SFE::Network {
 		bool worldsDiffer() const { return mSettings.role == Role::Client && mWorld != 0 && mHostWorld != 0 && mWorld != mHostWorld; }
 		// Seconds there and back to the host, or to a player for the host.
 		float roundTrip(PlayerId player = kHostPlayer) const;
+		// The host's: seconds since anything came from `player` (Transport::silentFor); nought for itself.
+		float silentFor(PlayerId player) const;
+		// The host's: `player` out of the session at once, as if they had left: one who is gone and not known to be yet.
+		void drop(PlayerId player);
 		// Bytes a second sent and received, all players together, over the last second.
 		struct Traffic {
 			uint32_t sent = 0;
@@ -88,6 +92,8 @@ namespace SFE::Network {
 		void dispatch(PlayerId from, const uint8_t* data, size_t size, double came);
 		void addPlayer(PlayerId player);
 		void removePlayer(PlayerId player);
+		// The host's: `player` left, the others told.
+		void letGo(PlayerId player);
 		std::vector<uint8_t> pack(MessageType type, const NetWriter& message) const;
 
 		Settings mSettings;

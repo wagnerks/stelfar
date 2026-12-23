@@ -74,6 +74,33 @@ namespace SFE::Network {
 		return it == mPeerOfPlayer.end() ? 0.f : mTransport->roundTrip(it->second);
 	}
 
+	float NetworkSystem::silentFor(const PlayerId player) const {
+		const auto it = mPeerOfPlayer.find(player);
+		return mTransport && it != mPeerOfPlayer.end() ? mTransport->silentFor(it->second) : 0.f;
+	}
+
+	void NetworkSystem::drop(const PlayerId player) {
+		const auto it = mPeerOfPlayer.find(player);
+		if (mSettings.role != Role::Host || !mTransport || it == mPeerOfPlayer.end()) {
+			return;
+		}
+		// What still comes of them, their leaving too, is of nobody then (handle).
+		mTransport->disconnect(it->second);
+		LogsModule::Logger::LOG_INFO("network: player %u dropped", static_cast<unsigned>(player));
+		letGo(player);
+	}
+
+	void NetworkSystem::letGo(const PlayerId player) {
+		if (const auto it = mPeerOfPlayer.find(player); it != mPeerOfPlayer.end()) {
+			mPlayerOfPeer.erase(it->second);
+			mPeerOfPlayer.erase(it);
+		}
+		NetWriter left;
+		left.write(player);
+		broadcast(Left, Channel::Reliable, left);
+		removePlayer(player);
+	}
+
 	void NetworkSystem::setWorld(const uint64_t world) {
 		mWorld = world;
 		if (mSettings.role == Role::Host) {
@@ -216,13 +243,8 @@ namespace SFE::Network {
 			}
 			const PlayerId player = it->second;
 			if (event.type == Type::Disconnected) {
-				mPlayerOfPeer.erase(it);
-				mPeerOfPlayer.erase(player);
-				NetWriter left;
-				left.write(player);
-				broadcast(Left, Channel::Reliable, left);
 				LogsModule::Logger::LOG_INFO("network: player %u left", static_cast<unsigned>(player));
-				removePlayer(player);
+				letGo(player);
 				return;
 			}
 			dispatch(player, event.data.data(), event.data.size(), event.came);

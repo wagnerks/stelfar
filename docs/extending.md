@@ -365,8 +365,8 @@ is described in its header.
 - **Actions** (`core/Input.h`, `SFE::Input`): what the player does, heard by name ("use", "jump"), never by key. An
   application declares its actions and names its controls' file (`EngineConfig::controlsFile`: `{"use": ["E"]}`), so a
   key is changed in one place. A `Listener` hears the actions it names; one that `take`s an action has its controls to
-  itself (the highest of rank), one that takes everything has all of the input (a menu over the game); what the others
-  held is told let go. Held actions are read from any thread (`held`, `axis`); the bridge's `controls` lists them.
+  itself (the highest of rank), one that takes everything has all of the input (a menu over the game), the letters
+  typed too (`onCharacter`); what the others held is told let go. Held actions are read from any thread (`held`, `axis`); the bridge's `controls` lists them.
 - **Work on other threads** (`multithreading/Tasks.h`, `SFE::Tasks`): the engine's one set of workers, a thread for each
   core but the main one, for the application's work as for the engine's. `run` a task (High: what the frame or step
   waits for; Normal: wanted soon; Background: loads, bakes, saves, which never take every worker), one started once

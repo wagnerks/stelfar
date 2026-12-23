@@ -152,4 +152,13 @@ namespace SFE::Network {
 		const std::lock_guard lock(mMutex);
 		return mHost && peer < mHost->peerCount ? static_cast<float>(mHost->peers[peer].roundTripTime) / 1000.f : 0.f;
 	}
+
+	float EnetTransport::silentFor(Peer peer) const {
+		const std::lock_guard lock(mMutex);
+		if (!mHost || peer >= mHost->peerCount) {
+			return 0.f;
+		}
+		// Both on ENet's own clock, whole milliseconds that go round: their difference holds over the turn.
+		return static_cast<float>(static_cast<enet_uint32>(enet_time_get() - mHost->peers[peer].lastReceiveTime)) / 1000.f;
+	}
 }
