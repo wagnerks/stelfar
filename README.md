@@ -3,12 +3,12 @@
 A C++23 game engine built as a static library: a GPU-driven deferred renderer over Vulkan, Direct3D 12, Direct3D 11 and
 OpenGL, a data-oriented ECS, physics, audio and network.
 
-![A chrome samurai in a transparent robe, drawn by the engine](docs/images/samurai.jpg)
+![A chrome samurai in a transparent robe, drawn by the engine](docs/images/samurai.webp)
 
-| ![A turbofan engine](docs/images/turbine.jpg) | ![An hourglass with a heart in it, glass and liquid](docs/images/heartglass.jpg) | ![A 1938 sports car on a mirror floor](docs/images/car.jpg) |
+| ![A turbofan engine](docs/images/turbine.webp) | ![An hourglass with a heart in it, glass and liquid](docs/images/heartglass.webp) | ![A 1938 sports car on a mirror floor](docs/images/car.webp) |
 |---|---|---|
 
-Frames of the engine, not retouched. The light is an [environment](docs/primitives.md#environment) given as a function,
+Recorded from the engine, not retouched. The light is an [environment](docs/primitives.md#environment) given as a function,
 a dim studio with soft lamps, and one weak directional light; the saturation and the contrast are raised a little by the
 engine's own numbers. The models are other people's work, under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
