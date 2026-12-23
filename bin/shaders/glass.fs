@@ -3,6 +3,7 @@
 #include "sfe_material.glsl"
 #include "sfe_transparent.glsl"
 #include "sfe_pbr.glsl"
+#include "sfe_environment_room.glsl"
 // What an application lays on the glass (sfe_user_glass.glsl; the engine's defaults lay nothing).
 #include "sfe_user_glass.glsl"
 
@@ -16,6 +17,12 @@
 // forth between them. A body mirrors by the first alone, its other side being a surface of its own.
 vec3 wallMirrors(vec3 F) {
     return 2.0 * F / (vec3(1.0) + F);
+}
+
+// What the environment holds where the eye's ray goes off a face of normal N (sfe_environment_room.glsl).
+vec3 environmentOff(vec3 V, vec3 N, float roughness) {
+    vec3 way = sfeRoomed(matrices.roomEye, matrices.roomLow, matrices.roomHigh, FragPos, reflect(-V, N));
+    return textureLod(prefilterMap, way, roughness * MAX_REFLECTION_LOD).rgb;
 }
 
 void main() {
@@ -50,7 +57,7 @@ void main() {
     F0 = mix(F0, coated * coated, material.clearcoat);
     vec3 F = fresnelSchlickRoughness(NdotV, F0, roughness);
     F = mix(F, wallMirrors(F), walled);
-    vec3 mirrored = textureLod(prefilterMap, reflect(-V, N), roughness * MAX_REFLECTION_LOD).rgb * F;
+    vec3 mirrored = environmentOff(V, N, roughness) * F;
     vec3 L = dot(params.lightDir, params.lightDir) > 1e-4 ? normalize(-params.lightDir) : vec3(0.0, 1.0, 0.0);
     vec3 sunCol = params.lightColor * PI; // as deferred_shading.fs takes it
     float nDotL = max(dot(N, L), 0.0);
@@ -62,7 +69,7 @@ void main() {
         coatMirrors = mix(Fc, wallMirrors(Fc), walled) * material.clearcoat;
         vec3 under = vec3(1.0) - coatMirrors;
         mirrored = mirrored * under
-            + textureLod(prefilterMap, reflect(-V, coatN), coatRoughness * MAX_REFLECTION_LOD).rgb * coatMirrors;
+            + environmentOff(V, coatN, coatRoughness) * coatMirrors;
         glint *= under;
         if (dot(coatN, L) > 0.0) {
             glint += cookTorrance(coatN, V, L, vec3(0.0), vec3(0.04), max(coatRoughness, 0.08), 0.0, sunCol, 1.0) * material.clearcoat;

@@ -24,6 +24,11 @@ struct SfeRenderMatrices {
     // and off by a float's last digits. What sfeClipFromEye (sfe_from_eye.glsl) tells points from.
     vec4 eye;
     vec4 eyeBefore;
+    // The room the environment was seen in (Render::Environment::Room, sfe_environment_room.glsl): xyz where from, w 1 if
+    // there is one; its box's least and greatest corners.
+    vec4 roomEye;
+    vec4 roomLow;
+    vec4 roomHigh;
     // The ground drawn dense near the camera (TerrainPatch) as its producer published it in prepare; its heights are
     // binding 35 of the frame set. Written after every pass's prepare (RenderSystem::updateTerrainPatch), with the three
     // after them.

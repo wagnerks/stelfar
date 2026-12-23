@@ -1,6 +1,7 @@
 #version 450 core
 #include "sfe.glsl"
-// The wide glow's next coarser level (FinalPass), half the one before: its middle and the four corners round it.
+// A picture's next coarser level, half or a quarter of the one before each way (the wide glow's, FinalPass; the reflections',
+// SSRPass): its middle and the four corners round it.
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
 

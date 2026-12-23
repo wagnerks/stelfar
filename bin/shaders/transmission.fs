@@ -2,6 +2,7 @@
 #include "sfe.glsl"
 #include "sfe_material.glsl"
 #include "sfe_transparent.glsl"
+#include "sfe_environment_room.glsl"
 
 // A refracting interface on an ordinary mesh. The opaque hit estimates the
 // distance travelled inside the medium. Tint is linear transmission per metre.
@@ -25,7 +26,7 @@ void main() {
     vec3 through = textureLod(sceneCopy, uv, 0.0).rgb * transmission;
     float r = (ior - 1.0) / (ior + 1.0);
     float fresnel = r * r + (1.0 - r * r) * pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
-    vec3 reflected = textureLod(prefilterMap, reflect(-V, N), 0.0).rgb;
+    vec3 reflected = textureLod(prefilterMap, sfeRoomed(matrices.roomEye, matrices.roomLow, matrices.roomHigh, FragPos, reflect(-V, N)), 0.0).rgb;
     // Colour already contains the background. Blending it a second time would dilute absorption.
     FragColor = vec4(mix(through, reflected, fresnel), 1.0);
 }

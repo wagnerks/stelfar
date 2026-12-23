@@ -67,6 +67,18 @@ namespace SFE::Render::Environment {
 	// in the log).
 	std::optional<Photograph> photograph(std::string_view path, float turn = 0.f);
 
+	// Where what the environment holds stands, when it is not as far as the sky: it was seen from `eye`, and is on the walls of
+	// the box from `low` to `high` (a room, an alley). What mirrors it inside the box then shows each thing where it stands --
+	// a lamp on the wall over a puddle, not beside it -- and from outside as before. The ambient light and the background take
+	// no notice of it. None by default; kept over set() and clear(). Main thread, shown from the next frame on.
+	struct Room {
+		Math::Vec3 eye;
+		Math::Vec3 low;
+		Math::Vec3 high;
+	};
+	void setRoom(const std::optional<Room>& room);
+	std::optional<Room> room();
+
 	// The newest bake on the device, for the shaders. Render thread; none with no environment.
 	struct Map {
 		TextureHandle texture;

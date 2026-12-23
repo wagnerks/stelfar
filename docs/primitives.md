@@ -44,6 +44,13 @@ if (const auto sky = Render::Environment::photograph("skies/sunset.hdr")) {
 }
 ```
 
+What the environment holds is as far as the sky unless the application says where it stands. A picture taken in a room or an
+alley has a box: `Render::Environment::setRoom({ eye, low, high })` -- where it was taken from and the box's corners. What
+mirrors it inside the box then shows a lamp over the puddle it hangs over; without it every mirror shows the picture as it was
+seen from its own middle. Where the screen shows what is mirrored, its own reflections (SSR) take the environment's place: the
+ray is followed through the depth by blocks, so nothing on its way is missed, and what it meets is blurred by how rough the
+face is and how far off it stands. `Graphics/ssr faintest` says how little a face may mirror and still be given one.
+
 A white matte surface under an even environment is as bright as the environment, so what stands before it is lit as it
 is. `Graphics/matte light` is how many times that matte surfaces take, 1 unless the application says otherwise; what mirrors
 is left alone.

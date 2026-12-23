@@ -524,6 +524,11 @@ namespace SFE::SystemsModule {
 		const auto eyeBefore = mRenderData.current.eye;
 		mRenderData.current = mRenderData.next;
 		mRenderData.current.eyeBefore = eyeBefore;
+		if (const auto room = Render::Environment::room()) {
+			mRenderData.current.roomEye = { room->eye.x, room->eye.y, room->eye.z, 1.f };
+			mRenderData.current.roomLow = { room->low.x, room->low.y, room->low.z, 0.f };
+			mRenderData.current.roomHigh = { room->high.x, room->high.y, room->high.z, 0.f };
+		}
 		{
 			// Wrapped so the float keeps its precision in a long session; the sway jumps once an hour.
 			const float seconds = static_cast<float>(std::fmod(Engine::instance()->animationClock(), 3600.0));
@@ -867,7 +872,7 @@ namespace SFE::SystemsModule {
 			&& offsetof(SfeRenderMatrices, screen) == offsetof(SfeRenderMatrices, patchDeepest) + 3 * sizeof(Math::Vec4)
 			&& offsetof(SfeRenderMatrices, sun) == offsetof(SfeRenderMatrices, patchDeepest) + 4 * sizeof(Math::Vec4)
 			&& offsetof(SfeRenderMatrices, detail) == offsetof(SfeRenderMatrices, patchDeepest) + 5 * sizeof(Math::Vec4)
-			&& sizeof(SfeRenderMatrices) == 608, "the last six lanes of SfeRenderMatrices (sfe_render_matrices.glsl) one after another, 608 bytes in all");
+			&& sizeof(SfeRenderMatrices) == 656, "the last six lanes of SfeRenderMatrices (sfe_render_matrices.glsl) one after another, 656 bytes in all");
 		rhi->updateBuffer(cameraMatricesUBO, offsetof(SfeRenderMatrices, patchDeepest), sizeof(lanes), lanes);
 		updatePostCamera(lanes);
 		// Rewritten only when the producer publishes other heights.

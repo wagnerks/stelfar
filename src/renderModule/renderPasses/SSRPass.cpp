@@ -22,6 +22,14 @@ namespace {
 		return asked > 0 ? asked
 			: static_cast<int>(SFE::Render::LodRule::sfeHalfSizePixels(static_cast<float>(SFE::Engine::instance()->getWindow()->getScreenData().renderH)));
 	}
+
+	// What mirrors less than this share of the light is not marched for.
+	float faintest() {
+		static const float& cut = SFE::Params::value("Graphics", "ssr faintest", 0.018f, { .help = "What mirrors less than this "
+			"share of a clear picture is not marched for in the screen-space reflections: a wet wall seen head on mirrors 0.02 to 0.04 "
+			"of it, which shows only of something bright, a lamp. Lower marches for more of the picture.", .min = 0.001f, .max = 0.2f });
+		return cut;
+	}
 }
 
 void SSRPass::init(SystemsModule::RenderData& renderDataHandle) {
@@ -38,6 +46,8 @@ void SSRPass::init(SystemsModule::RenderData& renderDataHandle) {
 	rpDesc.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
 	rpDesc.colorAttachments[0].format = TextureFormat::RGBA16F;
 	mRenderPass = own(rhi->createRenderPass(rpDesc));
+	rpDesc.colorAttachments[0].format = TextureFormat::RG32F;
+	mRangePass = own(rhi->createRenderPass(rpDesc));
 	resize(renderDataHandle);
 
 	DescriptorSetLayoutDesc layoutDesc;
@@ -48,6 +58,8 @@ void SSRPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layoutDesc.bindings.emplace_back(3, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(6, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+	layoutDesc.bindings.emplace_back(7, DescriptorType::CombinedImageSampler, ShaderStage::Fragment, static_cast<uint32_t>(kBlurs));
+	layoutDesc.bindings.emplace_back(8, DescriptorType::CombinedImageSampler, ShaderStage::Fragment, static_cast<uint32_t>(kRanges));
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 	// One set per frame slot: what it binds alternates with the slot, and writing a set the previous
 	// frame still binds costs a copy of it.
@@ -55,6 +67,18 @@ void SSRPass::init(SystemsModule::RenderData& renderDataHandle) {
 
 	auto pipelineDesc = Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/ssr.fs");
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
+
+	DescriptorSetLayoutDesc blurLayout;
+	blurLayout.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+	mBlurLayout = own(rhi->createDescriptorSetLayout(blurLayout));
+	for (auto& sets : mBlurSets) {
+		sets = frameSets(mBlurLayout);
+	}
+	mBlurPipeline = own(rhi->createGraphicsPipeline(Utils::screenPipeline(mShaders, mRenderPass, { mBlurLayout }, "shaders/glow_down.fs")));
+	for (auto& sets : mRangeSets) {
+		sets = frameSets(mBlurLayout);
+	}
+	mRangePipeline = own(rhi->createGraphicsPipeline(Utils::screenPipeline(mShaders, mRangePass, { mBlurLayout }, "shaders/depth_range.fs")));
 
 	// Laid over the picture: the picture times one less the alpha, plus the colour (ssr_apply.fs).
 	DescriptorSetLayoutDesc applyLayout;
@@ -81,6 +105,16 @@ void SSRPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	mHalfFbo.reset();
 	mHalf.reset();
 	screenTarget(*renderDataHandle.resources, name() + ".half", mHalf, mHalfFbo, mRenderPass, TextureFormat::RGBA16F, stride);
+	for (size_t i = 0; i < kBlurs; ++i) {
+		mBlurredFbo[i].reset();
+		mBlurred[i].reset();
+		screenTarget(*renderDataHandle.resources, name() + ".blurred" + std::to_string(i), mBlurred[i], mBlurredFbo[i], mRenderPass, TextureFormat::RGBA16F, 4 << i);
+	}
+	for (size_t i = 0; i < kRanges; ++i) {
+		mRangeFbo[i].reset();
+		mRanges[i].reset();
+		screenTarget(*renderDataHandle.resources, name() + ".range" + std::to_string(i), mRanges[i], mRangeFbo[i], mRangePass, TextureFormat::RG32F, 2 << i);
+	}
 }
 
 void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
@@ -103,6 +137,7 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 
 	mParams.viewPos = renderDataHandle.mCameraPos;
 	mParams.maxDistance = renderDataHandle.graphics.ssrDistance;
+	mParams.faintest = faintest();
 	{
 		const auto& screen = Engine::instance()->getWindow()->getScreenData();
 		mParams.resolution.x = screen.renderW > 0 ? static_cast<float>(screen.renderW) : 1.f;
@@ -153,6 +188,31 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 		w.buffers.push_back({ params.buffer, 0, sizeof(SfeSsrBlock) });
 		writes.push_back(std::move(w));
 	}
+	{
+		WriteDescriptor w{};
+		w.set = mSet;
+		w.binding = 7;
+		for (const auto& level : mBlurred) {
+			w.images.push_back({ level, mSampler });
+		}
+		writes.push_back(std::move(w));
+	}
+	for (size_t i = 0; i < kBlurs; ++i) {
+		writes.push_back({ .set = mBlurSets[i].now(), .binding = 0, .images{ { i == 0 ? src : mBlurred[i - 1].get(), mSampler } } });
+	}
+	{
+		WriteDescriptor w{};
+		w.set = mSet;
+		w.binding = 8;
+		for (const auto& level : mRanges) {
+			w.images.push_back({ level, frame.sampler(FrameId::SceneDepth) });
+		}
+		writes.push_back(std::move(w));
+	}
+	for (size_t i = 0; i < kRanges; ++i) {
+		writes.push_back({ .set = mRangeSets[i].now(), .binding = 0,
+			.images{ { i == 0 ? frame.texture(FrameId::SceneDepth) : mRanges[i - 1].get(), frame.sampler(FrameId::SceneDepth) } } });
+	}
 	if (renderDataHandle.cameraMatricesUBO) {
 		WriteDescriptor w{};
 		w.set = mSet;
@@ -164,6 +224,24 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 
 	const int w = Engine::instance()->getWindow()->getScreenData().renderW;
 	const int h = Engine::instance()->getWindow()->getScreenData().renderH;
+	// A picture's levels, each made of the one before over the whole of it.
+	const auto levels = [&](const auto& framebuffers, const auto& sets, const RenderPassHandle pass, const PipelineHandle pipeline, const int first) {
+		for (size_t i = 0; i < framebuffers.size(); ++i) {
+			RenderPassBeginInfo info;
+			info.framebuffer = framebuffers[i];
+			info.renderPass = pass;
+			info.width = (std::max)(1, w / (first << i));
+			info.height = (std::max)(1, h / (first << i));
+			const DescriptorSetHandle set = sets[i].now();
+			rhi->cmdBeginRenderPass(cmd, info);
+			rhi->cmdBindPipeline(cmd, pipeline);
+			rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &set, 1, nullptr, 0);
+			Utils::renderQuad(cmd);
+			rhi->cmdEndRenderPass(cmd);
+		}
+	};
+	levels(mBlurredFbo, mBlurSets, mRenderPass, mBlurPipeline, 4);
+	levels(mRangeFbo, mRangeSets, mRangePass, mRangePipeline, 2);
 	RenderPassBeginInfo beginInfo;
 	beginInfo.framebuffer = mHalfFbo;
 	beginInfo.renderPass = mRenderPass;

@@ -139,6 +139,7 @@ float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 No
 
 #include "sfe_surface_plane.glsl"
 #include "sfe_pbr.glsl"
+#include "sfe_environment_room.glsl"
 
 // What `source` worked out a texel for every `stride`-th pixel each way says at this pixel (the AO, ssao.fs: every second
 // up to 2160 lines, every fourth from there; the sun's shadow, sun_shadow.fs: every pixel, every second from there), this
@@ -593,7 +594,7 @@ void main() {
     vec3 kD = (1.0 - F) * (1.0 - metallic);
     vec3 irradiance = texture(irradianceMap, Normal).rgb * pc.iblStrength;
     vec3 diffuse = irradiance * albedo;
-    vec3 R = reflect(-V, Normal);
+    vec3 R = sfeRoomed(matrices.roomEye, matrices.roomLow, matrices.roomHigh, FragPos, reflect(-V, Normal));
     vec3 prefilteredColor = textureLod(prefilterMap, R, roughness * MAX_REFLECTION_LOD).rgb * pc.iblStrength;
     vec2 brdf = texture(brdfLUT, vec2(max(dot(Normal, V), 0.0), roughness)).rg;
     vec3 specular = prefilteredColor * (F * brdf.x + brdf.y);
@@ -637,6 +638,8 @@ void main() {
     // mirrors is still lit, so neither takes its reflection. Only an enclosure does.
     ambient += specular * metallic * enclosed * (1.0 - mix(pc.shadowAmbient, 1.0, sunVisible) * skyLeft);
     ambient *= surface.skyLight;
+    // The environment's mirrored part of it, as it comes out: its share of the picture goes into the alpha (below).
+    const vec3 mirroredSky = specular * surface.skyLight * mix(mix(pc.shadowAmbient, 1.0, sunVisible) * skyVisible, enclosed, metallic);
 
     // Backend-parity debugging: isolate one term so it can be captured and diffed on its own.
     // 1 shadow factor, 2 ambient/IBL, 3 direct light, 4 albedo, 5 normal, 6 AO (SSAO x material), 7 irradiance,
@@ -701,7 +704,7 @@ void main() {
             int L = selectCascade(FragPos, cc, pickEdge);
             dbg = vec3(float(L + 1) / float(max(cc, 1)));
         }
-        FragColor = vec4(dbg, 1.0);
+        FragColor = vec4(dbg, 0.0);
         return;
     }
 
@@ -753,5 +756,6 @@ void main() {
         return;
     }
     color = sfeUserOutlined(color, texture(gOutlines, TexCoords).b);
-    FragColor = vec4(color, 1.0);
+    // The alpha: how much of it is the environment mirrored, which a reflection found on the screen stands in for (ssr.fs).
+    FragColor = vec4(color, clamp(sfeLuma(mirroredSky) / max(sfeLuma(color), 1e-6), 0.0, 1.0));
 }

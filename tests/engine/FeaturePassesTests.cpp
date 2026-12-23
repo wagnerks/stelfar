@@ -325,6 +325,23 @@ namespace SFE::EngineTests {
 		}
 	}
 
+	// The environment's room reaches the frame's shaders, and goes from them as it is taken back.
+	TEST(FeaturePasses, TheEnvironmentsRoomIsTheFrames) {
+		const Finally clear([] { Render::Environment::setRoom(std::nullopt); });
+		const auto& frame = renderer().getRenderData().current;
+		step(1);
+		EXPECT_EQ(frame.roomEye.w, 0.f);
+		Render::Environment::setRoom(Render::Environment::Room{ { 1.f, 2.f, 3.f }, { -4.f, 0.f, -5.f }, { 6.f, 7.f, 8.f } });
+		step(1);
+		EXPECT_EQ(frame.roomEye.w, 1.f);
+		EXPECT_EQ(frame.roomEye.z, 3.f);
+		EXPECT_EQ(frame.roomLow.x, -4.f);
+		EXPECT_EQ(frame.roomHigh.y, 7.f);
+		Render::Environment::setRoom(std::nullopt);
+		step(1);
+		EXPECT_EQ(frame.roomEye.w, 0.f);
+	}
+
 	TEST(EnvironmentFields, RoughReflectionsHaveNoSparks) {
 		const Finally clear([] { Render::Environment::clear(); });
 		Render::Environment::clear();

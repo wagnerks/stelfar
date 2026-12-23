@@ -9,6 +9,11 @@ layout(SFE_SET(0, 6)) uniform sampler2D gMaterial;
 layout(SFE_SET(0, 1)) uniform sampler2D gNormal;
 layout(SFE_SET(0, 2)) uniform sampler2D gAlbedoSpec;
 layout(SFE_SET(0, 4)) uniform sampler2D sceneColor;
+// The picture blurred by steps: the first a quarter of its pixels each way, each of the rest half the one before (glow_down.fs).
+layout(SFE_SET(0, 7)) uniform sampler2D blurred[5];
+
+// The scene's depth by blocks of 2, 4 ... 64 pixels: the nearest and the farthest drawn in each (depth_range.fs).
+layout(SFE_SET(0, 8)) uniform sampler2D depthRanges[6];
 
 layout(SFE_SET(0, 3), std140) uniform SsrParams {
     SfeSsrBlock params;
@@ -18,50 +23,190 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
     SfeRenderMatrices matrices;
 };
 
-// The reflections of what is drawn, marched at half size (SSRPass): a texel for the full-size pixel at twice its
-// place up to 2160 lines, four times from there (as many as a screen 1080 lines high marches), or as `Graphics/ssr pixels` says,
-// written as the reflection times how much of it shows and, in alpha, that share, for ssr_apply.fs to lay
-// over the picture (nothing where nothing is reflected). At full size, a pixel each, the march was most of the
-// pass on a meadow, and the picture was copied whole for the few pixels it changed.
-const int STEPS = 32;
-const int REFINE = 6;
-// Nearer the eye than this, metres, the march starts finer, in proportion to how near: what is held up to the eyes is seen
-// by the millimetre, and its neighbours stand centimetres off it.
-const float WHOLE_FROM = 2.0;
-
-// The noise the march starts and ends by. Marched a texel a pixel, it turns with the jitter, and the temporal resolve puts the
-// frames together: a mirrored edge comes out smooth. A texel of several pixels holds still: turned, its block would change
-// whole, past what the resolve's clamp takes for one surface, and flicker.
-float marchNoise(vec2 at) {
-    return params.stride < 1.5 ? sfeResolvedNoise(at, SFE_JITTER) : sfeInterleavedGradientNoise(at, 0u);
-}
+// The reflections of what is drawn, marched at half size (SSRPass): a texel for the full-size pixel at twice its place up to
+// 2160 lines, four times from there (as many as a screen 1080 lines high marches), or as `Graphics/ssr pixels` says. Written as
+// the reflection times how much of it shows and, in alpha, how much of the picture it stands in for -- the environment the
+// lighting mirrored there -- for ssr_apply.fs to lay over the picture (nothing where nothing is reflected). At full size, a
+// pixel each, the march was most of the pass on a meadow, and the picture was copied whole for the few pixels it changed.
+const int STEPS = 96;
+const int COARSEST = 6;
 
 float screenFade(vec2 uv) {
     vec2 fade = smoothstep(0.0, 0.12, uv) * smoothstep(0.0, 0.12, 1.0 - uv);
     return fade.x * fade.y;
 }
 
-// The view distance of what the scene shows at `uv`, straight from the depth buffer: the TAA jitter only moves x and
-// y, so the jittered projection's depth terms are the plain ones. Negative where nothing was drawn.
-float sceneViewZ(vec2 uv) {
-    float depth = textureLod(sceneDepth, uv, 0.0).r;
-    if (depth >= 1.0) {
-        return -1.0;
-    }
+// The view distance of a depth of the scene's: the TAA jitter only moves x and y, so the jittered projection's depth terms
+// are the plain ones.
+float viewZ(float depth) {
     return matrices.projection[3][2] / ((depth * 2.0 - 1.0) + matrices.projection[2][2]);
 }
 
-bool project(vec4 clip, out vec2 uv) {
-    if (clip.w <= 1e-4) {
-        return false;
-    }
-    uv = clip.xy / clip.w * 0.5 + 0.5;
-    return uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
+float depthAt(ivec2 pixel) {
+    return texelFetch(sceneDepth, clamp(pixel, ivec2(0), ivec2(params.resolution) - 1), 0).r;
 }
 
-bool closerThanSurface(float rayViewZ, float sampledViewZ, float thickness) {
-    float dz = rayViewZ - sampledViewZ;
-    return dz > 0.0 && dz < thickness;
+// The nearest and the farthest drawn in a block of 2^level pixels; x negative where that level has no such block (the odd
+// row or column left over at the picture's far edges).
+vec2 rangeAt(int level, ivec2 cell) {
+    ivec2 size = ivec2(params.resolution) >> level;
+    if (any(greaterThanEqual(cell, size))) return vec2(-1.0);
+    if (level == 1) return texelFetch(depthRanges[0], cell, 0).xy;
+    if (level == 2) return texelFetch(depthRanges[1], cell, 0).xy;
+    if (level == 3) return texelFetch(depthRanges[2], cell, 0).xy;
+    if (level == 4) return texelFetch(depthRanges[3], cell, 0).xy;
+    if (level == 5) return texelFetch(depthRanges[4], cell, 0).xy;
+    return texelFetch(depthRanges[5], cell, 0).xy;
+}
+
+// Where the ray from `from` along `R` meets what is drawn, no further than `reach` metres. On the screen the ray is a straight
+// line in pixels and depth, walked block by block: one it passes wholly in front of, or wholly behind, is stepped over whole,
+// the larger the longer it has met nothing, and any other is looked into, down to the pixel. So nothing on its way is missed,
+// however thin, and nothing depends on where the steps would have fallen.
+bool march(vec3 from, vec3 R, float reach, out vec2 hitUV) {
+    hitUV = vec2(0.0);
+    vec4 clipFrom = matrices.PV * vec4(from, 1.0);
+    vec4 clipAlong = matrices.PV * vec4(R, 0.0);
+    // Towards the eye it ends before the eye's plane.
+    const float kNear = 0.05;
+    if (clipFrom.w <= kNear) {
+        return false;
+    }
+    if (clipFrom.w + clipAlong.w * reach < kNear) {
+        reach = (clipFrom.w - kNear) / -clipAlong.w;
+    }
+    vec4 clipTo = clipFrom + clipAlong * reach;
+    vec3 begin = clipFrom.xyz / clipFrom.w * 0.5 + 0.5;
+    vec3 along = clipTo.xyz / clipTo.w * 0.5 + 0.5 - begin;
+    begin.xy *= params.resolution;
+    along.xy *= params.resolution;
+    float pixels = length(along.xy);
+    if (pixels < 2.0) {
+        return false;
+    }
+    along /= pixels; // a pixel's length of the way
+    along.xy = mix(vec2(-1.0), vec2(1.0), greaterThanEqual(along.xy, vec2(0.0))) * max(abs(along.xy), vec2(1e-5));
+    vec2 ahead = step(vec2(0.0), along.xy);
+    vec2 leaves = (ahead * params.resolution - begin.xy) / along.xy;
+    float end = min(pixels, min(leaves.x, leaves.y));
+    ivec2 aside = abs(along.x) > abs(along.y) ? ivec2(1, 0) : ivec2(0, 1);
+
+    float at = 1.5; // past the pixel it leaves
+    int level = 1;
+    for (int i = 0; i < STEPS && at < end; ++i) {
+        // A hundredth of a pixel on, so a ray on a block's edge is in the block it goes into.
+        float size = float(1 << level);
+        ivec2 cell = ivec2(floor((begin.xy + along.xy * at + (ahead * 2.0 - 1.0) * 0.01) / size));
+        vec2 edges = ((vec2(cell) + ahead) * size - begin.xy) / along.xy;
+        float next = max(min(edges.x, edges.y), at + 0.005);
+        float depthIn = begin.z + along.z * at;
+        float depthOut = begin.z + along.z * next;
+        float nearer = min(depthIn, depthOut);
+        float farther = max(depthIn, depthOut);
+
+        if (level > 0) {
+            vec2 range = rangeAt(level, cell);
+            // Behind by more than what is in the block reaches: less, and it may be the block's own surface it comes to.
+            bool over = range.x >= 0.0 && (farther < range.x || nearer > range.y + (range.y - range.x));
+            if (over) {
+                at = next;
+                level = min(level + 1, COARSEST);
+            }
+            else {
+                // Up to the nearest drawn in the block nothing is met.
+                if (range.x > depthIn && along.z > 0.0) {
+                    at = min((range.x - begin.z) / along.z, next);
+                }
+                --level;
+            }
+            continue;
+        }
+
+        float depth = depthAt(cell);
+        if (depth < 1.0 && farther >= depth) {
+            // It went through the surface here if it is no further behind it than the surface itself runs over a pixel, which the
+            // nearer of the pixels beside it tells. Come in past the edge of something nearer the eye, it is behind it, and goes on.
+            float z = viewZ(depth);
+            float runs = min(abs(viewZ(depthAt(cell + aside)) - z), abs(viewZ(depthAt(cell - aside)) - z));
+            if (viewZ(nearer) - z <= min(runs, 0.05 * z) + 0.001 * z) {
+                vec2 uv = (begin.xy + along.xy * (abs(along.z) > 1e-12 ? clamp((depth - begin.z) / along.z, at, next) : at)) / params.resolution;
+                // A face turned away is seen from behind by the ray: what it shows the eye is not what it shows there.
+                if (dot(normalize(texelFetch(gNormal, cell, 0).rgb), -R) >= 0.05) {
+                    hitUV = uv;
+                    return true;
+                }
+            }
+        }
+        at = next;
+        level = 1;
+    }
+    return false;
+}
+
+// How much of the light from round about a face mirrors, over all the lobe of its roughness: x times its F0, y besides
+// (Karis' fit of the split sum's table).
+vec2 mirrors(float roughness, float NdotV) {
+    vec4 r = roughness * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+    float a = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
+    return vec2(-1.04, 1.04) * a + r.zw;
+}
+
+vec3 blurredAt(int level, vec2 uv) {
+    if (level <= 0) return textureLod(sceneColor, uv, 0.0).rgb;
+    if (level == 1) return textureLod(blurred[0], uv, 0.0).rgb;
+    if (level == 2) return textureLod(blurred[1], uv, 0.0).rgb;
+    if (level == 3) return textureLod(blurred[2], uv, 0.0).rgb;
+    if (level == 4) return textureLod(blurred[3], uv, 0.0).rgb;
+    return textureLod(blurred[4], uv, 0.0).rgb;
+}
+
+// The picture round `uv`, `across` pixels wide.
+vec3 pictureAt(vec2 uv, float across) {
+    float steps = log2(max(across, 1.0));
+    float level = min(steps < 2.0 ? steps * 0.5 : steps - 1.0, 5.0);
+    int finer = int(level);
+    float part = level - float(finer);
+    vec3 color = blurredAt(finer, uv);
+    return part > 0.01 ? mix(color, blurredAt(finer + 1, uv), part) : color;
+}
+
+// What the face shows of the picture round where its mirrored ray met it. A rough face spreads the ray into a lobe, wider
+// the further it goes: as wide across as the face is foreshortened, and longer along the way the eye looks, so a sign is a
+// streak down a wet road and a blot in a rough wall. Taken along its length by a few looks at the picture blurred to its width.
+vec3 reflectedLobe(vec3 worldPos, vec3 N, vec3 R, float NdotV, float roughness, vec2 hitUV, vec3 hitPos) {
+    float spread = 0.75 * roughness * roughness; // the lobe's slope: GGX's alpha, its tail left out
+    float far = distance(worldPos, hitPos);
+    float hitZ = max(-(matrices.view * vec4(hitPos, 1.0)).z, 0.05);
+    float perMetre = 0.5 * params.resolution.y * matrices.projection[1][1] / hitZ;
+    float across = 2.0 * spread * far * max(NdotV, 0.1) * perMetre;
+    // Its length on the screen: the ray leaned towards the normal by the lobe's slope, the other way no further than the face.
+    float lean = spread * 1.5;
+    vec4 leanedClip = matrices.PV * vec4(worldPos + normalize(R + N * lean) * far, 1.0);
+    vec2 leaned = leanedClip.xy / max(leanedClip.w, 1e-4) * 0.5 + 0.5;
+    if (leanedClip.w <= 1e-4 || any(lessThan(leaned, vec2(0.0))) || any(greaterThan(leaned, vec2(1.0)))) {
+        return pictureAt(hitUV, across);
+    }
+    vec2 way = leaned - hitUV;
+    float along = length(way * params.resolution);
+    if (along < 1.5 * max(across, 1.0)) {
+        return pictureAt(hitUV, max(across, along));
+    }
+    const int kEachWay = 4;
+    float below = min(1.0, dot(R, N) / max(lean, 1e-4));
+    across = max(across, along / float(kEachWay));
+    vec3 sum = vec3(0.0);
+    float weights = 0.0;
+    for (int i = -kEachWay; i <= kEachWay; ++i) {
+        float at = float(i) / float(kEachWay);
+        vec2 uv = hitUV + way * at;
+        if (at < -below || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+            continue;
+        }
+        float weight = exp(-3.0 * at * at);
+        sum += pictureAt(uv, across) * weight;
+        weights += weight;
+    }
+    return sum / max(weights, 1e-4);
 }
 
 void main() {
@@ -100,106 +245,38 @@ void main() {
     }
 
     vec3 F0 = mix(vec3(0.04 * specFactor), albedo, metallic);
+    // A coat mirrors over what is under it, by a roughness of its own (deferred_shading.fs).
+    float coat = sfeShading(pbr) == kSfeShadeLit ? sfeCoat(pbr) : 0.0;
+    roughness = mix(roughness, max(pbr.w, 0.08), coat);
+    F0 = mix(F0, vec3(0.04), coat);
+    // Worth a march by how much of a clear picture it would show; from there it comes in over as much again.
     vec3 F = fresnelSchlick(NdotV, F0);
     float gloss = 1.0 - roughness;
-    vec3 specW = F * (gloss * gloss);
-    if (max(specW.r, max(specW.g, specW.b)) < 0.018) {
+    float clear = max(F.r, max(F.g, F.b)) * gloss * gloss;
+    if (clear < params.faintest) {
         FragColor = vec4(0.0);
         return;
     }
+    vec2 split = mirrors(roughness, NdotV);
+    // What mirrors nothing head on (F0 near nought) mirrors nothing at a slant either.
+    vec3 specW = F0 * split.x + split.y * clamp(50.0 * max(F0.r, max(F0.g, F0.b)), 0.0, 1.0);
 
     float maxDist = max(params.maxDistance, 1.0);
-    float reach = max(maxDist, 0.08 * float(STEPS)) * mix(0.96, 1.04, marchNoise(gl_FragCoord.xy));
-    // The steps all one length, but close to the eye, where the first is as much shorter and they lengthen to the same reach.
-    // A step's length is also how thick what it meets is taken to be, seen as it is from the front alone: of one length
-    // everywhere, a ray off a finger went behind the phone in the hand, 25 cm from the eye, and hit it from there, here and
-    // not there by the noise.
-    float fine = clamp(distance(params.viewPos, worldPos) / WHOLE_FROM, 0.02, 1.0);
-    float lengthen = 1.0 - log(fine) / log(float(STEPS));
-
-    // The march by its distance along R: the ray's clip position and view distance are linear in it, so each step is
-    // additions and one depth fetch instead of five matrix products.
-    float start = (0.08 + marchNoise(gl_FragCoord.yx) * 0.04) * fine;
-    vec4 clipAt = matrices.PV * vec4(worldPos + R * start, 1.0);
-    vec4 clipAlong = matrices.PV * vec4(R, 0.0);
-    float viewZAt = -(matrices.view * vec4(worldPos + R * start, 1.0)).z;
-    float viewZAlong = -(matrices.view * vec4(R, 0.0)).z;
-    float along = 0.0;
-    vec2 hitUV = TexCoords;
-    bool hit = false;
-
-    for (int i = 0; i < STEPS; ++i) {
-        float before = along;
-        along = reach * pow(float(i + 1) / float(STEPS), lengthen);
-        float thickness = max(params.thickness * fine, (along - before) * 1.25);
-        if (start + along > maxDist) {
-            break;
-        }
-
-        vec2 uv;
-        if (!project(clipAt + clipAlong * along, uv)) {
-            break;
-        }
-
-        float sampledZ = sceneViewZ(uv);
-        if (sampledZ < 0.0) {
-            continue;
-        }
-        if (!closerThanSurface(viewZAt + viewZAlong * along, sampledZ, thickness)) {
-            continue;
-        }
-
-        hitUV = uv;
-        float gap = viewZAt + viewZAlong * along - sampledZ;
-        float lo = before;
-        float hi = along;
-        for (int k = 0; k < REFINE; ++k) {
-            float mid = 0.5 * (lo + hi);
-            vec2 midUV;
-            if (!project(clipAt + clipAlong * mid, midUV)) {
-                break;
-            }
-            float midZ = sceneViewZ(midUV);
-            if (midZ >= 0.0 && closerThanSurface(viewZAt + viewZAlong * mid, midZ, thickness)) {
-                hi = mid;
-                hitUV = midUV;
-                gap = viewZAt + viewZAlong * mid - midZ;
-            } else {
-                lo = mid;
-            }
-        }
-        // Met where the ray went through it: there the ray and what is seen come as near as the halving brought them. Come in
-        // past the edge of something nearer the eye, the ray stays as far behind it as it was, and goes on.
-        if (gap > 4.0 * (hi - lo) + 0.002 * sampledZ) {
-            continue;
-        }
-        hit = true;
-        break;
-    }
-
-    if (!hit) {
+    // Off the surface by a hair, more the further it is: the depth it stands on is no finer.
+    vec2 hitUV;
+    if (!march(worldPos + N * 0.0005 * distance(params.viewPos, worldPos), R, maxDist, hitUV)) {
         FragColor = vec4(0.0);
         return;
     }
-
-    float uvLen = length((hitUV - TexCoords) * max(params.resolution, vec2(1.0)));
-    if (uvLen < 2.5) {
-        FragColor = vec4(0.0);
-        return;
-    }
-
     vec3 hitPos = sfeScenePosition(sceneDepth, hitUV, matrices.invProjection, matrices.invView);
-    vec3 hitN = normalize(texture(gNormal, hitUV).rgb);
-    if (dot(hitN, -R) < 0.05) {
-        FragColor = vec4(0.0);
-        return;
-    }
 
-    vec3 reflected = texture(sceneColor, hitUV).rgb;
+    vec3 reflected = reflectedLobe(worldPos, N, R, NdotV, roughness, hitUV, hitPos);
     float travel = clamp(distance(worldPos, hitPos) / maxDist, 0.0, 1.0);
-    vec3 vis = specW * screenFade(hitUV) * (1.0 - travel * travel);
-    // For ssr_apply.fs, blended as the picture times one less the alpha, plus the colour: the picture mixed towards the
-    // reflection by `vis`, which only a metal colours.
-    vis = clamp(vis, 0.0, 1.0);
-    FragColor = vec4(reflected * vis, max(vis.r, max(vis.g, vis.b)));
+    // How far it is taken for what is there: less at the picture's edges, far off, where it is hardly worth it, and as rough
+    // as the march ends at.
+    float known = screenFade(hitUV) * (1.0 - travel * travel) * smoothstep(params.faintest, 2.0 * params.faintest, clear)
+        * (1.0 - smoothstep(0.6, 0.72, roughness));
+    // For ssr_apply.fs, blended as the picture times one less the alpha, plus the colour: the environment the lighting
+    // mirrored here, a share of the picture it left in its alpha, gives way to what the ray met.
+    FragColor = vec4(reflected * clamp(specW, 0.0, 1.0) * known, clamp(texture(sceneColor, TexCoords).a, 0.0, 1.0) * known);
 }

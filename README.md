@@ -9,8 +9,9 @@ OpenGL, a data-oriented ECS, physics, audio and network.
 |---|---|---|
 
 Recorded from the engine, not retouched. The samurai's alley is all models, lit by twelve point lights with shadows and by
-an [environment](docs/primitives.md#environment) rendered in Blender from the middle of the same alley; the signs in the
-puddles are the engine's reflections. The other three stand each in a place made of one photograph: the environment that
+an [environment](docs/primitives.md#environment) rendered in Blender from the middle of the same alley and given its walls,
+so what is off the screen is mirrored where it hangs; what is on it is mirrored by the engine's screen-space reflections,
+blurred by how rough the wet asphalt is. The other three stand each in a place made of one photograph: the environment that
 lights it and is mirrored in it, its sun, where it has one, taken out as a directional light, and what is round the model --
 the ground is lit as any other surface, so the shadows fall on it. The stand under the turbofan and the table were made for
 it. The saturation and the contrast are raised a little by the engine's own numbers. The photographs are from
@@ -21,13 +22,13 @@ it. The saturation and the contrast are raised a little by the engine's own numb
 other people's work, under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
 [Cyber Samurai](https://sketchfab.com/3d-models/cyber-samurai-26ccafaddb2745ceb56ae5cfc65bfed5) by KhoaMinh
-(its eyes made brighter and bluer, its robe given a clear coat and a thickness),
+(its eyes made brighter and bluer, its robe given a clear coat and a thickness, its skirt made wet and lighter),
 [Turbine | Turbofan Engine](https://sketchfab.com/3d-models/turbine-turbofan-engine-349790f8fdbe4d82bbd04240d8c9a5fb) by
 blenderbirb, [The Steampunk Heartglass](https://sketchfab.com/3d-models/the-steampunk-heartglass-fbx-341229405f3a4da8aef5fd43c3b8cdfa)
 by RomarovArt (its three glass balls made a mesh each), [ZIS-101A Sport (1938)](https://sketchfab.com/3d-models/zis-101a-sport-1938-a361c0f7b7e041fc8f3437a5cbec681a)
 by Comrade1280 (its ground plane left out). The alley is put together of
 [Japanese street at night](https://sketchfab.com/3d-models/japanese-street-at-night-fb1bdcd71a5544d699379d2d13dd1171) by
-AFX/CGMotion 3DModel Maker (its far wall taken away, its ground made wet),
+AFX/CGMotion 3DModel Maker (its far wall taken away, its ground and walls made wet),
 [Cyberpunk Noodle Kiosk](https://sketchfab.com/3d-models/cyberpunk-noodle-kiosk-environment-prop-443d2448daf441ffa7cfdcce8169610e)
 by Marina Belov,
 [Cyberpunk station](https://sketchfab.com/3d-models/cyberpunk-station-36a716f3ce0c47f2a37a424789414b90) by

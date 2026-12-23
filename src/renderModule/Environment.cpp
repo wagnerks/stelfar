@@ -30,6 +30,7 @@ namespace SFE::Render::Environment {
 		uint64_t gBakingVersion = 0;
 		std::shared_ptr<Baked> gBakingInto;
 		std::mutex gLock;
+		std::optional<Room> gRoom; // the main thread's
 		std::shared_ptr<const Baked> gNewest;
 
 		float sign(const float v) {
@@ -285,6 +286,14 @@ namespace SFE::Render::Environment {
 			return (at(x, y) * (1.f - tx) + at(x + 1, y) * tx) * (1.f - ty) + (at(x, y + 1) * (1.f - tx) + at(x + 1, y + 1) * tx) * ty;
 		};
 		return out;
+	}
+
+	void setRoom(const std::optional<Room>& room) {
+		gRoom = room;
+	}
+
+	std::optional<Room> room() {
+		return gRoom;
 	}
 
 	bool present() {

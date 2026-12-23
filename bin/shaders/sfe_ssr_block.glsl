@@ -8,7 +8,7 @@ struct SfeSsrBlock {
     vec3 viewPos;
     float maxDistance SFE_INIT(12.f);
     vec2 resolution SFE_INIT(vec2(1.f));
-    float thickness SFE_INIT(0.4f);
+    float faintest SFE_INIT(0.018f); // what mirrors less than this share of the light is not marched
     float stride SFE_INIT(2.f); // the picture's pixels, each way, a texel of the march stands for
 };
 
