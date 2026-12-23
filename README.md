@@ -3,15 +3,20 @@
 A C++23 game engine built as a static library: a GPU-driven deferred renderer over Vulkan, Direct3D 12, Direct3D 11 and
 OpenGL, a data-oriented ECS, physics, audio and network.
 
-![A chrome samurai in a transparent robe before a sunset at sea, drawn by the engine](docs/images/samurai.webp)
+![A chrome samurai in a transparent robe on a beach at sunrise, drawn by the engine](docs/images/samurai.webp)
 
-| ![A turbofan engine](docs/images/turbine.webp) | ![An hourglass with a heart in it, glass and liquid](docs/images/heartglass.webp) | ![A 1938 sports car on a mirror floor](docs/images/car.webp) |
+| ![A turbofan engine on its stand in a hangar](docs/images/turbine.webp) | ![An hourglass with a heart in it, glass and liquid, on a table in an old hall](docs/images/heartglass.webp) | ![A 1938 sports car on the cobbles of a castle's yard](docs/images/car.webp) |
 |---|---|---|
 
-Recorded from the engine, not retouched. The light of each is an [environment](docs/primitives.md#environment) and one
-directional light: for the samurai and the turbofan a photograph of a sunset with its sun taken out as that light, for the
-hourglass and the car a dim studio given as a function. The saturation and the contrast are raised a little by the engine's
-own numbers. The photograph is [Venice Sunset](https://polyhaven.com/a/venice_sunset) by Greg Zaal, CC0. The models are
+Recorded from the engine, not retouched. Each stands in a place made of one photograph: the
+[environment](docs/primitives.md#environment) that lights it and is mirrored in it, its sun, where it has one, taken out as
+a directional light, and what is round the model -- the ground is lit as any other surface, so the shadows fall on it. The
+stand under the turbofan and the table were made for it. The saturation and the contrast are raised a little by the engine's
+own numbers. The photographs are from [Poly Haven](https://polyhaven.com), CC0:
+[Umhlanga Sunrise](https://polyhaven.com/a/umhlanga_sunrise) by Greg Zaal,
+[Hangar Interior](https://polyhaven.com/a/hangar_interior) by Dimitrios Savva and Jarod Guest,
+[Old Hall](https://polyhaven.com/a/old_hall) by Sergej Majboroda,
+[Furstenstein](https://polyhaven.com/a/furstenstein) by Grzegorz Wronkowski. The models are
 other people's work, under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
 [Cyber Samurai](https://sketchfab.com/3d-models/cyber-samurai-26ccafaddb2745ceb56ae5cfc65bfed5) by KhoaMinh
