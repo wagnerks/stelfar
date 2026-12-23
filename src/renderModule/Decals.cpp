@@ -1,6 +1,5 @@
 #include "Decals.h"
 
-#include <fstream>
 #include <string_view>
 
 #include <json/json.h>
@@ -8,18 +7,12 @@
 
 #include "core/FileSystem.h"
 #include "logsModule/logger.h"
+#include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
 #include "renderModule/UserFrameSet.h"
 
 namespace SFE::Render {
 	namespace {
-		Math::Vec3 vec3Of(const Json::Value& a, const Math::Vec3& otherwise) {
-			if (!a.isArray() || a.size() < 3) {
-				return otherwise;
-			}
-			return { a[0].asFloat(), a[1].asFloat(), a[2].asFloat() };
-		}
-
 		// The file of the same name beside what `path` names: models/a.gltf -> models/a.decals.json.
 		std::string besidePath(const std::string& path) {
 			const auto dot = path.find_last_of('.');
@@ -29,15 +22,15 @@ namespace SFE::Render {
 		Decal decalOf(const Json::Value& e, const uint32_t layer) {
 			Decal d;
 			d.picture = layer;
-			d.at = vec3Of(e["at"], d.at);
-			d.normal = vec3Of(e["normal"], d.normal);
-			d.up = vec3Of(e["up"], d.up);
+			d.at = PropertiesModule::JsonUtils::getVec3(e["at"], d.at);
+			d.normal = PropertiesModule::JsonUtils::getVec3(e["normal"], d.normal);
+			d.up = PropertiesModule::JsonUtils::getVec3(e["up"], d.up);
 			if (e["size"].isArray() && e["size"].size() >= 2) {
 				d.halfWidth = e["size"][0].asFloat() * 0.5f;
 				d.halfHeight = e["size"][1].asFloat() * 0.5f;
 			}
 			d.halfDepth = e.get("depth", d.halfDepth * 2.f).asFloat() * 0.5f;
-			d.tint = vec3Of(e["tint"], d.tint);
+			d.tint = PropertiesModule::JsonUtils::getVec3(e["tint"], d.tint);
 			d.strength = e.get("strength", d.strength).asFloat();
 			d.roughness = e.get("rough", d.roughness).asFloat();
 			d.metallic = e.get("metal", d.metallic).asFloat();
@@ -66,14 +59,6 @@ namespace SFE::Render {
 				out[3] = static_cast<uint8_t>((n > 0.0 ? a / n : 0.0) + 0.5);
 			}
 		};
-
-		std::string readBytes(const std::string& path) {
-			std::ifstream in(FileSystem::resolve(path), std::ios::binary | std::ios::ate);
-			std::string bytes(in ? static_cast<size_t>(in.tellg()) : 0u, '\0');
-			in.seekg(0);
-			in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-			return in ? bytes : std::string{};
-		}
 	}
 
 	std::vector<uint8_t> fitDecalPicture(const uint8_t* rgba, const uint32_t width, const uint32_t height, const uint32_t side) {
@@ -279,7 +264,7 @@ namespace SFE::Render {
 		}
 		for (; mUploaded < mPictures.size(); ++mUploaded) {
 			std::vector<uint8_t> level;
-			const auto bytes = readBytes(mPictures[mUploaded]);
+			const auto bytes = FileSystem::readBytes(mPictures[mUploaded]);
 			int width = 0, height = 0, channels = 0;
 			stbi_set_flip_vertically_on_load_thread(0);
 			stbi_uc* pixels = bytes.empty() ? nullptr : stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &width, &height, &channels, 4);

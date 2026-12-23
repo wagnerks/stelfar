@@ -36,6 +36,9 @@ namespace SFE::DebugPanels {
 	// the application says otherwise. Main thread.
 	void setShown(bool shown);
 	bool shown();
+	// Whether one of the windows has the mouse, so that what it does there is theirs and not the application's: none has in
+	// a run with no window, which has no debug UI. Main thread.
+	bool haveMouse();
 
 	// A rectangle on the screen in the window's pixels, from its top left.
 	struct Box {

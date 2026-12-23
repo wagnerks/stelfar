@@ -7,6 +7,7 @@
 #include <string>
 
 #include "assetsModule/TextureHandler.h"
+#include "mathModule/Angles.h"
 #include "mathModule/VectorOperations.h"
 
 namespace AssetsModule {
@@ -15,7 +16,6 @@ namespace AssetsModule {
 		using SFE::Math::Vec3;
 		using SFE::Math::Vec4;
 
-		constexpr float kDegrees = 57.2957795f;
 
 		struct Picture {
 			std::vector<unsigned char> pixels;
@@ -57,15 +57,15 @@ namespace AssetsModule {
 			if (r < 1e-9f) {
 				return { 0.f, 0.f, 0.f };
 			}
-			const float azimuth = std::atan2(SFE::Math::dot(d, frame.right), SFE::Math::dot(d, frame.front)) * kDegrees;
-			const float polar = std::acos(std::clamp(SFE::Math::dot(d, frame.up) / r, -1.f, 1.f)) * kDegrees;
+			const float azimuth = std::atan2(SFE::Math::dot(d, frame.right), SFE::Math::dot(d, frame.front)) * SFE::Math::kToDegrees;
+			const float polar = std::acos(std::clamp(SFE::Math::dot(d, frame.up) / r, -1.f, 1.f)) * SFE::Math::kToDegrees;
 			return { azimuth, polar, r };
 		}
 
 		// Out from the centre at these angles, and the way the azimuth and the polar angle grow there.
 		void directionAt(const Frame& frame, const float azimuth, const float polar, Vec3& out, Vec3& across, Vec3& down) {
-			const float a = azimuth / kDegrees;
-			const float p = polar / kDegrees;
+			const float a = azimuth / SFE::Math::kToDegrees;
+			const float p = polar / SFE::Math::kToDegrees;
 			out = frame.up * std::cos(p) + (frame.front * std::cos(a) + frame.right * std::sin(a)) * std::sin(p);
 			across = frame.right * std::cos(a) - frame.front * std::sin(a);
 			down = SFE::Math::cross(across, out);
@@ -207,8 +207,8 @@ namespace AssetsModule {
 			baked.radiusMin = 0.f;
 			return baked;
 		}
-		const float perColumn = azimuthSpan / static_cast<float>(width) / kDegrees;
-		const float perRow = polarSpan / static_cast<float>(height) / kDegrees;
+		const float perColumn = azimuthSpan / static_cast<float>(width) / SFE::Math::kToDegrees;
+		const float perRow = polarSpan / static_cast<float>(height) / SFE::Math::kToDegrees;
 		for (int y = 0; y < height; ++y) {
 			for (int x = 0; x < width; ++x) {
 				const size_t texel = static_cast<size_t>(y) * width + x;
@@ -233,7 +233,7 @@ namespace AssetsModule {
 						}
 						return before > 0.f ? (r - before) / step : 0.f;
 					};
-					const float across = slope(radiusAt(x - 1, y), radiusAt(x + 1, y), (std::max)(r * std::sin(polar / kDegrees) * perColumn, 1e-6f));
+					const float across = slope(radiusAt(x - 1, y), radiusAt(x + 1, y), (std::max)(r * std::sin(polar / SFE::Math::kToDegrees) * perColumn, 1e-6f));
 					const float down = slope(radiusAt(x, y - 1), radiusAt(x, y + 1), (std::max)(r * perRow, 1e-6f));
 					tangentSpace = SFE::Math::normalize(Vec3{ -across, -down, 1.f });
 				}

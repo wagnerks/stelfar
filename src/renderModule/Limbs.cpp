@@ -3,8 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 
 #include "core/FileSystem.h"
 #include "core/Params.h"
@@ -193,8 +191,8 @@ namespace SFE::Render {
 		if (!std::filesystem::is_regular_file(file, error)) {
 			return false;
 		}
-		std::ifstream in(file, std::ios::binary);
-		const std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		const auto found = FileSystem::readBytes(file.string());
+		const std::vector<unsigned char> bytes(found.begin(), found.end());
 		std::vector<SfeLimb> records;
 		if (!read(bytes, records)) {
 			LogsModule::Logger::LOG_ERROR("Limbs: %s is not a limbs file; the model stands still in the wind", file.string().c_str());
