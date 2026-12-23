@@ -9,12 +9,13 @@ OpenGL, a data-oriented ECS, physics, audio and network.
 |---|---|---|
 
 Frames of the engine, not retouched. The light is an [environment](docs/primitives.md#environment) given as a function,
-a dim studio with three soft lamps, and one weak directional light. The models are other people's work, under
+a dim studio with soft lamps, and one weak directional light; the saturation and the contrast are raised a little by the
+engine's own numbers. The models are other people's work, under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
 [Cyber Samurai](https://sketchfab.com/3d-models/cyber-samurai-26ccafaddb2745ceb56ae5cfc65bfed5) by KhoaMinh,
 [Turbine | Turbofan Engine](https://sketchfab.com/3d-models/turbine-turbofan-engine-349790f8fdbe4d82bbd04240d8c9a5fb) by
 blenderbirb, [The Steampunk Heartglass](https://sketchfab.com/3d-models/the-steampunk-heartglass-fbx-341229405f3a4da8aef5fd43c3b8cdfa)
-by RomarovArt, [ZIS-101A Sport (1938)](https://sketchfab.com/3d-models/zis-101a-sport-1938-a361c0f7b7e041fc8f3437a5cbec681a)
+by RomarovArt (its three glass balls made a mesh each), [ZIS-101A Sport (1938)](https://sketchfab.com/3d-models/zis-101a-sport-1938-a361c0f7b7e041fc8f3437a5cbec681a)
 by Comrade1280 (its ground plane left out).
 
 It is a library in the full sense. It has no editor project to open and no main loop that takes your program over, and it
