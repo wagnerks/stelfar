@@ -1,6 +1,7 @@
 #include "Decals.h"
 
 #include <fstream>
+#include <string_view>
 
 #include <json/json.h>
 #include <stb_image.h>
@@ -120,7 +121,8 @@ namespace SFE::Render {
 		auto& set = UserFrameSet::instance();
 		const auto declare = [&](const UserFrameSet::Binding binding) {
 			for (const auto& b : set.declared()) {
-				if (b.binding == binding.binding) {
+				// Made already by a call before; by another's name, it is taken, and the set says so.
+				if (b.binding == binding.binding && std::string_view(b.name) == binding.name) {
 					return;
 				}
 			}

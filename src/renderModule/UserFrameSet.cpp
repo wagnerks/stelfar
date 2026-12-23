@@ -74,7 +74,7 @@ namespace SFE::Render {
 			return refuse("the set is made already; an application declares before the renderer is made");
 		}
 		if (binding.binding < kFirstBinding || binding.binding > kLastBinding) {
-			return refuse("outside 40-63");
+			return refuse("outside 40-71");
 		}
 		if (find(binding.binding)) {
 			return refuse("declared already");
