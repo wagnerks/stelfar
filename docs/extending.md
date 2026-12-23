@@ -135,7 +135,7 @@ is described in its header.
   1.54), the G-buffer as before (its vertices are not what it waits on); the forest and the bog in still air the same.
 - **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
-  hook or reads it, a compute one as well (`extend(ComputePipelineDesc&)`: a dispatch that works out from what the
+  hook or reads it (64-71 there are the engine's own, `declareOwn`), a compute one as well (`extend(ComputePipelineDesc&)`: a dispatch that works out from what the
   application publishes what its draws read).
 - **Entity words** (`renderModule/EntityUser.h`): eight 32-bit words an entity keeps for the application's shaders
   (`sfe_words.glsl`: `vWords`, `vWordsMore`); word 7 is the writer's kind.
@@ -157,7 +157,7 @@ is described in its header.
 - **Decals** (`renderModule/Decals.h`): pictures laid on a surface and worked into its colour, normal and roughness where
   the surface works those out (`sfe_decals.glsl`). A model's are in the file beside it, `<model>.decals.json`, in its rest
   position, so they ride on the parts they lie on; the world's, for a ground shader to read with `sfeDecals(kSfeWorldDecals, ...)`,
-  in the file beside the scene or through the `decal` bridge command. They take bindings 61-63 of the user frame set.
+  in the file beside the scene or through the `decal` bridge command. They take bindings 64-66 of the user frame set, the engine's own.
 - **Limbs** (`renderModule/Limbs.h`): what of a plant sways in the wind about where it hangs -- a trunk, its branches,
   their twigs, each sprig of leaves -- each with its pivot, its axis, its holder, how far the wind of `kSfeLimbWindRef`
   pushes it, its own beat, a sprig's flutter about its stalk, and where along it it bends (its sag as u^bend). A

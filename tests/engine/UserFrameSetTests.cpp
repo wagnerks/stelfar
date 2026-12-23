@@ -203,6 +203,38 @@ namespace SFE::EngineTests {
 		set.destroy();
 	}
 
+	// An application that fills its whole range leaves the engine's own bindings to the engine, and the engine cannot take
+	// one of the application's: a game that went on to 61 and 62 had taken the decals' two, as textures, and the decals
+	// were drawn nowhere from then on.
+	TEST(UserFrameSet, TheEnginesOwnAndTheApplicationsNeverMeet) {
+		using Kind = UserFrameSet::Kind;
+		UserFrameSet set;
+		for (uint32_t binding = UserFrameSet::kFirstBinding; binding <= UserFrameSet::kLastBinding; ++binding) {
+			ASSERT_TRUE(set.declare(declared(binding, Kind::Texture2D)));
+		}
+		EXPECT_FALSE(set.declare(declared(UserFrameSet::kFirstOwn, Kind::Texture2D)));
+		EXPECT_FALSE(set.declareOwn(declared(UserFrameSet::kLastBinding, Kind::StorageBuffer, UserFrameSet::Fill::Zero, 16)));
+		EXPECT_FALSE(set.declareOwn(declared(UserFrameSet::kLastOwn + 1, Kind::Texture2D)));
+		const auto records = declared(UserFrameSet::kFirstOwn, Kind::StorageBuffer, UserFrameSet::Fill::Zero, 16);
+		EXPECT_TRUE(set.declareOwn(records));
+		EXPECT_TRUE(set.declareOwn(records)) << "asked again as it is";
+		EXPECT_FALSE(set.declareOwn(declared(UserFrameSet::kFirstOwn, Kind::Texture2D))) << "asked again as another";
+		for (const uint32_t binding : { Decals::kRecordsBinding, Decals::kGridBinding, Decals::kPicturesBinding }) {
+			EXPECT_GE(binding, UserFrameSet::kFirstOwn);
+			EXPECT_LE(binding, UserFrameSet::kLastOwn);
+		}
+
+		RecordingRhi rhi;
+		set.create(rhi, 1);
+		EXPECT_EQ(set.layoutDesc().bindings.back().binding, UserFrameSet::kFirstOwn);
+		EXPECT_EQ(set.layoutDesc().bindings.back().type, DescriptorType::StorageBuffer);
+		set.publish(UserFrameSet::kFirstOwn, BufferHandle{ 5000 });
+		set.write();
+		EXPECT_EQ(set.writtenId(0, UserFrameSet::kFirstOwn), 5000u);
+		set.unpublish(UserFrameSet::kFirstOwn);
+		set.destroy();
+	}
+
 	// Every declared binding in the layout, in binding order, one descriptor each, given to every graphics stage and to
 	// compute.
 	TEST(UserFrameSet, LayoutGivesEveryBindingToEveryStage) {
@@ -524,7 +556,7 @@ namespace SFE::EngineTests {
 		const std::regex inSetThree(R"(SFE_SET\s*\(\s*3\s*,\s*(\d+)|\bset\s*=\s*3\b)");
 		const auto takesTheApplications = [&](const std::string& text) {
 			for (std::sregex_iterator m(text.begin(), text.end(), inSetThree), end; m != end; ++m) {
-				if (!(*m)[1].matched || std::stoul((*m)[1].str()) < Render::Decals::kRecordsBinding) {
+				if (!(*m)[1].matched || std::stoul((*m)[1].str()) < UserFrameSet::kFirstOwn) {
 					return true;
 				}
 			}

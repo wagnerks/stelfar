@@ -135,4 +135,8 @@ elseif(NOT APPLE)
 	target_link_libraries(sfe_rhi PUBLIC glfw)
 endif()
 
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+	target_link_libraries(sfe_rhi PRIVATE stdc++exp)  # std::stacktrace (OpenGLRHI): not in libstdc++ itself yet
+endif()
+
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SFE_RHI_SOURCES})

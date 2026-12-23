@@ -8,7 +8,7 @@ order:
    chooses the graphics backend and reads the engine's flags -- `--fixed-dt`, `--capture[=]`, `--capture-frame[=]`,
    `--capture-every`, `--capture-count`, `--capture-passes[=]`, `--no-taa`, `--debug-term[=]`, `--number group/name=value`,
    `--content-dir[=]`,
-   `--scene`, `--camera`, `--camera-rot`, `--frames`, `--max-fps`, `--serve`, `--serve-port`, `--headless`, `--visible`, `--host`,
+   `--scene`, `--camera`, `--camera-rot`, `--frames`, `--size WxH`, `--max-fps`, `--serve`, `--serve-port`, `--headless`, `--visible`, `--host`,
    `--connect`, `--net-lag`, `--net-jitter`, `--net-loss`, `--players`, `--backend[=]` -- leaving the application's
    own in `rest`, in order. `apply(engineRootFallback)` then sets the roots (step 1) and the numbers held for the run,
    `engineConfig()` gives step 2's config but its numbers file, and `placeCamera()` the camera after the scene. A
