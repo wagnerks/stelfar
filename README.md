@@ -3,6 +3,20 @@
 A C++23 game engine built as a static library: a GPU-driven deferred renderer over Vulkan, Direct3D 12, Direct3D 11 and
 OpenGL, a data-oriented ECS, physics, audio and network.
 
+![A chrome samurai in a transparent robe, drawn by the engine](docs/images/samurai.jpg)
+
+| ![A turbofan engine](docs/images/turbine.jpg) | ![An hourglass with a heart in it, glass and liquid](docs/images/heartglass.jpg) | ![A 1938 sports car on a mirror floor](docs/images/car.jpg) |
+|---|---|---|
+
+Frames of the engine, not retouched. The light is an [environment](docs/primitives.md#environment) given as a function,
+a dim studio with three soft lamps, and one weak directional light. The models are other people's work, under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
+[Cyber Samurai](https://sketchfab.com/3d-models/cyber-samurai-26ccafaddb2745ceb56ae5cfc65bfed5) by KhoaMinh,
+[Turbine | Turbofan Engine](https://sketchfab.com/3d-models/turbine-turbofan-engine-349790f8fdbe4d82bbd04240d8c9a5fb) by
+blenderbirb, [The Steampunk Heartglass](https://sketchfab.com/3d-models/the-steampunk-heartglass-fbx-341229405f3a4da8aef5fd43c3b8cdfa)
+by RomarovArt, [ZIS-101A Sport (1938)](https://sketchfab.com/3d-models/zis-101a-sport-1938-a361c0f7b7e041fc8f3437a5cbec681a)
+by Comrade1280 (its ground plane left out).
+
 It is a library in the full sense. It has no editor project to open and no main loop that takes your program over, and it
 knows nothing of any game: your application makes the window, picks the engine's systems and render passes it wants, puts
 its own among them and brings its own content.
@@ -158,6 +172,29 @@ out\Hello\Release\Hello.exe
 W, A, S, D, Space and Shift fly the camera, the middle mouse button held turns it. `--backend d3d12` (or `d3d11`, `opengl`,
 `vulkan`) picks another backend; Vulkan is the default. The bar at the top opens the debug windows, F2 the profiler.
 Lengths are metres: this cube's file is in centimetres, hence its scale of 0.01.
+
+### Something better than a cube
+
+Download the samurai above as glTF, unpack it into `content/models/samurai/` and change the cube's entry in the scene:
+
+```json
+"TransformComponent": { "Pos": [0.5, 0, 3.1], "Rotate": [0, -35, 0], "Scale": [1, 1, 1] },
+"ModelComponent": { "ModelPath": "models/samurai/scene.gltf" }
+```
+
+Chrome shows what is round it, so give it something to mirror. In `main.cpp`, after `initThread()`, with `<algorithm>`,
+`<cmath>` and `renderModule/Environment.h` included:
+
+```cpp
+	// The light from all round: a dim room behind the eye, a soft lamp overhead, a cool one on the left, a warm one on the right.
+	SFE::Render::Environment::set([](const SFE::Math::Vec3& dir) {
+		const auto lamp = [](const float towards, const float narrow) { return std::pow(std::max(towards, 0.f), narrow); };
+		const float room = 0.05f + 0.2f * lamp(dir.z, 1.f), top = 1.2f * lamp(dir.y, 6.f);
+		const float cool = lamp(-dir.x, 16.f), warm = lamp(dir.x, 16.f);
+		return SFE::Math::Vec3{ room + top + 1.2f * cool + 2.4f * warm, room + top + 1.6f * cool + 1.8f * warm,
+			room + top + 2.2f * cool + 1.2f * warm };
+	});
+```
 
 From here: [docs/assembly.md](docs/assembly.md) goes through the start step by step with all the flags, and
 [docs/extending.md](docs/extending.md) lists every way to add your own: systems, components, passes, shader hooks,
