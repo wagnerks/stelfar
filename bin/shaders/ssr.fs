@@ -1,7 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
 #include "sfe_ssr_block.glsl"
-#include "sfe_lod.glsl"
 #include "sfe_fresnel.glsl"
 layout(location = 0) out vec4 FragColor;
 
@@ -20,7 +19,7 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 };
 
 // The reflections of what is drawn, marched at half size (SSRPass): a texel for the full-size pixel at twice its
-// place up to 2160 lines, four times from there (sfeHalfSizePixels: as many as a screen 1080 lines high marches),
+// place up to 2160 lines, four times from there (as many as a screen 1080 lines high marches), or as `Graphics/ssr pixels` says,
 // written as the reflection times how much of it shows and, in alpha, that share, for ssr_apply.fs to lay
 // over the picture (nothing where nothing is reflected). At full size, a pixel each, the march was most of the
 // pass on a meadow, and the picture was copied whole for the few pixels it changed.
@@ -29,6 +28,13 @@ const int REFINE = 6;
 // Nearer the eye than this, metres, the march starts finer, in proportion to how near: what is held up to the eyes is seen
 // by the millimetre, and its neighbours stand centimetres off it.
 const float WHOLE_FROM = 2.0;
+
+// The noise the march starts and ends by. Marched a texel a pixel, it turns with the jitter, and the temporal resolve puts the
+// frames together: a mirrored edge comes out smooth. A texel of several pixels holds still: turned, its block would change
+// whole, past what the resolve's clamp takes for one surface, and flicker.
+float marchNoise(vec2 at) {
+    return params.stride < 1.5 ? sfeResolvedNoise(at, SFE_JITTER) : sfeInterleavedGradientNoise(at, 0u);
+}
 
 float screenFade(vec2 uv) {
     vec2 fade = smoothstep(0.0, 0.12, uv) * smoothstep(0.0, 0.12, 1.0 - uv);
@@ -59,7 +65,7 @@ bool closerThanSurface(float rayViewZ, float sampledViewZ, float thickness) {
 }
 
 void main() {
-    const vec2 TexCoords = (floor(gl_FragCoord.xy) * float(sfeHalfSizePixels(params.resolution.y)) + 0.5)
+    const vec2 TexCoords = (floor(gl_FragCoord.xy) * params.stride + 0.5)
         / max(params.resolution, vec2(1.0));
     // Roughness first: in a forest almost nothing is glossy enough, and that is one texel against a march.
     vec4 albedoSample = texture(gAlbedoSpec, TexCoords);
@@ -103,7 +109,7 @@ void main() {
     }
 
     float maxDist = max(params.maxDistance, 1.0);
-    float reach = max(maxDist, 0.08 * float(STEPS)) * mix(0.96, 1.04, sfeInterleavedGradientNoise(gl_FragCoord.xy, 0u));
+    float reach = max(maxDist, 0.08 * float(STEPS)) * mix(0.96, 1.04, marchNoise(gl_FragCoord.xy));
     // The steps all one length, but close to the eye, where the first is as much shorter and they lengthen to the same reach.
     // A step's length is also how thick what it meets is taken to be, seen as it is from the front alone: of one length
     // everywhere, a ray off a finger went behind the phone in the hand, 25 cm from the eye, and hit it from there, here and
@@ -113,7 +119,7 @@ void main() {
 
     // The march by its distance along R: the ray's clip position and view distance are linear in it, so each step is
     // additions and one depth fetch instead of five matrix products.
-    float start = (0.08 + sfeInterleavedGradientNoise(gl_FragCoord.yx, 0u) * 0.04) * fine;
+    float start = (0.08 + marchNoise(gl_FragCoord.yx) * 0.04) * fine;
     vec4 clipAt = matrices.PV * vec4(worldPos + R * start, 1.0);
     vec4 clipAlong = matrices.PV * vec4(R, 0.0);
     float viewZAt = -(matrices.view * vec4(worldPos + R * start, 1.0)).z;

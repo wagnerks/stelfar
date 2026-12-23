@@ -9,7 +9,7 @@ struct SfeSsrBlock {
     float maxDistance SFE_INIT(12.f);
     vec2 resolution SFE_INIT(vec2(1.f));
     float thickness SFE_INIT(0.4f);
-    float stride SFE_INIT(0.35f);
+    float stride SFE_INIT(2.f); // the picture's pixels, each way, a texel of the march stands for
 };
 
 #endif

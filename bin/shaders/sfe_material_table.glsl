@@ -16,11 +16,11 @@ struct SfeMaterial {
     float clearcoat;
     float clearcoatRough SFE_INIT(0.04f);
     vec3 tint SFE_INIT(vec3(1.f));
-    float opacity SFE_INIT(0.22f); // glass density
+    float opacity SFE_INIT(0.22f); // transparent: how much of what is behind it hides or, as glass, colours
     float ior SFE_INIT(1.52f); // glass
     float casterOpacity SFE_INIT(1.f); // shadow casters
     float shadowCutoff;    // shadow casters: < 0 takes the mask from r/g
-    float albedoSlot;      // glass: index into the glass albedo array
+    float albedoSlot;      // transparent: its albedo among the transparent surfaces' textures (sfeTransparentTexel), 0 none
     vec4 triplanarUv;      // u min, v min, u max, v max; see MaterialComponent::triplanar
     vec4 triplanarUv2;
     float triplanarRepeat; // repeats a metre, 0 for none
@@ -41,6 +41,8 @@ struct SfeMaterial {
     float channels;         // which channel of its texture each map is read from: sfeChannel, sfeNormalTexel
     vec4 fur;               // its fur (MaterialComponent::fur): x length in metres (0 none), y shells, z density, w thickness
     vec4 fur2;              // x droop, y root shade, z metres it is drawn to
+    vec4 transparent;       // transparent: x how much of the light in it goes on through it (MaterialComponent::transmission);
+                            // y normal map, z roughness, w transmission among the textures albedoSlot is in, 0 none
 };
 
 #ifndef SFE_SHARED_TYPES

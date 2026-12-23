@@ -25,13 +25,16 @@ layout(location = 0) in vec3 FragPos;
 layout(location = 1) in vec2 TexCoords;
 layout(location = 2) in mat3 TBN;
 layout(location = 5) in vec2 TexCoords1;
-layout(location = 6) flat in uint vMaterial;
+layout(location = 6) flat in uint sfeSidedMaterial;
+// The material's index in the table, the side it is drawn by taken off (kSfeOuterSide).
+#define vMaterial (sfeSidedMaterial & 0x7FFFFFFFu)
 
 layout(location = 0) out vec4 FragColor;
 
 #include "sfe_transmission.glsl"
 layout(SFE_SET(0, 13)) uniform samplerCube prefilterMap;
-// Every transparent albedo in one array; each glass draw holds one instance, so the index is constant per draw.
+// The maps of every transparent material in one array (GpuMaterialTable::kTransparentTextureSlots); each draw holds one
+// instance, so an index of its material's (albedoSlot, SfeMaterial::transparent) is constant per draw.
 layout(SFE_SET(0, 16)) uniform sampler2D albedoMaps[8];
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
@@ -41,6 +44,73 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 layout(SFE_SET(0, 15), std140) uniform PushConstants {
     SfeTransparentBlock params;
 };
+
+// Whether this is the inner side of a surface drawn by its outer side alone: nothing of it is drawn.
+bool sfeInnerSide() {
+    return sfeSidedMaterial > 0x7FFFFFFFu && !gl_FrontFacing;
+}
+
+// A map of the material's, its slot in the array, on the set of texture coordinates its bit of uvSel says
+// (MaterialRules::gBufferUvSel); slot 0, no such map, is white.
+vec4 sfeTransparentTexel(float slot, uint uvBit) {
+    SfeMaterial m = sfeMaterials[vMaterial];
+    vec2 uv = (uint(m.uvSel + 0.5) & uvBit) != 0u ? TexCoords1 : TexCoords * m.uvScale;
+    return texture(albedoMaps[uint(slot + 0.5)], uv);
+}
+
+// The surface's normal turned to the eye, its normal map in it. Which side is seen is the face's to say, not the
+// normal's: at a silhouette a smooth normal looks away from an eye that still sees the face. `shortened` is how much
+// the map's texels under the pixel agree (sfeFilteredRoughness), 1 with no map.
+vec3 sfeTransparentNormal(vec3 V, out float shortened) {
+    SfeMaterial m = sfeMaterials[vMaterial];
+    // A face is told from none by how much of its sides' lengths the cross keeps, not by its own size: half a metre
+    // from the eye (a windscreen from the seat) a pixel's sides are a third of a millimetre, their cross far under
+    // any fixed bound.
+    vec3 sideX = dFdx(FragPos);
+    vec3 sideY = dFdy(FragPos);
+    vec3 face = cross(sideX, sideY);
+    bool faced = dot(face, face) > 1e-6 * dot(sideX, sideX) * dot(sideY, sideY);
+    face = faced ? normalize(face) : V;
+    face = dot(face, V) < 0.0 ? -face : face;
+    bool smoothed = dot(TBN[2], TBN[2]) > 1e-4;
+    vec3 N = smoothed ? normalize(TBN[2]) : face;
+    float side = dot(N, face) < 0.0 ? -1.0 : 1.0;
+    shortened = 1.0;
+    vec4 texel = sfeTransparentTexel(m.transparent.y, 2u);
+    if (m.transparent.y > 0.5 && smoothed && dot(TBN[0], TBN[0]) > 1e-4) {
+        vec3 map = sfeNormalTexel(m.channels, texel) * 2.0 - 1.0;
+        map.y = -map.y; // OpenGL's green, up the picture, as the G-buffer's surfaces read it
+        shortened = min(1.0, length(map));
+        N = normalize(TBN * map);
+    }
+    N *= side;
+    // A normal the eye cannot see (a silhouette's, a bump's) is turned as far as it can.
+    float away = dot(N, V);
+    return away < 0.02 ? normalize(N + V * (0.02 - away)) : N;
+}
+
+// Where in the picture behind (sceneCopy) the eye's ray from this surface ends, bent to `ray`: followed to the opaque
+// thing behind, `reach` metres at most (0: to that thing however far, and unbent where there is none). `path` is how far
+// behind the surface that thing is, 0 for none.
+vec2 sfeSeenThrough(vec3 ray, float reach, out float path) {
+    vec2 uv = gl_FragCoord.xy / params.resolution;
+    float z = textureLod(sceneDepth, uv, 0.0).r;
+    path = z < 1.0 ? length(sfeScenePosition(sceneDepth, uv, matrices.invProjection, matrices.invView) - FragPos) : 0.0;
+    float along = reach <= 0.0 ? path : path > 0.0 ? min(path, reach) : reach;
+    vec4 projected = matrices.PV * vec4(FragPos + ray * along, 1.0);
+    if (projected.w > 0.0 && along > 0.0) {
+        vec2 bent = projected.xy / projected.w * 0.5 + 0.5;
+        // A bend onto the foreground would drag its silhouette across the surface.
+        if (all(greaterThanEqual(bent, vec2(0.0))) && all(lessThanEqual(bent, vec2(1.0)))) {
+            float behind = textureLod(sceneDepth, bent, 0.0).r;
+            if (behind > 1.0 - gl_FragCoord.z && (behind < 1.0 || reach > 0.0)) {
+                uv = bent;
+                path = behind < 1.0 ? length(sfeScenePosition(sceneDepth, uv, matrices.invProjection, matrices.invView) - FragPos) : 0.0;
+            }
+        }
+    }
+    return uv;
+}
 
 #endif
 #endif

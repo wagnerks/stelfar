@@ -372,6 +372,7 @@ namespace SFE {
 		}
 		entry.lodCount = data.lodCount;
 		entry.uvMetres = uvMetres(*mesh);
+		entry.oneSided = mesh->oneSided ? 1u : 0u;
 		for (size_t level = 0; level < mesh->lodErrors.size() && level < kSfeMeshLodErrors; ++level) {
 			entry.lodErrors[level] = mesh->lodErrors[level];
 		}

@@ -316,6 +316,7 @@ namespace SFE::EngineTests {
 				material.edgeFade = !material.edgeFade;
 				material.fillLight = !material.fillLight;
 				material.skin = 1.f - material.skin;
+				material.transmission = 0.25f;
 			}
 		}
 		SystemsModule::TasksManager::instance()->notify({ entity, SystemsModule::MATERIAL_UPDATED });
@@ -340,6 +341,7 @@ namespace SFE::EngineTests {
 			EXPECT_EQ(material.edgeFade, !given[i].edgeFade) << "mesh " << i << ": edgeFade was dropped";
 			EXPECT_EQ(material.fillLight, !given[i].fillLight) << "mesh " << i << ": fillLight was dropped";
 			EXPECT_EQ(material.skin, 1.f - given[i].skin) << "mesh " << i << ": skin was dropped";
+			EXPECT_EQ(material.transmission, 0.25f) << "mesh " << i << ": transmission was dropped";
 			EXPECT_EQ(material.roughness, given[i].roughness) << "mesh " << i << ": an unchanged field left the model's";
 		}
 	}

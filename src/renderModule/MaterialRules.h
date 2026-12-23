@@ -105,6 +105,7 @@ namespace SFE::Render::MaterialRules {
 			case SFE::SUBSURFACE: sel += 32.f; break;
 			case SFE::OCCLUSION: sel += 64.f; break;
 			case SFE::EMISSIVE: sel += 128.f; break;
+			case SFE::TRANSMISSION: sel += 256.f; break;
 			default: break;
 			}
 		}
@@ -170,6 +171,7 @@ namespace SFE::Render::MaterialRules {
 		mix(material.alphaDither ? 1ull : 0ull);
 		mix(static_cast<uint64_t>(material.opacity * 4096.f));
 		mix(static_cast<uint64_t>(material.ior * 4096.f));
+		mix(static_cast<uint64_t>(material.transmission * 4096.f));
 		mix(static_cast<uint64_t>(material.roughness * 4096.f));
 		mix(static_cast<uint64_t>(material.metallic * 4096.f));
 		mix(static_cast<uint64_t>(material.alphaCutoff * 4096.f));

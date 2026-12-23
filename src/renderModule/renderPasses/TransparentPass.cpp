@@ -39,7 +39,7 @@ void TransparentPass::init(SystemsModule::RenderData& renderDataHandle) {
 	DescriptorSetLayoutDesc layoutDesc;
 	TransparentLayer::layout(layoutDesc);
 	layoutDesc.bindings.emplace_back(13, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
-	layoutDesc.bindings.push_back({ 16, DescriptorType::CombinedImageSampler, ShaderStage::Fragment, static_cast<uint32_t>(GpuMaterialTable::kGlassTextureSlots) });
+	layoutDesc.bindings.push_back({ 16, DescriptorType::CombinedImageSampler, ShaderStage::Fragment, static_cast<uint32_t>(GpuMaterialTable::kTransparentTextureSlots) });
 	layoutDesc.bindings.emplace_back(1, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	layoutDesc.bindings.emplace_back(2, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	// g_buffer.vs reads last frame's transforms and bones for the motion vectors.
@@ -212,14 +212,14 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 		w.buffers.push_back({ renderDataHandle.prevBonesSSBO });
 		writes.push_back(std::move(w));
 	}
-	// The glass albedo textures as one array, so every glass instance draws from the same set.
+	// The transparent materials' maps as one array, so every instance draws from the same set; read as a material's maps are.
 	{
 		const auto* white = SFE::Render::whiteTexel();
-		const auto textures = renderSystem->materials().glassTextures();
+		const auto textures = renderSystem->materials().transparentTextures();
 		WriteDescriptor albedo{};
 		albedo.set = materialSet;
 		albedo.binding = 16;
-		for (size_t i = 0; i < GpuMaterialTable::kGlassTextureSlots; ++i) {
+		for (size_t i = 0; i < GpuMaterialTable::kTransparentTextureSlots; ++i) {
 			const auto tex = i < textures.size() && textures[i] ? textures[i] : white->texture;
 			albedo.images.push_back({ tex, white->sampler });
 		}

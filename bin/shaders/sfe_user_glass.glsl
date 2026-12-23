@@ -4,7 +4,7 @@
 // highlight are found, before they are put together, and given N, the surface's normal turned to the eye; sunCol, the
 // sun's light; nDotL, how squarely the surface faces the sun; and trans, what shows through the glass, which it may
 // change. It returns x, how clouded the glass is, and y, how much of it is hidden under `over`, a colour it gives
-// already lit. glass.fs then takes the glass's alpha towards 0.97 by x, dims its highlight by 1 - y, and takes its
+// already lit. glass.fs then shows trans in place of the picture itself by x, dims its highlight by 1 - y, and takes its
 // colour towards `over` and its alpha towards 1 by y. It is included after sfe.glsl, sfe_material.glsl and
 // sfe_transparent.glsl, whose declarations it may read, and before glass.fs's own functions; it may declare inputs of its own
 // at locations the vertex shader writes (an entity's words in sfe_words.glsl), and its own frame data in the user frame

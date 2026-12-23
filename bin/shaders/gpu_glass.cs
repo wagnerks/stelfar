@@ -94,6 +94,8 @@ void main() {
         return;
     }
     GpuMesh mesh = meshes[instance.mesh + first.lodHeld];
-    visible[i] = SfeInstance(instance.entity, instance.material, instance.boneOffset, 0u);
+    // A closed surface by its outer side alone, as the opaque ones are: its far wall's back is no more seen than theirs, and
+    // blended in the mesh's own order it came out over the near wall here and under it there, in patches.
+    visible[i] = SfeInstance(instance.entity, instance.material, instance.boneOffset, first.oneSided != 0u ? kSfeOuterSide : 0u);
     commands[i] = SfeDrawCommand(mesh.indexCount, 1u, mesh.firstIndex, int(mesh.firstVertex), i);
 }

@@ -56,6 +56,7 @@ namespace SFE::PropertiesModule::ModelBinding {
 			keep(given.alphaDither, changed.alphaDither, fresh.alphaDither);
 			keep(given.opacity, changed.opacity, fresh.opacity);
 			keep(given.ior, changed.ior, fresh.ior);
+			keep(given.transmission, changed.transmission, fresh.transmission);
 			keep(given.roughness, changed.roughness, fresh.roughness);
 			keep(given.metallic, changed.metallic, fresh.metallic);
 			keep(given.alphaCutoff, changed.alphaCutoff, fresh.alphaCutoff);

@@ -70,6 +70,9 @@ void main() {
     SfeInstance instance = sfeInstances[SFE_INSTANCE_ID];
     uint index = instance.entity;
     vMaterial = instance.material;
+#ifndef SFE_CLUSTERED
+    vMaterial |= instance.cluster; // kSfeOuterSide, a transparent surface's; 0 for the rest
+#endif
 
     SfeSkin skin = sfeSkinNone();
     SfeSkin prevSkin = sfeSkinNone();

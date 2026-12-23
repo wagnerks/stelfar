@@ -2,6 +2,7 @@
 
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/Engine.h"
+#include "core/Params.h"
 #include "renderModule/LodRule.h"
 #include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
@@ -10,6 +11,18 @@
 #include "systemsModule/systems/RenderSystem.h"
 
 using namespace SFE::Render::RenderPasses;
+
+namespace {
+	// The picture's pixels, each way, a texel of the march stands for: a texel for every second pixel up to 2160 lines, every
+	// fourth from there (sfeHalfSizePixels), as many as a screen 1080 lines high marches, unless told.
+	int stridePixels() {
+		static const int& asked = SFE::Params::value("Graphics", "ssr pixels", 0, { .help = "How many of the picture's pixels, "
+			"each way, a texel of the screen-space reflections stands for: 1 the sharpest, a mirror's own edges, and the dearest; "
+			"0 by the picture's height, 2 up to 2160 lines and 4 from there.", .min = 0.f, .max = 8.f });
+		return asked > 0 ? asked
+			: static_cast<int>(SFE::Render::LodRule::sfeHalfSizePixels(static_cast<float>(SFE::Engine::instance()->getWindow()->getScreenData().renderH)));
+	}
+}
 
 void SSRPass::init(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
@@ -62,19 +75,21 @@ void SSRPass::init(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void SSRPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	// A texel for every second pixel each way up to 2160 lines, every fourth from there (sfeHalfSizePixels): as many as a
-	// screen 1080 lines high marches. Let go of first, as the divisor it was asked over may have changed with the size.
-	const auto& screen = Engine::instance()->getWindow()->getScreenData();
+	// Let go of first, as the divisor it was asked over may have changed with the size.
+	const int stride = stridePixels();
+	mParams.stride = static_cast<float>(stride);
 	mHalfFbo.reset();
 	mHalf.reset();
-	screenTarget(*renderDataHandle.resources, name() + ".half", mHalf, mHalfFbo, mRenderPass, TextureFormat::RGBA16F,
-		static_cast<int>(LodRule::sfeHalfSizePixels(static_cast<float>(screen.renderH))));
+	screenTarget(*renderDataHandle.resources, name() + ".half", mHalf, mHalfFbo, mRenderPass, TextureFormat::RGBA16F, stride);
 }
 
 void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
 	FUNCTION_BENCHMARK;
 
 	auto* rhi = Engine::instance()->rhi();
+	if (mParams.stride != static_cast<float>(stridePixels())) {
+		resize(renderDataHandle);
+	}
 	const DescriptorSetHandle mSet = mSets.now();
 	auto& frame = renderDataHandle.frame;
 	auto src = frame.texture(FrameId::Final);
@@ -152,7 +167,7 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 	RenderPassBeginInfo beginInfo;
 	beginInfo.framebuffer = mHalfFbo;
 	beginInfo.renderPass = mRenderPass;
-	const int stride = static_cast<int>(LodRule::sfeHalfSizePixels(static_cast<float>(h)));
+	const int stride = static_cast<int>(mParams.stride);
 	beginInfo.width = (std::max)(1, w / stride);
 	beginInfo.height = (std::max)(1, h / stride);
 

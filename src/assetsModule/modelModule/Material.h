@@ -40,7 +40,10 @@ namespace SFE {
 		HEIGHT,
 		// How long its fur is over it (Material::fur), in red unless its channels say: the material binding layout runs
 		// DIFFUSE..FUR.
-		FUR
+		FUR,
+		// How much of the light that gets into a transparent surface goes on through it (Material::transmission), in red:
+		// read by the transparent surfaces' shaders alone (GpuMaterialTable::transparentTextures).
+		TRANSMISSION
 	};
 
 	// Which of its texture's channels a slot reads, for a map packed with others in one picture -- a ground's colour and
@@ -166,6 +169,9 @@ namespace SFE {
 		bool alphaFromMaps = false;
 		float opacity = 1.f;
 		float ior = 1.5f;
+		// Transparent: how much of the light that gets into it goes on through it (glTF's KHR_materials_transmission), 1
+		// glass to 0 a surface that hides what is behind it by its opacity. See MaterialComponent::transmission.
+		float transmission = 1.f;
 		float roughness = 0.5f;
 		float metallic = 0.f;
 		float alphaCutoff = 0.f;
@@ -177,8 +183,8 @@ namespace SFE {
 		// glTF emissiveFactor times its emissive strength: the light the surface gives off, in the lighting's units, times
 		// the emissive texture where there is one. None by default.
 		Math::Vec3 emissive{ 0.f, 0.f, 0.f };
-		// A cut-out surface that bounds a body (glTF KHR_materials_volume with a thickness), not a thin leaf: a tuft of
-		// needles drawn as its outside. See MaterialComponent::thick.
+		// A cut-out or transparent surface that bounds a body (glTF KHR_materials_volume with a thickness), not a thin leaf
+		// or a pane: a tuft of needles drawn as its outside, a lens. See MaterialComponent::thick.
 		bool thick = false;
 		// How much of the light behind it comes through it, 0 none to 1 (glTF's KHR_materials_diffuse_transmission factor). See
 		// MaterialComponent::translucency.

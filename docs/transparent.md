@@ -3,6 +3,24 @@
 What lets the picture behind it through is drawn by one pass, `Transparent`, after the media and before TAA. A material
 is drawn there when its `transparent` is on: as glass, or by a fragment shader of its own.
 
+## Glass
+
+The default (`glass.fs`) reads the material's own maps: albedo, normal, roughness and transmission, eight different ones at
+most among all the transparent materials in the scene. How much of it is glass is its `transmission` times that map:
+
+- **1, glass.** Its `tint` and albedo filter what is seen through it, as large a share of it as its `opacity` says; it mirrors the
+  environment and the sun by its `ior` and roughness. It is a wall: what is behind it, other glass too, stays in place. With
+  `thick` on it is a body and bends the opaque picture behind it; other glass behind a body is not seen through it.
+- **0, a surface** lit by the environment and the sun, laid over what is behind it by its `opacity`: a coloured film, a
+  liquid. The sun's shadows do not fall on it.
+
+Metal lets nothing through: its share of a material is a surface, whatever the transmission. A mesh whose back is never seen (a
+closed one) is drawn by its outer side alone, its far wall not over its near one.
+
+A glTF gives these by itself: `KHR_materials_transmission` with its texture, `KHR_materials_volume` for `thick`, `KHR_materials_ior`,
+and an alpha under one for the opacity. A `BLEND` material whose alpha is only in its texture is cut out by it instead.
+What is seen through rough glass is not blurred.
+
 ## A refracting surface
 
 A regular mesh with a `MaterialComponent`. A still water surface:
