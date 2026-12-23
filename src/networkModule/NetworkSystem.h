@@ -51,6 +51,12 @@ namespace SFE::Network {
 		double hostTime() const;
 		// Whether hostTime is the host's clock yet: a client knows it from its first ping back.
 		bool clockSynced() const { return mSettings.role != Role::Client || mClockKnown; }
+		// The shared world as this machine made it for itself, by what it came to (a hash of it; 0: not told). Each machine
+		// makes its own and only what changes after is sent: where a client's is not the host's -- another version of the
+		// application, or of its content -- the same things have other numbers and places on the two, and it is said.
+		void setWorld(uint64_t world);
+		// Whether this client's world is known to be another than the host's.
+		bool worldsDiffer() const { return mSettings.role == Role::Client && mWorld != 0 && mHostWorld != 0 && mWorld != mHostWorld; }
 		// Seconds there and back to the host, or to a player for the host.
 		float roundTrip(PlayerId player = kHostPlayer) const;
 		// Bytes a second sent and received, all players together, over the last second.
@@ -92,6 +98,9 @@ namespace SFE::Network {
 		std::vector<PlayerHandler> mJoined;
 		std::vector<PlayerHandler> mLeft;
 		bool mStarted = false; // the host's own join has been announced
+		void compareWorlds() const;
+		uint64_t mWorld = 0;     // setWorld's
+		uint64_t mHostWorld = 0; // a client's: the host's, once told
 
 		PlayerId mLocalPlayer = kNoPlayer;
 		std::vector<PlayerId> mPlayers;

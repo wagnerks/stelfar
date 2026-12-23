@@ -8,6 +8,7 @@
 
 #include "core/BinaryCache.h"
 #include "core/Params.h"
+#include "mathModule/PortableMath.h"
 #include "mathModule/Smooth.h"
 #include "multithreading/Tasks.h"
 
@@ -51,7 +52,7 @@ namespace AssetsModule {
 
 	uint64_t heightfieldCreasesVersion() {
 		// Raise kVersion when the way they are found changes.
-		constexpr int kVersion = 5;
+		constexpr int kVersion = 6;
 		return SFE::BinaryCache::hash("creases:" + std::to_string(kVersion) + ":" + std::to_string(creaseFrom()) + ":" + std::to_string(creaseFull())
 			+ ":" + std::to_string(creaseGain()) + ":" + std::to_string(kCreaseReach));
 	}
@@ -230,10 +231,10 @@ namespace AssetsModule {
 						return;
 					}
 					Onto onto{ 0.f, kink.x + kink.dx * along, kink.z + kink.dz * along, &kink };
-					onto.distance = std::hypot(vx - onto.x, vz - onto.z);
+					onto.distance = SFE::Math::Portable::hypot(vx - onto.x, vz - onto.z);
 					// Within reach, or on an edge of its own no further than its middle: a crease nearly along the grid
 					// crossing a row at a cell's middle is half a cell from both its ends, and is the nearer one's.
-					if (onto.distance > kCreaseReach * step && std::hypot(vx - kink.x, vz - kink.z) > 0.5001f * step) {
+					if (onto.distance > kCreaseReach * step && SFE::Math::Portable::hypot(vx - kink.x, vz - kink.z) > 0.5001f * step) {
 						return;
 					}
 					if (count < static_cast<int>(found.size())) {
@@ -283,7 +284,7 @@ namespace AssetsModule {
 					const float s = ((q.x - p.x) * q.dz - (q.z - p.z) * q.dx) / crossing;
 					const float mx = p.x + p.dx * s;
 					const float mz = p.z + p.dz * s;
-					if (std::hypot(mx - vx, mz - vz) <= 1.4f * kCreaseReach * step) {
+					if (SFE::Math::Portable::hypot(mx - vx, mz - vz) <= 1.4f * kCreaseReach * step) {
 						tx = mx;
 						tz = mz;
 						turn = (std::min)(turn, q.turn);
@@ -480,7 +481,7 @@ namespace AssetsModule {
 						float most = -1.f;
 						for (const auto& [a, b] : { std::pair{ i, j }, std::pair{ i + 1, j }, std::pair{ i, j + 1 }, std::pair{ i + 1, j + 1 } }) {
 							const auto* shift = &shifts[3 * at(a, b)];
-							const float length = std::hypot(shift[0], shift[2]);
+							const float length = SFE::Math::Portable::hypot(shift[0], shift[2]);
 							if (moved[at(a, b)] && length > most) {
 								most = length;
 								furthest = at(a, b);

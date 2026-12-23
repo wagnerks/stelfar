@@ -27,8 +27,8 @@ namespace SFE::Network {
 
 		virtual ~Transport() = default;
 
-		// Listens for up to `maxPeers` joining on `port`.
-		virtual bool host(uint16_t port, uint32_t maxPeers) = 0;
+		// Listens for up to `maxPeers` joining on `port` at this machine's `address` (empty: at every one it has).
+		virtual bool host(const std::string& address, uint16_t port, uint32_t maxPeers) = 0;
 		// Starts joining the host at `address`; Connected arrives through poll once it has.
 		virtual bool connect(const std::string& address, uint16_t port) = 0;
 		virtual void send(Peer peer, Channel channel, const void* data, size_t size) = 0;

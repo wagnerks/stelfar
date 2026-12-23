@@ -16,6 +16,7 @@ namespace SFE::Network {
 			Left,        // host -> clients: a player left
 			Ping,        // client -> host: this client's clock
 			Pong,        // host -> client: that clock back, and the host's
+			World,       // host -> clients: what its world came to (setWorld)
 		};
 		constexpr double kPingEvery = 1.0;   // seconds
 		constexpr double kClockEase = 0.1;   // the share of each new measure the clock offset takes
@@ -33,7 +34,7 @@ namespace SFE::Network {
 		mSimulated = simulated.get();
 		mTransport = std::move(simulated);
 		if (mSettings.role == Role::Host) {
-			if (!mTransport->host(mSettings.port, mSettings.maxPlayers > 1 ? mSettings.maxPlayers - 1 : 1)) {
+			if (!mTransport->host(mSettings.address, mSettings.port, mSettings.maxPlayers > 1 ? mSettings.maxPlayers - 1 : 1)) {
 				LogsModule::Logger::LOG_ERROR("network: hosting failed, playing offline");
 				mSettings.role = Role::Offline;
 				mTransport.reset();
@@ -71,6 +72,26 @@ namespace SFE::Network {
 		}
 		const auto it = mPeerOfPlayer.find(player);
 		return it == mPeerOfPlayer.end() ? 0.f : mTransport->roundTrip(it->second);
+	}
+
+	void NetworkSystem::setWorld(const uint64_t world) {
+		mWorld = world;
+		if (mSettings.role == Role::Host) {
+			NetWriter message;
+			message.write(mWorld);
+			broadcast(World, Channel::Reliable, message);
+		}
+		compareWorlds();
+	}
+
+	void NetworkSystem::compareWorlds() const {
+		if (worldsDiffer()) {
+			LogsModule::Logger::LOG_ERROR("network: the world made here (%016llx) is not the host's (%016llx): another version of the game or its content; "
+				"things will be in other places on the two", static_cast<unsigned long long>(mWorld), static_cast<unsigned long long>(mHostWorld));
+		}
+		else if (mSettings.role == Role::Client && mWorld != 0 && mHostWorld != 0) {
+			LogsModule::Logger::LOG_INFO("network: the world made here is the host's (%016llx)", static_cast<unsigned long long>(mWorld));
+		}
 	}
 
 	void NetworkSystem::setConditions(const Conditions& conditions) {
@@ -179,6 +200,9 @@ namespace SFE::Network {
 					welcome.write(other);
 				}
 				sendTo(player, Welcome, Channel::Reliable, welcome);
+				NetWriter world;
+				world.write(mWorld);
+				sendTo(player, World, Channel::Reliable, world);
 				NetWriter joined;
 				joined.write(player);
 				broadcast(Joined, Channel::Reliable, joined, player);
@@ -247,6 +271,15 @@ namespace SFE::Network {
 					addPlayer(other);
 				}
 				addPlayer(mLocalPlayer);
+			}
+			return;
+		case World:
+			if (mSettings.role == Role::Client) {
+				const auto world = reader.read<uint64_t>();
+				if (reader.ok()) {
+					mHostWorld = world;
+					compareWorlds();
+				}
 			}
 			return;
 		case Joined:

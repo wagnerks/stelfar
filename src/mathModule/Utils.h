@@ -4,6 +4,8 @@
 #include <cmath>
 #include <limits>
 
+#include "PortableMath.h"
+
 namespace SFE::Math {
 	template <typename T, size_t Rows, size_t Columns>
 	struct Matrix;
@@ -68,8 +70,8 @@ namespace SFE::Math {
 	Matrix<T, 4, 4> rotate(Matrix<T, 4, 4> const& m, T angle, Vector<T, 3> const& v)
 	{
 		T const a = angle;
-		T const c = std::cos(a);
-		T const s = std::sin(a);
+		T const c = Portable::cos(a);
+		T const s = Portable::sin(a);
 
 		Vector<T, 3> axis(normalize(v));
 		Vector<T, 3> temp(axis * (T(1) - c));
@@ -98,8 +100,8 @@ namespace SFE::Math {
 	// counter-clockwise, applied first like rotate() for Mat4: m * R
 	template<typename T>
 	Matrix<T, 3, 3> rotate(Matrix<T, 3, 3> m, T angle) {
-		const T c = std::cos(angle);
-		const T s = std::sin(angle);
+		const T c = Portable::cos(angle);
+		const T s = Portable::sin(angle);
 		const auto column0 = m[0];
 		m[0] = column0 * c + m[1] * s;
 		m[1] = m[1] * c - column0 * s;
@@ -111,7 +113,7 @@ namespace SFE::Math {
 	Matrix<T, 4, 4> perspectiveRH_NO(T fovy, T aspect, T zNear, T zFar) {
 		assert(std::abs(aspect) > std::numeric_limits<T>::epsilon());
 
-		T const tanHalfFovy = std::tan(fovy / static_cast<T>(2));
+		T const tanHalfFovy = Portable::tan(fovy / static_cast<T>(2));
 
 		Matrix<T, 4, 4 > result{static_cast<T>(0)};
 		result[0][0] = static_cast<T>(1) / (aspect * tanHalfFovy);
@@ -127,7 +129,7 @@ namespace SFE::Math {
 	Matrix<T, 4, 4> perspectiveRH_ZO(T fovy, T aspect, T zNear, T zFar) {
 		assert(std::abs(aspect) > std::numeric_limits<T>::epsilon());
 
-		T const tanHalfFovy = std::tan(fovy / static_cast<T>(2));
+		T const tanHalfFovy = Portable::tan(fovy / static_cast<T>(2));
 
 		Matrix<T, 4, 4> result{ static_cast<T>(0) };
 		result[0][0] = static_cast<T>(1) / (aspect * tanHalfFovy);

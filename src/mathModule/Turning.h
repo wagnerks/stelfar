@@ -6,6 +6,7 @@
 #include "MatrixOperators.h"
 #include "Quaternion.h"
 #include "Utils.h"
+#include "PortableMath.h"
 
 // Turns: about an axis through a point (a door on its hinge, a wheel on its axle), and about the up axis, which way a
 // thing standing on the ground faces. `yaw` is radians: 0 faces +z, and `yaw` on from it (sin, 0, cos).
@@ -24,12 +25,12 @@ namespace SFE::Math {
 	}
 	// The way it faces, along the ground.
 	inline Vec3 wayAt(const float yaw) {
-		return { std::sin(yaw), 0.f, std::cos(yaw) };
+		return { Portable::sin(yaw), 0.f, Portable::cos(yaw) };
 	}
 	// A way told in its space (z ahead, y up), as it goes in the world.
 	inline Vec3 turnedUpright(const Vec3& v, const float yaw) {
-		const float s = std::sin(yaw);
-		const float c = std::cos(yaw);
+		const float s = Portable::sin(yaw);
+		const float c = Portable::cos(yaw);
 		return { c * v.x + s * v.z, v.y, c * v.z - s * v.x };
 	}
 }

@@ -30,10 +30,18 @@ add_subdirectory(lib/imgui/)
 add_subdirectory(rhi)
 add_subdirectory(src)
 # Jolt, the library alone: its own Build/CMakeLists.txt replaces the configuration list (no RelWithDebInfo) and the
-# compiler flags. Baseline SSE2 and the dynamic runtime, like the rest of the engine.
+# compiler flags. Baseline SSE2 and the dynamic runtime, like the rest of the engine. The same to the bit on every system:
+# two machines that let the same things fall find them lying alike (it costs nothing on the baseline: what it goes without is
+# the instructions above it).
 set(PHYSICS_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/src/submodules/JoltPhysics)
 set(OBJECT_LAYER_BITS 16)
+set(CROSS_PLATFORM_DETERMINISTIC ON)
 include(${PHYSICS_REPO_ROOT}/Jolt/Jolt.cmake)
+# No product and sum rounded once for what is written as two (MSVC's own default): with it on numbers would hang on the
+# instructions the build is for.
+if(NOT MSVC)
+	target_compile_options(Jolt PUBLIC -ffp-contract=off)
+endif()
 
 set_property(TARGET ${ENGINE_NAME} PROPERTY VS_DEBUGGER_WORKING_DIRECTORY ${ENGINE_PATH}/bin)
 set_property(TARGET ${ENGINE_NAME} PROPERTY WORKING_DIRECTORY ${ENGINE_PATH}/bin)

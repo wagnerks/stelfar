@@ -31,12 +31,16 @@ namespace SFE::Network {
 		}
 	}
 
-	bool EnetTransport::host(uint16_t port, uint32_t maxPeers) {
+	bool EnetTransport::host(const std::string& at, uint16_t port, uint32_t maxPeers) {
 		if (!mInitialised || mHost) {
 			return false;
 		}
 		ENetAddress address{};
 		address.host = ENET_HOST_ANY;
+		if (!at.empty() && enet_address_set_host(&address, at.c_str()) != 0) {
+			LogsModule::Logger::LOG_ERROR("network: cannot resolve %s", at.c_str());
+			return false;
+		}
 		address.port = port;
 		mHost = enet_host_create(&address, maxPeers, kChannels, 0, 0);
 		if (!mHost) {

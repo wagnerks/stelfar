@@ -318,6 +318,14 @@ is described in its header.
   named, and the groups of numbers those read; `CodeIdentity::of(CodeIdentity::world)` goes into the key. So a build that
   touched none of it finds what was kept, and one that did works it out anew. A scene filter's inputs
   (`propertiesModule/SceneFilter.h`) take it the same way.
+- **What machines work out apart and must agree on** (`mathModule/PortableMath.h`, `mathModule/PortableRandom.h`,
+  `SFE::Math::Portable`): the last bit of `std::sin`, `exp`, `pow` or `lerp`, and what `std::uniform_real_distribution` or
+  `std::shuffle` make of a generator's numbers, is each system's library's own; these are the same to the bit on every
+  system, and the engine's own math and Jolt are built on such. `sfe_code_identity(.. PORTABLE ..)` refuses to build work
+  whose sources ask the library for them. Three things it cannot see, each for whoever writes the work: two draws in one
+  expression or one call's arguments come in the compiler's order (a line each, or in braces); a hash table is walked over
+  in its library's; `std::sort` leaves equals in its own (`std::stable_sort`). Whoever joins a session is told when what
+  they made is not the host's: `NetworkSystem::setWorld`.
 - **What is left to load** (`core/Pending.h`, `SFE::Pending`): a part that loads or makes what the picture needs over
   frames -- in the background, or a share a frame -- tells how much it has left by a `Pending::Source` that lives as long
   as it does, a count it can give cheaply on the main thread, and the frame that count takes in: a part that learns what

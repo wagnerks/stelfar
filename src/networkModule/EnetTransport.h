@@ -11,7 +11,7 @@ namespace SFE::Network {
 		EnetTransport();
 		~EnetTransport() override;
 
-		bool host(uint16_t port, uint32_t maxPeers) override;
+		bool host(const std::string& address, uint16_t port, uint32_t maxPeers) override;
 		bool connect(const std::string& address, uint16_t port) override;
 		void send(Peer peer, Channel channel, const void* data, size_t size) override;
 		void poll(std::vector<Event>& events) override;
