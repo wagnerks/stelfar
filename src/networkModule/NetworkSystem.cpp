@@ -15,7 +15,7 @@ namespace SFE::Network {
 			Joined,      // host -> clients: a player joined
 			Left,        // host -> clients: a player left
 			Ping,        // client -> host: this client's clock
-			Pong,        // host -> client: that clock back, and the host's
+			Pong,        // host -> client: that clock back, and the host's as it came and as this goes
 			World,       // host -> clients: what its world came to (setWorld)
 		};
 		constexpr double kPingEvery = 1.0;   // seconds
@@ -123,7 +123,7 @@ namespace SFE::Network {
 		}
 		// The host, or offline: it is its own host.
 		const auto packet = pack(type, message);
-		dispatch(kHostPlayer, packet.data(), packet.size());
+		dispatch(kHostPlayer, packet.data(), packet.size(), Engine::clockSeconds());
 	}
 
 	void NetworkSystem::sendTo(PlayerId player, MessageType type, Channel channel, const NetWriter& message) {
@@ -225,7 +225,7 @@ namespace SFE::Network {
 				removePlayer(player);
 				return;
 			}
-			dispatch(player, event.data.data(), event.data.size());
+			dispatch(player, event.data.data(), event.data.size(), event.came);
 			return;
 		}
 
@@ -244,10 +244,10 @@ namespace SFE::Network {
 			mTransport.reset();
 			return;
 		}
-		dispatch(kHostPlayer, event.data.data(), event.data.size());
+		dispatch(kHostPlayer, event.data.data(), event.data.size(), event.came);
 	}
 
-	void NetworkSystem::dispatch(PlayerId from, const uint8_t* data, size_t size) {
+	void NetworkSystem::dispatch(PlayerId from, const uint8_t* data, size_t size, const double came) {
 		NetReader reader(data, size);
 		const auto type = reader.read<MessageType>();
 		if (!reader.ok()) {
@@ -295,6 +295,7 @@ namespace SFE::Network {
 			if (mSettings.role == Role::Host) {
 				NetWriter pong;
 				pong.write(reader.read<double>());
+				pong.write(came);
 				pong.write(Engine::clockSeconds());
 				if (reader.ok()) {
 					sendTo(from, Pong, Channel::Unreliable, pong);
@@ -304,12 +305,13 @@ namespace SFE::Network {
 		case Pong:
 			if (mSettings.role == Role::Client) {
 				const double sent = reader.read<double>();
-				const double host = reader.read<double>();
+				const double hostCame = reader.read<double>();
+				const double hostSent = reader.read<double>();
 				if (!reader.ok()) {
 					return;
 				}
-				const double now = Engine::clockSeconds();
-				const double measured = host + (now - sent) * 0.5 - now;
+				// By when each came, not when it was read: either end may have been busy meanwhile.
+				const double measured = ((hostCame - sent) + (hostSent - came)) * 0.5;
 				mClockOffset = mClockKnown ? mClockOffset + (measured - mClockOffset) * kClockEase : measured;
 				mClockKnown = true;
 			}

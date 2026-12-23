@@ -1,12 +1,18 @@
 #include "EnetTransport.h"
 
-#include <enet/enet.h>
+#include <iterator>
 
+#include "core/Engine.h"
 #include "logsModule/logger.h"
+
+#include <enet/enet.h> // last: Windows' own headers come with it, their min and max too
 
 namespace SFE::Network {
 	namespace {
 		constexpr size_t kChannels = static_cast<size_t>(Transport::Channel::Count);
+		// Not polled for this long, ENet is served without the application: far less than anyone waits for an answer, and
+		// more than a frame, so that a game that runs is left to itself.
+		constexpr auto kUnpolled = std::chrono::milliseconds(100);
 	}
 
 	EnetTransport::EnetTransport() {
@@ -17,6 +23,7 @@ namespace SFE::Network {
 	}
 
 	EnetTransport::~EnetTransport() {
+		mKeeper = {}; // stopped and waited for
 		if (mHost) {
 			for (size_t i = 0; i < mHost->peerCount; ++i) {
 				if (mHost->peers[i].state == ENET_PEER_STATE_CONNECTED) {
@@ -32,6 +39,7 @@ namespace SFE::Network {
 	}
 
 	bool EnetTransport::host(const std::string& at, uint16_t port, uint32_t maxPeers) {
+		const std::lock_guard lock(mMutex);
 		if (!mInitialised || mHost) {
 			return false;
 		}
@@ -45,11 +53,14 @@ namespace SFE::Network {
 		mHost = enet_host_create(&address, maxPeers, kChannels, 0, 0);
 		if (!mHost) {
 			LogsModule::Logger::LOG_ERROR("network: cannot listen on port %u", static_cast<unsigned>(port));
+			return false;
 		}
-		return mHost != nullptr;
+		mKeeper = std::jthread([this](const std::stop_token& stop) { keepServed(stop); });
+		return true;
 	}
 
 	bool EnetTransport::connect(const std::string& address, uint16_t port) {
+		const std::lock_guard lock(mMutex);
 		if (!mInitialised || mHost) {
 			return false;
 		}
@@ -63,10 +74,15 @@ namespace SFE::Network {
 			return false;
 		}
 		to.port = port;
-		return enet_host_connect(mHost, &to, kChannels, 0) != nullptr;
+		if (!enet_host_connect(mHost, &to, kChannels, 0)) {
+			return false;
+		}
+		mKeeper = std::jthread([this](const std::stop_token& stop) { keepServed(stop); });
+		return true;
 	}
 
 	void EnetTransport::send(Peer peer, Channel channel, const void* data, size_t size) {
+		const std::lock_guard lock(mMutex);
 		if (!mHost || peer >= mHost->peerCount || mHost->peers[peer].state != ENET_PEER_STATE_CONNECTED) {
 			return;
 		}
@@ -78,6 +94,24 @@ namespace SFE::Network {
 	}
 
 	void EnetTransport::poll(std::vector<Event>& events) {
+		const std::lock_guard lock(mMutex);
+		serve();
+		events.insert(events.end(), std::make_move_iterator(mCame.begin()), std::make_move_iterator(mCame.end()));
+		mCame.clear();
+		mPolled = std::chrono::steady_clock::now();
+	}
+
+	void EnetTransport::keepServed(const std::stop_token& stop) {
+		std::unique_lock lock(mMutex);
+		while (!stop.stop_requested()) {
+			mStopped.wait_for(lock, stop, kUnpolled, [] { return false; });
+			if (std::chrono::steady_clock::now() - mPolled >= kUnpolled) {
+				serve();
+			}
+		}
+	}
+
+	void EnetTransport::serve() {
 		if (!mHost) {
 			return;
 		}
@@ -85,6 +119,7 @@ namespace SFE::Network {
 		while (enet_host_service(mHost, &event, 0) > 0) {
 			Event out;
 			out.peer = static_cast<Peer>(event.peer - mHost->peers);
+			out.came = Engine::clockSeconds();
 			switch (event.type) {
 			case ENET_EVENT_TYPE_CONNECT:
 				out.type = Event::Type::Connected;
@@ -101,18 +136,20 @@ namespace SFE::Network {
 			default:
 				continue;
 			}
-			events.push_back(std::move(out));
+			mCame.push_back(std::move(out));
 		}
 		enet_host_flush(mHost);
 	}
 
 	void EnetTransport::disconnect(Peer peer) {
+		const std::lock_guard lock(mMutex);
 		if (mHost && peer < mHost->peerCount) {
 			enet_peer_disconnect(&mHost->peers[peer], 0);
 		}
 	}
 
 	float EnetTransport::roundTrip(Peer peer) const {
+		const std::lock_guard lock(mMutex);
 		return mHost && peer < mHost->peerCount ? static_cast<float>(mHost->peers[peer].roundTripTime) / 1000.f : 0.f;
 	}
 }

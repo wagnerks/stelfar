@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include "core/Engine.h"
+#include "networkModule/EnetTransport.h"
 #include "networkModule/NetworkSystem.h"
 
 // A session of two, host and client, both in this process and over this machine's own network.
@@ -85,5 +87,60 @@ namespace SFE::EngineTests {
 		EXPECT_FALSE(client.worldsDiffer());
 		host.setWorld(7);
 		EXPECT_TRUE(till(host, client, [&] { return client.worldsDiffer(); }));
+	}
+
+	// As a game that loads or builds its shaders does: joined, and nothing asked of the network for long after.
+	TEST(EnetTransport, WhatIsNotPolledStillAnswersAndKeepsWhatCame) {
+		constexpr uint16_t kPort = 47115;
+		using Type = Network::Transport::Event::Type;
+		Network::EnetTransport host;
+		if (!host.host("127.0.0.1", kPort, 1)) {
+			GTEST_SKIP() << "port " << kPort << " is taken";
+		}
+		Network::EnetTransport busy;
+		ASSERT_TRUE(busy.connect("127.0.0.1", kPort));
+		std::vector<Network::Transport::Event> there;
+		for (const auto end = std::chrono::steady_clock::now() + 5s; there.empty() && std::chrono::steady_clock::now() < end; std::this_thread::sleep_for(2ms)) {
+			host.poll(there);
+		}
+		ASSERT_EQ(there.size(), 1u) << "let in by a host it never polled for";
+		EXPECT_EQ(there[0].type, Type::Connected);
+		for (const uint8_t said : { 1, 2, 3 }) {
+			host.send(there[0].peer, Network::Transport::Channel::Reliable, &said, sizeof(said));
+		}
+		for (int i = 0; i < 200; ++i) {
+			host.poll(there);
+			std::this_thread::sleep_for(2ms);
+		}
+		EXPECT_EQ(there.size(), 1u) << "still there";
+		std::vector<Network::Transport::Event> came;
+		const double read = Engine::clockSeconds();
+		busy.poll(came);
+		ASSERT_EQ(came.size(), 4u);
+		EXPECT_EQ(came[0].type, Type::Connected);
+		for (uint8_t i = 1; i < 4; ++i) {
+			EXPECT_EQ(came[i].type, Type::Received);
+			EXPECT_EQ(came[i].data, std::vector<uint8_t>{ i });
+			EXPECT_LT(came[i].came, read - 0.1) << "when it came, not when it was read";
+		}
+	}
+
+	TEST(NetworkSystem, AClientBusyWhileTheAnswerCameSetsItsClockByWhenItCame) {
+		constexpr uint16_t kPort = 47116;
+		Network::NetworkSystem host(hosting(kPort));
+		if (host.role() != Network::Role::Host) {
+			GTEST_SKIP() << "port " << kPort << " is taken";
+		}
+		Network::NetworkSystem client(joining(kPort));
+		// Let in, and in the same update the first measure asked for.
+		ASSERT_TRUE(till(host, client, [&] { return client.joined(); }));
+		for (int i = 0; i < 500; ++i) {
+			host.update(0.f);
+			std::this_thread::sleep_for(2ms);
+		}
+		client.update(0.f);
+		// One clock for both here: whatever the client is off by is the measure's own mistake, half the second it was away for
+		// were it by when it read the answer.
+		EXPECT_NEAR(client.hostTime(), host.hostTime(), 0.15);
 	}
 }
