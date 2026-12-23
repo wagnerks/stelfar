@@ -44,7 +44,24 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 // thickness to pass through, and its own light through it (Shadows/leaf light): it neither casts it nor takes it; nor
 // do fur's strands cast it (kSfeShadeFur), their own shade among them is their own. Fades
 // out over the walk's last third, where the cascades take over.
-float contactShadow(vec3 worldPos, vec3 normal, float step) {
+// Nor is it walked from a triangle turned from the sun while its smoothed normal faces it, as a coarse mesh's are along
+// the sun's edge: the walk went in under the triangle itself, or the one beside it, and met it, and an arm, a hip, the
+// crook of an elbow had triangles of shadow with hard edges. By how far the two stand apart: the triangle beside
+// is turned about as far the other way, so the walk is none where the triangle's light is less than that, and whole from
+// half as much again. The light alone would have taken it off flat ground in a low sun.
+vec3 drawnFace(vec3 at, vec2 uv) {
+    const vec2 texel = 1.0 / vec2(textureSize(sceneDepth, 0));
+    bool sky;
+    // By the nearer in depth of the two pixels either side each way: over an outline the other is of something else.
+    const vec3 right = sfeSceneViewPosition(sceneDepth, uv + vec2(texel.x, 0.0), matrices.invProjection, sky) - at;
+    const vec3 left = at - sfeSceneViewPosition(sceneDepth, uv - vec2(texel.x, 0.0), matrices.invProjection, sky);
+    const vec3 up = sfeSceneViewPosition(sceneDepth, uv + vec2(0.0, texel.y), matrices.invProjection, sky) - at;
+    const vec3 down = at - sfeSceneViewPosition(sceneDepth, uv - vec2(0.0, texel.y), matrices.invProjection, sky);
+    const vec3 face = cross(abs(right.z) < abs(left.z) ? right : left, abs(up.z) < abs(down.z) ? up : down);
+    return normalize(dot(face, at) > 0.0 ? -face : face);
+}
+
+float contactShadow(vec3 worldPos, vec3 normal, vec2 here, float step) {
     const int STEPS = 8;
     vec3 sunward = -normalize(cascadedShadow.direction_intensity.xyz);
     float facing = dot(normal, sunward);
@@ -61,6 +78,11 @@ float contactShadow(vec3 worldPos, vec3 normal, float step) {
     if (start.w <= 1e-4 || end.w <= 1e-4 ||
         length((end.xy / end.w - start.xy / start.w) * 0.5 * vec2(textureSize(sceneDepth, 0))) < 2.0) {
         return 0.0; // the walk is under two pixels long on screen
+    }
+    const vec3 face = drawnFace(at, here);
+    const float turned = smoothstep(1.0, 1.5, dot(face, toward) / max(length(face - mat3(matrices.view) * normal), 1e-3));
+    if (turned <= 0.0) {
+        return 0.0;
     }
     at += (mat3(matrices.view) * normal) * pixel;
     float shadow = 0.0;
@@ -88,7 +110,7 @@ float contactShadow(vec3 worldPos, vec3 normal, float step) {
         }
         shadow = max(shadow, 1.0 - smoothstep(0.67, 1.0, t));
     }
-    return shadow;
+    return shadow * turned;
 }
 
 void main() {
@@ -112,7 +134,7 @@ void main() {
     const bool foliage = sfeIsFoliage(material);
     float shadow = ShadowCascadedCalculation(FragPos, Normal, foliage, sfeScatters(nSample, material.r));
     if (!foliage && shadow < 1.0) {
-        shadow = max(shadow, contactShadow(FragPos, Normal, SFE_SUN_SHADOW_TURN.x));
+        shadow = max(shadow, contactShadow(FragPos, Normal, TexCoords, SFE_SUN_SHADOW_TURN.x));
     }
     FragColor = shadow;
 }

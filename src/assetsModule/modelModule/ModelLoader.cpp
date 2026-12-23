@@ -418,6 +418,8 @@ SFE::Math::Mat4 ModelLoader::assimpMatToMat4(const aiMatrix4x4& from) {
 namespace {
 	const aiScene* readScene(Assimp::Importer& import, const std::string& path) {
 		import.SetPropertyBool(AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS, false);
+		// A joint of a skin is a bone whether or not it moves a point: an application asks for it by its name.
+		import.SetPropertyBool(AI_CONFIG_IMPORT_REMOVE_EMPTY_BONES, false);
 		const unsigned flags = aiProcess_Triangulate | aiProcess_FlipUVs
 			| aiProcess_GenSmoothNormals | aiProcess_LimitBoneWeights;
 		const aiScene* scene = import.ReadFile(SFE::FileSystem::resolve(path).string(), flags);
@@ -1048,6 +1050,9 @@ void ModelLoader::readBonesData(std::vector<SFE::Vertex3D>& vertices, aiMesh* me
 		for (auto weightIndex = 0u; weightIndex < meshBone->mNumWeights; ++weightIndex) {
 			const auto vertexId = weights[weightIndex].mVertexId;
 			const auto weight = weights[weightIndex].mWeight;
+			if (weight <= 0.f) {
+				continue; // a bone that moves nothing comes with a nought for the first vertex, whose four places are for those that do
+			}
 			if (vertexId >= vertices.size()) {
 				assert(vertexId < vertices.size());
 				continue;
