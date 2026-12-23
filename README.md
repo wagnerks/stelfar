@@ -3,16 +3,19 @@
 A C++23 game engine built as a static library: a GPU-driven deferred renderer over Vulkan, Direct3D 12, Direct3D 11 and
 OpenGL, a data-oriented ECS, physics, audio and network.
 
-![A chrome samurai in a transparent robe, drawn by the engine](docs/images/samurai.webp)
+![A chrome samurai in a transparent robe before a sunset at sea, drawn by the engine](docs/images/samurai.webp)
 
 | ![A turbofan engine](docs/images/turbine.webp) | ![An hourglass with a heart in it, glass and liquid](docs/images/heartglass.webp) | ![A 1938 sports car on a mirror floor](docs/images/car.webp) |
 |---|---|---|
 
-Recorded from the engine, not retouched. The light is an [environment](docs/primitives.md#environment) given as a function,
-a dim studio with soft lamps, and one weak directional light; the saturation and the contrast are raised a little by the
-engine's own numbers. The models are other people's work, under
+Recorded from the engine, not retouched. The light of each is an [environment](docs/primitives.md#environment) and one
+directional light: for the samurai and the turbofan a photograph of a sunset with its sun taken out as that light, for the
+hourglass and the car a dim studio given as a function. The saturation and the contrast are raised a little by the engine's
+own numbers. The photograph is [Venice Sunset](https://polyhaven.com/a/venice_sunset) by Greg Zaal, CC0. The models are
+other people's work, under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
-[Cyber Samurai](https://sketchfab.com/3d-models/cyber-samurai-26ccafaddb2745ceb56ae5cfc65bfed5) by KhoaMinh,
+[Cyber Samurai](https://sketchfab.com/3d-models/cyber-samurai-26ccafaddb2745ceb56ae5cfc65bfed5) by KhoaMinh
+(its eyes made brighter and bluer, its robe given a clear coat),
 [Turbine | Turbofan Engine](https://sketchfab.com/3d-models/turbine-turbofan-engine-349790f8fdbe4d82bbd04240d8c9a5fb) by
 blenderbirb, [The Steampunk Heartglass](https://sketchfab.com/3d-models/the-steampunk-heartglass-fbx-341229405f3a4da8aef5fd43c3b8cdfa)
 by RomarovArt (its three glass balls made a mesh each), [ZIS-101A Sport (1938)](https://sketchfab.com/3d-models/zis-101a-sport-1938-a361c0f7b7e041fc8f3437a5cbec681a)
@@ -29,7 +32,9 @@ its own among them and brings its own content.
 
 **Rendering**
 - Culling and levels of detail worked out on the GPU; models drawn at any distance as triangles, then voxels or impostors.
-- Cascaded sun shadows, SSAO, SSR, contact GI, image-based light from an environment you give as a function.
+- Cascaded sun shadows, SSAO, SSR, contact GI, image-based light from an environment you give as a function or as an
+  `.hdr` photograph.
+- Glow round what is brighter than white, automatic exposure, AgX tonemapping and a grade.
 - Fog, haze and light shafts in volumes of media; refracting glass and water; particles, liquid drops, decals, fur.
 - Grass and plants scattered over a heightfield.
 - TAA, with a render smaller than the window drawn up to it by the engine's own resolve or by DLSS.
