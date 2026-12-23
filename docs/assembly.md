@@ -23,7 +23,9 @@ order:
    end -- a fixed frame step, the frame cap, a frame capture and where its passes are dumped, the application's numbers
    file (`SFE::Params`; none named, every number stays as the code has it). Once, before `createWindow`: it makes the
    RHI's object for the backend chosen.
-3. `createWindow(...)`, then `initThread()`: the graphics device, the numbers read, the registry's listeners.
+3. `glfwInit()`, the application's to call (the None backend has no window and needs none), `createWindow(...)`,
+   `Engine::setPresentToScreen(true)` where the picture is for the window (off, as it is until said, the run does not end
+   when the window is closed), then `initThread()`: the graphics device, the numbers read, the registry's listeners.
 4. The systems, from the bricks of `core/DefaultSystems.h` (`SFE::Modules`), those it wants, in this order:
    `addSceneCore()`, `addCamera()`, `addFreeCamera()` (a free-flying camera, if it wants one), `addRenderer(passes)`,
    `addPhysics()`, `addAudio()`, `addNetwork(settings)`. The renderer draws the list it is given:
