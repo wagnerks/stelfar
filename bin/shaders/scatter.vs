@@ -8,6 +8,7 @@
 layout(location = 0) in vec3 aPos;    // metres, as its model has it
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec3 aUv;     // xy its texture's, z its shape
+layout(location = 3) in vec2 aFoot;   // where its card (a blade, a leaf) is rooted, x and z
 
 layout(location = 0) out vec3 vWorld;
 layout(location = 1) out vec3 vNormal;
@@ -51,17 +52,20 @@ void main() {
     // sunk from any height, short grass would be the tips of tall grass. It sinks as a whole, its root with it, after the
     // application's hook and the wind have bent it about its root as it stands.
     vec3 local = aPos * pose.rootScale.w;
+    vec2 foot = aFoot * pose.rootScale.w;
     if (shapes[shape].tint.w > 0.5) {
         float tall = max(pose.rootScale.w * sfeUserScatterTileShare(pose, vec2(aPos.x * c - aPos.z * s, aPos.x * s + aPos.z * c)), 0.0);
         float drawn = max(tall, draw.params.w);
         local = vec3(aPos.x, aPos.y * drawn, aPos.z);
+        foot = aFoot;
         root.y -= (drawn - tall) * shapes[shape].shape.x;
     }
     local = vec3(local.x * c - local.z * s, local.y, local.x * s + local.z * c);
+    foot = vec2(foot.x * c - foot.y * s, foot.x * s + foot.y * c);
     vec3 normal = vec3(aNormal.x * c - aNormal.z * s, aNormal.y, aNormal.x * s + aNormal.z * c);
     vec2 away = vec2(0.0);
     vec3 colour = pose.look.rgb;
-    sfeUserScatterVertex(pose, solid, local, normal, away, colour);
+    sfeUserScatterVertex(pose, solid, foot, local, normal, away, colour);
     // The wind's lean, the higher up the further over, by the height squared (the pose's lean is the kind's sway's).
     float height = max(local.y, 0.0);
     float swaying = height * height;

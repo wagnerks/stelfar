@@ -23,7 +23,7 @@ stand for the rest further off, their levels, their shadows and the far ones on 
   texels round a point, never one texel held over its whole square, which edged what grows by it in squares), a cell's things (`sfeUserScatterGrow`: where each is rooted, its scale, turn,
   shade, model and word, by `sfeScatterPut`), whether a thing shows now (`sfeUserScatterShown`), its pose this frame
   (`sfeUserScatterPose`: two vec4s of the application's own after the engine's) and a vertex as the pose moves it
-  (`sfeUserScatterVertex`). The engine's own grow nothing.
+  (`sfeUserScatterVertex`, told where its blade or leaf is rooted, `ScatterRules::cardFeet`). The engine's own grow nothing.
 - **Placed by chunks.** A layer's chunks of 16 metres in reach are placed on the GPU (`scatter_place.cs`), nearest
   first, `Scatter/placePerFrame` a frame, into a slot of one pool as big as the chunk's band keeps: the first band
   out to twice where the layer's things start to thin, each further one twice as far, keeping a quarter as many

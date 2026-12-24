@@ -34,19 +34,21 @@ namespace AssetsModule {
 	// the middle first, so the ground nearer the camera is drawn first. Its texCoords
 	// carry the local x/z in metres, texCoords1.x the height: what kTerrainFS shades from. A field with shifts has its
 	// vertices drawn moved by them, their texCoords and heights where they are drawn, their normals square to where their
-	// neighbours are drawn; with diagonals, each cell split as they say. Null if the field has fewer than 2 samples or
+	// neighbours are drawn; with diagonals, each cell split as they say; the cells given finer
+	// (HeightfieldFine) left out. Null if the field has fewer than 2 samples or
 	// fewer heights than samples squared.
 	Model* heightfieldModel(const SFE::ComponentsModule::HeightfieldComponent& field, const SFE::Material& material,
 		const std::string& assetPath);
 
 	// The field's heights as an R32F texture, a texel a sample, row by row along z as HeightfieldComponent holds them: what
 	// a shader reads the ground's height from (exact at the samples, the cell's triangle between them its own to split).
+	// With cells given finer (HeightfieldFine) their heights follow in rows under those (sfeScatterGround reads them).
 	// Kept as an asset by the field's key, made the first time it is asked for, on the device's thread or before the
 	// renderer. Empty for a field with fewer heights than samples squared.
 	SFE::Render::TextureHandle heightfieldHeightsTexture(const SFE::ComponentsModule::HeightfieldComponent& field);
 
 	// The field's shifts and diagonals as a texture's RGBA32F texels, a texel a sample: x, y, z its shift, w 1 where the
-	// cell it is the first corner of is split across (HeightfieldComponent::diagonals); what TerrainPatch::shifts holds.
-	// Empty if it has neither.
+	// cell it is the first corner of is split across (HeightfieldComponent::diagonals), and 2 more where that cell is given
+	// finer and not drawn (HeightfieldFine); what TerrainPatch::shifts holds. Empty if it has none of them.
 	std::vector<float> heightfieldShiftTexels(const SFE::ComponentsModule::HeightfieldComponent& field);
 }
