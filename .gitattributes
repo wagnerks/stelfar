@@ -10,11 +10,18 @@
 *.mb filter=lfs diff=lfs merge=lfs -text
 *.blend filter=lfs diff=lfs merge=lfs -text
 *.vol filter=lfs diff=lfs merge=lfs -text
-# The code has Unix line ends in every checkout, as git keeps it and as the editors write it: the compiler's cache compares
-# bytes, and one header with other line ends is a miss for every file that includes it.
+# The code has Unix line ends in every checkout, as git keeps it and as the editors write it: the compiler's cache and the
+# game's cache of compiled shaders compare bytes, and one header with other line ends is a miss for all that include it.
 *.h text eol=lf
 *.hpp text eol=lf
 *.inl text eol=lf
 *.c text eol=lf
 *.cpp text eol=lf
 *.mm text eol=lf
+*.glsl text eol=lf
+*.vs text eol=lf
+*.fs text eol=lf
+*.cs text eol=lf
+*.tesc text eol=lf
+*.tese text eol=lf
+*.gs text eol=lf
