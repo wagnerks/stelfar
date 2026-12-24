@@ -250,7 +250,7 @@ namespace SFE::EngineTests {
 	}
 
 	TEST(RunOptions, ContentRootFlagBeatsEnv) {
-		const auto env = envOf({ { "STELFORGE_CONTENT", "from_env" } });
+		const auto env = envOf({ { "STELFAR_CONTENT", "from_env" } });
 		CommandLine given{ "--content-dir", "from_flag" };
 		EXPECT_EQ(given.parse().contentRoot(env), std::filesystem::path("from_flag"));
 		CommandLine none{};
@@ -277,7 +277,7 @@ namespace SFE::EngineTests {
 		RunOptions named;
 		named.contentDir = (dir / "other").string();
 		named.apply([](const std::filesystem::path&) { return std::filesystem::path("unused"); },
-			envOf({ { "STELFORGE_ENGINE_CONTENT", (dir / "engine_env").string() } }));
+			envOf({ { "STELFAR_ENGINE_CONTENT", (dir / "engine_env").string() } }));
 		EXPECT_EQ(FileSystem::engineRoot(), (dir / "engine_env").lexically_normal()) << "the environment's engine root first";
 	}
 

@@ -1,4 +1,4 @@
-# Stellar Forge Engine
+# Stelfar
 
 A C++23 game engine built as a static library: a GPU-driven deferred renderer over Vulkan, Direct3D 12, Direct3D 11 and
 OpenGL, a data-oriented ECS, physics, audio and network.
@@ -111,7 +111,7 @@ set(SFE_STAGE_ROOT "${CMAKE_SOURCE_DIR}/out") # out/Hello/<configuration>/Hello.
 add_subdirectory(engine)
 
 add_executable(Hello main.cpp)
-target_link_libraries(Hello PRIVATE StelForgeEngine)
+target_link_libraries(Hello PRIVATE Stelfar)
 set_target_properties(Hello PROPERTIES CXX_STANDARD 23)
 sfe_stage_app(Hello)
 ```

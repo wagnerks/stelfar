@@ -1,6 +1,6 @@
 cmake_minimum_required (VERSION 3.10)
 
-project ("StelForgeEngine")
+project ("Stelfar")
 
 # ctest only walks subdirectories whose ancestors also have testing enabled, so the
 # root has to say so even though the suites themselves are declared further down.
@@ -16,7 +16,7 @@ if(MSVC)
 	endforeach()
 endif()
 
-set(ENGINE_NAME StelForgeEngine)
+set(ENGINE_NAME Stelfar)
 set(ENGINE_PATH ${CMAKE_CURRENT_SOURCE_DIR})
 if(NOT SFE_STAGE_ROOT)
 	set(SFE_STAGE_ROOT "${ENGINE_PATH}/out")
