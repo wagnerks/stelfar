@@ -1,5 +1,8 @@
 #include "TcpSocket.h"
 
+#include <chrono>
+#include <thread>
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -31,23 +34,23 @@ namespace SFE::EditorProtocol {
 #endif
 	}
 
-	// A thread waiting on it -- for a client, for bytes -- comes out of its wait: Windows sees to that as the socket is
-	// closed, elsewhere only its shutting down does.
 	static void closeSocket(native_socket_t sock)
 	{
 #ifdef _WIN32
 		closesocket(sock);
 #else
-		::shutdown(sock, SHUT_RDWR);
 		::close(sock);
 #endif
 	}
 
-	// Nothing more goes through it either way, and it is still ours: a send going on on it ends.
+	// Nothing more goes through it either way, and it is still ours: a thread waiting on it -- for room to send, for bytes,
+	// for a client -- comes out of its wait. Shut down, it lets go of them by itself but on Windows, where what waits
+	// already waits on (a send up to its timeout, the rest for good) till it is cancelled.
 	static void endBothWays(native_socket_t sock)
 	{
 #ifdef _WIN32
 		::shutdown(sock, SD_BOTH);
+		CancelIoEx(reinterpret_cast<HANDLE>(sock), nullptr);
 #else
 		::shutdown(sock, SHUT_RDWR);
 #endif
@@ -95,18 +98,30 @@ namespace SFE::EditorProtocol {
 	void TcpSocket::close()
 	{
 		constexpr auto kNone = static_cast<uintptr_t>(kInvalidSocket);
+		std::lock_guard closing(mCloseMutex);
 		mConnected = false;
-		if (const auto open = mSocket.load(); open != kNone) {
-			// Given back only once no send is on it: its number goes to whatever is opened next, a file or another's
-			// connection, and what was left of the packet went there.
-			endBothWays(static_cast<native_socket_t>(open));
-			std::lock_guard lock(mSendMutex);
-			if (const auto mine = mSocket.exchange(kNone); mine != kNone) {
+		const auto open = mSocket.load();
+		const auto listening = mListenSocket.load();
+		if (open == kNone && listening == kNone) {
+			return;
+		}
+		// Given back only once nobody is on it: its number goes to whatever is opened next, a file or another's connection,
+		// and what was left of a packet went there. Ended again till they are off: one may have been just about to wait.
+		std::unique_lock sending(mSendMutex, std::defer_lock);
+		std::unique_lock receiving(mReceiveMutex, std::defer_lock);
+		while (std::try_lock(sending, receiving) != -1) {
+			for (const auto number : { open, listening }) {
+				if (number != kNone) {
+					endBothWays(static_cast<native_socket_t>(number));
+				}
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		for (auto* number : { &mSocket, &mListenSocket }) {
+			if (const auto mine = number->exchange(kNone); mine != kNone) {
+				endBothWays(static_cast<native_socket_t>(mine));
 				closeSocket(static_cast<native_socket_t>(mine));
 			}
-		}
-		if (const auto listening = mListenSocket.exchange(kNone); listening != kNone) {
-			closeSocket(static_cast<native_socket_t>(listening));
 		}
 	}
 
@@ -144,6 +159,7 @@ namespace SFE::EditorProtocol {
 
 	bool TcpSocket::acceptClient(TcpSocket& client)
 	{
+		std::lock_guard lock(mReceiveMutex);
 		if (mListenSocket == static_cast<uintptr_t>(kInvalidSocket)) {
 			return false;
 		}
@@ -232,6 +248,7 @@ namespace SFE::EditorProtocol {
 
 	bool TcpSocket::recvSome(std::vector<uint8_t>& buffer, size_t maxBytes, size_t& received)
 	{
+		std::lock_guard lock(mReceiveMutex);
 		received = 0;
 		if (!mConnected || mSocket == static_cast<uintptr_t>(kInvalidSocket)) {
 			return false;

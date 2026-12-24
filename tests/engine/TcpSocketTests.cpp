@@ -55,8 +55,10 @@ TEST(TcpSocket, ClosedUnderASendItEndsTheSendFirst) {
 		auto sending = std::async(std::launch::async, [&] {
 			while (served.sendAll(bytes.data(), bytes.size())) {}
 		});
-		std::this_thread::sleep_for(20ms);
+		std::this_thread::sleep_for(50ms);
+		const auto from = std::chrono::steady_clock::now();
 		served.close();
+		EXPECT_LT(std::chrono::steady_clock::now() - from, 1s) << "it waited for the send to give up by itself";
 		// One opened at once, as a rule under the number the closed one had: nothing comes to it.
 		TcpSocket next, other;
 		ASSERT_TRUE(next.connectTo("127.0.0.1", kPort));
