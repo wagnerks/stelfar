@@ -10,9 +10,9 @@
 #include "editorProtocol/TcpSocket.h"
 #include "networkModule/EnetTransport.h"
 
-// Who can reach what a run listens on: the bridge's port this machine alone, a hosted session the address it was given
-// or everyone. The machine's second address here is 127.0.0.2, which is always there: a socket open to all is reached on
-// either, one held to an address on that one alone.
+// Who can reach what a run listens on: the bridge's port this machine alone, a hosted session the address it was given.
+// The machine's second address here is 127.0.0.2, which is always there. No socket is opened to the network here, not even
+// to compare with: the firewall would ask about every new build of the tests.
 namespace SFE::EngineTests {
 	namespace {
 		using Network::EnetTransport;
@@ -63,11 +63,7 @@ namespace SFE::EngineTests {
 		EXPECT_FALSE(elsewhere.connectTo(kElsewhere, port));
 	}
 
-	// The same client, joining at 127.0.0.1, gets in to a session open to all and to one held there, and not to one held
-	// to the other address. (At 127.0.0.2 one open to all is no measure: it hears, but answers from 127.0.0.1, and a client
-	// takes no answer from an address it did not ask.)
 	TEST(LocalPorts, ASessionIsJoinedOnTheAddressItIsHostedOnAlone) {
-		EXPECT_TRUE(joins({}, kHere)) << "hosted on no address: open to all";
 		EXPECT_TRUE(joins(kHere, kHere));
 		EXPECT_FALSE(joins(kElsewhere, kHere));
 		EXPECT_TRUE(joins(kElsewhere, kElsewhere)) << "the session held to the other address is there";
