@@ -1,4 +1,5 @@
 ﻿#include "Engine.h"
+#include "core/BinaryCache.h"
 #include "core/LoadTrace.h"
 #include "renderModule/LoadBar.h"
 
@@ -279,6 +280,16 @@ namespace SFE {
 		// tick threads; a stepped run waits on no clock and asks for nothing.
 		if (wallClock) {
 			askFineNaps();
+		}
+		// The load has marked by now what it read of the cache.
+		static const float& kUnusedDays = Params::value("Cache", "unusedDays", 7.f, { "What the runs keep between them (the cache) and "
+			"none has read for this many days is taken away at a start; 0 keeps it all", 0.f, 365.f });
+		if (wallClock && kUnusedDays > 0.f) {
+			Tasks::run([days = kUnusedDays] {
+				if (const auto bytes = BinaryCache::dropUnused(days)) {
+					LogsModule::Logger::LOG_INFO("cache: %.1f MB unused for %.0f days taken away", static_cast<double>(bytes) / 1048576.0, days);
+				}
+			}, Tasks::Priority::Background, "Unused cache taken away");
 		}
 		gPacer.start(pacedFps(*mConfig));
 	}
@@ -1309,11 +1320,11 @@ namespace SFE {
 		return ShaderModule::ShaderBase::loadShaderCode(path);
 	}
 
-	// Compiled SPIR-V is a cache like any other the application's runs make, kept under its root with them and never in
+	// Compiled SPIR-V is a cache like any other the application's runs make, kept with them (cacheRoot) and never in
 	// the engine's shaders: the engine's assets stay as shipped, and two applications on one engine do not overwrite each
 	// other's binaries of a shader both have by name.
 	std::filesystem::path Engine::RhiHostAdapter::shaderCacheDir() const {
-		return (FileSystem::root() / "cache" / "spirv").lexically_normal();
+		return (FileSystem::cacheRoot() / "spirv").lexically_normal();
 	}
 
 	// Log only. Retitling the window from here ran inside a frame, where the resulting window message

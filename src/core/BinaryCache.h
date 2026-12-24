@@ -8,13 +8,13 @@
 #include <vector>
 
 namespace SFE::BinaryCache {
-	// What was slow to build and is the same every run for the same inputs, kept in cache/ under the application's root
-	// (FileSystem::root).
+	// What was slow to build and is the same every run for the same inputs, kept in FileSystem::cacheRoot: cache/ under the
+	// application's root, or one several of its checkouts share.
 	// A file is named by a hash of everything it was built from, so changed inputs just miss; a change to the code that
 	// builds it needs that code's own version bumped into the hash, or that code's identity in it (CodeIdentity.h).
 
 	uint64_t hash(std::string_view text, uint64_t seed = 14695981039346656037ull);
-	// cache/<name>_<key hex>.bin under FileSystem::root(), never looked for behind it.
+	// <name>_<key hex>.bin in FileSystem::cacheRoot().
 	std::string path(std::string_view name, uint64_t key);
 	// Every file of `name` (cache/<name>_*.bin) but the `many` last made or used taken away: what keys that have moved on
 	// (a build after another) left. Not down to one: several programs may keep theirs in one folder by turns, and each
@@ -22,6 +22,10 @@ namespace SFE::BinaryCache {
 	void keepNewest(std::string_view name, size_t many);
 	// A kept file that was read, counted by keepNewest as of now.
 	void used(const std::string& path);
+	// Every file no run has read for `days` taken away, of any name: what was made from inputs that have changed since is
+	// never asked for again, and nothing else would tell. A read file is marked (Reader) once a day at most. From the first
+	// call on a folder its files count as read that day: those before it were not marked. How many bytes went.
+	uint64_t dropUnused(float days);
 
 	class Writer {
 	public:
