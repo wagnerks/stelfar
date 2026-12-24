@@ -117,6 +117,10 @@ namespace SFE::Render::Tests {
 				surface.renderWidth = surface.width;
 				surface.renderHeight = surface.height;
 			}
+			else {
+				surface.width = surface.renderWidth = surface.backbufferWidth = 64;
+				surface.height = surface.renderHeight = surface.backbufferHeight = 64;
+			}
 			return surface;
 		}
 		// A test renders to its own targets and reads them back. Presenting would need a swapchain
@@ -244,21 +248,24 @@ namespace SFE::Render::Tests {
 				std::lock_guard lock(capture.mutex);
 				capture.messages.clear();
 			}
-			if (!glfwReady()) {
+			// With no display Vulkan draws without a window (VK_EXT_headless_surface), and nothing else does.
+			if (!glfwReady() && GetParam() != GraphicsBackend::Vulkan) {
 				GTEST_SKIP() << "glfwInit failed: no display";
 			}
 
 			// Hidden, and for every backend but OpenGL without a client API: it owns its own surface and
 			// must not be handed a GL context.
-			glfwDefaultWindowHints();
-			glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-			if (GetParam() != GraphicsBackend::OpenGL) {
-				glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-			}
-			mWindow = glfwCreateWindow(64, 64, "rhi tests", nullptr, nullptr);
-			glfwDefaultWindowHints();
-			if (!mWindow) {
-				GTEST_SKIP() << "window creation failed";
+			if (glfwReady()) {
+				glfwDefaultWindowHints();
+				glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+				if (GetParam() != GraphicsBackend::OpenGL) {
+					glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+				}
+				mWindow = glfwCreateWindow(64, 64, "rhi tests", nullptr, nullptr);
+				glfwDefaultWindowHints();
+				if (!mWindow) {
+					GTEST_SKIP() << "window creation failed";
+				}
 			}
 
 			mHost = std::make_unique<TestRhiHost>(mWindow);
@@ -280,8 +287,8 @@ namespace SFE::Render::Tests {
 			mHost.reset();
 			// Release the GL context before its window dies. Leaving it current leaves the GL driver's
 			// thread state behind, and the next Vulkan test creates its device on that thread.
-			glfwMakeContextCurrent(nullptr);
 			if (mWindow) {
+				glfwMakeContextCurrent(nullptr);
 				glfwDestroyWindow(mWindow);
 				mWindow = nullptr;
 			}

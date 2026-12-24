@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <mutex>
 #include <unordered_map>
@@ -37,10 +38,11 @@ namespace SFE::Render {
 		// The buffer let go of (Render::DeviceLife), the entries kept: the next upload puts them all on a new one.
 		void letGoOfDevice();
 
-		// The albedo of every glass material, in slot order; an empty handle means no texture. Glass binds them
-		// all as one array so a single indirect call can draw every glass instance in depth order.
-		static constexpr size_t kGlassTextureSlots = 8;
-		std::vector<TextureHandle> glassTextures();
+		// The maps of every transparent material (albedo, normal, roughness, transmission), each once, in slot order; an
+		// empty handle means no texture. The transparent pass binds them all as one array so a single indirect call can
+		// draw every instance in depth order. No more: Direct3D 11 has 16 samplers a stage, and an array takes one a slot.
+		static constexpr size_t kTransparentTextureSlots = 8;
+		std::vector<TextureHandle> transparentTextures();
 
 		// For tests.
 		size_t liveEntries();
@@ -52,15 +54,15 @@ namespace SFE::Render {
 			uint64_t hash = 0;
 			uint32_t refs = 0;
 			uint32_t measuredRefs = 0; // of refs, those whose copies are measured or told
-			uint32_t glassSlot = 0; // 0: none
+			std::array<uint32_t, 4> slots{}; // its maps among the transparent textures, 0: none
 		};
 
-		uint32_t acquireGlassSlot(TextureHandle albedo);
-		void releaseGlassSlot(uint32_t slot);
+		uint32_t acquireTransparentSlot(TextureHandle texture);
+		void releaseTransparentSlot(uint32_t slot);
 
 		// Slot 0 is the untextured fallback and never released.
-		std::vector<TextureHandle> mGlassTextures{ TextureHandle{} };
-		std::vector<uint32_t> mGlassRefs{ 0 };
+		std::vector<TextureHandle> mTransparentTextures{ TextureHandle{} };
+		std::vector<uint32_t> mTransparentRefs{ 0 };
 		std::mutex mMutex;
 		std::unordered_map<uint64_t, uint32_t> mIndexByHash;
 		std::vector<SfeMaterial> mEntries;

@@ -715,7 +715,7 @@ void main() {
 		// below, sorting and searching for each, cost the main thread as much as recording the draws themselves.
 		if (gp->usedMasked && bound.readable(gp->compat, gp->usedMask, [this](const uint32_t setId) {
 			const auto* set = getLive(m_descriptorSets, setId);
-			return set ? set->writtenMask : uint64_t{ 0 };
+			return set ? set->writtenMask : BoundSets::Mask{};
 		})) {
 			return;
 		}
@@ -942,7 +942,10 @@ void main() {
 		recycleResource(m_shaders, handle.id);
 	}
 
-	RenderPassHandle VulkanRHI::createRenderPass(const RenderPassDesc& desc) {
+	// `keepsRest`: a pass over a part of its framebuffer, which clears that part and leaves the rest as it was. An
+	// attachment whose layout is not told (UNDEFINED) has nothing of it kept, outside the pass's area too: NVIDIA keeps it
+	// all the same, Intel does not. The two are compatible: a framebuffer and a pipeline of one serve the other.
+	VkRenderPass VulkanRHI::makeRenderPass(const RenderPassDesc& desc, const bool keepsRest) {
 		std::vector<VkAttachmentDescription> attachments;
 		std::vector<VkAttachmentReference> colorRefs;
 		attachments.reserve(desc.colorAttachmentCount + (desc.hasDepthStencil ? 1u : 0u));
@@ -957,7 +960,7 @@ void main() {
 			attachment.storeOp = toVkStoreOp(src.storeOp);
 			attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 			attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-			attachment.initialLayout = src.loadOp == AttachmentLoadOp::Load
+			attachment.initialLayout = keepsRest || src.loadOp == AttachmentLoadOp::Load
 				? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
 				: VK_IMAGE_LAYOUT_UNDEFINED;
 			attachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -979,7 +982,7 @@ void main() {
 			depthAttachment.storeOp = toVkStoreOp(desc.depthAttachment.storeOp);
 			depthAttachment.stencilLoadOp = desc.depthAttachment.hasStencil ? depthAttachment.loadOp : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 			depthAttachment.stencilStoreOp = desc.depthAttachment.hasStencil ? depthAttachment.storeOp : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-			depthAttachment.initialLayout = desc.depthAttachment.loadOp == AttachmentLoadOp::Load
+			depthAttachment.initialLayout = keepsRest || desc.depthAttachment.loadOp == AttachmentLoadOp::Load
 				? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
 				: VK_IMAGE_LAYOUT_UNDEFINED;
 			depthAttachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1032,9 +1035,7 @@ void main() {
 		renderPassInfo.dependencyCount = static_cast<uint32_t>(dependencies.size());
 		renderPassInfo.pDependencies = dependencies.data();
 
-		VkRenderPassResource resource{};
-		resource.desc = desc;
-		resource.live = true;
+		VkRenderPass made = VK_NULL_HANDLE;
 		if (desc.shadingRate && m_shadingRateTexel > 0) {
 			// With a rate image after the other attachments: the same pass in the structs that can say so.
 			std::vector<VkAttachmentDescription2> attachments2;
@@ -1106,14 +1107,21 @@ void main() {
 			info2.pSubpasses = &subpass2;
 			info2.dependencyCount = static_cast<uint32_t>(dependencies2.size());
 			info2.pDependencies = dependencies2.data();
-			if (vkCreateRenderPass2(m_device, &info2, nullptr, &resource.renderPass) != VK_SUCCESS) {
+			if (vkCreateRenderPass2(m_device, &info2, nullptr, &made) != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: createRenderPass with a rate image failed");
 			}
 		}
-		else if (vkCreateRenderPass(m_device, &renderPassInfo, nullptr, &resource.renderPass) != VK_SUCCESS) {
+		else if (vkCreateRenderPass(m_device, &renderPassInfo, nullptr, &made) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: createRenderPass failed");
 		}
+		return made;
+	}
 
+	RenderPassHandle VulkanRHI::createRenderPass(const RenderPassDesc& desc) {
+		VkRenderPassResource resource{};
+		resource.desc = desc;
+		resource.live = true;
+		resource.renderPass = makeRenderPass(desc, false);
 		RenderPassHandle handle{};
 		handle.id = storeResource(m_renderPasses, std::move(resource));
 		return handle;
@@ -1127,7 +1135,10 @@ void main() {
 		drainPosted();
 		if (auto* pass = getLive(m_renderPasses, renderPass.id)) {
 			if (pass->renderPass != VK_NULL_HANDLE) {
-				retire([device = m_device, vkPass = pass->renderPass] { vkDestroyRenderPass(device, vkPass, nullptr); });
+				retire([device = m_device, vkPass = pass->renderPass, keeps = pass->keepsRest] {
+					vkDestroyRenderPass(device, vkPass, nullptr);
+					vkDestroyRenderPass(device, keeps, nullptr);
+				});
 			}
 			recycleResource(m_renderPasses, renderPass.id);
 		}
@@ -1666,7 +1677,7 @@ void main() {
 
 	void VulkanRHI::cmdBeginRenderPass(const CommandListHandle cmd, const RenderPassBeginInfo& beginInfo) {
 		auto* list = getLive(m_commandLists, cmd.id);
-		const auto* pass = getLive(m_renderPasses, beginInfo.renderPass.id);
+		auto* pass = getLive(m_renderPasses, beginInfo.renderPass.id);
 		auto* fb = getLive(m_framebuffers, beginInfo.framebuffer.id);
 		if (!list) {
 			return;
@@ -1680,16 +1691,28 @@ void main() {
 			return;
 		}
 
+		// The area every backend gives the pass (passViewport, passArea): a width or height of 0 reaches the framebuffer's
+		// edge, the clears cover what of it lies inside the framebuffer.
+		const RhiRect view = passViewport(beginInfo, fb->desc.width, fb->desc.height);
+		const RhiRect area = passArea(beginInfo, fb->desc.width, fb->desc.height);
+		// A part of the framebuffer: the rest stays as it was (makeRenderPass).
+		const bool part = area.x > 0 || area.y > 0 || area.width < static_cast<int>(fb->desc.width)
+			|| area.height < static_cast<int>(fb->desc.height);
+		if (part && !pass->keepsRest) {
+			pass->keepsRest = makeRenderPass(pass->desc, true);
+		}
+		const VkRenderPass renderPass = part ? pass->keepsRest : pass->renderPass;
+
 		for (uint32_t i = 0; i < fb->desc.colorAttachments.size(); ++i) {
 			if (auto* tex = getLive(m_textures, fb->desc.colorAttachments[i].texture.id)) {
-				if (i < pass->desc.colorAttachmentCount && pass->desc.colorAttachments[i].loadOp == AttachmentLoadOp::Load) {
+				if (i < pass->desc.colorAttachmentCount && (part || pass->desc.colorAttachments[i].loadOp == AttachmentLoadOp::Load)) {
 					ensureTextureLayout(list->cmd, *tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 				}
 			}
 		}
 		if (fb->desc.depthStencilAttachment.has_value()) {
 			if (auto* tex = getLive(m_textures, fb->desc.depthStencilAttachment->texture.id)) {
-				if (pass->desc.hasDepthStencil && pass->desc.depthAttachment.loadOp == AttachmentLoadOp::Load) {
+				if (pass->desc.hasDepthStencil && (part || pass->desc.depthAttachment.loadOp == AttachmentLoadOp::Load)) {
 					ensureTextureLayout(list->cmd, *tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 				}
 			}
@@ -1699,10 +1722,6 @@ void main() {
 				ensureTextureLayout(list->cmd, *tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 			}
 		}
-		// The area every backend gives the pass (passViewport, passArea): a width or height of 0 reaches the framebuffer's
-		// edge, the clears cover what of it lies inside the framebuffer.
-		const RhiRect view = passViewport(beginInfo, fb->desc.width, fb->desc.height);
-		const RhiRect area = passArea(beginInfo, fb->desc.width, fb->desc.height);
 		list->activeFramebuffer = beginInfo.framebuffer;
 		list->passWidth = view.width;
 		list->passHeight = view.height;
@@ -1737,7 +1756,7 @@ void main() {
 
 		VkRenderPassBeginInfo rpBegin{};
 		rpBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-		rpBegin.renderPass = pass->renderPass;
+		rpBegin.renderPass = renderPass;
 		rpBegin.framebuffer = fb->framebuffer;
 		rpBegin.renderArea.offset = { area.x, area.y };
 		rpBegin.renderArea.extent = { static_cast<uint32_t>(area.width), static_cast<uint32_t>(area.height) };
@@ -1756,7 +1775,7 @@ void main() {
 		if (beginInfo.parts) {
 			// Its own commands into a secondary from here, the parts' between (beginParts), all run at its end.
 			list->primary = list->cmd;
-			list->partPass = pass->renderPass;
+			list->partPass = renderPass;
 			list->partFramebuffer = fb->framebuffer;
 			list->partViewport = viewport;
 			list->partScissor = scissor;

@@ -105,7 +105,7 @@ namespace SFE::Render
 		// What each binding was last written with, as RHI handle ids (which carry a generation) plus buffer
 		// offset and range: a write repeating it is skipped, so a set bound by the frame in flight is not copied.
 		std::vector<std::pair<uint32_t, std::vector<uint64_t>>> written;
-		uint64_t writtenMask = 0; // the bindings below 64 in `written`, a bit each: the draw check's (BoundSets::readable)
+		BoundSets::Mask writtenMask; // the bindings below its size in `written`, a bit each: the draw check's (BoundSets::readable)
 		DescriptorSetLayoutHandle layoutHandle{};
 		uint32_t generation = 0;
 		bool live = false;
@@ -179,7 +179,7 @@ namespace SFE::Render
 		std::vector<uint32_t> compat; // LayoutCompat ids, one a set
 		std::vector<SpirvResource> used; // its stages' used resources, one per (set, binding)
 		// The same a bit a binding at each set index (BoundSets::usedMasks); usedMasked when that is all of them.
-		std::array<uint64_t, BoundSets::kMaxSets> usedMask{};
+		std::array<BoundSets::Mask, BoundSets::kMaxSets> usedMask{};
 		bool usedMasked = false;
 		std::array<uint32_t, BoundSets::kMaxSets> complete{}; // per set index the set id last found complete (kNone)
 		// Said once each, until the pipeline is made again: a bind past its sets, and a draw that cannot read what it uses.
@@ -193,6 +193,7 @@ namespace SFE::Render
 
 	struct VkRenderPassResource {
 		VkRenderPass renderPass = VK_NULL_HANDLE;
+		VkRenderPass keepsRest = VK_NULL_HANDLE; // the same over a part of a framebuffer, made once it is asked for (makeRenderPass)
 		RenderPassDesc desc{};
 		uint32_t generation = 0;
 		bool live = false;
@@ -409,6 +410,7 @@ namespace SFE::Render
 		std::mutex m_drawCheckMutex;
 		uint32_t inferFramebufferLayers(const FramebufferDesc& desc) const;
 		bool realizeFramebuffer(VkFramebufferResource& fb, VkRenderPass vkPass);
+		VkRenderPass makeRenderPass(const RenderPassDesc& desc, bool keepsRest);
 		RenderPassHandle synthesizeGraphicsRenderPass(const GraphicsPipelineDesc& desc);
 		VkBuffer createStagingBuffer(size_t size, VmaAllocation& allocation, const void* data);
 		void destroyStagingBuffer(VkBuffer buffer, VmaAllocation allocation);

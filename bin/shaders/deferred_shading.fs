@@ -139,6 +139,7 @@ float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 No
 
 #include "sfe_surface_plane.glsl"
 #include "sfe_pbr.glsl"
+#include "sfe_environment_room.glsl"
 
 // What `source` worked out a texel for every `stride`-th pixel each way says at this pixel (the AO, ssao.fs: every second
 // up to 2160 lines, every fourth from there; the sun's shadow, sun_shadow.fs: every pixel, every second from there), this
@@ -343,6 +344,7 @@ struct SfeLitSurface {
     vec3 coatLight;  // light its coat mirrors besides the sky's, 0 none
     vec3 through;    // the colour of the light that comes through it from behind (MaterialComponent::translucency), its albedo unless said
     vec3 underTint;  // what the sun's light that comes out from under it is multiplied by, over its albedo; 1 nothing
+    vec3 skyLight;   // what the sky's light on it, given back and mirrored, is multiplied by, 1 as it is: a place the sky is darker over
     float sheen;     // how much of the sheen it takes (a soft light and a rim, GraphicsSettings::sheenStrength), 0 none
 };
 
@@ -483,6 +485,7 @@ void main() {
     surface.coatLight = vec3(0.0);
     surface.underTint = vec3(1.0);
     surface.through = albedo;
+    surface.skyLight = vec3(1.0);
     surface.sheen = 0.0;
     sfeUserLitSurface(FragPos, surface);
     albedo = surface.albedo;
@@ -591,7 +594,7 @@ void main() {
     vec3 kD = (1.0 - F) * (1.0 - metallic);
     vec3 irradiance = texture(irradianceMap, Normal).rgb * pc.iblStrength;
     vec3 diffuse = irradiance * albedo;
-    vec3 R = reflect(-V, Normal);
+    vec3 R = sfeRoomed(matrices.roomEye, matrices.roomLow, matrices.roomHigh, FragPos, reflect(-V, Normal));
     vec3 prefilteredColor = textureLod(prefilterMap, R, roughness * MAX_REFLECTION_LOD).rgb * pc.iblStrength;
     vec2 brdf = texture(brdfLUT, vec2(max(dot(Normal, V), 0.0), roughness)).rg;
     vec3 specular = prefilteredColor * (F * brdf.x + brdf.y);
@@ -634,6 +637,9 @@ void main() {
     // A metal does not gather light, it shows what is round it: in the shade or under a wood's crowns the world it
     // mirrors is still lit, so neither takes its reflection. Only an enclosure does.
     ambient += specular * metallic * enclosed * (1.0 - mix(pc.shadowAmbient, 1.0, sunVisible) * skyLeft);
+    ambient *= surface.skyLight;
+    // The environment's mirrored part of it, as it comes out: its share of the picture goes into the alpha (below).
+    const vec3 mirroredSky = specular * surface.skyLight * mix(mix(pc.shadowAmbient, 1.0, sunVisible) * skyVisible, enclosed, metallic);
 
     // Backend-parity debugging: isolate one term so it can be captured and diffed on its own.
     // 1 shadow factor, 2 ambient/IBL, 3 direct light, 4 albedo, 5 normal, 6 AO (SSAO x material), 7 irradiance,
@@ -698,7 +704,7 @@ void main() {
             int L = selectCascade(FragPos, cc, pickEdge);
             dbg = vec3(float(L + 1) / float(max(cc, 1)));
         }
-        FragColor = vec4(dbg, 1.0);
+        FragColor = vec4(dbg, 0.0);
         return;
     }
 
@@ -741,7 +747,7 @@ void main() {
     const float inShade = clamp((1.0 - sunVisible) / max(pc.shadowIntensity, 1e-3), 0.0, 1.0);
     const float skyNow = dot(texture(irradianceMap, vec3(0.0, 1.0, 0.0)).rgb * pc.iblStrength, vec3(0.2126, 0.7152, 0.0722));
     const float skyShare = pc.fillSky > 0.0 ? skyNow / pc.fillSky : 1.0;
-    lighting += ownLight.rgb * mix(1.0, skyVisible * inShade * ao * skyShare, ownLight.a);
+    lighting += ownLight.rgb * mix(vec3(1.0), surface.skyLight * (skyVisible * inShade * ao * skyShare), ownLight.a);
 
     // The application's air between the eye and here (sfeUserAir).
     vec3 color = sfeUserAir(lighting, FragPos, V, Depth);
@@ -750,5 +756,6 @@ void main() {
         return;
     }
     color = sfeUserOutlined(color, texture(gOutlines, TexCoords).b);
-    FragColor = vec4(color, 1.0);
+    // The alpha: how much of it is the environment mirrored, which a reflection found on the screen stands in for (ssr.fs).
+    FragColor = vec4(color, clamp(sfeLuma(mirroredSky) / max(sfeLuma(color), 1e-6), 0.0, 1.0));
 }

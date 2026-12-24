@@ -37,7 +37,16 @@ namespace {
 	constexpr uint32_t kBloomTile = 16;
 	uint32_t gFrame = 0;
 
-
+	// The wide glow's levels, each half the one before, from this many rows whatever the picture's size: it reaches the
+	// same share of the picture at any.
+	constexpr size_t kGlowLevels = 4;
+	constexpr int kGlowRows = 135;
+	float& kGlow = SFE::Params::value("Graphics", "glow", 0.f, { .help = "How strong the wide glow round what is brighter than "
+		"white is (glow_extract.fs): a lamp, eyes that shine, the sun. 0 none, and it costs nothing.", .min = 0.f, .max = 2.f });
+	float& kGlowSpread = SFE::Params::value("Graphics", "glow spread", 0.6f, { .help = "How much of the wide glow lies far from "
+		"what glows: 0 close round it, 1 out to a tenth of the picture.", .min = 0.f, .max = 1.f });
+	float& kGlowFrom = SFE::Params::value("Graphics", "glow from", 3.f, { .help = "What glows wide: from how many times brighter "
+		"than white. At 1 a bright sky glows too, and hazes what stands before it.", .min = 1.f, .max = 20.f });
 }
 
 SFE::Render::Held<SFE::Render::PipelineHandle> FinalPass::makeFullscreen(SFE::Render::RenderHardwareInterface* rhi, RenderPassHandle renderPass, const char* vsPath, const char* fsPath) {
@@ -46,6 +55,27 @@ SFE::Render::Held<SFE::Render::PipelineHandle> FinalPass::makeFullscreen(SFE::Re
 	// frame set, set 3.
 	UserFrameSet::instance().extend(pipelineDesc);
 	return own(rhi->createGraphicsPipeline(pipelineDesc));
+}
+
+FinalPass::Target FinalPass::makeTarget(const char* name, const uint32_t width, const uint32_t height) {
+	auto* rhi = Engine::instance()->rhi();
+	TextureDesc desc;
+	desc.width = width;
+	desc.height = height;
+	desc.format = TextureFormat::RGBA16F;
+	desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
+	desc.debugName = name;
+	Target t;
+	t.width = width;
+	t.height = height;
+	t.texture = own(rhi->createTexture(desc));
+	FramebufferDesc fb;
+	fb.width = width;
+	fb.height = height;
+	fb.renderPass = mBloomPass;
+	fb.colorAttachments = { { t.texture } };
+	t.fbo = own(rhi->createFramebuffer(fb));
+	return t;
 }
 
 void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
@@ -61,6 +91,7 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layoutDesc.bindings.emplace_back(1, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(2, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(3, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
+	layoutDesc.bindings.emplace_back(4, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 	// bloom_extract.cs's: the picture, the depth, its target, the post block and the glare's frames (mGlareSeen).
@@ -110,31 +141,21 @@ void FinalPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mLuminanceLogPipeline = makeFullscreen(rhi, mBloomPass, "shaders/fullscreen.vs", "shaders/luminance_log.fs");
 	mLuminanceDownPipeline = makeFullscreen(rhi, mBloomPass, "shaders/fullscreen.vs", "shaders/luminance_down.fs");
 	mAdaptPipeline = makeFullscreen(rhi, mBloomPass, "shaders/fullscreen.vs", "shaders/luminance_adapt.fs");
-	const auto target = [&](const uint32_t size) {
-		TextureDesc desc;
-		desc.width = size;
-		desc.height = size;
-		desc.format = TextureFormat::RGBA16F;
-		desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
-		Target t;
-		t.size = size;
-		desc.debugName = "Exposure luminance";
-		t.texture = own(rhi->createTexture(desc));
-		FramebufferDesc fb;
-		fb.width = size;
-		fb.height = size;
-		fb.renderPass = mBloomPass;
-		fb.colorAttachments = { { t.texture } };
-		t.fbo = own(rhi->createFramebuffer(fb));
-		return t;
-	};
+	mGlowExtractPipeline = makeFullscreen(rhi, mBloomPass, "shaders/fullscreen.vs", "shaders/glow_extract.fs");
+	mGlowDownPipeline = makeFullscreen(rhi, mBloomPass, "shaders/fullscreen.vs", "shaders/glow_down.fs");
+	mGlowUpPipeline = makeFullscreen(rhi, mBloomPass, "shaders/fullscreen.vs", "shaders/glow_up.fs");
 	for (const uint32_t size : { 64u, 16u, 4u, 1u }) {
-		mLuminance.push_back(target(size));
+		mLuminance.push_back(makeTarget("Exposure luminance", size, size));
 	}
-	mAdapted[0] = target(1);
-	mAdapted[1] = target(1);
+	mAdapted[0] = makeTarget("Exposure luminance", 1, 1);
+	mAdapted[1] = makeTarget("Exposure luminance", 1, 1);
 	for (auto& sets : mAdaptSets.make()) {
 		for (size_t i = 0; i < mLuminance.size() + 1; ++i) {
+			sets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
+		}
+	}
+	for (auto& sets : mGlowSets.make()) {
+		for (size_t i = 0; i < 2 * kGlowLevels - 1; ++i) {
 			sets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
 		}
 	}
@@ -179,6 +200,17 @@ void FinalPass::resize(SystemsModule::RenderData&) {
 	bloom.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::Storage;
 	bloom.debugName = "Bloom";
 	mBloomTex = own(rhi->createTexture(bloom));
+	mGlowDown.clear();
+	mGlowUp.clear();
+	const float aspect = static_cast<float>((std::max)(1, screen.postW)) / static_cast<float>((std::max)(1, screen.postH));
+	for (size_t i = 0; i < kGlowLevels; ++i) {
+		const auto rows = static_cast<uint32_t>((kGlowRows >> i) + 1) & ~1u;
+		const auto columns = (std::max)(1u, static_cast<uint32_t>(static_cast<float>(rows) * aspect + 0.5f));
+		mGlowDown.push_back(makeTarget("Glow", columns, rows));
+		if (i + 1 < kGlowLevels) {
+			mGlowUp.push_back(makeTarget("Glow", columns, rows));
+		}
+	}
 	// Half floats: the tonemapped colour is in 0..1, and 8 bits would round the neighbours the sharpening compares.
 	Utils::screenTarget("Tone mapped picture", mToneTex, mToneFbo, mBloomPass, TextureFormat::RGBA16F, 1, true);
 	Utils::screenTarget("Display picture", mDisplayTex, mDisplayFbo, mDisplayPass, TextureFormat::RGBA8, 1, true);
@@ -343,24 +375,49 @@ void FinalPass::drawOverlay(const Render::CommandListHandle cmd, const int scree
 	TextRenderer::instance()->renderText(cmd, overlay, kPanelX + 8.f, panelY + 22.f, 1.f, Math::Vec3{ 1.f, 0.92f, 0.2f }, mOverlayFont);
 }
 
+void FinalPass::fill(const Render::CommandListHandle cmd, const PipelineHandle pipeline, const DescriptorSetHandle set, const Target& target,
+	std::vector<WriteDescriptor> writes, const TransientAllocation& post) {
+	auto* rhi = Engine::instance()->rhi();
+	writes.push_back({ .set = set, .binding = 15, .buffers{ { post.buffer, 0, sizeof(SfePostBlock) } } });
+	rhi->updateDescriptorSets(writes);
+	RenderPassBeginInfo begin;
+	begin.renderPass = mBloomPass;
+	begin.framebuffer = target.fbo;
+	begin.width = target.width;
+	begin.height = target.height;
+	rhi->cmdBeginRenderPass(cmd, begin);
+	rhi->cmdBindPipeline(cmd, pipeline);
+	rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &set, 1, &post.offset, 1);
+	Utils::renderQuad(cmd);
+	rhi->cmdEndRenderPass(cmd);
+}
+
+void FinalPass::glow(const Render::CommandListHandle cmd, const TextureHandle src, const TransientAllocation& post) {
+	const auto& sets = mGlowSets.now();
+	size_t step = 0;
+	const auto run = [&](const PipelineHandle pipeline, const Target& target, const TextureHandle first, const uint32_t binding, const TextureHandle second) {
+		const DescriptorSetHandle set = sets[step++];
+		std::vector<WriteDescriptor> writes{ { .set = set, .binding = 0, .images{ { first, mSampler } } } };
+		if (second) {
+			writes.push_back({ .set = set, .binding = binding, .images{ { second, mSampler } } });
+		}
+		fill(cmd, pipeline, set, target, std::move(writes), post);
+	};
+	run(mGlowExtractPipeline, mGlowDown[0], src, 2, mAdapted[mAdaptedCurrent].texture);
+	for (size_t i = 1; i < kGlowLevels; ++i) {
+		run(mGlowDownPipeline, mGlowDown[i], mGlowDown[i - 1].texture, 0, {});
+	}
+	for (size_t i = kGlowLevels - 1; i-- > 0;) {
+		run(mGlowUpPipeline, mGlowUp[i], mGlowDown[i].texture, 1, i + 2 < kGlowLevels ? mGlowUp[i + 1].texture : mGlowDown[i + 1].texture);
+	}
+}
+
 void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render::CommandListHandle cmd, const TextureHandle src,
 	const TransientAllocation& post) {
-	auto* rhi = Engine::instance()->rhi();
 	auto& sets = mAdaptSets.now();
 	const auto position = renderDataHandle.frame.texture(FrameId::SceneDepth);
 	const auto run = [&](const PipelineHandle pipeline, const DescriptorSetHandle set, const Target& target, std::vector<WriteDescriptor> writes) {
-		writes.push_back({ .set = set, .binding = 15, .buffers{ { post.buffer, 0, sizeof(SfePostBlock) } } });
-		rhi->updateDescriptorSets(writes);
-		RenderPassBeginInfo begin;
-		begin.renderPass = mBloomPass;
-		begin.framebuffer = target.fbo;
-		begin.width = target.size;
-		begin.height = target.size;
-		rhi->cmdBeginRenderPass(cmd, begin);
-		rhi->cmdBindPipeline(cmd, pipeline);
-		rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &set, 1, &post.offset, 1);
-		Utils::renderQuad(cmd);
-		rhi->cmdEndRenderPass(cmd);
+		fill(cmd, pipeline, set, target, std::move(writes), post);
 	};
 
 	run(mLuminanceLogPipeline, sets[0], mLuminance[0], { { .set = sets[0], .binding = 0, .images{ { src, mSampler } } } });
@@ -443,10 +500,12 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	// The key light's height over the level at the eye, for the application's grade (sfe_user_grade.glsl).
 	mPostParams.keyHeight = keyHeight;
 	mPostParams.extra.x = gfx.sunRays;
+	mPostParams.glow = Math::Vec4(kGlow, kGlowSpread, kGlowFrom, 0.f);
 	// A debug term carries a value to be read off the image, not a picture to be graded. Exposure
 	// silently rescales it, which turns any absolute reading into nonsense.
 	if (Render::debugView() != 0) {
 		mPostParams.bloomStrength = 0.f;
+		mPostParams.glow.x = 0.f;
 		mPostParams.exposure = 1.f;
 		mPostParams.ca = 0.f;
 	}
@@ -454,6 +513,12 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	mPostParams.extra.w = static_cast<float>(gFrame);
 	const auto post = rhi->allocTransient(mPostParams);
 	adapt(renderDataHandle, cmd, src, post);
+
+	const bool glows = mPostParams.glow.x != 0.f;
+	if (glows) {
+		glow(cmd, src, post);
+	}
+	const TextureHandle glowing = glows ? mGlowUp.front().texture : mBloomTex;
 
 	if (gfx.bloom && mBloomPipeline) {
 		WriteDescriptor w{};
@@ -502,6 +567,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 			{ .set = toneSet, .binding = 0, .images{ { src, mSampler } } },
 			{ .set = toneSet, .binding = 1, .images{ { mBloomTex, mSampler } } },
 			{ .set = toneSet, .binding = 2, .images{ { mAdapted[mAdaptedCurrent].texture, mSampler } } },
+			{ .set = toneSet, .binding = 4, .images{ { glowing, mSampler } } },
 			{ .set = toneSet, .binding = 15, .buffers{ { post.buffer, 0, sizeof(SfePostBlock) } } },
 		});
 		RenderPassBeginInfo beginInfo;
@@ -547,6 +613,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 			w.images.push_back({ mAdapted[mAdaptedCurrent].texture, mSampler });
 			writes.push_back(std::move(w));
 		}
+		writes.push_back({ .set = mPostSet, .binding = 4, .images{ { glowing, mSampler } } });
 		{
 			WriteDescriptor w{};
 			w.set = mPostSet;

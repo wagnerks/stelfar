@@ -102,17 +102,9 @@ namespace SFE::Render {
 
 	void Decals::declareFrame() {
 		auto& set = UserFrameSet::instance();
-		const auto declare = [&](const UserFrameSet::Binding binding) {
-			for (const auto& b : set.declared()) {
-				if (b.binding == binding.binding) {
-					return;
-				}
-			}
-			set.declare(binding);
-		};
-		declare({ kRecordsBinding, UserFrameSet::Kind::StorageBuffer, UserFrameSet::Fill::Zero, sizeof(SfeDecal), "Decals' records" });
-		declare({ kGridBinding, UserFrameSet::Kind::StorageBuffer, UserFrameSet::Fill::Zero, 16u, "Decals' grid" });
-		declare({ kPicturesBinding, UserFrameSet::Kind::Texture2DArray, UserFrameSet::Fill::Zero, 0u, "Decals' pictures" });
+		set.declareOwn({ kRecordsBinding, UserFrameSet::Kind::StorageBuffer, UserFrameSet::Fill::Zero, sizeof(SfeDecal), "Decals' records" });
+		set.declareOwn({ kGridBinding, UserFrameSet::Kind::StorageBuffer, UserFrameSet::Fill::Zero, 16u, "Decals' grid" });
+		set.declareOwn({ kPicturesBinding, UserFrameSet::Kind::Texture2DArray, UserFrameSet::Fill::Zero, 0u, "Decals' pictures" });
 		if (!mDeclared) {
 			mDeclared = true;
 			PropertiesModule::onSceneLoaded(this, [this](const PropertiesModule::SceneLoaded& scene) {

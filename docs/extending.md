@@ -133,9 +133,9 @@ is described in its header.
   no shader read it but for the limb Limbs::attach marks in it, now an attribute of its own (`aLimb`, location 8,
   sfe_wind.glsl's `sfeOnLimb`). At 4K, 2026-12-02: the cascades 0.04-0.06 ms less (forest 1.45 -> 1.39, bog 1.60 ->
   1.54), the G-buffer as before (its vertices are not what it waits on); the forest and the bog in still air the same.
-- **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
+- **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-95, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
-  hook or reads it, a compute one as well (`extend(ComputePipelineDesc&)`: a dispatch that works out from what the
+  hook or reads it (96-103 there are the engine's own, `declareOwn`), a compute one as well (`extend(ComputePipelineDesc&)`: a dispatch that works out from what the
   application publishes what its draws read).
 - **Entity words** (`renderModule/EntityUser.h`): eight 32-bit words an entity keeps for the application's shaders
   (`sfe_words.glsl`: `vWords`, `vWordsMore`); word 7 is the writer's kind.
@@ -157,7 +157,7 @@ is described in its header.
 - **Decals** (`renderModule/Decals.h`): pictures laid on a surface and worked into its colour, normal and roughness where
   the surface works those out (`sfe_decals.glsl`). A model's are in the file beside it, `<model>.decals.json`, in its rest
   position, so they ride on the parts they lie on; the world's, for a ground shader to read with `sfeDecals(kSfeWorldDecals, ...)`,
-  in the file beside the scene or through the `decal` bridge command. They take bindings 61-63 of the user frame set.
+  in the file beside the scene or through the `decal` bridge command. They take bindings 96-98 of the user frame set, the engine's own.
 - **Limbs** (`renderModule/Limbs.h`): what of a plant sways in the wind about where it hangs -- a trunk, its branches,
   their twigs, each sprig of leaves -- each with its pivot, its axis, its holder, how far the wind of `kSfeLimbWindRef`
   pushes it, its own beat, a sprig's flutter about its stalk, and where along it it bends (its sag as u^bend). A
@@ -274,6 +274,9 @@ is described in its header.
   bounds a body, `thick`) is lit from both its sides, keeps more of the sky's light among others like it (Params `AO/thin
   floor`), dims the sun behind it by the metres of it (`Shadows/thin through`) and casts a shadow with light in it
   (`Shadows/thin light`). What colour comes through is the application's (`SfeLitSurface::through`, the albedo by itself).
+- **A place the sky is darker over** (a storm on one side of the scene, a canyon): `SfeLitSurface::skyLight` is what the
+  sky's light on a surface, given back and mirrored alike, is multiplied by, set by where it stands in
+  `sfeUserLitSurface`; the key light there is `sfeUserSunShadow`'s to take. The lamps are left as they are.
 - **The sky** is the application's own: it sets the light (`LightSourceComponent`), what surrounds the scene
   (`Render::Environment::set`), its media (`MediumComponent`) and draws what it has of its own in passes of its own.
 - **What stands over the scene** (`SkyCoverPass`, `SkyCoverRaysPass`, Params group "Sky cover"): the sky's light a
@@ -315,6 +318,14 @@ is described in its header.
   named, and the groups of numbers those read; `CodeIdentity::of(CodeIdentity::world)` goes into the key. So a build that
   touched none of it finds what was kept, and one that did works it out anew. A scene filter's inputs
   (`propertiesModule/SceneFilter.h`) take it the same way.
+- **What machines work out apart and must agree on** (`mathModule/PortableMath.h`, `mathModule/PortableRandom.h`,
+  `SFE::Math::Portable`): the last bit of `std::sin`, `exp`, `pow` or `lerp`, and what `std::uniform_real_distribution` or
+  `std::shuffle` make of a generator's numbers, is each system's library's own; these are the same to the bit on every
+  system, and the engine's own math and Jolt are built on such. `sfe_code_identity(.. PORTABLE ..)` refuses to build work
+  whose sources ask the library for them. Three things it cannot see, each for whoever writes the work: two draws in one
+  expression or one call's arguments come in the compiler's order (a line each, or in braces); a hash table is walked over
+  in its library's; `std::sort` leaves equals in its own (`std::stable_sort`). Whoever joins a session is told when what
+  they made is not the host's: `NetworkSystem::setWorld`.
 - **What is left to load** (`core/Pending.h`, `SFE::Pending`): a part that loads or makes what the picture needs over
   frames -- in the background, or a share a frame -- tells how much it has left by a `Pending::Source` that lives as long
   as it does, a count it can give cheaply on the main thread, and the frame that count takes in: a part that learns what
@@ -354,8 +365,8 @@ is described in its header.
 - **Actions** (`core/Input.h`, `SFE::Input`): what the player does, heard by name ("use", "jump"), never by key. An
   application declares its actions and names its controls' file (`EngineConfig::controlsFile`: `{"use": ["E"]}`), so a
   key is changed in one place. A `Listener` hears the actions it names; one that `take`s an action has its controls to
-  itself (the highest of rank), one that takes everything has all of the input (a menu over the game); what the others
-  held is told let go. Held actions are read from any thread (`held`, `axis`); the bridge's `controls` lists them.
+  itself (the highest of rank), one that takes everything has all of the input (a menu over the game), the letters
+  typed too (`onCharacter`); what the others held is told let go. Held actions are read from any thread (`held`, `axis`); the bridge's `controls` lists them.
 - **Work on other threads** (`multithreading/Tasks.h`, `SFE::Tasks`): the engine's one set of workers, a thread for each
   core but the main one, for the application's work as for the engine's. `run` a task (High: what the frame or step
   waits for; Normal: wanted soon; Background: loads, bakes, saves, which never take every worker), one started once

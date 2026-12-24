@@ -66,8 +66,6 @@
 #include "renderModule/renderPasses/GeometryPass.h"
 #include "renderModule/renderPasses/AnimationComputePass.h"
 #include "containersModule/Vector.h"
-// Last: it brings <windows.h>, whose near/far macros no header after it may meet (GeometryPass.h's GridDrawData).
-#include <debugModule/SystemLoadHelper.h>
 
 namespace SFE::SystemsModule {
 
@@ -471,7 +469,7 @@ namespace SFE::SystemsModule {
 		}
 	}
 
-	void RenderSystem::update(float_t dt) {
+	void RenderSystem::update(float dt) {
 		FUNCTION_BENCHMARK;
 
 		// The frame before off the device's thread first: everything below writes what it reads, and the graphics
@@ -513,6 +511,7 @@ namespace SFE::SystemsModule {
 			mRenderData.next.PV = mRenderData.next.projection * mRenderData.next.view;
 
 			mRenderData.mNextCameraPos = cameraTransform[3].xyz;
+			mRenderData.next.eye = { mRenderData.mNextCameraPos.x, mRenderData.mNextCameraPos.y, mRenderData.mNextCameraPos.z, 1.f };
 			const Math::Vec3 forward = -cameraTransform[2];
 			mRenderData.mNextViewDir = normalize(forward);
 			mRenderData.mNextCamFrustum = FrustumModule::createFrustum(mRenderData.next.PV);
@@ -520,7 +519,14 @@ namespace SFE::SystemsModule {
 
 		mRenderData.prevPV = mRenderData.current.PV;
 		const auto windBefore = mRenderData.current.wind;
+		const auto eyeBefore = mRenderData.current.eye;
 		mRenderData.current = mRenderData.next;
+		mRenderData.current.eyeBefore = eyeBefore;
+		if (const auto room = Render::Environment::room()) {
+			mRenderData.current.roomEye = { room->eye.x, room->eye.y, room->eye.z, 1.f };
+			mRenderData.current.roomLow = { room->low.x, room->low.y, room->low.z, 0.f };
+			mRenderData.current.roomHigh = { room->high.x, room->high.y, room->high.z, 0.f };
+		}
 		{
 			// Wrapped so the float keeps its precision in a long session; the sway jumps once an hour.
 			const float seconds = static_cast<float>(std::fmod(Engine::instance()->animationClock(), 3600.0));
@@ -864,7 +870,7 @@ namespace SFE::SystemsModule {
 			&& offsetof(SfeRenderMatrices, screen) == offsetof(SfeRenderMatrices, patchDeepest) + 3 * sizeof(Math::Vec4)
 			&& offsetof(SfeRenderMatrices, sun) == offsetof(SfeRenderMatrices, patchDeepest) + 4 * sizeof(Math::Vec4)
 			&& offsetof(SfeRenderMatrices, detail) == offsetof(SfeRenderMatrices, patchDeepest) + 5 * sizeof(Math::Vec4)
-			&& sizeof(SfeRenderMatrices) == 576, "the last six lanes of SfeRenderMatrices (sfe_render_matrices.glsl) one after another, 576 bytes in all");
+			&& sizeof(SfeRenderMatrices) == 656, "the last six lanes of SfeRenderMatrices (sfe_render_matrices.glsl) one after another, 656 bytes in all");
 		rhi->updateBuffer(cameraMatricesUBO, offsetof(SfeRenderMatrices, patchDeepest), sizeof(lanes), lanes);
 		updatePostCamera(lanes);
 		// Rewritten only when the producer publishes other heights.

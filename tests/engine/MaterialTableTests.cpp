@@ -284,7 +284,7 @@ namespace SFE::EngineTests {
 
 	// A model bound again keeps every field changed on its meshes' materials since, with none excepted: the application's
 	// lanes and the ground (a coat, a ghost's wrist, a soak line, a ground), the name, solidGlass (a ghost), castsShadow
-	// (an outline, a web, a flame), dissolve (a withered plant), thick, translucency, edgeFade, fillLight and skin (a character's). A field
+	// (an outline, a web, a flame), dissolve (a withered plant), thickness, translucency, edgeFade, fillLight and skin (a character's). A field
 	// nobody changed still is the model's.
 	TEST(EngineTest, AReBindKeepsWhatWasChanged) {
 		auto& registry = ECSHandler::registry();
@@ -311,11 +311,12 @@ namespace SFE::EngineTests {
 				material.solidGlass = !material.solidGlass;
 				material.castsShadow = !material.castsShadow;
 				material.dissolve = 0.5f;
-				material.thick = !material.thick;
+				material.thickness += 0.25f;
 				material.translucency = 0.4f;
 				material.edgeFade = !material.edgeFade;
 				material.fillLight = !material.fillLight;
 				material.skin = 1.f - material.skin;
+				material.transmission = 0.25f;
 			}
 		}
 		SystemsModule::TasksManager::instance()->notify({ entity, SystemsModule::MATERIAL_UPDATED });
@@ -335,27 +336,29 @@ namespace SFE::EngineTests {
 			EXPECT_EQ(material.solidGlass, !given[i].solidGlass) << "mesh " << i << ": solidGlass was dropped";
 			EXPECT_EQ(material.castsShadow, !given[i].castsShadow) << "mesh " << i << ": castsShadow was dropped";
 			EXPECT_EQ(material.dissolve, 0.5f) << "mesh " << i << ": dissolve was dropped";
-			EXPECT_EQ(material.thick, !given[i].thick) << "mesh " << i << ": thick was dropped";
+			EXPECT_EQ(material.thickness, given[i].thickness + 0.25f) << "mesh " << i << ": thickness was dropped";
 			EXPECT_EQ(material.translucency, 0.4f) << "mesh " << i << ": translucency was dropped";
 			EXPECT_EQ(material.edgeFade, !given[i].edgeFade) << "mesh " << i << ": edgeFade was dropped";
 			EXPECT_EQ(material.fillLight, !given[i].fillLight) << "mesh " << i << ": fillLight was dropped";
 			EXPECT_EQ(material.skin, 1.f - given[i].skin) << "mesh " << i << ": skin was dropped";
+			EXPECT_EQ(material.transmission, 0.25f) << "mesh " << i << ": transmission was dropped";
 			EXPECT_EQ(material.roughness, given[i].roughness) << "mesh " << i << ": an unchanged field left the model's";
 		}
 	}
 
-	// A cut-out bounding a body (MaterialComponent::thick) carries bit 256 of the map mask, which turns its back faces'
+	// A cut-out bounding a body (MaterialComponent::thickness) carries bit 256 of the map mask, which turns its back faces'
 	// normals round and lets no sun through, and is an entry of its own beside the same material as a thin leaf.
 	TEST(MaterialTable, AThickCutOutHasItsBitAndAnEntryOfItsOwn) {
 		Render::GpuMaterialTable table;
 		MaterialComponent leaf;
 		leaf.alphaCutoff = 0.5f;
 		auto needles = leaf;
-		needles.thick = true;
+		needles.thickness = 0.1f;
 		const auto leafIndex = table.acquire(leaf);
 		const auto needlesIndex = table.acquire(needles);
 		EXPECT_NE(leafIndex, needlesIndex);
 		EXPECT_NE(static_cast<uint32_t>(table.entry(needlesIndex).mapMask + 0.5f) & 256u, 0u);
+		EXPECT_FLOAT_EQ(table.entry(needlesIndex).fur2[3], 0.1f);
 		EXPECT_EQ(static_cast<uint32_t>(table.entry(leafIndex).mapMask + 0.5f) & 256u, 0u);
 		table.release(leafIndex);
 		table.release(needlesIndex);
@@ -423,7 +426,7 @@ namespace SFE::EngineTests {
 		auto leaf = fence;
 		leaf.translucency = 0.7f;
 		auto bough = leaf;
-		bough.thick = true;
+		bough.thickness = 0.1f;
 		MaterialComponent blade;
 		blade.translucency = 0.7f;
 		const auto thin = [&](const uint32_t index) { return (static_cast<uint32_t>(table.entry(index).mapMask + 0.5f) & 16u) != 0u; };
@@ -655,7 +658,7 @@ namespace SFE::EngineTests {
 		std::map<std::string, std::pair<bool, bool>> seen; // a material's name: whether it is cut out, whether thick
 		for (const auto& node : model->getMeshTree()) {
 			if (!node.value.mesh.vertices.empty()) {
-				seen[node.value.material.name] = { node.value.material.alphaCutout, node.value.material.thick };
+				seen[node.value.material.name] = { node.value.material.alphaCutout, node.value.material.thickness > 0.f };
 			}
 		}
 		ASSERT_EQ(seen.size(), 3u);

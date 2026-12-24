@@ -285,7 +285,10 @@ namespace SFE {
 
 
 	Render::Window* Engine::createWindow(int width, int height, GLFWwindow* window, const std::string& title, Render::WindowHints hints) {
-		if (activeGraphicsBackend() == GraphicsBackend::None) {
+		// None draws nothing; and Vulkan, on a machine with no display (GLFW does not start there), draws to a surface shown
+		// nowhere: its picture is seen by what asks for it, a screenshot or a capture.
+		const auto backend = activeGraphicsBackend();
+		if (backend == GraphicsBackend::None || (backend == GraphicsBackend::Vulkan && !glfwInit())) {
 			setWindow(new Render::Window(width, height, title));
 			return mWindow;
 		}
@@ -1286,7 +1289,7 @@ namespace SFE {
 	Render::RhiSurface Engine::RhiHostAdapter::liveSurface() const {
 		Render::RhiSurface surface;
 		auto* window = mEngine->getWindow();
-		if (!window || !window->getWindow()) {
+		if (!window) {
 			return surface;
 		}
 		const auto& screen = window->getScreenData();

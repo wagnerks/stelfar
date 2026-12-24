@@ -35,10 +35,10 @@ namespace SFE::EngineTests {
 			}
 
 			// The file the step writes, empty where it fails.
-			std::string written(const std::string& groups = {}) const {
+			std::string written(const std::string& groups = {}, const bool portable = false) const {
 				const auto dir = mDir.generic_string();
 				put("settings.cmake", "set(NAME world)\nset(OUT [==[" + dir + "/out.cpp]==])\nset(ROOTS [==[" + dir + "/app/World.cpp]==])\nset(FOLLOW [==["
-					+ dir + "/app/]==])\nset(INCLUDES [==[" + dir + "/app;" + dir + "/else]==])\nset(GROUPS [==[" + groups + "]==])\nset(READERS Mine)\nset(SALT s)\n");
+					+ dir + "/app/]==])\nset(INCLUDES [==[" + dir + "/app;" + dir + "/else]==])\nset(GROUPS [==[" + groups + "]==])\nset(READERS Mine)\nset(SALT s)\nset(PORTABLE " + (portable ? "TRUE" : "") + ")\n");
 				auto run = std::string("\"") + SFE_ENGINE_TESTS_CMAKE + "\" \"-DSETTINGS=" + dir + "/settings.cmake\" -P \""
 					+ SFE_ENGINE_TESTS_CODE_IDENTITY + "\"";
 #ifdef _WIN32
@@ -89,5 +89,26 @@ namespace SFE::EngineTests {
 		tree.put("app/Soil.cpp", "#include \"Soil.h\"\nvoid bound(const char* group) { Params::bind(group, \"clay\", gClay); }\n");
 		EXPECT_TRUE(tree.written().empty());
 		EXPECT_NE(tree.written(tree.dir().generic_string() + "/app/Soil.cpp;Soil *").find("\"Soil *\""), std::string::npos);
+	}
+
+	// Work that must come to the same on every system: what each library has its own way with is not to be in its code, nor
+	// in what that includes; elsewhere it may, and so may what is the same everywhere.
+	TEST(CodeIdentity, PortableWorkDoesNotAskTheLibraryForWhatIsItsOwn) {
+		const Tree tree;
+		const auto takes = [&](const std::string& line) {
+			tree.put("app/Soil.cpp", "#include \"Soil.h\"\n" + line + "\n");
+			return !tree.written({}, true).empty();
+		};
+		EXPECT_TRUE(takes("float soil() { return std::sqrt(2.f) + std::floor(3.f) + Math::Portable::sin(1.f); }"));
+		EXPECT_TRUE(takes("// std::sin( is the library's\nint a = 0;"));
+		EXPECT_TRUE(takes("void put(V& v) { std::sort(v.begin(), v.end()); std::stable_sort(v.begin(), v.end(), [](A a, A b) { return a.x < b.x; }); }"));
+		EXPECT_FALSE(takes("float soil() { return std::sin(1.f); }"));
+		EXPECT_FALSE(takes("float soil() { return std::hypot(1.f, 2.f); }"));
+		EXPECT_FALSE(takes("float soil() { return std::lerp(1.f, 2.f, 0.5f); }"));
+		EXPECT_FALSE(takes("void mix(V& v, R& r) { std::shuffle(v.begin(), v.end(), r); }"));
+		EXPECT_FALSE(takes("std::uniform_real_distribution<float> unit;"));
+		EXPECT_FALSE(takes("void put(V& v) { std::sort(v.begin(), v.end(), [](A a, A b) { return a.x < b.x; }); }"));
+		tree.put("app/Soil.cpp", "float soil() { return std::sin(1.f); }\n");
+		EXPECT_FALSE(tree.written().empty()) << "refused where nothing asks for it";
 	}
 }

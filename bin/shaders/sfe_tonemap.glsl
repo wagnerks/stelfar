@@ -3,6 +3,7 @@
 // The tonemap post.fs and post_tonemap.fs share: the frame and its bloom to display colour. Include sfe_post.glsl first.
 layout(SFE_SET(0, 0)) uniform sampler2D inputTexture;
 layout(SFE_SET(0, 1)) uniform sampler2D bloomColor;
+layout(SFE_SET(0, 4)) uniform sampler2D glowColor; // the wide glow (glow_up.fs)
 // r the log luminance the eye has adapted to, g how much of the sun is in sight; see luminance_adapt.fs.
 layout(SFE_SET(0, 2)) uniform sampler2D adaptation;
 
@@ -38,11 +39,20 @@ vec3 sfeToneGain() {
     return sfeWarmth(params.warmth) * params.exposure * exposureScale();
 }
 
-vec3 tonemapped(vec2 uv, vec3 gain) {
-    vec3 hdr = texture(inputTexture, uv).rgb;
+// What the lens spreads round what is bright: the bloom close by, the glow wide round it.
+vec3 sfeGlow(vec2 uv) {
+    vec3 glow = vec3(0.0);
     if (params.bloomStrength != 0.0) {
-        hdr += texture(bloomColor, uv).rgb * params.bloomStrength;
+        glow += texture(bloomColor, uv).rgb * params.bloomStrength;
     }
+    if (params.glow.x != 0.0) {
+        glow += texture(glowColor, uv).rgb * params.glow.x;
+    }
+    return glow;
+}
+
+vec3 tonemapped(vec2 uv, vec3 gain) {
+    vec3 hdr = texture(inputTexture, uv).rgb + sfeGlow(uv);
     return mapColor(hdr, gain);
 }
 
