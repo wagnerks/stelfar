@@ -357,6 +357,54 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(kept(), "first's") << "written over by the other folder's";
 	}
 
+	// A checkout beside another, with no cache of its own: `cache` there is a file with the other's folder in it.
+	TEST(FileRoots, ACheckoutTakesTheCacheItsFileNames) {
+		const TempRoots roots;
+		const auto other = roots.content().parent_path() / "other/cache";
+		EXPECT_EQ(normal(FileSystem::cacheRoot()), normal(roots.content() / "cache"));
+
+		put(roots.content() / "cache", "../other/cache\n");
+		FileSystem::setRoot(roots.content().string());
+		EXPECT_EQ(normal(FileSystem::cacheRoot()), normal(roots.content() / "cache.own")) << "the other is not there";
+
+		std::filesystem::create_directories(other);
+		FileSystem::setRoot(roots.content().string());
+		EXPECT_EQ(normal(BinaryCache::path("some", 1)), normal(other / "some_0000000000000001.bin"));
+		put(roots.content() / "cache", normal(other) + "\r\n");
+		FileSystem::setRoot(roots.content().string());
+		EXPECT_EQ(normal(FileSystem::cacheRoot()), normal(other)) << "a whole path";
+
+		// Another root has its own.
+		FileSystem::setRoot(roots.engine().string());
+		EXPECT_EQ(normal(FileSystem::cacheRoot()), normal(roots.engine() / "cache"));
+	}
+
+	// What no run has read for days goes, and not before the marking of what is read has gone on for as long.
+	TEST(BinaryCache, WhatIsReadStaysAndTheRestGoes) {
+		const TempRoots roots;
+		const auto read = BinaryCache::path("texture", 1);
+		const auto left = BinaryCache::path("model", 2);
+		const auto fresh = BinaryCache::path("model", 3);
+		const auto now = std::filesystem::file_time_type::clock::now();
+		const auto daysAgo = [&](const int days) { return now - std::chrono::hours(24 * days); };
+		for (const auto& file : { read, left, fresh }) {
+			put(file, "kept");
+		}
+		std::filesystem::last_write_time(read, daysAgo(30));
+		std::filesystem::last_write_time(left, daysAgo(30));
+
+		EXPECT_EQ(BinaryCache::dropUnused(7.f), 0u) << "none was marked before";
+		EXPECT_EQ(BinaryCache::dropUnused(7.f), 0u) << "marked since today";
+		EXPECT_TRUE(std::filesystem::exists(left));
+
+		std::filesystem::last_write_time(roots.content() / "cache/marked_since", daysAgo(8));
+		EXPECT_TRUE(static_cast<bool>(BinaryCache::Reader(read)));
+		EXPECT_EQ(BinaryCache::dropUnused(7.f), 4u);
+		EXPECT_TRUE(std::filesystem::exists(read)) << "read today";
+		EXPECT_TRUE(std::filesystem::exists(fresh)) << "made today";
+		EXPECT_FALSE(std::filesystem::exists(left));
+	}
+
 	// Compiled SPIR-V is kept with the application's other caches, under its root, not among the engine's shaders.
 	TEST(FileSystem, CompiledShadersAreCachedUnderTheRoot) {
 		const TempRoots roots;
