@@ -59,6 +59,8 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 
 #include "sfe_relief.glsl"
 #include "sfe_fragment_pixels.glsl"
+#include "sfe_from_eye.glsl"
+#include "sfe_surface_steps.glsl"
 
 #define pc sfeMaterials[vMaterial]
 
@@ -150,8 +152,8 @@ vec4 sfeMap(sampler2D map, uint bit) {
 void sfeSurfaceRelief() {
     sfeUv0 = TexCoords * pc.uvScale;
     const vec2 pixels = sfeFragmentPixels();
-    sfeUv0Dx = dFdx(sfeUv0) / pixels.x;
-    sfeUv0Dy = dFdy(sfeUv0) / pixels.y;
+    sfeUv0Dx = dFdx(TexCoords) * pc.uvScale / pixels.x;
+    sfeUv0Dy = dFdy(TexCoords) * pc.uvScale / pixels.y;
     SfeReliefFrame frame = sfeReliefFrame(vSurface, sfeUv0, TBN[2]);
     float depth = pc.relief.x;
     if (depth <= 0.0) {
@@ -265,6 +267,7 @@ float sfeLeanOf(vec3 smoothed, vec3 at) {
 
 void main() {
     // First: their derivatives before any pixel of the quad has gone its own way.
+    sfeTakeSteps(sfeWayFromEye(dFdx(vClip)), sfeWayFromEye(dFdy(vClip)));
     sfeSurfaceRelief();
     const float lean = sfeLeanOf(normalize(TBN[2]), FragPos);
     if (sfeNearFaded(gl_FragCoord)) {

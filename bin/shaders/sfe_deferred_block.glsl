@@ -22,7 +22,7 @@ struct SfeDeferredBlock {
     float fillSky; // the sky's light overhead a fill of a shade is given for (MaterialComponent::fillLight), 0 as given
     float debugTerm;
 
-    float sssWrap; // how far the sun's light goes round what scatters it under itself, and the sheen's
+    float sssWrap; // how far the sun's light goes round what scatters it under itself
     float sssStrength;
     float sheenStrength;
     float rimStrength;

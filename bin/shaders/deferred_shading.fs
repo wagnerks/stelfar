@@ -357,7 +357,10 @@ struct SfeLitSurface {
 // map has it, not only one whose height map is read (the ground's stones also cast theirs by it, gVelocity's a): from here a
 // few steps towards the sun over the surface the depth gives (its plane without the normal maps), its height summed from the
 // slopes its drawn normals have against that plane, and how far any of it stands over the ray from here. A step that lands on
-// another surface (the depth far from where the walk is) ends it; too short a walk on the screen is not made.
+// another surface ends it: the depth far from where the walk is, or what is drawn gone from the last step's by another way
+// than the walk went, by more than a step's length -- over an edge onto what lies close behind it. Taken for this surface
+// still, what lay there turned from the sun was summed as a rise of this one, and the web of a thumb stood in dark scraps
+// along its edge before the finger behind it. Too short a walk on the screen is not made.
 // A coarse mesh's smoothed normal leans off its triangle by itself, no relief in it (sfeGBufferVelocity's `lean`): summed as
 // a slope it is a bulge that is not there, so at each step the most it can have made of the height is taken off, and
 // what the drawn triangles themselves rise over the plane here, whose shade is the cast shadow's: without it
@@ -376,10 +379,22 @@ const float kSfeReliefReach = 0.12;      // metres towards the sun at most
 const float kSfeReliefSoft = 0.0025;      // metres over the ray at which the shade is whole
 const float kSfeReliefLeastPixels = 4.0; // the walk's length on the screen under which it is not made
 
+// Told in the view and turned to the world after: a kilometre out a world position's last digit is a fifth of a pixel near
+// the eye, and the face came out leaning a way of its own at each.
+vec3 sfeReliefBeside(vec3 seen, vec2 texel) {
+    bool sky;
+    const vec3 after = sfeSceneViewPosition(sceneDepth, TexCoords + texel, matrices.invProjection, sky) - seen;
+    const vec3 before = seen - sfeSceneViewPosition(sceneDepth, TexCoords - texel, matrices.invProjection, sky);
+    return mat3(matrices.invView) * (dot(after, after) <= dot(before, before) ? after : before);
+}
+
 float sfeReliefShade(vec3 P, vec3 L) {
     vec2 size = vec2(textureSize(sceneDepth, 0));
-    vec3 px = sfeScenePosition(sceneDepth, TexCoords + vec2(1.0 / size.x, 0.0), matrices.invProjection, matrices.invView) - P;
-    vec3 py = sfeScenePosition(sceneDepth, TexCoords + vec2(0.0, 1.0 / size.y), matrices.invProjection, matrices.invView) - P;
+    // The face here, by the nearer of the two neighbours each way: across an edge the other lies on what is behind it.
+    bool sky;
+    const vec3 seen = sfeSceneViewPosition(sceneDepth, TexCoords, matrices.invProjection, sky);
+    vec3 px = sfeReliefBeside(seen, vec2(1.0 / size.x, 0.0));
+    vec3 py = sfeReliefBeside(seen, vec2(0.0, 1.0 / size.y));
     // No face where the two neighbours lie along one line with this point, told by the share of their lengths the cross
     // keeps: a fixed bound took every face within a metre or so of the eye, where a pixel spans a millimetre, for none.
     vec3 G = cross(px, py);
@@ -418,6 +433,7 @@ float sfeReliefShade(vec3 P, vec3 L) {
     float height = 0.0;
     float bulge = 0.0; // the height the smoothing may have made up to here
     float most = -1.0;
+    vec3 last = P;
     for (int s = 1; s <= steps; ++s) {
         vec3 Q = P + T * (stride * float(s));
         vec4 c = matrices.PV * vec4(Q, 1.0);
@@ -429,6 +445,11 @@ float sfeReliefShade(vec3 P, vec3 L) {
         if (abs(dot(there - Q, G)) > 0.03 + stride) {
             break;
         }
+        const vec3 off = there - last - T * stride;
+        if (dot(off, off) > stride * stride) {
+            break;
+        }
+        last = there;
         vec3 n = texture(gNormal, uv).xyz;
         float facing = dot(n, G) / max(length(n), 1e-4);
         if (facing < 0.25) {
@@ -440,6 +461,9 @@ float sfeReliefShade(vec3 P, vec3 L) {
     }
     return smoothstep(0.0, kSfeReliefSoft, most) * shown * sure;
 }
+
+// How far round what takes the sheen its soft light goes past the sun's edge (as SfeDeferredBlock::sssWrap has it for skin).
+const float kSfeSheenWrap = 0.85;
 
 void main() {
     const vec3 FragPos = sfeScenePosition(sceneDepth, TexCoords, matrices.invProjection, matrices.invView);
@@ -718,7 +742,8 @@ void main() {
         vec3 scatter = albedo * surface.underTint;
         // Round the edge the sun leaves and no further: light goes a few millimetres under the skin (SSSPass spreads it),
         // not through a hand. Let through whatever stood behind, the side turned from the sun glowed orange, brighter the
-        // further it was turned, a forearm like an ear.
+        // further it was turned, a forearm like an ear. How far round is the wrap's alone: the shadow here is only of what
+        // else stands before the sun (sfe_sun_shadow.glsl's sampleCascade), never of the skin's own turned side.
         vec3 sssL = scatter * sunColour * 3.14159265 * wrapL * 0.25 * sssW * str;
         lighting += sssL * shadowFactor;
     }
@@ -729,8 +754,7 @@ void main() {
         vec3 sheenLight = sunColour;
         float peak = max(sheenLight.r, max(sheenLight.g, sheenLight.b));
         sheenLight *= peak > 1.0 ? 1.25 / peak : 1.0;
-        float wrap = max(pc.sssWrap, 0.0);
-        float wrapL = clamp((dot(Normal, Lsun) + wrap) / max(1.0 + wrap, 1e-3), 0.0, 1.0);
+        float wrapL = clamp((dot(Normal, Lsun) + kSfeSheenWrap) / (1.0 + kSfeSheenWrap), 0.0, 1.0);
         float rim = pow(1.0 - max(dot(Normal, V), 0.0), 3.0) * pc.rimStrength;
         lighting += vec3(sfeLuma(albedo)) * sheenLight * (wrapL * 0.12 + rim * 0.04) * pc.sheenStrength * surface.sheen * sunVisible;
     }

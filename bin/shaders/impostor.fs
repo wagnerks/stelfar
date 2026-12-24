@@ -77,6 +77,7 @@ vec3 vSurface;
 vec3 vRest;
 vec3 vRestNormal;
 float vPiece;
+#include "sfe_surface_steps.glsl"
 float sfeSurfaceOcclusion;
 uint sfeSurfaceMaterial;
 #define pc sfeMaterials[sfeSurfaceMaterial]
@@ -198,6 +199,7 @@ void main() {
     vRestNormal = gl_FrontFacing ? restNormal : -restNormal;
     vec3 T = normalize(cross(abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), N));
     TBN = mat3(T, cross(N, T), N);
+    sfeTakeSteps(dFdx(FragPos), dFdy(FragPos));
     vPiece = sfeHash12(vec2(float(vIds.x & 0xFFFFu), float(vIds.x >> 16u)));
     uint owner = vIds.x;
 #if !defined(SFE_NO_WORDS)

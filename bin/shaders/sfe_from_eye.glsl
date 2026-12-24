@@ -15,4 +15,11 @@ vec4 sfeClipFromEye(mat4 pv, vec3 fromEye) {
     return clip;
 }
 
+// And back: the way from the eye to a point, in the world, of where PVNoJitter put it (vClip); of the clip position's
+// derivatives, how far the surface goes over a pixel: half a metre from the eye a pixel spans a third of a millimetre, and the world position itself, a
+// kilometre out, told that a fifth wrong, each pixel its own way -- a relief lit by it came out in a rough grain.
+vec3 sfeWayFromEye(vec4 clip) {
+    return transpose(mat3(matrices.view)) * vec3(clip.x / matrices.projection[0][0], clip.y / matrices.projection[1][1], -clip.w);
+}
+
 #endif
