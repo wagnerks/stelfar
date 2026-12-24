@@ -565,7 +565,8 @@ void main() {
             continue;
         }
         const float lit = 1.0 - PointLightCalculation(light, FragPos, Normal);
-        Lpoint += lit * cookTorrance(Normal, V, Lp, albedo, F0, roughness, metallic, light.Color * reach, f90);
+        const float size = light.size / max(distance(light.Position, FragPos), 1e-3);
+        Lpoint += lit * cookTorranceBall(Normal, V, Lp, albedo, F0, roughness, metallic, light.Color * reach, f90, size);
         if (hairSheen > 0.0) {
             Lpoint += lit * hairSheen * light.Color * reach * sfeHairSheen(hairWay, V, Lp, albedo, roughness) * dot(Normal, Lp);
         }
