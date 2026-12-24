@@ -185,20 +185,21 @@ namespace SFE::RuntimeBridge {
 
 		bool mAppliedRemoteDisplay = false;
 
-		bool mEmbeddedHostMode = false;
+		// The network thread puts these back as its client goes; the rest is the main thread's.
+		std::atomic<bool> mEmbeddedHostMode{ false };
 		bool mEmbeddedInEditor = false;
 		bool mPublishEditorDisplay = false;
-		bool mEmbedConfigDirty = false;
+		std::atomic<bool> mEmbedConfigDirty{ false };
 		uint64_t mEmbedHostHwnd = 0;
 		int mEmbedX = 0;
 		int mEmbedY = 0;
 		int mEmbedW = 0;
 		int mEmbedH = 0;
 
-		int mAppliedOverlayX = -1;
-		int mAppliedOverlayY = -1;
-		int mAppliedOverlayW = -1;
-		int mAppliedOverlayH = -1;
+		std::atomic<int> mAppliedOverlayX{ -1 };
+		std::atomic<int> mAppliedOverlayY{ -1 };
+		std::atomic<int> mAppliedOverlayW{ -1 };
+		std::atomic<int> mAppliedOverlayH{ -1 };
 		std::chrono::steady_clock::time_point mLastOverlayRefresh{};
 		std::chrono::steady_clock::time_point mLastFrameCapture{};
 		std::chrono::steady_clock::time_point mLastSnapshotRequest{};

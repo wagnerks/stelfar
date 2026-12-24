@@ -416,6 +416,17 @@ namespace SFE::MeshLodTests {
 		EXPECT_GT(cull.find("draw = draw && level == mesh.lodIndex;"), whole) << "the level is picked after it is drawn";
 	}
 
+	// Every transparent copy is in one batch whatever its mesh, as they are sorted together: each asks for its own mesh's
+	// levels, not the batch's, whose mesh is only the first one's. By the batch's, all the others stayed at their coarsest.
+	TEST(LodRule, ATransparentCopyAsksForItsOwnMesh) {
+		std::string need;
+		ASSERT_TRUE(FileSystem::readFile("shaders/gpu_need.cs", need));
+		const auto each = need.find("SfeSceneInstance instance = instances[slot];");
+		ASSERT_NE(each, std::string::npos);
+		EXPECT_NE(need.find("GpuMesh mesh = meshes[instance.mesh];", each), std::string::npos);
+		EXPECT_NE(need.find("uint chain = instance.mesh - mesh.lodIndex;", each), std::string::npos);
+	}
+
 	// The scene's cull takes the rule instead of a copy of its own, with GpuMesh's errors as they are.
 	TEST(LodRule, TheCullShaderTakesTheRule) {
 		std::string cull;

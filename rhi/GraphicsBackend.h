@@ -15,7 +15,7 @@ namespace SFE::Render {
 		D3D12,
 	};
 
-	// From STELFORGE_BACKEND, then --backend. False, with the backend unchanged, when a name is not one of
+	// From STELFAR_BACKEND, then --backend. False, with the backend unchanged, when a name is not one of
 	// opengl/gl, vulkan/vk, none/null, d3d11/dx11, d3d12/dx12.
 	bool configureGraphicsBackend(int argc, char** argv);
 	GraphicsBackend activeGraphicsBackend();

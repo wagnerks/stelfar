@@ -564,6 +564,18 @@ namespace SFE::Input {
 		}
 	}
 
+	void character(const char32_t character) {
+		auto& router = Router::get();
+		std::lock_guard lock(router.mutex);
+		// Typed into the debug windows: the text is theirs.
+		if (ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput) {
+			return;
+		}
+		if (auto* all = router.allTaker(); all && all->onCharacter) {
+			all->onCharacter(character);
+		}
+	}
+
 	void wheel(const float notches) {
 		auto& router = Router::get();
 		std::lock_guard lock(router.mutex);

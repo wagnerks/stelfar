@@ -122,7 +122,7 @@ void main() {
     gNormal.a = (1.0 - gl_FragCoord.z) / gl_FragCoord.w;
 
     vec3 geomN = normalize(TBN[2]);
-    // A cut-out bounding a body (bit 256, MaterialComponent::thick) seen from behind is that body's inside: its normal
+    // A cut-out bounding a body (bit 256, MaterialComponent::thickness) seen from behind is that body's inside: its normal
     // turned round, so a bough's underside lies in its own shade where a thin leaf's is lit as its top.
     const bool insideFace = (maps & 256u) != 0u && !gl_FrontFacing;
     if (insideFace) {

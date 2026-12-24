@@ -2789,10 +2789,10 @@ namespace SFE::Render
 		m_pushConstantPos = static_cast<GLuint>((std::max)(0, m_maxUniformUnits - 1));
 		m_inited = true;
 
-		// The driver's diagnostics only when asked for, as Vulkan's validation layer (STELFORGE_VALIDATION=1):
+		// The driver's diagnostics only when asked for, as Vulkan's validation layer (STELFAR_VALIDATION=1):
 		// GL_DEBUG_OUTPUT_SYNCHRONOUS costs real frame time. It must stay below GLAD -- the entry points are null until
 		// then, which is why calling it any earlier crashed on the first glEnable. The main context's alone.
-		if (std::getenv("STELFORGE_VALIDATION")) {
+		if (std::getenv("STELFAR_VALIDATION")) {
 			InitGLDebug();
 		}
 
@@ -2841,7 +2841,7 @@ namespace SFE::Render
 			}
 			lock.lock();
 			glfwMakeContextCurrent(m_uploadContext);
-			if (!m_uploadContextDebug && std::getenv("STELFORGE_VALIDATION")) {
+			if (!m_uploadContextDebug && std::getenv("STELFAR_VALIDATION")) {
 				InitGLDebug();
 				m_uploadContextDebug = true;
 			}

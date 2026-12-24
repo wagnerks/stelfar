@@ -59,6 +59,8 @@ namespace SFE {
 		std::string cameraPos;                // --camera x,y,z
 		std::string cameraRot;                // --camera-rot x,y,z (degrees)
 		int frameLimit = 0;                   // --frames n: leave after n frames; 0 runs until closed
+		int width = 0;                        // --size WxH: the picture's size; 0 the application's own
+		int height = 0;
 		bool serve = false;                   // --serve: to the editor (RuntimeBridge), hidden unless --visible after it
 		uint16_t servePort = EditorProtocol::kDefaultPort;   // --serve-port
 		bool visible = true;                  // --headless, --visible, --serve, as they come; a capture hides unless --visible
@@ -71,14 +73,14 @@ namespace SFE {
 		static RunOptions parse(int argc, char** argv, Render::GraphicsBackend backend);
 		// A number held for the run read from "group/name=value" (--number); none if it does not read so.
 		static std::optional<SessionNumber> numberOf(std::string_view text);
-		// The backend chosen first (Render::configureGraphicsBackend: STELFORGE_BACKEND, then --backend), then parse with
+		// The backend chosen first (Render::configureGraphicsBackend: STELFAR_BACKEND, then --backend), then parse with
 		// it. `ok` false when a backend's name is not one.
 		static RunOptions fromCommandLine(int argc, char** argv);
 
-		// The application's content root: --content-dir, else STELFORGE_CONTENT, else FileSystem::guessContentRoot().
+		// The application's content root: --content-dir, else STELFAR_CONTENT, else FileSystem::guessContentRoot().
 		std::filesystem::path contentRoot(const Env& env = systemEnv) const;
 		// Once, before anything reads them: FileSystem's roots -- the content root, and the engine's own assets behind it
-		// (STELFORGE_ENGINE_CONTENT, else what `engineRootFallback` makes of the content root: where the application keeps
+		// (STELFAR_ENGINE_CONTENT, else what `engineRootFallback` makes of the content root: where the application keeps
 		// the engine) -- then the numbers held for the run, in the order given.
 		void apply(const std::function<std::filesystem::path(const std::filesystem::path& contentRoot)>& engineRootFallback,
 			const Env& env = systemEnv) const;

@@ -188,6 +188,8 @@ namespace SFE::Render {
 		bool embedInHost(void* ownerHwnd, int screenX, int screenY, int w, int h);
 		void refreshEmbeddedOverlay(void* ownerHwnd, int screenX, int screenY, int w, int h) const;
 		void detachFromHost();
+#else
+		bool isEmbeddedInHost() const { return false; }
 #endif
 
 		std::function<void(int, int)> onFramebufferResize = {};
@@ -197,6 +199,7 @@ namespace SFE::Render {
 		std::function<void(int, int, int)> mouseButtonCallback = {};
 		std::function<void(double, double)> cursorPosCallback = {};
 		std::function<void(double, double)> scrollCallback = {};
+		std::function<void(unsigned int)> characterCallback = {};
 
 		std::function<void()> onCloseCallback = {};
 

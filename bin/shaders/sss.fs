@@ -38,16 +38,17 @@ float scattersAt(vec2 uv) {
 // the neck) and lies on the same surface (not the cheek behind an ear). The sun's shadow on it is spread as far
 // (sfe_sun_shadow.glsl): this spreads the colour, which keeps most of its blue and green where it is.
 void main() {
-    vec3 center = texture(sceneHdr, TexCoords).rgb;
+    vec4 lit = texture(sceneHdr, TexCoords); // its alpha handed on: how much of it is the environment mirrored (ssr.fs)
+    vec3 center = lit.rgb;
     // The mask first: most of a frame does not scatter, and the position costs a matrix product.
     float mask = scattersAt(TexCoords);
     if (mask < 0.01 || params.strength < 0.001) {
-        FragColor = vec4(center, 1.0);
+        FragColor = vec4(center, lit.a);
         return;
     }
     vec3 world = sfeScenePosition(sceneDepth, TexCoords, matrices.invProjection, matrices.invView);
     if (dot(world, world) < 1e-6) {
-        FragColor = vec4(center, 1.0);
+        FragColor = vec4(center, lit.a);
         return;
     }
 
@@ -72,5 +73,5 @@ void main() {
     }
     vec3 blurred = acc / max(wsum, vec3(1e-4));
     vec3 outc = mix(center, blurred, clamp(mask * params.strength, 0.0, 1.0));
-    FragColor = vec4(outc, 1.0);
+    FragColor = vec4(outc, lit.a);
 }

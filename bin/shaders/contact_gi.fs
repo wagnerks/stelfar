@@ -116,10 +116,11 @@ vec3 screenGI(vec3 world, vec3 N, vec3 albedo, float noise) {
 }
 
 void main() {
-    vec3 scene = texture(sceneHdr, TexCoords).rgb;
+    vec4 lit = texture(sceneHdr, TexCoords); // its alpha handed on: how much of it is the environment mirrored (ssr.fs)
+    vec3 scene = lit.rgb;
     vec3 world = sfeScenePosition(sceneDepth, TexCoords, matrices.invProjection, matrices.invView);
     if (dot(world, world) < 1e-6) {
-        FragColor = vec4(scene, 1.0);
+        FragColor = vec4(scene, lit.a);
         return;
     }
 
@@ -132,5 +133,5 @@ void main() {
     float shadowMul = mix(1.0, 0.55, clamp(contact * params.contactStrength, 0.0, 1.0));
     vec3 gi = screenGI(world, N, albedo, noise) * params.giStrength * mix(1.0, 0.35, contact);
 
-    FragColor = vec4(scene * shadowMul + gi, 1.0);
+    FragColor = vec4(scene * shadowMul + gi, lit.a);
 }

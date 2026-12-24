@@ -50,14 +50,10 @@ void main() {
         return;
     }
     SfeBatch batch = batches[id];
-    GpuMesh mesh = meshes[batch.mesh];
     // An instance is in a batch of each level of its mesh, all with its material: all of them measured once, by the full
     // level's; one seen by the batch of the level it was drawn at, the one whose slot says so.
-    bool full = mesh.lodIndex == 0u;
-    bool textures = step.materialWords > 0u && mesh.uvMetres > 0.0;
-    uint chain = batch.mesh - mesh.lodIndex;
-    bool levels = mesh.lodCount > 1u && 2u * chain + 1u < step.meshWords;
-    if ((!full && step.seenKnown != 1u) || (!textures && !levels)) {
+    bool full = meshes[batch.mesh].lodIndex == 0u;
+    if (!full && step.seenKnown != 1u) {
         return;
     }
     for (uint i = 0u; i < batch.instanceCount; ++i) {
@@ -65,6 +61,15 @@ void main() {
         SfeSceneInstance instance = instances[slot];
         bool seen = step.seenKnown == 0u || (step.seenKnown == 1u && slot < uint(seenLast.length()) && seenLast[slot] == 1u);
         if (!full && !seen) {
+            continue;
+        }
+        // By the copy's own mesh, not the batch's: glass is one batch whatever its meshes, as it is sorted together
+        // (GpuScene::transparentGroupOf), and by the batch's all but the first one's were left at their coarsest.
+        GpuMesh mesh = meshes[instance.mesh];
+        bool textures = step.materialWords > 0u && mesh.uvMetres > 0.0;
+        uint chain = instance.mesh - mesh.lodIndex;
+        bool levels = mesh.lodCount > 1u && 2u * chain + 1u < step.meshWords;
+        if (!textures && !levels) {
             continue;
         }
         mat4 m = model[instance.entity];

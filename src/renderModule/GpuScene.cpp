@@ -983,7 +983,11 @@ namespace SFE::Render {
 		// glass is little of a scene.
 		group.skinned = true;
 		const auto key = group.vertexShader + '|' + transparentShader;
-		return groupFor(List::Transparent, material.solidGlass ? key + "|solid" : key, std::move(group));
+		const auto index = groupFor(List::Transparent, material.solidGlass ? key + "|solid" : key, std::move(group));
+		if (material.thick() && transparentShader == ComponentsModule::DefaultGlassFS) {
+			mLists[static_cast<size_t>(List::Transparent)].groups[index].bends = true;
+		}
+		return index;
 	}
 
 	uint32_t GpuScene::gbufferGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material, const bool worded,
@@ -2339,7 +2343,7 @@ namespace SFE::Render {
 	}
 
 	bool GpuScene::cull(const CommandListHandle cmd, const List list, View& view, SfeCullView& params) {
-		const int slot = dispatchCull(cmd, list, view, params);
+		const int slot = dispatchCull(cmd, list, view, params, ShadowSide{});
 		copyCensus(cmd);
 		if (slot < 0) {
 			return false;
@@ -2690,8 +2694,9 @@ namespace SFE::Render {
 		}
 		auto* rhi = Engine::instance()->rhi();
 
+		const uint32_t sides = count * 2; // each copy's inner side and its outer one
 		uint32_t padded = 1;
-		while (padded < count) {
+		while (padded < sides) {
 			padded <<= 1;
 		}
 		if (!view.keys || view.keyCapacity < padded) {
@@ -2705,7 +2710,7 @@ namespace SFE::Render {
 		for (int i = 0; i < 3; ++i) {
 			params.lodOrigin[i] = cameraPos[i];
 		}
-		const uint32_t slot = prepareView(view, count, count, params);
+		const uint32_t slot = prepareView(view, sides, sides, params);
 		if (!view.sets[slot]) {
 			view.sets[slot] = rhi->allocateDescriptorSet(mGlassLayout);
 		}
@@ -2753,7 +2758,7 @@ namespace SFE::Render {
 			}
 		}
 		step.stage = 2;
-		dispatch(count);
+		dispatch(sides);
 
 		rhi->cmdPipelineBarrier(cmd, {
 			PipelineStage::Compute,
@@ -2778,7 +2783,7 @@ namespace SFE::Render {
 		if (count == 0) {
 			return;
 		}
-		Engine::instance()->rhi()->cmdDrawIndexedIndirect(cmd, view.commands, 0, count, kCommandStride);
+		Engine::instance()->rhi()->cmdDrawIndexedIndirect(cmd, view.commands, 0, count * 2, kCommandStride);
 	}
 
 	void GpuScene::draw(const CommandListHandle cmd, const View& view, const DrawGroup& group, const bool secondPhase) const {

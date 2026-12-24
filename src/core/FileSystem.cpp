@@ -100,7 +100,9 @@ namespace SFE {
 		GetModuleFileNameA(nullptr, buf, MAX_PATH);
 		return std::filesystem::path(buf).parent_path();
 #else
-		return std::filesystem::current_path();
+		std::error_code ec;
+		const auto program = std::filesystem::read_symlink("/proc/self/exe", ec);
+		return ec ? std::filesystem::current_path() : program.parent_path();
 #endif
 	}
 

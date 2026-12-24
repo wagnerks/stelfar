@@ -25,6 +25,7 @@ struct SfePostBlock {
     float adaptSpeed SFE_INIT(1.f);     // how fast the eye follows, per second
     vec4 sunColor;        // rgb radiance of the sun, 0 without an outdoor sky
     vec4 extra;           // x how strong the sun's rays are, yz unused, w the frame's number for the glare (bloom_extract.fs)
+    vec4 glow;            // the wide glow: x how strong, y how far it spreads, z from how many times white, w unused
 };
 
 #ifndef SFE_SHARED_TYPES

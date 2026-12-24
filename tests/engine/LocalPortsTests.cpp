@@ -29,9 +29,9 @@ namespace SFE::EngineTests {
 		// Whether a client joining at `address` gets in to a session hosted on `hostAddress`, within a second.
 		bool joins(const std::string& hostAddress, const std::string& address) {
 			const uint16_t port = anyPort();
-			EnetTransport host(hostAddress);
+			EnetTransport host;
 			EnetTransport client;
-			if (!host.host(port, 1) || !client.connect(address, port)) {
+			if (!host.host(hostAddress, port, 1) || !client.connect(address, port)) {
 				ADD_FAILURE() << "no session on '" << hostAddress << "' port " << port;
 				return false;
 			}

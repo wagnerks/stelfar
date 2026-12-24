@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "PortableMath.h"
+
 // The noise of the shaders (sfe.glsl) as the CPU works it out, for what has to come out alike in both: the ground a wheel
 // sinks into where the shader draws a puddle, a texture made here that a shader reads for its own noise. Bit for bit where
 // the integer part is concerned. A change here goes with the same one in sfe.glsl.
@@ -34,8 +36,8 @@ namespace SFE::Math::ShaderNoise {
 		const float fy = quintic(y - cy);
 		const int ix = static_cast<int>(cx);
 		const int iy = static_cast<int>(cy);
-		return std::lerp(std::lerp(cornerValue(ix, iy), cornerValue(ix + 1, iy), fx),
-			std::lerp(cornerValue(ix, iy + 1), cornerValue(ix + 1, iy + 1), fx), fy);
+		return Portable::lerp(Portable::lerp(cornerValue(ix, iy), cornerValue(ix + 1, iy), fx),
+			Portable::lerp(cornerValue(ix, iy + 1), cornerValue(ix + 1, iy + 1), fx), fy);
 	}
 
 	// sfeFbm: `octaves` of it, each half as strong and twice as fine as the one before, turned so the lattices do not line up.

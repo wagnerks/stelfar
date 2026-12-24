@@ -1,6 +1,7 @@
 #include "GpuMaterialTable.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "assetsModule/TextureStreaming.h"
@@ -35,8 +36,10 @@ namespace SFE::Render {
 			// Bit 16 a thin sheet that light comes through (MaterialComponent::thin); how much of it is relief2.x.
 			m.mapMask += src.thin() ? 16.f : 0.f;
 			m.relief2[0] = std::clamp(src.translucency, 0.f, 1.f);
-			// Bit 256 a cut-out bounding a body (MaterialComponent::thick): its back faces lit as its inside.
-			m.mapMask += src.thick ? 256.f : 0.f;
+			// Bit 256 bounding a body (MaterialComponent::thickness): a cut-out's back faces lit as its inside, glass bending
+			// what is behind it as far as the body is thick.
+			m.mapMask += src.thick() ? 256.f : 0.f;
+			m.fur2[3] = (std::max)(0.f, src.thickness);
 			// Bit 512 crossed cards that fade turned edge-on to the eye (MaterialComponent::edgeFade).
 			m.mapMask += src.edgeFade ? 512.f : 0.f;
 			// Bit 1024 its own light a fill of its shade, dimmed with the sky's (MaterialComponent::fillLight).
@@ -54,7 +57,9 @@ namespace SFE::Render {
 			m.clearcoat = src.clearcoat;
 			m.clearcoatRough = src.clearcoatRough;
 			m.tint = Math::Vec3(src.tint.x, src.tint.y, src.tint.z);
-			m.opacity = src.opacity > 0.f ? src.opacity : 0.22f;
+			// Glass of no opacity is given a little, the colour it filters by; a surface that is not glass is as hidden as it says.
+			m.opacity = src.opacity > 0.f || (src.transparent && src.transmission <= 0.f) ? src.opacity : 0.22f;
+			m.transparent[0] = std::clamp(src.transmission, 0.f, 1.f);
 			m.ior = src.ior > 1.f ? src.ior : 1.52f;
 			m.casterOpacity = (src.opacity > 0.f && src.opacity < 0.999f) ? src.opacity : 1.f;
 			m.shadowCutoff = src.alphaFromMaps ? -0.18f : cutoff;
@@ -184,12 +189,20 @@ namespace SFE::Render {
 		}
 		auto entry = makeGpuMaterial(material);
 		auto& state = mStates[index];
-		state = { hash, 1, measured ? 1u : 0u, 0 };
+		state = { hash, 1, measured ? 1u : 0u, {} };
 		AssetsModule::TextureStreaming::material(index, usesOf(material));
 		AssetsModule::TextureStreaming::materialHeld(index, state.refs, state.measuredRefs);
 		if (material.transparent) {
-			state.glassSlot = acquireGlassSlot(MaterialRules::diffuseTexture(material.materials));
-			entry.albedoSlot = static_cast<float>(state.glassSlot);
+			constexpr std::array kMaps{ SFE::DIFFUSE, SFE::NORMALS, SFE::ROUGHNESS, SFE::TRANSMISSION };
+			for (size_t map = 0; map < kMaps.size(); ++map) {
+				for (uint8_t i = 0; i < material.materials.materialsCount; ++i) {
+					if (material.materials.material[i].slot == kMaps[map]) {
+						state.slots[map] = acquireTransparentSlot(material.materials.material[i].device());
+						break;
+					}
+				}
+				(map == 0 ? entry.albedoSlot : entry.transparent[static_cast<int>(map)]) = static_cast<float>(state.slots[map]);
+			}
 		}
 		mEntries[index] = entry;
 		mIndexByHash.emplace(hash, index);
@@ -224,7 +237,9 @@ namespace SFE::Render {
 			return;
 		}
 		mIndexByHash.erase(state.hash);
-		releaseGlassSlot(state.glassSlot);
+		for (const uint32_t slot : state.slots) {
+			releaseTransparentSlot(slot);
+		}
 		state = {};
 		mFree.push_back(index);
 	}
@@ -241,8 +256,8 @@ namespace SFE::Render {
 		mStates.clear();
 		mFree.clear();
 		mDirty.clear();
-		mGlassTextures.assign(1, TextureHandle{});
-		mGlassRefs.assign(1, 0);
+		mTransparentTextures.assign(1, TextureHandle{});
+		mTransparentRefs.assign(1, 0);
 	}
 
 	size_t GpuMaterialTable::liveEntries() {
@@ -255,44 +270,44 @@ namespace SFE::Render {
 		return index < mEntries.size() ? mEntries[index] : SfeMaterial{};
 	}
 
-	uint32_t GpuMaterialTable::acquireGlassSlot(const TextureHandle albedo) {
-		if (!albedo) {
+	uint32_t GpuMaterialTable::acquireTransparentSlot(const TextureHandle texture) {
+		if (!texture) {
 			return 0;
 		}
-		for (size_t i = 1; i < mGlassTextures.size(); ++i) {
-			if (mGlassRefs[i] > 0 && mGlassTextures[i].id == albedo.id) {
-				++mGlassRefs[i];
+		for (size_t i = 1; i < mTransparentTextures.size(); ++i) {
+			if (mTransparentRefs[i] > 0 && mTransparentTextures[i].id == texture.id) {
+				++mTransparentRefs[i];
 				return static_cast<uint32_t>(i);
 			}
 		}
-		for (size_t i = 1; i < mGlassTextures.size(); ++i) {
-			if (mGlassRefs[i] == 0) {
-				mGlassTextures[i] = albedo;
-				mGlassRefs[i] = 1;
+		for (size_t i = 1; i < mTransparentTextures.size(); ++i) {
+			if (mTransparentRefs[i] == 0) {
+				mTransparentTextures[i] = texture;
+				mTransparentRefs[i] = 1;
 				return static_cast<uint32_t>(i);
 			}
 		}
-		if (mGlassTextures.size() == kGlassTextureSlots) {
-			LogsModule::Logger::LOG_WARNING("GpuMaterialTable: more than %zu glass albedo textures in use, the rest draw untextured", kGlassTextureSlots - 1);
+		if (mTransparentTextures.size() == kTransparentTextureSlots) {
+			LogsModule::Logger::LOG_WARNING("GpuMaterialTable: more than %zu textures of transparent materials in use, the rest draw without", kTransparentTextureSlots - 1);
 			return 0;
 		}
-		mGlassTextures.push_back(albedo);
-		mGlassRefs.push_back(1);
-		return static_cast<uint32_t>(mGlassTextures.size() - 1);
+		mTransparentTextures.push_back(texture);
+		mTransparentRefs.push_back(1);
+		return static_cast<uint32_t>(mTransparentTextures.size() - 1);
 	}
 
-	void GpuMaterialTable::releaseGlassSlot(const uint32_t slot) {
-		if (slot == 0 || slot >= mGlassRefs.size() || mGlassRefs[slot] == 0) {
+	void GpuMaterialTable::releaseTransparentSlot(const uint32_t slot) {
+		if (slot == 0 || slot >= mTransparentRefs.size() || mTransparentRefs[slot] == 0) {
 			return;
 		}
-		if (--mGlassRefs[slot] == 0) {
-			mGlassTextures[slot] = {};
+		if (--mTransparentRefs[slot] == 0) {
+			mTransparentTextures[slot] = {};
 		}
 	}
 
-	std::vector<TextureHandle> GpuMaterialTable::glassTextures() {
+	std::vector<TextureHandle> GpuMaterialTable::transparentTextures() {
 		std::lock_guard lock(mMutex);
-		return mGlassTextures;
+		return mTransparentTextures;
 	}
 
 	BufferHandle GpuMaterialTable::upload() {

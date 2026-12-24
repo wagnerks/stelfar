@@ -128,6 +128,20 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(none.parse().maxFps, 1);
 	}
 
+	// The picture's size, both or neither: what does not read as one leaves the application's own.
+	TEST(RunOptions, SizeIsThePictures) {
+		CommandLine line{ "--size", "1280x720", "--fresh" };
+		const auto options = line.parse();
+		EXPECT_EQ(options.width, 1280);
+		EXPECT_EQ(options.height, 720);
+		EXPECT_EQ(restOf(options), std::vector<std::string>{ "--fresh" });
+		for (const char* wrong : { "1280", "1280x", "x720", "0x720", "1280x-1", "1280x720p", "wide" }) {
+			CommandLine odd{ "--size", wrong };
+			EXPECT_EQ(odd.parse().width, 0) << wrong;
+			EXPECT_EQ(odd.parse().height, 0) << wrong;
+		}
+	}
+
 	TEST(RunOptions, AMissingValueIsIgnored) {
 		CommandLine line{ "--fixed-dt", "0.5", "--frames" };
 		const auto options = line.parse();
@@ -251,7 +265,7 @@ namespace SFE::EngineTests {
 	}
 
 	TEST(RunOptions, ContentRootFlagBeatsEnv) {
-		const auto env = envOf({ { "STELFORGE_CONTENT", "from_env" } });
+		const auto env = envOf({ { "STELFAR_CONTENT", "from_env" } });
 		CommandLine given{ "--content-dir", "from_flag" };
 		EXPECT_EQ(given.parse().contentRoot(env), std::filesystem::path("from_flag"));
 		CommandLine none{};
@@ -278,7 +292,7 @@ namespace SFE::EngineTests {
 		RunOptions named;
 		named.contentDir = (dir / "other").string();
 		named.apply([](const std::filesystem::path&) { return std::filesystem::path("unused"); },
-			envOf({ { "STELFORGE_ENGINE_CONTENT", (dir / "engine_env").string() } }));
+			envOf({ { "STELFAR_ENGINE_CONTENT", (dir / "engine_env").string() } }));
 		EXPECT_EQ(FileSystem::engineRoot(), (dir / "engine_env").lexically_normal()) << "the environment's engine root first";
 	}
 

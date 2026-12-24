@@ -41,6 +41,16 @@ int& SFE::Render::debugView() {
 }
 
 
+namespace {
+	// How many times the light the environment gives them the matte surfaces take.
+	float matteLight() {
+		static float& value = SFE::Params::value("Graphics", "matte light", 1.f, { .help = "How many times as much of the "
+			"environment's light matte surfaces give back as there is of it: 1 as in the world, where a white wall under an even "
+			"sky is as bright as the sky. What mirrors is left alone.", .min = 0.f, .max = 8.f });
+		return value;
+	}
+}
+
 LightingPass::LightingPass() {
 
 }
@@ -169,7 +179,7 @@ void LightingPass::bakeSkyLight(SystemsModule::RenderData& renderDataHandle) {
 	// Into the maps there are, made the first time (uploadIbl): an environment given where there was none is written over
 	// the maps the frames bind rather than into new ones.
 	if (auto* rhi = Engine::instance()->rhi()) {
-		SFE::Render::uploadIbl(rhi, SFE::Render::computeIbl(SFE::Render::Environment::baked().get(), renderDataHandle.graphics.sunIntensity), mIbl);
+		SFE::Render::uploadIbl(rhi, SFE::Render::computeIbl(SFE::Render::Environment::baked().get(), renderDataHandle.graphics.sunIntensity, matteLight()), mIbl);
 	}
 	mIblKey = skyLightKey(renderDataHandle);
 	mIblShown = mIblKey;
@@ -194,7 +204,8 @@ void LightingPass::useSkyLight(SystemsModule::RenderData& renderDataHandle) {
 
 std::array<uint64_t, 2> LightingPass::skyLightKey(const SystemsModule::RenderData& renderDataHandle) {
 	const auto baked = SFE::Render::Environment::baked();
-	return { baked ? baked->version : 0, std::bit_cast<uint32_t>(renderDataHandle.graphics.sunIntensity) };
+	return { baked ? baked->version : 0, static_cast<uint64_t>(std::bit_cast<uint32_t>(matteLight())) << 32
+		| std::bit_cast<uint32_t>(renderDataHandle.graphics.sunIntensity) };
 }
 
 void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
@@ -221,8 +232,8 @@ void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
 	}
 	else if (const auto key = skyLightKey(renderDataHandle); key != mIblKey) {
 		mIblKey = key;
-		mIblBaking = SFE::Tasks::async([baked = SFE::Render::Environment::baked(), gain = renderDataHandle.graphics.sunIntensity] {
-			return SFE::Render::computeIbl(baked.get(), gain);
+		mIblBaking = SFE::Tasks::async([baked = SFE::Render::Environment::baked(), gain = renderDataHandle.graphics.sunIntensity, matte = matteLight()] {
+			return SFE::Render::computeIbl(baked.get(), gain, matte);
 		}, SFE::Tasks::Priority::Background, "Environment light bake");
 	}
 	mSkyLightBehind.store(mIblShown != skyLightKey(renderDataHandle) ? 1u : 0u);

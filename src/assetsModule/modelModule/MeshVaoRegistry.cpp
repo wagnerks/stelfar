@@ -90,7 +90,7 @@ namespace SFE {
 		part.clusters.reserve(clusters.clusters.size());
 		for (size_t i = 0; i < clusters.clusters.size(); ++i) {
 			const Cluster& cluster = clusters.clusters[i];
-			SfeCluster record;
+			SfeCluster record{};
 			sphereOf(cluster.bounds, record.bounds);
 			for (int a = 0; a < 3; ++a) {
 				record.cone[a] = cluster.coneAxis[a];
@@ -141,7 +141,7 @@ namespace SFE {
 		}
 		part.nodes.reserve(clusters.nodes.size());
 		for (const auto& node : clusters.nodes) {
-			SfeClusterNode record;
+			SfeClusterNode record{};
 			sphereOf(node.bounds, record.bounds);
 			sphereOf(node.lodBounds, record.lodBounds);
 			record.parentError = node.parentError;
@@ -372,6 +372,7 @@ namespace SFE {
 		}
 		entry.lodCount = data.lodCount;
 		entry.uvMetres = uvMetres(*mesh);
+		entry.oneSided = mesh->oneSided ? 1u : 0u;
 		for (size_t level = 0; level < mesh->lodErrors.size() && level < kSfeMeshLodErrors; ++level) {
 			entry.lodErrors[level] = mesh->lodErrors[level];
 		}
