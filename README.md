@@ -78,6 +78,11 @@ its own among them and brings its own content.
   makes the first build noticeably longer.
 - Optional: a copy of [NVIDIA's DLSS SDK](https://github.com/NVIDIA/DLSS).
 
+That is for an application to be played. On Linux (GCC 14) the engine builds for tests, servers, runs on the None backend
+and pictures drawn by Vulkan with no display (`--capture`; `VK_EXT_headless_surface`). There jsoncpp, assimp, freetype and
+GLFW come from the system's packages instead of `lib/`, and what is Windows' only is left out: Steam Audio (sounds are
+panned), hot patching, crash reports, video recording, DLSS and Direct3D.
+
 ## Getting started
 
 An application that shows a lit cube you can fly round: four files, with the engine beside them.

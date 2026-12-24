@@ -113,17 +113,33 @@ target_include_directories(${ENGINE_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # application's own shared files include the engine's (sfe_shared.glsl) by name.
 target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/bin/shaders")
 
-target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/jsoncpp/include")
 target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/stb")
 
 target_link_libraries(${ENGINE_NAME} LINK_PUBLIC Jolt)
 
 find_package(OpenGL REQUIRED)
 
-target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/glfw/include")
-target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/assimp/include")
-target_include_directories(${ENGINE_NAME} PUBLIC "${ENGINE_PATH}/lib/freetype/include")
-
+# The libraries built ahead. For Windows and the Mac they are the engine's own, lib/; anywhere else the system's packages,
+# each with the headers it was built from: jsoncpp, assimp, freetype and GLFW.
+if(WIN32 OR APPLE)
+	target_include_directories(${ENGINE_NAME} PUBLIC
+		"${ENGINE_PATH}/lib/jsoncpp/include"
+		"${ENGINE_PATH}/lib/glfw/include"
+		"${ENGINE_PATH}/lib/assimp/include"
+		"${ENGINE_PATH}/lib/freetype/include"
+	)
+else()
+	find_package(jsoncpp REQUIRED)
+	find_package(assimp REQUIRED)
+	find_package(Freetype REQUIRED)
+	target_link_libraries(${ENGINE_NAME} PUBLIC jsoncpp_lib assimp::assimp Freetype::Freetype)
+	if(CMAKE_CXX_COMPILER_ID STREQUAL GNU)
+		target_link_libraries(${ENGINE_NAME} PUBLIC stdc++exp)  # std::stacktrace (ecss): not in libstdc++ itself yet
+	endif()
+	# No Steam Audio there: every call of it fails, and AudioSystem pans, as where it does not start.
+	target_sources(${ENGINE_NAME} PRIVATE "${ENGINE_PATH}/lib/steamaudio/absent.cpp")
+endif()
+target_include_directories(${ENGINE_NAME} PRIVATE "${ENGINE_PATH}/lib/steamaudio/include")
 
 
 target_link_libraries(${ENGINE_NAME}
@@ -154,7 +170,6 @@ if(MSVC)
 		IMPORTED_IMPLIB "${ENGINE_PATH}/lib/steamaudio/lib/windows-x64/phonon.lib"
 		IMPORTED_LOCATION "${ENGINE_PATH}/lib/steamaudio/lib/windows-x64/phonon.dll"
 	)
-	target_include_directories(${ENGINE_NAME} PRIVATE "${ENGINE_PATH}/lib/steamaudio/include")
 	set(SFE_NATIVE_SHARED_LIBS sfe_assimp sfe_jsoncpp sfe_phonon)
 	set(SFE_NATIVE_SHARED_LIBS "${SFE_NATIVE_SHARED_LIBS}" CACHE INTERNAL "Imported native shared libs")
 endif()
@@ -198,7 +213,7 @@ endmacro()
 # gives MyGame the constant SFE::CodeIdentity::world, worked out anew by every build (core/code_identity.cmake says what
 # each list is) and compiled again only when it changed. Paths are the caller's own.
 function(sfe_code_identity tgt name)
-	cmake_parse_arguments(PARSE_ARGV 2 _of "" "" "ROOTS;FOLLOW;INCLUDES;GROUPS;READERS")
+	cmake_parse_arguments(PARSE_ARGV 2 _of "PORTABLE" "" "ROOTS;FOLLOW;INCLUDES;GROUPS;READERS")
 	set(_dir "${CMAKE_CURRENT_BINARY_DIR}/code_identity")
 	set(NAME "${name}")
 	set(OUT "${_dir}/${name}.cpp")
@@ -218,9 +233,10 @@ function(sfe_code_identity tgt name)
 		list(APPEND GROUPS "${CMAKE_CURRENT_SOURCE_DIR}/${_path}" "${_group}")
 	endwhile()
 	set(READERS "${_of_READERS}")
+	set(PORTABLE "${_of_PORTABLE}")
 	set(SALT "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 	set(_text "")
-	foreach(_variable NAME OUT ROOTS FOLLOW INCLUDES GROUPS READERS SALT)
+	foreach(_variable NAME OUT ROOTS FOLLOW INCLUDES GROUPS READERS PORTABLE SALT)
 		string(APPEND _text "set(${_variable} [==[${${_variable}}]==])\n")
 	endforeach()
 	file(CONFIGURE OUTPUT "${_dir}/${name}.settings.cmake" CONTENT "${_text}" @ONLY)
@@ -233,14 +249,12 @@ function(sfe_code_identity tgt name)
 endfunction()
 
 if(MSVC)
-	# Add PDH for SystemLoadHelper + Windows version/UNICODE defines
 	target_compile_definitions(${ENGINE_NAME} PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00)
 
 	target_link_libraries(${ENGINE_NAME}
 	PUBLIC
 		"${ENGINE_PATH}/lib/glfw/glfw3.lib"
 		ws2_32
-		pdh
 		"${ENGINE_PATH}/lib/freetype/lib/win/release/freetype.lib"
 		sfe_jsoncpp
 		sfe_assimp
@@ -347,14 +361,17 @@ if(SFE_BUILD_ENGINE_TESTS)
 		target_link_options(engine_tests PRIVATE "/MAP:$<TARGET_FILE_DIR:engine_tests>/engine_tests.map")
 	endif()
 	# What the hot patch test patches (tests/engine/hotPatch/Subject.cpp): in the tests as its version 1, and as 2 to 5,
-	# object files of their own built with them, which the test links into itself as it runs (HotPatchTests.cpp).
-	target_sources(engine_tests PRIVATE "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
-	foreach(_version 2 3 4 5)
-		add_library(engine_tests_hot_patch_v${_version} OBJECT EXCLUDE_FROM_ALL "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
-		target_compile_definitions(engine_tests_hot_patch_v${_version} PRIVATE SFE_HOT_PATCH_VERSION=${_version})
-		set_target_properties(engine_tests_hot_patch_v${_version} PROPERTIES FOLDER Engine CXX_STANDARD 23)
-		add_dependencies(engine_tests engine_tests_hot_patch_v${_version})
-	endforeach()
+	# object files of their own built with them, which the test links into itself as it runs (HotPatchTests.cpp). Windows'
+	# only, as hot patching is.
+	if(WIN32)
+		target_sources(engine_tests PRIVATE "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
+		foreach(_version 2 3 4 5)
+			add_library(engine_tests_hot_patch_v${_version} OBJECT EXCLUDE_FROM_ALL "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
+			target_compile_definitions(engine_tests_hot_patch_v${_version} PRIVATE SFE_HOT_PATCH_VERSION=${_version})
+			set_target_properties(engine_tests_hot_patch_v${_version} PROPERTIES FOLDER Engine CXX_STANDARD 23)
+			add_dependencies(engine_tests engine_tests_hot_patch_v${_version})
+		endforeach()
+	endif()
 	target_compile_definitions(engine_tests PRIVATE SFE_HOT_PATCH_OBJECTS="${CMAKE_CURRENT_BINARY_DIR}" SFE_HOT_PATCH_CONFIG="$<CONFIG>")
 	# Links the whole engine, so it needs the native DLLs next to it like the apps.
 	sfe_stage_app(engine_tests)

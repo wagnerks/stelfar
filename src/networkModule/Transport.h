@@ -23,19 +23,24 @@ namespace SFE::Network {
 			Peer peer = 0;
 			Channel channel = Channel::Reliable; // what a received message came on
 			std::vector<uint8_t> data;
+			double came = 0.0; // Engine::clockSeconds() it came at: a poll may be long after
 		};
 
 		virtual ~Transport() = default;
 
-		// Listens for up to `maxPeers` joining on `port`.
-		virtual bool host(uint16_t port, uint32_t maxPeers) = 0;
+		// Listens for up to `maxPeers` joining on `port` at this machine's `address` (empty: at every one it has).
+		virtual bool host(const std::string& address, uint16_t port, uint32_t maxPeers) = 0;
 		// Starts joining the host at `address`; Connected arrives through poll once it has.
 		virtual bool connect(const std::string& address, uint16_t port) = 0;
 		virtual void send(Peer peer, Channel channel, const void* data, size_t size) = 0;
-		// Everything that happened since the last poll; sends what was queued since.
+		// Everything that happened since the last poll; sends what was queued since. Not polled for long, the transport keeps
+		// the session up by itself.
 		virtual void poll(std::vector<Event>& events) = 0;
 		virtual void disconnect(Peer peer) = 0;
 		// Seconds a message takes there and back, as the transport measures it.
 		virtual float roundTrip(Peer peer) const = 0;
+		// Seconds since anything at all came from a peer, the transport's own answers too: one that is there answers a few
+		// times a second, however busy its application is.
+		virtual float silentFor(Peer peer) const = 0;
 	};
 }

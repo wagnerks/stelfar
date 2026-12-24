@@ -4,6 +4,7 @@
 
 #include "Utils.h"
 #include "VectorOperations.h"
+#include "PortableMath.h"
 
 namespace SFE::Math {
 	template <typename T, size_t Rows, size_t Columns>
@@ -51,7 +52,7 @@ namespace SFE::Math {
 
 		// radians, in [0, 2pi]
 		[[nodiscard]] T getAngle() const {
-			return T{2} * std::acos(std::clamp(w / magnitude(), T{-1}, T{1}));
+			return T{2} * Portable::acos(std::clamp(w / magnitude(), T{-1}, T{1}));
 		}
 
 		[[nodiscard]] Vector<T,3> getAxis() const {
@@ -67,13 +68,13 @@ namespace SFE::Math {
 			Vector<T, 3> euler;
 
 			// Roll (x-axis rotation)
-			euler.x = std::atan2(2 * (w*x + y*z), w*w - x*x - y*y + z*z);
+			euler.x = Portable::atan2(2 * (w*x + y*z), w*w - x*x - y*y + z*z);
 
 			// Pitch (y-axis rotation); clamped, rounding pushes it past 1 at gimbal lock
-			euler.y = std::asin(std::clamp(2 * (w * y - z * x), T{-1}, T{1}));
+			euler.y = Portable::asin(std::clamp(2 * (w * y - z * x), T{-1}, T{1}));
 
 			// Yaw (z-axis rotation)
-			euler.z = std::atan2(2 * (w * z + x * y), w * w + x * x - y * y - z * z);
+			euler.z = Portable::atan2(2 * (w * z + x * y), w * w + x * x - y * y - z * z);
 			return euler;
 		}
 
@@ -156,18 +157,16 @@ namespace SFE::Math {
 
 		[[nodiscard]] static Quaternion fromAxisAngle(const Vector<T, 3>& axis, T angle) {
 			const T half = angle * static_cast<T>(0.5);
-			return { std::cos(half), Math::normalize(axis) * std::sin(half) };
+			const auto turn = Portable::sinCos(half);
+			return { turn.cos, Math::normalize(axis) * turn.sin };
 		}
 
 		// radians: roll about X, pitch about Y, yaw about Z, applied in that order
 		[[nodiscard]] static Quaternion fromEuler(const Vector<T, 3>& euler) {
 			const T half = static_cast<T>(0.5);
-			const T cr = std::cos(euler.x * half);
-			const T sr = std::sin(euler.x * half);
-			const T cp = std::cos(euler.y * half);
-			const T sp = std::sin(euler.y * half);
-			const T cy = std::cos(euler.z * half);
-			const T sy = std::sin(euler.z * half);
+			const auto [sr, cr] = Portable::sinCos(euler.x * half);
+			const auto [sp, cp] = Portable::sinCos(euler.y * half);
+			const auto [sy, cy] = Portable::sinCos(euler.z * half);
 
 			return {
 				cy * cp * cr + sy * sp * sr,
@@ -247,10 +246,10 @@ namespace SFE::Math {
 
 		T scale0, scale1;
 		if (one - cosOmega > static_cast<T>(0.0001)) {
-			const T omega = std::acos(cosOmega);
-			const T sinOmega = std::sin(omega);
-			scale0 = std::sin((one - inFraction) * omega) / sinOmega;
-			scale1 = sign * std::sin(inFraction * omega) / sinOmega;
+			const T omega = Portable::acos(cosOmega);
+			const T sinOmega = Portable::sin(omega);
+			scale0 = Portable::sin((one - inFraction) * omega) / sinOmega;
+			scale1 = sign * Portable::sin(inFraction * omega) / sinOmega;
 		}
 		else {
 			scale0 = one - inFraction;

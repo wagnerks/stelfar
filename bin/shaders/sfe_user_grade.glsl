@@ -5,7 +5,7 @@
 // a state of the one who looks). An application stands in for this file with one of the same name in its content's
 // shaders/. It is included at file scope after sfe.glsl, sfe_post.glsl and sfe_tonemap.glsl's textures, so a body here
 // reads `params` (SfePostBlock: params.keyHeight, how high the key light stands), and its own frame data in the user
-// frame set, set 3, bindings 40-71 (UserFrameSet.h), which every pipeline compiling this hook lays out and binds.
+// frame set, set 3, bindings 40-95 (UserFrameSet.h), which every pipeline compiling this hook lays out and binds.
 //
 // sfeUserGrade is given a pixel in AgX's own space, 0 to 1 and display-encoded, exposed and with the settings' contrast,
 // its luminance `luma`, and the settings' saturation. It may change the colour and the saturation: the tonemap then takes

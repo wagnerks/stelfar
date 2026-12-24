@@ -31,6 +31,25 @@ namespace SFE::EditorProtocol {
 #endif
 	}
 
+	// A thread waiting on it -- for a client, for bytes -- comes out of its wait: Windows sees to that as the socket is
+	// closed, elsewhere only its shutting down does.
+	static void closeSocket(native_socket_t sock)
+	{
+#ifdef _WIN32
+		closesocket(sock);
+#else
+		::shutdown(sock, SHUT_RDWR);
+		::close(sock);
+#endif
+	}
+
+	// One who has gone is a failed send, not a signal that ends the program (MSG_NOSIGNAL; Windows has no such signal).
+#ifdef _WIN32
+	static constexpr int kSendFlags = 0;
+#else
+	static constexpr int kSendFlags = MSG_NOSIGNAL;
+#endif
+
 	static bool sNetworkReady = false;
 
 	TcpSocket::~TcpSocket()
@@ -66,19 +85,11 @@ namespace SFE::EditorProtocol {
 	void TcpSocket::close()
 	{
 		if (mSocket != static_cast<uintptr_t>(kInvalidSocket)) {
-#ifdef _WIN32
-			closesocket(static_cast<native_socket_t>(mSocket));
-#else
-			::close(static_cast<native_socket_t>(mSocket));
-#endif
+			closeSocket(static_cast<native_socket_t>(mSocket));
 			mSocket = static_cast<uintptr_t>(kInvalidSocket);
 		}
 		if (mListenSocket != static_cast<uintptr_t>(kInvalidSocket)) {
-#ifdef _WIN32
-			closesocket(static_cast<native_socket_t>(mListenSocket));
-#else
-			::close(static_cast<native_socket_t>(mListenSocket));
-#endif
+			closeSocket(static_cast<native_socket_t>(mListenSocket));
 			mListenSocket = static_cast<uintptr_t>(kInvalidSocket);
 		}
 		mConnected = false;
@@ -104,19 +115,11 @@ namespace SFE::EditorProtocol {
 		addr.sin_addr.s_addr = htonl(INADDR_ANY);
 		addr.sin_port = htons(port);
 		if (::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-#ifdef _WIN32
-			closesocket(sock);
-#else
-			::close(sock);
-#endif
+			closeSocket(sock);
 			return false;
 		}
 		if (::listen(sock, 1) != 0) {
-#ifdef _WIN32
-			closesocket(sock);
-#else
-			::close(sock);
-#endif
+			closeSocket(sock);
 			return false;
 		}
 
@@ -165,20 +168,12 @@ namespace SFE::EditorProtocol {
 		addr.sin_family = AF_INET;
 		addr.sin_port = htons(port);
 		if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
-#ifdef _WIN32
-			closesocket(sock);
-#else
-			::close(sock);
-#endif
+			closeSocket(sock);
 			return false;
 		}
 
 		if (::connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-#ifdef _WIN32
-			closesocket(sock);
-#else
-			::close(sock);
-#endif
+			closeSocket(sock);
 			return false;
 		}
 
@@ -202,7 +197,7 @@ namespace SFE::EditorProtocol {
 		std::lock_guard lock(mSendMutex);
 		size_t sent = 0;
 		while (sent < size) {
-			const int chunk = ::send(static_cast<native_socket_t>(mSocket), reinterpret_cast<const char*>(data + sent), static_cast<int>(size - sent), 0);
+			const int chunk = ::send(static_cast<native_socket_t>(mSocket), reinterpret_cast<const char*>(data + sent), static_cast<int>(size - sent), kSendFlags);
 			if (chunk <= 0) {
 				mConnected = false;
 				return false;

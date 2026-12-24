@@ -59,6 +59,8 @@ namespace SFE {
 		std::string cameraPos;                // --camera x,y,z
 		std::string cameraRot;                // --camera-rot x,y,z (degrees)
 		int frameLimit = 0;                   // --frames n: leave after n frames; 0 runs until closed
+		int width = 0;                        // --size WxH: the picture's size; 0 the application's own
+		int height = 0;
 		bool serve = false;                   // --serve: to the editor (RuntimeBridge), hidden unless --visible after it
 		uint16_t servePort = EditorProtocol::kDefaultPort;   // --serve-port
 		bool visible = true;                  // --headless, --visible, --serve, as they come; a capture hides unless --visible

@@ -11,16 +11,19 @@
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::Render {
-	// The application's frame data: descriptor set 3 of every pipeline that takes it, bindings 40-71, declared by the
-	// application before the renderer is made (2D textures, 2D array textures, storage buffers and one uniform block);
-	// 61-63 are the engine's own (Decals). A draw whose shaders read one past 63 is checked the slow way (BoundSets::usedMasks).
+	// The application's frame data: descriptor set 3 of every pipeline that takes it, bindings 40-95, declared by the
+	// application before the renderer is made (2D textures, 2D array textures, storage buffers and one uniform block).
+	// The bindings past them, 96-103, are the engine's own, for what of its data every one of those pipelines reads (the
+	// decals'): the application cannot take one, nor the engine one of the application's.
 	// A pass whose shaders compile an application's hook (sfe_user_*.glsl) or read the set lays it out (extend) and binds
 	// it (bind); producers publish into it in their prepare(); RenderSystem makes, writes and frees it.
 	class UserFrameSet {
 	public:
 		static constexpr uint32_t kSet = 3;
 		static constexpr uint32_t kFirstBinding = 40;
-		static constexpr uint32_t kLastBinding = 71;
+		static constexpr uint32_t kLastBinding = 95;
+		static constexpr uint32_t kFirstOwn = 96;
+		static constexpr uint32_t kLastOwn = 103;
 
 		enum class Kind : uint8_t { Texture2D, Texture2DArray, StorageBuffer, UniformBlock };
 		// What a texture binding holds while nothing is published: one texel (one layer) of RGBA8 0 or 255.
@@ -37,9 +40,11 @@ namespace SFE::Render {
 		static UserFrameSet& instance();
 
 		// Before the renderer is made, main thread. False, logged (LOG_ERROR "UserFrameSet: ..."), for a binding outside
-		// 40-71, one declared already, a second UniformBlock, a block or buffer of 0 bytes or not a multiple of 16, or
+		// 40-95, one declared already, a second UniformBlock, a block or buffer of 0 bytes or not a multiple of 16, or
 		// after create(). The block's CPU copy (zeros) exists from its declaration on.
 		bool declare(const Binding& binding);
+		// The engine's own, by the same rules within kFirstOwn-kLastOwn; one declared already as it is asked now stands.
+		bool declareOwn(const Binding& binding);
 		const std::vector<Binding>& declared() const; // in binding order
 
 		// RenderSystem's constructor, before any pass is made: the layout (every declared binding, every stage that
@@ -98,9 +103,10 @@ namespace SFE::Render {
 		size_t ownedObjects() const;
 
 	private:
-		static constexpr size_t kBindings = kLastBinding - kFirstBinding + 1;
+		static constexpr size_t kBindings = kLastOwn - kFirstBinding + 1;
 		static constexpr uint32_t kNone = 0xFFFFFFFFu;
 
+		bool declareWithin(const Binding& binding, uint32_t first, uint32_t last);
 		// extend()'s: a pipeline's set layouts given the user layout at kSet.
 		void extendLayouts(std::vector<DescriptorSetLayoutHandle>& layouts) const;
 

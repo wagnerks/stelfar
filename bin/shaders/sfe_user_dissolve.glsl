@@ -7,7 +7,7 @@
 // shadows (cascadeShadowMap.fs, pointLightMap.fs). An application stands in for this file with one of the same name in
 // its content's shaders/. It is included at file scope after sfe.glsl and sfe_material.glsl, in every one of those
 // passes, so a body here reads its argument, the helpers of those two, and its own frame data in the user frame set,
-// set 3, bindings 40-71 (UserFrameSet.h), which every pipeline compiling this hook lays out and binds; not an entity's
+// set 3, bindings 40-95 (UserFrameSet.h), which every pipeline compiling this hook lays out and binds; not an entity's
 // words (sfe_words.glsl), which the shadow casters' vertex shaders do not hand on.
 //
 // sfeUserDissolveKeeps is given a texel's linear albedo (its colour map's, times the material's own colour) and says

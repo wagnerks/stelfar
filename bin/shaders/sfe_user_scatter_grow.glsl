@@ -6,7 +6,7 @@
 // map of it (sfeScatterMap), the props the things keep off (sfeScatterCovered), the layer's kinds and models
 // (sfeScatterKinds, sfeScatterModel, sfeScatterKindHeight, sfeScatterModelHeight), the cell's own random numbers
 // (sfeScatterRandom, sfeScatterHash, sfeScatterPoint) and the helpers of sfe.glsl and sfe_scatter.glsl. It may declare
-// its own frame data in the user frame set, set 3, bindings 40-71 (UserFrameSet.h), which the pipeline compiling this
+// its own frame data in the user frame set, set 3, bindings 40-95 (UserFrameSet.h), which the pipeline compiling this
 // hook lays out and binds.
 //
 // sfeUserScatterGrow is given the cell and puts its things with sfeScatterPut, at most the layer's perCell of them

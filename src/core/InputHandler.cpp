@@ -22,6 +22,10 @@ namespace SFE::CoreModule {
 		Input::button(static_cast<MouseButton>(btn), static_cast<InputEventType>(act));
 	}
 
+	void InputHandler::characterCallback(unsigned int character) {
+		Input::character(static_cast<char32_t>(character));
+	}
+
 	void InputHandler::init(Render::Window* window) {
 		window->setInputMode(Render::CursorType::NORMAL);
 
@@ -29,6 +33,7 @@ namespace SFE::CoreModule {
 		window->mouseButtonCallback = &InputHandler::mouseBtnInput;
 		window->cursorPosCallback = &InputHandler::mouseCallback;
 		window->scrollCallback = &InputHandler::scrollCallback;
+		window->characterCallback = &InputHandler::characterCallback;
 	}
 
 	void InputHandler::injectKey(int key, int action) {
@@ -48,5 +53,9 @@ namespace SFE::CoreModule {
 
 	void InputHandler::injectScroll(double xOffset, double yOffset) {
 		Input::wheel(static_cast<float>(yOffset));
+	}
+
+	void InputHandler::injectCharacter(char32_t character) {
+		Input::character(character);
 	}
 }

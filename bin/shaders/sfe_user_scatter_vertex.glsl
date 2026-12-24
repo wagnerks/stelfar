@@ -3,7 +3,7 @@
 // A hook of scatter.vs (Render::Scatter): a vertex of a thing as its pose moves it, into the G-buffer and into the
 // shadow maps alike. An application stands in for this file with one of the same name in its content's shaders/. It is
 // included at file scope after sfe.glsl, sfe_scatter.glsl and the shared matrices (`matrices`, set 0 binding 5), so a
-// body here reads its arguments, those, and its own frame data in the user frame set, set 3, bindings 40-71
+// body here reads its arguments, those, and its own frame data in the user frame set, set 3, bindings 40-95
 // (UserFrameSet.h), which the pipeline compiling this hook lays out and binds.
 //
 // sfeUserScatterVertex is given the thing's pose (sfeUserScatterPose's), whether its shape is solid (a surface, its

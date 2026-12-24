@@ -603,7 +603,7 @@ namespace SFE::Render {
 		SfeCullView frustumParams(const FrustumModule::Frustum& frustum) const;
 		bool cull(CommandListHandle cmd, List list, View& view, SfeCullView& params);
 		// The cull's dispatch alone, without the pack after it: the slot of its params, or -1 when nothing is drawn.
-		int dispatchCull(CommandListHandle cmd, List list, View& view, SfeCullView& params, const ShadowSide& side = {});
+		int dispatchCull(CommandListHandle cmd, List list, View& view, SfeCullView& params, const ShadowSide& side);
 		// The cull's commands of one phase packed, a group's live ones first, for each view with the slot of its cull:
 		// every view's stretches counted, a barrier, then every view's written. After a barrier on the culls.
 		void pack(CommandListHandle cmd, const ListData& data, const std::vector<std::pair<View*, uint32_t>>& views, bool secondPhase);

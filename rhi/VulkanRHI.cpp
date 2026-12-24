@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -241,8 +242,8 @@ namespace SFE::Render {
 			return true;
 		}
 
-		if (!hostSurface().window) {
-			RhiLog::fatal("VulkanRHI::init: window is not created");
+		if (const auto surface = hostSurface(); !surface.window && (surface.backbufferWidth <= 0 || surface.backbufferHeight <= 0)) {
+			RhiLog::fatal("VulkanRHI::init: no window, and no size to draw at without one");
 			return false;
 		}
 
@@ -281,7 +282,7 @@ namespace SFE::Render {
 		// The queue as any submit holds it: vkDeviceWaitIdle waits on every queue of the device, and a thread sending
 		// what it made (sendInits) may be submitting meanwhile.
 		std::lock_guard lock(m_queueMutex);
-		vkDeviceWaitIdle(m_device);
+		noticedDeviceWaitIdle(m_device);
 	}
 
 	void VulkanRHI::waitIdle() {
@@ -376,6 +377,9 @@ namespace SFE::Render {
 			if (pass.renderPass != VK_NULL_HANDLE) {
 				vkDestroyRenderPass(m_device, pass.renderPass, nullptr);
 			}
+			if (pass.keepsRest != VK_NULL_HANDLE) {
+				vkDestroyRenderPass(m_device, pass.keepsRest, nullptr);
+			}
 		});
 		m_renderPasses.clear();
 
@@ -396,8 +400,8 @@ namespace SFE::Render {
 		destroyBlitPipeline();
 		destroyPipelineCache();
 		destroyUploadRings();
-		destroyTimestampQueries();
 		destroyPassCounts();
+		destroyTimestampQueries();
 
 		destroyImmediates();
 		if (m_sceneCommandPool != VK_NULL_HANDLE) {
@@ -473,6 +477,14 @@ namespace SFE::Render {
 	}
 
 	bool VulkanRHI::createInstance() {
+#ifdef __linux__
+		// Mesa's Intel driver has the GPU write the draws of an indirect list: a short one's into the command buffer itself, a
+		// long one's into a ring. By the first way a UHD 630 (Mesa 25.2.8) is lost in a scene's first frames, every time; the
+		// same lists by the ring, or one draw after another, are drawn. So all of them go by the ring, the quicker of the two.
+		// An option of the driver is a variable of its name, read as the instance is made; other drivers have none such, and
+		// one set outside stays.
+		setenv("generated_indirect_ring_threshold", "1", 0);
+#endif
 		VkApplicationInfo appInfo{};
 		appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
 		appInfo.pApplicationName = "StelForgeRuntime";
@@ -481,9 +493,21 @@ namespace SFE::Render {
 		appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
 		appInfo.apiVersion = VK_API_VERSION_1_2;
 
-		uint32_t glfwExtensionCount = 0;
-		const char** glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtensionCount);
-		std::vector<const char*> extensions(glfwExtensions, glfwExtensions + glfwExtensionCount);
+		// The window's surface, or with no window (a machine with no display) one that is shown nowhere: the frames go to
+		// a swapchain all the same, so nothing else here knows of it.
+		std::vector<const char*> extensions;
+		if (hostSurface().window) {
+			uint32_t count = 0;
+			const char** ofWindow = glfwGetRequiredInstanceExtensions(&count);
+			extensions.assign(ofWindow, ofWindow + count);
+		}
+		else if (hasInstanceExtension(VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME)) {
+			extensions = { VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME };
+		}
+		else {
+			RhiLog::fatal("VulkanRHI: no window, and no VK_EXT_headless_surface to draw without one");
+			return false;
+		}
 		const bool debugUtils = hasInstanceExtension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
 		bool alreadyHasDebugUtils = false;
 		for (const char* ext : extensions) {
@@ -561,6 +585,15 @@ namespace SFE::Render {
 
 	bool VulkanRHI::createSurface() {
 		auto* glfwWindow = hostSurface().window;
+		if (!glfwWindow) {
+			const auto create = reinterpret_cast<PFN_vkCreateHeadlessSurfaceEXT>(vkGetInstanceProcAddr(m_instance, "vkCreateHeadlessSurfaceEXT"));
+			VkHeadlessSurfaceCreateInfoEXT info{ VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT };
+			if (!create || create(m_instance, &info, nullptr, &m_surface) != VK_SUCCESS) {
+				RhiLog::fatal("VulkanRHI: vkCreateHeadlessSurfaceEXT failed");
+				return false;
+			}
+			return true;
+		}
 		if (glfwCreateWindowSurface(m_instance, glfwWindow, nullptr, &m_surface) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: glfwCreateWindowSurface failed");
 			return false;
@@ -1532,7 +1565,9 @@ namespace SFE::Render {
 	// callback; asking the surface each frame needs no window class and no callback chain.
 	bool VulkanRHI::swapchainOutOfDate() const {
 		const RhiSurface surface = hostSurface();
-		return surface.window && (surface.backbufferWidth != static_cast<int>(m_swapchainExtent.width)
+		// No window and no size: a host that has let go of both.
+		const bool any = surface.window || surface.backbufferWidth > 0;
+		return any && (surface.backbufferWidth != static_cast<int>(m_swapchainExtent.width)
 			|| surface.backbufferHeight != static_cast<int>(m_swapchainExtent.height));
 	}
 

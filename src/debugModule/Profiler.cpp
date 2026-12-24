@@ -191,13 +191,23 @@ namespace SFE::Debug::Profiler {
 			return kept;
 		}
 
-		// A zone's name as shown: a type's as MSVC gives it ("class SFE::SystemsModule::RenderSystem") without its
-		// namespaces.
+		// Whether a zone is named by a type, as typeid gives it: "class SFE::SystemsModule::RenderSystem" by MSVC, mangled
+		// by GCC and Clang ("N3SFE13SystemsModule12RenderSystemE", "12RenderSystem").
+		bool isType(const std::string_view name) {
+#ifdef _MSC_VER
+			return name.starts_with("class ") || name.starts_with("struct ");
+#else
+			const auto digit = [&](const size_t at) { return at < name.size() && name[at] >= '0' && name[at] <= '9'; };
+			return (digit(0) || (name.starts_with("N") && digit(1))) && name.find(' ') == std::string_view::npos;
+#endif
+		}
+
+		// A zone's name as shown: a type's without its namespaces.
 		const std::string& shown(State& s, const char* name) {
 			auto [it, added] = s.shownNames.try_emplace(name);
 			if (added) {
 				const std::string_view text(name);
-				it->second = text.rfind("class ", 0) == 0 || text.rfind("struct ", 0) == 0 ? LoadTrace::plainName(text) : std::string(text);
+				it->second = isType(text) ? LoadTrace::plainName(text) : std::string(text);
 			}
 			return it->second;
 		}

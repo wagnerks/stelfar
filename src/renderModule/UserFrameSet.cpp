@@ -66,15 +66,27 @@ namespace SFE::Render {
 	}
 
 	bool UserFrameSet::declare(const Binding& binding) {
-		const auto refuse = [&](const char* why) {
-			LogsModule::Logger::LOG_ERROR("UserFrameSet: binding %u (%s) not declared: %s", binding.binding, binding.name ? binding.name : "", why);
+		return declareWithin(binding, kFirstBinding, kLastBinding);
+	}
+
+	bool UserFrameSet::declareOwn(const Binding& binding) {
+		// Its parts are made again with the device (Render::DeviceLife), what they declared kept.
+		if (const auto* known = find(binding.binding); known && known->kind == binding.kind && known->bytes == binding.bytes) {
+			return true;
+		}
+		return declareWithin(binding, kFirstOwn, kLastOwn);
+	}
+
+	bool UserFrameSet::declareWithin(const Binding& binding, const uint32_t first, const uint32_t last) {
+		const auto refuse = [&](const std::string& why) {
+			LogsModule::Logger::LOG_ERROR("UserFrameSet: binding %u (%s) not declared: %s", binding.binding, binding.name ? binding.name : "", why.c_str());
 			return false;
 		};
 		if (created()) {
 			return refuse("the set is made already; an application declares before the renderer is made");
 		}
-		if (binding.binding < kFirstBinding || binding.binding > kLastBinding) {
-			return refuse("outside 40-71");
+		if (binding.binding < first || binding.binding > last) {
+			return refuse("outside " + std::to_string(first) + "-" + std::to_string(last));
 		}
 		if (find(binding.binding)) {
 			return refuse("declared already");

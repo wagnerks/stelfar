@@ -8,13 +8,18 @@
 #include <vector>
 
 namespace SFE::Network {
-	// A message's bytes, written field by field as they lie in memory: every machine that plays is little-endian x86
-	// and runs the same build, so nothing is swapped or packed.
+	// A message's bytes, written field by field as they lie in memory: every machine that plays is little-endian x86-64
+	// and runs the same code, so nothing is swapped or packed. Its system may be another's: no wchar_t, and no long where
+	// it is not the system's 64-bit whole number itself (4 bytes on Windows, 8 elsewhere).
+	template <typename T>
+	concept OnTheWire = std::is_trivially_copyable_v<T> && !(std::is_same_v<T, long> && !std::is_same_v<T, int64_t>)
+		&& !(std::is_same_v<T, unsigned long> && !std::is_same_v<T, uint64_t>) && !std::is_same_v<T, wchar_t> && !std::is_same_v<T, long double>;
+
 	class NetWriter {
 	public:
 		template <typename T>
 		NetWriter& write(const T& value) {
-			static_assert(std::is_trivially_copyable_v<T>);
+			static_assert(OnTheWire<T>);
 			const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
 			mBytes.insert(mBytes.end(), bytes, bytes + sizeof(T));
 			return *this;
@@ -42,7 +47,7 @@ namespace SFE::Network {
 
 		template <typename T>
 		T read() {
-			static_assert(std::is_trivially_copyable_v<T>);
+			static_assert(OnTheWire<T>);
 			T value{};
 			if (mPos + sizeof(T) > mSize) {
 				mOk = false;

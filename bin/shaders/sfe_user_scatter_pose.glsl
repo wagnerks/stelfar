@@ -4,7 +4,7 @@
 // eye and the shadows draw -- what of it is its own and the same for each of its vertices. An application stands in for
 // this file with one of the same name in its content's shaders/. It is included at file scope after sfe.glsl,
 // sfe_scatter.glsl, the shared matrices (`matrices`, set 0 binding 5) and sfe_wind.glsl, so a body here reads its
-// arguments, those, and its own frame data in the user frame set, set 3, bindings 40-71 (UserFrameSet.h), which the
+// arguments, those, and its own frame data in the user frame set, set 3, bindings 40-95 (UserFrameSet.h), which the
 // pipeline compiling this hook lays out and binds.
 //
 // sfeUserScatterPose is given the pose as the engine made it -- standing where it was placed, as big as the thinning

@@ -6,7 +6,7 @@
 //
 // deferred_shading.fs takes this file once, at file scope, after all its declarations and before its main: a copy may
 // read every one of them (the PushConstants block pc, the G-buffer's and the IBL's samplers, matrices, the sun's
-// shadow, sfe.glsl and sfe_pbr.glsl), and may declare its own frame data in the user frame set, set 3, bindings 40-71
+// shadow, sfe.glsl and sfe_pbr.glsl), and may declare its own frame data in the user frame set, set 3, bindings 40-95
 // (UserFrameSet.h), which every pipeline compiling this hook lays out and binds. A copy cannot take this file in by its
 // name: the name leads to the copy itself.
 

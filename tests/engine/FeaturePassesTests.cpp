@@ -615,7 +615,8 @@ namespace SFE::EngineTests {
 			step(1);
 		});
 		size_t features = 0;
-		for (const auto& entry : Render::defaultPasses().entries()) {
+		const auto passes = Render::defaultPasses();
+		for (const auto& entry : passes.entries()) {
 			// An anchor kept in the list and never made has nothing to let go of.
 			if (!entry.enabled) {
 				continue;

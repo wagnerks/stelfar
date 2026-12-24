@@ -520,18 +520,18 @@ namespace SFE::Render {
 		return lines;
 	}
 
-	bool BoundSets::usedMasks(const std::vector<SpirvResource>& used, std::array<uint64_t, kMaxSets>& masks) {
-		masks.fill(0);
+	bool BoundSets::usedMasks(const std::vector<SpirvResource>& used, std::array<Mask, kMaxSets>& masks) {
+		masks.fill({});
 		bool all = true;
 		for (const auto& resource : used) {
 			if (!resource.used || resource.set >= kMaxSets) {
 				continue;
 			}
-			if (resource.binding >= 64) {
+			if (resource.binding >= kMaskBindings) {
 				all = false;
 				continue;
 			}
-			masks[resource.set] |= uint64_t{ 1 } << resource.binding;
+			masks[resource.set].set(resource.binding);
 		}
 		return all;
 	}
