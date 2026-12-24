@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/stelfar-white.svg">
+    <img src="docs/images/stelfar-black.svg" alt="Stelfar Engine" width="320">
+  </picture>
+</p>
+
 # Stelfar
 
 A C++23 game engine built as a static library: a GPU-driven deferred renderer over Vulkan, Direct3D 12, Direct3D 11 and
