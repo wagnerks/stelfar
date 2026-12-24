@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
 	byDefault("VK_LOADER_LAYERS_DISABLE", "~implicit~");
 	// Vulkan's validation layer where the loader finds it (VulkanRHI takes it only when asked); the backend goes on
 	// without it.
-	byDefault("STELFORGE_VALIDATION", "1");
+	byDefault("STELFAR_VALIDATION", "1");
 	// Direct3D's debug layer where Windows has it (the Graphics Tools feature); the backends go on without it.
 	byDefault("SFE_D3D_DEBUG", "1");
 	SFE::Render::setRhiLogSink(SFE::Render::Tests::captureRhiLog);

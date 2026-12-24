@@ -219,7 +219,7 @@ namespace SFE {
 		if (!contentDir.empty()) {
 			return contentDir;
 		}
-		if (const char* given = env("STELFORGE_CONTENT")) {
+		if (const char* given = env("STELFAR_CONTENT")) {
 			return given;
 		}
 		return FileSystem::guessContentRoot();
@@ -229,7 +229,7 @@ namespace SFE {
 		const Env& env) const {
 		const auto content = contentRoot(env);
 		FileSystem::setRoot(content.string());
-		if (const char* given = env("STELFORGE_ENGINE_CONTENT")) {
+		if (const char* given = env("STELFAR_ENGINE_CONTENT")) {
 			FileSystem::setEngineRoot(given);
 		}
 		else if (engineRootFallback) {

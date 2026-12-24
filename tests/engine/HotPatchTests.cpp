@@ -117,7 +117,7 @@ TEST(HotPatch, ReadsTheProgramItRunsIn) {
 	// The engine's own object files, out of its library, which keeps their paths from its own folder.
 	const auto& modules = p.modules();
 	EXPECT_TRUE(std::any_of(modules.begin(), modules.end(), [](const Patcher::Module& m) {
-		return m.key == "StelForgeEngine:Patcher.obj" && std::filesystem::exists(m.object);
+		return m.key == "Stelfar:Patcher.obj" && std::filesystem::exists(m.object);
 	})) << "the engine library's Patcher.obj is not found";
 	EXPECT_TRUE(std::filesystem::exists(versionObject(2))) << versionObject(2);
 }
