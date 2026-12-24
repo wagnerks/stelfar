@@ -20,6 +20,10 @@ the scene unshadowed, and so does one that casts none however bright it is -- a 
 shadows from the moon. A sun setting under a rising moon hands the shadows over by itself, as the moon grows the
 brighter.
 
+A point light or a spot may have a size (`mSize`, `size` in a scene: metres, the radius of the ball it shines from): what
+it draws on a wet or polished surface is that wide and as much dimmer, not a point (`cookTorranceBall`). Its shadow and
+how its light falls stay a point's.
+
 The engine makes no light of its own. A scene with none is lit by its environment alone.
 
 ## Environment
@@ -96,8 +100,8 @@ of what keeps the sky out, each for its own scale:
   frame (`frameInputs`);
 - what stands over the point (`SkyCoverPass`, its rays `SkyCoverRaysPass`): within the map's reach round the eye, a
   wood's crowns over its floor, looked for along rays round the up;
-- and the surface's own, apart from the sky: what stands next to it on the screen (`SSAOPass`) and its material's
-  occlusion map.
+- and the surface's own, apart from the sky: what stands next to it on the screen (`SSAOPass`, gathered over `AO/frames`
+  frames before its blur: `ssao_history.cs`) and its material's occlusion map.
 
 The eye's exposure takes the same share where it stands (`SkyCoverPass::kEye`: what stands over the eye and the
 enclosures round it, to the power of the stops the eye does not make up), eased with its adaptation. The pass is there

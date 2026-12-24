@@ -4,8 +4,10 @@
 #include "componentsModule/LightSourceComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "ecss/Registry.h"
+#include "propertiesModule/SceneComponents.h"
 #include "renderModule/Particles.h"
 #include "renderModule/SceneLights.h"
+#include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::EngineTests {
 	// The fields round the camera are kept as given until given again, and handed to the pass one after another, those
@@ -64,5 +66,37 @@ namespace SFE::EngineTests {
 
 		ECSHandler::destroyEntity(moon);
 		ECSHandler::destroyEntity(flash);
+	}
+
+	// How big a lamp is: kept with the scene, a point where the scene does not say, and given to what is lit by it.
+	TEST(Specks, ALampsSizeIsKeptWithTheSceneAndGivenToWhatItLights) {
+		using ComponentsModule::LightSourceComponent;
+		using Serializer = PropertiesModule::ComponentSerializer<LightSourceComponent>;
+		auto& registry = ECSHandler::registry();
+		const auto kept = [&](const Json::Value& fields) {
+			const auto id = registry.takeEntity();
+			Serializer::load(id, fields);
+			Json::Value saved;
+			if (auto light = registry.pinComponent<LightSourceComponent>(id)) {
+				Serializer::save(*light, saved);
+			}
+			ECSHandler::destroyEntity(id);
+			return saved["size"].asFloat();
+		};
+		Json::Value lantern;
+		lantern["type"] = "point";
+		EXPECT_EQ(kept(lantern), 0.f);
+		lantern["size"] = 0.25f;
+		EXPECT_EQ(kept(lantern), 0.25f);
+
+		Render::PointShadowFrame lamps;
+		lamps.lights.emplace_back().size = 0.25f;
+		lamps.lights.emplace_back();
+		SystemsModule::RenderData data;
+		data.frame.setData(Render::FrameId::PointShadow, &lamps);
+		Render::SfePointLight out[Render::kSfePointLights]{};
+		ASSERT_EQ(Render::sceneLights(data, out), 2);
+		EXPECT_EQ(out[0].size, 0.25f);
+		EXPECT_EQ(out[1].size, 0.f);
 	}
 }

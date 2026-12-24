@@ -119,6 +119,7 @@ namespace {
 		float position[3]{}; // metres, as the model has it
 		float normal[3]{};
 		float uv[3]{}; // xy its texture's, z its shape
+		float foot[2]{}; // where its card is rooted, x and z (ScatterRules::cardFeet)
 	};
 
 	uint64_t chunkKey(const uint32_t layer, const int cx, const int cz) {
@@ -597,6 +598,10 @@ void ScatterPass::State::loadModels() {
 						positions.push_back({ p.x, p.y, p.z });
 						vertexData.push_back(out);
 					}
+					const auto feet = Rules::cardFeet(mesh.indices, positions);
+					for (size_t v = 0; v < feet.size(); ++v) {
+						std::copy_n(feet[v].data(), 2, vertexData[firstVertex + v].foot);
+					}
 					// Its levels (Scatter/cardsPixels): every card, its biggest ones alone, its fewest, each coarser one
 					// on vertices of its own after the mesh's. A solid one, a surface and not cards, at the simplifier's
 					// coarser level for both.
@@ -890,6 +895,7 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float3, static_cast<uint32_t>(offsetof(Vertex, position)), false);
 		desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float3, static_cast<uint32_t>(offsetof(Vertex, normal)), false);
 		desc.layout.attributes.emplace_back(2, 0, VertexFormat::Float3, static_cast<uint32_t>(offsetof(Vertex, uv)), false);
+		desc.layout.attributes.emplace_back(3, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex, foot)), false);
 		desc.topology = PrimitiveTopology::Triangles;
 		desc.cullMode = CullMode::None;
 		desc.depthStencilState.depthTest = true;
@@ -1067,6 +1073,28 @@ void ScatterPass::State::takeScene(const std::vector<ecss::EntityId>* only) {
 			const float height = h[static_cast<size_t>(j) * side + i];
 			bandMin[band] = (std::min)(bandMin[band], height);
 			bandMax[band] = (std::max)(bandMax[band], height);
+		}
+	}
+	// And the cells given finer (HeightfieldFine), which may stand over or under their corners.
+	if (field.fine && field.fine->per > 0 && field.fine->cells.size() >= static_cast<size_t>(side - 1) * (side - 1)) {
+		const auto& fine = *field.fine;
+		const size_t square = static_cast<size_t>(fine.per + 1) * static_cast<size_t>(fine.per + 1);
+		for (uint32_t j = 0; j + 1 < side; ++j) {
+			for (uint32_t i = 0; i + 1 < side; ++i) {
+				const int32_t its = fine.cells[static_cast<size_t>(j) * (side - 1) + i];
+				if (its < 0 || (static_cast<size_t>(its) + 1) * square > fine.heights.size()) {
+					continue;
+				}
+				const auto from = fine.heights.begin() + static_cast<std::ptrdiff_t>(static_cast<size_t>(its) * square);
+				const auto [low, high] = std::minmax_element(from, from + static_cast<std::ptrdiff_t>(square));
+				const int bx = (std::min)(bandSide - 1, static_cast<int>(static_cast<float>(i) * step / kBandCell));
+				const int bz = (std::min)(bandSide - 1, static_cast<int>(static_cast<float>(j) * step / kBandCell));
+				const size_t band = static_cast<size_t>(bz) * bandSide + bx;
+				bandMin[band] = (std::min)(bandMin[band], *low);
+				bandMax[band] = (std::max)(bandMax[band], *high);
+				block.grid[2] = minHeight = (std::min)(minHeight, *low);
+				block.grid[3] = maxHeight = (std::max)(maxHeight, *high);
+			}
 		}
 	}
 	heights = AssetsModule::heightfieldHeightsTexture(field);

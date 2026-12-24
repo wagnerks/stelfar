@@ -231,23 +231,58 @@ namespace SFE::Render::Scatter {
 }
 
 namespace SFE::Render::ScatterRules {
-	CardLevel cardLevel(const std::vector<uint32_t>& indices, const std::vector<std::array<float, 3>>& positions, const float share, const float widen) {
-		std::vector<uint32_t> parent(positions.size());
-		for (uint32_t i = 0; i < parent.size(); ++i) {
-			parent[i] = i;
-		}
-		const auto root = [&](uint32_t v) {
-			while (parent[v] != v) {
-				v = parent[v] = parent[parent[v]];
+	namespace {
+		// The card each vertex is of, by one vertex of it: those of the triangles joined by a shared vertex.
+		std::vector<uint32_t> cardsOf(const std::vector<uint32_t>& indices, const size_t vertices) {
+			std::vector<uint32_t> parent(vertices);
+			for (uint32_t i = 0; i < parent.size(); ++i) {
+				parent[i] = i;
 			}
-			return v;
-		};
-		const size_t corners = indices.size() / 3 * 3;
-		for (size_t t = 0; t < corners; t += 3) {
-			const uint32_t a = root(indices[t]);
-			parent[root(indices[t + 1])] = a;
-			parent[root(indices[t + 2])] = a;
+			const auto root = [&](uint32_t v) {
+				while (parent[v] != v) {
+					v = parent[v] = parent[parent[v]];
+				}
+				return v;
+			};
+			for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+				const uint32_t a = root(indices[t]);
+				parent[root(indices[t + 1])] = a;
+				parent[root(indices[t + 2])] = a;
+			}
+			for (uint32_t i = 0; i < parent.size(); ++i) {
+				parent[i] = root(i);
+			}
+			return parent;
 		}
+	}
+
+	std::vector<std::array<float, 2>> cardFeet(const std::vector<uint32_t>& indices, const std::vector<std::array<float, 3>>& positions) {
+		const auto card = cardsOf(indices, positions.size());
+		std::vector<float> lowest(positions.size(), 1e30f);
+		std::vector<float> highest(positions.size(), -1e30f);
+		for (size_t v = 0; v < positions.size(); ++v) {
+			lowest[card[v]] = (std::min)(lowest[card[v]], positions[v][1]);
+			highest[card[v]] = (std::max)(highest[card[v]], positions[v][1]);
+		}
+		std::vector<std::array<float, 3>> sums(positions.size(), { 0.f, 0.f, 0.f });
+		for (size_t v = 0; v < positions.size(); ++v) {
+			const auto c = card[v];
+			if (positions[v][1] <= lowest[c] + 0.02f * (highest[c] - lowest[c])) {
+				sums[c] = { sums[c][0] + positions[v][0], sums[c][1] + positions[v][2], sums[c][2] + 1.f };
+			}
+		}
+		std::vector<std::array<float, 2>> feet(positions.size());
+		for (size_t v = 0; v < positions.size(); ++v) {
+			const auto& sum = sums[card[v]];
+			feet[v] = { sum[0] / sum[2], sum[1] / sum[2] };
+		}
+		return feet;
+	}
+
+	CardLevel cardLevel(const std::vector<uint32_t>& indices, const std::vector<std::array<float, 3>>& positions, const float share, const float widen) {
+		const auto parent = cardsOf(indices, positions.size());
+		const auto root = [&](const uint32_t v) { return parent[v]; };
+		const size_t corners = indices.size() / 3 * 3;
 		std::vector<float> area(parent.size(), 0.f);
 		float total = 0.f;
 		for (size_t t = 0; t < corners; t += 3) {

@@ -124,6 +124,7 @@ namespace AssetsModule {
 			return SFE::Math::Vec3{ -half + static_cast<float>(std::clamp(i, 0, n - 1)) * step + shift.x, heightOf(i, j) + shift.y,
 				-half + static_cast<float>(std::clamp(j, 0, n - 1)) * step + shift.z };
 		};
+		const bool finer = field.fine && field.fine->cells.size() >= static_cast<size_t>(n - 1) * static_cast<size_t>(n - 1);
 		// Whether the ground round a sample is moved off the grid: its normal then from where its neighbours are drawn.
 		const auto movedNear = [&](int i, int j) {
 			for (int b = -1; b <= 1; ++b) {
@@ -180,6 +181,10 @@ namespace AssetsModule {
 				}
 				for (int j = 0; j < j1 - j0; ++j) {
 					for (int i = 0; i < i1 - i0; ++i) {
+						// Given finer: a model of the application's draws it.
+						if (finer && field.fine->cells[static_cast<size_t>(j0 + j) * (n - 1) + (i0 + i)] >= 0) {
+							continue;
+						}
 						const unsigned a = static_cast<unsigned>(j * side + i);
 						const unsigned b = a + 1;
 						const unsigned c = a + static_cast<unsigned>(side);
@@ -278,9 +283,28 @@ namespace AssetsModule {
 		desc.format = SFE::Render::TextureFormat::R32F;
 		desc.usage = SFE::Render::TextureUsage::Sampled;
 		desc.debugName = "Heightfield heights";
+		// The cells given finer under the heights (sfe_scatter.glsl, sfeScatterGround): as many rows again, a texel a cell,
+		// 1 + which square is its own or 0, the row's last texel of the first of them the pieces a cell's side is cut into;
+		// then the squares, one height after another along the rows.
+		auto heights = field.heights;
+		if (field.fine && field.fine->per > 0 && !field.fine->heights.empty() && field.fine->cells.size() >= (n - 1) * (n - 1)) {
+			const auto& fine = *field.fine;
+			const size_t rows = (fine.heights.size() + n - 1) / n;
+			auto texels = std::make_shared<std::vector<float>>(n * (2 * n + rows), 0.f);
+			std::copy_n(field.heights->begin(), n * n, texels->begin());
+			for (size_t j = 0; j + 1 < n; ++j) {
+				for (size_t i = 0; i + 1 < n; ++i) {
+					(*texels)[n * (n + j) + i] = static_cast<float>(fine.cells[j * (n - 1) + i] + 1);
+				}
+			}
+			(*texels)[n * n + n - 1] = static_cast<float>(fine.per);
+			std::copy(fine.heights.begin(), fine.heights.end(), texels->begin() + static_cast<std::ptrdiff_t>(2 * n * n));
+			desc.height = static_cast<uint32_t>(2 * n + rows);
+			heights = std::move(texels);
+		}
 		auto* texture = assets->createAsset<Texture>(name);
 		// Made again with each device from the heights it was made of.
-		TextureHandler::madeBy(*texture, [desc, heights = field.heights](Texture& made) {
+		TextureHandler::madeBy(*texture, [desc, heights](Texture& made) {
 			made.texture = SFE::Engine::instance()->rhi()->createTexture(desc, heights->data());
 		});
 		return texture->texture;
@@ -291,8 +315,9 @@ namespace AssetsModule {
 		const size_t count = n < 2 ? 0 : static_cast<size_t>(n) * static_cast<size_t>(n);
 		const bool shifted = field.shifts && field.shifts->size() >= 3 * count;
 		const bool split = field.diagonals && field.diagonals->size() >= static_cast<size_t>(n - 1) * static_cast<size_t>(n - 1);
+		const bool finer = field.fine && field.fine->cells.size() >= static_cast<size_t>(n - 1) * static_cast<size_t>(n - 1);
 		std::vector<float> texels;
-		if (count == 0 || (!shifted && !split)) {
+		if (count == 0 || (!shifted && !split && !finer)) {
 			return texels;
 		}
 		texels.assign(4 * count, 0.f);
@@ -306,6 +331,9 @@ namespace AssetsModule {
 				}
 				if (split && i < n - 1 && j < n - 1 && (*field.diagonals)[static_cast<size_t>(j) * (n - 1) + i] != 0) {
 					texels[4 * at + 3] = 1.f;
+				}
+				if (finer && i < n - 1 && j < n - 1 && field.fine->cells[static_cast<size_t>(j) * (n - 1) + i] >= 0) {
+					texels[4 * at + 3] += 2.f;
 				}
 			}
 		}

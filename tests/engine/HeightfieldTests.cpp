@@ -313,6 +313,51 @@ namespace SFE::EngineTests {
 		}
 	}
 
+	// Cells given finer (HeightfieldFine) are left out of the mesh, a model of the application's drawing them, and no other;
+	// the ground drawn dense near the camera is told of them (heightfieldShiftTexels), whether they are split across or not.
+	TEST(Heightfield, CellsGivenFinerAreNotDrawn) {
+		const ScratchRoot root;
+		constexpr int kN = 41;
+		auto heights = std::make_shared<std::vector<float>>(static_cast<size_t>(kN) * kN, 1.f);
+		ComponentsModule::HeightfieldComponent field{ kN, 40.f, heights, 0x401 };
+		const auto triangles = [](AssetsModule::Model* model) {
+			size_t count = 0;
+			for (const auto* chunk : (*model->getLODs())[0].meshes) {
+				count += chunk->mesh.indices.size() / 3;
+			}
+			return count;
+		};
+		auto* whole = AssetsModule::heightfieldModel(field, groundMaterial(), "builtin:heightfield tests:whole");
+		ASSERT_NE(whole, nullptr);
+		auto fine = std::make_shared<ComponentsModule::HeightfieldFine>();
+		fine->per = 2;
+		fine->cells.assign(static_cast<size_t>(kN - 1) * (kN - 1), -1);
+		// Two cells, one either side of the chunks' edge (kTerrainChunkCells).
+		fine->cells[5 * (kN - 1) + 31] = 0;
+		fine->cells[5 * (kN - 1) + 32] = 1;
+		fine->heights.assign(2 * 9, 1.5f);
+		auto diagonals = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(kN - 1) * (kN - 1), uint8_t{ 0 });
+		(*diagonals)[5 * (kN - 1) + 32] = 1;
+		field.fine = fine;
+		field.diagonals = diagonals;
+		field.key = 0x402;
+		auto* holed = AssetsModule::heightfieldModel(field, groundMaterial(), "builtin:heightfield tests:finer");
+		ASSERT_NE(holed, nullptr);
+		EXPECT_EQ(triangles(holed) + 4, triangles(whole));
+		for (const auto* chunk : (*holed->getLODs())[0].meshes) {
+			const auto& mesh = chunk->mesh;
+			for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+				const auto middle = (mesh.vertices[mesh.indices[t]].position + mesh.vertices[mesh.indices[t + 1]].position + mesh.vertices[mesh.indices[t + 2]].position) / 3.f;
+				EXPECT_FALSE(middle.x > -20.f + 31.f && middle.x < -20.f + 33.f && middle.z > -20.f + 5.f && middle.z < -20.f + 6.f) << middle.x << ", " << middle.z;
+			}
+		}
+		const auto texels = AssetsModule::heightfieldShiftTexels(field);
+		ASSERT_EQ(texels.size(), 4u * kN * kN);
+		EXPECT_EQ(texels[4 * (5 * kN + 31) + 3], 2.f);
+		EXPECT_EQ(texels[4 * (5 * kN + 32) + 3], 3.f);
+		EXPECT_EQ(texels[4 * (5 * kN + 33) + 3], 0.f);
+	}
+
 	// A wall's top row pushed out past its foot (HeightfieldComponent::shifts), and down by 10 cm: the moved vertices
 	// drawn moved, their texCoords and heights where they are drawn; the foot's vertex, now under the top, faces out and
 	// down; the ground a row off unmoved, its normal its heights' as ever. Its height and slopes (what stands on it) its

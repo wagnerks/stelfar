@@ -251,11 +251,11 @@ namespace SFE::ModelCacheTests {
 
 	// Real files of each kind the importer reads -- an FBX and a Collada with a skeleton and animations, a glTF with its
 	// buffer and PBR maps, an OBJ with its .mtl and maps beside it -- read and kept by ModelLoader, come back from the
-	// cache as they were kept: written again, byte for byte the same. The files are the tests' own (engine/tests/data),
-	// named from the tests' content root, the engine's assets (engine/bin).
+	// cache as they were kept: written again, byte for byte the same. The files are the tests' own, made by
+	// engine/tests/data/make_models.py and named from the tests' content root, the engine's assets (engine/bin).
 	TEST(ModelCache, RealModelsComeBackAsTheyWereKept) {
-		for (const std::string path : { "../tests/data/models/animatedPeasant.fbx", "../tests/data/models/dance/dancing_vampire.dae",
-			"../tests/data/models/backpack/scene.gltf", "../tests/data/models/gas-tank/Gas Tank.obj" }) {
+		for (const std::string path : { "../tests/data/models/walker/walker.fbx", "../tests/data/models/walker/walker.dae",
+			"../tests/data/models/churn/churn.gltf", "../tests/data/models/churn/churn.obj" }) {
 			// Read from its files, unless the cache has it already.
 			ASSERT_NE(ModelLoader::instance()->load(path), nullptr) << path;
 			const auto file = ModelCache::file(path);
@@ -268,6 +268,9 @@ namespace SFE::ModelCacheTests {
 			std::vector<ModelCache::Source> sources;
 			ASSERT_TRUE(ModelCache::read(path, meshes, armature, animations, &sources)) << path;
 			EXPECT_FALSE(sources.empty()) << path << ": the files it was read from";
+			const bool walks = path.find("walker") != std::string::npos;
+			EXPECT_EQ(!armature.bones.empty(), walks) << path << ": its skeleton";
+			EXPECT_EQ(!animations.empty(), walks) << path << ": its walk";
 			ModelCache::write(path, meshes, armature, animations, sources);
 			EXPECT_EQ(bytesOf(file), kept) << path;
 		}

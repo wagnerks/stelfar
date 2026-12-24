@@ -20,7 +20,8 @@ namespace SFE::Render {
 		                         // divided by a whole number
 		float deepest = 0.f;     // metres the application lowers the ground at most: the mesh goes max(1, 2 deepest) under
 		TextureHandle shifts{};  // RGBA32F, a texel a mesh vertex: how far it is moved, x, y and z, and w 1 where the cell
-		                         // it is the first corner of is split across (AssetsModule::heightfieldShiftTexels of the
+		                         // it is the first corner of is split across, 2 more where that cell is not drawn, given
+		                         // finer by a model of its own (AssetsModule::heightfieldShiftTexels of the
 		                         // mesh's HeightfieldComponent); none, not moved
 		ecss::EntityId host = ecss::INVALID_ID; // the copy whose mesh it is drawn over, the heightfield model's of `heights`
 	};

@@ -618,12 +618,15 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		}
 		const bool laid = prepass && group.cutout && group.vertexShader == ComponentsModule::DefaultGBufferVS
 			&& group.fragmentShader == ComponentsModule::DefaultGBufferMaskedFS;
-		const auto its = group.drawClass == ComponentsModule::DrawClass::Ground ? Turn::Ground
-			: group.drawClass == ComponentsModule::DrawClass::Cutout ? Turn::Cutout : Turn::Solid;
 		const auto& resolved = resolve(index, group, fillMode, wordless, laid);
 		if (resolved.pipelines.empty()) {
 			continue;
 		}
+		// Whatever is drawn in rounds goes with the ground, whatever its class: only shadeGround puts the pixels a round
+		// left in the stencil for the next. Drawn with the solid surfaces, its later rounds found none marked, and what the
+		// first left them kept its depth with no colour: a hole onto what was drawn before it.
+		const auto its = group.drawClass == ComponentsModule::DrawClass::Ground || resolved.rounds > 1 ? Turn::Ground
+			: group.drawClass == ComponentsModule::DrawClass::Cutout ? Turn::Cutout : Turn::Solid;
 		const uint32_t listed = static_cast<uint32_t>(index) | (laid ? kLaid : 0u);
 		if (laid) {
 			turns[static_cast<size_t>(Turn::Prepass)].push_back({ resolved.pipelines[0].id, listed, group.textureKey, &resolved });

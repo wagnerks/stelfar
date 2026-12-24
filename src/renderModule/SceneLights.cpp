@@ -53,6 +53,7 @@ namespace SFE::Render {
 				light.bias = lit.bias;
 				light.samples = lit.samples;
 				light.radius = lit.radius;
+				light.size = lit.size;
 				light.offset = lit.firstFace;
 				light.Layers = lit.faces;
 				light.Type = lit.spot ? 1 : 0;

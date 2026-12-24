@@ -105,7 +105,9 @@ layout(SFE_SET(0, 16), std140) uniform ScatterBlock {
 layout(SFE_SET(0, 17)) uniform sampler2D scatterHeights;
 
 // The field's height at `local` (x/z from its middle), on the very triangle drawn there (AssetsModule::heightfieldHeight:
-// each cell split from its +x corner to its +z one), and how steep it is there (1 - the normal's y).
+// each cell split from its +x corner to its +z one), and how steep it is there (1 - the normal's y). A cell given finer
+// (HeightfieldFine) is read by its own square of heights: which one in the rows under the field's, the squares after those
+// (AssetsModule::heightfieldHeightsTexture).
 float sfeScatterGround(vec2 local, out float slope) {
     int n = int(scatter.grid.x + 0.5);
     float step = scatter.grid.y;
@@ -113,10 +115,24 @@ float sfeScatterGround(vec2 local, out float slope) {
     vec2 g = clamp((local + halfSize) / step, vec2(0.0), vec2(float(n - 1) - 1e-3));
     ivec2 c = ivec2(floor(g));
     vec2 f = g - vec2(c);
-    float a = texelFetch(scatterHeights, c, 0).r;
-    float b = texelFetch(scatterHeights, c + ivec2(1, 0), 0).r;
-    float d = texelFetch(scatterHeights, c + ivec2(0, 1), 0).r;
-    float e = texelFetch(scatterHeights, c + ivec2(1, 1), 0).r;
+    int square = textureSize(scatterHeights, 0).y > n ? int(texelFetch(scatterHeights, c + ivec2(0, n), 0).r + 0.5) : 0;
+    ivec2 at[4] = ivec2[](c, c + ivec2(1, 0), c + ivec2(0, 1), c + ivec2(1, 1));
+    if (square > 0) {
+        int per = int(texelFetch(scatterHeights, ivec2(n - 1, n), 0).r + 0.5);
+        f *= float(per);
+        ivec2 s = min(ivec2(floor(f)), ivec2(per - 1));
+        f -= vec2(s);
+        step /= float(per);
+        int first = (square - 1) * (per + 1) * (per + 1) + s.y * (per + 1) + s.x;
+        int texels[4] = int[](first, first + 1, first + per + 1, first + per + 2);
+        for (int k = 0; k < 4; ++k) {
+            at[k] = ivec2(texels[k] % n, 2 * n + texels[k] / n);
+        }
+    }
+    float a = texelFetch(scatterHeights, at[0], 0).r;
+    float b = texelFetch(scatterHeights, at[1], 0).r;
+    float d = texelFetch(scatterHeights, at[2], 0).r;
+    float e = texelFetch(scatterHeights, at[3], 0).r;
     float h;
     vec2 gradient;
     if (f.x + f.y <= 1.0) {

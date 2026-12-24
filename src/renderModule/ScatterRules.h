@@ -156,4 +156,7 @@ namespace SFE::Render::ScatterRules {
 		std::vector<std::array<float, 3>> at;
 	};
 	CardLevel cardLevel(const std::vector<uint32_t>& indices, const std::vector<std::array<float, 3>>& positions, float share, float widen);
+	// Where each vertex's card (as cardLevel splits the mesh) is rooted, x and z: the middle of the lowest of it. All of a
+	// blade's vertices so know the one place it stands at (scatter.vs hands it to the application's vertex hook).
+	std::vector<std::array<float, 2>> cardFeet(const std::vector<uint32_t>& indices, const std::vector<std::array<float, 3>>& positions);
 }

@@ -1,5 +1,6 @@
 ﻿#include "FileSystem.h"
 
+#include <cctype>
 #include <string>
 #include <json/reader.h>
 #include <json/writer.h>
@@ -44,6 +45,7 @@ namespace SFE {
 	void FileSystem::setRoot(std::string_view path) {
 		if (path.empty()) {
 			sRoot.clear();
+			sCacheRoot.clear();
 			return;
 		}
 		std::error_code ec;
@@ -52,6 +54,28 @@ namespace SFE {
 			p = std::filesystem::absolute(p, ec);
 		}
 		sRoot = p.lexically_normal();
+		sCacheRoot = sRoot / "cache";
+		if (std::filesystem::is_regular_file(sCacheRoot, ec)) {
+			std::string named;
+			std::ifstream in(sCacheRoot);
+			std::getline(in, named);
+			while (!named.empty() && std::isspace(static_cast<unsigned char>(named.back()))) {
+				named.pop_back();
+			}
+			const auto shared = (sRoot / std::filesystem::path(named)).lexically_normal();
+			// The other checkout moved or gone: this one's own, beside the file.
+			if (!named.empty() && std::filesystem::is_directory(shared, ec)) {
+				sCacheRoot = shared;
+			}
+			else {
+				LogsModule::Logger::LOG_ERROR("FileSystem: %s names a folder that is not there: %s", sCacheRoot.string().c_str(), shared.string().c_str());
+				sCacheRoot = sRoot / "cache.own";
+			}
+		}
+	}
+
+	const std::filesystem::path& FileSystem::cacheRoot() {
+		return sCacheRoot;
 	}
 
 	const std::filesystem::path& FileSystem::root() {

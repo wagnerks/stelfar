@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/stelfar-white.svg">
+    <img src="docs/images/stelfar-black.svg" alt="Stelfar Engine" width="320">
+  </picture>
+</p>
+
 # Stelfar
 
 A C++23 game engine built as a static library: a GPU-driven deferred renderer over Vulkan, Direct3D 12, Direct3D 11 and
@@ -267,7 +274,11 @@ A file of the same path in the application's content stands in for the engine's,
 | [hot-patch.md](docs/hot-patch.md) | code patched while it runs |
 | [backend-change.md](docs/backend-change.md), [device-lost.md](docs/device-lost.md) | the backend changed on the fly, and a lost graphics device |
 
-## Third-party
+## Licence
+
+The engine's code is under the [MIT licence](LICENSE): use it in anything, closed and sold too, and keep the notice. The name
+Stelfar and its logo are not part of that: they are Kirill Wagner's.
 
 Jolt Physics, assimp, meshoptimizer, miniaudio, Steam Audio, ENet, GLFW, glad, Dear ImGui, FreeType, JsonCpp, stb, bc7enc,
-Vulkan Memory Allocator, shaderc and SPIRV-Cross, each under its own licence. The engine itself has no licence file yet.
+Vulkan Memory Allocator, shaderc, SPIRV-Cross and the rest it is built with are each under their own licence:
+[THIRD_PARTY.md](THIRD_PARTY.md).
