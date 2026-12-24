@@ -22,7 +22,7 @@ A program made with the engine carries these libraries in it or beside it, so gi
 
 ## Submodules
 
-Each has its licence in its own folder.
+Each has its licence in its own folder, but myPhysicsEngine: that is under the engine's own [LICENSE](LICENSE).
 
 | Library | Licence |
 |---|---|
