@@ -193,7 +193,8 @@ is described in its header.
   knows that mesh by the copy alone, never by its material or draw class: where it reaches into the square it is drawn at
   its full level and its streaming asks for that level (`sfePatchHostWhole`, `MeshStreaming::kWholePixels`), its vertices
   strictly inside the square go under the patch (`sfeUnderPatch`), and the patch is drawn with its first G-buffer group's
-  textures and fragment shader. Another mesh of the ground's material (a bank's overhanging turf) is drawn as it is.
+  textures and fragment shader. Another mesh of the ground's material (a bank given as a mesh of its
+  own) is drawn as it is, in the ground's turn and its rounds: a shader drawn in rounds has them whatever the draw class.
 - **Material data** (`componentsModule/MaterialComponent.h`, `assetsModule/modelModule/Material.h`): two user `vec4` a
   material (`user`), four texture slots `USER0`-`USER3`, `dissolve`, and the draw class (`DrawClass`: `Solid`,
   `Cutout`, `Ground`). A system that changes an entity's material or mesh says so with `TasksManager`'s
@@ -260,7 +261,9 @@ is described in its header.
   from`, `crease full`, `crease gain`; its version (`heightfieldCreasesVersion`) goes into the key whatever keeps them
   is kept by. The patch cuts the mesh's own triangles, split as each cell is, so a crease along either diagonal stays an
   edge. Moved by more than a cell, a fold falls differently in each row of the grid: what hangs out is a model
-  of its own. `g_buffer_ground.vs` hands on no entity's words (0s, `sfe_words.glsl`).
+  of its own, over cells the heightfield gives finer (`fine`, `HeightfieldFine`): the mesh and the patch leave them out
+  (the shifts' w says which), physics and `heightfieldHeight` keep the samples, and the scatter stands on their finer
+  heights, which the heights' texture carries in rows under the samples (`heightfieldHeightsTexture`). `g_buffer_ground.vs` hands on no entity's words (0s, `sfe_words.glsl`).
 - **The ground's height** (`systemsModule/Ground.h`, `SFE::Ground`): what every system asks the ground's height of, any
   thread. `laid(x, z)` is the scene's heightfields where their entities stand (`heightfieldHeight`, the triangles drawn
   and collided with; GroundSystem takes them with each scene), `at(x, z)` that and how far each owner says it has

@@ -252,6 +252,22 @@ namespace SFE::ScatterTests {
 		}
 	}
 
+	// Every vertex of a card knows the one place the card is rooted at, the middle of its lowest edge, its tip leaning off it
+	// or not.
+	TEST(ScatterRules, EveryVertexKnowsItsCardsFoot) {
+		Cards cards;
+		cards.add(0.f, 0.f, 0.1f, 1.f);
+		cards.add(1.f, 0.5f, 0.2f, 0.6f);
+		cards.positions[6][0] += 0.3f; // the second leans
+		cards.positions[7][2] += 0.4f;
+		const auto feet = cardFeet(cards.indices, cards.positions);
+		ASSERT_EQ(feet.size(), cards.positions.size());
+		for (size_t v = 0; v < feet.size(); ++v) {
+			EXPECT_NEAR(feet[v][0], v < 4 ? 0.f : 1.f, 1e-5f);
+			EXPECT_NEAR(feet[v][1], v < 4 ? 0.f : 0.5f, 1e-5f);
+		}
+	}
+
 	// The biggest cards are kept, till they hold the share of the area asked for, in the mesh's own order; the indices
 	// number the level's own vertices.
 	TEST(ScatterRules, TheBiggestCardsAreKept) {
