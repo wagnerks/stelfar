@@ -147,7 +147,8 @@ const uint kSfeShadeLit = 0u;
 //   much of the sun it lets through (sfeThrough); thin to the ambient occlusion (ssao.fs, thinFloor), to the contact
 //   shadow (sun_shadow.fs) and to the particles, which pass it.
 const uint kSfeShadeThin = 1u;
-// - kSfeShadeGlint: shaded as it is, and where it mirrors the sun into the eye it flashes, blinding (a bald crown).
+// - kSfeShadeGlint: shaded as it is, and where it mirrors the sun into the eye it flashes, blinding (a bald crown). The
+//   share is how much of that flash: where a surface's shine ends it dies away rather than stops at a line.
 const uint kSfeShadeGlint = 2u;
 // - kSfeShadeGround: shaded as it is, and told apart as the ground by the lighting, the particles and an application's
 //   hooks (SfeLitSurface::ground).
@@ -162,6 +163,10 @@ const uint kSfeShadeFur = 4u;
 //   sfe_pbr.glsl) rather than a spot: its share is how strong the sheen is, w which way the hair goes (sfeHairWayPacked).
 //   Its own shade among the rest is its own, as fur's is: thin as fur to the ambient occlusion and the contact shadow.
 const uint kSfeShadeHair = 5u;
+// - kSfeShadeEye: an eye, a wet ball in its socket. Its share is its clearcoat and w the coat's roughness, as the usual
+//   surface's. What makes it wet to look at are two bright patches it mirrors besides, each with an edge (sfeEyeMirrors,
+//   SfeLitSurface::eyeSun and eyeSky); and the picture is not searched for what it mirrors (ssr.fs): that finds the lids.
+const uint kSfeShadeEye = 6u;
 vec4 sfeGBufferMaterial(float metallic, float specFactor, uint shading, float share, float second) {
     const float packed = float((shading << 5u) | uint(round(clamp(share, 0.0, 1.0) * 31.0))) / 255.0;
     return vec4(clamp(metallic, 0.0, 1.0), clamp(specFactor, 0.0, 1.0), packed, clamp(second, 0.0, 1.0));
@@ -169,9 +174,18 @@ vec4 sfeGBufferMaterial(float metallic, float specFactor, uint shading, float sh
 uint sfeShading(vec4 material) {
     return uint(round(material.z * 255.0)) >> 5u;
 }
-// The share sfeGBufferMaterial was given: the clearcoat of a kSfeShadeLit surface.
+// The share sfeGBufferMaterial was given, whatever it is to its model.
 float sfeCoat(vec4 material) {
     return float(uint(round(material.z * 255.0)) & 31u) / 31.0;
+}
+// The clear coat a surface has: the usual one's or an eye's.
+float sfeClearcoat(vec4 material) {
+    const uint shading = sfeShading(material);
+    return shading == kSfeShadeLit || shading == kSfeShadeEye ? sfeCoat(material) : 0.0;
+}
+// Whether a surface of this model has a share to write.
+bool sfeTakesShare(uint shading) {
+    return shading == kSfeShadeLit || shading == kSfeShadeHair || shading == kSfeShadeGlint || shading == kSfeShadeEye;
 }
 // What a surface that lets light through writes as its second number: `translucency` (the material's,
 // MaterialComponent::translucency) less as it is `thick` (0..1 of its thickness map's), and 0.04, none, for one that lets nothing
