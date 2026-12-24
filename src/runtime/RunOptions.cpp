@@ -157,7 +157,8 @@ namespace SFE {
 			else if (arg == "--fixed-dt" && valued(i)) {
 				o.fixedDeltaTime = static_cast<float>(std::atof(argv[++i]));
 			}
-			// Online play: host a session -- on the default port or the one given, open to the network, or on one of this
+			// Online play: host a session -- on the default port or the one given, open to the network (a served run's:
+			// within the machine, below), or on one of this
 			// machine's addresses alone, address[:port] in numbers (127.0.0.1 keeps it within the machine) -- or join one at
 			// address[:port].
 			else if (arg == "--host") {
@@ -213,6 +214,11 @@ namespace SFE {
 			if (!o.explicitlyVisible) {
 				o.visible = false;
 			}
+		}
+		// A run served to a script or an editor is a check on this machine, and so is the session it hosts: open to the
+		// network only when told so (--host 0.0.0.0:port), or the firewall would ask about every new build.
+		if (o.serve && o.network.role == Network::Role::Host && o.network.address.empty()) {
+			o.network.address = "127.0.0.1";
 		}
 		return o;
 	}

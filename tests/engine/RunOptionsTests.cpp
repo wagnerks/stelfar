@@ -180,6 +180,17 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(plain.network.port, Network::Settings{}.port);
 	}
 
+	// A served run is a script's: its session stays within the machine unless an address says otherwise, whichever flag
+	// comes first. One not served, a player's, is open to the network.
+	TEST(RunOptions, AServedRunHostsWithinTheMachine) {
+		EXPECT_EQ((CommandLine{ "--serve", "--host", "7003" }).parse().network.address, "127.0.0.1");
+		EXPECT_EQ((CommandLine{ "--host", "7003", "--serve" }).parse().network.address, "127.0.0.1");
+		EXPECT_EQ((CommandLine{ "--host", "7003", "--serve" }).parse().network.port, 7003);
+		EXPECT_EQ((CommandLine{ "--serve", "--host", "0.0.0.0:7003" }).parse().network.address, "0.0.0.0");
+		EXPECT_TRUE((CommandLine{ "--host", "7003" }).parse().network.address.empty());
+		EXPECT_TRUE((CommandLine{ "--serve" }).parse().network.address.empty());
+	}
+
 	TEST(RunOptions, ConnectSplitsAddress) {
 		CommandLine withPort{ "--connect", "10.0.0.2:7001" };
 		const auto joined = withPort.parse();
