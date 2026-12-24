@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <unordered_map>
@@ -24,6 +25,10 @@ namespace SFE::Network {
 	// talks to the host alone: what the others should hear, the host passes on. With the default Settings it plays
 	// offline, as the one player 0, the host of nobody.
 	//
+	// A client is let in once it says it is up: joining by a transport that keeps itself (Transport), it is there long
+	// before its world is. Till a host answers it knocks, every Settings::knockEvery seconds, whichever of them was begun
+	// first. A host silent for Settings::goneAfter is lost, and is knocked for the same way (session, hostBack).
+	//
 	// Main thread. Messages that arrived are handed to their handlers at the start of each frame (this system runs
 	// first); what is sent during the frame goes out at the start of the next.
 	class NetworkSystem : public ecss::System {
@@ -43,6 +48,16 @@ namespace SFE::Network {
 		bool online() const { return mSettings.role != Role::Offline; }
 		// Whether this client has joined yet (always, for the host and offline).
 		bool joined() const { return mLocalPlayer != kNoPlayer; }
+		// How it is with a client's session: going on (or not joined yet; the host's and offline always so); lost, the host
+		// gone without a word; over, the host having ended it or put this one out of it. Once lost or over it is so for good.
+		enum class Session : uint8_t { On, Lost, Over };
+		Session session() const { return mSession; }
+		// Lost, and the host answers again. This client is not in: what has changed since was never told here, and the world
+		// this machine has is no longer the host's. Whoever joins now begins with the world made anew: the application says
+		// how -- a new run with the address() is one way.
+		bool hostBack() const { return mHostBack; }
+		// The host's a client joins, as --connect takes it.
+		std::string address() const { return mSettings.address + ":" + std::to_string(mSettings.port); }
 		PlayerId localPlayer() const { return mLocalPlayer; }
 		// Everyone in the session, this player too.
 		const std::vector<PlayerId>& players() const { return mPlayers; }
@@ -59,7 +74,8 @@ namespace SFE::Network {
 		bool worldsDiffer() const { return mSettings.role == Role::Client && mWorld != 0 && mHostWorld != 0 && mWorld != mHostWorld; }
 		// Seconds there and back to the host, or to a player for the host.
 		float roundTrip(PlayerId player = kHostPlayer) const;
-		// The host's: seconds since anything came from `player` (Transport::silentFor); nought for itself.
+		// The host's: seconds since anything came from `player` (Transport::silentFor); nought for itself. A client's: since
+		// anything came from the host, whoever is asked about.
 		float silentFor(PlayerId player) const;
 		// The host's: `player` out of the session at once, as if they had left: one who is gone and not known to be yet.
 		void drop(PlayerId player);
@@ -89,12 +105,20 @@ namespace SFE::Network {
 
 	private:
 		void handle(Transport::Event& event);
+		void handleAsHost(const Transport::Event& event);
+		void handleAsClient(const Transport::Event& event);
+		// A client's: the host tried anew, where none has answered and it is time to.
+		void knock();
+		// The host's: whoever is on `peer` made a player.
+		void letIn(Transport::Peer peer);
 		void dispatch(PlayerId from, const uint8_t* data, size_t size, double came);
 		void addPlayer(PlayerId player);
 		void removePlayer(PlayerId player);
 		// The host's: `player` left, the others told.
 		void letGo(PlayerId player);
 		std::vector<uint8_t> pack(MessageType type, const NetWriter& message) const;
+
+		std::unique_ptr<Transport> makeTransport();
 
 		Settings mSettings;
 		std::unique_ptr<Transport> mTransport;
@@ -119,9 +143,17 @@ namespace SFE::Network {
 		Traffic mTraffic;
 		double mTrafficSecond = 0.0;
 
-		// A client's: the host's clock less this one's, eased towards each ping's measure.
-		double mClockOffset = 0.0;
-		bool mClockKnown = false;
+		// A client's: the host's clock less this one's, eased towards each ping's measure. Asked on other threads too (a
+		// physics step stamps what it sends).
+		std::atomic<double> mClockOffset = 0.0;
+		std::atomic<bool> mClockKnown = false;
 		double mNextPing = 0.0;
+
+		// A client's session.
+		Session mSession = Session::On;
+		bool mAnswered = false;    // by the host, the present transport
+		bool mHostBack = false;
+		std::string mHostAt;       // where it was when it last answered, in numbers: knocked for there, no name looked up again
+		double mNextKnock = 0.0;
 	};
 }

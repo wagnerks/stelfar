@@ -348,7 +348,8 @@ if(SFE_BUILD_ENGINE_TESTS)
 	# Left out of the default build: built when its target is asked for (--target engine_tests); ctest runs it once
 	# built.
 	add_executable(engine_tests EXCLUDE_FROM_ALL ${ENGINE_TEST_SOURCES})
-	target_link_libraries(engine_tests PRIVATE ${ENGINE_NAME} gtest)
+	# ENet for its sockets, which the network's tests cut a session's way with (DatagramRelay).
+	target_link_libraries(engine_tests PRIVATE ${ENGINE_NAME} gtest enet)
 	target_include_directories(engine_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${ENGINE_PATH}/tests/engine")
 	set_target_properties(engine_tests PROPERTIES
 		FOLDER Engine

@@ -17,6 +17,7 @@ namespace SFE::Network {
 			Ping,        // client -> host: this client's clock
 			Pong,        // host -> client: that clock back, and the host's as it came and as this goes
 			World,       // host -> clients: what its world came to (setWorld)
+			Hello,       // client -> host: it is up, and asks to be let in
 		};
 		constexpr double kPingEvery = 1.0;   // seconds
 		constexpr double kClockEase = 0.1;   // the share of each new measure the clock offset takes
@@ -29,11 +30,8 @@ namespace SFE::Network {
 			mPlayers = { kHostPlayer };
 			return;
 		}
-		auto simulated = std::make_unique<SimulatedTransport>(std::make_unique<EnetTransport>());
-		simulated->setConditions(mSettings.conditions);
-		mSimulated = simulated.get();
-		mTransport = std::move(simulated);
 		if (mSettings.role == Role::Host) {
+			mTransport = makeTransport();
 			if (!mTransport->host(mSettings.address, mSettings.port, mSettings.maxPlayers > 1 ? mSettings.maxPlayers - 1 : 1)) {
 				LogsModule::Logger::LOG_ERROR("network: hosting failed, playing offline");
 				mSettings.role = Role::Offline;
@@ -46,21 +44,33 @@ namespace SFE::Network {
 			mPlayers = { kHostPlayer };
 			return;
 		}
-		if (!mTransport->connect(mSettings.address, mSettings.port)) {
-			LogsModule::Logger::LOG_ERROR("network: cannot join %s:%u, playing offline", mSettings.address.c_str(), static_cast<unsigned>(mSettings.port));
-			mSettings.role = Role::Offline;
-			mTransport.reset();
-			mLocalPlayer = kHostPlayer;
-			mPlayers = { kHostPlayer };
-			return;
-		}
-		LogsModule::Logger::LOG_INFO("network: joining %s:%u", mSettings.address.c_str(), static_cast<unsigned>(mSettings.port));
+		LogsModule::Logger::LOG_INFO("network: joining %s", address().c_str());
+		knock(); // at once: a host that is there has answered by the time the world here is made
 	}
 
 	NetworkSystem::~NetworkSystem() = default;
 
+	std::unique_ptr<Transport> NetworkSystem::makeTransport() {
+		auto simulated = std::make_unique<SimulatedTransport>(std::make_unique<EnetTransport>(mSettings.goneAfter));
+		simulated->setConditions(mSettings.conditions);
+		mSimulated = simulated.get();
+		return simulated;
+	}
+
+	void NetworkSystem::knock() {
+		if (mAnswered || mHostBack || mSession == Session::Over || Engine::clockSeconds() < mNextKnock) {
+			return;
+		}
+		// One not answered is given up whole: what it asked again later would be two of this client at the host's door.
+		mTransport = makeTransport();
+		if (!mTransport->connect(mHostAt.empty() ? mSettings.address : mHostAt, mSettings.port)) {
+			mTransport.reset();
+		}
+		mNextKnock = Engine::clockSeconds() + mSettings.knockEvery;
+	}
+
 	double NetworkSystem::hostTime() const {
-		return Engine::clockSeconds() + (mSettings.role == Role::Client ? mClockOffset : 0.0);
+		return Engine::clockSeconds() + (mSettings.role == Role::Client ? mClockOffset.load() : 0.0);
 	}
 
 	float NetworkSystem::roundTrip(PlayerId player) const {
@@ -75,6 +85,9 @@ namespace SFE::Network {
 	}
 
 	float NetworkSystem::silentFor(const PlayerId player) const {
+		if (mSettings.role == Role::Client) {
+			return mTransport ? mTransport->silentFor(0) : 0.f;
+		}
 		const auto it = mPeerOfPlayer.find(player);
 		return mTransport && it != mPeerOfPlayer.end() ? mTransport->silentFor(it->second) : 0.f;
 	}
@@ -141,7 +154,7 @@ namespace SFE::Network {
 
 	void NetworkSystem::sendToHost(MessageType type, Channel channel, const NetWriter& message) {
 		if (mSettings.role == Role::Client) {
-			if (mTransport) {
+			if (mTransport && mSession == Session::On) {
 				const auto packet = pack(type, message);
 				mTransport->send(0, channel, packet.data(), packet.size());
 				mCounting.sent += static_cast<uint32_t>(packet.size());
@@ -187,14 +200,19 @@ namespace SFE::Network {
 				handler(kHostPlayer);
 			}
 		}
+		if (mTransport) {
+			mEvents.clear();
+			mTransport->poll(mEvents);
+			for (auto& event : mEvents) {
+				mCounting.received += static_cast<uint32_t>(event.data.size());
+				handle(event);
+			}
+		}
+		if (mSettings.role == Role::Client) {
+			knock();
+		}
 		if (!mTransport) {
 			return;
-		}
-		mEvents.clear();
-		mTransport->poll(mEvents);
-		for (auto& event : mEvents) {
-			mCounting.received += static_cast<uint32_t>(event.data.size());
-			handle(event);
 		}
 		if (const double now = Engine::clockSeconds(); now >= mTrafficSecond + 1.0) {
 			mTraffic = mCounting;
@@ -210,63 +228,86 @@ namespace SFE::Network {
 	}
 
 	void NetworkSystem::handle(Transport::Event& event) {
-		using Type = Transport::Event::Type;
-		if (mSettings.role == Role::Host) {
-			if (event.type == Type::Connected) {
-				// The lowest number free: a player who leaves and comes back may get theirs again.
-				PlayerId player = 1;
-				while (std::find(mPlayers.begin(), mPlayers.end(), player) != mPlayers.end()) {
-					++player;
-				}
-				mPlayerOfPeer[event.peer] = player;
-				mPeerOfPlayer[player] = event.peer;
-				NetWriter welcome;
-				welcome.write(player);
-				welcome.write(static_cast<uint16_t>(mPlayers.size()));
-				for (const auto other : mPlayers) {
-					welcome.write(other);
-				}
-				sendTo(player, Welcome, Channel::Reliable, welcome);
-				NetWriter world;
-				world.write(mWorld);
-				sendTo(player, World, Channel::Reliable, world);
-				NetWriter joined;
-				joined.write(player);
-				broadcast(Joined, Channel::Reliable, joined, player);
-				LogsModule::Logger::LOG_INFO("network: player %u joined", static_cast<unsigned>(player));
-				addPlayer(player);
-				return;
-			}
-			const auto it = mPlayerOfPeer.find(event.peer);
-			if (it == mPlayerOfPeer.end()) {
-				return;
-			}
-			const PlayerId player = it->second;
-			if (event.type == Type::Disconnected) {
-				LogsModule::Logger::LOG_INFO("network: player %u left", static_cast<unsigned>(player));
-				letGo(player);
-				return;
-			}
-			dispatch(player, event.data.data(), event.data.size(), event.came);
-			return;
-		}
+		mSettings.role == Role::Host ? handleAsHost(event) : handleAsClient(event);
+	}
 
-		// A client: everything comes from the host.
-		if (event.type == Type::Connected) {
-			LogsModule::Logger::LOG_INFO("network: connected, waiting to be let in");
-			return;
+	void NetworkSystem::letIn(const Transport::Peer peer) {
+		// The lowest number free: a player who leaves and comes back may get theirs again.
+		PlayerId player = 1;
+		while (std::find(mPlayers.begin(), mPlayers.end(), player) != mPlayers.end()) {
+			++player;
 		}
-		if (event.type == Type::Disconnected) {
-			LogsModule::Logger::LOG_WARNING("network: the host is gone, playing on alone");
-			for (const auto player : std::vector<PlayerId>(mPlayers)) {
-				if (player != mLocalPlayer) {
-					removePlayer(player);
-				}
+		mPlayerOfPeer[peer] = player;
+		mPeerOfPlayer[player] = peer;
+		NetWriter welcome;
+		welcome.write(player);
+		welcome.write(static_cast<uint16_t>(mPlayers.size()));
+		for (const auto other : mPlayers) {
+			welcome.write(other);
+		}
+		sendTo(player, Welcome, Channel::Reliable, welcome);
+		NetWriter world;
+		world.write(mWorld);
+		sendTo(player, World, Channel::Reliable, world);
+		NetWriter joined;
+		joined.write(player);
+		broadcast(Joined, Channel::Reliable, joined, player);
+		LogsModule::Logger::LOG_INFO("network: player %u joined", static_cast<unsigned>(player));
+		addPlayer(player);
+	}
+
+	void NetworkSystem::handleAsHost(const Transport::Event& event) {
+		using Type = Transport::Event::Type;
+		const auto it = mPlayerOfPeer.find(event.peer);
+		if (it == mPlayerOfPeer.end()) {
+			// Connected and no player yet: one still coming up, or only asking whether the host is there. One dropped says
+			// more, but never this.
+			if (event.type == Type::Received && NetReader(event.data.data(), event.data.size()).read<MessageType>() == Hello) {
+				letIn(event.peer);
 			}
-			mTransport.reset();
 			return;
 		}
-		dispatch(kHostPlayer, event.data.data(), event.data.size(), event.came);
+		const PlayerId player = it->second;
+		if (event.type == Type::Received) {
+			dispatch(player, event.data.data(), event.data.size(), event.came);
+		}
+		else if (event.type == Type::Disconnected) {
+			LogsModule::Logger::LOG_INFO("network: player %u %s", static_cast<unsigned>(player), event.said ? "left" : "is gone without a word");
+			letGo(player);
+		}
+	}
+
+	void NetworkSystem::handleAsClient(const Transport::Event& event) {
+		using Type = Transport::Event::Type;
+		if (event.type == Type::Received) {
+			dispatch(kHostPlayer, event.data.data(), event.data.size(), event.came);
+			return;
+		}
+		if (event.type == Type::Connected) {
+			mAnswered = true;
+			mHostAt = mTransport->addressOf(event.peer);
+			if (mSession == Session::Lost) {
+				LogsModule::Logger::LOG_INFO("network: the host is back");
+				mHostBack = true;
+				mTransport.reset();
+				return;
+			}
+			LogsModule::Logger::LOG_INFO("network: connected, waiting to be let in");
+			sendToHost(Hello, Channel::Reliable, {});
+			return;
+		}
+		mTransport.reset();
+		mAnswered = false;
+		if (!joined() || mSession != Session::On) {
+			return; // no answer, or no longer: knocked for again
+		}
+		mSession = event.said ? Session::Over : Session::Lost;
+		LogsModule::Logger::LOG_WARNING("network: %s", event.said ? "the host has ended the session" : "the host is gone without a word, looked for");
+		for (const auto player : std::vector<PlayerId>(mPlayers)) {
+			if (player != mLocalPlayer) {
+				removePlayer(player);
+			}
+		}
 	}
 
 	void NetworkSystem::dispatch(PlayerId from, const uint8_t* data, size_t size, const double came) {
@@ -334,7 +375,8 @@ namespace SFE::Network {
 				}
 				// By when each came, not when it was read: either end may have been busy meanwhile.
 				const double measured = ((hostCame - sent) + (hostSent - came)) * 0.5;
-				mClockOffset = mClockKnown ? mClockOffset + (measured - mClockOffset) * kClockEase : measured;
+				const double offset = mClockOffset;
+				mClockOffset = mClockKnown ? offset + (measured - offset) * kClockEase : measured;
 				mClockKnown = true;
 			}
 			return;

@@ -24,5 +24,9 @@ namespace SFE::Network {
 		uint16_t port = 27015;
 		uint32_t maxPlayers = 5;
 		Conditions conditions;
+		// Seconds one end hears nothing at all of the other before it takes it for gone: a network that falters for less is
+		// waited out, the session whole. And how often a client whose host does not answer knocks again.
+		float goneAfter = 30.f;
+		float knockEvery = 3.f;
 	};
 }
