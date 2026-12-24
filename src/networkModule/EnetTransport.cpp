@@ -1,5 +1,7 @@
 #include "EnetTransport.h"
 
+#include <utility>
+
 #include <enet/enet.h>
 
 #include "logsModule/logger.h"
@@ -9,7 +11,7 @@ namespace SFE::Network {
 		constexpr size_t kChannels = static_cast<size_t>(Transport::Channel::Count);
 	}
 
-	EnetTransport::EnetTransport() {
+	EnetTransport::EnetTransport(std::string hostAddress) : mHostAddress(std::move(hostAddress)) {
 		mInitialised = enet_initialize() == 0;
 		if (!mInitialised) {
 			LogsModule::Logger::LOG_ERROR("network: ENet did not start");
@@ -37,6 +39,10 @@ namespace SFE::Network {
 		}
 		ENetAddress address{};
 		address.host = ENET_HOST_ANY;
+		if (!mHostAddress.empty() && enet_address_set_host(&address, mHostAddress.c_str()) != 0) {
+			LogsModule::Logger::LOG_ERROR("network: cannot resolve %s", mHostAddress.c_str());
+			return false;
+		}
 		address.port = port;
 		mHost = enet_host_create(&address, maxPeers, kChannels, 0, 0);
 		if (!mHost) {

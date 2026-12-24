@@ -28,7 +28,9 @@ namespace SFE::Network {
 			mPlayers = { kHostPlayer };
 			return;
 		}
-		auto simulated = std::make_unique<SimulatedTransport>(std::make_unique<EnetTransport>());
+		// The address is the host's own when it hosts (none: every one it has), and the one to join when it joins.
+		auto simulated = std::make_unique<SimulatedTransport>(std::make_unique<EnetTransport>(
+			mSettings.role == Role::Host ? mSettings.address : std::string{}));
 		simulated->setConditions(mSettings.conditions);
 		mSimulated = simulated.get();
 		mTransport = std::move(simulated);

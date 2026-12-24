@@ -143,12 +143,27 @@ namespace SFE::EngineTests {
 		const auto hosted = withPort.parse();
 		EXPECT_EQ(hosted.network.role, Network::Role::Host);
 		EXPECT_EQ(hosted.network.port, 7000);
+		EXPECT_TRUE(hosted.network.address.empty()) << "a port alone is open to the network";
 
 		CommandLine without{ "--host", "--fresh" };
 		const auto plain = without.parse();
 		EXPECT_EQ(plain.network.role, Network::Role::Host);
 		EXPECT_EQ(plain.network.port, Network::Settings{}.port);
 		EXPECT_EQ(restOf(plain), std::vector<std::string>{ "--fresh" });
+	}
+
+	TEST(RunOptions, HostTakesAnAddressOfTheMachine) {
+		CommandLine withPort{ "--host", "127.0.0.1:7002", "--fresh" };
+		const auto hosted = withPort.parse();
+		EXPECT_EQ(hosted.network.role, Network::Role::Host);
+		EXPECT_EQ(hosted.network.address, "127.0.0.1");
+		EXPECT_EQ(hosted.network.port, 7002);
+		EXPECT_EQ(restOf(hosted), std::vector<std::string>{ "--fresh" });
+
+		CommandLine without{ "--host", "127.0.0.1" };
+		const auto plain = without.parse();
+		EXPECT_EQ(plain.network.address, "127.0.0.1");
+		EXPECT_EQ(plain.network.port, Network::Settings{}.port);
 	}
 
 	TEST(RunOptions, ConnectSplitsAddress) {

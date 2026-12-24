@@ -5,10 +5,11 @@
 struct _ENetHost;
 
 namespace SFE::Network {
-	// Transport over UDP by address, with ENet's reliable and sequenced channels.
+	// Transport over UDP by address, with ENet's reliable and sequenced channels. Hosting, it listens on `hostAddress`, one
+	// of this machine's own -- 127.0.0.1 for a session within the machine -- or on them all when it is empty.
 	class EnetTransport final : public Transport {
 	public:
-		EnetTransport();
+		explicit EnetTransport(std::string hostAddress = {});
 		~EnetTransport() override;
 
 		bool host(uint16_t port, uint32_t maxPeers) override;
@@ -19,6 +20,7 @@ namespace SFE::Network {
 		float roundTrip(Peer peer) const override;
 
 	private:
+		std::string mHostAddress;
 		_ENetHost* mHost = nullptr;
 		bool mInitialised = false;
 	};

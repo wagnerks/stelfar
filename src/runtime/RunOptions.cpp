@@ -59,6 +59,14 @@ namespace SFE {
 		// A flag's value is the argument after it; a flag given last, with none, is not taken.
 		const auto valued = [&](const int i) { return i + 1 < argc && argv[i + 1]; };
 		const auto after = [](const std::string_view arg, const std::string_view flag) { return std::string(arg.substr(flag.size())); };
+		// address[:port], the port as it was when none is given.
+		const auto takeAddress = [&](const std::string_view target) {
+			const auto colon = target.rfind(':');
+			o.network.address = std::string(target.substr(0, colon));
+			if (colon != std::string_view::npos) {
+				o.network.port = static_cast<uint16_t>(std::atoi(std::string(target.substr(colon + 1)).c_str()));
+			}
+		};
 		for (int i = 1; i < argc; ++i) {
 			if (!argv[i]) {
 				continue;
@@ -141,21 +149,24 @@ namespace SFE {
 			else if (arg == "--fixed-dt" && valued(i)) {
 				o.fixedDeltaTime = static_cast<float>(std::atof(argv[++i]));
 			}
-			// Online play: host a session (on the default port, or the one given), or join one at address[:port].
+			// Online play: host a session -- on the default port or the one given, open to the network, or on one of this
+			// machine's addresses alone, address[:port] in numbers (127.0.0.1 keeps it within the machine) -- or join one at
+			// address[:port].
 			else if (arg == "--host") {
 				o.network.role = Network::Role::Host;
 				if (valued(i) && std::isdigit(static_cast<unsigned char>(argv[i + 1][0]))) {
-					o.network.port = static_cast<uint16_t>(std::atoi(argv[++i]));
+					const std::string_view where = argv[++i];
+					if (where.find_first_of(".:") == std::string_view::npos) {
+						o.network.port = static_cast<uint16_t>(std::atoi(argv[i]));
+					}
+					else {
+						takeAddress(where);
+					}
 				}
 			}
 			else if (arg == "--connect" && valued(i)) {
 				o.network.role = Network::Role::Client;
-				const std::string_view target = argv[++i];
-				const auto colon = target.rfind(':');
-				o.network.address = std::string(target.substr(0, colon));
-				if (colon != std::string_view::npos) {
-					o.network.port = static_cast<uint16_t>(std::atoi(std::string(target.substr(colon + 1)).c_str()));
-				}
+				takeAddress(argv[++i]);
 			}
 			// A worse network to try the game over: round trip added and its jitter (ms), messages lost (percent).
 			else if (arg == "--net-lag" && valued(i)) {

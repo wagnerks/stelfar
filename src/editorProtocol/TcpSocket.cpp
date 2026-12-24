@@ -101,7 +101,9 @@ namespace SFE::EditorProtocol {
 
 		sockaddr_in addr{};
 		addr.sin_family = AF_INET;
-		addr.sin_addr.s_addr = htonl(INADDR_ANY);
+		// This machine alone: whoever drives a running program -- an editor, a script -- runs beside it, and a port open to
+		// the network would have the firewall ask about every new build.
+		addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 		addr.sin_port = htons(port);
 		if (::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
 #ifdef _WIN32
