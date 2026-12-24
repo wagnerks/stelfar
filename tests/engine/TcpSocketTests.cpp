@@ -46,12 +46,15 @@ TEST(TcpSocket, ClosedItLetsGoOfWhoeverWaitsOnIt) {
 TEST(TcpSocket, ClosedUnderASendItEndsTheSendFirst) {
 	TcpSocket listening;
 	ASSERT_TRUE(listening.listen(kPort));
-	const std::vector<uint8_t> bytes(64 * 1024 * 1024, 7);
+	const std::vector<uint8_t> bytes(4 * 1024 * 1024, 7);
 	for (int round = 0; round < 8; ++round) {
 		TcpSocket client, served;
 		ASSERT_TRUE(client.connectTo("127.0.0.1", kPort));
 		ASSERT_TRUE(listening.acceptClient(served));
-		auto sending = std::async(std::launch::async, [&] { return served.sendAll(bytes.data(), bytes.size()); });
+		// One packet after another till one fails: how many the system takes in before a send has to wait is its own.
+		auto sending = std::async(std::launch::async, [&] {
+			while (served.sendAll(bytes.data(), bytes.size())) {}
+		});
 		std::this_thread::sleep_for(20ms);
 		served.close();
 		// One opened at once, as a rule under the number the closed one had: nothing comes to it.
@@ -59,7 +62,7 @@ TEST(TcpSocket, ClosedUnderASendItEndsTheSendFirst) {
 		ASSERT_TRUE(next.connectTo("127.0.0.1", kPort));
 		ASSERT_TRUE(listening.acceptClient(other));
 		ASSERT_EQ(sending.wait_for(10s), std::future_status::ready);
-		EXPECT_FALSE(sending.get());
+		EXPECT_FALSE(served.isConnected());
 		ASSERT_TRUE(other.sendAll(bytes.data(), 1));
 		std::vector<uint8_t> got;
 		size_t many = 0;
