@@ -487,9 +487,9 @@ namespace SFE::Render {
 #endif
 		VkApplicationInfo appInfo{};
 		appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-		appInfo.pApplicationName = "StelForgeRuntime";
+		appInfo.pApplicationName = "Stelfar";
 		appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
-		appInfo.pEngineName = "StelForgeEngine";
+		appInfo.pEngineName = "Stelfar";
 		appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
 		appInfo.apiVersion = VK_API_VERSION_1_2;
 
@@ -540,9 +540,9 @@ namespace SFE::Render {
 			}
 		}
 
-		// The validation layer only when asked for (STELFORGE_VALIDATION=1): on wherever the SDK is installed, it made the
+		// The validation layer only when asked for (STELFAR_VALIDATION=1): on wherever the SDK is installed, it made the
 		// main thread several times slower.
-		const bool useValidation = debugUtils && std::getenv("STELFORGE_VALIDATION") && hasInstanceLayer("VK_LAYER_KHRONOS_validation");
+		const bool useValidation = debugUtils && std::getenv("STELFAR_VALIDATION") && hasInstanceLayer("VK_LAYER_KHRONOS_validation");
 		const char* layers[] = { "VK_LAYER_KHRONOS_validation" };
 		auto debugInfo = makeDebugMessengerInfo(m_validationSeen);
 		// What DLSS asks of the instance, where the loader has it all (SFE_DISABLE_DLSS=1: never).
