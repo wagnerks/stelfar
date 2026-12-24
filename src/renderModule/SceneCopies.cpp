@@ -16,6 +16,7 @@
 #include "debugModule/Profiler.h"
 #include "logsModule/logger.h"
 #include "renderModule/ImpostorRule.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/UserFrameSet.h"
 
 namespace SFE::Render {
@@ -76,10 +77,6 @@ namespace SFE::Render {
 
 		RenderHardwareInterface* device() {
 			return Engine::instance()->rhi();
-		}
-
-		uint32_t frameSlots() {
-			return (std::max)(1u, device()->framesInFlight());
 		}
 
 		void retire(BufferHandle& buffer) {
@@ -797,7 +794,7 @@ namespace SFE::Render {
 		if (mFeedback.size() < slots) {
 			return;
 		}
-		auto& feedback = mFeedback[rhi->frameInFlight() % slots];
+		auto& feedback = mFeedback[frameSlot()];
 		if (!feedback.written || feedback.copied || !feedback.work || !feedback.buffer) {
 			return;
 		}
@@ -894,7 +891,7 @@ namespace SFE::Render {
 		SFE_PROFILE_ZONE("Scene copies walk");
 		auto* rhi = device();
 		const uint32_t slots = frameSlots();
-		const uint32_t frameSlot = rhi->frameInFlight() % slots;
+		const uint32_t frameSlot = Render::frameSlot();
 		if (mFeedback.size() < slots) {
 			mFeedback.resize(slots);
 		}
@@ -1483,7 +1480,7 @@ namespace SFE::Render {
 		}
 		auto* rhi = device();
 		const uint32_t slots = frameSlots();
-		const uint32_t slot = rhi->frameInFlight() % slots;
+		const uint32_t slot = frameSlot();
 		if (mNeedSets.size() < slots) {
 			mNeedSets.resize(slots);
 			mNeedIds.resize(slots);

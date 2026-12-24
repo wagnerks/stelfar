@@ -4,7 +4,8 @@ What an application adds to the engine goes through the channels below, none of 
 is described in its header.
 
 - **One world rule** (`propertiesModule/SceneEvents.h`): a system or pass takes what is there when it is made, and is
-  told of every scene loaded after (`SceneLoaded`). The engine's own go by it, and an application's should too.
+  told of every scene loaded after (`SceneLoaded`). The engine's own go by it, and an application's should too. A
+  system says it in one call, `takeWorld(this, "MySystem", take)`.
 - **Placed copies** (`renderModule/GpuScene.h`, `RenderSystem::scene()`): many copies of a model drawn with no entity's
   components -- a forest, a field of stones: `addShape` once (the model's parts, `ModelBinding::meshesOf`), then `place`
   each copy with its transform and a reach, the culls drawing it only within that of the player's camera; `unplace`,
@@ -17,13 +18,19 @@ is described in its header.
   engine writes -- caches, compiled SPIR-V, captures, `sfe_fatal.log` -- goes under the application's root.
 - **Shader hooks**: the files `bin/shaders/sfe_user_*.glsl` are empty defaults, each saying where it is called and what
   the engine does with what it returns; an application puts its own copy under `shaders/` in its root. Surface
-  (`sfeUserSurface`, early, and `sfeUserSurfaceLate`); dissolve (`sfeUserDissolveKeeps`, `sfeUserDissolved`: what of a
+  (`sfeUserSurface`, early, `sfeUserSurfaceLate`, and `sfeUserSkin`: how much a texel of skin scatters); dissolve (`sfeUserDissolveKeeps`, `sfeUserDissolved`: what of a
   dissolving piece stays and in what colour, in the surface and in the shadow passes); glass (`sfeUserGlass`);
-  lighting (`sfeUserLitAlbedo`, `sfeUserSunShadow`, `sfeUserAir`); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`);
+  lighting (`sfeUserLitSurface`: what a surface is lit with, its albedo and roughness, how much it mirrors, its sheen,
+  the colour of the light that comes through it;
+  `sfeUserSunShadow`, `sfeUserAir`, `sfeUserOutlined`: how an outline is drawn); the finished picture's grade
+  (`sfeUserGrade`, in the tonemap); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`);
   ground (`sfeUserGroundOffset`); specks round the camera and their outlines (`sfeUserFieldSpeck`, `sfeUserOutline` in
   `sfe_user_speck.glsl`: a field's speck worked out from its number, the time and the field's words; `Particles::field`
-  gives the fields, docs/primitives.md "Particles"). A G-buffer shader of the application's own that defines `SFE_GBUFFER_DEPTH` or
-  `SFE_GBUFFER_STYLE` before it includes `sfe_gbuffer_surface.glsl` gives the surface a depth or a look of its own.
+  gives the fields, docs/primitives.md "Particles"). A G-buffer shader of the application's own that defines `SFE_GBUFFER_DEPTH`,
+  `SFE_GBUFFER_STYLE` or `SFE_GBUFFER_GLOW` before it includes `sfe_gbuffer_surface.glsl` gives the surface a depth, a look
+  or a light of its own. A lit screen, which must be seen on the finished picture as its picture was drawn, gives off
+  `sfeLightShownAs` of it (`sfe_agx.glsl`, the tonemap's arithmetic and the way back through it) over the picture's gain,
+  the eye's part of which is `FinalPass::kEye` of the frame before.
 - **Whole numbers in a shader's data**: a whole number a buffer or a struct keeps (an index, flags, a model's number)
   goes in a `uint` or `int` lane of its own, never in a float's bits (`uintBitsToFloat(model | word << 16)`): a small
   one there is a denormal float, its exponent's bits nought, and Direct3D 11's compiler (FXC) takes it for nought and
@@ -68,7 +75,10 @@ is described in its header.
   takes the whole block) or writes its own depth. GeometryPass makes the rate image before the G-buffer
   (`updateShadingRate`, `shading_rate.cs`, a work group a block: a texel a block
   of 16 x 16, judged from the last frame's picture where each pixel was, by the velocity): a block goes two wide or two
-  high where its pixels side by side differ by less than `Render/coarseError` on the mean. `Render/coarseShading` off, or
+  high where its pixels side by side differ by less than `Render/coarseError`, root of the mean square, so a few strong
+  strokes on a plain face (a dial's print) keep it fine. Such a shader reads its maps by the derivatives of one pixel,
+  its own over `sfeFragmentPixels()` (`sfe_fragment_pixels.glsl`): read by the coarse fragment's, the detail that would
+  bring the block back to fine is never drawn. `Render/coarseShading` off, or
   a device without VK_KHR_fragment_shading_rate (`SFE_NO_SHADING_RATE=1` leaves it off), shades every pixel alone. A
   pipeline asks for it by `GraphicsPipelineDesc::coarseShading`, in a pass with `RenderPassDesc::shadingRate` and a
   framebuffer with `FramebufferDesc::shadingRate`.
@@ -123,9 +133,9 @@ is described in its header.
   no shader read it but for the limb Limbs::attach marks in it, now an attribute of its own (`aLimb`, location 8,
   sfe_wind.glsl's `sfeOnLimb`). At 4K, 2026-12-02: the cascades 0.04-0.06 ms less (forest 1.45 -> 1.39, bog 1.60 ->
   1.54), the G-buffer as before (its vertices are not what it waits on); the forest and the bog in still air the same.
-- **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-63, declared before the renderer is made, each with
+- **Frame data** (`renderModule/UserFrameSet.h`): set 3, bindings 40-95, declared before the renderer is made, each with
   a stand-in (zero or white) until something is published to it, laid out and bound by every pipeline that compiles a
-  hook or reads it, a compute one as well (`extend(ComputePipelineDesc&)`: a dispatch that works out from what the
+  hook or reads it (96-103 there are the engine's own, `declareOwn`), a compute one as well (`extend(ComputePipelineDesc&)`: a dispatch that works out from what the
   application publishes what its draws read).
 - **Entity words** (`renderModule/EntityUser.h`): eight 32-bit words an entity keeps for the application's shaders
   (`sfe_words.glsl`: `vWords`, `vWordsMore`); word 7 is the writer's kind.
@@ -147,7 +157,7 @@ is described in its header.
 - **Decals** (`renderModule/Decals.h`): pictures laid on a surface and worked into its colour, normal and roughness where
   the surface works those out (`sfe_decals.glsl`). A model's are in the file beside it, `<model>.decals.json`, in its rest
   position, so they ride on the parts they lie on; the world's, for a ground shader to read with `sfeDecals(kSfeWorldDecals, ...)`,
-  in the file beside the scene or through the `decal` bridge command. They take bindings 61-63 of the user frame set.
+  in the file beside the scene or through the `decal` bridge command. They take bindings 96-98 of the user frame set, the engine's own.
 - **Limbs** (`renderModule/Limbs.h`): what of a plant sways in the wind about where it hangs -- a trunk, its branches,
   their twigs, each sprig of leaves -- each with its pivot, its axis, its holder, how far the wind of `kSfeLimbWindRef`
   pushes it, its own beat, a sprig's flutter about its stalk, and where along it it bends (its sag as u^bend). A
@@ -231,11 +241,12 @@ is described in its header.
   `furDensity`, `furThickness`, `furDroop`, `furRootShade`, `furFar`, `furMap` the length map beside it); the
   Material preview's ball takes it too.
 - **Skin** (`MaterialComponent::skin`, 0..1): how much of a material is skin. The G-buffer scatters the light under it
-  (`sfe_gbuffer_surface.glsl`), each texel as much as it is warm (`sfeSkinSss`: red over green and blue; the eyes, the
-  teeth and the brows drawn on the same texture do not), times `skin`, in the normal's length that the lighting and the
+  (`sfe_gbuffer_surface.glsl`) that much, or as much as the application's `sfeUserSkin` makes of it texel by texel (the
+  eyes, the teeth and the brows drawn on the same texture are not skin), in the normal's length that the lighting and the
   SSS pass read. Nothing else scatters so, whatever its colour: it used to be guessed from the albedo, which took earth,
   mud, bark and wood for skin, orange and waxy. A model gives it in its node's glTF extras (`skin`); an application sets
-  it on the materials it knows are skin. A `SUBSURFACE` map still gives its own amount, texel by texel.
+  it on the materials it knows are skin. A `SUBSURFACE` map still gives its own amount, texel by texel. The light that
+  comes out from under it is tinted by `SfeLitSurface::underTint` (`sfeUserLitSurface`).
 - **Heightfield** (`componentsModule/HeightfieldComponent.h`): heights of any producer, which the physics collides with;
   its mesh `AssetsModule::heightfieldModel` and its height `heightfieldHeight` (`assetsModule/modelModule/Terrain.h`).
   Its `shifts` move samples in the drawn mesh alone, x, y and z, and its `diagonals` say how each cell is split:
@@ -256,8 +267,18 @@ is described in its header.
   moved the ground there (`setMoved`: pressed in, dug, heaped) -- the game's marks (`GroundMarksSystem::heightAt`), which
   it gives the physics too, so what stands by `at` stands where the bodies meet the ground. What builds from a
   heightfield's own description (its mesh, the scene's placements as it is loaded) reads `heightfieldHeight` itself.
-- **Sky** (`componentsModule/SkyComponent.h`): the sun's path is the scene's data -- `latitude`, `declination`, `noon`
-  and `ground_albedo`.
+- **Light through a thin sheet** (`MaterialComponent::translucency`, 0 none, 1 all): the share of the scattered light behind
+  a surface that comes through it, which the engine never guesses, neither from the alpha nor from a name: a leaf, a blade,
+  a sheet of paper say it, a chain-link fence cut out by its alpha as a leaf is does not. A glTF material says it as the
+  format does (`KHR_materials_diffuse_transmission`, `diffuseTransmissionFactor`). Such a sheet (`thin()`: not where it
+  bounds a body, `thick`) is lit from both its sides, keeps more of the sky's light among others like it (Params `AO/thin
+  floor`), dims the sun behind it by the metres of it (`Shadows/thin through`) and casts a shadow with light in it
+  (`Shadows/thin light`). What colour comes through is the application's (`SfeLitSurface::through`, the albedo by itself).
+- **A place the sky is darker over** (a storm on one side of the scene, a canyon): `SfeLitSurface::skyLight` is what the
+  sky's light on a surface, given back and mirrored alike, is multiplied by, set by where it stands in
+  `sfeUserLitSurface`; the key light there is `sfeUserSunShadow`'s to take. The lamps are left as they are.
+- **The sky** is the application's own: it sets the light (`LightSourceComponent`), what surrounds the scene
+  (`Render::Environment::set`), its media (`MediumComponent`) and draws what it has of its own in passes of its own.
 - **What stands over the scene** (`SkyCoverPass`, `SkyCoverRaysPass`, Params group "Sky cover"): the sky's light a
   point gets is the share of 18 rays up out of it that leave the map of what stands over the scene, weighed by the
   point's facing. The rule is one, `bin/shaders/sfe_sky_cover.glsl`, C++ and GLSL alike (`SkyCoverRule.h`), and which
@@ -291,6 +312,20 @@ is described in its header.
   before any system is made; a session layer (the bridge's `tweak`, the command line) that is never saved. A reset goes
   back to the file's value, or the code's where the file has none. The engine's code defaults are neutral: a look is
   the file's.
+- **Slow work kept between starts** (`core/BinaryCache.h`, `core/CodeIdentity.h`): a file whose name is a hash of all the
+  work follows from -- its inputs, and its code. The code is a constant the build makes: `sfe_code_identity(MyApp world
+  ROOTS .. FOLLOW .. INCLUDES ..)` hashes the sources the work is written in and what they include within the folders
+  named, and the groups of numbers those read; `CodeIdentity::of(CodeIdentity::world)` goes into the key. So a build that
+  touched none of it finds what was kept, and one that did works it out anew. A scene filter's inputs
+  (`propertiesModule/SceneFilter.h`) take it the same way.
+- **What machines work out apart and must agree on** (`mathModule/PortableMath.h`, `mathModule/PortableRandom.h`,
+  `SFE::Math::Portable`): the last bit of `std::sin`, `exp`, `pow` or `lerp`, and what `std::uniform_real_distribution` or
+  `std::shuffle` make of a generator's numbers, is each system's library's own; these are the same to the bit on every
+  system, and the engine's own math and Jolt are built on such. `sfe_code_identity(.. PORTABLE ..)` refuses to build work
+  whose sources ask the library for them. Three things it cannot see, each for whoever writes the work: two draws in one
+  expression or one call's arguments come in the compiler's order (a line each, or in braces); a hash table is walked over
+  in its library's; `std::sort` leaves equals in its own (`std::stable_sort`). Whoever joins a session is told when what
+  they made is not the host's: `NetworkSystem::setWorld`.
 - **What is left to load** (`core/Pending.h`, `SFE::Pending`): a part that loads or makes what the picture needs over
   frames -- in the background, or a share a frame -- tells how much it has left by a `Pending::Source` that lives as long
   as it does, a count it can give cheaply on the main thread, and the frame that count takes in: a part that learns what
@@ -330,8 +365,8 @@ is described in its header.
 - **Actions** (`core/Input.h`, `SFE::Input`): what the player does, heard by name ("use", "jump"), never by key. An
   application declares its actions and names its controls' file (`EngineConfig::controlsFile`: `{"use": ["E"]}`), so a
   key is changed in one place. A `Listener` hears the actions it names; one that `take`s an action has its controls to
-  itself (the highest of rank), one that takes everything has all of the input (a menu over the game); what the others
-  held is told let go. Held actions are read from any thread (`held`, `axis`); the bridge's `controls` lists them.
+  itself (the highest of rank), one that takes everything has all of the input (a menu over the game), the letters
+  typed too (`onCharacter`); what the others held is told let go. Held actions are read from any thread (`held`, `axis`); the bridge's `controls` lists them.
 - **Work on other threads** (`multithreading/Tasks.h`, `SFE::Tasks`): the engine's one set of workers, a thread for each
   core but the main one, for the application's work as for the engine's. `run` a task (High: what the frame or step
   waits for; Normal: wanted soon; Background: loads, bakes, saves, which never take every worker), one started once
@@ -366,7 +401,9 @@ is described in its header.
   What it writes for the main thread, the frame's timings (`RenderDebugInfo`), the main thread reads in the copy taken
   as it waits (`RenderDebugInfo::shown`). A scene loaded or reloaded and a new display wait for the device's frame
   first. While it records the frame the world is closed to it (`core/WorldGuard.h`): an `ECSHandler` access from it,
-  but for `getSystem<RenderSystem>`, is logged to `sfe_fatal.log` with its stack, once a place. A scene listener that
+  but for `getSystem<RenderSystem>`, is logged to `sfe_fatal.log` with its stack, once a place. Entities are destroyed on the main thread only: a
+  physics step or a task hands it the ids, and one destroyed elsewhere is logged there the same way (`Core::init`,
+  the registry's destroy listener). A scene listener that
   makes or fills what the device holds subscribes with `PropertiesModule::ToldOn::Device`.
 
 Deliberately not offered, since no second application asks for them: replacing an engine system with a subclass,

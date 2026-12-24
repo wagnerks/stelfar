@@ -1,15 +1,9 @@
 // How a face reflects light (Cook-Torrance, GGX) and how much of the sun reaches it: the scene's (deferred_shading.fs),
 // and whatever is lit as the scene is (particle_liquid_surface.fs).
+#include "sfe_fresnel.glsl"
+
 const float PI = 3.14159265;
 const float MAX_REFLECTION_LOD = 4.0;
-
-vec3 fresnelSchlick(float cosTheta, vec3 F0) {
-    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-}
-
-vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {
-    return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-}
 
 float distributionGGX(vec3 N, vec3 H, float roughness) {
     float a = roughness * roughness;
@@ -43,6 +37,20 @@ vec3 cookTorrance(vec3 N, vec3 V, vec3 L, vec3 albedo, vec3 F0, float roughness,
     vec3 specular = (NDF * G * F) / max(4.0 * max(dot(N, V), 0.0) * NdotL, 0.001);
     vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
     return (kD * albedo / PI + specular) * radiance * NdotL;
+}
+
+// What hair going `T` (root to tip) mirrors of light from L into the eye: a strand mirrors it into a cone round itself, so
+// the light lies in a band across hair, where the way half between the light and the eye is square to it. After
+// Marschner's two lobes: off the outside of the strand, white, its band moved towards the root as the scales of a hair
+// lift; and off its far side inside, twice as wide, in the hair's colour, towards the tip. `roughness` how wide.
+vec3 sfeHairSheen(vec3 T, vec3 V, vec3 L, vec3 albedo, float roughness) {
+    const float wide = mix(0.08, 0.45, clamp(roughness, 0.0, 1.0));
+    const float tilt = asin(clamp(dot(T, normalize(V + L)), -1.0, 1.0));
+    const float outer = (tilt + 0.09) / wide;
+    const float inner = (tilt - 0.13) / (2.0 * wide);
+    const float peak = 0.3989 / wide;
+    const vec3 colour = sqrt(albedo / max(max(albedo.r, max(albedo.g, albedo.b)), 1e-4) * max(albedo, vec3(1e-4)));
+    return 0.25 * peak * (0.05 * exp(-0.5 * outer * outer) + 0.25 * colour * exp(-0.5 * inner * inner));
 }
 
 // How much of the sun reaches a face: as much as the shadows let through (`shadow`), and a side turned away from it

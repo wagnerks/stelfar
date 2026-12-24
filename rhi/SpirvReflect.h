@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -87,6 +88,9 @@ namespace SFE::Render {
 	public:
 		static constexpr uint32_t kMaxSets = 8;
 		static constexpr uint32_t kNone = 0xFFFFFFFFu;
+		// The bindings of a set, a bit each.
+		static constexpr uint32_t kMaskBindings = 128;
+		using Mask = std::bitset<kMaskBindings>;
 		// `compat` the bind's pipeline layout's ids (LayoutCompat::idsOf); `sets` the bound sets' ids.
 		void bind(const std::vector<uint32_t>& compat, uint32_t firstSet, const uint32_t* sets, uint32_t count);
 		// What a draw with a pipeline of `compat` whose stages use `used` (SpirvResource::used) cannot read, one line
@@ -96,19 +100,19 @@ namespace SFE::Render {
 		std::vector<std::string> missing(const std::vector<uint32_t>& compat, const std::vector<SpirvResource>& used,
 			const std::array<uint32_t, kMaxSets>& known, const std::function<bool(uint32_t set, uint32_t binding)>& written) const;
 		// What `used` reads at each set index, a bit a binding (a set at kMaxSets or past it left out, as missing() leaves
-		// it out). False when one it reads is at binding 64 or past: only missing() checks that one.
-		static bool usedMasks(const std::vector<SpirvResource>& used, std::array<uint64_t, kMaxSets>& masks);
+		// it out). False when one it reads is at kMaskBindings or past: only missing() checks that one.
+		static bool usedMasks(const std::vector<SpirvResource>& used, std::array<Mask, kMaxSets>& masks);
 		// missing() found nothing, told by masks with nothing made on the way, cheap enough for every draw: each set index
 		// `used` (usedMasks) reads, within the layout's, has a set bound compatibly whose written bindings (`writtenOf(set
 		// id)`, a bit each) hold every one it reads.
 		template <class WrittenOf>
-		bool readable(const std::vector<uint32_t>& compat, const std::array<uint64_t, kMaxSets>& used, WrittenOf&& writtenOf) const {
+		bool readable(const std::vector<uint32_t>& compat, const std::array<Mask, kMaxSets>& used, WrittenOf&& writtenOf) const {
 			for (uint32_t set = 0; set < kMaxSets && set < compat.size(); ++set) {
-				if (used[set] == 0) {
+				if (used[set].none()) {
 					continue;
 				}
 				const auto& bound = mBound[set];
-				if (bound.set == kNone || bound.compat != compat[set] || (used[set] & ~static_cast<uint64_t>(writtenOf(bound.set))) != 0) {
+				if (bound.set == kNone || bound.compat != compat[set] || (used[set] & ~writtenOf(bound.set)).any()) {
 					return false;
 				}
 			}

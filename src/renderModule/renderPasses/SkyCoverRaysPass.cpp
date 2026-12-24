@@ -8,6 +8,7 @@
 #include "debugModule/Benchmark.h"
 #include "renderModule/FrameBlackboard.h"
 #include "renderModule/LodRule.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "renderModule/renderPasses/SkyCoverPass.h"
@@ -45,25 +46,13 @@ void SkyCoverRaysPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layoutDesc.bindings.emplace_back(2, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
-	mSlots.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& slot : mSlots) {
+	for (auto& slot : mSlots.make()) {
 		slot.set = own(rhi->allocateDescriptorSet(mLayout));
 	}
 
-	GraphicsPipelineDesc desc;
-	desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-	desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-	desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	desc.topology = PrimitiveTopology::Triangles;
-	desc.cullMode = CullMode::None;
-	desc.depthStencilState.depthTest = false;
-	desc.depthStencilState.depthWrite = false;
-	desc.renderPass = mPass;
-	desc.descriptorSetLayouts = { mLayout };
+	auto desc = Utils::screenPipeline(mShaders, mPass, { mLayout }, "shaders/sky_cover_rays.fs");
 	desc.pushConstantSize = sizeof(SfeSkyCoverMap);
 	desc.pushConstantStages = ShaderStage::Fragment;
-	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/sky_cover_rays.fs"));
 	mPipeline = own(rhi->createGraphicsPipeline(desc));
 
 	// The own walk: -1 where nothing is walked; the depth cleared to the farthest, the marked pixels put nearest.
@@ -149,7 +138,7 @@ void SkyCoverRaysPass::render(SystemsModule::RenderData& renderDataHandle, Rende
 		return;
 	}
 
-	auto& slot = mSlots[rhi->frameInFlight() % mSlots.size()];
+	auto& slot = mSlots.now();
 	if (slot.depth.id != depth.id || slot.normal.id != normal.id || slot.map.id != map.id
 		|| slot.camera.id != renderDataHandle.cameraMatricesUBO.id) {
 		slot.depth = depth;

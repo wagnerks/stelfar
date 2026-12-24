@@ -1,8 +1,12 @@
 #include "rhi/SpirvCompiler.h"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
-#include <iterator>
+#include <functional>
+#include <utility>
 
 #include <shaderc/shaderc.hpp>
 #include <spirv_glsl.hpp>
@@ -77,11 +81,6 @@ namespace SFE::Render {
 			return base;
 		}
 
-		std::string readText(const std::filesystem::path& path) {
-			std::ifstream in(path, std::ios::binary);
-			return in ? std::string(std::istreambuf_iterator<char>(in), {}) : std::string{};
-		}
-
 		std::vector<uint32_t> readSpirv(const std::filesystem::path& path) {
 			std::ifstream in(path, std::ios::binary | std::ios::ate);
 			const auto size = in ? static_cast<std::streamoff>(in.tellg()) : 0;
@@ -94,24 +93,55 @@ namespace SFE::Render {
 			return in ? code : std::vector<uint32_t>{};
 		}
 
-		void writeCache(const std::filesystem::path& spv, const std::filesystem::path& key,
-			const std::vector<uint32_t>& code, const std::string& hash)
-		{
+		// A shader is kept as compiled from its last few texts: programs that share the folder with shaders of their own
+		// (checkouts of one application) and a text tried and put back each find theirs.
+		constexpr size_t kKeptTexts = 16;
+
+		// The files of `prefix` (<basename><suffix>.) but the kKeptTexts last made or used taken away.
+		void keepNewest(const std::filesystem::path& cacheDir, const std::string& prefix) {
+			std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
+			std::error_code ec;
+			for (const auto& entry : std::filesystem::directory_iterator(cacheDir, ec)) {
+				const auto file = entry.path().filename().string();
+				if (file.size() == prefix.size() + 16 + 4 && file.starts_with(prefix) && file.ends_with(".spv")) {
+					// One taken away meanwhile by another program has no time: the oldest, and gone already.
+					std::error_code timeError;
+					files.emplace_back(entry.last_write_time(timeError), entry.path());
+				}
+			}
+			std::sort(files.begin(), files.end(), std::greater<>());
+			for (size_t i = kKeptTexts; i < files.size(); ++i) {
+				std::error_code removeError;
+				std::filesystem::remove(files[i].second, removeError);
+			}
+		}
+
+		// Written under a name of its own and put in place whole: another program may be reading, or writing the same.
+		void writeCache(const std::filesystem::path& spv, const std::vector<uint32_t>& code) {
 			std::error_code ec;
 			std::filesystem::create_directories(spv.parent_path(), ec);
-			std::ofstream out(spv, std::ios::binary | std::ios::trunc);
+			static const auto run = std::chrono::system_clock::now().time_since_epoch().count();
+			static std::atomic<uint32_t> written{ 0 };
+			auto part = spv;
+			part += "." + std::to_string(run) + "_" + std::to_string(written++) + ".part";
+			std::ofstream out(part, std::ios::binary | std::ios::trunc);
 			out.write(reinterpret_cast<const char*>(code.data()), static_cast<std::streamsize>(code.size() * sizeof(uint32_t)));
+			out.close();
 			if (!out) {
 				RhiLog::error("SPIR-V: cannot write %s", spv.string().c_str());
+				std::filesystem::remove(part, ec);
 				return;
 			}
-			out.close();
-			std::ofstream(key, std::ios::binary | std::ios::trunc) << hash;
+			std::filesystem::rename(part, spv, ec);
+			if (ec) {
+				// Held by another program that reads it: the same bytes, then.
+				std::filesystem::remove(part, ec);
+			}
 		}
 	}
 
 	namespace {
-		// `source` compiled with `options`, cached under <basename><suffix>.spv while its hash with `optionsKey` holds.
+		// `source` compiled with `options`, cached under <basename><suffix>.<its hash with `optionsKey`>.spv.
 		std::vector<uint32_t> compileCached(const ShaderStage stage, const std::string_view name, const std::string& source,
 			const std::filesystem::path& cacheDir, const std::function<void()>& beforeCompile, const shaderc::CompileOptions& options,
 			const std::string_view optionsKey, const std::string_view suffix);
@@ -180,16 +210,15 @@ namespace SFE::Render {
 		}
 
 		const auto hash = hashOf(source, optionsKey);
+		const auto prefix = cacheBase(name) + std::string(suffix) + ".";
 		std::filesystem::path spv;
-		std::filesystem::path key;
 		if (!cacheDir.empty()) {
-			const auto base = cacheBase(name);
-			spv = cacheDir / (base + std::string(suffix) + ".spv");
-			key = cacheDir / (base + std::string(suffix) + ".spv.hash");
-			if (readText(key) == hash) {
-				if (auto cached = readSpirv(spv); !cached.empty()) {
-					return cached;
-				}
+			spv = cacheDir / (prefix + hash + ".spv");
+			if (auto cached = readSpirv(spv); !cached.empty()) {
+				// Counted by keepNewest as of now.
+				std::error_code ec;
+				std::filesystem::last_write_time(spv, std::filesystem::file_time_type::clock::now(), ec);
+				return cached;
 			}
 		}
 
@@ -206,7 +235,8 @@ namespace SFE::Render {
 
 		std::vector<uint32_t> code(result.cbegin(), result.cend());
 		if (!cacheDir.empty()) {
-			writeCache(spv, key, code, hash);
+			writeCache(spv, code);
+			keepNewest(cacheDir, prefix);
 		}
 		return code;
 	}

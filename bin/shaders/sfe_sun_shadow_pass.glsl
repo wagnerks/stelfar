@@ -9,7 +9,7 @@ struct SfeSunShadowPass {
     float contactLength;    // metres the contact shadow looks toward the sun
     float contactThickness; // metres what it meets is taken to be thick behind what is drawn of it
     float leastTexels;      // the cascades' filter's least radius, texels
-    float foliageThrough;   // metres of foliage over which the sun dies in it, 0 a leaf shadowed or not
+    float thinThrough;      // metres of thin sheets over which the sun dies among them, 0 each shadowed or not
     float pad0;
     float pad1;
     float pad2;

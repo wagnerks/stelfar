@@ -5,9 +5,11 @@
 #include <assimp/GltfMaterial.h>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
+#include <json/value.h>
 
 #include "Animation.h"
 #include "ClusterMesh.h"
+#include "Extras.h"
 #include "MeshUtils.h"
 #include "MeshLod.h"
 #include "MeshVaoRegistry.h"
@@ -265,83 +267,12 @@ namespace {
 		return s;
 	}
 
-	bool looksLikeHair(const std::string& lowerName) {
-		static const char* kKeys[] = { "fur", "hair", "whisker", "eyelash", "feather" };
-		for (const char* key : kKeys) {
-			if (lowerName.find(key) != std::string::npos) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	bool looksLikeCutout(const std::string& lowerName) {
-		if (looksLikeHair(lowerName)) {
-			return true;
-		}
-		static const char* kKeys[] = { "leaf", "leaves", "grass", "foliage", "decal" };
-		for (const char* key : kKeys) {
-			if (lowerName.find(key) != std::string::npos) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	bool looksLikeGlass(const std::string& lowerName) {
-		return lowerName.find("glass") != std::string::npos
-			|| lowerName.find("window") != std::string::npos
-			|| lowerName.find("transparent") != std::string::npos
-			|| lowerName.find("water") != std::string::npos;
-	}
-
-	bool looksLikeEye(const std::string& lowerName) {
-		if (lowerName.find("eyelash") != std::string::npos
-			|| lowerName.find("eyelid") != std::string::npos
-			|| lowerName.find("eyebrow") != std::string::npos
-			|| lowerName.find("eyelbrow") != std::string::npos) {
-			return false;
-		}
-		return lowerName.find("eyeball") != std::string::npos
-			|| lowerName.find("iris") != std::string::npos
-			|| lowerName.find("cornea") != std::string::npos
-			|| lowerName.find("pupil") != std::string::npos
-			|| lowerName.find("sclera") != std::string::npos
-			|| lowerName.find("lens") != std::string::npos
-			|| lowerName.find("eye") != std::string::npos;
-	}
-
 	bool looksLikeMetalnessMap(const Texture* tex) {
 		if (!tex || !tex->isValid()) {
 			return false;
 		}
 		// Real metalness is ~0/1. Mid-gray "metal" sidecars are gloss/AO/cavity.
 		return tex->fgMean <= 0.12f || tex->fgMean >= 0.85f;
-	}
-
-	bool isCardMesh(const SFE::Mesh3D& mesh) {
-		if (mesh.vertices.size() < 3) {
-			return false;
-		}
-		SFE::Math::Vec3 mn(1e30f);
-		SFE::Math::Vec3 mx(-1e30f);
-		for (const auto& v : mesh.vertices) {
-			mn.x = (std::min)(mn.x, v.position.x);
-			mn.y = (std::min)(mn.y, v.position.y);
-			mn.z = (std::min)(mn.z, v.position.z);
-			mx.x = (std::max)(mx.x, v.position.x);
-			mx.y = (std::max)(mx.y, v.position.y);
-			mx.z = (std::max)(mx.z, v.position.z);
-		}
-		const float ex = mx.x - mn.x;
-		const float ey = mx.y - mn.y;
-		const float ez = mx.z - mn.z;
-		const float thin = (std::min)(ex, (std::min)(ey, ez));
-		const float wide = (std::max)(ex, (std::max)(ey, ez));
-		if (wide > 1e-5f && thin / wide < 0.045f) {
-			return true;
-		}
-		return false;
 	}
 
 	void bakeRigidMesh(SFE::MeshObject3D& mesh) {
@@ -416,6 +347,30 @@ SFE::Math::Mat4 ModelLoader::assimpMatToMat4(const aiMatrix4x4& from) {
 }
 
 namespace {
+	// What Assimp does not carry over of a glTF material, put on its material here for readMaterialData: the factor of
+	// KHR_materials_diffuse_transmission, how much of the light behind a surface comes through it scattered. By the material's name,
+	// as Assimp numbers materials in the order it meets them.
+	constexpr const char* kDiffuseTransmission = "$mat.gltf.diffuseTransmission.factor";
+	void readDiffuseTransmission(const aiScene& scene, const std::string& path) {
+		if (!path.ends_with(".gltf")) {
+			return;
+		}
+		const auto gltf = SFE::FileSystem::readJson(path);
+		for (const auto& material : gltf["materials"]) {
+			const auto& factor = material["extensions"]["KHR_materials_diffuse_transmission"]["diffuseTransmissionFactor"];
+			if (!factor.isNumeric()) {
+				continue;
+			}
+			const float value = std::clamp(factor.asFloat(), 0.f, 1.f);
+			const auto name = material.get("name", "").asString();
+			for (unsigned int i = 0; i < scene.mNumMaterials; ++i) {
+				if (name == scene.mMaterials[i]->GetName().C_Str()) {
+					scene.mMaterials[i]->AddProperty(&value, 1, kDiffuseTransmission, 0, 0);
+				}
+			}
+		}
+	}
+
 	const aiScene* readScene(Assimp::Importer& import, const std::string& path) {
 		import.SetPropertyBool(AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS, false);
 		// A joint of a skin is a bone whether or not it moves a point: an application asks for it by its name.
@@ -427,6 +382,7 @@ namespace {
 			SFE::LogsModule::Logger::LOG_ERROR("ASSIMP:: %s", import.GetErrorString());
 			return nullptr;
 		}
+		readDiffuseTransmission(*scene, path);
 		return scene;
 	}
 
@@ -442,16 +398,14 @@ namespace {
 	}
 
 	// A node's extras as the parts' materials read them, each a value written as text.
-	struct Extras {
+	struct PartExtras {
 		const std::map<std::string, std::string>& values;
 		const std::string* text(const char* key) const {
 			const auto it = values.find(key);
 			return it != values.end() ? &it->second : nullptr;
 		}
 		void number(const char* key, float& out) const {
-			if (const auto* value = text(key)) {
-				out = static_cast<float>(std::strtod(value->c_str(), nullptr));
-			}
+			out = AssetsModule::extraNumber(values, key, out);
 		}
 		void flag(const char* key, bool& out) const {
 			if (const auto* value = text(key)) {
@@ -481,7 +435,7 @@ namespace {
 	// the switches "reliefParallax", "reliefDepthOffset", "reliefDisplace", "reliefInvert" (0 or 1, true or false), "reliefMap"
 	// the height map's file beside the model (its channel "reliefChannels", readChannels), and "uvScale" ("u v", or one for
 	// both).
-	void readRelief(const Extras& extras, const std::string& directory, SFE::Material& material) {
+	void readRelief(const PartExtras& extras, const std::string& directory, SFE::Material& material) {
 		if (const auto* scale = extras.text("uvScale")) {
 			char* end = nullptr;
 			const float u = static_cast<float>(std::strtod(scale->c_str(), &end));
@@ -511,7 +465,7 @@ namespace {
 	// A part's fur from its node's extras (SFE::Fur), each a number written as text: "furLength" metres (none without
 	// it), "furShells", "furDensity", "furThickness", "furDroop", "furRootShade", "furFar", and "furMap" its length map's
 	// file beside the model.
-	void readFur(const Extras& extras, const std::string& directory, SFE::Material& material) {
+	void readFur(const PartExtras& extras, const std::string& directory, SFE::Material& material) {
 		auto& fur = material.fur;
 		extras.number("furLength", fur.length);
 		if (fur.length <= 0.f) {
@@ -532,7 +486,7 @@ namespace {
 	// "specularChannels", "occlusionChannels", "reliefChannels" (the relief map's: "a" where its height is an albedo's alpha,
 	// that file named in "reliefMap" too), "furChannels". One for a map the part has not, or not letters of rgba, is said
 	// and left out.
-	void readChannels(const Extras& extras, SFE::Material& material) {
+	void readChannels(const PartExtras& extras, SFE::Material& material) {
 		constexpr std::pair<const char*, SFE::MaterialType> kKeys[] = { { "normalChannels", SFE::NORMALS },
 			{ "roughnessChannels", SFE::ROUGHNESS }, { "metallicChannels", SFE::METALLIC }, { "specularChannels", SFE::SPECULAR },
 			{ "occlusionChannels", SFE::OCCLUSION }, { "reliefChannels", SFE::HEIGHT }, { "furChannels", SFE::FUR } };
@@ -996,7 +950,7 @@ void ModelLoader::processNode(aiNode* node, const aiScene* scene, const std::str
 		}
 		// Its relief and tiling (Material::relief, uvScale), and its fur (Material::fur): the node's extras too, glTF
 		// having no height map and no fur.
-		const Extras extras{ meshes.value.extras };
+		const PartExtras extras{ meshes.value.extras };
 		readRelief(extras, directory, dst->material);
 		readFur(extras, directory, dst->material);
 		readChannels(extras, dst->material);
@@ -1131,14 +1085,13 @@ void ModelLoader::finalizeArmature(const aiScene* scene, Armature& armature) {
 	armature.transform = SFE::Math::Mat4(1.f);
 }
 
-void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMaterial, const std::string& directory, const std::string& atlasStem, const std::string& meshName) {
+void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMaterial, const std::string& directory, const std::string& atlasStem) {
 	bool diffuseHasAlpha = false;
 	bool diffuseCutoutAlpha = false;
 	material.name = assimpMaterial->GetName().C_Str();
 
 	aiString alphaMode;
 	const bool gltfPbr = assimpMaterial->Get(AI_MATKEY_GLTF_ALPHAMODE, alphaMode) == AI_SUCCESS;
-	material.gltfPbr = gltfPbr;
 	const std::string am = alphaMode.C_Str();
 
 	auto onDiffuse = [&](const Texture* tex) {
@@ -1300,15 +1253,10 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 	float transmission = 0.f;
 	assimpMaterial->Get(AI_MATKEY_TRANSMISSION_FACTOR, transmission);
 
-	const std::string nl = toLowerCopy(n);
-	const std::string meshLower = toLowerCopy(meshName);
-	const bool nameGlass = !gltfPbr && (looksLikeGlass(nl) || looksLikeGlass(meshLower));
-	const bool nameHair = !gltfPbr && (looksLikeHair(nl) || looksLikeHair(meshLower));
-	const bool nameCutout = !gltfPbr && (nameHair || looksLikeCutout(nl) || looksLikeCutout(meshLower));
+	assimpMaterial->Get(kDiffuseTransmission, 0, 0, material.translucency);
 
 	material.opacity = opacity;
 	material.ior = ior > 1.f ? ior : 1.5f;
-	material.hasDiffuseAlpha = diffuseHasAlpha;
 
 	float roughFactor = 0.f;
 	const bool hasRoughFactor = assimpMaterial->Get(AI_MATKEY_ROUGHNESS_FACTOR, roughFactor) == AI_SUCCESS;
@@ -1345,6 +1293,8 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 		if (assimpMaterial->Get(AI_MATKEY_BASE_COLOR, baseColor) == AI_SUCCESS) {
 			material.baseColor = { baseColor.r, baseColor.g, baseColor.b };
 		}
+		material.transmission = (std::min)(1.f, transmission);
+		bindFirst(SFE::TRANSMISSION, loadMaterialTextures(assimpMaterial, aiTextureType_TRANSMISSION, directory), aiTextureType_TRANSMISSION);
 		// emissiveFactor times KHR_materials_emissive_strength, which Blender writes for a strength past 1.
 		aiColor4D emissive;
 		if (assimpMaterial->Get(AI_MATKEY_COLOR_EMISSIVE, emissive) == AI_SUCCESS) {
@@ -1356,7 +1306,6 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 		material.transparent = am == "BLEND";
 		material.alphaCutout = am == "MASK";
 		material.alphaFromMaps = false;
-		material.alphaDither = false;
 		// A cutoff means something to a MASK material alone. Assimp reports glTF's default of 0.5 for every material, and
 		// an opaque one taken at its word was drawn as a cut-out: no early depth test, and no metal -- cut-outs are matte.
 		if (material.alphaCutout) {
@@ -1364,9 +1313,10 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 			assimpMaterial->Get(AI_MATKEY_GLTF_ALPHACUTOFF, cutoff);
 			material.alphaCutoff = cutoff;
 		}
-		// Deferred has no general alpha blend. BLEND foliage/decals/windows would
-		// otherwise go through the glass IOR pass and lose their albedo.
-		if (material.transparent && transmission <= 0.01f) {
+		// A BLEND surface is laid over what is behind it where the file makes all of it see-through: by its transmission, or
+		// by an alpha under one over the whole of it (a coloured film, a liquid). One whose alpha is only its picture's is cut
+		// out by it instead: leaves, chains and hair, which the deferred picture lights and which cast their own shadows.
+		if (material.transparent && transmission <= 0.01f && opacity >= 0.999f) {
 			material.transparent = false;
 			material.alphaCutout = true;
 			material.opacity = 1.f;
@@ -1374,19 +1324,23 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 				material.alphaCutoff = 0.5f;
 			}
 		}
+		// Where none of it is there (an alpha of nothing: a shape an author hid), it takes no light away either.
+		if (material.transparent && transmission <= 0.01f && opacity <= 0.f) {
+			material.castsShadow = false;
+		}
 		// A cut-out with a thickness under it (KHR_materials_volume) bounds a body: the outside of a tuft of needles, not
-		// a thin leaf (Material::thick). glTF calls a surface of no thickness thin-walled.
+		// a thin leaf, or a body of glass, not a wall of it (Material::thickness). glTF calls a surface of no thickness thin-walled.
 		float thickness = 0.f;
-		if (material.alphaCutout && assimpMaterial->Get(AI_MATKEY_VOLUME_THICKNESS_FACTOR, thickness) == AI_SUCCESS) {
-			material.thick = thickness > 0.f;
+		if ((material.alphaCutout || material.transparent) && assimpMaterial->Get(AI_MATKEY_VOLUME_THICKNESS_FACTOR, thickness) == AI_SUCCESS) {
+			material.thickness = std::max(thickness, 0.f);
 		}
 		// And how thick that body is at each texel: its thickness texture's green, a share of the factor. Where it is as
 		// thick as the factor no sun comes through (a twig drawn among the needles), where it is not thick at all as much
-		// as through any body (sfeBodyThrough). In the subsurface's place, which a cut-out never reads for its own; none
+		// as the material lets through (sfeThrough). In the subsurface's place, which a cut-out never reads for its own; none
 		// there reads as no thickness anywhere.
 		aiString thicknessFile;
 		unsigned int thicknessUv = 0;
-		if (material.thick && assimpMaterial->GetTexture(AI_MATKEY_VOLUME_THICKNESS_TEXTURE, &thicknessFile, nullptr, &thicknessUv) == AI_SUCCESS
+		if (material.alphaCutout && material.thickness > 0.f && assimpMaterial->GetTexture(AI_MATKEY_VOLUME_THICKNESS_TEXTURE, &thicknessFile, nullptr, &thicknessUv) == AI_SUCCESS
 			&& thicknessFile.length > 0 && thicknessFile.C_Str()[0] != '*') {
 			auto* const fallback = &TextureHandler::instance()->mDefaultTex;
 			for (const auto& candidate : textureFileCandidates(thicknessFile.C_Str(), directory)) {
@@ -1399,29 +1353,17 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 			}
 		}
 	} else {
-		const bool maskMode = am == "MASK" || nameCutout || diffuseCutoutAlpha || !opacityMaps.empty();
-		const bool blendMode = am == "BLEND" || nameGlass || transmission > 0.01f
-			|| (opacity > 0.05f && opacity < 0.99f);
-		if (maskMode && !nameGlass && transmission <= 0.01f) {
+		// Nothing is told by a name or a shape, here as in a glTF: a cut-out has a picture of what is cut out of it, glass
+		// lets light through.
+		const bool clear = transmission > 0.01f;
+		material.alphaCutout = !clear && (diffuseCutoutAlpha || !opacityMaps.empty());
+		if (material.alphaCutout) {
 			material.transparent = false;
-			material.alphaCutout = true;
 			material.opacity = 1.f;
 			material.alphaFromMaps = !diffuseHasAlpha && !diffuseCutoutAlpha;
-			material.alphaDither = nameHair;
 		}
 		else {
-			material.transparent = blendMode;
-			material.alphaCutout = !material.transparent && (am == "MASK" || nameCutout);
-		}
-
-		if (nameHair) {
-			material.metallic = 0.f;
-			material.materialTextures.erase(SFE::METALLIC);
-			material.materialTextures.erase(SFE::ROUGHNESS);
-			if (!material.alphaFromMaps) {
-				material.materialTextures.erase(SFE::SPECULAR);
-			}
-			material.roughness = (std::max)(material.roughness, 0.9f);
+			material.transparent = clear || (opacity > 0.05f && opacity < 0.99f);
 		}
 	}
 }
@@ -1489,68 +1431,12 @@ void ModelLoader::readVerticesData(std::vector<SFE::Vertex3D>& vertices, unsigne
 	}
 }
 
-int ModelLoader::extractLodLevel(const std::string& meshName) {
-	if (meshName.size() <= 4) {
-		return 0;
-	}
-
-	auto i = meshName.size() - 4;
-	for (; i > 0; i--) {
-		if (meshName[i] == '_' && meshName[i + 1] == 'L' && meshName[i + 2] == 'O' && meshName[i + 3] == 'D') {
-			break;
-		}
-	}
-
-	if (i == 0) {
-		return 0;
-	}
-
-	return std::atoi(meshName.substr(i + 4, meshName.size() - i).c_str());
-}
-
 void ModelLoader::processMesh(aiMesh* assimpMesh, const aiScene* scene, const std::string& directory, const std::string& atlasStem, SFE::MeshObject3D& meshObject, Armature& armature) {
 	readVerticesData(meshObject.mesh.vertices, assimpMesh->mNumVertices, assimpMesh);
 	readIndicesData(meshObject.mesh.indices, assimpMesh->mNumFaces, assimpMesh->mFaces);
 	readBonesData(meshObject.mesh.vertices, assimpMesh, armature);
-	std::string meshName = assimpMesh->mName.C_Str();
-	if (!meshObject.nodeName.empty()) {
-		meshName += " ";
-		meshName += meshObject.nodeName;
-	}
-	readMaterialData(meshObject.material, scene->mMaterials[assimpMesh->mMaterialIndex], directory, atlasStem, meshName);
+	readMaterialData(meshObject.material, scene->mMaterials[assimpMesh->mMaterialIndex], directory, atlasStem);
 	// Tangents come later, in finishMeshes: they need nothing but the mesh and take most of a load's time.
-	if (meshObject.material.gltfPbr) {
-		return;
-	}
-	const std::string meshLower = toLowerCopy(meshName);
-	if (looksLikeEye(meshLower)) {
-		meshObject.material.materialTextures.erase(SFE::NORMALS);
-		meshObject.material.materialTextures.erase(SFE::ROUGHNESS);
-		meshObject.material.materialTextures.erase(SFE::METALLIC);
-		meshObject.material.materialTextures.erase(SFE::SPECULAR);
-		meshObject.material.materialTextures.erase(SFE::SUBSURFACE);
-		meshObject.material.metallic = 0.f;
-		meshObject.material.roughness = 0.28f;
-		meshObject.material.transparent = false;
-		meshObject.material.alphaCutout = false;
-		meshObject.material.alphaFromMaps = false;
-		meshObject.material.alphaDither = false;
-	}
-	else if (isCardMesh(meshObject.mesh)) {
-		meshObject.material.transparent = false;
-		meshObject.material.alphaCutout = true;
-		meshObject.material.alphaDither = true;
-		if (!meshObject.material.hasDiffuseAlpha) {
-			meshObject.material.alphaFromMaps = true;
-		}
-		meshObject.material.metallic = 0.f;
-		meshObject.material.materialTextures.erase(SFE::METALLIC);
-		if (!meshObject.material.alphaFromMaps) {
-			meshObject.material.materialTextures.erase(SFE::ROUGHNESS);
-			meshObject.material.materialTextures.erase(SFE::SPECULAR);
-			meshObject.material.roughness = (std::max)(meshObject.material.roughness, 0.9f);
-		}
-	}
 }
 
 std::vector<std::string> ModelLoader::textureFileCandidates(const std::string& raw, const std::string& directory) {

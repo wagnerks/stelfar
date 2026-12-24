@@ -100,7 +100,9 @@ namespace SFE {
 		GetModuleFileNameA(nullptr, buf, MAX_PATH);
 		return std::filesystem::path(buf).parent_path();
 #else
-		return std::filesystem::current_path();
+		std::error_code ec;
+		const auto program = std::filesystem::read_symlink("/proc/self/exe", ec);
+		return ec ? std::filesystem::current_path() : program.parent_path();
 #endif
 	}
 
@@ -169,6 +171,14 @@ namespace SFE {
 		}
 
 		return true;
+	}
+
+	std::string FileSystem::readBytes(std::string_view path) {
+		std::ifstream in(resolve(path), std::ios::binary | std::ios::ate);
+		std::string bytes(in ? static_cast<size_t>(in.tellg()) : 0u, '\0');
+		in.seekg(0);
+		in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+		return in ? bytes : std::string{};
 	}
 
 	bool FileSystem::writeFile(std::string_view path, std::string& file) {

@@ -6,6 +6,7 @@
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
 #include "renderModule/FrameBlackboard.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
 
@@ -28,22 +29,9 @@ void SceneDepthPass::init(SystemsModule::RenderData& renderDataHandle) {
 	DescriptorSetLayoutDesc layoutDesc;
 	layoutDesc.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
-	}
+	mSets = frameSets(mLayout);
 
-	GraphicsPipelineDesc desc;
-	desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-	desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, position)), false);
-	desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	desc.topology = PrimitiveTopology::Triangles;
-	desc.cullMode = CullMode::None;
-	desc.depthStencilState.depthTest = false;
-	desc.depthStencilState.depthWrite = false;
-	desc.renderPass = mRenderPass;
-	desc.descriptorSetLayouts = { mLayout };
-	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/scene_depth.fs"));
+	auto desc = Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/scene_depth.fs");
 	mPipeline = own(rhi->createGraphicsPipeline(desc));
 }
 
@@ -58,7 +46,7 @@ void SceneDepthPass::render(SystemsModule::RenderData& renderDataHandle, Command
 	if (!depth || !mPipeline) {
 		return;
 	}
-	const auto set = mSets[rhi->frameInFlight() % mSets.size()];
+	const auto set = mSets.now();
 	rhi->updateDescriptorSets({ { .set = set, .binding = 0, .images{ { depth, mNearest } } } });
 
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();

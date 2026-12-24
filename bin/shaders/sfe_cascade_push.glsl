@@ -8,7 +8,7 @@
 // its casters the same.
 struct SfeCascadePush {
     int cascadeLayer;
-    float leafLight; // the share of the sun a tree's or a plant's leaves let through (cascadeShadowMap.fs)
+    float thinLight; // the share of the sun thin sheets, a tree's leaves, let through (sfeLightHole)
     float nearOnly;  // 1: the cascade holds only what stands near it (CsmFrame::firstWhole; cascadeShadowMap_csm.vs)
     float pad;
 };

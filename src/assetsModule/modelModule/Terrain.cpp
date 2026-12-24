@@ -16,6 +16,7 @@
 #include "core/BinaryCache.h"
 #include "core/Engine.h"
 #include "logsModule/logger.h"
+#include "mathModule/Smooth.h"
 #include "multithreading/Tasks.h"
 
 namespace AssetsModule {
@@ -37,8 +38,7 @@ namespace AssetsModule {
 			const float up = (after - here) / step;
 			const float mean = 0.5f * (down + up);
 			const float steeper = std::fabs(down) > std::fabs(up) ? down : std::fabs(up) > std::fabs(down) ? up : mean;
-			const float t = std::clamp((std::fabs(up - down) / step - kBreakFrom) / (kBreakWhole - kBreakFrom), 0.f, 1.f);
-			return mean + (steeper - mean) * t * t * (3.f - 2.f * t);
+			return mean + (steeper - mean) * SFE::Math::smooth(kBreakFrom, kBreakWhole, std::fabs(up - down) / step);
 		}
 	}
 

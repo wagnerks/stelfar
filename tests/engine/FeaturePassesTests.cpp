@@ -8,10 +8,13 @@
 #include <json/value.h>
 
 #include "EngineTestFixture.h"
+#include "mathModule/Angles.h"
 #include "propertiesModule/SceneComponents.h"
 #include "componentsModule/MaterialComponent.h"
 #include "componentsModule/MeshComponent.h"
 #include "renderModule/Environment.h"
+#include "renderModule/IblBaker.h"
+#include "renderModule/Media.h"
 #include "systemsModule/Fields.h"
 #include "componentsModule/TransformComponent.h"
 #include "componentsModule/Hierarchy.h"
@@ -260,12 +263,12 @@ namespace SFE::EngineTests {
 		// Two winds add up; what blows along the up is no part of the level wind.
 		field({ .role = Field::Role::Wind, .direction = { 0.f, 0.f, 2.f }, .strength = 0.3f }, {});
 		field({ .role = Field::Role::Wind, .direction = up, .strength = 0.4f }, {});
-		const auto wind = Fields::at(Field::Role::Wind, point, false);
+		const auto wind = Fields::at(Field::Role::Wind, point);
 		EXPECT_NEAR(Math::length(wind), 0.5f, 1e-5f);
-		const auto level = Fields::levelWind(point, false);
+		const auto level = Fields::levelWind(point);
 		EXPECT_NEAR(level.strength, 0.3f, 1e-5f);
 		EXPECT_NEAR(level.direction.z, 1.f, 1e-5f);
-		EXPECT_EQ(Fields::at(Field::Role::Gravity, point, false), pull) << "a wind added to the gravity";
+		EXPECT_EQ(Fields::at(Field::Role::Gravity, point), pull) << "a wind added to the gravity";
 	}
 
 	// The environment's map folds every direction onto the square and back, and a bake reads back what was given.
@@ -285,6 +288,123 @@ namespace SFE::EngineTests {
 		EXPECT_NEAR(baked->mean.y, 0.5f, 1e-4f);
 		EXPECT_NEAR(baked->upperMean.x, 1.f, 0.02f);
 		EXPECT_NEAR(baked->mean.x, 0.5f, 0.02f);
+	}
+
+	// As fine as it was asked for, another size on the device as well, and the reflections' cube with it.
+	TEST(EnvironmentFields, TheMapsAreAsFineAsAsked) {
+		const Finally clear([] { Render::Environment::clear(); });
+		Render::Environment::clear();
+		// A stripe of light a degree wide: told from its surroundings by a fine map alone.
+		const auto stripe = [](const Math::Vec3& dir) { return Math::Vec3{ std::fabs(dir.x) < 0.0087f ? 1.f : 0.f }; };
+		Render::Environment::set(stripe, 1024);
+		const auto fine = Render::Environment::baked();
+		ASSERT_TRUE(fine);
+		EXPECT_EQ(fine->size, 1024u);
+		EXPECT_NEAR(fine->sample({ 0.f, 0.f, -1.f }).x, 1.f, 0.01f);
+		EXPECT_NEAR(fine->sample(Math::normalize(Math::Vec3{ 0.03f, 0.f, -1.f })).x, 0.f, 0.01f);
+		EXPECT_EQ(Render::computeIbl(fine.get(), 1.f).size, 512);
+		Render::Environment::clear();
+		Render::Environment::set(stripe);
+		EXPECT_EQ(Render::Environment::baked()->size, Render::Environment::kSize);
+		EXPECT_EQ(Render::computeIbl(Render::Environment::baked().get(), 1.f).size, 64);
+	}
+
+	// A few texels far brighter than the rest are spread over what a rough surface mirrors: every texel of a rough level
+	// is near its neighbours, none a spark. An even light comes through every level as it was.
+	// A white wall under an even sky is as bright as the sky: neither brighter nor darker than what it stands before.
+	TEST(EnvironmentFields, AMatteSurfaceIsAsBrightAsAnEvenSky) {
+		Render::Environment::set([](const Math::Vec3&) { return Math::Vec3{ 0.5f, 0.7f, 0.9f }; });
+		const auto lit = Render::computeIbl(Render::Environment::baked().get(), 1.f);
+		const auto twice = Render::computeIbl(Render::Environment::baked().get(), 1.f, 2.f);
+		Render::Environment::clear();
+		for (size_t i = 0; i < lit.irradiance.size(); i += 4) {
+			ASSERT_NEAR(lit.irradiance[i], 0.5f, 0.005f);
+			ASSERT_NEAR(lit.irradiance[i + 1], 0.7f, 0.005f);
+			ASSERT_NEAR(lit.irradiance[i + 2], 0.9f, 0.005f);
+			ASSERT_NEAR(twice.irradiance[i], 1.f, 0.01f);
+		}
+	}
+
+	// The environment's room reaches the frame's shaders, and goes from them as it is taken back.
+	TEST(FeaturePasses, TheEnvironmentsRoomIsTheFrames) {
+		const Finally clear([] { Render::Environment::setRoom(std::nullopt); });
+		const auto& frame = renderer().getRenderData().current;
+		step(1);
+		EXPECT_EQ(frame.roomEye.w, 0.f);
+		Render::Environment::setRoom(Render::Environment::Room{ { 1.f, 2.f, 3.f }, { -4.f, 0.f, -5.f }, { 6.f, 7.f, 8.f } });
+		step(1);
+		EXPECT_EQ(frame.roomEye.w, 1.f);
+		EXPECT_EQ(frame.roomEye.z, 3.f);
+		EXPECT_EQ(frame.roomLow.x, -4.f);
+		EXPECT_EQ(frame.roomHigh.y, 7.f);
+		Render::Environment::setRoom(std::nullopt);
+		step(1);
+		EXPECT_EQ(frame.roomEye.w, 0.f);
+	}
+
+	TEST(EnvironmentFields, RoughReflectionsHaveNoSparks) {
+		const Finally clear([] { Render::Environment::clear(); });
+		Render::Environment::clear();
+		Render::Environment::set([](const Math::Vec3& dir) {
+			return Math::Vec3{ Math::dot(dir, Math::normalize(Math::Vec3{ 0.4f, 0.5f, -0.7f })) > 0.9999f ? 5000.f : 1.f };
+		}, 512);
+		const auto lit = Render::computeIbl(Render::Environment::baked().get(), 1.f);
+		for (size_t mip = 2; mip < lit.prefilter.size(); ++mip) {
+			const auto& level = lit.prefilter[mip];
+			const size_t side = static_cast<size_t>(lit.size) >> mip;
+			for (size_t face = 0; face < 6; ++face) {
+				for (size_t y = 0; y < side; ++y) {
+					for (size_t x = 0; x + 1 < side; ++x) {
+						const size_t i = ((face * side + y) * side + x) * 4;
+						const float a = level[i], b = level[i + 4];
+						ASSERT_LT((std::max)(a, b), 2.5f * (std::min)(a, b) + 1.f) << "level " << mip << ", face " << face << ", " << x << " " << y;
+					}
+				}
+			}
+		}
+		Render::Environment::clear();
+		Render::Environment::set([](const Math::Vec3&) { return Math::Vec3{ 0.5f }; });
+		for (const auto& level : Render::computeIbl(Render::Environment::baked().get(), 2.f).prefilter) {
+			for (size_t i = 0; i < level.size(); i += 4) {
+				ASSERT_NEAR(level[i], 1.f, 1e-3f);
+			}
+		}
+	}
+
+	// A photograph's sun is a light of its own, where it stands and as bright as it was; the picture keeps the rest.
+	TEST(EnvironmentFields, APhotographGivesItsSunApart) {
+		constexpr int kWidth = 256, kHeight = 128;
+		// An even sky of 0.5 with a sun of 2 x 2 texels at the right of the middle, up; RGBE, each texel 4 bytes.
+		std::string file = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 128 +X 256\n";
+		for (int y = 0; y < kHeight; ++y) {
+			for (int x = 0; x < kWidth; ++x) {
+				const bool sun = (x == 191 || x == 192) && (y == 31 || y == 32);
+				const unsigned char texel[4] = { 128, 128, 128, static_cast<unsigned char>(sun ? 128 + 13 : 128) }; // 4096, 0.5
+				file.append(reinterpret_cast<const char*>(texel), 4);
+			}
+		}
+		const auto path = std::filesystem::temp_directory_path() / "sfe_photograph.hdr";
+		std::ofstream(path, std::ios::binary) << file;
+		const Finally gone([path] { std::error_code error; std::filesystem::remove(path, error); });
+
+		const auto photograph = Render::Environment::photograph(path.string());
+		ASSERT_TRUE(photograph);
+		EXPECT_EQ(photograph->size, 256u);
+		// A quarter round to the right of straight ahead (-Z), half way up.
+		const auto expected = Math::normalize(Math::Vec3{ 1.f, 1.f, 0.f });
+		EXPECT_GT(Math::dot(photograph->toSun, expected), 0.9998f);
+		const float solidAngle = 4.f * (2.f * Math::kPi / kWidth) * (Math::kPi / kHeight) * std::sin(Math::kPi * 0.25f);
+		EXPECT_NEAR(photograph->sun.x, 4096.f * solidAngle / Math::kPi, 0.05f * 4096.f * solidAngle / Math::kPi);
+		EXPECT_NEAR(photograph->radiance({ 0.f, 0.f, -1.f }).x, 0.5f, 0.01f);
+		EXPECT_LT(photograph->radiance(expected).x, 400.f);
+		EXPECT_GT(photograph->radiance(expected).x, 5.f);
+
+		// Turned a quarter to the right the same sun is behind.
+		const auto turned = Render::Environment::photograph(path.string(), 90.f);
+		ASSERT_TRUE(turned);
+		EXPECT_GT(Math::dot(turned->toSun, Math::normalize(Math::Vec3{ 0.f, 1.f, 1.f })), 0.9998f);
+		EXPECT_NEAR(turned->radiance(turned->toSun).x, photograph->radiance(photograph->toSun).x, 0.1f * photograph->radiance(photograph->toSun).x);
+		EXPECT_FALSE(Render::Environment::photograph("no/such/sky.hdr"));
 	}
 
 	TEST(EnvironmentFields, AmbientTransmissionUsesTheDarkestActiveVolume) {
@@ -337,6 +457,13 @@ namespace SFE::EngineTests {
 			}
 		}
 		ASSERT_TRUE(found);
+		// What the air and the shafts of light in it are both worked out from.
+		EXPECT_TRUE(Render::Media::any());
+		const auto media = Render::Media::gather();
+		ASSERT_EQ(media.size(), 1u);
+		EXPECT_FLOAT_EQ(media[0].originRadius.w, 15.f);
+		EXPECT_FLOAT_EQ(media[0].optical.x, 5.f);
+		EXPECT_FLOAT_EQ(media[0].optical.w, 0.25f) << "its absorption times its density";
 		step(2);
 		EXPECT_TRUE(system.passOn("Media"));
 		EXPECT_FALSE(system.passOn("Environment"));
@@ -346,6 +473,8 @@ namespace SFE::EngineTests {
 				medium->density = 0.f;
 			}
 		}
+		EXPECT_FALSE(Render::Media::any());
+		EXPECT_TRUE(Render::Media::gather().empty()) << "air with nothing in it";
 		step(2);
 		EXPECT_FALSE(system.passOn("Media"));
 	}
@@ -380,6 +509,51 @@ namespace SFE::EngineTests {
 			found |= group.fragmentShader == "shaders/transmission.fs";
 		}
 		EXPECT_TRUE(found);
+	}
+
+	// A body of glass has its group bend what is behind it, drawn or not by the walls it is sorted among; a wall alone bends nothing.
+	TEST(FeaturePasses, ABodyOfGlassBendsWhatIsBehindIt) {
+		auto& registry = ECSHandler::registry();
+		auto& scene = renderer().scene();
+		const auto list = Render::GpuScene::List::Transparent;
+		const auto bends = [&] {
+			bool any = false;
+			for (const auto& group : scene.groups(list)) {
+				any |= group.bends;
+				EXPECT_TRUE(!group.bends || group.fragmentShader == ComponentsModule::DefaultGlassFS) << group.fragmentShader;
+			}
+			return any;
+		};
+		std::vector<ecss::EntityId> made;
+		const Finally remove([&] {
+			for (const auto id : made) {
+				ECSHandler::destroyEntity(id);
+			}
+			step(2);
+		});
+		const bool before = bends();
+		const auto spawn = [&](const float thickness) {
+			const auto was = scene.instances(list);
+			const auto id = registry.takeEntity();
+			made.push_back(id);
+			registry.addComponent<TransformComponent>(id, id);
+			registry.addComponent<MeshComponent>(id)->meshGraph.root().value = { (1u << 21) + 43, 0, 0, 3, 3 };
+			ComponentsModule::MaterialComponent material;
+			material.transparent = true;
+			material.transmission = 1.f;
+			material.thickness = thickness;
+			*registry.addComponent<ComponentsModule::MaterialComponent>(id) = material;
+			SystemsModule::TasksManager::instance()->notify({ id, SystemsModule::MESH_UPDATED });
+			for (int n = 0; n < 300 && scene.instances(list) == was; ++n) {
+				step();
+			}
+			step(1);
+			EXPECT_GT(scene.instances(list), was);
+		};
+		spawn(0.f);
+		EXPECT_EQ(bends(), before) << "a wall of glass bends";
+		spawn(0.05f);
+		EXPECT_TRUE(bends());
 	}
 
 	// Glass in the scene makes the glass pass on the next frame, its pipelines as it draws; the last glass gone, the
@@ -441,7 +615,8 @@ namespace SFE::EngineTests {
 			step(1);
 		});
 		size_t features = 0;
-		for (const auto& entry : Render::defaultPasses().entries()) {
+		const auto passes = Render::defaultPasses();
+		for (const auto& entry : passes.entries()) {
 			// An anchor kept in the list and never made has nothing to let go of.
 			if (!entry.enabled) {
 				continue;

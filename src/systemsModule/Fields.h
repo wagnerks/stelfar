@@ -8,9 +8,7 @@
 namespace SFE::Fields {
 	using Role = ComponentsModule::FieldComponent::Role;
 
-	// With `withSettings` the settings' wind (GraphicsSettings::windStrength) takes the place of each wind's strength,
-	// when they set one.
-	Math::Vec3 at(Role role, const Math::Vec3& point, bool withSettings = true);
+	Math::Vec3 at(Role role, const Math::Vec3& point);
 	// Whether the world has any field of the role.
 	bool any(Role role);
 	// Against the gravity at `point`, unit; +Y where there is none.
@@ -20,7 +18,7 @@ namespace SFE::Fields {
 		Math::Vec3 direction{ 1.f, 0.f, 0.f };
 		float strength = 0.f;
 	};
-	Level levelWind(const Math::Vec3& point, bool withSettings = true);
+	Level levelWind(const Math::Vec3& point);
 	// The fields as the frame being recorded reads them: RenderSystem, on the main thread, as it publishes the frame.
 	void takeFrame();
 }

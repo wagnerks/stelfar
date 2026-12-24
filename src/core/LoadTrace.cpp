@@ -3,14 +3,17 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
-
-#include <GLFW/glfw3.h>
+#ifndef _MSC_VER
+#include <cxxabi.h>
+#endif
 
 #include "Engine.h"
 #include "FileSystem.h"
+#include "LoadProgress.h"
 #include "logsModule/logger.h"
 
 namespace SFE {
@@ -52,29 +55,22 @@ namespace SFE {
 			}
 		}
 
-		// The window's events taken as a stage of a load on the main thread begins and ends: a load is many seconds on that
-		// thread, it took none of them, and five seconds in Windows called the game hung. No oftener than kPumpEvery, so
-		// a load of many small stages pays nothing for it; none where there is no window (the None backend, a test).
-		constexpr auto kPumpEvery = std::chrono::milliseconds(100);
+		bool onMainThread() {
+			return Singleton<Engine>::isAlive() && Engine::isMainThread();
+		}
+
+		// The window kept answering as a stage of a load on the main thread begins and ends (LoadProgress::keepAlive).
 		void pumpWindow() {
-			if (!Singleton<Engine>::isAlive() || !Engine::isMainThread()) {
-				return;
+			if (onMainThread()) {
+				LoadProgress::keepAlive();
 			}
-			GLFWwindow* window = Engine::instance()->getMainWindow();
-			if (!window) {
-				return;
-			}
-			static auto last = std::chrono::steady_clock::now();
-			const auto now = std::chrono::steady_clock::now();
-			if (now - last < kPumpEvery) {
-				return;
-			}
-			last = now;
-			glfwPollEvents();
 		}
 	}
 
 	LoadTrace::Step::Step(std::string name) : mName(std::move(name)) {
+		if (onMainThread()) {
+			LoadProgress::stageBegan(mName);
+		}
 		pumpWindow();
 		leaveBreadcrumb(mName);
 		// Taken after the breadcrumb, so writing it is not timed as part of the stage.
@@ -84,6 +80,9 @@ namespace SFE {
 	LoadTrace::Step::~Step() {
 		const std::chrono::duration<double> spent = std::chrono::steady_clock::now() - mStart;
 		add(mName, spent.count());
+		if (onMainThread()) {
+			LoadProgress::stageEnded(mName);
+		}
 		pumpWindow();
 	}
 
@@ -108,15 +107,24 @@ namespace SFE {
 	}
 
 	std::string LoadTrace::plainName(std::string_view typeName) {
+#ifndef _MSC_VER
+		// GCC and Clang give it mangled.
+		int failed = 0;
+		const std::unique_ptr<char, decltype(&std::free)> whole(abi::__cxa_demangle(std::string(typeName).c_str(), nullptr, nullptr, &failed), &std::free);
+		if (whole) {
+			typeName = whole.get();
+		}
+#endif
 		const auto last = typeName.rfind("::");
 		if (last != std::string_view::npos) {
 			return std::string(typeName.substr(last + 2));
 		}
-		const auto space = typeName.rfind(' ');   // msvc writes "class Foo", gcc writes a mangled name with no space
+		const auto space = typeName.rfind(' ');   // msvc writes "class Foo"
 		return std::string(space == std::string_view::npos ? typeName : typeName.substr(space + 1));
 	}
 
 	void LoadTrace::report(std::string_view what) {
+		LoadProgress::end(what);
 		auto& all = gathered();
 		std::vector<std::pair<std::string, double>> rows;
 		std::vector<std::pair<std::string, long long>> counted;

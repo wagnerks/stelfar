@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include "assetsModule/StreamingFit.h"
+
 // What streaming a chain of levels of detail rests on, apart from the device, the files and the scene, so each is tried on
 // its own (the engine's tests): the order its vertices are laid in, the ranges of the shared buffers given out and taken
 // back, and the rule of which level each chain holds within a budget (MeshStreaming.h, MeshVaoRegistry).
@@ -155,10 +157,7 @@ namespace SFE::MeshStreaming {
 	// chain at what its seen copies ask, its coarsest where none is seen), and only then the seen: each chain a level
 	// coarser as soon as its copies, scaled so, are small enough for it -- the same error on screen for all. Both 1: every
 	// need whole.
-	struct Fit {
-		float seen = 1.f;
-		float unseen = 1.f;
-	};
+	using Fit = AssetsModule::Streaming::Fit;
 	// The level to hold `chain` at: the finer of what its copies ask at `fit.unseen` of their pixels and its seen ones at
 	// `fit.seen` of theirs, and its pinned level; `levels`, none, where nothing asks for it (Chain::askedNow).
 	uint32_t wantedLevel(const Chain& chain, Fit fit, Screen screen);

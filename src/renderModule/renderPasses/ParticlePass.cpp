@@ -4,11 +4,13 @@
 #include <array>
 #include <cstring>
 
+#include "mathModule/ShaderNoise.h"
 #include "renderModule/MaterialTextures.h"
 #include "assetsModule/modelModule/Vertex.h"
 #include "core/Clocks.h"
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/SceneLights.h"
 #include "renderModule/FrameBlackboard.h"
 #include "renderModule/GBuffer.h"
@@ -74,7 +76,6 @@ namespace {
 
 void ParticlePass::init(SystemsModule::RenderData&) {
 	auto* rhi = Engine::instance()->rhi();
-	const auto slots = (std::max)(1u, rhi->framesInFlight());
 
 	DescriptorSetLayoutDesc stepLayout;
 	stepLayout.bindings.emplace_back(1, DescriptorType::StorageBuffer, ShaderStage::Compute);
@@ -94,9 +95,9 @@ void ParticlePass::init(SystemsModule::RenderData&) {
 	chipLayout.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Vertex);
 	mChipLayout = own(rhi->createDescriptorSetLayout(chipLayout));
 
-	for (uint32_t i = 0; i < slots; ++i) {
-		mStepSets.push_back(own(rhi->allocateDescriptorSet(mStepLayout)));
-		mChipSets.push_back(own(rhi->allocateDescriptorSet(mChipLayout)));
+	mStepSets = frameSets(mStepLayout);
+	mChipSets = frameSets(mChipLayout);
+	for (uint32_t i = 0; i < frameSlots(); ++i) {
 		BufferDesc caught;
 		caught.size = kCaughtSize;
 		caught.usage = BufferUsage::Storage;
@@ -151,7 +152,7 @@ void ParticlePass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	}
 	// What the drops and the motes are drawn from, each frame: none until the first frame one lives.
 	renderDataHandle.frame.set(FrameId::ParticleBuffer, { .buffer = mParticles });
-	const auto slot = rhi->frameInFlight() % mStepSets.size();
+	const auto slot = frameSlot();
 	// What this slot's last step caught, done with now that the slot comes round again: told on.
 	if (const auto* head = static_cast<const uint32_t*>(rhi->mapBuffer(mCaught[slot], MapMode::Read))) {
 		const uint32_t count = head[0];
@@ -267,17 +268,6 @@ namespace {
 	// The side of the square of lattice cells a curled speck's noise reads its corners from (particle_sprite.fs's
 	// kSpeckNoiseCells): the cells from -256 to 255 each way, which hold every cell its noise reaches.
 	constexpr uint32_t kNoiseCells = 512;
-
-	// sfeCellHash (sfe.glsl) as the value sfeValueNoise makes of it, in [0, 1): the same bits as the shader's.
-	float cellHash(const uint32_t x, const uint32_t y) {
-		uint32_t h = (x * 1664525u) ^ (y * 1013904223u * 747796405u) ^ 2891336453u;
-		h ^= h >> 16u;
-		h *= 2246822519u;
-		h ^= h >> 13u;
-		h *= 3266489917u;
-		h ^= h >> 16u;
-		return static_cast<float>(h >> 8u) / 16777216.f;
-	}
 }
 
 void ParticleSpritePass::init(SystemsModule::RenderData&) {
@@ -291,7 +281,7 @@ void ParticleSpritePass::init(SystemsModule::RenderData&) {
 	for (uint32_t y = 0; y < kNoiseCells; ++y) {
 		for (uint32_t x = 0; x < kNoiseCells; ++x) {
 			hashes[static_cast<size_t>(y) * kNoiseCells + x] =
-				cellHash(x < kNoiseCells / 2 ? x : x - kNoiseCells, y < kNoiseCells / 2 ? y : y - kNoiseCells);
+				Math::ShaderNoise::cornerValue(static_cast<int>(x < kNoiseCells / 2 ? x : x - kNoiseCells), static_cast<int>(y < kNoiseCells / 2 ? y : y - kNoiseCells));
 		}
 	}
 	TextureDesc noise;
@@ -316,10 +306,7 @@ void ParticleSpritePass::init(SystemsModule::RenderData&) {
 	layout.bindings.emplace_back(4, DescriptorType::CombinedImageSampler, ShaderStage::Vertex | ShaderStage::Fragment);
 	layout.bindings.emplace_back(16, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layout));
-	mSets.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& set : mSets) {
-		set = own(rhi->allocateDescriptorSet(mLayout));
-	}
+	mSets = frameSets(mLayout);
 
 	mQuad = own(makeQuad());
 	auto desc = quadPipeline();
@@ -374,7 +361,7 @@ void ParticleSpritePass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	auto* rhi = Engine::instance()->rhi();
 	const auto matrices = Utils::allocMatrices(csm->lightSpaceMatrices, CsmFrame::kMaxCascades);
 	const auto block = rhi->allocTransient(params);
-	const DescriptorSetHandle set = mSets[rhi->frameInFlight() % mSets.size()];
+	const DescriptorSetHandle set = mSets.now();
 	rhi->updateDescriptorSets({
 		{ .set = set, .binding = 1, .buffers{ { particles } } },
 		{ .set = set, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
@@ -413,24 +400,6 @@ namespace {
 
 	// A pass over the whole picture into `renderPass`, `fragment` drawing it: its quad's corners and where in the picture
 	// each is. Its modules kept in `shaders`.
-	SFE::Render::GraphicsPipelineDesc screenPipeline(SFE::Render::RenderPassHandle renderPass, SFE::Render::DescriptorSetLayoutHandle layout,
-		const char* fragment, std::vector<SFE::Render::Held<SFE::Render::ShaderModuleHandle>>& shaders) {
-		using namespace SFE::Render;
-		auto* rhi = SFE::Engine::instance()->rhi();
-		GraphicsPipelineDesc desc;
-		desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(SFE::Vertex2D)), VertexInputRate::PerVertex);
-		desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(SFE::Vertex2D, position)), false);
-		desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(SFE::Vertex2D, texCoords)), false);
-		desc.topology = PrimitiveTopology::Triangles;
-		desc.cullMode = CullMode::None;
-		desc.depthStencilState.depthTest = false;
-		desc.depthStencilState.depthWrite = false;
-		desc.renderPass = renderPass;
-		desc.descriptorSetLayouts = { layout };
-		desc.shaders.vertex = keep(shaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-		desc.shaders.fragment = keep(shaders, rhi->loadShader(ShaderStage::Fragment, fragment));
-		return desc;
-	}
 }
 
 void ParticleLiquidPass::init(SystemsModule::RenderData& renderDataHandle) {
@@ -457,10 +426,8 @@ void ParticleLiquidPass::init(SystemsModule::RenderData& renderDataHandle) {
 	}
 	opaqueLayout.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Fragment);
 	mOpaqueLayout = own(rhi->createDescriptorSetLayout(opaqueLayout));
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mFieldSets.push_back(own(rhi->allocateDescriptorSet(mFieldLayout)));
-		mOpaqueSets.push_back(own(rhi->allocateDescriptorSet(mOpaqueLayout)));
-	}
+	mFieldSets = frameSets(mFieldLayout);
+	mOpaqueSets = frameSets(mOpaqueLayout);
 
 	mQuad = own(makeQuad());
 	// Every ball adds its liquid to the field, whatever is in front of it there.
@@ -477,7 +444,7 @@ void ParticleLiquidPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mField = own(rhi->createGraphicsPipeline(balls));
 
 	// Its surface into the G-buffer, hiding what is further there.
-	auto opaque = screenPipeline(mGBufferPass, mOpaqueLayout, "shaders/particle_liquid_gbuffer.fs", mShaders);
+	auto opaque = Utils::screenPipeline(mShaders, mGBufferPass, { mOpaqueLayout }, "shaders/particle_liquid_gbuffer.fs");
 	opaque.depthStencilState.depthTest = true;
 	opaque.depthStencilState.depthWrite = true;
 	opaque.depthStencilState.depthCompareOp = CompareOp::Greater;
@@ -514,7 +481,7 @@ void ParticleLiquidPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		return;
 	}
 	auto* rhi = Engine::instance()->rhi();
-	const auto slot = rhi->frameInFlight() % mFieldSets.size();
+	const auto slot = frameSlot();
 	const DescriptorSetHandle fieldSet = mFieldSets[slot];
 	const DescriptorSetHandle opaqueSet = mOpaqueSets[slot];
 	rhi->updateDescriptorSets({
@@ -570,10 +537,8 @@ void ParticleClearLiquidPass::init(SystemsModule::RenderData& renderDataHandle) 
 	surfaceLayout.bindings.emplace_back(11, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	surfaceLayout.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	mSurfaceLayout = own(rhi->createDescriptorSetLayout(surfaceLayout));
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mSurfaceSets.push_back(own(rhi->allocateDescriptorSet(mSurfaceLayout)));
-	}
-	mSurface = own(rhi->createGraphicsPipeline(screenPipeline(mSurfacePass, mSurfaceLayout, "shaders/particle_liquid_surface.fs", mShaders)));
+	mSurfaceSets = frameSets(mSurfaceLayout);
+	mSurface = own(rhi->createGraphicsPipeline(Utils::screenPipeline(mShaders, mSurfacePass, { mSurfaceLayout }, "shaders/particle_liquid_surface.fs")));
 }
 
 void ParticleClearLiquidPass::resize(SystemsModule::RenderData& renderDataHandle) {
@@ -618,7 +583,7 @@ void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle
 	auto* rhi = Engine::instance()->rhi();
 	const auto matrices = Utils::allocMatrices(csm->lightSpaceMatrices, CsmFrame::kMaxCascades);
 	const auto block = rhi->allocTransient(params);
-	const DescriptorSetHandle surfaceSet = mSurfaceSets[rhi->frameInFlight() % mSurfaceSets.size()];
+	const DescriptorSetHandle surfaceSet = mSurfaceSets.now();
 	const auto sceneSampler = frame.sampler(FrameId::SceneDepth);
 	// The scene's AO, as the lighting takes it (LightingPass): none without it.
 	auto ao = frame.texture(FrameId::SsaoBlur);

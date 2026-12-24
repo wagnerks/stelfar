@@ -17,6 +17,7 @@
 #include "componentsModule/ModelComponent.h"
 #include "core/Clocks.h"
 #include "core/Engine.h"
+#include "core/LoadTrace.h"
 #include "core/Params.h"
 #include "renderModule/Limbs.h"
 #include "renderModule/RenderParts.h"
@@ -46,6 +47,7 @@
 #include "ecss/Registry.h"
 #include "logsModule/logger.h"
 #include "renderModule/renderPasses/SunShadowPass.h"
+#include "mathModule/Angles.h"
 #include "mathModule/Forward.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
@@ -60,9 +62,13 @@ namespace SFE::Render {
 using SFE::Render::SfeCascadePush;
 
 namespace {
-	// How far the camera goes from where a cascade was drawn, as a share of its half width, before it is drawn anew
-	// whatever the refresh rate: a teleport, a fall. Walking never goes that far between two of its frames.
-	constexpr float kGoneShare = 0.25f;
+	// How far the middle of a cascade's slice goes across the light from the middle of its map, as a share of the map's half
+	// width, before it is drawn anew whatever the refresh rate: a teleport, a fall, a quick turn of the view. The map is
+	// wider than its slice by this much (CascadeShadowComponent), so until then the kept map holds the whole of the slice.
+	constexpr float kGoneShare = 0.13f;
+	// And how far the light turns from the one it was drawn by, as the cosine of the angle (a degree): the moon become the
+	// key light after the sun, the hour set. The sun's own way across the sky never goes that far between two frames of it.
+	constexpr float kSameLight = 0.99985f;
 	// The refresh rate's share of each far cascade from the first on (chooseDrawn): each costs about as much to draw as a
 	// near one, and what moves past 12 m moves little on the screen.
 	constexpr float kShare[] = { 0.5f, 1.f / 3.f };
@@ -137,16 +143,8 @@ namespace {
 	}
 
 	// A span of cascade `layer`'s time named for what was drawn in it (`what`: a kind of the scene's casters, or a pass's
-	// class as typeid names it, its namespaces left out), its text kept for as long as the profiler may show it.
-	const char* partMark(const size_t layer, std::string_view what) {
-		for (const std::string_view word : { "class ", "struct " }) {
-			if (what.starts_with(word)) {
-				what.remove_prefix(word.size());
-			}
-		}
-		if (const auto colon = what.rfind(':'); colon != std::string_view::npos) {
-			what.remove_prefix(colon + 1);
-		}
+	// class), its text kept for as long as the profiler may show it.
+	const char* partMark(const size_t layer, const std::string_view what) {
 		std::string label = std::string(kCascadeMarks[(std::min)(layer, std::size(kCascadeMarks) - 1)]) + " " + std::string(what);
 		static std::mutex mutex;
 		static auto* kept = new std::unordered_set<std::string>; // a node each: the text stays where it is
@@ -199,7 +197,6 @@ namespace {
 			auto* made = new SFE::Mesh3D;
 			constexpr int stacks = 6;
 			constexpr int slices = 8;
-			constexpr float pi = 3.14159265f;
 			auto& verts = made->vertices;
 			auto& inds = made->indices;
 			verts.push_back({});
@@ -207,12 +204,12 @@ namespace {
 			verts.back().normal = verts.back().position;
 			for (int i = 1; i < stacks; ++i) {
 				const float v = static_cast<float>(i) / static_cast<float>(stacks);
-				const float phi = v * pi;
+				const float phi = v * SFE::Math::kPi;
 				const float sp = std::sin(phi);
 				const float cp = std::cos(phi);
 				for (int j = 0; j <= slices; ++j) {
 					const float u = static_cast<float>(j) / static_cast<float>(slices);
-					const float theta = u * 2.f * pi;
+					const float theta = u * 2.f * SFE::Math::kPi;
 					SFE::Vertex3D vert{};
 					vert.position = { sp * std::cos(theta), cp, sp * std::sin(theta) };
 					vert.normal = vert.position;
@@ -426,7 +423,7 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	// Cut-out casters are cards more often than not -- leaves, grass -- one polygon thick: culling either side leaves
 	// half of them out of the shadow, depending on which way each faces the sun.
 	pipelineDesc.cullMode = CullMode::None;
-	// Its own shader for the holes a tree's or a plant's leaves let the sun through (leafLight), the same as the cut-out's.
+	// Its own shader for the holes a tree's or a plant's leaves let the sun through (thinLight), the same as the cut-out's.
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/cascadeShadowMap_solid.fs"));
 	make(pipelineCutoutSolid, vertex);
 
@@ -504,6 +501,22 @@ size_t CascadedShadowPass::firstWhole(const std::vector<ComponentsModule::Shadow
 		++whole;
 	}
 	return whole;
+}
+
+bool CascadedShadowPass::mapStands(const Math::Mat4& kept, const Math::Mat4& now) {
+	const auto row = [](const Math::Mat4& m, const int i) { return Math::Vec3{ m[0][i], m[1][i], m[2][i] }; };
+	const auto keptDepth = row(kept, 2);
+	const auto nowDepth = row(now, 2);
+	if (Math::dot(keptDepth, nowDepth) < kSameLight * Math::length(keptDepth) * Math::length(nowDepth)) {
+		return false;
+	}
+	// The light the same, the two maps' axes are: how far apart their middles are along each, in half widths of the kept.
+	const auto apart = [&](const int i) {
+		return now[3][i] / (std::max)(Math::length(row(now, i)), 1e-12f) * Math::length(row(kept, i)) - kept[3][i];
+	};
+	const float x = apart(0);
+	const float y = apart(1);
+	return x * x + y * y <= kGoneShare * kGoneShare;
 }
 
 std::vector<bool> CascadedShadowPass::chooseDrawn(const std::vector<Timing>& cascades, const size_t firstFar,
@@ -598,8 +611,11 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	// a car, the grass about the view -- left its old shadow standing that long. One that skips keeps the matrix it was
 	// last drawn with, so lighting reads its map where it was drawn. Those due are drawn the most overdue first, and no
 	// more of them a frame than keep them all to their rates at the rate the frames come, the fractions carried on
-	// rather than rounded up: the cost spread over the frames, no more than kMostBanked saved up for one. One the camera
-	// has gone kGoneShare of its half width from is drawn at once, whatever the rate.
+	// rather than rounded up: the cost spread over the frames, no more than kMostBanked saved up for one. One whose slice
+	// has gone kGoneShare of its half width from its map, or whose light is another, is drawn at once, whatever the rate
+	// (mapStands). Told by how far the camera had gone alone, one kept through a turn of the view had none of the shadows
+	// the view had turned to -- its slice lies all ahead of the eye --, and as the moon came after the sun the far
+	// shadows lay the old light's way.
 	const size_t firstFar = nearCascades(mData.shadowCascadeLevels);
 	// Those that hold only what stands near them (firstWhole), by the sun's shadow's least filter (SunShadowPass), the
 	// widest penumbra and the sun's width.
@@ -615,9 +631,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			cascade.drawn = false;
 		}
 		cascade.age += Engine::instance()->getDeltaTime();
-		const auto& kept = cascade.lightSpace;
-		const float halfWidth = 1.f / (std::max)(Math::length(Math::Vec3{ kept[0][0], kept[1][0], kept[2][0] }), 1e-6f);
-		timing[layer].must = !cascade.drawn || Math::length(renderDataHandle.mCameraPos - cascade.drawnFrom) > halfWidth * kGoneShare;
+		timing[layer].must = !cascade.drawn || !mapStands(cascade.lightSpace, mData.lightSpaceMatrices[layer]);
 		timing[layer].age = cascade.age;
 	}
 	const auto drawn = chooseDrawn(timing, firstFar, renderDataHandle.graphics.shadowRefreshRate,
@@ -638,7 +652,6 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			cascade.settings = mData.shadowCascades[layer];
 			cascade.drawn = true;
 			cascade.age = 0.f;
-			cascade.drawnFrom = renderDataHandle.mCameraPos;
 		}
 	}
 	const auto matrices = Utils::allocMatrices(mData.lightSpaceMatrices, CsmFrame::kMaxCascades);
@@ -772,7 +785,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		// sfe_cascade_push.glsl's, the casters' and the voxels'.
 		SfeCascadePush push{};
 		push.cascadeLayer = static_cast<int>(layer);
-		push.leafLight = renderDataHandle.graphics.shadowLeafLight;
+		push.thinLight = renderDataHandle.graphics.shadowThinLight;
 		push.nearOnly = layer < mData.firstWhole ? 1.f : 0.f;
 		const float depthBiasMost = layer < mCascadesNow.size()
 			? renderDataHandle.graphics.shadowSlopeBiasMost / (std::max)(mCascadesNow[layer].depthRange, 1e-4f) : 0.f;
@@ -887,7 +900,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				caster->drawShadowCasters(shadow);
 				// And each pass's own casters, by its class.
 				if (marks) {
-					rhi->cmdGpuMark(cmd, partMark(layer, typeid(*caster).name()), false);
+					rhi->cmdGpuMark(cmd, partMark(layer, LoadTrace::plainName(typeid(*caster).name())), false);
 				}
 			}
 		}

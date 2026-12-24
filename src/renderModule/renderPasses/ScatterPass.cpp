@@ -1,3 +1,6 @@
+#include "mathModule/Angles.h"
+#include "mathModule/Smooth.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/renderPasses/ScatterPass.h"
 
 #include <algorithm>
@@ -128,10 +131,6 @@ namespace {
 	uint32_t keyLayer(const uint64_t key) { return static_cast<uint32_t>(key >> 56); }
 	int keyX(const uint64_t key) { return unpack28(key >> 28); }
 	int keyZ(const uint64_t key) { return unpack28(key); }
-
-	float smoothstep(const float edge0, const float edge1, const float x) {
-		return Rules::smoothstep(edge0, edge1, x);
-	}
 
 	// What the last frame drew, for the "scatter" command and the Scatter panel; main thread.
 	struct Stats {
@@ -648,7 +647,7 @@ void ScatterPass::State::loadModels() {
 					shape.row.tint[1] = material.baseColor.y;
 					shape.row.tint[2] = material.baseColor.z;
 					shape.row.tint[3] = layer.decl.tiles ? 1.f : 0.f;
-					shape.row.shape[2] = solid ? 1.f : 0.f;
+					shape.row.shape[2] = solid ? 1.f : -std::clamp(material.translucency, 0.f, 1.f);
 					shape.row.shape[3] = static_cast<float>(models.size());
 					shapes.push_back(shape);
 				}
@@ -802,7 +801,7 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		return;
 	}
 	auto& user = UserFrameSet::instance();
-	const auto slots = (std::max)(1u, rhi->framesInFlight());
+	const auto slots = frameSlots();
 
 	// The map: baked once, the first frame a field is there for it (its texture and framebuffer are the field's).
 	{
@@ -815,18 +814,7 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		layoutDesc.bindings.emplace_back(17, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 		s.mapLayout = rhi->createDescriptorSetLayout(layoutDesc);
 		s.mapSet = rhi->allocateDescriptorSet(s.mapLayout);
-		GraphicsPipelineDesc desc;
-		desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-		desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, position)), false);
-		desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, texCoords)), false);
-		desc.cullMode = CullMode::None;
-		desc.topology = PrimitiveTopology::Triangles;
-		desc.depthStencilState.depthTest = false;
-		desc.depthStencilState.depthWrite = false;
-		desc.renderPass = s.mapPass;
-		desc.descriptorSetLayouts = { s.mapLayout };
-		desc.shaders.vertex = keep(s.shaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-		desc.shaders.fragment = keep(s.shaders, rhi->loadShader(ShaderStage::Fragment, "shaders/scatter_map.fs"));
+		auto desc = Utils::screenPipeline(s.shaders, s.mapPass, { s.mapLayout }, "shaders/scatter_map.fs");
 		user.extend(desc);
 		s.mapPipeline = rhi->createGraphicsPipeline(desc);
 	}
@@ -2061,7 +2049,7 @@ void ScatterPass::State::skylineBin(const SkylineWork& work, const int bin, cons
 	const auto& skylineGrows = work.grows;
 	cells.clear();
 	const float half = field.size * 0.5f;
-	const float angle = (static_cast<float>(bin) + 0.5f) / static_cast<float>(kSkylineBins) * 6.2831853f;
+	const float angle = (static_cast<float>(bin) + 0.5f) / static_cast<float>(kSkylineBins) * Math::kTwoPi;
 	const float alongX = std::sin(angle);
 	const float alongZ = std::cos(angle);
 	// The finest lattice's spacing, where the near ones start to shrink away; its cells by the coarsest they stand in.
@@ -2135,7 +2123,7 @@ void ScatterPass::State::skylineBin(const SkylineWork& work, const int bin, cons
 		const float x = (static_cast<float>(bx) + Rules::cellRandom(bx, bz, 41)) * finest;
 		const float z = (static_cast<float>(bz) + Rules::cellRandom(bx, bz, 42)) * finest;
 		const float bearing = std::atan2(x - eyeX, z - eyeZ);
-		const int on = static_cast<int>(std::floor((bearing < 0.f ? bearing + 6.2831853f : bearing) / 6.2831853f * static_cast<float>(kSkylineBins)));
+		const int on = static_cast<int>(std::floor((bearing < 0.f ? bearing + Math::kTwoPi : bearing) / Math::kTwoPi * static_cast<float>(kSkylineBins)));
 		if (on % kSkylineBins != bin) {
 			continue;
 		}
@@ -2164,7 +2152,7 @@ void ScatterPass::State::skylineBin(const SkylineWork& work, const int bin, cons
 		cell.y = fieldPos[1] + at.ground;
 		cell.z = z;
 		cell.scale = grown.scale;
-		cell.yaw = Rules::cellRandom(bx, bz, 5) * 6.2831853f;
+		cell.yaw = Rules::cellRandom(bx, bz, 5) * Math::kTwoPi;
 		cell.shade = grown.shade;
 		cell.lot = (std::max)(Rules::cellRandom(bx, bz, 7), 1e-4f);
 		cell.model = kind.firstModel + Rules::cellHash(bx, bz, 8) % kind.models;
@@ -2185,11 +2173,11 @@ void ScatterPass::State::silhouettes(const SystemsModule::RenderData& data) {
 	// where it is now, so every one in view is from one place and none draws a cell another has.
 	const auto binOf = [](const float x, const float z) {
 		const float bearing = std::atan2(x, z);
-		return static_cast<int>(std::floor((bearing < 0.f ? bearing + 6.2831853f : bearing) / 6.2831853f * static_cast<float>(kSkylineBins))) % kSkylineBins;
+		return static_cast<int>(std::floor((bearing < 0.f ? bearing + Math::kTwoPi : bearing) / Math::kTwoPi * static_cast<float>(kSkylineBins))) % kSkylineBins;
 	};
 	std::vector<uint8_t> inView(kSkylineBins, 0);
 	for (int b = 0; b < kSkylineBins; ++b) {
-		const float angle = (static_cast<float>(b) + 0.5f) / static_cast<float>(kSkylineBins) * 6.2831853f;
+		const float angle = (static_cast<float>(b) + 0.5f) / static_cast<float>(kSkylineBins) * Math::kTwoPi;
 		for (const float d : { from, far * 0.5f, far }) {
 			const Math::Vec3 at{ eye.x + std::sin(angle) * d, eye.y, eye.z + std::cos(angle) * d };
 			if (FrustumModule::AABB::isOnFrustum(frustum, at, Math::Vec3{ d * 0.1f, d * 0.5f, d * 0.1f })) {
@@ -2264,8 +2252,8 @@ void ScatterPass::State::silhouettes(const SystemsModule::RenderData& data) {
 			const auto& model = models[cell.model];
 			const float top = model.height * grow * cell.scale;
 			const float over = cell.y + top - eye.y - skyline[binOf(dx, dz)] * d;
-			const float shown = lasts * smoothstep(-top * numbers.farBelow, 0.25f * top, over) * smoothstep(from, reach, d)
-				* (1.f - smoothstep(far * 0.85f, far, d));
+			const float shown = lasts * Math::smooth(-top * numbers.farBelow, 0.25f * top, over) * Math::smooth(from, reach, d)
+				* (1.f - Math::smooth(far * 0.85f, far, d));
 			if (shown <= 0.01f) {
 				continue;
 			}

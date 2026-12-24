@@ -17,11 +17,12 @@ namespace SFE::Render {
 	// where nothing was drawn. SSAOPass and SunShadowPass each hold one.
 	class BlockBlur {
 	public:
-		// What it reads and where it writes. The depth and the material are the full-size picture's.
+		// What it reads and where it writes. The depth, the material and the normals are the full-size picture's.
 		struct Inputs {
 			DescriptorImageInfo source;
 			DescriptorImageInfo depth;
 			DescriptorImageInfo material;
+			DescriptorImageInfo normal;
 			BufferHandle camera; // the shared matrices
 			TextureHandle target;
 		};

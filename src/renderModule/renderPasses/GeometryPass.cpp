@@ -17,6 +17,7 @@
 #include "renderModule/GBuffer.h"
 #include "renderModule/MaterialRounds.h"
 #include "renderModule/MaterialTextures.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/RenderParts.h"
 #include "renderModule/TerrainPatch.h"
 #include "renderModule/UserFrameSet.h"
@@ -48,7 +49,7 @@ namespace SFE::Render {
 }
 
 namespace {
-	// The foliage pre-pass (drawGBuffer): g_buffer_masked.fs's cut alone, into the depth, and then the surface shaded
+	// The cut-out pre-pass (drawGBuffer): g_buffer_masked.fs's cut alone, into the depth, and then the surface shaded
 	// where that depth is its own. All three are sfe_gbuffer_masked.glsl, so they cut alike.
 	constexpr const char* kMaskedDepthFS = "shaders/g_buffer_masked_depth.fs";
 	constexpr const char* kMaskedEarlyFS = "shaders/g_buffer_masked_early.fs";
@@ -77,7 +78,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mInited = true;
 
 	auto rhi = Engine::instance()->rhi();
-	mGpuFrames = (std::max)(1u, rhi->framesInFlight());
+	mGpuFrames = frameSlots();
 	mFrames.resize(mGpuFrames);
 	auto* renderSystem = ECSHandler::getSystem<SFE::SystemsModule::RenderSystem>();
 	const auto frameLayout = renderDataHandle.frameSetLayout
@@ -105,9 +106,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 		rateLayout.bindings.emplace_back(2, DescriptorType::StorageImage, ShaderStage::Compute);
 		rateLayout.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Compute);
 		mRateLayout = own(rhi->createDescriptorSetLayout(rateLayout));
-		for (uint32_t i = 0; i < mGpuFrames; ++i) {
-			mRateSets.push_back(own(rhi->allocateDescriptorSet(mRateLayout)));
-		}
+		mRateSets = frameSets(mRateLayout);
 		SamplerDesc linear;
 		linear.minFilter = FilterMode::Linear;
 		linear.magFilter = FilterMode::Linear;
@@ -124,9 +123,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	DescriptorSetLayoutDesc roundsClearLayout;
 	roundsClearLayout.bindings.emplace_back(0, DescriptorType::StorageBuffer, ShaderStage::Compute);
 	mRoundsClearLayout = own(rhi->createDescriptorSetLayout(roundsClearLayout));
-	for (uint32_t i = 0; i < mGpuFrames; ++i) {
-		mRoundsClearSets.push_back(own(rhi->allocateDescriptorSet(mRoundsClearLayout)));
-	}
+	mRoundsClearSets = frameSets(mRoundsClearLayout);
 	ComputePipelineDesc roundsClear;
 	roundsClear.compute = keep(mShaders, rhi->loadShader(ShaderStage::Compute, "shaders/rounds_clear.cs"));
 	roundsClear.descriptorSetLayouts = { mRoundsClearLayout };
@@ -201,10 +198,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 		gBufferOutlinePDesc.descriptorSetLayouts = { frameLayout };
 		// One set per frame slot, like the outline texture set below: their inputs alternate per slot, and writing
 		// a set the previous frame still binds costs a copy of it.
-		mOutlineFrameSets.resize(mGpuFrames);
-		for (auto& set : mOutlineFrameSets) {
-			set = own(rhi->allocateDescriptorSet(frameLayout));
-		}
+		mOutlineFrameSets = frameSets(frameLayout);
 	}
 	gBufferOutlinePipeline = own(rhi->createGraphicsPipeline(gBufferOutlinePDesc));
 
@@ -218,18 +212,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 		set.set = own(rhi->allocateDescriptorSet(mTexSetLayoutOutlines));
 	}
 
-	GraphicsPipelineDesc outlinePDesc;
-	outlinePDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/g_outline.vs"));
-	outlinePDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/g_outline.fs"));
-	outlinePDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), Render::VertexInputRate::PerVertex);
-	outlinePDesc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-	outlinePDesc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	outlinePDesc.topology = PrimitiveTopology::Triangles;
-	outlinePDesc.cullMode = CullMode::None;
-	outlinePDesc.depthStencilState.depthTest = false;
-	outlinePDesc.depthStencilState.depthWrite = false;
-	outlinePDesc.renderPass = outlineRenderPass;
-	outlinePDesc.descriptorSetLayouts = { mTexSetLayoutOutlines };
+	auto outlinePDesc = Utils::screenPipeline(mShaders, outlineRenderPass, { mTexSetLayoutOutlines }, "shaders/g_outline.fs", "shaders/g_outline.vs");
 	outlinePipeline = own(rhi->createGraphicsPipeline(outlinePDesc));
 
 	initGrid(frameLayout);
@@ -344,7 +327,7 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 void GeometryPass::publish(SystemsModule::RenderData& renderDataHandle) {
 	auto& frame = renderDataHandle.frame;
 	const auto s = mSampler;
-	const auto& slot = mFrames[Engine::instance()->rhi()->frameInFlight() % mGpuFrames];
+	const auto& slot = mFrames[frameSlot()];
 	frame.set(FrameId::GBufferFbo, { .framebuffer = slot.gFramebuffer });
 	frame.set(FrameId::GBufferOutlineFbo, { .framebuffer = outlineFramebuffer });
 	frame.set(FrameId::GBufferMaterial, { .texture = slot.materialBuffer, .sampler = s });
@@ -364,7 +347,7 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 
 	publish(renderDataHandle);
 	auto rhi = Engine::instance()->rhi();
-	const auto& slot = mFrames[rhi->frameInFlight() % mGpuFrames];
+	const auto& slot = mFrames[frameSlot()];
 	const bool wireframe = renderDataHandle.mRenderType == SystemsModule::RenderMode::WIREFRAME;
 
 	RenderPassBeginInfo geometryPassBegin;
@@ -485,8 +468,8 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		beginGBuf.height = rh;
 		rhi->cmdBeginRenderPass(cmd, beginGBuf);
 		rhi->cmdBindPipeline(cmd, gBufferOutlinePipeline);
-		const auto outlineFrameSet = mOutlineFrameSets[rhi->frameInFlight() % mGpuFrames];
-		auto& outlineTextures = mTexSetsOutlines[rhi->frameInFlight() % mGpuFrames];
+		const auto outlineFrameSet = mOutlineFrameSets.now();
+		auto& outlineTextures = mTexSetsOutlines[frameSlot()];
 		if (outlineFrameSet && renderDataHandle.transformsSSBO) {
 			rhi->updateDescriptorSets({
 				{
@@ -598,11 +581,11 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 	// so a leaf hidden behind a trunk is only rejected before shading if the trunk's depth is already there. The ground
 	// last of all: it covers most of the view and costs the most a pixel, and where what stands on it hides it, it is
 	// then rejected before it is shaded.
-	// With the foliage pre-pass (GraphicsSettings::foliagePrepass) the leaves of g_buffer_masked.fs lay their depth
-	// after the solid surfaces, with nothing but their cut, and are then shaded only where that depth is their own:
+	// With the cut-out pre-pass (GraphicsSettings::cutoutPrepass) what g_buffer_masked.fs draws lays its depth
+	// after the solid surfaces, with nothing but their cut, and is then shaded only where that depth is its own:
 	// once a pixel, rather than once for every leaf card over it. Other cut-out surfaces cut in shaders of their own,
 	// which a pre-pass would have to match exactly, so they are drawn as before; and so is wireframe.
-	const bool prepass = renderSystem->getRenderData().graphics.foliagePrepass > 0.5f && fillMode == PolygonFillMode::Fill;
+	const bool prepass = renderSystem->getRenderData().graphics.cutoutPrepass > 0.5f && fillMode == PolygonFillMode::Fill;
 	enum class Turn { Solid, Prepass, Cutout, Ground };
 	bool patched = false;
 	static bool& wordless = SFE::Params::value("Geometry", "wordless", true, { .help = "Whether the entities no words reach "
@@ -821,7 +804,7 @@ void GeometryPass::shadeGround(SystemsModule::RenderData& renderDataHandle, cons
 	auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 	auto& scene = renderSystem->scene();
 	const auto& groups = scene.groups(GpuScene::List::GBuffer);
-	const auto& slot = mFrames[rhi->frameInFlight() % mGpuFrames];
+	const auto& slot = mFrames[frameSlot()];
 	const auto frameSet = renderSystem->frameSetHandle();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	RenderPassBeginInfo begin;
@@ -845,7 +828,7 @@ void GeometryPass::shadeGround(SystemsModule::RenderData& renderDataHandle, cons
 	if (words > 0 && words <= mRoundsLeftWords && mRoundsClearPipeline) {
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::FragmentShader, PipelineStage::Compute,
 			AccessMask::ShaderRead | AccessMask::ShaderWrite, AccessMask::ShaderWrite });
-		const auto clearSet = mRoundsClearSets[rhi->frameInFlight() % mGpuFrames];
+		const auto clearSet = mRoundsClearSets.now();
 		rhi->updateDescriptorSets({ { .set = clearSet, .binding = 0, .buffers{ { mRoundsLeft } } } });
 		rhi->cmdBindPipeline(cmd, mRoundsClearPipeline);
 		rhi->cmdBindDescriptorSets(cmd, mRoundsClearPipeline, 0, clearSet.address(), 1);
@@ -963,10 +946,7 @@ SFE::Render::PipelineHandle GeometryPass::roundsLeftPipeline(const uint32_t roun
 			return {};
 		}
 		// Utils::renderQuad's.
-		desc.layout = {};
-		desc.layout.bindings.push_back({ 0, sizeof(Vertex2D), Render::VertexInputRate::PerVertex });
-		desc.layout.attributes.push_back({ 0, 0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false });
-		desc.layout.attributes.push_back({ 1, 0, Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false });
+		desc.layout = Utils::quadLayout();
 		desc.cullMode = CullMode::None;
 		desc.fillMode = PolygonFillMode::Fill;
 		desc.pushConstantSize = 0;
@@ -1101,7 +1081,7 @@ SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& 
 	if (cullBack) {
 		desc.cullMode = CullMode::Back;
 	}
-	// The foliage pre-pass (drawGBuffer): the cut into the depth alone; then the leaves shaded over it where it is
+	// The cut-out pre-pass (drawGBuffer): the cut into the depth alone; then the surface shaded over it where it is
 	// exactly theirs, tested before they are shaded (g_buffer_masked_early.fs), the depth left as it is. Either in any of
 	// its variants (GpuScene::fragmentVariant: the shader's name, then its defines after '?').
 	const std::string_view fsFile = std::string_view(fs).substr(0, fs.find('?'));
@@ -1197,7 +1177,7 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 		"may (SFE_COARSE_SHADING) shade a block of pixels at once where the frame before was plain enough there "
 		"(shading_rate.cs): off, every pixel shaded alone." });
 	static float& error = SFE::Params::value("Render", "coarseError", 0.05f, { .help = "How much two pixels side by side "
-		"may differ on the mean over a block (of 0..1 of the picture's brightness, as shown) for one fragment to shade both: "
+		"may differ over a block, root of the mean square (of 0..1 of the picture's brightness, as shown), for one fragment to shade both: "
 		"the higher, the more of the picture shaded coarsely. The picture's shadows and what is drawn over the G-buffer "
 		"count as well, though a coarse G-buffer blurs neither.", .min = 0.f, .max = 0.2f });
 	auto* rhi = Engine::instance()->rhi();
@@ -1223,7 +1203,7 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 	} params{ { static_cast<float>((std::max)(1, screen.renderW)), static_cast<float>((std::max)(1, screen.renderH)),
 		static_cast<float>(rhi->shadingRateTexel()), error } };
 	const auto uniforms = rhi->allocTransient(params);
-	const auto set = mRateSets[rhi->frameInFlight() % mRateSets.size()];
+	const auto set = mRateSets.now();
 	std::vector<WriteDescriptor> writes(4);
 	writes[0].set = set;
 	writes[0].binding = 0;

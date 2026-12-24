@@ -12,6 +12,7 @@
 #include "renderModule/Environment.h"
 #include "renderModule/DebugView.h"
 #include "renderModule/IblBaker.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -39,6 +40,16 @@ int& SFE::Render::debugView() {
 	return view;
 }
 
+
+namespace {
+	// How many times the light the environment gives them the matte surfaces take.
+	float matteLight() {
+		static float& value = SFE::Params::value("Graphics", "matte light", 1.f, { .help = "How many times as much of the "
+			"environment's light matte surfaces give back as there is of it: 1 as in the world, where a white wall under an even "
+			"sky is as bright as the sky. What mirrors is left alone.", .min = 0.f, .max = 8.f });
+		return value;
+	}
+}
 
 LightingPass::LightingPass() {
 
@@ -80,8 +91,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	uboLayoutDesc.bindings.emplace_back(15, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Fragment);
 	mUboSetLayout = own(rhi->createDescriptorSetLayout(uboLayoutDesc));
 
-	mSlots.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& slot : mSlots) {
+	for (auto& slot : mSlots.make()) {
 		slot.texSet = own(rhi->allocateDescriptorSet(mTexSetLayout));
 		slot.uboSet = own(rhi->allocateDescriptorSet(mUboSetLayout));
 	}
@@ -107,20 +117,7 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	}
 	resize(renderDataHandle);
 
-	GraphicsPipelineDesc pipelineDesc{};
-	Render::VertexLayoutDesc& layout = pipelineDesc.layout;
-	layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), Render::VertexInputRate::PerVertex);
-	layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-	layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-
-	pipelineDesc.topology = PrimitiveTopology::Triangles;
-	pipelineDesc.cullMode = CullMode::None;
-	pipelineDesc.depthStencilState.depthTest = false;
-	pipelineDesc.depthStencilState.depthWrite = false;
-	pipelineDesc.renderPass = renderPass;
-	pipelineDesc.descriptorSetLayouts = { mTexSetLayout, mUboSetLayout };
-	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/deferred_shading.fs"));
+	auto pipelineDesc = Utils::screenPipeline(mShaders, renderPass, { mTexSetLayout, mUboSetLayout }, "shaders/deferred_shading.fs");
 	// What the application's lighting hook (sfe_user_lighting.glsl) reads of its own is in the user frame set, set 3.
 	UserFrameSet::instance().extend(pipelineDesc);
 	pipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
@@ -182,7 +179,7 @@ void LightingPass::bakeSkyLight(SystemsModule::RenderData& renderDataHandle) {
 	// Into the maps there are, made the first time (uploadIbl): an environment given where there was none is written over
 	// the maps the frames bind rather than into new ones.
 	if (auto* rhi = Engine::instance()->rhi()) {
-		SFE::Render::uploadIbl(rhi, SFE::Render::computeIbl(SFE::Render::Environment::baked().get(), renderDataHandle.graphics.sunIntensity), mIbl);
+		SFE::Render::uploadIbl(rhi, SFE::Render::computeIbl(SFE::Render::Environment::baked().get(), renderDataHandle.graphics.sunIntensity, matteLight()), mIbl);
 	}
 	mIblKey = skyLightKey(renderDataHandle);
 	mIblShown = mIblKey;
@@ -207,7 +204,8 @@ void LightingPass::useSkyLight(SystemsModule::RenderData& renderDataHandle) {
 
 std::array<uint64_t, 2> LightingPass::skyLightKey(const SystemsModule::RenderData& renderDataHandle) {
 	const auto baked = SFE::Render::Environment::baked();
-	return { baked ? baked->version : 0, std::bit_cast<uint32_t>(renderDataHandle.graphics.sunIntensity) };
+	return { baked ? baked->version : 0, static_cast<uint64_t>(std::bit_cast<uint32_t>(matteLight())) << 32
+		| std::bit_cast<uint32_t>(renderDataHandle.graphics.sunIntensity) };
 }
 
 void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
@@ -234,8 +232,8 @@ void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
 	}
 	else if (const auto key = skyLightKey(renderDataHandle); key != mIblKey) {
 		mIblKey = key;
-		mIblBaking = SFE::Tasks::async([baked = SFE::Render::Environment::baked(), gain = renderDataHandle.graphics.sunIntensity] {
-			return SFE::Render::computeIbl(baked.get(), gain);
+		mIblBaking = SFE::Tasks::async([baked = SFE::Render::Environment::baked(), gain = renderDataHandle.graphics.sunIntensity, matte = matteLight()] {
+			return SFE::Render::computeIbl(baked.get(), gain, matte);
 		}, SFE::Tasks::Priority::Background, "Environment light bake");
 	}
 	mSkyLightBehind.store(mIblShown != skyLightKey(renderDataHandle) ? 1u : 0u);
@@ -318,24 +316,19 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	drawData.pointLightsSize = sceneLights(renderDataHandle, pointLight);
 
 	if (csm && !csm->shadowCascadeLevels.empty()) {
-		const auto& lightColor = csm->lightColor;
-		drawData.ambientColor = lightColor;
 		drawData.cascadeCount = static_cast<int>(csm->shadowCascades.size());
 		drawData.shadowIntensity = csm->shadowsIntensity;
 
 		fillCascadedShadows(renderDataHandle, *csm, cascadedShadowData);
 	}
 
-	drawData.drawDistance = Engine::instance()->getWindow()->getScreenData().far;
-	drawData.fogStart = Engine::instance()->getWindow()->getScreenData().far * renderDataHandle.graphics.fogStart;
 	drawData.ssaoAmount = renderDataHandle.graphics.ssao ? 1.f : 0.f;
 	drawData.ssaoSun = renderDataHandle.graphics.ssaoSun;
 	drawData.viewPos = renderDataHandle.mCameraPos;
-	drawData.viewDir = renderDataHandle.mViewDir;
 	drawData.iblStrength = renderDataHandle.graphics.iblStrength;
 	drawData.shadowAmbient = renderDataHandle.graphics.shadowAmbient;
-	drawData.padLook0 = renderDataHandle.graphics.sssWrap;
-	drawData.padLook1 = renderDataHandle.graphics.sssStrength;
+	drawData.sssWrap = renderDataHandle.graphics.sssWrap;
+	drawData.sssStrength = renderDataHandle.graphics.sssStrength;
 	// A fill of a surface's shade is the sky's light lifted there (MaterialComponent::fillLight): as bright as the sky
 	// overhead is now against the sky it is given for, as the rest of the shade goes, so at night it is near none.
 	static float& fillSky = Params::value("Light", "fill's sky", 0.f, { .help = "The sky's light overhead (the luminance of "
@@ -390,7 +383,7 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, const UboBlocks& blocks)
 {
 	auto rhi = Engine::instance()->rhi();
-	auto& slotSets = mSlots[rhi->frameInFlight() % mSlots.size()];
+	auto& slotSets = mSlots.now();
 	const DescriptorSetHandle texSet = slotSets.texSet;
 	const DescriptorSetHandle uboSet = slotSets.uboSet;
 

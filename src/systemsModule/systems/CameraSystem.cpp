@@ -5,6 +5,7 @@
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "ecss/Registry.h"
+#include "systemsModule/Eyes.h"
 
 namespace SFE::SystemsModule {
 	CameraSystem::CameraSystem() {
@@ -50,5 +51,17 @@ namespace SFE::SystemsModule {
 		}
 
 		return mDefaultCamera;
+	}
+
+	std::optional<Eyes> cameraEyes() {
+		const auto* cameras = ECSHandler::getSystem<CameraSystem>();
+		if (!cameras) {
+			return std::nullopt;
+		}
+		const auto camera = ECSHandler::registry().pinComponent<const TransformComponent>(cameras->getCurrentCamera());
+		if (!camera) {
+			return std::nullopt;
+		}
+		return Eyes{ camera->getPos(true), Math::normalize(camera->getForward()) };
 	}
 }

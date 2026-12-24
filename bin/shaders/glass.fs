@@ -2,174 +2,104 @@
 #include "sfe.glsl"
 #include "sfe_material.glsl"
 #include "sfe_transparent.glsl"
+#include "sfe_pbr.glsl"
+#include "sfe_environment_room.glsl"
 // What an application lays on the glass (sfe_user_glass.glsl; the engine's defaults lay nothing).
 #include "sfe_user_glass.glsl"
 
-vec3 fresnelSchlick(float cosTheta, vec3 f0) {
-    return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+// A transparent surface (MaterialComponent::transparent): as much glass as its material's transmission and that map say,
+// the rest of it a surface lit as any other and laid over what is behind by its opacity. Glass is a wall that filters what
+// is behind it, whatever that is, other glass too, and mirrors what is round it; what a body of it (MaterialComponent::thickness)
+// bends has been bent in that picture already (glass_bend.fs, glass_bent.fs). A clear coat (MaterialComponent::clearcoat) lies over either, smooth over its
+// bumps, and mirrors by a roughness of its own.
+
+// What a wall mirrors of the light: at the side it comes in by and, of what goes on, at the side it leaves by, back and
+// forth between them. A body mirrors by the first alone, its other side being a surface of its own.
+vec3 wallMirrors(vec3 F) {
+    return 2.0 * F / (vec3(1.0) + F);
 }
 
-vec2 toUv(vec3 worldPos, out float clipW) {
-    vec4 clip = matrices.PV * vec4(worldPos, 1.0);
-    clipW = clip.w;
-    return clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5;
-}
-
-vec3 envColor(vec3 dir) {
-    vec3 d = normalize(dir);
-    vec3 cube = textureLod(prefilterMap, d, 0.0).rgb;
-
-    vec3 L = normalize(-params.lightDir);
-    if (dot(params.lightDir, params.lightDir) < 1e-4) {
-        L = normalize(vec3(0.35, 0.8, 0.25));
-    }
-    vec3 sunCol = params.lightColor;
-    if (dot(sunCol, sunCol) < 1e-6) {
-        sunCol = vec3(1.0, 0.96, 0.88);
-    }
-    float sun = pow(max(dot(d, L), 0.0), 64.0);
-    return cube + sunCol * sun * 8.0;
-}
-
-vec3 sampleScene(vec2 uv) {
-    return texture(sceneCopy, uv).rgb;
-}
-
-// Ray through a convex sphere front cap: longer path near center, thin at silhouette.
-float spherePathFactor(vec3 N, vec3 V) {
-    float nDotV = clamp(dot(N, V), 0.0, 1.0);
-    return sqrt(nDotV);
-}
-
-vec3 refractScene(vec3 origin, vec3 dir, float marchDist) {
-    float w = 0.0;
-    vec2 uv = toUv(origin + dir * marchDist, w);
-    if (w <= 1e-4) {
-        return vec3(0.0);
-    }
-    vec2 ca = mat3(matrices.view)[0].xy * 0.0045;
-    vec3 ss;
-    ss.r = sampleScene(uv + ca).r;
-    ss.g = sampleScene(uv).g;
-    ss.b = sampleScene(uv - ca).b;
-    return ss;
-}
-
-vec3 screenReflect(vec3 origin, vec3 dir, vec3 fallback) {
-    vec3 hit = fallback;
-    float best = 0.0;
-    for (int i = 1; i <= 10; ++i) {
-        float t = float(i) * 1.15;
-        float w = 0.0;
-        vec2 uv = toUv(origin + dir * t, w);
-        if (w <= 1e-4) {
-            continue;
-        }
-        float onScreen = float(uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0);
-        float weight = onScreen * (1.0 - float(i - 1) / 10.0);
-        if (weight > best) {
-            best = weight;
-            hit = sampleScene(uv);
-        }
-    }
-    return mix(fallback, hit, clamp(best, 0.0, 1.0));
+// What the environment holds where the eye's ray goes off a face of normal N (sfe_environment_room.glsl).
+vec3 environmentOff(vec3 V, vec3 N, float roughness) {
+    vec3 way = sfeRoomed(matrices.roomEye, matrices.roomLow, matrices.roomHigh, FragPos, reflect(-V, N));
+    return textureLod(prefilterMap, way, roughness * MAX_REFLECTION_LOD).rgb;
 }
 
 void main() {
-    if (sfeNearFaded(gl_FragCoord)) {
+    if (sfeOtherSide() || sfeNearFaded(gl_FragCoord)) {
         discard;
     }
-    // A face is told from none by how much of its sides' lengths the cross keeps, not by its own size: half a metre
-    // from the eye (a windscreen from the seat) a pixel's sides are a third of a millimetre, their cross far under
-    // any fixed bound, and the face's normal was dropped there.
-    vec3 sideX = dFdx(FragPos);
-    vec3 sideY = dFdy(FragPos);
-    vec3 Ns = cross(sideX, sideY);
-    vec3 Nv = TBN[2];
-    vec3 N = (dot(Nv, Nv) > 1e-4) ? normalize(Nv) : vec3(0.0);
-    if (dot(Ns, Ns) > 1e-6 * dot(sideX, sideX) * dot(sideY, sideY)) {
-        Ns = normalize(Ns);
-        if (dot(N, N) < 0.5) {
-            N = Ns;
-        } else {
-            N = normalize(N + Ns);
-        }
-    }
+    SfeMaterial material = sfeMaterials[vMaterial];
     vec3 V = normalize(params.viewPos - FragPos);
-    if (dot(N, V) < 0.0) {
-        N = -N;
-    }
+    float shortened;
+    vec3 coatN;
+    vec3 N = sfeTransparentNormal(V, shortened, coatN);
     float NdotV = clamp(dot(N, V), 0.0, 1.0);
 
-    SfeMaterial material = sfeMaterials[vMaterial];
+    vec4 albedoTexel = sfeTransparentTexel(material.albedoSlot, 1u);
+    vec3 albedo = material.tint * pow(max(albedoTexel.rgb, vec3(0.0)), vec3(2.2));
+    vec2 roughMetal = sfeTransparentRoughMetal(material);
+    float metallic = roughMetal.y;
+    // No smoother than the picture says glass is, and as rough as the normals inside the pixel spread its highlight.
+    float roughness = sfeFilteredRoughness(N, clamp(max(roughMetal.x, params.roughness), 0.045, 1.0), shortened);
+    float transmission = sfeTransmission(material, metallic);
+    bool body = (uint(material.mapMask + 0.5) & 256u) != 0u;
+    float walled = body ? 0.0 : transmission;
+
+    // What it mirrors: the environment, and the sun as the rest of the scene mirrors it.
     float ior = max(material.ior, 1.02);
-    float eta = 1.0 / ior;
-    vec3 I = -V;
-    vec3 R = reflect(I, N);
-    vec3 T = refract(I, N, eta);
-    bool totalReflect = dot(T, T) <= 1e-6;
-
-    // opacity drives colored absorption inside the volume, not surface alpha.
-    float density = clamp(material.opacity, 0.02, 1.0);
-    float path = spherePathFactor(N, V);
-    vec3 albedo = pow(max(texture(albedoMaps[uint(material.albedoSlot)], TexCoords * material.uvScale).rgb, vec3(0.0)), vec3(2.2));
-    vec3 tint = max(material.tint * max(albedo, vec3(0.02)), vec3(0.02));
-    vec3 absorb = (vec3(1.0) - tint) * density * 5.0 + vec3(0.015);
-
-    float roughness = clamp(params.roughness, 0.01, 0.12);
     float f0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
-    vec3 F = fresnelSchlick(NdotV, vec3(f0));
-    if (totalReflect) {
-        F = vec3(1.0);
-    }
-
-    // Refraction: near surface + deeper sample for bulk (solid ball, not soap film).
-    float refractScale = mix(0.35, 2.8, path) / ior;
-    vec3 transNear = refractScene(FragPos, totalReflect ? R : T, refractScale * 0.55);
-    vec3 transFar = refractScene(FragPos, totalReflect ? R : T, refractScale * 1.65);
-    vec3 trans = transNear;
-    if (dot(transFar, transFar) > 1e-6) {
-        trans = mix(transNear, transFar, 0.55);
-    }
-    if (dot(trans, trans) <= 1e-6) {
-        trans = envColor(totalReflect ? R : T);
-    }
-    trans *= exp(-absorb * path * 2.2);
-
-    vec3 L = normalize(-params.lightDir);
-    if (dot(params.lightDir, params.lightDir) < 1e-4) {
-        L = normalize(vec3(0.35, 0.8, 0.25));
-    }
-    vec3 sunCol = params.lightColor;
-    if (dot(sunCol, sunCol) < 1e-6) {
-        sunCol = vec3(1.0, 0.96, 0.88);
-    }
-
-    vec3 envR = envColor(R);
-    vec3 ssR = screenReflect(FragPos, R, envR);
-    vec3 cubeR = textureLod(prefilterMap, R, roughness * 2.0).rgb;
-    vec3 refl = mix(envR, ssR, 0.18);
-    refl = max(refl, cubeR * 0.85);
-    float envSun = pow(max(dot(normalize(R), L), 0.0), 48.0);
-    refl += sunCol * envSun * 6.0;
-
-    vec3 H = normalize(V + L);
-    float nh = max(dot(N, H), 0.0);
+    vec3 F0 = mix(vec3(f0), albedo, metallic);
+    // Under a coat light comes to it out of the coat, not out of air, and glass there meets nearly its own index: it mirrors
+    // next to nothing, and what a coated glass shows is the coat's (as Filament has it, for a coat of index 1.5).
+    vec3 root = sqrt(F0);
+    vec3 coated = (vec3(1.0) - 5.0 * root) / (vec3(5.0) - root);
+    F0 = mix(F0, coated * coated, material.clearcoat);
+    vec3 F = fresnelSchlickRoughness(NdotV, F0, roughness);
+    F = mix(F, wallMirrors(F), walled);
+    vec3 mirrored = environmentOff(V, N, roughness) * F;
+    vec3 L = dot(params.lightDir, params.lightDir) > 1e-4 ? normalize(-params.lightDir) : vec3(0.0, 1.0, 0.0);
+    vec3 sunCol = params.lightColor * PI; // as deferred_shading.fs takes it
     float nDotL = max(dot(N, L), 0.0);
-    // Wide + hot core: a GGX needle is subpixel on small meshes and dies in TAA.
-    float spec = (pow(nh, 16.0) * 6.0 + pow(nh, 64.0) * 10.0) * nDotL;
-    vec3 highlight = sunCol * spec + sunCol * envSun * 4.0;
+    vec3 glint = nDotL > 0.0 ? cookTorrance(N, V, L, vec3(0.0), F0, roughness, 0.0, sunCol, 1.0) : vec3(0.0);
+    vec3 coatMirrors = vec3(0.0);
+    if (material.clearcoat > 0.0) {
+        float coatRoughness = sfeFilteredRoughness(coatN, clamp(material.clearcoatRough, 0.045, 1.0), 1.0);
+        vec3 Fc = fresnelSchlickRoughness(clamp(dot(coatN, V), 0.0, 1.0), vec3(0.04), coatRoughness);
+        coatMirrors = mix(Fc, wallMirrors(Fc), walled) * material.clearcoat;
+        vec3 under = vec3(1.0) - coatMirrors;
+        mirrored = mirrored * under
+            + environmentOff(V, coatN, coatRoughness) * coatMirrors;
+        glint *= under;
+        if (dot(coatN, L) > 0.0) {
+            glint += cookTorrance(coatN, V, L, vec3(0.0), vec3(0.04), max(coatRoughness, 0.08), 0.0, sunCol, 1.0) * material.clearcoat;
+        }
+    }
 
-    // What the application lays on the glass (sfe_user_glass.glsl): it may change what shows through (trans); x how
-    // clouded the glass is, y how much of it is hidden under `over`, a colour already lit.
+    // As a surface: what light falls on it, scattered (deferred_shading.fs's irradiance is pi times the mean radiance).
+    float topLevel = float(textureQueryLevels(prefilterMap) - 1);
+    vec3 scattered = albedo * (textureLod(prefilterMap, N, topLevel).rgb * PI + sunCol * nDotL / PI)
+        * (vec3(1.0) - F) * (1.0 - metallic) * (vec3(1.0) - coatMirrors);
+    float covers = clamp(material.opacity * albedoTexel.a, 0.0, 1.0);
+
+    // As glass: what it lets through, filtered by its colour as far as its opacity says: glTF's thin wall, of whose light a
+    // share as large as the alpha comes out times the colour, the rest as it was.
+    vec3 through = mix(vec3(1.0), clamp(albedo, vec3(0.0), vec3(1.0)), covers) * (vec3(1.0) - F) * (vec3(1.0) - coatMirrors);
+    vec3 behind = textureLod(sceneCopy, gl_FragCoord.xy / params.resolution, 0.0).rgb;
+    // What the application lays on the glass (sfe_user_glass.glsl): it may change what shows through; x how clouded the
+    // glass is, y how much of it is hidden under `over`, a colour already lit.
+    vec3 shown = behind * through;
     vec3 over;
-    vec2 laid = sfeUserGlass(N, sunCol, nDotL, trans, over);
+    vec2 laid = sfeUserGlass(N, params.lightColor, nDotL, shown, over);
+    // It lets the picture itself through, everything drawn behind it so far: the blend dims it by the least any of its
+    // colours is let through by, and what the others are let through by more is added from the opaque picture. A clouded one
+    // puts what is behind it in itself.
+    float least = min(through.r, min(through.g, through.b));
+    float own = clamp(laid.x, 0.0, 1.0);
+    vec3 glass = mix(behind * (through - vec3(least)), shown, own);
+    float glassCovers = mix(1.0 - least, 1.0, own);
 
-    vec3 base = mix(trans, refl, F);
-    float alpha = mix(0.70, 0.92, F.x);
-    alpha = max(alpha, density * 0.75);
-    alpha = max(alpha, clamp(spec * 0.4, 0.0, 1.0));
-    alpha = mix(alpha, 0.97, laid.x);
-    vec3 color = max(base * alpha + highlight * (1.0 - laid.y), vec3(0.0));
-    FragColor = vec4(mix(color, over, laid.y), mix(alpha, 1.0, laid.y));
+    vec3 color = mix((scattered + mirrored + glint) * covers, glass + mirrored + glint * (1.0 - laid.y), transmission);
+    float alpha = mix(covers, glassCovers, transmission);
+    FragColor = vec4(max(mix(color, over, laid.y), vec3(0.0)), mix(alpha, 1.0, laid.y));
 }

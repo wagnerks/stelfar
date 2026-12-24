@@ -4,6 +4,7 @@
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -38,22 +39,9 @@ void DoFPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 	// One set per frame slot: what it binds alternates with the slot, and writing a set the previous
 	// frame still binds costs a copy of it.
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
-	}
+	mSets = frameSets(mLayout);
 
-	SFE::Render::GraphicsPipelineDesc pipelineDesc;
-	pipelineDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(SFE::Vertex2D)), SFE::Render::VertexInputRate::PerVertex);
-	pipelineDesc.layout.attributes.emplace_back(0, 0, SFE::Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, position)), false);
-	pipelineDesc.layout.attributes.emplace_back(1, 0, SFE::Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, texCoords)), false);
-	pipelineDesc.topology = SFE::Render::PrimitiveTopology::Triangles;
-	pipelineDesc.cullMode = SFE::Render::CullMode::None;
-	pipelineDesc.depthStencilState.depthTest = false;
-	pipelineDesc.depthStencilState.depthWrite = false;
-	pipelineDesc.renderPass = mRenderPass;
-	pipelineDesc.descriptorSetLayouts = { mLayout };
-	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Fragment, "shaders/dof.fs"));
+	auto pipelineDesc = SFE::Render::Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/dof.fs");
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 }
 
@@ -61,7 +49,7 @@ void DoFPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 	FUNCTION_BENCHMARK;
 
 	auto* rhi = Engine::instance()->rhi();
-	const DescriptorSetHandle mSet = mSets[rhi->frameInFlight() % mSets.size()];
+	const DescriptorSetHandle mSet = mSets.now();
 	auto& frame = renderDataHandle.frame;
 	const auto src = frame.texture(SFE::Render::FrameId::Final);
 	const auto pos = frame.texture(SFE::Render::FrameId::SceneDepth);

@@ -78,7 +78,11 @@ namespace SFE::Render::Tests {
 		EXPECT_EQ(layer2, (Rgba{ 0, 0, 0, 255 })) << "layer 2 was written by a pass aimed at layer 1";
 	}
 
-	INSTANTIATE_TEST_SUITE_P(Backends, RhiBackendTest,
-		::testing::Values(GraphicsBackend::OpenGL, GraphicsBackend::Vulkan, GraphicsBackend::D3D11, GraphicsBackend::D3D12),
-		RhiBackendTest::backendName);
+	constexpr GraphicsBackend kBackends[] = {
+		GraphicsBackend::OpenGL, GraphicsBackend::Vulkan,
+#ifdef _WIN32
+		GraphicsBackend::D3D11, GraphicsBackend::D3D12,
+#endif
+	};
+	INSTANTIATE_TEST_SUITE_P(Backends, RhiBackendTest, ::testing::ValuesIn(kBackends), RhiBackendTest::backendName);
 }

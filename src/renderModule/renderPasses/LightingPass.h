@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "renderModule/Held.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/AmbientVolumes.h"
 #include "renderModule/renderPasses/RenderPass.h"
 #include "renderModule/IblBaker.h"
@@ -127,6 +128,6 @@ namespace SFE::Render::RenderPasses {
 			BufferHandle pointLights{};
 			BufferHandle cam{};
 		};
-		std::vector<Slot> mSlots;
+		PerFrame<Slot> mSlots;
 	};
 }

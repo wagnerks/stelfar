@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "renderModule/Held.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/renderPasses/FinalDepthTargets.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
@@ -18,7 +19,7 @@ namespace SFE::Render::RenderPasses {
 		Held<RenderPassHandle> mRenderPass;
 		Held<PipelineHandle> mPipeline;
 		Held<DescriptorSetLayoutHandle> mLayout;
-		std::vector<Held<DescriptorSetHandle>> mSets; // one per frame slot
+		FrameSets mSets;
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 	};
 }

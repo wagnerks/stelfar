@@ -8,6 +8,7 @@
 #include "core/Engine.h"
 #include "core/Params.h"
 #include "debugModule/Benchmark.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "rhi/Upscale.h"
@@ -32,10 +33,11 @@ bool TAAPass::drawsUp() {
 }
 
 bool TAAPass::byDriver() const {
-	if (kUpscaler <= 0 || mDriverRefused || !Engine::instance()->rhi()->upscaler()) {
+	if (kUpscaler <= 0 || mDriverRefused || (kUpscaler < 2 && !drawsUp())) {
 		return false;
 	}
-	return kUpscaler >= 2 || drawsUp();
+	// Last: a device's upscaler still starting is waited for.
+	return Engine::instance()->rhi()->upscaler() != nullptr;
 }
 
 void TAAPass::init(SystemsModule::RenderData& renderDataHandle) {
@@ -73,22 +75,9 @@ void TAAPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 	// One set per frame slot: what it binds alternates with the slot, and writing a set the previous
 	// frame still binds costs a copy of it.
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
-	}
+	mSets = frameSets(mLayout);
 
-	SFE::Render::GraphicsPipelineDesc pipelineDesc;
-	pipelineDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(SFE::Vertex2D)), SFE::Render::VertexInputRate::PerVertex);
-	pipelineDesc.layout.attributes.emplace_back(0, 0, SFE::Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, position)), false);
-	pipelineDesc.layout.attributes.emplace_back(1, 0, SFE::Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, texCoords)), false);
-	pipelineDesc.topology = SFE::Render::PrimitiveTopology::Triangles;
-	pipelineDesc.cullMode = SFE::Render::CullMode::None;
-	pipelineDesc.depthStencilState.depthTest = false;
-	pipelineDesc.depthStencilState.depthWrite = false;
-	pipelineDesc.renderPass = mRenderPass;
-	pipelineDesc.descriptorSetLayouts = { mLayout };
-	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Fragment, "shaders/taa.fs"));
+	auto pipelineDesc = SFE::Render::Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/taa.fs");
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 	// Drawing up: every pixel of the picture gets the depth of the render's pixel it is drawn from.
 	pipelineDesc.renderPass = mUpRenderPass;
@@ -98,47 +87,54 @@ void TAAPass::init(SystemsModule::RenderData& renderDataHandle) {
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Fragment, "shaders/taa.fs?SFE_TAA_UP"));
 	mUpPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 
-	// The device's upscaler, where there is one: the motion it takes at the render's size, and the depth at the picture's
-	// drawn alone (upscale_inputs.fs).
-	if (rhi->upscaler()) {
-		SFE::Render::RenderPassDesc motionDesc;
-		motionDesc.colorAttachmentCount = 1;
-		motionDesc.colorAttachments[0].loadOp = SFE::Render::AttachmentLoadOp::DontCare;
-		motionDesc.colorAttachments[0].storeOp = SFE::Render::AttachmentStoreOp::Store;
-		motionDesc.colorAttachments[0].format = SFE::Render::TextureFormat::RG16F;
-		mMotionPass = own(rhi->createRenderPass(motionDesc));
-		SFE::Render::RenderPassDesc depthDesc;
-		depthDesc.hasDepthStencil = true;
-		depthDesc.depthAttachment.loadOp = SFE::Render::AttachmentLoadOp::DontCare;
-		depthDesc.depthAttachment.storeOp = SFE::Render::AttachmentStoreOp::Store;
-		depthDesc.depthAttachment.format = SFE::Render::TextureFormat::DEPTH_COMPONENT32;
-		mDepthPass = own(rhi->createRenderPass(depthDesc));
+	// Without asking the device for its upscaler, which may still be starting (RenderHardwareInterface::upscaler): the first
+	// frame drawn makes what it takes (makeTargets).
+	mMotionPipeline.reset();
+	mDepthPipeline.reset();
+	mMotionPass.reset();
+	mDepthPass.reset();
+	makeTargets(renderDataHandle, false);
+}
 
-		pipelineDesc.renderPass = mMotionPass;
-		pipelineDesc.depthStencilState.depthTest = false;
-		pipelineDesc.depthStencilState.depthWrite = false;
-		pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Fragment,
-			"shaders/upscale_inputs.fs?SFE_UPSCALE_MOTION"));
-		mMotionPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
-		pipelineDesc.renderPass = mDepthPass;
-		pipelineDesc.depthStencilState.depthTest = true;
-		pipelineDesc.depthStencilState.depthWrite = true;
-		pipelineDesc.depthStencilState.depthCompareOp = SFE::Render::CompareOp::Always;
-		pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Fragment,
-			"shaders/upscale_inputs.fs?SFE_UPSCALE_DEPTH"));
-		mDepthPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
-	}
-	resize(renderDataHandle);
+void TAAPass::makeDriverPasses() {
+	auto* rhi = Engine::instance()->rhi();
+	// The motion it takes at the render's size, and the depth at the picture's drawn alone (upscale_inputs.fs).
+	SFE::Render::RenderPassDesc motionDesc;
+	motionDesc.colorAttachmentCount = 1;
+	motionDesc.colorAttachments[0].loadOp = SFE::Render::AttachmentLoadOp::DontCare;
+	motionDesc.colorAttachments[0].storeOp = SFE::Render::AttachmentStoreOp::Store;
+	motionDesc.colorAttachments[0].format = SFE::Render::TextureFormat::RG16F;
+	mMotionPass = own(rhi->createRenderPass(motionDesc));
+	SFE::Render::RenderPassDesc depthDesc;
+	depthDesc.hasDepthStencil = true;
+	depthDesc.depthAttachment.loadOp = SFE::Render::AttachmentLoadOp::DontCare;
+	depthDesc.depthAttachment.storeOp = SFE::Render::AttachmentStoreOp::Store;
+	depthDesc.depthAttachment.format = SFE::Render::TextureFormat::DEPTH_COMPONENT32;
+	mDepthPass = own(rhi->createRenderPass(depthDesc));
+
+	auto pipelineDesc = SFE::Render::Utils::screenPipeline(mShaders, mMotionPass, { mLayout }, "shaders/upscale_inputs.fs?SFE_UPSCALE_MOTION");
+	mMotionPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
+	pipelineDesc.renderPass = mDepthPass;
+	pipelineDesc.depthStencilState.depthTest = true;
+	pipelineDesc.depthStencilState.depthWrite = true;
+	pipelineDesc.depthStencilState.depthCompareOp = SFE::Render::CompareOp::Always;
+	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Fragment,
+		"shaders/upscale_inputs.fs?SFE_UPSCALE_DEPTH"));
+	mDepthPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 }
 
 void TAAPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	// Another size: the device's upscaler may take it.
 	mDriverRefused = false;
-	makeTargets(renderDataHandle, byDriver());
+	// For whichever resolved last: the next frame drawn asks again (render).
+	makeTargets(renderDataHandle, mForDriver);
 }
 
 void TAAPass::makeTargets(SystemsModule::RenderData& renderDataHandle, const bool forDriver) {
 	mForDriver = forDriver;
+	if (forDriver && !mMotionPass) {
+		makeDriverPasses();
+	}
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	auto* rhi = Engine::instance()->rhi();
 	// At the resolved picture's size: the render's, or the window's where the resolve draws it up. Written by compute
@@ -274,7 +270,7 @@ void TAAPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 	if (byDriver() != mForDriver) {
 		makeTargets(renderDataHandle, byDriver());
 	}
-	const DescriptorSetHandle mSet = mSets[rhi->frameInFlight() % mSets.size()];
+	const DescriptorSetHandle mSet = mSets.now();
 	auto& frame = renderDataHandle.frame;
 	const auto src = frame.texture(SFE::Render::FrameId::Final);
 	const auto pos = frame.texture(SFE::Render::FrameId::SceneDepth);

@@ -1,5 +1,10 @@
 ﻿#pragma once
 
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include "Bone.h"
 
 namespace AssetsModule {
@@ -18,4 +23,17 @@ namespace AssetsModule {
         std::vector<float> boneRadius;
         std::vector<uint32_t> boneBoundsMask;
     };
+
+    // The bone called `name`: its place among `bones`, bones.size() where there is none.
+    size_t findBone(const std::vector<Bone>& bones, std::string_view name);
+    // The same, -1 where there is none.
+    int boneNamed(const std::vector<Bone>& bones, std::string_view name);
+
+    // The skeleton as it was bound: each bone in the model's space, by its place among the bones, and their order, parents
+    // first (the bones are in no promised one). A bone under none of the others is left out of the order.
+    struct RestPose {
+        std::vector<SFE::Math::Mat4> bones;
+        std::vector<size_t> order;
+    };
+    RestPose restPose(const Armature& armature);
 }

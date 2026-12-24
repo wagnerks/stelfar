@@ -87,8 +87,6 @@ namespace SFE::Render::MaterialRules {
 		if (alphaFromMaps) {
 			mask += 8.f;
 		}
-		// Bit 16 is free: it said the albedo came from a texture, for the G-buffer to guess skin by its colour. Skin is the
-		// material's own word now (MaterialComponent::skin).
 		return mask;
 	}
 
@@ -107,6 +105,7 @@ namespace SFE::Render::MaterialRules {
 			case SFE::SUBSURFACE: sel += 32.f; break;
 			case SFE::OCCLUSION: sel += 64.f; break;
 			case SFE::EMISSIVE: sel += 128.f; break;
+			case SFE::TRANSMISSION: sel += 256.f; break;
 			default: break;
 			}
 		}
@@ -172,6 +171,7 @@ namespace SFE::Render::MaterialRules {
 		mix(material.alphaDither ? 1ull : 0ull);
 		mix(static_cast<uint64_t>(material.opacity * 4096.f));
 		mix(static_cast<uint64_t>(material.ior * 4096.f));
+		mix(static_cast<uint64_t>(material.transmission * 4096.f));
 		mix(static_cast<uint64_t>(material.roughness * 4096.f));
 		mix(static_cast<uint64_t>(material.metallic * 4096.f));
 		mix(static_cast<uint64_t>(material.alphaCutoff * 4096.f));
@@ -188,7 +188,8 @@ namespace SFE::Render::MaterialRules {
 		mix(static_cast<uint64_t>(material.dissolve * 4096.f));
 		mix(material.decalSet);
 		mix(material.ground ? 1ull : 0ull);
-		mix(material.thick ? 1ull : 0ull);
+		mix(static_cast<uint64_t>(std::clamp(material.translucency, 0.f, 1.f) * 4096.f));
+		mix(static_cast<uint64_t>((std::max)(material.thickness, 0.f) * 65536.f));
 		mix(material.edgeFade ? 1ull : 0ull);
 		mix(material.fillLight ? 1ull : 0ull);
 		mix(static_cast<uint64_t>(std::clamp(material.skin, 0.f, 1.f) * 4096.f));

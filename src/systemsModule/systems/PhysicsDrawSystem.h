@@ -15,13 +15,13 @@ namespace JPH {
 namespace SFE::SystemsModule {
 	class PhysicsSystem;
 
-	// What the physics worlds actually hold, drawn over the picture: every body's own shape in wireframe, fed to the
+	// What the physics world actually holds, drawn over the picture: every body's own shape in wireframe, fed to the
 	// engine's debug pass, as far round the camera as Physics draw / reach. The action physics_view (F3) turns it on and off.
 	//
 	// The shapes are asked for their triangles rather than guessed at, so a hull, a box, a sphere and a capsule all
 	// come out right, whatever the world was given, and a compound or a turned, moved or scaled shape is taken apart
-	// into the shapes it is made of first. The main world is drawn in one colour and the loose one -- the many small
-	// bodies strewn about (LoosePhysicsSystem) -- in another, so it is plain which world a body belongs to.
+	// into the shapes it is made of first. What stops a character walking (PhysicsLayers::WalkBodies) is drawn in one
+	// colour and what lies loose in another.
 	class PhysicsDrawSystem : public ecss::System {
 	public:
 		PhysicsDrawSystem();
@@ -36,7 +36,7 @@ namespace SFE::SystemsModule {
 		static void edges(const JPH::Body& body, const JPH::AABox& within, const std::function<void(const Math::Vec3& from, const Math::Vec3& to)>& edge);
 
 	private:
-		void drawWorld(PhysicsSystem* physics, const Math::Vec4& colour) const;
+		void drawWorld(PhysicsSystem* physics, const Math::Vec4& stops, const Math::Vec4& loose) const;
 
 		inline static std::atomic_bool sShow{ false };
 		Input::Listener mInput;

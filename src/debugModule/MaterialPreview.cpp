@@ -18,6 +18,7 @@
 #include "componentsModule/MeshComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
+#include "mathModule/Angles.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "runtimeBridge/RuntimeBridge.h"
 #include "systemsModule/TasksManager.h"
@@ -79,15 +80,14 @@ namespace SFE::Debug::MaterialPreview {
 			}
 			SFE::MeshObject3D part;
 			auto& mesh = part.mesh;
-			constexpr float pi = 3.14159265358979f;
 			for (int ring = 0; ring <= kRings; ++ring) {
 				const float v = static_cast<float>(ring) / kRings;
-				const float theta = v * pi;
+				const float theta = v * Math::kPi;
 				for (int segment = 0; segment <= kSegments; ++segment) {
 					const float u = static_cast<float>(segment) / kSegments;
-					// The seam's last column where its first is, to the bit: at 2 pi the sine is not quite 0, and the two
+					// The seam's last column where its first is, to the bit: at 2 Math::kPi the sine is not quite 0, and the two
 					// columns' triangles left a hairline between them that the trees behind showed through.
-					const float phi = (segment == kSegments ? 0.f : u) * 2.f * pi;
+					const float phi = (segment == kSegments ? 0.f : u) * 2.f * Math::kPi;
 					SFE::Vertex3D vertex;
 					vertex.normal = { std::sin(phi) * std::sin(theta), std::cos(theta), std::cos(phi) * std::sin(theta) };
 					vertex.position = vertex.normal;

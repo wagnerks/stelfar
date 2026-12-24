@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "renderModule/Held.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/Particles.h"
 #include "renderModule/renderPasses/FinalDepthTargets.h"
 #include "renderModule/renderPasses/RenderPass.h"
@@ -36,8 +37,8 @@ namespace SFE::Render::RenderPasses {
 		Held<PipelineHandle> mChips;
 		Held<DescriptorSetLayoutHandle> mStepLayout;
 		Held<DescriptorSetLayoutHandle> mChipLayout;
-		std::vector<Held<DescriptorSetHandle>> mStepSets; // one per frame slot
-		std::vector<Held<DescriptorSetHandle>> mChipSets;
+		FrameSets mStepSets;
+		FrameSets mChipSets;
 		Held<RenderPassHandle> mGBufferPass;
 		Held<BufferHandle> mQuad;
 		// The particles, made the first frame one lives.
@@ -74,8 +75,8 @@ namespace SFE::Render::RenderPasses {
 		Held<PipelineHandle> mOpaque;
 		Held<DescriptorSetLayoutHandle> mFieldLayout;
 		Held<DescriptorSetLayoutHandle> mOpaqueLayout;
-		std::vector<Held<DescriptorSetHandle>> mFieldSets; // one per frame slot
-		std::vector<Held<DescriptorSetHandle>> mOpaqueSets;
+		FrameSets mFieldSets;
+		FrameSets mOpaqueSets;
 		Held<BufferHandle> mQuad;
 		// The field: its liquid's colour and how much of it (RGBA16F); how far off and how much light it stops (RG32F);
 		// which way it faces (RGBA16F); how it moves (RG16F).
@@ -103,7 +104,7 @@ namespace SFE::Render::RenderPasses {
 		Held<RenderPassHandle> mSurfacePass;
 		Held<PipelineHandle> mSurface;
 		Held<DescriptorSetLayoutHandle> mSurfaceLayout;
-		std::vector<Held<DescriptorSetHandle>> mSurfaceSets; // one per frame slot
+		FrameSets mSurfaceSets;
 		// The picture behind, copied (Render::kSceneCopy, shared with every pass that copies it before it reads it).
 		Held<TextureHandle> mCopy;
 		Held<FramebufferHandle> mCopyFbo;
@@ -126,7 +127,7 @@ namespace SFE::Render::RenderPasses {
 		Held<RenderPassHandle> mRenderPass;
 		Held<PipelineHandle> mPipeline;
 		Held<DescriptorSetLayoutHandle> mLayout;
-		std::vector<Held<DescriptorSetHandle>> mSets; // one per frame slot
+		FrameSets mSets;
 		Held<BufferHandle> mQuad;
 		// The noise's lattice a curled speck is frayed by, hashed once (particle_sprite.fs's speckNoise), read repeating.
 		Held<TextureHandle> mNoise;

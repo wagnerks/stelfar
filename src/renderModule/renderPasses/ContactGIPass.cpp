@@ -7,6 +7,7 @@
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
 #include "renderModule/FrameBlackboard.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -43,22 +44,9 @@ void ContactGIPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 	// One set per frame slot: what it binds alternates with the slot, and writing a set the previous
 	// frame still binds costs a copy of it.
-	for (uint32_t i = 0; i < (std::max)(1u, rhi->framesInFlight()); ++i) {
-		mSets.push_back(own(rhi->allocateDescriptorSet(mLayout)));
-	}
+	mSets = frameSets(mLayout);
 
-	GraphicsPipelineDesc pipelineDesc;
-	pipelineDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-	pipelineDesc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-	pipelineDesc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	pipelineDesc.topology = PrimitiveTopology::Triangles;
-	pipelineDesc.cullMode = CullMode::None;
-	pipelineDesc.depthStencilState.depthTest = false;
-	pipelineDesc.depthStencilState.depthWrite = false;
-	pipelineDesc.renderPass = mRenderPass;
-	pipelineDesc.descriptorSetLayouts = { mLayout };
-	pipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/contact_gi.fs"));
+	auto pipelineDesc = Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/contact_gi.fs");
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 }
 
@@ -70,7 +58,7 @@ void ContactGIPass::render(SystemsModule::RenderData& renderDataHandle, CommandL
 	FUNCTION_BENCHMARK;
 
 	auto* rhi = Engine::instance()->rhi();
-	const DescriptorSetHandle mSet = mSets[rhi->frameInFlight() % mSets.size()];
+	const DescriptorSetHandle mSet = mSets.now();
 	auto& frame = renderDataHandle.frame;
 	const auto src = frame.texture(FrameId::Final);
 	const auto pos = frame.texture(FrameId::SceneDepth);

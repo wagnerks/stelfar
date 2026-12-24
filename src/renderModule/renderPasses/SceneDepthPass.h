@@ -1,5 +1,6 @@
 #pragma once
 #include "renderModule/Held.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -20,6 +21,6 @@ namespace SFE::Render::RenderPasses {
 		Held<PipelineHandle> mPipeline;
 		Held<RenderPassHandle> mRenderPass;
 		Held<DescriptorSetLayoutHandle> mLayout;
-		std::vector<Held<DescriptorSetHandle>> mSets; // one per frame slot
+		FrameSets mSets;
 	};
 }

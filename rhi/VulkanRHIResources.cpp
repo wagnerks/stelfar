@@ -3,13 +3,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <numeric>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "rhi/VulkanRHIVkUtil.h"
@@ -98,6 +102,75 @@ namespace SFE::Render {
 			}
 		};
 		PassCounts gPassCounts;
+
+		// SFE_GPU_TRAIL set: which of the frame's parts the GPU was at when the device was lost, a driver's reset saying nothing
+		// of whose work took too long. A thread of its own looks how many of the frame's marks (cmdGpuMark: a pass, a part of
+		// one, and with SFE_GPU_TRAIL=shaders each pipeline) have their times, which end in the frame's order, and keeps the
+		// number: once the device is lost they can no longer be asked for.
+		class GpuTrail {
+		public:
+			static GpuTrail& instance() {
+				static GpuTrail trail;
+				return trail;
+			}
+			void watch(VkDevice device, VkQueryPool pool, std::function<const char*(uint32_t slot, uint32_t mark)> labels, const uint32_t* counts, uint32_t slots, uint32_t marks) {
+				static const bool asked = std::getenv("SFE_GPU_TRAIL") != nullptr;
+				if (!asked || mWatcher.joinable() || pool == VK_NULL_HANDLE) {
+					return;
+				}
+				mLabels = std::move(labels);
+				mCounts = counts;
+				mMarks = marks;
+				mReached = std::vector<std::atomic<uint32_t>>(slots);
+				gWhenLost = [] { instance().say(); };
+				mWatcher = std::jthread([this, device, pool](const std::stop_token stop) {
+					std::vector<uint64_t> stamps(size_t{ mMarks } * 2);
+					while (!stop.stop_requested() && !isGraphicsLost()) {
+						for (uint32_t slot = 0; slot < mReached.size(); ++slot) {
+							// Those with no time yet: NOT_READY, each with a 0 after its place.
+							const VkResult result = vkGetQueryPoolResults(device, pool, slot * mMarks, mMarks, stamps.size() * sizeof(uint64_t),
+								stamps.data(), 2 * sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+							if (result != VK_SUCCESS && result != VK_NOT_READY) {
+								return;
+							}
+							uint32_t reached = 0;
+							while (reached < mMarks && stamps[size_t{ reached } * 2 + 1] != 0) {
+								++reached;
+							}
+							mReached[slot].store(reached, std::memory_order_relaxed);
+						}
+						std::this_thread::sleep_for(std::chrono::milliseconds(20));
+					}
+				});
+			}
+			void end() {
+				gWhenLost = nullptr;
+				mWatcher = {};
+			}
+
+		private:
+			void say() const {
+				for (uint32_t slot = 0; slot < mReached.size(); ++slot) {
+					const uint32_t reached = mReached[slot].load(std::memory_order_relaxed);
+					const uint32_t count = mCounts[slot];
+					if (reached >= count) {
+						continue;
+					}
+					const auto name = [&](const uint32_t mark) {
+						const char* label = mark < count ? mLabels(slot, mark) : nullptr;
+						return label ? label : "what is between";
+					};
+					RhiLog::error("VulkanRHI: the device was lost with %u of a frame's %u parts done: the last \"%s\", then on \"%s\"%s", reached, count,
+						reached > 0 ? name(reached - 1) : "none", name(reached), reached == 0 ? " or what was sent before it" : "");
+				}
+			}
+
+			std::function<const char*(uint32_t slot, uint32_t mark)> mLabels;
+			const uint32_t* mCounts = nullptr;
+			uint32_t mMarks = 0;
+			std::vector<std::atomic<uint32_t>> mReached;
+			std::jthread mWatcher;
+		};
 	}
 
 	uint32_t VulkanRHI::findMemoryType(const uint32_t typeFilter, const VkMemoryPropertyFlags properties) const {
@@ -2178,8 +2251,8 @@ namespace SFE::Render {
 			if (written == setObj->written.end()) {
 				setObj->written.emplace_back(write.binding, std::vector<uint64_t>{});
 				written = std::prev(setObj->written.end());
-				if (write.binding < 64) {
-					setObj->writtenMask |= uint64_t{ 1 } << write.binding;
+				if (write.binding < BoundSets::kMaskBindings) {
+					setObj->writtenMask.set(write.binding);
 				}
 			}
 			if (written->second.size() < from + contents.size()) {
@@ -2515,6 +2588,7 @@ namespace SFE::Render {
 	}
 
 	void VulkanRHI::destroyPassCounts() {
+		GpuTrail::instance().end();
 		if (gPassCounts.pool != VK_NULL_HANDLE) {
 			vkDestroyQueryPool(m_device, gPassCounts.pool, nullptr);
 			gPassCounts.pool = VK_NULL_HANDLE;
@@ -2526,6 +2600,7 @@ namespace SFE::Render {
 		auto& count = m_markCount[m_currentFrame];
 		if (list && list->cmd != VK_NULL_HANDLE && list->recording) {
 			gPassCounts.mark(list->cmd, m_currentFrame, label, endsPass, count == 0, static_cast<bool>(list->activeFramebuffer));
+			GpuTrail::instance().watch(m_device, m_markPool, [this](const uint32_t slot, const uint32_t mark) { return m_markLabels[slot][mark].label; }, m_markCount, kMaxFramesInFlight, kMaxGpuMarks);
 		}
 		if (!list || m_markPool == VK_NULL_HANDLE || count >= (endsPass ? kMaxGpuMarks : kGpuShaderMarks)) {
 			return;

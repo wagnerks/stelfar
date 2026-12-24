@@ -5,6 +5,7 @@
 #include "renderModule/BlockBlur.h"
 #include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
+#include "renderModule/PerFrame.h"
 #include "rhi/RenderHardwareInterface.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
@@ -49,7 +50,7 @@ namespace SFE::Render::RenderPasses {
 			Render::TextureHandle material;
 			Render::BufferHandle camera;
 		};
-		std::vector<Slot> mSlots;
+		PerFrame<Slot> mSlots;
 
 		bool ssaoDebugWindow = false;
 		Data mData{};

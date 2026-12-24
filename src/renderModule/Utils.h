@@ -74,6 +74,14 @@ namespace SFE::Render {
 
 		static void renderQuad(CommandListHandle cmd);
 
+		// A pipeline that draws renderQuad over the whole of `renderPass`'s target: its corners in, nothing tested against
+		// the depth, nothing blended. Whatever else a pass wants (a depth test, a blend, push constants, the application's
+		// frame set) it says over this. The shaders are held in `shaders`; `vertex` puts the corners where they are.
+		static GraphicsPipelineDesc screenPipeline(std::vector<Held<ShaderModuleHandle>>& shaders, RenderPassHandle renderPass,
+			std::vector<DescriptorSetLayoutHandle> sets, const char* fragment, const char* vertex = "shaders/fullscreen.vs");
+		// How renderQuad's corners are read: where each is (0) and its place in a picture (1).
+		static VertexLayoutDesc quadLayout();
+
 		// A texture the size the picture is drawn at (ViewportData::renderW, renderH, over `divisor`) and a framebuffer
 		// over it for renderPass (none for a copy's target): what a screen pass draws into. What the handles held
 		// before is let go first, so RenderPass::resize makes them again with the same call; held, so they go with the pass. `post`: the resolved

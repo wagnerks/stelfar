@@ -4,12 +4,11 @@
 #include <algorithm>
 
 #include "assetsModule/modelModule/Vertex.h"
-#include "componentsModule/TransformComponent.h"
-#include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "debugModule/Benchmark.h"
-#include "mathModule/MatrixOperations.h"
 #include "renderModule/Environment.h"
+#include "renderModule/Media.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/SceneLights.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
@@ -18,68 +17,19 @@
 using namespace SFE::Render::RenderPasses;
 
 namespace SFE::Render {
-	// A medium and the pass's block as media.fs reads them: SfeMedium, SfeMediaBlock.
+	// The pass's block as media.fs reads it: SfeMediaBlock.
 #include "../../../bin/shaders/sfe_media_block.glsl"
 }
-using SFE::Render::SfeMedium;
 using SFE::Render::SfeMediaBlock;
 
-namespace {
-	using namespace SFE;
-	auto volumes() {
-		return ECSHandler::registry().view<const ComponentsModule::MediumComponent, const ComponentsModule::TransformComponent>();
-	}
-
-	bool lit(const ComponentsModule::MediumComponent& medium) {
-		return medium.density > 0.f && (medium.scattering > 0.f || medium.absorption > 0.f);
-	}
-
-	SfeMedium gpuMedium(const ComponentsModule::MediumComponent& m, const Math::Mat4& transform) {
-		SfeMedium g{};
-		const auto origin = Math::Vec3{ transform[3][0], transform[3][1], transform[3][2] };
-		const auto axis = Math::normalize(Math::Vec3{ transform[1][0], transform[1][1], transform[1][2] });
-		const auto toLocal = Math::inverseAffine(transform);
-		const float shape = m.shape == ComponentsModule::MediumComponent::Shape::Shell ? 1.f
-			: m.shape == ComponentsModule::MediumComponent::Shape::Box ? 2.f : 0.f;
-		const float radius = (std::max)(m.radius, 0.f);
-		g = {
-			{ origin.x, origin.y, origin.z, radius },
-			{ std::clamp(m.innerRadius, 0.f, radius), (std::max)(0.f, m.scaleHeight),
-				m.density * (std::max)(0.f, m.scattering), m.density * (std::max)(0.f, m.absorption) },
-			{ m.color.x, m.color.y, m.color.z, std::clamp(m.anisotropy, -0.95f, 0.95f) },
-			{ axis.x, axis.y, axis.z, shape },
-			{ m.noiseVelocity.x, m.noiseVelocity.y, m.noiseVelocity.z, std::clamp(m.noiseStrength, 0.f, 1.f) },
-			{ (std::max)(m.noiseScale, 0.f), 0.f, 0.f, 0.f },
-		};
-		for (int row = 0; row < 3; ++row) {
-			for (int column = 0; column < 4; ++column) {
-				g.toLocal[row][column] = toLocal[column][row];
-			}
-		}
-		return g;
-	}
-}
-
 bool MediaPass::active(const SystemsModule::RenderData& data) {
-	if (data.graphics.volumetric) {
-		return true;
-	}
-	for (const auto& [id, medium, transform] : volumes()) {
-		if (medium && transform && lit(*medium)) {
-			return true;
-		}
-	}
-	return false;
+	return data.graphics.volumetric || Media::any();
 }
 
 void MediaPass::gather(SystemsModule::RenderData&) {
-	mVolumes.clear();
-	for (const auto& [id, medium, transform] : volumes()) {
-		if (medium && transform && lit(*medium)) {
-			mVolumes.push_back({ *medium, transform->getTransform() });
-		}
-	}
+	mMedia = Media::gather();
 }
+
 void MediaPass::init(SystemsModule::RenderData&) {
 	auto* rhi = Engine::instance()->rhi();
 	mRenderPass = own(createFinalDepthRenderPass());
@@ -96,27 +46,13 @@ void MediaPass::init(SystemsModule::RenderData&) {
 	layoutDesc.bindings.emplace_back(15, DescriptorType::UniformBufferDynamic, ShaderStage::Fragment);
 	layoutDesc.bindings.emplace_back(20, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
-	mSets.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& set : mSets) {
-		set = own(rhi->allocateDescriptorSet(mLayout));
-	}
+	mSets = frameSets(mLayout);
 
-	GraphicsPipelineDesc desc;
-	desc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), VertexInputRate::PerVertex);
-	desc.layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, position)), false);
-	desc.layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	desc.topology = PrimitiveTopology::Triangles;
-	desc.cullMode = CullMode::None;
-	desc.depthStencilState.depthTest = false;
-	desc.depthStencilState.depthWrite = false;
+	auto desc = Utils::screenPipeline(mShaders, mRenderPass, { mLayout }, "shaders/media.fs", "shaders/atmosphere.vs");
 	// The shader gives the light the fog adds and, in alpha, how much of what is behind it gets through.
 	desc.blend.enabled = true;
 	desc.blend.srcColor = BlendFactor::One;
 	desc.blend.dstColor = BlendFactor::SrcAlpha;
-	desc.renderPass = mRenderPass;
-	desc.descriptorSetLayouts = { mLayout };
-	desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/atmosphere.vs"));
-	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/media.fs"));
 	// What the application's medium hook (sfe_user_medium.glsl) reads of its own is in the user frame set, set 3.
 	UserFrameSet::instance().extend(desc);
 	mPipeline = own(rhi->createGraphicsPipeline(desc));
@@ -126,7 +62,7 @@ void MediaPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	FUNCTION_BENCHMARK;
 	SfeMediaBlock params{};
 	const auto grid = renderDataHandle.frame.texture(VolumeLightPass::kLight);
-	if (!mPipeline || (mVolumes.empty() && !grid)) {
+	if (!mPipeline || (mMedia.empty() && !grid)) {
 		return;
 	}
 	const auto fbo = mTargets.get(renderDataHandle, mRenderPass);
@@ -152,18 +88,12 @@ void MediaPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		params.otherRadiance[others] = SFE::Math::Vec4(l.radiance.x, l.radiance.y, l.radiance.z, 0.f);
 	}
 	params.view[2] = static_cast<float>(others);
-	size_t count = 0;
-	for (const auto& volume : mVolumes) {
-		if (count == static_cast<size_t>(SFE::Render::kSfeMedia)) {
-			break;
-		}
-		params.media[count++] = gpuMedium(volume.medium, volume.transform);
-	}
-	params.view[3] = static_cast<float>(count);
+	std::copy(mMedia.begin(), mMedia.end(), params.media);
+	params.view[3] = static_cast<float>(mMedia.size());
 
 	auto* rhi = Engine::instance()->rhi();
 	const auto block = rhi->allocTransient(params);
-	const DescriptorSetHandle set = mSets[rhi->frameInFlight() % mSets.size()];
+	const DescriptorSetHandle set = mSets.now();
 	rhi->updateDescriptorSets({
 		{ .set = set, .binding = 1, .images{ { grid ? grid : position, mNearest } } },
 		{ .set = set, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },

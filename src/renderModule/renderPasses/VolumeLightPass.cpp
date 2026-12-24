@@ -23,24 +23,10 @@ namespace {
 		const auto& screen = SFE::Engine::instance()->getWindow()->getScreenData();
 		return kMarchDivisor * static_cast<int>(SFE::Render::LodRule::sfeFullSizePixels(static_cast<float>(screen.renderH)));
 	}
+}
 
-	SFE::Render::PipelineHandle makeFs(SFE::Render::RenderHardwareInterface* rhi, SFE::Render::RenderPassHandle renderPass,
-		SFE::Render::DescriptorSetLayoutHandle layout, const char* vsPath, const char* fsPath,
-		std::vector<SFE::Render::Held<SFE::Render::ShaderModuleHandle>>& shaders) {
-		SFE::Render::GraphicsPipelineDesc pipelineDesc;
-		pipelineDesc.layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(SFE::Vertex2D)), SFE::Render::VertexInputRate::PerVertex);
-		pipelineDesc.layout.attributes.emplace_back(0, 0, SFE::Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, position)), false);
-		pipelineDesc.layout.attributes.emplace_back(1, 0, SFE::Render::VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(SFE::Vertex2D, texCoords)), false);
-		pipelineDesc.topology = SFE::Render::PrimitiveTopology::Triangles;
-		pipelineDesc.cullMode = SFE::Render::CullMode::None;
-		pipelineDesc.depthStencilState.depthTest = false;
-		pipelineDesc.depthStencilState.depthWrite = false;
-		pipelineDesc.renderPass = renderPass;
-		pipelineDesc.descriptorSetLayouts = { layout };
-		pipelineDesc.shaders.vertex = SFE::Render::keep(shaders, rhi->loadShader(SFE::Render::ShaderStage::Vertex, vsPath));
-		pipelineDesc.shaders.fragment = SFE::Render::keep(shaders, rhi->loadShader(SFE::Render::ShaderStage::Fragment, fsPath));
-		return rhi->createGraphicsPipeline(pipelineDesc);
-	}
+void VolumeLightPass::gather(SystemsModule::RenderData&) {
+	mMedia = SFE::Render::Media::gather();
 }
 
 void VolumeLightPass::init(SystemsModule::RenderData& renderDataHandle) {
@@ -73,8 +59,8 @@ void VolumeLightPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mBlurLayout = own(rhi->createDescriptorSetLayout(blurLayout));
 	mBlurSet = own(rhi->allocateDescriptorSet(mBlurLayout));
 
-	mMarchPipeline = own(makeFs(rhi, mRenderPass, mMarchLayout, "shaders/fullscreen.vs", "shaders/volumetric.fs", mShaders));
-	mBlurPipeline = own(makeFs(rhi, mRenderPass, mBlurLayout, "shaders/fullscreen.vs", "shaders/volumetric_blur.fs", mShaders));
+	mMarchPipeline = own(rhi->createGraphicsPipeline(SFE::Render::Utils::screenPipeline(mShaders, mRenderPass, { mMarchLayout }, "shaders/volumetric.fs")));
+	mBlurPipeline = own(rhi->createGraphicsPipeline(SFE::Render::Utils::screenPipeline(mShaders, mRenderPass, { mBlurLayout }, "shaders/volumetric_blur.fs")));
 }
 
 void VolumeLightPass::resize(SystemsModule::RenderData& renderDataHandle) {
@@ -111,11 +97,11 @@ void VolumeLightPass::render(SystemsModule::RenderData& renderDataHandle, SFE::R
 		return;
 	}
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	mParams.resolution.x = static_cast<float>(screen.renderW);
-	mParams.resolution.y = static_cast<float>(screen.renderH);
 	mParams.lightDir = csm->lightDirection;
 	mParams.cascadeCount = static_cast<int>(csm->shadowCascades.size());
 	mParams.firstCascade = static_cast<int>(csm->firstWhole);
+	std::copy(mMedia.begin(), mMedia.end(), mParams.media);
+	mParams.mediaCount = static_cast<int>(mMedia.size());
 	const auto params = rhi->allocTransient(mParams);
 	const auto matrices = SFE::Render::Utils::allocMatrices(csm->lightSpaceMatrices, SFE::Render::CsmFrame::kMaxCascades);
 

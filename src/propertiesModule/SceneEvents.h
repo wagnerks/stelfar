@@ -37,6 +37,9 @@ namespace SFE::PropertiesModule {
 	// that none of them is still running when it returns.
 	void onSceneLoaded(const void* owner, std::function<void(const SceneLoaded&)> listener, ToldOn on = ToldOn::World);
 	void forgetSceneListeners(const void* owner);
+	// The rule whole, for a system: `take` called now, for what is there, and again for each scene loaded after, that one
+	// timed under `name` in the load's table (LoadTrace), as making the system is under the same.
+	void takeWorld(const void* owner, const char* name, std::function<void()> take);
 
 	// The same for an object known by one of its bases (a system as ecss::System, a pass as RenderPass): its listeners,
 	// whether they were subscribed with that base's address or the whole object's, which multiple inheritance may set

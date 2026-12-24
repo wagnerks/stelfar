@@ -28,8 +28,8 @@
 #include "componentsModule/Hierarchy.h"
 #include "core/ECSHandler.h"
 #include "core/LoadTrace.h"
+#include "core/LoadProgress.h"
 #include "core/BinaryCache.h"
-#include "core/Params.h"
 #include "logsModule/logger.h"
 #include <filesystem>
 #include <json/reader.h>
@@ -130,8 +130,8 @@ namespace SFE::PropertiesModule {
 			return true;
 		}
 
-		// The scene file at `path` as the filter makes it: from the cache where the filter has inputs and none of them,
-		// the file, the numbers or the build changed since it was kept (setSceneFilter).
+		// The scene file at `path` as the filter makes it: from the cache where the filter has inputs and neither they nor
+		// the file changed since it was kept (setSceneFilter).
 		Json::Value filteredScene(const std::string& path) {
 			if (!sceneFilter() || !sceneInputs()) {
 				auto read = FileSystem::readJson(path);
@@ -142,20 +142,19 @@ namespace SFE::PropertiesModule {
 			if (!FileSystem::readFile(path, text)) {
 				return {};
 			}
-			std::string keyed = text;
-			for (const auto& part : { sceneInputs()(), Params::snapshot(), BinaryCache::build() }) {
-				keyed += '\0';
-				keyed += part;
-			}
-			const auto key = BinaryCache::hash(keyed);
+			const auto key = BinaryCache::hash(text + '\0' + sceneInputs()());
 			const auto name = "scene_" + std::filesystem::path(path).stem().string();
 			const auto file = BinaryCache::path(name, key);
+			// A scene is kept as made by the last few inputs it was loaded with: another program of the same content (another
+			// checkout's, a run with a number of its own) comes and goes without this one's made anew.
+			constexpr size_t kKeptScenes = 16;
 			{
 				LoadTrace::Step step("scene from the cache");
 				std::string kept;
 				BinaryCache::Reader reader(file);
 				reader.text(kept);
 				if (Json::Value scene; reader && parseJson(kept, scene) && scene.isObject()) {
+					BinaryCache::used(file);
 					return scene;
 				}
 			}
@@ -170,7 +169,7 @@ namespace SFE::PropertiesModule {
 			BinaryCache::Writer writer(file);
 			writer.text(Json::writeString(builder, scene));
 			if (writer.commit()) {
-				BinaryCache::keepOnly(name, key);
+				BinaryCache::keepNewest(name, kKeptScenes);
 			}
 			return scene;
 		}
@@ -488,7 +487,8 @@ namespace SFE::PropertiesModule {
 		Json::Value read;
 		if (auto& ahead = sceneAhead(); ahead && ahead->path == path) {
 			LoadTrace::Step step("scene file waited for");
-			ahead->done.wait();
+			// Seconds, in one wait: the window kept answering and the load's bar going meanwhile.
+			LoadProgress::wait(ahead->done);
 			read = std::move(ahead->read);
 			ahead.reset();
 		}
@@ -585,17 +585,13 @@ namespace SFE::PropertiesModule {
 			ECSHandler::destroyEntities(doomed);
 		}
 
-		// The static colliders of what moved, took another model, was made or went: a set of shapes for each world.
+		// The static colliders of what moved, took another model, was made or went.
 		std::ranges::sort(reload.colliders);
 		reload.colliders.erase(std::unique(reload.colliders.begin(), reload.colliders.end()), reload.colliders.end());
 		auto* physics = ECSHandler::getSystem<SystemsModule::PhysicsSystem>();
-		auto* loose = ECSHandler::getSystem<SystemsModule::LoosePhysicsSystem>();
 		for (const auto entity : reload.colliders) {
 			if (physics) {
 				physics->replaceStatic(entity, SystemsModule::PhysicsSystem::staticShapes(entity, worldOf(entity)));
-			}
-			if (loose) {
-				loose->replaceStatic(entity, SystemsModule::PhysicsSystem::staticShapes(entity, worldOf(entity)));
 			}
 		}
 		scene.read = std::move(kept);

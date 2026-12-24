@@ -31,6 +31,30 @@ otherwise (`Render::Environment::set`, given again when it changes). The engine 
 everything that reads the environment from that map: the background where nothing is drawn, the ambient light and the
 reflections (`IblBaker`), the media's light from all round.
 
+The map is as fine as `set` is told: 128 texels each way unless it says otherwise, enough for a sky's gradients. What has
+detail to be seen in the background or in chrome wants more, at the price of the bake and of memory: 1024 for a photograph.
+
+`Render::Environment::photograph` reads one: an `.hdr` panorama by longitude and latitude, as an environment, with the sun
+taken out of it as a directional light's direction and colour. The application gives both:
+
+```cpp
+if (const auto sky = Render::Environment::photograph("skies/sunset.hdr")) {
+	Render::Environment::set(sky->radiance, sky->size);
+	// a directional light shining from sky->toSun, its colour sky->sun
+}
+```
+
+What the environment holds is as far as the sky unless the application says where it stands. A picture taken in a room or an
+alley has a box: `Render::Environment::setRoom({ eye, low, high })` -- where it was taken from and the box's corners. What
+mirrors it inside the box then shows a lamp over the puddle it hangs over; without it every mirror shows the picture as it was
+seen from its own middle. Where the screen shows what is mirrored, its own reflections (SSR) take the environment's place: the
+ray is followed through the depth by blocks, so nothing on its way is missed, and what it meets is blurred by how rough the
+face is and how far off it stands. `Graphics/ssr faintest` says how little a face may mirror and still be given one.
+
+A white matte surface under an even environment is as bright as the environment, so what stands before it is lit as it
+is. `Graphics/matte light` is how many times that matte surfaces take, 1 unless the application says otherwise; what mirrors
+is left alone.
+
 What used to be numbers of an environment component is the application's to apply inside its function or elsewhere:
 - the sky's colour, the ground's bounce under the horizon, a grey overcast: inside radiance(direction);
 - how much of the sun gets through the air: the sun light's own colour and intensity;
@@ -52,6 +76,10 @@ anisotropy, and, if any, a noise that varies its density (a scale in metres, a s
 drifts at, in world metres a second). Every medium is lit by every directional light (by its shadow where it has one)
 and by the environment, and all of them are integrated by one pass (`MediaPass`, `media.fs`) the same way. An
 application that needs a density no shape gives defines `sfeUserMedium` (`sfe_user_medium.glsl`).
+
+The shafts of light among what casts shadows (`VolumeLightPass`, `volumetric.fs`) stand in the same media
+(`Render::Media::gather`): they are as thick as the haze a ray goes through, times `Graphics/vol density`, and there are
+none where there is no medium. A density of `sfeUserMedium`'s own is not in them.
 
 ## Transparent layer
 

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "EngineTestFixture.h"
+#include "assetsModule/modelModule/ModelCache.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/BinaryCache.h"
 #include "core/FileSystem.h"
@@ -175,7 +176,7 @@ namespace SFE::EngineTests {
 	}
 
 	TEST(ShaderInclude, TransparentMaterialsCompileWithSceneColourAndDepth) {
-		for (const char* path : { "shaders/glass.fs", "shaders/transmission.fs" }) {
+		for (const char* path : { "shaders/glass.fs", "shaders/glass_bend.fs", "shaders/transmission.fs" }) {
 			SCOPED_TRACE(path);
 			const auto source = expanded(path);
 			ASSERT_FALSE(source.empty());
@@ -187,8 +188,9 @@ namespace SFE::EngineTests {
 			Render::RenderPasses::TransparentLayer::layout(inputs);
 			ASSERT_EQ(inputs.bindings.size(), 2u);
 			for (const auto& input : inputs.bindings) {
-				// Default glass can leave the opaque depth unused.
-				if (std::string_view(path) == "shaders/glass.fs" && input.binding == 12u) {
+				// Glass leaves the opaque depth to its bend, and that leaves the colour to it.
+				if ((std::string_view(path) == "shaders/glass.fs" && input.binding == 12u)
+					|| (std::string_view(path) == "shaders/glass_bend.fs" && input.binding == 6u)) {
 					continue;
 				}
 				bool read = false;
@@ -301,11 +303,77 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(textOf(roots.engine() / "cache/test_0000000000001234.bin"), "engine");
 	}
 
+	// Of one name the last few made or used stay, and what is of another name is not touched.
+	TEST(BinaryCache, KeepsTheNewestOfAName) {
+		const TempRoots roots;
+		const auto now = std::filesystem::file_time_type::clock::now();
+		const auto keep = [&](const char* name, const uint64_t key, const int hoursAgo) {
+			const auto file = BinaryCache::path(name, key);
+			put(file, "kept");
+			std::filesystem::last_write_time(file, now - std::chrono::hours(hoursAgo));
+			return file;
+		};
+		const auto oldest = keep("scene_a", 1, 4);
+		const auto old = keep("scene_a", 2, 3);
+		const auto recent = keep("scene_a", 3, 2);
+		const auto other = keep("scene_a_b", 4, 9);
+
+		BinaryCache::used(oldest);
+		BinaryCache::keepNewest("scene_a", 2);
+		EXPECT_TRUE(std::filesystem::exists(oldest)) << "just used";
+		EXPECT_TRUE(std::filesystem::exists(recent));
+		EXPECT_FALSE(std::filesystem::exists(old));
+		EXPECT_TRUE(std::filesystem::exists(other)) << "of another name";
+	}
+
+	// Two folders with a model of one name each keep it for themselves, though the cache is one: reading either does not
+	// make the other's be read anew.
+	TEST(ModelCache, TwoRootsOfOneCacheKeepAModelEach) {
+		using namespace AssetsModule;
+		const TempRoots roots;
+		const std::string name = "models/same_name.gltf";
+		const auto first = roots.engine();
+		const auto second = roots.engine().parent_path() / "engine2";
+		put(first / name, "first");
+		put(second / name, "second");
+		const auto keep = [&](const char* node) {
+			Tree<MeshObject3D> meshes;
+			meshes.value.nodeName = node;
+			ModelCache::write(name, meshes, Armature{}, {}, { ModelCache::source(name) });
+		};
+		const auto kept = [&]() -> std::string {
+			Tree<MeshObject3D> meshes;
+			Armature armature;
+			std::vector<Animation> animations;
+			return ModelCache::read(name, meshes, armature, animations) ? meshes.value.nodeName : "none";
+		};
+
+		keep("first's");
+		FileSystem::setEngineRoot(second.string());
+		EXPECT_EQ(kept(), "none") << "another folder's model taken for this one's";
+		keep("second's");
+		EXPECT_EQ(kept(), "second's");
+		FileSystem::setEngineRoot(first.string());
+		EXPECT_EQ(kept(), "first's") << "written over by the other folder's";
+	}
+
 	// Compiled SPIR-V is kept with the application's other caches, under its root, not among the engine's shaders.
 	TEST(FileSystem, CompiledShadersAreCachedUnderTheRoot) {
 		const TempRoots roots;
 		const auto* host = Engine::instance()->rhi()->host();
 		ASSERT_TRUE(host);
 		EXPECT_EQ(normal(host->shaderCacheDir()), normal(roots.content() / "cache/spirv"));
+	}
+
+	// A file's bytes as they lie on the disk: a text file read as such loses its line ends' returns and all past the first
+	// byte 26, which is how every PNG begins.
+	TEST(FileRoots, AFilesBytesAreReadWhole) {
+		const auto file = std::filesystem::temp_directory_path()
+			/ ("sfe_bytes_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bin");
+		const std::string bytes("\x89PNG\r\n\x1a\n\0after", 14);
+		std::ofstream(file, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+		EXPECT_EQ(FileSystem::readBytes(file.string()), bytes);
+		std::filesystem::remove(file);
+		EXPECT_EQ(FileSystem::readBytes(file.string()), "") << "none there";
 	}
 }

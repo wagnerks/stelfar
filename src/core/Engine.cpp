@@ -1,5 +1,6 @@
 ﻿#include "Engine.h"
 #include "core/LoadTrace.h"
+#include "renderModule/LoadBar.h"
 
 #include <algorithm>
 #include <chrono>
@@ -218,6 +219,10 @@ namespace SFE {
 					mWindow->setShouldClose(true);
 				}
 			}
+			else {
+				// The rest of the load shown on the window as it goes, till start() hands the window to the renderer.
+				Render::LoadBar::start();
+			}
 		}
 		mCore.init();
 
@@ -225,6 +230,8 @@ namespace SFE {
 	}
 
 	void Engine::start() {
+		// The load's bar off the window, its picture let go of, before the device goes to its own thread.
+		Render::LoadBar::stop();
 		// Settled at the first update, for every tick system whenever it was added: stepped from the frame for a fixed step
 		// or a capture, each on a thread of its own in real time.
 		const bool wallClock = realTime(*mConfig);
@@ -278,7 +285,10 @@ namespace SFE {
 
 
 	Render::Window* Engine::createWindow(int width, int height, GLFWwindow* window, const std::string& title, Render::WindowHints hints) {
-		if (activeGraphicsBackend() == GraphicsBackend::None) {
+		// None draws nothing; and Vulkan, on a machine with no display (GLFW does not start there), draws to a surface shown
+		// nowhere: its picture is seen by what asks for it, a screenshot or a capture.
+		const auto backend = activeGraphicsBackend();
+		if (backend == GraphicsBackend::None || (backend == GraphicsBackend::Vulkan && !glfwInit())) {
 			setWindow(new Render::Window(width, height, title));
 			return mWindow;
 		}
@@ -717,8 +727,7 @@ namespace SFE {
 					return "none of those meshes in " + args["model"].asString();
 				}
 				const auto vec3 = [&](const char* key, const Math::Vec3& otherwise) {
-					const auto& value = args[key];
-					return value.isArray() ? Math::Vec3{ value[0].asFloat(), value[1].asFloat(), value[2].asFloat() } : otherwise;
+					return PropertiesModule::JsonUtils::getVec3(args[key], otherwise);
 				};
 				const auto sphere = AssetsModule::fitSphere(args.isMember("fitTo") ? meshesOf(args["fitTo"]) : meshes);
 				AssetsModule::SphereUnwrap unwrap;
@@ -772,7 +781,7 @@ namespace SFE {
 					return "entity " + std::to_string(entity) + " has no transform";
 				}
 				const auto vec3 = [](const Json::Value& value) {
-					return value.isArray() ? Math::Vec3{ value[0].asFloat(), value[1].asFloat(), value[2].asFloat() } : Math::Vec3{ value.asFloat() };
+					return value.isArray() ? PropertiesModule::JsonUtils::getVec3(value) : Math::Vec3{ value.asFloat() };
 				};
 				if (args.isMember("pos")) {
 					transform->setPos(vec3(args["pos"]));
@@ -1280,7 +1289,7 @@ namespace SFE {
 	Render::RhiSurface Engine::RhiHostAdapter::liveSurface() const {
 		Render::RhiSurface surface;
 		auto* window = mEngine->getWindow();
-		if (!window || !window->getWindow()) {
+		if (!window) {
 			return surface;
 		}
 		const auto& screen = window->getScreenData();

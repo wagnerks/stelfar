@@ -5,6 +5,7 @@
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/Engine.h"
 #include "renderModule/LodRule.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
 #include "renderModule/Utils.h"
 #include "debugModule/Benchmark.h"
@@ -35,23 +36,12 @@ void SSAOPass::init(SystemsModule::RenderData& renderDataHandle) {
 	texLayoutDesc.bindings.emplace_back(3, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Fragment);
 	mainTexSetLayout = own(rhi->createDescriptorSetLayout(texLayoutDesc));
-	mSlots.resize((std::max)(1u, rhi->framesInFlight()));
-	for (auto& slot : mSlots) {
+	for (auto& slot : mSlots.make()) {
 		slot.mainSet = own(rhi->allocateDescriptorSet(mainTexSetLayout));
 	}
 	mBlur.init(static_cast<uint32_t>(mSlots.size()));
 
-	GraphicsPipelineDesc mainPipelineDesc;
-	Render::VertexLayoutDesc& layout = mainPipelineDesc.layout;
-	layout.bindings.emplace_back(0, static_cast<uint32_t>(sizeof(Vertex2D)), Render::VertexInputRate::PerVertex);
-	layout.attributes.emplace_back(0, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, position)), false);
-	layout.attributes.emplace_back(1, 0, VertexFormat::Float2, static_cast<std::uint32_t>(offsetof(Vertex2D, texCoords)), false);
-	mainPipelineDesc.topology = PrimitiveTopology::Triangles;
-	mainPipelineDesc.cullMode = CullMode::None;
-	mainPipelineDesc.renderPass = main;
-	mainPipelineDesc.descriptorSetLayouts = { mainTexSetLayout };
-	mainPipelineDesc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, "shaders/fullscreen.vs"));
-	mainPipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/ssao.fs"));
+	auto mainPipelineDesc = Utils::screenPipeline(mShaders, main, { mainTexSetLayout }, "shaders/ssao.fs");
 	mainPipeline = own(rhi->createGraphicsPipeline(mainPipelineDesc));
 
 
@@ -90,7 +80,7 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	FUNCTION_BENCHMARK
 
 	auto* rhi = Engine::instance()->rhi();
-	auto& slot = mSlots[rhi->frameInFlight() % mSlots.size()];
+	auto& slot = mSlots.now();
 	const auto gPos = renderDataHandle.frame.texture(FrameId::SceneDepth);
 	const auto gPosSamp = renderDataHandle.frame.sampler(FrameId::SceneDepth);
 	const auto gNrm = renderDataHandle.frame.texture(FrameId::GBufferNormal);
@@ -112,7 +102,7 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	// read as flicker -- hold it still in that case.
 	const auto& graphics = renderDataHandle.graphics;
 	params.power = graphics.ssaoIntensity;
-	params.foliageFloor = graphics.ssaoFoliageFloor;
+	params.thinFloor = graphics.ssaoThinFloor;
 	params.radius = graphics.ssaoRadius;
 	params.thickness = graphics.ssaoThickness;
 	params.frameIndex = renderDataHandle.graphics.taa ? static_cast<float>(renderDataHandle.taaFrame % 8) : 0.f;
@@ -146,7 +136,7 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 
 	// A texel of the AO stands for the full-size pixel at mSsaoPixels times its place (ssao.fs); open sky is unoccluded.
 	const BlockBlur::Inputs inputs{ .source = { mData.mSsaoColorBuffer, mData.sampler }, .depth = { gPos, gPosSamp },
-		.material = { gMat, gMatSamp }, .camera = renderDataHandle.cameraMatricesUBO, .target = mData.mSsaoColorBufferBlur };
+		.material = { gMat, gMatSamp }, .normal = { gNrm, gNrmSamp }, .camera = renderDataHandle.cameraMatricesUBO, .target = mData.mSsaoColorBufferBlur };
 	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = 0.01f, .tolBase = 0.02f, .skyValue = 1.f, .scale = mSsaoPixels },
 		static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 }

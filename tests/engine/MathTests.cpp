@@ -3,9 +3,15 @@
 
 #include <gtest/gtest.h>
 
+#include "mathModule/Angles.h"
+#include "mathModule/Easing.h"
+#include "mathModule/JoltConversions.h"
 #include "mathModule/Forward.h"
 #include "mathModule/Geometry.h"
 #include "mathModule/Projection.h"
+#include "mathModule/ShaderNoise.h"
+#include "mathModule/Smooth.h"
+#include "mathModule/Turning.h"
 #include "mathModule/Utils.h"
 #include "assetsModule/modelModule/BoundingVolume.h"
 
@@ -44,6 +50,97 @@ namespace SFE::MathTests {
 	}
 
 	const Mat4 kTrs = translate(Mat4{1.f}, Vec3{1.f, -2.f, 3.f}) * axisAngle(Vec3{1.f, 2.f, 3.f}, 0.7f).toMat4() * scale(Mat4{1.f}, Vec3{2.f, 0.5f, 3.f});
+
+	// A thing that eases after another gets as near to it in one step of a time as in many: the frames' length moves nothing.
+	TEST(MathEasing, TheSameWayHoweverTheTimeIsCut) {
+		const float whole = Math::eased(4.f, 0.5f);
+		float left = 1.f;
+		for (int i = 0; i < 50; ++i) {
+			left *= 1.f - Math::eased(4.f, 0.01f);
+		}
+		EXPECT_NEAR(1.f - left, whole, 1e-5f);
+		EXPECT_NEAR(whole, 0.8646647f, 1e-6f);
+		EXPECT_EQ(Math::eased(4.f, 0.f), 0.f);
+		EXPECT_EQ(Math::eased(4.f, -1.f), 0.f) << "a step back in time moved it away";
+		EXPECT_EQ(Math::eased(4.f, 1e6f), 1.f) << "it went past";
+	}
+
+	TEST(MathAngles, DegreesAndRadiansThereAndBack) {
+		EXPECT_EQ(kPi, pi<float>());
+		EXPECT_FLOAT_EQ(kTwoPi, 2.f * kPi);
+		EXPECT_FLOAT_EQ(180.f * kToRadians, kPi);
+		EXPECT_FLOAT_EQ(kPi * kToDegrees, 180.f);
+		EXPECT_EQ(kToRadians, radians(1.f));
+		EXPECT_EQ(kToDegrees, degrees(1.f));
+	}
+
+	TEST(MathAngles, BetweenTwoHeadingsTheShortWayRound) {
+		EXPECT_FLOAT_EQ(degreesBetween(10.f, 30.f), 20.f);
+		EXPECT_FLOAT_EQ(degreesBetween(350.f, 10.f), 20.f);
+		EXPECT_FLOAT_EQ(degreesBetween(10.f, 350.f), -20.f);
+		EXPECT_FLOAT_EQ(degreesBetween(-170.f, 1000.f), 90.f) << "however many times round";
+		EXPECT_FLOAT_EQ(degreesBetween(720.f, 0.f), 0.f);
+	}
+
+	TEST(MathSmooth, RisesFromStillToStill) {
+		EXPECT_EQ(smooth(-1.f), 0.f);
+		EXPECT_EQ(smooth(0.f), 0.f);
+		EXPECT_EQ(smooth(0.5f), 0.5f);
+		EXPECT_EQ(smooth(1.f), 1.f);
+		EXPECT_EQ(smooth(3.f), 1.f);
+		EXPECT_FLOAT_EQ(smooth(0.25f), 0.15625f);
+		// Between two ends, and falling where the second is the lower.
+		EXPECT_FLOAT_EQ(smooth(2.f, 6.f, 3.f), 0.15625f);
+		EXPECT_EQ(smooth(2.f, 6.f, 9.f), 1.f);
+		EXPECT_FLOAT_EQ(smooth(6.f, 2.f, 3.f), 1.f - 0.15625f);
+		EXPECT_EQ(smooth(6.f, 2.f, 9.f), 0.f);
+	}
+
+	// A thing turned to face `yaw`: what is ahead of it (+z) goes to (sin, 0, cos), alike by its frame, its turn and the two
+	// that turn a way alone.
+	TEST(MathTurning, UprightFacesTheWayItsYawSays) {
+		const float yaw = 30.f * kToRadians;
+		expectNear(wayAt(yaw), Vec3{ 0.5f, 0.f, 0.8660254f });
+		expectNear(turnedUpright({ 0.f, 2.f, 1.f }, yaw), Vec3{ 0.5f, 2.f, 0.8660254f });
+		expectNear(turnedUpright({ 1.f, 0.f, 0.f }, yaw), Vec3{ 0.8660254f, 0.f, -0.5f });
+		expectNear(uprightTurn(yaw).rotateVector({ 1.f, 2.f, 3.f }), turnedUpright({ 1.f, 2.f, 3.f }, yaw));
+		expectNear(uprightAt({ 4.f, 5.f, 6.f }, yaw) * Vec3{ 1.f, 2.f, 3.f }, Vec3{ 4.f, 5.f, 6.f } + turnedUpright({ 1.f, 2.f, 3.f }, yaw));
+	}
+
+	TEST(MathTurning, RoundAnAxisThroughAPointThePointStays) {
+		const Vec3 hinge{ 2.f, 1.f, 0.f };
+		const auto turn = turnedRound(hinge, { 0.f, 1.f, 0.f }, kPi * 0.5f);
+		expectNear(turn * hinge, hinge);
+		expectNear(turn * Vec3{ 2.f, 1.f, 3.f }, Vec3{ 5.f, 1.f, 0.f });
+	}
+
+	// The numbers of sfe.glsl's noise, worked out apart from this code: both must have them, as what the ground is on the
+	// CPU is what the shader draws.
+	TEST(MathShaderNoise, IsTheShaders) {
+		EXPECT_EQ(ShaderNoise::cellHash(0, 0), 3362164599u);
+		EXPECT_EQ(ShaderNoise::cellHash(3, -7), 502370801u);
+		EXPECT_FLOAT_EQ(ShaderNoise::cornerValue(3, -7), static_cast<float>(502370801u >> 8u) / 16777216.f);
+		EXPECT_NEAR(ShaderNoise::valueNoise(2.25f, -1.5f), 0.38881499f, 1e-6f);
+		EXPECT_EQ(ShaderNoise::valueNoise(3.f, -7.f), ShaderNoise::cornerValue(3, -7));
+		EXPECT_NEAR(ShaderNoise::fbm(12.5f, -3.25f, 3), 0.54088470f, 2e-5f);
+		EXPECT_FLOAT_EQ(ShaderNoise::hash12(1.5f, -2.25f), 0.69816899f);
+	}
+
+	// The physics' vectors and turns are the engine's, there and back; a bone's matrix that scales gives its turn alone.
+	TEST(MathJolt, ThereAndBack) {
+		const Math::Vec3 v{ 1.f, -2.f, 3.f };
+		EXPECT_TRUE(Math::ofJolt(Math::joltOf(v)) == v);
+		EXPECT_TRUE(Math::ofJoltPoint(Math::joltPointOf(v)) == v);
+		const auto turn = Math::Quaternion<float>::fromAxisAngle({ 0.f, 1.f, 0.f }, Math::radians(90.f));
+		const auto back = Math::ofJolt(Math::joltOf(turn));
+		EXPECT_EQ(back.w, turn.w);
+		EXPECT_EQ(back.y, turn.y);
+		const auto along = turn.rotateVector({ 0.f, 0.f, 1.f });
+		const auto same = Math::ofJolt(Math::joltOf(turn) * JPH::Vec3::sAxisZ());
+		EXPECT_NEAR(Math::length(along - same), 0.f, 1e-5f);
+		const auto scaled = Math::scale(turn.toMat4(), Math::Vec3{ 2.f, 3.f, 0.5f });
+		EXPECT_NEAR(Math::length(Math::ofJolt(Math::joltTurnOf(scaled) * JPH::Vec3::sAxisZ()) - along), 0.f, 1e-5f);
+	}
 
 	TEST(MathVector, Arithmetic) {
 		Vec3 a{1.f, 2.f, 3.f};

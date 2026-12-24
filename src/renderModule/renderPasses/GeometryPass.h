@@ -12,6 +12,7 @@
 #include "rhi/RenderHardwareInterface.h"
 #include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
+#include "renderModule/PerFrame.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -58,7 +59,7 @@ namespace SFE::Render::RenderPasses {
 			BufferHandle box{}; // the outlined instances' pixels (GpuScene::ScreenBox)
 		};
 		std::vector<OutlineTextures>      mTexSetsOutlines;
-		std::vector<Held<DescriptorSetHandle>> mOutlineFrameSets;
+		FrameSets mOutlineFrameSets;
 
 		Held<DescriptorSetLayoutHandle> gBuffetLayout;
 		Held<DescriptorSetHandle> gBuffetLayoutSet;
@@ -94,7 +95,7 @@ namespace SFE::Render::RenderPasses {
 		// A G-buffer group's pipelines, by its place in the scene's list (GpuScene keeps a group where it was first put):
 		// its shaders' variant names put together and looked up once, not at every draw of every frame. Resolved again when
 		// what they come of changes: the group at that place, the fill mode, the wordless switch, whether it is laid by the
-		// foliage pre-pass, the shaders reloaded (roundsOf).
+		// cut-out pre-pass, the shaders reloaded (roundsOf).
 		struct Resolved {
 			std::string vertexShader; // the group's own, as it was resolved
 			std::string fragmentShader;
@@ -126,7 +127,7 @@ namespace SFE::Render::RenderPasses {
 		Held<RenderPassHandle> mRatePass;
 		Held<PipelineHandle> mRatePipeline;
 		Held<DescriptorSetLayoutHandle> mRateLayout;
-		std::vector<Held<DescriptorSetHandle>> mRateSets; // one per frame slot
+		FrameSets mRateSets;
 		Held<SamplerHandle> mRateSampler;
 		uint32_t mRateBlocks[2]{};
 		bool mRateFresh = false; // made anew (a resize): cleared, nothing judged into it yet
@@ -178,7 +179,7 @@ namespace SFE::Render::RenderPasses {
 		std::unordered_map<uint32_t, uint32_t> mRoundsLeftBound; // a frame set's id: the buffer's it was written with
 		Held<PipelineHandle> mRoundsClearPipeline;
 		Held<DescriptorSetLayoutHandle> mRoundsClearLayout;
-		std::vector<Held<DescriptorSetHandle>> mRoundsClearSets; // one per frame slot
+		FrameSets mRoundsClearSets;
 		// What puts in the stencil the pixels a round left the next (Rounds::leftState), by the round and whether its
 		// material shades a block at once; made the first time it is asked for, none without its shaders.
 		Render::PipelineHandle roundsLeftPipeline(uint32_t round, bool coarse);

@@ -26,8 +26,9 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 #define SFE_SUN_SHADOW_MATRICES SFE_SET(0, 6)
 #define SFE_SUN_SHADOW_TURN sfeBlockNoise(gl_FragCoord.xy)
 #define SFE_SUN_SHADOW_HANDOVER sfeBlockNoise(gl_FragCoord.xy).x
+#define SFE_SUN_SHADOW_TERMINATOR sfeBlockNoise(gl_FragCoord.xy).y
 #define SFE_SUN_SHADOW_LEAST_TEXELS params.leastTexels
-#define SFE_SUN_SHADOW_FOLIAGE_THROUGH params.foliageThrough
+#define SFE_SUN_SHADOW_THIN_THROUGH params.thinThrough
 // Eight samples a pixel to the blocker search and eight steps to the contact walk below, as the filter's disk takes
 // (Shadows/samples): the blur's sixteen turns make 128 of each a block. At 4K 16 each took the pass 1.16-1.20 ms, 8
 // 0.73-0.79, the shadow no further from 16's than 16's from itself a few seconds later, its penumbrae at 2x alike.
@@ -41,30 +42,28 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 // depth), the steps set off by the pixel's place in its 4x4 block as the cascades' disk is turned (the blur puts the
 // sixteen back together): in shadow where the walk passes behind something drawn, by less than params.contactThickness
 // (behind more it passes behind it, not through it). A leaf or a blade of grass is a card drawn from both sides with no
-// thickness to pass through, and its own light through it (Shadows/leaf light): it neither casts it nor takes it; nor
+// thickness to pass through, and its own light through it (Shadows/thin light): it neither casts it nor takes it; nor
 // do fur's strands cast it (kSfeShadeFur), their own shade among them is their own. Fades
 // out over the walk's last third, where the cascades take over.
-// Nor is it walked from a triangle turned from the sun while its smoothed normal faces it, as a coarse mesh's are along
-// the sun's edge: the walk went in under the triangle itself, or the one beside it, and met it, and an arm, a hip, the
-// crook of an elbow had triangles of shadow with hard edges. By how far the two stand apart: the triangle beside
-// is turned about as far the other way, so the walk is none where the triangle's light is less than that, and whole from
-// half as much again. The light alone would have taken it off flat ground in a low sun.
-vec3 drawnFace(vec3 at, vec2 uv) {
-    const vec2 texel = 1.0 / vec2(textureSize(sceneDepth, 0));
-    bool sky;
-    // By the nearer in depth of the two pixels either side each way: over an outline the other is of something else.
-    const vec3 right = sfeSceneViewPosition(sceneDepth, uv + vec2(texel.x, 0.0), matrices.invProjection, sky) - at;
-    const vec3 left = at - sfeSceneViewPosition(sceneDepth, uv - vec2(texel.x, 0.0), matrices.invProjection, sky);
-    const vec3 up = sfeSceneViewPosition(sceneDepth, uv + vec2(0.0, texel.y), matrices.invProjection, sky) - at;
-    const vec3 down = at - sfeSceneViewPosition(sceneDepth, uv - vec2(0.0, texel.y), matrices.invProjection, sky);
-    const vec3 face = cross(abs(right.z) < abs(left.z) ? right : left, abs(up.z) < abs(down.z) ? up : down);
-    return normalize(dot(face, at) > 0.0 ? -face : face);
+// Nor is what the walk meets of the surface it set out from a shadow on it (sameSurface): a face is one round thing drawn by flat triangles, and where the sun goes along it the next one stands
+// over the walk from this one, a fold that is not there, its shadow a triangle: a nose's bridge, the lids' folds, a wrist.
+const float kContactBend = 0.1;
+
+// How far the point met, `away` from here and drawn with the normal `there`, is of the surface here, 1 to 0: the two face
+// alike, and the way between them is square to the mean of their normals, as any two points' of a surface bending evenly from
+// the one to the other are. Off it by a sine of kContactBend, it is still that; by twice it, a thing of its own. Told by the
+// smoothed normals alone: given what the triangle here is off its own as well, one triangle of a bent wrist took the hand's
+// heel over it for its own surface and the next one did not, and the heel's shadow came out in lit triangles.
+float sameSurface(vec3 away, vec3 here, vec3 there) {
+    const vec3 between = here + there;
+    const float off = abs(dot(away, between)) * inversesqrt(max(dot(away, away) * dot(between, between), 1e-12));
+    return (1.0 - smoothstep(kContactBend, 2.0 * kContactBend, off)) * smoothstep(0.7, 0.9, dot(here, there));
 }
 
-float contactShadow(vec3 worldPos, vec3 normal, vec2 here, float step) {
+float contactShadow(vec3 worldPos, vec3 normal, float scatter, float step) {
     const int STEPS = 8;
     vec3 sunward = -normalize(cascadedShadow.direction_intensity.xyz);
-    float facing = dot(normal, sunward);
+    float facing = smoothstep(0.0, sfeTerminatorBand(scatter), dot(normal, sunward));
     if (facing <= 0.0 || params.contactLength <= 0.0) {
         return 0.0;
     }
@@ -79,12 +78,9 @@ float contactShadow(vec3 worldPos, vec3 normal, vec2 here, float step) {
         length((end.xy / end.w - start.xy / start.w) * 0.5 * vec2(textureSize(sceneDepth, 0))) < 2.0) {
         return 0.0; // the walk is under two pixels long on screen
     }
-    const vec3 face = drawnFace(at, here);
-    const float turned = smoothstep(1.0, 1.5, dot(face, toward) / max(length(face - mat3(matrices.view) * normal), 1e-3));
-    if (turned <= 0.0) {
-        return 0.0;
-    }
-    at += (mat3(matrices.view) * normal) * pixel;
+    const vec3 from = at;
+    const vec3 here = mat3(matrices.view) * normal;
+    at += here * pixel;
     float shadow = 0.0;
     for (int i = 0; i < STEPS; ++i) {
         float t = (float(i) + step) / float(STEPS);
@@ -105,12 +101,14 @@ float contactShadow(vec3 worldPos, vec3 normal, vec2 here, float step) {
         }
         // What it passed behind, only once it has: read at every step, the material cost more than the walk.
         vec4 met = textureLod(gMaterial, uv, 0.0);
-        if (sfeIsFoliage(met) || sfeIsFur(met)) {
+        if (sfeIsThin(met) || sfeIsFur(met)) {
             continue;
         }
-        shadow = max(shadow, 1.0 - smoothstep(0.67, 1.0, t));
+        const vec3 metNormal = textureLod(gNormal, uv, 0.0).xyz;
+        const vec3 there = mat3(matrices.view) * (metNormal * inversesqrt(max(dot(metNormal, metNormal), 1e-10)));
+        shadow = max(shadow, (1.0 - smoothstep(0.67, 1.0, t)) * (1.0 - sameSurface(drawn - from, here, there)));
     }
-    return shadow * turned;
+    return shadow * facing;
 }
 
 void main() {
@@ -131,10 +129,11 @@ void main() {
     // Everywhere, turned from the sun or not: a normal map's bumps turn single pixels of the ground away from a low sun,
     // and the blur takes them in with the rest.
     const vec4 material = texture(gMaterial, TexCoords);
-    const bool foliage = sfeIsFoliage(material);
-    float shadow = ShadowCascadedCalculation(FragPos, Normal, foliage, sfeScatters(nSample, material.r));
-    if (!foliage && shadow < 1.0) {
-        shadow = max(shadow, contactShadow(FragPos, Normal, TexCoords, SFE_SUN_SHADOW_TURN.x));
+    const bool thin = sfeIsThin(material);
+    const float scatter = sfeScatters(nSample, material.r);
+    float shadow = ShadowCascadedCalculation(FragPos, Normal, thin, scatter);
+    if (!thin && shadow < 1.0) {
+        shadow = max(shadow, contactShadow(FragPos, Normal, scatter, SFE_SUN_SHADOW_TURN.x));
     }
     FragColor = shadow;
 }

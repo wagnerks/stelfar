@@ -36,7 +36,9 @@ struct GpuMesh {
     // The finest level of its chain held on the device (MeshStreaming): a copy is drawn at no finer level than this,
     // whole. The same in every entry of the chain; 0 for one held whole.
     uint lodHeld;
-    uint pad[3];
+    // 1: its back side is never seen (Mesh::oneSided). The same in every entry of the chain.
+    uint oneSided;
+    uint pad[2];
 };
 
 #ifndef SFE_SHARED_TYPES

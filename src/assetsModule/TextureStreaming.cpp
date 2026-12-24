@@ -7,8 +7,10 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <map>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -121,8 +123,9 @@ namespace AssetsModule::TextureStreaming {
 		// The last measure's screen and lead, what Copies are told by; and measure's frames.
 		Measure gLastMeasure;
 		std::atomic<uint64_t> gFrame{ 0 };
-		// Textures held whole by a Held, by handle id, and how many times.
-		std::unordered_map<uint32_t, uint32_t> gHolds;
+		// Textures held by a Held, by handle id: the texels across each of them holds, infinite for the whole.
+		constexpr float kWhole = std::numeric_limits<float>::infinity();
+		std::unordered_map<uint32_t, std::multiset<float>> gHolds;
 		// The frame (SFE::Pending's) whose world the last measure read in was of, the one the last plan was made by, and the last
 		// the measure was asked on: what the levels asked for take in.
 		uint64_t gMeasuredOn = 0;
@@ -261,10 +264,6 @@ namespace AssetsModule::TextureStreaming {
 						}
 					}
 				}
-				for (const auto& [id, count] : gHolds) {
-					pinned.insert(id);
-				}
-
 				std::vector<std::pair<Texture*, Record*>> records;
 				std::vector<Streamed> streamed;
 				for (auto& [texture, record] : gRecords) {
@@ -275,7 +274,9 @@ namespace AssetsModule::TextureStreaming {
 					const auto need = needs.find(record.handle.id);
 					s.need = need != needs.end() ? need->second.first : 0.f;
 					s.seen = need != needs.end() ? need->second.second : 0.f;
-					s.pinned = !numbers.stream || pinned.contains(record.handle.id);
+					const auto hold = gHolds.find(record.handle.id);
+					s.held = hold != gHolds.end() ? *hold->second.rbegin() : 0.f;
+					s.pinned = !numbers.stream || s.held == kWhole || pinned.contains(record.handle.id);
 					records.emplace_back(texture, &record);
 					streamed.push_back(s);
 				}
@@ -682,8 +683,25 @@ namespace AssetsModule::TextureStreaming {
 		std::lock_guard lock(gMutex);
 		for (const auto& texture : textures) {
 			if (texture) {
-				mIds.push_back(texture.id);
-				++gHolds[texture.id];
+				mTextures.emplace_back(texture.id, kWhole);
+				gHolds[texture.id].insert(kWhole);
+			}
+		}
+	}
+
+	Held::Held(const std::vector<Drawn>& materials) {
+		const float scale = tuning().needScale;
+		std::lock_guard lock(gMutex);
+		for (const auto& drawn : materials) {
+			if (drawn.material >= gMaterials.size()) {
+				continue;
+			}
+			for (const auto& use : gMaterials[drawn.material].uses) {
+				const float texels = (std::max)(drawn.perUv * use.perUv, drawn.perMetre * use.perMetre) * scale;
+				if (std::isfinite(texels) && texels > 0.f) {
+					mTextures.emplace_back(use.texture, texels);
+					gHolds[use.texture].insert(texels);
+				}
 			}
 		}
 	}
@@ -692,28 +710,34 @@ namespace AssetsModule::TextureStreaming {
 		release();
 	}
 
-	Held::Held(Held&& other) noexcept : mIds(std::move(other.mIds)) {
-		other.mIds.clear();
+	Held::Held(Held&& other) noexcept : mTextures(std::move(other.mTextures)) {
+		other.mTextures.clear();
 	}
 
 	Held& Held::operator=(Held&& other) noexcept {
 		if (this != &other) {
 			release();
-			mIds = std::move(other.mIds);
-			other.mIds.clear();
+			mTextures = std::move(other.mTextures);
+			other.mTextures.clear();
 		}
 		return *this;
 	}
 
 	bool Held::ready() const {
 		std::lock_guard lock(gMutex);
-		for (const auto id : mIds) {
+		for (const auto& [id, texels] : mTextures) {
 			const auto it = gById.find(id);
 			if (it == gById.end()) {
 				continue;
 			}
 			const auto record = gRecords.find(it->second);
-			if (record != gRecords.end() && record->second.streamed() && (record->second.first != 0 || record->second.busy)) {
+			if (record == gRecords.end() || !record->second.streamed()) {
+				continue;
+			}
+			// Coarsened by a change on its way, or made so far off: not till it is read again.
+			const auto& held = record->second;
+			const uint32_t first = held.busy ? (std::max)(held.first, held.target) : held.first;
+			if (first > levelFor(streamedOf(held), texels)) {
 				return false;
 			}
 		}
@@ -721,16 +745,23 @@ namespace AssetsModule::TextureStreaming {
 	}
 
 	void Held::release() {
-		if (mIds.empty()) {
+		if (mTextures.empty()) {
 			return;
 		}
 		std::lock_guard lock(gMutex);
-		for (const auto id : mIds) {
-			if (const auto it = gHolds.find(id); it != gHolds.end() && --it->second == 0) {
+		for (const auto& [id, texels] : mTextures) {
+			const auto it = gHolds.find(id);
+			if (it == gHolds.end()) {
+				continue;
+			}
+			if (const auto one = it->second.find(texels); one != it->second.end()) {
+				it->second.erase(one);
+			}
+			if (it->second.empty()) {
 				gHolds.erase(it);
 			}
 		}
-		mIds.clear();
+		mTextures.clear();
 	}
 
 	size_t pending() {

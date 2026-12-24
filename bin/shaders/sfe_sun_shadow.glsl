@@ -106,9 +106,9 @@ float litAt(int layer, vec2 uv, float depth, float texels) {
     return mix(mix(lit.w, lit.z, f.x), mix(lit.x, lit.y, f.x), f.y);
 }
 
-// The same four texels for a leaf in foliage: lit by what is left of the sun past the metres the map keeps of what
+// The same four texels for a thin sheet among others like it (a leaf in a crown): lit by what is left of the sun past the metres the map keeps of what
 // stands before it towards the sun, exp(-metres / through). A crown is clumps of cards crossed every way, each card in
-// the map (holed by the leaf light, sfeLeafHole), so a leaf deep in its clump lies under the clump's own sunward cards.
+// the map (holed by the thin light, sfeLightHole), so a leaf deep in its clump lies under the clump's own sunward cards.
 // Shadowed or not by them, the cards cut sharp-edged shadows across each other: half a leaf lit and half not, a clump's
 // core black, the crossing showing. As a body the sun fades from a clump's sunward side into it, and lit from behind a
 // clump glows at its rim, where there is least of it between the leaf and the sun; what stands a metre and more over it
@@ -122,11 +122,11 @@ float throughAt(int layer, vec2 uv, float depth, float texels, float depthRange,
     return mix(mix(lit.w, lit.z, f.x), mix(lit.x, lit.y, f.x), f.y);
 }
 
-// Metres of foliage over which the sun dies in it, for a leaf card (sampleCascade, throughAt); 0, a leaf is shadowed or
-// not as anything else is. The includer may say it as SFE_SUN_SHADOW_FOLIAGE_THROUGH (sun_shadow.fs, from SunShadowPass's
-// settings); the water's own lookup (water.fs) has no leaves.
-#ifndef SFE_SUN_SHADOW_FOLIAGE_THROUGH
-#define SFE_SUN_SHADOW_FOLIAGE_THROUGH 0.0
+// Metres of thin sheets over which the sun dies among them, for one of them (sampleCascade, throughAt); 0, it is
+// shadowed or not as anything else is. The includer may say it as SFE_SUN_SHADOW_THIN_THROUGH (sun_shadow.fs, from SunShadowPass's
+// settings); the water's own lookup (water.fs) has none.
+#ifndef SFE_SUN_SHADOW_THIN_THROUGH
+#define SFE_SUN_SHADOW_THIN_THROUGH 0.0
 #endif
 
 // The filter's least radius, texels: an edge sharper than the map can draw it showed the map's texels as stairs along
@@ -136,8 +136,8 @@ float throughAt(int layer, vec2 uv, float depth, float texels, float depthRange,
 #define SFE_SUN_SHADOW_LEAST_TEXELS 1.5
 #endif
 
-// `leastUv`: the filter's least radius (sampleCascade). `through`: a leaf's metres of foliage (throughAt), 0 for anything
-// else. `gapFrom`: as blockerGap's.
+// `leastUv`: the filter's least radius (sampleCascade). `through`: a thin sheet's metres of others like it (throughAt), 0
+// for anything else. `gapFrom`: as blockerGap's.
 float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float leastUv, float through, float gapFrom) {
     if (projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0 ||
         projCoords.z < 0.0 || projCoords.z > 1.0) {
@@ -192,11 +192,26 @@ vec3 worldToShadowUv(int layer, vec3 worldPos) {
     return proj;
 }
 
-// The most a surface edge-on to the sun is looked up off itself along its normal, metres (sampleCascade).
+// How far a surface is looked up off itself along its normal, metres (sampleCascade): the most a side lit is, edge-on to the
+// sun, and the least a side turned away is there.
 const float kTurnedReachMost = 0.02;
-// The light (N.L) over which a side lit trades its push out along its normal for a side turned away's, towards the sun
-// (sampleCascade).
+// How far past the sun's edge (-N.L) a side trades a side lit's push out along its normal for a side turned away's, whole
+// (sampleCascade). None of it before the edge: over the last of the light it went past what stood near, and a shadow on a
+// glove ended in a bright ragged line short of where the light does. As far past it as a side turned away takes to be as
+// dark as one under a cast shadow (sfe_pbr.glsl's sfeSunReaching): a shadow let go of sooner ended at the sun's edge
+// against a side still half in the sky's light, a line torn along every bump of the normal map.
+const float kTurnedOver = 0.35;
+// The same for skin, by how much it scatters: the light that wraps round the edge on it is what is to be let past there.
+const float kTurnedOverSkin = 0.02;
+// The light (N.L) over which the contact shadow goes at the sun's edge.
 const float kTerminatorBand = 0.1;
+// Both for skin whole, before the edge, by how much it scatters: the light that wraps round past the sun's edge on it
+// (deferred_shading.fs) is as wide, and a fold just turned to the sun, in the shadow of the one beside it, came out a dark
+// scrap among skin turned from the sun and lit by that light: under the eyes, by the triangle.
+const float kTerminatorBandSkin = 0.4;
+float sfeTerminatorBand(float scatter) {
+    return mix(kTerminatorBand, kTerminatorBandSkin, scatter);
+}
 
 // `card`: a blade or a leaf, drawn into the map from both sides.
 float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scatter) {
@@ -218,12 +233,19 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     // never narrower than that (cascadeExtra.w). A shadow's edge on it is as soft, and its texture as sharp as it was.
     // A side turned from the sun is what the map keeps (it draws the sides turned away), so compared with itself it came
     // out lit or shadowed by rounding, triangle by triangle: blotches in the light that wraps on past the sun's edge
-    // (deferred_shading.fs). It is looked up towards the sun only, by the push a side lit is given and the filter's reach
-    // again, clear of itself: shadowed only by what stands between it and the sun. Not out along its normal as a side
-    // lit is: nearly edge-on to the sun that went sideways across the map, onto the texels where the same side stands
-    // nearer the sun by the cotangent of its angle to the light -- a pad's wall turned from the sun at midday shadowed
-    // itself there and not here as its triangles turned, in patches. A side lit trades its push out for this one over
-    // the last kTerminatorBand of its light, so the two meet at the sun's edge.
+    // (deferred_shading.fs). It is looked up from the open air before it, two centimetres out along its normal at the least
+    // and never less than the filter's reach: no part of it is shadowed by itself, nor by what lies against it -- the next
+    // finger, the other side of a fold -- which the light that wraps round comes past; what stands further off between it and
+    // the sun shadows it still. Looked up towards the sun from its own place instead, it met the finger beside it at once, and
+    // the folds between the fingers came out in dark patches with soft edges, cut off where the light on the turned side
+    // began. A side lit goes over to it past the sun's edge (kTurnedOver), on skin over the last of its light
+    // (kTerminatorBandSkin).
+    // Turned by its smoothed normal, never by its triangle's own way: a coarse mesh (a face, a hand) has whole triangles
+    // turned the other way than the smoothed normal over them. Taken by those, where a shadow falls across the sun's edge
+    // (a brow's over the bridge of a nose at midday) some triangles stood in it and the next ones not, each to its edges.
+    // SFE_SUN_SHADOW_TERMINATOR, 0 to 1, where the includer blurs what it reads: each pixel then looks up from one of the
+    // two places, more of them from the second the nearer the sun's edge, and the shadow goes softly there; from a place
+    // between the two it changed over at one line.
     float worldTexel = cascadedShadow.data[layer].cascade.y;
     float uvTexel = max(cascadedShadow.data[layer].cascade.x, 1.0 / 4096.0);
     float depthRange = max(cascadedShadow.data[layer].cascadeExtra.x, 1e-4);
@@ -240,41 +262,42 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     float least = max(float(SFE_SUN_SHADOW_LEAST_TEXELS) * worldTexel, scatter * cascadedShadow.data[layer].cascadeExtra.w);
     float reach = min(least + worldTexel, kTurnedReachMost);
     float off = 0.25 * worldTexel + reach * turned;
-    float away = smoothstep(-kTerminatorBand, 0.0, facing);
-    vec3 at = worldPos + mix(Normal * off, sunward * (off + reach), away);
+    float away = smoothstep(-kTerminatorBandSkin * scatter, mix(kTurnedOver, kTurnedOverSkin, scatter), facing);
+    float air = 0.25 * worldTexel + max(least + worldTexel, kTurnedReachMost) * turned;
+#ifdef SFE_SUN_SHADOW_TERMINATOR
+    away = away > SFE_SUN_SHADOW_TERMINATOR ? 1.0 : 0.0;
+#endif
+    vec3 at = worldPos + Normal * mix(off, air, away);
     vec3 proj = worldToShadowUv(layer, at);
     float bias = (card ? 1.0 : 0.1) * cascadedShadow.data[layer].cascade.z * worldTexel / depthRange;
-    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, card ? float(SFE_SUN_SHADOW_FOLIAGE_THROUGH) : 0.0, 0.0);
+    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, card ? float(SFE_SUN_SHADOW_THIN_THROUGH) : 0.0, 0.0);
 }
 
 bool shadowUvOk(vec3 proj) {
     return proj.x >= 0.0 && proj.x <= 1.0 && proj.y >= 0.0 && proj.y <= 1.0 && proj.z >= 0.0 && proj.z <= 1.0;
 }
 
-// The first cascade whose own circle holds this fragment, and how far out in that circle it sits: 0 at
-// the centre, 1 at the rim. Each cascade is fitted to a circle around its slice of the view (the first round the
-// player's body when there is one, RenderData::shadowFocus) -- that is
-// what holds the fit still while the camera turns -- and the square map only circumscribes it, so the
+// The first cascade whose own volume holds this fragment, and how far out in it the fragment sits: 0 in the middle, 1
+// where it ends -- at the rim of its circle, or at the map's near or far plane along the light. Each cascade is fitted to
+// a circle around its slice of the view (the first round the player's body when there is one, RenderData::shadowFocus)
+// -- that is what holds the fit still while the camera turns -- and the square map only circumscribes it, so the
 // circle is the region the cascade was built for. Choosing by distance along the view direction instead,
 // as this did, cuts the ground into slabs across the view, and the step between cascades then runs as a
 // straight band over the floor. A straight line is the one shape the eye finds in a scene that has none.
+// The planes count as the rim does, and the shadow is handed over towards them alike: under a low sun the ground in a
+// circle runs on past the far plane, and where that met the ground the sharp shadow turned to the next one's soft on
+// just such a line.
 int selectCascade(vec3 worldPos, int cc, out float edge) {
+    // Past the last one's volume `edge` stays as it left it, over 1, so the caller has the shadow faded out by there
+    // instead of letting it stop at the edge of the square map.
     edge = 1.0;
     for (int i = 0; i < cc; ++i) {
-        vec3 proj = worldToShadowUv(i, worldPos);
-        if (proj.z < 0.0 || proj.z > 1.0) {
-            continue;
-        }
-        float r = length(proj.xy * 2.0 - 1.0);
-        if (r <= 1.0) {
-            edge = r;
+        vec3 at = worldToShadowUv(i, worldPos) * 2.0 - 1.0;
+        edge = max(length(at.xy), abs(at.z));
+        if (edge <= 1.0) {
             return i;
         }
     }
-    // Past the last circle. The rim distance carries on past 1 here, so the caller can fade the shadow
-    // out instead of letting it stop at the edge of the square map.
-    vec3 last = worldToShadowUv(cc - 1, worldPos);
-    edge = length(last.xy * 2.0 - 1.0);
     return cc - 1;
 }
 
@@ -282,7 +305,7 @@ int selectCascade(vec3 worldPos, int cc, out float edge) {
 // `from`, the point where that map begins on the way to the sun of the point the shadow is for, `toNear` metres up from
 // it: looked up in the first whole cascade, or the first after it whose square holds it. Everything there is far enough
 // over the point for its shadow to be as soft as a shadow gets, which that map draws whole (CascadedShadowPass::
-// firstWhole). A leaf is shadowed by it as anything else (no foliage through): what stands that far over it is no part
+// firstWhole). A thin sheet is shadowed by it as anything else (no `through`): what stands that far over it is no part
 // of its own clump.
 float sampleBeyond(vec3 from, float toNear, float scatter) {
     int cc = int(cascadedShadow.color_and_misc.w + 0.5);

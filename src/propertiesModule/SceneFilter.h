@@ -8,10 +8,11 @@
 namespace SFE::PropertiesModule {
 	// What the application does to a scene as it is read, before anything is made of it (a world laid out by its seed,
 	// say): loadScene and reloadScene run it over the file's JSON.
-	// `inputs`, where given, is everything else the filter's result depends on besides the scene file, the numbers
-	// (Params: their file and their values now) and the program as built (BinaryCache::build), as text -- the files it
-	// reads. The filtered scene is then kept in the cache by all of them (cache/scene_<file's name>_*.bin, one a scene)
-	// and read from there while none changed: a filter given inputs is one whose result follows from them alone.
+	// `inputs`, where given, is everything the filter's result depends on besides the scene file, as text: the files it
+	// reads, its code and the numbers that code reads (CodeIdentity::of; BinaryCache::build and Params::snapshot where
+	// nobody knows which). The filtered scene is then kept in the cache by them and the file (cache/scene_<file's
+	// name>_*.bin, the last few) and read from there while none changed: a filter given inputs is one whose result
+	// follows from them alone.
 	void setSceneFilter(std::function<void(Json::Value&)> filter, std::function<std::string()> inputs = {});
 	// The scene at `path` read and run through the filter from now on, on a worker, while the application makes the rest
 	// (its systems): loadScene(path) takes it, waiting for it where it is not done yet. The filter is set before.

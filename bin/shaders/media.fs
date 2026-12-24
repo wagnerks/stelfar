@@ -94,7 +94,8 @@ void main() {
     }
     if (grid) {
         vec2 lit = sfeVolumeLight(uv, background ? fog.light.w : min(reach, fog.light.w));
-        radiance = lit.y * radiance + lit.x * fog.light.rgb;
+        // The key light's shafts, over the media's own light: they dim what is behind the air, not the air.
+        radiance += lit.x * fog.light.rgb;
         transmission *= lit.y;
     }
     FragColor = vec4(radiance, transmission);

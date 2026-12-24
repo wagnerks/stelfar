@@ -1,6 +1,8 @@
 #pragma once
 
+#include <span>
 #include <string>
+#include <string_view>
 
 // The numbers the engine and the application are tuned by, changed while it runs rather than rebuilt for: one registry
 // for both, by group and name, one file the application names (setFile) under the content root, and one listing
@@ -74,6 +76,9 @@ namespace SFE::Params {
 	// and every session value still waiting. With the build (the code's values) every number a piece of work may read
 	// stands in it, whenever that number is registered -- what a cache of that work is keyed by (BinaryCache).
 	std::string snapshot();
+	// The same of these groups alone, a name ending in * being every group that begins so: work that reads no others
+	// (CodeIdentity) is not done again for a number of theirs.
+	std::string snapshot(std::span<const std::string_view> groups);
 
 	// The application's numbers file, a path as FileSystem takes it (under the content root): what load() reads and
 	// save() writes. None (empty, as the engine starts): load() reads nothing, save() writes nothing. What was read
