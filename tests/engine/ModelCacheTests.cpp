@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -323,6 +325,87 @@ namespace SFE::ModelCacheTests {
 				bytes += { level, grey ? level : static_cast<char>(200 - 5 * i), grey ? level : static_cast<char>(90), static_cast<char>(255) };
 			}
 			std::ofstream(file, std::ios::binary | std::ios::trunc) << bytes;
+		}
+
+		// A triangle of a glTF, all of it moved by the last of `joints`, which hang one from another, the others of the skin
+		// moving nothing.
+		void writeSkinned(const std::filesystem::path& file, const int joints) {
+			std::filesystem::create_directories(file.parent_path());
+			std::string bytes;
+			const auto put = [&bytes](const auto value) { bytes.append(reinterpret_cast<const char*>(&value), sizeof(value)); };
+			for (const float x : { 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f }) {
+				put(x);
+			}
+			for (int v = 0; v < 3; ++v) {
+				for (const int j : { joints - 1, 0, 0, 0 }) {
+					put(static_cast<uint8_t>(j));
+				}
+			}
+			for (int v = 0; v < 3; ++v) {
+				for (const float w : { 1.f, 0.f, 0.f, 0.f }) {
+					put(w);
+				}
+			}
+			const size_t binds = bytes.size();
+			std::string nodes, named;
+			for (int j = 0; j < joints; ++j) {
+				for (int i = 0; i < 16; ++i) {
+					put(i % 5 == 0 ? 1.f : i == 13 ? -static_cast<float>(j) : 0.f);
+				}
+				nodes += std::format(",{{\"name\":\"joint{}\",\"translation\":[0,{},0]{}}}", j, j == 0 ? 0 : 1,
+					j + 1 < joints ? std::format(",\"children\":[{}]", j + 2) : "");
+				named += std::format("{}{}", j == 0 ? "" : ",", j + 1);
+			}
+			auto bin = file;
+			bin.replace_extension(".bin");
+			std::ofstream(bin, std::ios::binary | std::ios::trunc) << bytes;
+			std::ofstream(file, std::ios::binary | std::ios::trunc) << std::format("{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,"
+				"\"scenes\":[{{\"nodes\":[0,1]}}],\"nodes\":[{{\"name\":\"skinned\",\"mesh\":0,\"skin\":0}}{}],"
+				"\"meshes\":[{{\"primitives\":[{{\"attributes\":{{\"POSITION\":0,\"JOINTS_0\":1,\"WEIGHTS_0\":2}}}}]}}],"
+				"\"skins\":[{{\"joints\":[{}],\"inverseBindMatrices\":3}}],"
+				"\"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}},"
+				"{{\"bufferView\":1,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"}},"
+				"{{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"}},"
+				"{{\"bufferView\":3,\"componentType\":5126,\"count\":{},\"type\":\"MAT4\"}}],"
+				"\"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}},{{\"buffer\":0,\"byteOffset\":36,\"byteLength\":12}},"
+				"{{\"buffer\":0,\"byteOffset\":48,\"byteLength\":48}},{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}],"
+				"\"buffers\":[{{\"uri\":\"{}\",\"byteLength\":{}}}]}}",
+				nodes, named, joints, binds, bytes.size() - binds, bin.filename().string(), bytes.size());
+		}
+	}
+
+	// A skin's joint is a bone of the armature, with its own rest, though it moves no point: an application asks for it by
+	// name (a point on a spring, a fingertip). And the points keep the bones that do move them, more such joints before
+	// those than a vertex has places.
+	TEST(ModelLoading, AJointThatMovesNothingIsABone) {
+		const ScratchRoot root;
+		constexpr const char* kModel = "models/joints.gltf";
+		constexpr int kJoints = 7;
+		writeSkinned(root.dir() / kModel, kJoints);
+		auto* model = ModelLoader::instance()->load(kModel);
+		ASSERT_NE(model, nullptr);
+		const auto& bones = model->getArmature().bones;
+		const auto boneOf = [&](const int joint) {
+			return std::find_if(bones.begin(), bones.end(), [&](const Bone& b) { return b.name == "joint" + std::to_string(joint); });
+		};
+		for (int j = 0; j < kJoints; ++j) {
+			const auto bone = boneOf(j);
+			ASSERT_NE(bone, bones.end()) << "joint" << j;
+			EXPECT_FLOAT_EQ(bone->offset[3][1], -static_cast<float>(j)) << bone->name;
+			if (j > 0) {
+				ASSERT_LT(bone->parentBoneIdx, bones.size()) << bone->name;
+				EXPECT_EQ(bones[bone->parentBoneIdx].name, "joint" + std::to_string(j - 1));
+			}
+		}
+		const auto& parts = (*model->getLODs())[0].meshes;
+		ASSERT_EQ(parts.size(), 1u);
+		ASSERT_EQ(parts.front()->mesh.vertices.size(), 3u);
+		for (const auto& v : parts.front()->mesh.vertices) {
+			EXPECT_EQ(v.boneIDs[0], static_cast<int>(boneOf(kJoints - 1)->id));
+			EXPECT_FLOAT_EQ(v.weights[0], 1.f);
+			for (int i = 1; i < 4; ++i) {
+				EXPECT_FALSE(v.boneIDs[i] >= 0 && v.weights[i] > 0.f) << "place " << i;
+			}
 		}
 	}
 

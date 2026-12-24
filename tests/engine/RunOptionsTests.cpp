@@ -157,12 +157,38 @@ namespace SFE::EngineTests {
 		const auto hosted = withPort.parse();
 		EXPECT_EQ(hosted.network.role, Network::Role::Host);
 		EXPECT_EQ(hosted.network.port, 7000);
+		EXPECT_TRUE(hosted.network.address.empty()) << "a port alone is open to the network";
 
 		CommandLine without{ "--host", "--fresh" };
 		const auto plain = without.parse();
 		EXPECT_EQ(plain.network.role, Network::Role::Host);
 		EXPECT_EQ(plain.network.port, Network::Settings{}.port);
 		EXPECT_EQ(restOf(plain), std::vector<std::string>{ "--fresh" });
+	}
+
+	TEST(RunOptions, HostTakesAnAddressOfTheMachine) {
+		CommandLine withPort{ "--host", "127.0.0.1:7002", "--fresh" };
+		const auto hosted = withPort.parse();
+		EXPECT_EQ(hosted.network.role, Network::Role::Host);
+		EXPECT_EQ(hosted.network.address, "127.0.0.1");
+		EXPECT_EQ(hosted.network.port, 7002);
+		EXPECT_EQ(restOf(hosted), std::vector<std::string>{ "--fresh" });
+
+		CommandLine without{ "--host", "127.0.0.1" };
+		const auto plain = without.parse();
+		EXPECT_EQ(plain.network.address, "127.0.0.1");
+		EXPECT_EQ(plain.network.port, Network::Settings{}.port);
+	}
+
+	// A served run is a script's: its session stays within the machine unless an address says otherwise, whichever flag
+	// comes first. One not served, a player's, is open to the network.
+	TEST(RunOptions, AServedRunHostsWithinTheMachine) {
+		EXPECT_EQ((CommandLine{ "--serve", "--host", "7003" }).parse().network.address, "127.0.0.1");
+		EXPECT_EQ((CommandLine{ "--host", "7003", "--serve" }).parse().network.address, "127.0.0.1");
+		EXPECT_EQ((CommandLine{ "--host", "7003", "--serve" }).parse().network.port, 7003);
+		EXPECT_EQ((CommandLine{ "--serve", "--host", "0.0.0.0:7003" }).parse().network.address, "0.0.0.0");
+		EXPECT_TRUE((CommandLine{ "--host", "7003" }).parse().network.address.empty());
+		EXPECT_TRUE((CommandLine{ "--serve" }).parse().network.address.empty());
 	}
 
 	TEST(RunOptions, ConnectSplitsAddress) {

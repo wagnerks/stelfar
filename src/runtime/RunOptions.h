@@ -55,7 +55,7 @@ namespace SFE {
 		std::vector<SessionNumber> numbers;   // --no-taa, --debug-term n, --number g/n=v: in the order given
 		std::string contentDir;               // --content-dir dir
 		std::string scene;                    // --scene path; empty: the application's own
-		Network::Settings network;            // --host [port], --connect address[:port], --net-lag/-jitter/-loss, --players
+		Network::Settings network;            // --host [port or address[:port]], --connect address[:port], --net-lag/-jitter/-loss, --players
 		std::string cameraPos;                // --camera x,y,z
 		std::string cameraRot;                // --camera-rot x,y,z (degrees)
 		int frameLimit = 0;                   // --frames n: leave after n frames; 0 runs until closed
