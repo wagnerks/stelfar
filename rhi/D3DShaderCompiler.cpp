@@ -252,7 +252,8 @@ namespace SFE::Render::D3DShader {
 				return;
 			}
 			// Only a statement of its own can be written again under a switch: not a loop's or a branch's condition.
-			const bool alone = statement.ends_with(';') && !statement.starts_with("return") && !statement.starts_with("for ") &&
+			const bool returns = statement.starts_with("return") && statement.ends_with(';');
+			const bool alone = statement.ends_with(';') && !statement.starts_with("for ") &&
 				!statement.starts_with("for(") && !statement.starts_with("while") && !statement.starts_with("if") && !statement.starts_with("else");
 			if (!found || !alone) {
 				out.push_back(line);
@@ -286,17 +287,24 @@ namespace SFE::Render::D3DShader {
 				out.push_back(indent + "    case " + std::to_string(k) + ":");
 				out.push_back(indent + "    {");
 				writeWithLiteralIndices(indent + "        " + copy, arrays, out, conditions);
-				out.push_back(indent + "        break;");
+				if (!returns) {
+					out.push_back(indent + "        break;");
+				}
 				out.push_back(indent + "    }");
 			}
 			out.push_back(indent + "}");
+			// Every way out of the function gives a value: an index past the array gives the first element's.
+			if (returns) {
+				replaceAll(body, "[" + index + "]", "[0]");
+				writeWithLiteralIndices(indent + body, arrays, out, conditions);
+			}
 		}
 
 		// Shader model 5.0 indexes an array of textures, samplers or images only by a number written in the code (X3512);
 		// 5.1 and Direct3D 12 take any value. A statement that indexes one by a value is written once for each element,
 		// under a switch on the value: within case k the value is k, so every [value] in it -- the sampler's beside its
 		// texture's, any other array's -- becomes [k]. A variable it declares is declared before the switch, at zero, what
-		// an index past the array leaves.
+		// an index past the array leaves; one that returns the value is followed by the same of the first element.
 		std::string literalResourceIndices(const std::string& hlsl) {
 			std::vector<std::string> lines;
 			for (size_t begin = 0; begin <= hlsl.size();) {

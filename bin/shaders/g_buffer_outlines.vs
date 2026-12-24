@@ -10,6 +10,7 @@ layout(location = 6) in vec4 aWeights;
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
     SfeRenderMatrices matrices;
 };
+#include "sfe_from_eye.glsl"
 
 void main() {
     SfeInstance instance = sfeInstances[SFE_INSTANCE_ID];
@@ -27,5 +28,5 @@ void main() {
 
     vec4 totalPosition = BoneTransform * vec4(aPos.xyz, 1.0);
     totalPosition /= totalPosition.w;
-    gl_Position = matrices.PV * (model[index] * totalPosition);
+    gl_Position = sfeClipFromEye(matrices.PV, (model[index][3].xyz - matrices.eye.xyz) + mat3(model[index]) * totalPosition.xyz);
 }

@@ -97,6 +97,11 @@ namespace SFE::Ground {
 		return height;
 	}
 
+	float atOr(const float x, const float z, const float otherwise) {
+		const float ground = at(x, z);
+		return std::isfinite(ground) ? ground : otherwise;
+	}
+
 	void setMoved(const void* owner, Moved moved) {
 		replace([&](State& s) {
 			std::erase_if(s.moved, [owner](const auto& one) { return one.first == owner; });

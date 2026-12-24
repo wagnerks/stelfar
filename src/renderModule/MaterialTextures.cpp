@@ -134,7 +134,8 @@ namespace SFE::Render {
 		};
 		for (uint8_t i = 0; i < materials.materialsCount; ++i) {
 			const auto& slot = materials.material[i];
-			if (const auto texture = slot.device()) {
+			// The set runs DIFFUSE..FUR: a transmission map is the transparent pass's.
+			if (const auto texture = slot.slot <= SFE::FUR ? slot.device() : TextureHandle{}) {
 				writes.push_back({ .set = set, .binding = static_cast<uint32_t>(slot.slot), .images{ { texture, sampler } } });
 			}
 		}

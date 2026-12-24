@@ -17,6 +17,7 @@
 #include "componentsModule/ModelComponent.h"
 #include "core/Clocks.h"
 #include "core/Engine.h"
+#include "core/LoadTrace.h"
 #include "core/Params.h"
 #include "renderModule/Limbs.h"
 #include "renderModule/RenderParts.h"
@@ -46,6 +47,7 @@
 #include "ecss/Registry.h"
 #include "logsModule/logger.h"
 #include "renderModule/renderPasses/SunShadowPass.h"
+#include "mathModule/Angles.h"
 #include "mathModule/Forward.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
@@ -141,16 +143,8 @@ namespace {
 	}
 
 	// A span of cascade `layer`'s time named for what was drawn in it (`what`: a kind of the scene's casters, or a pass's
-	// class as typeid names it, its namespaces left out), its text kept for as long as the profiler may show it.
-	const char* partMark(const size_t layer, std::string_view what) {
-		for (const std::string_view word : { "class ", "struct " }) {
-			if (what.starts_with(word)) {
-				what.remove_prefix(word.size());
-			}
-		}
-		if (const auto colon = what.rfind(':'); colon != std::string_view::npos) {
-			what.remove_prefix(colon + 1);
-		}
+	// class), its text kept for as long as the profiler may show it.
+	const char* partMark(const size_t layer, const std::string_view what) {
 		std::string label = std::string(kCascadeMarks[(std::min)(layer, std::size(kCascadeMarks) - 1)]) + " " + std::string(what);
 		static std::mutex mutex;
 		static auto* kept = new std::unordered_set<std::string>; // a node each: the text stays where it is
@@ -203,7 +197,6 @@ namespace {
 			auto* made = new SFE::Mesh3D;
 			constexpr int stacks = 6;
 			constexpr int slices = 8;
-			constexpr float pi = 3.14159265f;
 			auto& verts = made->vertices;
 			auto& inds = made->indices;
 			verts.push_back({});
@@ -211,12 +204,12 @@ namespace {
 			verts.back().normal = verts.back().position;
 			for (int i = 1; i < stacks; ++i) {
 				const float v = static_cast<float>(i) / static_cast<float>(stacks);
-				const float phi = v * pi;
+				const float phi = v * SFE::Math::kPi;
 				const float sp = std::sin(phi);
 				const float cp = std::cos(phi);
 				for (int j = 0; j <= slices; ++j) {
 					const float u = static_cast<float>(j) / static_cast<float>(slices);
-					const float theta = u * 2.f * pi;
+					const float theta = u * 2.f * SFE::Math::kPi;
 					SFE::Vertex3D vert{};
 					vert.position = { sp * std::cos(theta), cp, sp * std::sin(theta) };
 					vert.normal = vert.position;
@@ -907,7 +900,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 				caster->drawShadowCasters(shadow);
 				// And each pass's own casters, by its class.
 				if (marks) {
-					rhi->cmdGpuMark(cmd, partMark(layer, typeid(*caster).name()), false);
+					rhi->cmdGpuMark(cmd, partMark(layer, LoadTrace::plainName(typeid(*caster).name())), false);
 				}
 			}
 		}

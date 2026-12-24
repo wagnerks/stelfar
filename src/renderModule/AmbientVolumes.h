@@ -4,6 +4,7 @@
 #include <array>
 #include "mathModule/Forward.h"
 #include "mathModule/MatrixOperations.h"
+#include "mathModule/Smooth.h"
 #include "renderModule/GpuShared.h"
 
 namespace SFE::Render {
@@ -18,8 +19,7 @@ namespace SFE::Render {
 		for (const auto& plane : volume.planes) {
 			depth = (std::min)(depth, plane.x*p.x + plane.y*p.y + plane.z*p.z + plane.w);
 		}
-		const float t = (std::max)(0.f, depth / width);
-		return t*t*(3.f - 2.f*t);
+		return Math::smooth(depth / width);
 	}
 
 	struct AmbientVolumes {

@@ -268,6 +268,7 @@ namespace SFE::PropertiesModule {
 		data["casts_shadow"] = component.castsShadow;
 		data["opacity"] = component.opacity;
 		data["ior"] = component.ior;
+		data["transmission"] = component.transmission;
 		data["tint"] = Json::arrayValue;
 		data["tint"].append(component.tint.x);
 		data["tint"].append(component.tint.y);
@@ -299,6 +300,9 @@ namespace SFE::PropertiesModule {
 		if (data.isMember("ior")) {
 			material->ior = data["ior"].asFloat();
 		}
+		if (data.isMember("transmission")) {
+			material->transmission = data["transmission"].asFloat();
+		}
 		if (data.isMember("tint") && data["tint"].isArray() && data["tint"].size() >= 3) {
 			material->tint = {
 				data["tint"][0].asFloat(),
@@ -326,6 +330,9 @@ namespace SFE::PropertiesModule {
 					}
 					if (data.isMember("ior")) {
 						meshMaterial.ior = material->ior;
+					}
+					if (data.isMember("transmission")) {
+						meshMaterial.transmission = material->transmission;
 					}
 					if (data.isMember("tint")) {
 						meshMaterial.tint = material->tint;

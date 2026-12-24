@@ -4,6 +4,7 @@
 
 #include "RhiTestFixture.h"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -37,6 +38,21 @@ namespace {
 		return EXCEPTION_CONTINUE_EXECUTION;
 	}
 }
+#endif
+
+namespace {
+	// A variable of the environment set where the caller did not choose.
+	void byDefault(const char* name, const char* value) {
+		if (std::getenv(name)) {
+			return;
+		}
+#ifdef _WIN32
+		_putenv_s(name, value);
+#else
+		setenv(name, value, 0);
+#endif
+	}
+}
 
 // Own entry point instead of gtest_main: the RHI's log sink has to be installed before any test runs.
 int main(int argc, char** argv) {
@@ -45,20 +61,16 @@ int main(int argc, char** argv) {
 	// FPS Monitor's layer dereferences null inside the second vkCreateDevice of a process. The tests are about the
 	// RHI, so they run without them; the validation layer is enabled explicitly and stays on. Set before the loader
 	// is first used, and only when the caller did not choose.
-	if (!std::getenv("VK_LOADER_LAYERS_DISABLE")) {
-		_putenv_s("VK_LOADER_LAYERS_DISABLE", "~implicit~");
-	}
+	byDefault("VK_LOADER_LAYERS_DISABLE", "~implicit~");
 	// Vulkan's validation layer where the loader finds it (VulkanRHI takes it only when asked); the backend goes on
 	// without it.
-	if (!std::getenv("STELFORGE_VALIDATION")) {
-		_putenv_s("STELFORGE_VALIDATION", "1");
-	}
+	byDefault("STELFAR_VALIDATION", "1");
 	// Direct3D's debug layer where Windows has it (the Graphics Tools feature); the backends go on without it.
-	if (!std::getenv("SFE_D3D_DEBUG")) {
-		_putenv_s("SFE_D3D_DEBUG", "1");
-	}
+	byDefault("SFE_D3D_DEBUG", "1");
 	SFE::Render::setRhiLogSink(SFE::Render::Tests::captureRhiLog);
+#ifdef _WIN32
 	AddVectoredExceptionHandler(1, continueD3DDebugBreak);
+#endif
 	::testing::InitGoogleTest(&argc, argv);
 	::testing::AddGlobalTestEnvironment(new SFE::Render::Tests::GlfwEnvironment());
 	return RUN_ALL_TESTS();

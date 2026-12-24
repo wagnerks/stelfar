@@ -51,8 +51,18 @@ namespace SFE::Network {
 		double hostTime() const;
 		// Whether hostTime is the host's clock yet: a client knows it from its first ping back.
 		bool clockSynced() const { return mSettings.role != Role::Client || mClockKnown; }
+		// The shared world as this machine made it for itself, by what it came to (a hash of it; 0: not told). Each machine
+		// makes its own and only what changes after is sent: where a client's is not the host's -- another version of the
+		// application, or of its content -- the same things have other numbers and places on the two, and it is said.
+		void setWorld(uint64_t world);
+		// Whether this client's world is known to be another than the host's.
+		bool worldsDiffer() const { return mSettings.role == Role::Client && mWorld != 0 && mHostWorld != 0 && mWorld != mHostWorld; }
 		// Seconds there and back to the host, or to a player for the host.
 		float roundTrip(PlayerId player = kHostPlayer) const;
+		// The host's: seconds since anything came from `player` (Transport::silentFor); nought for itself.
+		float silentFor(PlayerId player) const;
+		// The host's: `player` out of the session at once, as if they had left: one who is gone and not known to be yet.
+		void drop(PlayerId player);
 		// Bytes a second sent and received, all players together, over the last second.
 		struct Traffic {
 			uint32_t sent = 0;
@@ -79,9 +89,11 @@ namespace SFE::Network {
 
 	private:
 		void handle(Transport::Event& event);
-		void dispatch(PlayerId from, const uint8_t* data, size_t size);
+		void dispatch(PlayerId from, const uint8_t* data, size_t size, double came);
 		void addPlayer(PlayerId player);
 		void removePlayer(PlayerId player);
+		// The host's: `player` left, the others told.
+		void letGo(PlayerId player);
 		std::vector<uint8_t> pack(MessageType type, const NetWriter& message) const;
 
 		Settings mSettings;
@@ -92,6 +104,9 @@ namespace SFE::Network {
 		std::vector<PlayerHandler> mJoined;
 		std::vector<PlayerHandler> mLeft;
 		bool mStarted = false; // the host's own join has been announced
+		void compareWorlds() const;
+		uint64_t mWorld = 0;     // setWorld's
+		uint64_t mHostWorld = 0; // a client's: the host's, once told
 
 		PlayerId mLocalPlayer = kNoPlayer;
 		std::vector<PlayerId> mPlayers;

@@ -5,6 +5,7 @@
 
 #include "Forward.h"
 #include "Utils.h"
+#include "PortableMath.h"
 
 namespace SFE::Math {
 	struct Ray {
@@ -31,7 +32,7 @@ namespace SFE::Math {
 	}
 
 	[[nodiscard]] inline float calcAngleOnCircle(float chordLength, float radius) {
-		return 2.f * std::asin(chordLength / (2.f * radius));
+		return 2.f * Portable::asin(chordLength / (2.f * radius));
 	}
 
 	// Angle from a to b in [0, 2pi), counter-clockwise when looking down -Z (by the sign of cross(a, b).z).
@@ -41,7 +42,7 @@ namespace SFE::Math {
 			return 0.f;
 		}
 
-		const float angle = std::acos(std::clamp(dot(a, b) / magnitudes, -1.f, 1.f));
+		const float angle = Portable::acos(std::clamp(dot(a, b) / magnitudes, -1.f, 1.f));
 		return cross(a, b).z < 0.f ? twoPi<float>() - angle : angle;
 	}
 

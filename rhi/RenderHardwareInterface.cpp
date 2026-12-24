@@ -1,7 +1,10 @@
 ﻿#include "rhi/RenderHardwareInterface.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <mutex>
+#include <string>
 
 #include "rhi/RhiLog.h"
 #include "rhi/RhiReadback.h"
@@ -26,6 +29,12 @@ namespace SFE::Render {
 	}
 
 	void RenderHardwareInterface::cmdGpuMark(const CommandListHandle cmd, const char* label, const bool endsPass) {
+		// SFE_GPU_TRAIL=shaders: the parts a slow frame tells (publishGpuSpans) by pipeline, from the first frame on.
+		static const char* trail = std::getenv("SFE_GPU_TRAIL");
+		static const bool byShader = trail && std::string_view(trail) == "shaders";
+		if (byShader) {
+			m_gpuShaderMarks.store(true, std::memory_order_relaxed);
+		}
 		// The pipeline drawn with since the last mark has its span closed first: a pass's own mark then ends its rest.
 		if (endsPass && mMarkedShader) {
 			writeGpuMark(cmd, mMarkedShader, false);
@@ -107,6 +116,21 @@ namespace SFE::Render {
 		mGpuSpans.clear();
 		for (uint32_t i = 1; i < count; ++i) {
 			mGpuSpans.push_back({ labels[i].label, labels[i].endsPass, atMs[i] - atMs[i - 1] });
+		}
+		// SFE_GPU_TRAIL set: a frame the GPU took over a second for tells its longest parts, as a driver that takes a device
+		// away does so for one part too long.
+		static const bool trail = std::getenv("SFE_GPU_TRAIL") != nullptr;
+		if (trail && count > 1 && atMs[count - 1] > 1000.0) {
+			auto longest = mGpuSpans;
+			const size_t told = (std::min)(longest.size(), size_t{ 12 });
+			std::partial_sort(longest.begin(), longest.begin() + static_cast<std::ptrdiff_t>(told), longest.end(),
+				[](const GpuSpan& a, const GpuSpan& b) { return a.ms > b.ms; });
+			std::string parts;
+			for (size_t i = 0; i < told; ++i) {
+				parts += (i ? ", " : "") + std::string(longest[i].label ? longest[i].label : "between") + " "
+					+ std::to_string(static_cast<long long>(longest[i].ms));
+			}
+			RhiLog::warning("RHI: a frame took the GPU %.0f ms: %s", atMs[count - 1], parts.c_str());
 		}
 	}
 

@@ -2,6 +2,7 @@
 #include "sfe.glsl"
 #include "sfe_particle_light.glsl"
 #include "sfe_environment.glsl"
+#include "sfe_environment_room.glsl"
 #include "sfe_liquid.glsl"
 // The liquid's surface over the picture after TAA (ParticleClearLiquidPass), where its field (particle_liquid.fs) holds
 // enough of it and it lets most of the light through (water; what stops it, mud, is in the G-buffer, lit with the
@@ -88,6 +89,7 @@ void main() {
     // reflections hold no ground); a smooth one the picture where its mirrored ray meets something in it.
     vec3 R = reflect(-V, N);
     vec3 skyward = normalize(vec3(R.x, max(R.y, 0.02), R.z));
+    skyward = sfeRoomed(matrices.roomEye, matrices.roomLow, matrices.roomHigh, world, skyward);
     vec3 mirrored = textureLod(prefilterMap, skyward, rough * MAX_REFLECTION_LOD).rgb * liquid.view.w * shaded;
     vec2 hitUv;
     if (rough < 1.0 && sfeMarchReflection(world + N * 0.02, R, -1e30, length(at), 1.0 / vec2(textureSize(sceneDepth, 0)), hitUv)) {

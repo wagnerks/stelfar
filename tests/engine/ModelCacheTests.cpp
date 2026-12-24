@@ -51,7 +51,7 @@ namespace SFE::ModelCacheTests {
 		p.material[NORMALS].channels = { 2, { 3, 1 } };
 		p.material.alphaCutout = true;
 		p.material.roughness = 0.7f;
-		p.material.thick = vertices % 2 == 0;
+		p.material.thickness = vertices % 2 == 0 ? 0.02f : 0.f;
 		p.material.edgeFade = vertices % 3 == 0;
 		p.material.fillLight = vertices % 5 == 0;
 		p.material.translucency = static_cast<float>(vertices % 3) * 0.35f;
@@ -65,6 +65,7 @@ namespace SFE::ModelCacheTests {
 		p.material.fur.droop = -0.25f;
 		p.material.fur.far = 12.f;
 		p.material.skin = vertices % 2 == 1 ? 0.25f * static_cast<float>(vertices % 4 + 1) : 0.f;
+		p.material.transmission = 0.125f * static_cast<float>(vertices % 8);
 		p.material.baseColor = { 0.2f, 0.4f, 0.6f };
 		p.extras["kind"] = name;
 		p.aabb = FrustumModule::AABB(Math::Vec3{ -1.f }, Math::Vec3{ 2.f });
@@ -163,7 +164,7 @@ namespace SFE::ModelCacheTests {
 			}
 			EXPECT_EQ(a.material.alphaCutout, b.material.alphaCutout) << a.nodeName;
 			EXPECT_EQ(a.material.roughness, b.material.roughness) << a.nodeName;
-			EXPECT_EQ(a.material.thick, b.material.thick) << a.nodeName;
+			EXPECT_EQ(a.material.thickness, b.material.thickness) << a.nodeName;
 			EXPECT_EQ(a.material.edgeFade, b.material.edgeFade) << a.nodeName;
 			EXPECT_EQ(a.material.fillLight, b.material.fillLight) << a.nodeName;
 			EXPECT_EQ(a.material.translucency, b.material.translucency) << a.nodeName;
@@ -178,6 +179,7 @@ namespace SFE::ModelCacheTests {
 			EXPECT_EQ(a.material.fur.droop, b.material.fur.droop) << a.nodeName;
 			EXPECT_EQ(a.material.fur.far, b.material.fur.far) << a.nodeName;
 			EXPECT_EQ(a.material.skin, b.material.skin) << a.nodeName;
+			EXPECT_EQ(a.material.transmission, b.material.transmission) << a.nodeName;
 			EXPECT_EQ(a.material.baseColor.z, b.material.baseColor.z) << a.nodeName;
 			EXPECT_EQ(a.extras, b.extras) << a.nodeName;
 			EXPECT_EQ(a.aabb.center.x, b.aabb.center.x) << a.nodeName;

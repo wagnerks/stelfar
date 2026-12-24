@@ -446,27 +446,36 @@ void main() {
 	}
 
 	// The masks answer as missing() does, bound set by bound set: readable exactly when missing() names nothing. A binding
-	// at 64 or past is not masked, and an unused one, or one in a set past the layout's, is not asked for.
+	// at kMaskBindings or past is not masked, and an unused one, or one in a set past the layout's, is not asked for.
 	TEST(BoundSets, MasksAnswerAsMissing) {
 		Layouts layouts;
 		const std::vector<SpirvResource> used{ resource(0, 5, SpirvResourceKind::UniformBuffer), resource(1, 1, SpirvResourceKind::Texture),
-			resource(1, 63, SpirvResourceKind::Texture), resource(3, 40, SpirvResourceKind::Texture), resource(1, 9, SpirvResourceKind::Texture, 1, false),
+			resource(1, 63, SpirvResourceKind::Texture), resource(1, 66, SpirvResourceKind::Texture), resource(3, 40, SpirvResourceKind::Texture), resource(1, 9, SpirvResourceKind::Texture, 1, false),
 			resource(6, 2, SpirvResourceKind::Texture) };
-		std::array<uint64_t, BoundSets::kMaxSets> masks{};
+		std::array<BoundSets::Mask, BoundSets::kMaxSets> masks{};
 		ASSERT_TRUE(BoundSets::usedMasks(used, masks));
-		EXPECT_EQ(masks[0], uint64_t{ 1 } << 5);
-		EXPECT_EQ(masks[1], (uint64_t{ 1 } << 1) | (uint64_t{ 1 } << 63));
-		EXPECT_EQ(masks[3], uint64_t{ 1 } << 40);
-		std::array<uint64_t, BoundSets::kMaxSets> wide{};
-		EXPECT_FALSE(BoundSets::usedMasks({ resource(0, 64, SpirvResourceKind::Texture) }, wide));
+		const auto bits = [](const std::initializer_list<size_t> on) {
+			BoundSets::Mask mask;
+			for (const size_t bit : on) {
+				mask.set(bit);
+			}
+			return mask;
+		};
+		EXPECT_EQ(masks[0], bits({ 5 }));
+		EXPECT_EQ(masks[1], bits({ 1, 63, 66 }));
+		EXPECT_EQ(masks[3], bits({ 40 }));
+		std::array<BoundSets::Mask, BoundSets::kMaxSets> wide{};
+		EXPECT_FALSE(BoundSets::usedMasks({ resource(0, BoundSets::kMaskBindings, SpirvResourceKind::Texture) }, wide));
 
 		// Each set's written bindings, by its id, as a set of pairs and as masks.
-		std::set<std::pair<uint32_t, uint32_t>> written{ { 100, 5 }, { 101, 1 }, { 101, 63 }, { 103, 40 } };
+		std::set<std::pair<uint32_t, uint32_t>> written{ { 100, 5 }, { 101, 1 }, { 101, 63 }, { 101, 66 }, { 103, 40 } };
 		const auto has = [&](const uint32_t set, const uint32_t binding) { return written.contains({ set, binding }); };
 		const auto maskOf = [&](const uint32_t set) {
-			uint64_t mask = 0;
+			BoundSets::Mask mask;
 			for (const auto& [id, binding] : written) {
-				mask |= id == set && binding < 64 ? uint64_t{ 1 } << binding : 0;
+				if (id == set && binding < BoundSets::kMaskBindings) {
+					mask.set(binding);
+				}
 			}
 			return mask;
 		};

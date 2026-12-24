@@ -1,10 +1,9 @@
 #version 450 core
 #include "sfe.glsl"
-#include "sfe_lod.glsl"
 layout(location = 0) out vec4 FragColor;
 
-// The reflections marched at half size (ssr.fs): a texel the reflection times how much of it shows and, in alpha, that
-// share, for the full-size pixel at `stride` times its place (sfeHalfSizePixels: two up to 2160 lines, four from there);
+// The reflections marched at half size (ssr.fs): a texel the reflection times how much of it shows and, in alpha, the
+// share of the picture it stands in for, for the full-size pixel at `stride` times its place (SSRPass: two up to 2160 lines, four from there);
 // nothing where nothing is reflected.
 layout(SFE_SET(0, 0)) uniform sampler2D reflections;
 layout(SFE_SET(0, 1)) uniform sampler2D sceneDepth;
@@ -39,7 +38,7 @@ void main() {
     }
     const ivec2 size = textureSize(reflections, 0);
     const ivec2 full = textureSize(sceneDepth, 0);
-    const int stride = int(sfeHalfSizePixels(float(full.y)));
+    const int stride = max(1, full.y / size.y);
     const ivec2 base = pixel / stride;
     const vec2 f = vec2(pixel - base * stride) / float(stride);
     // A twentieth of the distance and five centimetres apart is the same surface: the ground at a slant is less than a
@@ -72,7 +71,7 @@ void main() {
         }
     }
     const vec4 reflection = weights > 1e-4 ? sum / weights : nearest;
-    if (reflection.a <= 0.0) {
+    if (max(reflection.a, max(reflection.r, max(reflection.g, reflection.b))) <= 0.0) {
         discard;
     }
     FragColor = reflection;

@@ -6,16 +6,9 @@
 #include <mutex>
 
 #include "core/Engine.h"
+#include "debugModule/ProcessMemory.h"
 #include "logsModule/logger.h"
 #include "rhi/RhiSwitch.h"
-
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <psapi.h>
-#endif
 
 namespace SFE::Render::DeviceLife {
 	namespace {
@@ -44,13 +37,7 @@ namespace SFE::Render::DeviceLife {
 
 		// The process's private memory, in bytes; 0 where it cannot be read.
 		int64_t privateBytes() {
-#ifdef _WIN32
-			PROCESS_MEMORY_COUNTERS_EX counters{};
-			if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters))) {
-				return static_cast<int64_t>(counters.PrivateUsage);
-			}
-#endif
-			return 0;
+			return static_cast<int64_t>(Debug::processMemory().committed);
 		}
 
 		// Runs `call`, booking its time and the private memory it left behind as the part's end or begin.

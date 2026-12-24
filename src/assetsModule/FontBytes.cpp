@@ -1,7 +1,5 @@
 #include "FontBytes.h"
 
-#include <fstream>
-#include <iterator>
 
 #include "imgui.h"
 #include "core/FileSystem.h"
@@ -19,7 +17,6 @@ namespace SFE::Fonts {
 			}();
 			return builtIn;
 		}
-		std::ifstream in(FileSystem::resolve(path), std::ios::binary);
-		return { std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+		return FileSystem::readBytes(path);
 	}
 }

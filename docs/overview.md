@@ -29,7 +29,7 @@
 
 ## Build and link, in detail
 
-An application adds the engine with `add_subdirectory`, links `StelForgeEngine` and calls `sfe_stage_app(MyApp)`,
+An application adds the engine with `add_subdirectory`, links `Stelfar` and calls `sfe_stage_app(MyApp)`,
 which puts the runtime libraries beside its executable. `SFE_BUILD_ENGINE_TESTS` adds `engine_tests` (googletest: the
 engine on the None backend, with no window, reading `engine/bin` and `tests/assets`, writing into the build's folder); `SFE_BUILD_RHI_TESTS` adds the
 RHI's conformance tests. `SFE_DLSS_SDK` (or the environment's) names a copy of NVIDIA's DLSS SDK

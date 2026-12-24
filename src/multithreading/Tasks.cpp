@@ -159,7 +159,9 @@ namespace SFE::Tasks {
 
 		// A worker's own tasks: it puts and takes at the bottom, others take from the top (Chase-Lev, as Le, Pop, Cohen
 		// and Zappa Nardelli wrote it for C11). Grows; a ring outgrown is kept till the deque goes, as a thief may still
-		// be reading it.
+		// be reading it. What is put is handed over by the bottom: every store of it is a release, so whichever of them a
+		// thief reads, it sees the tasks under it whole (theirs is a release fence before a relaxed store, which comes to the
+		// same and which the thread sanitizer cannot see).
 		class Deque {
 		public:
 			Deque() { mRing.store(addRing(256), std::memory_order_relaxed); }
@@ -172,18 +174,17 @@ namespace SFE::Tasks {
 					ring = grow(ring, top, bottom);
 				}
 				ring->at(bottom).store(node, std::memory_order_relaxed);
-				std::atomic_thread_fence(std::memory_order_release);
-				mBottom.store(bottom + 1, std::memory_order_relaxed);
+				mBottom.store(bottom + 1, std::memory_order_release);
 			}
 
 			Node* take() {
 				const int64_t bottom = mBottom.load(std::memory_order_relaxed) - 1;
 				Ring* ring = mRing.load(std::memory_order_relaxed);
-				mBottom.store(bottom, std::memory_order_relaxed);
+				mBottom.store(bottom, std::memory_order_release);
 				std::atomic_thread_fence(std::memory_order_seq_cst);
 				int64_t top = mTop.load(std::memory_order_relaxed);
 				if (top > bottom) {
-					mBottom.store(bottom + 1, std::memory_order_relaxed);
+					mBottom.store(bottom + 1, std::memory_order_release);
 					return nullptr;
 				}
 				Node* node = ring->at(bottom).load(std::memory_order_relaxed);
@@ -191,7 +192,7 @@ namespace SFE::Tasks {
 					if (!mTop.compare_exchange_strong(top, top + 1, std::memory_order_seq_cst, std::memory_order_relaxed)) {
 						node = nullptr;
 					}
-					mBottom.store(bottom + 1, std::memory_order_relaxed);
+					mBottom.store(bottom + 1, std::memory_order_release);
 				}
 				return node;
 			}

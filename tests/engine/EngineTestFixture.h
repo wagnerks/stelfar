@@ -54,7 +54,7 @@ namespace SFE::EngineTests {
 			// The engine's own content (engine/bin) only read, behind the tests' own (engine/tests/assets: the models the
 			// tests load), which is laid afresh in a folder of the build's: whatever the run writes -- caches, compiled
 			// shaders, sfe_fatal.log -- goes there, never into the engine's sources.
-			const char* engineContent = std::getenv("STELFORGE_ENGINE_CONTENT");
+			const char* engineContent = std::getenv("STELFAR_ENGINE_CONTENT");
 			FileSystem::setEngineRoot(engineContent ? engineContent : SFE_ENGINE_TESTS_ENGINE_CONTENT);
 			const std::filesystem::path root = SFE_ENGINE_TESTS_ROOT;
 			std::error_code ec;

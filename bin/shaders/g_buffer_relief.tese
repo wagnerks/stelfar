@@ -16,6 +16,8 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
     SfeRenderMatrices matrices;
 };
 
+#include "sfe_from_eye.glsl"
+
 layout(SFE_SET(1, 17)) uniform sampler2D texture_height;
 
 layout(location = 0) in vec3 tcFragPos[];
@@ -90,6 +92,6 @@ void main() {
     vSurface = surface + offset;
     vClip = clip + matrices.PVNoJitter * vec4(offset, 0.0);
     vPrevClip = prevClip + matrices.prevPVNoJitter * vec4(offset, 0.0);
-    gl_Position = matrices.PV * vec4(FragPos, 1.0);
+    gl_Position = sfeClipFromEye(matrices.PV, FragPos - matrices.eye.xyz);
     SFE_SCENE_CLIP(gl_Position);
 }

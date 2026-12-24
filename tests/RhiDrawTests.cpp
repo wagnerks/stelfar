@@ -32,7 +32,7 @@ namespace SFE::Render::Tests {
 			return rhi.createTexture(desc);
 		}
 
-		PipelineHandle makeVertexBufferPipeline(RenderHardwareInterface& rhi, RenderPassHandle pass) {
+		PipelineHandle makeVertexBufferPipeline(RenderHardwareInterface& rhi, RenderPassHandle pass, const char* vertex = "shaders/rhi_test_vertex.vs") {
 			GraphicsPipelineDesc desc;
 			desc.renderPass = pass;
 			desc.topology = PrimitiveTopology::Triangles;
@@ -46,7 +46,7 @@ namespace SFE::Render::Tests {
 			desc.layout.bindings.push_back({ 0, sizeof(Vertex), VertexInputRate::PerVertex });
 			desc.layout.attributes.push_back({ 0, 0, VertexFormat::Float2, offsetof(Vertex, x), false });
 			desc.layout.attributes.push_back({ 1, 0, VertexFormat::Float4, offsetof(Vertex, r), false });
-			desc.shaders.vertex = rhi.loadShader(ShaderStage::Vertex, "shaders/rhi_test_vertex.vs");
+			desc.shaders.vertex = rhi.loadShader(ShaderStage::Vertex, vertex);
 			desc.shaders.fragment = rhi.loadShader(ShaderStage::Fragment, "shaders/rhi_test_vertex.fs");
 			return rhi.createGraphicsPipeline(desc);
 		}
@@ -1160,6 +1160,99 @@ namespace SFE::Render::Tests {
 		EXPECT_EQ(pixelAt(clampPixels, 6, 6), green) << "the count at countOffset drew nothing";
 		EXPECT_EQ(pixelAt(clampPixels, 1, 1), clear) << "maxDrawCount 1 did not clamp a count of 3";
 		EXPECT_EQ(pixelAt(clampPixels, 1, 6), clear) << "maxDrawCount 1 did not clamp a count of 3";
+	}
+
+	// The same for lists of every length a scene's draw groups have, most of their records empty, and many such lists a pass,
+	// each copy's red its own number (rhi_test_vertex_instance.vs): a driver may draw a list another way by its length, as
+	// Mesa's Intel one does (VulkanRHI::createInstance).
+	TEST_P(RhiBackendTest, IndexedIndirectCountListsOfEveryLengthDrawTheirCountAndNoMore) {
+		const auto target = makeTarget(rhi());
+		const auto pass = makeClearPass(rhi(), { 0.f, 0.f, 0.f, 1.f });
+		ASSERT_TRUE(target);
+		ASSERT_TRUE(pass);
+		const auto pipeline = makeVertexBufferPipeline(rhi(), pass, "shaders/rhi_test_vertex_instance.vs");
+		const auto framebuffer = makeTargetFramebuffer(rhi(), pass, target);
+		ASSERT_TRUE(pipeline);
+		ASSERT_TRUE(framebuffer);
+
+		// Red top-left, green bottom-right, blue top-right, yellow bottom-left.
+		const Vertex verts[12] = {
+			{ -1.00f,  1.00f, 1.f, 0.f, 0.f, 1.f },
+			{ -1.00f, -0.25f, 1.f, 0.f, 0.f, 1.f },
+			{  0.25f,  1.00f, 1.f, 0.f, 0.f, 1.f },
+			{  1.00f, -1.00f, 0.f, 1.f, 0.f, 1.f },
+			{  1.00f,  0.25f, 0.f, 1.f, 0.f, 1.f },
+			{ -0.25f, -1.00f, 0.f, 1.f, 0.f, 1.f },
+			{  1.00f,  1.00f, 0.f, 0.f, 1.f, 1.f },
+			{  1.00f, -0.25f, 0.f, 0.f, 1.f, 1.f },
+			{ -0.25f,  1.00f, 0.f, 0.f, 1.f, 1.f },
+			{ -1.00f, -1.00f, 1.f, 1.f, 0.f, 1.f },
+			{ -1.00f,  0.25f, 1.f, 1.f, 0.f, 1.f },
+			{  0.25f, -1.00f, 1.f, 1.f, 0.f, 1.f },
+		};
+		const uint16_t indices[12] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
+		const auto make = [&](const size_t size, const BufferUsage usage, const void* data) {
+			BufferDesc desc;
+			desc.size = size;
+			desc.usage = usage;
+			return rhi().createBuffer(desc, data);
+		};
+		const auto vbo = make(sizeof(verts), BufferUsage::Vertex, verts);
+		const auto ibo = make(sizeof(indices), BufferUsage::Index, indices);
+		ASSERT_TRUE(vbo && ibo);
+
+		for (const uint32_t length : { 3u, 5u, 20u, 60u, 99u, 100u, 3000u }) {
+			SCOPED_TRACE("lists of " + std::to_string(length) + " records");
+			// Two lists, all their records empty but: the first list's first (red), its last counted (green) and the one
+			// after it (yellow, never to be drawn); the second list's one counted (blue).
+			const uint32_t counted = length - 1;
+			std::vector<DrawIndexedArgs> args(length * 2);
+			args[0] = { 3, 1, 0, 0, 20 }; // its instance 20: all red
+			args[counted - 1] = { 3, 1, 3, 0, 0 };
+			args[counted] = { 3, 1, 9, 0, 0 };
+			args[length] = { 3, 1, 6, 0, 0 };
+			args[length + 1] = { 3, 1, 9, 0, 0 };
+			const uint32_t counts[3] = { counted, 1, 0 };
+			const auto argsBuffer = make(args.size() * sizeof(DrawIndexedArgs), BufferUsage::Storage | BufferUsage::Indirect, args.data());
+			const auto countBuffer = make(sizeof(counts), BufferUsage::Storage | BufferUsage::Indirect, counts);
+			ASSERT_TRUE(argsBuffer && countBuffer);
+
+			const size_t second = length * sizeof(DrawIndexedArgs);
+			for (int frame = 0; frame < 3; ++frame) {
+				rhi().beginFrame();
+				const auto cmd = rhi().beginCommandList(CommandListType::Graphics);
+				RenderPassBeginInfo begin;
+				begin.renderPass = pass;
+				begin.framebuffer = framebuffer;
+				begin.width = kSize;
+				begin.height = kSize;
+				rhi().cmdBeginRenderPass(cmd, begin);
+				rhi().cmdBindPipeline(cmd, pipeline);
+				rhi().cmdBindVertexBuffer(cmd, 0, vbo, 0);
+				rhi().cmdBindIndexBuffer(cmd, ibo, IndexType::Uint16, 0);
+				// The one with a count of 0 between the two, as a group with nothing in sight.
+				for (int group = 0; group < 40; ++group) {
+					rhi().cmdDrawIndexedIndirectCount(cmd, argsBuffer, 0, countBuffer, 0, length);
+					rhi().cmdDrawIndexedIndirectCount(cmd, argsBuffer, second, countBuffer, 2 * sizeof(uint32_t), length);
+					rhi().cmdDrawIndexedIndirectCount(cmd, argsBuffer, second, countBuffer, sizeof(uint32_t), length);
+				}
+				rhi().cmdEndRenderPass(cmd);
+				rhi().endCommandList(cmd);
+				rhi().submit(cmd);
+				rhi().present();
+				rhi().waitIdle();
+			}
+
+			std::vector<uint8_t> pixels;
+			int w = 0;
+			int h = 0;
+			ASSERT_TRUE(rhi().readbackTexture(target, pixels, w, h));
+			ASSERT_FALSE(pixels.empty());
+			EXPECT_EQ(pixelAt(pixels, 1, 1), (Rgba{ 255, 0, 0, 255 })) << "the list's first record did not draw";
+			EXPECT_EQ(pixelAt(pixels, 6, 6), (Rgba{ 0, 255, 0, 255 })) << "the last record counted did not draw";
+			EXPECT_EQ(pixelAt(pixels, 6, 1), (Rgba{ 0, 0, 255, 255 })) << "the second list drew nothing";
+			EXPECT_EQ(pixelAt(pixels, 1, 6), (Rgba{ 0, 0, 0, 255 })) << "a record past the count drew";
+		}
 	}
 
 	// Two of a DrawArgs record's four words have never been under test. Every indirect draw so far ran

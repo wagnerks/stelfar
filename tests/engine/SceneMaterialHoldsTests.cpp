@@ -38,6 +38,9 @@ namespace SFE::EngineTests {
 		ASSERT_NE(renderSystem, nullptr);
 		auto& materials = renderSystem->materials();
 		auto& scene = renderSystem->scene();
+		// What the tests before left in the scene and nothing draws (a shape with no copies) goes as it is built again.
+		scene.markDirty();
+		step(2);
 		const size_t liveBefore = materials.liveEntries();
 
 		constexpr uint32_t kMesh = (1u << 21) + 41;

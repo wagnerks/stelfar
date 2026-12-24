@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "mathModule/Smooth.h"
+
 // The rules the scatter (Render::Scatter, ScatterPass) goes by, on their own to be tried (engine_tests ScatterRules*):
 // how far a thing is drawn and how fewer of them stand for the rest further off, which of a chunk's things are worth
 // placing at all as far as it is, where the far ones on the line of the ground against the sky stand, and a card
@@ -22,11 +24,6 @@ namespace SFE::Render::ScatterRules {
 
 	inline float cellRandom(const int x, const int z, const uint32_t salt) {
 		return static_cast<float>(cellHash(x, z, salt) >> 8) / 16777216.f;
-	}
-
-	inline float smoothstep(const float edge0, const float edge1, const float x) {
-		const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.f, 1.f);
-		return t * t * (3.f - 2.f * t);
 	}
 
 	// Metres out to which a thing that stands `pixels` tall at the least on a screen 1080 lines high is drawn, `size`
@@ -50,7 +47,7 @@ namespace SFE::Render::ScatterRules {
 		if (lot > kept) {
 			return 0.f;
 		}
-		return (std::min)(1.f / std::sqrt(keep), most) * (1.f - smoothstep(0.75f * kept, kept, lot));
+		return (std::min)(1.f / std::sqrt(keep), most) * (1.f - Math::smooth(0.75f * kept, kept, lot));
 	}
 
 	// Metres out to which a layer's things are drawn whole, before fewer of them stand for the rest: where the least size
@@ -136,7 +133,7 @@ namespace SFE::Render::ScatterRules {
 		if (rank >= lattices - 1) {
 			return 1.f;
 		}
-		return 1.f - smoothstep(static_cast<float>(rank) + 0.75f, static_cast<float>(rank) + 1.f, level);
+		return 1.f - Math::smooth(static_cast<float>(rank) + 0.75f, static_cast<float>(rank) + 1.f, level);
 	}
 
 	// Whether a thing `tall` metres high on ground `ground`, `d` metres out from an eye `eyeY` high, comes up to a horizon

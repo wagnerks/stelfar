@@ -82,6 +82,7 @@ namespace SFE::Render {
 			bool transparent = false;  // drawn as the glass shadow proxy; point lights skip it
 			// Glass
 			bool solid = false;        // its nearest surface alone (MaterialComponent::solidGlass)
+			bool bends = false;        // the engine's glass, a body of it among it (MaterialComponent::thickness): it bends what is behind
 
 			uint32_t firstBatch = 0;
 			uint32_t batchCount = 0;
@@ -309,8 +310,8 @@ namespace SFE::Render {
 			uint32_t layer = UINT32_MAX);
 		bool cullOccluded(CommandListHandle cmd, List list, View& view, const FrustumModule::Frustum& frustum, const Math::Mat4& viewProj);
 
-		// Culls one group of the glass list and sorts what is left far to near into `view`: command i draws the i-th
-		// farthest instance, culled ones trail with no instances. Draw with drawSorted. Outside a render pass.
+		// Culls one group of the glass list and sorts the sides of what is left far to near into `view`, two of each copy:
+		// command i draws the i-th farthest, culled ones trail with no instances. Draw with drawSorted. Outside a render pass.
 		bool sortTransparent(CommandListHandle cmd, View& view, uint32_t group, const FrustumModule::Frustum& frustum, const Math::Vec3& cameraPos,
 			const Math::Vec3& viewDir);
 		void drawSorted(CommandListHandle cmd, const View& view, uint32_t group) const;
@@ -602,7 +603,7 @@ namespace SFE::Render {
 		SfeCullView frustumParams(const FrustumModule::Frustum& frustum) const;
 		bool cull(CommandListHandle cmd, List list, View& view, SfeCullView& params);
 		// The cull's dispatch alone, without the pack after it: the slot of its params, or -1 when nothing is drawn.
-		int dispatchCull(CommandListHandle cmd, List list, View& view, SfeCullView& params, const ShadowSide& side = {});
+		int dispatchCull(CommandListHandle cmd, List list, View& view, SfeCullView& params, const ShadowSide& side);
 		// The cull's commands of one phase packed, a group's live ones first, for each view with the slot of its cull:
 		// every view's stretches counted, a barrier, then every view's written. After a barrier on the culls.
 		void pack(CommandListHandle cmd, const ListData& data, const std::vector<std::pair<View*, uint32_t>>& views, bool secondPhase);

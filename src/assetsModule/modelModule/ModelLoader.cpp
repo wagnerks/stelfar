@@ -1288,6 +1288,8 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 		if (assimpMaterial->Get(AI_MATKEY_BASE_COLOR, baseColor) == AI_SUCCESS) {
 			material.baseColor = { baseColor.r, baseColor.g, baseColor.b };
 		}
+		material.transmission = (std::min)(1.f, transmission);
+		bindFirst(SFE::TRANSMISSION, loadMaterialTextures(assimpMaterial, aiTextureType_TRANSMISSION, directory), aiTextureType_TRANSMISSION);
 		// emissiveFactor times KHR_materials_emissive_strength, which Blender writes for a strength past 1.
 		aiColor4D emissive;
 		if (assimpMaterial->Get(AI_MATKEY_COLOR_EMISSIVE, emissive) == AI_SUCCESS) {
@@ -1306,9 +1308,10 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 			assimpMaterial->Get(AI_MATKEY_GLTF_ALPHACUTOFF, cutoff);
 			material.alphaCutoff = cutoff;
 		}
-		// Deferred has no general alpha blend. BLEND foliage/decals/windows would
-		// otherwise go through the glass IOR pass and lose their albedo.
-		if (material.transparent && transmission <= 0.01f) {
+		// A BLEND surface is laid over what is behind it where the file makes all of it see-through: by its transmission, or
+		// by an alpha under one over the whole of it (a coloured film, a liquid). One whose alpha is only its picture's is cut
+		// out by it instead: leaves, chains and hair, which the deferred picture lights and which cast their own shadows.
+		if (material.transparent && transmission <= 0.01f && opacity >= 0.999f) {
 			material.transparent = false;
 			material.alphaCutout = true;
 			material.opacity = 1.f;
@@ -1316,11 +1319,15 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 				material.alphaCutoff = 0.5f;
 			}
 		}
+		// Where none of it is there (an alpha of nothing: a shape an author hid), it takes no light away either.
+		if (material.transparent && transmission <= 0.01f && opacity <= 0.f) {
+			material.castsShadow = false;
+		}
 		// A cut-out with a thickness under it (KHR_materials_volume) bounds a body: the outside of a tuft of needles, not
-		// a thin leaf (Material::thick). glTF calls a surface of no thickness thin-walled.
+		// a thin leaf, or a body of glass, not a wall of it (Material::thickness). glTF calls a surface of no thickness thin-walled.
 		float thickness = 0.f;
-		if (material.alphaCutout && assimpMaterial->Get(AI_MATKEY_VOLUME_THICKNESS_FACTOR, thickness) == AI_SUCCESS) {
-			material.thick = thickness > 0.f;
+		if ((material.alphaCutout || material.transparent) && assimpMaterial->Get(AI_MATKEY_VOLUME_THICKNESS_FACTOR, thickness) == AI_SUCCESS) {
+			material.thickness = std::max(thickness, 0.f);
 		}
 		// And how thick that body is at each texel: its thickness texture's green, a share of the factor. Where it is as
 		// thick as the factor no sun comes through (a twig drawn among the needles), where it is not thick at all as much
@@ -1328,7 +1335,7 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 		// there reads as no thickness anywhere.
 		aiString thicknessFile;
 		unsigned int thicknessUv = 0;
-		if (material.thick && assimpMaterial->GetTexture(AI_MATKEY_VOLUME_THICKNESS_TEXTURE, &thicknessFile, nullptr, &thicknessUv) == AI_SUCCESS
+		if (material.alphaCutout && material.thickness > 0.f && assimpMaterial->GetTexture(AI_MATKEY_VOLUME_THICKNESS_TEXTURE, &thicknessFile, nullptr, &thicknessUv) == AI_SUCCESS
 			&& thicknessFile.length > 0 && thicknessFile.C_Str()[0] != '*') {
 			auto* const fallback = &TextureHandler::instance()->mDefaultTex;
 			for (const auto& candidate : textureFileCandidates(thicknessFile.C_Str(), directory)) {

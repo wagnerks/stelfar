@@ -20,9 +20,13 @@ namespace SFE::Render::RenderPasses {
 		void resize(SystemsModule::RenderData& renderDataHandle) override;
 
 	private:
-		// The pipeline drawing with `vertexShader` and `fragmentShader`, made the first time it is asked for.
-		// `depthOnly`: a solid group's (MaterialComponent::solidGlass) depth, laid before its colour, the colour kept.
-		PipelineHandle pipelineFor(const std::string& vertexShader, const std::string& fragmentShader, bool depthOnly = false);
+		// What a group is drawn for: its colour; a solid one's depth (MaterialComponent::solidGlass), laid before its colour,
+		// the colour kept; how far its bodies bend what is behind them (glass_bend.fs), added up.
+		enum class Draws { Colour, Depth, Bend };
+		// The pipeline drawing that with `vertexShader` and `fragmentShader`, made the first time it is asked for.
+		PipelineHandle pipelineFor(const std::string& vertexShader, const std::string& fragmentShader, Draws draws = Draws::Colour);
+		// The bends' target and what puts the picture through it, made the first time any glass bends.
+		bool prepareBends(SystemsModule::RenderData& renderDataHandle);
 
 		SfeTransparentBlock mParams{};
 		TransparentLayer mLayer;
@@ -37,5 +41,11 @@ namespace SFE::Render::RenderPasses {
 			std::vector<Held<DescriptorSetHandle>> sets; // one per frame slot
 		};
 		std::vector<Group> mGroups;
+		// How far aside each pixel of the picture behind is seen through all the glass over it, in shares of the picture.
+		Held<RenderPassHandle> mBendPass;
+		Held<TextureHandle> mBends;
+		Held<DescriptorSetLayoutHandle> mBentLayout;
+		Held<PipelineHandle> mBentPipeline;
+		std::vector<Held<DescriptorSetHandle>> mBentSets; // one per frame slot
 	};
 }

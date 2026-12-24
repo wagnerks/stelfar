@@ -11,6 +11,8 @@
 
 #include <meshoptimizer.h>
 
+#include "mathModule/Angles.h"
+
 namespace SFE {
 	namespace {
 		// Each level aims for this share of the triangles of the level above.
@@ -443,7 +445,7 @@ namespace SFE {
 				cross3(in, u, v);
 				float breadth = std::numeric_limits<float>::infinity();
 				for (int d = 0; d < kWidthWays; ++d) {
-					const float angle = 3.14159265f * static_cast<float>(d) / static_cast<float>(kWidthWays);
+					const float angle = Math::kPi * static_cast<float>(d) / static_cast<float>(kWidthWays);
 					float way[3];
 					float back[3];
 					for (int i = 0; i < 3; ++i) {

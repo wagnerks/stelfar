@@ -19,7 +19,7 @@ namespace SFE::PropertiesModule {
 	 *
 	 * Declared outside the component on purpose. A virtual serialize()/deserialize() pair
 	 * gives the component a vtable, which makes it non-trivially-copyable, which makes the
-	 * whole ecss array non-trivial (see SectorLayoutMeta::initData): insertion and
+	 * whole ecss array non-trivial (see SectorLayoutMeta::isTrivial): insertion and
 	 * defragmentation then move and destroy element by element instead of one memmove.
 	 *
 	 * save() receives the component, load() receives the entity, because loading may have to

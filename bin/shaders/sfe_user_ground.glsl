@@ -11,7 +11,7 @@
 // shaders/. It is included at file scope by g_buffer_ground.vs, .tesc and .tese alone, after their SharedMatrices block,
 // named `matrices`, which the application's copy may read. These defaults leave the ground as the terrain's mesh has it.
 //
-// The application's own frame data is in the user frame set, set 3, bindings 40-63 (UserFrameSet.h), which the ground
+// The application's own frame data is in the user frame set, set 3, bindings 40-95 (UserFrameSet.h), which the ground
 // patch's pipeline lays out and binds: what the application's copy reads of its own is declared there.
 
 // Metres the ground is raised at world `xz` (lowered where it is below zero), filtered over `footprint` metres either

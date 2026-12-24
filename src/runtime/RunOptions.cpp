@@ -130,6 +130,14 @@ namespace SFE {
 			else if (arg.starts_with("--capture-passes=")) {
 				o.passDumpDir = after(arg, "--capture-passes=");
 			}
+			else if (arg == "--size" && valued(i)) {
+				int width = 0, height = 0;
+				char rest = 0;
+				if (std::sscanf(argv[++i], "%dx%d%c", &width, &height, &rest) == 2 && width > 0 && height > 0) {
+					o.width = width;
+					o.height = height;
+				}
+			}
 			else if (arg == "--frames" && valued(i)) {
 				o.frameLimit = std::atoi(argv[++i]);
 			}
@@ -211,7 +219,7 @@ namespace SFE {
 		if (!contentDir.empty()) {
 			return contentDir;
 		}
-		if (const char* given = env("STELFORGE_CONTENT")) {
+		if (const char* given = env("STELFAR_CONTENT")) {
 			return given;
 		}
 		return FileSystem::guessContentRoot();
@@ -221,7 +229,7 @@ namespace SFE {
 		const Env& env) const {
 		const auto content = contentRoot(env);
 		FileSystem::setRoot(content.string());
-		if (const char* given = env("STELFORGE_ENGINE_CONTENT")) {
+		if (const char* given = env("STELFAR_ENGINE_CONTENT")) {
 			FileSystem::setEngineRoot(given);
 		}
 		else if (engineRootFallback) {

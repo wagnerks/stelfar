@@ -212,6 +212,16 @@ namespace SFE::Render {
 			}
 		});
 
+		glfwSetCharCallback(mWindow, [](GLFWwindow* window, unsigned int character) {
+			if (windows.contains(window)) {
+				if (const auto win = windows[window]) {
+					if (win->characterCallback) {
+						win->characterCallback(character);
+					}
+				}
+			}
+		});
+
 		glfwSetWindowCloseCallback(mWindow, [](GLFWwindow* window) {
 			if (!glfwGetWindowAttrib(window, GLFW_VISIBLE)) {
 				glfwSetWindowShouldClose(window, GLFW_FALSE);

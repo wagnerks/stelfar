@@ -20,7 +20,7 @@
 #include "core/FileSystem.h"
 #include "core/Params.h"
 #include "core/WorldStop.h"
-#include "logsModule/Logger.h"
+#include "logsModule/logger.h"
 #include "mathModule/VectorOperations.h"
 #include "rhi/GraphicsBackend.h"
 #include "windowsModule/Window.h"

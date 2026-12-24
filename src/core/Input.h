@@ -107,6 +107,9 @@ namespace SFE::Input {
 		std::function<void(float notches)> onWheel;
 		// While it takes everything: each control as it is pressed, before any action of it (a key typed, a key to bind).
 		std::function<void(const Control&, Edge)> onControl;
+		// While it takes everything: each character typed, as the keyboard's layout and its modifiers give it: a text's, where
+		// onControl is the key's.
+		std::function<void(char32_t)> onCharacter;
 
 		void hear(std::initializer_list<Action> actions);
 		void hear(Action action);
@@ -141,4 +144,5 @@ namespace SFE::Input {
 	void button(CoreModule::MouseButton button, CoreModule::InputEventType type);
 	void moved(Math::DVec2 at, Math::DVec2 by);
 	void wheel(float notches);
+	void character(char32_t character);
 }

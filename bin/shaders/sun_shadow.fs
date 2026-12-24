@@ -45,23 +45,22 @@ layout(SFE_SET(0, 7), std140) uniform SunShadowParams {
 // thickness to pass through, and its own light through it (Shadows/thin light): it neither casts it nor takes it; nor
 // do fur's strands cast it (kSfeShadeFur), their own shade among them is their own. Fades
 // out over the walk's last third, where the cascades take over.
-// Nor is what the walk meets of the surface it set out from a shadow on it (sameSurface; `flatWay` is the way the triangle
-// drawn here faces): a face is one round thing drawn by flat triangles, and where the sun goes along it the next one stands
+// Nor is what the walk meets of the surface it set out from a shadow on it (sameSurface): a face is one round thing drawn by flat triangles, and where the sun goes along it the next one stands
 // over the walk from this one, a fold that is not there, its shadow a triangle: a nose's bridge, the lids' folds, a wrist.
 const float kContactBend = 0.1;
 
 // How far the point met, `away` from here and drawn with the normal `there`, is of the surface here, 1 to 0: the two face
 // alike, and the way between them is square to the mean of their normals, as any two points' of a surface bending evenly from
-// the one to the other are. Off it by a sine of kContactBend, and by what the triangle here is off its smoothed normal
-// (`lean`, a sine too), it is still that; by twice it, a thing of its own.
-float sameSurface(vec3 away, vec3 here, vec3 there, float lean) {
+// the one to the other are. Off it by a sine of kContactBend, it is still that; by twice it, a thing of its own. Told by the
+// smoothed normals alone: given what the triangle here is off its own as well, one triangle of a bent wrist took the hand's
+// heel over it for its own surface and the next one did not, and the heel's shadow came out in lit triangles.
+float sameSurface(vec3 away, vec3 here, vec3 there) {
     const vec3 between = here + there;
-    const float most = kContactBend + lean;
     const float off = abs(dot(away, between)) * inversesqrt(max(dot(away, away) * dot(between, between), 1e-12));
-    return (1.0 - smoothstep(most, 2.0 * most, off)) * smoothstep(0.7, 0.9, dot(here, there));
+    return (1.0 - smoothstep(kContactBend, 2.0 * kContactBend, off)) * smoothstep(0.7, 0.9, dot(here, there));
 }
 
-float contactShadow(vec3 worldPos, vec3 normal, vec3 flatWay, float scatter, float step) {
+float contactShadow(vec3 worldPos, vec3 normal, float scatter, float step) {
     const int STEPS = 8;
     vec3 sunward = -normalize(cascadedShadow.direction_intensity.xyz);
     float facing = smoothstep(0.0, sfeTerminatorBand(scatter), dot(normal, sunward));
@@ -81,7 +80,6 @@ float contactShadow(vec3 worldPos, vec3 normal, vec3 flatWay, float scatter, flo
     }
     const vec3 from = at;
     const vec3 here = mat3(matrices.view) * normal;
-    const float lean = length(cross(normal, flatWay));
     at += here * pixel;
     float shadow = 0.0;
     for (int i = 0; i < STEPS; ++i) {
@@ -108,32 +106,9 @@ float contactShadow(vec3 worldPos, vec3 normal, vec3 flatWay, float scatter, flo
         }
         const vec3 metNormal = textureLod(gNormal, uv, 0.0).xyz;
         const vec3 there = mat3(matrices.view) * (metNormal * inversesqrt(max(dot(metNormal, metNormal), 1e-10)));
-        shadow = max(shadow, (1.0 - smoothstep(0.67, 1.0, t)) * (1.0 - sameSurface(drawn - from, here, there, lean)));
+        shadow = max(shadow, (1.0 - smoothstep(0.67, 1.0, t)) * (1.0 - sameSurface(drawn - from, here, there)));
     }
     return shadow * facing;
-}
-
-// The way the triangle drawn at `at` (its position P) faces, off the depth round it: on each axis the neighbour nearer
-// in depth, so an edge does not bend it (as ssao.fs takes it). `normal` where there is none to be had.
-vec3 drawnWay(ivec2 at, vec3 P, vec3 normal) {
-    const vec2 size = vec2(textureSize(sceneDepth, 0));
-    vec3 along[2];
-    for (int axis = 0; axis < 2; ++axis) {
-        const ivec2 one = axis == 0 ? ivec2(1, 0) : ivec2(0, 1);
-        const vec2 uvBack = (vec2(max(at - one, ivec2(0))) + 0.5) / size;
-        const vec2 uvOn = (vec2(min(at + one, ivec2(size) - 1)) + 0.5) / size;
-        const float here = texelFetch(sceneDepth, at, 0).r;
-        const bool back = abs(textureLod(sceneDepth, uvBack, 0.0).r - here) < abs(textureLod(sceneDepth, uvOn, 0.0).r - here);
-        const vec3 other = sfeScenePosition(sceneDepth, back ? uvBack : uvOn, matrices.invProjection, matrices.invView);
-        along[axis] = back ? P - other : other - P;
-    }
-    const vec3 way = cross(along[0], along[1]);
-    const float size2 = dot(way, way);
-    if (!(size2 > 1e-8 * dot(along[0], along[0]) * dot(along[1], along[1]))) {
-        return normal;
-    }
-    // Towards the eye, as what is drawn faces it.
-    return way * inversesqrt(size2) * (dot(way, matrices.invView[3].xyz - P) < 0.0 ? -1.0 : 1.0);
 }
 
 void main() {
@@ -155,11 +130,10 @@ void main() {
     // and the blur takes them in with the rest.
     const vec4 material = texture(gMaterial, TexCoords);
     const bool thin = sfeIsThin(material);
-    const vec3 flatWay = thin ? Normal : drawnWay(min(ivec2(gl_FragCoord.xy) * stride, full - 1), FragPos, Normal);
     const float scatter = sfeScatters(nSample, material.r);
     float shadow = ShadowCascadedCalculation(FragPos, Normal, thin, scatter);
     if (!thin && shadow < 1.0) {
-        shadow = max(shadow, contactShadow(FragPos, Normal, flatWay, scatter, SFE_SUN_SHADOW_TURN.x));
+        shadow = max(shadow, contactShadow(FragPos, Normal, scatter, SFE_SUN_SHADOW_TURN.x));
     }
     FragColor = shadow;
 }

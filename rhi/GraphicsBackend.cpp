@@ -68,7 +68,7 @@ namespace SFE::Render {
 			}
 		};
 
-		if (const char* env = std::getenv("STELFORGE_BACKEND")) {
+		if (const char* env = std::getenv("STELFAR_BACKEND")) {
 			apply(env);
 		}
 

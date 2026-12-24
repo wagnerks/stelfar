@@ -292,7 +292,8 @@ namespace SFE::EngineTests {
 		// Whatever ran before settled: no bake under way, the maps baked of the world as it is (the lighting's "sky light"
 		// has nothing left), however long the last bake took.
 		const auto skyLightLeft = [] {
-			for (const auto& part : Pending::state().parts) {
+			const auto pending = Pending::state();
+			for (const auto& part : pending.parts) {
 				if (part.name == "sky light") {
 					return part.left;
 				}

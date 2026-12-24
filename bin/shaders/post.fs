@@ -48,9 +48,7 @@ void main() {
     hdr.r = texture(inputTexture, uv + ca).r;
     hdr.g = texture(inputTexture, uv).g;
     hdr.b = texture(inputTexture, uv - ca).b;
-    if (params.bloomStrength != 0.0) {
-        hdr += texture(bloomColor, uv).rgb * params.bloomStrength;
-    }
+    hdr += sfeGlow(uv);
     hdr += lensFlare(uv);
 
     vec3 mapped = mapColor(hdr, gain);

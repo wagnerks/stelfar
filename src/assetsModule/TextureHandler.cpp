@@ -11,7 +11,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -171,15 +170,6 @@ namespace {
 			image.data.reset();
 			image.blocks = {};
 		}
-	}
-
-	// An image file's bytes; empty when it does not read.
-	std::string readBytes(const std::string& path) {
-		std::ifstream in(SFE::FileSystem::resolve(path), std::ios::binary | std::ios::ate);
-		std::string bytes(in ? static_cast<size_t>(in.tellg()) : 0u, '\0');
-		in.seekg(0);
-		in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-		return in ? bytes : std::string{};
 	}
 
 	DecodedImage decodePixels(const std::string& file, const bool flip) {
@@ -387,7 +377,7 @@ namespace {
 
 	// `tail`: a Streamed one's tail alone (keepTail), where the cache has its levels; a Compressed one is read whole.
 	DecodedImage decodeImage(const std::string& path, const bool flip, const TextureStorage storage = TextureStorage::Raw, const bool tail = false) {
-		const auto file = readBytes(path);
+		const auto file = SFE::FileSystem::readBytes(path);
 		if (file.empty()) {
 			return {};
 		}
@@ -558,7 +548,7 @@ namespace {
 		if (std::any_of(images.begin(), images.end(), [&](const DecodedImage& image) { return image.read() && !isGrey(image); })) {
 			forEachOnWorkers(paths.size(), [&](const size_t i) {
 				if (images[i].read() && isGrey(images[i])) {
-					const auto file = readBytes(paths[i]);
+					const auto file = SFE::FileSystem::readBytes(paths[i]);
 					images[i] = file.empty() ? DecodedImage{} : readCompressed(file, false, false, true);
 				}
 			});

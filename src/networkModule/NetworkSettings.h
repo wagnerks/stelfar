@@ -16,8 +16,8 @@ namespace SFE::Network {
 	};
 
 	// How this run takes part in online play: given to NetworkSystem as it is made (Modules::addNetwork), and read by it
-	// as it starts. A host listens on `port` for up to `maxPlayers` - 1 others; a client joins the host at
-	// `address`:`port`.
+	// as it starts. A host listens on `port` for up to `maxPlayers` - 1 others, at this machine's `address` alone where one
+	// is given; a client joins the host at `address`:`port`.
 	struct Settings {
 		Role role = Role::Offline;
 		std::string address;

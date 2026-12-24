@@ -306,4 +306,19 @@ namespace SFE {
 		letGo(InputKey::KEY_LEFT_SHIFT);
 		EXPECT_TRUE(got.empty()) << "held before the catch began, it is nothing caught";
 	}
+
+	// What is typed is a text's own: the character the keyboard's layout gives, told to whoever takes everything alone.
+	TEST(Input, CharactersTypedGoToWhoeverTakesEverything) {
+		Heard game, menu(10);
+		std::u32string text;
+		game.onCharacter = [&](const char32_t) { ADD_FAILURE() << "the game takes no text"; };
+		menu.onCharacter = [&](const char32_t character) { text += character; };
+		CoreModule::InputHandler::injectCharacter(U'a');
+		EXPECT_TRUE(text.empty()) << "nobody asked for a text";
+		menu.takeAll();
+		const Finally away([&] { menu.takeAll(false); });
+		CoreModule::InputHandler::injectCharacter(U'\u0416');
+		CoreModule::InputHandler::characterCallback(U'z');
+		EXPECT_EQ(text, U"\u0416z");
+	}
 }

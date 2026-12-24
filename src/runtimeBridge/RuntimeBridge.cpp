@@ -626,6 +626,7 @@ namespace SFE::RuntimeBridge {
 			processMessage(msg);
 		}
 		syncDisplayMode();
+#ifdef _WIN32
 		if (mEmbeddedHostMode && mHasClient.load() && mEmbedW > 0 && mEmbedH > 0) {
 			const bool moved = mEmbedX != mAppliedOverlayX
 				|| mEmbedY != mAppliedOverlayY
@@ -650,6 +651,7 @@ namespace SFE::RuntimeBridge {
 				}
 			}
 		}
+#endif
 	}
 
 } // namespace SFE::RuntimeBridge

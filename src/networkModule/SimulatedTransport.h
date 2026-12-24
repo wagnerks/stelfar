@@ -21,12 +21,13 @@ namespace SFE::Network {
 		void setConditions(const Conditions& conditions) { mConditions = conditions; }
 		const Conditions& conditions() const { return mConditions; }
 
-		bool host(uint16_t port, uint32_t maxPeers) override { return mInner->host(port, maxPeers); }
+		bool host(const std::string& address, uint16_t port, uint32_t maxPeers) override { return mInner->host(address, port, maxPeers); }
 		bool connect(const std::string& address, uint16_t port) override { return mInner->connect(address, port); }
 		void send(Peer peer, Channel channel, const void* data, size_t size) override;
 		void poll(std::vector<Event>& events) override;
 		void disconnect(Peer peer) override { mInner->disconnect(peer); }
 		float roundTrip(Peer peer) const override { return mInner->roundTrip(peer) + mConditions.lagMs / 1000.f; }
+		float silentFor(Peer peer) const override { return mInner->silentFor(peer); }
 
 	private:
 		struct Waiting {

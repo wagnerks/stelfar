@@ -38,6 +38,7 @@ namespace SFE::EngineTests {
 		Ground::forget();
 		EXPECT_EQ(Ground::laid(100.f, -50.f), -INFINITY) << "no field taken: no ground";
 		EXPECT_EQ(Ground::at(100.f, -50.f), -INFINITY);
+		EXPECT_EQ(Ground::atOr(100.f, -50.f, 3.f), 3.f);
 
 		// Told of a scene, as GroundSystem is.
 		PropertiesModule::emitSceneLoaded({});

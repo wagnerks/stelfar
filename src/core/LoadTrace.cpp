@@ -3,9 +3,13 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#ifndef _MSC_VER
+#include <cxxabi.h>
+#endif
 
 #include "Engine.h"
 #include "FileSystem.h"
@@ -103,11 +107,19 @@ namespace SFE {
 	}
 
 	std::string LoadTrace::plainName(std::string_view typeName) {
+#ifndef _MSC_VER
+		// GCC and Clang give it mangled.
+		int failed = 0;
+		const std::unique_ptr<char, decltype(&std::free)> whole(abi::__cxa_demangle(std::string(typeName).c_str(), nullptr, nullptr, &failed), &std::free);
+		if (whole) {
+			typeName = whole.get();
+		}
+#endif
 		const auto last = typeName.rfind("::");
 		if (last != std::string_view::npos) {
 			return std::string(typeName.substr(last + 2));
 		}
-		const auto space = typeName.rfind(' ');   // msvc writes "class Foo", gcc writes a mangled name with no space
+		const auto space = typeName.rfind(' ');   // msvc writes "class Foo"
 		return std::string(space == std::string_view::npos ? typeName : typeName.substr(space + 1));
 	}
 

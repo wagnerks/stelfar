@@ -274,6 +274,10 @@ namespace SFE::DebugPanels {
 		return state().shown;
 	}
 
+	bool haveMouse() {
+		return ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse;
+	}
+
 	void keepClear(const std::string_view what, const Box box) {
 		std::lock_guard lock(gClearMutex);
 		const auto found = std::find_if(gClear.begin(), gClear.end(), [&](const auto& kept) { return kept.first == what; });

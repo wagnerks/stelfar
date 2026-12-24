@@ -5,7 +5,7 @@
 // in particle_sprite.vs and particle_sprite.fs, after sfe.glsl and sfe_speck.glsl, so a body reads those helpers, the
 // vertex shader's `matrices` (SfeRenderMatrices: the camera, the wind, its w the animation clock in seconds, wrapped as
 // the wind's), `sprite` (SfeSpriteBlock: the light, the picture's size) and `sceneDepth` (the scene as the G-buffer
-// drew it, for where a speck lands), and its own frame data in the user frame set, set 3, bindings 40-63
+// drew it, for where a speck lands), and its own frame data in the user frame set, set 3, bindings 40-95
 // (UserFrameSet.h), which the pass lays out and binds.
 //
 // sfeUserFieldSpeck: speck `index` of `field` (its kind and words as the application gave them), as it is this frame;

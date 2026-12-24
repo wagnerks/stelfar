@@ -11,8 +11,8 @@
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::ComponentsModule {
-	constexpr int MaxMaterialTexturesCount = 18;
-	static_assert(MaxMaterialTexturesCount >= SFE::FUR, "a slot each, DIFFUSE..FUR");
+	constexpr int MaxMaterialTexturesCount = 19;
+	static_assert(MaxMaterialTexturesCount >= SFE::TRANSMISSION, "a slot each, DIFFUSE..TRANSMISSION");
 	inline constexpr const char* DefaultGBufferVS = "shaders/g_buffer.vs";
 	inline constexpr const char* DefaultGBufferFS = "shaders/g_buffer.fs";
 	inline constexpr const char* DefaultGBufferMaskedFS = "shaders/g_buffer_masked.fs";
@@ -76,6 +76,10 @@ namespace SFE::ComponentsModule {
 		bool alphaDither = false;
 		float opacity = 1.f;
 		float ior = 1.5f;
+		// Of a transparent surface: how much of the light that gets into it goes on through it, times its TRANSMISSION map's
+		// red. 1 is glass, its opacity how strongly its colour filters what is seen through it. 0 is a surface lit as any
+		// other and laid over what is behind it by its opacity (a coloured film, a cloth trim on a clear robe).
+		float transmission = 1.f;
 		float roughness = 0.5f;
 		float metallic = 0.f;
 		float alphaCutoff = 0.f;
@@ -93,11 +97,12 @@ namespace SFE::ComponentsModule {
 		// whoever knows what it is, its glTF material (KHR_materials_diffuse_transmission's factor) or the application: a cut-out does not
 		// say it, as a chain-link fence and a grille are cut out too.
 		float translucency = 0.f;
-		// A cut-out surface that bounds a body rather than a thin sheet (a tuft of needles drawn as its outside): its back
+		// Metres thick the body is that this surface bounds, 0 for a thin sheet. A cut-out's (a tuft of needles drawn as its outside): its back
 		// faces are the inside of that body, lit with their normals turned round, so the underside of a bough is in its own
 		// shade. Light comes through it by `translucency`, less where its thickness (its SUBSURFACE map) is more. A thin
-		// sheet's two sides share one normal.
-		bool thick = false;
+		// sheet's two sides share one normal. Of glass: a body of it, which bends what is seen through it, the further the
+		// thicker it is (a lens, a ball, a crumpled film), rather than a wall of it, which only filters and mirrors (a pane, a bottle).
+		float thickness = 0.f;
 		// A cut-out of cards crossed about a clump (a drawn crown's): each card fades, dithered, as it turns edge-on to the
 		// eye, where its picture would be squashed into a dark streak across the clump; one of three crossed square to
 		// each other always faces the eye enough to stay (sfe_gbuffer_masked.glsl). Its shadow stays whole.
@@ -151,7 +156,11 @@ namespace SFE::ComponentsModule {
 		float skin = 0.f;
 		// Whether it is a thin sheet that light comes through, rather than a body.
 		bool thin() const {
-			return translucency > 0.f && !thick;
+			return translucency > 0.f && !thick();
+		}
+		// Whether it bounds a body rather than being a thin sheet.
+		bool thick() const {
+			return thickness > 0.f;
 		}
 		// Whether its fur is drawn: under the default vertex shader, whose shells the fur's are; not the ground.
 		bool furred() const {
@@ -170,6 +179,7 @@ namespace SFE::ComponentsModule {
 		out.alphaFromMaps = src.alphaFromMaps;
 		out.opacity = src.opacity;
 		out.ior = src.ior;
+		out.transmission = src.transmission;
 		out.roughness = src.roughness;
 		out.metallic = src.metallic;
 		out.alphaCutoff = src.alphaCutoff;
@@ -179,7 +189,7 @@ namespace SFE::ComponentsModule {
 		out.tint = src.baseColor;
 		out.emissive = src.emissive;
 		out.translucency = src.translucency;
-		out.thick = src.thick;
+		out.thickness = src.thickness;
 		out.edgeFade = src.edgeFade;
 		out.fillLight = src.fillLight;
 		out.relief = src.relief;

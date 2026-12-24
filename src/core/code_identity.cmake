@@ -10,6 +10,9 @@
 #             that begin so; "-": none, it passes on what others name);
 #   READERS   what numbers are read by besides Params, where the application has a name of its own for it: Mine for
 #             Mine::value(group, ...) and Mine::bind(group, ...);
+#   PORTABLE  on: what the work comes to is the same on every system, and a file of its code that asks its system's library
+#             for what each has its own way with is refused, by the line (mathModule/PortableMath.h and PortableRandom.h
+#             have them);
 #   SALT      what else the code is built by (the compiler).
 # A comment on a line of its own does not count, nor do the line endings of a checkout.
 cmake_minimum_required(VERSION 3.20)
@@ -37,6 +40,16 @@ while(_queue)
 	string(REPLACE "\r" "" _text "${_text}")
 	string(REGEX REPLACE "\n[ \t]*//[^\n]*" "" _text "\n${_text}")
 	string(SHA256 _hash "${_text}")
+	# Not seen here: a walk over a hash table, and two draws in one expression, whose order is each library's and compiler's.
+	if(PORTABLE)
+		string(REGEX MATCHALL "std::((a?sin|a?cos|a?tan|atan2|exp|exp2|expm1|log|log2|log10|log1p|pow|cbrt|hypot|lerp|sinh|cosh|tanh|erf|shuffle)\\(|[a-z_]+_distribution|sort\\([^\n;]*,[^\n;]*,)" _own "${_text}")
+		if(_own)
+			list(REMOVE_DUPLICATES _own)
+			list(JOIN _own ", " _own)
+			message(FATAL_ERROR "code identity ${NAME}: ${_file} has ${_own}: each system's library has its own way with it, and "
+				"what this comes to must be the same on every one: Math::Portable (mathModule/PortableMath.h, PortableRandom.h), stable_sort")
+		endif()
+	endif()
 	# By its path in its include folder: the same sources in another checkout are the same code.
 	set(_shown "${_file}")
 	foreach(_base IN LISTS INCLUDES)

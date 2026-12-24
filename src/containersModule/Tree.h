@@ -1,6 +1,8 @@
 #pragma once
 #include <forward_list>
 #include <functional>
+#include <set>
+#include <vector>
 
 namespace SFE {
 	template<class Data>

@@ -68,6 +68,7 @@ namespace SFE::Network {
 			}
 		}
 		while (!mIncoming.empty() && mIncoming.front().at <= now) {
+			mIncoming.front().event.came = mIncoming.front().at;
 			events.push_back(std::move(mIncoming.front().event));
 			mIncoming.pop_front();
 		}
