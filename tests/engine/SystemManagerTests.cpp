@@ -1,7 +1,11 @@
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
+#include <barrier>
+#include <set>
 #include <string>
+#include <utility>
 #include <thread>
 #include <vector>
 
@@ -203,4 +207,88 @@ TEST(SystemManager, SaysWhatWasMadeButNotScheduled) {
 	systems.setStepTickSystems(true);
 	systems.addTickSystems<Ticked>(60);
 	EXPECT_EQ(systems.unscheduled(), (std::vector<ecss::System*>{ updating }));
+}
+
+namespace {
+	// Types nothing else in these tests touches, so the threads below are the first to.
+	template <size_t N>
+	struct Numbered {};
+	template <size_t N>
+	struct Found : ecss::System {
+		const size_t is = N;
+	};
+
+	template <size_t... N>
+	void numberThem(const size_t from, std::array<std::atomic<int>, sizeof...(N)>& numbers, std::index_sequence<N...>) {
+		// Each thread from a type of its own on, so that they touch different ones at the same moment.
+		const std::array<uint16_t (*)(), sizeof...(N)> types{ &ecss::SystemTypeCounter::type<Numbered<N>>... };
+		for (size_t k = 0; k < types.size(); ++k) {
+			const size_t n = (from + k) % types.size();
+			numbers[n].store(types[n]());
+		}
+	}
+
+	template <size_t... N>
+	void makeThem(ecss::SystemManager& systems, std::index_sequence<N...>) {
+		(systems.createSystem<Found<N>>(), ...);
+	}
+	template <size_t N>
+	bool isItself(ecss::SystemManager& systems) {
+		const auto* found = systems.getSystem<Found<N>>();
+		return !found || found->is == N;
+	}
+	template <size_t... N>
+	bool areThemselves(ecss::SystemManager& systems, std::index_sequence<N...>) {
+		return (isItself<N>(systems) && ...);
+	}
+}
+
+// Two types first touched at the same moment on two threads are two numbers: one for both had a system found where another
+// was asked for, and written to as if it were it.
+TEST(SystemManager, TypesNumberedOnManyThreadsAtOnceEachHaveTheirOwn) {
+	constexpr size_t kTypes = 256;
+	constexpr size_t kThreads = 8;
+	std::array<std::atomic<int>, kTypes> numbers{};
+	std::barrier begin(static_cast<std::ptrdiff_t>(kThreads));
+	std::vector<std::thread> threads;
+	for (size_t t = 0; t < kThreads; ++t) {
+		threads.emplace_back([&, t] {
+			begin.arrive_and_wait();
+			numberThem(t * kTypes / kThreads, numbers, std::make_index_sequence<kTypes>{});
+		});
+	}
+	for (auto& thread : threads) {
+		thread.join();
+	}
+	std::set<int> apart;
+	for (const auto& number : numbers) {
+		apart.insert(number.load());
+	}
+	EXPECT_EQ(apart.size(), kTypes);
+}
+
+// Looked for on other threads while they are being made, each is found itself or not yet: never another, nor what the table
+// of them held before it grew.
+TEST(SystemManager, SystemsAreLookedForOnOtherThreadsWhileTheyAreMade) {
+	using All = std::make_index_sequence<96>;
+	for (int round = 0; round < 50; ++round) {
+		ecss::SystemManager systems;
+		std::atomic<bool> made{ false };
+		std::atomic<int> wrong{ 0 };
+		std::vector<std::thread> threads;
+		for (int t = 0; t < 3; ++t) {
+			threads.emplace_back([&] {
+				do {
+					wrong.fetch_add(areThemselves(systems, All{}) ? 0 : 1);
+				} while (!made.load());
+			});
+		}
+		makeThem(systems, All{});
+		made.store(true);
+		for (auto& thread : threads) {
+			thread.join();
+		}
+		EXPECT_EQ(wrong.load(), 0);
+		EXPECT_EQ(systems.getSystem<Found<95>>()->is, 95u);
+	}
 }

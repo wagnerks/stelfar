@@ -1,5 +1,8 @@
 #include "TcpSocket.h"
 
+#include <chrono>
+#include <thread>
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -31,15 +34,25 @@ namespace SFE::EditorProtocol {
 #endif
 	}
 
-	// A thread waiting on it -- for a client, for bytes -- comes out of its wait: Windows sees to that as the socket is
-	// closed, elsewhere only its shutting down does.
 	static void closeSocket(native_socket_t sock)
 	{
 #ifdef _WIN32
 		closesocket(sock);
 #else
-		::shutdown(sock, SHUT_RDWR);
 		::close(sock);
+#endif
+	}
+
+	// Nothing more goes through it either way, and it is still ours: a thread waiting on it -- for room to send, for bytes,
+	// for a client -- comes out of its wait. Shut down, it lets go of them by itself but on Windows, where what waits
+	// already waits on (a send up to its timeout, the rest for good) till it is cancelled.
+	static void endBothWays(native_socket_t sock)
+	{
+#ifdef _WIN32
+		::shutdown(sock, SD_BOTH);
+		CancelIoEx(reinterpret_cast<HANDLE>(sock), nullptr);
+#else
+		::shutdown(sock, SHUT_RDWR);
 #endif
 	}
 
@@ -84,15 +97,32 @@ namespace SFE::EditorProtocol {
 
 	void TcpSocket::close()
 	{
-		if (mSocket != static_cast<uintptr_t>(kInvalidSocket)) {
-			closeSocket(static_cast<native_socket_t>(mSocket));
-			mSocket = static_cast<uintptr_t>(kInvalidSocket);
-		}
-		if (mListenSocket != static_cast<uintptr_t>(kInvalidSocket)) {
-			closeSocket(static_cast<native_socket_t>(mListenSocket));
-			mListenSocket = static_cast<uintptr_t>(kInvalidSocket);
-		}
+		constexpr auto kNone = static_cast<uintptr_t>(kInvalidSocket);
+		std::lock_guard closing(mCloseMutex);
 		mConnected = false;
+		const auto open = mSocket.load();
+		const auto listening = mListenSocket.load();
+		if (open == kNone && listening == kNone) {
+			return;
+		}
+		// Given back only once nobody is on it: its number goes to whatever is opened next, a file or another's connection,
+		// and what was left of a packet went there. Ended again till they are off: one may have been just about to wait.
+		std::unique_lock sending(mSendMutex, std::defer_lock);
+		std::unique_lock receiving(mReceiveMutex, std::defer_lock);
+		while (std::try_lock(sending, receiving) != -1) {
+			for (const auto number : { open, listening }) {
+				if (number != kNone) {
+					endBothWays(static_cast<native_socket_t>(number));
+				}
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		for (auto* number : { &mSocket, &mListenSocket }) {
+			if (const auto mine = number->exchange(kNone); mine != kNone) {
+				endBothWays(static_cast<native_socket_t>(mine));
+				closeSocket(static_cast<native_socket_t>(mine));
+			}
+		}
 	}
 
 	bool TcpSocket::listen(uint16_t port)
@@ -129,12 +159,13 @@ namespace SFE::EditorProtocol {
 
 	bool TcpSocket::acceptClient(TcpSocket& client)
 	{
+		std::lock_guard lock(mReceiveMutex);
 		if (mListenSocket == static_cast<uintptr_t>(kInvalidSocket)) {
 			return false;
 		}
 		sockaddr_in addr{};
 		socklen_t len = sizeof(addr);
-		native_socket_t clientSock = ::accept(static_cast<native_socket_t>(mListenSocket), reinterpret_cast<sockaddr*>(&addr), &len);
+		native_socket_t clientSock = ::accept(static_cast<native_socket_t>(mListenSocket.load()), reinterpret_cast<sockaddr*>(&addr), &len);
 		if (clientSock == kInvalidSocket) {
 			return false;
 		}
@@ -191,13 +222,13 @@ namespace SFE::EditorProtocol {
 
 	bool TcpSocket::sendAll(const uint8_t* data, size_t size)
 	{
+		std::lock_guard lock(mSendMutex);
 		if (!mConnected || mSocket == static_cast<uintptr_t>(kInvalidSocket)) {
 			return false;
 		}
-		std::lock_guard lock(mSendMutex);
 		size_t sent = 0;
 		while (sent < size) {
-			const int chunk = ::send(static_cast<native_socket_t>(mSocket), reinterpret_cast<const char*>(data + sent), static_cast<int>(size - sent), kSendFlags);
+			const int chunk = ::send(static_cast<native_socket_t>(mSocket.load()), reinterpret_cast<const char*>(data + sent), static_cast<int>(size - sent), kSendFlags);
 			if (chunk <= 0) {
 				mConnected = false;
 				return false;
@@ -212,17 +243,18 @@ namespace SFE::EditorProtocol {
 		if (mSocket == static_cast<uintptr_t>(kInvalidSocket)) {
 			return;
 		}
-		setsockopt(static_cast<native_socket_t>(mSocket), SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&bytes), sizeof(bytes));
+		setsockopt(static_cast<native_socket_t>(mSocket.load()), SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&bytes), sizeof(bytes));
 	}
 
 	bool TcpSocket::recvSome(std::vector<uint8_t>& buffer, size_t maxBytes, size_t& received)
 	{
+		std::lock_guard lock(mReceiveMutex);
 		received = 0;
 		if (!mConnected || mSocket == static_cast<uintptr_t>(kInvalidSocket)) {
 			return false;
 		}
 		buffer.resize(maxBytes);
-		const int chunk = ::recv(static_cast<native_socket_t>(mSocket), reinterpret_cast<char*>(buffer.data()), static_cast<int>(maxBytes), 0);
+		const int chunk = ::recv(static_cast<native_socket_t>(mSocket.load()), reinterpret_cast<char*>(buffer.data()), static_cast<int>(maxBytes), 0);
 		if (chunk == 0) {
 			mConnected = false;
 			return false;

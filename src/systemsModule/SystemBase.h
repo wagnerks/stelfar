@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <shared_mutex>
 #include <thread>
@@ -14,14 +15,16 @@
 #include "multithreading/Tasks.h"
 
 namespace ecss {
+	// Each type's number, given at its first touch, on whatever thread that is: two types touched at once on two threads
+	// must still get two.
 	class SystemTypeCounter {
 		using SystemType = uint16_t;
-		inline static SystemType mCounter = 0;
+		inline static std::atomic<SystemType> mCounter{ 0 };
 
 	public:
 		template <class U>
 		static SystemType type() {
-			static const SystemType STATIC_TYPE_ID{mCounter++};
+			static const SystemType STATIC_TYPE_ID{ mCounter.fetch_add(1, std::memory_order_relaxed) };
 			return STATIC_TYPE_ID;
 		}
 	};
