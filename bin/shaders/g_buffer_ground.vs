@@ -34,7 +34,8 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 // mesh's triangles a cell of the square, row by row.
 layout(SFE_SET(0, 35)) uniform sampler2D groundHeights;
 // How far each of the mesh's vertices is moved, x, y and z (HeightfieldComponent::shifts), and w 1 where the cell it is
-// the first corner of is split across (its diagonals), at 36: a texel of none where it has none.
+// the first corner of is split across (its diagonals) and 2 more where that cell is not drawn, a model of its own giving
+// its ground finer (HeightfieldFine), at 36: a texel of none where it has none.
 layout(SFE_SET(0, 36)) uniform sampler2D groundShifts;
 
 float sfeGroundHeight(ivec2 at) {
@@ -59,10 +60,10 @@ vec3 sfeGroundShift(ivec2 at) {
     return size.x < 2 ? vec3(0.0) : texelFetch(groundShifts, clamp(at, ivec2(0), size - 1), 0).rgb;
 }
 
-// Whether the mesh's cell whose first corner is `at` is split across, from that corner to the one at +x +z.
-bool sfeGroundAcross(ivec2 at) {
+// What the mesh's cell whose first corner is `at` is: 1 split across, from that corner to the one at +x +z, 2 not drawn.
+int sfeGroundCell(ivec2 at) {
     ivec2 size = textureSize(groundShifts, 0);
-    return size.x >= 2 && texelFetch(groundShifts, clamp(at, ivec2(0), size - 1), 0).a > 0.5;
+    return size.x < 2 ? 0 : int(texelFetch(groundShifts, clamp(at, ivec2(0), size - 1), 0).a + 0.5);
 }
 
 // Where the mesh's vertex at `at` is drawn, in the terrain's own space less its corner: on the grid, moved by its shift.
@@ -98,7 +99,7 @@ void sfeGroundMeshVertex(ivec2 at, out float height, out vec2 shift, out vec3 no
     tangent = normalize(vec3(1.0, dx, 0.0));
 }
 
-// The corners of a cell's two triangles, as the mesh splits it (sfeGroundAcross): a, b along x, c along z, d across;
+// The corners of a cell's two triangles, as the mesh splits it (sfeGroundCell): a, b along x, c along z, d across;
 // along b-c (a c b, b c d), or along a-d (a d b, a c d). Wound as the terrain's own cells are.
 const ivec2 kSfeGroundCorners[12] = ivec2[](
     ivec2(0, 0), ivec2(0, 1), ivec2(1, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1),
@@ -111,7 +112,9 @@ void main() {
     int vertex = SFE_VERTEX_ID;
     int cellIndex = vertex / 6;
     ivec2 cell = ivec2(round((square.xy - grid.xy) / grid.z)) + ivec2(cellIndex % cells, cellIndex / cells);
-    ivec2 at = cell + kSfeGroundCorners[(sfeGroundAcross(cell) ? 6 : 0) + vertex % 6];
+    int its = sfeGroundCell(cell);
+    // A cell not drawn: its triangles all at its first corner, covering nothing.
+    ivec2 at = its >= 2 ? cell : cell + kSfeGroundCorners[(its == 1 ? 6 : 0) + vertex % 6];
 
     float height;
     vec2 shift;

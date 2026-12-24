@@ -372,13 +372,17 @@ if(SFE_BUILD_ENGINE_TESTS)
 			add_dependencies(engine_tests engine_tests_hot_patch_v${_version})
 		endforeach()
 	endif()
-	target_compile_definitions(engine_tests PRIVATE SFE_HOT_PATCH_OBJECTS="${CMAKE_CURRENT_BINARY_DIR}" SFE_HOT_PATCH_CONFIG="$<CONFIG>")
+	# Folders are told only to the files that name them: in every file's flags they would keep the compiler's cache from
+	# knowing a file for the same one of another checkout.
+	set_source_files_properties("${ENGINE_PATH}/tests/engine/HotPatchTests.cpp" PROPERTIES COMPILE_DEFINITIONS
+		"SFE_HOT_PATCH_OBJECTS=\"${CMAKE_CURRENT_BINARY_DIR}\";SFE_HOT_PATCH_CONFIG=\"$<CONFIG>\"")
 	# Links the whole engine, so it needs the native DLLs next to it like the apps.
 	sfe_stage_app(engine_tests)
 	# The engine's content read from engine/bin, the tests' own (engine/tests/assets) laid in a folder of the build's,
-	# where all the run writes goes (EngineTestFixture.h): nothing is written into the engine's sources.
-	target_compile_definitions(engine_tests PRIVATE SFE_ENGINE_TESTS_ENGINE_CONTENT="${ENGINE_PATH}/bin"
-		SFE_ENGINE_TESTS_ASSETS="${ENGINE_PATH}/tests/assets" SFE_ENGINE_TESTS_ROOT="${CMAKE_CURRENT_BINARY_DIR}/engine_tests_root"
-		SFE_ENGINE_TESTS_CMAKE="${CMAKE_COMMAND}" SFE_ENGINE_TESTS_CODE_IDENTITY="${CMAKE_CURRENT_SOURCE_DIR}/core/code_identity.cmake")
+	# where all the run writes goes (EngineTestMain.cpp): nothing is written into the engine's sources.
+	set_source_files_properties("${ENGINE_PATH}/tests/engine/EngineTestMain.cpp" PROPERTIES COMPILE_DEFINITIONS
+		"SFE_ENGINE_TESTS_ENGINE_CONTENT=\"${ENGINE_PATH}/bin\";SFE_ENGINE_TESTS_ASSETS=\"${ENGINE_PATH}/tests/assets\";SFE_ENGINE_TESTS_ROOT=\"${CMAKE_CURRENT_BINARY_DIR}/engine_tests_root\"")
+	set_source_files_properties("${ENGINE_PATH}/tests/engine/CodeIdentityTests.cpp" PROPERTIES COMPILE_DEFINITIONS
+		"SFE_ENGINE_TESTS_CMAKE=\"${CMAKE_COMMAND}\";SFE_ENGINE_TESTS_CODE_IDENTITY=\"${CMAKE_CURRENT_SOURCE_DIR}/core/code_identity.cmake\"")
 	add_test(NAME engine_tests COMMAND engine_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()

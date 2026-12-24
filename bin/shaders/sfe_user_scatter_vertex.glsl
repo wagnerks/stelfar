@@ -7,7 +7,8 @@
 // (UserFrameSet.h), which the pipeline compiling this hook lays out and binds.
 //
 // sfeUserScatterVertex is given the thing's pose (sfeUserScatterPose's), whether its shape is solid (a surface, its
-// material single-sided) or cards, and the vertex: metres from where it stands, scaled and turned; its normal, turned;
+// material single-sided) or cards, where the vertex's card (a blade, a leaf: a piece of the model joined to no other) is
+// rooted, metres along x and z from where the thing stands, the same for all of the card; and the vertex: metres from where it stands, scaled and turned; its normal, turned;
 // how far aside it is pushed besides the wind (away, metres along x and z); its colour (the pose's look.rgb). After it
 // the engine leans it by the wind -- the higher up the further, by its height squared, as much as its kind's sway.
 //
@@ -16,7 +17,7 @@
 // may so go by the place across its cell rather than one for the whole of it, its edge running as the place does.
 //
 // The engine's own: as it is, all of it as tall.
-void sfeUserScatterVertex(SfeScatterPose pose, bool solid, inout vec3 local, inout vec3 normal, inout vec2 away, inout vec3 colour) {
+void sfeUserScatterVertex(SfeScatterPose pose, bool solid, vec2 foot, inout vec3 local, inout vec3 normal, inout vec2 away, inout vec3 colour) {
 }
 float sfeUserScatterTileShare(SfeScatterPose pose, vec2 at) {
     return 1.0;
