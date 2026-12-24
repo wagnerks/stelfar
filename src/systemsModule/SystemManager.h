@@ -3,8 +3,11 @@
 
 #include "core/LoadTrace.h"
 
+#include <array>
+#include <atomic>
 #include <initializer_list>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 
 #include "systemsModule/SystemBase.h"
@@ -23,17 +26,23 @@ namespace ecss {
 		// out ids lazily on first touch, so a getSystem<X>() from inside another system's
 		// constructor claims X's id early and the two orders diverge for good -- which used to
 		// make createSystem<T>() hand back an unrelated system and skip constructing T.
+		//
+		// Any thread, and while others are still being made: a worker has a scene's boxes to work out and looks for the
+		// renderer as the main thread goes on making what comes after it. A system is found once it is whole.
 		template <class T>
 		T* getSystem() {
 			const size_t index = SystemTypeCounter::type<T>();
-			return index < mSystemsMap.size() ? static_cast<T*>(mSystemsMap[index]) : nullptr;
+			return index < mSystemsMap.size() ? static_cast<T*>(mSystemsMap[index].load(std::memory_order_acquire)) : nullptr;
 		}
 
 		template <class T, class... ARGS>
 		T* createSystem(ARGS&&... systemArgs) {
+			if (T* made = getSystem<T>()) {
+				return made;
+			}
 			const size_t index = SystemTypeCounter::type<T>();
-			if (index < mSystemsMap.size() && mSystemsMap[index]) {
-				return static_cast<T*>(mSystemsMap[index]);
+			if (index >= mSystemsMap.size()) {
+				throw std::length_error("SystemManager: more types of system than kMostTypes");
 			}
 
 			// Timed by type name: a start that grew slower then points at the system that made it slow.
@@ -43,10 +52,7 @@ namespace ecss {
 
 			// The constructor above may have created further systems, so claim the slot only
 			// once it has returned.
-			if (mSystemsMap.size() <= index) {
-				mSystemsMap.resize(index + 1, nullptr);
-			}
-			mSystemsMap[index] = system;
+			mSystemsMap[index].store(system, std::memory_order_release);
 			mMade.push_back(system);
 			// One with an update of its own is one to schedule; one never scheduled is said at the first update.
 			if constexpr (!std::is_same_v<decltype(&T::update), void (System::*)(float)>) {
@@ -100,7 +106,10 @@ namespace ecss {
 		void addTicks(std::initializer_list<Named> systems, float ticks);
 		void addTickSystem(System* system, float ticks);
 
-		std::vector<System*> mSystemsMap;
+		// By type id. It never grows: it is read on other threads as systems are made, and one that moved left them reading
+		// memory given back.
+		static constexpr size_t kMostTypes = 1024;
+		std::array<std::atomic<System*>, kMostTypes> mSystemsMap{};
 		// In the order they were made, each after the ones its constructor made or asked for: deleted the other way, so
 		// a system goes before those it was made on (a character's bodies before the world they are in).
 		std::vector<System*> mMade;

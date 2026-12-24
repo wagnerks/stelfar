@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -21,6 +22,7 @@ namespace SFE::EditorProtocol {
 		bool listen(uint16_t port);
 		bool acceptClient(TcpSocket& client);
 		bool connectTo(const char* host, uint16_t port);
+		// From any thread: a send going on on another ends first, and says it failed.
 		void close();
 
 		bool isConnected() const { return mConnected; }
@@ -33,11 +35,11 @@ namespace SFE::EditorProtocol {
 		uintptr_t nativeHandle() const { return mSocket; }
 
 	private:
-		uintptr_t mSocket = static_cast<uintptr_t>(-1);
-		uintptr_t mListenSocket = static_cast<uintptr_t>(-1);
-		bool mConnected = false;
-		bool mLoopback = false;
-		std::mutex mSendMutex;
+		std::atomic<uintptr_t> mSocket{ static_cast<uintptr_t>(-1) };
+		std::atomic<uintptr_t> mListenSocket{ static_cast<uintptr_t>(-1) };
+		std::atomic<bool> mConnected{ false };
+		std::atomic<bool> mLoopback{ false };
+		std::mutex mSendMutex;   // held through a send, and as the socket sent by is given back
 	};
 
 } // namespace SFE::EditorProtocol
