@@ -18,14 +18,15 @@ namespace SFE::Render::RenderPasses {
 		FramebufferHandle get(const SystemsModule::RenderData& renderData, RenderPassHandle renderPass);
 	};
 
-	// Loads and keeps an RGBA16F colour and a 24-bit depth, the attachments FinalDepthTargets holds.
-	RenderPassHandle createFinalDepthRenderPass();
+	// Loads and keeps an RGBA16F colour and a kGBufferDepthFormat depth, the attachments FinalDepthTargets holds. With the
+	// `stencil` its pipelines may test and mark the depth's stencil: what the passes before left in it is undefined.
+	RenderPassHandle createFinalDepthRenderPass(bool stencil = false);
 
 	// A layer of refractive surfaces. Colour includes all earlier layers. Depth is the immutable
 	// SceneDepthPass snapshot, so that writing the nearest face cannot feed back into the shader.
 	class TransparentLayer {
 	public:
-		void init(SystemsModule::RenderData& data, AddressMode edge = AddressMode::ClampToEdge);
+		void init(SystemsModule::RenderData& data, AddressMode edge = AddressMode::ClampToEdge, bool stencil = false);
 		void resize(SystemsModule::RenderData& data);
 		static void layout(DescriptorSetLayoutDesc& desc);
 		RenderPassHandle pass() const { return mPass; }

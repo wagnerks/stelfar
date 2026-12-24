@@ -15,7 +15,7 @@ namespace SFE::Render::RenderPasses {
 		return renderData.resources->framebuffer(color, depth, renderPass);
 	}
 
-	RenderPassHandle createFinalDepthRenderPass() {
+	RenderPassHandle createFinalDepthRenderPass(const bool stencil) {
 		RenderPassDesc desc;
 		desc.colorAttachmentCount = 1;
 		desc.colorAttachments[0].loadOp = AttachmentLoadOp::Load;
@@ -26,6 +26,7 @@ namespace SFE::Render::RenderPasses {
 		desc.depthAttachment.storeOp = AttachmentStoreOp::Store;
 		desc.depthAttachment.format = kGBufferDepthFormat;
 		desc.depthAttachment.clipZeroToOne = true;
+		desc.depthAttachment.hasStencil = stencil;
 		return Engine::instance()->rhi()->createRenderPass(desc);
 	}
 
@@ -35,11 +36,11 @@ namespace SFE::Render::RenderPasses {
 		constexpr uint32_t kDepth = 12;
 	}
 
-	void TransparentLayer::init(SystemsModule::RenderData& data, const AddressMode edge) {
+	void TransparentLayer::init(SystemsModule::RenderData& data, const AddressMode edge, const bool stencil) {
 		SamplerDesc sampler;
 		sampler.addressU = sampler.addressV = edge;
 		mLinear = own(Engine::instance()->rhi()->createSampler(sampler));
-		mPass = own(createFinalDepthRenderPass());
+		mPass = own(createFinalDepthRenderPass(stencil));
 		resize(data);
 	}
 
