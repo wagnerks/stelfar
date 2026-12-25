@@ -165,7 +165,7 @@ const uint kSfeShadeFur = 4u;
 const uint kSfeShadeHair = 5u;
 // - kSfeShadeEye: an eye, a wet ball in its socket. Its share is its clearcoat and w the coat's roughness, as the usual
 //   surface's. What makes it wet to look at are two bright patches it mirrors besides, each with an edge (sfeEyeMirrors,
-//   SfeLitSurface::eyeSun and eyeSky); and the picture is not searched for what it mirrors (ssr.fs): that finds the lids.
+//   SfeLitSurface::eyeSun, eyeSky and eyeLamps); and the picture is not searched for what it mirrors (ssr.fs): that finds the lids.
 const uint kSfeShadeEye = 6u;
 vec4 sfeGBufferMaterial(float metallic, float specFactor, uint shading, float share, float second) {
     const float packed = float((shading << 5u) | uint(round(clamp(share, 0.0, 1.0) * 31.0))) / 255.0;

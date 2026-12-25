@@ -344,6 +344,7 @@ struct SfeLitSurface {
     float mirrors;   // the share it keeps of the sky's light it mirrors, 1 all; its coat's apart
     float eyeSun;    // an eye's: how bright the sun lies on it (sfeEyeMirrors), 0 not at all
     float eyeSky;    // and the open sky, times the sky overhead
+    float eyeLamps;  // and a lamp, times its light there
     vec3 coatLight;  // light its coat mirrors besides the sky's, 0 none
     vec3 through;    // the colour of the light that comes through it from behind (MaterialComponent::translucency), its albedo unless said
     vec3 underTint;  // what the sun's light that comes out from under it is multiplied by, over its albedo; 1 nothing
@@ -479,6 +480,11 @@ const float kSfeSheenWrap = 0.85;
 // by kSfeEyeSpotTilt radians, its edge running a little. An even disc with an edge read as a dot stuck on the eye.
 const float kSfeEyeOut = 0.06;
 const float kSfeEyeSun = 0.22;
+const float kSfeEyeLamp = 0.12; // and a lamp at least
+// How much of a lamp's light gets to the eye's paint, past the wet and the lids round it: with all of it the white and the iris burnt out
+// evenly, as paper, and nothing on them shone.
+const float kSfeEyeUnder = 0.4;
+const float kSfeEyeGlow = 0.1; // the glow of its coat round a lamp's spot, of what it is: whole, it was a grey smear over the pupil
 const float kSfeEyeOpening = 0.17;
 const float kSfeEyeOpeningUp = 0.35;
 const float kSfeEyeOpeningSunward = 0.45;
@@ -560,6 +566,7 @@ void main() {
     surface.mirrors = 1.0;
     surface.eyeSun = 0.0;
     surface.eyeSky = 0.0;
+    surface.eyeLamps = 0.0;
     surface.coatLight = vec3(0.0);
     surface.underTint = vec3(1.0);
     surface.through = albedo;
@@ -572,6 +579,9 @@ void main() {
     specFactor = surface.specular;
     clearcoat = surface.coat;
     float ccRough = max(pbr.w, 0.04);
+    // What the coat mirrors of a light, the sun or a lamp: a dielectric's 4%, as smooth as the coat is.
+    const vec3 coatMirrors = vec3(0.04);
+    const float coatRough = max(ccRough, 0.08);
     // How far this pixel's surface is from the eye along the view, and whether it is a thin sheet: what the AO and the sun's
     // shadow are brought back to it by.
     bool viewSky;
@@ -629,6 +639,9 @@ void main() {
         const vec3 Ld = -light.Direction;
         if (light.Type == 2 && dot(Normal, Ld) > 0.001) {
             Lpoint += cookTorrance(Normal, V, Ld, albedo, F0, roughness, metallic, light.Color * PI, f90);
+            if (clearcoat > 0.01) {
+                Lpoint += clearcoat * cookTorrance(Normal, V, Ld, vec3(0.0), coatMirrors, coatRough, 0.0, light.Color * PI, 1.0);
+            }
             if (hairSheen > 0.0) {
                 Lpoint += hairSheen * light.Color * PI * sfeHairSheen(hairWay, V, Ld, albedo, roughness) * dot(Normal, Ld);
             }
@@ -644,7 +657,14 @@ void main() {
         }
         const float lit = 1.0 - PointLightCalculation(light, FragPos, Normal);
         const float size = light.size / max(distance(light.Position, FragPos), 1e-3);
-        Lpoint += lit * cookTorranceBall(Normal, V, Lp, albedo, F0, roughness, metallic, light.Color * reach, f90, size);
+        Lpoint += lit * cookTorranceBall(Normal, V, Lp, albedo * (surface.eye ? kSfeEyeUnder : 1.0), F0, roughness, metallic, light.Color * reach, f90, size);
+        if (surface.eye) {
+            // As it mirrors the sun: a spot with an edge.
+            Lpoint += lit * clearcoat * light.Color * reach * surface.eyeLamps * sfeEyeSpot(reflect(-V, Normal), Lp, max(size, kSfeEyeLamp));
+        }
+        if (clearcoat > 0.01) {
+            Lpoint += lit * clearcoat * (surface.eye ? kSfeEyeGlow : 1.0) * cookTorranceBall(Normal, V, Lp, vec3(0.0), coatMirrors, coatRough, 0.0, light.Color * reach, 1.0, size);
+        }
         if (hairSheen > 0.0) {
             Lpoint += lit * hairSheen * light.Color * reach * sfeHairSheen(hairWay, V, Lp, albedo, roughness) * dot(Normal, Lp);
         }
@@ -683,11 +703,9 @@ void main() {
     // among the others sees none.
     specular *= shading == kSfeShadeHair ? hairSheen : 1.0;
     if (clearcoat > 0.01) {
-        vec3 Fc0 = vec3(0.04);
         vec3 sunCol = sunColour * PI;
-        vec3 Fc = fresnelSchlickRoughness(max(dot(Normal, V), 0.0), Fc0, ccRough);
-        float coatRough = max(ccRough, 0.08);
-        Lo += cookTorrance(Normal, V, Lsun, vec3(0.0), Fc0, coatRough, 0.0, sunCol, 1.0) * clearcoat;
+        vec3 Fc = fresnelSchlickRoughness(max(dot(Normal, V), 0.0), coatMirrors, ccRough);
+        Lo += cookTorrance(Normal, V, Lsun, vec3(0.0), coatMirrors, coatRough, 0.0, sunCol, 1.0) * clearcoat;
         vec3 preCc = textureLod(prefilterMap, R, coatRough * MAX_REFLECTION_LOD).rgb * pc.iblStrength;
         vec2 brdfCc = texture(brdfLUT, vec2(max(dot(Normal, V), 0.0), coatRough)).rg;
         specular += preCc * (Fc * brdfCc.x + brdfCc.y) * clearcoat;
