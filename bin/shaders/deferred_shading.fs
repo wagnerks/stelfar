@@ -470,22 +470,39 @@ const float kSfeSheenWrap = 0.85;
 
 // What an eye mirrors that is brighter than all round it (kSfeShadeEye): x the sun, 0 to 1, a disc of kSfeEyeSun radians
 // round its middle, where the sun reaches the open kSfeEyeOut metres before the eye -- not by the shade of the lid and the
-// brow, which lies on what is under the wet; y the open sky, 0 to 1: most of it where it opens between what stands round, a
-// round of kSfeEyeOpening radians, as high as kSfeEyeOpeningUp, on the eye's side and towards the sun (kSfeEyeOpeningSunward),
-// where the sky is brightest; and kSfeEyeSkyFaint of it all over from kSfeEyeSky up. As even as that all of it was a flat bar
-// over the iris. The sky map alone has neither: its trees are near as bright as its sky, and more of it mirrored lay on the
-// eye as an even milky film.
+// brow, which lies on what is under the wet; y the open sky, 0 to 1: one small spot of it,
+// kSfeEyeOpening radians round, as high as kSfeEyeOpeningUp, on the eye's side and towards the sun (kSfeEyeOpeningSunward),
+// where the sky is brightest: the light in a drawn eye, by the pupil and at the same place in both. More of the sky lay on the
+// iris as a bar or a window. The sky map alone has neither: its trees are near as bright as its sky, and more of it mirrored
+// lay on the eye as an even milky film.
+// Neither spot is an even round nor has an edge (sfeEyeSpot): drawn out kSfeEyeSpotLong times one way and as much narrower the other, tilted
+// by kSfeEyeSpotTilt radians, its edge running a little. An even disc with an edge read as a dot stuck on the eye.
 const float kSfeEyeOut = 0.06;
 const float kSfeEyeSun = 0.22;
-const vec2 kSfeEyeSky = vec2(0.34, 0.52);
-const float kSfeEyeSkyFaint = 0.1;
-const float kSfeEyeOpening = 0.36;
-const float kSfeEyeOpeningUp = 0.73;
-const float kSfeEyeOpeningSunward = 0.8;
+const float kSfeEyeOpening = 0.17;
+const float kSfeEyeOpeningUp = 0.35;
+const float kSfeEyeOpeningSunward = 0.45;
+const float kSfeEyeSpotLong = 1.22;
+const float kSfeEyeSpotTilt = 0.5;
+float sfeEyeSpot(vec3 way, vec3 to, float size) {
+    if (dot(way, to) <= 0.0) {
+        return 0.0;
+    }
+    const vec3 side = cross(vec3(0.0, 1.0, 0.0), to);
+    const vec3 across = length(side) > 1e-3 ? normalize(side) : vec3(1.0, 0.0, 0.0);
+    const vec3 off = way - to;
+    const vec2 flat_ = vec2(dot(off, across), dot(off, cross(to, across)));
+    const vec2 along = vec2(cos(kSfeEyeSpotTilt), sin(kSfeEyeSpotTilt));
+    const vec2 at = vec2(dot(flat_, along) / kSfeEyeSpotLong, dot(flat_, vec2(-along.y, along.x)) * kSfeEyeSpotLong) / size;
+    const float round_ = atan(at.y, at.x + 1e-6);
+    const float far = length(at) / (1.0 + 0.06 * cos(2.0 * round_ + 0.9) + 0.04 * cos(3.0 * round_ + 2.2));
+    // A bright middle and an edge that runs a little: squared twice, not a smear dying away from the very middle.
+    return exp(-1.4 * far * far * far * far);
+}
 vec2 sfeEyeMirrors(vec3 at, vec3 normal, vec3 toEye, vec3 toSun) {
     const vec3 way = reflect(-toEye, normal);
-    float sun = smoothstep(cos(1.25 * kSfeEyeSun), cos(0.75 * kSfeEyeSun), dot(way, toSun));
-    if (sun > 0.0) {
+    float sun = sfeEyeSpot(way, toSun, kSfeEyeSun);
+    if (sun > 0.01) {
         const vec3 before = at + normal * kSfeEyeOut;
         float rim;
         const int layer = selectCascade(before, pc.cascadeCount > 0 ? pc.cascadeCount : int(cascadedShadow.color_and_misc.w + 0.5), rim);
@@ -496,8 +513,7 @@ vec2 sfeEyeMirrors(vec3 at, vec3 normal, vec3 toEye, vec3 toSun) {
     }
     const vec2 aside = toEye.xz / max(length(toEye.xz), 1e-3) + kSfeEyeOpeningSunward * toSun.xz / max(length(toSun.xz), 1e-3);
     const vec2 heading = aside / max(length(aside), 1e-3) * cos(kSfeEyeOpeningUp);
-    const float opening = smoothstep(cos(1.35 * kSfeEyeOpening), cos(0.7 * kSfeEyeOpening), dot(way, vec3(heading.x, sin(kSfeEyeOpeningUp), heading.y)));
-    return vec2(sun, max(opening, kSfeEyeSkyFaint * smoothstep(kSfeEyeSky.x, kSfeEyeSky.y, way.y)));
+    return vec2(sun, sfeEyeSpot(way, vec3(heading.x, sin(kSfeEyeOpeningUp), heading.y), kSfeEyeOpening));
 }
 
 void main() {
@@ -679,7 +695,9 @@ void main() {
         if (surface.eye) {
             const vec2 patches = sfeEyeMirrors(FragPos, Normal, V, Lsun) * clearcoat;
             Lo += sunColour * patches.x * surface.eyeSun;
-            specular += textureLod(prefilterMap, vec3(0.0, 1.0, 0.0), 0.5 * MAX_REFLECTION_LOD).rgb * pc.iblStrength * patches.y * surface.eyeSky;
+            // So bright it is nearly white, as it burns out in an eye.
+            const vec3 overhead = textureLod(prefilterMap, vec3(0.0, 1.0, 0.0), 0.5 * MAX_REFLECTION_LOD).rgb;
+            specular += mix(overhead, vec3(sfeLuma(overhead)), 0.8) * pc.iblStrength * patches.y * surface.eyeSky;
         }
     }
     specular *= materialAO;

@@ -17,24 +17,25 @@ layout(SFE_SET(0, 15), std140) uniform PushConstants {
     SfeSssBlock params;
 };
 
-const float kOff[7] = float[](-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0);
-const vec3 kW[7] = vec3[](
-    vec3(0.020, 0.002, 0.000),
-    vec3(0.070, 0.018, 0.004),
-    vec3(0.170, 0.110, 0.045),
-    vec3(0.400, 0.620, 0.780),
-    vec3(0.170, 0.110, 0.045),
-    vec3(0.070, 0.018, 0.004),
-    vec3(0.020, 0.002, 0.000)
+// How much of the light comes out where it went in, and how much of it so far round that, a tap's metres (params.radius) apart: at
+// none, one, two and three of them, by colour; between them it goes evenly, past three it is gone at kReach.
+const vec3 kStays = vec3(0.435, 0.700, 0.888);
+const vec3 kGoes[4] = vec3[](
+    vec3(0.281, 0.190, 0.078),
+    vec3(0.281, 0.190, 0.078),
+    vec3(0.116, 0.031, 0.007),
+    vec3(0.033, 0.003, 0.000)
 );
+const float kReach = 3.5;
+const int kTaps = 24;
 
 float scattersAt(vec2 uv) {
     return sfeScatters(texture(gNormal, uv).xyz, texture(gMaterial, uv).r);
 }
 
 // The light that goes in under the skin comes out again round where it went in, the red furthest: the picture spread
-// over the skin by params.radius metres a tap, so a shadow's edge on it is as soft seen close as from afar. In pixels
-// a tap it was a few millimetres close up, and the edge sharp. Taken only from what scatters too (not the shirt by
+// over the skin by so many of params.radius metres, so a shadow's edge on it is as soft seen close as from afar. In pixels
+// it was a few millimetres close up, and the edge sharp. Taken only from what scatters too (not the shirt by
 // the neck) and lies on the same surface (not the cheek behind an ear). The sun's shadow on it is spread as far
 // (sfe_sun_shadow.glsl): this spreads the colour, which keeps most of its blue and green where it is.
 void main() {
@@ -52,24 +53,27 @@ void main() {
         return;
     }
 
-    // A tap's metres across the screen here, in UV.
+    // params.radius metres across the screen here, in UV.
     float depth = max(abs((matrices.view * vec4(world, 1.0)).z), 1e-3);
     vec2 texel = params.radius * 0.5 * abs(vec2(matrices.projection[0][0], matrices.projection[1][1])) / depth;
     float reach = 4.0 * params.radius;
 
-    vec3 acc = vec3(0.0);
-    vec3 wsum = vec3(0.0);
-    for (int i = 0; i < 7; ++i) {
-        vec2 uvH = TexCoords + vec2(kOff[i], 0.0) * texel;
-        vec2 uvV = TexCoords + vec2(0.0, kOff[i]) * texel;
-        vec3 pH = sfeScenePosition(sceneDepth, uvH, matrices.invProjection, matrices.invView);
-        vec3 pV = sfeScenePosition(sceneDepth, uvV, matrices.invProjection, matrices.invView);
-        float aH = exp(-dot(pH - world, pH - world) / (reach * reach)) * scattersAt(uvH);
-        float aV = exp(-dot(pV - world, pV - world) / (reach * reach)) * scattersAt(uvV);
-        vec3 wH = kW[i] * aH;
-        vec3 wV = kW[i] * aV;
-        acc += texture(sceneHdr, uvH).rgb * wH + texture(sceneHdr, uvV).rgb * wV;
-        wsum += wH + wV;
+    // Taps round about, each farther than the last and a golden angle on from it, turned otherwise in each pixel and frame: in rows at even steps, as
+    // they were, what is bright by a dark hollow (a lid's edge in the sun by the eye's corner) lay in it as so many pale copies.
+    float noise = sfeResolvedNoise(gl_FragCoord.xy, SFE_JITTER);
+    vec3 acc = center * kStays;
+    vec3 wsum = kStays;
+    for (int i = 0; i < kTaps; ++i) {
+        float far = (float(i) + noise) / float(kTaps) * kReach;
+        float turn = 2.39996323 * float(i) + 6.2831853 * noise;
+        vec2 uv = TexCoords + far * vec2(cos(turn), sin(turn)) * texel;
+        vec3 there = sfeScenePosition(sceneDepth, uv, matrices.invProjection, matrices.invView);
+        float same = exp(-dot(there - world, there - world) / (reach * reach)) * scattersAt(uv);
+        int ring = min(int(far), 3);
+        vec3 goes = ring < 3 ? mix(kGoes[ring], kGoes[ring + 1], far - float(ring)) : kGoes[3] * (kReach - far) / (kReach - 3.0);
+        vec3 w = goes * same * (kReach / float(kTaps));
+        acc += texture(sceneHdr, uv).rgb * w;
+        wsum += w;
     }
     vec3 blurred = acc / max(wsum, vec3(1e-4));
     vec3 outc = mix(center, blurred, clamp(mask * params.strength, 0.0, 1.0));

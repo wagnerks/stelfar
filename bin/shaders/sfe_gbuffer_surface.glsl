@@ -443,6 +443,11 @@ void main() {
         if (pc.skin > 0.0) {
             sss = max(sss, sfeUserSkin(linAlb, pc.skin));
         }
+        // An eye is no skin, however warm its white: the scatter spread the ball over the lids as pale copies of its corner,
+        // and the lids over the ball.
+        if (shading == kSfeShadeEye) {
+            sss = 0.0;
+        }
     }
 #ifdef SFE_GBUFFER_FUR
     // Darker down among the strands, where less of the light gets in, each strand a shade of its own; its normal leant
