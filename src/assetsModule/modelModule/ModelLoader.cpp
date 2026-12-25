@@ -5,6 +5,7 @@
 #include <assimp/GltfMaterial.h>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
+#include <json/reader.h>
 #include <json/value.h>
 
 #include "Animation.h"
@@ -40,6 +41,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <map>
@@ -351,11 +353,31 @@ namespace {
 	// KHR_materials_diffuse_transmission, how much of the light behind a surface comes through it scattered. By the material's name,
 	// as Assimp numbers materials in the order it meets them.
 	constexpr const char* kDiffuseTransmission = "$mat.gltf.diffuseTransmission.factor";
+	// A .glb's own text: its first chunk, after a header of 12 bytes, the chunk's length and its kind (glTF 2.0, 4.4).
+	Json::Value glbJson(const std::string& path) {
+		const auto file = SFE::FileSystem::readBytes(path);
+		Json::Value root;
+		uint32_t length = 0;
+		if (file.size() < 20) {
+			return root;
+		}
+		std::memcpy(&length, file.data() + 12, sizeof(length));
+		if (length > file.size() - 20) {
+			return root;
+		}
+		std::string errors;
+		const std::unique_ptr<Json::CharReader> reader(Json::CharReaderBuilder().newCharReader());
+		if (!reader->parse(file.data() + 20, file.data() + 20 + length, &root, &errors)) {
+			SFE::LogsModule::Logger::LOG_ERROR("glb %s: %s", path.c_str(), errors.c_str());
+		}
+		return root;
+	}
+
 	void readDiffuseTransmission(const aiScene& scene, const std::string& path) {
-		if (!path.ends_with(".gltf")) {
+		if (!path.ends_with(".gltf") && !path.ends_with(".glb")) {
 			return;
 		}
-		const auto gltf = SFE::FileSystem::readJson(path);
+		const auto gltf = path.ends_with(".glb") ? glbJson(path) : SFE::FileSystem::readJson(path);
 		for (const auto& material : gltf["materials"]) {
 			const auto& factor = material["extensions"]["KHR_materials_diffuse_transmission"]["diffuseTransmissionFactor"];
 			if (!factor.isNumeric()) {
@@ -1329,18 +1351,19 @@ void ModelLoader::readMaterialData(SFE::Material& material, aiMaterial* assimpMa
 			material.castsShadow = false;
 		}
 		// A cut-out with a thickness under it (KHR_materials_volume) bounds a body: the outside of a tuft of needles, not
-		// a thin leaf, or a body of glass, not a wall of it (Material::thickness). glTF calls a surface of no thickness thin-walled.
+		// a thin leaf, or a body of glass, not a wall of it (Material::thickness); so does a solid surface some light comes
+		// through (KHR_materials_diffuse_transmission): skin, wax. glTF calls a surface of no thickness thin-walled.
 		float thickness = 0.f;
-		if ((material.alphaCutout || material.transparent) && assimpMaterial->Get(AI_MATKEY_VOLUME_THICKNESS_FACTOR, thickness) == AI_SUCCESS) {
+		if ((material.alphaCutout || material.transparent || material.translucency > 0.f) && assimpMaterial->Get(AI_MATKEY_VOLUME_THICKNESS_FACTOR, thickness) == AI_SUCCESS) {
 			material.thickness = std::max(thickness, 0.f);
 		}
 		// And how thick that body is at each texel: its thickness texture's green, a share of the factor. Where it is as
 		// thick as the factor no sun comes through (a twig drawn among the needles), where it is not thick at all as much
-		// as the material lets through (sfeThrough). In the subsurface's place, which a cut-out never reads for its own; none
+		// as the material lets through (sfeThrough). In the subsurface's place, which such a body never reads for its own; none
 		// there reads as no thickness anywhere.
 		aiString thicknessFile;
 		unsigned int thicknessUv = 0;
-		if (material.alphaCutout && material.thickness > 0.f && assimpMaterial->GetTexture(AI_MATKEY_VOLUME_THICKNESS_TEXTURE, &thicknessFile, nullptr, &thicknessUv) == AI_SUCCESS
+		if ((material.alphaCutout || material.translucency > 0.f) && material.thickness > 0.f && assimpMaterial->GetTexture(AI_MATKEY_VOLUME_THICKNESS_TEXTURE, &thicknessFile, nullptr, &thicknessUv) == AI_SUCCESS
 			&& thicknessFile.length > 0 && thicknessFile.C_Str()[0] != '*') {
 			auto* const fallback = &TextureHandler::instance()->mDefaultTex;
 			for (const auto& candidate : textureFileCandidates(thicknessFile.C_Str(), directory)) {

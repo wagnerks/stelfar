@@ -22,14 +22,14 @@ struct SfeDeferredBlock {
     float fillSky; // the sky's light overhead a fill of a shade is given for (MaterialComponent::fillLight), 0 as given
     float debugTerm;
 
-    float sssWrap; // how far the sun's light goes round what scatters it under itself
+    float sssWrap; // how far a light goes round what scatters it under itself
     float sssStrength;
     float sheenStrength;
     float rimStrength;
 
     float taaFrame SFE_INIT(-1.f); // -1 without TAA
     float volumeCount;
-    float reserved0;
+    float sssThrough; // how much of a light behind a body that scatters it under itself comes through where it is thin
     float reserved1;
     SfeAmbientVolume volumes[kSfeAmbientVolumes];
     // What stands over the scene (SkyCoverPass): world to its map, and x the share of the sky it takes (0: no map), y

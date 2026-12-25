@@ -223,7 +223,9 @@ void main() {
     sfeUserSurfaceLate(roughness, metallic, specF, coat);
     uint maps = uint(m.mapMask + 0.5);
     const bool thin = m.clearcoat < 0.01 && (maps & 16u) != 0u;
-    float lastChannel = m.clearcoat < 0.01 ? sfeThrough(m.relief2.x, 0.0) : clamp(m.clearcoatRough, 0.04, 1.0);
+    // A solid body (bit 256, no cut-out) has no thickness map here: as thick as it gets, nothing comes through it.
+    const float thick = (maps & 256u) != 0u && m.alphaCutoff <= 0.0 ? 1.0 : 0.0;
+    float lastChannel = m.clearcoat < 0.01 ? sfeThrough(m.relief2.x, thick) : clamp(m.clearcoatRough, 0.04, 1.0);
     gMaterial = sfeGBufferMaterial(metallic, specF, thin ? kSfeShadeThin : kSfeShadeLit, coat, lastChannel);
     gNormal = vec4(Nw, (1.0 - gl_FragDepth) * clip.w);
     gAlbedoSpec = vec4(linAlb, clamp(roughness, 0.04, 1.0));

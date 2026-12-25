@@ -482,7 +482,10 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	mPostParams.seen = Math::Vec4(seen.dazzle, seen.toDark > 0.f ? seen.toDark : gfx.adaptationSpeed, seen.count > 0 ? seen.veil : 0.f,
 		1.f / (std::max)(seen.wide * seen.wide, 1e-6f));
 	// A still picture is seen by an eye used to it (adaptSeconds below).
-	mPostParams.pupil = Math::Vec4(SFE::Clocks::stillPicture() ? 1.f : seen.pupil, 0.f, 0.f, 0.f);
+	static float& brightPlaces = Params::value("Graphics", "exposure bright", 0.f, { .help = "Auto exposure: the share of the "
+		"brightness of the picture's bright places (the root of its luminance's mean square) the eye is used to at the least, "
+		"so what is lit in the dark is not burnt out. 0: the mean of the whole picture alone.", .min = 0.f, .max = 2.f });
+	mPostParams.pupil = Math::Vec4(SFE::Clocks::stillPicture() ? 1.f : seen.pupil, brightPlaces, 0.f, 0.f);
 	static_assert(Render::SeenLights::kMost == kSfeSeenLights);
 	for (size_t i = 0; i < Render::SeenLights::kMost; ++i) {
 		const auto light = i < seen.count ? seen.lights[i] : Render::SeenLight{};

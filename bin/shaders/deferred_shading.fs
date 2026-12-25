@@ -99,9 +99,12 @@ float TechniqueVogelPoint(SfePointLight light, int layer, vec3 projCoords) {
 
 
 
-float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 Normal) {//return 0.0 - light, 1.0 - dark
+// `sunk`: metres towards the light it is looked up besides, for a side turned from the light that is lit from under
+// (sfeFromUnder): past the body it is the side of, which the map has, so only what else stands before the light shades it.
+float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 Normal, float sunk) {//return 0.0 - light, 1.0 - dark
     const vec3 lightDir = normalize(light.Position - fragPosWorldSpace);
-    const float nDotL = clamp(dot(Normal, lightDir), 0.0, 1.0);
+    const float facing = dot(Normal, lightDir);
+    const float nDotL = clamp(facing, 0.0, 1.0);
     // texelSize is the PCF kernel, not 1/mapSize.
     const float mapTexel = 1.0 / 1024.0;
     // The light's bias as texels of its map, held between a little over half and one and a half; more the more the light
@@ -115,8 +118,8 @@ float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 No
     // degrees). Taken off the map's depth, as it was, it was a share of a depth that crowds towards the near plane: the
     // metres it stood for grew with the square of the way, some thirty centimetres to a metre ten metres from a lamp, and
     // whatever is smaller than that -- a bottle, a foot, a fence's rail -- cast no shadow there, or one apart from it.
-    const vec3 receiver = fragPosWorldSpace + (Normal * (light.texelSize.x + mapTexel) * sqrt(1.0 - nDotL * nDotL)
-        + lightDir * mapTexel * biasTexels) * 2.0 * reach;
+    const vec3 receiver = fragPosWorldSpace + (Normal * (light.texelSize.x + mapTexel) * sqrt(max(1.0 - facing * facing, 0.0))
+        + lightDir * mapTexel * biasTexels) * 2.0 * reach + lightDir * sunk;
 
     int layer = 0;
     vec3 projCoords = vec3(0.0);
@@ -347,7 +350,9 @@ struct SfeLitSurface {
     float eyeLamps;  // and a lamp, times its light there
     vec3 coatLight;  // light its coat mirrors besides the sky's, 0 none
     vec3 through;    // the colour of the light that comes through it from behind (MaterialComponent::translucency), its albedo unless said
-    vec3 underTint;  // what the sun's light that comes out from under it is multiplied by, over its albedo; 1 nothing
+    vec3 underTint;  // what a light that comes out from under it is multiplied by, over its albedo; 1 nothing
+    vec3 underFades; // how fast each colour of the light through it dies as it gets thicker: the power its thinness (1 none, 0 as thick
+                     // as its thickness map goes) is raised to; 1 all alike
     vec3 skyLight;   // what the sky's light on it, given back and mirrored, is multiplied by, 1 as it is: a place the sky is darker over
     float sheen;     // how much of the sheen it takes (a soft light and a rim, GraphicsSettings::sheenStrength), 0 none
 };
@@ -356,6 +361,33 @@ struct SfeLitSurface {
 // air between the eye and it, and how an outline is drawn over it (sfe_user_lighting.glsl, the engine's defaults change
 // nothing). Here, after every declaration above, so its functions may read them.
 #include "sfe_user_lighting.glsl"
+
+// What of a light from `L`, `light` of it falling on what faces it, comes out of a surface without having struck it there:
+// the one sum for the sun, the directional lights and the lamps, each in its own shadow.
+// - A sheet or a body of leaves (`translucency`, sfeThrough): lit from behind it glows in the colour of the light through it
+//   (SfeLitSurface::through), most where the eye looks towards the light through it.
+// - What scatters light under itself, skin (`under`, how much): the light goes round the edge it leaves the surface at, as far
+//   as pc.sssWrap has it, and through the body where that is thin (`thinness`, 1 of no thickness to 0): an ear, a wing of the
+//   nose, a finger, the redder the thicker it is, and nothing of a forearm. Let through whatever stood behind, the side
+//   turned from the light glowed orange, brighter the further it was turned, a forearm like an ear.
+vec3 sfeFromUnder(SfeLitSurface surface, vec3 N, vec3 V, vec3 L, vec3 light, float translucency, float under, float thinness) {
+    const float facing = dot(N, L);
+    vec3 from = vec3(0.0);
+    if (translucency > 0.0) {
+        const float intoLight = pow(max(dot(-V, L), 0.0), 6.0);
+        from += surface.through * translucency * (max(-facing, 0.0) * kSfeThroughBehind + intoLight * kSfeThroughIntoSun) / 3.14159265;
+    }
+    if (under > 0.0) {
+        const float wrap = max(pc.sssWrap, 0.0);
+        const float round_ = clamp((facing + wrap) / max(1.0 + wrap, 1e-3), 0.0, 1.0) * 0.25;
+        const float behind = max(-facing, 0.0) * pc.sssThrough / 3.14159265;
+        from += surface.albedo * under * (surface.underTint * round_ + pow(vec3(max(thinness, 1e-4)), surface.underFades) * behind);
+    }
+    return from * light;
+}
+// Metres a body light comes through may be thick, about: how far towards a lamp a side turned from it is looked up in its
+// shadow map (PointLightCalculation's `sunk`).
+const float kSfeUnderThick = 0.03;
 
 // A surface's own small relief's shade, read off what the screen holds round the pixel, so that every surface with a normal
 // map has it, not only one whose height map is read (the ground's stones also cast theirs by it, gVelocity's a): from here a
@@ -551,8 +583,8 @@ void main() {
     const float hairSheen = shading == kSfeShadeHair ? sfeCoat(pbr) : 0.0;
     const vec3 hairWay = shading == kSfeShadeHair ? sfeHairWay(Normal, pbr.w) : vec3(0.0);
     // What lets the sun through (see sfeThrough).
-    const float translucency = (shading == kSfeShadeThin || shading == kSfeShadeLit) && clearcoat < 0.01
-        ? smoothstep(0.1, 1.0, pbr.w) : 0.0;
+    const bool letsThrough = (shading == kSfeShadeThin || shading == kSfeShadeLit) && clearcoat < 0.01;
+    const float translucency = letsThrough && sssAmt <= 0.05 ? smoothstep(0.1, 1.0, pbr.w) : 0.0;
     // The application's say in what it is lit with, before anything below reads it (sfeUserLitSurface).
     SfeLitSurface surface;
     surface.albedo = albedo;
@@ -569,6 +601,7 @@ void main() {
     surface.eyeLamps = 0.0;
     surface.coatLight = vec3(0.0);
     surface.underTint = vec3(1.0);
+    surface.underFades = vec3(1.0);
     surface.through = albedo;
     surface.skyLight = vec3(1.0);
     surface.sheen = 0.0;
@@ -578,6 +611,9 @@ void main() {
     metallic = surface.metallic;
     specFactor = surface.specular;
     clearcoat = surface.coat;
+    // What scatters light under it (skin), how much, and how thin the body is there (sfeFromUnder).
+    const float under = sssAmt > 0.05 && metallic < 0.25 && clearcoat < 0.5 ? sssAmt * max(pc.sssStrength, 0.0) : 0.0;
+    const float thinness = under > 0.0 && letsThrough ? clamp((pbr.w - 0.04) / 0.96, 0.0, 1.0) : 0.0;
     float ccRough = max(pbr.w, 0.04);
     // What the coat mirrors of a light, the sun or a lamp: a dielectric's 4%, as smooth as the coat is.
     const vec3 coatMirrors = vec3(0.04);
@@ -611,14 +647,9 @@ void main() {
         flash = glint * cookTorrance(Normal, V, Lsun, vec3(0.0), vec3(1.0), 0.3, 0.0, sunColour * PI, 1.0);
     }
 
-    // What lets the sun through, a leaf or a sheet of paper, glows lit from behind in the colour of the light through it
-    // (SfeLitSurface::through), most where the eye looks towards the sun through it. In shadow like the rest of the direct
-    // light.
-    if (translucency > 0.0) {
-        const float behind = max(dot(-Normal, Lsun), 0.0);
-        const float intoSun = pow(max(dot(-V, Lsun), 0.0), 6.0);
-        Lo += surface.through * sunColour * translucency * (behind * kSfeThroughBehind + intoSun * kSfeThroughIntoSun);
-    }
+    // What comes from under the surface and through it, in shadow like the rest of the direct light. The shadow there is only
+    // of what else stands before the sun (sfe_sun_shadow.glsl's sampleCascade), never of the skin's own turned side.
+    Lo += sfeFromUnder(surface, Normal, V, Lsun, sunColour * PI, translucency, under, thinness);
 
     // Everywhere, turned from the sun or not: what wraps on past where the sun leaves a surface (the light under the
     // skin, the sheen) is shadowed there as on the side facing it. Read only where the surface faced the sun, the
@@ -637,6 +668,9 @@ void main() {
     for (int idx = 0; idx < pc.pointLightsSize; idx++) {
         const SfePointLight light = plb.pointLight[idx];
         const vec3 Ld = -light.Direction;
+        if (light.Type == 2) {
+            Lpoint += sfeFromUnder(surface, Normal, V, Ld, light.Color * PI, translucency, under, thinness);
+        }
         if (light.Type == 2 && dot(Normal, Ld) > 0.001) {
             Lpoint += cookTorrance(Normal, V, Ld, albedo, F0, roughness, metallic, light.Color * PI, f90);
             if (clearcoat > 0.01) {
@@ -652,10 +686,21 @@ void main() {
         // Its reach and a spot's cone as everything lit by it has them (sfePointLightReach).
         vec3 Lp;
         const float reach = sfePointLightReach(light, FragPos, Lp);
-        if (reach <= 0.0 || dot(Normal, Lp) <= 0.001) {
+        if (reach <= 0.0) {
             continue;
         }
-        const float lit = 1.0 - PointLightCalculation(light, FragPos, Normal);
+        const float facing = dot(Normal, Lp);
+        const vec3 fromUnder = sfeFromUnder(surface, Normal, V, Lp, light.Color * reach, translucency, under, thinness);
+        if (facing <= 0.001 && max(fromUnder.r, max(fromUnder.g, fromUnder.b)) < 1e-5) {
+            continue;
+        }
+        // A sheet's shadow is looked up off its side towards the light, whichever way its one normal faces.
+        const float lit = 1.0 - PointLightCalculation(light, FragPos, translucency > 0.0 && facing < 0.0 ? -Normal : Normal,
+            under > 0.0 ? kSfeUnderThick * smoothstep(0.1, -0.1, facing) : 0.0);
+        Lpoint += lit * fromUnder;
+        if (facing <= 0.001) {
+            continue;
+        }
         const float size = light.size / max(distance(light.Position, FragPos), 1e-3);
         Lpoint += lit * cookTorranceBall(Normal, V, Lp, albedo * (surface.eye ? kSfeEyeUnder : 1.0), F0, roughness, metallic, light.Color * reach, f90, size);
         if (surface.eye) {
@@ -812,21 +857,7 @@ void main() {
         return;
     }
 
-    float sssW = sssAmt;
     vec3 lighting = ambient + Lo;
-    if (sssW > 0.05 && metallic < 0.25 && clearcoat < 0.5) {
-        float wrap = max(pc.sssWrap, 0.0);
-        float str = max(pc.sssStrength, 0.0);
-        float nDotL = dot(Normal, Lsun);
-        float wrapL = clamp((nDotL + wrap) / max(1.0 + wrap, 1e-3), 0.0, 1.0);
-        vec3 scatter = albedo * surface.underTint;
-        // Round the edge the sun leaves and no further: light goes a few millimetres under the skin (SSSPass spreads it),
-        // not through a hand. Let through whatever stood behind, the side turned from the sun glowed orange, brighter the
-        // further it was turned, a forearm like an ear. How far round is the wrap's alone: the shadow here is only of what
-        // else stands before the sun (sfe_sun_shadow.glsl's sampleCascade), never of the skin's own turned side.
-        vec3 sssL = scatter * sunColour * 3.14159265 * wrapL * 0.25 * sssW * str;
-        lighting += sssL * shadowFactor;
-    }
 
     // Sheen: a soft wrapped light and a rim on what the application says takes it (SfeLitSurface::sheen), by the sun's
     // colour held to a modest brightness.

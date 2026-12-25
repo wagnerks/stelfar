@@ -329,6 +329,10 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	drawData.shadowAmbient = renderDataHandle.graphics.shadowAmbient;
 	drawData.sssWrap = renderDataHandle.graphics.sssWrap;
 	drawData.sssStrength = renderDataHandle.graphics.sssStrength;
+	static float& sssThrough = Params::value("Skin", "through", 1.f, { .help = "How much of a light behind skin comes through it "
+		"where it is thin, an ear, a finger, by its thickness map (MaterialComponent::thickness): 1 as much as a white sheet "
+		"as thin would let through, 0 none.", .min = 0.f, .max = 6.f });
+	drawData.sssThrough = sssThrough;
 	// A fill of a surface's shade is the sky's light lifted there (MaterialComponent::fillLight): as bright as the sky
 	// overhead is now against the sky it is given for, as the rest of the shade goes, so at night it is near none.
 	static float& fillSky = Params::value("Light", "fill's sky", 0.f, { .help = "The sky's light overhead (the luminance of "

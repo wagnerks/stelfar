@@ -433,9 +433,12 @@ void main() {
         }
     }
     else {
-        sss = sfeMap(texture_subsurface, 32u).r;
-        if (sss < 0.001) {
-            sss = sfeMap(texture_subsurface, 32u).a;
+        // Where the material bounds a body light comes through (bit 256) the map is how thick that body is, read below.
+        if ((maps & 256u) == 0u) {
+            sss = sfeMap(texture_subsurface, 32u).r;
+            if (sss < 0.001) {
+                sss = sfeMap(texture_subsurface, 32u).a;
+            }
         }
         // Skin scatters as much as the material says it is skin (MaterialComponent::skin), each texel as the application
         // has it (sfeUserSkin); nothing else does, however brown: earth, bark, wood, a hide. Lighting and the SSS pass read
@@ -485,8 +488,8 @@ void main() {
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(Nw, roughness, normalLen), 0.04, 1.0);
     // A coat's roughness: the coat the surface has here, its material's or one given it on the way (sfeStyleSurface).
     // Else how much light comes through it, under no coat: less where a body is thick (its thickness in the subsurface's
-    // place, which a cut-out never reads). A thin sheet (bit 16) is shaded as one.
-    const bool body = cutout && (maps & 256u) != 0u;
+    // place). A thin sheet (bit 16) is shaded as one.
+    const bool body = (maps & 256u) != 0u;
     float lastChannel = coat < 0.5 / 31.0 ? sfeThrough(pc.relief2.x, body ? sfeMap(texture_subsurface, 32u).g : 0.0)
         : clamp(coatRough, 0.04, 1.0);
     if (shading == kSfeShadeHair) {

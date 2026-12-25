@@ -31,7 +31,7 @@ struct SfePostBlock {
     // The lights that shine into the eye (Render::SeenLights): x the luminance it adapts to over the picture's own, y how fast it follows
     // less light, per second, z how bright each is spread at its source, 0 none, w one over the square of the radians half of it is left at.
     vec4 seen;
-    vec4 pupil;           // x what the pupil lets in over what it would once used to the light, 1 used to it, yzw unused
+    vec4 pupil;           // x what the pupil lets in over what it would once used to the light, 1 used to it, y the share of its bright places' brightness it is used to at the least, zw unused
     vec4 seenWay[kSfeSeenLights];   // xyz the way to each from the eye, the view's
     vec4 seenLight[kSfeSeenLights]; // rgb what of it falls on the eye, 0 none
 };
