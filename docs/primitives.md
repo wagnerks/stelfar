@@ -114,6 +114,11 @@ The eye's exposure takes the same share where it stands (`SkyCoverPass::kEye`: w
 enclosures round it, to the power of the stops the eye does not make up), eased with its adaptation. The pass is there
 while either keeps some sky out; with only enclosures its map stays empty.
 
+What lies on the eye itself -- a haze, a dirty visor -- is drawn over the picture but is nothing the eye gets used to: the
+pass that lays it draws into a picture of its own, and tells the frame the one without it (`FinalPass::kMetered`), which
+the exposure goes by. Drawn into the resolved picture itself it would be in the next frame's too: that one is the temporal
+resolve's history.
+
 ## Particles
 
 A particle is let go with a look (`Particles::Look`), drawn where the look needs it:

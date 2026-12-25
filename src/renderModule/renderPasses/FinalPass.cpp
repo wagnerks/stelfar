@@ -420,7 +420,8 @@ void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render:
 		fill(cmd, pipeline, set, target, std::move(writes), post);
 	};
 
-	run(mLuminanceLogPipeline, sets[0], mLuminance[0], { { .set = sets[0], .binding = 0, .images{ { src, mSampler } } } });
+	const auto metered = renderDataHandle.frame.texture(kMetered);
+	run(mLuminanceLogPipeline, sets[0], mLuminance[0], { { .set = sets[0], .binding = 0, .images{ { metered ? metered : src, mSampler } } } });
 	for (size_t i = 1; i < mLuminance.size(); ++i) {
 		run(mLuminanceDownPipeline, sets[i], mLuminance[i], { { .set = sets[i], .binding = 0, .images{ { mLuminance[i - 1].texture, mSampler } } } });
 	}
