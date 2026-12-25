@@ -22,12 +22,12 @@ A program made with the engine carries these libraries in it or beside it, so gi
 
 ## Submodules
 
-Each has its licence in its own folder, but myPhysicsEngine: that is under the engine's own [LICENSE](LICENSE).
+Each has its licence in its own folder.
 
 | Library | Licence |
 |---|---|
 | Dear ImGui (`lib/imgui`) | MIT |
-| ECSS (`src/submodules/ecss`), myPhysicsEngine (`src/submodules/myPhysicsEngine`) | MIT, by the engine's author |
+| ECSS (`src/submodules/ecss`) | MIT, by the engine's author |
 | ENet (`src/submodules/enet`) | MIT |
 | Jolt Physics (`src/submodules/JoltPhysics`) | MIT |
 | meshoptimizer (`src/submodules/meshoptimizer`) | MIT |

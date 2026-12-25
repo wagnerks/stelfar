@@ -6,7 +6,6 @@
 #include "componentsModule/TransformComponent.h"
 #include "ecss/Types.h"
 #include "mathModule/Geometry.h"
-#include "myPhysicsEngine/Physics.h"
 #include "renderPasses/GUIPass.h"
 
 namespace SFE::Render {
@@ -133,11 +132,20 @@ namespace SFE::Render {
 		float mAlphaCommonGizmo = 0.f;
 
 
+		// A plane by three of its points.
+		struct Plane {
+			Math::Vec3 a;
+			Math::Vec3 b;
+			Math::Vec3 c;
+
+			Plane operator+(const Math::Vec3& shift) const { return { a + shift, b + shift, c + shift }; }
+		};
+
 		//constant helpers
 		static bool isLineAxis(Axis axis) { return axis == X || axis == Y || axis == Z; }
-		static Math::Vec3 findIntersectionRayWithPlane(const Math::Ray& ray, const PhysicsEngine::Triangle& plane);
-		static PhysicsEngine::Triangle getMouseRayPlane(const Math::Ray& ray, Axis plane, const TransformComponent* cameraTransform, const Math::Vec3& initialPos = { 0.f });
-		static PhysicsEngine::Triangle getCamPlane(Axis plane, const TransformComponent* cameraTransform, const Math::Vec3& initialPos = {0.f});
+		static Math::Vec3 findIntersectionRayWithPlane(const Math::Ray& ray, const Plane& plane);
+		static Plane getMouseRayPlane(const Math::Ray& ray, Axis plane, const TransformComponent* cameraTransform, const Math::Vec3& initialPos = { 0.f });
+		static Plane getCamPlane(Axis plane, const TransformComponent* cameraTransform, const Math::Vec3& initialPos = {0.f});
 
 		const std::array<Axis, 4> mAxisPlane {
 			NONE,
@@ -170,15 +178,15 @@ namespace SFE::Render {
 			Math::Vec3{0.f, 0.707f, 0.707f},//yz
 		};
 
-		const std::array<PhysicsEngine::Triangle, 7> mPlanes {
-			PhysicsEngine::Triangle{},//none
-			PhysicsEngine::Triangle{Math::Vec3(0.f, 0.f, 0.f), mAxisDirection[Y], mAxisDirection[Z]}, //X
-			PhysicsEngine::Triangle{Math::Vec3(0.f, 0.f, 0.f), mAxisDirection[X], mAxisDirection[Z]}, //Y
-			PhysicsEngine::Triangle{Math::Vec3(0.f, 0.f, 0.f), mAxisDirection[X], mAxisDirection[Y]}, //Z
+		const std::array<Plane, 7> mPlanes {
+			Plane{},//none
+			Plane{Math::Vec3(0.f, 0.f, 0.f), mAxisDirection[Y], mAxisDirection[Z]}, //X
+			Plane{Math::Vec3(0.f, 0.f, 0.f), mAxisDirection[X], mAxisDirection[Z]}, //Y
+			Plane{Math::Vec3(0.f, 0.f, 0.f), mAxisDirection[X], mAxisDirection[Y]}, //Z
 
-			PhysicsEngine::Triangle{Math::Vec3(0.f, 0.f, 0.f), mAxisDirection[X], mAxisDirection[Y]}, //XY
-			PhysicsEngine::Triangle{Math::Vec3(0.f, 0.f, 0.f), mAxisDirection[X], mAxisDirection[Z]}, //XZ
-			PhysicsEngine::Triangle{Math::Vec3(0.f, 0.f, 0.f), mAxisDirection[Y], mAxisDirection[Z]}, //YZ
+			Plane{Math::Vec3(0.f, 0.f, 0.f), mAxisDirection[X], mAxisDirection[Y]}, //XY
+			Plane{Math::Vec3(0.f, 0.f, 0.f), mAxisDirection[X], mAxisDirection[Z]}, //XZ
+			Plane{Math::Vec3(0.f, 0.f, 0.f), mAxisDirection[Y], mAxisDirection[Z]}, //YZ
 		};
 	};
 }
