@@ -9,13 +9,18 @@
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
 #include "systemsModule/systems/CameraUtils.h"
-#include "myPhysicsEngine/Physics.h"
 #include "renderPasses/GUIPass.h"
 #include "systemsModule/systems/CameraSystem.h"
 
 namespace SFE::Render {
 	namespace {
 		const Input::Action kDrag = Input::declare("gizmo_drag", { "LMB" });
+
+		// How far `point` is from the line through `ray`, whatever the length of its direction.
+		float distanceToLine(const Math::Vec3& point, const Math::Ray& ray) {
+			const auto from = point - ray.a;
+			return (from - ray.direction * (Math::dot(from, ray.direction) / Math::dot(ray.direction, ray.direction))).length();
+		}
 	}
 
 	// Over the world's listeners: while the pointer is on one of its handles, or it is dragged, the button is the gizmo's.
@@ -169,7 +174,7 @@ namespace SFE::Render {
 
 		const auto entityPos = transformComp->getPos(true);
 
-		if (PhysicsEngine::Physics::distancePointToLine(entityPos, mouseRay.a, mouseRay.direction) > (mGizmoRadius + mCommonGizmoOffset + mTipRadius) * mScaleCoef) {
+		if (distanceToLine(entityPos, mouseRay) > (mGizmoRadius + mCommonGizmoOffset + mTipRadius) * mScaleCoef) {
 			return {};
 		}
 
@@ -203,9 +208,9 @@ namespace SFE::Render {
 			auto resZ = findIntersectionRayWithPlane({ entityPos ,mAxisDirection[Z] }, getMouseRayPlane(mouseRay, Z, cameraTransform.get(), mouseRay.a));
 
 			{
-				const auto XD = PhysicsEngine::Physics::distancePointToLine(resX, mouseRay.a, mouseRay.direction);
-				const auto YD = PhysicsEngine::Physics::distancePointToLine(resY, mouseRay.a, mouseRay.direction);
-				const auto ZD = PhysicsEngine::Physics::distancePointToLine(resZ, mouseRay.a, mouseRay.direction);
+				const auto XD = distanceToLine(resX, mouseRay);
+				const auto YD = distanceToLine(resY, mouseRay);
+				const auto ZD = distanceToLine(resZ, mouseRay);
 
 				const float dif = mTipRadius * mScaleCoef;
 				const float gizmoStart = mGizmoStartRadius * mScaleCoef;
@@ -527,11 +532,11 @@ namespace SFE::Render {
 	}
 
 	//utils
-	Math::Vec3 Gizmo::findIntersectionRayWithPlane(const Math::Ray& ray, const PhysicsEngine::Triangle& plane) {
+	Math::Vec3 Gizmo::findIntersectionRayWithPlane(const Math::Ray& ray, const Plane& plane) {
 		return Math::intersectLinePlane(ray, plane.a, Math::cross(plane.c - plane.a, plane.b - plane.a)).value_or(Math::Vec3{});
 	}
 
-	PhysicsEngine::Triangle Gizmo::getMouseRayPlane(const Math::Ray& ray, Axis plane, const TransformComponent* cameraTransform, const Math::Vec3& initialPos) {
+	Gizmo::Plane Gizmo::getMouseRayPlane(const Math::Ray& ray, Axis plane, const TransformComponent* cameraTransform, const Math::Vec3& initialPos) {
 		switch (plane) {
 		case X: return getMouseRayPlane(ray, YZ, cameraTransform, initialPos);
 		case Y: return getMouseRayPlane(ray, XZ, cameraTransform, initialPos);
@@ -543,7 +548,7 @@ namespace SFE::Render {
 		}
 	}
 
-	PhysicsEngine::Triangle Gizmo::getCamPlane(Axis plane, const TransformComponent* cameraTransform, const Math::Vec3& initialPos) {
+	Gizmo::Plane Gizmo::getCamPlane(Axis plane, const TransformComponent* cameraTransform, const Math::Vec3& initialPos) {
 		switch (plane) {
 		case X: return getCamPlane(YZ, cameraTransform, initialPos);
 		case Y: return getCamPlane(XZ, cameraTransform, initialPos);

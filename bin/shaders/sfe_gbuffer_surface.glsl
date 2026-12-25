@@ -59,6 +59,8 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 
 #include "sfe_relief.glsl"
 #include "sfe_fragment_pixels.glsl"
+#include "sfe_from_eye.glsl"
+#include "sfe_surface_steps.glsl"
 
 #define pc sfeMaterials[vMaterial]
 
@@ -150,8 +152,8 @@ vec4 sfeMap(sampler2D map, uint bit) {
 void sfeSurfaceRelief() {
     sfeUv0 = TexCoords * pc.uvScale;
     const vec2 pixels = sfeFragmentPixels();
-    sfeUv0Dx = dFdx(sfeUv0) / pixels.x;
-    sfeUv0Dy = dFdy(sfeUv0) / pixels.y;
+    sfeUv0Dx = dFdx(TexCoords) * pc.uvScale / pixels.x;
+    sfeUv0Dy = dFdy(TexCoords) * pc.uvScale / pixels.y;
     SfeReliefFrame frame = sfeReliefFrame(vSurface, sfeUv0, TBN[2]);
     float depth = pc.relief.x;
     if (depth <= 0.0) {
@@ -265,6 +267,7 @@ float sfeLeanOf(vec3 smoothed, vec3 at) {
 
 void main() {
     // First: their derivatives before any pixel of the quad has gone its own way.
+    sfeTakeSteps(sfeWayFromEye(dFdx(vClip)), sfeWayFromEye(dFdy(vClip)));
     sfeSurfaceRelief();
     const float lean = sfeLeanOf(normalize(TBN[2]), FragPos);
     if (sfeNearFaded(gl_FragCoord)) {
@@ -382,7 +385,7 @@ void main() {
     // A game's own look over the surface: a shader that defines SFE_GBUFFER_STYLE declares sfeStyleSurface before
     // including this file and defines it after. It gets the colour as read, the normal, and the coat written below with
     // its last channel, and the shading model (sfe.glsl's kSfeShade..., sfeGBufferMaterial: kSfeShadeLit as it comes;
-    // of kSfeShadeHair the coat is its sheen and TBN[0] the way it goes),
+    // of kSfeShadeHair the coat is its sheen and TBN[0] the way it goes, of kSfeShadeGlint how much of the flash it has),
     // and turns them into its look before anything below is worked out from them.
     float coat = pc.clearcoat;
     float coatRough = pc.clearcoatRough;
@@ -430,15 +433,23 @@ void main() {
         }
     }
     else {
-        sss = sfeMap(texture_subsurface, 32u).r;
-        if (sss < 0.001) {
-            sss = sfeMap(texture_subsurface, 32u).a;
+        // Where the material bounds a body light comes through (bit 256) the map is how thick that body is, read below.
+        if ((maps & 256u) == 0u) {
+            sss = sfeMap(texture_subsurface, 32u).r;
+            if (sss < 0.001) {
+                sss = sfeMap(texture_subsurface, 32u).a;
+            }
         }
         // Skin scatters as much as the material says it is skin (MaterialComponent::skin), each texel as the application
         // has it (sfeUserSkin); nothing else does, however brown: earth, bark, wood, a hide. Lighting and the SSS pass read
         // the result from the normal's length.
         if (pc.skin > 0.0) {
             sss = max(sss, sfeUserSkin(linAlb, pc.skin));
+        }
+        // An eye is no skin, however warm its white: the scatter spread the ball over the lids as pale copies of its corner,
+        // and the lids over the ball.
+        if (shading == kSfeShadeEye) {
+            sss = 0.0;
         }
     }
 #ifdef SFE_GBUFFER_FUR
@@ -475,10 +486,11 @@ void main() {
     sfeUserSurfaceLate(roughness, metallic, specF, coat);
 
     gAlbedoSpec.a = clamp(sfeFilteredRoughness(Nw, roughness, normalLen), 0.04, 1.0);
-    // How much light comes through it, under no coat: less where a body is thick (its thickness in the subsurface's place, which
-    // a cut-out never reads). A thin sheet (bit 16) is shaded as one.
-    const bool body = cutout && (maps & 256u) != 0u;
-    float lastChannel = pc.clearcoat < 0.01 ? sfeThrough(pc.relief2.x, body ? sfeMap(texture_subsurface, 32u).g : 0.0)
+    // A coat's roughness: the coat the surface has here, its material's or one given it on the way (sfeStyleSurface).
+    // Else how much light comes through it, under no coat: less where a body is thick (its thickness in the subsurface's
+    // place). A thin sheet (bit 16) is shaded as one.
+    const bool body = (maps & 256u) != 0u;
+    float lastChannel = coat < 0.5 / 31.0 ? sfeThrough(pc.relief2.x, body ? sfeMap(texture_subsurface, 32u).g : 0.0)
         : clamp(coatRough, 0.04, 1.0);
     if (shading == kSfeShadeHair) {
         lastChannel = sfeHairWayPacked(normalize(Nw), TBN[0]);
@@ -490,7 +502,7 @@ void main() {
     if (shading == kSfeShadeLit && pc.fur.x > 0.0 && coat < 0.5 / 31.0) {
         shading = kSfeShadeFur;
     }
-    gMaterial = sfeGBufferMaterial(metallic, specF, shading, shading == kSfeShadeLit || shading == kSfeShadeHair ? coat : 0.0, lastChannel);
+    gMaterial = sfeGBufferMaterial(metallic, specF, shading, sfeTakesShare(shading) ? coat : 0.0, lastChannel);
 #ifdef SFE_GBUFFER_FUR
     // Low among the strands the sky's light is shut out as well, over what the occlusion map shuts out.
     float furOpen = 1.0 - 0.5 * (1.0 - vFurHeight) * pc.fur2.y;

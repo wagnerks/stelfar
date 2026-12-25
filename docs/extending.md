@@ -247,7 +247,16 @@ is described in its header.
   SSS pass read. Nothing else scatters so, whatever its colour: it used to be guessed from the albedo, which took earth,
   mud, bark and wood for skin, orange and waxy. A model gives it in its node's glTF extras (`skin`); an application sets
   it on the materials it knows are skin. A `SUBSURFACE` map still gives its own amount, texel by texel. The light that
-  comes out from under it is tinted by `SfeLitSurface::underTint` (`sfeUserLitSurface`).
+  comes out from under it, of the sun, a directional light and a lamp alike (`sfeFromUnder`, `deferred_shading.fs`), goes round
+  the edge the light leaves by Params `Skin/scatter wrap`, tinted by `SfeLitSurface::underTint` (`sfeUserLitSurface`).
+- **Light through a body** (`MaterialComponent::translucency` with a `thickness`, of a solid surface): an ear, a finger, a
+  candle glow lit from behind where they are thin. How thick it is at each texel is its thickness map, a share of
+  `thickness`, green, in the `SUBSURFACE` slot: glTF's own `KHR_materials_volume` with `KHR_materials_diffuse_transmission`.
+  Skin takes that light in by `Skin/through`, each colour dying with the thickness at its own rate
+  (`SfeLitSurface::underFades`: blood leaves the red); any other such surface as a body of leaves does (`SfeLitSurface::through`).
+  What else stands before the light shadows it: a lamp's map is asked `kSfeUnderThick` nearer the lamp than the surface.
+  A lamp's map keeps a closed body's far side alone, so it cannot tell how thick the body is: the map of the model has to.
+  From far, as a voxel or an impostor, nothing comes through such a body.
 - **Heightfield** (`componentsModule/HeightfieldComponent.h`): heights of any producer, which the physics collides with;
   its mesh `AssetsModule::heightfieldModel` and its height `heightfieldHeight` (`assetsModule/modelModule/Terrain.h`).
   Its `shifts` move samples in the drawn mesh alone, x, y and z, and its `diagonals` say how each cell is split:

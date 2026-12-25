@@ -39,9 +39,25 @@ vec3 sfeToneGain() {
     return sfeWarmth(params.warmth) * params.exposure * exposureScale();
 }
 
-// What the lens spreads round what is bright: the bloom close by, the glow wide round it.
+// What the eye spreads over the picture of a light that shines into it (params.seen): a veil round the way to it, dying away by the square of
+// the angle, its source in the picture or past its edge. Of the light itself, before the exposure: it blinds an eye used to the dark, and
+// is a faint haze once the eye is used to it.
+vec3 sfeVeil(vec2 uv) {
+    if (params.seen.z <= 0.0) {
+        return vec3(0.0);
+    }
+    const vec3 ray = normalize(vec3((uv * 2.0 - 1.0) * params.extra.yz, -1.0));
+    vec3 veil = vec3(0.0);
+    for (int i = 0; i < kSfeSeenLights; ++i) {
+        const float off = 2.0 * (1.0 - dot(ray, params.seenWay[i].xyz)); // the angle squared, near enough
+        veil += params.seenLight[i].rgb / (1.0 + off * params.seen.w);
+    }
+    return veil * params.seen.z;
+}
+
+// What the lens and the eye spread round what is bright: the bloom close by, the glow wide round it, the veil.
 vec3 sfeGlow(vec2 uv) {
-    vec3 glow = vec3(0.0);
+    vec3 glow = sfeVeil(uv);
     if (params.bloomStrength != 0.0) {
         glow += texture(bloomColor, uv).rgb * params.bloomStrength;
     }

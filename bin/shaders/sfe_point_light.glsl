@@ -10,7 +10,7 @@
 const int kSfePointLights = 12;
 struct SfePointLight {
     vec3 Position;
-    float pad0;
+    float size;     // metres, the radius of the ball it shines from: how wide what it draws on a mirror is; 0 a point
     vec2 texelSize;
     float bias;
     int samples;

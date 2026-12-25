@@ -737,9 +737,9 @@ namespace SFE::ClusterMeshTests {
 		bool& wanted = Params::value("Geometry", "clusters", false);
 		const bool was = wanted;
 		wanted = false;
-		auto* plain = AssetsModule::ModelLoader::instance()->reload("../tests/data/models/gas-tank/Gas Tank.dae");
+		auto* plain = AssetsModule::ModelLoader::instance()->reload("../tests/data/models/churn/churn.dae");
 		wanted = true;
-		auto* clustered = AssetsModule::ModelLoader::instance()->reload("../tests/data/models/gas-tank/Gas Tank.fbx");
+		auto* clustered = AssetsModule::ModelLoader::instance()->reload("../tests/data/models/churn/churn.fbx");
 		wanted = was;
 		ASSERT_TRUE(plain && clustered);
 		for (const auto* part : plain->getLODs()->front().meshes) {

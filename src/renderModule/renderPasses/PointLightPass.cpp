@@ -103,6 +103,7 @@ void PointLightPass::collectLights(const FrustumModule::Frustum& camFrustum, con
 		c.light.bias = lightSource->getBias();
 		c.light.samples = (std::clamp)(lightSource->getSamples(), 1, 64);
 		c.light.radius = lightSource->mRadius;
+		c.light.size = (std::max)(lightSource->mSize, 0.f);
 		c.light.linear = lightSource->mLinear;
 		c.light.quadratic = lightSource->mQuadratic;
 		c.world = transform->copyTransform();

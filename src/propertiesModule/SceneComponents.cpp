@@ -125,6 +125,7 @@ namespace SFE::PropertiesModule {
 		data["color"].append(color.z);
 
 		data["radius"] = component.mRadius;
+		data["size"] = component.mSize;
 		data["near"] = component.mNear;
 		data["linear"] = component.mLinear;
 		data["quadratic"] = component.mQuadratic;
@@ -158,6 +159,9 @@ namespace SFE::PropertiesModule {
 		}
 		if (data.isMember("radius")) {
 			component->mRadius = data["radius"].asFloat();
+		}
+		if (data.isMember("size")) {
+			component->mSize = data["size"].asFloat();
 		}
 		if (data.isMember("near")) {
 			component->mNear = data["near"].asFloat();
