@@ -133,7 +133,8 @@ the time and the field's words by the application's hook (`sfeUserFieldSpeck`, `
 the particles' and the fields', is laid out, lit and faded into what is behind it alike (`sfe_speck.glsl`): its own
 glow, and what it gives back of the key light where its shadows let it, of the sky, and of the lamps and the other
 directional lights (`Render::sceneLights`, as the lit scene has them), spread evenly or forwards as a speck in the air
-scatters it.
+scatters it. A field is drawn from the frame it is given, whether or not a particle was ever let go
+(`Particles::anyToShow`).
 
 ## Scatter
 

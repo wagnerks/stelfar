@@ -106,6 +106,13 @@ void ParticlePass::init(SystemsModule::RenderData&) {
 		mCaught.push_back(own(rhi->createBuffer(caught)));
 		mCaughtRead.push_back(0);
 	}
+	const std::vector<SfeParticle> none(kCapacity);
+	BufferDesc particles;
+	particles.size = sizeof(SfeParticle) * kCapacity;
+	particles.usage = BufferUsage::Storage;
+	particles.cpuAccess = CpuAccess::None;
+	particles.debugName = "particles";
+	mParticles = own(rhi->createBuffer(particles, none.data()));
 	BufferDesc shapes;
 	shapes.size = sizeof(uint32_t) * kShapeWords * kCatchers;
 	shapes.usage = BufferUsage::Storage;
@@ -145,12 +152,10 @@ void ParticlePass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	auto* rhi = Engine::instance()->rhi();
 	if (SFE::Clocks::restarting()) {
 		mHead = 0;
-		if (mParticles) {
-			static const std::vector<SfeParticle> none(kCapacity);
-			rhi->updateBuffer(mParticles, 0, sizeof(SfeParticle) * kCapacity, none.data());
-		}
+		static const std::vector<SfeParticle> none(kCapacity);
+		rhi->updateBuffer(mParticles, 0, sizeof(SfeParticle) * kCapacity, none.data());
 	}
-	// What the drops and the motes are drawn from, each frame: none until the first frame one lives.
+	// What the drops, the motes and the fields' specks are drawn with, each frame, whether or not any particle lives.
 	renderDataHandle.frame.set(FrameId::ParticleBuffer, { .buffer = mParticles });
 	const auto slot = frameSlot();
 	// What this slot's last step caught, done with now that the slot comes round again: told on.
@@ -178,16 +183,6 @@ void ParticlePass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	const auto gBuffer = frame.framebuffer(FrameId::GBufferFbo);
 	if (!mStep || !mChips || !Particles::alive(now) || !depth || !normal || !albedo || !material || !gBuffer) {
 		return;
-	}
-	if (!mParticles) {
-		const std::vector<SfeParticle> none(kCapacity);
-		BufferDesc desc;
-		desc.size = sizeof(SfeParticle) * kCapacity;
-		desc.usage = BufferUsage::Storage;
-		desc.cpuAccess = CpuAccess::None;
-		desc.debugName = "particles";
-		mParticles = own(rhi->createBuffer(desc, none.data()));
-		frame.set(FrameId::ParticleBuffer, { .buffer = mParticles });
 	}
 	const BufferHandle particles = mParticles;
 	const auto block = rhi->allocTransient(sizeof(SfeParticle) * kMaxSpawn);

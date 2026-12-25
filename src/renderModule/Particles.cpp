@@ -225,4 +225,9 @@ namespace SFE::Render::Particles {
 		}
 		return count;
 	}
+
+	bool anyToShow() {
+		std::lock_guard lock(gMutex);
+		return gEmitted > 0 || std::any_of(gFields.begin(), gFields.end(), [](const Field& field) { return field.count > 0; });
+	}
 }

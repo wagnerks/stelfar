@@ -136,6 +136,9 @@ namespace SFE::Render::Particles {
 	// The fields as given into `out` (SfeField, sfe_particle.glsl), those with no count left out, their specks' instances
 	// one after another from `first`; how many fields, and in `specks` how many specks they have in all.
 	uint32_t fields(SfeField (&out)[kSfeFields], uint32_t first, uint32_t& specks);
+	// Whether there is anything for the passes to show: a particle was ever let go, or a field given has specks. Rain
+	// falls and dust hangs in the air where nothing was let go yet.
+	bool anyToShow();
 
 	// One catcher on the GPU: SfeCatcher (sfe_particle.glsl).
 	// How many caught drops a frame slot holds until they are told back; the oldest give way past that.

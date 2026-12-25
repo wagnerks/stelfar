@@ -1,4 +1,5 @@
 ﻿#include <array>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <numeric>
@@ -25,6 +26,7 @@
 #include "rhi/NullRHI.h"
 #include "systemsModule/TasksManager.h"
 #include "systemsModule/systems/RenderSystem.h"
+#include "renderModule/renderPasses/ParticlePass.h"
 #include "renderModule/renderPasses/CascadedShadowPass.h"
 // Last: it brings <windows.h>, whose near/far macros no header after it may meet.
 #include "renderModule/renderPasses/GeometryPass.h"
@@ -651,6 +653,35 @@ namespace SFE::EngineTests {
 			added.pop_back();
 		}
 		EXPECT_EQ(features, 13u);
+	}
+
+	// A field of specks (rain, dust in the air) is drawn from the frame it is given, with no particle let go before it:
+	// the pass drawing it runs, and has the particles' buffer it binds. It stops with the field.
+	TEST(FeaturePasses, AFieldIsDrawnBeforeAnyParticleIsLetGo) {
+		namespace P = Render::Particles;
+		ASSERT_EQ(P::emitted(), 0u) << "a test before this one let a particle go: it tries nothing then";
+		auto& renderSystem = renderer();
+		const auto passes = Render::defaultPasses();
+		const auto runs = [&](const std::string& name) {
+			const auto& entries = passes.entries();
+			const auto found = std::find_if(entries.begin(), entries.end(), [&](const Render::PassEntry& entry) { return entry.name == name; });
+			return found != entries.end() && found->runs && found->runs(renderSystem.getRenderData());
+		};
+		step(1);
+		EXPECT_FALSE(runs("Particles"));
+		EXPECT_FALSE(runs("ParticleSprites")) << "nothing to show, and it runs";
+
+		P::field(1, P::Field{ .kind = 1, .count = 5 });
+		const Finally clear([] { P::field(1, {}); });
+		EXPECT_TRUE(runs("Particles"));
+		EXPECT_TRUE(runs("ParticleSprites")) << "the field waits for a particle";
+		EXPECT_FALSE(runs("ParticleLiquid")) << "a field is no drop";
+		step(1);
+		EXPECT_TRUE(static_cast<bool>(renderSystem.getRenderData().frame.buffer(Render::FrameId::ParticleBuffer)))
+			<< "the pass drawing the field has no buffer to bind";
+
+		P::field(1, {});
+		EXPECT_FALSE(runs("ParticleSprites"));
 	}
 
 	// The particles' passes are there before anything is let go, made with the renderer: the frame that first takes a

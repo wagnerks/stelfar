@@ -10,8 +10,8 @@
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::FrameId {
-	// The particles (Particles::GpuParticle, kCapacity of them), ParticlePass's once it has let one go: what the drops
-	// and the motes are drawn from.
+	// The particles (Particles::GpuParticle, kCapacity of them), ParticlePass's: what the drops and the motes are drawn
+	// from, and what the fields' specks are drawn after.
 	constexpr const char* ParticleBuffer = "particles.buffer";
 	// The drops' liquid's field as ParticleLiquidPass laid it this frame, for ParticleClearLiquidPass: none where it laid
 	// none.
@@ -41,7 +41,7 @@ namespace SFE::Render::RenderPasses {
 		FrameSets mChipSets;
 		Held<RenderPassHandle> mGBufferPass;
 		Held<BufferHandle> mQuad;
-		// The particles, made the first frame one lives.
+		// The particles, none alive as they are made.
 		Held<BufferHandle> mParticles;
 		uint32_t mHead = 0; // where the next let go goes
 		// The catchers' shapes, kShapeWords each, as last given (their versions); the drops caught, one ring a frame slot,
