@@ -345,10 +345,9 @@ struct SfeLitSurface {
     bool eye;        // an eye (kSfeShadeEye)
     float reflects;  // the share of its reflectance (F0) it keeps, 1 all: in the lights' highlights and in the sky's
     float mirrors;   // the share it keeps of the sky's light it mirrors, 1 all; its coat's apart
-    float eyeSun;    // an eye's: how bright the sun lies on it (sfeEyeMirrors), 0 not at all
-    float eyeSky;    // and the open sky, times the sky overhead
-    float eyeLamps;  // and a lamp, times its light there
     vec3 coatLight;  // light its coat mirrors besides the sky's, 0 none
+    float coatLamps; // the share its coat keeps of its own highlight of a lamp, 1 all
+    float lampsUnder; // the share of a lamp's light that gets to what is under its coat, 1 all
     vec3 through;    // the colour of the light that comes through it from behind (MaterialComponent::translucency), its albedo unless said
     vec3 underTint;  // what a light that comes out from under it is multiplied by, over its albedo; 1 nothing
     vec3 underFades; // how fast each colour of the light through it dies as it gets thicker: the power its thinness (1 none, 0 as thick
@@ -357,9 +356,19 @@ struct SfeLitSurface {
     float sheen;     // how much of the sheen it takes (a soft light and a rim, GraphicsSettings::sheenStrength), 0 none
 };
 
-// What an application changes in the light of what is drawn: what a surface is lit with, the sun's shadow on it, the
-// air between the eye and it, and how an outline is drawn over it (sfe_user_lighting.glsl, the engine's defaults change
-// nothing). Here, after every declaration above, so its functions may read them.
+// How much of the sun gets to a point of the world, by one look at its shadow map, for a mirrored spot of it to go by: 1 in
+// the open, less in a shadow by pc.shadowIntensity.
+float sfeSunAt(vec3 at) {
+    float rim;
+    const int layer = selectCascade(at, pc.cascadeCount > 0 ? pc.cascadeCount : int(cascadedShadow.color_and_misc.w + 0.5), rim);
+    const vec3 place = worldToShadowUv(layer, at);
+    return shadowUvOk(place) && place.z > textureLod(shadowMapDepth, vec3(place.xy, float(layer)), 0.0).r ? 1.0 - pc.shadowIntensity : 1.0;
+}
+
+// What an application changes in the light of what is drawn: what a surface is lit with, what it mirrors of the lights
+// besides, the sun's shadow on it, the air between the eye and it, and how an outline is drawn over it
+// (sfe_user_lighting.glsl, the engine's defaults change nothing). Here, after every declaration above, so its functions
+// may read them.
 #include "sfe_user_lighting.glsl"
 
 // What of a light from `L`, `light` of it falling on what faces it, comes out of a surface without having struck it there:
@@ -501,59 +510,6 @@ float sfeReliefShade(vec3 P, vec3 L) {
 // How far round what takes the sheen its soft light goes past the sun's edge (as SfeDeferredBlock::sssWrap has it for skin).
 const float kSfeSheenWrap = 0.85;
 
-// What an eye mirrors that is brighter than all round it (kSfeShadeEye): x the sun, 0 to 1, a disc of kSfeEyeSun radians
-// round its middle, where the sun reaches the open kSfeEyeOut metres before the eye -- not by the shade of the lid and the
-// brow, which lies on what is under the wet; y the open sky, 0 to 1: one small spot of it,
-// kSfeEyeOpening radians round, as high as kSfeEyeOpeningUp, on the eye's side and towards the sun (kSfeEyeOpeningSunward),
-// where the sky is brightest: the light in a drawn eye, by the pupil and at the same place in both. More of the sky lay on the
-// iris as a bar or a window. The sky map alone has neither: its trees are near as bright as its sky, and more of it mirrored
-// lay on the eye as an even milky film.
-// Neither spot is an even round nor has an edge (sfeEyeSpot): drawn out kSfeEyeSpotLong times one way and as much narrower the other, tilted
-// by kSfeEyeSpotTilt radians, its edge running a little. An even disc with an edge read as a dot stuck on the eye.
-const float kSfeEyeOut = 0.06;
-const float kSfeEyeSun = 0.22;
-const float kSfeEyeLamp = 0.12; // and a lamp at least
-// How much of a lamp's light gets to the eye's paint, past the wet and the lids round it: with all of it the white and the iris burnt out
-// evenly, as paper, and nothing on them shone.
-const float kSfeEyeUnder = 0.4;
-const float kSfeEyeGlow = 0.1; // the glow of its coat round a lamp's spot, of what it is: whole, it was a grey smear over the pupil
-const float kSfeEyeOpening = 0.17;
-const float kSfeEyeOpeningUp = 0.35;
-const float kSfeEyeOpeningSunward = 0.45;
-const float kSfeEyeSpotLong = 1.22;
-const float kSfeEyeSpotTilt = 0.5;
-float sfeEyeSpot(vec3 way, vec3 to, float size) {
-    if (dot(way, to) <= 0.0) {
-        return 0.0;
-    }
-    const vec3 side = cross(vec3(0.0, 1.0, 0.0), to);
-    const vec3 across = length(side) > 1e-3 ? normalize(side) : vec3(1.0, 0.0, 0.0);
-    const vec3 off = way - to;
-    const vec2 flat_ = vec2(dot(off, across), dot(off, cross(to, across)));
-    const vec2 along = vec2(cos(kSfeEyeSpotTilt), sin(kSfeEyeSpotTilt));
-    const vec2 at = vec2(dot(flat_, along) / kSfeEyeSpotLong, dot(flat_, vec2(-along.y, along.x)) * kSfeEyeSpotLong) / size;
-    const float round_ = atan(at.y, at.x + 1e-6);
-    const float far = length(at) / (1.0 + 0.06 * cos(2.0 * round_ + 0.9) + 0.04 * cos(3.0 * round_ + 2.2));
-    // A bright middle and an edge that runs a little: squared twice, not a smear dying away from the very middle.
-    return exp(-1.4 * far * far * far * far);
-}
-vec2 sfeEyeMirrors(vec3 at, vec3 normal, vec3 toEye, vec3 toSun) {
-    const vec3 way = reflect(-toEye, normal);
-    float sun = sfeEyeSpot(way, toSun, kSfeEyeSun);
-    if (sun > 0.01) {
-        const vec3 before = at + normal * kSfeEyeOut;
-        float rim;
-        const int layer = selectCascade(before, pc.cascadeCount > 0 ? pc.cascadeCount : int(cascadedShadow.color_and_misc.w + 0.5), rim);
-        const vec3 place = worldToShadowUv(layer, before);
-        if (shadowUvOk(place) && place.z > textureLod(shadowMapDepth, vec3(place.xy, float(layer)), 0.0).r) {
-            sun *= 1.0 - pc.shadowIntensity;
-        }
-    }
-    const vec2 aside = toEye.xz / max(length(toEye.xz), 1e-3) + kSfeEyeOpeningSunward * toSun.xz / max(length(toSun.xz), 1e-3);
-    const vec2 heading = aside / max(length(aside), 1e-3) * cos(kSfeEyeOpeningUp);
-    return vec2(sun, sfeEyeSpot(way, vec3(heading.x, sin(kSfeEyeOpeningUp), heading.y), kSfeEyeOpening));
-}
-
 void main() {
     const vec3 FragPos = sfeScenePosition(sceneDepth, TexCoords, matrices.invProjection, matrices.invView);
     const vec4 normalSample = texture(gNormal, TexCoords);
@@ -596,10 +552,9 @@ void main() {
     surface.eye = shading == kSfeShadeEye;
     surface.reflects = 1.0;
     surface.mirrors = 1.0;
-    surface.eyeSun = 0.0;
-    surface.eyeSky = 0.0;
-    surface.eyeLamps = 0.0;
     surface.coatLight = vec3(0.0);
+    surface.coatLamps = 1.0;
+    surface.lampsUnder = 1.0;
     surface.underTint = vec3(1.0);
     surface.underFades = vec3(1.0);
     surface.through = albedo;
@@ -702,13 +657,10 @@ void main() {
             continue;
         }
         const float size = light.size / max(distance(light.Position, FragPos), 1e-3);
-        Lpoint += lit * cookTorranceBall(Normal, V, Lp, albedo * (surface.eye ? kSfeEyeUnder : 1.0), F0, roughness, metallic, light.Color * reach, f90, size);
-        if (surface.eye) {
-            // As it mirrors the sun: a spot with an edge.
-            Lpoint += lit * clearcoat * light.Color * reach * surface.eyeLamps * sfeEyeSpot(reflect(-V, Normal), Lp, max(size, kSfeEyeLamp));
-        }
+        Lpoint += lit * cookTorranceBall(Normal, V, Lp, albedo * surface.lampsUnder, F0, roughness, metallic, light.Color * reach, f90, size);
+        Lpoint += lit * light.Color * reach * sfeUserMirrorsLamp(surface, Normal, V, Lp, size);
         if (clearcoat > 0.01) {
-            Lpoint += lit * clearcoat * (surface.eye ? kSfeEyeGlow : 1.0) * cookTorranceBall(Normal, V, Lp, vec3(0.0), coatMirrors, coatRough, 0.0, light.Color * reach, 1.0, size);
+            Lpoint += lit * clearcoat * surface.coatLamps * cookTorranceBall(Normal, V, Lp, vec3(0.0), coatMirrors, coatRough, 0.0, light.Color * reach, 1.0, size);
         }
         if (hairSheen > 0.0) {
             Lpoint += lit * hairSheen * light.Color * reach * sfeHairSheen(hairWay, V, Lp, albedo, roughness) * dot(Normal, Lp);
@@ -755,14 +707,10 @@ void main() {
         vec2 brdfCc = texture(brdfLUT, vec2(max(dot(Normal, V), 0.0), coatRough)).rg;
         specular += preCc * (Fc * brdfCc.x + brdfCc.y) * clearcoat;
         specular += Fc * clearcoat * surface.coatLight;
-        if (surface.eye) {
-            const vec2 patches = sfeEyeMirrors(FragPos, Normal, V, Lsun) * clearcoat;
-            Lo += sunColour * patches.x * surface.eyeSun;
-            // So bright it is nearly white, as it burns out in an eye.
-            const vec3 overhead = textureLod(prefilterMap, vec3(0.0, 1.0, 0.0), 0.5 * MAX_REFLECTION_LOD).rgb;
-            specular += mix(overhead, vec3(sfeLuma(overhead)), 0.8) * pc.iblStrength * patches.y * surface.eyeSky;
-        }
     }
+    // What the application has it mirror besides. The shadow over that sun is its own to ask for (sfeSunAt).
+    Lo += sunColour * sfeUserMirrorsSun(surface, FragPos, Normal, V, Lsun);
+    specular += sfeUserMirrorsSky(surface, Normal, V, Lsun);
     specular *= materialAO;
     float ao = mix(1.0, AmbientOcclusion, pc.ssaoAmount);
     ao = mix(ao, 1.0, clearcoat) * materialAO;
