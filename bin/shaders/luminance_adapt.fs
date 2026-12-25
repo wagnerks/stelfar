@@ -1,10 +1,12 @@
 #version 450 core
 #include "sfe.glsl"
 #include "sfe_post.glsl"
+#include "sfe_agx.glsl"
 // What the eye is used to, one texel carried from frame to frame: r the log luminance it has adapted to, easing
-// towards the frame's; g how much of the sun is in sight, for the lens flare, eased as well so a sun passing behind
-// leaves does not flicker it; b what the eye leaves of the exposure for what stands over it (sky_cover_eye.fs), eased
-// as r is, so walking under a wood the eye darkens with it.
+// towards the frame's and that of the lights that shine into it (params.seen), to more light and to less each at its own
+// speed; g how much of the sun is in sight, for the lens flare, eased as well so a sun passing behind leaves does not
+// flicker it; b what the eye leaves of the exposure for what stands over it (sky_cover_eye.fs), eased as r is, so walking
+// under a wood the eye darkens with it; a what the pupil lets in over what it would once used to the light.
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
 
@@ -15,8 +17,11 @@ layout(SFE_SET(0, 3)) uniform sampler2D eyeCover;    // r: SkyCoverPass's for th
 
 void main() {
     vec4 before = texture(previous, vec2(0.5));
-    float current = texture(frameLuminance, vec2(0.5)).r;
-    float follow = 1.0 - exp(-params.adaptSeconds * params.adaptSpeed);
+    // Used to no less light than it can make up for: else, long in the dark, it would first have to get back to where a lamp
+    // changes anything.
+    float current = clamp(log(exp(texture(frameLuminance, vec2(0.5)).r) + params.seen.x),
+        log(kExposureKey / kExposureMost), log(kExposureKey / kExposureLeast));
+    float follow = 1.0 - exp(-params.adaptSeconds * (current > before.r ? params.adaptSpeed : params.seen.y));
     float adapted = mix(before.r, current, clamp(follow, 0.0, 1.0));
 
     float visible = 0.0;
@@ -33,5 +38,5 @@ void main() {
     }
     float seen = mix(before.g, visible, clamp(1.0 - exp(-params.adaptSeconds * 12.0), 0.0, 1.0));
     float cover = mix(before.b, texture(eyeCover, vec2(0.5)).r, clamp(follow, 0.0, 1.0));
-    FragColor = vec4(adapted, seen, cover, 1.0);
+    FragColor = vec4(adapted, seen, cover, params.pupil.x);
 }

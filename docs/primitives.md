@@ -63,6 +63,10 @@ What used to be numbers of an environment component is the application's to appl
 - the sky's colour, the ground's bounce under the horizon, a grey overcast: inside radiance(direction);
 - how much of the sun gets through the air: the sun light's own colour and intensity;
 - the exposure: `RenderData::exposure`, which a frame input scales;
+- what shines into the eye: `RenderData::seen` (`Render::SeenLights`), which a frame input fills. A lamp in the face is a few pixels
+  of the picture and moves its mean brightness by nothing: given here, with what falls of it on the eye, it lays a veil over the
+  picture round itself and the eye adapts to it. There too: how fast the eye follows more light and less, and what the pupil adds
+  meanwhile. Empty, the eye follows the picture alone, both ways at `Graphics/adaptation speed`;
 - mist and haze: media.
 
 ## Media

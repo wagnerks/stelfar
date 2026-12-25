@@ -4,6 +4,8 @@
 // Shared with C++: renderModule/renderPasses/FinalPass.h is its home (renderModule/GpuShared.h).
 #include "sfe_shared.glsl"
 
+const int kSfeSeenLights = 4;
+
 struct SfePostBlock {
     float bloomStrength SFE_INIT(0.62f);
     float exposure SFE_INIT(0.92f);
@@ -22,10 +24,16 @@ struct SfePostBlock {
     float sunInFront;     // 1 when the sun is in front of the camera
     float aspect SFE_INIT(1.f);         // width over height
     float adaptSeconds;   // since the last frame; very large to adapt at once
-    float adaptSpeed SFE_INIT(1.f);     // how fast the eye follows, per second
+    float adaptSpeed SFE_INIT(1.f);     // how fast the eye follows more light, per second
     vec4 sunColor;        // rgb radiance of the sun, 0 without an outdoor sky
-    vec4 extra;           // x how strong the sun's rays are, yz unused, w the frame's number for the glare (bloom_extract.fs)
+    vec4 extra;           // x how strong the sun's rays are, yz how far the picture reaches aside and up a metre ahead of the eye, w the frame's number for the glare (bloom_extract.fs)
     vec4 glow;            // the wide glow: x how strong, y how far it spreads, z from how many times white, w unused
+    // The lights that shine into the eye (Render::SeenLights): x the luminance it adapts to over the picture's own, y how fast it follows
+    // less light, per second, z how bright each is spread at its source, 0 none, w one over the square of the radians half of it is left at.
+    vec4 seen;
+    vec4 pupil;           // x what the pupil lets in over what it would once used to the light, 1 used to it, yzw unused
+    vec4 seenWay[kSfeSeenLights];   // xyz the way to each from the eye, the view's
+    vec4 seenLight[kSfeSeenLights]; // rgb what of it falls on the eye, 0 none
 };
 
 #ifndef SFE_SHARED_TYPES
