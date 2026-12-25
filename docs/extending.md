@@ -21,7 +21,9 @@ is described in its header.
   (`sfeUserSurface`, early, `sfeUserSurfaceLate`, and `sfeUserSkin`: how much a texel of skin scatters); dissolve (`sfeUserDissolveKeeps`, `sfeUserDissolved`: what of a
   dissolving piece stays and in what colour, in the surface and in the shadow passes); glass (`sfeUserGlass`);
   lighting (`sfeUserLitSurface`: what a surface is lit with, its albedo and roughness, how much it mirrors, its sheen,
-  the colour of the light that comes through it;
+  the colour of the light that comes through it, how much of a lamp gets under its coat and shines in it;
+  `sfeUserMirrorsSun`, `sfeUserMirrorsSky`, `sfeUserMirrorsLamp`: spots of the lights it mirrors besides, of the application's own
+  shape, the light in a drawn eye;
   `sfeUserSunShadow`, `sfeUserAir`, `sfeUserOutlined`: how an outline is drawn); the finished picture's grade
   (`sfeUserGrade`, in the tonemap); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`);
   ground (`sfeUserGroundOffset`); specks round the camera and their outlines (`sfeUserFieldSpeck`, `sfeUserOutline` in
