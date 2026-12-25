@@ -53,7 +53,7 @@ namespace SFE::SystemsModule::TerrainCollider {
 		}
 	}
 
-	JPH::ShapeRefC shape(const std::vector<float>& heights, const int n, const float step, const Math::Vec3& corner) {
+	JPH::ShapeRefC shape(const std::vector<float>& heights, const int n, const float step, const Math::Vec3& corner, const float spare) {
 		if (n < 2 || heights.size() < static_cast<size_t>(n) * static_cast<size_t>(n)) {
 			return {};
 		}
@@ -68,6 +68,12 @@ namespace SFE::SystemsModule::TerrainCollider {
 		JPH::HeightFieldShapeSettings settings(samples.data(), JPH::Vec3::sZero(), JPH::Vec3(step, 1.f, step), static_cast<JPH::uint32>(n));
 		settings.mBlockSize = kBlock;
 		settings.mBitsPerSample = kBits;
+		if (spare > 0.f) {
+			// A field keeps no height outside the range it is made over.
+			const auto [low, high] = std::minmax_element(samples.begin(), samples.end());
+			settings.mMinHeightValue = *low - spare;
+			settings.mMaxHeightValue = *high + spare;
+		}
 		const auto field = settings.Create();
 		if (field.HasError()) {
 			return {};
@@ -117,6 +123,28 @@ namespace SFE::SystemsModule::TerrainCollider {
 		const int side = cells + 1;
 		const std::vector<float> holes(static_cast<size_t>(side) * static_cast<size_t>(side), kHole);
 		write(field, z, grid.n - 1 - (x + cells), side, side, holes.data(), allocator);
+	}
+
+	JPH::AABox relay(JPH::HeightFieldShape& field, const Grid& grid, const int x, const int z, const int width, const int depth,
+		const std::vector<float>& heights, JPH::TempAllocator& allocator) {
+		if (width < 1 || depth < 1 || x < 0 || z < 0 || x + width > grid.n || z + depth > grid.n
+			|| heights.size() < static_cast<size_t>(grid.n) * static_cast<size_t>(grid.n)) {
+			return {};
+		}
+		// The terrain's sample (i, j) is the field's u = j and v = n - 1 - i.
+		std::vector<float> samples(static_cast<size_t>(width) * static_cast<size_t>(depth));
+		for (int v = 0; v < width; ++v) {
+			for (int u = 0; u < depth; ++u) {
+				samples[static_cast<size_t>(v) * depth + u] = heights[static_cast<size_t>(z + u) * grid.n + (x + width - 1 - v)];
+			}
+		}
+		const auto moved = write(field, z, grid.n - (x + width), depth, width, samples.data(), allocator);
+		if (!moved.IsValid()) {
+			return {};
+		}
+		const auto along = [&](const float from, const int samplesOn) { return from + static_cast<float>(samplesOn) * grid.step; };
+		return JPH::AABox(JPH::Vec3(along(grid.corner.x, x - 1), grid.corner.y + moved.mMin.GetY(), along(grid.corner.z, z - 1)),
+			JPH::Vec3(along(grid.corner.x, x + width), grid.corner.y + moved.mMax.GetY(), along(grid.corner.z, z + depth)));
 	}
 
 	int samples(const int cells, const int per) {

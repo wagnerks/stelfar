@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
@@ -46,6 +47,7 @@
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
 #include "runtimeBridge/RuntimeBridge.h"
+#include "systemsModule/Ground.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 using namespace SFE::Render::RenderPasses;
@@ -260,7 +262,11 @@ struct ScatterPass::State {
 	// The field taken.
 	bool enabled = false;
 	ComponentsModule::HeightfieldComponent field;
+	ecss::EntityId fieldOf = ecss::INVALID_ID;
 	float fieldPos[3]{};
+	// Its land laid anew since the last frame, left on the world's thread (Ground::onRelaid).
+	std::mutex relaidMutex;
+	std::vector<Ground::Relaid> relaid;
 	float minHeight = 0.f;
 	float maxHeight = 0.f;
 	TextureHandle heights{};
@@ -459,12 +465,18 @@ struct ScatterPass::State {
 	void skylineBin(const SkylineWork& work, int bin, const SkylineNumbers& numbers, float& line, std::vector<FarCell>& cells) const;
 	void silhouettes(const SystemsModule::RenderData& data);
 	void waitSkyline();
+	// The bands (bandMin, bandMax) of samples x0 to x1, z0 to z1 of `heights` widened by them, and the field's lowest and
+	// highest.
+	void widenBands(const std::vector<float>& heights, int x0, int z0, int x1, int z1);
+	// The land laid anew taken: what stands on it placed again.
+	void takeRelaid();
 	uint32_t listStart(uint32_t list) const;
 };
 
 ScatterPass::ScatterPass() : mState(std::make_unique<State>()) {}
 
 ScatterPass::~ScatterPass() {
+	Ground::onRelaid(mState.get(), {});
 	mState->waitSkyline();
 	mState->letGoOfAll();
 	Scatter::taken(false);
@@ -965,6 +977,10 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 	s.takeScene(nullptr);
 	PropertiesModule::onSceneLoaded(this, [this](const PropertiesModule::SceneLoaded& scene) { mState->takeScene(&scene.entities); },
 		PropertiesModule::ToldOn::Device);
+	Ground::onRelaid(mState.get(), [state = mState.get()](const Ground::Relaid& relaid) {
+		std::lock_guard lock(state->relaidMutex);
+		state->relaid.push_back(relaid);
+	});
 
 	// What the last frame drew, by a command and in a panel (F1); its GPU time is the profiler's pass of this entry's
 	// name (F2), the things' shadows in the shadow pass's.
@@ -1036,6 +1052,7 @@ void ScatterPass::State::takeScene(const std::vector<ecss::EntityId>* only) {
 		}
 		layerBits = scatter->layers;
 		field = *heightfield;
+		fieldOf = source;
 		const auto pos = transform->getPos();
 		fieldPos[0] = pos.x;
 		fieldPos[1] = pos.y;
@@ -1050,9 +1067,8 @@ void ScatterPass::State::takeScene(const std::vector<ecss::EntityId>* only) {
 		return;
 	}
 	const float step = field.size / static_cast<float>(side - 1);
-	const auto [lo, hi] = std::minmax_element(h.begin(), h.end());
-	minHeight = *lo;
-	maxHeight = *hi;
+	minHeight = h.front();
+	maxHeight = h.front();
 	block = {};
 	block.field[0] = fieldPos[0];
 	block.field[1] = fieldPos[1];
@@ -1060,21 +1076,10 @@ void ScatterPass::State::takeScene(const std::vector<ecss::EntityId>* only) {
 	block.field[3] = field.size;
 	block.grid[0] = static_cast<float>(side);
 	block.grid[1] = step;
-	block.grid[2] = minHeight;
-	block.grid[3] = maxHeight;
 	bandSide = (std::max)(1, static_cast<int>(std::ceil(field.size / kBandCell)));
 	bandMin.assign(static_cast<size_t>(bandSide) * bandSide, std::numeric_limits<float>::max());
 	bandMax.assign(bandMin.size(), std::numeric_limits<float>::lowest());
-	for (uint32_t j = 0; j < side; ++j) {
-		for (uint32_t i = 0; i < side; ++i) {
-			const int bx = (std::min)(bandSide - 1, static_cast<int>(static_cast<float>(i) * step / kBandCell));
-			const int bz = (std::min)(bandSide - 1, static_cast<int>(static_cast<float>(j) * step / kBandCell));
-			const size_t band = static_cast<size_t>(bz) * bandSide + bx;
-			const float height = h[static_cast<size_t>(j) * side + i];
-			bandMin[band] = (std::min)(bandMin[band], height);
-			bandMax[band] = (std::max)(bandMax[band], height);
-		}
-	}
+	widenBands(h, 0, 0, static_cast<int>(side) - 1, static_cast<int>(side) - 1);
 	// And the cells given finer (HeightfieldFine), which may stand over or under their corners.
 	if (field.fine && field.fine->per > 0 && field.fine->cells.size() >= static_cast<size_t>(side - 1) * (side - 1)) {
 		const auto& fine = *field.fine;
@@ -1119,6 +1124,52 @@ void ScatterPass::State::takeScene(const std::vector<ecss::EntityId>* only) {
 	enabled = heights.id != 0;
 }
 
+void ScatterPass::State::widenBands(const std::vector<float>& from, const int x0, const int z0, const int x1, const int z1) {
+	const int side = field.samples;
+	const float step = field.size / static_cast<float>((std::max)(side - 1, 1));
+	for (int j = z0; j <= z1; ++j) {
+		for (int i = x0; i <= x1; ++i) {
+			const int bx = (std::min)(bandSide - 1, static_cast<int>(static_cast<float>(i) * step / kBandCell));
+			const int bz = (std::min)(bandSide - 1, static_cast<int>(static_cast<float>(j) * step / kBandCell));
+			const size_t band = static_cast<size_t>(bz) * bandSide + bx;
+			const float height = from[static_cast<size_t>(j) * side + i];
+			bandMin[band] = (std::min)(bandMin[band], height);
+			bandMax[band] = (std::max)(bandMax[band], height);
+			minHeight = (std::min)(minHeight, height);
+			maxHeight = (std::max)(maxHeight, height);
+		}
+	}
+	block.grid[2] = minHeight;
+	block.grid[3] = maxHeight;
+}
+
+void ScatterPass::State::takeRelaid() {
+	std::vector<Ground::Relaid> given;
+	{
+		std::lock_guard lock(relaidMutex);
+		given.swap(relaid);
+	}
+	for (const auto& one : given) {
+		if (one.entity != fieldOf || !one.now || one.samples != field.samples) {
+			continue;
+		}
+		// The skyline's work reads the heights.
+		waitSkyline();
+		field.heights = one.now;
+		widenBands(*one.now, one.x, one.z, one.x + one.width - 1, one.z + one.depth - 1);
+		// Whatever is placed there stands at the height it was placed at: forgotten, and placed again as any chunk that comes near.
+		const auto square = one.square();
+		for (auto it = chunks.begin(); it != chunks.end();) {
+			const auto key = (it++)->first;
+			const float ox = static_cast<float>(keyX(key)) * kChunk;
+			const float oz = static_cast<float>(keyZ(key)) * kChunk;
+			if (ox <= square.z && ox + kChunk >= square.x && oz <= square.w && oz + kChunk >= square.y) {
+				forgetChunk(key);
+			}
+		}
+	}
+}
+
 void ScatterPass::State::releaseScene() {
 	// The skyline's work reads the field's heights and the map: over before they go. The line itself was this field's.
 	waitSkyline();
@@ -1154,6 +1205,7 @@ void ScatterPass::State::releaseScene() {
 	// The heights are the engine's asset, kept for the process.
 	heights = {};
 	field = {};
+	fieldOf = ecss::INVALID_ID;
 	bandSide = 0;
 	bandMin.clear();
 	bandMax.clear();
@@ -1422,6 +1474,7 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
 	const auto camera = renderDataHandle.mCameraPos;
 	const auto numbers = Scatter::numbers();
+	s.takeRelaid();
 	s.block.eye[0] = camera.x;
 	s.block.eye[1] = camera.y;
 	s.block.eye[2] = camera.z;

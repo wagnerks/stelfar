@@ -152,6 +152,9 @@ namespace SFE {
 		void begin(uint32_t framesInFlight);
 		// Whether a laying again is on its way: nothing of where the pieces lie may change till it is put in place.
 		bool laying() const { return mRemake && mRemake->lay; }
+		// Whether nothing is still to be copied on the device to where it lies now, nor will be moved from there unasked: what is
+		// written where a piece lies (write) stays.
+		bool settled() const { return mMoves.empty() && !laying(); }
 		// After the frame's growths and cuts: one stretch cleared for each buffer whose growths were short of room in one
 		// range (or the buffer made larger, or laid again), and the buffers laid again smaller where they hold far less than
 		// they can.

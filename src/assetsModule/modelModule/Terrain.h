@@ -4,7 +4,12 @@
 #include <string>
 #include <vector>
 
-namespace SFE { struct Material; }
+namespace SFE {
+	struct Material;
+	struct Vertex3D;
+	template <class VertexType> struct MeshObject;
+	using MeshObject3D = MeshObject<Vertex3D>;
+}
 namespace SFE::ComponentsModule { struct HeightfieldComponent; }
 namespace SFE::Render { struct TextureHandle; }
 
@@ -43,9 +48,21 @@ namespace AssetsModule {
 	// The field's heights as an R32F texture, a texel a sample, row by row along z as HeightfieldComponent holds them: what
 	// a shader reads the ground's height from (exact at the samples, the cell's triangle between them its own to split).
 	// With cells given finer (HeightfieldFine) their heights follow in rows under those (sfeScatterGround reads them).
+	// Without `finer`, the samples alone, whatever cells are given finer: square, for what reads it by a share of the field.
 	// Kept as an asset by the field's key, made the first time it is asked for, on the device's thread or before the
-	// renderer. Empty for a field with fewer heights than samples squared.
-	SFE::Render::TextureHandle heightfieldHeightsTexture(const SFE::ComponentsModule::HeightfieldComponent& field);
+	// renderer; its heights given anew in it where the field is laid anew (heightfieldRelaid), the handle the same. Empty for a
+	// field with fewer heights than samples squared.
+	SFE::Render::TextureHandle heightfieldHeightsTexture(const SFE::ComponentsModule::HeightfieldComponent& field, bool finer = true);
+
+	// What is drawn of `field` made to show its heights as they are now over `width` x `depth` of its samples from (x, z), its
+	// key and all else of it as they were (SFE::Ground::relay, which is how to change them): its heights' textures, and of
+	// `pieces`, the meshes of the model made of it (heightfieldModel), those that reach there -- their vertices, their boxes and
+	// how far their levels of detail stray, the triangles the same. The world's thread.
+	void heightfieldRelaid(const SFE::ComponentsModule::HeightfieldComponent& field, const std::vector<SFE::MeshObject3D*>& pieces,
+		int x, int z, int width, int depth);
+	// Whether what is drawn of the fields of `field`'s key shows its heights: not once one of them was laid anew and this one has
+	// the heights it was made of, or other ones.
+	bool heightfieldShown(const SFE::ComponentsModule::HeightfieldComponent& field);
 
 	// The field's shifts and diagonals as a texture's RGBA32F texels, a texel a sample: x, y, z its shift, w 1 where the
 	// cell it is the first corner of is split across (HeightfieldComponent::diagonals), and 2 more where that cell is given

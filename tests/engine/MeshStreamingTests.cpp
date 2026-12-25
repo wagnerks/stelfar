@@ -2036,6 +2036,78 @@ namespace SFE::MeshStreamingTests {
 		rhi->destroyBuffer(pool.boundIndices());
 	}
 
+	// A mesh's vertices given anew (reshape) are what is read of it from the next frame, whether it is held whole or as a chain,
+	// at whichever level it holds then and at the finer ones it is given later; its entries tell its new box and how far its
+	// levels stray, while the frame before is drawn by its own.
+	TEST(MeshStreaming, AMeshReshapedIsReadAsItIsNow) {
+		Kept kept;
+		ASSERT_NE(kept.rhi, nullptr) << "the tests run on the None backend";
+		auto& stream = Params::value("Geometry", "stream", true);
+		const bool was = stream;
+		const EngineTests::Finally putBack([&] { stream = was; });
+		auto* registry = MeshVaoRegistry::instance();
+		registry->streamPlan({}, 0);
+		settle();
+		stream = false;
+		auto& whole = lasting(ball(16, 32));
+		registry->initMeshes({ &whole });
+		stream = true;
+		auto& chain = lasting(ball(20, 40));
+		registry->initMeshes({ &chain });
+		frame();
+		settle();
+		const auto wholeId = registry->get(&whole).meshId;
+		const auto chainId = registry->get(&chain).meshId;
+		const auto levels = static_cast<uint32_t>(levelsOf(chain).size());
+		ASSERT_GT(levels, 1u);
+		// Each twice as tall as it is, and moved by `up`: a ball's top, at 3, at 9 and then at 18.
+		const auto give = [&](Mesh<Vertex3D>& mesh, const float up) {
+			auto vertices = mesh.vertices;
+			for (auto& v : vertices) {
+				v.position.y = v.position.y * 2.f + up;
+			}
+			registry->reshape(&mesh, std::move(vertices), std::vector<float>(mesh.lodErrors.size(), 0.5f));
+		};
+		// The frame's table sent, which makes what was given, and its list with the moves.
+		const auto drawn = [&] {
+			Render::DeviceThread::run([&] { registry->sendTable(); }, "Mesh streaming test");
+			frame();
+		};
+		const auto expect = [&](const float top, const char* when) {
+			const auto table = registry->meshTable(wholeId, 1);
+			ASSERT_EQ(table.size(), 1u) << when;
+			EXPECT_NEAR(table[0].boundsMax[1], top, 1e-4f) << when;
+			expectWholeReads(*kept.rhi, whole, table[0], registry->vertexBuffers(), registry->indexBuffer(), when);
+			expectReads(*kept.rhi, chain, chainId, when);
+			for (const auto& entry : registry->meshTable(chainId, levels)) {
+				EXPECT_NEAR(entry.boundsMax[1], top, 1e-4f) << when;
+				EXPECT_EQ(entry.lodErrors[0], 0.5f) << when;
+			}
+		};
+		give(whole, 3.f);
+		give(chain, 3.f);
+		drawn();
+		expect(9.f, "reshaped at the coarsest");
+		// Finer, of the vertices it has now.
+		registry->streamPlan({ { chainId, 0u } }, 0);
+		settle();
+		ASSERT_EQ(registry->meshTable(chainId, 1)[0].lodHeld, 0u);
+		expect(9.f, "made finer after");
+		// Again, given twice before a frame: the last stands; and asked for coarser at once with it.
+		give(whole, 100.f);
+		give(chain, 100.f);
+		give(whole, 0.f);
+		give(chain, 0.f);
+		registry->streamPlan({ { chainId, levels - 1 } }, 1);
+		settle();
+		drawn();
+		expect(18.f, "reshaped again");
+		// Not one whose vertices are not as many.
+		registry->reshape(&chain, std::vector<Vertex3D>(3), {});
+		drawn();
+		expect(18.f, "given others");
+	}
+
 	// A mesh is made again on the device as it was laid, whatever Geometry/stream says by then: one laid whole while
 	// streaming was off is written whole again once it is on, and a chain laid while it was on is written as the chain it
 	// holds once it is off -- each read back where its entries say, as the device reads it.

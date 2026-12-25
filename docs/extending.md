@@ -270,6 +270,17 @@ is described in its header.
   moved the ground there (`setMoved`: pressed in, dug, heaped) -- the game's marks (`GroundMarksSystem::heightAt`), which
   it gives the physics too, so what stands by `at` stands where the bodies meet the ground. What builds from a
   heightfield's own description (its mesh, the scene's placements as it is loaded) reads `heightfieldHeight` itself.
+- **Land laid anew** (`SFE::Ground::relay`): a square of a heightfield's samples given other heights while the world
+  runs -- a pit opened, a mound carted away, twenty times a second where it settles bit by bit. What is drawn (the
+  pieces of the mesh it touches, the patch, the shadows), what bodies stand on, what grows there and `laid`/`at` all go by
+  the new heights from their next frame or step; bodies asleep on it are woken. Whoever keeps something worked out from
+  the ground listens (`onRelaid`): what was there and is now, and the square. The finer ground an application gave the
+  physics there (`PhysicsSystem::setFineGround`) is dropped with it, to be given anew. Not where the field has shifts,
+  diagonals or finer cells: those stay as they were. Nothing of it is kept: an application saves what it needs to lay
+  it so again.
+- **What goes through the ground** (`TerrainCollider::kGroup`): the collision group of every body the ground is made of, the
+  heightfields' and the finer squares'. A body whose `GroupFilter` says no to it does not meet the ground and meets all else:
+  a post dug in, a root.
 - **Light through a thin sheet** (`MaterialComponent::translucency`, 0 none, 1 all): the share of the scattered light behind
   a surface that comes through it, which the engine never guesses, neither from the alpha nor from a name: a leaf, a blade,
   a sheet of paper say it, a chain-link fence cut out by its alpha as a leaf is does not. A glTF material says it as the

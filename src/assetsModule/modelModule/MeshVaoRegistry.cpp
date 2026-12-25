@@ -339,6 +339,24 @@ namespace SFE {
 		mPool.recordMoves(cmd, moves, std::move(left));
 	}
 
+	namespace {
+		// The box round a mesh's vertices, into its table entry.
+		void boundsOf(const Mesh<Vertex3D>& mesh, GpuMesh& entry) {
+			if (mesh.vertices.empty()) {
+				return;
+			}
+			for (int i = 0; i < 3; ++i) {
+				entry.boundsMin[i] = entry.boundsMax[i] = mesh.vertices.front().position[i];
+			}
+			for (const auto& v : mesh.vertices) {
+				for (int i = 0; i < 3; ++i) {
+					entry.boundsMin[i] = (std::min)(entry.boundsMin[i], v.position[i]);
+					entry.boundsMax[i] = (std::max)(entry.boundsMax[i], v.position[i]);
+				}
+			}
+		}
+	}
+
 	void MeshVaoRegistry::place(Mesh<Vertex3D>* mesh, RenderMeshData& data, const MeshPool::Place at, std::vector<Vertex3D>& vertices,
 		std::vector<uint32_t>& indices) {
 		data.meshId = mNextMeshId++;
@@ -356,19 +374,9 @@ namespace SFE {
 		entry.indexCount = data.indexCount;
 		entry.firstVertex = data.firstVertex;
 		entry.vertexCount = data.vertexCount;
-		if (!mesh->vertices.empty()) {
-			for (int i = 0; i < 3; ++i) {
-				entry.boundsMin[i] = entry.boundsMax[i] = mesh->vertices.front().position[i];
-			}
-			for (const auto& v : mesh->vertices) {
-				for (int i = 0; i < 3; ++i) {
-					entry.boundsMin[i] = (std::min)(entry.boundsMin[i], v.position[i]);
-					entry.boundsMax[i] = (std::max)(entry.boundsMax[i], v.position[i]);
-				}
-				if (v.boneIDs[0] >= 0) {
-					entry.skinned = mesh->poseBounds ? 1 + mesh->poseBounds : 1;
-				}
-			}
+		boundsOf(*mesh, entry);
+		if (data.skinned) {
+			entry.skinned = mesh->poseBounds ? 1 + mesh->poseBounds : 1;
 		}
 		entry.lodCount = data.lodCount;
 		entry.uvMetres = uvMetres(*mesh);
@@ -475,20 +483,84 @@ namespace SFE {
 		}
 	}
 
-	void MeshVaoRegistry::writeEntries(const Streamed& chain) {
+	void MeshVaoRegistry::changing(const uint32_t first, const uint32_t count) {
 		// As the frame being drawn has it, where it was sent up with it -- all of them in the table as it was, where the pool
 		// was laid again since.
 		if (!mDrawn) {
-			for (uint32_t level = 0; level < chain.levels; ++level) {
-				const uint32_t id = chain.meshId + level;
+			for (uint32_t id = first; id < first + count; ++id) {
 				if (id < mSealedCount) {
 					mDrawnBefore.emplace_back(id, mMeshTable[id]);
 				}
 			}
 			mDrawnSorted = false;
 		}
+		mChanged.emplace_back(first, count);
+	}
+
+	void MeshVaoRegistry::writeEntries(const Streamed& chain) {
+		changing(chain.meshId, chain.levels);
 		entriesOf(chain, mPool.piece(chain.piece).at, &mMeshTable[chain.meshId]);
-		mChanged.emplace_back(chain.meshId, chain.levels);
+	}
+
+	void MeshVaoRegistry::reshape(Mesh<Vertex3D>* mesh, std::vector<Vertex3D> vertices, std::vector<float> lodErrors) {
+		std::lock_guard lock(mMutex);
+		if (!mesh || vertices.size() != mesh->vertices.size() || mesh->clusters || mesh->poseBounds != 0) {
+			LogsModule::Logger::LOG_ERROR("MeshVaoRegistry: a mesh is not to be reshaped: %s", !mesh ? "none" : mesh->clusters || mesh->poseBounds != 0
+				? "drawn by its clusters or its bones" : "its vertices are not as many");
+			return;
+		}
+		mReshaped[mesh] = { std::move(vertices), std::move(lodErrors) };
+	}
+
+	void MeshVaoRegistry::makeReshaped() {
+		// Written while something is still to be copied to where it lies, it would be copied over.
+		if (mReshaped.empty() || !mPool.settled()) {
+			return;
+		}
+		std::erase_if(mReshaped, [&](auto& given) {
+			auto& mesh = *given.first;
+			const auto put = mMeshVAO.find(given.first);
+			const uint32_t id = put == mMeshVAO.end() ? 0u : put->second.meshId;
+			const auto streamedAs = mStreamedOf.find(id);
+			auto* chain = id != 0 && streamedAs != mStreamedOf.end() ? &mStreamed[streamedAs->second] : nullptr;
+			// A worker reads its vertices for the finer level it makes ready.
+			if (chain && chain->busy) {
+				return false;
+			}
+			mesh.vertices = std::move(given.second.vertices);
+			mesh.lodErrors = std::move(given.second.lodErrors);
+			// Not put up yet, it is as it is then.
+			if (id == 0) {
+				return true;
+			}
+			if (!chain) {
+				mPool.write({ put->second.firstVertex, put->second.firstIndex }, mesh.vertices.data(), mesh.vertices.size(), nullptr, 0);
+			}
+			else if (chain->held < chain->levels) {
+				const auto order = MeshLevelWork::levelOrder(mesh);
+				std::vector<Vertex3D> held;
+				held.reserve(chain->prefix[chain->held]);
+				for (uint32_t place = 0; place < chain->prefix[chain->held]; ++place) {
+					held.push_back(mesh.vertices[order.vertices[place]]);
+				}
+				mPool.write(mPool.piece(chain->piece).at, held.data(), held.size(), nullptr, 0);
+			}
+			const uint32_t count = put->second.lodCount;
+			changing(id, count);
+			GpuMesh box{};
+			boundsOf(mesh, box);
+			for (uint32_t level = 0; level < count; ++level) {
+				auto& entry = mMeshTable[id + level];
+				for (int i = 0; i < 3; ++i) {
+					entry.boundsMin[i] = box.boundsMin[i];
+					entry.boundsMax[i] = box.boundsMax[i];
+				}
+				for (size_t e = 0; e < mesh.lodErrors.size() && e < kSfeMeshLodErrors; ++e) {
+					entry.lodErrors[e] = mesh.lodErrors[e];
+				}
+			}
+			return true;
+		});
 	}
 
 	bool MeshVaoRegistry::refine(Streamed& chain, const uint32_t level) {
@@ -816,6 +888,7 @@ namespace SFE {
 			}
 		}
 		mTablesLeft.clear();
+		makeReshaped();
 		const size_t count = mMeshTable.size();
 		if (!mTable || count > mTableCapacity) {
 			// Made again larger, whole.

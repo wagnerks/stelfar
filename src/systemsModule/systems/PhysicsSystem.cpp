@@ -27,6 +27,7 @@
 #include "core/Engine.h"
 #include "propertiesModule/SceneEvents.h"
 #include "systemsModule/Fields.h"
+#include "systemsModule/Ground.h"
 #include "systemsModule/TerrainCollider.h"
 #include "systemsModule/WakeReached.h"
 #include "logsModule/logger.h"
@@ -181,6 +182,10 @@ namespace SFE::SystemsModule {
 			return shapes;
 		}
 
+		// How far below a heightfield's lowest and above its highest the bodies' ground can be laid anew later (Ground::relay),
+		// metres: a deep pit's worth, for a hair of how finely its heights are kept.
+		constexpr float kSpareGround = 8.f;
+
 		// An entity's static collider: a heightfield's heights as a field (TerrainCollider; it stands unturned and
 		// unscaled), a prop's mesh.
 		std::vector<JPH::ShapeRefC> colliderShapes(const ecss::EntityId entity, const ModelComponent* model, const Math::Mat4& world) {
@@ -189,7 +194,7 @@ namespace SFE::SystemsModule {
 				if (n >= 2 && field->heights && field->heights->size() >= static_cast<size_t>(n) * static_cast<size_t>(n)) {
 					const float half = field->size * 0.5f;
 					const Math::Vec3 corner{ world[3][0] - half, world[3][1], world[3][2] - half };
-					if (auto shape = TerrainCollider::shape(*field->heights, n, field->size / static_cast<float>(n - 1), corner)) {
+					if (auto shape = TerrainCollider::shape(*field->heights, n, field->size / static_cast<float>(n - 1), corner, kSpareGround)) {
 						return { shape };
 					}
 				}
@@ -294,11 +299,20 @@ namespace SFE::SystemsModule {
 				mReplacedCapsules = std::move(*capsules);
 			}
 		});
+		// Land laid anew: in with the finer ground asked for, each in its turn. A field whose collider is not in the world yet is
+		// built with its heights as they are by then.
+		Ground::onRelaid(this, [this](const Ground::Relaid& relaid) {
+			FineGround given;
+			given.relaid = std::make_shared<const Ground::Relaid>(relaid);
+			std::lock_guard lock(mFineMutex);
+			mFineGiven.push_back(std::move(given));
+		});
 	}
 
 	PhysicsSystem::~PhysicsSystem() {
-		// Told of no scene once it is going, made by a SystemManager or not.
+		// Told of no scene once it is going, made by a SystemManager or not, nor of the land.
 		PropertiesModule::forgetSceneListeners(this);
+		Ground::onRelaid(this, {});
 	}
 
 	const JPH::ObjectVsBroadPhaseLayerFilter& PhysicsSystem::broadPhaseFilter() const {
@@ -471,11 +485,46 @@ namespace SFE::SystemsModule {
 
 	void PhysicsSystem::dropFine() {
 		auto& bodies = mWorld->GetBodyInterface();
-		for (const auto& [place, id] : mFine) {
-			bodies.RemoveBody(id);
-			bodies.DestroyBody(id);
+		for (const auto& [place, fine] : mFine) {
+			bodies.RemoveBody(fine.body);
+			bodies.DestroyBody(fine.body);
 		}
 		mFine.clear();
+	}
+
+	JPH::AABox PhysicsSystem::relayTerrain(JPH::HeightFieldShape& field, const TerrainCollider::Grid& grid, const Ground::Relaid& relaid) {
+		auto& bodies = mWorld->GetBodyInterface();
+		int x0 = relaid.x;
+		int z0 = relaid.z;
+		int x1 = relaid.x + relaid.width - 1;
+		int z1 = relaid.z + relaid.depth - 1;
+		const auto cellOf = [](const uint64_t place) { return std::pair{ static_cast<int>(static_cast<uint32_t>(place >> 32)), static_cast<int>(static_cast<uint32_t>(place)) }; };
+		// The finer ground lying on it goes, and the land is whole again where that was cut in.
+		for (auto it = mFine.begin(); it != mFine.end();) {
+			const auto [x, z] = cellOf(it->first);
+			const auto fine = it->second;
+			if (!relaid.under(x, z, fine.cells)) {
+				++it;
+				continue;
+			}
+			bodies.RemoveBody(fine.body);
+			bodies.DestroyBody(fine.body);
+			x0 = (std::min)(x0, x);
+			z0 = (std::min)(z0, z);
+			x1 = (std::max)(x1, x + fine.cells);
+			z1 = (std::max)(z1, z + fine.cells);
+			it = mFine.erase(it);
+		}
+		const auto moved = TerrainCollider::relay(field, grid, x0, z0, x1 - x0 + 1, z1 - z0 + 1, *relaid.now, *mTempAllocator);
+		// What stays beside it cut again: its edge's samples may have been given back with those.
+		for (const auto& [place, fine] : mFine) {
+			if (const auto [x, z] = cellOf(place); x <= x1 && x + fine.cells >= x0 && z <= z1 && z + fine.cells >= z0) {
+				TerrainCollider::cut(field, grid, x, z, fine.cells, *mTempAllocator);
+			}
+		}
+		// Its shape's middle where it was: a body is moved by how far that went.
+		bodies.NotifyShapeChanged(mTerrainBody, mTerrainShape->GetCenterOfMass(), false, JPH::EActivation::DontActivate);
+		return moved;
 	}
 
 	void PhysicsSystem::swapFine() {
@@ -498,15 +547,25 @@ namespace SFE::SystemsModule {
 		};
 		bool cut = false;
 		for (const auto& ground : given) {
+			if (ground.relaid) {
+				if (ground.relaid->entity == mTerrainEntity && ground.relaid->samples == grid.n) {
+					if (const auto moved = relayTerrain(*field, grid, *ground.relaid); moved.IsValid()) {
+						wake(moved);
+					}
+					cut = true;
+				}
+				continue;
+			}
 			const uint64_t place = static_cast<uint64_t>(static_cast<uint32_t>(ground.x)) << 32 | static_cast<uint32_t>(ground.z);
 			JPH::BodyID id;
 			if (ground.field) {
 				const auto [found, fresh] = mFine.try_emplace(place);
 				if (fresh) {
 					JPH::BodyCreationSettings body(ground.field, JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Static, kStatic);
-					found->second = addOrSay(bodies, *mWorld, body, "a finer piece of the ground");
+					body.mCollisionGroup.SetGroupID(TerrainCollider::kGroup);
+					found->second = { addOrSay(bodies, *mWorld, body, "a finer piece of the ground"), ground.cells };
 					// None made, the coarse ground stays whole under it, and it is asked for again with the next given.
-					if (found->second.IsInvalid()) {
+					if (found->second.body.IsInvalid()) {
 						mFine.erase(found);
 						continue;
 					}
@@ -514,19 +573,20 @@ namespace SFE::SystemsModule {
 					cut = true;
 				}
 				else {
-					bodies.SetShape(found->second, ground.field, false, JPH::EActivation::DontActivate);
+					bodies.SetShape(found->second.body, ground.field, false, JPH::EActivation::DontActivate);
 				}
-				id = found->second;
+				id = found->second.body;
 				if (ground.lower.IsValid()) {
 					wake(ground.lower);
 				}
 			}
 			else if (const auto found = mFine.find(place); found != mFine.end()) {
-				const auto moved = TerrainCollider::setHeights(*bodies.GetShape(found->second), ground.u, ground.v, ground.width, ground.height,
+				const auto body = found->second.body;
+				const auto moved = TerrainCollider::setHeights(*bodies.GetShape(body), ground.u, ground.v, ground.width, ground.height,
 					ground.heights, *mTempAllocator);
-				bodies.NotifyShapeChanged(found->second, JPH::Vec3::sZero(), false, JPH::EActivation::DontActivate);
+				bodies.NotifyShapeChanged(body, JPH::Vec3::sZero(), false, JPH::EActivation::DontActivate);
 				if (moved.IsValid()) {
-					id = found->second;
+					id = body;
 					wake(moved);
 				}
 			}
@@ -572,6 +632,9 @@ namespace SFE::SystemsModule {
 			for (const auto& shape : shapes) {
 				changed.Encapsulate(shape->GetLocalBounds());
 				JPH::BodyCreationSettings body(shape, JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Static, kStatic);
+				if (TerrainCollider::isGround(*shape)) {
+					body.mCollisionGroup.SetGroupID(TerrainCollider::kGroup);
+				}
 				if (const auto id = addOrSay(bodies, *mWorld, body, "a static collider"); !id.IsInvalid()) {
 					made.push_back(id);
 				}

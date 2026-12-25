@@ -16,6 +16,7 @@
 #include "componentsModule/TransformComponent.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
+#include "systemsModule/Ground.h"
 #include "systemsModule/TerrainCollider.h"
 #include "systemsModule/systems/PhysicsSystem.h"
 
@@ -240,6 +241,105 @@ namespace SFE::EngineTests {
 		const auto ground = groundUnder(*physics, kFieldAt + 3.f, kFieldAt + 5.f);
 		ASSERT_TRUE(ground) << "not taken when told of by the next frame";
 		EXPECT_NEAR(*ground, expected, kFieldHeightNear);
+	}
+
+	// Land laid anew (Ground::relay) is what bodies stand on from the next frame: a pit several metres under the field's own
+	// lowest, what rested there falling into it. Finer ground laid over it goes with what it lay on -- the land whole again
+	// there, no hole where that was cut in --, that beside it stays; and it can be laid again.
+	TEST(Physics, LandLaidAnewIsWhatBodiesStandOn) {
+		auto& registry = ECSHandler::registry();
+		auto* physics = ECSHandler::getSystem<SystemsModule::PhysicsSystem>();
+		ASSERT_NE(physics, nullptr);
+		constexpr float kLandAt = 5000.f;
+		constexpr int kN = 65;
+		constexpr float kStepMetres = 1.f;
+		const auto entity = registry.takeEntity();
+		JPH::BodyID ball;
+		const Finally takeOut([&] {
+			if (!ball.IsInvalid()) {
+				physics->world().GetBodyInterface().RemoveBody(ball);
+				physics->world().GetBodyInterface().DestroyBody(ball);
+			}
+			physics->replaceStatic(entity, {});
+			step();
+			ECSHandler::destroyEntity(entity);
+			step();
+		});
+		registry.addComponent<TransformComponent>(entity, entity);
+		registry.pinComponent<TransformComponent>(entity)->setPos({ kLandAt, 2.f, kLandAt });
+		registry.addComponent<ComponentsModule::HeightfieldComponent>(entity,
+			ComponentsModule::HeightfieldComponent{ kN, kStepMetres * (kN - 1), std::make_shared<const std::vector<float>>(kN * kN, 0.f), 0x9200 });
+		step(3);
+		PropertiesModule::emitSceneLoaded({ "", entity, { entity } });
+		step();
+		const float corner = kLandAt - 0.5f * kStepMetres * (kN - 1);
+		const auto under = [&](const float x, const float z) { return groundUnder(*physics, corner + x, corner + z).value_or(-1000.f); };
+		ASSERT_NEAR(under(20.5f, 20.5f), 2.f, kFieldHeightNear);
+
+		// Two finer squares side by side, pressed 10 cm, over cells 16 to 24 and 24 to 32 along x, 16 to 24 along z.
+		const SystemsModule::TerrainCollider::Grid grid{ kN, kStepMetres, { corner, 2.f, corner } };
+		const auto pressed = [&](const int x) {
+			const int count = SystemsModule::TerrainCollider::samples(8, 4);
+			physics->setFineGround(x, 16, 8, SystemsModule::TerrainCollider::fine(grid, x, 16, 8, 4, std::vector<float>(static_cast<size_t>(count) * count, 1.9f), 0.2f), {});
+		};
+		pressed(16);
+		pressed(24);
+		JPH::BodyCreationSettings settings(new JPH::BoxShape(JPH::Vec3::sReplicate(0.2f)), JPH::RVec3(corner + 18.5f, 2.15f, corner + 20.5f), JPH::Quat::sIdentity(),
+			JPH::EMotionType::Dynamic, SystemsModule::PhysicsSystem::kMoving);
+		ball = physics->world().GetBodyInterface().CreateAndAddBody(settings, JPH::EActivation::Activate);
+		ASSERT_FALSE(ball.IsInvalid());
+		step(120);
+		ASSERT_NEAR(under(20.5f, 20.5f), 1.9f, kFieldHeightNear);
+		ASSERT_NEAR(under(28.5f, 20.5f), 1.9f, kFieldHeightNear);
+		const auto ballAt = [&] { return static_cast<float>(physics->world().GetBodyInterface().GetPosition(ball).GetY()); };
+		ASSERT_NEAR(ballAt(), 2.1f, 0.03f);
+
+		// A pit five metres deep, its flat bottom over samples 16 to 20 square, its rim at 14 and 22: under the first square alone.
+		const auto lay = [&](const float down) {
+			std::vector<float> heights;
+			for (int j = 14; j <= 22; ++j) {
+				for (int i = 14; i <= 22; ++i) {
+					const int out = (std::max)(std::abs(i - 18), std::abs(j - 18));
+					heights.push_back(out <= 2 ? -down : out == 3 ? -down * 0.5f : 0.f);
+				}
+			}
+			ASSERT_TRUE(Ground::relay(entity, 14, 14, 9, 9, heights));
+			step();
+		};
+		lay(5.f);
+		EXPECT_NEAR(under(18.5f, 18.5f), -3.f, 2.f * kFieldHeightNear);
+		EXPECT_NEAR(under(20.5f, 20.5f), -3.f + 1.25f + 1.25f, 0.6f) << "a hole, or the finer ground, where the pit's side is";
+		EXPECT_NEAR(under(16.5f, 23.5f), 2.f, kFieldHeightNear) << "the finer ground over the pit is still there past its rim";
+		EXPECT_NEAR(under(28.5f, 20.5f), 1.9f, kFieldHeightNear) << "the finer ground beside it is gone";
+		EXPECT_NEAR(under(24.5f, 20.5f), 1.9f, kFieldHeightNear) << "the land gives back over the finer ground beside it";
+		step(150);
+		EXPECT_NEAR(ballAt(), -2.8f, 0.05f) << "what rested there does not lie at the pit's bottom";
+		// Finer ground laid on it again, on the land there now, and the land filled in again.
+		pressed(16);
+		step();
+		EXPECT_NEAR(under(18.5f, 18.5f), 1.9f, kFieldHeightNear);
+		// What goes through the ground by its group goes through the finer as through the land's own.
+		{
+			class NotTheGround final : public JPH::GroupFilter {
+			public:
+				bool CanCollide(const JPH::CollisionGroup&, const JPH::CollisionGroup& other) const override {
+					return other.GetGroupID() != SystemsModule::TerrainCollider::kGroup;
+				}
+			};
+			auto& bodies = physics->world().GetBodyInterface();
+			for (const float x : { 18.5f, 40.5f }) {
+				settings.mPosition = JPH::RVec3(corner + x, 2.3f, corner + 20.5f);
+				settings.mCollisionGroup = JPH::CollisionGroup(new NotTheGround, 0, 0);
+				const auto through = bodies.CreateAndAddBody(settings, JPH::EActivation::Activate);
+				ASSERT_FALSE(through.IsInvalid());
+				step(60);
+				EXPECT_LT(static_cast<float>(bodies.GetPosition(through).GetY()), 0.f) << "held up by the ground at " << x;
+				bodies.RemoveBody(through);
+				bodies.DestroyBody(through);
+			}
+		}
+		lay(0.f);
+		EXPECT_NEAR(under(18.5f, 18.5f), 2.f, 2.f * kFieldHeightNear);
 	}
 
 	// An application's upright capsules go by the scenes' rule too: what a source reports is in the world at once while

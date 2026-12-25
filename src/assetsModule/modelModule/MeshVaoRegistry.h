@@ -81,6 +81,12 @@ namespace SFE {
 		// models about to be put up one after another (ModelLoader::loadAll) make the buffers larger once, not each time they
 		// are full.
 		void reserve(size_t vertices, size_t indices);
+		// A mesh's vertices given anew, as many of them and in the same order, its triangles and levels what they were
+		// (`lodErrors`: how far each level strays from it now, Mesh::lodErrors): the mesh the CPU keeps, its box, and what it holds
+		// on the device, all with one frame's table -- the next on which nothing is moved on the device and no finer level of its is
+		// on its way. Given again before that, the last stands. Any thread; from the call on, the mesh's vertices and lodErrors are
+		// the registry's to read. Not for a mesh with bones or drawn by its clusters: left as it is, and said.
+		void reshape(Mesh<Vertex3D>* mesh, std::vector<Vertex3D> vertices, std::vector<float> lodErrors);
 		// The vertices and indices a mesh takes as it is put up: all of them, or its coarsest level's where it is streamed.
 		static std::pair<size_t, size_t> roomAtLoad(const Mesh<Vertex3D>& mesh);
 
@@ -235,6 +241,11 @@ namespace SFE {
 		static void entriesOf(const Streamed& chain, MeshPool::Place at, GpuMesh* entries);
 		// Its table entries as it holds its levels now, sent up with the next table.
 		void writeEntries(const Streamed& chain);
+		// The entries of `count` ids from `id` on about to change: as the frame being drawn has them kept (drawnEntry), and sent up
+		// with the next table.
+		void changing(uint32_t id, uint32_t count);
+		// What reshape was given, those that can be now (sendTable).
+		void makeReshaped();
 		// Made finer: room found, the change on its way. False where it waits for room.
 		bool refine(Streamed& chain, uint32_t level);
 		// The changes made ready made: each chain's piece where its growth put it.
@@ -251,6 +262,12 @@ namespace SFE {
 
 		std::mutex mMutex;
 		std::unordered_map<Mesh<Vertex3D>*, RenderMeshData> mMeshVAO;
+		// What reshape was given and is not made yet.
+		struct Shape {
+			std::vector<Vertex3D> vertices;
+			std::vector<float> lodErrors;
+		};
+		std::unordered_map<Mesh<Vertex3D>*, Shape> mReshaped;
 		MeshPool mPool{ this };
 		MeshLevelWork mWork{ mPool };
 		std::vector<GpuMesh> mMeshTable{ 1 };
