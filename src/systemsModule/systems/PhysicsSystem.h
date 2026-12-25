@@ -111,6 +111,36 @@ namespace SFE::SystemsModule {
 		// and a query would wait that long; what asks goes by what it was last told instead. Never from a step callback.
 		std::shared_lock<std::shared_mutex> quiet() const { return { mUpdating, std::try_to_lock }; }
 
+		// The world kept between two steps while one of these lives: what is put into it from outside by several hands over
+		// several frames -- a saved game's things and the ground they lie on -- meets it whole, at the first step after,
+		// and never a floor that is not there yet. Taken, no step is being made and none begins; what is laid in between
+		// steps is laid in meanwhile (setFineGround, replaceStatic), and the time that goes by is not made up for. Any
+		// thread but a step callback; moved, not copied.
+		class Hold {
+		public:
+			Hold() = default;
+			explicit Hold(PhysicsSystem& physics);
+			~Hold() { release(); }
+			Hold(Hold&& other) noexcept : mHolds(std::exchange(other.mHolds, nullptr)) {}
+			Hold& operator=(Hold&& other) noexcept {
+				if (this != &other) {
+					release();
+					mHolds = std::exchange(other.mHolds, nullptr);
+				}
+				return *this;
+			}
+			void release() {
+				if (mHolds) {
+					mHolds->fetch_sub(1, std::memory_order_acq_rel);
+					mHolds.reset();
+				}
+			}
+			explicit operator bool() const { return mHolds != nullptr; }
+
+		private:
+			std::shared_ptr<std::atomic<int>> mHolds; // the world's own count, there after the world is gone
+		};
+
 		JPH::PhysicsSystem& world() { return *mWorld; }
 		JPH::TempAllocator& tempAllocator() { return *mTempAllocator; }
 		const JPH::ObjectVsBroadPhaseLayerFilter& broadPhaseFilter() const;
@@ -147,6 +177,7 @@ namespace SFE::SystemsModule {
 		std::mutex mStepping;
 		mutable std::shared_mutex mUpdating; // held while the world steps (quiet)
 		std::atomic<bool> mStepped{ false };
+		std::shared_ptr<std::atomic<int>> mHolds = std::make_shared<std::atomic<int>>(0); // how many keep it from stepping (Hold)
 		std::unique_ptr<JPH::TempAllocator> mTempAllocator;
 		std::unique_ptr<Tasks::JoltJobs> mJobs;
 		std::unique_ptr<JPH::PhysicsSystem> mWorld;

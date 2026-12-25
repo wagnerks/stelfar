@@ -314,6 +314,12 @@ namespace SFE::SystemsModule {
 		mNewStepCallbacks.emplace_back(turn, std::move(callback));
 	}
 
+	PhysicsSystem::Hold::Hold(PhysicsSystem& physics) : mHolds(physics.mHolds) {
+		// Told first, then the update being made waited for: the next one sees it.
+		mHolds->fetch_add(1, std::memory_order_acq_rel);
+		std::shared_lock made(physics.mUpdating);
+	}
+
 	void PhysicsSystem::update(float dt) {
 		const std::unique_lock updating(mUpdating);
 		// From here on the world steps, and a scene loaded after goes in through replaceStatic; one being laid in at once
@@ -345,6 +351,10 @@ namespace SFE::SystemsModule {
 				(turn == StepTurn::First ? mFirstStepCallbacks : turn == StepTurn::Last ? mLastStepCallbacks : mStepCallbacks).push_back(std::move(callback));
 			}
 			mNewStepCallbacks.clear();
+		}
+		// Held between two steps (Hold): the ground laid above is in, and nothing moves.
+		if (mHolds->load(std::memory_order_acquire) > 0) {
+			return;
 		}
 		// A long frame (a hitch, a breakpoint) is not replayed in full: the world just runs slow for a moment.
 		mAccumulated = (std::min)(mAccumulated + dt, kStep * 4.f);

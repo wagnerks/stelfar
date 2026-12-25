@@ -1,11 +1,13 @@
 #include <chrono>
 #include <iterator>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 
 #include "EngineTestFixture.h"
 #include "systemsModule/systems/PhysicsSystem.h"
@@ -169,5 +171,39 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(std::vector<int>(order.begin(), order.begin() + 4), (std::vector<int>{ 1, 2, 3, 4 }));
 		EXPECT_FALSE(quietInside);
 		EXPECT_TRUE(physics.quiet().owns_lock());
+	}
+
+	// Held, the world makes no step however often it is updated: nothing falls, no step's callback goes, and what is laid in
+	// between steps is laid in meanwhile. Let go by the last that holds it, it steps on from there, the time gone by not
+	// made up for.
+	TEST(PhysicsLayers, HeldItMakesNoStepAndTakesInWhatIsLaid) {
+		PhysicsSystem physics;
+		int steps = 0;
+		physics.addStepCallback([&](float) { ++steps; });
+		auto& bodies = physics.world().GetBodyInterface();
+		const JPH::RVec3 at(8000.f, 100.f, 8000.f);
+		const auto box = bodies.CreateAndAddBody(JPH::BodyCreationSettings(new JPH::BoxShape(JPH::Vec3::sReplicate(0.2f)), at, JPH::Quat::sIdentity(),
+			JPH::EMotionType::Dynamic, PhysicsSystem::kMoving), JPH::EActivation::Activate);
+		PhysicsSystem::Hold first(physics);
+		{
+			const PhysicsSystem::Hold second(physics);
+			physics.update(1.f / 60.f);
+		}
+		physics.replaceStatic(900002, { new JPH::RotatedTranslatedShape(JPH::Vec3(8000.f, 99.f, 8000.f), JPH::Quat::sIdentity(), new JPH::BoxShape(JPH::Vec3(2.f, 0.5f, 2.f))) });
+		for (int k = 0; k < 60; ++k) {
+			physics.update(1.f / 60.f);
+		}
+		EXPECT_EQ(steps, 0);
+		EXPECT_EQ(bodies.GetPosition(box), at);
+		EXPECT_TRUE(physics.castRay({ 8001.5f, 101.f, 8000.f }, { 0.f, -2.f, 0.f }).has_value()) << "what was laid is not in";
+		auto moved = std::move(first);
+		EXPECT_FALSE(static_cast<bool>(first));
+		moved.release();
+		physics.update(1.5f / 60.f);
+		EXPECT_EQ(steps, 1);
+		for (int k = 0; k < 60; ++k) {
+			physics.update(1.f / 60.f);
+		}
+		EXPECT_NEAR(static_cast<float>(bodies.GetPosition(box).GetY()), 99.7f, 0.02f) << "not come to rest on what was laid";
 	}
 }
