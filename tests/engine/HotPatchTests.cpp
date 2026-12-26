@@ -1,7 +1,9 @@
 // The hot patcher (hotPatchModule/Patcher.h) on this very test program: hotPatch/Subject.cpp is linked in as version 1,
-// and its versions 2 and 3, compiled on their own (engine_tests_hot_patch_v*), are patched in while it runs.
+// and its versions 2 and 3, compiled on their own (engine_tests_hot_patch_v*), are patched in while it runs -- 3 from a
+// copy of the file in another folder, as another checkout's object file out of a shared compiler's cache is.
 #include <gtest/gtest.h>
 
+#include "hotPatchModule/ObjectFile.h"
 #include "hotPatchModule/Patcher.h"
 
 #include <algorithm>
@@ -26,6 +28,7 @@ int (*hotPatchPointer())();
 void hotPatchNothing();
 int hotPatchThrows(int x);
 int hotPatchCatches();
+int hotPatchCatchOwn();
 int hotPatchThreadLocal();
 const char* hotPatchAdded();
 int hotPatchSwitch(int k);
@@ -64,6 +67,14 @@ namespace {
 			}
 		}
 		return -1;
+	}
+
+	// The name an object file has its anonymous namespace under.
+	std::string anonymousOf(const std::filesystem::path& object) {
+		SFE::HotPatch::ObjectFile file;
+		std::string error;
+		EXPECT_TRUE(file.read(object, error)) << error;
+		return file.anonymous;
 	}
 
 	bool changed(const Report& report, const std::string& name) {
@@ -122,6 +133,20 @@ TEST(HotPatch, ReadsTheProgramItRunsIn) {
 	EXPECT_TRUE(std::filesystem::exists(versionObject(2))) << versionObject(2);
 }
 
+// What the versions compiled elsewhere are for: without it the tests below would not try an object file of another checkout.
+TEST(HotPatch, AFileCompiledElsewhereHasAnotherAnonymousNamespace) {
+	Patcher& p = patcher();
+	ASSERT_TRUE(p.isOpen());
+	ASSERT_GE(subjectModule(p), 0);
+	const std::string own = anonymousOf(p.modules()[subjectModule(p)].object);
+	ASSERT_FALSE(own.empty());
+	for (const int version : { 3, 5 }) {
+		const std::string elsewhere = anonymousOf(versionObject(version));
+		EXPECT_FALSE(elsewhere.empty()) << version;
+		EXPECT_NE(elsewhere, own) << version;
+	}
+}
+
 TEST(HotPatch, RefusesAnObjectAskingForAFunctionNowhere) {
 	Patcher& p = patcher();
 	ASSERT_TRUE(p.isOpen());
@@ -175,6 +200,7 @@ TEST(HotPatch, PutsNewCodeInAndKeepsWhatTheOldHeld) {
 	EXPECT_EQ(hotPatchVirtual(*object), 11);
 	const std::function<int()> lambda = hotPatchLambda();
 	EXPECT_EQ(lambda(), 5);
+	EXPECT_EQ(hotPatchCatchOwn(), 1);
 	EXPECT_EQ(hotPatchKindOf(0), 0);
 	EXPECT_EQ(hotPatchKindOf(1), 1);
 	EXPECT_EQ(hotPatchKindInlined(), 2);
@@ -214,6 +240,8 @@ TEST(HotPatch, PutsNewCodeInAndKeepsWhatTheOldHeld) {
 		EXPECT_EQ(hotPatchVirtual(*object), 22) << "an object made before calls the new virtual";
 		EXPECT_EQ(lambda(), 10) << "a lambda kept before runs the new body";
 		EXPECT_EQ(hotPatchCatches(), 10);
+		EXPECT_EQ(hotPatchCatchOwn(), 2);
+		EXPECT_FALSE(changed(report, "hotPatchCatchOwn"));
 		EXPECT_EQ(hotPatchKindOf(0), 0) << "a template's static, made in the patch where the program calls the function "
 			"that makes it: the program's guard of it, the type's number not given anew" << lines(report);
 		EXPECT_EQ(hotPatchKindOf(1), 1);
@@ -243,19 +271,21 @@ TEST(HotPatch, PutsNewCodeInAndKeepsWhatTheOldHeld) {
 	};
 	EXPECT_EQ(waitFor(2), 2) << "the other thread runs the new code too";
 
-	// A second patch: on from the first, and every older version jumping straight to the newest.
+	// A second patch, compiled elsewhere: on from the first, and every older version jumping straight to the newest.
 	Report second;
 	const bool again = patchIn(p, 3, second);
 	EXPECT_TRUE(again) << lines(second);
 	if (again) {
 		EXPECT_EQ(hotPatchAnswer(), 3);
-		EXPECT_EQ(hotPatchCount(), 23);
+		EXPECT_EQ(hotPatchCount(), 23) << "a static of the anonymous namespace is the program's, whatever name that has here";
 		EXPECT_EQ(hotPatchLocal(), 403);
 		EXPECT_EQ(gHotPatchLocalsMade, 2) << "neither static made again" << lines(second);
 		EXPECT_EQ(hotPatchThreadText(), "made by version 1");
 		EXPECT_EQ(pointer(), 21);
 		EXPECT_EQ(hotPatchThreadLocal(), 3003);
 		EXPECT_STREQ(hotPatchAdded(), "added2") << "the first patch's static is the second's";
+		EXPECT_EQ(hotPatchCatchOwn(), 3) << "a type of the anonymous namespace thrown by the new code, caught in the old";
+		EXPECT_FALSE(changed(second, "hotPatchCatchOwn"));
 		EXPECT_EQ(hotPatchVirtual(*object), 33);
 		EXPECT_EQ(lambda(), 15);
 		EXPECT_STREQ(hotPatchText(), "three");

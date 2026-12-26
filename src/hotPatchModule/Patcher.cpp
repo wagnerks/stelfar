@@ -278,6 +278,11 @@ namespace SFE::HotPatch {
 		Table globals;
 		std::vector<Module> modules;
 		std::vector<Table> statics;
+		// Each module's anonymous namespace, by the name the program has it under (ObjectFile.h's anonymousIn); empty: the
+		// program has no name in one of it. What the tables key by has it, and an object file rebuilt may come with another:
+		// the name is worked out from the file's path, and a compiler's cache shared by several checkouts gives one what
+		// another compiled.
+		std::vector<std::string> anonymous;
 		std::unordered_map<std::string, size_t> moduleByPath;
 		// For a function's newest code: the places of its older ones, each to jump straight to the next.
 		std::unordered_map<uintptr_t, std::vector<uintptr_t>> older;
@@ -442,6 +447,7 @@ namespace SFE::HotPatch {
 			st.modules.push_back(std::move(module));
 		}
 		st.statics.resize(st.modules.size());
+		st.anonymous.resize(st.modules.size());
 
 		// Every symbol where it is in this process.
 		std::string objectKey;
@@ -459,9 +465,9 @@ namespace SFE::HotPatch {
 			}
 			if (!e.isStatic) {
 				st.globals.emplace(e.name, Symbol{ address, e.function });
-				continue;
 			}
-			if (!tabled(e.name)) {
+			const std::string_view anonymous = anonymousIn(e.name);
+			if (e.isStatic ? !tabled(e.name) : anonymous.empty()) {
 				continue;
 			}
 			objectKey.assign(e.object.data(), e.object.size());
@@ -471,6 +477,12 @@ namespace SFE::HotPatch {
 				continue;
 			}
 			if (twice.count(objectKey)) {
+				continue;
+			}
+			if (std::string& name = st.anonymous[module->second]; name.empty()) {
+				name = anonymous;
+			}
+			if (!e.isStatic) {
 				continue;
 			}
 			auto [it, added] = st.statics[module->second].emplace(e.name, Symbol{ address, e.function });
@@ -574,6 +586,16 @@ namespace SFE::HotPatch {
 			}
 			else {
 				report.error(objects[f].string() + " is not one of the program's object files (a new source file needs a restart)");
+				continue;
+			}
+			// Its anonymous namespace by the program's name of it, wherever it was compiled: by that name are the statics in it
+			// the program's. The program having none, its first patch's is the name for those after.
+			std::string& anonymous = st.anonymous[moduleOf[f]];
+			if (anonymous.empty()) {
+				anonymous = files[f].anonymous;
+			}
+			else {
+				files[f].renameAnonymous(anonymous);
 			}
 		}
 		if (!report.ok) {
