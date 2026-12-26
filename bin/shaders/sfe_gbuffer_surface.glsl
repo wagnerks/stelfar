@@ -282,11 +282,10 @@ void main() {
 #endif
 #ifdef SFE_GBUFFER_RELIEF_DEPTH
     // Where the eye's ray met the relief (SFE::Relief::depthOffset): what stands in the surface goes into the relief there,
-    // not into the flat mesh. As the depth buffer keeps it (SFE_SCENE_CLIP), and the normal's last channel with it.
-    vec4 reliefClip = vec4(0.0);
+    // not into the flat mesh. As the depth buffer keeps it (SFE_SCENE_CLIP).
     {
         vec3 met = FragPos + normalize(FragPos - matrices.invView[3].xyz) * sfeReliefAlong;
-        reliefClip = matrices.PV * vec4(met, 1.0);
+        vec4 reliefClip = matrices.PV * vec4(met, 1.0);
         SFE_SCENE_CLIP(reliefClip);
         gl_FragDepth = reliefClip.w > 1e-6 ? reliefClip.z / reliefClip.w : gl_FragCoord.z;
     }
@@ -344,10 +343,7 @@ void main() {
         diff.rgb = sfeMaskedAlbedo(texture_diffuse1, uvDiff, diffuseSample);
     }
 
-    gNormal.a = (1.0 - gl_FragCoord.z) / gl_FragCoord.w;
-#ifdef SFE_GBUFFER_RELIEF_DEPTH
-    gNormal.a = reliefClip.w > 1e-6 ? (1.0 - gl_FragDepth) * reliefClip.w : gNormal.a;
-#endif
+    gNormal.a = 0.0;
 
     vec3 nSample = sfeNormalTexel(pc.channels, sfeMap(normalMap, 2u));
     vec3 Nw;
