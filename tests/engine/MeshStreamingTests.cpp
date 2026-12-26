@@ -1980,6 +1980,7 @@ namespace SFE::MeshStreamingTests {
 		};
 		const auto clearings = pool.status().clearings;
 		bool laid = false;
+		int underWay = 0; // the frames the laying has been worked out for
 		for (int frame = 0; frame < 24 && (taken.size() < 16 || pool.remaking()); ++frame) {
 			Render::DeviceThread::run([&] {
 				pool.begin(2);
@@ -2007,6 +2008,13 @@ namespace SFE::MeshStreamingTests {
 				pool.recordMoves(cmd, moves, std::move(left));
 				rhi->endCommandList(cmd);
 			}, "Mesh pool test");
+			// A worker works the laying out while the frames go on, and these take a fraction of a millisecond each: past a few
+			// it is waited for, or a worker held up would find them all gone.
+			const auto remake = pool.remaking();
+			underWay = remake ? underWay + 1 : 0;
+			if (underWay > 3) {
+				pool.waitFor(*remake);
+			}
 		}
 		EXPECT_GT(pool.status().clearings, clearings) << "no stretch cleared first";
 		EXPECT_TRUE(laid) << "not laid again while a stretch was on its way";
