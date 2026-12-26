@@ -97,6 +97,11 @@ namespace SFE::SystemsModule {
 		// the wall clock while the world runs in real time). Steps that run back to back in one update still get times a
 		// step apart, so what follows them can be eased smoothly.
 		double stepTime() const { return mStepTime; }
+		// Inside a step callback: where what stands moved, came or went since the step before -- the ground given anew
+		// (setFineGround, setFineHeights), a static collider replaced (replaceStatic) --, each from the lowest it was or is to
+		// the highest. The moving bodies there are woken to meet it; whoever makes a body static for a while, as at rest on
+		// what stands, sees by these whether that is still there.
+		const std::vector<JPH::AABox>& standsMoved() const { return mStandsMoved; }
 		// What a step costs, eased over the last second or so: milliseconds for the step callbacks and the world's
 		// update, and the bodies in the world, awake and all.
 		struct Stats {
@@ -187,6 +192,7 @@ namespace SFE::SystemsModule {
 		// Added since the last update, with their turn, under the mutex: a system set up while the physics already ticks
 		// registers then.
 		std::vector<std::pair<StepTurn, std::function<void(float)>>> mNewStepCallbacks;
+		std::vector<JPH::AABox> mStandsMoved; // the physics thread's (standsMoved)
 		std::mutex mStepCallbacksMutex;
 		std::vector<std::function<void(std::vector<StaticCapsule>&)>> mCapsuleSources; // the main thread's
 		// The static bodies of the heightfields and the props, by the entity each was made from, and the capsules': the

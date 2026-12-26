@@ -179,9 +179,17 @@ namespace SFE::EngineTests {
 	TEST(PhysicsLayers, HeldItMakesNoStepAndTakesInWhatIsLaid) {
 		PhysicsSystem physics;
 		int steps = 0;
-		physics.addStepCallback([&](float) { ++steps; });
-		auto& bodies = physics.world().GetBodyInterface();
+		int told = 0; // steps told that what stands moved there
 		const JPH::RVec3 at(8000.f, 100.f, 8000.f);
+		const auto over = [&] {
+			const auto& moved = physics.standsMoved();
+			return std::any_of(moved.begin(), moved.end(), [&](const JPH::AABox& box) { return box.Overlaps(JPH::AABox(JPH::Vec3(at), 1.f)); });
+		};
+		physics.addStepCallback([&](float) {
+			++steps;
+			told += over() ? 1 : 0;
+		});
+		auto& bodies = physics.world().GetBodyInterface();
 		const auto box = bodies.CreateAndAddBody(JPH::BodyCreationSettings(new JPH::BoxShape(JPH::Vec3::sReplicate(0.2f)), at, JPH::Quat::sIdentity(),
 			JPH::EMotionType::Dynamic, PhysicsSystem::kMoving), JPH::EActivation::Activate);
 		PhysicsSystem::Hold first(physics);
@@ -195,6 +203,7 @@ namespace SFE::EngineTests {
 		}
 		EXPECT_EQ(steps, 0);
 		EXPECT_EQ(bodies.GetPosition(box), at);
+		EXPECT_TRUE(over()) << "what was laid between the steps is not told to the next one";
 		EXPECT_TRUE(physics.castRay({ 8001.5f, 101.f, 8000.f }, { 0.f, -2.f, 0.f }).has_value()) << "what was laid is not in";
 		auto moved = std::move(first);
 		EXPECT_FALSE(static_cast<bool>(first));
@@ -205,5 +214,6 @@ namespace SFE::EngineTests {
 			physics.update(1.f / 60.f);
 		}
 		EXPECT_NEAR(static_cast<float>(bodies.GetPosition(box).GetY()), 99.7f, 0.02f) << "not come to rest on what was laid";
+		EXPECT_EQ(told, 1) << "told once, to the step after";
 	}
 }
