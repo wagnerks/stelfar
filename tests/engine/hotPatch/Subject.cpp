@@ -1,7 +1,8 @@
 // What the hot patch test patches (HotPatchTests.cpp): built into engine_tests as version 1, and on its own as 2 and 3
 // (engine_tests_hot_patch_v2, _v3), which the test links into itself while it runs; 4 asks for a function nowhere, 5
 // makes a static of the program's where the program's guard of it is not found.
-// The same file each time, as a rebuild is: its anonymous namespace has one name in all of them.
+// The same file each time, as a rebuild is; 3 and 5 from a copy of it in another folder, as an object file another
+// checkout compiled is: their anonymous namespace has another name.
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -151,6 +152,26 @@ int hotPatchCatches() {
 	}
 	catch (int value) {
 		return value;
+	}
+	return 0;
+}
+
+// An exception of a type of this file's own, thrown by code every version makes anew and caught by code none changes: the
+// new code's type is the old one's.
+namespace {
+	struct OwnFault {
+		int version;
+	};
+}
+__declspec(noinline) void hotPatchThrowOwn() {
+	throw OwnFault{ V };
+}
+int hotPatchCatchOwn() {
+	try {
+		hotPatchThrowOwn();
+	}
+	catch (const OwnFault& fault) {
+		return fault.version;
 	}
 	return 0;
 }

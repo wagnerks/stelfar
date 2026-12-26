@@ -71,6 +71,39 @@ namespace SFE::HotPatch {
 		}
 	}
 
+	std::string_view anonymousIn(std::string_view decorated) {
+		constexpr std::string_view kMark = "?A0x";
+		constexpr size_t kDigits = 8;
+		for (size_t at = decorated.find(kMark); at != std::string_view::npos; at = decorated.find(kMark, at + 1)) {
+			const std::string_view name = decorated.substr(at, kMark.size() + kDigits);
+			if (name.size() == kMark.size() + kDigits
+				&& std::all_of(name.begin() + kMark.size(), name.end(), [](unsigned char c) { return std::isxdigit(c) != 0; })) {
+				return name;
+			}
+		}
+		return {};
+	}
+
+	void ObjectFile::renameAnonymous(std::string_view to) {
+		if (anonymous.empty() || anonymous.size() != to.size() || anonymous == to) {
+			return;
+		}
+		const auto rename = [&](auto& text) {
+			for (auto at = text.begin(); (at = std::search(at, text.end(), anonymous.begin(), anonymous.end())) != text.end();) {
+				at = std::copy(to.begin(), to.end(), at);
+			}
+		};
+		rename(bytes);
+		for (Symbol& sym : symbols) {
+			rename(sym.name);
+		}
+		for (auto& [from, target] : alternateNames) {
+			rename(from);
+			rename(target);
+		}
+		anonymous = to;
+	}
+
 	bool ObjectFile::read(const std::filesystem::path& path, std::string& error) {
 		*this = {};
 		// The compiler may still hold it a moment after it says it is done.
@@ -190,6 +223,9 @@ namespace SFE::HotPatch {
 				else if (sym.storageClass == kClassWeakExternal) {
 					sym.weakDefault = at<uint32_t>(bytes, a);
 				}
+			}
+			if (anonymous.empty()) {
+				anonymous = anonymousIn(sym.name);
 			}
 			for (uint32_t k = 1; k <= sym.auxCount && i + k < symbolCount; ++k) {
 				symbols[i + k].aux = true;

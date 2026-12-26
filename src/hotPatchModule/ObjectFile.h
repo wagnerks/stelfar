@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -10,6 +11,10 @@
 // databases is blink's (github.com/crosire/blink, BSD-2-Clause, Patrick Mours; its licence in LICENSE-blink.md here),
 // reworked for the patcher (Patcher.h).
 namespace SFE::HotPatch {
+	// The name the compiler gives a file's anonymous namespace, in a decorated name: `?A0x` and eight digits, worked out from
+	// where the file lay when it was compiled. Empty: `decorated` has none.
+	std::string_view anonymousIn(std::string_view decorated);
+
 	// A COFF object file as the compiler writes it (.obj, plain or /bigobj), read whole: its sections with their bytes and
 	// relocations, its symbols, and the linker directives a patch needs (/alternatename).
 	struct ObjectFile {
@@ -46,8 +51,12 @@ namespace SFE::HotPatch {
 		std::vector<Section> sections;
 		std::vector<Symbol> symbols; // by their index in the table
 		std::vector<std::pair<std::string, std::string>> alternateNames; // /alternatename:from=to
+		std::string anonymous; // its anonymous namespace's name (anonymousIn), one a file; empty: it has none
 
 		bool read(const std::filesystem::path& path, std::string& error);
+		// Its anonymous namespace given another name, as if the file had been compiled elsewhere: in its symbols' names, and in
+		// its data, where a type's name says which type it is (an exception's caught, a dynamic_cast's, typeid's).
+		void renameAnonymous(std::string_view to);
 		const uint8_t* data(const Section& section) const { return section.rawOffset ? bytes.data() + section.rawOffset : nullptr; }
 	};
 }
