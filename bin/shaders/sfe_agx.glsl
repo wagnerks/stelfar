@@ -6,6 +6,9 @@
 
 // The luminance auto exposure brings a scene's log average to. Middle grey, set against how the lighting is scaled.
 const float kExposureKey = 0.11;
+// The least and the most the eye makes of what it sees: past them it is used to no more light and to no less.
+const float kExposureLeast = 0.35;
+const float kExposureMost = 8.0;
 // The stops AgX's curve spans.
 const float kAgxMinEv = -12.47393;
 const float kAgxMaxEv = 4.026069;
@@ -39,7 +42,7 @@ vec3 agxDisplay(vec3 color) {
 // luminance_adapt.fs, FinalPass::kEye).
 float sfeEyeExposure(vec4 eye) {
     // Under a roof, and under what stands over the eye, it makes up only part of the dark (b, SkyCoverPass::kEye).
-    return clamp(kExposureKey / max(exp(eye.r), 1e-4), 0.35, 8.0) * eye.b;
+    return clamp(kExposureKey / max(exp(eye.r), 1e-4) * eye.a, kExposureLeast, kExposureMost) * eye.b;
 }
 // Warmer takes blue out and adds red.
 vec3 sfeWarmth(float warmth) {

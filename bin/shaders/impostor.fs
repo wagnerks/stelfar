@@ -77,6 +77,7 @@ vec3 vSurface;
 vec3 vRest;
 vec3 vRestNormal;
 float vPiece;
+#include "sfe_surface_steps.glsl"
 float sfeSurfaceOcclusion;
 uint sfeSurfaceMaterial;
 #define pc sfeMaterials[sfeSurfaceMaterial]
@@ -198,6 +199,7 @@ void main() {
     vRestNormal = gl_FrontFacing ? restNormal : -restNormal;
     vec3 T = normalize(cross(abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), N));
     TBN = mat3(T, cross(N, T), N);
+    sfeTakeSteps(dFdx(FragPos), dFdy(FragPos));
     vPiece = sfeHash12(vec2(float(vIds.x & 0xFFFFu), float(vIds.x >> 16u)));
     uint owner = vIds.x;
 #if !defined(SFE_NO_WORDS)
@@ -221,9 +223,11 @@ void main() {
     sfeUserSurfaceLate(roughness, metallic, specF, coat);
     uint maps = uint(m.mapMask + 0.5);
     const bool thin = m.clearcoat < 0.01 && (maps & 16u) != 0u;
-    float lastChannel = m.clearcoat < 0.01 ? sfeThrough(m.relief2.x, 0.0) : clamp(m.clearcoatRough, 0.04, 1.0);
+    // A solid body (bit 256, no cut-out) has no thickness map here: as thick as it gets, nothing comes through it.
+    const float thick = (maps & 256u) != 0u && m.alphaCutoff <= 0.0 ? 1.0 : 0.0;
+    float lastChannel = m.clearcoat < 0.01 ? sfeThrough(m.relief2.x, thick) : clamp(m.clearcoatRough, 0.04, 1.0);
     gMaterial = sfeGBufferMaterial(metallic, specF, thin ? kSfeShadeThin : kSfeShadeLit, coat, lastChannel);
-    gNormal = vec4(Nw, (1.0 - gl_FragDepth) * clip.w);
+    gNormal = vec4(Nw, 0.0);
     gAlbedoSpec = vec4(linAlb, clamp(roughness, 0.04, 1.0));
     // What it is, at a look (Params Geometry/showVoxels): an impostor green.
     if (vIds.z != 0u) {

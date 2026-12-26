@@ -103,7 +103,7 @@ void main() {
 
     const float through = max(-shape.shape.z, 0.0);
     gMaterial = sfeGBufferMaterial(0.0, shape.relief2.w, through > 0.0 ? kSfeShadeThin : kSfeShadeLit, 0.0, sfeThrough(through, 0.0));
-    gNormal = vec4(N, (1.0 - gl_FragCoord.z) / gl_FragCoord.w);
+    gNormal = vec4(N, 0.0);
     gAlbedoSpec = vec4(mix(pow(colour.rgb, vec3(2.2)) * shape.tint.rgb * vColour * foot, vZone.rgb * 0.6, 0.8 * vZone.w), shape.relief2.z);
     gVelocity = sfeGBufferVelocity(vClip, vPrevClip, 0.0, selfShade);
     gEmissive = vec4(0.0);

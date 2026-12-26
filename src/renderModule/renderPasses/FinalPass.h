@@ -17,6 +17,10 @@ namespace SFE::Render::RenderPasses {
 		// The eye as adapted (luminance_adapt.fs, one texel: sfeEyeExposure), for others to know how the picture is exposed: this
 		// frame's from here on, the last one's to what is drawn before.
 		static constexpr const char* kEye = "final.eye";
+		// The picture the exposure is worked out by, where it is not the one drawn: told, for each frame it is so and empty else,
+		// by a pass that lays something on the eye itself (a haze, a dirty visor), before it does -- the eye stays used to the
+		// scene behind it. Of any size.
+		static constexpr const char* kMetered = "final.metered";
 		void init(SystemsModule::RenderData& renderDataHandle) override;
 		// How much of the sky's light reaches the eye under the scene's shelters; where the camera is and which way it
 		// looks, for the debug overlay.

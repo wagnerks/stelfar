@@ -9,7 +9,9 @@
 // application's), uvOf and the helpers of sfe.glsl and sfe_material.glsl. It may declare inputs of its own at locations
 // the vertex shader writes (an entity's words in sfe_words.glsl), its own frame data in the user frame set, set 3,
 // bindings 40-95 (UserFrameSet.h), which every pipeline compiling this hook lays out and binds, and file-scope
-// variables to carry what the first call finds over to the second. It reads nothing that a shader including the surface
+// variables to carry what the first call finds over to the second. How far the surface goes over a pixel right
+// and up is in sfePlaceX and Y, sfeRestX and Y (vRest) and sfeTurnX and Y (its normal), taken before any branch
+// (sfe_surface_steps.glsl): it takes no derivative of its own. It reads nothing that a shader including the surface
 // declares after its include.
 //
 // sfeUserSurface is given the surface's linear albedo (its colour map's, after a triplanar texture and a shader's own

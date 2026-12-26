@@ -39,6 +39,9 @@ namespace SFE::ComponentsModule {
 		float mLinear = 0.1f;
 		float mQuadratic = 0.0001f;
 		float mRadius = 100.f;
+		// Metres, the radius of the ball a point light or a spot shines from (a lantern, a lamp's glass): what it draws on
+		// a mirror is that wide. 0 a point.
+		float mSize = 0.f;
 		float mNear = 0.1f;
 		bool mWithShadows = true;
 		// How dark its shadow is: 1 whole, below for a light partly spread over the sky (a sun through cloud), 0 none.

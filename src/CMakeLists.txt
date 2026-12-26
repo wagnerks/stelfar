@@ -106,7 +106,6 @@ set_source_files_properties(
 	PROPERTIES SKIP_PRECOMPILE_HEADERS ON
 )
 
-target_include_directories(${ENGINE_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/submodules/myPhysicsEngine")
 target_include_directories(${ENGINE_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/submodules/JoltPhysics")
 target_include_directories(${ENGINE_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The shaders' files: a struct a shader and C++ share is written once in one of them (renderModule/GpuShared.h), and an
@@ -363,11 +362,18 @@ if(SFE_BUILD_ENGINE_TESTS)
 	endif()
 	# What the hot patch test patches (tests/engine/hotPatch/Subject.cpp): in the tests as its version 1, and as 2 to 5,
 	# object files of their own built with them, which the test links into itself as it runs (HotPatchTests.cpp). Windows'
-	# only, as hot patching is.
+	# only, as hot patching is. 3 and 5 are compiled from a copy in another folder, as an object file out of a compiler's
+	# cache is another checkout's: the compiler names a file's anonymous namespace by where the file lies.
 	if(WIN32)
+		set(_elsewhere "${CMAKE_CURRENT_BINARY_DIR}/hot_patch_elsewhere/Subject.cpp")
+		configure_file("${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp" "${_elsewhere}" COPYONLY)
 		target_sources(engine_tests PRIVATE "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
 		foreach(_version 2 3 4 5)
-			add_library(engine_tests_hot_patch_v${_version} OBJECT EXCLUDE_FROM_ALL "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
+			set(_subject "${ENGINE_PATH}/tests/engine/hotPatch/Subject.cpp")
+			if(_version EQUAL 3 OR _version EQUAL 5)
+				set(_subject "${_elsewhere}")
+			endif()
+			add_library(engine_tests_hot_patch_v${_version} OBJECT EXCLUDE_FROM_ALL "${_subject}")
 			target_compile_definitions(engine_tests_hot_patch_v${_version} PRIVATE SFE_HOT_PATCH_VERSION=${_version})
 			set_target_properties(engine_tests_hot_patch_v${_version} PROPERTIES FOLDER Engine CXX_STANDARD 23)
 			add_dependencies(engine_tests engine_tests_hot_patch_v${_version})

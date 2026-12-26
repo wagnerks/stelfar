@@ -588,6 +588,7 @@ namespace SFE::SystemsModule {
 		mRenderData.directional = Render::gatherDirectionalLights(mRenderData.graphics.sunIntensity);
 		mRenderData.ambient = {};
 		mRenderData.exposure = 1.f;
+		mRenderData.seen = {};
 		for (const auto& gather : mFrameInputs) {
 			gather(mRenderData);
 		}

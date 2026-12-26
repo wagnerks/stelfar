@@ -20,6 +20,10 @@ the scene unshadowed, and so does one that casts none however bright it is -- a 
 shadows from the moon. A sun setting under a rising moon hands the shadows over by itself, as the moon grows the
 brighter.
 
+A point light or a spot may have a size (`mSize`, `size` in a scene: metres, the radius of the ball it shines from): what
+it draws on a wet or polished surface is that wide and as much dimmer, not a point (`cookTorranceBall`). Its shadow and
+how its light falls stay a point's.
+
 The engine makes no light of its own. A scene with none is lit by its environment alone.
 
 ## Environment
@@ -59,6 +63,13 @@ What used to be numbers of an environment component is the application's to appl
 - the sky's colour, the ground's bounce under the horizon, a grey overcast: inside radiance(direction);
 - how much of the sun gets through the air: the sun light's own colour and intensity;
 - the exposure: `RenderData::exposure`, which a frame input scales;
+- what is bright in a dark picture: the exposure follows the mean of the log of the brightness, which a lit face or a fire at night
+  hardly moves, so they burnt out. Params `Graphics/exposure bright` is the share of the bright places' brightness (the root of the
+  mean square) the eye is used to at the least; the mean leads wherever the light is even, by day. 0, the mean alone, unless the application says otherwise;
+- what shines into the eye: `RenderData::seen` (`Render::SeenLights`), which a frame input fills. A lamp in the face is a few pixels
+  of the picture and moves its mean brightness by nothing: given here, with what falls of it on the eye, it lays a veil over the
+  picture round itself and the eye adapts to it. There too: how fast the eye follows more light and less, and what the pupil adds
+  meanwhile. Empty, the eye follows the picture alone, both ways at `Graphics/adaptation speed`;
 - mist and haze: media.
 
 ## Media
@@ -96,12 +107,17 @@ of what keeps the sky out, each for its own scale:
   frame (`frameInputs`);
 - what stands over the point (`SkyCoverPass`, its rays `SkyCoverRaysPass`): within the map's reach round the eye, a
   wood's crowns over its floor, looked for along rays round the up;
-- and the surface's own, apart from the sky: what stands next to it on the screen (`SSAOPass`) and its material's
-  occlusion map.
+- and the surface's own, apart from the sky: what stands next to it on the screen (`SSAOPass`, gathered over `AO/frames`
+  frames before its blur: `ssao_history.cs`) and its material's occlusion map.
 
 The eye's exposure takes the same share where it stands (`SkyCoverPass::kEye`: what stands over the eye and the
 enclosures round it, to the power of the stops the eye does not make up), eased with its adaptation. The pass is there
 while either keeps some sky out; with only enclosures its map stays empty.
+
+What lies on the eye itself -- a haze, a dirty visor -- is drawn over the picture but is nothing the eye gets used to: the
+pass that lays it draws into a picture of its own, and tells the frame the one without it (`FinalPass::kMetered`), which
+the exposure goes by. Drawn into the resolved picture itself it would be in the next frame's too: that one is the temporal
+resolve's history.
 
 ## Particles
 
@@ -122,7 +138,8 @@ the time and the field's words by the application's hook (`sfeUserFieldSpeck`, `
 the particles' and the fields', is laid out, lit and faded into what is behind it alike (`sfe_speck.glsl`): its own
 glow, and what it gives back of the key light where its shadows let it, of the sky, and of the lamps and the other
 directional lights (`Render::sceneLights`, as the lit scene has them), spread evenly or forwards as a speck in the air
-scatters it.
+scatters it. A field is drawn from the frame it is given, whether or not a particle was ever let go
+(`Particles::anyToShow`).
 
 ## Scatter
 

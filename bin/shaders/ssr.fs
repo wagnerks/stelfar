@@ -227,8 +227,8 @@ void main() {
     vec3 albedo = albedoSample.rgb;
     vec4 pbr = texture(gMaterial, TexCoords);
     // Hair mirrors in a band across its strands (kSfeShadeHair), and fur's strands shut the picture out of each other:
-    // seen edge on, a lock was a mirror of the road behind it.
-    if (sfeIsFur(pbr)) {
+    // seen edge on, a lock was a mirror of the road behind it. An eye mirrors the lids round it (kSfeShadeEye).
+    if (sfeIsFur(pbr) || sfeShading(pbr) == kSfeShadeEye) {
         FragColor = vec4(0.0);
         return;
     }
@@ -246,7 +246,7 @@ void main() {
 
     vec3 F0 = mix(vec3(0.04 * specFactor), albedo, metallic);
     // A coat mirrors over what is under it, by a roughness of its own (deferred_shading.fs).
-    float coat = sfeShading(pbr) == kSfeShadeLit ? sfeCoat(pbr) : 0.0;
+    float coat = sfeClearcoat(pbr);
     roughness = mix(roughness, max(pbr.w, 0.08), coat);
     F0 = mix(F0, vec3(0.04), coat);
     // Worth a march by how much of a clear picture it would show; from there it comes in over as much again.

@@ -29,6 +29,15 @@
   given anew: every `getSystem<T>`, the program's too, found nothing). Exceptions are thrown and caught across old and
   new code. The jumps are written with every other thread held and none at the start of a function to change (else it
   tries again the next frame).
+- **An object file compiled elsewhere.** The compiler names a file's anonymous namespace by where the file lay
+  (`?A0x` and eight digits, one name a file), and a compiler's cache shared by several checkouts hands one what another
+  compiled: the program may have a file's statics under one name and its rebuilt object file bring them under another. So
+  an object file is read with that name made the program's of the same file (from the map; where the program has none,
+  the file's first patch's), in its symbols and in its data, where a type's name says which type it is: whichever
+  checkout compiled them, the statics are the program's, and a type of the anonymous namespace thrown by new code is
+  caught by the old. Not reached are the names too long for the compiler, which it writes as a digest of the whole
+  (`??@...@`; in the game 20, all of them functions): such a function counts as new, and the program's of that name
+  runs on where unchanged code calls it.
 - **When it crashes.** A patch is logged before it goes in, with the functions it gives new code to, so a crash report's
   last lines say what came with it; the report's stack names a patch's functions (`hot patch!<function>+0x..`) and walks
   on through them by their unwind data (`LogsModule::CrashReport::nameCode`).
@@ -40,4 +49,5 @@
   bigger files.
 
 `engine_tests` patches itself (`tests/engine/HotPatchTests.cpp`): `tests/engine/hotPatch/Subject.cpp` built in as
-version 1 and on its own as 2, 3 and 4, put in while another thread calls it.
+version 1 and on its own as 2 to 5, put in while another thread calls it; 3 and 5 from a copy in another folder, so that
+an object file with another name for its anonymous namespace is always among them, whatever the compiler's cache holds.

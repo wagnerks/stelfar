@@ -63,27 +63,40 @@ vec2 vogel_disk_sample(uint sample_index, int sample_count, float angle) {
   return vogel_disk_sample(sample_index, sample_count, angle, 0.5);
 }
 
+// Skin past the sun's edge is asked only what else stands before the sun (sampleCascade), and all the map has of itself there
+// is its own far side, rising towards the sun beside the place looked up: so what is found is let be by as much as the skin
+// may have risen on the way to it, kSkinRise metres a metre aside, the texel it is read by with it, kSkinRiseMost at the most.
+// Over the place itself it has risen by next to nothing, and what stands there is another thing however near: let be by one
+// measure all over, the lid over an eye, a centimetre off, cast no shadow on the one under it, which stood out red.
+const float kSkinRise = 0.3;
+const float kSkinRiseMost = 0.0025;
+
+// Those metres for a sample `aside` metres from the place; `rise`: how much of it the place takes, 0 to 1.
+float ownRise(float aside, float worldTexel, float rise) {
+    return min((aside + worldTexel) * kSkinRise, kSkinRiseMost) * rise;
+}
+
 // The mean gap, metres along the light, between this point and what stands between it and the sun, -1 where nothing
 // does. Of what lies within `searchUv` of it only what is far enough over it for its penumbra to reach this far
 // sideways: round the foot of a trunk the trunk's top, a stride off across the map, made the shadow there as soft as
 // its tip's. Of SFE_SUN_SHADOW_BLOCKER_SAMPLES samples, 16 unless the includer says (sun_shadow.fs, whose blur puts a
 // 4x4 block's sixteen turns back together, 8). `gapFrom`: metres the point looked up from lies towards the sun of the
-// point the shadow is for (sampleBeyond), 0 where it is that point.
+// point the shadow is for (sampleBeyond), 0 where it is that point. `rise`: as kSkinRise's.
 #ifndef SFE_SUN_SHADOW_BLOCKER_SAMPLES
 #define SFE_SUN_SHADOW_BLOCKER_SAMPLES 16
 #endif
 float blockerGap(int layer, vec3 proj, float searchUv, float uvTexel, float worldTexel, float depthRange,
-                 float sunWidth, float angle, float ring, float gapFrom) {
+                 float sunWidth, float angle, float ring, float gapFrom, float rise) {
     const int BLOCKER_SAMPLES = SFE_SUN_SHADOW_BLOCKER_SAMPLES;
     float sum = 0.0;
     int count = 0;
     for (int i = 0; i < BLOCKER_SAMPLES; ++i) {
         vec2 offset = vogel_disk_sample(uint(i), BLOCKER_SAMPLES, angle, ring) * searchUv;
         float depth = texture(shadowMapDepth, vec3(proj.xy + offset, float(layer))).r;
-        float over = (proj.z - depth) * depthRange;
-        float gap = over + gapFrom;
         // Metres aside, a texel and a half spared: what stands on the point itself always counts.
         float aside = length(offset) / uvTexel * worldTexel;
+        float over = (proj.z - depth) * depthRange - ownRise(aside, worldTexel, rise);
+        float gap = over + gapFrom;
         if (over > 0.5 * worldTexel && aside <= 0.5 * gap * sunWidth + 1.5 * worldTexel) {
             sum += gap;
             ++count;
@@ -137,8 +150,8 @@ float throughAt(int layer, vec2 uv, float depth, float texels, float depthRange,
 #endif
 
 // `leastUv`: the filter's least radius (sampleCascade). `through`: a thin sheet's metres of others like it (throughAt), 0
-// for anything else. `gapFrom`: as blockerGap's.
-float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float leastUv, float through, float gapFrom) {
+// for anything else. `gapFrom`, `rise`: as blockerGap's.
+float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float leastUv, float through, float gapFrom, float rise) {
     if (projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0 ||
         projCoords.z < 0.0 || projCoords.z > 1.0) {
         return 0.0;
@@ -161,7 +174,7 @@ float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float least
     float sunWidth = cascadedShadow.data[layer].cascadeExtra.y;
     float widestUv = max(0.5 * cascadedShadow.data[layer].cascadeExtra.z / worldTexel * uvTexel, leastUv);
     float radius = leastUv;
-    float gap = blockerGap(layer, projCoords, widestUv, uvTexel, worldTexel, depthRange, sunWidth, angle, turn.y, gapFrom);
+    float gap = blockerGap(layer, projCoords, widestUv, uvTexel, worldTexel, depthRange, sunWidth, angle, turn.y, gapFrom, rise);
     if (gap > 0.0) {
         radius = clamp(0.5 * gap * sunWidth / worldTexel * uvTexel, leastUv, widestUv);
     }
@@ -173,8 +186,9 @@ float TechniqueVogelCascaded(int layer, float bias, vec3 projCoords, float least
         if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
             continue;
         }
-        float lit = through > 0.0 ? throughAt(layer, uv, projCoords.z, 1.0 / uvTexel, depthRange, through)
-                                  : litAt(layer, uv, projCoords.z, 1.0 / uvTexel);
+        float depth = projCoords.z - ownRise(length(offset) / uvTexel * worldTexel, worldTexel, rise) / depthRange;
+        float lit = through > 0.0 ? throughAt(layer, uv, depth, 1.0 / uvTexel, depthRange, through)
+                                  : litAt(layer, uv, depth, 1.0 / uvTexel);
         shadow += 1.0 - lit;
         used += 1;
     }
@@ -201,8 +215,9 @@ const float kTurnedReachMost = 0.02;
 // dark as one under a cast shadow (sfe_pbr.glsl's sfeSunReaching): a shadow let go of sooner ended at the sun's edge
 // against a side still half in the sky's light, a line torn along every bump of the normal map.
 const float kTurnedOver = 0.35;
-// The same for skin, by how much it scatters: the light that wraps round the edge on it is what is to be let past there.
-const float kTurnedOverSkin = 0.02;
+// Between which -N.L skin comes to be let past its own far side (kSkinRise), by how much it scatters (sampleCascade).
+const float kSkinRiseFrom = -0.25;
+const float kSkinRiseWhole = 0.05;
 // The light (N.L) over which the contact shadow goes at the sun's edge.
 const float kTerminatorBand = 0.1;
 // Both for skin whole, before the edge, by how much it scatters: the light that wraps round past the sun's edge on it
@@ -232,14 +247,15 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     // Skin (`scatter`) is lit by the light that went in under it a few millimetres round, shadow and all: its filter
     // never narrower than that (cascadeExtra.w). A shadow's edge on it is as soft, and its texture as sharp as it was.
     // A side turned from the sun is what the map keeps (it draws the sides turned away), so compared with itself it came
-    // out lit or shadowed by rounding, triangle by triangle: blotches in the light that wraps on past the sun's edge
-    // (deferred_shading.fs). It is looked up from the open air before it, two centimetres out along its normal at the least
-    // and never less than the filter's reach: no part of it is shadowed by itself, nor by what lies against it -- the next
-    // finger, the other side of a fold -- which the light that wraps round comes past; what stands further off between it and
-    // the sun shadows it still. Looked up towards the sun from its own place instead, it met the finger beside it at once, and
-    // the folds between the fingers came out in dark patches with soft edges, cut off where the light on the turned side
-    // began. A side lit goes over to it past the sun's edge (kTurnedOver), on skin over the last of its light
-    // (kTerminatorBandSkin).
+    // out lit or shadowed by rounding, triangle by triangle. It is looked up from the open air before it, two centimetres out
+    // along its normal at the least and never less than the filter's reach. A side lit goes over to it past the sun's edge
+    // (kTurnedOver).
+    // Skin is lit past the sun's edge too, by the light that wraps round under it (deferred_shading.fs), and that light dies
+    // away by itself the further it is turned: what the map is asked there is only what else stands before the sun. So skin
+    // is let past its own far side, which is all of itself the map has there (kSkinRise), and never past whatever stands off
+    // it. Looked up from the open air as the rest is, the place came out past its
+    // own outline here and short of it there, and past a thing held against it as well: a hand came out in red lit streaks
+    // beside the dark of its own shadow, as if the sun came through what it held.
     // Turned by its smoothed normal, never by its triangle's own way: a coarse mesh (a face, a hand) has whole triangles
     // turned the other way than the smoothed normal over them. Taken by those, where a shadow falls across the sun's edge
     // (a brow's over the bridge of a nose at midday) some triangles stood in it and the next ones not, each to its edges.
@@ -262,15 +278,16 @@ float sampleCascade(int layer, vec3 worldPos, vec3 Normal, bool card, float scat
     float least = max(float(SFE_SUN_SHADOW_LEAST_TEXELS) * worldTexel, scatter * cascadedShadow.data[layer].cascadeExtra.w);
     float reach = min(least + worldTexel, kTurnedReachMost);
     float off = 0.25 * worldTexel + reach * turned;
-    float away = smoothstep(-kTerminatorBandSkin * scatter, mix(kTurnedOver, kTurnedOverSkin, scatter), facing);
+    float away = smoothstep(0.0, kTurnedOver, facing) * (1.0 - scatter);
     float air = 0.25 * worldTexel + max(least + worldTexel, kTurnedReachMost) * turned;
 #ifdef SFE_SUN_SHADOW_TERMINATOR
     away = away > SFE_SUN_SHADOW_TERMINATOR ? 1.0 : 0.0;
 #endif
+    float rise = scatter * smoothstep(kSkinRiseFrom, kSkinRiseWhole, facing);
     vec3 at = worldPos + Normal * mix(off, air, away);
     vec3 proj = worldToShadowUv(layer, at);
     float bias = (card ? 1.0 : 0.1) * cascadedShadow.data[layer].cascade.z * worldTexel / depthRange;
-    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, card ? float(SFE_SUN_SHADOW_THIN_THROUGH) : 0.0, 0.0);
+    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, card ? float(SFE_SUN_SHADOW_THIN_THROUGH) : 0.0, 0.0, rise);
 }
 
 bool shadowUvOk(vec3 proj) {
@@ -324,7 +341,7 @@ float sampleBeyond(vec3 from, float toNear, float scatter) {
     // What stands past its near plane is pressed onto it (cascadeShadowMap_csm.vs): a point past it compared there.
     proj.z = clamp(proj.z, 1e-5, 1.0);
     float bias = 0.1 * cascadedShadow.data[layer].cascade.z * worldTexel / depthRange;
-    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, 0.0, toNear);
+    return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, 0.0, toNear, 0.0);
 }
 
 // The sun's shadow by cascade `layer` (sampleCascade); by one that holds only what stands near it, and what stands

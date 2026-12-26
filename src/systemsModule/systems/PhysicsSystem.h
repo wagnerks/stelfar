@@ -102,6 +102,11 @@ namespace SFE::SystemsModule {
 		// the wall clock while the world runs in real time). Steps that run back to back in one update still get times a
 		// step apart, so what follows them can be eased smoothly.
 		double stepTime() const { return mStepTime; }
+		// Inside a step callback: where what stands moved, came or went since the step before -- the ground given anew
+		// (setFineGround, setFineHeights), a static collider replaced (replaceStatic) --, each from the lowest it was or is to
+		// the highest. The moving bodies there are woken to meet it; whoever makes a body static for a while, as at rest on
+		// what stands, sees by these whether that is still there.
+		const std::vector<JPH::AABox>& standsMoved() const { return mStandsMoved; }
 		// What a step costs, eased over the last second or so: milliseconds for the step callbacks and the world's
 		// update, and the bodies in the world, awake and all.
 		struct Stats {
@@ -115,6 +120,36 @@ namespace SFE::SystemsModule {
 		// begins while it is -- for a query or two, no more. Not held, it is stepping: every body is locked till it is done,
 		// and a query would wait that long; what asks goes by what it was last told instead. Never from a step callback.
 		std::shared_lock<std::shared_mutex> quiet() const { return { mUpdating, std::try_to_lock }; }
+
+		// The world kept between two steps while one of these lives: what is put into it from outside by several hands over
+		// several frames -- a saved game's things and the ground they lie on -- meets it whole, at the first step after,
+		// and never a floor that is not there yet. Taken, no step is being made and none begins; what is laid in between
+		// steps is laid in meanwhile (setFineGround, replaceStatic), and the time that goes by is not made up for. Any
+		// thread but a step callback; moved, not copied.
+		class Hold {
+		public:
+			Hold() = default;
+			explicit Hold(PhysicsSystem& physics);
+			~Hold() { release(); }
+			Hold(Hold&& other) noexcept : mHolds(std::exchange(other.mHolds, nullptr)) {}
+			Hold& operator=(Hold&& other) noexcept {
+				if (this != &other) {
+					release();
+					mHolds = std::exchange(other.mHolds, nullptr);
+				}
+				return *this;
+			}
+			void release() {
+				if (mHolds) {
+					mHolds->fetch_sub(1, std::memory_order_acq_rel);
+					mHolds.reset();
+				}
+			}
+			explicit operator bool() const { return mHolds != nullptr; }
+
+		private:
+			std::shared_ptr<std::atomic<int>> mHolds; // the world's own count, there after the world is gone
+		};
 
 		JPH::PhysicsSystem& world() { return *mWorld; }
 		JPH::TempAllocator& tempAllocator() { return *mTempAllocator; }
@@ -155,6 +190,7 @@ namespace SFE::SystemsModule {
 		std::mutex mStepping;
 		mutable std::shared_mutex mUpdating; // held while the world steps (quiet)
 		std::atomic<bool> mStepped{ false };
+		std::shared_ptr<std::atomic<int>> mHolds = std::make_shared<std::atomic<int>>(0); // how many keep it from stepping (Hold)
 		std::unique_ptr<JPH::TempAllocator> mTempAllocator;
 		std::unique_ptr<Tasks::JoltJobs> mJobs;
 		std::unique_ptr<JPH::PhysicsSystem> mWorld;
@@ -164,6 +200,7 @@ namespace SFE::SystemsModule {
 		// Added since the last update, with their turn, under the mutex: a system set up while the physics already ticks
 		// registers then.
 		std::vector<std::pair<StepTurn, std::function<void(float)>>> mNewStepCallbacks;
+		std::vector<JPH::AABox> mStandsMoved; // the physics thread's (standsMoved)
 		std::mutex mStepCallbacksMutex;
 		std::vector<std::function<void(std::vector<StaticCapsule>&)>> mCapsuleSources; // the main thread's
 		// The static bodies of the heightfields and the props, by the entity each was made from, and the capsules': the

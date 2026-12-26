@@ -19,6 +19,26 @@
 void sfeUserLitSurface(vec3 FragPos, inout SfeLitSurface surface) {
 }
 
+// What a surface mirrors of the lights besides what the engine has it mirror by its roughness and its coat: spots of the
+// application's own shape, for a look that is drawn (the light in an eye, a gleam on a varnish). None by themselves. Called after
+// sfeUserLitSurface of the same pixel, whose `surface` they are given: one that has none returns at once. N the normal, V
+// the way to the eye, L to the light, all unit and the world's.
+// - Of the sun, times its light. The engine lays no shadow on it: sfeSunAt (deferred_shading.fs) says how much of the sun gets to
+//   a point, the surface's own or one before it.
+float sfeUserMirrorsSun(SfeLitSurface surface, vec3 FragPos, vec3 N, vec3 V, vec3 L) {
+    return 0.0;
+}
+// - Of the sky, the light itself (prefilterMap and pc.iblStrength say how bright it is); L is the way to the sun. The
+//   surface's own occlusion dims it with the rest it mirrors.
+vec3 sfeUserMirrorsSky(SfeLitSurface surface, vec3 N, vec3 V, vec3 L) {
+    return vec3(0.0);
+}
+// - Of a lamp, times its light there, in its shadow; `size` is the lamp's radius over how far it is. Called for each lamp
+//   whose light falls on the surface's front.
+float sfeUserMirrorsLamp(SfeLitSurface surface, vec3 N, vec3 V, vec3 L, float size) {
+    return 0.0;
+}
+
 // The sun's shadow over the surface at the world position FragPos (Normal its normal) as the lighting takes it, 0 lit and
 // 1 in shadow: `cascades` is theirs (SunShadowPass's mask), which fades out past the last of them. Called once a
 // pixel, after sfeUserLitSurface and before the sun's light is shaded: the direct light and how far the ambient dims with

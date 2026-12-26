@@ -553,9 +553,9 @@ void main() {
 		bool& wanted = Params::value("Geometry", "voxels", true);
 		const bool was = wanted;
 		wanted = false;
-		auto* plain = AssetsModule::ModelLoader::instance()->reload("../tests/data/models/gas-tank/Gas Tank.dae");
+		auto* plain = AssetsModule::ModelLoader::instance()->reload("../tests/data/models/churn/churn.dae");
 		wanted = true;
-		auto* voxelled = AssetsModule::ModelLoader::instance()->reload("../tests/data/models/gas-tank/Gas Tank.obj");
+		auto* voxelled = AssetsModule::ModelLoader::instance()->reload("../tests/data/models/churn/churn.obj");
 		wanted = was;
 		ASSERT_TRUE(plain && voxelled);
 		EXPECT_FALSE(plain->voxels());

@@ -22,9 +22,10 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 // hemisphere over the surface those two horizons leave open. The radius is in metres and only projected to the
 // screen, so the same spot is shaded the same however far or at what angle it is seen; what is far off takes up few
 // pixels and is searched in as many steps as what is near. Each texel of a 4x4 block turns its slices and offsets its
-// steps by its own sixteenth (as XeGTAO's spatial noise), the same every frame, and block_blur.cs averages exactly one
-// of each back together: 32 directions a block, nothing left that changes from frame to frame to flicker (a pattern
-// turned each frame and left to TAA trembled, its clamp holding the frames apart).
+// steps by its own sixteenth (as XeGTAO's spatial noise), and block_blur.cs averages exactly one of each back together:
+// 32 directions a block. Each frame takes the pattern a texel further, sixteen to the round, and ssao_history.cs gathers
+// the frames before the blur, so a texel with none of its surface beside it has them all too (left to TAA the turned
+// pattern trembled, its clamp holding the frames apart). Gathered over one frame alone, the pattern stands still.
 const int SLICES = 2;
 const int STEPS = 8; // a side of a slice: 6 left a near thing between two steps, in bands
 const float PI = 3.14159265;
@@ -112,7 +113,7 @@ void main() {
     vec2 signs = vec2(matrices.projection[0][0] < 0.0 ? -1.0 : 1.0, matrices.projection[1][1] < 0.0 ? -1.0 : 1.0);
     // The texel's place in its 4x4 block (sfeBlockNoise): its slices' turn, and its steps' offset from the golden ratio
     // of the same, so no two texels of a block search alike.
-    vec2 noise = sfeBlockNoise(gl_FragCoord.xy);
+    vec2 noise = sfeBlockNoise(gl_FragCoord.xy + vec2(mod(params.frameIndex, 4.0), floor(params.frameIndex / 4.0)));
     float noiseSlice = noise.x;
     float noiseStep = noise.y;
 

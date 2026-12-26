@@ -22,6 +22,7 @@
 #include "renderModule/FrameBlackboard.h"
 #include "renderModule/AmbientVolumes.h"
 #include "renderModule/SceneLights.h"
+#include "renderModule/SeenLights.h"
 #include "renderModule/GpuMaterialTable.h"
 #include "renderModule/GpuScene.h"
 
@@ -161,6 +162,8 @@ namespace SFE::SystemsModule {
 		// The exposure the scene asks for over the settings' (a dull day the eye does not adapt to): 1 each frame before the
 		// frame inputs, which may scale it.
 		float exposure = 1.f;
+		// The lights that shine into the eye the picture is seen by: none each frame before the frame inputs.
+		Render::SeenLights seen;
 		FrustumModule::Frustum mCamFrustum;
 		FrustumModule::Frustum mNextCamFrustum;
 

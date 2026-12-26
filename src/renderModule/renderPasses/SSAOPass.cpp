@@ -4,6 +4,7 @@
 
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/Engine.h"
+#include "core/Params.h"
 #include "renderModule/LodRule.h"
 #include "renderModule/PerFrame.h"
 #include "renderModule/RenderResources.h"
@@ -44,6 +45,26 @@ void SSAOPass::init(SystemsModule::RenderData& renderDataHandle) {
 	auto mainPipelineDesc = Utils::screenPipeline(mShaders, main, { mainTexSetLayout }, "shaders/ssao.fs");
 	mainPipeline = own(rhi->createGraphicsPipeline(mainPipelineDesc));
 
+	DescriptorSetLayoutDesc gather;
+	for (const int image : { 0, 1, 2, 5 }) {
+		gather.bindings.emplace_back(image, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
+	}
+	gather.bindings.emplace_back(3, DescriptorType::UniformBuffer, ShaderStage::Compute);
+	gather.bindings.emplace_back(4, DescriptorType::StorageImage, ShaderStage::Compute);
+	mGatherLayout = own(rhi->createDescriptorSetLayout(gather));
+	mGatherShader = own(rhi->loadShader(ShaderStage::Compute, "shaders/ssao_history.cs"));
+	if (mGatherShader) {
+		ComputePipelineDesc desc;
+		desc.compute = mGatherShader;
+		desc.descriptorSetLayouts = { mGatherLayout };
+		desc.pushConstantSize = 16;
+		mGatherPipeline = own(rhi->createComputePipeline(desc));
+	}
+	for (auto& turn : mGather) {
+		for (auto& slot : turn.make()) {
+			slot.set = own(rhi->allocateDescriptorSet(mGatherLayout));
+		}
+	}
 
 	resize(renderDataHandle);
 }
@@ -58,6 +79,8 @@ void SSAOPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		mData.mSsaoFbo.reset();
 		mData.mSsaoColorBuffer.reset();
 		mData.mSsaoColorBufferBlur.reset();
+		mData.mHistory[0].reset();
+		mData.mHistory[1].reset();
 		mSsaoPixels = pixels;
 	}
 	screenTarget(resources, name() + ".color", mData.mSsaoColorBuffer, mData.mSsaoFbo, main, TextureFormat::R8, pixels);
@@ -65,6 +88,16 @@ void SSAOPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	TargetDesc blurred{ TextureFormat::RG16F, pixels };
 	blurred.usage = TextureUsage::Sampled | TextureUsage::Storage;
 	mData.mSsaoColorBufferBlur = resources.target(name() + ".blur", blurred);
+	TargetDesc history{ TextureFormat::RGBA16F, pixels };
+	history.usage = TextureUsage::Sampled | TextureUsage::Storage;
+	mData.mHistory[0] = resources.target(name() + ".history0", history);
+	mData.mHistory[1] = resources.target(name() + ".history1", history);
+	mGatheredAt = -1;
+	for (auto& turn : mGather) {
+		for (auto& slot : turn) {
+			slot.source = {};
+		}
+	}
 	mSsaoW = (std::max)(1, screen.renderW / pixels);
 	mSsaoH = (std::max)(1, screen.renderH / pixels);
 	// The main set reads the G-buffer: written again along with it, new as well.
@@ -98,14 +131,15 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 			{ .set = slot.mainSet, .binding = 2, .images{ { gMat, gMatSamp } } },
 		});
 	}
-	// Without TAA there is nothing to average the rotation, so a moving pattern would only
-	// read as flicker -- hold it still in that case.
+	static int& frames = Params::value("AO", "frames", 32, { .help = "How many frames the ambient occlusion is gathered over "
+		"(ssao_history.cs): fewer shake more, 1 none but this one.", .min = 1.f, .max = 64.f });
 	const auto& graphics = renderDataHandle.graphics;
 	params.power = graphics.ssaoIntensity;
 	params.thinFloor = graphics.ssaoThinFloor;
 	params.radius = graphics.ssaoRadius;
 	params.thickness = graphics.ssaoThickness;
-	params.frameIndex = renderDataHandle.graphics.taa ? static_cast<float>(renderDataHandle.taaFrame % 8) : 0.f;
+	// The pattern goes a step a frame only where the frames are gathered: alone it would read as flicker.
+	params.frameIndex = frames > 1 ? static_cast<float>(renderDataHandle.taaFrame % 16) : 0.f;
 	const auto ssaoParams = rhi->allocTransient(params);
 	if (ssaoParams.buffer.id != slot.mainParamsBufferId) {
 		slot.mainParamsBufferId = ssaoParams.buffer.id;
@@ -134,8 +168,44 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
+	// The frames gathered. The last history is this frame's to take up only if it is the last frame's.
+	TextureHandle found = mData.mSsaoColorBuffer;
+	const auto velocity = renderDataHandle.frame.texture(FrameId::GBufferVelocity);
+	if (frames > 1 && mGatherPipeline && velocity) {
+		mTurn ^= 1;
+		auto& now = mGather[mTurn].now();
+		const TextureHandle source = found;
+		const TextureHandle out = mData.mHistory[mTurn];
+		const auto camera = renderDataHandle.cameraMatricesUBO;
+		if (now.source.id != source.id || now.depth.id != gPos.id || now.velocity.id != velocity.id || now.out.id != out.id
+			|| now.camera.id != camera.id) {
+			now.source = source;
+			now.depth = gPos;
+			now.velocity = velocity;
+			now.out = out;
+			now.camera = camera;
+			rhi->updateDescriptorSets({
+				{ .set = now.set, .binding = 0, .images{ { source, mData.sampler } } },
+				{ .set = now.set, .binding = 1, .images{ { gPos, gPosSamp } } },
+				{ .set = now.set, .binding = 2, .images{ { velocity, renderDataHandle.frame.sampler(FrameId::GBufferVelocity) } } },
+				{ .set = now.set, .binding = 3, .buffers{ { camera } } },
+				{ .set = now.set, .binding = 4, .images{ { .texture = out } } },
+				{ .set = now.set, .binding = 5, .images{ { mData.mHistory[mTurn ^ 1], mData.sampler } } },
+			});
+		}
+		const bool fresh = mGatheredAt < 0 || renderDataHandle.taaFrame != mGatheredAt + 1;
+		mGatheredAt = renderDataHandle.taaFrame;
+		struct { int scale, fresh; float most, pad; } push{ mSsaoPixels, fresh ? 1 : 0, static_cast<float>(frames), 0.f };
+		const DescriptorSetHandle set = now.set;
+		rhi->cmdBindPipeline(cmd, mGatherPipeline);
+		rhi->cmdBindDescriptorSets(cmd, mGatherPipeline, 0, &set, 1);
+		rhi->cmdPushConstants(cmd, mGatherPipeline, ShaderStage::Compute, &push, sizeof(push));
+		rhi->cmdDispatch(cmd, static_cast<uint32_t>((w + 15) / 16), static_cast<uint32_t>((h + 15) / 16), 1);
+		found = out;
+	}
+
 	// A texel of the AO stands for the full-size pixel at mSsaoPixels times its place (ssao.fs); open sky is unoccluded.
-	const BlockBlur::Inputs inputs{ .source = { mData.mSsaoColorBuffer, mData.sampler }, .depth = { gPos, gPosSamp },
+	const BlockBlur::Inputs inputs{ .source = { found, mData.sampler }, .depth = { gPos, gPosSamp },
 		.material = { gMat, gMatSamp }, .normal = { gNrm, gNrmSamp }, .camera = renderDataHandle.cameraMatricesUBO, .target = mData.mSsaoColorBufferBlur };
 	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = 0.01f, .tolBase = 0.02f, .skyValue = 1.f, .scale = mSsaoPixels },
 		static_cast<uint32_t>(w), static_cast<uint32_t>(h));

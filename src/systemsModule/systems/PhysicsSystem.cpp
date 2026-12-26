@@ -328,6 +328,12 @@ namespace SFE::SystemsModule {
 		mNewStepCallbacks.emplace_back(turn, std::move(callback));
 	}
 
+	PhysicsSystem::Hold::Hold(PhysicsSystem& physics) : mHolds(physics.mHolds) {
+		// Told first, then the update being made waited for: the next one sees it.
+		mHolds->fetch_add(1, std::memory_order_acq_rel);
+		std::shared_lock made(physics.mUpdating);
+	}
+
 	void PhysicsSystem::update(float dt) {
 		const std::unique_lock updating(mUpdating);
 		// From here on the world steps, and a scene loaded after goes in through replaceStatic; one being laid in at once
@@ -360,6 +366,10 @@ namespace SFE::SystemsModule {
 			}
 			mNewStepCallbacks.clear();
 		}
+		// Held between two steps (Hold): the ground laid above is in, and nothing moves.
+		if (mHolds->load(std::memory_order_acquire) > 0) {
+			return;
+		}
 		// A long frame (a hitch, a breakpoint) is not replayed in full: the world just runs slow for a moment.
 		mAccumulated = (std::min)(mAccumulated + dt, kStep * 4.f);
 		const double now = Clocks::simulation();
@@ -386,6 +396,7 @@ namespace SFE::SystemsModule {
 				SFE_PROFILE_ZONE("Jolt step");
 				mWorld->Update(kStep, 1, mTempAllocator.get(), mJobs.get());
 			}
+			mStandsMoved.clear();
 			mAccumulated -= kStep;
 			const float ms = static_cast<float>((Engine::clockSeconds() - started) * 1000.0);
 			mStepMs.store(mStepMs.load(std::memory_order_relaxed) * 0.95f + ms * 0.05f, std::memory_order_relaxed);
@@ -541,7 +552,8 @@ namespace SFE::SystemsModule {
 		auto& bodies = mWorld->GetBodyInterface();
 		// What lay on ground that moved is woken, round each place on its own: one box round all would take in all
 		// between them.
-		const auto wake = [&bodies](JPH::AABox box) {
+		const auto wake = [&](JPH::AABox box) {
+			mStandsMoved.push_back(box);
 			box.ExpandBy(JPH::Vec3::sReplicate(kWake));
 			bodies.ActivateBodiesInAABox(box, JPH::BroadPhaseLayerFilter{}, JPH::ObjectLayerFilter{});
 		};
@@ -617,12 +629,15 @@ namespace SFE::SystemsModule {
 			return;
 		}
 		auto& bodies = mWorld->GetBodyInterface();
-		// The bodies stand where their shapes are, at the world's origin: their own bounds are where they are.
+		// The bodies stand at the world's origin, their shapes where they are; a shape's own bounds are about its centre of mass.
 		JPH::AABox changed;
+		const auto change = [&changed](const JPH::Shape& shape) {
+			changed.Encapsulate(shape.GetWorldSpaceBounds(JPH::Mat44::sTranslation(shape.GetCenterOfMass()), JPH::Vec3::sReplicate(1.f)));
+		};
 		for (auto& [entity, shapes] : replaced) {
 			auto& made = mStatic[entity];
 			for (const auto id : made) {
-				changed.Encapsulate(bodies.GetShape(id)->GetLocalBounds());
+				change(*bodies.GetShape(id));
 			}
 			if (!made.empty()) {
 				bodies.RemoveBodies(made.data(), static_cast<int>(made.size()));
@@ -630,7 +645,7 @@ namespace SFE::SystemsModule {
 				made.clear();
 			}
 			for (const auto& shape : shapes) {
-				changed.Encapsulate(shape->GetLocalBounds());
+				change(*shape);
 				JPH::BodyCreationSettings body(shape, JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Static, kStatic);
 				if (TerrainCollider::isGround(*shape)) {
 					body.mCollisionGroup.SetGroupID(TerrainCollider::kGroup);
@@ -647,17 +662,18 @@ namespace SFE::SystemsModule {
 		// The capsules asked for anew (a scene loaded after the world stepped) stand in for the ones before.
 		if (capsules) {
 			for (const auto id : mCapsuleBodies) {
-				changed.Encapsulate(bodies.GetShape(id)->GetLocalBounds());
+				change(*bodies.GetShape(id));
 			}
 			for (const auto& shape : *capsules) {
 				if (shape) {
-					changed.Encapsulate(shape->GetLocalBounds());
+					change(*shape);
 				}
 			}
 			placeCapsules(std::move(*capsules));
 		}
 		// What lay on a prop taken away falls, and what a prop is put down on is pushed out of it.
 		if (changed.IsValid()) {
+			mStandsMoved.push_back(changed);
 			changed.ExpandBy(JPH::Vec3::sReplicate(kWake));
 			bodies.ActivateBodiesInAABox(changed, JPH::BroadPhaseLayerFilter{}, JPH::ObjectLayerFilter{});
 		}

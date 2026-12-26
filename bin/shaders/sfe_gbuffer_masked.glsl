@@ -43,6 +43,8 @@ layout(SFE_SET(1, 12)) uniform sampler2D texture_emissive;
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
     SfeRenderMatrices matrices;
 };
+#include "sfe_from_eye.glsl"
+#include "sfe_surface_steps.glsl"
 
 #define pc sfeMaterials[vMaterial]
 
@@ -65,8 +67,9 @@ const float kSfeEdgeWhole = 0.4;
 
 void main() {
     // The card's own face, before anything is discarded: derivatives are the quad's.
-    const vec3 dpx = dFdx(FragPos);
-    const vec3 dpy = dFdy(FragPos);
+    sfeTakeSteps(sfeWayFromEye(dFdx(vClip)), sfeWayFromEye(dFdy(vClip)));
+    const vec3 dpx = sfePlaceX;
+    const vec3 dpy = sfePlaceY;
     const vec3 faceAxis = cross(dpx, dpy);
     vec2 uvNrm = uvOf(2u);
     const vec2 duvx = dFdx(uvNrm);
@@ -119,7 +122,7 @@ void main() {
     diff.rgb = sfeMaskedAlbedo(texture_diffuse1, uvDiff, diff);
 
 #ifndef SFE_GBUFFER_PREPASS
-    gNormal.a = (1.0 - gl_FragCoord.z) / gl_FragCoord.w;
+    gNormal.a = 0.0;
 
     vec3 geomN = normalize(TBN[2]);
     // A cut-out bounding a body (bit 256, MaterialComponent::thickness) seen from behind is that body's inside: its normal

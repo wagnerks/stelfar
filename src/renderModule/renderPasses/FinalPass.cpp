@@ -420,7 +420,8 @@ void FinalPass::adapt(SystemsModule::RenderData& renderDataHandle, const Render:
 		fill(cmd, pipeline, set, target, std::move(writes), post);
 	};
 
-	run(mLuminanceLogPipeline, sets[0], mLuminance[0], { { .set = sets[0], .binding = 0, .images{ { src, mSampler } } } });
+	const auto metered = renderDataHandle.frame.texture(kMetered);
+	run(mLuminanceLogPipeline, sets[0], mLuminance[0], { { .set = sets[0], .binding = 0, .images{ { metered ? metered : src, mSampler } } } });
 	for (size_t i = 1; i < mLuminance.size(); ++i) {
 		run(mLuminanceDownPipeline, sets[i], mLuminance[i], { { .set = sets[i], .binding = 0, .images{ { mLuminance[i - 1].texture, mSampler } } } });
 	}
@@ -477,7 +478,24 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	mPostParams.saturation = gfx.saturation;
 	mPostParams.contrast = gfx.contrast;
 	mPostParams.aspect = static_cast<float>((std::max)(1, screen.postW)) / static_cast<float>((std::max)(1, screen.postH));
-	mPostParams.adaptSpeed = gfx.adaptationSpeed;
+	const auto& seen = renderDataHandle.seen;
+	mPostParams.adaptSpeed = seen.toBright > 0.f ? seen.toBright : gfx.adaptationSpeed;
+	mPostParams.seen = Math::Vec4(seen.dazzle, seen.toDark > 0.f ? seen.toDark : gfx.adaptationSpeed, seen.count > 0 ? seen.veil : 0.f,
+		1.f / (std::max)(seen.wide * seen.wide, 1e-6f));
+	// A still picture is seen by an eye used to it (adaptSeconds below).
+	static float& brightPlaces = Params::value("Graphics", "exposure bright", 0.f, { .help = "Auto exposure: the share of the "
+		"brightness of the picture's bright places (the root of its luminance's mean square) the eye is used to at the least, "
+		"so what is lit in the dark is not burnt out. 0: the mean of the whole picture alone.", .min = 0.f, .max = 2.f });
+	mPostParams.pupil = Math::Vec4(SFE::Clocks::stillPicture() ? 1.f : seen.pupil, brightPlaces, 0.f, 0.f);
+	static_assert(Render::SeenLights::kMost == kSfeSeenLights);
+	for (size_t i = 0; i < Render::SeenLights::kMost; ++i) {
+		const auto light = i < seen.count ? seen.lights[i] : Render::SeenLight{};
+		mPostParams.seenWay[i] = renderDataHandle.current.view * Math::Vec4(light.way, 0.f);
+		mPostParams.seenLight[i] = Math::Vec4(light.light, 0.f);
+	}
+	const auto& projection = renderDataHandle.current.projection;
+	mPostParams.extra.y = 1.f / projection[0][0];
+	mPostParams.extra.z = 1.f / projection[1][1];
 	// By the frame's step, so the same frames adapt alike. A still picture adapts at once, so the same frame comes out the
 	// same whatever ran before it.
 	mPostParams.adaptSeconds = !mAdaptedValid || SFE::Clocks::stillPicture() ? 1e6f : (std::min)(Engine::instance()->getDeltaTime(), 1.f);
@@ -506,6 +524,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 	if (Render::debugView() != 0) {
 		mPostParams.bloomStrength = 0.f;
 		mPostParams.glow.x = 0.f;
+		mPostParams.seen.z = 0.f;
 		mPostParams.exposure = 1.f;
 		mPostParams.ca = 0.f;
 	}

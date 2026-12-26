@@ -82,8 +82,9 @@ namespace SFE::Render {
 			return entry;
 		}
 
-		bool particlesLetGo(const RenderData&) {
-			return Particles::emitted() > 0;
+		// The fields' specks (rain, dust) are drawn with the particles, from the first of either.
+		bool particlesToShow(const RenderData&) {
+			return Particles::anyToShow();
 		}
 
 		bool dropsLetGo(const RenderData&) {
@@ -108,7 +109,7 @@ namespace SFE::Render {
 		// The ground Geometry drew in rounds, shaded where what is drawn into the G-buffer after Geometry (the scatter, an
 		// application's passes put right after it) leaves it in sight; before the particles, which read it.
 		list.append(PassEntry::of<GroundShadePass>("GroundShade"));
-		list.append(madeAhead<ParticlePass>("Particles", particlesLetGo, { FrameId::ParticleBuffer }));
+		list.append(madeAhead<ParticlePass>("Particles", particlesToShow, { FrameId::ParticleBuffer }));
 		list.append(madeAhead<ParticleLiquidPass>("ParticleLiquid", dropsLetGo, liquid, { FrameId::ParticleBuffer }));
 		list.append(PassEntry::of<SceneDepthPass>("SceneDepth"));
 		list.append(PassEntry::feature<SSAOPass>("SSAO", whileOn(&GraphicsSettings::ssao), { FrameId::SsaoColor, FrameId::SsaoBlur }));
@@ -125,7 +126,7 @@ namespace SFE::Render {
 		list.append(PassEntry::feature<TransparentPass>("Transparent", transparentInScene));
 		list.append(PassEntry::feature<TAAPass>("TAA", whileOn(&GraphicsSettings::taa)));
 		list.append(madeAhead<ParticleClearLiquidPass>("ParticleClearLiquid", dropsLetGo, {}, liquid));
-		list.append(madeAhead<ParticleSpritePass>("ParticleSprites", particlesLetGo, {}, { FrameId::ParticleBuffer }));
+		list.append(madeAhead<ParticleSpritePass>("ParticleSprites", particlesToShow, {}, { FrameId::ParticleBuffer }));
 		list.append(PassEntry::feature<DoFPass>("DoF", whileOn(&GraphicsSettings::dof)));
 		list.append(PassEntry::of<FinalPass>("Final"));
 		// While the pixel cost view is on, and while an ask of it waits: what the pass takes up before the frame's commands,
