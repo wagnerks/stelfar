@@ -241,8 +241,6 @@ namespace SFE::Render {
 		const std::vector<ecss::EntityId>& posed() const { return mPosed; }
 		const std::vector<ecss::EntityId>& unposed() const { return mUnposed; }
 
-		// Transparent casters draw this mesh into the cascades instead of their own.
-		void setGlassShadowProxy(const RenderMeshData& mesh) { mGlassShadowProxy = mesh; markDirty(); }
 		// Main thread, under the world read lock, before the frame is recorded: what changed of the scene read into the
 		// lists kept here. Nothing of the device.
 		void update(GpuMaterialTable& materials);
@@ -554,9 +552,8 @@ namespace SFE::Render {
 			std::vector<Math::Mat4> bones; // a pose's
 		};
 		// The groups a mesh of `material` is drawn in, as addEntity and resolveShape both put it: into the cascades (none:
-		// UINT32_MAX), as glass, into the G-buffer. `caster` the mesh it casts with (the glass proxy for glass that has one).
-		const RenderMeshData& casterOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) const;
-		uint32_t shadowGroupOf(const RenderMeshData& caster, const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material);
+		// UINT32_MAX), as glass, into the G-buffer. Each by the mesh itself: glass casts its own shape too, let through by its opacity.
+		uint32_t shadowGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material);
 		uint32_t transparentGroupOf(const ComponentsModule::MaterialComponent& material);
 		uint32_t gbufferGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material, bool worded, bool nearFade);
 		void resolveShape(Shape& shape, GpuMaterialTable& materials);
@@ -630,7 +627,6 @@ namespace SFE::Render {
 		std::vector<ecss::EntityId> mOutlined;
 		// The entities near the camera, sorted: drawn by the near fade's groups (DrawGroup::nearFade, nearFadeEntities).
 		std::vector<ecss::EntityId> mNearFade;
-		RenderMeshData mGlassShadowProxy;
 
 		// The copies in the scene's tree, and those whose place in it changed this update.
 		std::unique_ptr<SceneCopies> mCopies;

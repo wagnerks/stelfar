@@ -133,13 +133,10 @@ namespace SFE::Render::RenderPasses {
 		DescriptorSetHandle reliefSet(TextureHandle mask, TextureHandle heights);
 		std::vector<Cascade> mCascades;
 		SingleTextureSets mMaskSets;
-		bool mProxyRegistered = false;
 
 		ecss::EntityId mShadowSource;
 		bool mInited = false;
 		Data mData;
-
-		SFE::RenderMeshData mGlassShadowMeshData;
 	};
 }
 

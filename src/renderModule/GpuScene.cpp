@@ -935,14 +935,8 @@ namespace SFE::Render {
 		data.batchDirty.all();
 	}
 
-	const RenderMeshData& GpuScene::casterOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) const {
-		// Glass casts through the glass proxy when there is one; a transparent surface of a shader of its own, its own shape.
-		const auto transparentShader = material.transparent ? MaterialRules::transparentShader(material) : std::string{};
-		return transparentShader == ComponentsModule::DefaultGlassFS && mGlassShadowProxy ? mGlassShadowProxy : mesh;
-	}
-
-	uint32_t GpuScene::shadowGroupOf(const RenderMeshData& caster, const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) {
-		if (caster.indexCount == 0 || !material.castsShadow) {
+	uint32_t GpuScene::shadowGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material) {
+		if (mesh.indexCount == 0 || !material.castsShadow) {
 			return UINT32_MAX;
 		}
 		const bool dithered = material.opacity > 0.f && material.opacity < 0.999f;
@@ -953,11 +947,11 @@ namespace SFE::Render {
 			: material.alphaFromMaps ? MaterialRules::maskTexture(material.materials) : MaterialRules::diffuseTexture(material.materials);
 		group.cutout = cutout;
 		group.transparent = material.transparent;
-		group.skinned = caster.skinned;
-		group.clustered = clusteredGroup(List::Shadow, caster, material);
+		group.skinned = mesh.skinned;
+		group.clustered = clusteredGroup(List::Shadow, mesh, material);
 		// A displaced relief casts the shadow of its relief, cut and moved as the surface is: the one map its heights
 		// are read from goes with it.
-		group.tessellated = material.tessellated() && &caster == &mesh;
+		group.tessellated = material.tessellated();
 		if (group.tessellated) {
 			for (uint8_t i = 0; i < material.materials.materialsCount; ++i) {
 				if (material.materials.material[i].slot == SFE::HEIGHT) {
@@ -1057,11 +1051,10 @@ namespace SFE::Render {
 			// One reference per instance, released when that instance is removed.
 			const auto materialIndex = [&] { return materials.acquire(material, true); };
 
-			const auto& caster = casterOf(mesh, material);
-			if (const auto shadow = shadowGroupOf(caster, mesh, material); shadow != UINT32_MAX) {
-				const uint32_t levels = levelsIn(mLists[static_cast<size_t>(List::Shadow)].groups[shadow], caster);
+			if (const auto shadow = shadowGroupOf(mesh, material); shadow != UINT32_MAX) {
+				const uint32_t levels = levelsIn(mLists[static_cast<size_t>(List::Shadow)].groups[shadow], mesh);
 				for (uint32_t level = 0; level < levels; ++level) {
-					const uint32_t levelMesh = caster.meshId + level;
+					const uint32_t levelMesh = mesh.meshId + level;
 					addInstance(refs, entity, List::Shadow, shadow, levelMesh, { entity, levelMesh, materialIndex(), boneOffset });
 				}
 			}
@@ -1237,7 +1230,7 @@ namespace SFE::Render {
 			// The shape's own hold: an index its copies hold again, kept until the scene is built again (rebuildAll gives
 			// it back once the shape has taken it again).
 			resolved.material = materials.acquire(part.material, true);
-			resolved.shadow = shadowGroupOf(casterOf(part.mesh, part.material), part.mesh, part.material);
+			resolved.shadow = shadowGroupOf(part.mesh, part.material);
 			if (resolved.shadow != UINT32_MAX) {
 				shape.kinds |= 1u << static_cast<uint32_t>(List::Shadow);
 			}
@@ -1306,10 +1299,9 @@ namespace SFE::Render {
 				addInstance(refs, id, list, group, batchKey, { id, levelMesh, resolved.material, boneOffset });
 			};
 			if (resolved.shadow != UINT32_MAX) {
-				const auto& caster = casterOf(mesh, shape.parts[i].material);
-				const uint32_t levels = levelsIn(mLists[static_cast<size_t>(List::Shadow)].groups[resolved.shadow], caster);
+				const uint32_t levels = levelsIn(mLists[static_cast<size_t>(List::Shadow)].groups[resolved.shadow], mesh);
 				for (uint32_t level = 0; level < levels; ++level) {
-					add(List::Shadow, resolved.shadow, caster.meshId + level, caster.meshId + level);
+					add(List::Shadow, resolved.shadow, mesh.meshId + level, mesh.meshId + level);
 				}
 			}
 			if (resolved.glass != UINT32_MAX) {
@@ -1569,7 +1561,6 @@ namespace SFE::Render {
 			if (resolved.gbuffer[3] != UINT32_MAX) {
 				record.binNearWorded = chain(List::GBuffer, resolved.gbuffer[3]);
 			}
-			// No glass in the tree: a part casts with its own mesh (casterOf).
 			if (resolved.shadow != UINT32_MAX) {
 				record.binShadow = chain(List::Shadow, resolved.shadow);
 			}

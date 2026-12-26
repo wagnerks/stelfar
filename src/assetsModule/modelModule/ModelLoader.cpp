@@ -930,7 +930,14 @@ void ModelLoader::processNode(aiNode* node, const aiScene* scene, const std::str
 			const aiMetadataEntry& entry = meta->mValues[i];
 			std::string value;
 			switch (entry.mType) {
-			case AI_AISTRING: value = static_cast<const aiString*>(entry.mData)->C_Str(); break;
+			case AI_AISTRING:
+				value = static_cast<const aiString*>(entry.mData)->C_Str();
+				// The importer cuts a text at its strings' size and says nothing.
+				if (value.size() + 1 >= sizeof(aiString::data)) {
+					SFE::LogsModule::Logger::LOG_ERROR("ModelLoader: %s: node %s: its extra \"%s\" is cut at %zu letters, the most an extra can be", directory.c_str(),
+						node->mName.C_Str(), meta->mKeys[i].C_Str(), value.size());
+				}
+				break;
 			case AI_BOOL: value = *static_cast<const bool*>(entry.mData) ? "1" : "0"; break;
 			case AI_INT32: value = std::to_string(*static_cast<const int32_t*>(entry.mData)); break;
 			case AI_UINT64: value = std::to_string(*static_cast<const uint64_t*>(entry.mData)); break;

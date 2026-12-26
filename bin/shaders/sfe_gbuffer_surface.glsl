@@ -377,6 +377,15 @@ void main() {
         triplanar = true;
     }
 
+    // What is seen faces the eye: a normal looking away from it is mirrored into its half (sfeScatterSeenSide's way). Such
+    // are the inside of a thin sheet, lit as if from its other side, and a steep fold, whose normals run on past the edge
+    // the triangles stop at: as edge-on as can be, it mirrored all the picture in place of its own colour. A cut-out has a
+    // rule of its own below.
+    if (pc.alphaCutoff <= 0.0) {
+        const vec3 toEye = -normalize(sfeWayFromEye(vClip));
+        Nw = normalize(Nw - 2.0 * min(dot(Nw, toEye), 0.0) * toEye);
+    }
+
 #ifdef SFE_GBUFFER_STYLE
     // A game's own look over the surface: a shader that defines SFE_GBUFFER_STYLE declares sfeStyleSurface before
     // including this file and defines it after. It gets the colour as read, the normal, and the coat written below with

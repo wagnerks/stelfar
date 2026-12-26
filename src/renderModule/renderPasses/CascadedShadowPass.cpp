@@ -188,67 +188,6 @@ CascadedShadowPass::~CascadedShadowPass() {
 
 }
 
-namespace {
-	// ~6x8 UV sphere for glass shadow casters (render sphere is 32x48). Made once and kept to the process's end, as a
-	// model's meshes are: the mesh registry holds every mesh it has placed for good, so one a pass held and let go of with
-	// itself was left behind as the pass was made again, still named there.
-	SFE::Mesh3D* glassShadowMesh() {
-		static SFE::Mesh3D* const mesh = [] {
-			auto* made = new SFE::Mesh3D;
-			constexpr int stacks = 6;
-			constexpr int slices = 8;
-			auto& verts = made->vertices;
-			auto& inds = made->indices;
-			verts.push_back({});
-			verts.back().position = { 0.f, 1.f, 0.f };
-			verts.back().normal = verts.back().position;
-			for (int i = 1; i < stacks; ++i) {
-				const float v = static_cast<float>(i) / static_cast<float>(stacks);
-				const float phi = v * SFE::Math::kPi;
-				const float sp = std::sin(phi);
-				const float cp = std::cos(phi);
-				for (int j = 0; j <= slices; ++j) {
-					const float u = static_cast<float>(j) / static_cast<float>(slices);
-					const float theta = u * 2.f * SFE::Math::kPi;
-					SFE::Vertex3D vert{};
-					vert.position = { sp * std::cos(theta), cp, sp * std::sin(theta) };
-					vert.normal = vert.position;
-					verts.push_back(vert);
-				}
-			}
-			verts.push_back({});
-			verts.back().position = { 0.f, -1.f, 0.f };
-			verts.back().normal = verts.back().position;
-			const unsigned south = static_cast<unsigned>(verts.size() - 1);
-			for (int j = 0; j < slices; ++j) {
-				inds.push_back(0);
-				inds.push_back(1 + j);
-				inds.push_back(1 + j + 1);
-			}
-			for (int i = 0; i < stacks - 2; ++i) {
-				const int row = 1 + i * (slices + 1);
-				const int next = row + (slices + 1);
-				for (int j = 0; j < slices; ++j) {
-					inds.push_back(row + j);
-					inds.push_back(next + j);
-					inds.push_back(row + j + 1);
-					inds.push_back(row + j + 1);
-					inds.push_back(next + j);
-					inds.push_back(next + j + 1);
-				}
-			}
-			const int lastRow = 1 + (stacks - 2) * (slices + 1);
-			for (int j = 0; j < slices; ++j) {
-				inds.push_back(lastRow + j);
-				inds.push_back(south);
-				inds.push_back(lastRow + j + 1);
-			}
-			return made;
-		}();
-		return mesh;
-	}
-}
-
 void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	if (mInited) {
 		return;
@@ -292,8 +231,6 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	auto& cameraProjection = ECSHandler::registry().pinComponent<const CameraComponent>(ECSHandler::getSystem<SFE::SystemsModule::CameraSystem>()->getCurrentCamera())->getProjection();
 
 	cmp->updateCascades(cameraProjection);
-
-	mGlassShadowMeshData = SFE::MeshVaoRegistry::instance()->get(glassShadowMesh());
 
 	TextureDesc depthTex;
 	depthTex.width = static_cast<int>(cmp->resolution.x);
@@ -658,10 +595,6 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 
 	auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 	auto& scene = renderSystem->scene();
-	if (!mProxyRegistered) {
-		scene.setGlassShadowProxy(mGlassShadowMeshData);
-		mProxyRegistered = true;
-	}
 	const auto materials = renderSystem->materials().upload();
 	// Whatever else draws casters of its own -- grass, impostors, a game's own -- says so by implementing
 	// ShadowCasterPass; this pass does not know what they are.

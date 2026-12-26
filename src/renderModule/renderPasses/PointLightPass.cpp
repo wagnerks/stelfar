@@ -341,7 +341,7 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 			PipelineHandle bound{};
 			for (const bool cutoutPass : { false, true })
 			for (const auto& group : scene.groups(GpuScene::List::Shadow)) {
-				// Transparent casters only reach the cascades, through the glass proxy.
+				// Glass casts into the sun's cascades alone.
 				if (group.transparent || group.batchCount == 0 || group.cutout != cutoutPass) {
 					continue;
 				}
