@@ -122,7 +122,7 @@ void main() {
     diff.rgb = sfeMaskedAlbedo(texture_diffuse1, uvDiff, diff);
 
 #ifndef SFE_GBUFFER_PREPASS
-    gNormal.a = (1.0 - gl_FragCoord.z) / gl_FragCoord.w;
+    gNormal.a = 0.0;
 
     vec3 geomN = normalize(TBN[2]);
     // A cut-out bounding a body (bit 256, MaterialComponent::thickness) seen from behind is that body's inside: its normal

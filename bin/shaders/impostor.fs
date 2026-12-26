@@ -227,7 +227,7 @@ void main() {
     const float thick = (maps & 256u) != 0u && m.alphaCutoff <= 0.0 ? 1.0 : 0.0;
     float lastChannel = m.clearcoat < 0.01 ? sfeThrough(m.relief2.x, thick) : clamp(m.clearcoatRough, 0.04, 1.0);
     gMaterial = sfeGBufferMaterial(metallic, specF, thin ? kSfeShadeThin : kSfeShadeLit, coat, lastChannel);
-    gNormal = vec4(Nw, (1.0 - gl_FragDepth) * clip.w);
+    gNormal = vec4(Nw, 0.0);
     gAlbedoSpec = vec4(linAlb, clamp(roughness, 0.04, 1.0));
     // What it is, at a look (Params Geometry/showVoxels): an impostor green.
     if (vIds.z != 0u) {

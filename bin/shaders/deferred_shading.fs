@@ -512,8 +512,7 @@ const float kSfeSheenWrap = 0.85;
 
 void main() {
     const vec3 FragPos = sfeScenePosition(sceneDepth, TexCoords, matrices.invProjection, matrices.invView);
-    const vec4 normalSample = texture(gNormal, TexCoords);
-    const vec3 nSample = normalSample.rgb;
+    const vec3 nSample = texture(gNormal, TexCoords).rgb;
     // Nothing drawn here (the sky, drawn by the background pass): black, as the end of the shader would have written it
     // after lighting it and filtering the shadow for nothing. The debug views still go through.
     if (dot(nSample, nSample) < 0.01 && pc.debugTerm < 0.5) {
@@ -523,7 +522,6 @@ void main() {
     const float nLen = length(nSample);
     const vec3 Normal = nLen > 1e-5 ? nSample / nLen : vec3(0.0, 1.0, 0.0);
     const float sssAmt = clamp((1.0 - nLen) * 2.0, 0.0, 1.0);
-    const float Depth = normalSample.a;
     vec4 albedoSample = texture(gAlbedoSpec, TexCoords);
     vec3 albedo = albedoSample.rgb;
     float roughness = clamp(albedoSample.a, 0.04, 1.0);
@@ -574,7 +572,9 @@ void main() {
     const vec3 coatMirrors = vec3(0.04);
     const float coatRough = max(ccRough, 0.08);
     // How far this pixel's surface is from the eye along the view, and whether it is a thin sheet: what the AO and the sun's
-    // shadow are brought back to it by.
+    // shadow are brought back to it by, and how much air is before it. By the depth buffer, each pixel's own: told by the
+    // fragment that shaded it (gl_FragCoord.w), one shaded for a block of pixels has its middle off a thin triangle, and
+    // the distance run on past the edge there came out below nought.
     bool viewSky;
     const float viewZ = -sfeSceneViewPosition(sceneDepth, TexCoords, matrices.invProjection, viewSky).z;
     const bool thinHere = sfeIsThin(pbr);
@@ -833,7 +833,7 @@ void main() {
     lighting += ownLight.rgb * mix(vec3(1.0), surface.skyLight * (skyVisible * inShade * ao * skyShare), ownLight.a);
 
     // The application's air between the eye and here (sfeUserAir).
-    vec3 color = sfeUserAir(lighting, FragPos, V, Depth);
+    vec3 color = sfeUserAir(lighting, FragPos, V, viewZ);
     if (dot(nSample, nSample) < 0.01) {
         FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
