@@ -22,12 +22,15 @@ struct SfeImpostorMeasure {
     uint pad1;
 };
 
-// A level of the packed frames: a frame's texels along its side at it and in the bake; where its first block goes in the
-// blocks packed (x, and y above 16 bits); and how many rows of them each of the three pictures is below the one before.
+// The bake's texels along a side a work group of the packing reads.
+const uint kSfeImpostorPackTile = 64u;
+
+// The packed frames: a frame's texels along its side at the place's finest level and in the bake; the levels; and the rows
+// of blocks each of the three pictures is below the one before, its finest level's blocks along a side at the most.
 struct SfeImpostorPack {
     uint frameTexels;
     uint bakeTexels;
-    uint first;
+    uint levels;
     uint apart;
 };
 

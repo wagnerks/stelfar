@@ -5,13 +5,11 @@
 // channel, as the format keeps them (an sRGB one's colour in sRGB), row by row, and takes the four words sfeBc7Pack or
 // sfeBc7PackMarked leaves in sfeBc7Words.
 //
-// Of BC7's eight ways to lay a block two are tried, those that hold an alpha: all four channels along one line in 16 steps
+// Of BC7's eight ways to lay a block two are used, those that hold an alpha: all four channels along one line in 16 steps
 // (mode 6: what goes together -- a texel's cover and all that is times it), and three along a line and the fourth along one
-// of its own, 4 steps each, whichever of the four it is (mode 5: a channel that goes its own way). The nearer is taken.
+// of its own, 4 steps each, whichever of the four it is (mode 5: a channel that goes its own way). The first is fitted;
+// where it is not near enough, the second with the fourth its texels' spread tells best, and the nearer is taken.
 vec4 sfeBc7Texels[16];
-
-// What is being fitted: the texels, or some of their channels, the rest 0.
-vec4 sfeBc7Work[16];
 
 // A line of values and each texel's place on it: the ends as the block keeps them, 0..255, the places 4 bits a texel, the
 // first in the lowest, and the squares of what each texel is off by, summed.
@@ -49,8 +47,8 @@ vec4 sfeBc7End(vec4 v, uint kind) {
     return dot(a, a) <= dot(b, b) ? even : odd;
 }
 
-// The work's texels along the line between two ends, each at its nearest place.
-SfeBc7Line sfeBc7Place(vec4 from, vec4 to, uint kind) {
+// The texels' channels `of` them (1, the others 0) along the line between two ends, each at its nearest place.
+SfeBc7Line sfeBc7Place(vec4 from, vec4 to, uint kind, vec4 of) {
     uint steps = kind == kSfeBc7Whole ? 16u : 4u;
     SfeBc7Line line;
     line.from = sfeBc7End(from, kind);
@@ -58,19 +56,17 @@ SfeBc7Line sfeBc7Place(vec4 from, vec4 to, uint kind) {
     line.places0 = 0u;
     line.places1 = 0u;
     line.error = 0.0f;
+    // How far along each texel lies, in steps: BC7's weights stand evenly but for a rounding, so its nearest place is told
+    // by that and none need be tried.
+    vec4 along = line.to - line.from;
+    float whole = dot(along, along);
+    along = whole > 0.0f ? along * (float(steps - 1u) / whole) : vec4(0.0f);
     for (uint i = 0u; i < 16u; ++i) {
-        float nearest = 1e30f;
-        uint place = 0u;
-        for (uint p = 0u; p < steps; ++p) {
-            float w = sfeBc7Weight(p, steps);
-            vec4 off = floor((line.from * (64.0f - w) + line.to * w + 32.0f) / 64.0f) - sfeBc7Work[i];
-            float d = dot(off, off);
-            if (d < nearest) {
-                nearest = d;
-                place = p;
-            }
-        }
-        line.error += nearest;
+        vec4 v = sfeBc7Texels[i] * of;
+        uint place = uint(clamp(floor(dot(v - line.from, along) + 0.5f), 0.0f, float(steps - 1u)));
+        float w = sfeBc7Weight(place, steps);
+        vec4 off = floor((line.from * (64.0f - w) + line.to * w + 32.0f) / 64.0f) - v;
+        line.error += dot(off, off);
         if (i < 8u) {
             line.places0 |= place << (4u * i);
         }
@@ -85,56 +81,66 @@ uint sfeBc7PlaceOf(uint places0, uint places1, uint texel) {
     return texel < 8u ? (places0 >> (4u * texel)) & 15u : (places1 >> (4u * (texel - 8u))) & 15u;
 }
 
-// The work's best line: along the way its texels spread most, its ends then moved to where the places the texels took put
-// them best, twice.
-SfeBc7Line sfeBc7Fit(uint kind) {
-    vec4 mean = vec4(0.0f);
+// How the texels spread: their mean, and the squares of their channels' differences from it, each channel's times each.
+struct SfeBc7Spread {
+    vec4 mean;
+    mat4 squares;
+};
+SfeBc7Spread sfeBc7SpreadOf() {
+    SfeBc7Spread spread;
+    spread.mean = vec4(0.0f);
     for (uint i = 0u; i < 16u; ++i) {
-        mean += sfeBc7Work[i];
+        spread.mean += sfeBc7Texels[i];
     }
-    mean = mean / 16.0f;
-    vec4 cx = vec4(0.0f);
-    vec4 cy = vec4(0.0f);
-    vec4 cz = vec4(0.0f);
-    vec4 cw = vec4(0.0f);
+    spread.mean = spread.mean / 16.0f;
+    spread.squares = mat4(0.0f);
     for (uint i = 0u; i < 16u; ++i) {
-        vec4 d = sfeBc7Work[i] - mean;
-        cx += d * d.x;
-        cy += d * d.y;
-        cz += d * d.z;
-        cw += d * d.w;
+        vec4 d = sfeBc7Texels[i] - spread.mean;
+        spread.squares[0] += d * d.x;
+        spread.squares[1] += d * d.y;
+        spread.squares[2] += d * d.z;
+        spread.squares[3] += d * d.w;
     }
+    return spread;
+}
+
+// The way the channels `of` them spread most, one long, and in `most` the squares along it: none where they do not spread.
+vec4 sfeBc7Way(SfeBc7Spread spread, vec4 of, out float most) {
     // From the channel that spreads most: never square to the way looked for.
-    vec4 axis = cx;
-    float most = cx.x;
-    if (cy.y > most) {
-        axis = cy;
-        most = cy.y;
+    vec4 own = vec4(spread.squares[0].x, spread.squares[1].y, spread.squares[2].z, spread.squares[3].w) * of;
+    float top = max(max(own.x, own.y), max(own.z, own.w));
+    most = 0.0f;
+    if (top < 1e-4f) {
+        return vec4(0.0f);
     }
-    if (cz.z > most) {
-        axis = cz;
-        most = cz.z;
-    }
-    if (cw.w > most) {
-        axis = cw;
-        most = cw.w;
-    }
-    if (most < 1e-4f) {
-        return sfeBc7Place(mean, mean, kind);
-    }
+    vec4 way = (own.x == top ? spread.squares[0] : (own.y == top ? spread.squares[1] : (own.z == top ? spread.squares[2]
+        : spread.squares[3]))) * of;
     for (uint i = 0u; i < 6u; ++i) {
-        axis = axis / sqrt(max(dot(axis, axis), 1e-12f));
-        axis = vec4(dot(cx, axis), dot(cy, axis), dot(cz, axis), dot(cw, axis));
+        way = way / sqrt(max(dot(way, way), 1e-12f));
+        way = vec4(dot(spread.squares[0], way), dot(spread.squares[1], way), dot(spread.squares[2], way),
+            dot(spread.squares[3], way)) * of;
     }
-    axis = axis / sqrt(max(dot(axis, axis), 1e-12f));
+    most = sqrt(dot(way, way));
+    return way / max(most, 1e-6f);
+}
+
+// The best line of the channels `of` them: along the way they spread most, its ends then moved to where the places the
+// texels took put them best, twice.
+SfeBc7Line sfeBc7Fit(uint kind, SfeBc7Spread spread, vec4 of) {
+    float most;
+    vec4 way = sfeBc7Way(spread, of, most);
+    vec4 mean = spread.mean * of;
+    if (most <= 0.0f) {
+        return sfeBc7Place(mean, mean, kind, of);
+    }
     float lo = 1e30f;
     float hi = -1e30f;
     for (uint i = 0u; i < 16u; ++i) {
-        float along = dot(sfeBc7Work[i] - mean, axis);
+        float along = dot(sfeBc7Texels[i] - spread.mean, way);
         lo = min(lo, along);
         hi = max(hi, along);
     }
-    SfeBc7Line best = sfeBc7Place(mean + axis * lo, mean + axis * hi, kind);
+    SfeBc7Line best = sfeBc7Place(mean + way * lo, mean + way * hi, kind, of);
     uint steps = kind == kSfeBc7Whole ? 16u : 4u;
     SfeBc7Line line = best;
     for (uint round = 0u; round < 2u && best.error > 0.0f; ++round) {
@@ -149,14 +155,14 @@ SfeBc7Line sfeBc7Fit(uint kind) {
             aa += a * a;
             ab += a * b;
             bb += b * b;
-            at += sfeBc7Work[i] * a;
-            bt += sfeBc7Work[i] * b;
+            at += sfeBc7Texels[i] * a;
+            bt += sfeBc7Texels[i] * b;
         }
         float det = aa * bb - ab * ab;
         if (det < 1e-4f) {
             break;
         }
-        line = sfeBc7Place((at * bb - bt * ab) / det, (bt * aa - at * ab) / det, kind);
+        line = sfeBc7Place((at * bb - bt * ab) * of / det, (bt * aa - at * ab) * of / det, kind, of);
         if (line.error < best.error) {
             best = line;
         }
@@ -242,44 +248,58 @@ void sfeBc7Put6(SfeBc7Line line) {
     sfeBc7PutPlaces(line, 4u);
 }
 
+// Off by no more than half a step a channel of a texel: as near as is worth looking for.
+const float kSfeBc7Near = 16.0f;
+
+// A line of the channels but the `turn`th's own (sfeBc7Put5: 0 the alpha, 1 red...), the alpha in that one's stead.
+vec4 sfeBc7TurnOf(uint turn) {
+    return turn == 0u ? vec4(0.0f, 0.0f, 0.0f, 1.0f) : (turn == 1u ? vec4(1.0f, 0.0f, 0.0f, 0.0f)
+        : (turn == 2u ? vec4(0.0f, 1.0f, 0.0f, 0.0f) : vec4(0.0f, 0.0f, 1.0f, 0.0f)));
+}
+vec4 sfeBc7InStead(vec4 v, vec4 own) {
+    return vec4(mix(v.xyz, v.www, own.xyz), 0.0f);
+}
+
 // The texels into sfeBc7Words, as near as the two modes come.
 void sfeBc7Pack() {
-    for (uint i = 0u; i < 16u; ++i) {
-        sfeBc7Work[i] = sfeBc7Texels[i];
-    }
-    SfeBc7Line whole = sfeBc7Fit(kSfeBc7Whole);
-    float best = whole.error;
-    uint turn = 4u;
-    SfeBc7Line three = whole;
-    SfeBc7Line one = whole;
-    for (uint t = 0u; t < 4u && best > 0.0f; ++t) {
-        for (uint i = 0u; i < 16u; ++i) {
-            vec4 v = sfeBc7Texels[i];
-            float own = t == 0u ? v.w : (t == 1u ? v.x : (t == 2u ? v.y : v.z));
-            sfeBc7Work[i] = vec4(own, 0.0f, 0.0f, 0.0f);
-        }
-        SfeBc7Line o = sfeBc7Fit(kSfeBc7One);
-        if (o.error >= best) {
-            continue;
-        }
-        for (uint i = 0u; i < 16u; ++i) {
-            vec4 v = sfeBc7Texels[i];
-            sfeBc7Work[i] = vec4(t == 1u ? v.w : v.x, t == 2u ? v.w : v.y, t == 3u ? v.w : v.z, 0.0f);
-        }
-        SfeBc7Line c = sfeBc7Fit(kSfeBc7Three);
-        if (c.error + o.error < best) {
-            best = c.error + o.error;
-            turn = t;
-            three = c;
-            one = o;
-        }
-    }
-    if (turn < 4u) {
-        sfeBc7Put5(three, one, turn);
-    }
-    else {
+    SfeBc7Spread spread = sfeBc7SpreadOf();
+    SfeBc7Line whole = sfeBc7Fit(kSfeBc7Whole, spread, vec4(1.0f));
+    if (whole.error <= kSfeBc7Near) {
         sfeBc7Put6(whole);
+        return;
     }
+    // The channel apart from which the others lie nearest a line: what spreads off their line stays, and of what spreads
+    // along it and along the channel's own the 4 steps leave a ninth (evenly spread, a step's square over the width's).
+    float least = 1e30f;
+    uint turn = 0u;
+    vec4 squares = vec4(spread.squares[0].x, spread.squares[1].y, spread.squares[2].z, spread.squares[3].w);
+    for (uint t = 0u; t < 4u; ++t) {
+        vec4 own = sfeBc7TurnOf(t);
+        float most;
+        sfeBc7Way(spread, vec4(1.0f) - own, most);
+        float left = dot(squares, vec4(1.0f) - own) - most + (most + dot(squares, own)) / 9.0f;
+        if (left < least) {
+            least = left;
+            turn = t;
+        }
+    }
+    // Told to be no nearer by far: not fitted.
+    if (least > 2.0f * whole.error) {
+        sfeBc7Put6(whole);
+        return;
+    }
+    vec4 own = sfeBc7TurnOf(turn);
+    SfeBc7Line one = sfeBc7Fit(kSfeBc7One, spread, own);
+    SfeBc7Line three = sfeBc7Fit(kSfeBc7Three, spread, vec4(1.0f) - own);
+    if (one.error + three.error >= whole.error) {
+        sfeBc7Put6(whole);
+        return;
+    }
+    one.from = vec4(dot(one.from, own), 0.0f, 0.0f, 0.0f);
+    one.to = vec4(dot(one.to, own), 0.0f, 0.0f, 0.0f);
+    three.from = sfeBc7InStead(three.from, own);
+    three.to = sfeBc7InStead(three.to, own);
+    sfeBc7Put5(three, one, turn);
 }
 
 // The texels with an alpha that is no amount but a mark (a number of something, 0..255), kept to the bit: the two marks
@@ -319,9 +339,8 @@ void sfeBc7PackMarked() {
     marks.places1 = 0u;
     marks.error = 0.0f;
     for (uint i = 0u; i < 16u; ++i) {
-        vec4 v = sfeBc7Texels[i];
-        sfeBc7Work[i] = vec4(v.x, v.y, v.z, 0.0f);
-        if (v.w >= 0.0f && v.w != first && v.w == second) {
+        float mark = sfeBc7Texels[i].w;
+        if (mark >= 0.0f && mark != first && mark == second) {
             if (i < 8u) {
                 marks.places0 |= 3u << (4u * i);
             }
@@ -330,6 +349,6 @@ void sfeBc7PackMarked() {
             }
         }
     }
-    sfeBc7Put5(sfeBc7Fit(kSfeBc7Three), marks, 0u);
+    sfeBc7Put5(sfeBc7Fit(kSfeBc7Three, sfeBc7SpreadOf(), vec4(1.0f, 1.0f, 1.0f, 0.0f)), marks, 0u);
 }
 #endif

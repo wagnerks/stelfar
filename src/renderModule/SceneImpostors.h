@@ -22,7 +22,7 @@ namespace SFE::Render {
 	// shape every copy of which stands upright, else over all of it --, each a frame of one layer of three pictures: the
 	// albedo and how much is covered, the normal and the depth towards the frame's eye, the roughness, the metalness, the
 	// occlusion map's openness and the part. Made on the GPU from the shape's parts as the G-buffer's default surface draws
-	// them at rest (impostor_bake.vs and .fs, then impostor_pack.cs a level at a time, block compressed), with nothing of a copy's or a
+	// them at rest (impostor_bake.vs and .fs, then impostor_pack.cs every level at once, block compressed), with nothing of a copy's or a
 	// moment's in them: the application's own look goes over them where they are drawn (impostor.fs), as over a voxel.
 	//
 	// A copy is drawn as its shape's impostor where what the impostor strays from the shape by shows within the screen's

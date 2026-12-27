@@ -66,6 +66,11 @@ namespace SFE::Render {
 		// A frame's texels along a side in the bake: twice the atlas's finest, so even its finest level is each texel the
 		// coverage of four of the bake's.
 		constexpr uint32_t kBakeTexels = 2 * kTexels;
+		// The packing's work groups along a side, and what one of them holds and its threads share out (impostor_pack.cs).
+		constexpr uint32_t kPackGroups = kGrid * kBakeTexels / kSfeImpostorPackTile;
+		static_assert(kBakeTexels % kSfeImpostorPackTile == 0 && (kBakeTexels / kTexels << (kSizes - 1)) <= kSfeImpostorPackTile / 8
+			&& (kBakeTexels / kTexels << (kLevels - 1)) * kBlock <= kSfeImpostorPackTile, "a group of the packing holds whole frames' "
+			"tiles, a thread of it whole texels of the smallest place, and a block of the last level");
 		// The ways an impostor is measured from (sfeImpostorTestPlace), and the bake's layers: a frame each, then a way each.
 		constexpr uint32_t kTests = ImpostorRule::kSfeImpostorTests;
 		constexpr uint32_t kBakeLayers = kFrames + kTests;
@@ -1271,6 +1276,7 @@ namespace SFE::Render {
 			rhi->cmdEndRenderPass(cmd);
 			rhi->cmdPipelineBarrier(cmd, { PipelineStage::ColorAttachmentOutput, PipelineStage::Compute, AccessMask::ColorAttachmentWrite,
 				AccessMask::ShaderRead });
+			rhi->cmdGpuMark(cmd, "impostors drawn", false);
 			// Measured against its triangles from each way.
 			const uint32_t place = static_cast<uint32_t>(measures.jobs.size());
 			rhi->cmdBindPipeline(cmd, mMeasurePipeline);
@@ -1294,16 +1300,16 @@ namespace SFE::Render {
 			uint32_t levels = 0;
 			rhi->cmdBindPipeline(cmd, mPackPipeline);
 			rhi->cmdBindDescriptorSets(cmd, mPackPipeline, 0, shop.pack.address(), 1);
+			SfeImpostorPack pack{};
+			pack.frameTexels = kTexels >> slot.size;
+			pack.bakeTexels = kBakeTexels;
+			pack.levels = kLevels - slot.size;
+			pack.apart = kAtlasBlocks;
+			rhi->cmdPushConstants(cmd, mPackPipeline, ShaderStage::Compute, &pack, sizeof(pack));
+			rhi->cmdDispatch(cmd, kPackGroups, kPackGroups, 1);
 			for (uint32_t level = 0; level + slot.size < kLevels; ++level, ++levels) {
 				const Corner corner = levelBlocks(level);
 				const uint32_t blocks = (kAtlasBlocks >> slot.size) >> level;
-				SfeImpostorPack push{};
-				push.frameTexels = (kTexels >> slot.size) >> level;
-				push.bakeTexels = kBakeTexels;
-				push.first = corner.x | (corner.y << 16u);
-				push.apart = kAtlasBlocks;
-				rhi->cmdPushConstants(cmd, mPackPipeline, ShaderStage::Compute, &push, sizeof(push));
-				rhi->cmdDispatch(cmd, (blocks + 7) / 8, (blocks + 7) / 8, 1);
 				for (uint32_t picture = 0; picture < 3; ++picture) {
 					copies[picture][level] = { .srcX = corner.x, .srcY = corner.y + picture * kAtlasBlocks, .dstLevel = level,
 						.dstLayer = slot.layer, .dstX = slot.x * (kCellTexels >> level), .dstY = slot.y * (kCellTexels >> level),
@@ -1313,6 +1319,7 @@ namespace SFE::Render {
 			rhi->cmdCopyTexture(cmd, shop.blocks, mColour, copies[0].data(), levels);
 			rhi->cmdCopyTexture(cmd, shop.blocks, mShape, copies[1].data(), levels);
 			rhi->cmdCopyTexture(cmd, shop.blocks, mSurface, copies[2].data(), levels);
+			rhi->cmdGpuMark(cmd, "impostors measured and packed", false);
 		}
 		// The measures for the CPU when this slot comes round.
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Host, AccessMask::ShaderWrite, AccessMask::HostRead });

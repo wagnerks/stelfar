@@ -108,24 +108,28 @@ bool sfeCopyPosed(GpuMesh mesh, uint boneOffset) {
     return bones[slot][0].x <= bones[slot][1].x;
 }
 
-// How far `from` is from that copy's box as the copy stands, turned and scaled with it: the box round it in the world is up
-// to twice as wide for a thing turned aslant.
-float sfeCopyDistance(GpuMesh mesh, mat4 m, uint boneOffset, vec3 from) {
-    vec3 lo = mesh.boundsMin;
-    vec3 hi = mesh.boundsMax;
-    bool posed = sfeCopyPosed(mesh, boneOffset);
-    if (posed) {
-        lo = bones[boneOffset - (mesh.skinned - 1u)][0].xyz;
-        hi = bones[boneOffset - (mesh.skinned - 1u)][1].xyz;
-    }
-    vec3 extents = (hi - lo) * 0.5;
-    if (mesh.skinned != 0u && !posed) {
-        extents = sfeSkinnedInflated(extents);
-    }
-    vec3 away = from - (m * vec4((lo + hi) * 0.5, 1.0)).xyz;
+// How far `from` is from the box round `center`, `extents` to each side, as what is placed by m stands, turned and scaled with
+// it: the box round it in the world is up to twice as wide for a thing turned aslant.
+float sfeTurnedBoxDistance(mat4 m, vec3 center, vec3 extents, vec3 from) {
+    vec3 away = from - (m * vec4(center, 1.0)).xyz;
     vec3 size = vec3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
     vec3 along = abs(vec3(dot(away, m[0].xyz), dot(away, m[1].xyz), dot(away, m[2].xyz))) / max(size, vec3(1e-9));
     return length(max(along - extents * size, vec3(0.0)));
+}
+
+// That of a copy of `mesh` placed by m, with no pose (sfeMeshWorldBox): the bones are not read.
+float sfeMeshDistance(GpuMesh mesh, mat4 m, vec3 from) {
+    vec3 extents = (mesh.boundsMax - mesh.boundsMin) * 0.5;
+    return sfeTurnedBoxDistance(m, (mesh.boundsMin + mesh.boundsMax) * 0.5, mesh.skinned != 0u ? sfeSkinnedInflated(extents) : extents, from);
+}
+
+// That of a copy with its bones from boneOffset (sfeCopyWorldBox).
+float sfeCopyDistance(GpuMesh mesh, mat4 m, uint boneOffset, vec3 from) {
+    if (!sfeCopyPosed(mesh, boneOffset)) {
+        return sfeMeshDistance(mesh, m, from);
+    }
+    mat4 pose = bones[boneOffset - (mesh.skinned - 1u)];
+    return sfeTurnedBoxDistance(m, (pose[0].xyz + pose[1].xyz) * 0.5, (pose[1].xyz - pose[0].xyz) * 0.5, from);
 }
 #endif
 #endif

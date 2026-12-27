@@ -73,7 +73,8 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   before any view: the shape's parts drawn into 256 layers at once by its default surface -- maps, cut-outs, the
   material's decals, the application's dissolve hook --, and into 225 more from the ways it is measured from, then packed
   into its place in the atlas), `Geometry/impostorBakes` (2) a frame. The atlas is `impostorLayers` (128, a MB each: BC7, packed on the
-  GPU as they are made, `impostor_pack.cs`, `sfe_bc7.glsl`) layers of 512x512, 16 cells each; a shape's place is a whole
+  GPU as they are made, `impostor_pack.cs`, `sfe_bc7.glsl`: a frame read once by a work group, every level packed from
+  what it read; `impostors drawn` and `impostors measured and packed` of the profile, at the most 1.2 and 1.4 ms) layers of 512x512, 16 cells each; a shape's place is a whole
   layer (32 texels a frame, 4 levels), a quarter (16) or a sixteenth (8). Frames and texels share the layer as the
   tests' measure finds they stray alike: 8x8 frames of 64 texels strayed 0.17-0.29 of a box's radius between the frames
   for a texel of 0.03, 16x16 of 32 stray 0.10-0.16 for a texel of 0.06. The walks tell, for each shape, how many
