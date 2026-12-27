@@ -28,7 +28,6 @@ namespace SFE::Render::RenderPasses {
 			Held<FramebufferHandle> gFramebuffer;
 
 			Held<TextureHandle> materialBuffer;
-			Held<TextureHandle> viewPositionBuffer;
 			Held<TextureHandle> normalBuffer;
 			Held<TextureHandle> albedoBuffer;
 			Held<TextureHandle> velocityBuffer;
@@ -136,8 +135,9 @@ namespace SFE::Render::RenderPasses {
 
 
 		bool mInited = false;
-		std::vector<Data> mFrames; // one per frame the RHI keeps in flight
-		uint32_t mGpuFrames = 1;
+		// One for all the frames the RHI keeps in flight: each draws it anew and reads it before the next begins, but for how
+		// the frame before moved (updateShadingRate), read before this one's is drawn.
+		Data mTargets;
 		Held<SamplerHandle> mSampler;
 		// The outlined things' mask and the glow round it (FrameId::GBufferOutlines): in a frame that outlines any.
 		struct Outlines {
@@ -145,7 +145,6 @@ namespace SFE::Render::RenderPasses {
 			ScreenTarget glow;
 		};
 		WhileUsed<Outlines> mOutlines{ "Outlines" };
-		Held<TextureHandle> lightsBuffer;
 
 
 		GpuScene::View mCameraView;

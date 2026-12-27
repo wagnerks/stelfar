@@ -125,6 +125,68 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), textures);
 	}
 
+	// The scene's picture drawn anew pass after pass goes to and fro between two pictures, never into the one it is read
+	// from; what is drawn at the resolved size takes the same two where that is the render's, two of its own where it is not.
+	TEST(RenderResources, TheScenesPictureGoesBetweenTwo) {
+		auto& rhi = nullRhi();
+		auto& screen = Engine::instance()->getWindow()->getScreenData();
+		const auto post = std::pair{ screen.postW, screen.postH };
+		const Finally restore([&] {
+			screen.postW = post.first;
+			screen.postH = post.second;
+		});
+		screen.postW = screen.renderW;
+		screen.postH = screen.renderH;
+		const auto textures = rhi.live(NullRHI::Kind::Texture);
+		const auto framebuffers = rhi.live(NullRHI::Kind::Framebuffer);
+		{
+			Render::Resources resources;
+			const auto lit = resources.nextPicture({}, {});
+			ASSERT_TRUE(lit.texture);
+			ASSERT_TRUE(lit.framebuffer);
+			auto now = lit.texture;
+			for (int pass = 0; pass < 6; ++pass) {
+				const auto next = resources.nextPicture(now, {}, pass >= 3);
+				ASSERT_TRUE(next.framebuffer);
+				EXPECT_NE(next.texture.id, now.id) << "a pass was given the picture it reads";
+				now = next.texture;
+			}
+			EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), textures + 2);
+			EXPECT_EQ(rhi.live(NullRHI::Kind::Framebuffer), framebuffers + 2);
+			const Render::Held<Render::TextureHandle> resolved = Render::own(rhi.createTexture({}));
+			EXPECT_TRUE(resources.nextPicture(resolved, {}, true).texture);
+			EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), textures + 3) << "a picture of another's is no reason for a third";
+
+			screen.postW = 2 * screen.renderW;
+			screen.postH = 2 * screen.renderH;
+			const auto up = resources.nextPicture(resolved, {}, true);
+			EXPECT_NE(up.texture.id, lit.texture.id);
+			EXPECT_EQ(resources.bytes("picture.post.0"), static_cast<uint64_t>(screen.postW) * screen.postH * 8u);
+			EXPECT_NE(resources.nextPicture(up.texture, {}, true).texture.id, up.texture.id);
+		}
+		EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), textures);
+		EXPECT_EQ(rhi.live(NullRHI::Kind::Framebuffer), framebuffers);
+	}
+
+	// At a new size a picture is made again, and the framebuffer over the one before goes with it.
+	TEST(RenderResources, APictureOfAnotherSizeLeavesNoFramebufferBehind) {
+		auto& rhi = nullRhi();
+		auto& screen = Engine::instance()->getWindow()->getScreenData();
+		const auto size = std::pair{ screen.renderW, screen.renderH };
+		const Finally restore([&] {
+			screen.renderW = size.first;
+			screen.renderH = size.second;
+		});
+		const auto framebuffers = rhi.live(NullRHI::Kind::Framebuffer);
+		Render::Resources resources;
+		const auto first = resources.nextPicture({}, {});
+		screen.renderW = size.first / 2;
+		screen.renderH = size.second / 2;
+		const auto second = resources.nextPicture({}, {});
+		EXPECT_NE(second.framebuffer.id, first.framebuffer.id);
+		EXPECT_EQ(rhi.live(NullRHI::Kind::Framebuffer), framebuffers + 1);
+	}
+
 	// What was made with no word of what keeps it is named, unless it is too small to matter.
 	TEST(WhileUsed, WhatStaysAndDoesNotSayWhyIsNamed) {
 		using Rhi = Render::RenderHardwareInterface;

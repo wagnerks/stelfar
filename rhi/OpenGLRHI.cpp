@@ -1699,6 +1699,17 @@ namespace SFE::Render
 		glScissor(area.x, area.y, area.width, area.height);
 		// The clears obey the colour mask, which a depth-only pipeline (GraphicsPipelineDesc::colorWrite) leaves off.
 		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		// What is drawn into a target that keeps its colour in sRGB is put into it so, as the other backends do; off for the
+		// rest, the window's own among them.
+		const auto keptInSrgb = [](const RenderPassColorAttachmentDesc& att) {
+			return att.format == TextureFormat::SRGB8_ALPHA8 || att.format == TextureFormat::SRGB8;
+		};
+		if (std::any_of(rp.desc.colorAttachments, rp.desc.colorAttachments + rp.desc.colorAttachmentCount, keptInSrgb)) {
+			glEnable(GL_FRAMEBUFFER_SRGB);
+		}
+		else {
+			glDisable(GL_FRAMEBUFFER_SRGB);
+		}
 
 		// --- Clear color attachments (если loadOp == Clear) ---
 		for (uint32_t i = 0; i < rp.desc.colorAttachmentCount; ++i)

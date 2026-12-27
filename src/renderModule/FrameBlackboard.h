@@ -144,13 +144,11 @@ namespace SFE::Render {
 		constexpr const char* GBufferEmissive = "gbuffer.emissive";
 		constexpr const char* GBufferViewPosition = "gbuffer.viewPosition";
 		constexpr const char* GBufferOutlines = "gbuffer.outlines";
-		constexpr const char* GBufferLights = "gbuffer.lights";
 		constexpr const char* GBufferDepth = "gbuffer.depth";
 		constexpr const char* ShadowCsm = "shadow.csm";
 		constexpr const char* ShadowCsmDepth = "shadow.csmDepth";
 		constexpr const char* SsaoColor = "ssao.color";
 		constexpr const char* SsaoBlur = "ssao.blur";
-		constexpr const char* Lit = "lighting.color";
 		constexpr const char* IblIrradiance = "ibl.irradiance";
 		constexpr const char* IblPrefilter = "ibl.prefilter";
 		constexpr const char* IblBrdf = "ibl.brdf";

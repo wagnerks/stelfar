@@ -369,8 +369,10 @@ namespace SFE {
 		data.indexCount = static_cast<uint32_t>(mesh->indices.size());
 		data.lodCount = 1u + static_cast<uint32_t>(mesh->lodIndices.size());
 		data.oneSided = mesh->oneSided;
-		// The loader fills a vertex's bones from the first slot on (a rigid part under a bone takes the first alone).
-		data.skinned = std::any_of(mesh->vertices.begin(), mesh->vertices.end(), [](const Vertex3D& v) { return v.boneIDs[0] >= 0; });
+		data.skinned = std::any_of(mesh->vertices.begin(), mesh->vertices.end(), VertexStreams::onBones);
+		if (data.skinned) {
+			addSkins(*mesh);
+		}
 
 		GpuMesh entry{};
 		entry.firstIndex = data.firstIndex;
@@ -838,32 +840,14 @@ namespace SFE {
 			}
 			mPool.write(mPool.piece(chain.piece).at, vertices.data(), vertices.size(), indices.data(), indices.size());
 		}
-		// The clusters' lists whole, as large as a fill makes them.
-		auto* rhi = Engine::instance()->rhi();
-		static const char* const names[kClusterLists] = { "MeshVaoRegistry clusters", "MeshVaoRegistry cluster nodes",
-			"MeshVaoRegistry cluster vertices", "MeshVaoRegistry cluster triangles", "MeshVaoRegistry cluster skins" };
-		const auto make = [&](const ClusterList list, const auto& all) {
-			using Element = typename std::decay_t<decltype(all)>::value_type;
-			if (all.empty()) {
-				return;
-			}
-			mClusterCapacity[list] = (std::max)(all.size() * 2, size_t{ 1024 });
-			Render::BufferDesc desc;
-			desc.usage = Render::BufferUsage::Storage;
-			desc.cpuAccess = Render::CpuAccess::None;
-			desc.size = mClusterCapacity[list] * sizeof(Element);
-			desc.debugName = names[list];
-			desc.always = "the clusters of every mesh drawn by them";
-			mClusterBuffers[list] = rhi->createBuffer(desc);
-			rhi->updateBuffer(mClusterBuffers[list], 0, all.size() * sizeof(Element), all.data());
-		};
 		if (!mClusters.empty()) {
-			make(kClusterRecords, mClusters);
-			make(kClusterNodes, mClusterNodes);
-			make(kClusterVertices, mClusterVertices);
-			make(kClusterTriangles, mClusterTriangles);
-			make(kClusterSkins, mClusterSkins);
+			sendList(kClusterRecords, mClusters, 0);
+			sendList(kClusterNodes, mClusterNodes, 0);
+			sendList(kClusterVertices, mClusterVertices, 0);
+			sendList(kClusterTriangles, mClusterTriangles, 0);
+			sendList(kClusterSkins, mClusterSkins, 0);
 		}
+		sendList(kVertexSkins, mVertexSkins.all(), 0);
 	}
 
 	void MeshVaoRegistry::streamWait() {
@@ -1063,6 +1047,44 @@ namespace SFE {
 		return status;
 	}
 
+	template <typename Element>
+	void MeshVaoRegistry::sendList(const ClusterList list, const std::vector<Element>& all, const size_t first) {
+		static const char* const names[kClusterLists] = { "MeshVaoRegistry clusters", "MeshVaoRegistry cluster nodes",
+			"MeshVaoRegistry cluster vertices", "MeshVaoRegistry cluster triangles", "MeshVaoRegistry cluster skins", "MeshVaoRegistry skins" };
+		if (all.empty()) {
+			return;
+		}
+		auto* rhi = Engine::instance()->rhi();
+		auto& buffer = mClusterBuffers[list];
+		if (buffer && all.size() <= mClusterCapacity[list]) {
+			if (all.size() > first) {
+				rhi->updateBuffer(buffer, first * sizeof(Element), (all.size() - first) * sizeof(Element), all.data() + first);
+			}
+			return;
+		}
+		if (buffer) {
+			// Frames already recorded may still read it; the RHI keeps it until they have finished.
+			rhi->destroyBuffer(buffer);
+		}
+		mClusterCapacity[list] = (std::max)(all.size() + all.size() / 4, size_t{ 1024 });
+		Render::BufferDesc desc;
+		desc.usage = Render::BufferUsage::Storage;
+		desc.cpuAccess = Render::CpuAccess::None;
+		desc.size = mClusterCapacity[list] * sizeof(Element);
+		desc.debugName = names[list];
+		desc.always = list == kVertexSkins ? "how the vertices of every mesh hang from its bones" : "the clusters of every mesh drawn by them";
+		buffer = rhi->createBuffer(desc);
+		rhi->updateBuffer(buffer, 0, all.size() * sizeof(Element), all.data());
+	}
+
+	void MeshVaoRegistry::addSkins(const Mesh<Vertex3D>& mesh) {
+		const size_t first = mVertexSkins.all().size();
+		mVertexSkins.add(mesh.vertices.data(), mesh.vertices.size());
+		if (mVertexSkins.all().size() > first) {
+			sendList(kVertexSkins, mVertexSkins.all(), first);
+		}
+	}
+
 	void MeshVaoRegistry::addClusters(const Mesh<Vertex3D>& mesh, RenderMeshData& data, GpuMesh& entry) {
 		// A mesh the registry skins and its clusters do not, or the other way round (bones named, none weighed), is drawn
 		// whole: the walk places a skinned mesh's clusters by the bones they name.
@@ -1078,33 +1100,10 @@ namespace SFE {
 				part.widestTier, kClusterTier);
 			return;
 		}
-		auto* rhi = Engine::instance()->rhi();
-		static const char* const names[kClusterLists] = { "MeshVaoRegistry clusters", "MeshVaoRegistry cluster nodes",
-			"MeshVaoRegistry cluster vertices", "MeshVaoRegistry cluster triangles", "MeshVaoRegistry cluster skins" };
-		// Each list's new records after its others: written where they go, or the list made again, twice as large, whole.
 		const auto put = [&](const ClusterList list, auto& all, const auto& added) {
-			using Element = typename std::decay_t<decltype(all)>::value_type;
 			const size_t first = all.size();
 			all.insert(all.end(), added.begin(), added.end());
-			auto& buffer = mClusterBuffers[list];
-			if (!buffer || all.size() > mClusterCapacity[list]) {
-				if (buffer) {
-					// Frames already recorded may still read it; the RHI keeps it until they have finished.
-					rhi->destroyBuffer(buffer);
-				}
-				mClusterCapacity[list] = (std::max)(all.size() * 2, size_t{ 1024 });
-				Render::BufferDesc desc;
-				desc.usage = Render::BufferUsage::Storage;
-				desc.cpuAccess = Render::CpuAccess::None;
-				desc.size = mClusterCapacity[list] * sizeof(Element);
-				desc.debugName = names[list];
-				desc.always = "the clusters of every mesh drawn by them";
-				buffer = rhi->createBuffer(desc);
-				rhi->updateBuffer(buffer, 0, all.size() * sizeof(Element), all.data());
-			}
-			else if (!added.empty()) {
-				rhi->updateBuffer(buffer, first * sizeof(Element), added.size() * sizeof(Element), all.data() + first);
-			}
+			sendList(list, all, first);
 		};
 		entry.clusterRoot = static_cast<uint32_t>(mClusterNodes.size());
 		put(kClusterRecords, mClusters, part.clusters);
@@ -1131,7 +1130,7 @@ namespace SFE {
 			}
 		}
 		return { mClusterBuffers[kClusterRecords], mClusterBuffers[kClusterNodes], mClusterBuffers[kClusterVertices],
-			mClusterBuffers[kClusterTriangles], mClusterBuffers[kClusterSkins] };
+			mClusterBuffers[kClusterTriangles], mClusterBuffers[kClusterSkins], mClusterBuffers[kVertexSkins] };
 	}
 
 	void MeshVaoRegistry::addPullBindings(Render::DescriptorSetLayoutDesc& layout) {
@@ -1141,11 +1140,12 @@ namespace SFE {
 	}
 
 	void MeshVaoRegistry::bindPull(Render::RenderHardwareInterface& rhi, const Render::DescriptorSetHandle set) {
-		const auto vertices = clusterBuffers().vertices;
+		const auto lists = clusterBuffers();
+		const auto vertices = lists.vertices;
 		const auto& bound = mPool.boundStreams();
 		const auto places = bound[VertexStreams::kPlace];
 		const auto surfaces = bound[VertexStreams::kSurface];
-		const auto skins = bound[VertexStreams::kSkin];
+		const auto skins = lists.vertexSkins;
 		if (!set || !vertices || !places || !surfaces || !skins) {
 			return;
 		}

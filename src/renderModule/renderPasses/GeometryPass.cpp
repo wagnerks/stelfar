@@ -78,8 +78,6 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mInited = true;
 
 	auto rhi = Engine::instance()->rhi();
-	mGpuFrames = frameSlots();
-	mFrames.resize(mGpuFrames);
 	auto* renderSystem = ECSHandler::getSystem<SFE::SystemsModule::RenderSystem>();
 	const auto frameLayout = renderDataHandle.frameSetLayout
 		? renderDataHandle.frameSetLayout
@@ -207,7 +205,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 	texLayoutDesc.bindings.emplace_back(27, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
 	texLayoutDesc.bindings.emplace_back(39, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex);
 	mTexSetLayoutOutlines = own(rhi->createDescriptorSetLayout(texLayoutDesc));
-	mTexSetsOutlines.resize(mGpuFrames);
+	mTexSetsOutlines.resize(frameSlots());
 	for (auto& set : mTexSetsOutlines) {
 		set.set = own(rhi->allocateDescriptorSet(mTexSetLayoutOutlines));
 	}
@@ -295,29 +293,26 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		mRateFbo = own(rhi->createFramebuffer(rateFbo));
 		mRateFresh = true;
 	}
-	for (auto& slot : mFrames) {
-		slot.gFramebuffer.reset();
-		target("G-buffer material", slot.materialBuffer, TextureFormat::RGBA8, color);
-		target("G-buffer normal", slot.normalBuffer, TextureFormat::RGBA16F, color);
-		target("G-buffer albedo", slot.albedoBuffer, TextureFormat::RGBA16F, color);
-		// Where each pixel was last frame, in UV. TAA reprojects its history by this instead of by the camera alone,
-		// which is what let a skinned character smear a trail of itself.
-		target("G-buffer velocity", slot.velocityBuffer, TextureFormat::RGBA16F, color);
-		// The light the surfaces give off themselves (MaterialComponent::emissive), added once they are lit.
-		target("G-buffer emissive", slot.emissiveBuffer, TextureFormat::RGBA16F, color);
-		target("G-buffer depth", slot.depthsBuffer, kGBufferDepthFormat, TextureUsage::DepthStencilAttachment | TextureUsage::Sampled);
-		FramebufferDesc mainFboDesc;
-		mainFboDesc.width = screen.renderW;
-		mainFboDesc.height = screen.renderH;
-		mainFboDesc.renderPass = geometryPass;
-		mainFboDesc.colorAttachments = { {slot.materialBuffer}, {slot.normalBuffer}, {slot.albedoBuffer}, {slot.velocityBuffer}, {slot.emissiveBuffer} };
-		mainFboDesc.depthStencilAttachment = FramebufferAttachmentDesc{.texture = slot.depthsBuffer };
-		if (mRateImage) {
-			mainFboDesc.shadingRate = FramebufferAttachmentDesc{ .texture = mRateImage };
-		}
-		slot.gFramebuffer = own(rhi->createFramebuffer(mainFboDesc));
+	mTargets.gFramebuffer.reset();
+	target("G-buffer material", mTargets.materialBuffer, TextureFormat::RGBA8, color);
+	target("G-buffer normal", mTargets.normalBuffer, TextureFormat::RGBA16F, color);
+	target("G-buffer albedo", mTargets.albedoBuffer, kGBufferAlbedoFormat, color);
+	// Where each pixel was last frame, in UV. TAA reprojects its history by this instead of by the camera alone,
+	// which is what let a skinned character smear a trail of itself.
+	target("G-buffer velocity", mTargets.velocityBuffer, TextureFormat::RGBA16F, color);
+	// The light the surfaces give off themselves (MaterialComponent::emissive), added once they are lit.
+	target("G-buffer emissive", mTargets.emissiveBuffer, TextureFormat::RGBA16F, color);
+	target("G-buffer depth", mTargets.depthsBuffer, kGBufferDepthFormat, TextureUsage::DepthStencilAttachment | TextureUsage::Sampled);
+	FramebufferDesc mainFboDesc;
+	mainFboDesc.width = screen.renderW;
+	mainFboDesc.height = screen.renderH;
+	mainFboDesc.renderPass = geometryPass;
+	mainFboDesc.colorAttachments = { {mTargets.materialBuffer}, {mTargets.normalBuffer}, {mTargets.albedoBuffer}, {mTargets.velocityBuffer}, {mTargets.emissiveBuffer} };
+	mainFboDesc.depthStencilAttachment = FramebufferAttachmentDesc{.texture = mTargets.depthsBuffer };
+	if (mRateImage) {
+		mainFboDesc.shadingRate = FramebufferAttachmentDesc{ .texture = mRateImage };
 	}
-	target("Light marks", lightsBuffer, TextureFormat::RGBA8, color);
+	mTargets.gFramebuffer = own(rhi->createFramebuffer(mainFboDesc));
 	// Made again at the new size by the next thing outlined.
 	mOutlines.reset();
 	publish(renderDataHandle);
@@ -326,17 +321,15 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 void GeometryPass::publish(SystemsModule::RenderData& renderDataHandle) {
 	auto& frame = renderDataHandle.frame;
 	const auto s = mSampler;
-	const auto& slot = mFrames[frameSlot()];
-	frame.set(FrameId::GBufferFbo, { .framebuffer = slot.gFramebuffer });
-	frame.set(FrameId::GBufferMaterial, { .texture = slot.materialBuffer, .sampler = s });
-	frame.set(FrameId::GBufferNormal, { .texture = slot.normalBuffer, .sampler = s });
-	frame.set(FrameId::GBufferAlbedo, { .texture = slot.albedoBuffer, .sampler = s });
-	frame.set(FrameId::GBufferVelocity, { .texture = slot.velocityBuffer, .sampler = s });
-	frame.set(FrameId::GBufferEmissive, { .texture = slot.emissiveBuffer, .sampler = s });
+	frame.set(FrameId::GBufferFbo, { .framebuffer = mTargets.gFramebuffer });
+	frame.set(FrameId::GBufferMaterial, { .texture = mTargets.materialBuffer, .sampler = s });
+	frame.set(FrameId::GBufferNormal, { .texture = mTargets.normalBuffer, .sampler = s });
+	frame.set(FrameId::GBufferAlbedo, { .texture = mTargets.albedoBuffer, .sampler = s });
+	frame.set(FrameId::GBufferVelocity, { .texture = mTargets.velocityBuffer, .sampler = s });
+	frame.set(FrameId::GBufferEmissive, { .texture = mTargets.emissiveBuffer, .sampler = s });
 	// Until this frame outlines something.
 	frame.set(FrameId::GBufferOutlines, {});
-	frame.set(FrameId::GBufferLights, { .texture = lightsBuffer, .sampler = s });
-	frame.set(FrameId::GBufferDepth, { .texture = slot.depthsBuffer, .sampler = s });
+	frame.set(FrameId::GBufferDepth, { .texture = mTargets.depthsBuffer, .sampler = s });
 }
 
 void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
@@ -346,12 +339,11 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 
 	publish(renderDataHandle);
 	auto rhi = Engine::instance()->rhi();
-	const auto& slot = mFrames[frameSlot()];
 	const bool wireframe = renderDataHandle.mRenderType == SystemsModule::RenderMode::WIREFRAME;
 
 	RenderPassBeginInfo geometryPassBegin;
 	geometryPassBegin.renderPass = geometryPass;
-	geometryPassBegin.framebuffer = slot.gFramebuffer;
+	geometryPassBegin.framebuffer = mTargets.gFramebuffer;
 	geometryPassBegin.width = Engine::instance()->getWindow()->getScreenData().renderW;
 	geometryPassBegin.height = Engine::instance()->getWindow()->getScreenData().renderH;
 	// Their draws recorded in parts at once (drawGBuffer).
@@ -410,7 +402,7 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 
 	// What was visible last frame is in the depth now: everything else is drawn only where it is not behind it.
 	if (sceneVisible) {
-		scene.buildDepthPyramid(cmd, mCameraView, slot.depthsBuffer, mSampler, geometryPassBegin.width, geometryPassBegin.height);
+		scene.buildDepthPyramid(cmd, mCameraView, mTargets.depthsBuffer, mSampler, geometryPassBegin.width, geometryPassBegin.height);
 		rhi->cmdGpuMark(cmd, "depth pyramid", false);
 	}
 	const bool occludedVisible = sceneVisible && scene.cullOccluded(cmd, GpuScene::List::GBuffer, mCameraView, renderDataHandle.mCamFrustum, renderDataHandle.current.PV);
@@ -494,6 +486,7 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 				},
 				{ .set = outlineFrameSet, .binding = 3, .buffers{ { mOutlineView.visible } } },
 			});
+			MeshVaoRegistry::instance()->bindPull(*rhi, outlineFrameSet);
 		}
 		MeshVaoRegistry::instance()->bindVertexBuffers(cmd);
 		rhi->cmdBindIndexBuffer(cmd, MeshVaoRegistry::instance()->indexBuffer(), IndexType::Uint32, 0);
@@ -787,12 +780,11 @@ void GeometryPass::shadeGround(SystemsModule::RenderData& renderDataHandle, cons
 	auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 	auto& scene = renderSystem->scene();
 	const auto& groups = scene.groups(GpuScene::List::GBuffer);
-	const auto& slot = mFrames[frameSlot()];
 	const auto frameSet = renderSystem->frameSetHandle();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	RenderPassBeginInfo begin;
 	begin.renderPass = mGeometryLoadPass;
-	begin.framebuffer = slot.gFramebuffer;
+	begin.framebuffer = mTargets.gFramebuffer;
 	begin.width = screen.renderW;
 	begin.height = screen.renderH;
 	// The shading rounds: the most any group or the patch with it is drawn in (its pipelines' first is its depth's).
@@ -1165,9 +1157,8 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 		"count as well, though a coarse G-buffer blurs neither.", .min = 0.f, .max = 0.2f });
 	auto* rhi = Engine::instance()->rhi();
 	const auto picture = renderDataHandle.frame.texture(FrameId::Final);
-	const auto& before = mFrames[(rhi->frameInFlight() + mGpuFrames - 1) % mGpuFrames];
 	// Just made (a resize): what the frame before showed was of another size, and may be gone; a pixel a fragment.
-	const bool judge = coarse && mRatePipeline && !mRateFresh && picture && before.velocityBuffer;
+	const bool judge = coarse && mRatePipeline && !mRateFresh && picture && mTargets.velocityBuffer;
 	mRateFresh = false;
 	if (!judge) {
 		// Cleared to 0: a pixel a fragment.
@@ -1193,7 +1184,7 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 	writes[0].images.push_back({ picture, mRateSampler });
 	writes[1].set = set;
 	writes[1].binding = 1;
-	writes[1].images.push_back({ before.velocityBuffer, mSampler });
+	writes[1].images.push_back({ mTargets.velocityBuffer, mSampler });
 	writes[2].set = set;
 	writes[2].binding = 2;
 	writes[2].images.push_back({ .texture = mRateImage });

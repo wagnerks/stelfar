@@ -330,7 +330,21 @@ float sampleBeyond(vec3 from, float toNear, float scatter) {
     vec3 proj = worldToShadowUv(layer, from);
     // The cascade picked first, the filter after it once: inside the loop it cost every pixel of the pass, those that
     // never look past a near map as well, a fifth of the pass's time.
-    while (layer + 1 < cc && (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0)) {
+    // Handed over to the next one over the outer fifth of its square, as the cascades are over theirs
+    // (ShadowCascadedCalculation): a nearer map is wider than the first whole one where it is fitted round a body
+    // (RenderData::shadowFocus), and the two draw the same crown each at its own fineness: switched at the square's side,
+    // the shadow broke along a straight line on the ground. One of the two a pixel, by the blur's pattern where there is
+    // one, and otherwise by the turn each pixel's samples have.
+#ifdef SFE_SUN_SHADOW_HANDOVER
+    float over = float(SFE_SUN_SHADOW_HANDOVER);
+#else
+    float over = SFE_SUN_SHADOW_TURN.x;
+#endif
+    while (layer + 1 < cc) {
+        vec2 aside = abs(proj.xy * 2.0 - 1.0);
+        if (smoothstep(0.8, 1.0, max(aside.x, aside.y)) <= over && max(aside.x, aside.y) <= 1.0) {
+            break;
+        }
         ++layer;
         proj = worldToShadowUv(layer, from);
     }
@@ -338,9 +352,11 @@ float sampleBeyond(vec3 from, float toNear, float scatter) {
     float uvTexel = max(cascadedShadow.data[layer].cascade.x, 1.0 / 4096.0);
     float depthRange = max(cascadedShadow.data[layer].cascadeExtra.x, 1e-4);
     float least = max(float(SFE_SUN_SHADOW_LEAST_TEXELS) * worldTexel, scatter * cascadedShadow.data[layer].cascadeExtra.w);
-    // What stands past its near plane is pressed onto it (cascadeShadowMap_csm.vs): a point past it compared there.
-    proj.z = clamp(proj.z, 1e-5, 1.0);
     float bias = 0.1 * cascadedShadow.data[layer].cascade.z * worldTexel / depthRange;
+    // What stands past its near plane is pressed onto it (cascadeShadowMap_csm.vs): a point past it is compared a texel
+    // under it, the bias taken off. Nearer the plane than the bias, the point came out before what is pressed there and lit: with
+    // maps coarse enough for the second to be the first whole one, a crown's shadow was gone from a circle round the player.
+    proj.z = clamp(proj.z, bias + worldTexel / depthRange, 1.0);
     return TechniqueVogelCascaded(layer, bias, proj, least / worldTexel * uvTexel, 0.0, toNear, 0.0);
 }
 

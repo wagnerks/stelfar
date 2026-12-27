@@ -544,10 +544,6 @@ void ParticleClearLiquidPass::init(SystemsModule::RenderData&) {
 	mSurface = own(rhi->createGraphicsPipeline(Utils::screenPipeline(mShaders, mSurfacePass, { mSurfaceLayout }, "shaders/particle_liquid_surface.fs")));
 }
 
-void ParticleClearLiquidPass::resize(SystemsModule::RenderData&) {
-	mCopy.reset();
-}
-
 void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
 	FUNCTION_BENCHMARK;
 	auto& frame = renderDataHandle.frame;
@@ -582,12 +578,11 @@ void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle
 	const auto matrices = Utils::allocMatrices(csm->lightSpaceMatrices, CsmFrame::kMaxCascades);
 	const auto block = rhi->allocTransient(params);
 	const DescriptorSetHandle surfaceSet = mSurfaceSets.now();
-	// After the temporal resolve: where it draws the picture up, a copy of its own at that size (the shared one is the
-	// render's, for the water and the glass before it).
-	const auto& copy = mCopy.use([&] {
-		const bool up = screen.postW != screen.renderW || screen.postH != screen.renderH;
-		return screenTarget(*renderDataHandle.resources, up ? name() + ".copy" : std::string(kSceneCopy), {}, TextureFormat::RGBA16F, 1, up);
-	});
+	// After the temporal resolve: at the resolved picture's size.
+	const auto copy = renderDataHandle.resources->nextPicture(frame.texture(FrameId::Final), {}, true);
+	if (!copy.framebuffer) {
+		return;
+	}
 	const auto sceneSampler = frame.sampler(FrameId::SceneDepth);
 	// The scene's AO, as the lighting takes it (LightingPass): none without it.
 	auto ao = frame.texture(FrameId::SsaoBlur);

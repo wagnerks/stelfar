@@ -66,7 +66,7 @@ void SkyCoverRaysPass::init(SystemsModule::RenderData& renderDataHandle) {
 	ownDesc.depthAttachment.loadOp = AttachmentLoadOp::Clear;
 	ownDesc.depthAttachment.storeOp = AttachmentStoreOp::DontCare;
 	ownDesc.depthAttachment.clearDepth = 1.f;
-	ownDesc.depthAttachment.format = TextureFormat::DEPTH_COMPONENT32;
+	ownDesc.depthAttachment.format = TextureFormat::DEPTH_COMPONENT16; // marked or not, no more
 	mOwnPass = own(rhi->createRenderPass(ownDesc));
 	desc.renderPass = mOwnPass;
 	// Marks by its depth whatever the depth holds, then walks only where it marked: tested before the shader, the full
@@ -107,7 +107,7 @@ void SkyCoverRaysPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	TextureDesc depthDesc;
 	depthDesc.width = w;
 	depthDesc.height = h;
-	depthDesc.format = TextureFormat::DEPTH_COMPONENT32;
+	depthDesc.format = TextureFormat::DEPTH_COMPONENT16;
 	depthDesc.usage = TextureUsage::DepthStencilAttachment;
 	depthDesc.debugName = "Sky rays own depth";
 	depthDesc.always = "drawn into every frame";

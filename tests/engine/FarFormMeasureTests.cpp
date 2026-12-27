@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include "assetsModule/modelModule/VertexStreams.h"
 #include "FarFormMeasure.h"
 #include "ShapeContent.h"
 #include "assetsModule/modelModule/ClusterMesh.h"
@@ -259,7 +260,7 @@ namespace SFE::ImpostorMeasureTests {
 			GTEST_SKIP() << "SFE_MESH_LOD_MODELS names no models";
 		}
 		constexpr size_t kLevels = 7;
-		constexpr double kVertexBytes = 72.0; // VertexStreams' five streams together
+		constexpr double kVertexBytes = sizeof(VertexStreams::Place) + sizeof(VertexStreams::Surface);
 		constexpr double kMiB = 1024.0 * 1024.0;
 		double now = 0.0;
 		std::array<double, kLevels> from{};    // bytes kept with levels k on

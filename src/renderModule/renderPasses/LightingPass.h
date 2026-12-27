@@ -71,10 +71,7 @@ namespace SFE::Render::RenderPasses {
 		Held<TextureHandle> mDummySkyCoverMap;
 		Held<SamplerHandle> mNearestSampler;
 
-		Held<TextureHandle> mPresentTex[2];
 		Held<SamplerHandle> mPresentSampler;
-		Held<FramebufferHandle> mPresentFbo[2];
-		int mPresentShow = 0;
 
 		IblMaps mIbl;
 		IblMaps mIblSpare; // what the next bake is written into, then swapped with mIbl

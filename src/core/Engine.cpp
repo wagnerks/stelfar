@@ -647,7 +647,7 @@ namespace SFE {
 		bridge->addCommand("geometry",
 			"The mesh pool (MeshVaoRegistry): every mesh's levels of detail, as they would take the device held whole. A "
 			"chain (a mesh with its levels) keeps its vertices once, every level an index list over them: by level the "
-			"meshes, triangles and bytes of their indices (four a corner), the vertices and their bytes (a vertex's three "
+			"meshes, triangles and bytes of their indices (four a corner), the vertices and their bytes (a vertex's "
 			"streams) on the first level; the skinned and the clustered among them; the chains by what each takes, the "
 			"largest and how many hold what share of the whole; and what the chains would take kept at their coarsest level "
 			"alone, its vertices counted as a share of the chain's by its triangles. Under \"streaming\" what the device "
@@ -655,7 +655,7 @@ namespace SFE {
 			"level each holds, and the last plan's fit to the budget.",
 			[](const Json::Value&) -> std::string {
 				const auto table = MeshVaoRegistry::instance()->meshTable();
-				constexpr size_t kVertexBytes = sizeof(VertexStreams::Place) + sizeof(VertexStreams::Surface) + sizeof(VertexStreams::Skin);
+				constexpr size_t kVertexBytes = MeshVaoRegistry::kVertexBytes;
 				struct Level { uint64_t meshes = 0, vertices = 0, triangles = 0, bytes = 0; };
 				Level levels[kSfeMeshLodErrors + 1]{};
 				Level skinned, clustered, all;

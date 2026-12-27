@@ -2,7 +2,6 @@
 
 #include "renderModule/Held.h"
 #include "renderModule/RenderResources.h"
-#include "renderModule/WhileUsed.h"
 
 namespace SFE::SystemsModule {
 	struct RenderData;
@@ -29,11 +28,10 @@ namespace SFE::Render::RenderPasses {
 	class TransparentLayer {
 	public:
 		void init(SystemsModule::RenderData& data, AddressMode edge = AddressMode::ClampToEdge, bool stencil = false);
-		void resize(SystemsModule::RenderData& data);
 		static void layout(DescriptorSetLayoutDesc& desc);
 		RenderPassHandle pass() const { return mPass; }
 		bool prepare(const SystemsModule::RenderData& data);
-		// The picture behind, as begin copies it: for what draws this frame.
+		// The picture behind, as begin copies it (Resources::nextPicture): for what draws this frame.
 		WriteDescriptor colour(DescriptorSetHandle set);
 		WriteDescriptor depth(DescriptorSetHandle set) const;
 		void begin(CommandListHandle cmd);
@@ -42,9 +40,10 @@ namespace SFE::Render::RenderPasses {
 		FinalDepthTargets mTargets;
 		Held<RenderPassHandle> mPass;
 		Held<SamplerHandle> mLinear;
-		const ScreenTarget& copy();
+		const Resources::Picture& copy();
 		Resources* mResources = nullptr;
-		WhileUsed<ScreenTarget> mCopy{ "Picture behind a refractive layer" };
+		TextureHandle mPicture;
+		Resources::Picture mCopy; // this frame's, once asked for
 		FramebufferHandle mSource, mDestination;
 		TextureHandle mDepth;
 		SamplerHandle mNearest;

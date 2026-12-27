@@ -1683,7 +1683,8 @@ namespace SFE::MeshStreamingTests {
 				++puts;
 			}
 		} owner;
-		MeshPool pool(&owner);
+		const VertexStreams::SkinList skins;
+		MeshPool pool(&owner, skins);
 		// However the test ends, no worker reads the pool once it is gone.
 		struct Settled {
 			MeshPool& pool;
@@ -1912,7 +1913,8 @@ namespace SFE::MeshStreamingTests {
 			}
 			void put(const MeshPool::Remake&) override {}
 		} owner;
-		MeshPool pool(&owner);
+		const VertexStreams::SkinList skins;
+		MeshPool pool(&owner, skins);
 		struct Settled {
 			MeshPool& pool;
 			~Settled() {

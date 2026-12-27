@@ -29,7 +29,6 @@ void DoFPass::init(SystemsModule::RenderData& renderDataHandle) {
 	rpDesc.colorAttachments[0].storeOp = SFE::Render::AttachmentStoreOp::Store;
 	rpDesc.colorAttachments[0].format = SFE::Render::TextureFormat::RGBA16F;
 	mRenderPass = own(rhi->createRenderPass(rpDesc));
-	resize(renderDataHandle);
 
 	SFE::Render::DescriptorSetLayoutDesc layoutDesc;
 	layoutDesc.bindings.emplace_back(0, SFE::Render::DescriptorType::CombinedImageSampler, SFE::Render::ShaderStage::Fragment);
@@ -54,6 +53,10 @@ void DoFPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 	const auto src = frame.texture(SFE::Render::FrameId::Final);
 	const auto pos = frame.texture(SFE::Render::FrameId::SceneDepth);
 	if (!src || !pos || !mPipeline || !renderDataHandle.cameraMatricesUBO) {
+		return;
+	}
+	const auto next = renderDataHandle.resources->nextPicture(src, mRenderPass, true);
+	if (!next.framebuffer) {
 		return;
 	}
 
@@ -98,7 +101,7 @@ void DoFPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 	rhi->updateDescriptorSets(writes);
 
 	SFE::Render::RenderPassBeginInfo beginInfo;
-	beginInfo.framebuffer = mFbo;
+	beginInfo.framebuffer = next.framebuffer;
 	beginInfo.renderPass = mRenderPass;
 	beginInfo.width = screen.postW;
 	beginInfo.height = screen.postH;
@@ -108,10 +111,5 @@ void DoFPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 	SFE::Render::Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
-	frame.set(SFE::Render::FrameId::Final, { .texture = mColor, .sampler = mLinear, .framebuffer = mFbo });
-}
-
-void DoFPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	SFE::Render::screenTarget(*renderDataHandle.resources, name() + ".color", mColor, mFbo, mRenderPass,
-		SFE::Render::TextureFormat::RGBA16F, 1, true);
+	frame.set(SFE::Render::FrameId::Final, { .texture = next.texture, .sampler = mLinear, .framebuffer = next.framebuffer });
 }

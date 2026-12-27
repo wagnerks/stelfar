@@ -1,8 +1,11 @@
 #ifndef SFE_VERTEX_INPUT_GLSL
 #define SFE_VERTEX_INPUT_GLSL
 // A vertex of the registry's meshes as a vertex shader of the scene's lists reads it: aPos, aNormal, aTexCoords, aTangents,
-// aBiTangents, aBoneIds, aWeights, aTexCoords1 and aLimb (VertexStreams::layout's locations), filled by SFE_FETCH_VERTEX(),
-// the first thing its main does. Include after sfe.glsl and sfe_scene.glsl.
+// aBiTangents, aBoneIds, aWeights, aTexCoords1 and aLimb, filled by SFE_FETCH_VERTEX(), the first thing its main does.
+// Include after sfe.glsl and sfe_scene.glsl.
+//
+// How a vertex hangs from bones is no part of the streams: one that does names its place in the list of the ways there are
+// (VertexStreams::SkinList, Place::hangs), and reads it there. The variant for meshes on no bones (SFE_RIGID) reads none.
 //
 // A group drawn by its meshes' clusters (GpuScene::DrawGroup::clustered, SFE_CLUSTERED) has no vertex input: its draw's
 // indices are those the cluster pass laid out (cluster_expand.cs), each the slot of a visible cluster's record among the
@@ -13,9 +16,9 @@
 // record (SFE_INSTANCE_ID), and its vertex in its mesh (SFE_MESH_VERTEX_ID) the list's entry, so whatever the shader does
 // with them reads as for the mesh drawn whole. A skinned mesh's (the variant without SFE_RIGID) holds the copy's bones in
 // the record's third word, where a rigid one's list starts, as an instance's does; its list starts at the fourth, and
-// begins with where its mesh's vertices start (MeshVaoRegistry's ClusterPoolPart); and the bones its vertex hangs from
-// are read from the skin stream (VertexStreams::Skin, 4 words).
+// begins with where its mesh's vertices start (MeshVaoRegistry's ClusterPoolPart).
 #include "sfe_vertex_surface.glsl"
+#include "sfe_vertex_skin.glsl"
 #ifdef SFE_CLUSTERED
 // The corners a cluster's vertex list may have: the low bits of an index (ClusterMeshOptions::maxVertices's most).
 const uint kSfeClusterCorners = 256u;
@@ -31,21 +34,13 @@ layout(SFE_SET(0, 81), std430) readonly buffer SfeVertexPlaces {
 layout(SFE_SET(0, 82), std430) readonly buffer SfeVertexSurfaces {
     uint sfeVertexSurfaces[];
 };
-#ifndef SFE_RIGID
-layout(SFE_SET(0, 83), std430) readonly buffer SfeVertexSkins {
-    uint sfeVertexSkins[];
-};
-#endif
 
 vec3 aPos;
 vec3 aNormal;
 vec2 aTexCoords;
 vec3 aTangents;
 vec3 aBiTangents;
-ivec4 aBoneIds;
-vec4 aWeights;
 vec2 aTexCoords1;
-uint aLimb;
 uint sfeClusterMeshVertex;
 
 #undef SFE_INSTANCE_ID
@@ -67,35 +62,20 @@ void sfeFetchVertex() {
     aPos = uintBitsToFloat(uvec3(sfeVertexPlaces[p], sfeVertexPlaces[p + 1u], sfeVertexPlaces[p + 2u]));
     aTexCoords = uintBitsToFloat(uvec2(sfeVertexPlaces[p + 3u], sfeVertexPlaces[p + 4u]));
     aTexCoords1 = uintBitsToFloat(uvec2(sfeVertexPlaces[p + 5u], sfeVertexPlaces[p + 6u]));
-    aLimb = sfeVertexPlaces[p + 7u];
+    sfeVertexHangs(sfeVertexPlaces[p + 7u]);
     uint s = v * 2u;
     sfeVertexSurface(uvec2(sfeVertexSurfaces[s], sfeVertexSurfaces[s + 1u]), aNormal, aTangents, aBiTangents);
-#ifdef SFE_RIGID
-    aBoneIds = ivec4(-1);
-    aWeights = vec4(0.0);
-#else
-    // Four signed 16-bit bones, then four weights in 65535ths, as a Short4 and a UShort4Norm attribute read them.
-    uint k = v * 4u;
-    uint b01 = sfeVertexSkins[k];
-    uint b23 = sfeVertexSkins[k + 1u];
-    aBoneIds = ivec4(int(b01 << 16u) >> 16, int(b01) >> 16, int(b23 << 16u) >> 16, int(b23) >> 16);
-    aWeights = vec4(unpackUnorm2x16(sfeVertexSkins[k + 2u]), unpackUnorm2x16(sfeVertexSkins[k + 3u]));
-#endif
 }
 #define SFE_FETCH_VERTEX() sfeFetchVertex()
 #else
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in uvec2 aSurface;
 layout(location = 2) in vec2 aTexCoords;
-layout(location = 5) in ivec4 aBoneIds;
-layout(location = 6) in vec4 aWeights;
 layout(location = 7) in vec2 aTexCoords1;
-// The limb a plant's vertex hangs on, where its model names its limbs, 0 for none (sfeOnLimb, Limbs::attach,
-// VertexStreams::Place::limb).
-layout(location = 8) in uint aLimb;
+layout(location = 8) in uint aHangs; // VertexStreams::Place::hangs
 vec3 aNormal;
 vec3 aTangents;
 vec3 aBiTangents;
-#define SFE_FETCH_VERTEX() sfeVertexSurface(aSurface, aNormal, aTangents, aBiTangents)
+#define SFE_FETCH_VERTEX() sfeVertexSurface(aSurface, aNormal, aTangents, aBiTangents); sfeVertexHangs(aHangs)
 #endif
 #endif

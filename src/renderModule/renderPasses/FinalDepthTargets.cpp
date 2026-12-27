@@ -41,17 +41,14 @@ namespace SFE::Render::RenderPasses {
 		sampler.addressU = sampler.addressV = edge;
 		mLinear = own(Engine::instance()->rhi()->createSampler(sampler));
 		mPass = own(createFinalDepthRenderPass(stencil));
-		resize(data);
-	}
-
-	void TransparentLayer::resize(SystemsModule::RenderData& data) {
 		mResources = data.resources;
-		// Made again at the new size by the next layer drawn.
-		mCopy.reset();
 	}
 
-	const ScreenTarget& TransparentLayer::copy() {
-		return mCopy.use([this] { return screenTarget(*mResources, kSceneCopy, {}); });
+	const Resources::Picture& TransparentLayer::copy() {
+		if (!mCopy.texture) {
+			mCopy = mResources->nextPicture(mPicture, {});
+		}
+		return mCopy;
 	}
 
 	void TransparentLayer::layout(DescriptorSetLayoutDesc& desc) {
@@ -61,6 +58,8 @@ namespace SFE::Render::RenderPasses {
 	}
 
 	bool TransparentLayer::prepare(const SystemsModule::RenderData& data) {
+		mPicture = data.frame.texture(FrameId::Final);
+		mCopy = {};
 		mSource = data.frame.framebuffer(FrameId::Final);
 		mDestination = mTargets.get(data, mPass);
 		mDepth = data.frame.texture(FrameId::SceneDepth);

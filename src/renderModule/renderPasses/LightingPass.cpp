@@ -13,6 +13,7 @@
 #include "renderModule/DebugView.h"
 #include "renderModule/IblBaker.h"
 #include "renderModule/PerFrame.h"
+#include "renderModule/RenderResources.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -247,11 +248,8 @@ void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void LightingPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	for (int i = 0; i < 2; ++i) {
-		Utils::screenTarget("Lit picture", mPresentTex[i], mPresentFbo[i], renderPass);
-	}
-	renderDataHandle.frame.set(FrameId::Lit, { .texture = mPresentTex[0], .sampler = mPresentSampler });
-	renderDataHandle.frame.set(FrameId::Final, { .texture = mPresentTex[0], .sampler = mPresentSampler, .framebuffer = mPresentFbo[0] });
+	// The frame before's picture was of another size: none till this one's is lit.
+	renderDataHandle.frame.set(FrameId::Final, {});
 }
 
 void LightingPass::fillCascadedShadows(const SystemsModule::RenderData& renderDataHandle, const CsmFrame& csm,
@@ -365,10 +363,13 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		.drawData = rhi->allocTransient(drawData),
 	};
 
-	const int write = 1 - mPresentShow;
+	const auto picture = renderDataHandle.resources->nextPicture({}, renderPass);
+	if (!picture.framebuffer) {
+		return;
+	}
 
 	RenderPassBeginInfo beginInfo;
-	beginInfo.framebuffer = mPresentFbo[write];
+	beginInfo.framebuffer = picture.framebuffer;
 	beginInfo.renderPass = renderPass;
 	beginInfo.width = Engine::instance()->getWindow()->getScreenData().renderW;
 	beginInfo.height = Engine::instance()->getWindow()->getScreenData().renderH;
@@ -379,9 +380,7 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
-	mPresentShow = write;
-	renderDataHandle.frame.set(FrameId::Lit, { .texture = mPresentTex[write], .sampler = mPresentSampler });
-	renderDataHandle.frame.set(FrameId::Final, { .texture = mPresentTex[write], .sampler = mPresentSampler, .framebuffer = mPresentFbo[write] });
+	renderDataHandle.frame.set(FrameId::Final, { .texture = picture.texture, .sampler = mPresentSampler, .framebuffer = picture.framebuffer });
 }
 
 void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, const UboBlocks& blocks)

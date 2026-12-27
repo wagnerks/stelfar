@@ -20,6 +20,16 @@ another, with all of the first put into it, so one that grows is made with some 
 - What only the GPU writes and reads within a frame is one buffer for all the frames in flight, with a barrier before the
   frame's first write. Only what the CPU writes or reads needs one for each frame.
 
+- The same for the pictures a frame is drawn into: the G-buffer is one, each frame drawing it anew once the one before
+  has been read. The scene's picture is two, handed to and fro (`Resources::nextPicture`): a pass that draws it anew from
+  the one before (the skin's light, the bounced light, the depth of field, the tonemap) or needs a copy of it to read (the water, the glass,
+  the drops) takes the one that is not the frame's now. A picture of a pass's own is only for what outlives the frame
+  (the temporal resolve's history).
+
+**What few vertices have is not kept for all** (`VertexStreams`). A vertex is 40 bytes in two streams: where it is and
+what of it is cut out (32), how it is turned (8). How it hangs from bones is a place in a list where each way of hanging
+stands once (`SkinList`, `sfe_vertex_skin.glsl`): a stiff part of thousands of vertices on one bone has one.
+
 **Where things stood the frame before** (`src/renderModule/MovedTransforms.h`, `sfe_model_before.glsl`). A pixel's motion
 needs its object's matrix of the frame before. It is kept of those that move this frame alone, a place each, and a word
 an entity says which: `sfeModelBefore(entity)` in a shader gives the one or, of a thing that stands, its matrix now. A

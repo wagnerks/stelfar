@@ -1,9 +1,9 @@
 #version 450 core
 #include "sfe.glsl"
 #include "sfe_skin.glsl"
+#include "sfe_vertex_skin.glsl"
 layout(location = 0) in vec3 aPos;
-layout(location = 5) in ivec4 aBoneIds;
-layout(location = 6) in vec4 aWeights;
+layout(location = 8) in uint aHangs; // VertexStreams::Place::hangs
 
 #include "sfe_scene.glsl"
 
@@ -16,6 +16,7 @@ void main() {
     SfeInstance instance = sfeInstances[SFE_INSTANCE_ID];
     uint index = instance.entity;
 
+    sfeVertexHangs(aHangs);
     SfeSkin skin = sfeSkinNone();
     for (int i = 0; i < kSfeBoneInfluences; ++i) {
         int boneIdx = aBoneIds[i];

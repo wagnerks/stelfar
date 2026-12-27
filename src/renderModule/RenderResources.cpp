@@ -108,6 +108,10 @@ namespace SFE::Render {
 	}
 
 	FramebufferHandle Resources::framebuffer(const TextureHandle color, const TextureHandle depth, const RenderPassHandle renderPass) {
+		std::erase_if(mFramebuffers, [](const Framebuffer& kept) {
+			const auto of = kept.of.lock();
+			return kept.named && (!of || of->id != kept.color.id);
+		});
 		for (const auto& kept : mFramebuffers) {
 			if (kept.color.id == color.id && kept.depth.id == depth.id && kept.renderPass.id == renderPass.id) {
 				return kept.fbo;
@@ -119,21 +123,39 @@ namespace SFE::Render {
 		desc.height = static_cast<uint32_t>((std::max)(1, screen.renderH));
 		// The colour's own size where it is a target of these: after the temporal resolve, the picture and the depth it is
 		// tested against are the resolved picture's size (TAAPass), larger than the render's where it draws it up.
+		Framebuffer made{ .color = color, .depth = depth, .renderPass = renderPass };
 		for (const auto& [name, target] : mTargets) {
 			const auto slot = target.slot.lock();
 			if (slot && slot->id == color.id) {
 				desc.width = target.width;
 				desc.height = target.height;
+				made.named = true;
+				made.of = slot;
 				break;
 			}
 		}
 		desc.renderPass = renderPass;
 		desc.colorAttachments = { { color } };
-		desc.depthStencilAttachment = { .texture = depth };
-		auto fbo = own(Engine::instance()->rhi()->createFramebuffer(desc));
-		const FramebufferHandle made = fbo;
-		mFramebuffers.push_back({ color, depth, renderPass, std::move(fbo) });
-		return made;
+		if (depth) {
+			desc.depthStencilAttachment = { .texture = depth };
+		}
+		made.fbo = own(Engine::instance()->rhi()->createFramebuffer(desc));
+		mFramebuffers.push_back(std::move(made));
+		return mFramebuffers.back().fbo;
+	}
+
+	Resources::Picture Resources::nextPicture(const TextureHandle now, const RenderPassHandle renderPass, const bool post) {
+		const auto& screen = Engine::instance()->getWindow()->getScreenData();
+		TargetDesc desc;
+		desc.post = post && (screen.postW != screen.renderW || screen.postH != screen.renderH);
+		const size_t first = desc.post ? 2 : 0;
+		const auto* held = mPictures[first].get();
+		const size_t one = held && now && held->get().id == now.id ? first + 1 : first;
+		// Asked for by name each time: made again where the picture's size is another since.
+		const auto make = [&] { return target(kPictures[one], desc); };
+		auto& picture = mPictures[one].use(make);
+		picture = make();
+		return { picture, picture ? framebuffer(picture, {}, renderPass) : FramebufferHandle{} };
 	}
 
 	void Resources::targetsChanged() {

@@ -102,7 +102,6 @@ namespace SFE::Render::RenderPasses {
 	class ParticleClearLiquidPass : public RenderPass {
 	public:
 		void init(SystemsModule::RenderData& renderDataHandle) override;
-		void resize(SystemsModule::RenderData& renderDataHandle) override;
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 
 	private:
@@ -111,8 +110,6 @@ namespace SFE::Render::RenderPasses {
 		Held<PipelineHandle> mSurface;
 		Held<DescriptorSetLayoutHandle> mSurfaceLayout;
 		FrameSets mSurfaceSets;
-		// The picture behind, copied (Render::kSceneCopy, shared with every pass that copies it before it reads it).
-		WhileUsed<ScreenTarget> mCopy{ "Picture behind the drops" };
 		Held<SamplerHandle> mLinear;
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 	};

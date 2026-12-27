@@ -60,6 +60,8 @@ void TransparentPass::init(SystemsModule::RenderData& renderDataHandle) {
 	// g_buffer.vs reads each entity's words (EntityUser), and a plant's limbs (Limbs).
 	layoutDesc.bindings.emplace_back(37, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	layoutDesc.bindings.emplace_back(38, DescriptorType::StorageBuffer, ShaderStage::Vertex);
+	// And how a vertex hangs from bones.
+	MeshVaoRegistry::addPullBindings(layoutDesc);
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 
 	auto& pipelineDesc = mPipelineDesc;
@@ -84,7 +86,6 @@ void TransparentPass::init(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void TransparentPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	mLayer.resize(renderDataHandle);
 	// Made again at the new size by the next glass that bends.
 	mBends.reset();
 }
@@ -295,6 +296,7 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 			all.push_back(std::move(write));
 		}
 		all.push_back({ .set = sets[slot], .binding = 3, .buffers{ { mGroups[group].view.visible } } });
+		MeshVaoRegistry::instance()->bindPull(*rhi, sets[slot]);
 	}
 	if (bends) {
 		mBentSets.resize(frameSlots());

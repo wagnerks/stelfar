@@ -29,7 +29,6 @@ void SSSPass::init(SystemsModule::RenderData& renderDataHandle) {
 	rpDesc.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
 	rpDesc.colorAttachments[0].format = TextureFormat::RGBA16F;
 	mRenderPass = own(rhi->createRenderPass(rpDesc));
-	resize(renderDataHandle);
 
 	DescriptorSetLayoutDesc layoutDesc;
 	layoutDesc.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
@@ -47,10 +46,6 @@ void SSSPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 }
 
-void SSSPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	screenTarget(*renderDataHandle.resources, name() + ".color", mColor, mFbo, mRenderPass);
-}
-
 void SSSPass::render(SystemsModule::RenderData& renderDataHandle, CommandListHandle cmd) {
 	FUNCTION_BENCHMARK;
 
@@ -62,6 +57,10 @@ void SSSPass::render(SystemsModule::RenderData& renderDataHandle, CommandListHan
 	const auto material = frame.texture(FrameId::GBufferMaterial);
 	const auto nrm = frame.texture(FrameId::GBufferNormal);
 	if (!src || !pos || !material || !nrm || !mPipeline || !renderDataHandle.cameraMatricesUBO) {
+		return;
+	}
+	const auto next = renderDataHandle.resources->nextPicture(src, mRenderPass);
+	if (!next.framebuffer) {
 		return;
 	}
 
@@ -123,7 +122,7 @@ void SSSPass::render(SystemsModule::RenderData& renderDataHandle, CommandListHan
 	rhi->updateDescriptorSets(writes);
 
 	RenderPassBeginInfo beginInfo;
-	beginInfo.framebuffer = mFbo;
+	beginInfo.framebuffer = next.framebuffer;
 	beginInfo.renderPass = mRenderPass;
 	beginInfo.width = screen.renderW;
 	beginInfo.height = screen.renderH;
@@ -133,5 +132,5 @@ void SSSPass::render(SystemsModule::RenderData& renderDataHandle, CommandListHan
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
-	frame.set(FrameId::Final, { .texture = mColor, .sampler = mLinear, .framebuffer = mFbo });
+	frame.set(FrameId::Final, { .texture = next.texture, .sampler = mLinear, .framebuffer = next.framebuffer });
 }
