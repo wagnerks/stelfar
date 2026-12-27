@@ -267,6 +267,7 @@ A file of the same path in the application's content stands in for the engine's,
 | [overview.md](docs/overview.md) | what is in the engine, in detail |
 | [primitives.md](docs/primitives.md) | what the engine knows of a world: lights, environment, media, fields, particles |
 | [transparent.md](docs/transparent.md) | glass, water and transparent shaders of your own |
+| [gpu-memory.md](docs/gpu-memory.md) | what the engine holds on the graphics card, how to see it, how large a buffer is made |
 | [media.md](docs/media.md) | fog, smoke and volumes that keep ambient light out |
 | [scatter.md](docs/scatter.md) | grass and plants over the ground |
 | [far-copies.md](docs/far-copies.md) | many copies drawn at any distance: voxels, impostors |

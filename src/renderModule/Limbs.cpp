@@ -1,5 +1,6 @@
 #include "renderModule/Limbs.h"
 
+#include "renderModule/BufferRoom.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -71,11 +72,7 @@ namespace SFE::Render {
 		}
 
 		size_t capacityFor(const size_t records) {
-			size_t capacity = kLeastCapacity;
-			while (capacity < records) {
-				capacity *= 2;
-			}
-			return capacity;
+			return roomWithSpare(records, kLeastCapacity);
 		}
 
 		BufferHandle makeBuffer(RenderHardwareInterface& rhi, const std::vector<SfeLimb>& records) {

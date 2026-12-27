@@ -27,7 +27,7 @@ void main() {
         uint object = item.object;
         // The first phase draws only what was seen by its triangles last frame: the rest is not looked at here at all (the
         // second phase tells the impostors wanted of every copy, these too).
-        if (view.occlusion == 1u && lastSeen[object] != 1u) {
+        if (view.occlusion == 1u && !sfeSeenLast(object)) {
             continue;
         }
         uint shapeIndex = sfeTreeShapeOf(object);
@@ -113,7 +113,7 @@ void main() {
                 }
                 else {
                     if (view.occlusion == 2u) {
-                        lastSeen[object] = 0u;
+                        sfeSeen(object, false);
                     }
                     continue;
                 }
@@ -122,14 +122,14 @@ void main() {
         bool asVoxels = level != kSfeTreeNone;
         bool far_ = asVoxels || asImpostor;
         if (view.occlusion == 1u) {
-            if (far_ || lastSeen[object] != 1u) {
+            if (far_ || !sfeSeenLast(object)) {
                 continue;
             }
         }
         else if (view.occlusion == 2u) {
             bool seen = !sfeViewOccluded(view.viewProj, c, e + (far_ ? vec3(kSfeTreeSwayReach) : vec3(0.0)));
-            bool drawnFirst = lastSeen[object] == 1u;
-            lastSeen[object] = seen && !far_ ? 1u : 0u;
+            bool drawnFirst = sfeSeenLast(object);
+            sfeSeen(object, seen && !far_);
             if (!seen || (!far_ && drawnFirst)) {
                 continue;
             }

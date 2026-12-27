@@ -3986,7 +3986,7 @@ namespace SFE::Render
 			if (buffer.id == 0) {
 				return {};
 			}
-			trackBufferMemory(desc, true);
+			trackBufferMemory(buffer.desc, true);
 			handle.id = m_buffers.store(std::move(buffer));
 			return handle;
 		}
@@ -3997,7 +3997,7 @@ namespace SFE::Render
 				return {};
 			}
 		}
-		trackBufferMemory(desc, true);
+		trackBufferMemory(buffer.desc, true);
 		handle.id = m_buffers.store(std::move(buffer));
 		m_mailbox.post([this, id = handle.id, staged] {
 			if (GLBuffer* made = getLive(m_buffers, id)) {

@@ -51,6 +51,7 @@ void TransparentPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layoutDesc.bindings.emplace_back(2, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	// g_buffer.vs reads last frame's transforms and bones for the motion vectors.
 	layoutDesc.bindings.emplace_back(8, DescriptorType::StorageBuffer, ShaderStage::Vertex);
+	layoutDesc.bindings.emplace_back(70, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	layoutDesc.bindings.emplace_back(9, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	layoutDesc.bindings.emplace_back(3, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	layoutDesc.bindings.emplace_back(7, DescriptorType::StorageBuffer, ShaderStage::Vertex | ShaderStage::Fragment);
@@ -247,12 +248,9 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 		w.buffers.push_back({ renderDataHandle.bonesSSBO });
 		writes.push_back(std::move(w));
 	}
-	if (renderDataHandle.prevTransformsSSBO) {
-		WriteDescriptor w{};
-		w.set = materialSet;
-		w.binding = 8;
-		w.buffers.push_back({ renderDataHandle.prevTransformsSSBO });
-		writes.push_back(std::move(w));
+	if (renderDataHandle.movedBeforeSSBO) {
+		writes.push_back({ .set = materialSet, .binding = 8, .buffers{ { renderDataHandle.movedBeforeSSBO } } });
+		writes.push_back({ .set = materialSet, .binding = 70, .buffers{ { renderDataHandle.movedPlacesSSBO } } });
 	}
 	if (renderDataHandle.prevBonesSSBO) {
 		WriteDescriptor w{};

@@ -236,7 +236,7 @@ namespace SFE::Render {
 			std::memcpy(upload.data, initialData, desc.size);
 			upload.resource->Unmap(0, nullptr);
 		}
-		trackBufferMemory(desc, true);
+		trackBufferMemory(buffer.desc, true);
 		BufferHandle handle;
 		handle.id = m->buffers.store(std::move(buffer));
 		if (!handle || !initialData) {
@@ -266,7 +266,7 @@ namespace SFE::Render {
 
 	void D3D12RHI::Impl::destroyBufferNow(const uint32_t id) {
 		if (auto* buffer = live(buffers, id)) {
-			rhi.trackBufferMemory(buffer->desc, false);
+			rhi.trackBufferMemory(buffer->desc, false, !buffer->upload);
 			if (buffer->readback && buffer->readbackData) {
 				buffer->readback->Unmap(0, nullptr);
 			}
@@ -476,7 +476,7 @@ namespace SFE::Render {
 		buffer.upload = memory.data;
 		buffer.bytes = memory.capacity;
 		buffer.state = D3D12_RESOURCE_STATE_GENERIC_READ;
-		rhi.trackBufferMemory(buffer.desc, true);
+		rhi.trackBufferMemory(buffer.desc, true, false); // upload memory: the computer's own
 		BufferHandle handle;
 		handle.id = buffers.store(std::move(buffer));
 		return handle;

@@ -1,5 +1,6 @@
 #include "mathModule/Angles.h"
 #include "mathModule/Smooth.h"
+#include "renderModule/BufferRoom.h"
 #include "renderModule/PerFrame.h"
 #include "renderModule/renderPasses/ScatterPass.h"
 
@@ -347,10 +348,17 @@ struct ScatterPass::State {
 		uint32_t first = 0;
 		uint32_t room = 0;
 		uint32_t slot = 0;
+		uint32_t layer = 0;
+		uint32_t things = 0; // as many as it holds; till they are read back, as it has room for
 		std::array<float, 6> box{};
 	};
 	std::vector<DrawnChunk> drawn;
-	size_t drawnThings = 0;
+	// The things sorted into their lists, and their poses: the GPU's alone, written anew each frame once the frame before
+	// has read them, so one of each for all the frames in flight.
+	BufferHandle sorted{};
+	BufferHandle poses{};
+	BufferRoom placesRoom; // the places both have room for
+	size_t placesMade = 0;
 
 	// The GPU's work by frame slot.
 	struct FrameSlot {
@@ -361,8 +369,6 @@ struct ScatterPass::State {
 		BufferHandle frameWords{};
 		BufferHandle lists{};
 		BufferHandle commands{};
-		BufferHandle sorted{};
-		BufferHandle poses{};
 		BufferHandle readback{};
 		BufferHandle place{};
 		BufferHandle feet{};
@@ -370,8 +376,6 @@ struct ScatterPass::State {
 		BufferHandle countsBack{};
 		size_t frameRoom = 0;
 		size_t listsRoom = 0;
-		size_t sortedRoom = 0;
-		size_t posesRoom = 0;
 		size_t placeRoom = 0;
 		size_t feetRoom = 0;
 		size_t footOfRoom = 0;
@@ -485,14 +489,16 @@ ScatterPass::~ScatterPass() {
 void ScatterPass::State::letGoOfAll() {
 	letGo(vertices, indices, modelTable, shapeTable, layerTable, textureSampler, nearest);
 	letGo(map, mapFbo, mapPass, mapPipeline, mapLayout, mapSet);
-	letGo(pool, counts);
+	letGo(pool, counts, sorted, poses);
+	placesRoom = {};
+	placesMade = 0;
 	for (auto& copy : copies) {
 		letGo(copy.from);
 	}
 	copies.clear();
 	for (auto& slot : slotsInFlight) {
-		letGo(slot.cullSet, slot.placeSet, slot.poseSet, slot.drawSet, slot.frameWords, slot.lists, slot.commands, slot.sorted,
-			slot.poses, slot.readback, slot.place, slot.feet, slot.footOf, slot.countsBack);
+		letGo(slot.cullSet, slot.placeSet, slot.poseSet, slot.drawSet, slot.frameWords, slot.lists, slot.commands,
+			slot.readback, slot.place, slot.feet, slot.footOf, slot.countsBack);
 	}
 	slotsInFlight.clear();
 	letGo(placePipeline, placeLayout, cullPipeline, cullLayout, posePipeline, poseLayout, drawLayout, gBufferPass, shadowPass);
@@ -1579,9 +1585,8 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 
 	const auto& frustum = renderDataHandle.mCamFrustum;
 	s.drawn.clear();
-	s.drawnThings = 0;
 	const float halfField = s.field.size * 0.5f;
-	const auto draw = [&](const State::Chunk& chunk, const int cx, const int cz) {
+	const auto draw = [&](const State::Chunk& chunk, const uint32_t layer, const int cx, const int cz) {
 		const float ox = static_cast<float>(cx) * kChunk;
 		const float oz = static_cast<float>(cz) * kChunk;
 		// Wide enough for its things' shadows: the drawn things are also the shadow casters, and a low sun lays a
@@ -1592,8 +1597,7 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 			return;
 		}
 		const auto& slot = s.slots[chunk.slot];
-		s.drawn.push_back({ slot.first, slot.room, chunk.slot, { centre.x, centre.y, centre.z, extents.x, extents.y, extents.z } });
-		s.drawnThings += chunk.count == kUnknownCount ? slot.room : chunk.count;
+		s.drawn.push_back({ slot.first, slot.room, chunk.slot, layer, chunk.count == kUnknownCount ? slot.room : chunk.count, { centre.x, centre.y, centre.z, extents.x, extents.y, extents.z } });
 		++gStats.chunksDrawn;
 	};
 	struct Waiting {
@@ -1668,7 +1672,7 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 				}
 				else if (chunk.count != 0) {
 					unread += chunk.count == kUnknownCount ? 1 : 0;
-					draw(chunk, cx, cz);
+					draw(chunk, l, cx, cz);
 				}
 			}
 		}
@@ -1688,7 +1692,7 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 		chunk.count = kUnknownCount;
 		chunk.serial = ++s.placeSerial;
 		s.placeQueue.push_back(each.key);
-		draw(chunk, keyX(each.key), keyZ(each.key));
+		draw(chunk, keyLayer(each.key), keyX(each.key), keyZ(each.key));
 	}
 	gStats.chunksPlaced = static_cast<uint32_t>(s.placeQueue.size());
 	gStats.chunksWaiting = static_cast<uint32_t>(waiting.size() - s.placeQueue.size());
@@ -1896,6 +1900,8 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 		for (const auto& copy : copies) {
 			rhi->cmdCopyBuffer(cmd, copy.from, copy.to, 0, 0, copy.bytes);
 			rhi->destroyBuffer(copy.from);
+			// One grown twice in a frame is copied on from what the copy before wrote.
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Transfer, PipelineStage::Transfer, AccessMask::TransferWrite, AccessMask::TransferRead });
 		}
 		copies.clear();
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Transfer, PipelineStage::Compute, AccessMask::TransferWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
@@ -1953,6 +1959,15 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 	frameWords.assign(kHeadWords + 4 * (chunkCount + (shapeCount + 1) / 2 + 2 * farOnes), 0u);
 	std::memcpy(frameWords.data(), &h, sizeof(h));
 	uint32_t* words = frameWords.data() + kHeadWords;
+	// The most places the things can take: each chunk's in the eye's list and in the list of each cascade the chunk is in,
+	// a place for each of its model's shapes. What the GPU leaves out it knows alone, a few frames before it is told here,
+	// and a thing with no place would be missing from the picture.
+	std::vector<uint32_t> shapesMost(layers.size(), 1u);
+	for (const auto& model : models) {
+		auto& most = shapesMost[kinds[model.kind].layer];
+		most = (std::max)(most, model.shapes);
+	}
+	size_t places = farOnes;
 	for (uint32_t i = 0; i < chunkCount; ++i) {
 		const auto& chunk = drawn[i];
 		uint32_t inside = 0;
@@ -1962,6 +1977,7 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 				inside |= 1u << c;
 			}
 		}
+		places += size_t{ chunk.things } * (1 + std::popcount(inside)) * shapesMost[chunk.layer];
 		words[i * 4] = chunk.first;
 		words[i * 4 + 1] = chunk.room;
 		words[i * 4 + 2] = inside;
@@ -1997,14 +2013,22 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 	};
 	ensure(own.frameWords, own.frameRoom, frameWords.size() * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::Write, "Scatter sort frame");
 	ensure(own.lists, own.listsRoom, (keys * 2 + kStats) * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, "Scatter sort lists");
-	// A thing of a model of several shapes has a place in each shape's list: room for as many as the shapes most a model.
-	uint32_t shapesMost = 1;
-	for (const auto& model : models) {
-		shapesMost = (std::max)(shapesMost, model.shapes);
+	if (const size_t room = placesRoom.fit(places, 1024); room != placesMade || !sorted) {
+		const auto make = [&](BufferHandle& buffer, const size_t stride, const char* name) {
+			if (buffer) {
+				rhi->destroyBuffer(buffer);
+			}
+			BufferDesc desc;
+			desc.size = room * stride;
+			desc.usage = BufferUsage::Storage;
+			desc.cpuAccess = CpuAccess::None;
+			desc.debugName = name;
+			buffer = rhi->createBuffer(desc);
+		};
+		make(sorted, sizeof(SfeScatterPlaced), "Scatter sorted");
+		make(poses, kPoseBytes, "Scatter poses");
+		placesMade = room;
 	}
-	const size_t places = farOnes + drawnThings * (1 + cascadeCount) * shapesMost;
-	ensure(own.sorted, own.sortedRoom, places * sizeof(SfeScatterPlaced), BufferUsage::Storage, CpuAccess::None, "Scatter sorted");
-	ensure(own.poses, own.posesRoom, places * kPoseBytes, BufferUsage::Storage, CpuAccess::None, "Scatter poses");
 	rhi->updateBuffer(own.frameWords, 0, frameWords.size() * sizeof(uint32_t), frameWords.data());
 	rhi->updateDescriptorSets({
 		{ .set = own.cullSet, .binding = 1, .buffers{ { modelTable } } },
@@ -2012,7 +2036,7 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 		{ .set = own.cullSet, .binding = 3, .buffers{ { own.frameWords } } },
 		{ .set = own.cullSet, .binding = 4, .buffers{ { own.lists } } },
 		{ .set = own.cullSet, .binding = 5, .buffers{ { own.commands } } },
-		{ .set = own.cullSet, .binding = 6, .buffers{ { own.sorted } } },
+		{ .set = own.cullSet, .binding = 6, .buffers{ { sorted } } },
 		{ .set = own.cullSet, .binding = 7, .buffers{ { own.readback } } },
 		{ .set = own.cullSet, .binding = 8, .buffers{ { counts } } },
 		{ .set = own.cullSet, .binding = 9, .buffers{ { shapeTable } } },
@@ -2020,14 +2044,14 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 		{ .set = own.cullSet, .binding = 17, .images{ { heights, nearest } } },
 		{ .set = own.poseSet, .binding = 1, .buffers{ { modelTable } } },
 		{ .set = own.poseSet, .binding = 5, .buffers{ { cameraMatrices } } },
-		{ .set = own.poseSet, .binding = 21, .buffers{ { own.sorted } } },
-		{ .set = own.poseSet, .binding = 29, .buffers{ { own.poses } } },
+		{ .set = own.poseSet, .binding = 21, .buffers{ { sorted } } },
+		{ .set = own.poseSet, .binding = 29, .buffers{ { poses } } },
 		{ .set = own.poseSet, .binding = 30, .buffers{ { own.lists } } },
 		{ .set = own.poseSet, .binding = 16, .buffers{ { blockAlloc.buffer, 0, sizeof(SfeScatterBlock) } } },
 		{ .set = own.poseSet, .binding = 17, .images{ { heights, nearest } } },
 		{ .set = own.drawSet, .binding = 5, .buffers{ { cameraMatrices } } },
 		{ .set = own.drawSet, .binding = 9, .buffers{ { shapeTable } } },
-		{ .set = own.drawSet, .binding = 29, .buffers{ { own.poses } } },
+		{ .set = own.drawSet, .binding = 29, .buffers{ { poses } } },
 		{ .set = own.drawSet, .binding = 16, .buffers{ { blockAlloc.buffer, 0, sizeof(SfeScatterBlock) } } },
 		{ .set = own.drawSet, .binding = 17, .images{ { heights, nearest } } },
 	});
@@ -2041,6 +2065,9 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 		rhi->updateDescriptorSets({ array });
 	}
 
+	// The frame before done with the lists and the poses, which are the one pair for every frame.
+	rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute | PipelineStage::VertexShader, PipelineStage::Compute,
+		AccessMask::ShaderRead | AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });
 	// The counts cleared, counted a workgroup a chunk, laid out with their draws, and the things put in their lists.
 	rhi->cmdBindPipeline(cmd, cullPipeline);
 	rhi->cmdBindDescriptorSets(cmd, cullPipeline, 0, &own.cullSet, 1, &blockAlloc.offset, 1);
@@ -2049,7 +2076,7 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 		if (groups == 0) {
 			return;
 		}
-		const uint32_t push[4] = { which, count, static_cast<uint32_t>(own.sortedRoom / sizeof(SfeScatterPlaced)), 0u };
+		const uint32_t push[4] = { which, count, static_cast<uint32_t>(placesMade), 0u };
 		rhi->cmdPushConstants(cmd, cullPipeline, ShaderStage::Compute, push, sizeof(push));
 		rhi->cmdDispatch(cmd, groups, 1, 1);
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Compute, AccessMask::ShaderWrite, AccessMask::ShaderRead | AccessMask::ShaderWrite });

@@ -1,5 +1,6 @@
 #include "SceneClusters.h"
 
+#include "renderModule/BufferRoom.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
@@ -36,13 +37,8 @@ namespace SFE::Render {
 			return device()->createBuffer(desc);
 		}
 
-		// Room for `needed`, a power of two no less than `least`.
 		uint32_t roomFor(const size_t needed, const uint32_t least) {
-			size_t room = (std::max)(least, 16u);
-			while (room < needed) {
-				room *= 2;
-			}
-			return static_cast<uint32_t>((std::min)(room, size_t{ UINT32_MAX / 4 }));
+			return static_cast<uint32_t>((std::min)(roomWithSpare(needed, least), size_t{ UINT32_MAX / 4 }));
 		}
 
 		constexpr size_t kExpandArgs = offsetof(SfeClusterCounters, expandArgs);
@@ -199,7 +195,7 @@ namespace SFE::Render {
 		const auto send = [&](BufferHandle& buffer, size_t& capacity, const void* data, const size_t count, const size_t stride, const char* name) {
 			if (!buffer || count > capacity) {
 				retire(buffer);
-				capacity = roomFor(count + count / 4, 64);
+				capacity = roomFor(count, 64);
 				buffer = makeBuffer(capacity * stride, BufferUsage::Storage, CpuAccess::None, name);
 			}
 			if (count > 0) {
@@ -228,7 +224,7 @@ namespace SFE::Render {
 			if (const auto* counts = static_cast<const SfeClusterCounters*>(device()->mapBuffer(view.countsBack[frameSlot], MapMode::Read))) {
 				const auto grow = [](uint32_t& capacity, const uint32_t asked) {
 					if (asked > capacity) {
-						capacity = roomFor(size_t{ asked } + asked / 4, capacity);
+						capacity = roomFor(asked, capacity);
 					}
 				};
 				grow(view.jobCapacity, (std::max)(counts->askedJobs, counts->jobs));

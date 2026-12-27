@@ -859,11 +859,14 @@ namespace SFE::Render
 			uint64_t textures = 0; // only sampled: material textures, lookup tables
 			uint64_t meshes = 0;   // vertex and index buffers
 			uint64_t buffers = 0;  // every other buffer
+			uint64_t host = 0;     // buffers in the computer's own memory, the device's reach into it: not in total
+			uint64_t reserved = 0; // what the backend has taken from the driver for all of these, its blocks' free room with it: 0 not known
 			uint64_t total() const { return targets + depth + textures + meshes + buffers; }
 		};
 		virtual GpuMemory gpuMemory() const {
 			const auto read = [this](const MemoryKind kind) { return static_cast<uint64_t>(m_memory[static_cast<size_t>(kind)].load(std::memory_order_relaxed)); };
-			return { read(MemoryKind::Targets), read(MemoryKind::Depth), read(MemoryKind::Textures), read(MemoryKind::Meshes), read(MemoryKind::Buffers) };
+			return { read(MemoryKind::Targets), read(MemoryKind::Depth), read(MemoryKind::Textures), read(MemoryKind::Meshes), read(MemoryKind::Buffers),
+				read(MemoryKind::Host) };
 		}
 		// The textures of gpuMemory by what they are: one group a name (TextureDesc::debugName) and use, the largest first.
 		enum class TextureRole : uint8_t { Target, Depth, Sampled }; // as gpuMemory's targets, depth and textures
@@ -874,6 +877,15 @@ namespace SFE::Render
 			uint64_t bytes = 0;
 		};
 		virtual std::vector<TextureGroup> textureGroups() const;
+		// The same of its buffers, by BufferDesc::debugName and where they lie.
+		enum class BufferRole : uint8_t { Mesh, Buffer, Host }; // as gpuMemory's meshes, buffers and host
+		struct BufferGroup {
+			std::string name;
+			BufferRole role = BufferRole::Buffer;
+			uint32_t count = 0;
+			uint64_t bytes = 0;
+		};
+		virtual std::vector<BufferGroup> bufferGroups() const;
 
 		// Threads. One thread is the device's (bindDeviceThread; init binds the thread it is called on): it records the
 		// frame's lists and submits them, presents, reads back and reloads shaders, and every call not named below is its.
@@ -1229,24 +1241,23 @@ namespace SFE::Render
 		// Backends call these where a texture or buffer is created and where it is finally released. A texture's with the
 		// description it keeps: created, its debugName is pointed at the RHI's own copy of the text, which lasts for good.
 		void trackTextureMemory(TextureDesc& desc, bool created);
-		void trackBufferMemory(const BufferDesc& desc, const bool created) {
-			const auto kind = (desc.usage & (BufferUsage::Vertex | BufferUsage::Index)) ? MemoryKind::Meshes : MemoryKind::Buffers;
-			track(kind, static_cast<int64_t>(desc.size), created);
-		}
+		// A buffer's the same way, `onDevice` false where it lies in the computer's own memory: told alike both times.
+		void trackBufferMemory(BufferDesc& desc, bool created, bool onDevice = true);
 
 	private:
-		enum class MemoryKind : uint8_t { Targets, Depth, Textures, Meshes, Buffers, Count };
+		enum class MemoryKind : uint8_t { Targets, Depth, Textures, Meshes, Buffers, Host, Count };
 		void track(const MemoryKind kind, const int64_t bytes, const bool created) {
 			m_memory[static_cast<size_t>(kind)].fetch_add(created ? bytes : -bytes, std::memory_order_relaxed);
 		}
 		std::atomic<int64_t> m_memory[static_cast<size_t>(MemoryKind::Count)]{};
 		// textureGroups', by the kept name's text and the role.
-		struct TextureTally {
+		struct Tally {
 			uint32_t count = 0;
 			uint64_t bytes = 0;
 		};
-		mutable std::mutex m_textureGroupsMutex;
-		std::map<std::pair<const char*, TextureRole>, TextureTally> m_textureGroups;
+		mutable std::mutex m_groupsMutex;
+		std::map<std::pair<const char*, TextureRole>, Tally> m_textureGroups;
+		std::map<std::pair<const char*, BufferRole>, Tally> m_bufferGroups; // bufferGroups'
 
 	private:
 		RhiHost* m_host = nullptr;

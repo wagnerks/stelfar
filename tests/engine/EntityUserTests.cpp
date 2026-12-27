@@ -132,7 +132,24 @@ namespace SFE::EngineTests {
 		store.destroy();
 	}
 
-	// An id past the buffer: the next upload makes one that holds it, a power of two, with every word kept.
+	// The device let go of and made again, over and over: the room to spare is not added to the room to spare.
+	TEST(EntityUserWords, MadeAgainItTakesNoMore) {
+		EntityUser store;
+		store.create(*Engine::instance()->rhi());
+		store.set(5000, wordsOf(5, 9));
+		store.stage();
+		store.upload();
+		const size_t capacity = store.capacity();
+		for (int change = 0; change < 20; ++change) {
+			store.letGoOfDevice();
+			store.create(*Engine::instance()->rhi());
+		}
+		EXPECT_EQ(store.capacity(), capacity);
+		EXPECT_EQ(store.get(5000), wordsOf(5, 9));
+		store.destroy();
+	}
+
+	// An id past the buffer: the next upload makes one that holds it with a quarter to spare, every word kept.
 	TEST(EntityUserWords, GrowsPastTheLargestId) {
 		EntityUser store;
 		store.create(*Engine::instance()->rhi());
@@ -142,7 +159,7 @@ namespace SFE::EngineTests {
 		store.set(5000, wordsOf(5, 9));
 		store.stage();
 		store.upload();
-		EXPECT_EQ(store.capacity(), 8192u);
+		EXPECT_EQ(store.capacity(), 5001u + 5001u / 4u);
 		EXPECT_TRUE(store.buffer());
 		EXPECT_NE(store.buffer().id, first.id);
 		EXPECT_EQ(store.get(10), wordsOf(5, 3));

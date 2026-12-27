@@ -40,9 +40,7 @@ SFE_PUSH_BLOCK Push {
     SfePointShadowPush pc;
 };
 #else
-layout(SFE_SET(0, 8), std430) readonly buffer prevModelMatrices {
-    mat4 prevModel[];
-};
+#include "sfe_model_before.glsl"
 #endif
 
 layout(location = 0) out vec3 vCard;          // the card's point in the shape's own space, standing still
@@ -160,7 +158,7 @@ void main() {
 #else
     SFE_SCENE_CLIP(gl_Position);
     // The frame before: the copy where it was, swaying as it was.
-    mat4 before = prevModel[object];
+    mat4 before = sfeModelBefore(object);
     vec4 worldBefore = before * vec4(card, 1.0);
     if (impostor.sway != kSfeTreeNone) {
         worldBefore.xyz += sfeWindSway(worldBefore.xyz, before[3].xyz, impostor.sway, matrices.windBefore);

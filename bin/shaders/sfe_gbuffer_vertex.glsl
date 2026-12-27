@@ -41,9 +41,7 @@ layout(SFE_SET(0, 37), std430) readonly buffer SfeEntityWords {
 };
 
 // The same two, as they were last frame.
-layout(SFE_SET(0, 8), std430) readonly buffer prevModelMatrices {
-    mat4 prevModel[];
-};
+#include "sfe_model_before.glsl"
 layout(SFE_SET(0, 9), std430) readonly buffer prevBonesMatrices {
     mat4 prevBones[];
 };
@@ -173,8 +171,9 @@ void main() {
     prevPos /= prevPos.w;
     precise vec3 fromEye = (model[index][3].xyz - matrices.eye.xyz) + onModel;
     vClip = sfeClipFromEye(matrices.PVNoJitter, fromEye);
-    vec4 prevWorld = prevModel[index] * prevPos;
-    precise vec3 onModelBefore = mat3(prevModel[index]) * prevPos.xyz;
+    mat4 modelBefore = sfeModelBefore(index);
+    vec4 prevWorld = modelBefore * prevPos;
+    precise vec3 onModelBefore = mat3(modelBefore) * prevPos.xyz;
     if (limbed) {
         // Its limbs walked again as they were last frame only where the wind can have moved it since by pixels enough
         // to be seen (sfeWindLimbsSpeed; on a screen 1080 lines high, sfeLodPixelsPerUnit); elsewhere where it was
@@ -185,12 +184,12 @@ void main() {
         if (sfeWindLimbsSpeed(newPos.xyz, aLimb, model[index], matrices.wind) * since * perMetre >= sfeLimbs[0].axis.y) {
             was = prevPos.xyz;
             vec3 wasNormal = aNormal;
-            sfeWindLimbs(was, wasNormal, aLimb, prevModel[index], matrices.windBefore);
+            sfeWindLimbs(was, wasNormal, aLimb, modelBefore, matrices.windBefore);
         }
-        prevWorld = prevModel[index] * vec4(was, 1.0);
-        onModelBefore = mat3(prevModel[index]) * was;
+        prevWorld = modelBefore * vec4(was, 1.0);
+        onModelBefore = mat3(modelBefore) * was;
     } else {
-        vec3 swayBefore = sfeWindSway(prevWorld.xyz, prevModel[index][3].xyz, instance.material, matrices.windBefore);
+        vec3 swayBefore = sfeWindSway(prevWorld.xyz, modelBefore[3].xyz, instance.material, matrices.windBefore);
         prevWorld.xyz += swayBefore;
         onModelBefore += swayBefore;
     }
@@ -198,7 +197,7 @@ void main() {
 #ifdef SFE_GBUFFER_FUR
     onModelBefore += furOffset;
 #endif
-    vPrevClip = sfeClipFromEye(matrices.prevPVNoJitter, (prevModel[index][3].xyz - matrices.eyeBefore.xyz) + onModelBefore);
+    vPrevClip = sfeClipFromEye(matrices.prevPVNoJitter, (modelBefore[3].xyz - matrices.eyeBefore.xyz) + onModelBefore);
 
     precise vec4 clipPos = sfeClipFromEye(matrices.PV, fromEye);
     gl_Position = clipPos;

@@ -724,6 +724,28 @@ namespace SFE::Render {
 		}
 	}
 
+	bool VulkanRHI::inDeviceMemory(VmaAllocation allocation) const {
+		VkMemoryPropertyFlags flags = 0;
+		vmaGetAllocationMemoryProperties(m_allocator, allocation, &flags);
+		return (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+	}
+
+	RenderHardwareInterface::GpuMemory VulkanRHI::gpuMemory() const {
+		auto memory = RenderHardwareInterface::gpuMemory();
+		if (m_allocator != VK_NULL_HANDLE) {
+			const VkPhysicalDeviceMemoryProperties* properties = nullptr;
+			vmaGetMemoryProperties(m_allocator, &properties);
+			VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+			vmaGetHeapBudgets(m_allocator, budgets);
+			for (uint32_t heap = 0; heap < properties->memoryHeapCount; ++heap) {
+				if (properties->memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+					memory.reserved += budgets[heap].statistics.blockBytes;
+				}
+			}
+		}
+		return memory;
+	}
+
 	BufferHandle VulkanRHI::createTransientBuffer(const VkDeviceSize size) {
 		// Not createBuffer: that puts a large storage buffer in device-local memory, and this one is written
 		// through its mapping.
@@ -750,6 +772,8 @@ namespace SFE::Render {
 		}
 		resource.mapped = mapped.pMappedData;
 		resource.persistentMapped = true;
+		resource.inHostMemory = !inDeviceMemory(resource.allocation);
+		trackBufferMemory(resource.desc, true, !resource.inHostMemory);
 		BufferHandle handle{};
 		handle.id = storeResource(m_buffers, std::move(resource));
 		return handle;
@@ -895,7 +919,8 @@ namespace SFE::Render {
 			init.staging = createStagingBuffer(desc.size, init.stagingMemory, initialData);
 		}
 
-		trackBufferMemory(desc, true);
+		resource.inHostMemory = !inDeviceMemory(resource.allocation);
+		trackBufferMemory(resource.desc, true, !resource.inHostMemory);
 		BufferHandle handle{};
 		handle.id = storeResource(m_buffers, std::move(resource));
 		if (inDevice) {
@@ -914,7 +939,7 @@ namespace SFE::Render {
 		if (auto* buffer = getLive(m_buffers, handle.id)) {
 			dropInits(handle.id, false);
 			destroyBufferInternal(*buffer, handle.id);
-			trackBufferMemory(buffer->desc, false);
+			trackBufferMemory(buffer->desc, false, !buffer->inHostMemory);
 			recycleResource(m_buffers, handle.id);
 		}
 	}

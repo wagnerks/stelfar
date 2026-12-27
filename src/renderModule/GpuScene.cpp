@@ -1,5 +1,6 @@
 #include "GpuScene.h"
 
+#include "renderModule/BufferRoom.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -2028,10 +2029,7 @@ namespace SFE::Render {
 			}
 			if (!buffer || count > capacity) {
 				retire(buffer);
-				capacity = (std::max)(capacity, size_t{ 256 });
-				while (capacity < count) {
-					capacity *= 2;
-				}
+				capacity = roomWithSpare(count, 256);
 				buffer = createBuffer(capacity * stride, BufferUsage::Storage, CpuAccess::None, nullptr, name);
 				dirty.all();
 			}
@@ -2280,12 +2278,12 @@ namespace SFE::Render {
 		auto* rhi = Engine::instance()->rhi();
 		if (!view.visible || view.visibleCapacity < instances) {
 			retire(view.visible);
-			view.visibleCapacity = instances + instances / 2;
+			view.visibleCapacity = roomWithSpare(instances, 1);
 			view.visible = createBuffer(view.visibleCapacity * 4 * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene visible");
 		}
 		if (!view.commands || view.commandCapacity < commands) {
 			retire(view.commands);
-			view.commandCapacity = commands + commands / 2;
+			view.commandCapacity = roomWithSpare(commands, 1);
 			view.commands = createBuffer(view.commandCapacity * kCommandStride, BufferUsage::Storage | BufferUsage::Indirect, CpuAccess::None, nullptr, "GpuScene commands");
 		}
 
@@ -2383,7 +2381,7 @@ namespace SFE::Render {
 		if (occlusion && (!view.lastVisible || view.lastVisibleCapacity < data.instanceCount)) {
 			// Starts with anything in it: that only picks the phase an instance is drawn in, for one frame.
 			retire(view.lastVisible);
-			view.lastVisibleCapacity = data.instanceCount + data.instanceCount / 2;
+			view.lastVisibleCapacity = roomWithSpare(data.instanceCount, 1);
 			view.lastVisible = createBuffer(view.lastVisibleCapacity * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene last visible");
 		}
 		fillLodOrigin(params);
@@ -2426,7 +2424,7 @@ namespace SFE::Render {
 		const uint32_t slot = prepareView(view, data.instanceCount + clusterRegion + region, commands, params);
 		if (!view.culled || view.culledCapacity < commands) {
 			retire(view.culled);
-			view.culledCapacity = commands + commands / 2;
+			view.culledCapacity = roomWithSpare(commands, 1);
 			view.culled = createBuffer(view.culledCapacity * kCommandStride, BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene culled");
 		}
 		if (!view.sets[slot]) {

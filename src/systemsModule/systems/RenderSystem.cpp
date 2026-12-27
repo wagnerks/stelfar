@@ -359,7 +359,9 @@ namespace SFE::SystemsModule {
 				{ 1, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment },
 				{ 2, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Compute },
 				{ 3, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment },
+				// What moved, where it stood the frame before (MovedTransforms, sfe_model_before.glsl).
 				{ 8, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
+				{ 70, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex },
 				{ 9, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Compute },
 				// Vertex too: the G-buffer vertex shader reads how a material sways in the wind.
 				{ 7, Render::DescriptorType::StorageBuffer, Render::ShaderStage::Vertex | Render::ShaderStage::Fragment
@@ -435,7 +437,9 @@ namespace SFE::SystemsModule {
 		}
 		mFrameSetPatchHeights.clear();
 		mFrameSetWords.clear();
-		for (auto* buffer : { &transforms, &prevTransforms, &bones, &prevBones }) {
+		mFrameSetMoved.clear();
+		mMoved.letGo(*rhi);
+		for (auto* buffer : { &transforms, &bones, &prevBones }) {
 			rhi->destroyBuffer(*buffer);
 			*buffer = {};
 		}
@@ -764,27 +768,19 @@ namespace SFE::SystemsModule {
 		if (upload.transformCapacity > 0) {
 			// The RHI keeps a destroyed buffer until the frames that may still bind it have finished.
 			rhi->destroyBuffer(transforms);
-			rhi->destroyBuffer(prevTransforms);
 			createSceneBuffers(upload.transformCapacity);
 			for (uint32_t slot = 0; slot < mGpuFrames; ++slot) {
 				rhi->updateDescriptorSets({
 					{ mFrameSet[slot], 1, {{ transforms }} },
-					{ mFrameSet[slot], 8, {{ prevTransforms }} },
 				});
 			}
-			bindGpuFrame();
 		}
 		if (upload.boneCapacity > 0) {
 			makeBoneBuffers(upload.boneCapacity);
 		}
-		for (const auto& run : upload.transforms) {
-			const size_t offset = run.first * sizeof(Math::Mat4);
-			const size_t size = run.matrices.size() * sizeof(Math::Mat4);
-			rhi->updateBuffer(transforms, offset, size, run.matrices.data());
-			if (run.previousToo) {
-				rhi->updateBuffer(prevTransforms, offset, size, run.matrices.data());
-			}
-		}
+		mMoved.upload(*rhi, transforms, std::move(upload.transforms));
+		bindGpuFrame();
+		bindMoved();
 		for (const auto& pose : upload.bones) {
 			const size_t offset = pose.offset * sizeof(Math::Mat4);
 			const size_t size = pose.slots.size() * sizeof(Math::Mat4);
@@ -824,7 +820,8 @@ namespace SFE::SystemsModule {
 		frameSet = mFrameSet[slot];
 		mRenderData.transformsSSBO = transforms;
 		mRenderData.bonesSSBO = bones;
-		mRenderData.prevTransformsSSBO = prevTransforms;
+		mRenderData.movedBeforeSSBO = mMoved.before();
+		mRenderData.movedPlacesSSBO = mMoved.slots();
 		mRenderData.prevBonesSSBO = prevBones;
 		mRenderData.cameraMatricesUBO = cameraMatricesUBO;
 		mRenderData.cameraMatricesPostUBO = mCameraUboPost[slot];
@@ -887,6 +884,16 @@ namespace SFE::SystemsModule {
 		}
 	}
 
+	void RenderSystem::bindMoved() {
+		const std::pair ids{ mMoved.before().id, mMoved.slots().id };
+		const auto [written, fresh] = mFrameSetMoved.try_emplace(frameSet.id, ids);
+		if (fresh || written->second != ids) {
+			written->second = ids;
+			Engine::instance()->rhi()->updateDescriptorSets({ { .set = frameSet, .binding = 8, .buffers{ { mMoved.before() } } },
+				{ .set = frameSet, .binding = 70, .buffers{ { mMoved.slots() } } } });
+		}
+	}
+
 	void RenderSystem::updateEntityWords() {
 		// Each entity's words (EntityUser): those written since the last frame go up, then binding 37 is the store's
 		// buffer, written again when a grow has replaced it.
@@ -916,7 +923,8 @@ namespace SFE::SystemsModule {
 			{ mFrameSet[slot], 5, {{ mCameraUbo[slot] }} },
 			{ mFrameSet[slot], 1, {{ transforms }} },
 			{ mFrameSet[slot], 2, {{ bones }} },
-			{ mFrameSet[slot], 8, {{ prevTransforms }} },
+			{ mFrameSet[slot], 8, {{ mMoved.before() }} },
+			{ mFrameSet[slot], 70, {{ mMoved.slots() }} },
 			{ mFrameSet[slot], 9, {{ prevBones }} },
 		});
 	}
@@ -931,8 +939,7 @@ namespace SFE::SystemsModule {
 		transformDesc.cpuAccess = Render::CpuAccess::None;
 		transformDesc.debugName = "TransformsSSBO";
 		transforms = rhi->createBuffer(transformDesc);
-		transformDesc.debugName = "PrevTransformsSSBO";
-		prevTransforms = rhi->createBuffer(transformDesc);
+		mMoved.make(*rhi, capacity);
 
 		mGpuCapacity = capacity;
 	}
@@ -943,10 +950,7 @@ namespace SFE::SystemsModule {
 			return;
 		}
 
-		size_t newCap = mGpuCapacity < 4096 ? 4096 : mGpuCapacity;
-		while (newCap < needed) {
-			newCap *= 2;
-		}
+		const size_t newCap = Render::roomWithSpare(needed, 4096);
 
 		// Made with the frame's upload (uploadScene). The new buffers start empty: everything live goes up again, and what
 		// was taken for the old ones does not.
@@ -964,7 +968,8 @@ namespace SFE::SystemsModule {
 		const auto placed = mScene.placedIds();
 		ids.insert(ids.end(), placed.begin(), placed.end());
 		std::sort(ids.begin(), ids.end());
-		stageTransforms(ids);
+		// Into tables just made: where each stands is where it stood.
+		stageTransforms(ids, true);
 	}
 
 	RenderSystem::BoneRange RenderSystem::boneRange(const ecss::EntityId entity) {
@@ -1025,10 +1030,7 @@ namespace SFE::SystemsModule {
 			range.offset = static_cast<uint32_t>(mBonesUsed) + bounds;
 			mBonesUsed += slots;
 			if (mBonesUsed > mBoneCapacity) {
-				size_t capacity = mBoneCapacity;
-				while (capacity < mBonesUsed) {
-					capacity *= 2;
-				}
+				const size_t capacity = Render::roomWithSpare(mBonesUsed, mBoneCapacity);
 				mBoneRanges.emplace(entity, range);
 				growBones(capacity); // every range goes up again, this one included
 				return range;
@@ -1581,6 +1583,7 @@ namespace SFE::SystemsModule {
 		rhi->cmdGpuMark(cmd, nullptr, false);
 		// The meshes' buffers laid again since the last frame filled from the old ones, before any pass draws from them.
 		MeshVaoRegistry::instance()->recordMoves(cmd);
+		mMoved.record(*rhi, cmd, transforms);
 		for (size_t i = 0; i < mRenderPasses.size(); ++i) {
 			if (!shouldRunPass(i)) {
 				continue;
@@ -1605,23 +1608,8 @@ namespace SFE::SystemsModule {
 				cmd = rhi->beginCommandList(Render::CommandListType::Graphics);
 			}
 		}
-		// What this frame drew with becomes what the next one calls the previous frame. The whole buffer
-		// rather than the entities that moved: an entity is uploaded when it changes, so one that stopped
-		// moving -- or never moved since it spawned -- would keep whatever its previous slot held forever,
-		// and for a static entity that was the identity matrix the buffer was allocated with. Its motion
-		// vector then pointed from the world origin, TAA pulled that pixel's history from the other side of
-		// the screen, and the models washed out into the floor behind them.
 		// What the frame's passes wrote for the CPU copied out where it reads it fast.
 		mScene.endFrame(cmd);
-		if (transforms && prevTransforms && mGpuCapacity > 0) {
-			rhi->cmdCopyBuffer(cmd, transforms, prevTransforms, 0, 0, mGpuCapacity * sizeof(Math::Mat4));
-			rhi->cmdPipelineBarrier(cmd, {
-				Render::PipelineStage::Transfer,
-				Render::PipelineStage::VertexShader,
-				Render::AccessMask::TransferWrite,
-				Render::AccessMask::ShaderRead,
-			});
-		}
 		const auto tEnd = Clock::now();
 		rhi->endCommandList(cmd);
 

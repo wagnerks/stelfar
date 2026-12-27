@@ -227,6 +227,7 @@ namespace SFE::Render {
 
 	RenderHardwareInterface::GpuMemory RhiSwitch::gpuMemory() const { Inside in(m_gate); return m_backend->gpuMemory(); }
 	std::vector<RenderHardwareInterface::TextureGroup> RhiSwitch::textureGroups() const { Inside in(m_gate); return m_backend->textureGroups(); }
+	std::vector<RenderHardwareInterface::BufferGroup> RhiSwitch::bufferGroups() const { Inside in(m_gate); return m_backend->bufferGroups(); }
 	void RhiSwitch::bindDeviceThread() {
 		RenderHardwareInterface::bindDeviceThread();
 		Inside in(m_gate);

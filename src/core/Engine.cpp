@@ -409,7 +409,9 @@ namespace SFE {
 		bridge->addCommand("passes",
 			"The renderer's passes as JSON: \"passes\", each entry of its list in draw order and whether its pass exists now "
 			"(\"made\"; PassEntry::on); \"memory\", what the RHI holds on the device by kind, MiB (targets, depth, textures, "
-			"meshes, buffers); \"held\", the screen targets the passes hold by name (Render::Resources), with how many hold "
+			"meshes, buffers; \"host\", buffers in the computer's own memory; \"reserved\", what the backend has taken from the "
+			"driver for them all, 0 not known); \"buffers\", the buffers by name, the largest first (\"where\": mesh, device, host); "
+			"\"scene\", how far the entities' ids go and how many copies are placed with none; \"held\", the screen targets the passes hold by name (Render::Resources), with how many hold "
 			"each and its MiB, and \"heldMiB\" their sum.",
 			[this](const Json::Value&) -> std::string {
 				auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
@@ -428,14 +430,35 @@ namespace SFE {
 				}
 				if (mRHI) {
 					Render::RenderHardwareInterface::GpuMemory memory;
-					Render::DeviceThread::run([this, &memory] { memory = mRHI->gpuMemory(); }, "Device memory");
+					std::vector<Render::RenderHardwareInterface::BufferGroup> buffers;
+					Render::DeviceThread::run([&] {
+						memory = mRHI->gpuMemory();
+						buffers = mRHI->bufferGroups();
+					}, "Device memory");
 					auto& kinds = out["memory"];
 					kinds["targets"] = static_cast<double>(memory.targets) / kMiB;
 					kinds["depth"] = static_cast<double>(memory.depth) / kMiB;
 					kinds["textures"] = static_cast<double>(memory.textures) / kMiB;
 					kinds["meshes"] = static_cast<double>(memory.meshes) / kMiB;
 					kinds["buffers"] = static_cast<double>(memory.buffers) / kMiB;
+					kinds["host"] = static_cast<double>(memory.host) / kMiB;
+					kinds["reserved"] = static_cast<double>(memory.reserved) / kMiB;
+					auto& named = out["buffers"];
+					named = Json::arrayValue;
+					for (const auto& group : buffers) {
+						Json::Value one;
+						one["name"] = group.name;
+						one["where"] = group.role == Render::RenderHardwareInterface::BufferRole::Host ? "host"
+							: group.role == Render::RenderHardwareInterface::BufferRole::Mesh ? "mesh" : "device";
+						one["count"] = group.count;
+						one["mib"] = static_cast<double>(group.bytes) / kMiB;
+						named.append(one);
+					}
 				}
+				// The tables by entity are as long as the largest id: how many stand in them beside it.
+				auto& scene = out["scene"];
+				scene["ids"] = static_cast<Json::Int64>(renderSystem->scene().maxEntity()) + 1;
+				scene["placed"] = static_cast<Json::Int64>(renderSystem->scene().placedCount());
 				auto& held = out["held"];
 				held = Json::arrayValue;
 				uint64_t heldBytes = 0;

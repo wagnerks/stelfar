@@ -70,6 +70,7 @@ namespace SFE::Render {
 
 		GpuMemory gpuMemory() const override;
 		std::vector<TextureGroup> textureGroups() const override;
+		std::vector<BufferGroup> bufferGroups() const override;
 		void bindDeviceThread() override;
 		bool onDeviceThread() const override;
 

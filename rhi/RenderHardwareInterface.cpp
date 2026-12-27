@@ -68,6 +68,47 @@ namespace SFE::Render {
 		return kept->insert(std::move(label)).first->c_str();
 	}
 
+	namespace {
+		// Kept for good, a node each so the text stays where it is: a description points at it while its texture or buffer
+		// lives, and the groups are keyed by it.
+		const char* keptName(std::string name) {
+			static std::mutex mutex;
+			static auto* kept = new std::unordered_set<std::string>;
+			std::lock_guard lock(mutex);
+			return kept->insert(std::move(name)).first->c_str();
+		}
+
+		template<typename Groups, typename Key>
+		void tallyOf(Groups& groups, const Key& key, const uint64_t bytes, const bool created) {
+			if (created) {
+				auto& tally = groups[key];
+				++tally.count;
+				tally.bytes += bytes;
+				return;
+			}
+			const auto found = groups.find(key);
+			if (found == groups.end()) {
+				return;
+			}
+			if (found->second.count <= 1) {
+				groups.erase(found);
+				return;
+			}
+			--found->second.count;
+			found->second.bytes -= (std::min)(found->second.bytes, bytes);
+		}
+
+		template<typename Group, typename Groups>
+		std::vector<Group> largestFirst(const Groups& tallies) {
+			std::vector<Group> groups;
+			for (const auto& [key, tally] : tallies) {
+				groups.push_back({ key.first ? key.first : "", key.second, tally.count, tally.bytes });
+			}
+			std::sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) { return a.bytes > b.bytes; });
+			return groups;
+		}
+	}
+
 	void RenderHardwareInterface::trackTextureMemory(TextureDesc& desc, const bool created) {
 		const auto role = (desc.usage & TextureUsage::DepthStencilAttachment) ? TextureRole::Depth
 			: (desc.usage & TextureUsage::ColorAttachment) ? TextureRole::Target : TextureRole::Sampled;
@@ -75,41 +116,33 @@ namespace SFE::Render {
 		const auto bytes = textureBytes(desc);
 		track(kind, static_cast<int64_t>(bytes), created);
 		if (created) {
-			// Kept for good, a node each so the text stays where it is: a texture's description points at it while it lives,
-			// and the groups are keyed by it.
-			static std::mutex mutex;
-			static auto* kept = new std::unordered_set<std::string>;
-			std::string name = desc.debugName && *desc.debugName ? std::string(desc.debugName)
-				: "unnamed " + std::to_string(desc.width) + "x" + std::to_string(desc.height) + " format " + std::to_string(static_cast<int>(desc.format));
-			std::lock_guard lock(mutex);
-			desc.debugName = kept->insert(std::move(name)).first->c_str();
+			desc.debugName = keptName(desc.debugName && *desc.debugName ? std::string(desc.debugName)
+				: "unnamed " + std::to_string(desc.width) + "x" + std::to_string(desc.height) + " format " + std::to_string(static_cast<int>(desc.format)));
 		}
-		std::lock_guard lock(m_textureGroupsMutex);
-		const auto key = std::make_pair(desc.debugName, role);
-		auto& tally = m_textureGroups[key];
+		std::lock_guard lock(m_groupsMutex);
+		tallyOf(m_textureGroups, std::make_pair(desc.debugName, role), bytes, created);
+	}
+
+	void RenderHardwareInterface::trackBufferMemory(BufferDesc& desc, const bool created, const bool onDevice) {
+		const auto role = !onDevice ? BufferRole::Host
+			: (desc.usage & (BufferUsage::Vertex | BufferUsage::Index)) ? BufferRole::Mesh : BufferRole::Buffer;
+		const auto kind = role == BufferRole::Host ? MemoryKind::Host : role == BufferRole::Mesh ? MemoryKind::Meshes : MemoryKind::Buffers;
+		track(kind, static_cast<int64_t>(desc.size), created);
 		if (created) {
-			++tally.count;
-			tally.bytes += bytes;
+			desc.debugName = keptName(desc.debugName && *desc.debugName ? desc.debugName : "unnamed");
 		}
-		else if (tally.count <= 1) {
-			m_textureGroups.erase(key);
-		}
-		else {
-			--tally.count;
-			tally.bytes -= (std::min)(tally.bytes, bytes);
-		}
+		std::lock_guard lock(m_groupsMutex);
+		tallyOf(m_bufferGroups, std::make_pair(desc.debugName, role), desc.size, created);
 	}
 
 	std::vector<RenderHardwareInterface::TextureGroup> RenderHardwareInterface::textureGroups() const {
-		std::vector<TextureGroup> groups;
-		{
-			std::lock_guard lock(m_textureGroupsMutex);
-			for (const auto& [key, tally] : m_textureGroups) {
-				groups.push_back({ key.first ? key.first : "", key.second, tally.count, tally.bytes });
-			}
-		}
-		std::sort(groups.begin(), groups.end(), [](const TextureGroup& a, const TextureGroup& b) { return a.bytes > b.bytes; });
-		return groups;
+		std::lock_guard lock(m_groupsMutex);
+		return largestFirst<TextureGroup>(m_textureGroups);
+	}
+
+	std::vector<RenderHardwareInterface::BufferGroup> RenderHardwareInterface::bufferGroups() const {
+		std::lock_guard lock(m_groupsMutex);
+		return largestFirst<BufferGroup>(m_bufferGroups);
 	}
 
 	void RenderHardwareInterface::publishGpuSpans(const GpuMarkLabel* labels, const double* atMs, const uint32_t count) {

@@ -155,7 +155,7 @@ namespace SFE::Render {
 			return {};
 		}
 		const bool prepare = buffer.buffer && (!initialData || (desc.usage & BufferUsage::Uniform));
-		trackBufferMemory(desc, true);
+		trackBufferMemory(buffer.desc, true);
 		BufferHandle handle;
 		handle.id = m->buffers.store(std::move(buffer));
 		if (handle && prepare) {
