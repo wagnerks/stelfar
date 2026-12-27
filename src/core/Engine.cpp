@@ -412,8 +412,9 @@ namespace SFE {
 			"meshes, buffers; \"host\", buffers in the computer's own memory; \"reserved\", what the backend has taken from the "
 			"driver for them all, 0 not known); \"buffers\", the buffers by name, the largest first (\"where\": mesh, device, host); "
 			"\"scene\", how far the entities' ids go and how many copies are placed with none; \"held\", the screen targets the passes hold by name (Render::Resources), with how many hold "
-			"each and its MiB, and \"heldMiB\" their sum.",
-			[this](const Json::Value&) -> std::string {
+			"each and its MiB, and \"heldMiB\" their sum. {\"textures\": true}: \"textures\" too, every one by name (\"what\": "
+			"target, depth, sampled).",
+			[this](const Json::Value& args) -> std::string {
 				auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 				if (!renderSystem) {
 					return "no renderer";
@@ -431,9 +432,11 @@ namespace SFE {
 				if (mRHI) {
 					Render::RenderHardwareInterface::GpuMemory memory;
 					std::vector<Render::RenderHardwareInterface::BufferGroup> buffers;
+					std::vector<Render::RenderHardwareInterface::TextureGroup> textures;
 					Render::DeviceThread::run([&] {
 						memory = mRHI->gpuMemory();
 						buffers = mRHI->bufferGroups();
+						textures = mRHI->textureGroups();
 					}, "Device memory");
 					auto& kinds = out["memory"];
 					kinds["targets"] = static_cast<double>(memory.targets) / kMiB;
@@ -443,6 +446,7 @@ namespace SFE {
 					kinds["buffers"] = static_cast<double>(memory.buffers) / kMiB;
 					kinds["host"] = static_cast<double>(memory.host) / kMiB;
 					kinds["reserved"] = static_cast<double>(memory.reserved) / kMiB;
+					kinds["device"] = static_cast<double>(memory.device) / kMiB;
 					auto& named = out["buffers"];
 					named = Json::arrayValue;
 					for (const auto& group : buffers) {
@@ -453,6 +457,19 @@ namespace SFE {
 						one["count"] = group.count;
 						one["mib"] = static_cast<double>(group.bytes) / kMiB;
 						named.append(one);
+					}
+					if (args.isObject() && args.get("textures", false).asBool()) {
+						using Role = Render::RenderHardwareInterface::TextureRole;
+						auto& pictures = out["textures"];
+						pictures = Json::arrayValue;
+						for (const auto& group : textures) {
+							Json::Value one;
+							one["name"] = group.name;
+							one["what"] = group.role == Role::Target ? "target" : group.role == Role::Depth ? "depth" : "sampled";
+							one["count"] = group.count;
+							one["mib"] = static_cast<double>(group.bytes) / kMiB;
+							pictures.append(one);
+						}
 					}
 				}
 				// The tables by entity are as long as the largest id: how many stand in them beside it.

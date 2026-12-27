@@ -917,6 +917,9 @@ namespace SFE::Render {
 		info.instance = m_instance;
 		info.vulkanApiVersion = VK_API_VERSION_1_2;
 		info.pVulkanFunctions = &fns;
+		// What the small resources share, taken from the driver at a time (the large have allocations of their own,
+		// allocationOfItsOwn): VMA's own size for a card like today's is 256 MiB.
+		info.preferredLargeHeapBlockSize = VkDeviceSize{ 64 } << 20;
 		if (vmaCreateAllocator(&info, &m_allocator) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vmaCreateAllocator failed");
 			return false;

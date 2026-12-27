@@ -8,7 +8,7 @@
 namespace SFE {
 	// A mesh's vertices as the GPU keeps them (MeshVaoRegistry): in three streams, each a vertex buffer of its own at the
 	// binding of its place here, so a pass reads only what it draws by. A shadow or a depth is drawn by where a surface is
-	// and what of it is cut out, the first stream alone, a quarter of a Vertex3D; the shading adds how it is turned; only
+	// and what of it is cut out, the first stream alone, a quarter of a Vertex3D; the shading adds how it is turned, 8 bytes; only
 	// what hangs from bones reads the third. Read whole, a vertex 112 bytes long cost the sun's cascades three 32-byte
 	// reads of memory for the twenty or so bytes they used.
 	namespace VertexStreams {
@@ -23,14 +23,17 @@ namespace SFE {
 		};
 		static_assert(sizeof(Place) == 32);
 
-		// How it is turned: its normal, tangent and bitangent at unit length in signed 16-bit parts (a 32767th: a
-		// hundredth of a degree), 24 bytes.
+		// How it is turned, 8 bytes: its normal and its tangent, each folded onto an octahedron (its two parts in 16 bits,
+		// the tangent's second in 15: a hundredth of a degree), and in the tangent's highest bit which side of the two its
+		// bitangent is on, 1 against the normal's cross with the tangent -- all the shaders ask of a bitangent.
+		// sfe_vertex_surface.glsl opens them.
 		struct Surface {
-			int16_t normal[4];
-			int16_t tangent[4];
-			int16_t biTangent[4];
+			uint32_t normal;
+			uint32_t tangent;
 		};
-		static_assert(sizeof(Surface) == 24);
+		static_assert(sizeof(Surface) == 8);
+		// A direction of no length: none (a mesh without tangents), which opens as nought. No direction folds to it.
+		constexpr uint32_t kNoDirection = 0x8000u;
 
 		// The bones it hangs from, -1 for none, and their weights in 65535ths, 16 bytes.
 		struct Skin {
@@ -46,7 +49,7 @@ namespace SFE {
 		// The limb a vertex hangs on by the mark Limbs::attach puts in its colour (its place in red, 2 in alpha), 0 for none.
 		uint32_t limbOf(const Vertex3D& vertex);
 		// A pipeline's vertex input for a mesh of the registry: the three bindings, and the attributes at the locations
-		// every mesh shader takes them (0 position, 1 normal, 2 texCoords, 3 tangent, 4 biTangent, 5 bone ids, 6 weights,
+		// every mesh shader takes them (0 position, 1 the surface's two words, 2 texCoords, 5 bone ids, 6 weights,
 		// 7 texCoords1, 8 the limb as a uint).
 		Render::VertexLayoutDesc layout();
 	}

@@ -416,6 +416,7 @@ namespace SFE::Render
 
 		bool m_inited = false;
 		std::string m_deviceName;
+		uint64_t m_deviceMemory = 0; // GpuMemory::device, where the driver tells it
 		// The GPU's time by frames, as every backend's (lastGpuMs): a timestamp as the frame's first list starts and one
 		// as each ends, the frame closed by present. A ring of frames, not a pair: the driver runs frames behind -- as many
 		// as it queues while the GPU is the slower -- so a frame is read once the GPU is past it, never waited for.
@@ -506,6 +507,11 @@ namespace SFE::Render
 		bool timesGpu() const override { return mGpuFrames[0].start != 0; }
 		void writeGpuMark(CommandListHandle cmd, const char* label, bool endsPass) override;
 		const char* deviceName() const override { return m_deviceName.c_str(); }
+		GpuMemory gpuMemory() const override {
+			auto memory = RenderHardwareInterface::gpuMemory();
+			memory.device = m_deviceMemory;
+			return memory;
+		}
 		TextureHandle presentSourceTexture() const override { return m_presentBlitTexture; }
 		void cmdBeginRenderPass(CommandListHandle cmd, const RenderPassBeginInfo& beginInfo) override;
 		void cmdEndRenderPass(CommandListHandle cmd) override;

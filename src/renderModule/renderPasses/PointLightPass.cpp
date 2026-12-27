@@ -15,6 +15,7 @@
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
+#include "core/Params.h"
 #include "debugModule/Benchmark.h"
 #include "ecss/Registry.h"
 #include "renderModule/UserFrameSet.h"
@@ -48,6 +49,10 @@ namespace {
 
 	// The widest a spot's cone goes, half its angle in degrees: one face's projection runs out towards 90.
 	constexpr float kMaxSpotOuter = 80.f;
+
+	int& kMapSize = SFE::Params::value("Shadows", "lamp map size", 1024, { .help = "Texels a side of the map each face of a "
+		"lamp's shadows has, 72 of them made as the first lamp that casts any comes into view: 288 MB at 1024, 72 at 512.",
+		.min = 128.f, .max = 4096.f });
 
 }
 
@@ -154,16 +159,6 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData& renderDataHandle) {
 
 	auto* rhi = Engine::instance()->rhi();
 
-	TextureDesc texDesc;
-	texDesc.width = shadowResolution;
-	texDesc.height = shadowResolution;
-	texDesc.depth = maxShadowFaces;
-	texDesc.dimension = TextureDimension::Array;
-	texDesc.format = TextureFormat::DEPTH_COMPONENT32;
-	texDesc.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
-	texDesc.debugName = "Point light shadows";
-	mLightDepthMaps = rhi->createTexture(texDesc);
-
 	SamplerDesc samplerDesc;
 	samplerDesc.minFilter = FilterMode::Linear;
 	samplerDesc.magFilter = FilterMode::Linear;
@@ -180,17 +175,6 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData& renderDataHandle) {
 	rpDesc.depthAttachment.clearDepth = 1.f;
 	rpDesc.depthAttachment.format = TextureFormat::DEPTH_COMPONENT32;
 	renderPass = rhi->createRenderPass(rpDesc);
-
-	FramebufferDesc fbDesc;
-	fbDesc.width = shadowResolution;
-	fbDesc.height = shadowResolution;
-	fbDesc.renderPass = renderPass;
-	FramebufferAttachmentDesc depthAtt;
-	depthAtt.texture = mLightDepthMaps;
-	depthAtt.mipLevel = 0;
-	depthAtt.layer = UINT32_MAX;
-	fbDesc.depthStencilAttachment = depthAtt;
-	lightFramebuffer = rhi->createFramebuffer(fbDesc);
 
 	// Set 0: buffers. Set 1: the caster's mask texture.
 	Render::DescriptorSetLayoutDesc layoutDesc;
@@ -246,6 +230,36 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData& renderDataHandle) {
 	}
 }
 
+void PointLightPass::ensureMaps() {
+	const int size = std::clamp(kMapSize, 128, 4096);
+	if (size == mMapSize) {
+		return;
+	}
+	mMapSize = size;
+	auto* rhi = Engine::instance()->rhi();
+
+	TextureDesc texDesc;
+	texDesc.width = size;
+	texDesc.height = size;
+	texDesc.depth = maxShadowFaces;
+	texDesc.dimension = TextureDimension::Array;
+	texDesc.format = TextureFormat::DEPTH_COMPONENT32;
+	texDesc.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
+	texDesc.debugName = "Point light shadows";
+	mLightDepthMaps = own(rhi->createTexture(texDesc));
+
+	FramebufferDesc fbDesc;
+	fbDesc.width = static_cast<uint32_t>(size);
+	fbDesc.height = static_cast<uint32_t>(size);
+	fbDesc.renderPass = renderPass;
+	FramebufferAttachmentDesc depthAtt;
+	depthAtt.texture = mLightDepthMaps;
+	depthAtt.mipLevel = 0;
+	depthAtt.layer = UINT32_MAX;
+	fbDesc.depthStencilAttachment = depthAtt;
+	lightFramebuffer = own(rhi->createFramebuffer(fbDesc));
+}
+
 void PointLightPass::publish(SystemsModule::RenderData& renderDataHandle) {
 	renderDataHandle.frame.setData(FrameId::PointShadow, &data);
 	renderDataHandle.frame.set(FrameId::ShadowPoint, { .texture = mLightDepthMaps, .sampler = mLightDepthMapsSampler });
@@ -272,6 +286,7 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 	}
 
 	ensureGpu(renderDataHandle);
+	ensureMaps();
 	publish(renderDataHandle);
 
 	auto* rhi = Engine::instance()->rhi();
@@ -328,8 +343,8 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 	begin.framebuffer = lightFramebuffer;
 	begin.x = 0;
 	begin.y = 0;
-	begin.width = shadowResolution;
-	begin.height = shadowResolution;
+	begin.width = mMapSize;
+	begin.height = mMapSize;
 
 	rhi->cmdBeginRenderPass(cmd, begin);
 	{

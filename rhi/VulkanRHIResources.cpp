@@ -23,6 +23,28 @@ using namespace SFE::Render::VulkanVkUtil;
 
 namespace SFE::Render {
 	namespace {
+		// Whether what takes `bytes` of the device's memory has an allocation of its own, given back to the driver the moment
+		// it goes; what is smaller shares blocks, given back only once nothing is in them. All of it shared, the few levels
+		// kept of each streamed texture lay strewn over every block its finer ones had filled, and over a gigabyte stood
+		// taken and empty. Not past half the allocations a device allows (4096 at the least).
+		VmaAllocationCreateFlags allocationOfItsOwn(const VmaAllocator allocator, const uint64_t bytes) {
+			constexpr uint64_t kFrom = 1u << 20;
+			if (bytes < kFrom) {
+				return 0;
+			}
+			const VkPhysicalDeviceProperties* device = nullptr;
+			vmaGetPhysicalDeviceProperties(allocator, &device);
+			VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+			vmaGetHeapBudgets(allocator, budgets);
+			uint32_t taken = 0;
+			for (const auto& budget : budgets) {
+				taken += budget.statistics.blockCount;
+			}
+			return taken < device->limits.maxMemoryAllocationCount / 2 ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
+		}
+	}
+
+	namespace {
 		// SFE_PASS_COUNTS=<file>: what each pass gave the GPU to do, by a pipeline statistics query from the mark before it to
 		// its own, written to the file every kFrames frames as a mean a frame. Begun and ended only where no render pass is
 		// open (a query begun outside one must end outside one): a pass whose mark falls inside one is counted with the
@@ -740,6 +762,7 @@ namespace SFE::Render {
 			for (uint32_t heap = 0; heap < properties->memoryHeapCount; ++heap) {
 				if (properties->memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
 					memory.reserved += budgets[heap].statistics.blockBytes;
+					memory.device = (std::max)(memory.device, static_cast<uint64_t>(properties->memoryHeaps[heap].size));
 				}
 			}
 		}
@@ -874,6 +897,10 @@ namespace SFE::Render {
 		else {
 			allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 			resource.deviceLocal = true;
+		}
+
+		if (resource.deviceLocal) {
+			allocInfo.flags |= allocationOfItsOwn(m_allocator, bufferInfo.size);
 		}
 
 		VmaAllocationInfo mapped{};
@@ -1460,6 +1487,7 @@ namespace SFE::Render {
 
 		VmaAllocationCreateInfo allocInfo{};
 		allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+		allocInfo.flags = allocationOfItsOwn(m_allocator, textureBytes(desc));
 		if (vmaCreateImage(m_allocator, &imageInfo, &allocInfo, &out.image, &out.allocation, nullptr) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vmaCreateImage failed");
 		}

@@ -18,7 +18,8 @@ namespace AssetsModule {
 	// the levels are kept in the cache, by the file's contents (BinaryCache). Compressed is every level on the device (a
 	// pass's atlas, a picture drawn whole); Streamed is compressed as well, made with its tail alone and its finer
 	// levels read from the cache as the screen asks for them (TextureStreaming: a model's material texture, whose need
-	// the scene measures). A picture whose sides are not whole 4x4 blocks stays as Raw.
+	// the scene measures). A picture whose sides are not whole 4x4 blocks is drawn down to the nearest that are, a texel to
+	// three narrower; one under 64 texels a side stays as Raw.
 	enum class TextureStorage : uint8_t { Raw, Compressed, Streamed };
 
 	class Texture : public Asset {
@@ -81,6 +82,10 @@ namespace AssetsModule {
 		static void madeBy(Texture& texture, std::function<void(Texture&)> make);
 		// An image file's pixels on the CPU: RGBA8, rows from the top, unflipped; empty when it does not read. Any thread.
 		static std::vector<unsigned char> readPixels(const std::string& path, int& width, int& height);
+		// A square picture's levels made in memory as BC7 blocks: from the cache, by `key`, else of the RGBA8 levels `make`
+		// gives -- `side` texels a side, each half the one before down to one --, encoded and kept there. Any thread.
+		static std::vector<std::vector<unsigned char>> compressedLevels(uint64_t key, uint32_t side,
+			const std::function<std::vector<std::vector<unsigned char>>()>& make);
 		// Every texture read from a file that has been written since, read again into the same texture: whatever draws
 		// with it shows the new picture. One whose size or format changed is left as it was, and named in `unchanged`.
 		// From the device thread, between frames. How many were read again.

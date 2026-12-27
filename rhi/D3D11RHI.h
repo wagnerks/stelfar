@@ -54,6 +54,11 @@ namespace SFE::Render {
 		// Threads: handles looked up in HandlePools, what only the device's thread may do (the immediate context) queued
 		// for it in a DeviceMailbox.
 		const char* deviceName() const override { return m_deviceName.c_str(); }
+		GpuMemory gpuMemory() const override {
+			auto memory = RenderHardwareInterface::gpuMemory();
+			memory.device = m_deviceMemory;
+			return memory;
+		}
 		// Two, the driver renaming what the CPU writes: frames apart, a buffer the CPU reads back is copied out by then.
 		// What other threads queued done; the frame's slot is the driver's to wait for (Present).
 		void beginFrame() override;
@@ -140,6 +145,7 @@ namespace SFE::Render {
 		struct Impl;
 		std::unique_ptr<Impl> m;
 		std::string m_deviceName;
+		uint64_t m_deviceMemory = 0; // GpuMemory::device
 		TextureHandle m_presentSource{};
 		double m_lastGpuMs = 0.0;
 	};

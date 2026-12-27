@@ -106,7 +106,7 @@ float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 No
     const float facing = dot(Normal, lightDir);
     const float nDotL = clamp(facing, 0.0, 1.0);
     // texelSize is the PCF kernel, not 1/mapSize.
-    const float mapTexel = 1.0 / 1024.0;
+    const float mapTexel = 1.0 / float(textureSize(PointLightShadowMapArray, 0).x);
     // The light's bias as texels of its map, held between a little over half and one and a half; more the more the light
     // grazes.
     const float biasTexels = clamp(light.bias / mapTexel, 0.6, 1.5) * mix(2.0, 0.35, nDotL);

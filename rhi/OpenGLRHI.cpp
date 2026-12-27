@@ -2777,9 +2777,17 @@ namespace SFE::Render
 		{
 			GLint extensions = 0;
 			glGetIntegerv(GL_NUM_EXTENSIONS, &extensions);
-			for (GLint i = 0; i < extensions && !m_shaderClock; ++i) {
+			for (GLint i = 0; i < extensions; ++i) {
 				const auto* name = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i)));
-				m_shaderClock = name && std::strcmp(name, "GL_ARB_shader_clock") == 0;
+				if (name && std::strcmp(name, "GL_ARB_shader_clock") == 0) {
+					m_shaderClock = true;
+				}
+				else if (name && std::strcmp(name, "GL_NVX_gpu_memory_info") == 0) {
+					constexpr GLenum kDedicatedKiB = 0x9047; // GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX
+					GLint kib = 0;
+					glGetIntegerv(kDedicatedKiB, &kib);
+					m_deviceMemory = static_cast<uint64_t>((std::max)(kib, 0)) * 1024;
+				}
 			}
 		}
 		glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &m_maxUniformUnits);

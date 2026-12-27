@@ -263,7 +263,7 @@ is described in its header.
   its mesh `AssetsModule::heightfieldModel` and its height `heightfieldHeight` (`assetsModule/modelModule/Terrain.h`).
   Its `shifts` move samples in the drawn mesh alone, x, y and z, and its `diagonals` say how each cell is split:
   texCoords and the height the shader gets are where a vertex is drawn, normals come from the moved neighbours; the
-  ground patch takes both from `TerrainPatch::shifts` (RGBA32F, `heightfieldShiftTexels`, set 0 binding 36). Physics and
+  ground patch takes both from `TerrainPatch::shifts` (RGBA32F, `tiledMap` of `heightfieldShiftTexels`, set 0 binding 36). Physics and
   `heightfieldHeight` keep the grid. `heightfieldCreases` (`assetsModule/modelModule/HeightfieldCreases.h`) makes them
   for any producer that hands it its height function: where the slope breaks along a line slantwise over the grid (a
   bank's top, a road's edge, a wall's), the nearest vertices go onto the line (under half a cell, the function's height

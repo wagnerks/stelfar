@@ -167,6 +167,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 			DXGI_ADAPTER_DESC1 desc{};
 			adapter->GetDesc1(&desc);
 			rhi.m_deviceName = narrow(desc.Description);
+			rhi.m_deviceMemory = desc.DedicatedVideoMemory;
 		}
 		ComPtr<IDXGIFactory5> factory5;
 		if (SUCCEEDED(factory.As(&factory5))) {

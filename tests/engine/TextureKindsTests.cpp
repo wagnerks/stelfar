@@ -150,20 +150,27 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(distantTexture("textures/far.tga", 256), copy) << "one copy a path and size";
 	}
 
-	// A picture whose sides are not whole 4x4 blocks is not compressed, its model's texture keeping its pixels: its far
-	// copy is made of them too, from their first level no wider or higher than its most, not left the default texture.
-	TEST(TextureStreaming, AFarCopyOfAPictureNotWholeBlocksKeepsItsPixels) {
+	// A picture whose sides are not whole 4x4 blocks is drawn down to the nearest that are, and kept in blocks as any other;
+	// so its far copy is, from its first level no wider or higher than its most. A small one keeps its pixels as they are.
+	TEST(TextureStreaming, APictureNotWholeBlocksIsFittedToThem) {
 		const PictureRoot root;
-		root.picture("textures/narrow.tga", 96, 553);
+		root.picture("textures/narrow.tga", 98, 555);
+		root.picture("textures/small.tga", 30, 555);
 
 		ASSERT_TRUE(distantTexture("textures/narrow.tga", 256)->isValid());
 		const auto row = rowOf("textures/narrow.tga@256");
 		ASSERT_TRUE(row) << "made from the picture, not the default texture";
 		EXPECT_EQ(row->kind, TextureStreaming::Kind::Distant);
-		EXPECT_EQ(row->format, SFE::Render::TextureFormat::RGBA8);
-		EXPECT_EQ(row->width, 24u);
-		EXPECT_EQ(row->height, 138u) << "553 halved to 276, still over 256, then 138";
-		EXPECT_FALSE(row->streamed) << "not in the cache: held whole";
+		EXPECT_EQ(row->format, SFE::Render::TextureFormat::BC7_UNORM);
+		EXPECT_EQ(row->width, 24u) << "96 halved twice";
+		EXPECT_EQ(row->height, 138u) << "552 halved to 276, still over 256, then 138";
+
+		ASSERT_TRUE(distantTexture("textures/small.tga", 256)->isValid());
+		const auto small = rowOf("textures/small.tga@256");
+		ASSERT_TRUE(small);
+		EXPECT_EQ(small->format, SFE::Render::TextureFormat::RGBA8);
+		EXPECT_EQ(small->width, 7u);
+		EXPECT_FALSE(small->streamed) << "not in the cache: held whole";
 	}
 
 	// TextureStreaming::Copies: a pass drawing copies of materials by itself, holding them measured, tells the nearest of

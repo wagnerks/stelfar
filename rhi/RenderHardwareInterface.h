@@ -861,6 +861,7 @@ namespace SFE::Render
 			uint64_t buffers = 0;  // every other buffer
 			uint64_t host = 0;     // buffers in the computer's own memory, the device's reach into it: not in total
 			uint64_t reserved = 0; // what the backend has taken from the driver for all of these, its blocks' free room with it: 0 not known
+			uint64_t device = 0;   // what the card has of its own, all in all: 0 not known
 			uint64_t total() const { return targets + depth + textures + meshes + buffers; }
 		};
 		virtual GpuMemory gpuMemory() const {
