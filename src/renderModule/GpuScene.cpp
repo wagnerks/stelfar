@@ -47,11 +47,10 @@ namespace SFE::Render {
 #include "../../bin/shaders/sfe_gpu_scene_steps.glsl"
 #include "../../bin/shaders/sfe_gpu_pack.glsl"
 	namespace {
-		// The pixels a coarser level may change in the shadow views (SfeCullView::lodPixels): a silhouette cast on the ground
-		// hides what the simplifier changed, and the cascades draw the scene several times more. Twice the camera's.
-		float& kShadowLodPixels = Params::value("Shadows", "lod pixels", 4.f, { .help = "The pixels a coarser level of a "
-			"model may change in the sun's shadow and the other shadow views, on a screen 1080 lines high as Render/lod "
-			"pixels (a far cascade doubles it): smaller keeps the shadows' detail further.", .min = 0.25f, .max = 16.f });
+		// The fewest pixels the eye sees change in the shadow views (SfeCullView::lodPixels).
+		float& kShadowLodPixels = Params::value("Shadows", "lod pixels", 1.f, { .help = "The fewest pixels the eye sees change "
+			"in the sun's shadow and the other shadow views, counted as Render/lod pixels are (a far cascade doubles it): "
+			"smaller keeps the shadows' detail further.", .min = 0.25f, .max = 16.f });
 		// And the widest a caster's piece may be there for a level that has none of it left (SfeCullView::lodLostPixels).
 		float& kShadowLodLostPixels = Params::value("Shadows", "lod lost pixels", 1.f, { .help = "The widest a piece of a "
 			"model may be in the sun's shadow and the other shadow views, in the texels of Shadows/lod pixels, for a coarser "
@@ -116,12 +115,16 @@ namespace SFE::Render {
 			Engine::instance()->rhi()->destroyBuffer(buffer);
 		}
 
-		BufferHandle createBuffer(const size_t size, const BufferUsage usage, const CpuAccess access, const void* data, const char* name) {
+		constexpr const char* kSceneFrom = "the scene is culled and drawn from it every frame"; // BufferDesc::always
+
+		BufferHandle createBuffer(const size_t size, const BufferUsage usage, const CpuAccess access, const void* data, const char* name,
+			const char* always = nullptr) {
 			BufferDesc desc;
 			desc.size = (std::max)(size, size_t{ 16 });
 			desc.usage = usage;
 			desc.cpuAccess = access;
 			desc.debugName = name;
+			desc.always = always;
 			return Engine::instance()->rhi()->createBuffer(desc, data);
 		}
 
@@ -387,14 +390,26 @@ namespace SFE::Render {
 		markDirty();
 	}
 
+	GpuScene::View::View(View&& other) noexcept : ViewState(std::exchange(static_cast<ViewState&>(other), {})), IdleKept(kViewName) {
+		used();
+	}
+
 	GpuScene::View::~View() {
 		release();
+	}
+
+	void GpuScene::View::letGoOf() {
+		// How coarse it is drawn is its pass's, not the device's.
+		const uint32_t bias = lodBias;
+		release();
+		lodBias = bias;
 	}
 
 	GpuScene::View& GpuScene::View::operator=(View&& other) noexcept {
 		if (this != &other) {
 			release();
 			static_cast<ViewState&>(*this) = std::exchange(static_cast<ViewState&>(other), {});
+			used();
 		}
 		return *this;
 	}
@@ -1641,7 +1656,7 @@ namespace SFE::Render {
 			retire(mReachBuffer);
 			mReachCapacity = needed + needed / 2;
 			const std::vector<float> zeros(mReachCapacity, 0.f);
-			mReachBuffer = createBuffer(mReachCapacity * sizeof(float), BufferUsage::Storage, CpuAccess::None, zeros.data(), "GpuScene reach");
+			mReachBuffer = createBuffer(mReachCapacity * sizeof(float), BufferUsage::Storage, CpuAccess::None, zeros.data(), "GpuScene reach", kSceneFrom);
 			mReachDirty.all();
 		}
 		for (const auto& [lo, hi] : mReachDirty.ranges) {
@@ -2030,7 +2045,7 @@ namespace SFE::Render {
 			if (!buffer || count > capacity) {
 				retire(buffer);
 				capacity = roomWithSpare(count, 256);
-				buffer = createBuffer(capacity * stride, BufferUsage::Storage, CpuAccess::None, nullptr, name);
+				buffer = createBuffer(capacity * stride, BufferUsage::Storage, CpuAccess::None, nullptr, name, kSceneFrom);
 				dirty.all();
 			}
 			for (const auto [lo, rangeHi] : dirty.ranges) {
@@ -2175,6 +2190,7 @@ namespace SFE::Render {
 
 	void GpuScene::buildDepthPyramid(const CommandListHandle cmd, View& view, const TextureHandle depth, const SamplerHandle sampler, const uint32_t width, const uint32_t height,
 		const uint32_t layer) {
+		const ReleasedWhenIdle released; // the view's own, let go of with it (View)
 		auto* rhi = Engine::instance()->rhi();
 		if (!mHizPipeline || !depth || width == 0 || height == 0) {
 			return;
@@ -2363,6 +2379,8 @@ namespace SFE::Render {
 	}
 
 	int GpuScene::dispatchCull(const CommandListHandle cmd, const List list, View& view, SfeCullView& params, const ShadowSide& side) {
+		const ReleasedWhenIdle released; // the view's own, let go of with it (View)
+		view.touched();
 		// The view's depth pyramid as every cull reads it (sfe_view_cull.glsl), wherever it has one: the second phase is tested
 		// against it, and the clusters' first against the one kept from the last frame, by the matrix that one was made by.
 		if (view.pyramid) {
@@ -2604,6 +2622,7 @@ namespace SFE::Render {
 	}
 
 	void GpuScene::pack(const CommandListHandle cmd, const ListData& data, const std::vector<std::pair<View*, uint32_t>>& views, const bool secondPhase) {
+		const ReleasedWhenIdle released; // the view's own, let go of with it (View)
 		auto* rhi = Engine::instance()->rhi();
 		const auto groups = static_cast<uint32_t>(data.groups.size());
 		if (groups == 0 || views.empty()) {
@@ -2686,6 +2705,7 @@ namespace SFE::Render {
 
 	bool GpuScene::sortTransparent(const CommandListHandle cmd, View& view, const uint32_t group, const FrustumModule::Frustum& frustum,
 		const Math::Vec3& cameraPos, const Math::Vec3& viewDir) {
+		const ReleasedWhenIdle released; // the view's own, let go of with it (View)
 		const auto& data = mLists[static_cast<size_t>(List::Transparent)];
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 		const auto transforms = renderSystem ? renderSystem->transformsBuffer() : BufferHandle{};
@@ -2923,8 +2943,8 @@ namespace SFE::Render {
 			retire(slot.need);
 			slot.capacity = words + words / 2;
 			// Measured where the GPU's atomics are fast, then copied where the CPU reads fast.
-			slot.work = createBuffer(slot.capacity * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene need measured");
-			slot.need = createBuffer(slot.capacity * sizeof(uint32_t), BufferUsage::None, CpuAccess::Read, nullptr, "GpuScene need");
+			slot.work = createBuffer(slot.capacity * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "GpuScene need measured", kSceneFrom);
+			slot.need = createBuffer(slot.capacity * sizeof(uint32_t), BufferUsage::None, CpuAccess::Read, nullptr, "GpuScene need", kSceneFrom);
 		}
 		// The camera's pixels the levels are picked by, and a caster's as many of them as the shadow views' own pixels make
 		// it (prepareView): whichever of the two asks the finer level.

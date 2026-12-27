@@ -123,6 +123,7 @@ namespace SFE::Render {
 		desc.usage = BufferUsage::Storage;
 		desc.cpuAccess = CpuAccess::None;
 		desc.debugName = "Moved objects' places";
+		desc.always = "a place for every entity";
 		mSlots = rhi.createBuffer(desc); // zeros
 		upload(rhi, {}, {});
 	}

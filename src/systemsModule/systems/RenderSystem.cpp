@@ -4,6 +4,7 @@
 #include "renderModule/Utils.h"
 #include "rhi/RhiSwitch.h"
 
+#include <set>
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,7 @@
 
 #include "core/Clocks.h"
 #include "assetsModule/modelModule/MeshVaoRegistry.h"
+#include "assetsModule/modelModule/PoseBoxes.h"
 #include "renderModule/Environment.h"
 #include "systemsModule/Fields.h"
 #include "renderModule/EntityUser.h"
@@ -253,10 +255,11 @@ namespace SFE::SystemsModule {
 			Params::bind("Shadows", "refresh rate", gfx.shadowRefreshRate, { .help = "How many times a second each cascade "
 				"of the sun's shadow is drawn anew at most, 0 every frame (CascadedShadowPass)." });
 
-			Params::bind("Render", "lod pixels", gfx.lodPixels, { .help = "The pixels a coarser level of a model may change "
-				"from the full one for it to be drawn, on a screen 1080 lines high whatever the frame's resolution and render "
-				"scale (sfeLodPixelsPerUnit): smaller keeps the detail further. The camera's; the shadows' is Shadows/lod "
-				"pixels.", .min = 0.25f, .max = 8.f });
+			Params::bind("Render", "lod pixels", gfx.lodPixels, { .help = "The fewest pixels the eye sees change, on a "
+				"screen 1080 lines high whatever the frame's resolution and render scale (sfeLodPixelsPerUnit): a coarser level "
+				"of a model is drawn once what it changes shows as less. A change counts whole where it is a fiftieth of the thing "
+				"it is made to or more, less for less (noticedError), so one number does for a lamp and a hill: smaller keeps "
+				"the detail further. The camera's; the shadows' is Shadows/lod pixels.", .min = 0.25f, .max = 8.f });
 			Params::bind("Render", "lod lost pixels", gfx.lodLostPixels, { .help = "The widest a piece of a model (a twig, a "
 				"leaf card) may look, in the pixels of Render/lod pixels, for a coarser level that has none of it left to be "
 				"drawn: smaller keeps thin branches further. The camera's; the shadows' is Shadows/lod lost pixels.",
@@ -939,6 +942,7 @@ namespace SFE::SystemsModule {
 		transformDesc.usage = Render::BufferUsage::Storage;
 		transformDesc.cpuAccess = Render::CpuAccess::None;
 		transformDesc.debugName = "TransformsSSBO";
+		transformDesc.always = "a place for every entity";
 		transforms = rhi->createBuffer(transformDesc);
 		mMoved.make(*rhi, capacity);
 
@@ -973,6 +977,26 @@ namespace SFE::SystemsModule {
 		stageTransforms(ids, true);
 	}
 
+	namespace {
+		// How many pose boxes the entity's meshes are read by: told of its skeleton, or of the meshes where it has none.
+		uint32_t poseBoxesOf(const ecss::EntityId entity) {
+			auto& registry = ECSHandler::registry();
+			uint32_t count = 0;
+			if (const auto skeleton = registry.pinComponent<const ComponentsModule::ArmatureComponent>(entity); skeleton && skeleton->armature.poseBoxes) {
+				count = skeleton->armature.poseBoxes->count;
+			}
+			if (const auto meshes = registry.pinComponent<const ComponentsModule::MeshComponent>(entity)) {
+				for (const auto& node : meshes->meshGraph) {
+					if (node.value.skinned) {
+						const auto skinned = MeshVaoRegistry::instance()->meshEntry(node.value.meshId).skinned;
+						count = (std::max)(count, skinned >= 2u ? skinned - 1u : 0u);
+					}
+				}
+			}
+			return count;
+		}
+	}
+
 	RenderSystem::BoneRange RenderSystem::boneRange(const ecss::EntityId entity) {
 		// An id destroyed and taken again before the release was processed: the range held is the old entity's,
 		// and releasing it later would free it under the new one.
@@ -992,11 +1016,9 @@ namespace SFE::SystemsModule {
 		}
 		auto& registry = ECSHandler::registry();
 		uint32_t count = 0;
-		// Without the armature its meshes' bounds slots are unknown, so it gets them all.
-		uint32_t bounds = AssetsModule::Armature::kMaxPoseBounds;
+		uint32_t bounds = poseBoxesOf(entity);
 		if (const auto armature = registry.pinComponent<const ComponentsModule::ArmatureComponent>(entity)) {
 			count = static_cast<uint32_t>(armature->armature.bones.size());
-			bounds = armature->armature.poseBoundsCount;
 		}
 		if (count == 0) {
 			if (const auto pose = registry.pinComponent<const ComponentsModule::ArmatureBonesComponent>(entity)) {
@@ -1082,8 +1104,10 @@ namespace SFE::SystemsModule {
 		boneDesc.usage = Render::BufferUsage::Storage;
 		boneDesc.cpuAccess = Render::CpuAccess::None;
 		boneDesc.debugName = "BonesSSBO";
+		boneDesc.always = "every skeleton is posed by it";
 		bones = rhi->createBuffer(boneDesc);
 		boneDesc.debugName = "PrevBonesSSBO";
+		boneDesc.always = "every skeleton is posed by it";
 		prevBones = rhi->createBuffer(boneDesc);
 		for (uint32_t slot = 0; slot < mFrameSet.size(); ++slot) {
 			if (mFrameSet[slot]) {
@@ -1135,37 +1159,20 @@ namespace SFE::SystemsModule {
 	}
 
 	namespace {
-		// The pose boxes of a skeleton posed by hand (`skins`, the bone matrices as the component has them), grown as
-		// animateBones.cs grows a played one's: every posed joint by the farthest its bone's vertices lie from it, into the
-		// boxes of the meshes it moves -- `slots`' first `bounds`, the last box first. Left empty, the cull would keep to
-		// the bind pose, and a part posed far from it, a tool in the hands, would be culled where it is drawn.
-		void growPoseBounds(ecss::EntityId entity, const std::vector<Math::Mat4>& skins, size_t count, uint32_t bounds, std::vector<Math::Mat4>& slots) {
+		// The pose boxes of a skeleton posed by hand (`skins`, the bone matrices as the component has them), as animateBones.cs
+		// writes a played one's into `slots`, the last box first. Left empty, the cull would keep to the bind pose, and a part
+		// posed far from it, a tool in the hands, would be culled where it is drawn.
+		void writePoseBoxes(const ecss::EntityId entity, const std::vector<Math::Mat4>& skins, const uint32_t bounds, std::vector<Math::Mat4>& slots) {
 			const auto skeleton = ECSHandler::registry().pinComponent<const ComponentsModule::ArmatureComponent>(entity);
-			if (!skeleton || bounds == 0) {
+			// None where the range has no room for them: it was made for another model of the entity's.
+			if (!skeleton || !skeleton->armature.poseBoxes || skeleton->armature.poseBoxes->count > bounds) {
 				return;
 			}
-			const auto& rig = skeleton->armature;
-			for (uint32_t j = 0; j < bounds; ++j) {
-				slots[j][0] = Math::Vec4(Math::Vec3(3.0e38f), 1.f);
-				slots[j][1] = Math::Vec4(Math::Vec3(-3.0e38f), 1.f);
-			}
-			for (const auto& bone : rig.bones) {
-				if (bone.id >= count || bone.id >= rig.boneBoundsMask.size() || rig.boneBoundsMask[bone.id] == 0u) {
-					continue;
-				}
-				const auto posed = skins[bone.id] * Math::inverse(bone.offset);
-				const auto length = [&](int axis) { return Math::length(Math::Vec3(posed[axis])); };
-				const Math::Vec3 reach(rig.boneRadius[bone.id] * (std::max)({ length(0), length(1), length(2) }));
-				const Math::Vec3 at(posed[3]);
-				for (uint32_t j = 0; j < bounds; ++j) {
-					if ((rig.boneBoundsMask[bone.id] & (1u << j)) != 0u) {
-						auto& box = slots[bounds - 1 - j];
-						for (int k = 0; k < 3; ++k) {
-							box[0][k] = (std::min)(box[0][k], at[k] - reach[k]);
-							box[1][k] = (std::max)(box[1][k], at[k] + reach[k]);
-						}
-					}
-				}
+			uint32_t slot = 0;
+			for (const auto& box : skeleton->armature.poseBoxes->posed(skins)) {
+				auto& to = slots[bounds - 1 - slot++];
+				to[0] = Math::Vec4(box.lo, 1.f);
+				to[1] = Math::Vec4(box.hi, 1.f);
 			}
 		}
 	}
@@ -1198,7 +1205,7 @@ namespace SFE::SystemsModule {
 			}
 			if (!animated) {
 				std::copy_n(matrices->begin(), boneCount, slots.begin() + range.bounds);
-				growPoseBounds(id, *matrices, boneCount, range.bounds, slots);
+				writePoseBoxes(id, *matrices, range.bounds, slots);
 			}
 			if (!slots.empty()) {
 				// What the bones were last frame, for the motion vectors. A pose written here and left alone does not
@@ -1549,6 +1556,17 @@ namespace SFE::SystemsModule {
 		// targets with it, which may be over some of that.
 		if (Render::IdleKept::sweep(std::chrono::duration<double>(tFrame.time_since_epoch()).count()) > 0) {
 			targetsChanged();
+		}
+		// And what was made to stay with no word why: said once a name, in the first seconds it is there.
+		if (static uint32_t frames = 0; frames++ % 300 == 0) {
+			static std::set<std::string> said;
+			const auto* rhi = Engine::instance()->rhi();
+			for (const auto& name : Render::madeForGoodUnsaid(rhi->textureGroups(), rhi->bufferGroups())) {
+				if (said.insert(name).second) {
+					LogsModule::Logger::LOG_ERROR("\"%s\" stays on the graphics card for good and does not say why: hold it while it is used "
+						"(Render::WhileUsed), or give its description a reason (always)", name.c_str());
+				}
+			}
 		}
 
 		// No frame-wide bind here: every pass binds its own sets against its pipeline, as Vulkan requires, and a bind

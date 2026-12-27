@@ -87,12 +87,16 @@ namespace SFE::Render {
 			}
 		}
 
-		BufferHandle makeBuffer(const size_t size, const BufferUsage usage, const CpuAccess access, const void* data, const char* name) {
+		constexpr const char* kDrawnFrom = "the scene's copies are drawn from it every frame"; // BufferDesc::always
+
+		BufferHandle makeBuffer(const size_t size, const BufferUsage usage, const CpuAccess access, const void* data, const char* name,
+			const char* always = nullptr) {
 			BufferDesc desc;
 			desc.size = (std::max)(size, size_t{ 16 });
 			desc.usage = usage;
 			desc.cpuAccess = access;
 			desc.debugName = name;
+			desc.always = always;
 			return device()->createBuffer(desc, data);
 		}
 
@@ -109,7 +113,7 @@ namespace SFE::Render {
 			if (!buffer || count > capacity) {
 				retire(buffer);
 				capacity = roomWithSpare(count, 64);
-				buffer = makeBuffer(capacity * stride, BufferUsage::Storage, CpuAccess::None, nullptr, name);
+				buffer = makeBuffer(capacity * stride, BufferUsage::Storage, CpuAccess::None, nullptr, name, kDrawnFrom);
 				made = true;
 				all = true;
 			}
@@ -702,7 +706,7 @@ namespace SFE::Render {
 			if (!pool.buffer || pool.end > pool.capacity) {
 				retire(pool.buffer);
 				pool.capacity = roomWithSpare(pool.end, 1024);
-				pool.buffer = makeBuffer(pool.capacity * pool.stride, BufferUsage::Storage, CpuAccess::None, nullptr, name);
+				pool.buffer = makeBuffer(pool.capacity * pool.stride, BufferUsage::Storage, CpuAccess::None, nullptr, name, kDrawnFrom);
 				all = true;
 			}
 			const auto send = [&](const uint32_t node) {
@@ -756,13 +760,13 @@ namespace SFE::Render {
 			if (!mModelBrickBuffer || mModelBricks > mModelBrickCapacity) {
 				retire(mModelBrickBuffer);
 				mModelBrickCapacity = roomWithSpare(mModelBricks, 4096);
-				mModelBrickBuffer = makeBuffer(mModelBrickCapacity * sizeof(VoxelBrick), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene model bricks");
+				mModelBrickBuffer = makeBuffer(mModelBrickCapacity * sizeof(VoxelBrick), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene model bricks", kDrawnFrom);
 				from = 0;
 			}
 			if (!mModelVoxelBuffer || mModelVoxels > mModelVoxelCapacity) {
 				retire(mModelVoxelBuffer);
 				mModelVoxelCapacity = roomWithSpare(mModelVoxels, 16384);
-				mModelVoxelBuffer = makeBuffer(mModelVoxelCapacity * sizeof(Voxel), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene model voxels");
+				mModelVoxelBuffer = makeBuffer(mModelVoxelCapacity * sizeof(Voxel), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene model voxels", kDrawnFrom);
 				from = 0;
 			}
 			for (size_t m = from; m < mModels.size(); ++m) {
@@ -912,8 +916,8 @@ namespace SFE::Render {
 			feedback.capacity = mFeedbackCapacity;
 			feedback.shapes = mFeedbackShapes;
 			// Written where the walks' atomics are fast, read back from where the CPU reads fast (endFrame).
-			feedback.work = makeBuffer(feedback.words() * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene copies feedback");
-			feedback.buffer = makeBuffer(feedback.words() * sizeof(uint32_t), BufferUsage::None, CpuAccess::Read, nullptr, "Scene copies feedback back");
+			feedback.work = makeBuffer(feedback.words() * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene copies feedback", kDrawnFrom);
+			feedback.buffer = makeBuffer(feedback.words() * sizeof(uint32_t), BufferUsage::None, CpuAccess::Read, nullptr, "Scene copies feedback back", kDrawnFrom);
 		}
 		if (!feedback.work || !feedback.buffer) {
 			return false;

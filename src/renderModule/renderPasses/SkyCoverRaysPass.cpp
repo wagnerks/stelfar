@@ -102,6 +102,7 @@ void SkyCoverRaysPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	ownDesc.format = TextureFormat::R16F;
 	ownDesc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
 	ownDesc.debugName = "Sky rays own";
+	ownDesc.always = "drawn into every frame";
 	mOwn = own(rhi->createTexture(ownDesc));
 	TextureDesc depthDesc;
 	depthDesc.width = w;
@@ -109,6 +110,7 @@ void SkyCoverRaysPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	depthDesc.format = TextureFormat::DEPTH_COMPONENT32;
 	depthDesc.usage = TextureUsage::DepthStencilAttachment;
 	depthDesc.debugName = "Sky rays own depth";
+	depthDesc.always = "drawn into every frame";
 	mOwnDepth = own(rhi->createTexture(depthDesc));
 	FramebufferDesc fb;
 	fb.width = w;

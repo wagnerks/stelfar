@@ -125,6 +125,16 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), textures);
 	}
 
+	// What was made with no word of what keeps it is named, unless it is too small to matter.
+	TEST(WhileUsed, WhatStaysAndDoesNotSayWhyIsNamed) {
+		using Rhi = Render::RenderHardwareInterface;
+		const std::vector<Rhi::TextureGroup> textures{ { "forgotten", Rhi::TextureRole::Target, 1, 1 << 20, "" },
+			{ "a texel", Rhi::TextureRole::Sampled, 1, 4, "" } };
+		const std::vector<Rhi::BufferGroup> buffers{ { "every entity's", Rhi::BufferRole::Buffer, 1, 1 << 20, "a place for every entity" },
+			{ "forgotten too", Rhi::BufferRole::Mesh, 2, 1 << 20, "" } };
+		EXPECT_EQ(Render::madeForGoodUnsaid(textures, buffers), (std::vector<std::string>{ "forgotten", "forgotten too" }));
+	}
+
 	// A thing kept while it is used is made by the first to ask, the same for every one after while it is asked for, stays
 	// Memory/idleSeconds unused, then is let go of, and made anew by the next to ask; reset, it goes at once. One never
 	// asked for is never made.

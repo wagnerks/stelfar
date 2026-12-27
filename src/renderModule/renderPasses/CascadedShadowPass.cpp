@@ -304,6 +304,7 @@ void CascadedShadowPass::makeMaps(const int size, const uint32_t layers) {
 	depthTex.format = TextureFormat::DEPTH_COMPONENT32;
 	depthTex.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
 	depthTex.debugName = "Sun shadow cascades";
+	depthTex.always = "the shadows of the sun, read every frame";
 	lightDepthMa = own(rhi->createTexture(depthTex));
 
 	// One framebuffer per layer, not one layered framebuffer: with the geometry shader gone the

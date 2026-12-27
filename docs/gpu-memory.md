@@ -10,7 +10,7 @@ every backend, and tested so (`tests/RhiResourceTests.cpp`).
 **How large a buffer is made** (`src/renderModule/BufferRoom.h`). A buffer cannot be made longer: a longer one is
 another, with all of the first put into it, so one that grows is made with some to spare.
 - One that only grows as things are added (a table by entity, the scene's trees): `roomWithSpare`, a quarter over what is
-  needed. Not doubled: a table a little over a power of two would stand half empty.
+  needed, of a table of hundreds of thousands 64 Ki things or a sixteenth. Not doubled: a table a little over a power of two would stand half empty.
 - One whose need goes up and down with what is on the screen: a `BufferRoom`, which grows at once and gives back what has
   stood empty for some hundreds of frames.
 - **What is large has memory of its own.** A buffer or a texture of a MiB and more is an allocation of its own (Vulkan:
@@ -30,13 +30,21 @@ been copied out; one of an entity new this frame, or of a table just made anew, 
 of which says nothing (its ways, how its vertices are moved), go through `tiledMap`: tiles of 32 texels, one of each kind
 there is, and a table of which goes where. The shader finds a texel's place and reads what was given, exactly.
 
-**There only while it is used** (`src/renderModule/WhileUsed.h`). A thing on the device either is always there, and is held
-plainly (`Held`), or is there while something asks for it: `WhileUsed` makes it at the first ask, lets it go once nothing
-has asked for `Memory/idleSeconds` (20), and makes it anew at the next. What does not go into every frame is held so: the
-drops' field and the picture behind it, the outlines, the glass's bends, the picture behind water and glass, the impostors'
-workshop; in an application its own of the kind. `passes` lists them (`whileUsed`: whether each is there, and how long it has
-stood idle). Always there: what every frame reads (the G-buffer, the shadows, the terrain's maps, the scene's tables). Models'
-textures and meshes come and go by their own plans, by what the screen asks of them (`TextureStreaming`, `MeshStreaming`).
+**Nothing stays unused** (`src/renderModule/WhileUsed.h`). The rule for whatever is made on the device: it is let go of once
+nothing has used it for `Memory/idleSeconds` (20) and made anew by the next to ask. What must stay says why, where it is
+made: `always` of its description (`TextureDesc`, `BufferDesc`), a few words -- "read every frame", "how the grass lies, told
+nowhere else". What was made with neither is an error in the log, by its name, in the first seconds it is there
+(`madeForGoodUnsaid`; under 64 KiB is not asked). `passes` gives each buffer's `kept` (with `{"textures": true}` each
+texture's), the reason or `released when idle`.
+- `WhileUsed<T>`: a thing a pass makes and asks for with `use`: the drops' field and the picture behind it, the outlines, the
+  glass's bends, the impostors' workshop, the lamps' shadow maps (as many as the lamps in view have faces, by a
+  `BufferRoom`); in an application its own of the kind.
+- `IdleKept`, its base: for a thing that makes its parts itself, a piece at a time: a view's lists (`GpuScene::View`), those
+  of a lamp gone out let go of. What is made there is marked by a `ReleasedWhenIdle` in the function that makes it.
+- `passes` lists them by name (`whileUsed`: how many there are, how many are made, how long the last used has stood idle).
+
+Models' textures and meshes come and go by their own plans, by what the screen asks of them (`TextureStreaming`,
+`MeshStreaming`). A pass off, and the screen targets it holds, go at once.
 
 **Pictures** are kept in blocks (BC7, BC4), a quarter of their pixels or less: from a file `TextureHandler::loadTexture`
 (`Compressed`, `Streamed`), made in memory `TextureHandler::compressedLevels`, made on the GPU packed there by a compute

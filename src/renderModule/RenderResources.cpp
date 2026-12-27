@@ -83,6 +83,7 @@ namespace SFE::Render {
 		auto* rhi = Engine::instance()->rhi();
 		auto made = sized(desc);
 		made.debugName = name.c_str();
+		made.always = "the passes that hold it draw into it; it goes with the last of them";
 		auto& target = mTargets[name];
 		auto slot = target.slot.lock();
 		Held<TextureHandle> held;

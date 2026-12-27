@@ -471,6 +471,7 @@ namespace SFE::Render {
 		buffer.desc.usage = BufferUsage::Uniform | BufferUsage::Storage | BufferUsage::Vertex | BufferUsage::Index;
 		buffer.desc.cpuAccess = CpuAccess::Write;
 		buffer.desc.debugName = "Transient";
+		buffer.desc.always = "what a frame writes for itself goes through it";
 		buffer.resource = memory.resource;
 		buffer.address = memory.address;
 		buffer.upload = memory.data;

@@ -4259,6 +4259,7 @@ namespace SFE::Render
 			desc.size = capacity;
 			desc.usage = BufferUsage::Uniform | BufferUsage::Storage | BufferUsage::Vertex | BufferUsage::Index;
 			desc.debugName = "Transient";
+			desc.always = "what a frame writes for itself goes through it";
 			m_transientBuffer = createBuffer(desc, nullptr);
 			m_transientCapacity = m_transientBuffer ? capacity : 0;
 			m_transientUsed = 0;
@@ -4274,6 +4275,7 @@ namespace SFE::Render
 			desc.size = size;
 			desc.usage = BufferUsage::Uniform | BufferUsage::Storage | BufferUsage::Vertex | BufferUsage::Index;
 			desc.debugName = "Transient overflow";
+			desc.always = "what a frame writes for itself goes through it";
 			auto& overflow = m_transientOverflow.emplace_back();
 			overflow.buffer = createBuffer(desc, nullptr);
 			overflow.slice = m_uploads->take(size, 16);

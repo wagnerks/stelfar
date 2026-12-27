@@ -107,6 +107,7 @@ namespace SFE::Render::NoiseTextures {
 			desc.dimension = TextureDimension::Tex2D;
 			desc.mipLevels = mipLevelsFor(side, side);
 			desc.debugName = "Noise textures";
+			desc.always = "the ground and the sky are drawn by them every frame";
 			const auto chain = ::AssetsModule::TextureHandler::buildMipChain(texels->data(), static_cast<int>(side), static_cast<int>(side));
 			std::vector<const void*> levels{ texels->data() };
 			for (const auto& level : chain) {

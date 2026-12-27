@@ -7,9 +7,10 @@
 namespace SFE::Render {
 	// Room for `needed` things of a buffer that only grows as they are added (a table by object), and a quarter more, no
 	// less than `least`: so it is made anew a few times as the world loads, not at each thing added. Doubled instead, as
-	// such tables were, one a little over a power of two stood half empty.
+	// such tables were, one a little over a power of two stood half empty. Of a long one -- a million objects -- a quarter
+	// is more than a game ever adds after its load: 64 Ki things then, or a sixteenth where that is more.
 	constexpr size_t roomWithSpare(const size_t needed, const size_t least) {
-		return (std::max)(needed + needed / 4, least);
+		return (std::max)(needed + (std::min)(needed / 4, (std::max)(needed / 16, size_t{ 64 * 1024 })), least);
 	}
 
 	// How large a buffer is held whose need changes from frame to frame: more than is needed, so it is not made anew each

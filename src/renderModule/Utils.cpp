@@ -143,6 +143,7 @@ void Utils::screenTarget(const char* name, Held<TextureHandle>& texture, Held<Fr
 	desc.format = format;
 	desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
 	desc.debugName = name;
+	desc.always = "drawn into every frame";
 	texture = own(rhi->createTexture(desc));
 	FramebufferDesc fb;
 	fb.width = w;

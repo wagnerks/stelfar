@@ -81,6 +81,7 @@ namespace SFE::Render {
 			desc.usage = BufferUsage::Storage;
 			desc.cpuAccess = CpuAccess::None;
 			desc.debugName = "Limbs";
+			desc.always = "every copy that sways is moved by it";
 			return rhi.createBuffer(desc, records.data());
 		}
 	}

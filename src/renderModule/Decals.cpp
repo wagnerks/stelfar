@@ -242,6 +242,7 @@ namespace SFE::Render {
 			desc.format = TextureFormat::BC7_UNORM;
 			desc.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
 			desc.debugName = "Decal pictures";
+			desc.always = "decals lie all over the world, and any may come into view";
 			mPictureArray = rhi.createTexture(desc);
 			mUploaded = 0;
 		}
@@ -310,6 +311,7 @@ namespace SFE::Render {
 					desc.usage = BufferUsage::Storage;
 					desc.cpuAccess = CpuAccess::None;
 					desc.debugName = name;
+					desc.always = "decals lie all over the world, and any may come into view";
 					buffer = rhi.createBuffer(desc);
 				}
 				rhi.updateBuffer(buffer, 0, bytes, data);

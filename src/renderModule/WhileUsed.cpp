@@ -1,6 +1,7 @@
 #include "renderModule/WhileUsed.h"
 
 #include <algorithm>
+#include <map>
 #include <mutex>
 
 #include "core/Params.h"
@@ -54,11 +55,36 @@ namespace SFE::Render {
 	std::vector<IdleKept::Seen> IdleKept::all() {
 		auto& all = book();
 		std::lock_guard lock(all.mutex);
-		std::vector<Seen> seen;
-		seen.reserve(all.kept.size());
+		std::map<std::string, Seen> seen;
 		for (const auto* one : all.kept) {
-			seen.push_back({ one->mName, one->made(), all.now - one->mUsed });
+			auto& kind = seen[one->mName];
+			kind.name = one->mName;
+			++kind.count;
+			if (one->made()) {
+				const double idle = all.now - one->mUsed;
+				kind.idle = kind.made++ ? (std::min)(kind.idle, idle) : idle;
+			}
 		}
-		return seen;
+		std::vector<Seen> listed;
+		for (auto& [name, kind] : seen) {
+			listed.push_back(std::move(kind));
+		}
+		return listed;
+	}
+
+	std::vector<std::string> madeForGoodUnsaid(const std::vector<RenderHardwareInterface::TextureGroup>& textures,
+		const std::vector<RenderHardwareInterface::BufferGroup>& buffers) {
+		constexpr uint64_t kWorth = 64 * 1024;
+		std::vector<std::string> unsaid;
+		const auto look = [&](const auto& groups) {
+			for (const auto& group : groups) {
+				if (group.kept.empty() && group.bytes >= kWorth) {
+					unsaid.push_back(group.name);
+				}
+			}
+		};
+		look(textures);
+		look(buffers);
+		return unsaid;
 	}
 }

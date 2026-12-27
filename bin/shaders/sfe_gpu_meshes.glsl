@@ -18,7 +18,8 @@ struct GpuMesh {
     vec3 boundsMax;
     uint lodIndex;              // 0 is the full detail mesh
     uint lodCount SFE_INIT(1u); // levels in this mesh's chain, the same in every entry of it
-    // Levels 1 on: how far each strays from the full mesh, a share of its extent (Mesh::lodErrors). The same in every
+    // Levels 1 on: how much of how far each strays from the full mesh is noticed, a share of its extent (Mesh::lodErrors,
+    // noticedError). The same in every
     // entry of the chain.
     float lodErrors[kSfeMeshLodErrors];
     // And the widest piece of the full mesh each has none of left, the same share (Mesh::lodLost; 0 where it loses none).

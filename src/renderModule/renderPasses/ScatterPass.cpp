@@ -749,6 +749,7 @@ void ScatterPass::State::loadModels() {
 		desc.usage = usage;
 		desc.cpuAccess = CpuAccess::None;
 		desc.debugName = name;
+		desc.always = "what is scattered on the ground is drawn from it every frame";
 		std::vector<uint8_t> padded(desc.size, 0);
 		std::memcpy(padded.data(), data, bytes);
 		return rhi->createBuffer(desc, padded.data());
@@ -972,6 +973,7 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 		commands.usage = BufferUsage::Storage | BufferUsage::Indirect;
 		commands.cpuAccess = CpuAccess::None;
 		commands.debugName = "Scatter draws";
+		commands.always = "what is scattered on the ground is drawn from it every frame";
 		slot.commands = rhi->createBuffer(commands);
 	}
 	s.skyline.assign(kSkylineBins, 0.f);
@@ -1120,6 +1122,7 @@ void ScatterPass::State::takeScene(const std::vector<ecss::EntityId>* only) {
 	mapDesc.format = TextureFormat::RGBA8;
 	mapDesc.usage = TextureUsage::Sampled | TextureUsage::ColorAttachment;
 	mapDesc.debugName = "Scatter map";
+	mapDesc.always = "what is scattered on the ground is laid by it as the camera goes";
 	map = rhi->createTexture(mapDesc);
 	FramebufferDesc fb;
 	fb.width = mapSize;
@@ -1337,6 +1340,7 @@ void ScatterPass::State::growPool(const uint32_t things) {
 	desc.usage = BufferUsage::Storage;
 	desc.cpuAccess = CpuAccess::None;
 	desc.debugName = "Scatter pool";
+	desc.always = "what is scattered on the ground is drawn from it every frame";
 	const auto grown = rhi->createBuffer(desc);
 	if (pool) {
 		copies.push_back({ pool, grown, static_cast<size_t>(poolRoom) * sizeof(SfeScatterPlaced) });
@@ -1354,6 +1358,7 @@ void ScatterPass::State::growCounts(const uint32_t wanted) {
 	desc.usage = BufferUsage::Storage;
 	desc.cpuAccess = CpuAccess::None;
 	desc.debugName = "Scatter slot counts";
+	desc.always = "what is scattered on the ground is drawn from it every frame";
 	const auto grown = rhi->createBuffer(desc, zeros.data());
 	if (counts) {
 		copies.push_back({ counts, grown, static_cast<size_t>(countsRoom) * kCountWords * sizeof(uint32_t) });
@@ -1807,6 +1812,7 @@ void ScatterPass::State::placeChunks(const CommandListHandle cmd) {
 		desc.usage = usage;
 		desc.cpuAccess = access;
 		desc.debugName = name;
+		desc.always = "what is scattered on the ground is drawn from it every frame";
 		buffer = rhi->createBuffer(desc);
 	};
 	ensure(own.place, own.placeRoom, place.size(), BufferUsage::Storage, CpuAccess::Write, "Scatter placement jobs");
@@ -2009,6 +2015,7 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 		desc.usage = usage;
 		desc.cpuAccess = access;
 		desc.debugName = name;
+		desc.always = "what is scattered on the ground is drawn from it every frame";
 		buffer = rhi->createBuffer(desc);
 	};
 	ensure(own.frameWords, own.frameRoom, frameWords.size() * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::Write, "Scatter sort frame");
@@ -2023,6 +2030,7 @@ void ScatterPass::State::cull(const CommandListHandle cmd, const std::vector<Sha
 			desc.usage = BufferUsage::Storage;
 			desc.cpuAccess = CpuAccess::None;
 			desc.debugName = name;
+			desc.always = "what is scattered on the ground is drawn from it every frame";
 			buffer = rhi->createBuffer(desc);
 		};
 		make(sorted, sizeof(SfeScatterPlaced), "Scatter sorted");

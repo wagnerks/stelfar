@@ -115,12 +115,21 @@ namespace SFE::Render {
 			return kept->insert(std::move(name)).first->c_str();
 		}
 
+		thread_local int releasedWhenIdle = 0;
+
+		// Why a thing just made stays on the device, as its group says it; none where it was not said.
+		const char* keptBy(const char* always) {
+			return always && *always ? keptName(always) : releasedWhenIdle > 0 ? "released when idle" : nullptr;
+		}
+
 		template<typename Groups, typename Key>
-		void tallyOf(Groups& groups, const Key& key, const uint64_t bytes, const bool created) {
+		void tallyOf(Groups& groups, const Key& key, const uint64_t bytes, const bool created, const char* kept) {
 			if (created) {
 				auto& tally = groups[key];
 				++tally.count;
 				tally.bytes += bytes;
+				tally.kept = kept;
+				tally.unsaid |= kept == nullptr;
 				return;
 			}
 			const auto found = groups.find(key);
@@ -139,12 +148,15 @@ namespace SFE::Render {
 		std::vector<Group> largestFirst(const Groups& tallies) {
 			std::vector<Group> groups;
 			for (const auto& [key, tally] : tallies) {
-				groups.push_back({ key.first ? key.first : "", key.second, tally.count, tally.bytes });
+				groups.push_back({ key.first ? key.first : "", key.second, tally.count, tally.bytes, tally.unsaid ? "" : tally.kept });
 			}
 			std::sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) { return a.bytes > b.bytes; });
 			return groups;
 		}
 	}
+
+	ReleasedWhenIdle::ReleasedWhenIdle() { ++releasedWhenIdle; }
+	ReleasedWhenIdle::~ReleasedWhenIdle() { --releasedWhenIdle; }
 
 	void RenderHardwareInterface::trackTextureMemory(TextureDesc& desc, const bool created) {
 		const auto role = (desc.usage & TextureUsage::DepthStencilAttachment) ? TextureRole::Depth
@@ -157,7 +169,7 @@ namespace SFE::Render {
 				: "unnamed " + std::to_string(desc.width) + "x" + std::to_string(desc.height) + " format " + std::to_string(static_cast<int>(desc.format)));
 		}
 		std::lock_guard lock(m_groupsMutex);
-		tallyOf(m_textureGroups, std::make_pair(desc.debugName, role), bytes, created);
+		tallyOf(m_textureGroups, std::make_pair(desc.debugName, role), bytes, created, created ? keptBy(desc.always) : nullptr);
 	}
 
 	void RenderHardwareInterface::trackBufferMemory(BufferDesc& desc, const bool created, const bool onDevice) {
@@ -169,7 +181,7 @@ namespace SFE::Render {
 			desc.debugName = keptName(desc.debugName && *desc.debugName ? desc.debugName : "unnamed");
 		}
 		std::lock_guard lock(m_groupsMutex);
-		tallyOf(m_bufferGroups, std::make_pair(desc.debugName, role), desc.size, created);
+		tallyOf(m_bufferGroups, std::make_pair(desc.debugName, role), desc.size, created, created ? keptBy(desc.always) : nullptr);
 	}
 
 	std::vector<RenderHardwareInterface::TextureGroup> RenderHardwareInterface::textureGroups() const {

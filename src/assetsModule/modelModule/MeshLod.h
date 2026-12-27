@@ -8,6 +8,16 @@
 #include "Vertex.h"
 
 namespace SFE {
+	// How much of an error `strays` of a mesh is noticed, in the unit it is given in; `detail` how large what it changes is, in
+	// that unit too (Mesh::detail times the mesh's extent). A lamp's edge moved by a tenth of the lamp is another shape however
+	// few pixels that is, once it is any; a wall's moved as far is the same wall. So a change counts whole from kNoticedShare of
+	// the thing it is made to, and under that by how near it comes to it. The levels and the clusters of every mesh are drawn
+	// by this (GpuMesh::lodErrors, SfeCluster::selfError), against one number, the fewest pixels the eye sees (Render/lod
+	// pixels): what may change then grows as the root of how large the thing is on the screen. It grows with the error, so
+	// what is coarser is never noticed less.
+	constexpr float kNoticedShare = 0.02f;
+	float noticedError(float strays, float detail);
+
 	// Merges vertices that are identical in every attribute. Meshes arrive from the importer with a separate
 	// vertex per triangle corner, which is not just three times the vertex buffer: with no shared vertices
 	// there is no topology at all, every edge reads as the border of the surface, and anything downstream

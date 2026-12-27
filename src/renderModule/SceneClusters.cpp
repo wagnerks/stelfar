@@ -28,12 +28,14 @@ namespace SFE::Render {
 			}
 		}
 
-		BufferHandle makeBuffer(const size_t size, const BufferUsage usage, const CpuAccess access, const char* name) {
+		BufferHandle makeBuffer(const size_t size, const BufferUsage usage, const CpuAccess access, const char* name,
+			const char* always = nullptr) {
 			BufferDesc desc;
 			desc.size = (std::max)(size, size_t{ 16 });
 			desc.usage = usage;
 			desc.cpuAccess = access;
 			desc.debugName = name;
+			desc.always = always;
 			return device()->createBuffer(desc);
 		}
 
@@ -196,7 +198,7 @@ namespace SFE::Render {
 			if (!buffer || count > capacity) {
 				retire(buffer);
 				capacity = roomFor(count, 64);
-				buffer = makeBuffer(capacity * stride, BufferUsage::Storage, CpuAccess::None, name);
+				buffer = makeBuffer(capacity * stride, BufferUsage::Storage, CpuAccess::None, name, "the clusters' culls read it every frame");
 			}
 			if (count > 0) {
 				rhi->updateBuffer(buffer, 0, count * stride, data);

@@ -335,6 +335,7 @@ namespace AssetsModule {
 		for (auto c = order.rbegin(); c != order.rend(); ++c) {
 			auto& chunk = chunkMeshes[*c];
 			chunk.material = material;
+			chunk.mesh.detail = 1.f; // one unbroken surface
 			chunk.aabb = boxOf(chunk.mesh.vertices);
 			tree.addChild(std::move(chunk));
 		}
@@ -357,6 +358,7 @@ namespace AssetsModule {
 		desc.format = SFE::Render::TextureFormat::R32F;
 		desc.usage = SFE::Render::TextureUsage::Sampled;
 		desc.debugName = "Heightfield heights";
+		desc.always = "the ground is shaped by it every frame";
 		// The cells given finer under the heights (sfe_scatter.glsl, sfeScatterGround): as many rows again, a texel a cell,
 		// 1 + which square is its own or 0, the row's last texel of the first of them the pieces a cell's side is cut into;
 		// then the squares, one height after another along the rows.

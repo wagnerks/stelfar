@@ -51,7 +51,8 @@ namespace {
 	constexpr float kMaxSpotOuter = 80.f;
 
 	int& kMapSize = SFE::Params::value("Shadows", "lamp map size", 1024, { .help = "Texels a side of the map each face of a "
-		"lamp's shadows has, 72 of them made as the first lamp that casts any comes into view: 288 MB at 1024, 72 at 512.",
+		"lamp's shadows has: one for a spot, six for a lamp that shines all round, 4 MB each at 1024, 1 at 512. Made for the "
+		"lamps in view.",
 		.min = 128.f, .max = 4096.f });
 
 }
@@ -230,39 +231,47 @@ void PointLightPass::ensureGpu(SystemsModule::RenderData& renderDataHandle) {
 	}
 }
 
-void PointLightPass::ensureMaps() {
+const ScreenTarget& PointLightPass::maps(const size_t faces) {
 	const int size = std::clamp(kMapSize, 128, 4096);
-	if (size == mMapSize) {
-		return;
+	// By the faces of this frame, not by the most there may be: two headlights are two of the 72.
+	const int layers = static_cast<int>((std::min)(mFaceRoom.fit(faces, 2), size_t{ maxShadowFaces }));
+	if (size != mMapSize || layers != mMapFaces) {
+		mMapSize = size;
+		mMapFaces = layers;
+		mMaps.reset();
 	}
-	mMapSize = size;
-	auto* rhi = Engine::instance()->rhi();
+	return mMaps.use([&] {
+		auto* rhi = Engine::instance()->rhi();
+		TextureDesc texDesc;
+		texDesc.width = size;
+		texDesc.height = size;
+		texDesc.depth = layers;
+		texDesc.dimension = TextureDimension::Array;
+		texDesc.format = TextureFormat::DEPTH_COMPONENT32;
+		texDesc.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
+		texDesc.debugName = "Point light shadows";
+		ScreenTarget made;
+		made.texture = own(rhi->createTexture(texDesc));
 
-	TextureDesc texDesc;
-	texDesc.width = size;
-	texDesc.height = size;
-	texDesc.depth = maxShadowFaces;
-	texDesc.dimension = TextureDimension::Array;
-	texDesc.format = TextureFormat::DEPTH_COMPONENT32;
-	texDesc.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
-	texDesc.debugName = "Point light shadows";
-	mLightDepthMaps = own(rhi->createTexture(texDesc));
-
-	FramebufferDesc fbDesc;
-	fbDesc.width = static_cast<uint32_t>(size);
-	fbDesc.height = static_cast<uint32_t>(size);
-	fbDesc.renderPass = renderPass;
-	FramebufferAttachmentDesc depthAtt;
-	depthAtt.texture = mLightDepthMaps;
-	depthAtt.mipLevel = 0;
-	depthAtt.layer = UINT32_MAX;
-	fbDesc.depthStencilAttachment = depthAtt;
-	lightFramebuffer = own(rhi->createFramebuffer(fbDesc));
+		FramebufferDesc fbDesc;
+		fbDesc.width = static_cast<uint32_t>(size);
+		fbDesc.height = static_cast<uint32_t>(size);
+		fbDesc.renderPass = renderPass;
+		FramebufferAttachmentDesc depthAtt;
+		depthAtt.texture = made.texture;
+		depthAtt.mipLevel = 0;
+		depthAtt.layer = UINT32_MAX;
+		fbDesc.depthStencilAttachment = depthAtt;
+		made.framebuffer = own(rhi->createFramebuffer(fbDesc));
+		return made;
+	});
 }
 
 void PointLightPass::publish(SystemsModule::RenderData& renderDataHandle) {
 	renderDataHandle.frame.setData(FrameId::PointShadow, &data);
-	renderDataHandle.frame.set(FrameId::ShadowPoint, { .texture = mLightDepthMaps, .sampler = mLightDepthMapsSampler });
+	// None with no lamp's shadows this frame: maps kept a while longer are not used by it.
+	const auto* maps = data.matrices.empty() ? nullptr : mMaps.get();
+	renderDataHandle.frame.set(FrameId::ShadowPoint, { .texture = maps ? TextureHandle(maps->texture) : TextureHandle{}, .sampler = mLightDepthMapsSampler });
 }
 
 void PointLightPass::gather(SystemsModule::RenderData& renderDataHandle) {
@@ -286,7 +295,7 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 	}
 
 	ensureGpu(renderDataHandle);
-	ensureMaps();
+	const FramebufferHandle framebuffer = maps(matrices.size()).framebuffer;
 	publish(renderDataHandle);
 
 	auto* rhi = Engine::instance()->rhi();
@@ -340,7 +349,7 @@ void PointLightPass::render(SystemsModule::RenderData& renderDataHandle, Render:
 
 	RenderPassBeginInfo begin;
 	begin.renderPass = renderPass;
-	begin.framebuffer = lightFramebuffer;
+	begin.framebuffer = framebuffer;
 	begin.x = 0;
 	begin.y = 0;
 	begin.width = mMapSize;

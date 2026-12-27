@@ -457,6 +457,7 @@ namespace SFE {
 							: group.role == Render::RenderHardwareInterface::BufferRole::Mesh ? "mesh" : "device";
 						one["count"] = group.count;
 						one["mib"] = static_cast<double>(group.bytes) / kMiB;
+						one["kept"] = group.kept;
 						named.append(one);
 					}
 					if (args.isObject() && args.get("textures", false).asBool()) {
@@ -469,6 +470,7 @@ namespace SFE {
 							one["what"] = group.role == Role::Target ? "target" : group.role == Role::Depth ? "depth" : "sampled";
 							one["count"] = group.count;
 							one["mib"] = static_cast<double>(group.bytes) / kMiB;
+							one["kept"] = group.kept;
 							pictures.append(one);
 						}
 					}
@@ -495,6 +497,7 @@ namespace SFE {
 					Json::Value one;
 					one["name"] = kept.name;
 					one["made"] = kept.made;
+					one["count"] = kept.count;
 					if (kept.made) {
 						one["idle"] = kept.idle;
 					}

@@ -263,6 +263,7 @@ namespace SFE {
 					desc.cpuAccess = Render::CpuAccess::None;
 					desc.size = (std::max)(remake.room[0], uint64_t{ 1 }) * kStrides[stream];
 					desc.debugName = names[stream];
+					desc.always = "every mesh lies in it, its room by the meshes streamed in";
 					remake.streams[stream] = rhi->createBuffer(desc);
 				}
 			}
@@ -272,6 +273,7 @@ namespace SFE {
 				desc.cpuAccess = Render::CpuAccess::None;
 				desc.size = (std::max)(remake.room[1], uint64_t{ 1 }) * kIndexBytes;
 				desc.debugName = "MeshVaoRegistry shared EBO";
+				desc.always = "every mesh lies in it, its room by the meshes streamed in";
 				remake.indices = rhi->createBuffer(desc);
 			}
 		}

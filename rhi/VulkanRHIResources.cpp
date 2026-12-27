@@ -777,6 +777,7 @@ namespace SFE::Render {
 		resource.desc.usage = BufferUsage::Uniform | BufferUsage::Storage | BufferUsage::Vertex | BufferUsage::Index;
 		resource.desc.cpuAccess = CpuAccess::Write;
 		resource.desc.debugName = "Transient";
+		resource.desc.always = "what a frame writes for itself goes through it";
 		resource.live = true;
 
 		VkBufferCreateInfo bufferInfo{};

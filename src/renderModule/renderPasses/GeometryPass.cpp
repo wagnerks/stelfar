@@ -246,6 +246,7 @@ void GeometryPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 		desc.usage = BufferUsage::Storage;
 		desc.cpuAccess = CpuAccess::None;
 		desc.debugName = "Rounds left";
+		desc.always = "drawn into every frame";
 		mRoundsLeft = own(rhi->createBuffer(desc));
 		mRoundsLeftWords = words;
 	}
@@ -268,6 +269,7 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		desc.format = format;
 		desc.usage = usage;
 		desc.debugName = name;
+		desc.always = "drawn into every frame";
 		texture = own(rhi->createTexture(desc));
 	};
 	const auto color = TextureUsage::Sampled | TextureUsage::ColorAttachment;
@@ -283,6 +285,7 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		rateDesc.format = TextureFormat::R8UI;
 		rateDesc.usage = color | TextureUsage::ShadingRate | TextureUsage::Storage;
 		rateDesc.debugName = "Shading rates";
+		rateDesc.always = "drawn into every frame";
 		mRateImage = own(rhi->createTexture(rateDesc));
 		FramebufferDesc rateFbo;
 		rateFbo.width = mRateBlocks[0];

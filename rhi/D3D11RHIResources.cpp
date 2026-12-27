@@ -394,6 +394,7 @@ namespace SFE::Render {
 		buffer.desc.usage = BufferUsage::Uniform | BufferUsage::Storage | BufferUsage::Vertex | BufferUsage::Index;
 		buffer.desc.cpuAccess = CpuAccess::Write;
 		buffer.desc.debugName = "Transient";
+		buffer.desc.always = "what a frame writes for itself goes through it";
 		buffer.bytes = d11::roundUp((std::max)(size, size_t{ 16 }), d11::kConstantAlign);
 		D3D11_BUFFER_DESC bd{};
 		bd.ByteWidth = static_cast<UINT>(buffer.bytes);

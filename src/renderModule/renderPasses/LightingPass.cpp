@@ -449,7 +449,10 @@ void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, R
 	addImage(10, frame.texture(SunShadowPass::kMask), frame.sampler(SunShadowPass::kMask), slotSets.sunShadow);
 
 	addBuffer(3, blocks.pointMatrices.buffer, slotSets.pointMat, sizeof(Math::Mat4) * PointShadowFrame::kMaxShadowFaces);
-	addImage(7, frame.texture(FrameId::ShadowPoint), frame.sampler(FrameId::ShadowPoint), slotSets.pointShadow);
+	// No lamp's maps this frame: the stand-in, or the set would go on naming maps let go of.
+	const bool lamps = static_cast<bool>(frame.texture(FrameId::ShadowPoint));
+	addImage(7, lamps ? frame.texture(FrameId::ShadowPoint) : TextureHandle(mDummyPointShadow),
+		lamps ? frame.sampler(FrameId::ShadowPoint) : SamplerHandle(mDummyPointShadowSampler), slotSets.pointShadow);
 
 	{
 		Render::TextureHandle outlinesTex = frame.texture(FrameId::GBufferOutlines);

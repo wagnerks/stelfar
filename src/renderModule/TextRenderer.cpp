@@ -18,6 +18,7 @@ namespace SFE::Render {
 		auto* rhi = Engine::instance()->rhi();
 		auto named = desc;
 		named.debugName = "Font atlas";
+		named.always = "text is written by it";
 		mAtlasTex = rhi->createTexture(named);
 		mAtlasSampler = rhi->createSampler(samplerDesc);
 		rhi->updateTexture(mAtlasTex, 0, 0, desc.width, desc.height, TextureFormat::R8, pixels.data());

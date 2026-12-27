@@ -358,6 +358,7 @@ namespace SFE::Render::Environment {
 			desc.height = size;
 			desc.format = TextureFormat::RGBA32F;
 			desc.debugName = "Environment";
+			desc.always = "the light of the sky, read every frame";
 			texture = rhi->createTexture(desc, newest->texels.data());
 		}
 		maps.shown = { texture, maps.sampler, newest->version, newest->upperMean, newest->mean };

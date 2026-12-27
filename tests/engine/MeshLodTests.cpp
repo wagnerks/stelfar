@@ -182,6 +182,62 @@ namespace SFE::MeshLodTests {
 		EXPECT_LT(atTheEye, atTen);
 	}
 
+	// One number says what may change on a thing of any size: on a small one that many pixels, on a large one more, as the root
+	// of how large it shows; and a larger error is never noticed less, or a level would hide a better one behind it.
+	TEST(NoticedError, IsWeighedByTheThingItChanges) {
+		EXPECT_FLOAT_EQ(noticedError(0.01f, 0.1f), 0.01f) << "a tenth of a lamp is another lamp";
+		EXPECT_FLOAT_EQ(noticedError(0.01f, 1.f), 0.005f) << "a hundredth of a wall half as much";
+		EXPECT_FLOAT_EQ(noticedError(0.01f, 0.f), 0.01f) << "of what was not told it counts whole";
+		// The most that may change against one pixel, by how many pixels large the thing is.
+		const auto allowed = [](const float pixels) {
+			float most = 0.f;
+			for (float strays = 0.01f; noticedError(strays, pixels) <= 1.f; strays += 0.01f) {
+				most = strays;
+			}
+			return most;
+		};
+		EXPECT_NEAR(allowed(40.f), 1.f, 0.02f);
+		EXPECT_NEAR(allowed(200.f), 2.f, 0.02f);
+		EXPECT_NEAR(allowed(800.f), 4.f, 0.02f);
+		float last = 0.f;
+		for (float strays = 0.f; strays < 0.2f; strays += 0.001f) {
+			EXPECT_GE(noticedError(strays, 1.f), last);
+			last = noticedError(strays, 1.f);
+		}
+	}
+
+	// A mesh is as fine as its smallest piece -- two lamps, one of them small -- while its pieces are few; many are read
+	// together, as a tree's leaves are.
+	TEST(NoticedError, AMeshIsAsFineAsItsSmallestPieceWhileTheyAreFew) {
+		const auto discs = [](const int count, const float least) {
+			Builder b;
+			for (int d = 0; d < count; ++d) {
+				const float x = static_cast<float>(d) / static_cast<float>(count - 1), radius = d ? 0.02f : 0.5f * least;
+				constexpr int kSides = 64;
+				const unsigned middle = b.add(x, 0.f, 0.f);
+				std::vector<unsigned> rim;
+				for (int k = 0; k < kSides; ++k) {
+					const float a = 6.2831853f * static_cast<float>(k) / kSides;
+					rim.push_back(b.add(x + radius * std::cos(a), radius * std::sin(a), 0.f));
+				}
+				for (int k = 0; k < kSides; ++k) {
+					b.triangle(middle, rim[k], rim[(k + 1) % kSides]);
+				}
+			}
+			weldMesh(b.mesh);
+			buildMeshLods(b.mesh);
+			return b.mesh;
+		};
+		const auto two = discs(2, 0.01f);
+		ASSERT_FALSE(two.lodIndices.empty());
+		EXPECT_NEAR(two.detail, 0.01f, 1e-3f);
+		const auto many = discs(static_cast<int>(kLoosePiecesLeast) + 4, 0.01f);
+		ASSERT_FALSE(many.lodIndices.empty());
+		EXPECT_GT(many.detail, 1.f);
+		const auto more = discs(static_cast<int>(kLoosePiecesLeast) * 4, 0.01f);
+		EXPECT_GT(more.detail, many.detail) << "one leaf of more leaves is noticed less";
+	}
+
 	// A mesh of loose cards (a tree's needle sprays) the simplifier cannot collapse within its error gets levels that drop
 	// whole cards, the smallest first: each level fewer triangles than the one above, the cards it keeps the biggest, and
 	// its error at least the biggest card it has dropped against the mesh's longest side. A card is its corners at one

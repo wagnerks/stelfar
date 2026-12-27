@@ -324,7 +324,7 @@ is described in its header.
   GPU object it makes through `Render::Held` (`renderModule/Held.h`, a counted handle the last holder of which destroys
   it) and its screen targets from `Render::Resources` by name (`renderModule/RenderResources.h`, one target for every
   pass that asks for the name, freed with its last holder), what it needs only at times -- in a frame that has a drop to draw, a thing to outline -- in a
-  `Render::WhileUsed` (`renderModule/WhileUsed.h`), which lets it go once unused for a while; its own named after its entry (`RenderPass::name()`), so an
+  `Render::WhileUsed` (`renderModule/WhileUsed.h`), which lets it go once unused for a while, and anything else it makes says why it stays (`always` of its description, `docs/gpu-memory.md`); its own named after its entry (`RenderPass::name()`), so an
   entry's are its own however many entries its class has; it binds no `Params` to its own fields. A pass that casts
   shadows implements `ShadowCasterPass` (`renderModule/renderPasses/RenderPass.h`), and the shadow pass finds it among
   the passes. The bridge command `passes` says which exist and what they hold.

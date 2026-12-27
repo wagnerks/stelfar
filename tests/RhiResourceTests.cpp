@@ -336,6 +336,44 @@ namespace SFE::Render::Tests {
 		EXPECT_LT(settled, uint64_t{ 1 } << 40) << "more was taken off the count than was put on it";
 	}
 
+	// What keeps a texture or a buffer on the device is said by its group: the reason it was made with, or that it is let go
+	// of when idle; nothing once one of the name was made with neither.
+	TEST_P(RhiBackendTest, WhatIsMadeSaysWhatKeepsIt) {
+		const auto kept = [&](const auto& groups, const std::string& name) -> std::string {
+			for (const auto& one : groups) {
+				if (one.name == name) {
+					return one.kept;
+				}
+			}
+			return "no such";
+		};
+		BufferDesc desc;
+		desc.size = 256;
+		desc.usage = BufferUsage::Storage;
+		desc.debugName = "kept test";
+		desc.always = "read every frame";
+		const auto always = rhi().createBuffer(desc);
+		EXPECT_EQ(kept(rhi().bufferGroups(), "kept test"), "read every frame");
+		desc.always = nullptr;
+		BufferHandle idle;
+		{
+			const ReleasedWhenIdle released;
+			idle = rhi().createBuffer(desc);
+		}
+		EXPECT_EQ(kept(rhi().bufferGroups(), "kept test"), "released when idle");
+		const auto unsaid = rhi().createBuffer(desc);
+		EXPECT_EQ(kept(rhi().bufferGroups(), "kept test"), "");
+		TextureDesc picture;
+		picture.width = picture.height = 4;
+		picture.debugName = "kept test picture";
+		const auto texture = rhi().createTexture(picture);
+		EXPECT_EQ(kept(rhi().textureGroups(), "kept test picture"), "");
+		rhi().destroyTexture(texture);
+		for (const auto buffer : { always, idle, unsaid }) {
+			rhi().destroyBuffer(buffer);
+		}
+	}
+
 	// RenderHardwareInterface::textureGroups: the textures counted by their names and uses, the name kept by the RHI
 	// though the caller's text is gone; two traded (exchangeTextures) still counted each by its own; a group gone once its
 	// last texture is let go of.

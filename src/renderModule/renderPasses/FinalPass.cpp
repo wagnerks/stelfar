@@ -65,6 +65,7 @@ FinalPass::Target FinalPass::makeTarget(const char* name, const uint32_t width, 
 	desc.format = TextureFormat::RGBA16F;
 	desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
 	desc.debugName = name;
+	desc.always = "drawn into every frame";
 	Target t;
 	t.width = width;
 	t.height = height;
@@ -199,6 +200,7 @@ void FinalPass::resize(SystemsModule::RenderData&) {
 	bloom.format = TextureFormat::RGBA16F;
 	bloom.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::Storage;
 	bloom.debugName = "Bloom";
+	bloom.always = "drawn into every frame";
 	mBloomTex = own(rhi->createTexture(bloom));
 	mGlowDown.clear();
 	mGlowUp.clear();

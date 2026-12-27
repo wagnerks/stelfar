@@ -98,5 +98,34 @@ void sfeCopyWorldBox(GpuMesh mesh, mat4 m, uint boneOffset, out vec3 center, out
     }
     sfeMeshWorldBox(mesh, m, center, extents);
 }
+
+// Whether that copy stands in a pose of its skeleton's: its box is by the pose.
+bool sfeCopyPosed(GpuMesh mesh, uint boneOffset) {
+    if (mesh.skinned < 2u || boneOffset < mesh.skinned - 1u) {
+        return false;
+    }
+    uint slot = boneOffset - (mesh.skinned - 1u);
+    return bones[slot][0].x <= bones[slot][1].x;
+}
+
+// How far `from` is from that copy's box as the copy stands, turned and scaled with it: the box round it in the world is up
+// to twice as wide for a thing turned aslant.
+float sfeCopyDistance(GpuMesh mesh, mat4 m, uint boneOffset, vec3 from) {
+    vec3 lo = mesh.boundsMin;
+    vec3 hi = mesh.boundsMax;
+    bool posed = sfeCopyPosed(mesh, boneOffset);
+    if (posed) {
+        lo = bones[boneOffset - (mesh.skinned - 1u)][0].xyz;
+        hi = bones[boneOffset - (mesh.skinned - 1u)][1].xyz;
+    }
+    vec3 extents = (hi - lo) * 0.5;
+    if (mesh.skinned != 0u && !posed) {
+        extents = sfeSkinnedInflated(extents);
+    }
+    vec3 away = from - (m * vec4((lo + hi) * 0.5, 1.0)).xyz;
+    vec3 size = vec3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
+    vec3 along = abs(vec3(dot(away, m[0].xyz), dot(away, m[1].xyz), dot(away, m[2].xyz))) / max(size, vec3(1e-9));
+    return length(max(along - extents * size, vec3(0.0)));
+}
 #endif
 #endif

@@ -139,9 +139,9 @@ namespace SFE::SystemsModule {
 		// (CascadedShadowPass).
 		float shadowRefreshRate = 0.f;
 
-		// The pixels on screen a coarser level of a model may change from the full one (its simplifier's error, a share of
-		// its extent, times the extent in pixels) for it to be drawn: smaller keeps the detail further.
-		float lodPixels = 2.f;
+		// The fewest pixels on screen the eye sees change: a coarser level of a model is drawn once what it changes, as much of
+		// it as is noticed on a thing that large (noticedError), shows as fewer. Smaller keeps the detail further.
+		float lodPixels = 1.f;
 		// And the widest a piece of it may look, in the same pixels, for a coarser level that has none of it left: a twig
 		// gone leaves a stroke out of the picture where an edge moved as far keeps its shape.
 		float lodLostPixels = 1.f;
@@ -318,7 +318,7 @@ namespace SFE::SystemsModule {
 
 		// Where an entity's bone matrices live in the bone buffer, as many as its armature has. Allocated on first
 		// use for an entity with an armature and kept until it is destroyed; count 0 for one without. Main thread.
-		// The `bounds` matrices before `offset` hold the pose bounds of its skinned meshes (Armature::poseBoundsCount),
+		// The `bounds` matrices before `offset` hold the pose bounds of its skinned meshes (AssetsModule::PoseBoxes),
 		// written by AnimationComputePass and read by the cull: column 0 xyz the minimum, column 1 the maximum, a
 		// minimum above the maximum when there are none.
 		struct BoneRange {

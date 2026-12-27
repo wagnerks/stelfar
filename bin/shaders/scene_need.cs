@@ -87,8 +87,7 @@ void main() {
         sfeMeshWorldBox(mesh, m, center, extents);
         if (textures) {
             // From its box's nearest point, less the lead, never under the nearest counted (TextureStreaming::pixelsPerUv).
-            float distance = max(sfeSceneBoxDistance(center.x, center.y, center.z, extents.x, extents.y, extents.z, step.eye.x, step.eye.y,
-                step.eye.z) - step.lead, step.nearest);
+            float distance = max(sfeCopyDistance(mesh, m, 0u, step.eye.xyz) - step.lead, step.nearest);
             float perMetre = step.eye.w / distance;
             float perUv = perMetre * mesh.uvMetres * scale;
             atomicMax(need[4u * part.material], floatBitsToUint(perUv));

@@ -348,6 +348,10 @@ namespace SFE::Render
 		// What the texture is, as the device's memory is counted by (RenderHardwareInterface::textureGroups): textures of
 		// one name are one group. Any text the caller keeps or not: the RHI keeps its own copy. None: its size and format.
 		const char*      debugName = nullptr;
+		// Why it stays while nothing uses it, in a few words: what every frame reads, what cannot be made again. The rule is
+		// the other way round -- what is not used is let go of by who made it (ReleasedWhenIdle) -- so what is made outside of
+		// that and says nothing here is one nobody thought of: TextureGroup::kept, empty.
+		const char*      always = nullptr;
 	};
 
 	inline bool isBlockCompressed(TextureFormat format) {
@@ -563,6 +567,16 @@ namespace SFE::Render
 		BufferUsage usage = BufferUsage::Vertex;
 		CpuAccess cpuAccess = CpuAccess::Write;
 		const char* debugName = nullptr;
+		const char* always = nullptr; // as TextureDesc::always
+	};
+
+	// While one is there, what this thread makes on the device is let go of by its maker once nothing has used it for a while.
+	class ReleasedWhenIdle {
+	public:
+		ReleasedWhenIdle();
+		~ReleasedWhenIdle();
+		ReleasedWhenIdle(const ReleasedWhenIdle&) = delete;
+		ReleasedWhenIdle& operator=(const ReleasedWhenIdle&) = delete;
 	};
 
 	struct VertexAttributeDesc {
@@ -892,6 +906,9 @@ namespace SFE::Render
 			TextureRole role = TextureRole::Sampled;
 			uint32_t count = 0;
 			uint64_t bytes = 0;
+			// What keeps it there: TextureDesc::always, or that it is released when idle (ReleasedWhenIdle); empty where any of
+			// them said neither.
+			std::string kept;
 		};
 		virtual std::vector<TextureGroup> textureGroups() const;
 		// The same of its buffers, by BufferDesc::debugName and where they lie.
@@ -901,6 +918,7 @@ namespace SFE::Render
 			BufferRole role = BufferRole::Buffer;
 			uint32_t count = 0;
 			uint64_t bytes = 0;
+			std::string kept; // as TextureGroup::kept
 		};
 		virtual std::vector<BufferGroup> bufferGroups() const;
 
@@ -1275,6 +1293,8 @@ namespace SFE::Render
 		struct Tally {
 			uint32_t count = 0;
 			uint64_t bytes = 0;
+			const char* kept = nullptr; // the last one's
+			bool unsaid = false;        // one of them said nothing
 		};
 		mutable std::mutex m_groupsMutex;
 		std::map<std::pair<const char*, TextureRole>, Tally> m_textureGroups;

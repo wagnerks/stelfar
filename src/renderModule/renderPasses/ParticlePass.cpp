@@ -103,6 +103,7 @@ void ParticlePass::init(SystemsModule::RenderData&) {
 		caught.usage = BufferUsage::Storage;
 		caught.cpuAccess = CpuAccess::Read;
 		caught.debugName = "particles caught";
+		caught.always = "the pass is there only once something flies";
 		mCaught.push_back(own(rhi->createBuffer(caught)));
 		mCaughtRead.push_back(0);
 	}
@@ -112,12 +113,14 @@ void ParticlePass::init(SystemsModule::RenderData&) {
 	particles.usage = BufferUsage::Storage;
 	particles.cpuAccess = CpuAccess::None;
 	particles.debugName = "particles";
+	particles.always = "the pass is there only once something flies";
 	mParticles = own(rhi->createBuffer(particles, none.data()));
 	BufferDesc shapes;
 	shapes.size = sizeof(uint32_t) * kShapeWords * kCatchers;
 	shapes.usage = BufferUsage::Storage;
 	shapes.cpuAccess = CpuAccess::None;
 	shapes.debugName = "particle catchers' shapes";
+	shapes.always = "the pass is there only once something flies";
 	mShapes = own(rhi->createBuffer(shapes));
 
 	ComputePipelineDesc step;
@@ -284,6 +287,7 @@ void ParticleSpritePass::init(SystemsModule::RenderData&) {
 	noise.height = kNoiseCells;
 	noise.format = TextureFormat::R32F;
 	noise.debugName = "Speck noise";
+	noise.always = "the pass is there only once something flies";
 	mNoise = own(rhi->createTexture(noise, hashes.data()));
 	SamplerDesc repeat;
 	repeat.minFilter = FilterMode::Nearest;

@@ -97,9 +97,6 @@ namespace SFE::ModelCacheTests {
 			}
 			armature.bones.push_back(bone);
 		}
-		armature.poseBoundsCount = 2;
-		armature.boneRadius = { 0.1f, 0.2f, 0.3f };
-		armature.boneBoundsMask = { 1u, 2u, 3u };
 		return armature;
 	}
 
@@ -195,9 +192,6 @@ namespace SFE::ModelCacheTests {
 		EXPECT_EQ(readArmature.bones[2].parentBoneIdx, 1u);
 		EXPECT_EQ(readArmature.bones[1].childrenBones, armature.bones[1].childrenBones);
 		EXPECT_EQ(readArmature.bones[1].pos.x, 1.f);
-		EXPECT_EQ(readArmature.poseBoundsCount, armature.poseBoundsCount);
-		EXPECT_EQ(readArmature.boneRadius, armature.boneRadius);
-		EXPECT_EQ(readArmature.boneBoundsMask, armature.boneBoundsMask);
 
 		ASSERT_EQ(readAnimations.size(), 1u);
 		const auto& walk = readAnimations[0];

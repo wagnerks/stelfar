@@ -495,6 +495,7 @@ namespace SFE::Render {
 			desc.format = format;
 			desc.usage = TextureUsage::Sampled;
 			desc.debugName = "Impostors";
+			desc.always = "far things are drawn by them every frame";
 			return rhi->createTexture(desc);
 		};
 		mColour = atlas(TextureFormat::BC7_SRGB);
@@ -1149,6 +1150,7 @@ namespace SFE::Render {
 			desc.size = mRecordCapacity * sizeof(SfeTreeImpostor);
 			desc.usage = BufferUsage::Storage;
 			desc.debugName = "Scene impostors";
+			desc.always = "far things are drawn by them every frame";
 			mRecordBuffer = rhi->createBuffer(desc);
 			all = true;
 		}
@@ -1216,6 +1218,7 @@ namespace SFE::Render {
 			desc.usage = BufferUsage::Storage;
 			desc.cpuAccess = CpuAccess::Read;
 			desc.debugName = "Impostors measured";
+			desc.always = "what is far is measured by it as the camera goes";
 			measures.buffer = rhi->createBuffer(desc);
 			measures.set = rhi->allocateDescriptorSet(mMeasureLayout);
 		}

@@ -9,6 +9,7 @@ layout(SFE_SET(0, 21), std430) readonly buffer PosKeys { SfeVec3Key posKeys[]; }
 layout(SFE_SET(0, 22), std430) readonly buffer RotKeys { SfeQuatKey rotKeys[]; };
 layout(SFE_SET(0, 23), std430) readonly buffer SclKeys { SfeVec3Key sclKeys[]; };
 layout(SFE_SET(0, 24), std430) readonly buffer Order { int order[]; };
+layout(SFE_SET(0, 27), std430) readonly buffer PoseBoxes { SfePoseBox poseBoxes[]; };
 layout(SFE_SET(0, 2), std430) buffer OutBones { mat4 outBones[]; };
 // Last frame's pose, for the motion vectors the G-buffer writes: each bone's matrix is moved here before the
 // new one overwrites it.
@@ -253,12 +254,6 @@ void main() {
     }
     int row = int(inst.boneOffset);
     int desc = int(inst.descOffset);
-    // The pose bounds of the entity's skinned meshes, in the matrices before its bones, grown below from every posed
-    // joint by its radius: column 0 the minimum, column 1 the maximum, in the space the skinned vertices land in.
-    uint boundsCount = (inst.flags >> 8) & 0xFFu;
-    for (uint j = 0u; j < boundsCount; ++j) {
-        outBones[row - 1 - int(j)] = mat4(vec4(vec3(3.0e38), 1.0), vec4(vec3(-3.0e38), 1.0), vec4(0.0), vec4(0.0));
-    }
     for (int i = 0; i < int(inst.boneCount); ++i) {
         int bi = order[desc + i];
         SfeBoneDesc b = bones[desc + bi];
@@ -299,28 +294,28 @@ void main() {
         precise mat4 skin = world * b.offset;
         prevBones[row + b.boneId] = outBones[row + b.boneId];
         outBones[row + b.boneId] = skin;
+    }
 
-        if (b.boundsMask != 0u) {
-            // Read back instead of reusing `world`: a second consumer of it made the OpenGL compiler evaluate the
-            // bone chain differently, and skinned vertices moved a few ULPs on that backend alone.
-            mat4 posed = worlds[row + bi];
-            // Sums written out, like the rest of this file: dot() is summed in a different order on each backend.
-            float sx = (posed[0].x * posed[0].x + posed[0].y * posed[0].y) + posed[0].z * posed[0].z;
-            float sy = (posed[1].x * posed[1].x + posed[1].y * posed[1].y) + posed[1].z * posed[1].z;
-            float sz = (posed[2].x * posed[2].x + posed[2].y * posed[2].y) + posed[2].z * posed[2].z;
-            float scale = sqrt(max(sx, max(sy, sz)));
-            vec3 reach = vec3(b.radius * scale);
-            vec3 lo = posed[3].xyz - reach;
-            vec3 hi = posed[3].xyz + reach;
-            for (uint j = 0u; j < boundsCount; ++j) {
-                if ((b.boundsMask & (1u << j)) != 0u) {
-                    int slot = row - 1 - int(j);
-                    mat4 box = outBones[slot];
-                    box[0].xyz = min(box[0].xyz, lo);
-                    box[1].xyz = max(box[1].xyz, hi);
-                    outBones[slot] = box;
-                }
-            }
+    // Where the entity's skinned meshes lie in this pose, in the matrices before its bones: column 0 the least, column 1 the
+    // most, in the space the skinned vertices land in. From the bones as they were written, not from the values above: a
+    // second reader of those made the OpenGL compiler work the bone chain out differently, and skinned vertices moved a few
+    // ULPs on that backend alone.
+    vec3 least = vec3(3.0e38);
+    vec3 most = vec3(-3.0e38);
+    for (uint i = 0u; i < inst.boxCount; ++i) {
+        SfePoseBox part = poseBoxes[inst.boxOffset + i];
+        mat4 m = part.bone == kSfeNoPoseBone ? mat4(1.0) : outBones[row + int(part.bone)];
+        vec3 at = (part.lo + part.hi) * 0.5;
+        vec3 half_ = (part.hi - part.lo) * 0.5;
+        // Sums written out, like the rest of this file.
+        precise vec3 center = ((m[0].xyz * at.x + m[1].xyz * at.y) + m[2].xyz * at.z) + m[3].xyz;
+        precise vec3 reach = (abs(m[0].xyz) * half_.x + abs(m[1].xyz) * half_.y) + abs(m[2].xyz) * half_.z;
+        least = min(least, center - reach);
+        most = max(most, center + reach);
+        if (i + 1u == inst.boxCount || poseBoxes[inst.boxOffset + i + 1u].slot != part.slot) {
+            outBones[row - 1 - int(part.slot)] = mat4(vec4(least, 1.0), vec4(most, 1.0), vec4(0.0), vec4(0.0));
+            least = vec3(3.0e38);
+            most = vec3(-3.0e38);
         }
     }
 }

@@ -114,6 +114,8 @@ namespace {
 		const uint32_t first = whole ? 0u : image.first;
 		SFE::Render::TextureDesc desc;
 		desc.debugName = name;
+		desc.always = name == kFarCopies ? "what a texture shows while its own levels are read" : name == kFileArrays
+			? "a texture array is read whole, and the ground is drawn by it" : "TextureStreaming holds the levels the screen asks for";
 		desc.width = (std::max)(1u, static_cast<uint32_t>(image.width) >> first);
 		desc.height = (std::max)(1u, static_cast<uint32_t>(image.height) >> first);
 		desc.format = image.format;

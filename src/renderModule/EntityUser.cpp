@@ -31,6 +31,7 @@ namespace SFE::Render {
 			desc.usage = BufferUsage::Storage;
 			desc.cpuAccess = CpuAccess::None;
 			desc.debugName = "EntityWords";
+			desc.always = "a place for every entity";
 			const auto buffer = rhi.createBuffer(desc);
 			if (!words.empty()) {
 				rhi.updateBuffer(buffer, 0, words.size() * sizeof(EntityUser::Words), words.data());
