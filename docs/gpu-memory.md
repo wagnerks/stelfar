@@ -30,5 +30,15 @@ been copied out; one of an entity new this frame, or of a table just made anew, 
 of which says nothing (its ways, how its vertices are moved), go through `tiledMap`: tiles of 32 texels, one of each kind
 there is, and a table of which goes where. The shader finds a texel's place and reads what was given, exactly.
 
+**There only while it is used** (`src/renderModule/WhileUsed.h`). A thing on the device either is always there, and is held
+plainly (`Held`), or is there while something asks for it: `WhileUsed` makes it at the first ask, lets it go once nothing
+has asked for `Memory/idleSeconds` (20), and makes it anew at the next. What does not go into every frame is held so: the
+drops' field and the picture behind it, the outlines, the glass's bends, the picture behind water and glass, the impostors'
+workshop; in an application its own of the kind. `passes` lists them (`whileUsed`: whether each is there, and how long it has
+stood idle). Always there: what every frame reads (the G-buffer, the shadows, the terrain's maps, the scene's tables). Models'
+textures and meshes come and go by their own plans, by what the screen asks of them (`TextureStreaming`, `MeshStreaming`).
+
 **Pictures** are kept in blocks (BC7, BC4), a quarter of their pixels or less: from a file `TextureHandler::loadTexture`
-(`Compressed`, `Streamed`), made in memory `TextureHandler::compressedLevels`.
+(`Compressed`, `Streamed`), made in memory `TextureHandler::compressedLevels`, made on the GPU packed there by a compute
+shader (`bin/shaders/sfe_bc7.glsl`) into an RGBA32UI texture, a texel a block, and copied into the compressed one
+(`cmdCopyTexture`).

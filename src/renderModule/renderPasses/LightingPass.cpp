@@ -456,7 +456,7 @@ void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, R
 		Render::SamplerHandle outlinesSampler = frame.sampler(FrameId::GBufferOutlines);
 		if (!outlinesTex) {
 			if (const auto* white = SFE::Render::whiteTexel()) {
-				outlinesTex = white->texture;
+				outlinesTex = SFE::Render::clearTexture();
 				outlinesSampler = white->sampler;
 			}
 		}

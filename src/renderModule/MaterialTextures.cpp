@@ -96,6 +96,10 @@ namespace SFE::Render {
 		return &plain().white;
 	}
 
+	TextureHandle clearTexture() {
+		return plain().clear;
+	}
+
 	const PlainTexel* flatNormalTexel() {
 		return &plain().normal;
 	}

@@ -1890,6 +1890,131 @@ namespace SFE::Render::Tests {
 		rhi().destroySampler(sampler);
 	}
 
+	// A compute shader packs texels as BC7 blocks into a texture of its own (sfe_bc7.glsl), and they are copied into a
+	// compressed one in the same list (cmdCopyTexture), into a level of a layer of an array, then from it into a plain
+	// texture's level, with no barrier of the caller's: what the device then reads is what was packed -- an amount in the
+	// alpha within a few steps, a mark in it to the bit --, and the rest of the level it was copied into is as it was. A
+	// part that does not fit is refused and changes nothing.
+	TEST_P(RhiBackendTest, BlocksPackedByAComputeShaderAreReadAsTheTexelsTheyWereMadeOf) {
+		constexpr uint32_t kSide = 16;
+		TextureDesc packedDesc;
+		packedDesc.width = 4;
+		packedDesc.height = 8;
+		packedDesc.format = TextureFormat::RGBA32UI;
+		packedDesc.usage = TextureUsage::Sampled | TextureUsage::Storage;
+		const auto packed = rhi().createTexture(packedDesc);
+		TextureDesc arrayDesc;
+		arrayDesc.width = 4 * kSide;
+		arrayDesc.height = 4 * kSide;
+		arrayDesc.depth = 3;
+		arrayDesc.mipLevels = 2;
+		arrayDesc.dimension = TextureDimension::Array;
+		arrayDesc.format = TextureFormat::BC7_UNORM;
+		const auto array = rhi().createTexture(arrayDesc);
+		TextureDesc plainDesc;
+		plainDesc.width = 2 * kSide;
+		plainDesc.height = 2 * kSide;
+		plainDesc.mipLevels = 2;
+		plainDesc.format = TextureFormat::BC7_UNORM;
+		const auto plain = rhi().createTexture(plainDesc);
+		ASSERT_TRUE(packed && array && plain);
+		const Rgba kFill{ 40, 80, 120, 255 };
+		for (uint32_t level = 0; level < 2; ++level) {
+			const auto blocks = solidBlocks(TextureFormat::BC7_UNORM, plainDesc.width >> level, plainDesc.height >> level, kFill);
+			rhi().updateTexture(plain, 0, 0, plainDesc.width >> level, plainDesc.height >> level, TextureFormat::BC7_UNORM, blocks.data(), level);
+		}
+
+		SamplerDesc samplerDesc;
+		samplerDesc.minFilter = FilterMode::NearestMipmapNearest;
+		samplerDesc.magFilter = FilterMode::Nearest;
+		const auto sampler = rhi().createSampler(samplerDesc);
+		const auto pass = makeLodPass(rhi(), { 1.f, 0.f, 1.f, 1.f });
+		DescriptorSetLayoutDesc layoutDesc;
+		layoutDesc.bindings.push_back({ 0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment });
+		layoutDesc.bindings.push_back({ 1, DescriptorType::UniformBuffer, ShaderStage::Fragment });
+		const auto layout = rhi().createDescriptorSetLayout(layoutDesc);
+		GraphicsPipelineDesc pipelineDesc;
+		pipelineDesc.renderPass = pass;
+		pipelineDesc.cullMode = CullMode::None;
+		pipelineDesc.depthStencilState = { false, false, CompareOp::Always };
+		pipelineDesc.descriptorSetLayouts = { layout };
+		pipelineDesc.shaders.vertex = rhi().loadShader(ShaderStage::Vertex, "shaders/rhi_test_fullscreen.vs");
+		pipelineDesc.shaders.fragment = rhi().loadShader(ShaderStage::Fragment, "shaders/rhi_test_texture_mip_level.fs");
+		const auto pipeline = rhi().createGraphicsPipeline(pipelineDesc);
+		DescriptorSetLayoutDesc storageLayoutDesc;
+		storageLayoutDesc.bindings.push_back({ 0, DescriptorType::StorageImage, ShaderStage::Compute });
+		const auto storageLayout = rhi().createDescriptorSetLayout(storageLayoutDesc);
+		ComputePipelineDesc computeDesc;
+		computeDesc.compute = rhi().loadShader(ShaderStage::Compute, "shaders/rhi_test_bc7_pack.cs");
+		computeDesc.descriptorSetLayouts = { storageLayout };
+		const auto packing = rhi().createComputePipeline(computeDesc);
+		ASSERT_TRUE(sampler && pass && pipeline && packing);
+		const auto storageSet = rhi().allocateDescriptorSet(storageLayout);
+		rhi().updateDescriptorSets({ { .set = storageSet, .binding = 0, .images{ { .texture = packed } } } });
+
+		rhi().beginFrame();
+		const auto cmd = rhi().beginCommandList(CommandListType::Graphics);
+		rhi().cmdBindPipeline(cmd, packing);
+		rhi().cmdBindDescriptorSets(cmd, packing, 0, &storageSet, 1);
+		rhi().cmdDispatch(cmd, 1, 1, 1);
+		const TextureCopy in[] = {
+			{ .srcY = 0, .dstLevel = 1, .dstLayer = 2, .dstX = 16, .dstY = 0, .width = 4, .height = 4 },
+			{ .srcY = 4, .dstLevel = 0, .dstLayer = 1, .dstX = 32, .dstY = 16, .width = 4, .height = 4 },
+		};
+		rhi().cmdCopyTexture(cmd, packed, array, in, 2);
+		const TextureCopy out[] = {
+			{ .srcLevel = 1, .srcLayer = 2, .srcX = 16, .srcY = 0, .dstLevel = 0, .dstX = 16, .dstY = 16, .width = 16, .height = 16 },
+			{ .srcLevel = 0, .srcLayer = 1, .srcX = 32, .srcY = 16, .dstLevel = 1, .dstX = 0, .dstY = 0, .width = 16, .height = 16 },
+			// Past the level's edge.
+			{ .srcLevel = 1, .srcLayer = 2, .srcX = 16, .srcY = 0, .dstLevel = 0, .dstX = 20, .dstY = 0, .width = 16, .height = 16 },
+		};
+		rhi().cmdCopyTexture(cmd, array, plain, out, 3);
+		rhi().endCommandList(cmd);
+		rhi().submit(cmd);
+		rhi().present();
+		rhi().waitIdle();
+
+		const auto near = [](const int a, const int b, const int by) { return std::abs(a - b) <= by; };
+		const auto first = readMipLevel(rhi(), pass, pipeline, layout, sampler, plain, 0, plainDesc.width, plainDesc.height);
+		ASSERT_EQ(first.rgba.size(), size_t{ plainDesc.width } * plainDesc.height * 4u);
+		for (int y = 0; y < int(plainDesc.height); ++y) {
+			for (int x = 0; x < int(plainDesc.width); ++x) {
+				const auto* p = first.rgba.data() + (size_t(y) * plainDesc.width + size_t(x)) * 4u;
+				const int ax = x - 16;
+				const int ay = y - 16;
+				const bool inside = ax >= 0 && ay >= 0;
+				const Rgba want = inside ? Rgba{ uint8_t(ax * 16), uint8_t(ay * 16), uint8_t((ax + ay) * 8), uint8_t(255 - ax * 16) } : kFill;
+				// Four texels across go 48 steps, one way for the red and the alpha, another for the green: past what a line holds.
+				const int by = inside ? 24 : 2;
+				ASSERT_TRUE(near(p[0], want.r, by) && near(p[1], want.g, by) && near(p[2], want.b, by) && near(p[3], want.a, by))
+					<< "texel " << x << "," << y << " reads " << int(p[0]) << "," << int(p[1]) << "," << int(p[2]) << "," << int(p[3])
+					<< ", wants " << int(want.r) << "," << int(want.g) << "," << int(want.b) << "," << int(want.a);
+			}
+		}
+		const auto second = readMipLevel(rhi(), pass, pipeline, layout, sampler, plain, 1, kSide, kSide);
+		ASSERT_EQ(second.rgba.size(), size_t{ kSide } * kSide * 4u);
+		for (int y = 0; y < int(kSide); ++y) {
+			for (int x = 0; x < int(kSide); ++x) {
+				const auto* p = second.rgba.data() + (size_t(y) * kSide + size_t(x)) * 4u;
+				const int mark = (x * 7 + y * 3) % 5 < 2 ? 3 + 40 * (x / 4) : 200 + y / 4;
+				EXPECT_EQ(int(p[3]), mark) << "the mark of texel " << x << "," << y;
+				EXPECT_TRUE(near(p[0], x * 16, 4) && near(p[1], 128, 2) && near(p[2], 0, 2))
+					<< "texel " << x << "," << y << " reads " << int(p[0]) << "," << int(p[1]) << "," << int(p[2]);
+			}
+		}
+
+		rhi().freeDescriptorSet(storageSet);
+		rhi().destroyGraphicsPipeline(packing);
+		rhi().destroyGraphicsPipeline(pipeline);
+		rhi().destroyDescriptorSetLayout(storageLayout);
+		rhi().destroyDescriptorSetLayout(layout);
+		rhi().destroyRenderPass(pass);
+		rhi().destroySampler(sampler);
+		for (const auto texture : { packed, array, plain }) {
+			rhi().destroyTexture(texture);
+		}
+	}
+
 	namespace {
 
 		constexpr uint32_t kBilinearTex = 8;

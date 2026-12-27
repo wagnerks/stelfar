@@ -103,6 +103,8 @@ namespace SFE::Render {
 		void cmdCopyBuffer(CommandListHandle, BufferHandle source, BufferHandle destination, size_t sourceOffset, size_t destinationOffset,
 			size_t size) override;
 
+		void cmdCopyTexture(CommandListHandle, TextureHandle, TextureHandle, const TextureCopy*, size_t) override {}
+
 		void submit(CommandListHandle) override {}
 		void present() override {}
 

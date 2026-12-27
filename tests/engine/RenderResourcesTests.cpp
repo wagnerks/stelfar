@@ -1,8 +1,10 @@
 #include <utility>
 
 #include "EngineTestFixture.h"
+#include "core/Params.h"
 #include "renderModule/Held.h"
 #include "renderModule/RenderResources.h"
+#include "renderModule/WhileUsed.h"
 #include "renderModule/renderPasses/FinalDepthTargets.h"
 #include "rhi/RhiSwitch.h"
 #include "rhi/NullRHI.h"
@@ -121,6 +123,66 @@ namespace SFE::EngineTests {
 		}
 		EXPECT_EQ(rhi.live(NullRHI::Kind::Framebuffer), framebuffers);
 		EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), textures);
+	}
+
+	// A thing kept while it is used is made by the first to ask, the same for every one after while it is asked for, stays
+	// Memory/idleSeconds unused, then is let go of, and made anew by the next to ask; reset, it goes at once. One never
+	// asked for is never made.
+	TEST(WhileUsed, IsThereWhileAskedForAndGoneOnceIdle) {
+		auto& rhi = nullRhi();
+		Params::Seen idle{};
+		ASSERT_TRUE(Params::see("Memory", "idleSeconds", idle));
+		const auto before = rhi.live(NullRHI::Kind::Texture);
+		const auto seen = [](const std::string& name) {
+			for (const auto& one : Render::IdleKept::all()) {
+				if (one.name == name) {
+					return one;
+				}
+			}
+			return Render::IdleKept::Seen{};
+		};
+		{
+			Render::Resources resources;
+			Render::WhileUsed<Render::ScreenTarget> kept{ "test.kept" };
+			const Render::WhileUsed<Render::ScreenTarget> never{ "test.never" };
+			int made = 0;
+			const auto use = [&] {
+				return kept.use([&] {
+					++made;
+					return Render::screenTarget(resources, "test.kept", {});
+				}).texture.get().id;
+			};
+			double now = 1000.0;
+			Render::IdleKept::sweep(now);
+			EXPECT_FALSE(kept.get());
+			const auto first = use();
+			EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), before + 1);
+			EXPECT_TRUE(seen("test.kept").made);
+			// Asked for all along: far longer than it would stay idle.
+			for (int i = 0; i < 10; ++i) {
+				now += idle.value * 0.9;
+				EXPECT_EQ(Render::IdleKept::sweep(now), 0u);
+				EXPECT_EQ(use(), first);
+			}
+			EXPECT_EQ(made, 1);
+			now += idle.value * 0.9;
+			EXPECT_EQ(Render::IdleKept::sweep(now), 0u);
+			ASSERT_TRUE(kept.get()) << "gone before its time";
+			EXPECT_NEAR(seen("test.kept").idle, idle.value * 0.9, 1e-6) << "looking at it counted as using it";
+			now += idle.value * 0.2;
+			EXPECT_EQ(Render::IdleKept::sweep(now), 1u);
+			EXPECT_FALSE(kept.get());
+			EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), before) << "idle, it is still on the device";
+			EXPECT_FALSE(seen("test.kept").made);
+			EXPECT_FALSE(seen("test.never").made);
+			use();
+			EXPECT_EQ(made, 2);
+			kept.reset();
+			EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), before);
+			use();
+		}
+		EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), before) << "it outlived its holder";
+		EXPECT_TRUE(seen("test.kept").name.empty()) << "gone, it is still in the list";
 	}
 
 	// The same frame textures give the same framebuffer, to every pass asking with the same render pass: the frame's

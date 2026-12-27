@@ -77,10 +77,18 @@ namespace SFE::Render {
 	// before it reads it.
 	inline constexpr const char* kSceneCopy = "scene.copy";
 
+	// A target and a framebuffer over it: what a pass keeps while it draws into it (WhileUsed).
+	struct ScreenTarget {
+		Held<TextureHandle> texture;
+		Held<FramebufferHandle> framebuffer;
+	};
+
 	// A screen pass's target from `resources` under `name` and a framebuffer over it for `renderPass` (none for a copy's
 	// target, which is blitted into): what Utils::screenTarget makes, held and shared by name. The pass's resize calls it
 	// again: the target is made again only if no other holder has done so at the new size, the framebuffer always.
 	// `post`: at the resolved picture's size (TargetDesc::post).
 	void screenTarget(Resources& resources, const std::string& name, Held<TextureHandle>& texture, Held<FramebufferHandle>& framebuffer,
 		RenderPassHandle renderPass, TextureFormat format = TextureFormat::RGBA16F, int divisor = 1, bool post = false);
+	ScreenTarget screenTarget(Resources& resources, const std::string& name, RenderPassHandle renderPass,
+		TextureFormat format = TextureFormat::RGBA16F, int divisor = 1, bool post = false);
 }

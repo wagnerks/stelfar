@@ -21,6 +21,43 @@ namespace SFE::Render {
 		return createShaderModule(desc);
 	}
 
+	bool textureCopyFits(const TextureDesc& src, const TextureDesc& dst, const TextureCopy& copy) {
+		const auto refused = [](const char* why) {
+			RhiLog::error("cmdCopyTexture: %s; refused", why);
+			return false;
+		};
+		for (const auto* desc : { &src, &dst }) {
+			if (desc->sampleCount > 1 || isDepthFormat(desc->format) || desc->swizzle != TextureSwizzle::None
+				|| (desc->dimension != TextureDimension::Tex2D && desc->dimension != TextureDimension::Array)) {
+				return refused("a texture that is no plain one or an array of them");
+			}
+		}
+		const bool blocks = isBlockCompressed(dst.format) && src.format != dst.format;
+		if (blocks ? src.format != (imageBytes(dst.format, 4, 4) == 16 ? TextureFormat::RGBA32UI : TextureFormat::RG32UI)
+			: src.format != dst.format) {
+			return refused("the source's texels are neither the destination's nor its blocks");
+		}
+		const auto inside = [](const TextureDesc& desc, const uint32_t level, const uint32_t layer, const uint32_t x, const uint32_t y,
+			const uint32_t w, const uint32_t h) {
+			if (level >= madeMipLevels(desc) || layer >= (desc.dimension == TextureDimension::Array ? (std::max)(1u, desc.depth) : 1u)) {
+				return false;
+			}
+			const uint32_t levelW = (std::max)(1u, desc.width >> level);
+			const uint32_t levelH = (std::max)(1u, desc.height >> level);
+			// The last blocks of a level no multiple of 4 reach past it.
+			const uint32_t block = isBlockCompressed(desc.format) ? 4u : 1u;
+			const auto up = [block](const uint32_t v) { return (v + block - 1) / block * block; };
+			return w > 0 && h > 0 && x % block == 0 && y % block == 0 && w <= up(levelW) && x <= up(levelW) - w && h <= up(levelH)
+				&& y <= up(levelH) - h && (w % block == 0 || x + w == levelW) && (h % block == 0 || y + h == levelH);
+		};
+		const uint32_t scale = blocks ? 4u : 1u;
+		if (!inside(src, copy.srcLevel, copy.srcLayer, copy.srcX, copy.srcY, copy.width, copy.height)
+			|| !inside(dst, copy.dstLevel, copy.dstLayer, copy.dstX, copy.dstY, copy.width * scale, copy.height * scale)) {
+			return refused("a part past its level's edge, or no whole blocks");
+		}
+		return true;
+	}
+
 	void RenderHardwareInterface::cmdCopyBufferRegions(const CommandListHandle cmd, const BufferHandle src, const BufferHandle dst,
 		const BufferCopy* regions, const size_t count) {
 		for (size_t i = 0; i < count; ++i) {

@@ -89,7 +89,7 @@ void TransparentPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	mBends.reset();
 }
 
-bool TransparentPass::prepareBends(SystemsModule::RenderData& renderDataHandle) {
+SFE::Render::TextureHandle TransparentPass::prepareBends(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
 	if (!mBendPass) {
 		RenderPassDesc desc;
@@ -110,10 +110,10 @@ bool TransparentPass::prepareBends(SystemsModule::RenderData& renderDataHandle) 
 		mBentLayout = own(rhi->createDescriptorSetLayout(layout));
 		mBentPipeline = own(rhi->createGraphicsPipeline(Utils::screenPipeline(mShaders, mLayer.pass(), { mBentLayout }, "shaders/glass_bent.fs")));
 	}
-	if (!mBends) {
-		mBends = renderDataHandle.resources->target(name() + ".bends", { TextureFormat::RG16F });
+	if (!mBentPipeline) {
+		return {};
 	}
-	return mBends && mBentPipeline;
+	return mBends.use([&] { return renderDataHandle.resources->target(name() + ".bends", { TextureFormat::RG16F }); });
 }
 
 SFE::Render::PipelineHandle TransparentPass::pipelineFor(const std::string& vertexShader, const std::string& fragmentShader, const Draws draws) {
@@ -172,7 +172,7 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 		PipelineHandle depthFirst;
 		PipelineHandle bend;
 	};
-	bool bends = false;
+	TextureHandle bends;
 	std::vector<Drawn> drawn;
 	for (uint32_t group = 0; group < groups.size(); ++group) {
 		const auto pipeline = pipelineFor(groups[group].vertexShader, groups[group].fragmentShader);
@@ -182,9 +182,13 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 			if (groups[group].solid) {
 				one.depthFirst = pipelineFor(groups[group].vertexShader, groups[group].fragmentShader, Draws::Depth);
 			}
-			if (groups[group].bends && prepareBends(renderDataHandle)) {
-				one.bend = pipelineFor(groups[group].vertexShader, "shaders/glass_bend.fs", Draws::Bend);
-				bends = bends || one.bend;
+			if (groups[group].bends) {
+				if (const auto target = prepareBends(renderDataHandle)) {
+					one.bend = pipelineFor(groups[group].vertexShader, "shaders/glass_bend.fs", Draws::Bend);
+					if (one.bend) {
+						bends = target;
+					}
+				}
 			}
 		}
 	}
@@ -300,7 +304,7 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 		auto picture = mLayer.colour(mBentSets[slot]);
 		picture.binding = kBentPicture;
 		all.push_back(std::move(picture));
-		all.push_back({ .set = mBentSets[slot], .binding = kBends, .images{ { mBends, frame.sampler(FrameId::SceneDepth) } } });
+		all.push_back({ .set = mBentSets[slot], .binding = kBends, .images{ { bends, frame.sampler(FrameId::SceneDepth) } } });
 	}
 	rhi->updateDescriptorSets(all);
 
@@ -323,7 +327,7 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 	// the eye's ray is added up, whatever their order, and the opaque picture put through the sum. The layers then filter
 	// and mirror over it as walls do, so none hides another, and what is laid on them stays where it is.
 	const FramebufferHandle bendsTarget = bends
-		? renderDataHandle.resources->framebuffer(mBends, frame.texture(FrameId::GBufferDepth), mBendPass) : FramebufferHandle{};
+		? renderDataHandle.resources->framebuffer(bends, frame.texture(FrameId::GBufferDepth), mBendPass) : FramebufferHandle{};
 	if (bendsTarget) {
 		RenderPassBeginInfo begin;
 		begin.framebuffer = bendsTarget;

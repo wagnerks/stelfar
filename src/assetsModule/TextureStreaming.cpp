@@ -359,7 +359,8 @@ namespace AssetsModule::TextureStreaming {
 		const char* formatName(const SFE::Render::TextureFormat format) {
 			using SFE::Render::TextureFormat;
 			switch (format) {
-			case TextureFormat::BC7_UNORM: return "BC7";
+			case TextureFormat::BC7_UNORM:
+			case TextureFormat::BC7_SRGB: return "BC7";
 			case TextureFormat::BC4_UNORM: return "BC4";
 			case TextureFormat::RGBA8: return "RGBA8";
 			case TextureFormat::SRGB8_ALPHA8: return "SRGB8_A8";

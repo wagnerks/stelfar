@@ -1,6 +1,7 @@
 ﻿#include "Engine.h"
 #include "core/BinaryCache.h"
 #include "core/LoadTrace.h"
+#include "renderModule/WhileUsed.h"
 #include "renderModule/LoadBar.h"
 
 #include <algorithm>
@@ -488,6 +489,17 @@ namespace SFE {
 					heldBytes += target.bytes;
 				}
 				out["heldMiB"] = static_cast<double>(heldBytes) / kMiB;
+				auto& whileUsed = out["whileUsed"];
+				whileUsed = Json::arrayValue;
+				for (const auto& kept : Render::IdleKept::all()) {
+					Json::Value one;
+					one["name"] = kept.name;
+					one["made"] = kept.made;
+					if (kept.made) {
+						one["idle"] = kept.idle;
+					}
+					whileUsed.append(one);
+				}
 				Json::StreamWriterBuilder writer;
 				writer["indentation"] = "";
 				writer["precision"] = 3;

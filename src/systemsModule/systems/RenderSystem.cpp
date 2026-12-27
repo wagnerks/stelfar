@@ -1,4 +1,5 @@
 ﻿#include "RenderSystem.h"
+#include "renderModule/WhileUsed.h"
 #include "renderModule/PerFrame.h"
 #include "renderModule/Utils.h"
 #include "rhi/RhiSwitch.h"
@@ -1543,6 +1544,12 @@ namespace SFE::SystemsModule {
 			&& mRenderedFrames == capture.frame;
 		PassDumpWriter passDump(dumpPasses ? capture.passDumpDir : std::string{});
 		passDump.seed(mRenderData.frame);
+
+		// What nothing has used for a while let go of, before any pass asks for its own; the framebuffers over the frame's
+		// targets with it, which may be over some of that.
+		if (Render::IdleKept::sweep(std::chrono::duration<double>(tFrame.time_since_epoch()).count()) > 0) {
+			targetsChanged();
+		}
 
 		// No frame-wide bind here: every pass binds its own sets against its pipeline, as Vulkan requires, and a bind
 		// with no pipeline would be kept by OpenGL alone and hide a pass that forgot one.

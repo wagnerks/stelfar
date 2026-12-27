@@ -169,6 +169,7 @@ namespace SFE::Render
 	struct CmdPipelineBarrier { PipelineBarrier barrier; };
 	struct CmdGpuMark { const char* label = nullptr; bool endsPass = false; };
 	struct CmdCopyBuffer { BufferHandle src; BufferHandle dst; size_t srcOffset = 0, dstOffset = 0, size = 0; };
+	struct CmdCopyTexture { TextureHandle src; TextureHandle dst; std::vector<TextureCopy> copies; };
 
 	using GLCommand = std::variant<
 		CmdBeginRenderPass,
@@ -190,7 +191,8 @@ namespace SFE::Render
 		CmdSetDepthBias,
 		CmdPipelineBarrier,
 		CmdGpuMark,
-		CmdCopyBuffer
+		CmdCopyBuffer,
+		CmdCopyTexture
 	>;
 
 	struct GLCommandList
@@ -489,6 +491,7 @@ namespace SFE::Render
 		void execBindDescriptorSets(const CmdBindDescriptorSets& bind);
 		void execUpdateBuffer(BufferHandle handle, size_t offset, size_t size, const void* data);
 		void execCopyBuffer(const CmdCopyBuffer& copy);
+		void execCopyTexture(const CmdCopyTexture& copy);
 		void execPipelineBarrier(const PipelineBarrier& barrier);
 
 	public:
@@ -532,6 +535,7 @@ namespace SFE::Render
 		void cmdPipelineBarrier(CommandListHandle cmd, const PipelineBarrier& barrier) override;
 		void cmdUpdateBuffer(CommandListHandle cmd, BufferHandle handle, size_t offset, size_t size, const void* data) override;
 		void cmdCopyBuffer(CommandListHandle cmd, BufferHandle src, BufferHandle dst, size_t srcOffset, size_t dstOffset, size_t size) override;
+		void cmdCopyTexture(CommandListHandle cmd, TextureHandle src, TextureHandle dst, const TextureCopy* copies, size_t count) override;
 
 		DescriptorSetLayoutHandle createDescriptorSetLayout(const DescriptorSetLayoutDesc& desc) override;
 		void destroyDescriptorSetLayout(DescriptorSetLayoutHandle layout) override;

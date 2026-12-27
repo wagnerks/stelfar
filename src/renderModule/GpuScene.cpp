@@ -2049,7 +2049,10 @@ namespace SFE::Render {
 		upload(data.batches, data.batchGpuCapacity, data.batchMirror.size(), sizeof(SfeBatch), data.batchMirror.data(),
 			data.batchDirty, data.uploadedBatches);
 		data.instanceCount = static_cast<uint32_t>(data.instanceMirror.size());
-		data.batchCount = static_cast<uint32_t>(data.batchMirror.size());
+		// None to cull where nothing is in it, whatever the batches were made for: they stay for what comes next, and a list
+		// that once had something was culled and drawn empty ever after (the outlines, their targets with them).
+		const bool any = data.liveInstances > 0 || !data.bins.empty();
+		data.batchCount = any ? static_cast<uint32_t>(data.batchMirror.size()) : 0u;
 	}
 	SfeCullView GpuScene::frustumParams(const FrustumModule::Frustum& frustum) const {
 		SfeCullView params{};

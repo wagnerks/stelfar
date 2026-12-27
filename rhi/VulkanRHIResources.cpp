@@ -2593,6 +2593,44 @@ namespace SFE::Render {
 		}
 	}
 
+	void VulkanRHI::cmdCopyTexture(const CommandListHandle cmd, const TextureHandle src, const TextureHandle dst, const TextureCopy* copies,
+		const size_t count)
+	{
+		const auto* list = getLive(m_commandLists, cmd.id);
+		auto* source = getLive(m_textures, src.id);
+		auto* destination = getLive(m_textures, dst.id);
+		if (!list || !list->recording || !source || !destination || !source->image || !destination->image) {
+			return;
+		}
+		if (list->activeFramebuffer) {
+			RhiLog::error("VulkanRHI: cmdCopyTexture inside a render pass; refused");
+			return;
+		}
+		std::vector<VkImageCopy> regions;
+		regions.reserve(count);
+		for (size_t i = 0; i < count; ++i) {
+			const auto& one = copies[i];
+			if (!textureCopyFits(source->desc, destination->desc, one)) {
+				continue;
+			}
+			auto& region = regions.emplace_back();
+			region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, one.srcLevel, one.srcLayer, 1 };
+			region.srcOffset = { static_cast<int32_t>(one.srcX), static_cast<int32_t>(one.srcY), 0 };
+			region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, one.dstLevel, one.dstLayer, 1 };
+			region.dstOffset = { static_cast<int32_t>(one.dstX), static_cast<int32_t>(one.dstY), 0 };
+			region.extent = { one.width, one.height, 1 };
+		}
+		if (regions.empty()) {
+			return;
+		}
+		ensureTextureLayout(list->cmd, *source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+		ensureTextureLayout(list->cmd, *destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+		vkCmdCopyImage(list->cmd, source->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination->image,
+			VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(regions.size()), regions.data());
+		ensureTextureLayout(list->cmd, *source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		ensureTextureLayout(list->cmd, *destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	}
+
 	void VulkanRHI::collectPassCounts() {
 		auto& counts = gPassCounts;
 		if (!counts.path || !m_pipelineStatistics) {

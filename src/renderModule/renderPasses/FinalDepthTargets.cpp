@@ -45,7 +45,13 @@ namespace SFE::Render::RenderPasses {
 	}
 
 	void TransparentLayer::resize(SystemsModule::RenderData& data) {
-		screenTarget(*data.resources, kSceneCopy, mCopy, mCopyFbo, {});
+		mResources = data.resources;
+		// Made again at the new size by the next layer drawn.
+		mCopy.reset();
+	}
+
+	const ScreenTarget& TransparentLayer::copy() {
+		return mCopy.use([this] { return screenTarget(*mResources, kSceneCopy, {}); });
 	}
 
 	void TransparentLayer::layout(DescriptorSetLayoutDesc& desc) {
@@ -59,18 +65,18 @@ namespace SFE::Render::RenderPasses {
 		mDestination = mTargets.get(data, mPass);
 		mDepth = data.frame.texture(FrameId::SceneDepth);
 		mNearest = data.frame.sampler(FrameId::SceneDepth);
-		return mSource && mDestination && mDepth && mNearest && mCopy.get() && mCopyFbo.get() && mLinear.get();
+		return mSource && mDestination && mDepth && mNearest && mResources && mLinear.get();
 	}
 
-	WriteDescriptor TransparentLayer::colour(const DescriptorSetHandle set) const {
-		return { .set = set, .binding = kColour, .images{ { mCopy, mLinear } } };
+	WriteDescriptor TransparentLayer::colour(const DescriptorSetHandle set) {
+		return { .set = set, .binding = kColour, .images{ { copy().texture, mLinear } } };
 	}
 
 	WriteDescriptor TransparentLayer::depth(const DescriptorSetHandle set) const {
 		return { .set = set, .binding = kDepth, .images{ { mDepth, mNearest } } };
 	}
 
-	void TransparentLayer::begin(const CommandListHandle cmd) const {
+	void TransparentLayer::begin(const CommandListHandle cmd) {
 		auto* rhi = Engine::instance()->rhi();
 		const auto& screen = Engine::instance()->getWindow()->getScreenData();
 		RenderPassBeginInfo begin;
@@ -78,7 +84,7 @@ namespace SFE::Render::RenderPasses {
 		begin.renderPass = mPass;
 		begin.width = screen.renderW;
 		begin.height = screen.renderH;
-		rhi->cmdBlit(cmd, mSource, mCopyFbo, BlitMask::Color, BlitFilter::Nearest);
+		rhi->cmdBlit(cmd, mSource, copy().framebuffer, BlitMask::Color, BlitFilter::Nearest);
 		rhi->cmdBeginRenderPass(cmd, begin);
 	}
 }

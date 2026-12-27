@@ -28,6 +28,8 @@ namespace SFE::Render {
 	};
 	// White, opaque: all of what it multiplies.
 	const PlainTexel* whiteTexel();
+	// Nothing at all, all four 0: what is added, where there is none. Read with whiteTexel's sampler.
+	TextureHandle clearTexture();
 	// A normal map's flat (0.5, 0.5, 1): the surface's own normal.
 	const PlainTexel* flatNormalTexel();
 

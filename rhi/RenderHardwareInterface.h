@@ -128,6 +128,7 @@ namespace SFE::Render
 		// Block compressed, 4x4 texels a block: sampled only, given level by level as blocks (imageBytes).
 		BC4_UNORM, // red alone, 8 bytes a block
 		BC7_UNORM, // RGBA, 16 bytes a block
+		BC7_SRGB,  // the same, its colour kept in sRGB and read linear, as SRGB8_ALPHA8's
 	};
 
 	// What a sampled texture's channels read: as stored, or its red as grey -- r, g and b all the red, alpha 1.
@@ -350,7 +351,7 @@ namespace SFE::Render
 	};
 
 	inline bool isBlockCompressed(TextureFormat format) {
-		return format == TextureFormat::BC4_UNORM || format == TextureFormat::BC7_UNORM;
+		return format == TextureFormat::BC4_UNORM || format == TextureFormat::BC7_UNORM || format == TextureFormat::BC7_SRGB;
 	}
 
 	// The levels a texture is made with on every backend, its desc's mipLevels as made: one for a multisampled texture and
@@ -464,7 +465,8 @@ namespace SFE::Render
 		case TextureFormat::RGBA12: return 4;
 		// Given in blocks (imageBytes): a texel is no whole number of bytes.
 		case TextureFormat::BC4_UNORM:
-		case TextureFormat::BC7_UNORM: return 0;
+		case TextureFormat::BC7_UNORM:
+		case TextureFormat::BC7_SRGB: return 0;
 		}
 		return 4;
 	}
@@ -534,6 +536,20 @@ namespace SFE::Render
 		// The rate image of a pass that has one (RenderPassDesc::shadingRate), a texture made with TextureUsage::ShadingRate.
 		std::optional<FramebufferAttachmentDesc> shadingRate;
 	};
+
+	// A part of one texture's level and layer copied into another's (RenderHardwareInterface::cmdCopyTexture): where from
+	// in the source's texels, where to in the destination's, how large in the source's.
+	struct TextureCopy {
+		uint32_t srcLevel = 0, srcLayer = 0, srcX = 0, srcY = 0;
+		uint32_t dstLevel = 0, dstLayer = 0, dstX = 0, dstY = 0;
+		uint32_t width = 0, height = 0;
+	};
+	// Whether that copy can be made, by one rule on every backend, said why not in the log: both textures of a sample a
+	// texel, no depth, volume, cube or grey among them; both parts inside their levels; and one format -- or, into a block
+	// compressed one, texels that are its blocks: RGBA32UI into those of 16 bytes, RG32UI into those of 8, a texel a block
+	// (what a compute shader packs, which can write no compressed texture itself). Parts of a compressed texture are whole
+	// blocks.
+	bool textureCopyFits(const TextureDesc& src, const TextureDesc& dst, const TextureCopy& copy);
 
 	// How cmdBlit moves one attachment into another, the same on every backend (the rule at cmdBlit). Copy: as it is.
 	// Resolve: a multisampled colour's samples averaged into one. Scale: drawn over the destination by the filter, a
@@ -1132,6 +1148,10 @@ namespace SFE::Render
 			size_t size = 0;
 		};
 		virtual void cmdCopyBufferRegions(CommandListHandle cmd, BufferHandle src, BufferHandle dst, const BufferCopy* regions, size_t count);
+		// `count` parts of one texture copied into another at this point in the list, outside a render pass, by the rule
+		// every backend keeps (textureCopyFits; a part it refuses is left out): after what the list wrote the source by
+		// before (a dispatch, a pass), before what reads the destination after, with no barrier of the caller's.
+		virtual void cmdCopyTexture(CommandListHandle cmd, TextureHandle src, TextureHandle dst, const TextureCopy* copies, size_t count) = 0;
 
 		// One list per call. Submit a list before beginning the next one: Vulkan records every list of a
 		// frame into the same command buffer, so a second open list overwrites the first.

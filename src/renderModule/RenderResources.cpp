@@ -188,4 +188,11 @@ namespace SFE::Render {
 		fb.colorAttachments = { { texture.get() } };
 		framebuffer = own(Engine::instance()->rhi()->createFramebuffer(fb));
 	}
+
+	ScreenTarget screenTarget(Resources& resources, const std::string& name, const RenderPassHandle renderPass, const TextureFormat format,
+		const int divisor, const bool post) {
+		ScreenTarget target;
+		screenTarget(resources, name, target.texture, target.framebuffer, renderPass, format, divisor, post);
+		return target;
+	}
 }

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "renderModule/Held.h"
+#include "renderModule/RenderResources.h"
+#include "renderModule/WhileUsed.h"
 
 namespace SFE::SystemsModule {
 	struct RenderData;
@@ -31,16 +33,18 @@ namespace SFE::Render::RenderPasses {
 		static void layout(DescriptorSetLayoutDesc& desc);
 		RenderPassHandle pass() const { return mPass; }
 		bool prepare(const SystemsModule::RenderData& data);
-		WriteDescriptor colour(DescriptorSetHandle set) const;
+		// The picture behind, as begin copies it: for what draws this frame.
+		WriteDescriptor colour(DescriptorSetHandle set);
 		WriteDescriptor depth(DescriptorSetHandle set) const;
-		void begin(CommandListHandle cmd) const;
+		void begin(CommandListHandle cmd);
 
 	private:
 		FinalDepthTargets mTargets;
 		Held<RenderPassHandle> mPass;
 		Held<SamplerHandle> mLinear;
-		Held<TextureHandle> mCopy;
-		Held<FramebufferHandle> mCopyFbo;
+		const ScreenTarget& copy();
+		Resources* mResources = nullptr;
+		WhileUsed<ScreenTarget> mCopy{ "Picture behind a refractive layer" };
 		FramebufferHandle mSource, mDestination;
 		TextureHandle mDepth;
 		SamplerHandle mNearest;

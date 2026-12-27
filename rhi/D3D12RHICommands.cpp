@@ -756,6 +756,16 @@ namespace SFE::Render {
 		m->rec.copyBuffer(cmd, { src, dst, srcOffset, dstOffset, size });
 	}
 
+	void D3D12RHI::cmdCopyTexture(const CommandListHandle cmd, const TextureHandle src, const TextureHandle dst, const TextureCopy* copies,
+		const size_t count)
+	{
+		const auto* source = live(m->textures, src.id);
+		const auto* destination = live(m->textures, dst.id);
+		if (source && destination) {
+			m->rec.copyTexture(cmd, src, source->desc, dst, destination->desc, copies, count);
+		}
+	}
+
 	void D3D12RHI::cmdBeginRegion(const CommandListHandle cmd, const char* name) {
 		m->rec.region(cmd, name);
 	}
@@ -1788,6 +1798,31 @@ namespace SFE::Render {
 		gpuWrote(cmd.dst.id);
 	}
 
+	void D3D12RHI::Impl::execCopyTexture(const D3DCommon::CmdCopyTexture& cmd) {
+		auto* source = live(textures, cmd.src.id);
+		auto* destination = live(textures, cmd.dst.id);
+		if (!source || !destination) {
+			return;
+		}
+		for (const auto& copy : cmd.copies) {
+			textureState(*source, D3D12_RESOURCE_STATE_COPY_SOURCE, copy.srcLevel, 1, copy.srcLayer, 1);
+			textureState(*destination, D3D12_RESOURCE_STATE_COPY_DEST, copy.dstLevel, 1, copy.dstLayer, 1);
+		}
+		flushBarriers();
+		for (const auto& copy : cmd.copies) {
+			D3D12_TEXTURE_COPY_LOCATION to{};
+			to.pResource = destination->resource.Get();
+			to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+			to.SubresourceIndex = subresource(*destination, copy.dstLevel, copy.dstLayer);
+			D3D12_TEXTURE_COPY_LOCATION from{};
+			from.pResource = source->resource.Get();
+			from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+			from.SubresourceIndex = subresource(*source, copy.srcLevel, copy.srcLayer);
+			const D3D12_BOX box{ copy.srcX, copy.srcY, 0, copy.srcX + copy.width, copy.srcY + copy.height, 1 };
+			list->CopyTextureRegion(&to, copy.dstX, copy.dstY, 0, &from, &box);
+		}
+	}
+
 	void D3D12RHI::Impl::replay(D3DCommon::CommandList& commands) {
 		// Nothing is bound when a list begins, as on Vulkan.
 		for (auto& point : r.point) {
@@ -1890,6 +1925,9 @@ namespace SFE::Render {
 			}
 			else if (const auto* c = std::get_if<D3DCommon::CmdCopyBuffer>(&command)) {
 				execCopyBuffer(*c);
+			}
+			else if (const auto* c = std::get_if<D3DCommon::CmdCopyTexture>(&command)) {
+				execCopyTexture(*c);
 			}
 			else if (const auto* c = std::get_if<D3DCommon::CmdRegion>(&command)) {
 				if (c->begin) {

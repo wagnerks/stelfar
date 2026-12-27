@@ -110,6 +110,7 @@ namespace SFE::Render
 		switch (f) {
 		case TextureFormat::BC4_UNORM: return GL_COMPRESSED_RED_RGTC1;
 		case TextureFormat::BC7_UNORM: return GL_COMPRESSED_RGBA_BPTC_UNORM;
+		case TextureFormat::BC7_SRGB: return GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM;
 		case TextureFormat::R8: return GL_R8;
 		case TextureFormat::R8_SNORM: return GL_R8_SNORM;
 		case TextureFormat::R16: return GL_R16;
@@ -1285,6 +1286,9 @@ namespace SFE::Render
 			}
 			else if constexpr (std::is_same_v<T, CmdCopyBuffer>) {
 				execCopyBuffer(recorded);
+			}
+			else if constexpr (std::is_same_v<T, CmdCopyTexture>) {
+				execCopyTexture(recorded);
 			}
 		}, command);
 	}
@@ -4178,6 +4182,42 @@ namespace SFE::Render
 		}
 		glCopyNamedBufferSubData(s->id, d->id, static_cast<GLintptr>(copy.srcOffset), static_cast<GLintptr>(copy.dstOffset),
 			static_cast<GLsizeiptr>(copy.size));
+	}
+
+	void OpenGLRHI::cmdCopyTexture(CommandListHandle cmd, TextureHandle src, TextureHandle dst, const TextureCopy* copies, size_t count)
+	{
+		GLCommandList* list = recordingList(cmd);
+		const auto* s = getLive(textures, src.id);
+		const auto* d = getLive(textures, dst.id);
+		if (!list || !s || !d) {
+			return;
+		}
+		CmdCopyTexture command{ src, dst, {} };
+		for (size_t i = 0; i < count; ++i) {
+			if (textureCopyFits(s->desc, d->desc, copies[i])) {
+				command.copies.push_back(copies[i]);
+			}
+		}
+		if (!command.copies.empty()) {
+			list->commands.emplace_back(std::move(command));
+		}
+	}
+
+	void OpenGLRHI::execCopyTexture(const CmdCopyTexture& copy)
+	{
+		const auto* s = getLive(textures, copy.src.id);
+		const auto* d = getLive(textures, copy.dst.id);
+		if (!s || !d || s->id == 0 || d->id == 0) {
+			return;
+		}
+		// What a dispatch before it wrote into the source as an image.
+		glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
+		for (const auto& c : copy.copies) {
+			glCopyImageSubData(s->id, ToOpenglTargetType(s->desc.dimension), static_cast<GLint>(c.srcLevel), static_cast<GLint>(c.srcX),
+				static_cast<GLint>(c.srcY), static_cast<GLint>(c.srcLayer), d->id, ToOpenglTargetType(d->desc.dimension),
+				static_cast<GLint>(c.dstLevel), static_cast<GLint>(c.dstX), static_cast<GLint>(c.dstY), static_cast<GLint>(c.dstLayer),
+				static_cast<GLsizei>(c.width), static_cast<GLsizei>(c.height), 1);
+		}
 	}
 
 	void OpenGLRHI::execUpdateBuffer(BufferHandle handle, size_t offset, size_t size, const void* data)

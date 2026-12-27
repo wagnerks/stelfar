@@ -414,6 +414,10 @@ namespace SFE::Render {
 		const size_t count) {
 		m_backend->cmdCopyBufferRegions(cmd, src, dst, regions, count);
 	}
+	void RhiSwitch::cmdCopyTexture(const CommandListHandle cmd, const TextureHandle src, const TextureHandle dst, const TextureCopy* copies,
+		const size_t count) {
+		m_backend->cmdCopyTexture(cmd, src, dst, copies, count);
+	}
 	void RhiSwitch::submit(const CommandListHandle list) { m_backend->submit(list); }
 	void RhiSwitch::present() { m_backend->present(); }
 	double RhiSwitch::lastGpuMs() const { Inside in(m_gate); return m_backend->lastGpuMs(); }

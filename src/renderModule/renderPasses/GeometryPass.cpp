@@ -315,12 +315,8 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		slot.gFramebuffer = own(rhi->createFramebuffer(mainFboDesc));
 	}
 	target("Light marks", lightsBuffer, TextureFormat::RGBA8, color);
-	Utils::screenTarget("Outline mask", outlinesMask, outlineFramebuffer, outlineBufferRenderPass, TextureFormat::RGBA8);
-	Utils::screenTarget("Outlines", outlinesBuffer, outlineResultFbo, outlineRenderPass, TextureFormat::RGBA8);
-	// The outline sets bind them again the next frame.
-	for (auto& textures : mTexSetsOutlines) {
-		textures.mask = {};
-	}
+	// Made again at the new size by the next thing outlined.
+	mOutlines.reset();
 	publish(renderDataHandle);
 }
 
@@ -329,13 +325,13 @@ void GeometryPass::publish(SystemsModule::RenderData& renderDataHandle) {
 	const auto s = mSampler;
 	const auto& slot = mFrames[frameSlot()];
 	frame.set(FrameId::GBufferFbo, { .framebuffer = slot.gFramebuffer });
-	frame.set(FrameId::GBufferOutlineFbo, { .framebuffer = outlineFramebuffer });
 	frame.set(FrameId::GBufferMaterial, { .texture = slot.materialBuffer, .sampler = s });
 	frame.set(FrameId::GBufferNormal, { .texture = slot.normalBuffer, .sampler = s });
 	frame.set(FrameId::GBufferAlbedo, { .texture = slot.albedoBuffer, .sampler = s });
 	frame.set(FrameId::GBufferVelocity, { .texture = slot.velocityBuffer, .sampler = s });
 	frame.set(FrameId::GBufferEmissive, { .texture = slot.emissiveBuffer, .sampler = s });
-	frame.set(FrameId::GBufferOutlines, { .texture = outlinesBuffer, .sampler = s });
+	// Until this frame outlines something.
+	frame.set(FrameId::GBufferOutlines, {});
 	frame.set(FrameId::GBufferLights, { .texture = lightsBuffer, .sampler = s });
 	frame.set(FrameId::GBufferDepth, { .texture = slot.depthsBuffer, .sampler = s });
 }
@@ -456,14 +452,17 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		shadeGround(renderDataHandle, cmd);
 	}
 
-	if (outlinePipeline && outlineFramebuffer && outlineVisible) {
+	if (outlinePipeline && gBufferOutlinePipeline && outlineVisible) {
 		const int rw = Engine::instance()->getWindow()->getScreenData().renderW;
 		const int rh = Engine::instance()->getWindow()->getScreenData().renderH;
-		needClearOutlines = true;
+		const auto& outlines = mOutlines.use([&] {
+			return Outlines{ screenTarget(*renderDataHandle.resources, name() + ".outlineMask", outlineBufferRenderPass, TextureFormat::RGBA8),
+				screenTarget(*renderDataHandle.resources, name() + ".outlines", outlineRenderPass, TextureFormat::RGBA8) };
+		});
 
 		RenderPassBeginInfo beginGBuf;
 		beginGBuf.renderPass = outlineBufferRenderPass;
-		beginGBuf.framebuffer = outlineFramebuffer;
+		beginGBuf.framebuffer = outlines.mask.framebuffer;
 		beginGBuf.width = rw;
 		beginGBuf.height = rh;
 		rhi->cmdBeginRenderPass(cmd, beginGBuf);
@@ -501,10 +500,10 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		}
 		rhi->cmdEndRenderPass(cmd);
 
-		if (outlineResultFbo && mOutlineView.screenBox) {
+		if (outlines.glow.framebuffer && mOutlineView.screenBox) {
 			RenderPassBeginInfo beginOutlines;
 			beginOutlines.renderPass = outlineRenderPass;
-			beginOutlines.framebuffer = outlineResultFbo;
+			beginOutlines.framebuffer = outlines.glow.framebuffer;
 			beginOutlines.width = rw;
 			beginOutlines.height = rh;
 			rhi->cmdBeginRenderPass(cmd, beginOutlines);
@@ -523,7 +522,7 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 					.images{ {tex, mSampler} }
 				});
 			};
-			bindIfChanged(27, outlinesMask, outlineTextures.mask);
+			bindIfChanged(27, outlines.mask.texture, outlineTextures.mask);
 			if (mOutlineView.screenBox.id != outlineTextures.box.id) {
 				outlineTextures.box = mOutlineView.screenBox;
 				writes.push_back({ .set = outlineTextures.set, .binding = 39, .buffers{ { mOutlineView.screenBox } } });
@@ -534,30 +533,8 @@ void GeometryPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 			rhi->cmdBindDescriptorSets(cmd, outlinePipeline, 0, outlineTextures.set.address(), 1);
 			Utils::renderQuad(cmd);
 			rhi->cmdEndRenderPass(cmd);
+			renderDataHandle.frame.set(FrameId::GBufferOutlines, { .texture = outlines.glow.texture, .sampler = mSampler });
 		}
-	}
-	else if (outlinePipeline && needClearOutlines) {
-		const int rw = Engine::instance()->getWindow()->getScreenData().renderW;
-		const int rh = Engine::instance()->getWindow()->getScreenData().renderH;
-		if (outlineFramebuffer) {
-			RenderPassBeginInfo beginGBuf;
-			beginGBuf.renderPass = outlineBufferRenderPass;
-			beginGBuf.framebuffer = outlineFramebuffer;
-			beginGBuf.width = rw;
-			beginGBuf.height = rh;
-			rhi->cmdBeginRenderPass(cmd, beginGBuf);
-			rhi->cmdEndRenderPass(cmd);
-		}
-		if (outlineResultFbo) {
-			RenderPassBeginInfo beginOutlines;
-			beginOutlines.renderPass = outlineRenderPass;
-			beginOutlines.framebuffer = outlineResultFbo;
-			beginOutlines.width = rw;
-			beginOutlines.height = rh;
-			rhi->cmdBeginRenderPass(cmd, beginOutlines);
-			rhi->cmdEndRenderPass(cmd);
-		}
-		needClearOutlines = false;
 	}
 }
 
