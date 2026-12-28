@@ -60,6 +60,11 @@ namespace {
 		SFE::Render::Rounds::state(desc, fragmentShader, SFE::Render::Rounds::declaredBy(fragmentShader.substr(0, fragmentShader.find('?'))));
 	}
 
+	// What a G-buffer pipeline is kept by.
+	std::string gBufferKey(const std::string& vs, const std::string& fs, const SFE::Render::PolygonFillMode fillMode, const bool cullBack, const bool tessellated) {
+		return vs + "|" + fs + (fillMode == SFE::Render::PolygonFillMode::Line ? "|line" : "|fill") + (cullBack ? "|back" : "") + (tessellated ? "|tess" : "");
+	}
+
 	// The pipelines a material of `rounds` is drawn with (Rounds::shaders), each made by `make`.
 	template <typename Make>
 	std::vector<SFE::Render::PipelineHandle> roundPipelines(const std::string& fragment, const uint32_t rounds, Make&& make) {
@@ -168,7 +173,6 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 		mVoxelPlainPipeline = own(renderDataHandle.scene->voxelPipeline(pipelineDesc, frameLayout, "SFE_NO_WORDS"));
 		mImpostorPlainPipeline = own(renderDataHandle.scene->impostorPipeline(pipelineDesc, frameLayout, "SFE_NO_WORDS"));
 	}
-	mGBufferPipelines.emplace(std::string(ComponentsModule::DefaultGBufferVS) + "|" + ComponentsModule::DefaultGBufferFS, geometryPipeline);
 
 	RenderPassDesc gbrp;
 	gbrp.colorAttachmentCount = 1;
@@ -218,6 +222,7 @@ void GeometryPass::init(SystemsModule::RenderData& renderDataHandle) {
 
 void GeometryPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 	(void)renderDataHandle;
+	mGBufferPipelines.frame();
 	auto* rhi = Engine::instance()->rhi();
 	auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 	if (!rhi || !renderSystem) {
@@ -977,7 +982,7 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 		| (group.skinned ? 8u : 0u) | (group.worded ? 16u : 0u) | (cullBack ? 32u : 0u) | (group.tessellated ? 64u : 0u)
 		| (group.nearFade ? 128u : 0u) | (group.clustered ? 256u : 0u);
 	const uint32_t reloads = SFE::ShaderModule::shaderReloads();
-	if (resolved.switches == switches && resolved.reloads == reloads && resolved.vertexShader == group.vertexShader
+	if (!resolved.making && resolved.switches == switches && resolved.reloads == reloads && resolved.vertexShader == group.vertexShader
 		&& resolved.fragmentShader == group.fragmentShader) {
 		return resolved;
 	}
@@ -991,43 +996,56 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 	// Whether it reads words and fades near the eye, as the group's own shader would: the pre-pass and the surface over it
 	// the same variant, so they cut alike.
 	const bool readsWords = group.worded || !wordless;
+	resolved.making = false;
+	const auto get = [&](const std::string& shader) {
+		const auto got = getGBufferPipeline(vertex, shader, fillMode, cullBack, group.tessellated, kind);
+		resolved.making = resolved.making || got.making;
+		return got.pipeline;
+	};
 	if (laid) {
 		resolved.rounds = 1;
-		resolved.pipelines.push_back(getGBufferPipeline(vertex, GpuScene::fragmentVariant(kMaskedDepthFS, readsWords, group.nearFade), fillMode,
-			cullBack, group.tessellated, kind));
-		resolved.pipelines.push_back(getGBufferPipeline(vertex, GpuScene::fragmentVariant(kMaskedEarlyFS, readsWords, group.nearFade), fillMode,
-			cullBack, group.tessellated, kind));
-		return resolved;
+		resolved.pipelines.push_back(get(GpuScene::fragmentVariant(kMaskedDepthFS, readsWords, group.nearFade)));
+		resolved.pipelines.push_back(get(GpuScene::fragmentVariant(kMaskedEarlyFS, readsWords, group.nearFade)));
 	}
-	const auto fragment = GpuScene::fragmentVariant(group.fragmentShader, readsWords, group.nearFade);
-	resolved.pipelines = roundPipelines(fragment, Rounds::declaredBy(group.fragmentShader).rounds, [&](const std::string& shader) {
-		return getGBufferPipeline(vertex, shader, fillMode, cullBack, group.tessellated, kind);
-	});
-	resolved.rounds = static_cast<uint32_t>(resolved.pipelines.size());
+	else {
+		resolved.pipelines = roundPipelines(GpuScene::fragmentVariant(group.fragmentShader, readsWords, group.nearFade),
+			Rounds::declaredBy(group.fragmentShader).rounds, get);
+		resolved.rounds = static_cast<uint32_t>(resolved.pipelines.size());
+	}
+	if (resolved.making) {
+		// All of them or none: the plain surface till then where that is made -- a cut-out would be drawn whole by it.
+		resolved.pipelines.clear();
+		resolved.rounds = 1;
+		if (const auto plain = group.cutout ? PipelineHandle{} : mGBufferPipelines.made(gBufferKey(vertex,
+			GpuScene::fragmentVariant(ComponentsModule::DefaultGBufferSolidFS, readsWords, group.nearFade), fillMode, cullBack, group.tessellated))) {
+			resolved.pipelines.push_back(plain);
+		}
+	}
 	return resolved;
 }
 
-SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& vertexShader, const std::string& fragmentShader,
+SFE::Render::MaterialPipelines::Got GeometryPass::getGBufferPipeline(const std::string& vertexShader, const std::string& fragmentShader,
 	const Render::PolygonFillMode fillMode, const bool cullBack, const bool tessellated, const GpuScene::VertexKind kind) {
 	const std::string vs = vertexShader.empty() ? ComponentsModule::DefaultGBufferVS : vertexShader;
 	const std::string fs = fragmentShader.empty() ? ComponentsModule::DefaultGBufferFS : fragmentShader;
-	const auto key = vs + "|" + fs + (fillMode == PolygonFillMode::Line ? "|line" : "|fill") + (cullBack ? "|back" : "")
-		+ (tessellated ? "|tess" : "");
-	if (const auto it = mGBufferPipelines.find(key); it != mGBufferPipelines.end()) {
-		return it->second;
-	}
+	return mGBufferPipelines.get(gBufferKey(vs, fs, fillMode, cullBack, tessellated), [=, desc = mGBufferPipelineDesc, plain = geometryPipeline] {
+		return makeGBufferPipeline(vs, fs, desc, plain, fillMode, cullBack, tessellated, kind);
+	});
+}
 
+SFE::Render::MaterialPipelines::Made GeometryPass::makeGBufferPipeline(const std::string& vs, const std::string& fs, GraphicsPipelineDesc desc,
+	const Held<PipelineHandle>& plain, const Render::PolygonFillMode fillMode, const bool cullBack, const bool tessellated, const GpuScene::VertexKind kind) {
 	auto* rhi = Engine::instance()->rhi();
-	const auto vert = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, vs));
-	const auto frag = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, fs));
+	MaterialPipelines::Made out;
+	const auto vert = keep(out.shaders, rhi->loadShader(ShaderStage::Vertex, vs));
+	const auto frag = keep(out.shaders, rhi->loadShader(ShaderStage::Fragment, fs));
 	if (!vert || !frag) {
 		LogsModule::Logger::LOG_WARNING("GBuffer shader missing: %s / %s", vs.c_str(), fs.c_str());
-		// Remember the failure: otherwise the broken shader is recompiled every draw group, every frame.
-		mGBufferPipelines.emplace(key, geometryPipeline);
-		return geometryPipeline;
+		// The failure is kept: otherwise the broken shader is compiled again every draw group, every frame.
+		out.pipeline = plain;
+		return out;
 	}
 
-	auto desc = mGBufferPipelineDesc;
 	desc.shaders.vertex = vert;
 	desc.shaders.fragment = frag;
 	desc.fillMode = fillMode;
@@ -1036,8 +1054,8 @@ SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& 
 	// A displaced relief: each triangle a patch, cut by its size on screen and moved by its heights. Without the
 	// device's tessellation (or its shaders), drawn as it is, its parallax alone.
 	if (tessellated) {
-		const auto control = keep(mShaders, rhi->loadShader(ShaderStage::TessControl, ComponentsModule::DefaultGBufferReliefTCS));
-		const auto evaluation = keep(mShaders, rhi->loadShader(ShaderStage::TessEval, ComponentsModule::DefaultGBufferReliefTES));
+		const auto control = keep(out.shaders, rhi->loadShader(ShaderStage::TessControl, ComponentsModule::DefaultGBufferReliefTCS));
+		const auto evaluation = keep(out.shaders, rhi->loadShader(ShaderStage::TessEval, ComponentsModule::DefaultGBufferReliefTES));
 		if (control && evaluation) {
 			desc.shaders.tessControl = control;
 			desc.shaders.tessEval = evaluation;
@@ -1071,9 +1089,8 @@ SFE::Render::PipelineHandle GeometryPass::getGBufferPipeline(const std::string& 
 	else {
 		roundState(desc, fs);
 	}
-	const PipelineHandle pipeline = rhi->createGraphicsPipeline(desc);
-	mGBufferPipelines.emplace(key, own(pipeline));
-	return pipeline;
+	out.pipeline = own(rhi->createGraphicsPipeline(desc));
+	return out;
 }
 
 void GeometryPass::initGrid(const Render::DescriptorSetLayoutHandle frameLayout) {
@@ -1155,6 +1172,19 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 		"may differ over a block, root of the mean square (of 0..1 of the picture's brightness, as shown), for one fragment to shade both: "
 		"the higher, the more of the picture shaded coarsely. The picture's shadows and what is drawn over the G-buffer "
 		"count as well, though a coarse G-buffer blurs neither.", .min = 0.f, .max = 0.2f });
+	static float& plainError = SFE::Params::value("Render", "coarsePlainError", 0.01f, { .help = "The same limit where the "
+		"block is plain the other way: lines (ripples, planks) on a plain face, whose loss nothing hides. Never over coarseError.",
+		.min = 0.f, .max = 0.2f });
+	static float& hides = SFE::Params::value("Render", "coarseHides", 1.5f, { .help = "Between those two limits, how much two "
+		"pixels may differ one way for as much as they do the other way: a block's grain hides the loss of what is in it.",
+		.min = 0.f, .max = 10.f });
+	static float& looked = SFE::Params::value("Render", "coarseLooked", 16.f, { .help = "One frame in how many a block that "
+		"may be shaded coarsely is shaded finely, to be judged by what is there (lines two pixels apart, shaded coarsely, are one "
+		"plain face): the fewer, the sooner such a block comes fine and the less coarse shading saves. 0: never.",
+		.min = 0.f, .max = 256.f });
+	static uint32_t frame = 0;
+	const uint32_t every = static_cast<uint32_t>((std::max)(looked, 0.f));
+	const uint32_t turn = every ? frame++ % every : 0;
 	auto* rhi = Engine::instance()->rhi();
 	const auto picture = renderDataHandle.frame.texture(FrameId::Final);
 	// Just made (a resize): what the frame before showed was of another size, and may be gone; a pixel a fragment.
@@ -1174,8 +1204,9 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	const struct {
 		float render[4];
+		float limits[4];
 	} params{ { static_cast<float>((std::max)(1, screen.renderW)), static_cast<float>((std::max)(1, screen.renderH)),
-		static_cast<float>(rhi->shadingRateTexel()), error } };
+		static_cast<float>(rhi->shadingRateTexel()), static_cast<float>(every) }, { error, plainError, hides, static_cast<float>(turn) } };
 	const auto uniforms = rhi->allocTransient(params);
 	const auto set = mRateSets.now();
 	std::vector<WriteDescriptor> writes(4);
