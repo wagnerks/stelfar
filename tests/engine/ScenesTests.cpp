@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include <imgui.h>
+#include <imgui_internal.h>
 #include <json/value.h>
 
 #include "EngineTestFixture.h"
@@ -208,6 +210,52 @@ namespace SFE::EngineTests {
 		ASSERT_NE(found, all.end());
 		EXPECT_EQ(found->name, "scenes_one");
 		EXPECT_TRUE(found->group.empty());
+	}
+
+	// The debug window: the row of a scene pressed with the mouse is a change to it.
+	TEST(Scenes, ARowOfTheDebugWindowChangesToItsScene) {
+		const Finally back(backToNone);
+		const auto one = writeScene("scenes_one", "a pine");
+		auto* restore = ImGui::GetCurrentContext();
+		auto* context = ImGui::CreateContext();
+		ImGui::SetCurrentContext(context);
+		const Finally gone([&] {
+			ImGui::DestroyContext(context);
+			ImGui::SetCurrentContext(restore);
+		});
+		auto& io = ImGui::GetIO();
+		io.IniFilename = nullptr;
+		io.DisplaySize = { 600.f, 2000.f };
+		io.DeltaTime = 1.f / 60.f;
+		io.Fonts->Build();
+		ImGuiID row = 0;
+		const auto draw = [&] {
+			ImGui::NewFrame();
+			ImGui::SetNextWindowPos({ 0.f, 0.f });
+			ImGui::SetNextWindowSize({ 600.f, 2000.f });
+			ImGui::Begin("Scenes under test");
+			Scenes::drawPanel();
+			ImGui::PushID(one.c_str());
+			row = ImGui::GetID("scenes_one");
+			ImGui::PopID();
+			ImGui::End();
+			ImGui::Render();
+		};
+		draw();
+		// The mouse down the window till it is over the row.
+		float y = 0.f;
+		for (; y < 2000.f && context->HoveredId != row; y += 6.f) {
+			io.AddMousePosEvent(300.f, y);
+			draw();
+		}
+		ASSERT_EQ(context->HoveredId, row) << "no such row in the window";
+		io.AddMouseButtonEvent(0, true);
+		draw();
+		io.AddMouseButtonEvent(0, false);
+		draw();
+		step();
+		EXPECT_EQ(Scenes::current(), one);
+		EXPECT_EQ(thingsNamed("a pine"), 1);
 	}
 
 	// ===== A scene over another (propertiesModule/SceneOver.h) ================================================
