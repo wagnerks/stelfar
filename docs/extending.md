@@ -90,9 +90,9 @@ is described in its header.
   its coarse blocks stand out of the picture as squares: its derivatives over `sfeFragmentPixels()`, and
   `sfePixelWidth()` in the place of `fwidth` (`sfe_fragment_pixels.glsl`; `sfeFilteredRoughness` and `sfeDecals` do).
   Read by the coarse fragment's, the detail that would bring the block back to fine is never drawn, and what fades out
-  with distance is gone a step nearer the eye there. What it lays by its place it looks up at one of the fragment's own
-  pixels (`sfeAtShadedPixel`; `g_buffer_solid.fs` not yet): at the fragment's middle, lines two pixels apart come out one
-  plain tone that nothing tells from a plain face. `Render/coarseShading` off, or
+  with distance is gone a step nearer the eye there. What a coarse block cannot show at all (lines two pixels apart come
+  out one plain tone) is found by shading each block finely one frame in `Render/coarseLooked`, by turns, and judging it by
+  that: it stays fine from then on. `Render/coarseShading` off, or
   a device without VK_KHR_fragment_shading_rate (`SFE_NO_SHADING_RATE=1` leaves it off), shades every pixel alone. A
   pipeline asks for it by `GraphicsPipelineDesc::coarseShading`, in a pass with `RenderPassDesc::shadingRate` and a
   framebuffer with `FramebufferDesc::shadingRate`.

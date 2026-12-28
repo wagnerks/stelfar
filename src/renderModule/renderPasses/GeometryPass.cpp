@@ -1172,12 +1172,19 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 		"may differ over a block, root of the mean square (of 0..1 of the picture's brightness, as shown), for one fragment to shade both: "
 		"the higher, the more of the picture shaded coarsely. The picture's shadows and what is drawn over the G-buffer "
 		"count as well, though a coarse G-buffer blurs neither.", .min = 0.f, .max = 0.2f });
-	static float& plainError = SFE::Params::value("Render", "coarsePlainError", 0.02f, { .help = "The same limit where the "
+	static float& plainError = SFE::Params::value("Render", "coarsePlainError", 0.01f, { .help = "The same limit where the "
 		"block is plain the other way: lines (ripples, planks) on a plain face, whose loss nothing hides. Never over coarseError.",
 		.min = 0.f, .max = 0.2f });
 	static float& hides = SFE::Params::value("Render", "coarseHides", 1.5f, { .help = "Between those two limits, how much two "
 		"pixels may differ one way for as much as they do the other way: a block's grain hides the loss of what is in it.",
 		.min = 0.f, .max = 10.f });
+	static float& looked = SFE::Params::value("Render", "coarseLooked", 16.f, { .help = "One frame in how many a block that "
+		"may be shaded coarsely is shaded finely, to be judged by what is there (lines two pixels apart, shaded coarsely, are one "
+		"plain face): the fewer, the sooner such a block comes fine and the less coarse shading saves. 0: never.",
+		.min = 0.f, .max = 256.f });
+	static uint32_t frame = 0;
+	const uint32_t every = static_cast<uint32_t>((std::max)(looked, 0.f));
+	const uint32_t turn = every ? frame++ % every : 0;
 	auto* rhi = Engine::instance()->rhi();
 	const auto picture = renderDataHandle.frame.texture(FrameId::Final);
 	// Just made (a resize): what the frame before showed was of another size, and may be gone; a pixel a fragment.
@@ -1199,7 +1206,7 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 		float render[4];
 		float limits[4];
 	} params{ { static_cast<float>((std::max)(1, screen.renderW)), static_cast<float>((std::max)(1, screen.renderH)),
-		static_cast<float>(rhi->shadingRateTexel()), 0.f }, { error, plainError, hides, 0.f } };
+		static_cast<float>(rhi->shadingRateTexel()), static_cast<float>(every) }, { error, plainError, hides, static_cast<float>(turn) } };
 	const auto uniforms = rhi->allocTransient(params);
 	const auto set = mRateSets.now();
 	std::vector<WriteDescriptor> writes(4);

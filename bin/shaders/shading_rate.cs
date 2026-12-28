@@ -10,6 +10,9 @@
 // both ways a fragment of two pixels is one more grain; but lines (ripples in mud, planks, furrows) differ across
 // themselves alone, and shaded two pixels across them, on a face plain along them, they ran together into a broad
 // pattern of their own, a square of it beside the blocks shaded finely. Such a block still goes coarse along its lines.
+// Shaded coarsely a block cannot show all it loses: lines two pixels apart meet every fragment at the same place, a plain
+// face lighter or darker than the one beside it. So each block is shaded finely one frame in so many, the blocks by turns,
+// and judged by that the frame after: with something to lose in it, it stays fine from then on.
 // A work group a block: each invocation the 2 x 2 pixels it is given of it, then their sums added up.
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -21,8 +24,8 @@ layout(SFE_SET(0, 1)) uniform sampler2D velocity;
 layout(SFE_SET(0, 2), r8ui) uniform writeonly uimage2D rates;
 
 layout(SFE_SET(0, 15), std140) uniform Params {
-    vec4 render; // xy: the render's size in pixels; z: a block's pixels a side
-    vec4 limits; // the root mean square difference two pixels may have: x at the most, y where the block is plain the other way, z of what it is the other way
+    vec4 render; // xy: the render's size in pixels; z: a block's pixels a side; w: one frame in how many a block is shaded finely, 0 none
+    vec4 limits; // the root mean square difference two pixels may have: x at the most, y where the block is plain the other way, z of what it is the other way; w: which of those frames this is
 } params;
 
 // The pairs' differences, their sum and their squares' (xy of two pixels of one fragment, were the block shaded coarsely;
@@ -30,9 +33,6 @@ layout(SFE_SET(0, 15), std140) uniform Params {
 shared vec4 across[64];
 shared vec4 down[64];
 shared vec4 pairs[64];
-// The differences between two fragments again, across and down, summed with the sign turned from each to the next: how much
-// they go up and down by turns, as the pixels go the fragments are shaded at (sfeShadedPixel).
-shared vec2 turns[64];
 
 // What a picture's texel shows as on screen, clamped to it: sfeLuma of the displayable part.
 float luma(vec3 c) {
@@ -48,14 +48,11 @@ float slopeOf(vec4 sums, vec2 n) {
 
 // The mean square of what they differ by about that slope, the block's grain: by the kind of pairs that has more of it,
 // as shaded coarsely only those between two fragments have any. (By all of them, ripples at the limit measured under half
-// of it once shaded coarsely, and the block never came back.) `turned` of it goes up and down by turns, as much of that
-// as the slope is no more than the slope, seen from the pixels the fragments are shaded at.
-float grainOf(vec4 sums, vec2 n, float turned) {
+// of it once shaded coarsely, and the block never came back.)
+float grainOf(vec4 sums, vec2 n) {
     const vec2 mean = sums.xz / max(n, vec2(1.0));
     const vec2 grain = sums.yw / max(n, vec2(1.0)) - mean * mean;
-    const float byTurns = abs(turned) / max(n.y, 1.0);
-    const float own = max(byTurns - abs(slopeOf(sums, n)), 0.0);
-    return max(max(grain.x, grain.y - byTurns * byTurns + own * own), 0.0);
+    return max(max(grain.x, grain.y), 0.0);
 }
 
 void main() {
@@ -66,7 +63,6 @@ void main() {
     vec4 mineAcross = vec4(0.0);
     vec4 mineDown = vec4(0.0);
     vec4 minePairs = vec4(0.0);
-    vec2 mineTurns = vec2(0.0);
     // Each 2 x 2 of the block: its pixels' differences across and down, as a fragment two wide or two high would lose.
     // Every other one a pixel on, across and down: a block shaded coarsely shows nothing within a fragment, only between
     // two of them, and judged by the pixels of one fragment alone it would stay coarse whatever came to be drawn there.
@@ -89,14 +85,12 @@ void main() {
             mineAcross += on.x == 0 ? vec4(sideways, 0.0, 0.0) : vec4(0.0, 0.0, sideways);
             mineDown += on.y == 0 ? vec4(downwards, 0.0, 0.0) : vec4(0.0, 0.0, downwards);
             minePairs += 2.0 * vec4(1 - on.x, on.x, 1 - on.y, on.y);
-            mineTurns += vec2(on * (1 - 2 * ((p >> 1) & 1))) * vec2(sideways.x, downwards.x);
         }
     }
     const uint at = gl_LocalInvocationIndex;
     across[at] = mineAcross;
     down[at] = mineDown;
     pairs[at] = minePairs;
-    turns[at] = mineTurns;
     memoryBarrierShared();
     barrier();
     for (uint span = 32u; span > 0u; span >>= 1u) {
@@ -104,18 +98,20 @@ void main() {
             across[at] += across[at + span];
             down[at] += down[at + span];
             pairs[at] += pairs[at + span];
-            turns[at] += turns[at + span];
         }
         memoryBarrierShared();
         barrier();
     }
     if (at == 0u) {
         const vec2 slope = vec2(slopeOf(across[0], pairs[0].xy), slopeOf(down[0], pairs[0].zw));
-        const vec2 grain = vec2(grainOf(across[0], pairs[0].xy, turns[0].x), grainOf(down[0], pairs[0].zw, turns[0].y));
+        const vec2 grain = vec2(grainOf(across[0], pairs[0].xy), grainOf(down[0], pairs[0].zw));
         const vec3 limits = params.limits.xyz * params.limits.xyz;
         const vec2 most = clamp(grain.yx * limits.z, min(limits.y, limits.x), limits.x);
         const bvec2 coarse = bvec2(slope.x * slope.x + grain.x < limits.x && grain.x < most.x,
                                    slope.y * slope.y + grain.y < limits.x && grain.y < most.y);
-        imageStore(rates, ivec2(gl_WorkGroupID.xy), uvec4((coarse.x ? 4u : 0u) | (coarse.y ? 1u : 0u)));
+        // Seven blocks down one across: those shaded finely in a frame lie apart from each other.
+        const uint every = uint(params.render.w);
+        const bool looked = every > 0u && (gl_WorkGroupID.x + 7u * gl_WorkGroupID.y) % every == uint(params.limits.w);
+        imageStore(rates, ivec2(gl_WorkGroupID.xy), uvec4(looked ? 0u : (coarse.x ? 4u : 0u) | (coarse.y ? 1u : 0u)));
     }
 }
