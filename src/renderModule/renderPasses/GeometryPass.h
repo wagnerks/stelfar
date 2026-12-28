@@ -9,6 +9,7 @@
 #include "assetsModule/TextureHandler.h"
 #include "logsModule/logger.h"
 #include "renderModule/RenderResources.h"
+#include "renderModule/MaterialPipelines.h"
 #include "renderModule/WhileUsed.h"
 #include "renderModule/GpuScene.h"
 #include "rhi/RenderHardwareInterface.h"
@@ -90,9 +91,11 @@ namespace SFE::Render::RenderPasses {
 		// are culled: a one-sided mesh, the ground. And whether it is tessellated, its mesh moved by its relief
 		// (DefaultGBufferReliefTCS and TES between the two).
 		// Its vertex input the kind's (GpuScene::vertexLayout): a clustered group's none, its vertices pulled.
-		Render::PipelineHandle getGBufferPipeline(const std::string& vertexShader, const std::string& fragmentShader,
-			Render::PolygonFillMode fillMode = Render::PolygonFillMode::Fill, bool cullBack = false, bool tessellated = false,
-			GpuScene::VertexKind kind = GpuScene::VertexKind::Skinned);
+		// One not made yet may be on its way (MaterialPipelines).
+		MaterialPipelines::Got getGBufferPipeline(const std::string& vertexShader, const std::string& fragmentShader,
+			Render::PolygonFillMode fillMode, bool cullBack, bool tessellated, GpuScene::VertexKind kind);
+		static MaterialPipelines::Made makeGBufferPipeline(const std::string& vs, const std::string& fs, GraphicsPipelineDesc desc,
+			const Held<PipelineHandle>& plain, Render::PolygonFillMode fillMode, bool cullBack, bool tessellated, GpuScene::VertexKind kind);
 		// A G-buffer group's pipelines, by its place in the scene's list (GpuScene keeps a group where it was first put):
 		// its shaders' variant names put together and looked up once, not at every draw of every frame. Resolved again when
 		// what they come of changes: the group at that place, the fill mode, the wordless switch, whether it is laid by the
@@ -103,7 +106,9 @@ namespace SFE::Render::RenderPasses {
 			uint32_t switches = UINT32_MAX;
 			uint32_t reloads = UINT32_MAX;
 			uint32_t rounds = 1;
-			// One a round; a group the pre-pass lays, its depth's and then its surface's (the early test's).
+			bool making = false; // some of its pipelines still being made: resolved again next frame
+			// One a round; a group the pre-pass lays, its depth's and then its surface's (the early test's). While they are
+			// being made, the plain surface's in their place, or none: it is not drawn yet.
 			std::vector<Render::PipelineHandle> pipelines;
 			// The set of the material's textures (mTextureSets) it was last drawn with, and their key: looked up again only
 			// when its textures change, not in the map at every draw.
@@ -155,7 +160,7 @@ namespace SFE::Render::RenderPasses {
 		std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> mFrameSetBuffers;
 
 		GraphicsPipelineDesc mGBufferPipelineDesc;
-		std::unordered_map<std::string, Held<PipelineHandle>> mGBufferPipelines;
+		MaterialPipelines mGBufferPipelines;
 		std::vector<Resolved> mResolved; // by the group's place in GpuScene::List::GBuffer
 		std::unordered_map<std::string, Held<PipelineHandle>> mGroundPatchPipelines; // by fragment shader and fill mode
 		Held<PipelineHandle> mFurPipelines[4]; // by fill mode, fill and line, without the skin and with it (GpuScene::vertexVariant)
