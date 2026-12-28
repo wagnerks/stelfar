@@ -1021,6 +1021,16 @@ namespace SFE::SystemsModule {
 		constexpr float kSilence = 0.03f;
 		constexpr float kFaint = 0.1f;
 
+		// What is heard of a recording, whatever its usual level: over a twentieth of its loud one (26 dB under it) and well
+		// over its own noise, the level a tenth of its windows are under. And how many windows under that do not end it.
+		float heardFrom(const std::vector<float>& energy, const float loud) {
+			std::vector<float> sorted = energy;
+			const auto tenth = sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 10);
+			std::nth_element(sorted.begin(), tenth, sorted.end());
+			return sorted.empty() ? 0.f : (std::max)(loud * 0.05f, *tenth * 1.5f);
+		}
+		constexpr int kHeardOver = 5;
+
 		// Where the sound of windows [begin, end) starts: at the first stretch, unbroken by a silence of `gapWindows`,
 		// that gets anywhere near the loudest of them. The loudness a recording is cut by cannot tell: a click is under
 		// 2% of its windows, so the loud level misses it and silence passes for sound.
@@ -1059,6 +1069,7 @@ namespace SFE::SystemsModule {
 		const int gapWindows = (std::max)(1, static_cast<int>(gap / kLoudnessWindow));
 		const int reach = static_cast<int>(maxLength / kLoudnessWindow) + 1;
 		const int n = static_cast<int>(energy.size());
+		std::vector<std::pair<int, int>> spans;
 		for (int w = 0; w < n;) {
 			if (energy[w] < sound) {
 				++w;
@@ -1077,14 +1088,29 @@ namespace SFE::SystemsModule {
 					break;
 				}
 			}
+			if (peak >= strong && static_cast<float>(last - begin + 1) * kLoudnessWindow >= 0.06f) {
+				spans.emplace_back(begin, last);
+			}
+		}
+		// Where the usual level is the sound's own (a recording that sounds over half its length), what is quieter in it is
+		// under `sound` and still heard: each call goes on both ways while that lasts, up to the next one.
+		const float heard = (std::min)(sound, heardFrom(energy, loud));
+		for (size_t i = 0; i < spans.size(); ++i) {
+			auto& [begin, last] = spans[i];
+			const int from = i > 0 ? spans[i - 1].second + 1 : 0;
+			const int to = i + 1 < spans.size() ? spans[i + 1].first : n;
+			for (int w = last + 1; w < to && w - last <= kHeardOver; ++w) {
+				last = energy[w] >= heard ? w : last;
+			}
+			for (int w = begin - 1; w >= from && begin - w <= kHeardOver; --w) {
+				begin = energy[w] >= heard ? w : begin;
+			}
 			// From just before its sound starts (judged by what will be played of it, at most `maxLength`) to a short tail
 			// after it last sounded.
 			const int first = soundStart(energy, begin, (std::min)(last + 1, begin + reach), gapWindows);
 			const float start = (std::max)(0.f, static_cast<float>(first - 2) * kLoudnessWindow);
 			const float end = static_cast<float>(last + 1) * kLoudnessWindow + (std::min)(gap * 0.5f, 0.15f);
-			if (peak >= strong && static_cast<float>(last - begin + 1) * kLoudnessWindow >= 0.06f) {
-				calls.emplace_back(start, (std::min)(end - start, maxLength));
-			}
+			calls.emplace_back(start, (std::min)(end - start, maxLength));
 		}
 		// Nothing in it stands out as a call (one short click, one sound loud all through): it is one sound, from where
 		// it starts; a piece past the recording's end stops at the end.

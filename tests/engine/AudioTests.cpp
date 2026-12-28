@@ -174,6 +174,26 @@ namespace SFE::EngineTests {
 		EXPECT_NEAR(calls[0].first, 0.2f - kMargin, kNear);
 	}
 
+	// A recording that sounds nearly all its length: its usual level is the sound's own, and what is quieter in it, before
+	// the loud part and after, is still played.
+	TEST(AudioCuts, ARecordingFullOfSoundIsPlayedWhole) {
+		ASSERT_TRUE(audio());
+		const auto calls = audio()->findCalls(Recording().tone(0.2f, 0.15f).tone(0.7f, 0.6f).tone(0.3f, 0.15f).tone(0.25f, 0.f).write("full"), kGap, kLongest);
+		ASSERT_EQ(calls.size(), 1u);
+		EXPECT_NEAR(calls[0].first, 0.f, kNear);
+		EXPECT_GT(calls[0].first + calls[0].second, 1.2f);
+	}
+
+	// Calls over a steady noise stay calls: the noise between them is not taken for more of them.
+	TEST(AudioCuts, CallsOverNoiseStayApart) {
+		ASSERT_TRUE(audio());
+		const auto calls = audio()->findCalls(Recording().tone(0.6f, 0.05f).tone(0.3f, 0.7f).tone(0.6f, 0.05f).tone(0.3f, 0.7f).tone(0.6f, 0.05f).write("noise_bed"), kGap, kLongest);
+		ASSERT_EQ(calls.size(), 2u);
+		EXPECT_NEAR(calls[0].first, 0.6f - kMargin, kNear);
+		EXPECT_LT(calls[0].second, 0.3f + 0.2f);
+		EXPECT_NEAR(calls[1].first, 1.5f - kMargin, kNear);
+	}
+
 	// A start is judged by what will be played: something loud further on than `maxLength` does not make the long quiet
 	// sound before it silence.
 	TEST(AudioCuts, WhatIsTooFarToBePlayedDoesNotMoveTheStart) {
