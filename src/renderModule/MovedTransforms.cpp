@@ -167,6 +167,7 @@ namespace SFE::Render {
 				desc.usage = BufferUsage::Storage;
 				desc.cpuAccess = CpuAccess::None;
 				desc.debugName = buffer == &mBefore ? "Moved objects before" : "Moved objects now";
+				desc.always = "the frame before and this one of all that moves, its room by how many do";
 				*buffer = rhi.createBuffer(desc);
 			}
 		}
