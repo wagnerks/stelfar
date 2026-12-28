@@ -14,6 +14,7 @@
 #include "assetsModule/TextureHandler.h"
 #include "assetsModule/modelModule/Material.h"
 #include "assetsModule/modelModule/ModelLoader.h"
+#include "componentsModule/ArmatureComponent.h"
 #include "componentsModule/MaterialComponent.h"
 #include "componentsModule/MeshComponent.h"
 #include "componentsModule/ModelComponent.h"
@@ -344,6 +345,35 @@ namespace SFE::EngineTests {
 			EXPECT_EQ(material.transmission, 0.25f) << "mesh " << i << ": transmission was dropped";
 			EXPECT_EQ(material.roughness, given[i].roughness) << "mesh " << i << ": an unchanged field left the model's";
 		}
+	}
+
+	// Bound to its model again (its textures read finer), a thing whose joints something turned stays as it was turned; one of
+	// other bones than it had rests as they do.
+	TEST(EngineTest, AReBindKeepsThePose) {
+		auto& registry = ECSHandler::registry();
+		constexpr const char* kPath = "models/test_anim.fbx";
+		auto* model = AssetsModule::ModelLoader::instance()->load(kPath);
+		ASSERT_NE(model, nullptr);
+		const auto entity = PropertiesModule::PropertiesSystem::spawnModel(kPath, {}, Math::Vec3{ 1.f }, {});
+		const Finally takeOut([entity] {
+			ECSHandler::destroyEntity(entity);
+			step();
+		});
+		Math::Mat4 rest, turned{ 1.f };
+		turned[3] = Math::Vec4{ 1.f, 2.f, 3.f, 1.f };
+		{
+			auto bones = registry.pinComponent<ComponentsModule::ArmatureBonesComponent>(entity);
+			ASSERT_TRUE(bones && !bones->boneMatrices.empty()) << kPath << " was spawned without bones";
+			rest = bones->boneMatrices[0];
+			bones->boneMatrices[0] = turned;
+		}
+		const auto first = [&] { return registry.pinComponent<const ComponentsModule::ArmatureBonesComponent>(entity)->boneMatrices[0]; };
+		PropertiesModule::ModelBinding::setModel(entity, *model);
+		EXPECT_EQ(first()[3].y, turned[3].y) << "the pose was dropped";
+
+		registry.pinComponent<ComponentsModule::ArmatureComponent>(entity)->armature.bones[0].name += " another";
+		PropertiesModule::ModelBinding::setModel(entity, *model);
+		EXPECT_EQ(first()[3].y, rest[3].y) << "a pose of other bones was kept";
 	}
 
 	// A cut-out bounding a body (MaterialComponent::thickness) carries bit 256 of the map mask, which turns its back faces'

@@ -1,5 +1,6 @@
 #include "propertiesModule/ModelBinding.h"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -163,6 +164,18 @@ namespace SFE::PropertiesModule::ModelBinding {
 		}
 		SFE::SystemsModule::TasksManager::instance()->notify({ entity, SFE::SystemsModule::TaskType::MATERIAL_UPDATED });
 
+		// Posed since the last binding, it stays so while its bones are the same ones: bound again for finer textures, a thing
+		// whose joints something turns would show a frame of its rest pose.
+		std::vector<Math::Mat4> posed;
+		if (const auto had = registry.pinComponent<const SFE::ComponentsModule::ArmatureComponent>(entity);
+			had && std::equal(had->armature.bones.begin(), had->armature.bones.end(), modelComp->armature.bones.begin(),
+				modelComp->armature.bones.end(), [](const auto& was, const auto& is) {
+					return was.name == is.name && was.id == is.id && std::memcmp(&was.offset, &is.offset, sizeof(was.offset)) == 0;
+				})) {
+			if (const auto pose = registry.pinComponent<const SFE::ComponentsModule::ArmatureBonesComponent>(entity)) {
+				posed = pose->boneMatrices;
+			}
+		}
 		if (modelComp->armature.bones.size()) {
 			auto armatureComp = ECSHandler::addComponent<SFE::ComponentsModule::ArmatureComponent>(entity);
 			armatureComp->armature = modelComp->armature;
@@ -170,7 +183,7 @@ namespace SFE::PropertiesModule::ModelBinding {
 
 		if (!modelComp->boneMatrices.empty()) {
 			auto armatureBonesComp = registry.addComponent<SFE::ComponentsModule::ArmatureBonesComponent>(entity);
-			armatureBonesComp->boneMatrices = modelComp->boneMatrices;
+			armatureBonesComp->boneMatrices = posed.size() == modelComp->boneMatrices.size() ? std::move(posed) : modelComp->boneMatrices;
 			SFE::SystemsModule::TasksManager::instance()->notify({ entity, SFE::SystemsModule::TaskType::ARMATURE_UPDATED });
 		}
 
