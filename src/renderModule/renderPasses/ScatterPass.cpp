@@ -450,6 +450,10 @@ struct ScatterPass::State {
 	std::vector<std::vector<FarCell>> farCells;
 	std::vector<std::vector<SfeScatterPlaced>> farByShape; // this frame's, by shape
 
+	// The layers' models and what draws them: made as the first scene with a field is taken, so a world with nothing
+	// scattered on its ground loads none of it.
+	bool made = false;
+	void make();
 	void loadModels();
 	void takeScene(const std::vector<ecss::EntityId>* only);
 	void releaseScene();
@@ -527,7 +531,16 @@ uint32_t ScatterPass::State::listStart(const uint32_t list) const {
 
 void ScatterPass::State::loadModels() {
 	const auto declared = Scatter::layers();
-	Scatter::taken(true);
+	{
+		// Read side by side: the loop below would wait for each in turn.
+		std::vector<std::string> paths;
+		for (const auto& layer : declared) {
+			for (const auto& kind : layer.kinds) {
+				paths.insert(paths.end(), kind.models.begin(), kind.models.end());
+			}
+		}
+		AssetsModule::ModelLoader::instance()->loadAll(paths);
+	}
 	std::vector<Vertex> vertexData;
 	std::vector<uint32_t> indexData;
 	auto* white = SFE::Render::whiteTexel();
@@ -809,8 +822,9 @@ void ScatterPass::State::loadModels() {
 	textureSampler = rhi->createSampler(sampler);
 }
 
-void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
-	auto& s = *mState;
+void ScatterPass::State::make() {
+	auto& s = *this;
+	made = true;
 	auto* rhi = Engine::instance()->rhi();
 	SamplerDesc nearest;
 	nearest.minFilter = FilterMode::Nearest;
@@ -818,7 +832,6 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 	nearest.addressU = AddressMode::ClampToEdge;
 	nearest.addressV = AddressMode::ClampToEdge;
 	s.nearest = rhi->createSampler(nearest);
-	s.cascadeList.fill(-1);
 	s.loadModels();
 	s.changesSeen = Scatter::changes();
 	if (s.shapes.empty()) {
@@ -980,6 +993,15 @@ void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
 	s.skylineEye.assign(kSkylineBins, { 1e9f, 1e9f, 1e9f });
 	s.farCells.resize(kSkylineBins);
 	s.farByShape.resize(s.shapes.size());
+}
+
+void ScatterPass::init(SystemsModule::RenderData& renderDataHandle) {
+	auto& s = *mState;
+	s.cascadeList.fill(-1);
+	Scatter::taken(true);
+	if (Scatter::layers().empty()) {
+		return;
+	}
 
 	// The field: the world's as it is now, and each scene's loaded after with one.
 	s.takeScene(nullptr);
@@ -1047,7 +1069,13 @@ void ScatterPass::State::takeScene(const std::vector<ecss::EntityId>* only) {
 	if (enabled && found) {
 		releaseScene();
 	}
-	if (!found || shapes.empty()) {
+	if (!found) {
+		return;
+	}
+	if (!made) {
+		make();
+	}
+	if (shapes.empty()) {
 		return;
 	}
 	uint64_t layerBits = ~0ull;

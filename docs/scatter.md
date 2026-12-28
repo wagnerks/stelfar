@@ -13,7 +13,8 @@ stand for the rest further off, their levels, their shadows and the far ones on 
   further off (`ScatterRules::cardLevel`, `Scatter/cardsPixels`, `fewestPixels`); a single-sided one a solid surface
   with its material's relief (a moss cushion, a lily pad), tessellated near. The field is a heightfield entity with a
   `ScatterComponent` (which layers grow on it): the first in the world when the pass is made, each scene loaded after
-  with one in its place. A layer's density tuned (`Scatter::setSpacing`) or the rules changed (`Scatter::placeAgain`)
+  with one in its place; the layers' models are loaded as the first of them comes, so a world without a field loads none.
+  A layer's density tuned (`Scatter::setSpacing`) or the rules changed (`Scatter::placeAgain`)
   places everything again and bakes the map again: an application that hands its hooks data as it takes a scene asks
   for it then, whichever of the two heard of the scene first.
 - **Its hooks.** Shaders of the content's of the same names stand in for the engine's (`sfe_user_scatter_*.glsl`,
