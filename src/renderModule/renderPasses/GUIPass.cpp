@@ -1,6 +1,7 @@
 ﻿#include "GUIPass.h"
 
 #include "core/Engine.h"
+#include "core/WorldState.h"
 #include "mathModule/Utils.h"
 #include "renderModule/FrameBlackboard.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -9,6 +10,11 @@
 #include <vector>
 
 namespace SFE::Render::RenderPasses {
+	namespace {
+		// What the application's systems put on the screen: they went with the world.
+		const WorldState kOfTheWorld = WorldState::by([] { GUIPass::registry.clear(); });
+	}
+
 	GUIPass::~GUIPass() {}
 
 	void GUIPass::init(SystemsModule::RenderData&) {

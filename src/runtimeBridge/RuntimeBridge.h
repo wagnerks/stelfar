@@ -92,9 +92,13 @@ namespace SFE::RuntimeBridge {
 		struct CommandEntry {
 			std::string help;
 			Command run;
+			uint32_t of = 0; // the world it was added by (renewCommands)
 		};
 		// A name already taken goes to the later command, with a warning naming it; true when one was replaced so.
 		bool addCommand(const std::string& name, std::string help, Command run);
+		// The world those there were added by has gone (Engine::remakeWorld): the next one's take their names with nothing
+		// said, and those it does not add stay.
+		void renewCommands() { ++mCommandsOf; }
 		// What it did, or why it could not.
 		std::string runCommand(const std::string& name, const Json::Value& args = Json::Value());
 		const std::map<std::string, CommandEntry>& commands() const { return mCommands; }
@@ -133,6 +137,7 @@ namespace SFE::RuntimeBridge {
 
 
 		std::map<std::string, CommandEntry> mCommands;
+		uint32_t mCommandsOf = 0;
 		struct Queued {
 			std::string name;
 			Json::Value args;

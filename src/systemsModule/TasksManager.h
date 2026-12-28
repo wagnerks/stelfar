@@ -43,6 +43,9 @@ namespace SFE::SystemsModule {
 
 		void notify(Task task) const;
 		void addWorker(TaskWorker* worker, TaskType type);
+		// `worker` told of nothing more (~TaskWorker). One being told at the moment, on another thread, is told to the end:
+		// whoever lets go of a worker sees to it that nothing notifies meanwhile, as a world taken down does.
+		void removeWorker(const TaskWorker* worker);
 
 	private:
 		// Systems subscribe while workers already notify, and a notify can notify again from inside a worker, so
@@ -60,7 +63,7 @@ namespace SFE::SystemsModule {
 			}
 		}
 
-		virtual ~TaskWorker() = default;
+		virtual ~TaskWorker();
 		virtual void notify(Task task) = 0;
 
 	private:

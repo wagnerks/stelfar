@@ -66,6 +66,10 @@ namespace SFE::CoreModule {
 				"per-element move + destroy for inserts and defragmentation",
 				static_cast<int>(component.size()), component.data());
 		});
+		beginWorld();
+	}
+
+	void Core::beginWorld() {
 		ECSHandler::registry().setAccessTracking(true);
 
 		// Systems that keep state per entity hear of every destroy, including one made straight on the registry: one
@@ -83,15 +87,19 @@ namespace SFE::CoreModule {
 		});
 	}
 
+	void Core::endWorld() {
+		if (ECSHandler::isAlive()) {
+			ECSHandler::terminate();
+		}
+	}
+
 	void Core::shutdown() {
 		if (mShutdown) {
 			return;
 		}
 		mShutdown = true;
 		// Systems / GPU assets still need Engine::rhi() and the GL context.
-		if (ECSHandler::isAlive()) {
-			ECSHandler::terminate();
-		}
+		endWorld();
 		AssetsModule::TextureHandler::terminate();
 		AssetsModule::ModelLoader::terminate();
 		Tasks::shutdown();

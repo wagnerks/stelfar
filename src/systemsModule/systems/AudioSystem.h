@@ -195,6 +195,7 @@ namespace SFE::SystemsModule {
 		std::unordered_map<uint32_t, std::unique_ptr<Voice, VoiceDeleter>> mVoices;
 		uint32_t mNextVoice = 1;
 		uint64_t mFrame = 0;
+		bool mStoppedHere = false; // the device stopped with the world (WorldStop)
 		double mClock = 0.0; // seconds of update's, the world's own (none while it is stopped)
 		std::vector<std::pair<const void*, Obstacles>> mObstacles;
 		float mMasterVolume = 1.f;

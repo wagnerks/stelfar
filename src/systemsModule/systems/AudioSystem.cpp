@@ -834,9 +834,8 @@ namespace SFE::SystemsModule {
 		}
 		// The world stopped (WorldStop.h): the device with it, every sound where it is, to go on from there.
 		if (ma_engine_get_device(mEngine.get())) {
-			static bool stoppedHere = false;
-			if (const bool stopped = WorldStop::stopped(); stopped != stoppedHere) {
-				stoppedHere = stopped;
+			if (const bool stopped = WorldStop::stopped(); stopped != mStoppedHere) {
+				mStoppedHere = stopped;
 				if (stopped) {
 					ma_engine_stop(mEngine.get());
 				}
@@ -844,7 +843,7 @@ namespace SFE::SystemsModule {
 					ma_engine_start(mEngine.get());
 				}
 			}
-			if (stoppedHere) {
+			if (mStoppedHere) {
 				return;
 			}
 		}

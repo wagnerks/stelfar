@@ -16,6 +16,7 @@
 #include "componentsModule/ModelComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
+#include "core/WorldState.h"
 #include "debugModule/Profiler.h"
 #include "systemsModule/TasksManager.h"
 #include "mathModule/Forward.h"
@@ -64,6 +65,8 @@ namespace SFE::Ground {
 			gState = std::move(next);
 			gGeneration.fetch_add(1, std::memory_order_release);
 		}
+
+		const WorldState kOfTheWorld = WorldState::by([] { replace([](State& s) { s = {}; }); });
 
 		float surface(const State& s, const float x, const float z, float* slopeX, float* slopeZ) {
 			const Field* chosen = nullptr;

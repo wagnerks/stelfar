@@ -2,6 +2,7 @@
 #include "propertiesModule/ModelBinding.h"
 #include "propertiesModule/SceneEvents.h"
 #include "propertiesModule/SceneFilter.h"
+#include "propertiesModule/SceneOver.h"
 #include "core/FileSystem.h"
 #include "renderModule/DeviceThread.h"
 
@@ -35,6 +36,7 @@
 #include <json/reader.h>
 #include <json/writer.h>
 #include "core/Engine.h"
+#include "core/WorldState.h"
 #include "rhi/GraphicsBackend.h"
 #include <functional>
 #include "componentsModule/CameraComponent.h"
@@ -130,16 +132,16 @@ namespace SFE::PropertiesModule {
 			return true;
 		}
 
-		// The scene file at `path` as the filter makes it: from the cache where the filter has inputs and neither they nor
-		// the file changed since it was kept (setSceneFilter).
+		// The scene file at `path`, laid over what it is over (SceneOver.h), as the filter makes it: from the cache where the
+		// filter has inputs and neither they nor the files changed since it was kept (setSceneFilter).
 		Json::Value filteredScene(const std::string& path) {
 			if (!sceneFilter() || !sceneInputs()) {
-				auto read = FileSystem::readJson(path);
+				auto read = readSceneFile(path);
 				filterScene(read);
 				return read;
 			}
-			std::string text;
-			if (!FileSystem::readFile(path, text)) {
+			const std::string text = sceneFileText(path);
+			if (text.empty()) {
 				return {};
 			}
 			const auto key = BinaryCache::hash(text + '\0' + sceneInputs()());
@@ -158,8 +160,8 @@ namespace SFE::PropertiesModule {
 					return scene;
 				}
 			}
-			Json::Value scene;
-			if (!parseJson(text, scene)) {
+			auto scene = readSceneFile(path);
+			if (!scene.isObject()) {
 				return {};
 			}
 			filterScene(scene);
@@ -183,6 +185,7 @@ namespace SFE::PropertiesModule {
 		};
 		LoadedScene& loadedScene() {
 			static LoadedScene scene;
+			static const WorldState ofTheWorld(scene.path, scene.root, scene.read);
 			return scene;
 		}
 
@@ -440,6 +443,7 @@ namespace SFE::PropertiesModule {
 		};
 		std::unique_ptr<SceneAhead>& sceneAhead() {
 			static std::unique_ptr<SceneAhead> ahead;
+			static const auto ofTheWorld = WorldState::by([] { ahead.reset(); });
 			return ahead;
 		}
 

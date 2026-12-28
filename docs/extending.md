@@ -339,6 +339,18 @@ is described in its header.
   `FreeCameraController` (`systemsModule/systems/FreeCameraController.h`), made by `addFreeCamera()`, flies the camera
   until whatever takes the camera over turns it off. The wheel sets its speed; an application that holds the cursor itself has
   it turn with the mouse, no button held (`lookFreely`).
+- **Another scene in a running one's place** (`core/Scenes.h`, `SFE::Scenes`): the application says once how its world is put
+  together (`World::build`: the systems, the scene) and begins with `Scenes::begin`; `Scenes::ask(path)` from anywhere then
+  takes the whole world down at the start of the next frame -- systems, entities, what listens to them -- and builds it anew
+  round the other scene, the window, the device and the models, textures and shaders kept. `stays` may refuse (others are in
+  the world), `leave` is the last of the old world, `entered` the first of the new. `World::scenes` names the scenes for a
+  list; the files of `scenes/` come after them. By hand: the debug window Scene > Scenes, the bridge's
+  `scene {"load": path}`.
+- **What a file keeps of the world** (`core/WorldState.h`): a variable of a file or a function that holds something of the
+  world that runs -- not a system's member, not a component -- is named to `SFE::WorldState` beside it, and is put back to
+  what it was as the program started when the world is taken down for another. One left out goes on into the next world.
+  What is worked out of a file or a model holds in every world and is not named. A system that starts a thread, sets a hook
+  or adds itself to a list takes it back in its destructor.
 - **Numbers** (`core/Params.h`, `SFE::Params`): one registry for the engine's numbers and the application's, by group
   and name, with a range and a help text; one numbers file the application names (`EngineConfig::numbersFile`), read
   before any system is made; a session layer (the bridge's `tweak`, the command line) that is never saved. A reset goes
@@ -371,7 +383,7 @@ is described in its header.
   rather than a pause, and holds what it does not look at (the hour, the weather), or the sky is baked again as they go by.
 - **Bridge commands** (`runtimeBridge/RuntimeBridge.h`): the engine's own are `backend`, `bakeSurface`, `debugTerm`, `decal`,
   `display`, `drawn`, `heard`, `hotPatch`, `materialPreview`, `meshLods`, `passes`, `pending`, `pixelCost`, `press`, `profile`, `record`,
-  `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`, `setTransform`, `textures` and `tweak`,
+  `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `scene`, `screenshot`, `setTransform`, `textures` and `tweak`,
   registered in `start()` after the application's (`addCommand`). A name registered twice
   is logged as a warning, and the later one stands.
 - **Debug UI** (`debugModule/DebugPanels.h`): a bar of menus along the top of the screen and the windows opened from
@@ -386,6 +398,10 @@ is described in its header.
   `EngineConfig::debugLettersFont`.
 - **Scene components** (`propertiesModule/ComponentSerializer.h`, `ComponentRegistry::add<T>()`): a component a scene
   file may carry, read and saved.
+- **A scene over another** (`propertiesModule/SceneOver.h`): a scene file that says only what it has other than another:
+  `"Over"` names it, `"Keep"` which of its children are taken, by id, and `"Children"` are laid over those of the same id
+  member by member (`null` takes one out, a list stands in the place of a list). A small place of a big land for a look at
+  one thing, with nothing of the big one written twice.
 - **LOD** (`renderModule/LodRule.h`): the rule of which level of a mesh's chain is drawn, the text of
   `shaders/sfe_lod.glsl` compiled as C++, for a pass that picks the levels of its own instances on the CPU.
 - **Command line** (`runtime/RunOptions.h`): the engine's flags read, the application's own left in order.
