@@ -370,7 +370,7 @@ is described in its header.
   The bridge's `pending` says it (`takesIn`, `left`, and which part is `behind`); a check moved somewhere waits for that
   rather than a pause, and holds what it does not look at (the hour, the weather), or the sky is baked again as they go by.
 - **Bridge commands** (`runtimeBridge/RuntimeBridge.h`): the engine's own are `backend`, `bakeSurface`, `debugTerm`, `decal`,
-  `display`, `drawn`, `hotPatch`, `materialPreview`, `meshLods`, `passes`, `pending`, `pixelCost`, `press`, `profile`, `record`,
+  `display`, `drawn`, `heard`, `hotPatch`, `materialPreview`, `meshLods`, `passes`, `pending`, `pixelCost`, `press`, `profile`, `record`,
   `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`, `setTransform`, `textures` and `tweak`,
   registered in `start()` after the application's (`addCommand`). A name registered twice
   is logged as a warning, and the later one stands.

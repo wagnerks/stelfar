@@ -36,6 +36,7 @@
 #include "componentsModule/CameraComponent.h"
 #include "componentsModule/DebugDataComponent.h"
 #include "componentsModule/TransformComponent.h"
+#include "systemsModule/HeardRecorder.h"
 #include "systemsModule/systems/CameraSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 #include "windowsModule/Window.h"
@@ -400,6 +401,7 @@ namespace SFE {
 				options.kbps = args.get("kbps", options.kbps).asUInt();
 				return recorder.start(options);
 			});
+		bridge->addCommand("heard", SystemsModule::HeardRecorder::commandHelp(), [](const Json::Value& args) { return SystemsModule::HeardRecorder::command(args); });
 		bridge->addCommand("decal", Render::Decals::commandHelp(), [](const Json::Value& args) { return Render::Decals::instance().command(args); });
 		bridge->addCommand("materialPreview", Debug::MaterialPreview::commandHelp(), [](const Json::Value& args) { return Debug::MaterialPreview::command(args); });
 		bridge->addCommand("hotPatch", HotPatch::commandHelp(), [](const Json::Value& args) { return HotPatch::command(args); });
