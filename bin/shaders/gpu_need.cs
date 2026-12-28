@@ -102,8 +102,8 @@ void main() {
             }
         }
         if (levels) {
-            // From its box's centre, as the cull picks its level (sfeLodAllowed), less the lead.
-            float distance = max(length(center - step.eye.xyz) - step.lead, 1e-3);
+            // From its box's nearest point, as the cull picks its level (sfeLodAllowed), less the lead.
+            float distance = max(sfeCopyDistance(mesh, m, instance.boneOffset, step.eye.xyz) - step.lead, 1e-3);
             // kWholePixels (MeshStreamingPlan.h): its full level whatever its size, even where its coarser levels stray by
             // nothing -- the glass, and the copy the dense patch is drawn over within its square.
             const float kWholePixels = 3.0e38;

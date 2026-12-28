@@ -552,32 +552,26 @@ namespace SFE {
 			return kept;
 		}
 
-		// Mesh::detail, of its `pieces`. A change to one of many alike is lost among the rest, the more of them the more: it is
-		// weighed against more than the whole they make, by this power of how many times kLoosePiecesLeast they are.
+		// Mesh::detail, of its `pieces`: the breadth of the narrowest of them, a piece's second side along its own axes (sidesOf)
+		// -- a lamp's or a wall's as good as its size, a pole's its thickness: a pole that loses its roundness is another shape
+		// however long it is. A change to one of many alike is lost among the rest, the more of them the more: it is weighed
+		// against more than the whole they make, by this power of how many times kLoosePiecesLeast they are.
 		constexpr float kAmongMany = 0.25f;
 		float detailOf(const Mesh<Vertex3D>& mesh, const Pieces& pieces, const float extent) {
 			const size_t count = pieces.indices.size();
-			if (count < 2) {
-				return 1.f;
-			}
 			if (count >= kMinPieces) {
 				return std::pow(static_cast<float>(count) / static_cast<float>(kMinPieces), kAmongMany);
 			}
-			constexpr float kFar = std::numeric_limits<float>::max();
-			std::vector<std::array<float, 6>> boxes(count, { kFar, kFar, kFar, -kFar, -kFar, -kFar });
-			for (size_t i = 0; i < mesh.indices.size(); ++i) {
-				auto& box = boxes[static_cast<size_t>(pieces.of[i / 3])];
+			std::vector<std::vector<std::array<float, 3>>> corners(count);
+			for (size_t i = 0; i < mesh.indices.size() / 3 * 3; ++i) {
 				const auto& p = mesh.vertices[mesh.indices[i]].position;
-				for (int a = 0; a < 3; ++a) {
-					box[a] = (std::min)(box[a], p[a]);
-					box[a + 3] = (std::max)(box[a + 3], p[a]);
-				}
+				corners[static_cast<size_t>(pieces.of[i / 3])].push_back({ p[0], p[1], p[2] });
 			}
 			float least = extent;
-			for (const auto& box : boxes) {
+			for (const auto& piece : corners) {
 				// A triangle of no size is no thing.
-				if (const float side = (std::max)({ box[3] - box[0], box[4] - box[1], box[5] - box[2] }); side > 0.f) {
-					least = (std::min)(least, side);
+				if (const float breadth = secondSide(piece); breadth > 0.f) {
+					least = (std::min)(least, breadth);
 				}
 			}
 			return least / extent;

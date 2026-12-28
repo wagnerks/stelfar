@@ -50,7 +50,7 @@ read from disk again.
   holds is not drawn. Glass, drawn at its full level, draws the finest held, and nothing where it holds none.
 - **What is asked.** With the textures' measure (`GpuScene::measureNeed`, `shaders/gpu_need.cs`, the tree's copies in
   `scene_need.cs`), every `streamMeasureEvery` frames: for each chain the most pixels across any of its copies covers,
-  from its box's centre less the textures' lead, on the screen the levels are picked by (`sfe_lod.glsl`); the level
+  from its box's nearest point less the textures' lead, on the screen the levels are picked by (`sfe_lod.glsl`); the level
   asked is the one the culls draw a copy of that size at (`LodRule::sfeLodLevel`, the camera's `lodPixels` and
   `lodLostPixels`). It is the same in every direction, so turning asks for nothing new. The ground within the square it
   is drawn dense over asks for its full level, as it is drawn there; a caster asks by the shadow views' coarser pixels;

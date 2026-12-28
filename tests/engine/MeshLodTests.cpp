@@ -238,6 +238,47 @@ namespace SFE::MeshLodTests {
 		EXPECT_GT(more.detail, many.detail) << "one leaf of more leaves is noticed less";
 	}
 
+	// A long thin thing is as large as it is thick: a pole a hundred times as long as it is thick that loses its roundness is
+	// another shape, whatever share of its length that is; and a block keeps being weighed by its size.
+	TEST(NoticedError, APoleIsWeighedByItsThickness) {
+		const auto pole = [](const float length, const float radius, const Math::Vec3 way) {
+			Builder b;
+			constexpr int kSides = 16, kRings = 25;
+			const auto x = Math::normalize(way);
+			const auto y = Math::normalize(Math::cross(x, Math::Vec3{ 0.3f, 1.f, 0.2f }));
+			const auto z = Math::cross(x, y);
+			std::vector<unsigned> at;
+			for (int r = 0; r < kRings; ++r) {
+				for (int k = 0; k < kSides; ++k) {
+					const float a = 6.2831853f * static_cast<float>(k) / kSides;
+					const auto out = y * std::cos(a) + z * std::sin(a);
+					const auto p = x * (length * static_cast<float>(r) / (kRings - 1)) + out * radius;
+					at.push_back(b.add(p.x, p.y, p.z));
+					b.mesh.vertices.back().normal = out;
+				}
+			}
+			for (int r = 0; r + 1 < kRings; ++r) {
+				for (int k = 0; k < kSides; ++k) {
+					const int n = (k + 1) % kSides;
+					b.triangle(at[r * kSides + k], at[r * kSides + n], at[(r + 1) * kSides + n]);
+					b.triangle(at[r * kSides + k], at[(r + 1) * kSides + n], at[(r + 1) * kSides + k]);
+				}
+			}
+			weldMesh(b.mesh);
+			buildMeshLods(b.mesh);
+			return b.mesh;
+		};
+		const auto along = pole(7.5f, 0.05f, { 1.f, 0.f, 0.f });
+		ASSERT_FALSE(along.lodIndices.empty());
+		EXPECT_NEAR(along.detail, 0.1f / 7.5f, 2e-3f);
+		// Lying aslant, its box as wide as it is long, it is the same pole: the extent is the box's longest side.
+		const auto aslant = pole(7.5f, 0.05f, { 1.f, 1.f, 0.f });
+		EXPECT_NEAR(aslant.detail, 0.1f / 5.3f, 3e-3f);
+		const auto block = pole(0.1f, 0.05f, { 1.f, 0.f, 0.f });
+		ASSERT_FALSE(block.lodIndices.empty());
+		EXPECT_GT(block.detail, 0.9f);
+	}
+
 	// A mesh of loose cards (a tree's needle sprays) the simplifier cannot collapse within its error gets levels that drop
 	// whole cards, the smallest first: each level fewer triangles than the one above, the cards it keeps the biggest, and
 	// its error at least the biggest card it has dropped against the mesh's longest side. A card is its corners at one
@@ -491,6 +532,17 @@ namespace SFE::MeshLodTests {
 		EXPECT_NE(cull.find("sfeLodAllowed("), std::string::npos);
 		EXPECT_NE(cull.find("sfeLodLevel("), std::string::npos);
 		EXPECT_EQ(cull.find("lodErrors["), std::string::npos) << "gpu_cull.cs picks a level by a rule of its own";
+
+		// Both culls judge a copy by its nearest point, and what the streaming asks for is judged alike: by the middle, one
+		// who stands at the end of a long thing is far from it.
+		for (const auto& [path, distance] : { std::pair{ "shaders/gpu_cull.cs", "sfeCopyDistance(mesh, m, instance.boneOffset, view.lodOrigin.xyz)" },
+				 std::pair{ "shaders/scene_copies.cs", "sfeMeshDistance(mesh, m, view.lodOrigin.xyz)" },
+				 std::pair{ "shaders/gpu_need.cs", "sfeCopyDistance(mesh, m, instance.boneOffset, step.eye.xyz)" },
+				 std::pair{ "shaders/scene_need.cs", "sfeMeshDistance(mesh, m, step.eye.xyz)" } }) {
+			std::string text;
+			ASSERT_TRUE(FileSystem::readFile(path, text));
+			EXPECT_NE(text.find(distance), std::string::npos) << path;
+		}
 
 		std::string rule;
 		ASSERT_TRUE(FileSystem::readFile("shaders/sfe_lod.glsl", rule));

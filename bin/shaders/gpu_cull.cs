@@ -104,7 +104,8 @@ void main() {
         }
         // A clustered group's copy is drawn at the mesh's own level: its clusters pick their detail (cluster_walk.cs).
         if (mesh.lodCount > 1u && batch.kind != kSfeBatchClustered) {
-            float distance = max(length(center - view.lodOrigin.xyz), 1e-3);
+            // From its nearest point, as a cluster is judged: one who stands at the end of a long thing is near it.
+            float distance = max(sfeCopyDistance(mesh, m, instance.boneOffset, view.lodOrigin.xyz), 1e-3);
             // A level is drawn once what it changes is under lodPixels, the player's pixels or a cascade's texels, and
             // what it has lost altogether under lodLostPixels (sfe_lod.glsl, the rule a pass drawing its own instances
             // takes too).
@@ -113,7 +114,7 @@ void main() {
             uint level = sfeLodLevel(mesh.lodErrors, mesh.lodLost, mesh.lodCount, allowed, allowedLost);
             // A far ground chunk is still large on screen, but seen nearly edge on its triangles are slivers a pixel
             // or two high, shaded mostly for nothing: past the distance it keeps about half of them.
-            if (batch.kind == kSfeBatchGround && distance > view.groundLodDistance) {
+            if (batch.kind == kSfeBatchGround && length(center - view.lodOrigin.xyz) > view.groundLodDistance) {
                 level = min(level + 1u, mesh.lodCount - 1u);
             }
             // The copy the dense patch is drawn over, where it reaches into the patch's square: whole.

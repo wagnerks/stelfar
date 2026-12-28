@@ -26,7 +26,7 @@ namespace SFE {
 		// How far each of them strays from the full mesh, a share of its extent: a level is drawn once that is under a pixel.
 		std::vector<float> lodErrors;
 		// How large the things its shape is made of are, a share of its extent: what a change is weighed against
-		// (noticedError). Its smallest loose piece; 1 for a mesh of one piece; 1 and more for one of many
+		// (noticedError). The breadth of its narrowest loose piece, a pole's its thickness; 1 and more for a mesh of many
 		// (kLoosePiecesLeast), whose pieces are read together as leaves are. 0 where it was not told: every change then counts whole.
 		float detail = 0.f;
 		// And the widest piece of the full mesh each has none of left, a share of its extent: a piece gone is not an edge
