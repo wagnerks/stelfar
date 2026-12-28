@@ -79,7 +79,8 @@ places it. Its shape is one of
 - a shell: between an inner and an outer radius round the transform's origin, even (a planet's air round its ground,
   a dome of smoke);
 - a layer: everything on the positive side of the plane through the origin across the transform's local +Y, thinning
-  away from it over its scale height, even with none (a valley's mist, a sea's haze: the plane need not be level);
+  away from it over its scale height, even with none (a valley's mist, a sea's haze: the plane need not be level); past
+  the edge of what is drawn the background under the plane is seen through as much of it as at the horizon;
 - a box: the transform's unit cube, even throughout (the water a body of water holds, a room's smoke).
 
 Its matter: scattering and absorption per metre and a colour, the phase's

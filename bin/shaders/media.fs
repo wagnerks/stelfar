@@ -68,7 +68,7 @@ void main() {
     for (int i = 0; i < int(fog.view.w); ++i) {
         SfeMedium m = fog.media[i];
         if (m.optical.z + m.optical.w <= 0.0) continue;
-        float path = sfeMediumLength(m, camera, dir, reach);
+        float path = background ? sfeMediumToBackground(m, camera, dir, reach) : sfeMediumLength(m, camera, dir, reach);
         if (path <= 0.0) continue;
         path *= sfeMediumNoise(m, camera, dir, reach);
         tau += path * (m.optical.z + m.optical.w);
