@@ -29,7 +29,8 @@ SFE_LOD_FN uint sfeFullSizePixels(float lines) {
 
 // The share of the mesh's extent a coarser level may stray by: what it changes, its error times the mesh's extent on
 // screen (at most twice the radius of its world bounds), stays under lodPixels. pixelsPerUnit the pixels a unit of
-// radius covers a unit away, distance the eye's from the bounds' centre; each step of bias doubles the pixels. In a
+// radius covers a unit away, distance the eye's from the nearest point of its box
+// (one who stands at the end of a pole sees it from there, not from its middle); each step of bias doubles the pixels. In a
 // shadow cascade (texelsPerMetre above 0) never finer than the map's texels show, which in a far one is coarser than
 // the camera's pixels ask.
 SFE_LOD_FN float sfeLodAllowed(float lodPixels, uint bias, float radius, float pixelsPerUnit, float distance, float texelsPerMetre) {

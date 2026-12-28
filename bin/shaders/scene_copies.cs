@@ -190,7 +190,7 @@ void main() {
             }
             uint lod = 0u;
             if (part.lodCount > 1u && !clustered) {
-                float distance = max(length(center - view.lodOrigin.xyz), 1e-3);
+                float distance = max(sfeMeshDistance(mesh, m, view.lodOrigin.xyz), 1e-3);
                 float allowed = sfeLodAllowed(view.lodPixels, view.lodBias, radius, view.lodOrigin.w, distance, view.texelsPerMetre);
                 float allowedLost = sfeLodAllowed(view.lodLostPixels, view.lodBias, radius, view.lodOrigin.w, distance, view.texelsPerMetre);
                 lod = min(sfeLodLevel(mesh.lodErrors, mesh.lodLost, mesh.lodCount, allowed, allowedLost), part.lodCount - 1u);
