@@ -4,13 +4,18 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <numeric>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "assetsModule/AssetsManager.h"
 #include "assetsModule/TextureHandler.h"
+#include "assetsModule/modelModule/Extras.h"
 #include "assetsModule/modelModule/MeshLod.h"
+#include "assetsModule/modelModule/MeshVaoRegistry.h"
 #include "assetsModule/modelModule/Model.h"
 #include "componentsModule/HeightfieldComponent.h"
 #include "core/BinaryCache.h"
@@ -39,6 +44,137 @@ namespace AssetsModule {
 			const float mean = 0.5f * (down + up);
 			const float steeper = std::fabs(down) > std::fabs(up) ? down : std::fabs(up) > std::fabs(down) ? up : mean;
 			return mean + (steeper - mean) * SFE::Math::smooth(kBreakFrom, kBreakWhole, std::fabs(up - down) / step);
+		}
+
+		// The vertices a field is drawn by, a sample each, moved off its place by the field's shifts, if it has them
+		// (HeightfieldComponent::shifts).
+		struct Drawn {
+			explicit Drawn(const SFE::ComponentsModule::HeightfieldComponent& field)
+				: n(field.samples), step(field.size / static_cast<float>(field.samples - 1)), half(field.size * 0.5f), heights(*field.heights),
+				  shifts(field.shifts && field.shifts->size() >= 3 * static_cast<size_t>(field.samples) * static_cast<size_t>(field.samples) ? field.shifts.get() : nullptr) {}
+
+			size_t at(const int i, const int j) const { return static_cast<size_t>(std::clamp(j, 0, n - 1)) * n + std::clamp(i, 0, n - 1); }
+			float heightOf(const int i, const int j) const { return heights[at(i, j)]; }
+			SFE::Math::Vec3 shiftOf(const int i, const int j) const {
+				if (!shifts) {
+					return { 0.f, 0.f, 0.f };
+				}
+				const size_t first = 3 * at(i, j);
+				return { (*shifts)[first], (*shifts)[first + 1], (*shifts)[first + 2] };
+			}
+			SFE::Math::Vec3 placeOf(const int i, const int j) const {
+				const auto shift = shiftOf(i, j);
+				return { -half + static_cast<float>(std::clamp(i, 0, n - 1)) * step + shift.x, heightOf(i, j) + shift.y,
+					-half + static_cast<float>(std::clamp(j, 0, n - 1)) * step + shift.z };
+			}
+			// Whether the ground round a sample is moved off the grid: its normal then from where its neighbours are drawn.
+			bool movedNear(const int i, const int j) const {
+				for (int b = -1; b <= 1; ++b) {
+					for (int a = -1; a <= 1; ++a) {
+						const auto shift = shiftOf(i + a, j + b);
+						if (shift.x != 0.f || shift.y != 0.f || shift.z != 0.f) {
+							return true;
+						}
+					}
+				}
+				return false;
+			}
+			SFE::Vertex3D vertex(const int i, const int j) const {
+				SFE::Vertex3D v{};
+				if (shifts && movedNear(i, j)) {
+					// Moved, or beside one moved: square to where the vertices a sample either side are drawn.
+					v.position = placeOf(i, j);
+					const auto alongX = placeOf(i + 1, j) - placeOf(i - 1, j);
+					const auto alongZ = placeOf(i, j + 1) - placeOf(i, j - 1);
+					v.normal = SFE::Math::normalize(SFE::Math::cross(alongZ, alongX));
+					v.tangent = SFE::Math::normalize(alongX);
+				}
+				else {
+					const float y = heightOf(i, j);
+					v.position = { -half + i * step, y, -half + j * step };
+					const float dx = vertexSlope(heightOf(i - 1, j), y, heightOf(i + 1, j), step);
+					const float dz = vertexSlope(heightOf(i, j - 1), y, heightOf(i, j + 1), step);
+					v.normal = SFE::Math::normalize(SFE::Math::Vec3{ -dx, 1.f, -dz });
+					v.tangent = SFE::Math::normalize(SFE::Math::Vec3{ 1.f, dx, 0.f });
+				}
+				v.biTangent = SFE::Math::cross(v.normal, v.tangent);
+				v.texCoords = { v.position.x, v.position.z };
+				v.texCoords1 = { v.position.y, 0.f };
+				return v;
+			}
+
+			const int n;
+			const float step;
+			const float half;
+			const std::vector<float>& heights;
+			const std::vector<float>* shifts;
+		};
+
+		// The samples of the mesh's piece (cx, cz), from its first corner to its last.
+		struct Piece {
+			int i0, j0, i1, j1;
+			int side() const { return i1 - i0 + 1; }
+		};
+		Piece pieceAt(const int cx, const int cz, const int n) {
+			return { cx * kTerrainChunkCells, cz * kTerrainChunkCells, (std::min)((cx + 1) * kTerrainChunkCells, n - 1), (std::min)((cz + 1) * kTerrainChunkCells, n - 1) };
+		}
+		// Which of them a mesh is, among its node's own data (MeshObject::extras).
+		constexpr const char* kPieceExtra = "chunk";
+
+		SFE::FrustumModule::AABB boxOf(const std::vector<SFE::Vertex3D>& vertices) {
+			SFE::Math::Vec3 lo = vertices.front().position;
+			SFE::Math::Vec3 hi = lo;
+			for (const auto& v : vertices) {
+				for (int axis = 0; axis < 3; ++axis) {
+					lo[axis] = (std::min)(lo[axis], v.position[axis]);
+					hi[axis] = (std::max)(hi[axis], v.position[axis]);
+				}
+			}
+			return SFE::FrustumModule::AABB(lo, hi);
+		}
+
+		// How far each of a piece's levels, triangles over a grid `side` vertices wide, strays from `vertices`, up or down, a
+		// share of its longest side (Mesh::lodErrors): at the vertices a level leaves out, how far its triangle there passes them.
+		// Never less than the level before it.
+		std::vector<float> straying(const std::vector<std::vector<unsigned int>>& levels, const std::vector<SFE::Vertex3D>& vertices, const int side) {
+			const auto box = boxOf(vertices);
+			const float extent = (std::max)({ 2.f * box.extents.x, 2.f * box.extents.y, 2.f * box.extents.z, 1e-6f });
+			std::vector<float> errors;
+			float worst = 0.f;
+			for (const auto& level : levels) {
+				for (size_t t = 0; t + 2 < level.size(); t += 3) {
+					const auto across = [&](const int k) { return static_cast<int>(level[t + k]) % side; };
+					const auto along = [&](const int k) { return static_cast<int>(level[t + k]) / side; };
+					const auto height = [&](const int k) { return vertices[level[t + k]].position.y; };
+					const int ax = across(0), az = along(0), bx = across(1), bz = along(1), cx = across(2), cz = along(2);
+					const int area = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+					if (area == 0) {
+						continue;
+					}
+					for (int z = (std::min)({ az, bz, cz }); z <= (std::max)({ az, bz, cz }); ++z) {
+						for (int x = (std::min)({ ax, bx, cx }); x <= (std::max)({ ax, bx, cx }); ++x) {
+							const float b = static_cast<float>((x - ax) * (cz - az) - (z - az) * (cx - ax)) / static_cast<float>(area);
+							const float c = static_cast<float>((bx - ax) * (z - az) - (bz - az) * (x - ax)) / static_cast<float>(area);
+							if (b < 0.f || c < 0.f || b + c > 1.f) {
+								continue;
+							}
+							const float drawn = height(0) + (height(1) - height(0)) * b + (height(2) - height(0)) * c;
+							worst = (std::max)(worst, std::fabs(drawn - vertices[static_cast<size_t>(z) * side + x].position.y) / extent);
+						}
+					}
+				}
+				errors.push_back(worst);
+			}
+			return errors;
+		}
+
+		// The heights what is drawn of a field shows, by its key: those it was made of until it is laid anew (heightfieldRelaid),
+		// which its textures are made again of too, with a device made anew.
+		std::mutex gShownMutex;
+		std::unordered_map<uint64_t, std::shared_ptr<const std::vector<float>>> gShown;
+
+		std::string heightsName(const uint64_t key, const bool finer) {
+			return (finer ? "builtin:heightfield:heights:" : "builtin:heightfield:samples:") + std::to_string(key);
 		}
 	}
 
@@ -102,41 +238,10 @@ namespace AssetsModule {
 				field.heights ? static_cast<int>(field.heights->size()) : 0);
 			return nullptr;
 		}
-		const float step = field.size / static_cast<float>(n - 1);
-		const float half = field.size * 0.5f;
-		const auto& heights = *field.heights;
-		const auto heightOf = [&](int i, int j) {
-			return heights[static_cast<size_t>(std::clamp(j, 0, n - 1)) * n + std::clamp(i, 0, n - 1)];
-		};
-		// Each vertex moved off its place by the field's shifts, if it has them (HeightfieldComponent::shifts), and each
-		// cell split as its diagonals say.
-		const bool shifted = field.shifts && field.shifts->size() >= 3 * static_cast<size_t>(n) * static_cast<size_t>(n);
+		const Drawn drawn(field);
+		// Each cell split as the field's diagonals say.
 		const bool split = field.diagonals && field.diagonals->size() >= static_cast<size_t>(n - 1) * static_cast<size_t>(n - 1);
-		const auto shiftOf = [&](int i, int j) {
-			if (!shifted) {
-				return SFE::Math::Vec3{ 0.f, 0.f, 0.f };
-			}
-			const size_t at = 3 * (static_cast<size_t>(std::clamp(j, 0, n - 1)) * n + std::clamp(i, 0, n - 1));
-			return SFE::Math::Vec3{ (*field.shifts)[at], (*field.shifts)[at + 1], (*field.shifts)[at + 2] };
-		};
-		const auto placeOf = [&](int i, int j) {
-			const auto shift = shiftOf(i, j);
-			return SFE::Math::Vec3{ -half + static_cast<float>(std::clamp(i, 0, n - 1)) * step + shift.x, heightOf(i, j) + shift.y,
-				-half + static_cast<float>(std::clamp(j, 0, n - 1)) * step + shift.z };
-		};
 		const bool finer = field.fine && field.fine->cells.size() >= static_cast<size_t>(n - 1) * static_cast<size_t>(n - 1);
-		// Whether the ground round a sample is moved off the grid: its normal then from where its neighbours are drawn.
-		const auto movedNear = [&](int i, int j) {
-			for (int b = -1; b <= 1; ++b) {
-				for (int a = -1; a <= 1; ++a) {
-					const auto shift = shiftOf(i + a, j + b);
-					if (shift.x != 0.f || shift.y != 0.f || shift.z != 0.f) {
-						return true;
-					}
-				}
-			}
-			return false;
-		};
 
 		// Square chunks of kTerrainChunkCells cells, each a mesh of its own with its own levels of detail: the scene
 		// culls them one by one and picks each one's level by its own distance. One mesh for the whole terrain was
@@ -146,37 +251,14 @@ namespace AssetsModule {
 		std::vector<SFE::MeshObject3D> chunkMeshes(static_cast<size_t>(chunks) * chunks);
 		for (int cz = 0; cz < chunks; ++cz) {
 			for (int cx = 0; cx < chunks; ++cx) {
-				auto& chunk = chunkMeshes[static_cast<size_t>(cz) * chunks + cx].mesh;
-				const int i0 = cx * chunkCells;
-				const int j0 = cz * chunkCells;
-				const int i1 = (std::min)(i0 + chunkCells, n - 1);
-				const int j1 = (std::min)(j0 + chunkCells, n - 1);
+				auto& object = chunkMeshes[static_cast<size_t>(cz) * chunks + cx];
+				object.extras[kPieceExtra] = std::to_string(cx) + " " + std::to_string(cz);
+				auto& chunk = object.mesh;
+				const auto [i0, j0, i1, j1] = pieceAt(cx, cz, n);
 				const int side = i1 - i0 + 1;
 				for (int j = j0; j <= j1; ++j) {
 					for (int i = i0; i <= i1; ++i) {
-						const float x = -half + i * step;
-						const float z = -half + j * step;
-						const float y = heightOf(i, j);
-						SFE::Vertex3D v{};
-						v.position = { x, y, z };
-						if (shifted && movedNear(i, j)) {
-							// Moved, or beside one moved: square to where the vertices a sample either side are drawn.
-							v.position = placeOf(i, j);
-							const auto alongX = placeOf(i + 1, j) - placeOf(i - 1, j);
-							const auto alongZ = placeOf(i, j + 1) - placeOf(i, j - 1);
-							v.normal = SFE::Math::normalize(SFE::Math::cross(alongZ, alongX));
-							v.tangent = SFE::Math::normalize(alongX);
-						}
-						else {
-							const float dx = vertexSlope(heightOf(i - 1, j), y, heightOf(i + 1, j), step);
-							const float dz = vertexSlope(heightOf(i, j - 1), y, heightOf(i, j + 1), step);
-							v.normal = SFE::Math::normalize(SFE::Math::Vec3{ -dx, 1.f, -dz });
-							v.tangent = SFE::Math::normalize(SFE::Math::Vec3{ 1.f, dx, 0.f });
-						}
-						v.biTangent = SFE::Math::cross(v.normal, v.tangent);
-						v.texCoords = { v.position.x, v.position.z };
-						v.texCoords1 = { v.position.y, 0.f };
-						chunk.vertices.push_back(v);
+						chunk.vertices.push_back(drawn.vertex(i, j));
 					}
 				}
 				for (int j = 0; j < j1 - j0; ++j) {
@@ -252,23 +334,16 @@ namespace AssetsModule {
 		SFE::Tree<SFE::MeshObject3D> tree;
 		for (auto c = order.rbegin(); c != order.rend(); ++c) {
 			auto& chunk = chunkMeshes[*c];
-			SFE::Math::Vec3 lo = chunk.mesh.vertices.front().position;
-			SFE::Math::Vec3 hi = lo;
-			for (const auto& v : chunk.mesh.vertices) {
-				for (int axis = 0; axis < 3; ++axis) {
-					lo[axis] = (std::min)(lo[axis], v.position[axis]);
-					hi[axis] = (std::max)(hi[axis], v.position[axis]);
-				}
-			}
 			chunk.material = material;
-			chunk.aabb = SFE::FrustumModule::AABB(lo, hi);
+			chunk.mesh.detail = 1.f; // one unbroken surface
+			chunk.aabb = boxOf(chunk.mesh.vertices);
 			tree.addChild(std::move(chunk));
 		}
 		return assets->createAsset<Model>(assetPath, std::move(tree), Armature{}, std::vector<Animation>{});
 	}
 
-	SFE::Render::TextureHandle heightfieldHeightsTexture(const SFE::ComponentsModule::HeightfieldComponent& field) {
-		const std::string name = "builtin:heightfield:heights:" + std::to_string(field.key);
+	SFE::Render::TextureHandle heightfieldHeightsTexture(const SFE::ComponentsModule::HeightfieldComponent& field, const bool finer) {
+		const std::string name = heightsName(field.key, finer);
 		auto* assets = AssetsManager::instance();
 		if (auto* texture = assets->getAsset<Texture>(name)) {
 			return texture->texture;
@@ -283,31 +358,97 @@ namespace AssetsModule {
 		desc.format = SFE::Render::TextureFormat::R32F;
 		desc.usage = SFE::Render::TextureUsage::Sampled;
 		desc.debugName = "Heightfield heights";
+		desc.always = "the ground is shaped by it every frame";
 		// The cells given finer under the heights (sfe_scatter.glsl, sfeScatterGround): as many rows again, a texel a cell,
 		// 1 + which square is its own or 0, the row's last texel of the first of them the pieces a cell's side is cut into;
 		// then the squares, one height after another along the rows.
-		auto heights = field.heights;
-		if (field.fine && field.fine->per > 0 && !field.fine->heights.empty() && field.fine->cells.size() >= (n - 1) * (n - 1)) {
+		auto under = std::make_shared<std::vector<float>>();
+		if (finer && field.fine && field.fine->per > 0 && !field.fine->heights.empty() && field.fine->cells.size() >= (n - 1) * (n - 1)) {
 			const auto& fine = *field.fine;
 			const size_t rows = (fine.heights.size() + n - 1) / n;
-			auto texels = std::make_shared<std::vector<float>>(n * (2 * n + rows), 0.f);
-			std::copy_n(field.heights->begin(), n * n, texels->begin());
+			under->assign(n * (n + rows), 0.f);
 			for (size_t j = 0; j + 1 < n; ++j) {
 				for (size_t i = 0; i + 1 < n; ++i) {
-					(*texels)[n * (n + j) + i] = static_cast<float>(fine.cells[j * (n - 1) + i] + 1);
+					(*under)[n * j + i] = static_cast<float>(fine.cells[j * (n - 1) + i] + 1);
 				}
 			}
-			(*texels)[n * n + n - 1] = static_cast<float>(fine.per);
-			std::copy(fine.heights.begin(), fine.heights.end(), texels->begin() + static_cast<std::ptrdiff_t>(2 * n * n));
+			(*under)[n - 1] = static_cast<float>(fine.per);
+			std::copy(fine.heights.begin(), fine.heights.end(), under->begin() + static_cast<std::ptrdiff_t>(n * n));
 			desc.height = static_cast<uint32_t>(2 * n + rows);
-			heights = std::move(texels);
 		}
 		auto* texture = assets->createAsset<Texture>(name);
-		// Made again with each device from the heights it was made of.
-		TextureHandler::madeBy(*texture, [desc, heights](Texture& made) {
-			made.texture = SFE::Engine::instance()->rhi()->createTexture(desc, heights->data());
+		// Made again with each device from the heights the field is shown by then.
+		{
+			std::lock_guard lock(gShownMutex);
+			gShown.try_emplace(field.key, field.heights);
+		}
+		TextureHandler::madeBy(*texture, [desc, n, under, key = field.key](Texture& made) {
+			std::shared_ptr<const std::vector<float>> heights;
+			{
+				std::lock_guard lock(gShownMutex);
+				heights = gShown.at(key);
+			}
+			if (under->empty()) {
+				made.texture = SFE::Engine::instance()->rhi()->createTexture(desc, heights->data());
+				return;
+			}
+			std::vector<float> texels(heights->begin(), heights->begin() + static_cast<std::ptrdiff_t>(n * n));
+			texels.insert(texels.end(), under->begin(), under->end());
+			made.texture = SFE::Engine::instance()->rhi()->createTexture(desc, texels.data());
 		});
 		return texture->texture;
+	}
+
+	void heightfieldRelaid(const SFE::ComponentsModule::HeightfieldComponent& field, const std::vector<SFE::MeshObject3D*>& pieces,
+		const int x, const int z, const int width, const int depth) {
+		const int n = field.samples;
+		if (n < 2 || !field.heights || field.heights->size() < static_cast<size_t>(n) * static_cast<size_t>(n) || width < 1 || depth < 1 || x < 0 || z < 0
+			|| x + width > n || z + depth > n) {
+			return;
+		}
+		{
+			std::lock_guard lock(gShownMutex);
+			gShown[field.key] = field.heights;
+		}
+		std::vector<float> texels(static_cast<size_t>(width) * static_cast<size_t>(depth));
+		for (int row = 0; row < depth; ++row) {
+			std::copy_n(field.heights->begin() + static_cast<std::ptrdiff_t>(z + row) * n + x, width, texels.begin() + static_cast<std::ptrdiff_t>(row) * width);
+		}
+		for (const bool finer : { true, false }) {
+			const auto* texture = AssetsManager::instance()->getAsset<Texture>(heightsName(field.key, finer));
+			if (texture && texture->texture) {
+				SFE::Engine::instance()->rhi()->updateTexture(texture->texture, static_cast<uint32_t>(x), static_cast<uint32_t>(z), static_cast<uint32_t>(width),
+					static_cast<uint32_t>(depth), SFE::Render::TextureFormat::R32F, texels.data());
+			}
+		}
+		const Drawn drawn(field);
+		for (auto* object : pieces) {
+			const auto which = object ? extraNumbers(object->extras, kPieceExtra) : std::vector<float>{};
+			if (which.size() != 2) {
+				continue;
+			}
+			const auto piece = pieceAt(static_cast<int>(which[0]), static_cast<int>(which[1]), n);
+			// A sample's normal is its neighbours' too.
+			if (x - 1 > piece.i1 || x + width < piece.i0 || z - 1 > piece.j1 || z + depth < piece.j0) {
+				continue;
+			}
+			std::vector<SFE::Vertex3D> vertices;
+			vertices.reserve(static_cast<size_t>(piece.side()) * static_cast<size_t>(piece.j1 - piece.j0 + 1));
+			for (int j = piece.j0; j <= piece.j1; ++j) {
+				for (int i = piece.i0; i <= piece.i1; ++i) {
+					vertices.push_back(drawn.vertex(i, j));
+				}
+			}
+			object->aabb = boxOf(vertices);
+			auto errors = straying(object->mesh.lodIndices, vertices, piece.side());
+			SFE::MeshVaoRegistry::instance()->reshape(&object->mesh, std::move(vertices), std::move(errors));
+		}
+	}
+
+	bool heightfieldShown(const SFE::ComponentsModule::HeightfieldComponent& field) {
+		std::lock_guard lock(gShownMutex);
+		const auto shown = gShown.find(field.key);
+		return shown == gShown.end() || shown->second == field.heights || !field.heights || *shown->second == *field.heights;
 	}
 
 	std::vector<float> heightfieldShiftTexels(const SFE::ComponentsModule::HeightfieldComponent& field) {

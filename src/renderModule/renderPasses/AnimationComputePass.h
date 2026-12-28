@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -14,6 +15,7 @@
 namespace AssetsModule {
 	class Animation;
 	struct Armature;
+	struct PoseBoxes;
 }
 
 namespace SFE::Render::RenderPasses {
@@ -38,6 +40,8 @@ namespace SFE::Render::RenderPasses {
 		};
 
 		const ClipInfo* packClip(const AssetsModule::Animation* animation, const AssetsModule::Armature& armature);
+		// Where a skeleton's boxes are among mPoseBoxes, put there the first time.
+		uint32_t packBoxes(const std::shared_ptr<const AssetsModule::PoseBoxes>& boxes);
 		void writeRecord(ecss::EntityId entity);
 		void removeRecord(ecss::EntityId entity);
 		void markRecord(uint32_t index);
@@ -60,6 +64,12 @@ namespace SFE::Render::RenderPasses {
 		Held<BufferHandle> mRotBuffer;
 		Held<BufferHandle> mSclBuffer;
 		Held<BufferHandle> mOrderBuffer;
+
+		// Every skeleton's meshes' pose boxes, one after another, kept as the clips are.
+		std::unordered_map<std::shared_ptr<const AssetsModule::PoseBoxes>, uint32_t> mPoseBoxesAt;
+		std::vector<SfePoseBox> mPoseBoxes;
+		bool mPoseBoxesDirty = false;
+		Held<BufferHandle> mPoseBoxBuffer;
 
 		// Dense: a removed record takes the last one's place.
 		std::vector<SfeAnimRecord> mRecords;

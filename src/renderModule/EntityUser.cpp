@@ -1,5 +1,6 @@
 #include "renderModule/EntityUser.h"
 
+#include "renderModule/BufferRoom.h"
 #include <algorithm>
 #include <set>
 
@@ -18,22 +19,24 @@ namespace SFE::Render {
 			return sSaid.insert({ first, second }).second;
 		}
 
-		// Entities a buffer holds for `entities` ids: 4096, doubled until they fit.
+		// Entities a buffer holds for `entities` ids: a quarter to spare, 4096 the least.
 		size_t capacityFor(const size_t entities) {
-			size_t capacity = kLeastCapacity;
-			while (capacity < entities) {
-				capacity *= 2;
-			}
-			return capacity;
+			return roomWithSpare(entities, kLeastCapacity);
 		}
 
-		BufferHandle makeBuffer(RenderHardwareInterface& rhi, const std::vector<EntityUser::Words>& words) {
+		// One of `capacity` entities with `words` in it, 0s after them.
+		BufferHandle makeBuffer(RenderHardwareInterface& rhi, const std::vector<EntityUser::Words>& words, const size_t capacity) {
 			BufferDesc desc;
-			desc.size = words.size() * sizeof(EntityUser::Words);
+			desc.size = capacity * sizeof(EntityUser::Words);
 			desc.usage = BufferUsage::Storage;
 			desc.cpuAccess = CpuAccess::None;
 			desc.debugName = "EntityWords";
-			return rhi.createBuffer(desc, words.data());
+			desc.always = "a place for every entity";
+			const auto buffer = rhi.createBuffer(desc);
+			if (!words.empty()) {
+				rhi.updateBuffer(buffer, 0, words.size() * sizeof(EntityUser::Words), words.data());
+			}
+			return buffer;
 		}
 	}
 
@@ -104,11 +107,10 @@ namespace SFE::Render {
 			return;
 		}
 		mRhi = &rhi;
-		// The buffer takes the store's bytes whole (createBuffer reads desc.size of them), so the store is grown to it
-		// first; what was written before is in it, nothing left to send.
+		// What was written before is in it, nothing left to send. The room to spare is the buffer's alone, never the
+		// store's: a store grown to it would be given more on top each time the buffer is made anew.
 		mCapacity = capacityFor(mWords.size());
-		mWords.resize(mCapacity, Words{});
-		mBuffer = makeBuffer(rhi, mWords);
+		mBuffer = makeBuffer(rhi, mWords, mCapacity);
 		mDirty.clear();
 		mStaged = {};
 	}
@@ -119,9 +121,10 @@ namespace SFE::Render {
 			return;
 		}
 		if (mStaged.whole || mWords.size() > mCapacity) {
-			// An id past the buffer: the whole store into one that holds it, grown to its size now.
-			mCapacity = capacityFor(mWords.size());
-			mWords.resize(mCapacity, Words{});
+			// An id past the buffer: the whole store into one that holds it.
+			if (mWords.size() > mCapacity) {
+				mCapacity = capacityFor(mWords.size());
+			}
 			mStaged = { {}, mWords, true };
 			mDirty.clear();
 			return;
@@ -142,7 +145,7 @@ namespace SFE::Render {
 			// The RHI keeps the old one until the frames that may bind it have finished; RenderSystem writes binding 37
 			// again as the id changes.
 			mRhi->destroyBuffer(mBuffer);
-			mBuffer = makeBuffer(*mRhi, staged.words);
+			mBuffer = makeBuffer(*mRhi, staged.words, mCapacity);
 			return;
 		}
 		size_t at = 0;

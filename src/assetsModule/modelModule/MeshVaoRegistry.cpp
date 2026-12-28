@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "ClusterMesh.h"
+#include "MeshLod.h"
 #include "MeshStreaming.h"
 
 #include "core/ECSHandler.h"
@@ -53,6 +54,7 @@ namespace SFE {
 			desc.cpuAccess = Render::CpuAccess::None;
 			desc.size = capacity * sizeof(GpuMesh);
 			desc.debugName = "MeshVaoRegistry mesh table";
+			desc.always = "every cull reads it";
 			return desc;
 		}
 
@@ -65,7 +67,8 @@ namespace SFE {
 	}
 
 	ClusterPoolPart clusterPoolPart(const ClusterMesh& clusters, const uint32_t meshId, const uint32_t firstCluster, const uint32_t firstNode,
-		const uint32_t firstVertex, const uint32_t firstTriangle, const uint32_t firstSkin, const uint32_t vertexBase) {
+		const uint32_t firstVertex, const uint32_t firstTriangle, const uint32_t firstSkin, const uint32_t vertexBase,
+		const float detail) {
 		ClusterPoolPart part;
 		const bool skinned = clusters.skinned;
 		// A skinned mesh's records of bones first, then each run of its bones once, where it lands among the pool's words.
@@ -99,7 +102,7 @@ namespace SFE {
 			// The mesh as it is errs by nothing; a root is replaced by nothing (ClusterSelect's clusterGroupPixels).
 			if (cluster.self != ClusterMesh::kNoGroup) {
 				sphereOf(clusters.groups[cluster.self].lodBounds, record.lodSelf);
-				record.selfError = clusters.groups[cluster.self].error;
+				record.selfError = noticedError(clusters.groups[cluster.self].error, detail);
 				record.selfLost = clusters.groups[cluster.self].lost;
 			}
 			else {
@@ -107,7 +110,7 @@ namespace SFE {
 			}
 			if (cluster.parent != ClusterMesh::kNoGroup) {
 				sphereOf(clusters.groups[cluster.parent].lodBounds, record.lodParent);
-				record.parentError = clusters.groups[cluster.parent].error;
+				record.parentError = noticedError(clusters.groups[cluster.parent].error, detail);
 				record.parentLost = clusters.groups[cluster.parent].lost;
 			}
 			else {
@@ -144,7 +147,7 @@ namespace SFE {
 			SfeClusterNode record{};
 			sphereOf(node.bounds, record.bounds);
 			sphereOf(node.lodBounds, record.lodBounds);
-			record.parentError = node.parentError;
+			record.parentError = node.parentError < ClusterMesh::kNever ? noticedError(node.parentError, detail) : node.parentError;
 			record.parentLost = node.parentLost;
 			record.first = (node.leaf ? firstCluster : firstNode) + node.first;
 			record.count = node.count;
@@ -339,6 +342,24 @@ namespace SFE {
 		mPool.recordMoves(cmd, moves, std::move(left));
 	}
 
+	namespace {
+		// The box round a mesh's vertices, into its table entry.
+		void boundsOf(const Mesh<Vertex3D>& mesh, GpuMesh& entry) {
+			if (mesh.vertices.empty()) {
+				return;
+			}
+			for (int i = 0; i < 3; ++i) {
+				entry.boundsMin[i] = entry.boundsMax[i] = mesh.vertices.front().position[i];
+			}
+			for (const auto& v : mesh.vertices) {
+				for (int i = 0; i < 3; ++i) {
+					entry.boundsMin[i] = (std::min)(entry.boundsMin[i], v.position[i]);
+					entry.boundsMax[i] = (std::max)(entry.boundsMax[i], v.position[i]);
+				}
+			}
+		}
+	}
+
 	void MeshVaoRegistry::place(Mesh<Vertex3D>* mesh, RenderMeshData& data, const MeshPool::Place at, std::vector<Vertex3D>& vertices,
 		std::vector<uint32_t>& indices) {
 		data.meshId = mNextMeshId++;
@@ -348,33 +369,25 @@ namespace SFE {
 		data.indexCount = static_cast<uint32_t>(mesh->indices.size());
 		data.lodCount = 1u + static_cast<uint32_t>(mesh->lodIndices.size());
 		data.oneSided = mesh->oneSided;
-		// The loader fills a vertex's bones from the first slot on (a rigid part under a bone takes the first alone).
-		data.skinned = std::any_of(mesh->vertices.begin(), mesh->vertices.end(), [](const Vertex3D& v) { return v.boneIDs[0] >= 0; });
+		data.skinned = std::any_of(mesh->vertices.begin(), mesh->vertices.end(), VertexStreams::onBones);
+		if (data.skinned) {
+			addSkins(*mesh);
+		}
 
 		GpuMesh entry{};
 		entry.firstIndex = data.firstIndex;
 		entry.indexCount = data.indexCount;
 		entry.firstVertex = data.firstVertex;
 		entry.vertexCount = data.vertexCount;
-		if (!mesh->vertices.empty()) {
-			for (int i = 0; i < 3; ++i) {
-				entry.boundsMin[i] = entry.boundsMax[i] = mesh->vertices.front().position[i];
-			}
-			for (const auto& v : mesh->vertices) {
-				for (int i = 0; i < 3; ++i) {
-					entry.boundsMin[i] = (std::min)(entry.boundsMin[i], v.position[i]);
-					entry.boundsMax[i] = (std::max)(entry.boundsMax[i], v.position[i]);
-				}
-				if (v.boneIDs[0] >= 0) {
-					entry.skinned = mesh->poseBounds ? 1 + mesh->poseBounds : 1;
-				}
-			}
+		boundsOf(*mesh, entry);
+		if (data.skinned) {
+			entry.skinned = mesh->poseBounds ? 1 + mesh->poseBounds : 1;
 		}
 		entry.lodCount = data.lodCount;
 		entry.uvMetres = uvMetres(*mesh);
 		entry.oneSided = mesh->oneSided ? 1u : 0u;
 		for (size_t level = 0; level < mesh->lodErrors.size() && level < kSfeMeshLodErrors; ++level) {
-			entry.lodErrors[level] = mesh->lodErrors[level];
+			entry.lodErrors[level] = noticedError(mesh->lodErrors[level], mesh->detail);
 		}
 		for (size_t level = 0; level < mesh->lodLost.size() && level < kSfeMeshLodErrors; ++level) {
 			entry.lodLost[level] = mesh->lodLost[level];
@@ -475,20 +488,84 @@ namespace SFE {
 		}
 	}
 
-	void MeshVaoRegistry::writeEntries(const Streamed& chain) {
+	void MeshVaoRegistry::changing(const uint32_t first, const uint32_t count) {
 		// As the frame being drawn has it, where it was sent up with it -- all of them in the table as it was, where the pool
 		// was laid again since.
 		if (!mDrawn) {
-			for (uint32_t level = 0; level < chain.levels; ++level) {
-				const uint32_t id = chain.meshId + level;
+			for (uint32_t id = first; id < first + count; ++id) {
 				if (id < mSealedCount) {
 					mDrawnBefore.emplace_back(id, mMeshTable[id]);
 				}
 			}
 			mDrawnSorted = false;
 		}
+		mChanged.emplace_back(first, count);
+	}
+
+	void MeshVaoRegistry::writeEntries(const Streamed& chain) {
+		changing(chain.meshId, chain.levels);
 		entriesOf(chain, mPool.piece(chain.piece).at, &mMeshTable[chain.meshId]);
-		mChanged.emplace_back(chain.meshId, chain.levels);
+	}
+
+	void MeshVaoRegistry::reshape(Mesh<Vertex3D>* mesh, std::vector<Vertex3D> vertices, std::vector<float> lodErrors) {
+		std::lock_guard lock(mMutex);
+		if (!mesh || vertices.size() != mesh->vertices.size() || mesh->clusters || mesh->poseBounds != 0) {
+			LogsModule::Logger::LOG_ERROR("MeshVaoRegistry: a mesh is not to be reshaped: %s", !mesh ? "none" : mesh->clusters || mesh->poseBounds != 0
+				? "drawn by its clusters or its bones" : "its vertices are not as many");
+			return;
+		}
+		mReshaped[mesh] = { std::move(vertices), std::move(lodErrors) };
+	}
+
+	void MeshVaoRegistry::makeReshaped() {
+		// Written while something is still to be copied to where it lies, it would be copied over.
+		if (mReshaped.empty() || !mPool.settled()) {
+			return;
+		}
+		std::erase_if(mReshaped, [&](auto& given) {
+			auto& mesh = *given.first;
+			const auto put = mMeshVAO.find(given.first);
+			const uint32_t id = put == mMeshVAO.end() ? 0u : put->second.meshId;
+			const auto streamedAs = mStreamedOf.find(id);
+			auto* chain = id != 0 && streamedAs != mStreamedOf.end() ? &mStreamed[streamedAs->second] : nullptr;
+			// A worker reads its vertices for the finer level it makes ready.
+			if (chain && chain->busy) {
+				return false;
+			}
+			mesh.vertices = std::move(given.second.vertices);
+			mesh.lodErrors = std::move(given.second.lodErrors);
+			// Not put up yet, it is as it is then.
+			if (id == 0) {
+				return true;
+			}
+			if (!chain) {
+				mPool.write({ put->second.firstVertex, put->second.firstIndex }, mesh.vertices.data(), mesh.vertices.size(), nullptr, 0);
+			}
+			else if (chain->held < chain->levels) {
+				const auto order = MeshLevelWork::levelOrder(mesh);
+				std::vector<Vertex3D> held;
+				held.reserve(chain->prefix[chain->held]);
+				for (uint32_t place = 0; place < chain->prefix[chain->held]; ++place) {
+					held.push_back(mesh.vertices[order.vertices[place]]);
+				}
+				mPool.write(mPool.piece(chain->piece).at, held.data(), held.size(), nullptr, 0);
+			}
+			const uint32_t count = put->second.lodCount;
+			changing(id, count);
+			GpuMesh box{};
+			boundsOf(mesh, box);
+			for (uint32_t level = 0; level < count; ++level) {
+				auto& entry = mMeshTable[id + level];
+				for (int i = 0; i < 3; ++i) {
+					entry.boundsMin[i] = box.boundsMin[i];
+					entry.boundsMax[i] = box.boundsMax[i];
+				}
+				for (size_t e = 0; e < mesh.lodErrors.size() && e < kSfeMeshLodErrors; ++e) {
+					entry.lodErrors[e] = noticedError(mesh.lodErrors[e], mesh.detail);
+				}
+			}
+			return true;
+		});
 	}
 
 	bool MeshVaoRegistry::refine(Streamed& chain, const uint32_t level) {
@@ -763,31 +840,14 @@ namespace SFE {
 			}
 			mPool.write(mPool.piece(chain.piece).at, vertices.data(), vertices.size(), indices.data(), indices.size());
 		}
-		// The clusters' lists whole, as large as a fill makes them.
-		auto* rhi = Engine::instance()->rhi();
-		static const char* const names[kClusterLists] = { "MeshVaoRegistry clusters", "MeshVaoRegistry cluster nodes",
-			"MeshVaoRegistry cluster vertices", "MeshVaoRegistry cluster triangles", "MeshVaoRegistry cluster skins" };
-		const auto make = [&](const ClusterList list, const auto& all) {
-			using Element = typename std::decay_t<decltype(all)>::value_type;
-			if (all.empty()) {
-				return;
-			}
-			mClusterCapacity[list] = (std::max)(all.size() * 2, size_t{ 1024 });
-			Render::BufferDesc desc;
-			desc.usage = Render::BufferUsage::Storage;
-			desc.cpuAccess = Render::CpuAccess::None;
-			desc.size = mClusterCapacity[list] * sizeof(Element);
-			desc.debugName = names[list];
-			mClusterBuffers[list] = rhi->createBuffer(desc);
-			rhi->updateBuffer(mClusterBuffers[list], 0, all.size() * sizeof(Element), all.data());
-		};
 		if (!mClusters.empty()) {
-			make(kClusterRecords, mClusters);
-			make(kClusterNodes, mClusterNodes);
-			make(kClusterVertices, mClusterVertices);
-			make(kClusterTriangles, mClusterTriangles);
-			make(kClusterSkins, mClusterSkins);
+			sendList(kClusterRecords, mClusters, 0);
+			sendList(kClusterNodes, mClusterNodes, 0);
+			sendList(kClusterVertices, mClusterVertices, 0);
+			sendList(kClusterTriangles, mClusterTriangles, 0);
+			sendList(kClusterSkins, mClusterSkins, 0);
 		}
+		sendList(kVertexSkins, mVertexSkins.all(), 0);
 	}
 
 	void MeshVaoRegistry::streamWait() {
@@ -816,6 +876,7 @@ namespace SFE {
 			}
 		}
 		mTablesLeft.clear();
+		makeReshaped();
 		const size_t count = mMeshTable.size();
 		if (!mTable || count > mTableCapacity) {
 			// Made again larger, whole.
@@ -986,6 +1047,44 @@ namespace SFE {
 		return status;
 	}
 
+	template <typename Element>
+	void MeshVaoRegistry::sendList(const ClusterList list, const std::vector<Element>& all, const size_t first) {
+		static const char* const names[kClusterLists] = { "MeshVaoRegistry clusters", "MeshVaoRegistry cluster nodes",
+			"MeshVaoRegistry cluster vertices", "MeshVaoRegistry cluster triangles", "MeshVaoRegistry cluster skins", "MeshVaoRegistry skins" };
+		if (all.empty()) {
+			return;
+		}
+		auto* rhi = Engine::instance()->rhi();
+		auto& buffer = mClusterBuffers[list];
+		if (buffer && all.size() <= mClusterCapacity[list]) {
+			if (all.size() > first) {
+				rhi->updateBuffer(buffer, first * sizeof(Element), (all.size() - first) * sizeof(Element), all.data() + first);
+			}
+			return;
+		}
+		if (buffer) {
+			// Frames already recorded may still read it; the RHI keeps it until they have finished.
+			rhi->destroyBuffer(buffer);
+		}
+		mClusterCapacity[list] = (std::max)(all.size() + all.size() / 4, size_t{ 1024 });
+		Render::BufferDesc desc;
+		desc.usage = Render::BufferUsage::Storage;
+		desc.cpuAccess = Render::CpuAccess::None;
+		desc.size = mClusterCapacity[list] * sizeof(Element);
+		desc.debugName = names[list];
+		desc.always = list == kVertexSkins ? "how the vertices of every mesh hang from its bones" : "the clusters of every mesh drawn by them";
+		buffer = rhi->createBuffer(desc);
+		rhi->updateBuffer(buffer, 0, all.size() * sizeof(Element), all.data());
+	}
+
+	void MeshVaoRegistry::addSkins(const Mesh<Vertex3D>& mesh) {
+		const size_t first = mVertexSkins.all().size();
+		mVertexSkins.add(mesh.vertices.data(), mesh.vertices.size());
+		if (mVertexSkins.all().size() > first) {
+			sendList(kVertexSkins, mVertexSkins.all(), first);
+		}
+	}
+
 	void MeshVaoRegistry::addClusters(const Mesh<Vertex3D>& mesh, RenderMeshData& data, GpuMesh& entry) {
 		// A mesh the registry skins and its clusters do not, or the other way round (bones named, none weighed), is drawn
 		// whole: the walk places a skinned mesh's clusters by the bones they name.
@@ -994,38 +1093,17 @@ namespace SFE {
 		}
 		auto part = clusterPoolPart(*mesh.clusters, data.meshId, static_cast<uint32_t>(mClusters.size()), static_cast<uint32_t>(mClusterNodes.size()),
 			static_cast<uint32_t>(mClusterVertices.size()), static_cast<uint32_t>(mClusterTriangles.size()), static_cast<uint32_t>(mClusterSkins.size()),
-			data.firstVertex);
+			data.firstVertex, mesh.detail * (std::max)({ entry.boundsMax[0] - entry.boundsMin[0], entry.boundsMax[1] - entry.boundsMin[1],
+				entry.boundsMax[2] - entry.boundsMin[2] }));
 		if (part.widestTier > kClusterTier) {
 			LogsModule::Logger::LOG_WARNING("MeshVaoRegistry: a mesh's clusters' walk holds %u nodes in a tier, past the cluster pass's %u: drawn whole",
 				part.widestTier, kClusterTier);
 			return;
 		}
-		auto* rhi = Engine::instance()->rhi();
-		static const char* const names[kClusterLists] = { "MeshVaoRegistry clusters", "MeshVaoRegistry cluster nodes",
-			"MeshVaoRegistry cluster vertices", "MeshVaoRegistry cluster triangles", "MeshVaoRegistry cluster skins" };
-		// Each list's new records after its others: written where they go, or the list made again, twice as large, whole.
 		const auto put = [&](const ClusterList list, auto& all, const auto& added) {
-			using Element = typename std::decay_t<decltype(all)>::value_type;
 			const size_t first = all.size();
 			all.insert(all.end(), added.begin(), added.end());
-			auto& buffer = mClusterBuffers[list];
-			if (!buffer || all.size() > mClusterCapacity[list]) {
-				if (buffer) {
-					// Frames already recorded may still read it; the RHI keeps it until they have finished.
-					rhi->destroyBuffer(buffer);
-				}
-				mClusterCapacity[list] = (std::max)(all.size() * 2, size_t{ 1024 });
-				Render::BufferDesc desc;
-				desc.usage = Render::BufferUsage::Storage;
-				desc.cpuAccess = Render::CpuAccess::None;
-				desc.size = mClusterCapacity[list] * sizeof(Element);
-				desc.debugName = names[list];
-				buffer = rhi->createBuffer(desc);
-				rhi->updateBuffer(buffer, 0, all.size() * sizeof(Element), all.data());
-			}
-			else if (!added.empty()) {
-				rhi->updateBuffer(buffer, first * sizeof(Element), added.size() * sizeof(Element), all.data() + first);
-			}
+			sendList(list, all, first);
 		};
 		entry.clusterRoot = static_cast<uint32_t>(mClusterNodes.size());
 		put(kClusterRecords, mClusters, part.clusters);
@@ -1052,7 +1130,7 @@ namespace SFE {
 			}
 		}
 		return { mClusterBuffers[kClusterRecords], mClusterBuffers[kClusterNodes], mClusterBuffers[kClusterVertices],
-			mClusterBuffers[kClusterTriangles], mClusterBuffers[kClusterSkins] };
+			mClusterBuffers[kClusterTriangles], mClusterBuffers[kClusterSkins], mClusterBuffers[kVertexSkins] };
 	}
 
 	void MeshVaoRegistry::addPullBindings(Render::DescriptorSetLayoutDesc& layout) {
@@ -1062,11 +1140,12 @@ namespace SFE {
 	}
 
 	void MeshVaoRegistry::bindPull(Render::RenderHardwareInterface& rhi, const Render::DescriptorSetHandle set) {
-		const auto vertices = clusterBuffers().vertices;
+		const auto lists = clusterBuffers();
+		const auto vertices = lists.vertices;
 		const auto& bound = mPool.boundStreams();
 		const auto places = bound[VertexStreams::kPlace];
 		const auto surfaces = bound[VertexStreams::kSurface];
-		const auto skins = bound[VertexStreams::kSkin];
+		const auto skins = lists.vertexSkins;
 		if (!set || !vertices || !places || !surfaces || !skins) {
 			return;
 		}

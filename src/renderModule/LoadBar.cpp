@@ -93,6 +93,7 @@ namespace SFE::Render::LoadBar {
 				desc.format = TextureFormat::RGBA8;
 				desc.usage = TextureUsage::Sampled | TextureUsage::TransferSrc | TextureUsage::TransferDst;
 				desc.debugName = "Load bar";
+				desc.always = "goes with the load";
 				bar.texture = rhi->createTexture(desc);
 				SamplerDesc sampler;
 				sampler.minFilter = FilterMode::Nearest;

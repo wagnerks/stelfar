@@ -13,6 +13,7 @@
 #include "renderModule/DebugView.h"
 #include "renderModule/IblBaker.h"
 #include "renderModule/PerFrame.h"
+#include "renderModule/RenderResources.h"
 #include "renderModule/UserFrameSet.h"
 #include "renderModule/Utils.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -247,11 +248,8 @@ void LightingPass::updateSkyLight(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void LightingPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	for (int i = 0; i < 2; ++i) {
-		Utils::screenTarget("Lit picture", mPresentTex[i], mPresentFbo[i], renderPass);
-	}
-	renderDataHandle.frame.set(FrameId::Lit, { .texture = mPresentTex[0], .sampler = mPresentSampler });
-	renderDataHandle.frame.set(FrameId::Final, { .texture = mPresentTex[0], .sampler = mPresentSampler, .framebuffer = mPresentFbo[0] });
+	// The frame before's picture was of another size: none till this one's is lit.
+	renderDataHandle.frame.set(FrameId::Final, {});
 }
 
 void LightingPass::fillCascadedShadows(const SystemsModule::RenderData& renderDataHandle, const CsmFrame& csm,
@@ -295,7 +293,8 @@ void LightingPass::fillCascadedShadows(const SystemsModule::RenderData& renderDa
 		splitAt(5), splitAt(6), 1.0e6f,
 		ECSHandler::getSystem<SystemsModule::RenderSystem>()->isShadowsDebugData() ? 1.f : 0.f
 	};
-	block.firstWhole = { static_cast<float>(csm.firstWhole), 0.f, 0.f, 0.f };
+	const auto& eye = renderDataHandle.mCameraPos;
+	block.firstWhole = { static_cast<float>(csm.firstWhole), eye.x, eye.y, eye.z };
 }
 
 void LightingPass::gather(SystemsModule::RenderData& data) {
@@ -365,10 +364,13 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 		.drawData = rhi->allocTransient(drawData),
 	};
 
-	const int write = 1 - mPresentShow;
+	const auto picture = renderDataHandle.resources->nextPicture({}, renderPass);
+	if (!picture.framebuffer) {
+		return;
+	}
 
 	RenderPassBeginInfo beginInfo;
-	beginInfo.framebuffer = mPresentFbo[write];
+	beginInfo.framebuffer = picture.framebuffer;
 	beginInfo.renderPass = renderPass;
 	beginInfo.width = Engine::instance()->getWindow()->getScreenData().renderW;
 	beginInfo.height = Engine::instance()->getWindow()->getScreenData().renderH;
@@ -379,9 +381,7 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
-	mPresentShow = write;
-	renderDataHandle.frame.set(FrameId::Lit, { .texture = mPresentTex[write], .sampler = mPresentSampler });
-	renderDataHandle.frame.set(FrameId::Final, { .texture = mPresentTex[write], .sampler = mPresentSampler, .framebuffer = mPresentFbo[write] });
+	renderDataHandle.frame.set(FrameId::Final, { .texture = picture.texture, .sampler = mPresentSampler, .framebuffer = picture.framebuffer });
 }
 
 void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, const UboBlocks& blocks)
@@ -449,14 +449,17 @@ void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, R
 	addImage(10, frame.texture(SunShadowPass::kMask), frame.sampler(SunShadowPass::kMask), slotSets.sunShadow);
 
 	addBuffer(3, blocks.pointMatrices.buffer, slotSets.pointMat, sizeof(Math::Mat4) * PointShadowFrame::kMaxShadowFaces);
-	addImage(7, frame.texture(FrameId::ShadowPoint), frame.sampler(FrameId::ShadowPoint), slotSets.pointShadow);
+	// No lamp's maps this frame: the stand-in, or the set would go on naming maps let go of.
+	const bool lamps = static_cast<bool>(frame.texture(FrameId::ShadowPoint));
+	addImage(7, lamps ? frame.texture(FrameId::ShadowPoint) : TextureHandle(mDummyPointShadow),
+		lamps ? frame.sampler(FrameId::ShadowPoint) : SamplerHandle(mDummyPointShadowSampler), slotSets.pointShadow);
 
 	{
 		Render::TextureHandle outlinesTex = frame.texture(FrameId::GBufferOutlines);
 		Render::SamplerHandle outlinesSampler = frame.sampler(FrameId::GBufferOutlines);
 		if (!outlinesTex) {
 			if (const auto* white = SFE::Render::whiteTexel()) {
-				outlinesTex = white->texture;
+				outlinesTex = SFE::Render::clearTexture();
 				outlinesSampler = white->sampler;
 			}
 		}

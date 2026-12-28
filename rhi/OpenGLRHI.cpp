@@ -110,6 +110,7 @@ namespace SFE::Render
 		switch (f) {
 		case TextureFormat::BC4_UNORM: return GL_COMPRESSED_RED_RGTC1;
 		case TextureFormat::BC7_UNORM: return GL_COMPRESSED_RGBA_BPTC_UNORM;
+		case TextureFormat::BC7_SRGB: return GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM;
 		case TextureFormat::R8: return GL_R8;
 		case TextureFormat::R8_SNORM: return GL_R8_SNORM;
 		case TextureFormat::R16: return GL_R16;
@@ -1286,6 +1287,9 @@ namespace SFE::Render
 			else if constexpr (std::is_same_v<T, CmdCopyBuffer>) {
 				execCopyBuffer(recorded);
 			}
+			else if constexpr (std::is_same_v<T, CmdCopyTexture>) {
+				execCopyTexture(recorded);
+			}
 		}, command);
 	}
 
@@ -1695,6 +1699,17 @@ namespace SFE::Render
 		glScissor(area.x, area.y, area.width, area.height);
 		// The clears obey the colour mask, which a depth-only pipeline (GraphicsPipelineDesc::colorWrite) leaves off.
 		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		// What is drawn into a target that keeps its colour in sRGB is put into it so, as the other backends do; off for the
+		// rest, the window's own among them.
+		const auto keptInSrgb = [](const RenderPassColorAttachmentDesc& att) {
+			return att.format == TextureFormat::SRGB8_ALPHA8 || att.format == TextureFormat::SRGB8;
+		};
+		if (std::any_of(rp.desc.colorAttachments, rp.desc.colorAttachments + rp.desc.colorAttachmentCount, keptInSrgb)) {
+			glEnable(GL_FRAMEBUFFER_SRGB);
+		}
+		else {
+			glDisable(GL_FRAMEBUFFER_SRGB);
+		}
 
 		// --- Clear color attachments (если loadOp == Clear) ---
 		for (uint32_t i = 0; i < rp.desc.colorAttachmentCount; ++i)
@@ -2777,9 +2792,17 @@ namespace SFE::Render
 		{
 			GLint extensions = 0;
 			glGetIntegerv(GL_NUM_EXTENSIONS, &extensions);
-			for (GLint i = 0; i < extensions && !m_shaderClock; ++i) {
+			for (GLint i = 0; i < extensions; ++i) {
 				const auto* name = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i)));
-				m_shaderClock = name && std::strcmp(name, "GL_ARB_shader_clock") == 0;
+				if (name && std::strcmp(name, "GL_ARB_shader_clock") == 0) {
+					m_shaderClock = true;
+				}
+				else if (name && std::strcmp(name, "GL_NVX_gpu_memory_info") == 0) {
+					constexpr GLenum kDedicatedKiB = 0x9047; // GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX
+					GLint kib = 0;
+					glGetIntegerv(kDedicatedKiB, &kib);
+					m_deviceMemory = static_cast<uint64_t>((std::max)(kib, 0)) * 1024;
+				}
 			}
 		}
 		glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &m_maxUniformUnits);
@@ -3986,7 +4009,7 @@ namespace SFE::Render
 			if (buffer.id == 0) {
 				return {};
 			}
-			trackBufferMemory(desc, true);
+			trackBufferMemory(buffer.desc, true);
 			handle.id = m_buffers.store(std::move(buffer));
 			return handle;
 		}
@@ -3997,7 +4020,7 @@ namespace SFE::Render
 				return {};
 			}
 		}
-		trackBufferMemory(desc, true);
+		trackBufferMemory(buffer.desc, true);
 		handle.id = m_buffers.store(std::move(buffer));
 		m_mailbox.post([this, id = handle.id, staged] {
 			if (GLBuffer* made = getLive(m_buffers, id)) {
@@ -4172,6 +4195,42 @@ namespace SFE::Render
 			static_cast<GLsizeiptr>(copy.size));
 	}
 
+	void OpenGLRHI::cmdCopyTexture(CommandListHandle cmd, TextureHandle src, TextureHandle dst, const TextureCopy* copies, size_t count)
+	{
+		GLCommandList* list = recordingList(cmd);
+		const auto* s = getLive(textures, src.id);
+		const auto* d = getLive(textures, dst.id);
+		if (!list || !s || !d) {
+			return;
+		}
+		CmdCopyTexture command{ src, dst, {} };
+		for (size_t i = 0; i < count; ++i) {
+			if (textureCopyFits(s->desc, d->desc, copies[i])) {
+				command.copies.push_back(copies[i]);
+			}
+		}
+		if (!command.copies.empty()) {
+			list->commands.emplace_back(std::move(command));
+		}
+	}
+
+	void OpenGLRHI::execCopyTexture(const CmdCopyTexture& copy)
+	{
+		const auto* s = getLive(textures, copy.src.id);
+		const auto* d = getLive(textures, copy.dst.id);
+		if (!s || !d || s->id == 0 || d->id == 0) {
+			return;
+		}
+		// What a dispatch before it wrote into the source as an image.
+		glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
+		for (const auto& c : copy.copies) {
+			glCopyImageSubData(s->id, ToOpenglTargetType(s->desc.dimension), static_cast<GLint>(c.srcLevel), static_cast<GLint>(c.srcX),
+				static_cast<GLint>(c.srcY), static_cast<GLint>(c.srcLayer), d->id, ToOpenglTargetType(d->desc.dimension),
+				static_cast<GLint>(c.dstLevel), static_cast<GLint>(c.dstX), static_cast<GLint>(c.dstY), static_cast<GLint>(c.dstLayer),
+				static_cast<GLsizei>(c.width), static_cast<GLsizei>(c.height), 1);
+		}
+	}
+
 	void OpenGLRHI::execUpdateBuffer(BufferHandle handle, size_t offset, size_t size, const void* data)
 	{
 		GLBuffer* glb = getLive(m_buffers, handle.id);
@@ -4211,6 +4270,7 @@ namespace SFE::Render
 			desc.size = capacity;
 			desc.usage = BufferUsage::Uniform | BufferUsage::Storage | BufferUsage::Vertex | BufferUsage::Index;
 			desc.debugName = "Transient";
+			desc.always = "what a frame writes for itself goes through it";
 			m_transientBuffer = createBuffer(desc, nullptr);
 			m_transientCapacity = m_transientBuffer ? capacity : 0;
 			m_transientUsed = 0;
@@ -4226,6 +4286,7 @@ namespace SFE::Render
 			desc.size = size;
 			desc.usage = BufferUsage::Uniform | BufferUsage::Storage | BufferUsage::Vertex | BufferUsage::Index;
 			desc.debugName = "Transient overflow";
+			desc.always = "what a frame writes for itself goes through it";
 			auto& overflow = m_transientOverflow.emplace_back();
 			overflow.buffer = createBuffer(desc, nullptr);
 			overflow.slice = m_uploads->take(size, 16);

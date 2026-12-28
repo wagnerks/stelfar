@@ -70,6 +70,7 @@ namespace SFE::Render {
 
 		GpuMemory gpuMemory() const override;
 		std::vector<TextureGroup> textureGroups() const override;
+		std::vector<BufferGroup> bufferGroups() const override;
 		void bindDeviceThread() override;
 		bool onDeviceThread() const override;
 
@@ -130,6 +131,7 @@ namespace SFE::Render {
 		void cmdUpdateBuffer(CommandListHandle cmd, BufferHandle handle, size_t offset, size_t size, const void* data) override;
 		void cmdCopyBuffer(CommandListHandle cmd, BufferHandle src, BufferHandle dst, size_t srcOffset, size_t dstOffset, size_t size) override;
 		void cmdCopyBufferRegions(CommandListHandle cmd, BufferHandle src, BufferHandle dst, const BufferCopy* regions, size_t count) override;
+		void cmdCopyTexture(CommandListHandle cmd, TextureHandle src, TextureHandle dst, const TextureCopy* copies, size_t count) override;
 		void submit(CommandListHandle list) override;
 		void present() override;
 		double lastGpuMs() const override;

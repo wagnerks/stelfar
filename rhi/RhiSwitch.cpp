@@ -227,6 +227,7 @@ namespace SFE::Render {
 
 	RenderHardwareInterface::GpuMemory RhiSwitch::gpuMemory() const { Inside in(m_gate); return m_backend->gpuMemory(); }
 	std::vector<RenderHardwareInterface::TextureGroup> RhiSwitch::textureGroups() const { Inside in(m_gate); return m_backend->textureGroups(); }
+	std::vector<RenderHardwareInterface::BufferGroup> RhiSwitch::bufferGroups() const { Inside in(m_gate); return m_backend->bufferGroups(); }
 	void RhiSwitch::bindDeviceThread() {
 		RenderHardwareInterface::bindDeviceThread();
 		Inside in(m_gate);
@@ -412,6 +413,10 @@ namespace SFE::Render {
 	void RhiSwitch::cmdCopyBufferRegions(const CommandListHandle cmd, const BufferHandle src, const BufferHandle dst, const BufferCopy* regions,
 		const size_t count) {
 		m_backend->cmdCopyBufferRegions(cmd, src, dst, regions, count);
+	}
+	void RhiSwitch::cmdCopyTexture(const CommandListHandle cmd, const TextureHandle src, const TextureHandle dst, const TextureCopy* copies,
+		const size_t count) {
+		m_backend->cmdCopyTexture(cmd, src, dst, copies, count);
 	}
 	void RhiSwitch::submit(const CommandListHandle list) { m_backend->submit(list); }
 	void RhiSwitch::present() { m_backend->present(); }

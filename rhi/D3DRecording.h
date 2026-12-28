@@ -86,11 +86,12 @@ namespace SFE::Render::D3DCommon {
 	struct CmdScissor { int32_t x = 0, y = 0; uint32_t width = 0, height = 0; };
 	struct CmdDepthBias { float constant = 0.f, slope = 0.f, clamp = 0.f; };
 	struct CmdCopyBuffer { BufferHandle src; BufferHandle dst; size_t srcOffset = 0, dstOffset = 0, size = 0; };
+	struct CmdCopyTexture { TextureHandle src; TextureHandle dst; std::vector<TextureCopy> copies; };
 	struct CmdRegion { std::wstring name; bool begin = true; };
 	struct CmdMark { const char* label = nullptr; bool endsPass = false; };
 
 	using Command = std::variant<CmdBeginPass, CmdEndPass, CmdBindPipeline, CmdBindVertex, CmdBindIndex, CmdBindSets, CmdPush, CmdDraw,
-		CmdDrawIndexed, CmdDrawIndirect, CmdDispatch, CmdBlit, CmdScissor, CmdDepthBias, CmdCopyBuffer, CmdRegion, CmdMark>;
+		CmdDrawIndexed, CmdDrawIndirect, CmdDispatch, CmdBlit, CmdScissor, CmdDepthBias, CmdCopyBuffer, CmdCopyTexture, CmdRegion, CmdMark>;
 
 	struct CommandList {
 		CommandListType type = CommandListType::Graphics;
@@ -147,6 +148,9 @@ namespace SFE::Render::D3DCommon {
 		void scissor(CommandListHandle cmd, int32_t x, int32_t y, uint32_t width, uint32_t height);
 		void depthBias(CommandListHandle cmd, float constant, float slope, float clamp);
 		void copyBuffer(CommandListHandle cmd, const CmdCopyBuffer& copy);
+		// The parts of `src` into `dst` that can be copied (textureCopyFits), the two as they are described.
+		void copyTexture(CommandListHandle cmd, TextureHandle src, const TextureDesc& srcDesc, TextureHandle dst, const TextureDesc& dstDesc,
+			const TextureCopy* copies, size_t count);
 		void region(CommandListHandle cmd, const char* name);
 		void endRegion(CommandListHandle cmd);
 		void mark(CommandListHandle cmd, const char* label, bool endsPass);

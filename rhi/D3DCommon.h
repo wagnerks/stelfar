@@ -126,6 +126,7 @@ namespace SFE::Render::D3DCommon {
 		case TextureFormat::DEPTH32F_STENCIL8: depth(DXGI_FORMAT_R32G8X24_TYPELESS, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, true); f.channelBytes = 8; break;
 		case TextureFormat::BC4_UNORM: colour(DXGI_FORMAT_BC4_UNORM, 1, 1); break;
 		case TextureFormat::BC7_UNORM: colour(DXGI_FORMAT_BC7_UNORM, 1, 4); break;
+		case TextureFormat::BC7_SRGB: colour(DXGI_FORMAT_BC7_UNORM_SRGB, 1, 4); break;
 		default:
 			// R3_G3_B2, RGB4, RGB5, RGB10, RGB12, RGBA2, RGBA4, RGB5_A1, RGBA12: none in DXGI with these channels.
 			colour(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 4);

@@ -44,9 +44,33 @@ namespace SFE::Render {
 		constexpr uint32_t kSizes = ImpostorRule::kSfeImpostorSizes;
 		constexpr uint32_t kCells = ImpostorRule::kSfeImpostorCells;
 		constexpr uint32_t kCellTexels = kAtlasSide / kCells;
+		// The atlas's pictures are block compressed (BC7): a layer's blocks along a side, a level's half the last's. A place's
+		// blocks are packed into a texture of their own (mBlocks), then copied into the place: the levels side by side and one
+		// under another past the first, the three pictures (colour, shape, surface) each below the last.
+		constexpr uint32_t kBlock = 4;
+		constexpr uint32_t kAtlasBlocks = kAtlasSide / kBlock;
+		static_assert((kTexels >> (kLevels - 1)) >= kBlock, "a frame's side is less than a block at the last level: two frames would "
+			"share one");
+		// Where a level's blocks begin in a picture's packed ones.
+		struct Corner {
+			uint32_t x;
+			uint32_t y;
+		};
+		constexpr Corner levelBlocks(const uint32_t level) {
+			Corner at{ level == 0 ? 0u : kAtlasBlocks, 0u };
+			for (uint32_t l = 1; l < level; ++l) {
+				at.y += kAtlasBlocks >> l;
+			}
+			return at;
+		}
 		// A frame's texels along a side in the bake: twice the atlas's finest, so even its finest level is each texel the
 		// coverage of four of the bake's.
 		constexpr uint32_t kBakeTexels = 2 * kTexels;
+		// The packing's work groups along a side, and what one of them holds and its threads share out (impostor_pack.cs).
+		constexpr uint32_t kPackGroups = kGrid * kBakeTexels / kSfeImpostorPackTile;
+		static_assert(kBakeTexels % kSfeImpostorPackTile == 0 && (kBakeTexels / kTexels << (kSizes - 1)) <= kSfeImpostorPackTile / 8
+			&& (kBakeTexels / kTexels << (kLevels - 1)) * kBlock <= kSfeImpostorPackTile, "a group of the packing holds whole frames' "
+			"tiles, a thread of it whole texels of the smallest place, and a block of the last level");
 		// The ways an impostor is measured from (sfeImpostorTestPlace), and the bake's layers: a frame each, then a way each.
 		constexpr uint32_t kTests = ImpostorRule::kSfeImpostorTests;
 		constexpr uint32_t kBakeLayers = kFrames + kTests;
@@ -146,7 +170,7 @@ namespace SFE::Render {
 		int& kTriangles = Params::value("Geometry", "impostorTriangles", 0, { .help = "A shape whose coarsest level has no "
 			"more triangles than this has no impostor, its triangles drawn as far as they show (0: every shape has one -- a few "
 			"hundred triangles of a crown's cut-out cards far off cost more than its impostor).", .min = 0, .max = 5000 });
-		int& kLayers = Params::value("Geometry", "impostorLayers", 128, { .help = "The impostors' atlas's layers, 4 MB each, "
+		int& kLayers = Params::value("Geometry", "impostorLayers", 128, { .help = "The impostors' atlas's layers, 1 MB each, "
 			"16 cells a layer, shared out by the drawing each cell saves: a shape's place a whole layer, a quarter or a "
 			"sixteenth. Changed: every impostor made again.", .min = 4, .max = 256 });
 		int& kBakes = Params::value("Geometry", "impostorBakes", 2, { .help = "Impostors made a frame at most, those whose "
@@ -252,27 +276,13 @@ namespace SFE::Render {
 			return;
 		}
 		dropAtlas();
-		for (const auto texture : { mBakeColour, mBakeShape, mBakeSurface, mBakeDepth }) {
-			if (texture) {
-				rhi->destroyTexture(texture);
-			}
-		}
-		if (mBakeTarget) {
-			rhi->destroyFramebuffer(mBakeTarget);
-		}
 		for (const auto& [frame, set] : mSpentSets) {
 			rhi->freeDescriptorSet(set);
 		}
-		if (mPackSet) {
-			rhi->freeDescriptorSet(mPackSet);
-		}
-		for (const auto pipeline : { mBakePipeline, mPackPipeline }) {
+		for (const auto pipeline : { mBakePipeline, mPackPipeline, mMeasurePipeline }) {
 			if (pipeline) {
 				rhi->destroyGraphicsPipeline(pipeline);
 			}
-		}
-		if (mMeasurePipeline) {
-			rhi->destroyGraphicsPipeline(mMeasurePipeline);
 		}
 		for (const auto& slot : mMeasureSlots) {
 			if (slot.set) {
@@ -282,10 +292,8 @@ namespace SFE::Render {
 				rhi->destroyBuffer(slot.buffer);
 			}
 		}
-		for (const auto pass : { mBakePass, mPackPass }) {
-			if (pass) {
-				rhi->destroyRenderPass(pass);
-			}
+		if (mBakePass) {
+			rhi->destroyRenderPass(mBakePass);
 		}
 		for (const auto layout : { mTextureLayout, mPackLayout, mMeasureLayout }) {
 			if (layout) {
@@ -299,7 +307,8 @@ namespace SFE::Render {
 			if (sampler) {
 				rhi->destroySampler(sampler);
 			}
-		}		for (const auto module : mModules) {
+		}
+		for (const auto module : mModules) {
 			rhi->destroyShaderModule(module);
 		}
 	}
@@ -323,23 +332,6 @@ namespace SFE::Render {
 			DebugPanels::add("Engine", "Impostors", [] { ImGui::TextUnformatted(gAtlas.text().c_str()); }, { 380.f, 150.f });
 		}
 		auto* rhi = device();
-		// The bake's targets: a layer a frame, each frame's picture whole, and then a layer a way it is measured from.
-		const auto bakeTexture = [&](const TextureFormat format, const TextureUsage usage, const char* name) {
-			TextureDesc desc;
-			desc.width = kBakeTexels;
-			desc.height = kBakeTexels;
-			desc.depth = kBakeLayers;
-			desc.dimension = TextureDimension::Array;
-			desc.format = format;
-			desc.usage = usage;
-			desc.debugName = name;
-			return rhi->createTexture(desc);
-		};
-		mBakeColour = bakeTexture(TextureFormat::SRGB8_ALPHA8, TextureUsage::Sampled | TextureUsage::ColorAttachment, "Impostor bake");
-		mBakeShape = bakeTexture(TextureFormat::RGBA16F, TextureUsage::Sampled | TextureUsage::ColorAttachment, "Impostor bake");
-		mBakeSurface = bakeTexture(TextureFormat::RGBA8, TextureUsage::Sampled | TextureUsage::ColorAttachment, "Impostor bake");
-		mBakeDepth = bakeTexture(TextureFormat::DEPTH_COMPONENT32F, TextureUsage::DepthStencilAttachment, "Impostor bake");
-
 		RenderPassDesc bake;
 		bake.colorAttachmentCount = 3;
 		const TextureFormat bakeFormats[3] = { TextureFormat::SRGB8_ALPHA8, TextureFormat::RGBA16F, TextureFormat::RGBA8 };
@@ -355,33 +347,12 @@ namespace SFE::Render {
 		bake.depthAttachment.clearDepth = 1.f;
 		bake.depthAttachment.format = TextureFormat::DEPTH_COMPONENT32F;
 		mBakePass = rhi->createRenderPass(bake);
-		FramebufferDesc target;
-		target.width = kBakeTexels;
-		target.height = kBakeTexels;
-		target.layers = kBakeLayers;
-		target.renderPass = mBakePass;
-		for (const auto texture : { mBakeColour, mBakeShape, mBakeSurface }) {
-			target.colorAttachments.push_back({ texture, 0, UINT32_MAX });
-		}
-		target.depthStencilAttachment = FramebufferAttachmentDesc{ mBakeDepth, 0, UINT32_MAX };
-		mBakeTarget = rhi->createFramebuffer(target);
-
-		// Into a place of a layer whose other places are other shapes': what is there kept, the place's texels each written.
-		RenderPassDesc pack;
-		pack.colorAttachmentCount = 3;
-		const TextureFormat atlasFormats[3] = { TextureFormat::SRGB8_ALPHA8, TextureFormat::RGBA8, TextureFormat::RGBA8 };
-		for (uint32_t i = 0; i < 3; ++i) {
-			pack.colorAttachments[i].loadOp = AttachmentLoadOp::Load;
-			pack.colorAttachments[i].storeOp = AttachmentStoreOp::Store;
-			pack.colorAttachments[i].clearColor = RhiVec4{ 0.f, 0.f, 0.f, 0.f };
-			pack.colorAttachments[i].format = atlasFormats[i];
-		}
-		mPackPass = rhi->createRenderPass(pack);
 
 		DescriptorSetLayoutDesc packLayout;
 		for (uint32_t binding = 0; binding < 3; ++binding) {
-			packLayout.bindings.push_back({ binding, DescriptorType::CombinedImageSampler, ShaderStage::Fragment });
+			packLayout.bindings.push_back({ binding, DescriptorType::CombinedImageSampler, ShaderStage::Compute });
 		}
+		packLayout.bindings.push_back({ 3, DescriptorType::StorageImage, ShaderStage::Compute });
 		mPackLayout = rhi->createDescriptorSetLayout(packLayout);
 		mTextureLayout = rhi->createDescriptorSetLayout(materialTextureLayout());
 
@@ -393,30 +364,12 @@ namespace SFE::Render {
 		linear.minFilter = FilterMode::LinearMipmapLinear;
 		linear.magFilter = FilterMode::Linear;
 		mSampler = rhi->createSampler(linear);
-		mPackSet = rhi->allocateDescriptorSet(mPackLayout);
-		std::vector<WriteDescriptor> writes;
-		uint32_t binding = 0;
-		for (const auto texture : { mBakeColour, mBakeShape, mBakeSurface }) {
-			WriteDescriptor write;
-			write.set = mPackSet;
-			write.binding = binding++;
-			write.images = { DescriptorImageInfo{ texture, mPackSampler } };
-			writes.push_back(write);
-		}
-		rhi->updateDescriptorSets(writes);
-
-		GraphicsPipelineDesc packDesc;
-		packDesc.shaders.vertex = keepModule(rhi->loadShader(ShaderStage::Vertex, "shaders/impostor_pack.vs"));
-		packDesc.shaders.fragment = keepModule(rhi->loadShader(ShaderStage::Fragment, "shaders/impostor_pack.fs"));
-		packDesc.cullMode = CullMode::None;
-		packDesc.depthStencilState.depthTest = false;
-		packDesc.depthStencilState.depthWrite = false;
-		packDesc.renderPass = mPackPass;
+		ComputePipelineDesc packDesc;
+		packDesc.compute = keepModule(rhi->loadShader(ShaderStage::Compute, "shaders/impostor_pack.cs"));
 		packDesc.descriptorSetLayouts = { mPackLayout };
 		packDesc.pushConstantSize = sizeof(SfeImpostorPack);
-		packDesc.pushConstantStages = ShaderStage::Fragment;
-		if (packDesc.shaders.vertex && packDesc.shaders.fragment) {
-			mPackPipeline = rhi->createGraphicsPipeline(packDesc);
+		if (packDesc.compute) {
+			mPackPipeline = rhi->createComputePipeline(packDesc);
 		}
 		// The measure: the bake's colour and shape read between texels, never past a frame's edge, and a slot's buffer.
 		DescriptorSetLayoutDesc measureLayout;
@@ -437,11 +390,57 @@ namespace SFE::Render {
 		}
 		// The atlas from the start, a layer at least: the draws' sets bind it whether any is made or not.
 		makeAtlas(1);
-		mReady = mPackPipeline && mMeasurePipeline && mBakeTarget;
+		mReady = mPackPipeline && mMeasurePipeline && mBakePass;
 		if (!mReady) {
-			LogsModule::Logger::LOG_WARNING("SceneImpostors: the pack's or the measure's pipeline or the bake's targets were not "
+			LogsModule::Logger::LOG_WARNING("SceneImpostors: the pack's or the measure's pipeline or the bake's pass were not "
 				"made; no impostors");
 		}
+	}
+
+	SceneImpostors::Workshop SceneImpostors::makeWorkshop() const {
+		auto* rhi = device();
+		Workshop shop;
+		const auto bakeTexture = [&](const TextureFormat format, const TextureUsage usage) {
+			TextureDesc desc;
+			desc.width = kBakeTexels;
+			desc.height = kBakeTexels;
+			desc.depth = kBakeLayers;
+			desc.dimension = TextureDimension::Array;
+			desc.format = format;
+			desc.usage = usage;
+			desc.debugName = "Impostor bake";
+			return own(rhi->createTexture(desc));
+		};
+		shop.colour = bakeTexture(TextureFormat::SRGB8_ALPHA8, TextureUsage::Sampled | TextureUsage::ColorAttachment);
+		shop.shape = bakeTexture(TextureFormat::RGBA16F, TextureUsage::Sampled | TextureUsage::ColorAttachment);
+		shop.surface = bakeTexture(TextureFormat::RGBA8, TextureUsage::Sampled | TextureUsage::ColorAttachment);
+		shop.depth = bakeTexture(TextureFormat::DEPTH_COMPONENT32F, TextureUsage::DepthStencilAttachment);
+		FramebufferDesc target;
+		target.width = kBakeTexels;
+		target.height = kBakeTexels;
+		target.layers = kBakeLayers;
+		target.renderPass = mBakePass;
+		for (const TextureHandle texture : { shop.colour.get(), shop.shape.get(), shop.surface.get() }) {
+			target.colorAttachments.push_back({ texture, 0, UINT32_MAX });
+		}
+		target.depthStencilAttachment = FramebufferAttachmentDesc{ shop.depth, 0, UINT32_MAX };
+		shop.target = own(rhi->createFramebuffer(target));
+		// The blocks of a place's levels, a texel a block of 16 bytes.
+		TextureDesc blocks;
+		blocks.width = kAtlasBlocks + kAtlasBlocks / 2;
+		blocks.height = 3 * kAtlasBlocks;
+		blocks.format = TextureFormat::RGBA32UI;
+		blocks.usage = TextureUsage::Sampled | TextureUsage::Storage;
+		blocks.debugName = "Impostor bake";
+		shop.blocks = own(rhi->createTexture(blocks));
+		shop.pack = own(rhi->allocateDescriptorSet(mPackLayout));
+		rhi->updateDescriptorSets({
+			{ .set = shop.pack, .binding = 0, .images{ { shop.colour, mPackSampler } } },
+			{ .set = shop.pack, .binding = 1, .images{ { shop.shape, mPackSampler } } },
+			{ .set = shop.pack, .binding = 2, .images{ { shop.surface, mPackSampler } } },
+			{ .set = shop.pack, .binding = 3, .images{ { .texture = shop.blocks } } },
+		});
+		return shop;
 	}
 
 	bool SceneImpostors::bakePipeline() {
@@ -479,12 +478,6 @@ namespace SFE::Render {
 
 	void SceneImpostors::dropAtlas() {
 		auto* rhi = device();
-		for (const auto framebuffer : mPackTargets) {
-			if (framebuffer) {
-				rhi->destroyFramebuffer(framebuffer);
-			}
-		}
-		mPackTargets.clear();
 		for (auto* texture : { &mColour, &mShape, &mSurface }) {
 			if (*texture) {
 				rhi->destroyTexture(*texture);
@@ -505,15 +498,15 @@ namespace SFE::Render {
 			desc.mipLevels = kLevels;
 			desc.dimension = TextureDimension::Array;
 			desc.format = format;
-			desc.usage = TextureUsage::Sampled | TextureUsage::ColorAttachment;
+			desc.usage = TextureUsage::Sampled;
 			desc.debugName = "Impostors";
+			desc.always = "far things are drawn by them every frame";
 			return rhi->createTexture(desc);
 		};
-		mColour = atlas(TextureFormat::SRGB8_ALPHA8);
-		mShape = atlas(TextureFormat::RGBA8);
-		mSurface = atlas(TextureFormat::RGBA8);
+		mColour = atlas(TextureFormat::BC7_SRGB);
+		mShape = atlas(TextureFormat::BC7_UNORM);
+		mSurface = atlas(TextureFormat::BC7_UNORM);
 		mAtlasLayers = (std::max)(layers, 1u);
-		mPackTargets.assign(size_t{ mAtlasLayers } * kLevels, FramebufferHandle{});
 	}
 
 	void SceneImpostors::setShape(const uint32_t shape, Source source) {
@@ -1162,6 +1155,7 @@ namespace SFE::Render {
 			desc.size = mRecordCapacity * sizeof(SfeTreeImpostor);
 			desc.usage = BufferUsage::Storage;
 			desc.debugName = "Scene impostors";
+			desc.always = "far things are drawn by them every frame";
 			mRecordBuffer = rhi->createBuffer(desc);
 			all = true;
 		}
@@ -1229,20 +1223,19 @@ namespace SFE::Render {
 			desc.usage = BufferUsage::Storage;
 			desc.cpuAccess = CpuAccess::Read;
 			desc.debugName = "Impostors measured";
+			desc.always = "what is far is measured by it as the camera goes";
 			measures.buffer = rhi->createBuffer(desc);
 			measures.set = rhi->allocateDescriptorSet(mMeasureLayout);
-			std::vector<WriteDescriptor> writes(3);
-			writes[0].set = measures.set;
-			writes[0].binding = 0;
-			writes[0].images = { DescriptorImageInfo{ mBakeColour, mMeasureSampler } };
-			writes[1].set = measures.set;
-			writes[1].binding = 1;
-			writes[1].images = { DescriptorImageInfo{ mBakeShape, mMeasureSampler } };
-			writes[2].set = measures.set;
-			writes[2].binding = 2;
-			writes[2].buffers = { DescriptorBufferInfo{ measures.buffer, 0, 0 } };
-			rhi->updateDescriptorSets(writes);
 		}
+		const auto& shop = mWorkshop.use([this] { return makeWorkshop(); });
+		if (!shop.target || !shop.blocks || !shop.pack) {
+			return;
+		}
+		rhi->updateDescriptorSets({
+			{ .set = measures.set, .binding = 0, .images{ { shop.colour, mMeasureSampler } } },
+			{ .set = measures.set, .binding = 1, .images{ { shop.shape, mMeasureSampler } } },
+			{ .set = measures.set, .binding = 2, .buffers{ { measures.buffer, 0, 0 } } },
+		});
 		SFE_PROFILE_ZONE("Impostors made");
 		rhi->cmdBeginRegion(cmd, "Impostors made");
 		auto* meshes = MeshVaoRegistry::instance();
@@ -1253,12 +1246,12 @@ namespace SFE::Render {
 			if (job.slot.layer >= mAtlasLayers) {
 				continue;
 			}
-			// What the last frames drew from the atlas and the bake read, before either is written again.
-			rhi->cmdPipelineBarrier(cmd, { PipelineStage::FragmentShader | PipelineStage::Compute, PipelineStage::ColorAttachmentOutput,
+			// What the last one read of the bake, before it is written again.
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::ColorAttachmentOutput,
 				AccessMask::ShaderRead, AccessMask::ColorAttachmentWrite });
 			RenderPassBeginInfo begin;
 			begin.renderPass = mBakePass;
-			begin.framebuffer = mBakeTarget;
+			begin.framebuffer = shop.target;
 			begin.width = static_cast<int>(kBakeTexels);
 			begin.height = static_cast<int>(kBakeTexels);
 			rhi->cmdBeginRenderPass(cmd, begin);
@@ -1281,8 +1274,9 @@ namespace SFE::Render {
 				rhi->cmdDrawIndexed(cmd, entry.indexCount, kBakeLayers, entry.firstIndex, static_cast<int32_t>(entry.firstVertex), 0);
 			}
 			rhi->cmdEndRenderPass(cmd);
-			rhi->cmdPipelineBarrier(cmd, { PipelineStage::ColorAttachmentOutput, PipelineStage::FragmentShader | PipelineStage::Compute,
-				AccessMask::ColorAttachmentWrite, AccessMask::ShaderRead });
+			rhi->cmdPipelineBarrier(cmd, { PipelineStage::ColorAttachmentOutput, PipelineStage::Compute, AccessMask::ColorAttachmentWrite,
+				AccessMask::ShaderRead });
+			rhi->cmdGpuMark(cmd, "impostors drawn", false);
 			// Measured against its triangles from each way.
 			const uint32_t place = static_cast<uint32_t>(measures.jobs.size());
 			rhi->cmdBindPipeline(cmd, mMeasurePipeline);
@@ -1300,43 +1294,32 @@ namespace SFE::Render {
 			made.y = job.slot.y;
 			made.job = job.id;
 			measures.jobs.push_back(made);
-			// Each of its place's levels from the bake, over that place alone.
+			// Each of its place's levels from the bake, packed, and then into that place alone.
 			const Slot& slot = job.slot;
-			for (uint32_t level = 0; level + slot.size < kLevels; ++level) {
-				auto& framebuffer = mPackTargets[size_t{ slot.layer } * kLevels + level];
-				if (!framebuffer) {
-					FramebufferDesc desc;
-					desc.width = kAtlasSide >> level;
-					desc.height = kAtlasSide >> level;
-					desc.renderPass = mPackPass;
-					for (const auto texture : { mColour, mShape, mSurface }) {
-						desc.colorAttachments.push_back({ texture, level, slot.layer });
-					}
-					framebuffer = rhi->createFramebuffer(desc);
+			std::array<std::array<TextureCopy, kLevels>, 3> copies{};
+			uint32_t levels = 0;
+			rhi->cmdBindPipeline(cmd, mPackPipeline);
+			rhi->cmdBindDescriptorSets(cmd, mPackPipeline, 0, shop.pack.address(), 1);
+			SfeImpostorPack pack{};
+			pack.frameTexels = kTexels >> slot.size;
+			pack.bakeTexels = kBakeTexels;
+			pack.levels = kLevels - slot.size;
+			pack.apart = kAtlasBlocks;
+			rhi->cmdPushConstants(cmd, mPackPipeline, ShaderStage::Compute, &pack, sizeof(pack));
+			rhi->cmdDispatch(cmd, kPackGroups, kPackGroups, 1);
+			for (uint32_t level = 0; level + slot.size < kLevels; ++level, ++levels) {
+				const Corner corner = levelBlocks(level);
+				const uint32_t blocks = (kAtlasBlocks >> slot.size) >> level;
+				for (uint32_t picture = 0; picture < 3; ++picture) {
+					copies[picture][level] = { .srcX = corner.x, .srcY = corner.y + picture * kAtlasBlocks, .dstLevel = level,
+						.dstLayer = slot.layer, .dstX = slot.x * (kCellTexels >> level), .dstY = slot.y * (kCellTexels >> level),
+						.width = blocks, .height = blocks };
 				}
-				const uint32_t cell = kCellTexels >> level;
-				const uint32_t side = (kAtlasSide >> slot.size) >> level;
-				RenderPassBeginInfo packBegin;
-				packBegin.renderPass = mPackPass;
-				packBegin.framebuffer = framebuffer;
-				packBegin.x = static_cast<int>(slot.x * cell);
-				packBegin.y = static_cast<int>(slot.y * cell);
-				packBegin.width = static_cast<int>(side);
-				packBegin.height = static_cast<int>(side);
-				rhi->cmdBeginRenderPass(cmd, packBegin);
-				rhi->cmdBindPipeline(cmd, mPackPipeline);
-				rhi->cmdBindDescriptorSets(cmd, mPackPipeline, 0, &mPackSet, 1);
-				SfeImpostorPack push{};
-				push.level = level;
-				push.bakeTexels = kBakeTexels;
-				push.first = (slot.x * cell) | ((slot.y * cell) << 16u);
-				push.frameTexels = (kTexels >> slot.size) >> level;
-				rhi->cmdPushConstants(cmd, mPackPipeline, ShaderStage::Fragment, &push, sizeof(push));
-				rhi->cmdDraw(cmd, 3);
-				rhi->cmdEndRenderPass(cmd);
 			}
-			rhi->cmdPipelineBarrier(cmd, { PipelineStage::ColorAttachmentOutput, PipelineStage::FragmentShader, AccessMask::ColorAttachmentWrite,
-				AccessMask::ShaderRead });
+			rhi->cmdCopyTexture(cmd, shop.blocks, mColour, copies[0].data(), levels);
+			rhi->cmdCopyTexture(cmd, shop.blocks, mShape, copies[1].data(), levels);
+			rhi->cmdCopyTexture(cmd, shop.blocks, mSurface, copies[2].data(), levels);
+			rhi->cmdGpuMark(cmd, "impostors measured and packed", false);
 		}
 		// The measures for the CPU when this slot comes round.
 		rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::Host, AccessMask::ShaderWrite, AccessMask::HostRead });

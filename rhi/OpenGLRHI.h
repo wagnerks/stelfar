@@ -169,6 +169,7 @@ namespace SFE::Render
 	struct CmdPipelineBarrier { PipelineBarrier barrier; };
 	struct CmdGpuMark { const char* label = nullptr; bool endsPass = false; };
 	struct CmdCopyBuffer { BufferHandle src; BufferHandle dst; size_t srcOffset = 0, dstOffset = 0, size = 0; };
+	struct CmdCopyTexture { TextureHandle src; TextureHandle dst; std::vector<TextureCopy> copies; };
 
 	using GLCommand = std::variant<
 		CmdBeginRenderPass,
@@ -190,7 +191,8 @@ namespace SFE::Render
 		CmdSetDepthBias,
 		CmdPipelineBarrier,
 		CmdGpuMark,
-		CmdCopyBuffer
+		CmdCopyBuffer,
+		CmdCopyTexture
 	>;
 
 	struct GLCommandList
@@ -416,6 +418,7 @@ namespace SFE::Render
 
 		bool m_inited = false;
 		std::string m_deviceName;
+		uint64_t m_deviceMemory = 0; // GpuMemory::device, where the driver tells it
 		// The GPU's time by frames, as every backend's (lastGpuMs): a timestamp as the frame's first list starts and one
 		// as each ends, the frame closed by present. A ring of frames, not a pair: the driver runs frames behind -- as many
 		// as it queues while the GPU is the slower -- so a frame is read once the GPU is past it, never waited for.
@@ -488,6 +491,7 @@ namespace SFE::Render
 		void execBindDescriptorSets(const CmdBindDescriptorSets& bind);
 		void execUpdateBuffer(BufferHandle handle, size_t offset, size_t size, const void* data);
 		void execCopyBuffer(const CmdCopyBuffer& copy);
+		void execCopyTexture(const CmdCopyTexture& copy);
 		void execPipelineBarrier(const PipelineBarrier& barrier);
 
 	public:
@@ -506,6 +510,11 @@ namespace SFE::Render
 		bool timesGpu() const override { return mGpuFrames[0].start != 0; }
 		void writeGpuMark(CommandListHandle cmd, const char* label, bool endsPass) override;
 		const char* deviceName() const override { return m_deviceName.c_str(); }
+		GpuMemory gpuMemory() const override {
+			auto memory = RenderHardwareInterface::gpuMemory();
+			memory.device = m_deviceMemory;
+			return memory;
+		}
 		TextureHandle presentSourceTexture() const override { return m_presentBlitTexture; }
 		void cmdBeginRenderPass(CommandListHandle cmd, const RenderPassBeginInfo& beginInfo) override;
 		void cmdEndRenderPass(CommandListHandle cmd) override;
@@ -526,6 +535,7 @@ namespace SFE::Render
 		void cmdPipelineBarrier(CommandListHandle cmd, const PipelineBarrier& barrier) override;
 		void cmdUpdateBuffer(CommandListHandle cmd, BufferHandle handle, size_t offset, size_t size, const void* data) override;
 		void cmdCopyBuffer(CommandListHandle cmd, BufferHandle src, BufferHandle dst, size_t srcOffset, size_t dstOffset, size_t size) override;
+		void cmdCopyTexture(CommandListHandle cmd, TextureHandle src, TextureHandle dst, const TextureCopy* copies, size_t count) override;
 
 		DescriptorSetLayoutHandle createDescriptorSetLayout(const DescriptorSetLayoutDesc& desc) override;
 		void destroyDescriptorSetLayout(DescriptorSetLayoutHandle layout) override;

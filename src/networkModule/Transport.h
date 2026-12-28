@@ -24,6 +24,9 @@ namespace SFE::Network {
 			Channel channel = Channel::Reliable; // what a received message came on
 			std::vector<uint8_t> data;
 			double came = 0.0; // Engine::clockSeconds() it came at: a poll may be long after
+			// Of Disconnected: the other end said it goes (disconnect, or its transport's end). Not said, it fell silent: its
+			// machine or the network between is gone, for good or for a while.
+			bool said = false;
 		};
 
 		virtual ~Transport() = default;
@@ -42,5 +45,7 @@ namespace SFE::Network {
 		// Seconds since anything at all came from a peer, the transport's own answers too: one that is there answers a few
 		// times a second, however busy its application is.
 		virtual float silentFor(Peer peer) const = 0;
+		// Where a peer is, in numbers: what `connect` takes, with no name to be looked up again.
+		virtual std::string addressOf(Peer peer) const = 0;
 	};
 }

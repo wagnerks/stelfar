@@ -51,6 +51,7 @@ void TransparentPass::init(SystemsModule::RenderData& renderDataHandle) {
 	layoutDesc.bindings.emplace_back(2, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	// g_buffer.vs reads last frame's transforms and bones for the motion vectors.
 	layoutDesc.bindings.emplace_back(8, DescriptorType::StorageBuffer, ShaderStage::Vertex);
+	layoutDesc.bindings.emplace_back(70, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	layoutDesc.bindings.emplace_back(9, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	layoutDesc.bindings.emplace_back(3, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	layoutDesc.bindings.emplace_back(7, DescriptorType::StorageBuffer, ShaderStage::Vertex | ShaderStage::Fragment);
@@ -59,6 +60,8 @@ void TransparentPass::init(SystemsModule::RenderData& renderDataHandle) {
 	// g_buffer.vs reads each entity's words (EntityUser), and a plant's limbs (Limbs).
 	layoutDesc.bindings.emplace_back(37, DescriptorType::StorageBuffer, ShaderStage::Vertex);
 	layoutDesc.bindings.emplace_back(38, DescriptorType::StorageBuffer, ShaderStage::Vertex);
+	// And how a vertex hangs from bones.
+	MeshVaoRegistry::addPullBindings(layoutDesc);
 	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 
 	auto& pipelineDesc = mPipelineDesc;
@@ -83,12 +86,11 @@ void TransparentPass::init(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void TransparentPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	mLayer.resize(renderDataHandle);
 	// Made again at the new size by the next glass that bends.
 	mBends.reset();
 }
 
-bool TransparentPass::prepareBends(SystemsModule::RenderData& renderDataHandle) {
+SFE::Render::TextureHandle TransparentPass::prepareBends(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
 	if (!mBendPass) {
 		RenderPassDesc desc;
@@ -109,10 +111,10 @@ bool TransparentPass::prepareBends(SystemsModule::RenderData& renderDataHandle) 
 		mBentLayout = own(rhi->createDescriptorSetLayout(layout));
 		mBentPipeline = own(rhi->createGraphicsPipeline(Utils::screenPipeline(mShaders, mLayer.pass(), { mBentLayout }, "shaders/glass_bent.fs")));
 	}
-	if (!mBends) {
-		mBends = renderDataHandle.resources->target(name() + ".bends", { TextureFormat::RG16F });
+	if (!mBentPipeline) {
+		return {};
 	}
-	return mBends && mBentPipeline;
+	return mBends.use([&] { return renderDataHandle.resources->target(name() + ".bends", { TextureFormat::RG16F }); });
 }
 
 SFE::Render::PipelineHandle TransparentPass::pipelineFor(const std::string& vertexShader, const std::string& fragmentShader, const Draws draws) {
@@ -171,7 +173,7 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 		PipelineHandle depthFirst;
 		PipelineHandle bend;
 	};
-	bool bends = false;
+	TextureHandle bends;
 	std::vector<Drawn> drawn;
 	for (uint32_t group = 0; group < groups.size(); ++group) {
 		const auto pipeline = pipelineFor(groups[group].vertexShader, groups[group].fragmentShader);
@@ -181,9 +183,13 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 			if (groups[group].solid) {
 				one.depthFirst = pipelineFor(groups[group].vertexShader, groups[group].fragmentShader, Draws::Depth);
 			}
-			if (groups[group].bends && prepareBends(renderDataHandle)) {
-				one.bend = pipelineFor(groups[group].vertexShader, "shaders/glass_bend.fs", Draws::Bend);
-				bends = bends || one.bend;
+			if (groups[group].bends) {
+				if (const auto target = prepareBends(renderDataHandle)) {
+					one.bend = pipelineFor(groups[group].vertexShader, "shaders/glass_bend.fs", Draws::Bend);
+					if (one.bend) {
+						bends = target;
+					}
+				}
 			}
 		}
 	}
@@ -247,12 +253,9 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 		w.buffers.push_back({ renderDataHandle.bonesSSBO });
 		writes.push_back(std::move(w));
 	}
-	if (renderDataHandle.prevTransformsSSBO) {
-		WriteDescriptor w{};
-		w.set = materialSet;
-		w.binding = 8;
-		w.buffers.push_back({ renderDataHandle.prevTransformsSSBO });
-		writes.push_back(std::move(w));
+	if (renderDataHandle.movedBeforeSSBO) {
+		writes.push_back({ .set = materialSet, .binding = 8, .buffers{ { renderDataHandle.movedBeforeSSBO } } });
+		writes.push_back({ .set = materialSet, .binding = 70, .buffers{ { renderDataHandle.movedPlacesSSBO } } });
 	}
 	if (renderDataHandle.prevBonesSSBO) {
 		WriteDescriptor w{};
@@ -293,6 +296,7 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 			all.push_back(std::move(write));
 		}
 		all.push_back({ .set = sets[slot], .binding = 3, .buffers{ { mGroups[group].view.visible } } });
+		MeshVaoRegistry::instance()->bindPull(*rhi, sets[slot]);
 	}
 	if (bends) {
 		mBentSets.resize(frameSlots());
@@ -302,7 +306,7 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 		auto picture = mLayer.colour(mBentSets[slot]);
 		picture.binding = kBentPicture;
 		all.push_back(std::move(picture));
-		all.push_back({ .set = mBentSets[slot], .binding = kBends, .images{ { mBends, frame.sampler(FrameId::SceneDepth) } } });
+		all.push_back({ .set = mBentSets[slot], .binding = kBends, .images{ { bends, frame.sampler(FrameId::SceneDepth) } } });
 	}
 	rhi->updateDescriptorSets(all);
 
@@ -325,7 +329,7 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 	// the eye's ray is added up, whatever their order, and the opaque picture put through the sum. The layers then filter
 	// and mirror over it as walls do, so none hides another, and what is laid on them stays where it is.
 	const FramebufferHandle bendsTarget = bends
-		? renderDataHandle.resources->framebuffer(mBends, frame.texture(FrameId::GBufferDepth), mBendPass) : FramebufferHandle{};
+		? renderDataHandle.resources->framebuffer(bends, frame.texture(FrameId::GBufferDepth), mBendPass) : FramebufferHandle{};
 	if (bendsTarget) {
 		RenderPassBeginInfo begin;
 		begin.framebuffer = bendsTarget;

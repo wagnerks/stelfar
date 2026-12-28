@@ -15,6 +15,7 @@
 #include "componentsModule/MaterialComponent.h"
 #include "renderModule/GeometryBudget.h"
 #include "renderModule/GpuShared.h"
+#include "renderModule/WhileUsed.h"
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE {
@@ -148,15 +149,22 @@ namespace SFE::Render {
 		};
 		// The output of culling one list for one view, drawn from the same frame's command list. Its buffers and sets,
 		// which the culls make as they need them, go with it: a pass's views go with the pass. Moved, not copied.
-		struct View : ViewState {
-			View() = default;
-			~View();
-			View(View&& other) noexcept : ViewState(std::exchange(static_cast<ViewState&>(other), {})) {}
+		// Those of a view nothing has culled for a while are let go of, and made again by the next cull (IdleKept): a lamp's
+		// gone out, a cascade's not drawn any more.
+		struct View : ViewState, IdleKept {
+			View() : IdleKept(kViewName) {}
+			~View() override;
+			View(View&& other) noexcept;
 			View& operator=(View&& other) noexcept;
 			View(const View&) = delete;
 			View& operator=(const View&) = delete;
 
+			void touched() { used(); }
+
 		private:
+			static constexpr const char* kViewName = "Views' lists";
+			bool made() const override { return static_cast<bool>(visible) || static_cast<bool>(pyramid); }
+			void letGoOf() override;
 			void release();
 		};
 

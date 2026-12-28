@@ -126,10 +126,26 @@ layout(SFE_SET(0, 57), std430) writeonly buffer Visible {
 layout(SFE_SET(0, 58), std430) writeonly buffer Commands {
     SfeDrawCommand commands[];
 };
-// By object: 1 when the copy passed the occlusion test last frame (the occlusion's views only).
+// By object, a bit each: set when the copy passed the occlusion test last frame (the occlusion's views only).
 layout(SFE_SET(0, 60), std430) buffer TreeLastSeen {
     uint lastSeen[];
 };
+bool sfeSeenLast(uint object) {
+    return ((lastSeen[object >> 5u] >> (object & 31u)) & 1u) != 0u;
+}
+// Written only where it changes: the word is thirty-one others' too.
+void sfeSeen(uint object, bool seen) {
+    uint bit = 1u << (object & 31u);
+    if (((lastSeen[object >> 5u] & bit) != 0u) == seen) {
+        return;
+    }
+    if (seen) {
+        atomicOr(lastSeen[object >> 5u], bit);
+    }
+    else {
+        atomicAnd(lastSeen[object >> 5u], ~bit);
+    }
+}
 // The frame's feedback, every view's (SceneCopies::Feedback): the cells drawn as their aggregates, and those wanted made,
 // each with its nearest depth, counted past the capacity, which the next frame's is made as large as; then a word a shape,
 // the size of place its copies want and the nearest depth any view would draw one as its impostor at (sfeImpostorWanted,

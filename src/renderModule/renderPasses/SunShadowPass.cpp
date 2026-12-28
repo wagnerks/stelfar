@@ -110,6 +110,7 @@ void SunShadowPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	blurred.format = TextureFormat::RG16F;
 	blurred.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::Storage;
 	blurred.debugName = "Sun shadow blurred";
+	blurred.always = "drawn into every frame";
 	mBlurred = own(rhi->createTexture(blurred));
 	FramebufferDesc fb;
 	fb.width = blurred.width;

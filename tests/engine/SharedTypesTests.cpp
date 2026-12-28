@@ -76,6 +76,7 @@ namespace SFE::EngineTests {
 			SFE_SHARED("sfe_animation.glsl", SfeBoneDesc),
 			SFE_SHARED("sfe_animation.glsl", SfeVec3Key),
 			SFE_SHARED("sfe_animation.glsl", SfeQuatKey),
+			SFE_SHARED("sfe_animation.glsl", SfePoseBox),
 			SFE_SHARED("sfe_animation.glsl", SfeAnimRecord),
 			SFE_SHARED("sfe_animation.glsl", SfeAnimClock),
 			SFE_SHARED("sfe_block_blur.glsl", SfeBlockBlur),

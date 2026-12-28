@@ -2,11 +2,14 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <random>
 #include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "DatagramRelay.h"
 #include "core/Engine.h"
 #include "networkModule/EnetTransport.h"
 #include "networkModule/NetworkSystem.h"
@@ -42,6 +45,25 @@ namespace SFE::EngineTests {
 			}
 			return false;
 		}
+		// Ports of its own each time: several runs of these tests go side by side.
+		uint16_t anyPort() {
+			return static_cast<uint16_t>(20000 + std::random_device{}() % 20000);
+		}
+		// Not patient: half a second's silence is enough, and a host that is not there is knocked for ten times a second.
+		Network::Settings impatient(Network::Settings settings) {
+			settings.goneAfter = 0.5f;
+			settings.knockEvery = 0.1f;
+			return settings;
+		}
+		// A host heard by this machine alone and its client, joined by way of a relay that can be cut.
+		struct Cuttable {
+			uint16_t port = anyPort();
+			uint16_t front = anyPort();
+			DatagramRelay way{ front, port };
+
+			std::unique_ptr<Network::NetworkSystem> host() const { return std::make_unique<Network::NetworkSystem>(impatient(hosting(port))); }
+			std::unique_ptr<Network::NetworkSystem> client() const { return std::make_unique<Network::NetworkSystem>(impatient(joining(front))); }
+		};
 		// Long enough for what was sent to have come.
 		void aWhile(Network::NetworkSystem& host, Network::NetworkSystem& client) {
 			for (int i = 0; i < 50; ++i) {
@@ -198,5 +220,109 @@ namespace SFE::EngineTests {
 		// One clock for both here: whatever the client is off by is the measure's own mistake, half the second it was away for
 		// were it by when it read the answer.
 		EXPECT_NEAR(client.hostTime(), host.hostTime(), 0.15);
+	}
+
+	using Session = Network::NetworkSystem::Session;
+
+	// The transport answers for a client while its world is made; there is nobody to be a player till then.
+	TEST(NetworkSystem, AClientIsLetInOnceItIsUp) {
+		const uint16_t port = anyPort();
+		Network::NetworkSystem host(hosting(port));
+		ASSERT_EQ(host.role(), Network::Role::Host);
+		Network::NetworkSystem client(joining(port));
+		for (int i = 0; i < 100; ++i) {
+			host.update(0.f);
+			std::this_thread::sleep_for(2ms);
+		}
+		EXPECT_EQ(host.players().size(), 1u);
+		EXPECT_TRUE(till(host, client, [&] { return client.joined() && host.players().size() == 2; }));
+	}
+
+	TEST(NetworkSystem, AClientBegunBeforeTheHostIsLetInOnceTheHostIsThere) {
+		const uint16_t port = anyPort();
+		Network::NetworkSystem client(impatient(joining(port)));
+		for (int i = 0; i < 100; ++i) {
+			client.update(0.f);
+			std::this_thread::sleep_for(2ms);
+		}
+		EXPECT_FALSE(client.joined());
+		EXPECT_EQ(client.session(), Session::On);
+		Network::NetworkSystem host(hosting(port));
+		ASSERT_EQ(host.role(), Network::Role::Host);
+		EXPECT_TRUE(till(host, client, [&] { return client.joined() && host.players().size() == 2; }));
+	}
+
+	// Silence shorter than Settings::goneAfter: the same session, and what was said meanwhile comes once they hear one another.
+	TEST(NetworkSystem, AWayCutForAWhileIsWaitedOut) {
+		Cuttable session;
+		Network::NetworkSystem host(hosting(session.port));
+		Network::NetworkSystem client(joining(session.front));
+		int heard = 0;
+		host.on(Network::kFirstGameMessage, [&](Network::PlayerId, Network::NetReader&) { ++heard; });
+		ASSERT_TRUE(till(host, client, [&] { return client.joined() && host.players().size() == 2; }));
+		EXPECT_LT(client.silentFor(Network::kHostPlayer), 1.f);
+		session.way.cut(true);
+		client.sendToHost(Network::kFirstGameMessage, Network::Transport::Channel::Reliable, Network::NetWriter{});
+		ASSERT_TRUE(till(host, client, [&] { return client.silentFor(Network::kHostPlayer) > 3.f; }));
+		EXPECT_GT(host.silentFor(1), 2.f);
+		EXPECT_EQ(client.session(), Session::On);
+		EXPECT_EQ(heard, 0);
+		session.way.cut(false);
+		const auto back = std::chrono::steady_clock::now();
+		EXPECT_TRUE(till(host, client, [&] { return heard == 1; }));
+		EXPECT_LT(std::chrono::steady_clock::now() - back, 1200ms) << "sent again as soon as the other is heard, not when ENet next would";
+		EXPECT_LT(client.silentFor(Network::kHostPlayer), 1.f);
+	}
+
+	// Silence longer than that: each takes the other for gone, the client looks for its host and, finding it, is told so and
+	// no more: it is not a player there again by itself.
+	TEST(NetworkSystem, AHostGoneWithoutAWordIsLostAndLookedFor) {
+		Cuttable session;
+		const auto host = session.host();
+		const auto client = session.client();
+		std::vector<Network::PlayerId> left;
+		client->onLeft([&](Network::PlayerId player) { left.push_back(player); });
+		int joins = 0;
+		host->onJoined([&](Network::PlayerId player) { joins += player != Network::kHostPlayer; });
+		ASSERT_TRUE(till(*host, *client, [&] { return client->joined() && host->players().size() == 2; }));
+		session.way.cut(true);
+		ASSERT_TRUE(till(*host, *client, [&] { return client->session() == Session::Lost && host->players().size() == 1; }));
+		EXPECT_EQ(left, std::vector<Network::PlayerId>{ Network::kHostPlayer });
+		aWhile(*host, *client);
+		EXPECT_FALSE(client->hostBack());
+		session.way.cut(false);
+		ASSERT_TRUE(till(*host, *client, [&] { return client->hostBack(); }));
+		aWhile(*host, *client);
+		EXPECT_EQ(host->players().size(), 1u) << "asked whether it is there, not joined";
+		EXPECT_EQ(joins, 1);
+		EXPECT_EQ(client->session(), Session::Lost);
+		// As the application does then: begun anew at the same address.
+		const auto again = session.client();
+		EXPECT_EQ(again->address(), "127.0.0.1:" + std::to_string(session.front));
+		EXPECT_TRUE(till(*host, *again, [&] { return again->joined() && host->players().size() == 2; }));
+	}
+
+	TEST(NetworkSystem, AHostThatEndsTheSessionSaysSoAndIsNotLookedFor) {
+		Cuttable session;
+		auto host = session.host();
+		const auto client = session.client();
+		ASSERT_TRUE(till(*host, *client, [&] { return client->joined(); }));
+		host = std::make_unique<Network::NetworkSystem>(hosting(anyPort())); // the old one closed, and somebody to step
+		ASSERT_TRUE(till(*host, *client, [&] { return client->session() != Session::On; }));
+		EXPECT_EQ(client->session(), Session::Over);
+		host = session.host();
+		for (int i = 0; i < 3; ++i) {
+			aWhile(*host, *client);
+		}
+		EXPECT_FALSE(client->hostBack());
+	}
+
+	TEST(NetworkSystem, OnePutOutOfTheSessionIsToldItIsOver) {
+		Cuttable session;
+		const auto host = session.host();
+		const auto client = session.client();
+		ASSERT_TRUE(till(*host, *client, [&] { return client->joined() && host->players().size() == 2; }));
+		host->drop(client->localPlayer());
+		EXPECT_TRUE(till(*host, *client, [&] { return client->session() == Session::Over; }));
 	}
 }

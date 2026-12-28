@@ -23,6 +23,28 @@ using namespace SFE::Render::VulkanVkUtil;
 
 namespace SFE::Render {
 	namespace {
+		// Whether what takes `bytes` of the device's memory has an allocation of its own, given back to the driver the moment
+		// it goes; what is smaller shares blocks, given back only once nothing is in them. All of it shared, the few levels
+		// kept of each streamed texture lay strewn over every block its finer ones had filled, and over a gigabyte stood
+		// taken and empty. Not past half the allocations a device allows (4096 at the least).
+		VmaAllocationCreateFlags allocationOfItsOwn(const VmaAllocator allocator, const uint64_t bytes) {
+			constexpr uint64_t kFrom = 1u << 20;
+			if (bytes < kFrom) {
+				return 0;
+			}
+			const VkPhysicalDeviceProperties* device = nullptr;
+			vmaGetPhysicalDeviceProperties(allocator, &device);
+			VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+			vmaGetHeapBudgets(allocator, budgets);
+			uint32_t taken = 0;
+			for (const auto& budget : budgets) {
+				taken += budget.statistics.blockCount;
+			}
+			return taken < device->limits.maxMemoryAllocationCount / 2 ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
+		}
+	}
+
+	namespace {
 		// SFE_PASS_COUNTS=<file>: what each pass gave the GPU to do, by a pipeline statistics query from the mark before it to
 		// its own, written to the file every kFrames frames as a mean a frame. Begun and ended only where no render pass is
 		// open (a query begun outside one must end outside one): a pass whose mark falls inside one is counted with the
@@ -724,6 +746,29 @@ namespace SFE::Render {
 		}
 	}
 
+	bool VulkanRHI::inDeviceMemory(VmaAllocation allocation) const {
+		VkMemoryPropertyFlags flags = 0;
+		vmaGetAllocationMemoryProperties(m_allocator, allocation, &flags);
+		return (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+	}
+
+	RenderHardwareInterface::GpuMemory VulkanRHI::gpuMemory() const {
+		auto memory = RenderHardwareInterface::gpuMemory();
+		if (m_allocator != VK_NULL_HANDLE) {
+			const VkPhysicalDeviceMemoryProperties* properties = nullptr;
+			vmaGetMemoryProperties(m_allocator, &properties);
+			VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+			vmaGetHeapBudgets(m_allocator, budgets);
+			for (uint32_t heap = 0; heap < properties->memoryHeapCount; ++heap) {
+				if (properties->memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+					memory.reserved += budgets[heap].statistics.blockBytes;
+					memory.device = (std::max)(memory.device, static_cast<uint64_t>(properties->memoryHeaps[heap].size));
+				}
+			}
+		}
+		return memory;
+	}
+
 	BufferHandle VulkanRHI::createTransientBuffer(const VkDeviceSize size) {
 		// Not createBuffer: that puts a large storage buffer in device-local memory, and this one is written
 		// through its mapping.
@@ -732,6 +777,7 @@ namespace SFE::Render {
 		resource.desc.usage = BufferUsage::Uniform | BufferUsage::Storage | BufferUsage::Vertex | BufferUsage::Index;
 		resource.desc.cpuAccess = CpuAccess::Write;
 		resource.desc.debugName = "Transient";
+		resource.desc.always = "what a frame writes for itself goes through it";
 		resource.live = true;
 
 		VkBufferCreateInfo bufferInfo{};
@@ -750,6 +796,8 @@ namespace SFE::Render {
 		}
 		resource.mapped = mapped.pMappedData;
 		resource.persistentMapped = true;
+		resource.inHostMemory = !inDeviceMemory(resource.allocation);
+		trackBufferMemory(resource.desc, true, !resource.inHostMemory);
 		BufferHandle handle{};
 		handle.id = storeResource(m_buffers, std::move(resource));
 		return handle;
@@ -852,6 +900,10 @@ namespace SFE::Render {
 			resource.deviceLocal = true;
 		}
 
+		if (resource.deviceLocal) {
+			allocInfo.flags |= allocationOfItsOwn(m_allocator, bufferInfo.size);
+		}
+
 		VmaAllocationInfo mapped{};
 		VkResult allocResult = vmaCreateBuffer(m_allocator, &bufferInfo, &allocInfo, &resource.buffer, &resource.allocation, &mapped);
 		if (allocResult != VK_SUCCESS && hostMapped) {
@@ -895,7 +947,8 @@ namespace SFE::Render {
 			init.staging = createStagingBuffer(desc.size, init.stagingMemory, initialData);
 		}
 
-		trackBufferMemory(desc, true);
+		resource.inHostMemory = !inDeviceMemory(resource.allocation);
+		trackBufferMemory(resource.desc, true, !resource.inHostMemory);
 		BufferHandle handle{};
 		handle.id = storeResource(m_buffers, std::move(resource));
 		if (inDevice) {
@@ -914,7 +967,7 @@ namespace SFE::Render {
 		if (auto* buffer = getLive(m_buffers, handle.id)) {
 			dropInits(handle.id, false);
 			destroyBufferInternal(*buffer, handle.id);
-			trackBufferMemory(buffer->desc, false);
+			trackBufferMemory(buffer->desc, false, !buffer->inHostMemory);
 			recycleResource(m_buffers, handle.id);
 		}
 	}
@@ -1435,6 +1488,7 @@ namespace SFE::Render {
 
 		VmaAllocationCreateInfo allocInfo{};
 		allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+		allocInfo.flags = allocationOfItsOwn(m_allocator, textureBytes(desc));
 		if (vmaCreateImage(m_allocator, &imageInfo, &allocInfo, &out.image, &out.allocation, nullptr) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: vmaCreateImage failed");
 		}
@@ -2538,6 +2592,44 @@ namespace SFE::Render {
 		if (!copies.empty()) {
 			vkCmdCopyBuffer(list->cmd, source->buffer, destination->buffer, static_cast<uint32_t>(copies.size()), copies.data());
 		}
+	}
+
+	void VulkanRHI::cmdCopyTexture(const CommandListHandle cmd, const TextureHandle src, const TextureHandle dst, const TextureCopy* copies,
+		const size_t count)
+	{
+		const auto* list = getLive(m_commandLists, cmd.id);
+		auto* source = getLive(m_textures, src.id);
+		auto* destination = getLive(m_textures, dst.id);
+		if (!list || !list->recording || !source || !destination || !source->image || !destination->image) {
+			return;
+		}
+		if (list->activeFramebuffer) {
+			RhiLog::error("VulkanRHI: cmdCopyTexture inside a render pass; refused");
+			return;
+		}
+		std::vector<VkImageCopy> regions;
+		regions.reserve(count);
+		for (size_t i = 0; i < count; ++i) {
+			const auto& one = copies[i];
+			if (!textureCopyFits(source->desc, destination->desc, one)) {
+				continue;
+			}
+			auto& region = regions.emplace_back();
+			region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, one.srcLevel, one.srcLayer, 1 };
+			region.srcOffset = { static_cast<int32_t>(one.srcX), static_cast<int32_t>(one.srcY), 0 };
+			region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, one.dstLevel, one.dstLayer, 1 };
+			region.dstOffset = { static_cast<int32_t>(one.dstX), static_cast<int32_t>(one.dstY), 0 };
+			region.extent = { one.width, one.height, 1 };
+		}
+		if (regions.empty()) {
+			return;
+		}
+		ensureTextureLayout(list->cmd, *source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+		ensureTextureLayout(list->cmd, *destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+		vkCmdCopyImage(list->cmd, source->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination->image,
+			VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(regions.size()), regions.data());
+		ensureTextureLayout(list->cmd, *source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		ensureTextureLayout(list->cmd, *destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 	}
 
 	void VulkanRHI::collectPassCounts() {

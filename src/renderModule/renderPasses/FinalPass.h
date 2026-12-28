@@ -62,8 +62,6 @@ namespace SFE::Render::RenderPasses {
 		// The frame through the tonemap alone, for the sharpening to read its neighbours from.
 		Held<PipelineHandle> mTonePipeline;
 		FrameSets mToneSets;
-		Held<TextureHandle> mToneTex;
-		Held<FramebufferHandle> mToneFbo;
 		Held<RenderPassHandle> mBloomPass;
 		Held<RenderPassHandle> mDisplayPass;
 		Held<DescriptorSetLayoutHandle> mLayout;

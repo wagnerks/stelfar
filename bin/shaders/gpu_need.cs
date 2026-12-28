@@ -87,8 +87,7 @@ void main() {
         sfeCopyWorldBox(mesh, m, instance.boneOffset, center, extents);
         if (textures && 4u * instance.material + 3u < step.materialWords) {
             // From its box's nearest point, less the lead, never under the nearest counted.
-            float distance = max(sfeSceneBoxDistance(center.x, center.y, center.z, extents.x, extents.y, extents.z, step.eye.x, step.eye.y,
-                step.eye.z) - step.lead, step.nearest);
+            float distance = max(sfeCopyDistance(mesh, m, instance.boneOffset, step.eye.xyz) - step.lead, step.nearest);
             float scale = max(length(m[0].xyz), max(length(m[1].xyz), length(m[2].xyz)));
             // TextureStreaming::pixelsPerUv.
             float perMetre = step.eye.w / distance;

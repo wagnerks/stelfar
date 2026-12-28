@@ -1,5 +1,6 @@
 #include "EnetTransport.h"
 
+#include <algorithm>
 #include <iterator>
 
 #include "core/Engine.h"
@@ -13,9 +14,32 @@ namespace SFE::Network {
 		// Not polled for this long, ENet is served without the application: far less than anyone waits for an answer, and
 		// more than a frame, so that a game that runs is left to itself.
 		constexpr auto kUnpolled = std::chrono::milliseconds(100);
+		// Said with a disconnect: by one that falls silent there is nothing to say, and ENet gives nought.
+		constexpr enet_uint32 kGoodbye = 1;
+		// How many times over a quiet peer is asked whether it is there before it is taken for gone; ENet asks twice a second.
+		constexpr float kAsked = 5.f;
+		// Heard again after this much silence, what waits to be sent again is not left waiting.
+		constexpr auto kSilence = std::chrono::seconds(1);
+
+		// ENet left to give a peer up by itself no sooner than `goneAfter`, and to ask often enough within it.
+		void setPatience(ENetPeer* peer, const float goneAfter) {
+			const auto most = static_cast<enet_uint32>(goneAfter * 1000.f);
+			enet_peer_timeout(peer, 0, most, most);
+			enet_peer_ping_interval(peer, (std::min)(static_cast<enet_uint32>(goneAfter * 1000.f / kAsked), static_cast<enet_uint32>(ENET_PEER_PING_INTERVAL)));
+		}
+
+		// What was sent reliably and never answered, due to be sent again now: ENet leaves twice as long each time.
+		void sendAgainNow(const ENetHost& host, ENetPeer& peer) {
+			const enet_uint32 usual = peer.roundTripTime + 4 * peer.roundTripTimeVariance;
+			for (auto* at = enet_list_begin(&peer.sentReliableCommands); at != enet_list_end(&peer.sentReliableCommands); at = enet_list_next(at)) {
+				auto* command = reinterpret_cast<ENetOutgoingCommand*>(at);
+				command->roundTripTimeout = (std::min)(command->roundTripTimeout, usual);
+			}
+			peer.nextTimeout = host.serviceTime;
+		}
 	}
 
-	EnetTransport::EnetTransport() {
+	EnetTransport::EnetTransport(const float goneAfter) : mGoneAfter(goneAfter) {
 		mInitialised = enet_initialize() == 0;
 		if (!mInitialised) {
 			LogsModule::Logger::LOG_ERROR("network: ENet did not start");
@@ -27,7 +51,7 @@ namespace SFE::Network {
 		if (mHost) {
 			for (size_t i = 0; i < mHost->peerCount; ++i) {
 				if (mHost->peers[i].state == ENET_PEER_STATE_CONNECTED) {
-					enet_peer_disconnect_now(&mHost->peers[i], 0);
+					enet_peer_disconnect_now(&mHost->peers[i], kGoodbye);
 				}
 			}
 			enet_host_flush(mHost);
@@ -55,6 +79,7 @@ namespace SFE::Network {
 			LogsModule::Logger::LOG_ERROR("network: cannot listen on port %u", static_cast<unsigned>(port));
 			return false;
 		}
+		mHeard.resize(mHost->peerCount);
 		mKeeper = std::jthread([this](const std::stop_token& stop) { keepServed(stop); });
 		return true;
 	}
@@ -68,6 +93,7 @@ namespace SFE::Network {
 		if (!mHost) {
 			return false;
 		}
+		mHeard.resize(mHost->peerCount);
 		ENetAddress to{};
 		if (enet_address_set_host(&to, address.c_str()) != 0) {
 			LogsModule::Logger::LOG_ERROR("network: cannot resolve %s", address.c_str());
@@ -117,34 +143,64 @@ namespace SFE::Network {
 		}
 		ENetEvent event;
 		while (enet_host_service(mHost, &event, 0) > 0) {
-			Event out;
-			out.peer = static_cast<Peer>(event.peer - mHost->peers);
-			out.came = Engine::clockSeconds();
+			const auto peer = static_cast<Peer>(event.peer - mHost->peers);
 			switch (event.type) {
 			case ENET_EVENT_TYPE_CONNECT:
-				out.type = Event::Type::Connected;
+				setPatience(event.peer, mGoneAfter);
+				mHeard[peer] = { event.peer->incomingDataTotal, std::chrono::steady_clock::now() };
+				take(Event::Type::Connected, peer, false);
 				break;
 			case ENET_EVENT_TYPE_DISCONNECT:
-				out.type = Event::Type::Disconnected;
+				take(Event::Type::Disconnected, peer, event.data == kGoodbye);
 				break;
 			case ENET_EVENT_TYPE_RECEIVE:
-				out.type = Event::Type::Received;
-				out.channel = static_cast<Channel>(event.channelID);
-				out.data.assign(event.packet->data, event.packet->data + event.packet->dataLength);
+				take(Event::Type::Received, peer, false);
+				mCame.back().channel = static_cast<Channel>(event.channelID);
+				mCame.back().data.assign(event.packet->data, event.packet->data + event.packet->dataLength);
 				enet_packet_destroy(event.packet);
 				break;
 			default:
+				break;
+			}
+		}
+		listen();
+		enet_host_flush(mHost);
+	}
+
+	void EnetTransport::take(const Event::Type type, const Peer peer, const bool said) {
+		Event out;
+		out.type = type;
+		out.peer = peer;
+		out.came = Engine::clockSeconds();
+		out.said = said;
+		mCame.push_back(std::move(out));
+	}
+
+	void EnetTransport::listen() {
+		const auto now = std::chrono::steady_clock::now();
+		for (size_t i = 0; i < mHost->peerCount; ++i) {
+			auto& peer = mHost->peers[i];
+			auto& heard = mHeard[i];
+			if (peer.state != ENET_PEER_STATE_CONNECTED) {
 				continue;
 			}
-			mCame.push_back(std::move(out));
+			if (peer.incomingDataTotal != heard.bytes) {
+				if (now - heard.at >= kSilence) {
+					sendAgainNow(*mHost, peer);
+				}
+				heard = { peer.incomingDataTotal, now };
+			}
+			else if (std::chrono::duration<float>(now - heard.at).count() >= mGoneAfter) {
+				enet_peer_reset(&peer);
+				take(Event::Type::Disconnected, static_cast<Peer>(i), false);
+			}
 		}
-		enet_host_flush(mHost);
 	}
 
 	void EnetTransport::disconnect(Peer peer) {
 		const std::lock_guard lock(mMutex);
 		if (mHost && peer < mHost->peerCount) {
-			enet_peer_disconnect(&mHost->peers[peer], 0);
+			enet_peer_disconnect(&mHost->peers[peer], kGoodbye);
 		}
 	}
 
@@ -155,10 +211,15 @@ namespace SFE::Network {
 
 	float EnetTransport::silentFor(Peer peer) const {
 		const std::lock_guard lock(mMutex);
-		if (!mHost || peer >= mHost->peerCount) {
+		if (!mHost || peer >= mHost->peerCount || mHost->peers[peer].state != ENET_PEER_STATE_CONNECTED) {
 			return 0.f;
 		}
-		// Both on ENet's own clock, whole milliseconds that go round: their difference holds over the turn.
-		return static_cast<float>(static_cast<enet_uint32>(enet_time_get() - mHost->peers[peer].lastReceiveTime)) / 1000.f;
+		return std::chrono::duration<float>(std::chrono::steady_clock::now() - mHeard[peer].at).count();
+	}
+
+	std::string EnetTransport::addressOf(Peer peer) const {
+		const std::lock_guard lock(mMutex);
+		char name[64]{};
+		return mHost && peer < mHost->peerCount && enet_address_get_host_ip(&mHost->peers[peer].address, name, sizeof(name)) == 0 ? name : std::string{};
 	}
 }

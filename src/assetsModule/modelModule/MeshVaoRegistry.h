@@ -50,9 +50,10 @@ namespace SFE {
 	};
 	constexpr uint32_t kClusterTier = 512;
 	// `firstSkin` where its skin words start among the pool's, `vertexBase` the mesh's first vertex in the streams: both read
-	// for a skinned mesh alone.
+	// for a skinned mesh alone. `detail` Mesh::detail in the mesh's own units: its errors are given as much as they are noticed
+	// (noticedError).
 	ClusterPoolPart clusterPoolPart(const ClusterMesh& clusters, uint32_t meshId, uint32_t firstCluster, uint32_t firstNode,
-		uint32_t firstVertex, uint32_t firstTriangle, uint32_t firstSkin = 0, uint32_t vertexBase = 0);
+		uint32_t firstVertex, uint32_t firstTriangle, uint32_t firstSkin = 0, uint32_t vertexBase = 0, float detail = 0.f);
 
 	// Every mesh put up: its id, its entries in the table the culls read (GpuMesh, one a level, consecutive), and where it
 	// lies in the buffers all meshes share (MeshPool) -- what is held whole for good, and each streamed chain's piece.
@@ -81,6 +82,12 @@ namespace SFE {
 		// models about to be put up one after another (ModelLoader::loadAll) make the buffers larger once, not each time they
 		// are full.
 		void reserve(size_t vertices, size_t indices);
+		// A mesh's vertices given anew, as many of them and in the same order, its triangles and levels what they were
+		// (`lodErrors`: how far each level strays from it now, Mesh::lodErrors): the mesh the CPU keeps, its box, and what it holds
+		// on the device, all with one frame's table -- the next on which nothing is moved on the device and no finer level of its is
+		// on its way. Given again before that, the last stands. Any thread; from the call on, the mesh's vertices and lodErrors are
+		// the registry's to read. Not for a mesh with bones or drawn by its clusters: left as it is, and said.
+		void reshape(Mesh<Vertex3D>* mesh, std::vector<Vertex3D> vertices, std::vector<float> lodErrors);
 		// The vertices and indices a mesh takes as it is put up: all of them, or its coarsest level's where it is streamed.
 		static std::pair<size_t, size_t> roomAtLoad(const Mesh<Vertex3D>& mesh);
 
@@ -122,10 +129,12 @@ namespace SFE {
 			Render::BufferHandle vertices;
 			Render::BufferHandle triangles;
 			Render::BufferHandle skins;
+			Render::BufferHandle vertexSkins; // VertexStreams::SkinList's
 		};
 		ClusterBuffers clusterBuffers();
-		// What a clustered group's vertex shader pulls its vertex from (sfe_vertex_input.glsl, SFE_CLUSTERED): the clusters'
-		// vertex lists, and the place, surface and skin streams read as words -- at kPullBindings of set 0. addPullBindings
+		// What a mesh's vertex shader reads of its vertex as words (sfe_vertex_input.glsl) -- one hanging from bones, how it
+		// hangs from them (VertexStreams::SkinList); a clustered group's (SFE_CLUSTERED) all of it, by the clusters' vertex
+		// lists from the place and surface streams --, at kPullBindings of set 0. addPullBindings
 		// puts them in a layout, bindPull writes them into a set of it where they are not already (as a frame's buffers are
 		// replaced, Limbs::bind).
 		static constexpr std::array<uint32_t, 4> kPullBindings = { 80, 81, 82, 83 };
@@ -235,6 +244,11 @@ namespace SFE {
 		static void entriesOf(const Streamed& chain, MeshPool::Place at, GpuMesh* entries);
 		// Its table entries as it holds its levels now, sent up with the next table.
 		void writeEntries(const Streamed& chain);
+		// The entries of `count` ids from `id` on about to change: as the frame being drawn has them kept (drawnEntry), and sent up
+		// with the next table.
+		void changing(uint32_t id, uint32_t count);
+		// What reshape was given, those that can be now (sendTable).
+		void makeReshaped();
 		// Made finer: room found, the change on its way. False where it waits for room.
 		bool refine(Streamed& chain, uint32_t level);
 		// The changes made ready made: each chain's piece where its growth put it.
@@ -251,7 +265,15 @@ namespace SFE {
 
 		std::mutex mMutex;
 		std::unordered_map<Mesh<Vertex3D>*, RenderMeshData> mMeshVAO;
-		MeshPool mPool{ this };
+		// What reshape was given and is not made yet.
+		struct Shape {
+			std::vector<Vertex3D> vertices;
+			std::vector<float> lodErrors;
+		};
+		std::unordered_map<Mesh<Vertex3D>*, Shape> mReshaped;
+		// How the vertices hang from bones, each way once: the last of the lists below on the GPU.
+		VertexStreams::SkinList mVertexSkins;
+		MeshPool mPool{ this, mVertexSkins };
 		MeshLevelWork mWork{ mPool };
 		std::vector<GpuMesh> mMeshTable{ 1 };
 		uint32_t mNextMeshId = 1;
@@ -284,8 +306,14 @@ namespace SFE {
 
 		// The mesh's clusters into the pool, its entry's clusterRoot and its data's clustered with them, where it has any.
 		void addClusters(const Mesh<Vertex3D>& mesh, RenderMeshData& data, GpuMesh& entry);
-		// The pool's lists: kept here as they are on the GPU, made again larger from these as one fills.
-		enum ClusterList : size_t { kClusterRecords, kClusterNodes, kClusterVertices, kClusterTriangles, kClusterSkins, kClusterLists };
+		// A mesh's vertices' ways of hanging from bones into the list of them.
+		void addSkins(const Mesh<Vertex3D>& mesh);
+		// The pool's lists and the vertices' skins: kept here as they are on the GPU, made again larger from these as one fills.
+		enum ClusterList : size_t { kClusterRecords, kClusterNodes, kClusterVertices, kClusterTriangles, kClusterSkins, kVertexSkins, kClusterLists };
+		// What `list` holds on the device, `all` from `first` on new to it: written where it goes, or the list made again,
+		// whole, a quarter larger than it is.
+		template <typename Element>
+		void sendList(ClusterList list, const std::vector<Element>& all, size_t first);
 		std::vector<SfeCluster> mClusters;
 		std::vector<SfeClusterNode> mClusterNodes;
 		// The skin words start with the empty list (ClusterPoolPart).

@@ -1,5 +1,6 @@
 #include "SceneCopies.h"
 
+#include "renderModule/BufferRoom.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -86,22 +87,22 @@ namespace SFE::Render {
 			}
 		}
 
-		BufferHandle makeBuffer(const size_t size, const BufferUsage usage, const CpuAccess access, const void* data, const char* name) {
+		constexpr const char* kDrawnFrom = "the scene's copies are drawn from it every frame"; // BufferDesc::always
+
+		BufferHandle makeBuffer(const size_t size, const BufferUsage usage, const CpuAccess access, const void* data, const char* name,
+			const char* always = nullptr) {
 			BufferDesc desc;
 			desc.size = (std::max)(size, size_t{ 16 });
 			desc.usage = usage;
 			desc.cpuAccess = access;
 			desc.debugName = name;
+			desc.always = always;
 			return device()->createBuffer(desc, data);
 		}
 
-		// Room for `needed`, a power of two no less than `least`.
-		size_t roomFor(const size_t needed, const size_t least) {
-			size_t room = (std::max)(least, size_t{ 16 });
-			while (room < needed) {
-				room *= 2;
-			}
-			return room;
+		// The room a buffer has where it is enough, else enough and some to spare.
+		size_t roomKept(const size_t made, const size_t needed, const size_t least) {
+			return made >= needed && made > 0 ? made : roomWithSpare(needed, least);
 		}
 
 		// A buffer of `count` elements of `stride` bytes put on the device: made anew, larger, when it has no room, and then
@@ -111,8 +112,8 @@ namespace SFE::Render {
 			bool made = false;
 			if (!buffer || count > capacity) {
 				retire(buffer);
-				capacity = roomFor(count + count / 4, 64);
-				buffer = makeBuffer(capacity * stride, BufferUsage::Storage, CpuAccess::None, nullptr, name);
+				capacity = roomWithSpare(count, 64);
+				buffer = makeBuffer(capacity * stride, BufferUsage::Storage, CpuAccess::None, nullptr, name, kDrawnFrom);
 				made = true;
 				all = true;
 			}
@@ -499,8 +500,8 @@ namespace SFE::Render {
 			sources.push_back({ copy.shape < mShapeVoxels.size() ? mShapeVoxels[copy.shape] : nullptr, copy.transform });
 			mImpostors->placed(copy.shape, copy.transform);
 			if (copy.object >= mShapeOf.size()) {
-				mShapeOf.resize(roomFor(size_t{ copy.object } + 1, 1024), kNone);
-				mShapeOfDirty.emplace_back(0u, static_cast<uint32_t>(mShapeOf.size()));
+				mShapeOfDirty.emplace_back(static_cast<uint32_t>(mShapeOf.size()), copy.object + 1);
+				mShapeOf.resize(size_t{ copy.object } + 1, kNone);
 			}
 			// Its shape, with whether it has words of its own above it.
 			const uint32_t word = copy.shape | (worded(copy.object) ? kWorded : 0u);
@@ -521,7 +522,7 @@ namespace SFE::Render {
 			if (!worded) {
 				return;
 			}
-			mWorded.resize(roomFor(size_t{ object } + 1, 1024), 0);
+			mWorded.resize(size_t{ object } + 1, 0);
 		}
 		const bool was = mWorded[object] != 0;
 		mWorded[object] = worded ? 1 : 0;
@@ -704,8 +705,8 @@ namespace SFE::Render {
 			bool all = false;
 			if (!pool.buffer || pool.end > pool.capacity) {
 				retire(pool.buffer);
-				pool.capacity = roomFor(pool.end + pool.end / 4, 1024);
-				pool.buffer = makeBuffer(pool.capacity * pool.stride, BufferUsage::Storage, CpuAccess::None, nullptr, name);
+				pool.capacity = roomWithSpare(pool.end, 1024);
+				pool.buffer = makeBuffer(pool.capacity * pool.stride, BufferUsage::Storage, CpuAccess::None, nullptr, name, kDrawnFrom);
 				all = true;
 			}
 			const auto send = [&](const uint32_t node) {
@@ -758,14 +759,14 @@ namespace SFE::Render {
 			size_t from = mModelsUp;
 			if (!mModelBrickBuffer || mModelBricks > mModelBrickCapacity) {
 				retire(mModelBrickBuffer);
-				mModelBrickCapacity = roomFor(mModelBricks + mModelBricks / 4, 4096);
-				mModelBrickBuffer = makeBuffer(mModelBrickCapacity * sizeof(VoxelBrick), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene model bricks");
+				mModelBrickCapacity = roomWithSpare(mModelBricks, 4096);
+				mModelBrickBuffer = makeBuffer(mModelBrickCapacity * sizeof(VoxelBrick), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene model bricks", kDrawnFrom);
 				from = 0;
 			}
 			if (!mModelVoxelBuffer || mModelVoxels > mModelVoxelCapacity) {
 				retire(mModelVoxelBuffer);
-				mModelVoxelCapacity = roomFor(mModelVoxels + mModelVoxels / 4, 16384);
-				mModelVoxelBuffer = makeBuffer(mModelVoxelCapacity * sizeof(Voxel), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene model voxels");
+				mModelVoxelCapacity = roomWithSpare(mModelVoxels, 16384);
+				mModelVoxelBuffer = makeBuffer(mModelVoxelCapacity * sizeof(Voxel), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene model voxels", kDrawnFrom);
 				from = 0;
 			}
 			for (size_t m = from; m < mModels.size(); ++m) {
@@ -835,7 +836,7 @@ namespace SFE::Render {
 				// Past its room: the next one as large as was asked.
 				const uint32_t asked = (std::max)(words[0], words[1]);
 				if (asked > mFeedbackCapacity) {
-					mFeedbackCapacity = static_cast<uint32_t>(roomFor(asked + asked / 4, 4096));
+					mFeedbackCapacity = static_cast<uint32_t>(roomWithSpare(asked, 4096));
 				}
 				rhi->unmapBuffer(feedback.buffer);
 			}
@@ -867,7 +868,7 @@ namespace SFE::Render {
 			if (const auto* counts = static_cast<const SfeTreeCounters*>(rhi->mapBuffer(view.countsBack[slot], MapMode::Read))) {
 				const auto grow = [](uint32_t& capacity, const uint32_t asked) {
 					if (asked > capacity) {
-						capacity = static_cast<uint32_t>(roomFor(size_t{ asked } + asked / 4, capacity));
+						capacity = static_cast<uint32_t>(roomWithSpare(asked, capacity));
 					}
 				};
 				grow(view.pendingCapacity, counts->pending);
@@ -907,7 +908,7 @@ namespace SFE::Render {
 		auto& feedback = mFeedback[frameSlot];
 		const uint32_t shapes = mImpostors->shapeCount();
 		if (first && shapes > mFeedbackShapes) {
-			mFeedbackShapes = static_cast<uint32_t>(roomFor(size_t{ shapes } + shapes / 4, 1024));
+			mFeedbackShapes = static_cast<uint32_t>(roomWithSpare(shapes, 1024));
 		}
 		if (first && (!feedback.buffer || feedback.capacity < mFeedbackCapacity || feedback.shapes < mFeedbackShapes)) {
 			retire(feedback.work);
@@ -915,8 +916,8 @@ namespace SFE::Render {
 			feedback.capacity = mFeedbackCapacity;
 			feedback.shapes = mFeedbackShapes;
 			// Written where the walks' atomics are fast, read back from where the CPU reads fast (endFrame).
-			feedback.work = makeBuffer(feedback.words() * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene copies feedback");
-			feedback.buffer = makeBuffer(feedback.words() * sizeof(uint32_t), BufferUsage::None, CpuAccess::Read, nullptr, "Scene copies feedback back");
+			feedback.work = makeBuffer(feedback.words() * sizeof(uint32_t), BufferUsage::Storage, CpuAccess::None, nullptr, "Scene copies feedback", kDrawnFrom);
+			feedback.buffer = makeBuffer(feedback.words() * sizeof(uint32_t), BufferUsage::None, CpuAccess::Read, nullptr, "Scene copies feedback back", kDrawnFrom);
 		}
 		if (!feedback.work || !feedback.buffer) {
 			return false;
@@ -943,16 +944,16 @@ namespace SFE::Render {
 		};
 		size_t countersMade = view.counters ? 1 : 0;
 		room(view.counters, countersMade, 1, kCountersSize, BufferUsage::Storage | BufferUsage::Indirect, "Scene walk counters");
-		room(view.reached, view.reachedCapacity, roomFor((std::max)(mNodeSlots, 1u), 256), sizeof(uint32_t), BufferUsage::Storage, "Scene walk cells");
+		room(view.reached, view.reachedCapacity, roomKept(view.reachedCapacity, (std::max)(mNodeSlots, 1u), 256), sizeof(uint32_t), BufferUsage::Storage, "Scene walk cells");
 		room(view.items, view.itemsMade, view.itemCapacity, 4 * sizeof(uint32_t), BufferUsage::Storage, "Scene walk voxel items");
 		room(view.pending, view.pendingMade, view.pendingCapacity, 4 * sizeof(uint32_t), BufferUsage::Storage, "Scene walk parts");
-		room(view.binCounts, view.binCapacity, roomFor(bins, 256), 2 * sizeof(uint32_t), BufferUsage::Storage, "Scene walk bins");
+		room(view.binCounts, view.binCapacity, roomKept(view.binCapacity, bins, 256), 2 * sizeof(uint32_t), BufferUsage::Storage, "Scene walk bins");
 		// The bricks and the impostors of copies with no words of their own, then of those with.
 		room(view.bricks, view.bricksMade, size_t{ view.brickCapacity } + view.brickWordedCapacity, 4 * sizeof(uint32_t), BufferUsage::Storage,
 			"Scene walk bricks");
 		room(view.impostorItems, view.impostorsMade, size_t{ view.impostorCapacity } + view.impostorWordedCapacity, 2 * sizeof(uint32_t),
 			BufferUsage::Storage, "Scene walk impostors");
-		room(view.lastSeen, view.lastSeenCapacity, roomFor(objects, 1024), sizeof(uint32_t), BufferUsage::Storage, "Scene walk last seen");
+		room(view.lastSeen, view.lastSeenCapacity, roomKept(view.lastSeenCapacity, (objects + 31) / 32, 1024), sizeof(uint32_t), BufferUsage::Storage, "Scene walk last seen");
 		if (!view.walks[in.slot]) {
 			view.walks[in.slot] = makeBuffer(sizeof(SfeTreeWalk), BufferUsage::Storage, CpuAccess::Write, nullptr, "Scene walk");
 		}

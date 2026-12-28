@@ -65,6 +65,7 @@ namespace SFE::Params {
 		Type type;
 		double value;
 		bool session;
+		double kept; // what it has besides the session's: the file's or the panel's, the same as `value` with no session
 	};
 	// The number's type and value now; false if no such name is registered.
 	bool see(const std::string& group, const std::string& name, Seen& out);

@@ -66,4 +66,5 @@ Each group of one shader sorts its own instances back to front: the inner side o
 view, the outer side by the near end. A mesh is one thing to it: panes or bottles standing apart want a mesh each, or one
 that stands behind something may be drawn over it. The instances share one copy of the colour behind them, so
 groups that overlap do not refract each other; a body's bend is in that copy already. An application that draws other surfaces at another point of the frame
-uses the same inputs (`TransparentLayer`); each layer copies its own colour, into a shared target.
+uses the same inputs (`TransparentLayer`); each layer copies its own colour, into a shared target. A layer whose pipelines mark the depth's
+stencil asks for it (`init`'s `stencil`): what is in it as the layer begins is undefined.

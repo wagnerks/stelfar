@@ -366,6 +366,24 @@ namespace SFE::Render::D3DCommon {
 		}
 	}
 
+	void Recorder::copyTexture(const CommandListHandle cmd, const TextureHandle src, const TextureDesc& srcDesc, const TextureHandle dst,
+		const TextureDesc& dstDesc, const TextureCopy* copies, const size_t count)
+	{
+		auto* list = recording(cmd);
+		if (!list) {
+			return;
+		}
+		CmdCopyTexture command{ src, dst, {} };
+		for (size_t i = 0; i < count; ++i) {
+			if (textureCopyFits(srcDesc, dstDesc, copies[i])) {
+				command.copies.push_back(copies[i]);
+			}
+		}
+		if (!command.copies.empty()) {
+			list->commands.emplace_back(std::move(command));
+		}
+	}
+
 	void Recorder::region(const CommandListHandle cmd, const char* name) {
 		if (auto* list = recording(cmd)) {
 			list->commands.emplace_back(CmdRegion{ widen(name), true });

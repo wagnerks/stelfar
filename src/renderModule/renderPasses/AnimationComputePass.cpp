@@ -7,6 +7,7 @@
 
 #include "assetsModule/modelModule/Animation.h"
 #include "assetsModule/modelModule/Armature.h"
+#include "assetsModule/modelModule/PoseBoxes.h"
 #include "componentsModule/ArmatureComponent.h"
 #include "componentsModule/ModelComponent.h"
 #include "core/ECSHandler.h"
@@ -28,6 +29,7 @@ namespace {
 		desc.usage = SFE::Render::BufferUsage::Storage;
 		desc.cpuAccess = data ? SFE::Render::CpuAccess::Write : SFE::Render::CpuAccess::None;
 		desc.debugName = name;
+		desc.always = "every skeleton that moves is posed by it";
 		return SFE::Render::own(rhi->createBuffer(desc, data));
 	}
 
@@ -73,6 +75,7 @@ void AnimationComputePass::init(SystemsModule::RenderData&) {
 		{ 24, DescriptorType::StorageBuffer, ShaderStage::Compute },
 		{ 25, DescriptorType::StorageBuffer, ShaderStage::Compute },
 		{ 26, DescriptorType::StorageBuffer, ShaderStage::Compute },
+		{ 27, DescriptorType::StorageBuffer, ShaderStage::Compute },
 		{ 2,  DescriptorType::StorageBuffer, ShaderStage::Compute },
 		{ 9,  DescriptorType::StorageBuffer, ShaderStage::Compute },
 	};
@@ -119,10 +122,6 @@ const AnimationComputePass::ClipInfo* AnimationComputePass::packClip(const Asset
 		desc.offset = bone.offset;
 		desc.restLocal = bone.transform;
 		desc.boneId = static_cast<int>(bone.id);
-		if (bone.id < armature.boneRadius.size()) {
-			desc.radius = armature.boneRadius[bone.id];
-			desc.boundsMask = armature.boneBoundsMask[bone.id];
-		}
 		if (bone.parentBoneIdx == std::numeric_limits<uint32_t>::max() || bone.parentBoneIdx >= armature.bones.size()) {
 			desc.parent = -1;
 		}
@@ -163,6 +162,18 @@ const AnimationComputePass::ClipInfo* AnimationComputePass::packClip(const Asset
 	return &it->second;
 }
 
+uint32_t AnimationComputePass::packBoxes(const std::shared_ptr<const AssetsModule::PoseBoxes>& boxes) {
+	const auto [it, added] = mPoseBoxesAt.try_emplace(boxes, static_cast<uint32_t>(mPoseBoxes.size()));
+	if (added) {
+		static_assert(kSfeNoPoseBone == AssetsModule::PoseBoxes::kNoBone);
+		for (const auto& part : boxes->parts) {
+			mPoseBoxes.push_back({ part.lo, part.bone, part.hi, part.slot });
+		}
+		mPoseBoxesDirty = true;
+	}
+	return it->second;
+}
+
 void AnimationComputePass::markRecord(const uint32_t index) {
 	mDirtyLo = (std::min)(mDirtyLo, index);
 	mDirtyHi = (std::max)(mDirtyHi, index + 1);
@@ -197,7 +208,12 @@ void AnimationComputePass::writeRecord(const ecss::EntityId entity) {
 	record.boneOffset = bones.offset;
 	record.descOffset = clip->descOffset;
 	record.boneCount = clip->boneCount;
-	record.flags = (animation->mPlay ? kSfeAnimPlaying : 0u) | (animation->mLoop ? kSfeAnimLoop : 0u) | (bones.bounds << 8);
+	record.flags = (animation->mPlay ? kSfeAnimPlaying : 0u) | (animation->mLoop ? kSfeAnimLoop : 0u);
+	// None where the range has no room for them: it was made for another model of the entity's.
+	const auto& boxes = armature->armature.poseBoxes;
+	const bool boxed = boxes && boxes->count <= bones.bounds;
+	record.boxOffset = boxed ? packBoxes(boxes) : 0u;
+	record.boxCount = boxed ? static_cast<uint32_t>(boxes->parts.size()) : 0u;
 	record.start = static_cast<float>(animation->mStart - mEpoch);
 	record.ticksPerSecond = ComponentsModule::AnimationComponent::ticksPerSecond(*anim);
 	record.duration = anim->getDuration();
@@ -253,12 +269,19 @@ void AnimationComputePass::removeRecord(const ecss::EntityId entity) {
 void AnimationComputePass::upload() {
 	auto* rhi = Engine::instance()->rhi();
 	// The RHI keeps a destroyed buffer until the frames that may still bind it have finished.
+	const auto replace = [rhi](Held<BufferHandle>& buffer, const auto& data, const char* name) {
+		buffer.reset();
+		buffer = createStorage(rhi, data.size() * sizeof(data[0]), data.data(), name);
+	};
+	if (mPoseBoxesDirty || !mPoseBoxBuffer) {
+		mPoseBoxesDirty = false;
+		if (mPoseBoxes.empty()) {
+			mPoseBoxes.emplace_back(); // something to bind
+		}
+		replace(mPoseBoxBuffer, mPoseBoxes, "AnimPoseBoxes");
+	}
 	if (mClipsDirty) {
 		mClipsDirty = false;
-		const auto replace = [rhi](Held<BufferHandle>& buffer, const auto& data, const char* name) {
-			buffer.reset();
-			buffer = createStorage(rhi, data.size() * sizeof(data[0]), data.data(), name);
-		};
 		replace(mDescBuffer, mDescs, "AnimBoneDescs");
 		replace(mPosBuffer, mPosKeys, "AnimPosKeys");
 		replace(mRotBuffer, mRotKeys, "AnimRotKeys");
@@ -334,6 +357,7 @@ void AnimationComputePass::render(SystemsModule::RenderData& renderDataHandle, R
 		{ mSet, 24, {{ mOrderBuffer }} },
 		{ mSet, 25, {{ mRecordBuffer }} },
 		{ mSet, 26, {{ mWorlds }} },
+		{ mSet, 27, {{ mPoseBoxBuffer }} },
 		{ mSet, 2,  {{ renderDataHandle.bonesSSBO }} },
 		{ mSet, 9,  {{ renderDataHandle.prevBonesSSBO }} },
 	});

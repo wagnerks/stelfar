@@ -37,9 +37,7 @@ SFE_PUSH_BLOCK Push {
     SfePointShadowPush pc;
 };
 #else
-layout(SFE_SET(0, 8), std430) readonly buffer prevModelMatrices {
-    mat4 prevModel[];
-};
+#include "sfe_model_before.glsl"
 #endif
 
 // The brick's own voxels: voxel (i, j, k) of it the unit box at (i, j, k).
@@ -159,12 +157,12 @@ void main() {
 #else
     SFE_SCENE_CLIP(gl_Position);
     // The frame before: the copy where it was, swaying as it was.
-    mat4 before = cell ? mat4(1.0) : prevModel[item.y];
+    mat4 before = cell ? mat4(1.0) : sfeModelBefore(item.y);
     mat4 beforeWorld = before * voxels;
     if (owner != kSfeTreeNone) {
         uint material = sfeVoxelMaterial(owner, first.part);
         vec3 centreBefore = (beforeWorld * vec4((lo + hi) * 0.5, 1.0)).xyz;
-        beforeWorld[3].xyz += sfeWindSway(centreBefore, prevModel[owner][3].xyz, material, matrices.windBefore);
+        beforeWorld[3].xyz += sfeWindSway(centreBefore, sfeModelBefore(owner)[3].xyz, material, matrices.windBefore);
     }
     vClip = matrices.PVNoJitter * world;
     vPrevClip = matrices.prevPVNoJitter * (beforeWorld * vec4(p, 1.0));

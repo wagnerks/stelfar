@@ -21,6 +21,10 @@
 #include "systemsModule/PhysicsLayers.h"
 #include "systemsModule/SystemBase.h"
 
+namespace JPH { class HeightFieldShape; }
+namespace SFE::Ground { struct Relaid; }
+namespace SFE::SystemsModule::TerrainCollider { struct Grid; }
+
 namespace SFE::SystemsModule {
 	// The Jolt world. Its static colliders come from the scenes, each by replaceStatic: what a scene loaded before the
 	// world is made holds is taken when it is made, a scene loaded after when it is told of (SceneLoaded) -- every entity
@@ -80,7 +84,8 @@ namespace SFE::SystemsModule {
 		// of the one before; setFineHeights gives part of it anew. Any thread; they change over at the start of the next
 		// update, between steps, in the order given, and what lies where the ground moved is woken to meet it: within
 		// `lower` (where the field is under the heightfield it takes the place of) and where the heights given anew moved.
-		// Gone if the heightfield's collider is built anew.
+		// Gone if the heightfield's collider is built anew, and where the land under it is laid anew (Ground::relay): whoever
+		// laid it lays it again on the land there now, once told of that (Ground::Relaid::under).
 		void setFineGround(int x, int z, int cells, JPH::ShapeRefC field, const JPH::AABox& lower);
 		void setFineHeights(int x, int z, int u, int v, int width, int height, std::vector<float> heights);
 
@@ -167,6 +172,9 @@ namespace SFE::SystemsModule {
 		void swapFine();
 		void noteTerrain(ecss::EntityId entity, const std::vector<JPH::ShapeRefC>& shapes, const std::vector<JPH::BodyID>& made);
 		void dropFine();
+		// The heightfield laid anew (Ground::relay) in the world, `field` its collider's, the finer ground on it there dropped;
+		// where it moved.
+		JPH::AABox relayTerrain(JPH::HeightFieldShape& field, const TerrainCollider::Grid& grid, const Ground::Relaid& relaid);
 		// Every capsule source asked, and what they report batched into static compounds by where it stands. Main thread.
 		std::vector<JPH::ShapeRefC> capsuleShapes() const;
 		// The capsules' bodies taken out and bodies of `shapes` put in their place. Main thread before the world steps,
@@ -216,11 +224,16 @@ namespace SFE::SystemsModule {
 			int width = 0;
 			int height = 0;
 			std::vector<float> heights;
+			std::shared_ptr<const Ground::Relaid> relaid; // or the land laid anew under it all, in its turn
+		};
+		struct Fine {
+			JPH::BodyID body;
+			int cells = 0;
 		};
 		ecss::EntityId mTerrainEntity = ecss::INVALID_ID;
 		JPH::BodyID mTerrainBody;
 		JPH::ShapeRefC mTerrainShape;
-		std::unordered_map<uint64_t, JPH::BodyID> mFine;
+		std::unordered_map<uint64_t, Fine> mFine;
 		std::mutex mFineMutex;
 		std::vector<FineGround> mFineGiven;
 		float mAccumulated = 0.f;

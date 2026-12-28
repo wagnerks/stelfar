@@ -576,6 +576,7 @@ namespace SFE::Render {
 		// it does not load, at its end those it does not keep.
 		void discardAttachments(bool atEnd);
 		void execCopyBuffer(const D3DCommon::CmdCopyBuffer& cmd);
+		void execCopyTexture(const D3DCommon::CmdCopyTexture& cmd);
 		void resetReplayState();
 		UINT subresource(const d12::Texture& texture, uint32_t level, uint32_t layer, uint32_t plane = 0) const {
 			return level + layer * texture.levels + plane * texture.levels * texture.layers;

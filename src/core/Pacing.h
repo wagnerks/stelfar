@@ -73,7 +73,8 @@ namespace SFE {
 	bool realTime(const EngineConfig& config);
 	// The frames a second a run is held to: EngineConfig::maxFps in real time; none (0) under a fixed step or a capture,
 	// whose frames go as fast as they can.
-	int pacedFps(const EngineConfig& config);
+	// `most` a second where that is fewer (0: the run's own).
+	int pacedFps(const EngineConfig& config, int most = 0);
 	// The OS's timer at 1 ms for the rest of the process, so naps are a millisecond and not a slice (timeBeginPeriod on
 	// Windows, given back at exit; nothing elsewhere). Asked once however often it is called.
 	void askFineNaps();

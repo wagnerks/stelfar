@@ -98,6 +98,7 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	depth.format = TextureFormat::DEPTH_COMPONENT32;
 	depth.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
 	depth.debugName = "Sky cover depth";
+	depth.always = "read every frame, drawn anew only as the camera goes";
 	mDepth = own(rhi->createTexture(depth));
 
 	// Compared and filtered: a lookup is the share of the four texels round it with nothing above the depth asked.

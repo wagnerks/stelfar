@@ -160,6 +160,7 @@ namespace SFE::Render {
 		texDesc.format = TextureFormat::RGBA8;
 		texDesc.usage = TextureUsage::Sampled;
 		texDesc.debugName = "Debug interface font";
+		texDesc.always = "the debug interface writes by it";
 		mFontTex = mRhi->createTexture(texDesc, pixels);
 		mFontSet = mRhi->allocateDescriptorSet(mLayout);
 		mRhi->updateDescriptorSets({

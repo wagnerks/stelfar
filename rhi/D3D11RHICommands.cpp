@@ -736,6 +736,16 @@ namespace SFE::Render {
 		m->rec.copyBuffer(cmd, { src, dst, srcOffset, dstOffset, size });
 	}
 
+	void D3D11RHI::cmdCopyTexture(const CommandListHandle cmd, const TextureHandle src, const TextureHandle dst, const TextureCopy* copies,
+		const size_t count)
+	{
+		const auto* source = live(m->textures, src.id);
+		const auto* destination = live(m->textures, dst.id);
+		if (source && destination) {
+			m->rec.copyTexture(cmd, src, source->desc, dst, destination->desc, copies, count);
+		}
+	}
+
 	void D3D11RHI::cmdBeginRegion(const CommandListHandle cmd, const char* name) {
 		m->rec.region(cmd, name);
 	}
@@ -1871,6 +1881,19 @@ namespace SFE::Render {
 					ctx->CopySubresourceRegion(to, 0, static_cast<UINT>(c->dstOffset), 0, 0, from, 0, &box);
 				}
 				gpuWrote(c->dst.id);
+			}
+			else if (const auto* c = std::get_if<d11::CmdCopyTexture>(&command)) {
+				auto* source = live(textures, c->src.id);
+				auto* destination = live(textures, c->dst.id);
+				if (!source || !destination) {
+					continue;
+				}
+				unbindResources(true, true);
+				for (const auto& copy : c->copies) {
+					const D3D11_BOX box{ copy.srcX, copy.srcY, 0, copy.srcX + copy.width, copy.srcY + copy.height, 1 };
+					ctx->CopySubresourceRegion(destination->resource.Get(), D3D11CalcSubresource(copy.dstLevel, copy.dstLayer, destination->levels),
+						copy.dstX, copy.dstY, 0, source->resource.Get(), D3D11CalcSubresource(copy.srcLevel, copy.srcLayer, source->levels), &box);
+				}
 			}
 			else if (const auto* c = std::get_if<d11::CmdRegion>(&command)) {
 				if (annotation) {

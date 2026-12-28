@@ -25,8 +25,9 @@ namespace SFE::Render::RenderPasses {
 		enum class Draws { Colour, Depth, Bend };
 		// The pipeline drawing that with `vertexShader` and `fragmentShader`, made the first time it is asked for.
 		PipelineHandle pipelineFor(const std::string& vertexShader, const std::string& fragmentShader, Draws draws = Draws::Colour);
-		// The bends' target and what puts the picture through it, made the first time any glass bends.
-		bool prepareBends(SystemsModule::RenderData& renderDataHandle);
+		// The bends' target, there while any glass bends, and what puts the picture through it, made the first time any does;
+		// the target, none where any of it could not be made.
+		TextureHandle prepareBends(SystemsModule::RenderData& renderDataHandle);
 
 		SfeTransparentBlock mParams{};
 		TransparentLayer mLayer;
@@ -43,7 +44,7 @@ namespace SFE::Render::RenderPasses {
 		std::vector<Group> mGroups;
 		// How far aside each pixel of the picture behind is seen through all the glass over it, in shares of the picture.
 		Held<RenderPassHandle> mBendPass;
-		Held<TextureHandle> mBends;
+		WhileUsed<Held<TextureHandle>> mBends{ "Glass's bends" };
 		Held<DescriptorSetLayoutHandle> mBentLayout;
 		Held<PipelineHandle> mBentPipeline;
 		std::vector<Held<DescriptorSetHandle>> mBentSets; // one per frame slot

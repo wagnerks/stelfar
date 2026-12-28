@@ -128,6 +128,7 @@ namespace SFE::Render
 		// Block compressed, 4x4 texels a block: sampled only, given level by level as blocks (imageBytes).
 		BC4_UNORM, // red alone, 8 bytes a block
 		BC7_UNORM, // RGBA, 16 bytes a block
+		BC7_SRGB,  // the same, its colour kept in sRGB and read linear, as SRGB8_ALPHA8's
 	};
 
 	// What a sampled texture's channels read: as stored, or its red as grey -- r, g and b all the red, alpha 1.
@@ -347,10 +348,14 @@ namespace SFE::Render
 		// What the texture is, as the device's memory is counted by (RenderHardwareInterface::textureGroups): textures of
 		// one name are one group. Any text the caller keeps or not: the RHI keeps its own copy. None: its size and format.
 		const char*      debugName = nullptr;
+		// Why it stays while nothing uses it, in a few words: what every frame reads, what cannot be made again. The rule is
+		// the other way round -- what is not used is let go of by who made it (ReleasedWhenIdle) -- so what is made outside of
+		// that and says nothing here is one nobody thought of: TextureGroup::kept, empty.
+		const char*      always = nullptr;
 	};
 
 	inline bool isBlockCompressed(TextureFormat format) {
-		return format == TextureFormat::BC4_UNORM || format == TextureFormat::BC7_UNORM;
+		return format == TextureFormat::BC4_UNORM || format == TextureFormat::BC7_UNORM || format == TextureFormat::BC7_SRGB;
 	}
 
 	// The levels a texture is made with on every backend, its desc's mipLevels as made: one for a multisampled texture and
@@ -464,7 +469,8 @@ namespace SFE::Render
 		case TextureFormat::RGBA12: return 4;
 		// Given in blocks (imageBytes): a texel is no whole number of bytes.
 		case TextureFormat::BC4_UNORM:
-		case TextureFormat::BC7_UNORM: return 0;
+		case TextureFormat::BC7_UNORM:
+		case TextureFormat::BC7_SRGB: return 0;
 		}
 		return 4;
 	}
@@ -535,6 +541,20 @@ namespace SFE::Render
 		std::optional<FramebufferAttachmentDesc> shadingRate;
 	};
 
+	// A part of one texture's level and layer copied into another's (RenderHardwareInterface::cmdCopyTexture): where from
+	// in the source's texels, where to in the destination's, how large in the source's.
+	struct TextureCopy {
+		uint32_t srcLevel = 0, srcLayer = 0, srcX = 0, srcY = 0;
+		uint32_t dstLevel = 0, dstLayer = 0, dstX = 0, dstY = 0;
+		uint32_t width = 0, height = 0;
+	};
+	// Whether that copy can be made, by one rule on every backend, said why not in the log: both textures of a sample a
+	// texel, no depth, volume, cube or grey among them; both parts inside their levels; and one format -- or, into a block
+	// compressed one, texels that are its blocks: RGBA32UI into those of 16 bytes, RG32UI into those of 8, a texel a block
+	// (what a compute shader packs, which can write no compressed texture itself). Parts of a compressed texture are whole
+	// blocks.
+	bool textureCopyFits(const TextureDesc& src, const TextureDesc& dst, const TextureCopy& copy);
+
 	// How cmdBlit moves one attachment into another, the same on every backend (the rule at cmdBlit). Copy: as it is.
 	// Resolve: a multisampled colour's samples averaged into one. Scale: drawn over the destination by the filter, a
 	// depth by Nearest. Refused: not moved, said by an error.
@@ -547,6 +567,16 @@ namespace SFE::Render
 		BufferUsage usage = BufferUsage::Vertex;
 		CpuAccess cpuAccess = CpuAccess::Write;
 		const char* debugName = nullptr;
+		const char* always = nullptr; // as TextureDesc::always
+	};
+
+	// While one is there, what this thread makes on the device is let go of by its maker once nothing has used it for a while.
+	class ReleasedWhenIdle {
+	public:
+		ReleasedWhenIdle();
+		~ReleasedWhenIdle();
+		ReleasedWhenIdle(const ReleasedWhenIdle&) = delete;
+		ReleasedWhenIdle& operator=(const ReleasedWhenIdle&) = delete;
 	};
 
 	struct VertexAttributeDesc {
@@ -859,11 +889,15 @@ namespace SFE::Render
 			uint64_t textures = 0; // only sampled: material textures, lookup tables
 			uint64_t meshes = 0;   // vertex and index buffers
 			uint64_t buffers = 0;  // every other buffer
+			uint64_t host = 0;     // buffers in the computer's own memory, the device's reach into it: not in total
+			uint64_t reserved = 0; // what the backend has taken from the driver for all of these, its blocks' free room with it: 0 not known
+			uint64_t device = 0;   // what the card has of its own, all in all: 0 not known
 			uint64_t total() const { return targets + depth + textures + meshes + buffers; }
 		};
 		virtual GpuMemory gpuMemory() const {
 			const auto read = [this](const MemoryKind kind) { return static_cast<uint64_t>(m_memory[static_cast<size_t>(kind)].load(std::memory_order_relaxed)); };
-			return { read(MemoryKind::Targets), read(MemoryKind::Depth), read(MemoryKind::Textures), read(MemoryKind::Meshes), read(MemoryKind::Buffers) };
+			return { read(MemoryKind::Targets), read(MemoryKind::Depth), read(MemoryKind::Textures), read(MemoryKind::Meshes), read(MemoryKind::Buffers),
+				read(MemoryKind::Host) };
 		}
 		// The textures of gpuMemory by what they are: one group a name (TextureDesc::debugName) and use, the largest first.
 		enum class TextureRole : uint8_t { Target, Depth, Sampled }; // as gpuMemory's targets, depth and textures
@@ -872,8 +906,21 @@ namespace SFE::Render
 			TextureRole role = TextureRole::Sampled;
 			uint32_t count = 0;
 			uint64_t bytes = 0;
+			// What keeps it there: TextureDesc::always, or that it is released when idle (ReleasedWhenIdle); empty where any of
+			// them said neither.
+			std::string kept;
 		};
 		virtual std::vector<TextureGroup> textureGroups() const;
+		// The same of its buffers, by BufferDesc::debugName and where they lie.
+		enum class BufferRole : uint8_t { Mesh, Buffer, Host }; // as gpuMemory's meshes, buffers and host
+		struct BufferGroup {
+			std::string name;
+			BufferRole role = BufferRole::Buffer;
+			uint32_t count = 0;
+			uint64_t bytes = 0;
+			std::string kept; // as TextureGroup::kept
+		};
+		virtual std::vector<BufferGroup> bufferGroups() const;
 
 		// Threads. One thread is the device's (bindDeviceThread; init binds the thread it is called on): it records the
 		// frame's lists and submits them, presents, reads back and reloads shaders, and every call not named below is its.
@@ -1119,6 +1166,10 @@ namespace SFE::Render
 			size_t size = 0;
 		};
 		virtual void cmdCopyBufferRegions(CommandListHandle cmd, BufferHandle src, BufferHandle dst, const BufferCopy* regions, size_t count);
+		// `count` parts of one texture copied into another at this point in the list, outside a render pass, by the rule
+		// every backend keeps (textureCopyFits; a part it refuses is left out): after what the list wrote the source by
+		// before (a dispatch, a pass), before what reads the destination after, with no barrier of the caller's.
+		virtual void cmdCopyTexture(CommandListHandle cmd, TextureHandle src, TextureHandle dst, const TextureCopy* copies, size_t count) = 0;
 
 		// One list per call. Submit a list before beginning the next one: Vulkan records every list of a
 		// frame into the same command buffer, so a second open list overwrites the first.
@@ -1229,24 +1280,25 @@ namespace SFE::Render
 		// Backends call these where a texture or buffer is created and where it is finally released. A texture's with the
 		// description it keeps: created, its debugName is pointed at the RHI's own copy of the text, which lasts for good.
 		void trackTextureMemory(TextureDesc& desc, bool created);
-		void trackBufferMemory(const BufferDesc& desc, const bool created) {
-			const auto kind = (desc.usage & (BufferUsage::Vertex | BufferUsage::Index)) ? MemoryKind::Meshes : MemoryKind::Buffers;
-			track(kind, static_cast<int64_t>(desc.size), created);
-		}
+		// A buffer's the same way, `onDevice` false where it lies in the computer's own memory: told alike both times.
+		void trackBufferMemory(BufferDesc& desc, bool created, bool onDevice = true);
 
 	private:
-		enum class MemoryKind : uint8_t { Targets, Depth, Textures, Meshes, Buffers, Count };
+		enum class MemoryKind : uint8_t { Targets, Depth, Textures, Meshes, Buffers, Host, Count };
 		void track(const MemoryKind kind, const int64_t bytes, const bool created) {
 			m_memory[static_cast<size_t>(kind)].fetch_add(created ? bytes : -bytes, std::memory_order_relaxed);
 		}
 		std::atomic<int64_t> m_memory[static_cast<size_t>(MemoryKind::Count)]{};
 		// textureGroups', by the kept name's text and the role.
-		struct TextureTally {
+		struct Tally {
 			uint32_t count = 0;
 			uint64_t bytes = 0;
+			const char* kept = nullptr; // the last one's
+			bool unsaid = false;        // one of them said nothing
 		};
-		mutable std::mutex m_textureGroupsMutex;
-		std::map<std::pair<const char*, TextureRole>, TextureTally> m_textureGroups;
+		mutable std::mutex m_groupsMutex;
+		std::map<std::pair<const char*, TextureRole>, Tally> m_textureGroups;
+		std::map<std::pair<const char*, BufferRole>, Tally> m_bufferGroups; // bufferGroups'
 
 	private:
 		RhiHost* m_host = nullptr;

@@ -10,8 +10,10 @@
 #include "assetsModule/RenderMeshData.h"
 #include "componentsModule/MaterialComponent.h"
 #include "mathModule/Forward.h"
+#include "renderModule/Held.h"
 #include "renderModule/PictureMeasure.h"
 #include "renderModule/SceneTree.h"
+#include "renderModule/WhileUsed.h"
 #include "rhi/RenderHardwareInterface.h"
 
 namespace SFE::Render {
@@ -20,7 +22,7 @@ namespace SFE::Render {
 	// shape every copy of which stands upright, else over all of it --, each a frame of one layer of three pictures: the
 	// albedo and how much is covered, the normal and the depth towards the frame's eye, the roughness, the metalness, the
 	// occlusion map's openness and the part. Made on the GPU from the shape's parts as the G-buffer's default surface draws
-	// them at rest (impostor_bake.vs and .fs, then impostor_pack.fs a level at a time), with nothing of a copy's or a
+	// them at rest (impostor_bake.vs and .fs, then impostor_pack.cs every level at once, block compressed), with nothing of a copy's or a
 	// moment's in them: the application's own look goes over them where they are drawn (impostor.fs), as over a voxel.
 	//
 	// A copy is drawn as its shape's impostor where what the impostor strays from the shape by shows within the screen's
@@ -203,17 +205,23 @@ namespace SFE::Render {
 		TextureHandle mSurface;
 		SamplerHandle mSampler;
 		uint32_t mAtlasLayers = 0;
-		std::vector<FramebufferHandle> mPackTargets; // a layer's level each, made as needed
-		TextureHandle mBakeColour;
-		TextureHandle mBakeShape;
-		TextureHandle mBakeSurface;
-		TextureHandle mBakeDepth;
-		FramebufferHandle mBakeTarget;
+		// What a bake is drawn into and packed in: a layer a frame, each frame's picture whole, and then a layer a way it is
+		// measured from; a place's texels packed, on their way into the atlas (impostor_pack.cs); the set the packing reads
+		// the one and writes the other by.
+		struct Workshop {
+			Held<TextureHandle> colour;
+			Held<TextureHandle> shape;
+			Held<TextureHandle> surface;
+			Held<TextureHandle> depth;
+			Held<FramebufferHandle> target;
+			Held<TextureHandle> blocks;
+			Held<DescriptorSetHandle> pack;
+		};
+		Workshop makeWorkshop() const;
+		WhileUsed<Workshop> mWorkshop{ "Impostors' workshop" };
 		RenderPassHandle mBakePass;
-		RenderPassHandle mPackPass;
 		DescriptorSetLayoutHandle mTextureLayout;
 		DescriptorSetLayoutHandle mPackLayout;
-		DescriptorSetHandle mPackSet;
 		SamplerHandle mPackSampler;
 		PipelineHandle mBakePipeline;
 		PipelineHandle mPackPipeline;

@@ -11,6 +11,13 @@
 // runs there, in the order asked, whether it was asleep or not; a wait on it from the main thread or a worker is no
 // deadlock when the work waited for asks the other in turn; and stopped, it runs what was queued before it lets go.
 namespace SFE::EngineTests {
+	// Asked of it between Engine::init and Engine::initThread (EngineTestMain.cpp), as a window's display put on it before the
+	// start asks: done right there, on the main thread.
+	bool gRanBeforeTheStart = false;
+	TEST(DeviceThread, BeforeTheStartItIsTheMainThread) {
+		EXPECT_TRUE(gRanBeforeTheStart);
+	}
+
 	// Work posted, then waited for: each on the device's thread, not the caller's, in the order given.
 	TEST(DeviceThread, RunsWhatItIsAskedOnItsOwnThreadInOrder) {
 		ASSERT_TRUE(Render::DeviceThread::running());

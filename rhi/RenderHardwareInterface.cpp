@@ -21,6 +21,43 @@ namespace SFE::Render {
 		return createShaderModule(desc);
 	}
 
+	bool textureCopyFits(const TextureDesc& src, const TextureDesc& dst, const TextureCopy& copy) {
+		const auto refused = [](const char* why) {
+			RhiLog::error("cmdCopyTexture: %s; refused", why);
+			return false;
+		};
+		for (const auto* desc : { &src, &dst }) {
+			if (desc->sampleCount > 1 || isDepthFormat(desc->format) || desc->swizzle != TextureSwizzle::None
+				|| (desc->dimension != TextureDimension::Tex2D && desc->dimension != TextureDimension::Array)) {
+				return refused("a texture that is no plain one or an array of them");
+			}
+		}
+		const bool blocks = isBlockCompressed(dst.format) && src.format != dst.format;
+		if (blocks ? src.format != (imageBytes(dst.format, 4, 4) == 16 ? TextureFormat::RGBA32UI : TextureFormat::RG32UI)
+			: src.format != dst.format) {
+			return refused("the source's texels are neither the destination's nor its blocks");
+		}
+		const auto inside = [](const TextureDesc& desc, const uint32_t level, const uint32_t layer, const uint32_t x, const uint32_t y,
+			const uint32_t w, const uint32_t h) {
+			if (level >= madeMipLevels(desc) || layer >= (desc.dimension == TextureDimension::Array ? (std::max)(1u, desc.depth) : 1u)) {
+				return false;
+			}
+			const uint32_t levelW = (std::max)(1u, desc.width >> level);
+			const uint32_t levelH = (std::max)(1u, desc.height >> level);
+			// The last blocks of a level no multiple of 4 reach past it.
+			const uint32_t block = isBlockCompressed(desc.format) ? 4u : 1u;
+			const auto up = [block](const uint32_t v) { return (v + block - 1) / block * block; };
+			return w > 0 && h > 0 && x % block == 0 && y % block == 0 && w <= up(levelW) && x <= up(levelW) - w && h <= up(levelH)
+				&& y <= up(levelH) - h && (w % block == 0 || x + w == levelW) && (h % block == 0 || y + h == levelH);
+		};
+		const uint32_t scale = blocks ? 4u : 1u;
+		if (!inside(src, copy.srcLevel, copy.srcLayer, copy.srcX, copy.srcY, copy.width, copy.height)
+			|| !inside(dst, copy.dstLevel, copy.dstLayer, copy.dstX, copy.dstY, copy.width * scale, copy.height * scale)) {
+			return refused("a part past its level's edge, or no whole blocks");
+		}
+		return true;
+	}
+
 	void RenderHardwareInterface::cmdCopyBufferRegions(const CommandListHandle cmd, const BufferHandle src, const BufferHandle dst,
 		const BufferCopy* regions, const size_t count) {
 		for (size_t i = 0; i < count; ++i) {
@@ -68,6 +105,59 @@ namespace SFE::Render {
 		return kept->insert(std::move(label)).first->c_str();
 	}
 
+	namespace {
+		// Kept for good, a node each so the text stays where it is: a description points at it while its texture or buffer
+		// lives, and the groups are keyed by it.
+		const char* keptName(std::string name) {
+			static std::mutex mutex;
+			static auto* kept = new std::unordered_set<std::string>;
+			std::lock_guard lock(mutex);
+			return kept->insert(std::move(name)).first->c_str();
+		}
+
+		thread_local int releasedWhenIdle = 0;
+
+		// Why a thing just made stays on the device, as its group says it; none where it was not said.
+		const char* keptBy(const char* always) {
+			return always && *always ? keptName(always) : releasedWhenIdle > 0 ? "released when idle" : nullptr;
+		}
+
+		template<typename Groups, typename Key>
+		void tallyOf(Groups& groups, const Key& key, const uint64_t bytes, const bool created, const char* kept) {
+			if (created) {
+				auto& tally = groups[key];
+				++tally.count;
+				tally.bytes += bytes;
+				tally.kept = kept;
+				tally.unsaid |= kept == nullptr;
+				return;
+			}
+			const auto found = groups.find(key);
+			if (found == groups.end()) {
+				return;
+			}
+			if (found->second.count <= 1) {
+				groups.erase(found);
+				return;
+			}
+			--found->second.count;
+			found->second.bytes -= (std::min)(found->second.bytes, bytes);
+		}
+
+		template<typename Group, typename Groups>
+		std::vector<Group> largestFirst(const Groups& tallies) {
+			std::vector<Group> groups;
+			for (const auto& [key, tally] : tallies) {
+				groups.push_back({ key.first ? key.first : "", key.second, tally.count, tally.bytes, tally.unsaid ? "" : tally.kept });
+			}
+			std::sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) { return a.bytes > b.bytes; });
+			return groups;
+		}
+	}
+
+	ReleasedWhenIdle::ReleasedWhenIdle() { ++releasedWhenIdle; }
+	ReleasedWhenIdle::~ReleasedWhenIdle() { --releasedWhenIdle; }
+
 	void RenderHardwareInterface::trackTextureMemory(TextureDesc& desc, const bool created) {
 		const auto role = (desc.usage & TextureUsage::DepthStencilAttachment) ? TextureRole::Depth
 			: (desc.usage & TextureUsage::ColorAttachment) ? TextureRole::Target : TextureRole::Sampled;
@@ -75,41 +165,33 @@ namespace SFE::Render {
 		const auto bytes = textureBytes(desc);
 		track(kind, static_cast<int64_t>(bytes), created);
 		if (created) {
-			// Kept for good, a node each so the text stays where it is: a texture's description points at it while it lives,
-			// and the groups are keyed by it.
-			static std::mutex mutex;
-			static auto* kept = new std::unordered_set<std::string>;
-			std::string name = desc.debugName && *desc.debugName ? std::string(desc.debugName)
-				: "unnamed " + std::to_string(desc.width) + "x" + std::to_string(desc.height) + " format " + std::to_string(static_cast<int>(desc.format));
-			std::lock_guard lock(mutex);
-			desc.debugName = kept->insert(std::move(name)).first->c_str();
+			desc.debugName = keptName(desc.debugName && *desc.debugName ? std::string(desc.debugName)
+				: "unnamed " + std::to_string(desc.width) + "x" + std::to_string(desc.height) + " format " + std::to_string(static_cast<int>(desc.format)));
 		}
-		std::lock_guard lock(m_textureGroupsMutex);
-		const auto key = std::make_pair(desc.debugName, role);
-		auto& tally = m_textureGroups[key];
+		std::lock_guard lock(m_groupsMutex);
+		tallyOf(m_textureGroups, std::make_pair(desc.debugName, role), bytes, created, created ? keptBy(desc.always) : nullptr);
+	}
+
+	void RenderHardwareInterface::trackBufferMemory(BufferDesc& desc, const bool created, const bool onDevice) {
+		const auto role = !onDevice ? BufferRole::Host
+			: (desc.usage & (BufferUsage::Vertex | BufferUsage::Index)) ? BufferRole::Mesh : BufferRole::Buffer;
+		const auto kind = role == BufferRole::Host ? MemoryKind::Host : role == BufferRole::Mesh ? MemoryKind::Meshes : MemoryKind::Buffers;
+		track(kind, static_cast<int64_t>(desc.size), created);
 		if (created) {
-			++tally.count;
-			tally.bytes += bytes;
+			desc.debugName = keptName(desc.debugName && *desc.debugName ? desc.debugName : "unnamed");
 		}
-		else if (tally.count <= 1) {
-			m_textureGroups.erase(key);
-		}
-		else {
-			--tally.count;
-			tally.bytes -= (std::min)(tally.bytes, bytes);
-		}
+		std::lock_guard lock(m_groupsMutex);
+		tallyOf(m_bufferGroups, std::make_pair(desc.debugName, role), desc.size, created, created ? keptBy(desc.always) : nullptr);
 	}
 
 	std::vector<RenderHardwareInterface::TextureGroup> RenderHardwareInterface::textureGroups() const {
-		std::vector<TextureGroup> groups;
-		{
-			std::lock_guard lock(m_textureGroupsMutex);
-			for (const auto& [key, tally] : m_textureGroups) {
-				groups.push_back({ key.first ? key.first : "", key.second, tally.count, tally.bytes });
-			}
-		}
-		std::sort(groups.begin(), groups.end(), [](const TextureGroup& a, const TextureGroup& b) { return a.bytes > b.bytes; });
-		return groups;
+		std::lock_guard lock(m_groupsMutex);
+		return largestFirst<TextureGroup>(m_textureGroups);
+	}
+
+	std::vector<RenderHardwareInterface::BufferGroup> RenderHardwareInterface::bufferGroups() const {
+		std::lock_guard lock(m_groupsMutex);
+		return largestFirst<BufferGroup>(m_bufferGroups);
 	}
 
 	void RenderHardwareInterface::publishGpuSpans(const GpuMarkLabel* labels, const double* atMs, const uint32_t count) {

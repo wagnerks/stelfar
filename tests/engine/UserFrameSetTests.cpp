@@ -138,6 +138,7 @@ namespace SFE::EngineTests {
 			void cmdPipelineBarrier(CommandListHandle, const PipelineBarrier&) override { ++calls; }
 			void cmdUpdateBuffer(CommandListHandle, BufferHandle, size_t, size_t, const void*) override { ++calls; }
 			void cmdCopyBuffer(CommandListHandle, BufferHandle, BufferHandle, size_t, size_t, size_t) override { ++calls; }
+			void cmdCopyTexture(CommandListHandle, TextureHandle, TextureHandle, const TextureCopy*, size_t) override { ++calls; }
 
 			void submit(CommandListHandle) override { ++calls; }
 			void present() override { ++calls; }

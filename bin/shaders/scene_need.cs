@@ -17,7 +17,7 @@ layout(local_size_x = 64) in;
 layout(SFE_SET(0, 41), std430) readonly buffer TreeItems {
     SfeTreeItem sfeTreeItems[];
 };
-// By object, the G-buffer's walk's (sfe_scene_walk.glsl): 1 where the copy was drawn by its triangles on its last frame.
+// By object, the G-buffer's walk's (sfe_scene_walk.glsl): a bit set where the copy was drawn by its triangles on its last frame.
 layout(SFE_SET(0, 60), std430) readonly buffer TreeLastSeen {
     uint lastSeen[];
 };
@@ -45,7 +45,7 @@ void main() {
         return;
     }
     SfeTreeShape shape = sfeTreeShapes[shapeIndex];
-    bool seen = step.seenKnown == 0u || (object < uint(lastSeen.length()) && lastSeen[object] == 1u);
+    bool seen = step.seenKnown == 0u || ((object >> 5u) < uint(lastSeen.length()) && ((lastSeen[object >> 5u] >> (object & 31u)) & 1u) != 0u);
     mat4 m = model[object];
     float scale = max(length(m[0].xyz), max(length(m[1].xyz), length(m[2].xyz)));
     // As the walk tells it drawn as its voxels (scene_copies.cs: the finest level drawn alone shows within the threshold at
@@ -87,8 +87,7 @@ void main() {
         sfeMeshWorldBox(mesh, m, center, extents);
         if (textures) {
             // From its box's nearest point, less the lead, never under the nearest counted (TextureStreaming::pixelsPerUv).
-            float distance = max(sfeSceneBoxDistance(center.x, center.y, center.z, extents.x, extents.y, extents.z, step.eye.x, step.eye.y,
-                step.eye.z) - step.lead, step.nearest);
+            float distance = max(sfeMeshDistance(mesh, m, step.eye.xyz) - step.lead, step.nearest);
             float perMetre = step.eye.w / distance;
             float perUv = perMetre * mesh.uvMetres * scale;
             atomicMax(need[4u * part.material], floatBitsToUint(perUv));

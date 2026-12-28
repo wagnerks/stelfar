@@ -43,6 +43,7 @@ namespace SFE::Render
 		BufferDesc desc{};
 		void* mapped = nullptr;
 		bool deviceLocal = false;
+		bool inHostMemory = false; // in the computer's own memory, whatever it was asked as: told by the memory it was given
 		bool persistentMapped = false;
 		uint32_t generation = 0;
 		bool live = false;
@@ -232,6 +233,7 @@ namespace SFE::Render
 		void destroyInstance();
 		void cleanup() override;
 		void waitIdle() override;
+		GpuMemory gpuMemory() const override;
 
 		PipelineHandle createGraphicsPipeline(const GraphicsPipelineDesc& desc) override;
 		PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) override;
@@ -286,6 +288,7 @@ namespace SFE::Render
 		void cmdUpdateBuffer(CommandListHandle cmd, BufferHandle handle, size_t offset, size_t size, const void* data) override;
 		void cmdCopyBuffer(CommandListHandle cmd, BufferHandle src, BufferHandle dst, size_t srcOffset, size_t dstOffset, size_t size) override;
 		void cmdCopyBufferRegions(CommandListHandle cmd, BufferHandle src, BufferHandle dst, const BufferCopy* regions, size_t count) override;
+		void cmdCopyTexture(CommandListHandle cmd, TextureHandle src, TextureHandle dst, const TextureCopy* copies, size_t count) override;
 		void submit(CommandListHandle list) override;
 		void present() override;
 		double lastGpuMs() const override { return mLastGpuMs; }
@@ -664,6 +667,7 @@ namespace SFE::Render
 		VkDeviceSize m_transientUsed[kMaxFramesInFlight]{};
 		std::vector<BufferHandle> m_transientOverflow[kMaxFramesInFlight];
 		BufferHandle createTransientBuffer(VkDeviceSize size);
+		bool inDeviceMemory(VmaAllocation allocation) const;
 		void resetTransient();
 		// Several lists can run in one frame; the frame keeps the first list's start and the last one's end.
 		bool m_timestampStartWritten[kMaxFramesInFlight]{};

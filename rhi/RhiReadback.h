@@ -271,7 +271,8 @@ namespace SFE::Render {
 			return true;
 		}
 		case TextureFormat::BC4_UNORM:
-		case TextureFormat::BC7_UNORM: return false;
+		case TextureFormat::BC7_UNORM:
+		case TextureFormat::BC7_SRGB: return false;
 		default: return false;
 		}
 		for (int c = 0; c < 4; ++c) {

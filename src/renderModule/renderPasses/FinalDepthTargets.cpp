@@ -15,7 +15,7 @@ namespace SFE::Render::RenderPasses {
 		return renderData.resources->framebuffer(color, depth, renderPass);
 	}
 
-	RenderPassHandle createFinalDepthRenderPass() {
+	RenderPassHandle createFinalDepthRenderPass(const bool stencil) {
 		RenderPassDesc desc;
 		desc.colorAttachmentCount = 1;
 		desc.colorAttachments[0].loadOp = AttachmentLoadOp::Load;
@@ -26,6 +26,7 @@ namespace SFE::Render::RenderPasses {
 		desc.depthAttachment.storeOp = AttachmentStoreOp::Store;
 		desc.depthAttachment.format = kGBufferDepthFormat;
 		desc.depthAttachment.clipZeroToOne = true;
+		desc.depthAttachment.hasStencil = stencil;
 		return Engine::instance()->rhi()->createRenderPass(desc);
 	}
 
@@ -35,16 +36,19 @@ namespace SFE::Render::RenderPasses {
 		constexpr uint32_t kDepth = 12;
 	}
 
-	void TransparentLayer::init(SystemsModule::RenderData& data, const AddressMode edge) {
+	void TransparentLayer::init(SystemsModule::RenderData& data, const AddressMode edge, const bool stencil) {
 		SamplerDesc sampler;
 		sampler.addressU = sampler.addressV = edge;
 		mLinear = own(Engine::instance()->rhi()->createSampler(sampler));
-		mPass = own(createFinalDepthRenderPass());
-		resize(data);
+		mPass = own(createFinalDepthRenderPass(stencil));
+		mResources = data.resources;
 	}
 
-	void TransparentLayer::resize(SystemsModule::RenderData& data) {
-		screenTarget(*data.resources, kSceneCopy, mCopy, mCopyFbo, {});
+	const Resources::Picture& TransparentLayer::copy() {
+		if (!mCopy.texture) {
+			mCopy = mResources->nextPicture(mPicture, {});
+		}
+		return mCopy;
 	}
 
 	void TransparentLayer::layout(DescriptorSetLayoutDesc& desc) {
@@ -54,22 +58,24 @@ namespace SFE::Render::RenderPasses {
 	}
 
 	bool TransparentLayer::prepare(const SystemsModule::RenderData& data) {
+		mPicture = data.frame.texture(FrameId::Final);
+		mCopy = {};
 		mSource = data.frame.framebuffer(FrameId::Final);
 		mDestination = mTargets.get(data, mPass);
 		mDepth = data.frame.texture(FrameId::SceneDepth);
 		mNearest = data.frame.sampler(FrameId::SceneDepth);
-		return mSource && mDestination && mDepth && mNearest && mCopy.get() && mCopyFbo.get() && mLinear.get();
+		return mSource && mDestination && mDepth && mNearest && mResources && mLinear.get();
 	}
 
-	WriteDescriptor TransparentLayer::colour(const DescriptorSetHandle set) const {
-		return { .set = set, .binding = kColour, .images{ { mCopy, mLinear } } };
+	WriteDescriptor TransparentLayer::colour(const DescriptorSetHandle set) {
+		return { .set = set, .binding = kColour, .images{ { copy().texture, mLinear } } };
 	}
 
 	WriteDescriptor TransparentLayer::depth(const DescriptorSetHandle set) const {
 		return { .set = set, .binding = kDepth, .images{ { mDepth, mNearest } } };
 	}
 
-	void TransparentLayer::begin(const CommandListHandle cmd) const {
+	void TransparentLayer::begin(const CommandListHandle cmd) {
 		auto* rhi = Engine::instance()->rhi();
 		const auto& screen = Engine::instance()->getWindow()->getScreenData();
 		RenderPassBeginInfo begin;
@@ -77,7 +83,7 @@ namespace SFE::Render::RenderPasses {
 		begin.renderPass = mPass;
 		begin.width = screen.renderW;
 		begin.height = screen.renderH;
-		rhi->cmdBlit(cmd, mSource, mCopyFbo, BlitMask::Color, BlitFilter::Nearest);
+		rhi->cmdBlit(cmd, mSource, copy().framebuffer, BlitMask::Color, BlitFilter::Nearest);
 		rhi->cmdBeginRenderPass(cmd, begin);
 	}
 }

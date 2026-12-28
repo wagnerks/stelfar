@@ -126,10 +126,7 @@ void SSRPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comman
 	}
 	const DescriptorSetHandle mSet = mSets.now();
 	auto& frame = renderDataHandle.frame;
-	auto src = frame.texture(FrameId::Final);
-	if (!src) {
-		src = frame.texture(FrameId::Lit);
-	}
+	const auto src = frame.texture(FrameId::Final);
 	const auto over = mTargets.get(renderDataHandle, mOverPass);
 	if (!src || !mPipeline || !mHalfFbo || !mApplyPipeline || !over) {
 		return;

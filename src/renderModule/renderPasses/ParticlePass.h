@@ -3,6 +3,8 @@
 #include <array>
 #include <vector>
 
+#include "renderModule/RenderResources.h"
+#include "renderModule/WhileUsed.h"
 #include "renderModule/Held.h"
 #include "renderModule/PerFrame.h"
 #include "renderModule/Particles.h"
@@ -80,11 +82,15 @@ namespace SFE::Render::RenderPasses {
 		Held<BufferHandle> mQuad;
 		// The field: its liquid's colour and how much of it (RGBA16F); how far off and how much light it stops (RG32F);
 		// which way it faces (RGBA16F); how it moves (RG16F).
-		Held<TextureHandle> mHow;
-		Held<TextureHandle> mWhere;
-		Held<TextureHandle> mFacing;
-		Held<TextureHandle> mMoving;
-		Held<FramebufferHandle> mFieldFbo;
+		struct Field {
+			Held<TextureHandle> how;
+			Held<TextureHandle> where;
+			Held<TextureHandle> facing;
+			Held<TextureHandle> moving;
+			Held<FramebufferHandle> framebuffer;
+		};
+		Field makeField(Resources& resources) const;
+		WhileUsed<Field> mLaid{ "Liquid's field" };
 		Held<SamplerHandle> mLinear;
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 	};
@@ -96,7 +102,6 @@ namespace SFE::Render::RenderPasses {
 	class ParticleClearLiquidPass : public RenderPass {
 	public:
 		void init(SystemsModule::RenderData& renderDataHandle) override;
-		void resize(SystemsModule::RenderData& renderDataHandle) override;
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
 
 	private:
@@ -105,9 +110,6 @@ namespace SFE::Render::RenderPasses {
 		Held<PipelineHandle> mSurface;
 		Held<DescriptorSetLayoutHandle> mSurfaceLayout;
 		FrameSets mSurfaceSets;
-		// The picture behind, copied (Render::kSceneCopy, shared with every pass that copies it before it reads it).
-		Held<TextureHandle> mCopy;
-		Held<FramebufferHandle> mCopyFbo;
 		Held<SamplerHandle> mLinear;
 		std::vector<Held<ShaderModuleHandle>> mShaders;
 	};

@@ -39,7 +39,7 @@ namespace SFE {
 	// The caller holds a lock of its own round every call but those named any thread (MeshVaoRegistry's mutex).
 	class MeshPool {
 	public:
-		static constexpr uint64_t kVertexBytes = sizeof(VertexStreams::Place) + sizeof(VertexStreams::Surface) + sizeof(VertexStreams::Skin);
+		static constexpr uint64_t kVertexBytes = sizeof(VertexStreams::Place) + sizeof(VertexStreams::Surface);
 		static constexpr uint64_t kIndexBytes = sizeof(uint32_t);
 		using Run = MeshStreaming::Run;
 
@@ -106,7 +106,8 @@ namespace SFE {
 			virtual void prepare(const Remake& remake) = 0;
 			virtual void put(const Remake& remake) = 0;
 		};
-		explicit MeshPool(Owner* owner) : mOwner(owner) {}
+		// `skins`: what the vertices written that hang from bones are looked up in (VertexStreams::pack), theirs added before.
+		MeshPool(Owner* owner, const VertexStreams::SkinList& skins) : mOwner(owner), mSkins(skins) {}
 
 		// Put up, on the device's thread, a remake on its way put in place first: ranges of `units` for what is held for
 		// good, nearest the buffers' start, never moved (`spare`: a quarter more room made where they are made larger); or
@@ -152,6 +153,9 @@ namespace SFE {
 		void begin(uint32_t framesInFlight);
 		// Whether a laying again is on its way: nothing of where the pieces lie may change till it is put in place.
 		bool laying() const { return mRemake && mRemake->lay; }
+		// Whether nothing is still to be copied on the device to where it lies now, nor will be moved from there unasked: what is
+		// written where a piece lies (write) stays.
+		bool settled() const { return mMoves.empty() && !laying(); }
 		// After the frame's growths and cuts: one stretch cleared for each buffer whose growths were short of room in one
 		// range (or the buffer made larger, or laid again), and the buffers laid again smaller where they hold far less than
 		// they can.
@@ -259,6 +263,7 @@ namespace SFE {
 		bool made() const { return mStreams[0] && mIndices; }
 
 		Owner* mOwner = nullptr;
+		const VertexStreams::SkinList& mSkins;
 		// What writes the buffers -- the device's thread putting meshes up, the workers writing growths -- one at a time, and
 		// the buffers swapped and the growths told where they lie under it.
 		mutable std::mutex mWriteMutex;

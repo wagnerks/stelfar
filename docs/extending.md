@@ -105,6 +105,11 @@ is described in its header.
   round where none is (a blade thinner than a texel; four pairs of gathers), and exactly a texel's value where all four
   are alike, so a shadow whole over a pixel stays 1.0 and what the lighting leaves out under it stays out. At 4K, 2026-12-01: the sun's shadow 0.71-0.78 -> 0.22-0.24 ms,
   the haze 0.38 -> 0.17, the reflections 0.30 -> 0.21.
+- **A cascade handed over to the next** (`cascadeShare`, `kHandoverFrom`, sfe_sun_shadow.glsl): from half the way between
+  the eye and where a cascade ends its shadow gives way to the next one's, whose texels are some four times as wide. Over
+  the outer fifth of the circle, as before, the change stood on grass as an arc. The way is told from the eye (it is in the
+  block, `firstWhole.yzw`), not from the circle's middle, which lies ahead of it. A pixel looks up one of the two maps, by a
+  4x4 pattern that is smoothed after, so the wider passage costs nothing: 0.69 ms at 1440p both ways, 2026-12-28.
 - **Sun cascades that hold only what is near them** (`CascadedShadowPass::firstWhole`, `CsmFrame::firstWhole`): past a
   cascade's near pad (`ShadowCascade::nearPad`, metres along the light from its map's near plane to its slice) every
   shadow is as soft as a shadow gets (the sun's width has spread it to the widest penumbra), so a finer map than one
@@ -263,7 +268,7 @@ is described in its header.
   its mesh `AssetsModule::heightfieldModel` and its height `heightfieldHeight` (`assetsModule/modelModule/Terrain.h`).
   Its `shifts` move samples in the drawn mesh alone, x, y and z, and its `diagonals` say how each cell is split:
   texCoords and the height the shader gets are where a vertex is drawn, normals come from the moved neighbours; the
-  ground patch takes both from `TerrainPatch::shifts` (RGBA32F, `heightfieldShiftTexels`, set 0 binding 36). Physics and
+  ground patch takes both from `TerrainPatch::shifts` (RGBA32F, `tiledMap` of `heightfieldShiftTexels`, set 0 binding 36). Physics and
   `heightfieldHeight` keep the grid. `heightfieldCreases` (`assetsModule/modelModule/HeightfieldCreases.h`) makes them
   for any producer that hands it its height function: where the slope breaks along a line slantwise over the grid (a
   bank's top, a road's edge, a wall's), the nearest vertices go onto the line (under half a cell, the function's height
@@ -281,6 +286,17 @@ is described in its header.
   moved the ground there (`setMoved`: pressed in, dug, heaped) -- the game's marks (`GroundMarksSystem::heightAt`), which
   it gives the physics too, so what stands by `at` stands where the bodies meet the ground. What builds from a
   heightfield's own description (its mesh, the scene's placements as it is loaded) reads `heightfieldHeight` itself.
+- **Land laid anew** (`SFE::Ground::relay`): a square of a heightfield's samples given other heights while the world
+  runs -- a pit opened, a mound carted away, twenty times a second where it settles bit by bit. What is drawn (the
+  pieces of the mesh it touches, the patch, the shadows), what bodies stand on, what grows there and `laid`/`at` all go by
+  the new heights from their next frame or step; bodies asleep on it are woken. Whoever keeps something worked out from
+  the ground listens (`onRelaid`): what was there and is now, and the square. The finer ground an application gave the
+  physics there (`PhysicsSystem::setFineGround`) is dropped with it, to be given anew. Not where the field has shifts,
+  diagonals or finer cells: those stay as they were. Nothing of it is kept: an application saves what it needs to lay
+  it so again.
+- **What goes through the ground** (`TerrainCollider::kGroup`): the collision group of every body the ground is made of, the
+  heightfields' and the finer squares'. A body whose `GroupFilter` says no to it does not meet the ground and meets all else:
+  a post dug in, a root.
 - **Light through a thin sheet** (`MaterialComponent::translucency`, 0 none, 1 all): the share of the scattered light behind
   a surface that comes through it, which the engine never guesses, neither from the alpha nor from a name: a leaf, a blade,
   a sheet of paper say it, a chain-link fence cut out by its alpha as a leaf is does not. A glTF material says it as the
@@ -312,7 +328,8 @@ is described in its header.
   content, never the frame (a per-frame fact goes in `runs`, or it is made and destroyed at every flip); it holds every
   GPU object it makes through `Render::Held` (`renderModule/Held.h`, a counted handle the last holder of which destroys
   it) and its screen targets from `Render::Resources` by name (`renderModule/RenderResources.h`, one target for every
-  pass that asks for the name, freed with its last holder), its own named after its entry (`RenderPass::name()`), so an
+  pass that asks for the name, freed with its last holder), what it needs only at times -- in a frame that has a drop to draw, a thing to outline -- in a
+  `Render::WhileUsed` (`renderModule/WhileUsed.h`), which lets it go once unused for a while, and anything else it makes says why it stays (`always` of its description, `docs/gpu-memory.md`); its own named after its entry (`RenderPass::name()`), so an
   entry's are its own however many entries its class has; it binds no `Params` to its own fields. A pass that casts
   shadows implements `ShadowCasterPass` (`renderModule/renderPasses/RenderPass.h`), and the shadow pass finds it among
   the passes. The bridge command `passes` says which exist and what they hold.

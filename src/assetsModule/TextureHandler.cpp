@@ -114,6 +114,8 @@ namespace {
 		const uint32_t first = whole ? 0u : image.first;
 		SFE::Render::TextureDesc desc;
 		desc.debugName = name;
+		desc.always = name == kFarCopies ? "what a texture shows while its own levels are read" : name == kFileArrays
+			? "a texture array is read whole, and the ground is drawn by it" : "TextureStreaming holds the levels the screen asks for";
 		desc.width = (std::max)(1u, static_cast<uint32_t>(image.width) >> first);
 		desc.height = (std::max)(1u, static_cast<uint32_t>(image.height) >> first);
 		desc.format = image.format;
@@ -205,16 +207,50 @@ namespace {
 		return image;
 	}
 
-	// The image and its chain block compressed, in place of its pixels: BC4 of the red when it is grey and opaque, read
-	// as grey (TextureSwizzle::Grey), BC7 otherwise -- or BC7 whatever it is, `asColour`, for a layer of an array that
-	// has colour ones (loadTextureArray). Grey allows two levels between the channels, which a grey picture saved as
-	// colour -- a JPEG above all -- has.
-	void compress(DecodedImage& image, const bool asColour = false) {
+	// One level's RGBA8 pixels in blocks: BC4 of the red (`grey`), else BC7.
+	std::vector<unsigned char> encodeBlocks(const unsigned char* src, const int w, const int h, const bool grey) {
 		static std::once_flag once;
 		std::call_once(once, [] {
 			bc7enc_compress_block_init();
 			rgbcx::init();
 		});
+		bc7enc_compress_block_params params;
+		bc7enc_compress_block_params_init(&params);
+		// Normal maps and packed masks are data rather than colour: the error is counted in RGB, not in luma.
+		bc7enc_compress_block_params_init_linear_weights(&params);
+		const size_t blockBytes = grey ? 8u : 16u;
+		const int blocksWide = (w + 3) / 4;
+		std::vector<unsigned char> out(static_cast<size_t>(blocksWide) * ((h + 3) / 4) * blockBytes);
+		std::vector<int> rows((h + 3) / 4);
+		std::iota(rows.begin(), rows.end(), 0);
+		SFE::Tasks::forEach(rows.begin(), rows.end(), [&](const int by) {
+			unsigned char pixels[16 * 4];
+			for (int bx = 0; bx < blocksWide; ++bx) {
+				for (int y = 0; y < 4; ++y) {
+					for (int x = 0; x < 4; ++x) {
+						// Past the edge of a side that is not a multiple of 4: the last texel again.
+						const int sx = (std::min)(bx * 4 + x, w - 1);
+						const int sy = (std::min)(by * 4 + y, h - 1);
+						std::memcpy(pixels + (y * 4 + x) * 4, src + (static_cast<size_t>(sy) * w + sx) * 4, 4);
+					}
+				}
+				unsigned char* block = out.data() + (static_cast<size_t>(by) * blocksWide + bx) * blockBytes;
+				if (grey) {
+					rgbcx::encode_bc4_hq(block, pixels);
+				}
+				else {
+					bc7enc_compress_block(block, pixels, &params);
+				}
+			}
+		});
+		return out;
+	}
+
+	// The image and its chain block compressed, in place of its pixels: BC4 of the red when it is grey and opaque, read
+	// as grey (TextureSwizzle::Grey), BC7 otherwise -- or BC7 whatever it is, `asColour`, for a layer of an array that
+	// has colour ones (loadTextureArray). Grey allows two levels between the channels, which a grey picture saved as
+	// colour -- a JPEG above all -- has.
+	void compress(DecodedImage& image, const bool asColour = false) {
 		const size_t texels = static_cast<size_t>(image.width) * image.height;
 		bool grey = !image.hasAlpha && !asColour;
 		for (size_t i = 0; grey && i < texels; ++i) {
@@ -223,45 +259,15 @@ namespace {
 		}
 		image.format = grey ? SFE::Render::TextureFormat::BC4_UNORM : SFE::Render::TextureFormat::BC7_UNORM;
 		image.swizzle = grey ? SFE::Render::TextureSwizzle::Grey : SFE::Render::TextureSwizzle::None;
-
-		bc7enc_compress_block_params params;
-		bc7enc_compress_block_params_init(&params);
-		// Normal maps and packed masks are data rather than colour: the error is counted in RGB, not in luma.
-		bc7enc_compress_block_params_init_linear_weights(&params);
 		std::vector<std::vector<unsigned char>> chain;
 		const auto levels = levelsOf(image, chain);
-		const size_t blockBytes = grey ? 8u : 16u;
-		image.blocks.resize(levels.size());
+		std::vector<std::vector<unsigned char>> blocks;
+		blocks.reserve(levels.size());
 		for (size_t level = 0; level < levels.size(); ++level) {
-			const int w = (std::max)(1, image.width >> level);
-			const int h = (std::max)(1, image.height >> level);
-			const int blocksWide = (w + 3) / 4;
-			auto& out = image.blocks[level];
-			out.resize(static_cast<size_t>(blocksWide) * ((h + 3) / 4) * blockBytes);
-			const auto* src = static_cast<const unsigned char*>(levels[level]);
-			std::vector<int> rows((h + 3) / 4);
-			std::iota(rows.begin(), rows.end(), 0);
-			SFE::Tasks::forEach(rows.begin(), rows.end(), [&](const int by) {
-				unsigned char pixels[16 * 4];
-				for (int bx = 0; bx < blocksWide; ++bx) {
-					for (int y = 0; y < 4; ++y) {
-						for (int x = 0; x < 4; ++x) {
-							// Past the edge of a side that is not a multiple of 4: the last texel again.
-							const int sx = (std::min)(bx * 4 + x, w - 1);
-							const int sy = (std::min)(by * 4 + y, h - 1);
-							std::memcpy(pixels + (y * 4 + x) * 4, src + (static_cast<size_t>(sy) * w + sx) * 4, 4);
-						}
-					}
-					unsigned char* block = out.data() + (static_cast<size_t>(by) * blocksWide + bx) * blockBytes;
-					if (grey) {
-						rgbcx::encode_bc4_hq(block, pixels);
-					}
-					else {
-						bc7enc_compress_block(block, pixels, &params);
-					}
-				}
-			});
+			blocks.push_back(encodeBlocks(static_cast<const unsigned char*>(levels[level]), (std::max)(1, image.width >> level),
+				(std::max)(1, image.height >> level), grey));
 		}
+		image.blocks = std::move(blocks);
 		image.data.reset();
 	}
 
@@ -349,8 +355,45 @@ namespace {
 		return width % 4 == 0 && height % 4 == 0;
 	}
 
+	// A picture whose sides are not whole blocks drawn down to the nearest that are, up to three texels narrower, each texel
+	// blended of the four round where it falls: left as it was, it stood on the device uncompressed and whole, four times its
+	// size and never streamed. A small one stays as it is: it would be seen to change, and costs nothing.
+	void fitToBlocks(DecodedImage& image) {
+		constexpr int kLeast = 64;
+		if (!image.data || wholeBlocks(image.width, image.height) || image.width < kLeast || image.height < kLeast) {
+			return;
+		}
+		const int width = image.width / 4 * 4;
+		const int height = image.height / 4 * 4;
+		const size_t bytes = static_cast<size_t>(width) * height * 4;
+		const unsigned char* from = image.data.get();
+		auto* to = static_cast<unsigned char*>(std::malloc(bytes)); // freed as stb's own
+		for (int y = 0; y < height; ++y) {
+			const float v = (static_cast<float>(y) + 0.5f) * static_cast<float>(image.height) / static_cast<float>(height) - 0.5f;
+			const int y0 = (std::max)(static_cast<int>(v), 0);
+			const int y1 = (std::min)(y0 + 1, image.height - 1);
+			const float fy = (std::max)(v - static_cast<float>(y0), 0.f);
+			for (int x = 0; x < width; ++x) {
+				const float u = (static_cast<float>(x) + 0.5f) * static_cast<float>(image.width) / static_cast<float>(width) - 0.5f;
+				const int x0 = (std::max)(static_cast<int>(u), 0);
+				const int x1 = (std::min)(x0 + 1, image.width - 1);
+				const float fx = (std::max)(u - static_cast<float>(x0), 0.f);
+				for (int c = 0; c < 4; ++c) {
+					const auto at = [&](const int px, const int py) { return static_cast<float>(from[(static_cast<size_t>(py) * image.width + px) * 4 + c]); };
+					const float top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
+					const float bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
+					to[(static_cast<size_t>(y) * width + x) * 4 + c] = static_cast<unsigned char>(top + (bottom - top) * fy + 0.5f);
+				}
+			}
+		}
+		image.data.reset(to);
+		image.width = width;
+		image.height = height;
+	}
+
 	// An image file's bytes compressed (compress, `asColour` as there): from the cache, which knows the file by its
-	// contents, or encoded and kept there. A picture whose sides are not whole blocks (wholeBlocks) stays as its pixels.
+	// contents, or encoded and kept there, its sides whole blocks (fitToBlocks); a small one whose sides are not stays as
+	// its pixels.
 	// `tail`: only the levels a model's texture starts with (TextureStreaming::firstMade), the rest left in the cache to
 	// be read as they are asked for.
 	DecodedImage readCompressed(const std::string& file, const bool flip, const bool tail, const bool asColour = false) {
@@ -362,6 +405,7 @@ namespace {
 			return image;
 		}
 		auto image = decodePixels(file, flip);
+		fitToBlocks(image);
 		if (!image.data || !wholeBlocks(image.width, image.height)) {
 			return image;
 		}
@@ -618,6 +662,36 @@ std::vector<unsigned char> TextureHandler::readPixels(const std::string& path, i
 	width = image.width;
 	height = image.height;
 	return { image.data.get(), image.data.get() + static_cast<size_t>(width) * height * 4 };
+}
+
+std::vector<std::vector<unsigned char>> TextureHandler::compressedLevels(const uint64_t key, const uint32_t side,
+	const std::function<std::vector<std::vector<unsigned char>>()>& make) {
+	const auto cached = SFE::BinaryCache::path("texture", SFE::BinaryCache::hash(std::format("levels v{} {} {}", kCompressedVersion, side, key)));
+	const uint32_t count = SFE::Render::mipLevelsFor(side, side);
+	std::vector<std::vector<unsigned char>> levels(count);
+	const auto sideOf = [&](const uint32_t level) { return (std::max)(1u, side >> level); };
+	{
+		SFE::BinaryCache::Reader reader(cached);
+		bool whole = static_cast<bool>(reader);
+		for (uint32_t level = 0; whole && level < count; ++level) {
+			reader.vector(levels[level]);
+			whole = reader && levels[level].size() == SFE::Render::imageBytes(SFE::Render::TextureFormat::BC7_UNORM, sideOf(level), sideOf(level));
+		}
+		if (whole) {
+			return levels;
+		}
+	}
+	const auto pixels = make();
+	if (pixels.size() < count) {
+		return {};
+	}
+	SFE::BinaryCache::Writer writer(cached);
+	for (uint32_t level = 0; level < count; ++level) {
+		levels[level] = encodeBlocks(pixels[level].data(), static_cast<int>(sideOf(level)), static_cast<int>(sideOf(level)), false);
+		writer.vector(levels[level]);
+	}
+	writer.commit();
+	return levels;
 }
 
 size_t TextureHandler::reloadChanged(std::string& unchanged) {

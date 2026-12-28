@@ -3,16 +3,15 @@
 #include "sfe.glsl"
 #include "sfe_impostor_steps.glsl"
 #include "sfe_impostor.glsl"
+#include "sfe_vertex_surface.glsl"
 // A shape's impostor's frames (SceneImpostors' bake): a part's mesh drawn once a frame, an instance a frame, into the
 // frame's layer of the bake's targets -- looked at from the frame's way round the shape (sfeImpostorDecode of its place on
 // the grid), straight along it, over the sphere round the shape, its depth towards the frame's eye. At rest: no copy, no
 // wind, no bones. Past the frames, the same from each way it is measured from (kSfeImpostorTests, sfeImpostorTestPlace),
 // an instance and a layer each: the triangles' own pictures its frames are measured against (impostor_measure.cs).
 layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec3 aNormal;
+layout(location = 1) in uvec2 aSurface; // VertexStreams::Surface
 layout(location = 2) in vec2 aTexCoords;
-layout(location = 3) in vec3 aTangents;
-layout(location = 4) in vec3 aBiTangents;
 layout(location = 7) in vec2 aTexCoords1;
 
 // What each part's draw is pushed (SceneImpostors::BakePush): the sphere the frames picture, in the shape's space; whether
@@ -49,6 +48,10 @@ void main() {
     vPos = aPos;
     vUv = aTexCoords;
     vUv1 = aTexCoords1;
+    vec3 aNormal;
+    vec3 aTangents;
+    vec3 aBiTangents;
+    sfeVertexSurface(aSurface, aNormal, aTangents, aBiTangents);
     vec3 N = normalize(aNormal);
     vec3 T = aTangents - N * dot(N, aTangents);
     if (dot(T, T) > 1e-8) {

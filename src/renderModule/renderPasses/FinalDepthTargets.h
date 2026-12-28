@@ -1,6 +1,7 @@
 #pragma once
 
 #include "renderModule/Held.h"
+#include "renderModule/RenderResources.h"
 
 namespace SFE::SystemsModule {
 	struct RenderData;
@@ -18,28 +19,31 @@ namespace SFE::Render::RenderPasses {
 		FramebufferHandle get(const SystemsModule::RenderData& renderData, RenderPassHandle renderPass);
 	};
 
-	// Loads and keeps an RGBA16F colour and a 24-bit depth, the attachments FinalDepthTargets holds.
-	RenderPassHandle createFinalDepthRenderPass();
+	// Loads and keeps an RGBA16F colour and a kGBufferDepthFormat depth, the attachments FinalDepthTargets holds. With the
+	// `stencil` its pipelines may test and mark the depth's stencil: what the passes before left in it is undefined.
+	RenderPassHandle createFinalDepthRenderPass(bool stencil = false);
 
 	// A layer of refractive surfaces. Colour includes all earlier layers. Depth is the immutable
 	// SceneDepthPass snapshot, so that writing the nearest face cannot feed back into the shader.
 	class TransparentLayer {
 	public:
-		void init(SystemsModule::RenderData& data, AddressMode edge = AddressMode::ClampToEdge);
-		void resize(SystemsModule::RenderData& data);
+		void init(SystemsModule::RenderData& data, AddressMode edge = AddressMode::ClampToEdge, bool stencil = false);
 		static void layout(DescriptorSetLayoutDesc& desc);
 		RenderPassHandle pass() const { return mPass; }
 		bool prepare(const SystemsModule::RenderData& data);
-		WriteDescriptor colour(DescriptorSetHandle set) const;
+		// The picture behind, as begin copies it (Resources::nextPicture): for what draws this frame.
+		WriteDescriptor colour(DescriptorSetHandle set);
 		WriteDescriptor depth(DescriptorSetHandle set) const;
-		void begin(CommandListHandle cmd) const;
+		void begin(CommandListHandle cmd);
 
 	private:
 		FinalDepthTargets mTargets;
 		Held<RenderPassHandle> mPass;
 		Held<SamplerHandle> mLinear;
-		Held<TextureHandle> mCopy;
-		Held<FramebufferHandle> mCopyFbo;
+		const Resources::Picture& copy();
+		Resources* mResources = nullptr;
+		TextureHandle mPicture;
+		Resources::Picture mCopy; // this frame's, once asked for
 		FramebufferHandle mSource, mDestination;
 		TextureHandle mDepth;
 		SamplerHandle mNearest;

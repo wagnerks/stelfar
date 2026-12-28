@@ -393,7 +393,7 @@ namespace SFE::Params {
 			return false;
 		}
 		settle(*found);
-		out = { found->type, get(*found), inSession(*found) };
+		out = { found->type, get(*found), inSession(*found), inSession(*found) ? found->kept : get(*found) };
 		return true;
 	}
 

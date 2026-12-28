@@ -54,7 +54,7 @@ vec3 sfeWindSwayTree(vec3 worldPos, vec3 root, vec4 wind, float boughs) {
 
 #ifdef SFE_WIND_LIMBS
 // A plant whose limbs its model names (renderModule/Limbs.h): a shader that defines SFE_WIND_LIMBS before this reads
-// them, its pipeline binding them at 38 of set 0 and the vertex's limb (VertexStreams::Place::limb) at location 8.
+// them, its pipeline binding them at 38 of set 0 and the vertex's limb (VertexStreams::Place::hangs) at location 8.
 #include "sfe_limbs.glsl"
 
 #include "sfe_limb_record.glsl"
@@ -63,7 +63,7 @@ layout(SFE_SET(0, 38), std430) readonly buffer SfeLimbs {
 };
 
 // Whether a vertex hangs on a limb: `limb` its place in the limbs' buffer, 0 for none -- the vertex's own attribute
-// (VertexStreams::Place::limb, from the mark Limbs::attach puts in its colour).
+// (VertexStreams::Place::hangs, from the mark Limbs::attach puts in its colour).
 bool sfeOnLimb(uint limb) {
     return limb > 0u;
 }

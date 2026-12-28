@@ -401,6 +401,7 @@ namespace SFE::Render {
 			irrDesc.format = TextureFormat::RGBA32F;
 			irrDesc.mipLevels = 1;
 			irrDesc.debugName = "Sky light irradiance";
+			irrDesc.always = "the light of the sky, read every frame";
 			maps.irradiance = own(rhi->createTexture(irrDesc, nullptr));
 
 			TextureDesc lutDesc;
@@ -408,6 +409,7 @@ namespace SFE::Render {
 			lutDesc.height = kLutSize;
 			lutDesc.format = TextureFormat::RGBA32F;
 			lutDesc.debugName = "Sky light BRDF table";
+			lutDesc.always = "the light of the sky, read every frame";
 			maps.brdfLut = own(rhi->createTexture(lutDesc, texels.brdfLut.data()));
 
 			SamplerDesc cubeSamp;
@@ -433,6 +435,7 @@ namespace SFE::Render {
 			preDesc.format = TextureFormat::RGBA32F;
 			preDesc.mipLevels = kPreMips;
 			preDesc.debugName = "Sky light reflections";
+			preDesc.always = "the light of the sky, read every frame";
 			maps.prefilter = own(rhi->createTexture(preDesc, nullptr));
 			maps.size = texels.size;
 		}

@@ -8,6 +8,8 @@
 
 #include "assetsModule/TextureHandler.h"
 #include "logsModule/logger.h"
+#include "renderModule/RenderResources.h"
+#include "renderModule/WhileUsed.h"
 #include "renderModule/GpuScene.h"
 #include "rhi/RenderHardwareInterface.h"
 #include "renderModule/GpuShared.h"
@@ -26,7 +28,6 @@ namespace SFE::Render::RenderPasses {
 			Held<FramebufferHandle> gFramebuffer;
 
 			Held<TextureHandle> materialBuffer;
-			Held<TextureHandle> viewPositionBuffer;
 			Held<TextureHandle> normalBuffer;
 			Held<TextureHandle> albedoBuffer;
 			Held<TextureHandle> velocityBuffer;
@@ -134,15 +135,16 @@ namespace SFE::Render::RenderPasses {
 
 
 		bool mInited = false;
-		std::vector<Data> mFrames; // one per frame the RHI keeps in flight
-		uint32_t mGpuFrames = 1;
+		// One for all the frames the RHI keeps in flight: each draws it anew and reads it before the next begins, but for how
+		// the frame before moved (updateShadingRate), read before this one's is drawn.
+		Data mTargets;
 		Held<SamplerHandle> mSampler;
-		Held<TextureHandle> outlinesMask;
-		Held<TextureHandle> outlinesBuffer;
-		Held<TextureHandle> lightsBuffer;
-		Held<FramebufferHandle> outlineFramebuffer;
-		Held<FramebufferHandle> outlineResultFbo;
-		bool needClearOutlines = true;
+		// The outlined things' mask and the glow round it (FrameId::GBufferOutlines): in a frame that outlines any.
+		struct Outlines {
+			ScreenTarget mask;
+			ScreenTarget glow;
+		};
+		WhileUsed<Outlines> mOutlines{ "Outlines" };
 
 
 		GpuScene::View mCameraView;

@@ -552,7 +552,39 @@ namespace SFE {
 			return kept;
 		}
 
-		// Each level's widest stroke of the full mesh it has none of left, a share of `extent` (Mesh::lodLost): dropped
+		// Mesh::detail, of its `pieces`. A change to one of many alike is lost among the rest, the more of them the more: it is
+		// weighed against more than the whole they make, by this power of how many times kLoosePiecesLeast they are.
+		constexpr float kAmongMany = 0.25f;
+		float detailOf(const Mesh<Vertex3D>& mesh, const Pieces& pieces, const float extent) {
+			const size_t count = pieces.indices.size();
+			if (count < 2) {
+				return 1.f;
+			}
+			if (count >= kMinPieces) {
+				return std::pow(static_cast<float>(count) / static_cast<float>(kMinPieces), kAmongMany);
+			}
+			constexpr float kFar = std::numeric_limits<float>::max();
+			std::vector<std::array<float, 6>> boxes(count, { kFar, kFar, kFar, -kFar, -kFar, -kFar });
+			for (size_t i = 0; i < mesh.indices.size(); ++i) {
+				auto& box = boxes[static_cast<size_t>(pieces.of[i / 3])];
+				const auto& p = mesh.vertices[mesh.indices[i]].position;
+				for (int a = 0; a < 3; ++a) {
+					box[a] = (std::min)(box[a], p[a]);
+					box[a + 3] = (std::max)(box[a + 3], p[a]);
+				}
+			}
+			float least = extent;
+			for (const auto& box : boxes) {
+				// A triangle of no size is no thing.
+				if (const float side = (std::max)({ box[3] - box[0], box[4] - box[1], box[5] - box[2] }); side > 0.f) {
+					least = (std::min)(least, side);
+				}
+			}
+			return least / extent;
+		}
+
+		// Mesh::detail, and each level's widest stroke of the full mesh it has none of left, a share of `extent`
+		// (Mesh::lodLost): dropped
 		// whole, or collapsed by the simplifier to nothing. A level is made from the one above, so a piece once gone stays
 		// gone and the widths only grow down the chain.
 		void markLost(Mesh<Vertex3D>& mesh, const float extent) {
@@ -561,6 +593,7 @@ namespace SFE {
 				return;
 			}
 			const Pieces pieces = findPieces(mesh, mesh.indices);
+			mesh.detail = detailOf(mesh, pieces, extent);
 			const size_t count = pieces.indices.size();
 			std::vector<int> pieceOf(mesh.vertices.size(), -1);
 			for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
@@ -650,6 +683,10 @@ namespace SFE {
 				}
 			}
 		}
+	}
+
+	float noticedError(const float strays, const float detail) {
+		return detail > 0.f ? strays * (std::min)(1.f, strays / (kNoticedShare * detail)) : strays;
 	}
 
 	PieceWidth pieceWidth(const std::vector<std::array<float, 3>>& corners) {

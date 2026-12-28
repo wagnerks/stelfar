@@ -1,8 +1,10 @@
 #include <utility>
 
 #include "EngineTestFixture.h"
+#include "core/Params.h"
 #include "renderModule/Held.h"
 #include "renderModule/RenderResources.h"
+#include "renderModule/WhileUsed.h"
 #include "renderModule/renderPasses/FinalDepthTargets.h"
 #include "rhi/RhiSwitch.h"
 #include "rhi/NullRHI.h"
@@ -121,6 +123,138 @@ namespace SFE::EngineTests {
 		}
 		EXPECT_EQ(rhi.live(NullRHI::Kind::Framebuffer), framebuffers);
 		EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), textures);
+	}
+
+	// The scene's picture drawn anew pass after pass goes to and fro between two pictures, never into the one it is read
+	// from; what is drawn at the resolved size takes the same two where that is the render's, two of its own where it is not.
+	TEST(RenderResources, TheScenesPictureGoesBetweenTwo) {
+		auto& rhi = nullRhi();
+		auto& screen = Engine::instance()->getWindow()->getScreenData();
+		const auto post = std::pair{ screen.postW, screen.postH };
+		const Finally restore([&] {
+			screen.postW = post.first;
+			screen.postH = post.second;
+		});
+		screen.postW = screen.renderW;
+		screen.postH = screen.renderH;
+		const auto textures = rhi.live(NullRHI::Kind::Texture);
+		const auto framebuffers = rhi.live(NullRHI::Kind::Framebuffer);
+		{
+			Render::Resources resources;
+			const auto lit = resources.nextPicture({}, {});
+			ASSERT_TRUE(lit.texture);
+			ASSERT_TRUE(lit.framebuffer);
+			auto now = lit.texture;
+			for (int pass = 0; pass < 6; ++pass) {
+				const auto next = resources.nextPicture(now, {}, pass >= 3);
+				ASSERT_TRUE(next.framebuffer);
+				EXPECT_NE(next.texture.id, now.id) << "a pass was given the picture it reads";
+				now = next.texture;
+			}
+			EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), textures + 2);
+			EXPECT_EQ(rhi.live(NullRHI::Kind::Framebuffer), framebuffers + 2);
+			const Render::Held<Render::TextureHandle> resolved = Render::own(rhi.createTexture({}));
+			EXPECT_TRUE(resources.nextPicture(resolved, {}, true).texture);
+			EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), textures + 3) << "a picture of another's is no reason for a third";
+
+			screen.postW = 2 * screen.renderW;
+			screen.postH = 2 * screen.renderH;
+			const auto up = resources.nextPicture(resolved, {}, true);
+			EXPECT_NE(up.texture.id, lit.texture.id);
+			EXPECT_EQ(resources.bytes("picture.post.0"), static_cast<uint64_t>(screen.postW) * screen.postH * 8u);
+			EXPECT_NE(resources.nextPicture(up.texture, {}, true).texture.id, up.texture.id);
+		}
+		EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), textures);
+		EXPECT_EQ(rhi.live(NullRHI::Kind::Framebuffer), framebuffers);
+	}
+
+	// At a new size a picture is made again, and the framebuffer over the one before goes with it.
+	TEST(RenderResources, APictureOfAnotherSizeLeavesNoFramebufferBehind) {
+		auto& rhi = nullRhi();
+		auto& screen = Engine::instance()->getWindow()->getScreenData();
+		const auto size = std::pair{ screen.renderW, screen.renderH };
+		const Finally restore([&] {
+			screen.renderW = size.first;
+			screen.renderH = size.second;
+		});
+		const auto framebuffers = rhi.live(NullRHI::Kind::Framebuffer);
+		Render::Resources resources;
+		const auto first = resources.nextPicture({}, {});
+		screen.renderW = size.first / 2;
+		screen.renderH = size.second / 2;
+		const auto second = resources.nextPicture({}, {});
+		EXPECT_NE(second.framebuffer.id, first.framebuffer.id);
+		EXPECT_EQ(rhi.live(NullRHI::Kind::Framebuffer), framebuffers + 1);
+	}
+
+	// What was made with no word of what keeps it is named, unless it is too small to matter.
+	TEST(WhileUsed, WhatStaysAndDoesNotSayWhyIsNamed) {
+		using Rhi = Render::RenderHardwareInterface;
+		const std::vector<Rhi::TextureGroup> textures{ { "forgotten", Rhi::TextureRole::Target, 1, 1 << 20, "" },
+			{ "a texel", Rhi::TextureRole::Sampled, 1, 4, "" } };
+		const std::vector<Rhi::BufferGroup> buffers{ { "every entity's", Rhi::BufferRole::Buffer, 1, 1 << 20, "a place for every entity" },
+			{ "forgotten too", Rhi::BufferRole::Mesh, 2, 1 << 20, "" } };
+		EXPECT_EQ(Render::madeForGoodUnsaid(textures, buffers), (std::vector<std::string>{ "forgotten", "forgotten too" }));
+	}
+
+	// A thing kept while it is used is made by the first to ask, the same for every one after while it is asked for, stays
+	// Memory/idleSeconds unused, then is let go of, and made anew by the next to ask; reset, it goes at once. One never
+	// asked for is never made.
+	TEST(WhileUsed, IsThereWhileAskedForAndGoneOnceIdle) {
+		auto& rhi = nullRhi();
+		Params::Seen idle{};
+		ASSERT_TRUE(Params::see("Memory", "idleSeconds", idle));
+		const auto before = rhi.live(NullRHI::Kind::Texture);
+		const auto seen = [](const std::string& name) {
+			for (const auto& one : Render::IdleKept::all()) {
+				if (one.name == name) {
+					return one;
+				}
+			}
+			return Render::IdleKept::Seen{};
+		};
+		{
+			Render::Resources resources;
+			Render::WhileUsed<Render::ScreenTarget> kept{ "test.kept" };
+			const Render::WhileUsed<Render::ScreenTarget> never{ "test.never" };
+			int made = 0;
+			const auto use = [&] {
+				return kept.use([&] {
+					++made;
+					return Render::screenTarget(resources, "test.kept", {});
+				}).texture.get().id;
+			};
+			double now = 1000.0;
+			Render::IdleKept::sweep(now);
+			EXPECT_FALSE(kept.get());
+			const auto first = use();
+			EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), before + 1);
+			EXPECT_TRUE(seen("test.kept").made);
+			// Asked for all along: far longer than it would stay idle.
+			for (int i = 0; i < 10; ++i) {
+				now += idle.value * 0.9;
+				EXPECT_EQ(Render::IdleKept::sweep(now), 0u);
+				EXPECT_EQ(use(), first);
+			}
+			EXPECT_EQ(made, 1);
+			now += idle.value * 0.9;
+			EXPECT_EQ(Render::IdleKept::sweep(now), 0u);
+			ASSERT_TRUE(kept.get()) << "gone before its time";
+			EXPECT_NEAR(seen("test.kept").idle, idle.value * 0.9, 1e-6) << "looking at it counted as using it";
+			now += idle.value * 0.2;
+			EXPECT_EQ(Render::IdleKept::sweep(now), 1u);
+			EXPECT_FALSE(kept.get());
+			EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), before) << "idle, it is still on the device";
+			EXPECT_FALSE(seen("test.kept").made);
+			EXPECT_FALSE(seen("test.never").made);
+			use();
+			EXPECT_EQ(made, 2);
+			kept.reset();
+			EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), before);
+			use();
+		}
+		EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), before) << "it outlived its holder";
+		EXPECT_TRUE(seen("test.kept").name.empty()) << "gone, it is still in the list";
 	}
 
 	// The same frame textures give the same framebuffer, to every pass asking with the same render pass: the frame's

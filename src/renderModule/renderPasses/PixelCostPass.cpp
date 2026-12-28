@@ -116,6 +116,7 @@ void PixelCostPass::makeCost(const uint32_t width, const uint32_t height) {
 	desc.usage = BufferUsage::Storage;
 	desc.cpuAccess = CpuAccess::None;
 	desc.debugName = "pixel cost";
+	desc.always = "the pass is there only while the cost is looked at";
 	mCost = own(Engine::instance()->rhi()->createBuffer(desc, words.data()));
 	mCostWidth = width;
 	mCostHeight = height;

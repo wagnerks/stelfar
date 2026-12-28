@@ -8,7 +8,9 @@
 #include <json/value.h>
 
 #include "core/FileSystem.h"
+#include "core/Params.h"
 #include "logsModule/logger.h"
+#include "renderModule/DeviceThread.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -482,8 +484,30 @@ namespace SFE::Render {
 	}
 
 	bool Window::applyDisplay() {
-		if (!mDisplayDirty || !mWindow) {
+		static float& mostScale = SFE::Params::value("Render", "most scale", 2.f, { .help = "The picture drawn at no more than this "
+			"share of the window along each side, whatever the display's own scale: lower to spare the GPU.",
+			.min = kLeastRenderScale, .max = 2.f });
+		static float cutTo = 2.f; // as it was last put on the screen
+		const float most = std::clamp(mostScale, kLeastRenderScale, 2.f);
+		if (!mWindow || (!mDisplayDirty && most == cutTo)) {
 			return false;
+		}
+		// The device's thread may still record the frame before with the window's sizes as they were.
+		Render::DeviceThread::run([] {}, "Display");
+		cutTo = most;
+		const auto drawnAt = [&](const int w, const int h, const float scale) {
+			const int renderW = (std::max)(1, static_cast<int>(std::lround(static_cast<float>(w) * (std::min)(scale, most))));
+			const int renderH = (std::max)(1, static_cast<int>(std::lround(static_cast<float>(h) * (std::min)(scale, most))));
+			if (w == data.width && h == data.height && renderW == data.renderW && renderH == data.renderH) {
+				return false;
+			}
+			data.setSize(w, h);
+			data.renderW = renderW;
+			data.renderH = renderH;
+			return true;
+		};
+		if (!mDisplayDirty) {
+			return drawnAt(data.width, data.height, mDisplayOwned ? mDisplay.scale : 1.f);
 		}
 		mDisplayDirty = false;
 		auto* monitor = displayMonitor();
@@ -513,15 +537,7 @@ namespace SFE::Render {
 			glfwGetWindowFrameSize(mWindow, nullptr, &top, nullptr, nullptr);
 			glfwSetWindowPos(mWindow, x + (std::max)(0, (areaW - w) / 2), y + top + (std::max)(0, (areaH - top - h) / 2));
 		}
-		const int renderW = (std::max)(1, static_cast<int>(std::lround(static_cast<float>(w) * mDisplay.scale)));
-		const int renderH = (std::max)(1, static_cast<int>(std::lround(static_cast<float>(h) * mDisplay.scale)));
-		if (w == data.width && h == data.height && renderW == data.renderW && renderH == data.renderH) {
-			return false;
-		}
-		data.setSize(w, h);
-		data.renderW = renderW;
-		data.renderH = renderH;
-		return true;
+		return drawnAt(w, h, mDisplay.scale);
 	}
 
 #ifdef _WIN32

@@ -261,6 +261,119 @@ namespace SFE::Render::Tests {
 		EXPECT_LT(rhi().frameInFlight(), rhi().framesInFlight());
 	}
 
+	// RenderHardwareInterface::bufferGroups: the buffers counted by their names and where they lie, and in gpuMemory, a
+	// vertex or an index buffer as a mesh; let go of, what they took is gone from both.
+	TEST_P(RhiBackendTest, BuffersAreCountedByTheirNames) {
+		using Role = RenderHardwareInterface::BufferRole;
+		const auto group = [&](const std::string& name, const Role role) {
+			for (const auto& one : rhi().bufferGroups()) {
+				if (one.name == name && one.role == role) {
+					return one;
+				}
+			}
+			return RenderHardwareInterface::BufferGroup{};
+		};
+		const auto make = [&](const std::string& name, const size_t size, const BufferUsage usage) {
+			BufferDesc desc;
+			desc.size = size;
+			desc.usage = usage;
+			desc.cpuAccess = CpuAccess::None;
+			const std::string text = name; // gone when this returns
+			desc.debugName = text.c_str();
+			return rhi().createBuffer(desc);
+		};
+		const auto before = rhi().gpuMemory();
+		const auto a = make("rhi_test_named_buffer", 4096, BufferUsage::Storage);
+		const auto b = make("rhi_test_named_buffer", 8192, BufferUsage::Storage);
+		const auto c = make("rhi_test_named_mesh", 1024, BufferUsage::Vertex);
+		ASSERT_TRUE(a && b && c);
+		EXPECT_EQ(group("rhi_test_named_buffer", Role::Buffer).count, 2u);
+		EXPECT_EQ(group("rhi_test_named_buffer", Role::Buffer).bytes, 4096u + 8192u);
+		EXPECT_EQ(group("rhi_test_named_mesh", Role::Mesh).bytes, 1024u);
+		EXPECT_EQ(rhi().gpuMemory().buffers, before.buffers + 4096 + 8192);
+		EXPECT_EQ(rhi().gpuMemory().meshes, before.meshes + 1024);
+
+		rhi().destroyBuffer(b);
+		const auto frameTarget = makeColorArray(rhi(), 1);
+		const auto pass = makeClearPass(rhi(), { 0.f, 0.f, 0.f, 1.f });
+		const auto framebuffer = makeLayerFramebuffer(rhi(), pass, frameTarget, 0);
+		const auto frames = [&] {
+			for (uint32_t frame = 0; frame < rhi().framesInFlight() + 2; ++frame) {
+				runClearPass(rhi(), pass, framebuffer);
+			}
+		};
+		frames();
+		EXPECT_EQ(group("rhi_test_named_buffer", Role::Buffer).bytes, 4096u);
+		rhi().destroyBuffer(a);
+		rhi().destroyBuffer(c);
+		frames();
+		EXPECT_EQ(group("rhi_test_named_buffer", Role::Buffer).count, 0u);
+		EXPECT_EQ(group("rhi_test_named_mesh", Role::Mesh).count, 0u);
+		EXPECT_EQ(rhi().gpuMemory().buffers, before.buffers);
+		EXPECT_EQ(rhi().gpuMemory().meshes, before.meshes);
+	}
+
+	// A frame's transient memory given more than it had room for: what it took over is counted as it is made as it is
+	// when it is let go of, so the count never drifts, frame after frame.
+	TEST_P(RhiBackendTest, TransientMemoryIsCountedBothWays) {
+		const auto frameTarget = makeColorArray(rhi(), 1);
+		const auto pass = makeClearPass(rhi(), { 0.f, 0.f, 0.f, 1.f });
+		const auto framebuffer = makeLayerFramebuffer(rhi(), pass, frameTarget, 0);
+		const auto sum = [&] {
+			const auto memory = rhi().gpuMemory();
+			return memory.meshes + memory.buffers + memory.host;
+		};
+		for (int frame = 0; frame < 6; ++frame) {
+			rhi().allocTransient(3u << 20);
+			runClearPass(rhi(), pass, framebuffer);
+		}
+		const auto settled = sum();
+		for (int frame = 0; frame < 6; ++frame) {
+			rhi().allocTransient(3u << 20);
+			runClearPass(rhi(), pass, framebuffer);
+		}
+		EXPECT_EQ(sum(), settled);
+		EXPECT_LT(settled, uint64_t{ 1 } << 40) << "more was taken off the count than was put on it";
+	}
+
+	// What keeps a texture or a buffer on the device is said by its group: the reason it was made with, or that it is let go
+	// of when idle; nothing once one of the name was made with neither.
+	TEST_P(RhiBackendTest, WhatIsMadeSaysWhatKeepsIt) {
+		const auto kept = [&](const auto& groups, const std::string& name) -> std::string {
+			for (const auto& one : groups) {
+				if (one.name == name) {
+					return one.kept;
+				}
+			}
+			return "no such";
+		};
+		BufferDesc desc;
+		desc.size = 256;
+		desc.usage = BufferUsage::Storage;
+		desc.debugName = "kept test";
+		desc.always = "read every frame";
+		const auto always = rhi().createBuffer(desc);
+		EXPECT_EQ(kept(rhi().bufferGroups(), "kept test"), "read every frame");
+		desc.always = nullptr;
+		BufferHandle idle;
+		{
+			const ReleasedWhenIdle released;
+			idle = rhi().createBuffer(desc);
+		}
+		EXPECT_EQ(kept(rhi().bufferGroups(), "kept test"), "released when idle");
+		const auto unsaid = rhi().createBuffer(desc);
+		EXPECT_EQ(kept(rhi().bufferGroups(), "kept test"), "");
+		TextureDesc picture;
+		picture.width = picture.height = 4;
+		picture.debugName = "kept test picture";
+		const auto texture = rhi().createTexture(picture);
+		EXPECT_EQ(kept(rhi().textureGroups(), "kept test picture"), "");
+		rhi().destroyTexture(texture);
+		for (const auto buffer : { always, idle, unsaid }) {
+			rhi().destroyBuffer(buffer);
+		}
+	}
+
 	// RenderHardwareInterface::textureGroups: the textures counted by their names and uses, the name kept by the RHI
 	// though the caller's text is gone; two traded (exchangeTextures) still counted each by its own; a group gone once its
 	// last texture is let go of.

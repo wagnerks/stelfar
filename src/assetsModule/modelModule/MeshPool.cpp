@@ -16,7 +16,7 @@ namespace SFE {
 		constexpr uint64_t kShrinkPast[2] = { 1u << 16, 1u << 18 };
 		constexpr uint64_t kUnitBytes[2] = { MeshPool::kVertexBytes, MeshPool::kIndexBytes };
 		constexpr uint64_t kNone = MeshStreaming::FreeRanges::kNone;
-		constexpr size_t kStrides[VertexStreams::kCount] = { sizeof(VertexStreams::Place), sizeof(VertexStreams::Surface), sizeof(VertexStreams::Skin) };
+		constexpr size_t kStrides[VertexStreams::kCount] = { sizeof(VertexStreams::Place), sizeof(VertexStreams::Surface) };
 	}
 
 	bool MeshPool::takeWhole(const Units units, Place& at, const bool spare) {
@@ -255,7 +255,7 @@ namespace SFE {
 			SFE_PROFILE_ZONE("Mesh pool buffers made");
 			auto* rhi = Engine::instance()->rhi();
 			if (remake.anew[0]) {
-				const char* names[VertexStreams::kCount] = { "MeshVaoRegistry places", "MeshVaoRegistry surfaces", "MeshVaoRegistry skins" };
+				const char* names[VertexStreams::kCount] = { "MeshVaoRegistry places", "MeshVaoRegistry surfaces" };
 				for (uint32_t stream = 0; stream < VertexStreams::kCount; ++stream) {
 					Render::BufferDesc desc;
 					// Read as words too, by a clustered group's vertex shader (sfe_vertex_input.glsl).
@@ -263,6 +263,7 @@ namespace SFE {
 					desc.cpuAccess = Render::CpuAccess::None;
 					desc.size = (std::max)(remake.room[0], uint64_t{ 1 }) * kStrides[stream];
 					desc.debugName = names[stream];
+					desc.always = "every mesh lies in it, its room by the meshes streamed in";
 					remake.streams[stream] = rhi->createBuffer(desc);
 				}
 			}
@@ -272,6 +273,7 @@ namespace SFE {
 				desc.cpuAccess = Render::CpuAccess::None;
 				desc.size = (std::max)(remake.room[1], uint64_t{ 1 }) * kIndexBytes;
 				desc.debugName = "MeshVaoRegistry shared EBO";
+				desc.always = "every mesh lies in it, its room by the meshes streamed in";
 				remake.indices = rhi->createBuffer(desc);
 			}
 		}
@@ -973,12 +975,10 @@ namespace SFE {
 		}
 		std::vector<VertexStreams::Place> places(count);
 		std::vector<VertexStreams::Surface> surfaces(count);
-		std::vector<VertexStreams::Skin> skins(count);
-		VertexStreams::pack(vertices, count, places.data(), surfaces.data(), skins.data());
+		VertexStreams::pack(vertices, count, mSkins, places.data(), surfaces.data());
 		auto* rhi = Engine::instance()->rhi();
 		rhi->updateBuffer(mStreams[VertexStreams::kPlace], first * sizeof(VertexStreams::Place), count * sizeof(VertexStreams::Place), places.data());
 		rhi->updateBuffer(mStreams[VertexStreams::kSurface], first * sizeof(VertexStreams::Surface), count * sizeof(VertexStreams::Surface), surfaces.data());
-		rhi->updateBuffer(mStreams[VertexStreams::kSkin], first * sizeof(VertexStreams::Skin), count * sizeof(VertexStreams::Skin), skins.data());
 	}
 
 	void MeshPool::writeIndices(const size_t first, const uint32_t* indices, const size_t count) {

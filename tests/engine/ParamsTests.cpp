@@ -202,9 +202,12 @@ namespace SFE::EngineTests {
 		ASSERT_TRUE(Params::setSession("Test Params session", "both", 6.0, Params::Session::UntilReload));
 		EXPECT_EQ(bridge, 3.f);
 		EXPECT_EQ(both, 6.f);
+		EXPECT_EQ(seenOf("Test Params session", "bridge").kept, 1.0) << "the code's, the file not read yet";
 		EXPECT_TRUE(seenOf("Test Params session", "bridge").session);
 		ASSERT_TRUE(Params::load());
 		EXPECT_EQ(run, 2.f) << "the command line's value went with the reload";
+		EXPECT_EQ(seenOf("Test Params session", "run").kept, 1.0) << "its own value, under the session's";
+		EXPECT_EQ(seenOf("Test Params session", "bridge").kept, 4.0) << "the file's";
 		EXPECT_TRUE(seenOf("Test Params session", "run").session);
 		EXPECT_EQ(bridge, 4.f) << "the bridge's value outlasted the reload";
 		EXPECT_FALSE(seenOf("Test Params session", "bridge").session);

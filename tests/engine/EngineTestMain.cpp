@@ -3,6 +3,7 @@
 #include "EngineTestFixture.h"
 #include "core/NativeLibraries.h"
 #include "logsModule/CrashReport.h"
+#include "renderModule/DeviceThread.h"
 
 #include <string_view>
 
@@ -13,6 +14,8 @@ namespace SFE::EngineTests {
 #endif
 
 namespace SFE::EngineTests {
+	extern bool gRanBeforeTheStart; // DeviceThreadTests.cpp
+
 	// One engine for the whole run, put together as an application puts it together but on the None backend: no window,
 	// no GPU, a fixed frame step, no numbers file, every module of the engine's. The engine is a process-wide singleton,
 	// so it cannot be brought up per test.
@@ -43,6 +46,8 @@ namespace SFE::EngineTests {
 			config.fixedDeltaTime = kFrameTime;
 			engine->init(config);
 			engine->createWindow(1280, 720, nullptr, "engine tests");
+			// Waited for without end where it does not run at once (DeviceThread.BeforeTheStartItIsTheMainThread).
+			Render::DeviceThread::run([] { gRanBeforeTheStart = Render::DeviceThread::here() && Engine::isMainThread(); });
 			engine->initThread();
 			Modules::addSceneCore();
 			Modules::addCamera();

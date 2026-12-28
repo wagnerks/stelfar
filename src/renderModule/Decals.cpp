@@ -3,10 +3,13 @@
 #include <json/json.h>
 #include <stb_image.h>
 
+#include "assetsModule/TextureHandler.h"
+#include "core/BinaryCache.h"
 #include "core/FileSystem.h"
 #include "logsModule/logger.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
+#include "renderModule/BufferRoom.h"
 #include "renderModule/UserFrameSet.h"
 
 namespace SFE::Render {
@@ -228,7 +231,7 @@ namespace SFE::Render {
 				UserFrameSet::instance().unpublish(kPicturesBinding);
 				rhi.destroyTexture(mPictureArray);
 			}
-			mLayers = (std::max)(8u, static_cast<uint32_t>(mPictures.size()) * 3u / 2u);
+			mLayers = static_cast<uint32_t>(roomWithSpare(mPictures.size(), 8));
 			TextureDesc desc;
 			desc.width = kPictureSide;
 			desc.height = kPictureSide;
@@ -236,9 +239,10 @@ namespace SFE::Render {
 			desc.arrayLayers = mLayers;
 			desc.mipLevels = mipLevelsFor(kPictureSide, kPictureSide);
 			desc.dimension = TextureDimension::Array;
-			desc.format = TextureFormat::RGBA8;
+			desc.format = TextureFormat::BC7_UNORM;
 			desc.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
 			desc.debugName = "Decal pictures";
+			desc.always = "decals lie all over the world, and any may come into view";
 			mPictureArray = rhi.createTexture(desc);
 			mUploaded = 0;
 		}
@@ -252,27 +256,30 @@ namespace SFE::Render {
 			mSampler = rhi.createSampler(sampler);
 		}
 		for (; mUploaded < mPictures.size(); ++mUploaded) {
-			std::vector<uint8_t> level;
-			const auto bytes = FileSystem::readBytes(mPictures[mUploaded]);
-			int width = 0, height = 0, channels = 0;
-			stbi_set_flip_vertically_on_load_thread(0);
-			stbi_uc* pixels = bytes.empty() ? nullptr : stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &width, &height, &channels, 4);
-			if (pixels) {
-				level = fitDecalPicture(pixels, static_cast<uint32_t>(width), static_cast<uint32_t>(height), kPictureSide);
-				stbi_image_free(pixels);
-			}
-			else {
-				LogsModule::Logger::LOG_ERROR("Decals: picture %s does not read", mPictures[mUploaded].c_str());
-				level.assign(static_cast<size_t>(kPictureSide) * kPictureSide * 4u, 0u); // nothing shows
-			}
-			uint32_t side = kPictureSide;
-			const uint32_t levels = mipLevelsFor(kPictureSide, kPictureSide);
-			for (uint32_t mip = 0; mip < levels; ++mip) {
-				rhi.updateTexture(mPictureArray, 0, 0, side, side, TextureFormat::RGBA8, level.data(), mip, mUploaded);
-				if (mip + 1 < levels) {
-					level = nextDecalLevel(level.data(), side);
-					side = (std::max)(side / 2u, 1u);
+			const auto& path = mPictures[mUploaded];
+			const auto bytes = FileSystem::readBytes(path);
+			// Kept in blocks, by the file's contents: fitted, its levels and the blocks are made once.
+			const auto levels = AssetsModule::TextureHandler::compressedLevels(BinaryCache::hash(bytes, BinaryCache::hash("decal picture v1")), kPictureSide, [&] {
+				std::vector<std::vector<uint8_t>> made;
+				int width = 0, height = 0, channels = 0;
+				stbi_set_flip_vertically_on_load_thread(0);
+				stbi_uc* pixels = bytes.empty() ? nullptr : stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &width, &height, &channels, 4);
+				if (pixels) {
+					made.push_back(fitDecalPicture(pixels, static_cast<uint32_t>(width), static_cast<uint32_t>(height), kPictureSide));
+					stbi_image_free(pixels);
 				}
+				else {
+					LogsModule::Logger::LOG_ERROR("Decals: picture %s does not read", path.c_str());
+					made.emplace_back(static_cast<size_t>(kPictureSide) * kPictureSide * 4u, uint8_t{ 0 }); // nothing shows
+				}
+				for (uint32_t side = kPictureSide; side > 1u; side /= 2u) {
+					made.push_back(nextDecalLevel(made.back().data(), side));
+				}
+				return made;
+			});
+			for (uint32_t mip = 0; mip < levels.size(); ++mip) {
+				const uint32_t side = (std::max)(kPictureSide >> mip, 1u);
+				rhi.updateTexture(mPictureArray, 0, 0, side, side, TextureFormat::BC7_UNORM, levels[mip].data(), mip, mUploaded);
 			}
 		}
 	}
@@ -304,6 +311,7 @@ namespace SFE::Render {
 					desc.usage = BufferUsage::Storage;
 					desc.cpuAccess = CpuAccess::None;
 					desc.debugName = name;
+					desc.always = "decals lie all over the world, and any may come into view";
 					buffer = rhi.createBuffer(desc);
 				}
 				rhi.updateBuffer(buffer, 0, bytes, data);

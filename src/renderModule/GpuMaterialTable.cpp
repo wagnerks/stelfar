@@ -327,6 +327,7 @@ namespace SFE::Render {
 			desc.usage = BufferUsage::Storage;
 			desc.cpuAccess = CpuAccess::None;
 			desc.debugName = "GpuMaterialTable";
+			desc.always = "every material drawn is read from it";
 			mBuffer = rhi->createBuffer(desc);
 			mDirty.resize(mEntries.size());
 			for (uint32_t i = 0; i < mDirty.size(); ++i) {

@@ -21,15 +21,11 @@ struct SfeBoneDesc {
     int sclOff;
     int sclCnt;
     int boneId;
-    float radius;    // the farthest vertex weighted to the bone, in its bind space
-    uint boundsMask; // the pose boxes of the meshes it moves
     // Ticks between a channel's keys when every gap is the same, else 0.
     float posStep;
     float rotStep;
     float sclStep;
     float pad0;
-    float pad1;
-    float pad2;
 };
 
 struct SfeVec3Key {
@@ -45,13 +41,23 @@ struct SfeQuatKey {
     float pad2;
 };
 
+// What of a skinned mesh a bone carries, in the space the mesh rests in (AssetsModule::PoseBoxes::Part): a mesh's one after
+// another.
+struct SfePoseBox {
+    vec3 lo;
+    uint bone; // kSfeNoPoseBone: hung from none, it stays where it rests
+    vec3 hi;
+    uint slot; // the mesh: its box is the matrix `slot + 1` before the bones
+};
+const uint kSfeNoPoseBone = 0xFFFFFFFFu;
+
 // Written only when the character's animation or armature changes.
 struct SfeAnimRecord {
     mat4 armatureTransform;
     uint boneOffset; // the entity's first matrix in OutBones, and its first row in Worlds
     uint descOffset; // the clip's first entry in BoneDescs and Order
     uint boneCount;
-    uint flags;      // kSfeAnimPlaying, kSfeAnimLoop, and the pose bounds count in bits 8-15
+    uint flags;      // kSfeAnimPlaying, kSfeAnimLoop
     float start;     // seconds on the clock at which the clip was at tick 0
     float ticksPerSecond;
     float duration;
@@ -65,6 +71,11 @@ struct SfeAnimRecord {
     float fromStoppedTime;
     float blendStart;
     float blendDuration;
+    // Its meshes' pose boxes, one after another in PoseBoxes.
+    uint boxOffset;
+    uint boxCount;
+    uint pad0;
+    uint pad1;
     // A turn laid over the clip in the model's space (AnimationComponent::mLook), made in part by each of up to four
     // bones about its own joint; -1 for no bone.
     vec4 look SFE_INIT(vec4(0.f, 0.f, 0.f, 1.f));

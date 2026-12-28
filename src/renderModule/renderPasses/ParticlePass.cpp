@@ -103,6 +103,7 @@ void ParticlePass::init(SystemsModule::RenderData&) {
 		caught.usage = BufferUsage::Storage;
 		caught.cpuAccess = CpuAccess::Read;
 		caught.debugName = "particles caught";
+		caught.always = "the pass is there only once something flies";
 		mCaught.push_back(own(rhi->createBuffer(caught)));
 		mCaughtRead.push_back(0);
 	}
@@ -112,12 +113,14 @@ void ParticlePass::init(SystemsModule::RenderData&) {
 	particles.usage = BufferUsage::Storage;
 	particles.cpuAccess = CpuAccess::None;
 	particles.debugName = "particles";
+	particles.always = "the pass is there only once something flies";
 	mParticles = own(rhi->createBuffer(particles, none.data()));
 	BufferDesc shapes;
 	shapes.size = sizeof(uint32_t) * kShapeWords * kCatchers;
 	shapes.usage = BufferUsage::Storage;
 	shapes.cpuAccess = CpuAccess::None;
 	shapes.debugName = "particle catchers' shapes";
+	shapes.always = "the pass is there only once something flies";
 	mShapes = own(rhi->createBuffer(shapes));
 
 	ComputePipelineDesc step;
@@ -284,6 +287,7 @@ void ParticleSpritePass::init(SystemsModule::RenderData&) {
 	noise.height = kNoiseCells;
 	noise.format = TextureFormat::R32F;
 	noise.debugName = "Speck noise";
+	noise.always = "the pass is there only once something flies";
 	mNoise = own(rhi->createTexture(noise, hashes.data()));
 	SamplerDesc repeat;
 	repeat.minFilter = FilterMode::Nearest;
@@ -397,7 +401,7 @@ namespace {
 	// each is. Its modules kept in `shaders`.
 }
 
-void ParticleLiquidPass::init(SystemsModule::RenderData& renderDataHandle) {
+void ParticleLiquidPass::init(SystemsModule::RenderData&) {
 	auto* rhi = Engine::instance()->rhi();
 	RenderPassDesc field;
 	field.colorAttachmentCount = 4;
@@ -408,7 +412,6 @@ void ParticleLiquidPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mFieldPass = own(rhi->createRenderPass(field));
 	mGBufferPass = own(rhi->createRenderPass(gBufferPassDesc(true)));
 	mLinear = own(linearSampler());
-	resize(renderDataHandle);
 
 	DescriptorSetLayoutDesc fieldLayout;
 	fieldLayout.bindings.emplace_back(1, DescriptorType::StorageBuffer, ShaderStage::Vertex);
@@ -446,20 +449,25 @@ void ParticleLiquidPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mOpaque = own(rhi->createGraphicsPipeline(opaque));
 }
 
-void ParticleLiquidPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	auto& resources = *renderDataHandle.resources;
-	mFieldFbo.reset();
-	mHow = resources.target(name() + ".how", { TextureFormat::RGBA16F });
-	mWhere = resources.target(name() + ".where", { TextureFormat::RG32F });
-	mFacing = resources.target(name() + ".facing", { TextureFormat::RGBA16F });
-	mMoving = resources.target(name() + ".moving", { TextureFormat::RG16F });
+void ParticleLiquidPass::resize(SystemsModule::RenderData&) {
+	// Made again at the new size by the next drops.
+	mLaid.reset();
+}
+
+ParticleLiquidPass::Field ParticleLiquidPass::makeField(Resources& resources) const {
+	Field field;
+	field.how = resources.target(name() + ".how", { TextureFormat::RGBA16F });
+	field.where = resources.target(name() + ".where", { TextureFormat::RG32F });
+	field.facing = resources.target(name() + ".facing", { TextureFormat::RGBA16F });
+	field.moving = resources.target(name() + ".moving", { TextureFormat::RG16F });
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	FramebufferDesc fb;
 	fb.width = static_cast<uint32_t>((std::max)(1, screen.renderW));
 	fb.height = static_cast<uint32_t>((std::max)(1, screen.renderH));
 	fb.renderPass = mFieldPass;
-	fb.colorAttachments = { { mHow.get() }, { mWhere.get() }, { mFacing.get() }, { mMoving.get() } };
-	mFieldFbo = own(Engine::instance()->rhi()->createFramebuffer(fb));
+	fb.colorAttachments = { { field.how.get() }, { field.where.get() }, { field.facing.get() }, { field.moving.get() } };
+	field.framebuffer = own(Engine::instance()->rhi()->createFramebuffer(fb));
+	return field;
 }
 
 void ParticleLiquidPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
@@ -477,23 +485,24 @@ void ParticleLiquidPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	}
 	auto* rhi = Engine::instance()->rhi();
 	const auto slot = frameSlot();
+	const auto& laid = mLaid.use([&] { return makeField(*renderDataHandle.resources); });
 	const DescriptorSetHandle fieldSet = mFieldSets[slot];
 	const DescriptorSetHandle opaqueSet = mOpaqueSets[slot];
 	rhi->updateDescriptorSets({
 		{ .set = fieldSet, .binding = 1, .buffers{ { particles } } },
 		{ .set = fieldSet, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
 		{ .set = fieldSet, .binding = 4, .images{ { depth, frame.sampler(FrameId::GBufferDepth) } } },
-		{ .set = opaqueSet, .binding = 0, .images{ { mHow, mLinear } } },
-		{ .set = opaqueSet, .binding = 1, .images{ { mFacing, mLinear } } },
-		{ .set = opaqueSet, .binding = 2, .images{ { mWhere, mLinear } } },
-		{ .set = opaqueSet, .binding = 3, .images{ { mMoving, mLinear } } },
+		{ .set = opaqueSet, .binding = 0, .images{ { laid.how, mLinear } } },
+		{ .set = opaqueSet, .binding = 1, .images{ { laid.facing, mLinear } } },
+		{ .set = opaqueSet, .binding = 2, .images{ { laid.where, mLinear } } },
+		{ .set = opaqueSet, .binding = 3, .images{ { laid.moving, mLinear } } },
 		{ .set = opaqueSet, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
 	});
 
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	RenderPassBeginInfo field;
 	field.renderPass = mFieldPass;
-	field.framebuffer = mFieldFbo;
+	field.framebuffer = laid.framebuffer;
 	field.width = screen.renderW;
 	field.height = screen.renderH;
 	rhi->cmdBeginRenderPass(cmd, field);
@@ -514,16 +523,15 @@ void ParticleLiquidPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
-	frame.set(FrameId::LiquidHow, { .texture = mHow });
-	frame.set(FrameId::LiquidWhere, { .texture = mWhere });
-	frame.set(FrameId::LiquidFacing, { .texture = mFacing });
+	frame.set(FrameId::LiquidHow, { .texture = laid.how });
+	frame.set(FrameId::LiquidWhere, { .texture = laid.where });
+	frame.set(FrameId::LiquidFacing, { .texture = laid.facing });
 }
 
-void ParticleClearLiquidPass::init(SystemsModule::RenderData& renderDataHandle) {
+void ParticleClearLiquidPass::init(SystemsModule::RenderData&) {
 	auto* rhi = Engine::instance()->rhi();
 	mSurfacePass = own(createFinalDepthRenderPass());
 	mLinear = own(linearSampler());
-	resize(renderDataHandle);
 	DescriptorSetLayoutDesc surfaceLayout;
 	for (const uint32_t binding : { 0u, 1u, 2u, 3u, 4u, 6u, 7u, 8u, 9u, 10u }) {
 		surfaceLayout.bindings.emplace_back(binding, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
@@ -534,15 +542,6 @@ void ParticleClearLiquidPass::init(SystemsModule::RenderData& renderDataHandle) 
 	mSurfaceLayout = own(rhi->createDescriptorSetLayout(surfaceLayout));
 	mSurfaceSets = frameSets(mSurfaceLayout);
 	mSurface = own(rhi->createGraphicsPipeline(Utils::screenPipeline(mShaders, mSurfacePass, { mSurfaceLayout }, "shaders/particle_liquid_surface.fs")));
-}
-
-void ParticleClearLiquidPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	// After the temporal resolve: where it draws the picture up, a copy of its own at that size (the shared one is the
-	// render's, for the water and the glass before it).
-	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	const bool up = screen.postW != screen.renderW || screen.postH != screen.renderH;
-	screenTarget(*renderDataHandle.resources, up ? name() + ".copy" : std::string(kSceneCopy), mCopy, mCopyFbo, {},
-		TextureFormat::RGBA16F, 1, up);
 }
 
 void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
@@ -579,6 +578,11 @@ void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle
 	const auto matrices = Utils::allocMatrices(csm->lightSpaceMatrices, CsmFrame::kMaxCascades);
 	const auto block = rhi->allocTransient(params);
 	const DescriptorSetHandle surfaceSet = mSurfaceSets.now();
+	// After the temporal resolve: at the resolved picture's size.
+	const auto copy = renderDataHandle.resources->nextPicture(frame.texture(FrameId::Final), {}, true);
+	if (!copy.framebuffer) {
+		return;
+	}
 	const auto sceneSampler = frame.sampler(FrameId::SceneDepth);
 	// The scene's AO, as the lighting takes it (LightingPass): none without it.
 	auto ao = frame.texture(FrameId::SsaoBlur);
@@ -593,7 +597,7 @@ void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle
 		{ .set = surfaceSet, .binding = 0, .images{ { how, mLinear } } },
 		{ .set = surfaceSet, .binding = 1, .images{ { facing, mLinear } } },
 		{ .set = surfaceSet, .binding = 2, .images{ { where, mLinear } } },
-		{ .set = surfaceSet, .binding = 3, .images{ { mCopy, mLinear } } },
+		{ .set = surfaceSet, .binding = 3, .images{ { copy.texture, mLinear } } },
 		{ .set = surfaceSet, .binding = 4, .images{ { sceneDepth, sceneSampler } } },
 		{ .set = surfaceSet, .binding = 6, .images{ { ao, aoSampler } } },
 		{ .set = surfaceSet, .binding = 7, .images{ { irradiance, frame.sampler(FrameId::IblIrradiance) } } },
@@ -606,7 +610,7 @@ void ParticleClearLiquidPass::render(SystemsModule::RenderData& renderDataHandle
 	});
 
 	// The picture behind the liquid, for what is seen through it.
-	rhi->cmdBlit(cmd, finalFbo, mCopyFbo, BlitMask::Color, BlitFilter::Nearest);
+	rhi->cmdBlit(cmd, finalFbo, copy.framebuffer, BlitMask::Color, BlitFilter::Nearest);
 
 	RenderPassBeginInfo surface;
 	surface.renderPass = mSurfacePass;

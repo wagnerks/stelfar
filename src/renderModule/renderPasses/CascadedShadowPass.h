@@ -83,6 +83,11 @@ namespace SFE::Render::RenderPasses {
 		// One framebuffer per cascade layer. The layer used to come from gl_Layer in a geometry
 		// shader whose only other job was to copy the triangle through.
 		std::vector<Held<FramebufferHandle>> lightFbos;
+		// The cascades' maps and a framebuffer a layer, `size` texels a side: made with the pass, and anew when the size
+		// asked for changed (Shadows/map size).
+		void makeMaps(int size, uint32_t layers);
+		int mMapSize = 0;      // as made
+		int mMapSizeAsked = 0; // the number as last read
 		Held<TextureHandle> lightDepthMa;
 		Held<SamplerHandle> lightSampler;
 		Held<SamplerHandle> lightDepthSampler;

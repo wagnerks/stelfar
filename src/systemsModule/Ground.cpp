@@ -1,22 +1,29 @@
 #include "Ground.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <utility>
 #include <vector>
 
+#include "assetsModule/modelModule/Model.h"
 #include "assetsModule/modelModule/Terrain.h"
 #include "componentsModule/HeightfieldComponent.h"
+#include "componentsModule/ModelComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
+#include "debugModule/Profiler.h"
+#include "systemsModule/TasksManager.h"
 #include "mathModule/Forward.h"
 
 namespace SFE::Ground {
 	namespace {
 		struct Field {
+			ecss::EntityId entity = ecss::INVALID_ID;
 			std::shared_ptr<const std::vector<float>> heights;
 			int samples = 0;
 			float size = 0.f;
@@ -28,6 +35,9 @@ namespace SFE::Ground {
 			std::vector<Field> fields;
 			std::vector<std::pair<const void*, Moved>> moved;
 		};
+
+		std::mutex gListening;
+		std::vector<std::pair<const void*, std::function<void(const Relaid&)>>> gListeners;
 
 		std::mutex gLock;
 		std::shared_ptr<const State> gState = std::make_shared<const State>();
@@ -79,6 +89,107 @@ namespace SFE::Ground {
 			return chosen->centre.y
 				+ AssetsModule::heightfieldHeight(*chosen->heights, chosen->samples, chosen->size, x - chosen->centre.x, z - chosen->centre.z, slopeX, slopeZ);
 		}
+
+		// What is drawn of an entity's field made to show its heights over the samples given anew: its textures, and the mesh its
+		// model is, whose pieces' boxes are the entity's.
+		void show(const ecss::EntityId entity, const ComponentsModule::HeightfieldComponent& field, const int x, const int z, const int width, const int depth) {
+			auto& registry = ECSHandler::registry();
+			std::vector<SFE::MeshObject3D*> pieces;
+			if (const auto model = registry.pinComponent<const ModelComponent>(entity)) {
+				pieces = model->getModel(0).meshes;
+			}
+			AssetsModule::heightfieldRelaid(field, pieces, x, z, width, depth);
+			if (pieces.empty()) {
+				return;
+			}
+			if (auto bounds = registry.pinComponent<ComponentsModule::AABBComponent>(entity)) {
+				std::unique_lock lock(bounds->mtx);
+				bounds->defaultAabbs.clear();
+			}
+			if (auto transform = registry.pinComponent<TransformComponent>(entity)) {
+				SystemsModule::TasksManager::instance()->notify({ entity, SystemsModule::TRAHSFORM_RELOADED, transform.get() });
+			}
+		}
+	}
+
+	Math::Vec4 Relaid::square(const float margin) const {
+		return { corner.x + static_cast<float>(x - 1) * step - margin, corner.z + static_cast<float>(z - 1) * step - margin,
+			corner.x + static_cast<float>(x + width) * step + margin, corner.z + static_cast<float>(z + depth) * step + margin };
+	}
+
+	bool Relaid::over(const float worldX, const float worldZ, const float margin) const {
+		const auto in = square(margin);
+		return worldX >= in.x && worldZ >= in.y && worldX <= in.z && worldZ <= in.w;
+	}
+
+	bool Relaid::under(const int cellX, const int cellZ, const int cells) const {
+		return cellX - 1 < x + width && cellX + cells + 1 >= x && cellZ - 1 < z + depth && cellZ + cells + 1 >= z;
+	}
+
+	float Relaid::raised(const float worldX, const float worldZ) const {
+		if (!was || !now) {
+			return 0.f;
+		}
+		const float size = step * static_cast<float>(samples - 1);
+		const float inX = worldX - corner.x - size * 0.5f;
+		const float inZ = worldZ - corner.z - size * 0.5f;
+		return AssetsModule::heightfieldHeight(*now, samples, size, inX, inZ) - AssetsModule::heightfieldHeight(*was, samples, size, inX, inZ);
+	}
+
+	bool relay(const ecss::EntityId entity, const int x, const int z, const int width, const int depth, const std::vector<float>& heights) {
+		SFE_PROFILE_ZONE("Ground relaid");
+		auto& registry = ECSHandler::registry();
+		Relaid relaid{ entity, x, z, width, depth };
+		ComponentsModule::HeightfieldComponent field;
+		{
+			auto held = registry.pinComponent<ComponentsModule::HeightfieldComponent>(entity);
+			if (!held || held->samples < 2 || !held->heights || width < 1 || depth < 1 || x < 0 || z < 0 || x + width > held->samples || z + depth > held->samples
+				|| heights.size() != static_cast<size_t>(width) * static_cast<size_t>(depth)
+				|| held->heights->size() < static_cast<size_t>(held->samples) * static_cast<size_t>(held->samples)) {
+				return false;
+			}
+			relaid.was = held->heights;
+			auto now = std::make_shared<std::vector<float>>(*held->heights);
+			for (int row = 0; row < depth; ++row) {
+				std::copy_n(heights.begin() + static_cast<std::ptrdiff_t>(row) * width, width,
+					now->begin() + static_cast<std::ptrdiff_t>(z + row) * held->samples + x);
+			}
+			held->heights = now;
+			relaid.now = std::move(now);
+			relaid.samples = held->samples;
+			relaid.step = held->size / static_cast<float>(held->samples - 1);
+			field = *held;
+		}
+		Math::Vec3 centre{};
+		if (const auto transform = registry.pinComponent<const TransformComponent>(entity)) {
+			centre = transform->getPos(true);
+		}
+		relaid.corner = { centre.x - field.size * 0.5f, centre.y, centre.z - field.size * 0.5f };
+		replace([&](State& s) {
+			for (auto& one : s.fields) {
+				if (one.entity == entity) {
+					one.heights = relaid.now;
+				}
+			}
+		});
+		show(entity, field, x, z, width, depth);
+		std::vector<std::pair<const void*, std::function<void(const Relaid&)>>> told;
+		{
+			std::lock_guard lock(gListening);
+			told = gListeners;
+		}
+		for (const auto& [owner, listener] : told) {
+			listener(relaid);
+		}
+		return true;
+	}
+
+	void onRelaid(const void* owner, std::function<void(const Relaid&)> listener) {
+		std::lock_guard lock(gListening);
+		std::erase_if(gListeners, [owner](const auto& one) { return one.first == owner; });
+		if (listener) {
+			gListeners.emplace_back(owner, std::move(listener));
+		}
 	}
 
 	float laid(const float x, const float z, float* slopeX, float* slopeZ) {
@@ -113,6 +224,8 @@ namespace SFE::Ground {
 
 	void take() {
 		std::vector<Field> fields;
+		// Those drawn as they were laid anew, their entity made again since with the heights it is made of.
+		std::vector<std::pair<ecss::EntityId, ComponentsModule::HeightfieldComponent>> stale;
 		auto& registry = ECSHandler::registry();
 		for (const auto& [id, field] : registry.view<const ComponentsModule::HeightfieldComponent>()) {
 			if (!field || field->samples < 2 || !field->heights
@@ -123,9 +236,15 @@ namespace SFE::Ground {
 			if (auto transform = registry.pinComponent<const TransformComponent>(id)) {
 				centre = transform->getPos(true);
 			}
-			fields.push_back({ field->heights, field->samples, field->size, centre });
+			fields.push_back({ id, field->heights, field->samples, field->size, centre });
+			if (!AssetsModule::heightfieldShown(*field)) {
+				stale.emplace_back(id, *field);
+			}
 		}
 		replace([&](State& s) { s.fields = std::move(fields); });
+		for (const auto& [id, field] : stale) {
+			show(id, field, 0, 0, field.samples, field.samples);
+		}
 	}
 
 	void forget() {

@@ -26,6 +26,11 @@ namespace SFE::Render {
 		GraphicsBackend backend() const override { return GraphicsBackend::D3D12; }
 		// Threads: handles looked up in HandlePools, what only the device's thread may do queued for it in a DeviceMailbox.
 		const char* deviceName() const override { return m_deviceName.c_str(); }
+		GpuMemory gpuMemory() const override {
+			auto memory = RenderHardwareInterface::gpuMemory();
+			memory.device = m_deviceMemory;
+			return memory;
+		}
 		// What other threads queued done; the frame's slot is waited for where present() moves to it.
 		void beginFrame() override;
 		uint32_t frameInFlight() const override;
@@ -89,6 +94,7 @@ namespace SFE::Render {
 		void cmdPipelineBarrier(CommandListHandle cmd, const PipelineBarrier& barrier) override;
 		void cmdUpdateBuffer(CommandListHandle cmd, BufferHandle handle, size_t offset, size_t size, const void* data) override;
 		void cmdCopyBuffer(CommandListHandle cmd, BufferHandle src, BufferHandle dst, size_t srcOffset, size_t dstOffset, size_t size) override;
+		void cmdCopyTexture(CommandListHandle cmd, TextureHandle src, TextureHandle dst, const TextureCopy* copies, size_t count) override;
 		void cmdBeginRegion(CommandListHandle cmd, const char* name) override;
 		void cmdEndRegion(CommandListHandle cmd) override;
 
@@ -111,6 +117,7 @@ namespace SFE::Render {
 		struct Impl;
 		std::unique_ptr<Impl> m;
 		std::string m_deviceName;
+		uint64_t m_deviceMemory = 0; // GpuMemory::device
 		TextureHandle m_presentSource{};
 		double m_lastGpuMs = 0.0;
 	};

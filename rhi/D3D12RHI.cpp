@@ -172,6 +172,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 			DXGI_ADAPTER_DESC1 desc{};
 			adapter->GetDesc1(&desc);
 			rhi.m_deviceName = narrow(desc.Description);
+			rhi.m_deviceMemory = desc.DedicatedVideoMemory;
 		}
 		D3D12_FEATURE_DATA_D3D12_OPTIONS16 options16{};
 		dynamicDepthBias = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options16, sizeof(options16)))

@@ -23,8 +23,6 @@ namespace AssetsModule {
 		Model(SFE::Tree<SFE::MeshObject3D> model, Armature armature, std::vector<Animation> animations, std::shared_ptr<const SFE::VoxelModel> voxels = nullptr);
 
 		void bindMeshes();
-		// Armature::poseBoundsCount, boneRadius and boneBoundsMask, and Mesh::poseBounds of every skinned mesh.
-		void measurePoseBounds();
 		void recalculateNormals(bool smooth = true);
 
 	public:

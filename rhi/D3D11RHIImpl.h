@@ -122,6 +122,7 @@ namespace SFE::Render::D3D11Detail {
 	using D3DCommon::CmdScissor;
 	using D3DCommon::CmdDepthBias;
 	using D3DCommon::CmdCopyBuffer;
+	using D3DCommon::CmdCopyTexture;
 	using D3DCommon::CmdRegion;
 	using D3DCommon::CmdMark;
 	using D3DCommon::Command;

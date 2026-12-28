@@ -12,6 +12,7 @@
 #include "debugModule/DebugPanels.h"
 #include "debugModule/ProcessMemory.h"
 #include "renderModule/PerFrame.h"
+#include "renderModule/RenderResources.h"
 #include "rhi/GraphicsBackend.h"
 #include "systemsModule/Fields.h"
 #include "renderModule/DebugView.h"
@@ -65,6 +66,7 @@ FinalPass::Target FinalPass::makeTarget(const char* name, const uint32_t width, 
 	desc.format = TextureFormat::RGBA16F;
 	desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
 	desc.debugName = name;
+	desc.always = "drawn into every frame";
 	Target t;
 	t.width = width;
 	t.height = height;
@@ -199,6 +201,7 @@ void FinalPass::resize(SystemsModule::RenderData&) {
 	bloom.format = TextureFormat::RGBA16F;
 	bloom.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::Storage;
 	bloom.debugName = "Bloom";
+	bloom.always = "drawn into every frame";
 	mBloomTex = own(rhi->createTexture(bloom));
 	mGlowDown.clear();
 	mGlowUp.clear();
@@ -211,8 +214,6 @@ void FinalPass::resize(SystemsModule::RenderData&) {
 			mGlowUp.push_back(makeTarget("Glow", columns, rows));
 		}
 	}
-	// Half floats: the tonemapped colour is in 0..1, and 8 bits would round the neighbours the sharpening compares.
-	Utils::screenTarget("Tone mapped picture", mToneTex, mToneFbo, mBloomPass, TextureFormat::RGBA16F, 1, true);
 	Utils::screenTarget("Display picture", mDisplayTex, mDisplayFbo, mDisplayPass, TextureFormat::RGBA8, 1, true);
 	// What the screen shows until the next frame is drawn.
 	Engine::instance()->rhi()->setPresentBlitSource(mDisplayTex, mSampler);
@@ -580,7 +581,10 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 		rhi->cmdDispatch(cmd, (width + kBloomTile - 1) / kBloomTile, (height + kBloomTile - 1) / kBloomTile, 1);
 	}
 
-	if (mTonePipeline) {
+	// Every pixel through the tonemap once, for the sharpening to compare its neighbours: into the scene's other picture,
+	// half floats, as 8 bits would round what is compared.
+	const auto toned = mTonePipeline ? renderDataHandle.resources->nextPicture(src, mBloomPass, true) : Resources::Picture{};
+	if (toned.framebuffer) {
 		const auto toneSet = mToneSets.now();
 		rhi->updateDescriptorSets({
 			{ .set = toneSet, .binding = 0, .images{ { src, mSampler } } },
@@ -590,7 +594,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 			{ .set = toneSet, .binding = 15, .buffers{ { post.buffer, 0, sizeof(SfePostBlock) } } },
 		});
 		RenderPassBeginInfo beginInfo;
-		beginInfo.framebuffer = mToneFbo;
+		beginInfo.framebuffer = toned.framebuffer;
 		beginInfo.renderPass = mBloomPass;
 		beginInfo.width = screen.postW;
 		beginInfo.height = screen.postH;
@@ -615,7 +619,7 @@ void FinalPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comm
 			WriteDescriptor w{};
 			w.set = mPostSet;
 			w.binding = 3;
-			w.images.push_back({ mToneTex, mSampler });
+			w.images.push_back({ toned.texture ? toned.texture : src, mSampler });
 			writes.push_back(std::move(w));
 		}
 		{

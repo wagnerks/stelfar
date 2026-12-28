@@ -103,6 +103,18 @@ namespace {
 		return texels;
 	}
 
+	float intensityAsked() {
+		static float& intensity = SFE::Params::value("Shadows", "intensity", 1.f, { .help = "How dark the sun's "
+			"shadow is: 1 all of the sun shut out, 0 none cast, and nothing drawn for one.", .min = 0.f, .max = 1.f });
+		return std::clamp(intensity, 0.f, 1.f);
+	}
+
+	int mapSizeAsked() {
+		static int& size = SFE::Params::value("Shadows", "map size", 2048, { .help = "Texels a side of each cascade's "
+			"map.", .min = 256.f, .max = 8192.f });
+		return std::clamp(size, 256, 8192);
+	}
+
 	// The cascades as the numbers have them (group Shadows), read as the sun is made: how many, how far each reaches from
 	// the eye, the soft edge's samples in each, and the map they share. The first starts at the camera's near plane and the
 	// last ends at its far one at most (CascadeShadowComponent::updateCascades).
@@ -122,10 +134,8 @@ namespace {
 		const float margin = SFE::Params::value("Shadows", "cascade depth margin", 1.5f, { .help = "How much deeper than "
 			"the slice it covers each cascade's map reaches, toward the sun and away: casters out of the view still "
 			"shadow it.", .min = 1.f, .max = 4.f });
-		const int mapSize = SFE::Params::value("Shadows", "map size", 2048, { .help = "Texels a side of each cascade's "
-			"map (read as the sun is made).", .min = 256.f, .max = 8192.f });
-		shadows.shadowIntensity = SFE::Params::value("Shadows", "intensity", 1.f, { .help = "How dark the sun's "
-			"shadow is: 1 all of the sun shut out.", .min = 0.f, .max = 1.f });
+		const int mapSize = mapSizeAsked();
+		shadows.shadowIntensity = intensityAsked();
 		shadows.resolution = { static_cast<float>(mapSize), static_cast<float>(mapSize) };
 		const size_t cascades = static_cast<size_t>((std::clamp)(count, 1, static_cast<int>(kMost)));
 		shadows.shadowCascadeLevels.assign(1, 0.1f);
@@ -212,6 +222,8 @@ void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 		debugData->stringId = "cascadeShadows";
 		cascadesFromNumbers(*cmp);
 	}
+	// What it was made by: a number set after this and before the first frame is a change as any later one.
+	mMapSizeAsked = mapSizeAsked();
 	// Turned to the key light there and then, so the first frame's cascades are cast from it.
 	followKeyLight(renderDataHandle.directional);
 	// And to the key light of each scene loaded after, when it is told of (SceneEvents.h).
@@ -226,21 +238,51 @@ void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 	renderDataHandle.frame.set(FrameId::ShadowCsmDepth, { .texture = lightDepthMa, .sampler = lightDepthSampler });
 }
 
+void CascadedShadowPass::makeMaps(const int size, const uint32_t layers) {
+	auto* rhi = Engine::instance()->rhi();
+	mMapSize = size;
+	TextureDesc depthTex;
+	depthTex.width = size;
+	depthTex.height = size;
+	depthTex.depth = layers;
+	depthTex.arrayLayers = layers;
+	depthTex.dimension = TextureDimension::Array;
+	depthTex.format = TextureFormat::DEPTH_COMPONENT32;
+	depthTex.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
+	depthTex.debugName = "Sun shadow cascades";
+	depthTex.always = "the shadows of the sun, read every frame";
+	lightDepthMa = own(rhi->createTexture(depthTex));
+
+	// One framebuffer per layer, not one layered framebuffer: with the geometry shader gone the
+	// layer comes from the attachment, and every cascade is its own render pass anyway now that
+	// each draws its own culled list.
+	lightFbos.clear();
+	for (uint32_t layer = 0; layer < layers; ++layer) {
+		FramebufferDesc fb{};
+		fb.width = static_cast<uint32_t>(size);
+		fb.height = static_cast<uint32_t>(size);
+		fb.renderPass = renderPass;
+		fb.layers = 1;
+		FramebufferAttachmentDesc depthAtt;
+		depthAtt.texture = lightDepthMa;
+		depthAtt.mipLevel = 0;
+		depthAtt.layer = layer;
+		fb.depthStencilAttachment = depthAtt;
+		lightFbos.push_back(own(rhi->createFramebuffer(fb)));
+	}
+	// Nothing is in them yet: every cascade drawn anew.
+	for (auto& cascade : mCascades) {
+		cascade.drawn = false;
+	}
+}
+
 void CascadedShadowPass::initRender(GpuScene* scene) {
 	auto cmp = ECSHandler::registry().pinComponent<CascadeShadowComponent>(mShadowSource);
 	auto& cameraProjection = ECSHandler::registry().pinComponent<const CameraComponent>(ECSHandler::getSystem<SFE::SystemsModule::CameraSystem>()->getCurrentCamera())->getProjection();
 
 	cmp->updateCascades(cameraProjection);
 
-	TextureDesc depthTex;
-	depthTex.width = static_cast<int>(cmp->resolution.x);
-	depthTex.height = static_cast<int>(cmp->resolution.y);
 	const uint32_t cascadeLayers = static_cast<uint32_t>((std::max)(size_t{1}, cmp->cascades.size()));
-	depthTex.depth = cascadeLayers;
-	depthTex.arrayLayers = cascadeLayers;
-	depthTex.dimension = TextureDimension::Array;
-	depthTex.format = TextureFormat::DEPTH_COMPONENT32;
-	depthTex.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
 
 	SamplerDesc shadowSamp;
 	shadowSamp.minFilter = FilterMode::Linear;
@@ -258,8 +300,6 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	depthSamp.addressW = AddressMode::ClampToEdge;
 	depthSamp.compareOp = CompareOp::None;
 
-	depthTex.debugName = "Sun shadow cascades";
-	lightDepthMa = own(Engine::instance()->rhi()->createTexture(depthTex));
 	lightSampler = own(Engine::instance()->rhi()->createSampler(shadowSamp));
 	lightDepthSampler = own(Engine::instance()->rhi()->createSampler(depthSamp));
 
@@ -274,23 +314,7 @@ void CascadedShadowPass::initRender(GpuScene* scene) {
 	rpDesc.depthAttachment.loadOp = AttachmentLoadOp::Load;
 	loadRenderPass = own(rhi->createRenderPass(rpDesc));
 
-	// One framebuffer per layer, not one layered framebuffer: with the geometry shader gone the
-	// layer comes from the attachment, and every cascade is its own render pass anyway now that
-	// each draws its own culled list.
-	lightFbos.clear();
-	for (uint32_t layer = 0; layer < cascadeLayers; ++layer) {
-		FramebufferDesc fb{};
-		fb.width = static_cast<uint32_t>(cmp->resolution.x);
-		fb.height = static_cast<uint32_t>(cmp->resolution.y);
-		fb.renderPass = renderPass;
-		fb.layers = 1;
-		FramebufferAttachmentDesc depthAtt;
-		depthAtt.texture = lightDepthMa;
-		depthAtt.mipLevel = 0;
-		depthAtt.layer = layer;
-		fb.depthStencilAttachment = depthAtt;
-		lightFbos.push_back(own(rhi->createFramebuffer(fb)));
-	}
+	makeMaps(static_cast<int>(cmp->resolution.x), cascadeLayers);
 
 	// Set 0: buffers, one per cascade. Set 1: the caster's mask texture, shared. A displaced relief's casters read the
 	// cascade's matrix, the materials and the camera in their tessellation (cascadeShadowMap_relief.*).
@@ -516,6 +540,18 @@ void CascadedShadowPass::gather(SystemsModule::RenderData& renderDataHandle) {
 		return;
 	}
 
+	// The size changed since: the cascades fitted to its texels, the maps made anew as they are drawn (render).
+	if (const int asked = mapSizeAsked(); asked != mMapSizeAsked) {
+		shadowsComp->resolution = { static_cast<float>(asked), static_cast<float>(asked) };
+		mMapSizeAsked = asked;
+	}
+	// None to be seen: the light as it is, and no maps drawn or looked up in (SunShadowPass then clears to lit).
+	shadowsComp->shadowIntensity = intensityAsked();
+	if (shadowsComp->shadowIntensity <= 0.f) {
+		updateRenderData(renderDataHandle);
+		renderDataHandle.frame.set(FrameId::ShadowCsmDepth, {});
+		return;
+	}
 	shadowsComp->calculateLightSpaceMatrices(renderDataHandle.cameraProjection, renderDataHandle.current.view, renderDataHandle.shadowFocus);
 	const auto lightMatrices = shadowsComp->getLightSpaceMatrices();
 
@@ -529,7 +565,19 @@ void CascadedShadowPass::gather(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
-	if (!mInited || !mGathered) {
+	if (!mInited) {
+		return;
+	}
+	// Whether they are drawn or not: small ones asked for are small in memory with no shadow cast too.
+	if (const int size = static_cast<int>(mData.resolution.x); size > 0 && size != mMapSize) {
+		makeMaps(size, static_cast<uint32_t>(lightFbos.size()));
+		mData.shadowMapTexture = lightDepthMa;
+		renderDataHandle.frame.set(FrameId::ShadowCsm, { .texture = lightDepthMa, .sampler = lightSampler });
+		if (mGathered) {
+			renderDataHandle.frame.set(FrameId::ShadowCsmDepth, { .texture = lightDepthMa, .sampler = lightDepthSampler });
+		}
+	}
+	if (!mGathered) {
 		return;
 	}
 

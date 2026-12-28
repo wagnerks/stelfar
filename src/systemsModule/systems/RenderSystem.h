@@ -24,6 +24,7 @@
 #include "renderModule/SceneLights.h"
 #include "renderModule/SeenLights.h"
 #include "renderModule/GpuMaterialTable.h"
+#include "renderModule/MovedTransforms.h"
 #include "renderModule/GpuScene.h"
 
 namespace SFE {
@@ -138,9 +139,9 @@ namespace SFE::SystemsModule {
 		// (CascadedShadowPass).
 		float shadowRefreshRate = 0.f;
 
-		// The pixels on screen a coarser level of a model may change from the full one (its simplifier's error, a share of
-		// its extent, times the extent in pixels) for it to be drawn: smaller keeps the detail further.
-		float lodPixels = 2.f;
+		// The fewest pixels on screen the eye sees change: a coarser level of a model is drawn once what it changes, as much of
+		// it as is noticed on a thing that large (noticedError), shows as fewer. Smaller keeps the detail further.
+		float lodPixels = 1.f;
 		// And the widest a piece of it may look, in the same pixels, for a coarser level that has none of it left: a twig
 		// gone leaves a stroke out of the picture where an edge moved as far keeps its shape.
 		float lodLostPixels = 1.f;
@@ -184,7 +185,8 @@ namespace SFE::SystemsModule {
 		Render::BufferHandle transformsSSBO;
 		Render::BufferHandle bonesSSBO;
 		// What the same entities and bones held last frame, for the motion vectors.
-		Render::BufferHandle prevTransformsSSBO;
+		Render::BufferHandle movedBeforeSSBO; // of those that moved alone, by movedPlacesSSBO (Render::MovedTransforms)
+		Render::BufferHandle movedPlacesSSBO;
 		Render::BufferHandle prevBonesSSBO;
 		Render::BufferHandle cameraMatricesUBO;
 		// The camera block for the passes from the temporal resolve on where it draws the picture up to a larger size: the
@@ -316,7 +318,7 @@ namespace SFE::SystemsModule {
 
 		// Where an entity's bone matrices live in the bone buffer, as many as its armature has. Allocated on first
 		// use for an entity with an armature and kept until it is destroyed; count 0 for one without. Main thread.
-		// The `bounds` matrices before `offset` hold the pose bounds of its skinned meshes (Armature::poseBoundsCount),
+		// The `bounds` matrices before `offset` hold the pose bounds of its skinned meshes (AssetsModule::PoseBoxes),
 		// written by AnimationComputePass and read by the cull: column 0 xyz the minimum, column 1 the maximum, a
 		// minimum above the maximum when there are none.
 		struct BoneRange {
@@ -469,6 +471,8 @@ namespace SFE::SystemsModule {
 		// goes up (gatherScene), and that put on the device on the device's thread (uploadScene).
 		void gatherScene();
 		void uploadScene();
+		// Bindings 8 and 70 of the frame's set: what moved, as it was (mMoved).
+		void bindMoved();
 		// Whether the walk of settlePasses would make or let go of any pass now.
 		bool passesChange() const;
 		// The scene's buffers at least `id` + 1 long: when they are not, made larger with the frame's upload, every live
@@ -516,6 +520,7 @@ namespace SFE::SystemsModule {
 		std::vector<Render::BufferHandle> mCameraUboPost;
 		std::vector<Render::DescriptorSetHandle> mFrameSet;
 		std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> mFrameSetPatchHeights; // frame set id -> the patch's heights written to it
+		std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> mFrameSetMoved; // frame set id -> mMoved's buffers written to it
 		std::unordered_map<uint32_t, uint32_t> mFrameSetWords; // frame set id -> the entity words' buffer written to it
 
 		// Scene data lives on the GPU in one buffer each, indexed by entity id. Only entities that changed
@@ -529,9 +534,8 @@ namespace SFE::SystemsModule {
 		bool mRefreshTransforms = true;
 
 		Render::BufferHandle transforms;
-		// Last frame's matrix per entity: a copy of `transforms` taken at the end of every frame, so an entity
-		// that did not move has the same matrix in both and one that did has where it was.
-		Render::BufferHandle prevTransforms;
+		// Last frame's matrix of each entity that moved.
+		Render::MovedTransforms mMoved;
 		size_t mGpuCapacity = 0;
 
 		// What the frame puts on the device of the scene, read on the main thread (gatherScene, stageTransforms,
@@ -540,12 +544,7 @@ namespace SFE::SystemsModule {
 			size_t transformCapacity = 0; // the scene's buffers made anew at this size first; 0: as they are
 			size_t boneCapacity = 0;      // the bones' buffers made anew at this size first; 0: as they are
 			bool bonesGrown = false;      // every pose to go up again once the frame's ranges are all given
-			struct Transforms {
-				size_t first = 0;
-				std::vector<Math::Mat4> matrices;
-				bool previousToo = false;
-			};
-			std::vector<Transforms> transforms;
+			std::vector<Render::MovedTransforms::Staged> transforms;
 			struct Bones {
 				size_t offset = 0;                 // in matrices, the bounds first
 				std::vector<Math::Mat4> slots;

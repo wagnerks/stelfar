@@ -1,8 +1,12 @@
 ﻿#pragma once
 #include "assetsModule/modelModule/BoundingVolume.h"
 #include "renderModule/FrameBlackboard.h"
+#include "renderModule/BufferRoom.h"
 #include "renderModule/GpuScene.h"
+#include "renderModule/Held.h"
 #include "renderModule/MaterialTextures.h"
+#include "renderModule/RenderResources.h"
+#include "renderModule/WhileUsed.h"
 #include "rhi/RenderHardwareInterface.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
@@ -21,9 +25,14 @@ namespace SFE::Render::RenderPasses {
 		void publish(SystemsModule::RenderData& renderDataHandle);
 		void collectLights(const FrustumModule::Frustum& camFrustum, const Math::Vec3& cameraPos, float time, std::vector<Math::Mat4>& matrices, std::vector<Data::Light>& lights);
 		void ensureGpu(SystemsModule::RenderData& renderDataHandle);
+		// The maps for `faces` of them, at the size asked (Shadows/lamp map size): made anew when either changed.
+		const ScreenTarget& maps(size_t faces);
 
-		FramebufferHandle lightFramebuffer;
-		TextureHandle mLightDepthMaps;
+		// There while a lamp in view casts shadows, a layer a face, with room for a few more.
+		WhileUsed<ScreenTarget> mMaps{ "Lamps' shadows" };
+		BufferRoom mFaceRoom; // the layers held, by the faces a frame has
+		int mMapSize = 0;     // texels a side of a face's, as made
+		int mMapFaces = 0;    // and the layers
 		SamplerHandle mLightDepthMapsSampler;
 		RenderPassHandle renderPass;
 		// Each a pair: for the casters that hang from no bone and for those that do (GpuScene::vertexVariant).
@@ -40,7 +49,6 @@ namespace SFE::Render::RenderPasses {
 		bool mGpuReady = false;
 		Data data{};
 
-		static constexpr int shadowResolution = 1024;
 		static constexpr int maxLights = 12;
 		static constexpr int facesPerLight = 6;
 		static constexpr int maxShadowFaces = maxLights * facesPerLight;

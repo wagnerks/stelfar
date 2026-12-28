@@ -17,6 +17,10 @@
 #include "assetsModule/modelModule/Model.h"
 #include "assetsModule/modelModule/Terrain.h"
 #include "componentsModule/HeightfieldComponent.h"
+#include "componentsModule/ModelComponent.h"
+#include "componentsModule/TransformComponent.h"
+#include "core/ECSHandler.h"
+#include "systemsModule/Ground.h"
 
 // A heightfield as the engine has it (AssetsModule::heightfieldHeight, heightfieldModel): its height between samples is
 // the triangle its mesh draws there, and its mesh is its heights, in chunks, each with the material it was given.
@@ -217,6 +221,75 @@ namespace SFE::EngineTests {
 		}
 		ADD_FAILURE() << "no vertex at " << i << ", " << j;
 		return {};
+	}
+
+	// Laid anew (Ground::relay), a field's mesh is what one made of its heights now would be, vertex for vertex, with the
+	// triangles and levels it had, in its pieces that reach there and no others; each piece's box is round it, and each of its
+	// levels is known to stray as far as it does from the ground now: the pit a coarse level fills in is told of.
+	TEST(Heightfield, LaidAnewItsMeshIsItsHeights) {
+		const ScratchRoot root;
+		auto& registry = ECSHandler::registry();
+		// Flat, so a level of it strays nowhere: 65 x 65 samples 2 m apart, 2 x 2 pieces.
+		constexpr int kN = 65;
+		constexpr float kAcross = 128.f;
+		ComponentsModule::HeightfieldComponent field{ kN, kAcross, std::make_shared<const std::vector<float>>(kN * kN, 3.f), 0x9100 };
+		auto* model = AssetsModule::heightfieldModel(field, groundMaterial(), "builtin:heightfield tests:laid anew");
+		ASSERT_NE(model, nullptr);
+		const auto id = registry.takeEntity();
+		registry.addComponent<TransformComponent>(id, id);
+		registry.addComponent<ModelComponent>(id, id)->init(model);
+		registry.addComponent<ComponentsModule::HeightfieldComponent>(id, field);
+
+		// A pit three metres deep within the first piece's cells, 7 x 7 samples from (10, 12).
+		std::vector<float> pit(7 * 7, 3.f);
+		for (int j = 1; j < 6; ++j) {
+			for (int i = 1; i < 6; ++i) {
+				pit[static_cast<size_t>(j) * 7 + i] = j == 3 && i == 3 ? 0.f : 1.5f;
+			}
+		}
+		ASSERT_TRUE(Ground::relay(id, 10, 12, 7, 7, pit));
+		step(4);
+		ComponentsModule::HeightfieldComponent now{ kN, kAcross, registry.pinComponent<const ComponentsModule::HeightfieldComponent>(id)->heights, 0x9101 };
+		auto* fresh = AssetsModule::heightfieldModel(now, groundMaterial(), "builtin:heightfield tests:made of them");
+		ASSERT_NE(fresh, nullptr);
+		const auto& pieces = (*model->getLODs())[0].meshes;
+		const auto& made = (*fresh->getLODs())[0].meshes;
+		ASSERT_EQ(pieces.size(), 4u);
+		ASSERT_EQ(made.size(), 4u);
+		int reached = 0;
+		for (size_t p = 0; p < pieces.size(); ++p) {
+			const auto& mesh = pieces[p]->mesh;
+			const auto& like = made[p]->mesh;
+			ASSERT_EQ(mesh.vertices.size(), like.vertices.size());
+			for (size_t v = 0; v < mesh.vertices.size(); ++v) {
+				for (int axis = 0; axis < 3; ++axis) {
+					ASSERT_EQ(mesh.vertices[v].position[axis], like.vertices[v].position[axis]) << "piece " << p << ", vertex " << v;
+					ASSERT_EQ(mesh.vertices[v].normal[axis], like.vertices[v].normal[axis]) << "piece " << p << ", vertex " << v;
+				}
+			}
+			EXPECT_NEAR(pieces[p]->aabb.center.y, made[p]->aabb.center.y, 1e-5f);
+			EXPECT_NEAR(pieces[p]->aabb.extents.y, made[p]->aabb.extents.y, 1e-5f);
+			const bool pitted = pieces[p]->aabb.extents.y > 0.1f;
+			reached += pitted ? 1 : 0;
+			ASSERT_FALSE(mesh.lodErrors.empty());
+			ASSERT_EQ(mesh.lodErrors.size(), mesh.lodIndices.size());
+			if (pitted) {
+				// A flat piece's coarsest level has a few triangles over it all: the pit's bottom is three metres under them, of the
+				// 64 the piece is across.
+				EXPECT_NEAR(mesh.lodErrors.back(), 3.f / 64.f, 1.f / 64.f);
+			}
+			else {
+				EXPECT_EQ(mesh.lodErrors, like.lodErrors) << "a piece it does not reach told to stray otherwise";
+			}
+			for (size_t level = 1; level < mesh.lodErrors.size(); ++level) {
+				EXPECT_GE(mesh.lodErrors[level], mesh.lodErrors[level - 1]);
+			}
+		}
+		EXPECT_EQ(reached, 1);
+		EXPECT_FALSE(AssetsModule::heightfieldShown(field)) << "taken to be drawn as it was made";
+		EXPECT_TRUE(AssetsModule::heightfieldShown({ kN, kAcross, now.heights, field.key }));
+		ECSHandler::destroyEntity(id);
+		step(2);
 	}
 
 	// A pad's wall one cell wide, as the test range has them: 2 m up over 25 cm. Both its rows of vertices are shaded as

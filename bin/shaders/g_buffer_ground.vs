@@ -35,7 +35,8 @@ layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
 layout(SFE_SET(0, 35)) uniform sampler2D groundHeights;
 // How far each of the mesh's vertices is moved, x, y and z (HeightfieldComponent::shifts), and w 1 where the cell it is
 // the first corner of is split across (its diagonals) and 2 more where that cell is not drawn, a model of its own giving
-// its ground finer (HeightfieldFine), at 36: a texel of none where it has none.
+// its ground finer (HeightfieldFine), at 36, in tiles: a texel of none where it has none.
+#include "sfe_tiled_map.glsl"
 layout(SFE_SET(0, 36)) uniform sampler2D groundShifts;
 
 float sfeGroundHeight(ivec2 at) {
@@ -54,16 +55,24 @@ float sfeGroundVertexSlope(float before, float here, float after, float spacing)
     return mix(0.5 * (down + up), steeper, smoothstep(kBreakFrom, kBreakWhole, abs(up - down) / spacing));
 }
 
-// How far the mesh's vertex at `at` is moved, x, y and z; none past the shifts' edge (a texel of none: everywhere).
+// The shifts' texel of the mesh's vertex at `at`, its edge's past it; none of a texture of one texel, which moves nothing.
+vec4 sfeGroundShiftTexel(ivec2 at) {
+    if (textureSize(groundShifts, 0).x < 2) {
+        return vec4(0.0);
+    }
+    vec4 of = sfeTiledMapOf(groundShifts);
+    ivec2 held = clamp(at, ivec2(0), ivec2(int(of.x) - 1));
+    return texelFetch(groundShifts, sfeTiledMapAt(of, sfeTiledMapTiles(groundShifts, held).x, held), 0);
+}
+
+// How far the mesh's vertex at `at` is moved, x, y and z.
 vec3 sfeGroundShift(ivec2 at) {
-    ivec2 size = textureSize(groundShifts, 0);
-    return size.x < 2 ? vec3(0.0) : texelFetch(groundShifts, clamp(at, ivec2(0), size - 1), 0).rgb;
+    return sfeGroundShiftTexel(at).rgb;
 }
 
 // What the mesh's cell whose first corner is `at` is: 1 split across, from that corner to the one at +x +z, 2 not drawn.
 int sfeGroundCell(ivec2 at) {
-    ivec2 size = textureSize(groundShifts, 0);
-    return size.x < 2 ? 0 : int(texelFetch(groundShifts, clamp(at, ivec2(0), size - 1), 0).a + 0.5);
+    return int(sfeGroundShiftTexel(at).a + 0.5);
 }
 
 // Where the mesh's vertex at `at` is drawn, in the terrain's own space less its corner: on the grid, moved by its shift.
