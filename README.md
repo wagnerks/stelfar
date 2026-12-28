@@ -69,7 +69,7 @@ its own among them and brings its own content.
 - An ECS of its own, [ecss](https://github.com/wagnerks/ecss), with systems run in the frame or at a rate of their own.
 - Physics on Jolt, audio on miniaudio with Steam Audio, network on ENet.
 - Models through assimp (glTF, FBX and others) with a cache; textures and meshes streamed within a memory budget.
-- Scenes in JSON, with components of your own.
+- Scenes in JSON, with components of your own, one changed for another while the program runs.
 
 **For the developer**
 - C++ patched into the running program, its world kept (Windows, MSVC).

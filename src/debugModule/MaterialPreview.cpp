@@ -18,6 +18,7 @@
 #include "componentsModule/MeshComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
+#include "core/WorldState.h"
 #include "mathModule/Angles.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "runtimeBridge/RuntimeBridge.h"
@@ -68,6 +69,7 @@ namespace SFE::Debug::MaterialPreview {
 		};
 		State& state() {
 			static State s;
+			static const WorldState ofTheWorld(s.entity, s.shown);
 			return s;
 		}
 

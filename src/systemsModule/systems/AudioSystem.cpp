@@ -23,6 +23,7 @@
 #include "logsModule/logger.h"
 #include "mathModule/VectorOperations.h"
 #include "rhi/GraphicsBackend.h"
+#include "systemsModule/HeardRecorder.h"
 #include "windowsModule/Window.h"
 
 namespace SFE::SystemsModule {
@@ -70,6 +71,18 @@ namespace SFE::SystemsModule {
 		float heardVolume(const float master) {
 			const auto* window = Engine::instance()->getWindow();
 			return window && window->isVisible() ? master : 0.f;
+		}
+
+		// Whether what is mixed reaches the device: not a hidden window's, mixed at its volume only for who records it.
+		std::atomic<bool> reaches{ true };
+
+		void mixed(void* engine, float* mix, const ma_uint64 frames) {
+			const auto* of = static_cast<const ma_engine*>(engine);
+			const auto channels = ma_engine_get_channels(of);
+			HeardRecorder::take(mix, frames, channels, ma_engine_get_sample_rate(of));
+			if (!reaches.load(std::memory_order_relaxed)) {
+				std::fill_n(mix, frames * channels, 0.f);
+			}
 		}
 	}
 
@@ -419,6 +432,8 @@ namespace SFE::SystemsModule {
 		ma_engine_config config = ma_engine_config_init();
 		config.pResourceManager = mResources.get();
 		config.periodSizeInFrames = kBlock;
+		config.onProcess = mixed;
+		config.pProcessUserData = mEngine.get();
 		const bool silent = Render::activeGraphicsBackend() == Render::GraphicsBackend::None;
 		if (!silent && ma_engine_init(&config, mEngine.get()) == MA_SUCCESS) {
 			ma_engine_set_volume(mEngine.get(), heardVolume(mMasterVolume));
@@ -804,15 +819,23 @@ namespace SFE::SystemsModule {
 		if (!mEngine) {
 			return;
 		}
-		// Heard only while its window is shown (heardVolume).
-		if (const float heard = heardVolume(mMasterVolume); ma_engine_get_volume(mEngine.get()) != heard) {
+		// Heard only while its window is shown (heardVolume); one recorded is mixed all the same, and kept off the device.
+		const float shown = heardVolume(mMasterVolume);
+		const bool recorded = HeardRecorder::running();
+		if (recorded && shown <= 0.f) {
+			reaches.store(false, std::memory_order_relaxed);
+		}
+		else if (!recorded) {
+			// Only once the volume is down again, a block on.
+			reaches.store(shown > 0.f || ma_engine_get_volume(mEngine.get()) <= 0.f, std::memory_order_relaxed);
+		}
+		if (const float heard = recorded ? mMasterVolume : shown; ma_engine_get_volume(mEngine.get()) != heard) {
 			ma_engine_set_volume(mEngine.get(), heard);
 		}
 		// The world stopped (WorldStop.h): the device with it, every sound where it is, to go on from there.
 		if (ma_engine_get_device(mEngine.get())) {
-			static bool stoppedHere = false;
-			if (const bool stopped = WorldStop::stopped(); stopped != stoppedHere) {
-				stoppedHere = stopped;
+			if (const bool stopped = WorldStop::stopped(); stopped != mStoppedHere) {
+				mStoppedHere = stopped;
 				if (stopped) {
 					ma_engine_stop(mEngine.get());
 				}
@@ -820,7 +843,7 @@ namespace SFE::SystemsModule {
 					ma_engine_start(mEngine.get());
 				}
 			}
-			if (stoppedHere) {
+			if (mStoppedHere) {
 				return;
 			}
 		}

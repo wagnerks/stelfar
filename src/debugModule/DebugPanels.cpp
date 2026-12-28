@@ -1,4 +1,5 @@
 #include "debugModule/DebugPanels.h"
+#include "core/WorldState.h"
 
 #include <algorithm>
 #include <atomic>
@@ -49,6 +50,7 @@ namespace SFE::DebugPanels {
 
 		std::mutex gClearMutex;
 		std::vector<std::pair<std::string, Box>> gClear;
+		const WorldState kOfTheWorld(gClear);
 		std::atomic<float> gTopInset{ 0.f };
 
 		void insert(Item item) {

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <string>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -35,6 +36,11 @@ namespace SFE::EngineTests {
 	private:
 		std::function<void()> mRun;
 	};
+
+	// The scene the run begins with: none loaded, the world empty but for what the systems make of it. And why the world is
+	// not to be left now (Scenes::World::stays): empty, it is.
+	inline constexpr const char* kNoScene = "scenes/none.json";
+	extern std::string gWorldStays; // EngineTestMain.cpp
 
 	// Every frame advances exactly this much.
 	inline constexpr float kFrameTime = 1.f / 60.f;

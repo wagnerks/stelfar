@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -61,6 +62,12 @@ namespace SFE {
 		// the same run; the backend it is on makes the device anew there, which shows what a part fails to let go of or
 		// make again. Any thread; the last asked before a frame wins.
 		void askBackend(Render::GraphicsBackend backend);
+		// The world taken down and another put together by `build` in its place, between two frames (core/Scenes.h, which
+		// asks for it and is what an application uses): what the world has under way finished, every system and entity
+		// gone, what files keep of it put back (WorldState), and `build` run as the application's start runs it, the load's
+		// bar on the window meanwhile. The window, the device, the assets and the numbers stay. The frame's clock goes on
+		// from where it was: the time it took is no frame's step. Main thread, after start.
+		void remakeWorld(const std::function<void()>& build);
 		// What the last change said: the backends and how long it took, or why it did not change.
 		std::string lastBackendChange() const;
 
@@ -89,6 +96,14 @@ namespace SFE {
 		// The move askBackend asked for, done: main thread, at the start of a frame.
 		void changeBackend(Render::GraphicsBackend next);
 		void addRuntimeCommands();
+		// The device back on this thread, what was queued for it done, OpenGL's context with it; the same with the GPU idle
+		// besides; and on a thread of its own again (Render::DeviceThread). Main thread.
+		void takeDevice();
+		void finishDevice();
+		void giveDevice();
+		// A world just built, ready to run: the load's bar off, the tick systems as the run steps them, the window's input
+		// to the listeners there are, the engine's commands after the application's.
+		void worldBuilt();
 
 		// Seconds, as a double: a float clock an hour in steps a quarter of a millisecond, and the frame times with it.
 		double mLastFrame = 0.0;

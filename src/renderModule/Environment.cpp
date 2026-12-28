@@ -13,6 +13,7 @@
 #include "core/Engine.h"
 #include "core/FileSystem.h"
 #include "core/Pending.h"
+#include "core/WorldState.h"
 #include "logsModule/logger.h"
 #include "mathModule/Angles.h"
 #include "multithreading/Tasks.h"
@@ -31,6 +32,7 @@ namespace SFE::Render::Environment {
 		std::shared_ptr<Baked> gBakingInto;
 		std::mutex gLock;
 		std::optional<Room> gRoom; // the main thread's
+		const WorldState kOfTheWorld(gRoom);
 		std::shared_ptr<const Baked> gNewest;
 
 		float sign(const float v) {

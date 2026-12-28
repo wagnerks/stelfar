@@ -6,6 +6,7 @@
 
 #include "core/Engine.h"
 #include "core/WorldGuard.h"
+#include "core/WorldState.h"
 #include "core/WorldStop.h"
 #include "multithreading/Tasks.h"
 
@@ -50,6 +51,19 @@ namespace SFE::Clocks {
 			bool restarting = false;
 			bool taken = false;
 		} gFrame;
+
+		// A world gone while it was stopped: the next is not, and what the stop has taken is taken off the clock as at its
+		// end. The clocks go on: a hold is the run's own (a capture's, a shot's), not the world's.
+		const WorldState kOfTheWorld = WorldState::by([] {
+			gKeepRunning.clear();
+			gStopAsked.store(false);
+			if (gStopped.exchange(false)) {
+				const double stepped = gStepped.load();
+				gStoppedFor.store(gStoppedFor.load() + (stepped >= 0.0 ? stepped : Engine::clockSeconds()) - gStoppedAt.load());
+			}
+			gDrawn.store(-1.0);
+			gFrame = {};
+		});
 
 		bool fromFrame() {
 			return WorldGuard::tClosed && gFrame.taken;

@@ -2,6 +2,7 @@
 
 #include "EngineTestFixture.h"
 #include "core/NativeLibraries.h"
+#include "core/Scenes.h"
 #include "logsModule/CrashReport.h"
 #include "renderModule/DeviceThread.h"
 
@@ -15,6 +16,7 @@ namespace SFE::EngineTests {
 
 namespace SFE::EngineTests {
 	extern bool gRanBeforeTheStart; // DeviceThreadTests.cpp
+	std::string gWorldStays;
 
 	// One engine for the whole run, put together as an application puts it together but on the None backend: no window,
 	// no GPU, a fixed frame step, no numbers file, every module of the engine's. The engine is a process-wide singleton,
@@ -49,14 +51,22 @@ namespace SFE::EngineTests {
 			// Waited for without end where it does not run at once (DeviceThread.BeforeTheStartItIsTheMainThread).
 			Render::DeviceThread::run([] { gRanBeforeTheStart = Render::DeviceThread::here() && Engine::isMainThread(); });
 			engine->initThread();
-			Modules::addSceneCore();
-			Modules::addCamera();
-			Modules::addFreeCamera();
-			Modules::addRenderer(Render::defaultPasses());
-			Modules::addPhysics();
-			Modules::addAudio();
-			Modules::addNetwork({});
-			Modules::schedule();
+			Scenes::World world;
+			world.build = [](const std::string& scene) {
+				Modules::addSceneCore();
+				Modules::addCamera();
+				Modules::addFreeCamera();
+				Modules::addRenderer(Render::defaultPasses());
+				Modules::addPhysics();
+				Modules::addAudio();
+				Modules::addNetwork({});
+				Modules::schedule();
+				if (scene != kNoScene) {
+					Modules::loadScene(scene);
+				}
+			};
+			world.stays = [] { return gWorldStays; };
+			Scenes::begin(std::move(world), kNoScene);
 			engine->start();
 			ASSERT_TRUE(engine->isAlive());
 		}

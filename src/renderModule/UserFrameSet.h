@@ -57,6 +57,9 @@ namespace SFE::Render {
 		// and what was published -- its producers' objects, which they let go of with it and publish again as they make
 		// them anew; declarations and the block's bytes stay.
 		void destroy();
+		// Every declaration forgotten, the application's and the engine's: a world taken down (WorldState), the next one
+		// declares its own. After destroy.
+		void forget();
 		bool created() const;
 
 		// A pass's init, before it creates a pipeline from `desc`: the empty layout at every index below kSet the desc

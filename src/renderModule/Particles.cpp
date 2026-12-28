@@ -1,4 +1,5 @@
 #include "Particles.h"
+#include "core/WorldState.h"
 
 #include <algorithm>
 #include <cmath>
@@ -25,6 +26,7 @@ namespace SFE::Render::Particles {
 		std::vector<Caught> gCaught;
 		// The fields round the camera, as last given.
 		std::array<Field, kFields> gFields{};
+		const WorldState kOfTheWorld(gPending, gRandom, gAliveUntil, gLiquidUntil, gCatchers, gCaught, gFields);
 
 		// A point evenly anywhere in the ball of radius 1.
 		Math::Vec3 inBall(std::mt19937& random) {

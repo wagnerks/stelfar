@@ -5,10 +5,13 @@
 #include <string>
 #include <vector>
 
+#include <json/value.h>
+
 #include "EngineTestFixture.h"
 #include "componentsModule/AudioSourceComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "ecss/Registry.h"
+#include "systemsModule/HeardRecorder.h"
 #include "systemsModule/systems/AudioSystem.h"
 
 namespace SFE::EngineTests {
@@ -336,5 +339,29 @@ namespace SFE::EngineTests {
 		EXPECT_NEAR(notes.y, 107.19f, 0.05f);
 		EXPECT_NEAR(notes.z, 131.92f, 0.05f);
 		EXPECT_EQ(SystemsModule::AudioSystem::modesOf({ 0.f, 1.f, 1.f }).x, 0.f);
+	}
+
+	// The mix is kept for the seconds asked, two ears of however many channels, and written once whole, with how loud it was.
+	TEST(HeardRecorder, KeepsTheMixForTheSecondsAsked) {
+		namespace Heard = SystemsModule::HeardRecorder;
+		const auto path = std::filesystem::temp_directory_path() / "sfe_heard_test.wav";
+		std::filesystem::remove(path);
+		const std::vector<float> block(480 * 4, 0.5f);
+		Heard::take(block.data(), 480, 4, 48000); // nobody asked
+		Json::Value args;
+		args["path"] = path.string();
+		args["seconds"] = 0.1f;
+		EXPECT_EQ(Heard::command(args), "recording");
+		for (int i = 0; i < 9; ++i) {
+			Heard::take(block.data(), 480, 4, 48000);
+		}
+		EXPECT_TRUE(Heard::running());
+		EXPECT_EQ(Heard::command({}), "recording");
+		Heard::take(block.data(), 480, 4, 48000);
+		EXPECT_FALSE(Heard::running());
+		const auto said = Heard::command({});
+		EXPECT_NE(said.find("rms -6 dB, peak -6 dB"), std::string::npos) << said;
+		EXPECT_EQ(std::filesystem::file_size(path), 44u + 4800u * 2 * 2);
+		std::filesystem::remove(path);
 	}
 }

@@ -6,7 +6,7 @@
 #include <json/forwards.h>
 
 namespace SFE::PropertiesModule {
-	// What the application does to a scene as it is read, before anything is made of it (a world laid out by its seed,
+	// What the application does to a scene as it is read -- whole, with what it is over (SceneOver.h) --, before anything is made of it (a world laid out by its seed,
 	// say): loadScene and reloadScene run it over the file's JSON.
 	// `inputs`, where given, is everything the filter's result depends on besides the scene file, as text: the files it
 	// reads, its code and the numbers that code reads (CodeIdentity::of; BinaryCache::build and Params::snapshot where
