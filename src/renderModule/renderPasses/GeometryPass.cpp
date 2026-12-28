@@ -1155,6 +1155,12 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 		"may differ over a block, root of the mean square (of 0..1 of the picture's brightness, as shown), for one fragment to shade both: "
 		"the higher, the more of the picture shaded coarsely. The picture's shadows and what is drawn over the G-buffer "
 		"count as well, though a coarse G-buffer blurs neither.", .min = 0.f, .max = 0.2f });
+	static float& plainError = SFE::Params::value("Render", "coarsePlainError", 0.02f, { .help = "The same limit where the "
+		"block is plain the other way: lines (ripples, planks) on a plain face, whose loss nothing hides. Never over coarseError.",
+		.min = 0.f, .max = 0.2f });
+	static float& hides = SFE::Params::value("Render", "coarseHides", 1.5f, { .help = "Between those two limits, how much two "
+		"pixels may differ one way for as much as they do the other way: a block's grain hides the loss of what is in it.",
+		.min = 0.f, .max = 10.f });
 	auto* rhi = Engine::instance()->rhi();
 	const auto picture = renderDataHandle.frame.texture(FrameId::Final);
 	// Just made (a resize): what the frame before showed was of another size, and may be gone; a pixel a fragment.
@@ -1174,8 +1180,9 @@ void GeometryPass::updateShadingRate(SystemsModule::RenderData& renderDataHandle
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	const struct {
 		float render[4];
+		float limits[4];
 	} params{ { static_cast<float>((std::max)(1, screen.renderW)), static_cast<float>((std::max)(1, screen.renderH)),
-		static_cast<float>(rhi->shadingRateTexel()), error } };
+		static_cast<float>(rhi->shadingRateTexel()), 0.f }, { error, plainError, hides, 0.f } };
 	const auto uniforms = rhi->allocTransient(params);
 	const auto set = mRateSets.now();
 	std::vector<WriteDescriptor> writes(4);

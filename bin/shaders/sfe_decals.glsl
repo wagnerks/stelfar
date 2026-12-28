@@ -14,6 +14,7 @@ struct SfeDecal {
 };
 
 #ifndef SFE_SHARED_TYPES
+#include "sfe_fragment_pixels.glsl"
 layout(SFE_SET(3, 96), std430) readonly buffer SfeDecalRecords {
     SfeDecal sfeDecalRecords[];
 };
@@ -41,10 +42,12 @@ void sfeDecals(uint set, vec3 p, vec3 world, vec3 flatN, inout vec3 albedo, inou
         return;
     }
     // Here, before anything differs from one pixel to the next: a derivative inside the branches below would be undefined.
-    vec3 dpx = dFdx(p);
-    vec3 dpy = dFdy(p);
-    vec3 wx = dFdx(world);
-    vec3 wy = dFdy(world);
+    // Over one pixel, though a fragment shades a block of them.
+    vec2 pixels = sfeFragmentPixels();
+    vec3 dpx = dFdx(p) / pixels.x;
+    vec3 dpy = dFdy(p) / pixels.y;
+    vec3 wx = dFdx(world) / pixels.x;
+    vec3 wy = dFdy(world) / pixels.y;
     // The face's normal in the set's space, on the side of the surface's own: which way round a cross of derivatives
     // comes out depends on the backend and on which side is seen, and the two are the same in both spaces.
     vec3 face = cross(dpx, dpy);
