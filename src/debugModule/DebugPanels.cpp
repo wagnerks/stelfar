@@ -36,6 +36,8 @@ namespace SFE::DebugPanels {
 			std::map<std::string, bool, std::less<>> open;
 			// The frame each window was drawn in last: one not drawn the frame before is placed as it opens.
 			std::map<std::string, int, std::less<>> drawn;
+			// What is drawn over the picture whether the UI is up or not (addOverlay).
+			std::map<std::string, std::function<void()>, std::less<>> overlays;
 			bool shown = true;
 			bool arrange = false;
 		};
@@ -222,6 +224,16 @@ namespace SFE::DebugPanels {
 		}
 	}
 
+	void addOverlay(const std::string_view what, std::function<void()> draw) {
+		auto& overlays = state().overlays;
+		if (draw) {
+			overlays.insert_or_assign(std::string(what), std::move(draw));
+		}
+		else if (const auto found = overlays.find(what); found != overlays.end()) {
+			overlays.erase(found);
+		}
+	}
+
 	std::vector<std::string> menus() {
 		std::vector<std::string> names;
 		for (const auto& item : state().items) {
@@ -332,6 +344,9 @@ namespace SFE::DebugPanels {
 
 	void draw() {
 		auto& s = state();
+		for (const auto& [what, overlay] : s.overlays) {
+			overlay();
+		}
 		if (!s.shown) {
 			gTopInset.store(0.f, std::memory_order_relaxed);
 			return;

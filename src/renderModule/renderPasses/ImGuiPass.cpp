@@ -7,10 +7,13 @@
 #include "core/Clocks.h"
 #include "core/ECSHandler.h"
 #include "core/Engine.h"
+#include "core/EngineConfig.h"
+#include "core/FileSystem.h"
 #include "core/Params.h"
 #include "debugModule/imguiDecorator.h"
 #include "debugModule/Profiler.h"
 #include "imgui.h"
+#include "logsModule/logger.h"
 #include "multithreading/Tasks.h"
 #include "systemsModule/GraphicsSettingsGui.h"
 #include "systemsModule/systems/RenderSystem.h"
@@ -18,6 +21,7 @@
 
 #include <GLFW/glfw3.h>
 
+#include <filesystem>
 #include <utility>
 
 namespace SFE::Render::RenderPasses {
@@ -80,6 +84,28 @@ namespace SFE::Render::RenderPasses {
 		}
 	}
 
+	// The letters ImGui's own font has none of (Cyrillic), from the application's font (EngineConfig::debugLettersFont), beside
+	// it: what the debug windows show of the application's -- its names -- is in its players' language.
+	static void addDebugLetters() {
+		const auto& name = Engine::instance()->config().debugLettersFont;
+		auto& fonts = *ImGui::GetIO().Fonts;
+		if (name.empty()) {
+			return;
+		}
+		const auto path = FileSystem::root() / name;
+		if (!std::filesystem::exists(path)) {
+			LogsModule::Logger::LOG_ERROR("ImGuiPass: no font %s for the debug windows' letters", name.c_str());
+			return;
+		}
+		if (fonts.Fonts.empty()) {
+			fonts.AddFontDefault();
+		}
+		ImFontConfig letters;
+		letters.MergeMode = true;
+		static constexpr ImWchar kLetters[] = { 0x0400, 0x04FF, 0x2010, 0x2030, 0x2116, 0x2116, 0 };
+		fonts.AddFontFromFileTTF(path.string().c_str(), 13.f, &letters, kLetters);
+	}
+
 	void ImGuiPass::ensureContext() {
 		if (mContext) {
 			return;
@@ -100,6 +126,8 @@ namespace SFE::Render::RenderPasses {
 		// Windows dock into each other's tabs when dragged with Shift held, and only then.
 		ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 		ImGui::GetIO().ConfigDockingWithShift = true;
+		// A window may have more corners to draw than 16 bits count: ImGuiRHI draws each part from where its own begin.
+		ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
 		// The engine's own windows in the debug UI's bar, and which of all are open kept with the window layout.
 		DebugPanels::add("Engine", "Graphics", [] {
 			// The settings as set, not the frame's copy of them: what is changed here reaches the next frame whole.
@@ -116,6 +144,7 @@ namespace SFE::Render::RenderPasses {
 		DebugPanels::keepInIni();
 		// The fonts laid out here, on the thread that opens the frames: the first NewFrame (gather) comes before the first
 		// render, which only puts the atlas's pixels on the GPU. Draws before that take the fonts' set (ImGuiRHI).
+		addDebugLetters();
 		ImGui::GetIO().Fonts->Build();
 		ImGui_ImplGlfw_InitForOther(window, true);
 		mGlfw = true;

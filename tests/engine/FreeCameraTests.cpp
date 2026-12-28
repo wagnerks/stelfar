@@ -2,6 +2,7 @@
 
 #include "EngineTestFixture.h"
 #include "componentsModule/TransformComponent.h"
+#include "core/Input.h"
 #include "core/InputHandler.h"
 #include "ecss/Registry.h"
 #include "systemsModule/FreeFly.h"
@@ -10,6 +11,8 @@
 
 namespace SFE::EngineTests {
 	namespace {
+		const Input::Action kOtherByW = Input::declare("test_free_camera_other_w", { "W" });
+
 		void expectNear(const Math::Vec3& got, const Math::Vec3& wanted, float within, const char* what) {
 			EXPECT_NEAR(got.x, wanted.x, within) << what;
 			EXPECT_NEAR(got.y, wanted.y, within) << what;
@@ -44,12 +47,44 @@ namespace SFE::EngineTests {
 		EXPECT_FLOAT_EQ(FreeFly::look({ 85.f, 0.f, 0.f }, 0.f, 100.f, 0.1f, false).x, 95.f) << "held where it was not to be";
 	}
 
+	// A notch of the wheel is the same share of the speed whatever it is, and a notch back undoes it.
+	TEST(FreeFly, ANotchIsAShareOfTheSpeed) {
+		EXPECT_FLOAT_EQ(FreeFly::faster(1.f, 1.f), 1.25f);
+		EXPECT_FLOAT_EQ(FreeFly::faster(8.f, 1.f), 10.f);
+		EXPECT_FLOAT_EQ(FreeFly::faster(FreeFly::faster(3.f, 4.f), -4.f), 3.f);
+	}
+
 	// The wheel narrows the view as it turns up and widens it as it turns down, from 1 degree to 90.
 	TEST(FreeFly, ZoomStaysWithinOneAndNinetyDegrees) {
 		EXPECT_FLOAT_EQ(FreeFly::zoom(45.f, 5.f), 40.f);
 		EXPECT_FLOAT_EQ(FreeFly::zoom(45.f, -5.f), 50.f);
 		EXPECT_FLOAT_EQ(FreeFly::zoom(3.f, 5.f), 1.f);
 		EXPECT_FLOAT_EQ(FreeFly::zoom(88.f, -5.f), 90.f);
+	}
+
+	// Its keys are nobody else's while it is on -- a car left with its driver in it does not go by them -- and are again off.
+	TEST(FreeCamera, HasItsKeysToItselfWhileOn) {
+		class Other : public Input::Listener {
+		public:
+			Other() {
+				hear({ kOtherByW });
+				onAction = [this](Input::Action, Input::Edge edge) { pressed += edge == Input::Edge::Press; };
+			}
+			int pressed = 0;
+		} other;
+		auto* fly = ECSHandler::getSystem<SystemsModule::FreeCameraController>();
+		ASSERT_NE(fly, nullptr);
+		const Finally putBack([fly] { fly->setEnabled(true); });
+		const auto tap = [] {
+			for (const auto edge : { CoreModule::InputEventType::PRESS, CoreModule::InputEventType::RELEASE }) {
+				CoreModule::InputHandler::injectKey(static_cast<int>(CoreModule::InputKey::KEY_W), static_cast<int>(edge));
+			}
+		};
+		tap();
+		EXPECT_EQ(other.pressed, 0) << "the camera's key was another's too";
+		fly->setEnabled(false);
+		tap();
+		EXPECT_EQ(other.pressed, 1) << "the key is not given back";
 	}
 
 	// The free camera flies the current camera by the keys held while it is on -- one frame of W, its speed times the
@@ -87,6 +122,13 @@ namespace SFE::EngineTests {
 		step();
 		const auto flown = where();
 		expectNear(flown, pos + forward * (100.f * kFrameTime), 1e-4f, "one frame of W");
+
+		// The wheel turned three notches up it flies as much faster, turned back as before.
+		const float set = fly->speed();
+		Input::wheel(3.f);
+		EXPECT_NEAR(fly->speed(), set * 1.25f * 1.25f * 1.25f, 1e-3f) << "not faster by the wheel";
+		Input::wheel(-3.f);
+		EXPECT_NEAR(fly->speed(), set, 1e-3f) << "not as it was before the wheel";
 
 		fly->setEnabled(false);
 		step(3);

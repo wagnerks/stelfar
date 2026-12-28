@@ -22,6 +22,9 @@ namespace SFE::DebugPanels {
 	// only shown beside it (a window that keeps its own state and key, a mode). As add.
 	void addSwitch(std::string menu, std::string label, std::string shortcut, std::function<bool()> on,
 		std::function<void(bool)> set);
+	// Something `draw` puts over the picture in every ImGui frame, the debug UI up or not (a mode's state, a value just
+	// changed), under the name `what`: added again it replaces, with no `draw` it is taken away. Main thread.
+	void addOverlay(std::string_view what, std::function<void()> draw);
 	// The bar's menus, and the items of one, in the order shown.
 	std::vector<std::string> menus();
 	std::vector<std::string> items(std::string_view menu);
@@ -59,7 +62,7 @@ namespace SFE::DebugPanels {
 	// and to the right of the area's corner by three gaps per box taken.
 	Box place(Math::Vec2 size, const std::vector<Box>& taken, Box area, float gap);
 
-	// The bar and the open windows, in an ImGui frame (ImGuiPass); nothing while the debug UI is not up. Main thread.
+	// The overlays, and while the debug UI is up the bar and the open windows, in an ImGui frame (ImGuiPass). Main thread.
 	void draw();
 	// Which windows are open, kept with the current ImGui context's settings: once, after the context is made and before
 	// its first frame.

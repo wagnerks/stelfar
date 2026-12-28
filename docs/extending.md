@@ -337,7 +337,8 @@ is described in its header.
   own order, and the frame's order: `Modules::schedule()` roots the engine's, and the application puts its own before
   them (`addRootSystemsBefore<PhysicsDrawSystem, ...>`) or ticks them at a rate (`addTickSystems<...>(rate)`).
   `FreeCameraController` (`systemsModule/systems/FreeCameraController.h`), made by `addFreeCamera()`, flies the camera
-  until whatever takes the camera over turns it off.
+  until whatever takes the camera over turns it off. The wheel sets its speed; an application that holds the cursor itself has
+  it turn with the mouse, no button held (`lookFreely`).
 - **Numbers** (`core/Params.h`, `SFE::Params`): one registry for the engine's numbers and the application's, by group
   and name, with a range and a help text; one numbers file the application names (`EngineConfig::numbersFile`), read
   before any system is made; a session layer (the bridge's `tweak`, the command line) that is never saved. A reset goes
@@ -380,7 +381,9 @@ is described in its header.
   the screen or over another window or over something drawn under the windows (`keepClear`: the frame's timings); then
   into the first free place down the left edge, then column by column (`place`). The bar's menu "Windows" lays the open
   ones out that way again (`arrange`) or closes them; Shift-drag docks one into another's tabs. Whether the debug UI is up at all:
-  `setShown`.
+  `setShown`. What is to be seen with the UI down too (a mode's state, a value just changed) is an overlay (`addOverlay`). A
+  texture of the application's in a window is `ImGuiRHI::pictureOf`; letters ImGui's own font has none of (Cyrillic) come from
+  `EngineConfig::debugLettersFont`.
 - **Scene components** (`propertiesModule/ComponentSerializer.h`, `ComponentRegistry::add<T>()`): a component a scene
   file may carry, read and saved.
 - **LOD** (`renderModule/LodRule.h`): the rule of which level of a mesh's chain is drawn, the text of
