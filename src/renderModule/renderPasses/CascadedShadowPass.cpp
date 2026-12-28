@@ -103,6 +103,12 @@ namespace {
 		return texels;
 	}
 
+	float intensityAsked() {
+		static float& intensity = SFE::Params::value("Shadows", "intensity", 1.f, { .help = "How dark the sun's "
+			"shadow is: 1 all of the sun shut out, 0 none cast, and nothing drawn for one.", .min = 0.f, .max = 1.f });
+		return std::clamp(intensity, 0.f, 1.f);
+	}
+
 	int mapSizeAsked() {
 		static int& size = SFE::Params::value("Shadows", "map size", 2048, { .help = "Texels a side of each cascade's "
 			"map.", .min = 256.f, .max = 8192.f });
@@ -129,8 +135,7 @@ namespace {
 			"the slice it covers each cascade's map reaches, toward the sun and away: casters out of the view still "
 			"shadow it.", .min = 1.f, .max = 4.f });
 		const int mapSize = mapSizeAsked();
-		shadows.shadowIntensity = SFE::Params::value("Shadows", "intensity", 1.f, { .help = "How dark the sun's "
-			"shadow is: 1 all of the sun shut out.", .min = 0.f, .max = 1.f });
+		shadows.shadowIntensity = intensityAsked();
 		shadows.resolution = { static_cast<float>(mapSize), static_cast<float>(mapSize) };
 		const size_t cascades = static_cast<size_t>((std::clamp)(count, 1, static_cast<int>(kMost)));
 		shadows.shadowCascadeLevels.assign(1, 0.1f);
@@ -278,6 +283,8 @@ void CascadedShadowPass::init(SystemsModule::RenderData& renderDataHandle) {
 		debugData->stringId = "cascadeShadows";
 		cascadesFromNumbers(*cmp);
 	}
+	// What it was made by: a number set after this and before the first frame is a change as any later one.
+	mMapSizeAsked = mapSizeAsked();
 	// Turned to the key light there and then, so the first frame's cascades are cast from it.
 	followKeyLight(renderDataHandle.directional);
 	// And to the key light of each scene loaded after, when it is told of (SceneEvents.h).
@@ -598,10 +605,15 @@ void CascadedShadowPass::gather(SystemsModule::RenderData& renderDataHandle) {
 
 	// The size changed since: the cascades fitted to its texels, the maps made anew as they are drawn (render).
 	if (const int asked = mapSizeAsked(); asked != mMapSizeAsked) {
-		if (mMapSizeAsked != 0) {
-			shadowsComp->resolution = { static_cast<float>(asked), static_cast<float>(asked) };
-		}
+		shadowsComp->resolution = { static_cast<float>(asked), static_cast<float>(asked) };
 		mMapSizeAsked = asked;
+	}
+	// None to be seen: the light as it is, and no maps drawn or looked up in (SunShadowPass then clears to lit).
+	shadowsComp->shadowIntensity = intensityAsked();
+	if (shadowsComp->shadowIntensity <= 0.f) {
+		updateRenderData(renderDataHandle);
+		renderDataHandle.frame.set(FrameId::ShadowCsmDepth, {});
+		return;
 	}
 	shadowsComp->calculateLightSpaceMatrices(renderDataHandle.cameraProjection, renderDataHandle.current.view, renderDataHandle.shadowFocus);
 	const auto lightMatrices = shadowsComp->getLightSpaceMatrices();
@@ -616,19 +628,25 @@ void CascadedShadowPass::gather(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
-	if (!mInited || !mGathered) {
+	if (!mInited) {
+		return;
+	}
+	// Whether they are drawn or not: small ones asked for are small in memory with no shadow cast too.
+	if (const int size = static_cast<int>(mData.resolution.x); size > 0 && size != mMapSize) {
+		makeMaps(size, static_cast<uint32_t>(lightFbos.size()));
+		mData.shadowMapTexture = lightDepthMa;
+		renderDataHandle.frame.set(FrameId::ShadowCsm, { .texture = lightDepthMa, .sampler = lightSampler });
+		if (mGathered) {
+			renderDataHandle.frame.set(FrameId::ShadowCsmDepth, { .texture = lightDepthMa, .sampler = lightDepthSampler });
+		}
+	}
+	if (!mGathered) {
 		return;
 	}
 
 	FUNCTION_BENCHMARK;
 
 	auto rhi = Engine::instance()->rhi();
-	if (const int size = static_cast<int>(mData.resolution.x); size != mMapSize) {
-		makeMaps(size, static_cast<uint32_t>(lightFbos.size()));
-		mData.shadowMapTexture = lightDepthMa;
-		renderDataHandle.frame.set(FrameId::ShadowCsm, { .texture = lightDepthMa, .sampler = lightSampler });
-		renderDataHandle.frame.set(FrameId::ShadowCsmDepth, { .texture = lightDepthMa, .sampler = lightDepthSampler });
-	}
 	// The near ones (holding any of the first kNearReach metres, nearCascades) are drawn every frame: a controlled
 	// character's own shadow and the leaves swaying over the ground about it, kept a frame or two, trailed the running
 	// feet and stepped while the leaves moved smoothly. However many there are: one fitted round the hands alone, for

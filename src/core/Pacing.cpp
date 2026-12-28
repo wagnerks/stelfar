@@ -87,8 +87,12 @@ namespace SFE {
 		return !(config.fixedDeltaTime > 0.f || config.capture.enabled);
 	}
 
-	int pacedFps(const EngineConfig& config) {
-		return realTime(config) ? (std::max)(0, config.maxFps) : 0;
+	int pacedFps(const EngineConfig& config, const int most) {
+		if (!realTime(config)) {
+			return 0;
+		}
+		const int own = (std::max)(0, config.maxFps);
+		return most > 0 && (own == 0 || most < own) ? most : own;
 	}
 
 	void askFineNaps() {

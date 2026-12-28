@@ -79,6 +79,18 @@ namespace SFE::FramePacingTests {
 		EXPECT_EQ(pacedFps(config), 0) << "a capture";
 	}
 
+	TEST(FramePacing, AsFewFramesAsTheRunOrTheNumberHasIt) {
+		EngineConfig config;
+		config.maxFps = 60;
+		EXPECT_EQ(pacedFps(config, 0), 60) << "the run's own";
+		EXPECT_EQ(pacedFps(config, 30), 30);
+		EXPECT_EQ(pacedFps(config, 120), 60) << "never more than the run's";
+		config.maxFps = 0;
+		EXPECT_EQ(pacedFps(config, 30), 30) << "a run with no limit";
+		config.fixedDeltaTime = 0.016f;
+		EXPECT_EQ(pacedFps(config, 30), 0) << "a fixed step waits for nothing";
+	}
+
 	// Every run whose step is the wall clock's waits on it -- its frames for the limit, its tick systems for their ticks --
 	// and has the OS asked for fine naps whatever its limit: the window's 600, a bot's 60, none at all. A stepped run
 	// waits on no clock, and is neither paced nor asks.

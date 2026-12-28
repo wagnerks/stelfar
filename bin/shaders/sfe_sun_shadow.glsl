@@ -25,7 +25,7 @@ struct SfeSunShadow {
     SfeSunCascade data[6];
     vec4 cascadeSplits;
     vec4 cascadeSplits2;
-    vec4 firstWhole; // x the first cascade that holds every caster towards the sun (CsmFrame::firstWhole, cascadeShadow)
+    vec4 firstWhole; // x the first cascade that holds every caster towards the sun (CsmFrame::firstWhole, cascadeShadow); yzw the eye
 };
 
 #ifndef SFE_SHARED_TYPES
@@ -294,23 +294,49 @@ bool shadowUvOk(vec3 proj) {
     return proj.x >= 0.0 && proj.x <= 1.0 && proj.y >= 0.0 && proj.y <= 1.0 && proj.z >= 0.0 && proj.z <= 1.0;
 }
 
-// The first cascade whose own volume holds this fragment, and how far out in it the fragment sits: 0 in the middle, 1
-// where it ends -- at the rim of its circle, or at the map's near or far plane along the light. Each cascade is fitted to
-// a circle around its slice of the view (the first round the player's body when there is one, RenderData::shadowFocus)
-// -- that is what holds the fit still while the camera turns -- and the square map only circumscribes it, so the
-// circle is the region the cascade was built for. Choosing by distance along the view direction instead,
-// as this did, cuts the ground into slabs across the view, and the step between cascades then runs as a
+// From where on, as a share of the way from the eye to a cascade's end, its shadow is handed over to the next one's; and
+// where the last one's fades out. The next map's texels are some four times as wide, its edges as much softer and what is
+// small (a blade of grass) hardly in it, so the two never look the same: handed over in the outer fifth of the circle, a
+// few rows of the picture for a cascade far out, the change stood as an arc on the grass, its shadows dense to one side and
+// gone to the other. Over half the way it goes as slowly as things grow smaller with distance.
+const float kHandoverFrom = 0.5;
+const float kLastFadesFrom = 0.8;
+
+// How far along the way from the eye to where cascade `i` ends the fragment lies, in its own direction: 0 at the eye, 1 at
+// the end, more past it. A cascade ends at the rim of its circle, or at the map's near or far plane along the light. Each is
+// fitted to a circle around its slice of the view (the first round the player's body when there is one,
+// RenderData::shadowFocus) -- that is what holds the fit still while the camera turns -- and the square map only
+// circumscribes it, so the circle is the region the cascade was built for. Choosing by distance along the view direction
+// instead, as this did, cuts the ground into slabs across the view, and the step between cascades then runs as a
 // straight band over the floor. A straight line is the one shape the eye finds in a scene that has none.
 // The planes count as the rim does, and the shadow is handed over towards them alike: under a low sun the ground in a
 // circle runs on past the far plane, and where that met the ground the sharp shadow turned to the next one's soft on
 // just such a line.
+// Told from the eye and not from the circle's middle, which lies ahead of it: by that the place at the eye's own feet was
+// near the end as well. One whose circle the eye is not in (round the body, from behind it) has no such way: how far out
+// from its middle, then, the outer fifth of it the way handed over in.
+float cascadeShare(int i, vec3 worldPos) {
+    vec3 at = worldToShadowUv(i, worldPos) * 2.0 - 1.0;
+    vec3 eye = worldToShadowUv(i, cascadedShadow.firstWhole.yzw) * 2.0 - 1.0;
+    float out2 = dot(eye.xy, eye.xy);
+    if (out2 >= 0.98 || abs(eye.z) >= 0.99) {
+        float edge = max(length(at.xy), abs(at.z));
+        return edge < 1.0 ? mix(kHandoverFrom, 1.0, clamp((edge - 0.8) / 0.2, 0.0, 1.0)) : edge;
+    }
+    // 1 / t of the t where eye + (at - eye) t meets the rim, and the planes.
+    vec3 way = at - eye;
+    float along = dot(eye.xy, way.xy);
+    float share = (along + sqrt(along * along + dot(way.xy, way.xy) * (1.0 - out2))) / (1.0 - out2);
+    return max(share, abs(way.z) / (1.0 - sign(way.z) * eye.z));
+}
+
+// The first cascade whose own volume holds this fragment, and its share of the way to the end of it (cascadeShare).
 int selectCascade(vec3 worldPos, int cc, out float edge) {
     // Past the last one's volume `edge` stays as it left it, over 1, so the caller has the shadow faded out by there
     // instead of letting it stop at the edge of the square map.
     edge = 1.0;
     for (int i = 0; i < cc; ++i) {
-        vec3 at = worldToShadowUv(i, worldPos) * 2.0 - 1.0;
-        edge = max(length(at.xy), abs(at.z));
+        edge = cascadeShare(i, worldPos);
         if (edge <= 1.0) {
             return i;
         }
@@ -387,9 +413,7 @@ float ShadowCascadedCalculation(vec3 fragPosWorldSpace, vec3 Normal, bool card, 
     if (layer + 1 >= cc && edge >= 1.0) {
         return 0.0;
     }
-    // Faded over the outer fifth of the circle, so the change of resolution arrives as a ring that grows
-    // out of the ground rather than an edge.
-    float blend = smoothstep(0.8, 1.0, edge);
+    float blend = smoothstep(kHandoverFrom, 1.0, edge);
     // Only cross-fade into the next cascade when the fragment actually lands inside it.
     // TechniqueVogelCascaded answers "lit" for out-of-range coordinates, so blending towards a
     // cascade that does not cover this fragment faded real shadows out at every boundary.
@@ -409,7 +433,7 @@ float ShadowCascadedCalculation(vec3 fragPosWorldSpace, vec3 Normal, bool card, 
         // Nothing past the last cascade to hand over to. Left alone, the shadow stops wherever its square
         // map ends -- four straight lines across the ground, slanted with the light rather than the view.
         // Faded out over the rim of its circle instead, the same shape every other step now has.
-        return shadow * (1.0 - smoothstep(0.8, 1.0, edge));
+        return shadow * (1.0 - smoothstep(kLastFadesFrom, 1.0, edge));
     }
 
     return fade ? mix(shadow, cascadeShadow(layer + 1, fragPosWorldSpace, Normal, card, scatter), blend) : shadow;

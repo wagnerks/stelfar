@@ -105,6 +105,11 @@ is described in its header.
   round where none is (a blade thinner than a texel; four pairs of gathers), and exactly a texel's value where all four
   are alike, so a shadow whole over a pixel stays 1.0 and what the lighting leaves out under it stays out. At 4K, 2026-12-01: the sun's shadow 0.71-0.78 -> 0.22-0.24 ms,
   the haze 0.38 -> 0.17, the reflections 0.30 -> 0.21.
+- **A cascade handed over to the next** (`cascadeShare`, `kHandoverFrom`, sfe_sun_shadow.glsl): from half the way between
+  the eye and where a cascade ends its shadow gives way to the next one's, whose texels are some four times as wide. Over
+  the outer fifth of the circle, as before, the change stood on grass as an arc. The way is told from the eye (it is in the
+  block, `firstWhole.yzw`), not from the circle's middle, which lies ahead of it. A pixel looks up one of the two maps, by a
+  4x4 pattern that is smoothed after, so the wider passage costs nothing: 0.69 ms at 1440p both ways, 2026-12-28.
 - **Sun cascades that hold only what is near them** (`CascadedShadowPass::firstWhole`, `CsmFrame::firstWhole`): past a
   cascade's near pad (`ShadowCascade::nearPad`, metres along the light from its map's near plane to its slice) every
   shadow is as soft as a shadow gets (the sun's width has spread it to the widest penumbra), so a finer map than one

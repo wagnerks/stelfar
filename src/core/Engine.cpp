@@ -75,11 +75,11 @@ namespace SFE {
 
 	namespace {
 		// The display last put on the screen (Engine::update), to tell a new one by.
-		std::optional<Render::DisplaySettings> gShownDisplay;
 
 		// The frame limit of the one engine a process has (Engine::instance): set by start(), waited out at the end of
 		// every update (core/Pacing.h).
 		FramePacer gPacer;
+		int gPacedFps = 0;
 
 		// The window as the device sees it from its own thread: taken by the main thread each frame, after the window's
 		// events, since what the window is (GLFW's) is asked on the main thread only. The main thread itself asks the
@@ -292,7 +292,7 @@ namespace SFE {
 				}
 			}, Tasks::Priority::Background, "Unused cache taken away");
 		}
-		gPacer.start(pacedFps(*mConfig));
+		gPacer.start(gPacedFps = pacedFps(*mConfig));
 	}
 
 
@@ -988,15 +988,7 @@ namespace SFE {
 		}
 
 		// The display the player set (Window::setDisplay), put on the screen between frames. A picture of another size has
-		// every pass make its targets again, and the camera takes its new shape. The device's thread may still record the
-		// frame before with the window's sizes as they were: a new display waits for it.
-		if (mWindow) {
-			if (const auto* display = mWindow->display(); display && (!gShownDisplay || display->mode != gShownDisplay->mode
-				|| display->width != gShownDisplay->width || display->height != gShownDisplay->height || display->scale != gShownDisplay->scale)) {
-				Render::DeviceThread::run([] {}, "Display");
-				gShownDisplay = *display;
-			}
-		}
+		// every pass make its targets again, and the camera takes its new shape.
 		if (mWindow && mWindow->applyDisplay()) {
 			// The window's new sizes, for the device's thread.
 			takeSurface();
@@ -1057,6 +1049,12 @@ namespace SFE {
 
 		//getWindow()->swapBuffers();
 
+		// The run's own limit, or a lower one as the number has it now.
+		static int& mostFrames = Params::value("Frame", "most a second", 0, { .help = "Frames a second at most, where that is fewer "
+			"than the run is held to (--max-fps): 0 as the run has it.", .min = 0.f, .max = 1000.f });
+		if (const int fps = pacedFps(*mConfig, mostFrames); fps != gPacedFps) {
+			gPacer.start(gPacedFps = fps);
+		}
 		if (gPacer.paced()) {
 			SFE_PROFILE_ZONE(Debug::Profiler::kIdle);
 			gPacer.endFrame();

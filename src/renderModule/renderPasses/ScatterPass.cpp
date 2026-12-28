@@ -1479,7 +1479,9 @@ void ScatterPass::prepare(SystemsModule::RenderData& renderDataHandle) {
 	} told{ s };
 	const float ppu = LodRule::sfeLodPixelsPerUnit(renderDataHandle.current.projection[1][1]);
 	Scatter::screen(ppu);
-	if (!s.enabled || s.shapes.empty() || !s.placePipeline || !s.cullPipeline || !s.posePipeline) {
+	static bool& drawn = Params::value("Scatter", "drawn", true, { .help = "Whether the scattered things (grass, stones) are placed "
+		"and drawn at all: off, the bare ground, as to spare the GPU." });
+	if (!drawn || !s.enabled || s.shapes.empty() || !s.placePipeline || !s.cullPipeline || !s.posePipeline) {
 		return;
 	}
 	auto* rhi = Engine::instance()->rhi();
