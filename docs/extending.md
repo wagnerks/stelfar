@@ -40,6 +40,12 @@ is described in its header.
   so and were all drawn as the first (`SfeScatterPlaced::bits`). A float's own bits put in a word (`floatBitsToUint`, as
   for an atomic max) and read back are a float and stay. `Shaders.NoWholeNumberRidesInAFloat` holds the engine's shaders
   to it.
+- **A material's shaders are made in the background** (`Render::MaterialPipelines`, the G-buffer's and the transparent pass's):
+  while the world first shown is loading, a pipeline a material calls for is made at once; from then on it is made on a
+  worker, and the frame does not wait (a shader never drawn before took over a second of a frame to compile). Till it is
+  there the thing is drawn by the plain G-buffer shader where that is made, a cut-out or a see-through one not at all; those
+  on their way are `shaders` in the bridge's `pending`. A pass of the application's own that makes pipelines by what its
+  materials name keeps them in one of these.
 - **Shader variants and rounds**: a shader's path may name a variant of its file, `shaders/x.fs?NAME=VALUE&FLAG`, each
   item a `#define` put in after the file's `#version` (a name alone is 1); each variant is a program of its own, compiled,
   cached and reloaded by that name. A material's G-buffer shader that has a line `#define SFE_ROUNDS n` is drawn in
