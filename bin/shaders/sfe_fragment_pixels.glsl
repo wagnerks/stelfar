@@ -1,4 +1,5 @@
-// Included by a fragment shader, after its SFE_COARSE_SHADING where it has it.
+// Included by a fragment shader, after its SFE_COARSE_SHADING where it has it: defined before its first include, as what
+// the others share includes this too (sfe_material.glsl, sfe_decals.glsl).
 #ifndef SFE_FRAGMENT_PIXELS_GLSL
 #define SFE_FRAGMENT_PIXELS_GLSL
 
@@ -12,6 +13,18 @@ vec2 sfeFragmentPixels() {
 #else
     return vec2(1.0);
 #endif
+}
+
+// How much `v` changes over one pixel of the render, across and down together: fwidth of it, but the same where the block
+// is shaded coarsely as where it is not. What is faded out or left out by how much a pixel spans goes by this: by fwidth
+// it was gone a step nearer the eye in the coarse blocks, and they stood out of the picture as squares.
+float sfePixelWidth(float v) {
+    vec2 pixels = sfeFragmentPixels();
+    return abs(dFdx(v)) / pixels.x + abs(dFdy(v)) / pixels.y;
+}
+vec2 sfePixelWidth(vec2 v) {
+    vec2 pixels = sfeFragmentPixels();
+    return abs(dFdx(v)) / pixels.x + abs(dFdy(v)) / pixels.y;
 }
 
 #endif

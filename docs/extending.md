@@ -77,16 +77,22 @@ is described in its header.
   for 25, for the rigid meshes, nearly all of a scene (the G-buffer 0.2-0.3 ms the cheaper on a meadow and on a bog, up
   to that in a forest). To weigh a vertex shader's skin, don't cut it out of the skinned meshes too: posed no more, the body seen from
   its own eyes stands over the camera and hides most of the view, which looks like milliseconds saved.
-- **Coarse shading**: a G-buffer shader that has a line `#define SFE_COARSE_SHADING` shades a block of pixels at once
+- **Coarse shading**: a G-buffer shader that has a line `#define SFE_COARSE_SHADING` (before its first include) shades a block of pixels at once
   where the frame before was plain enough there, the depth and the tests still each pixel's: one drawn in rounds in its
   rounds, one of one round (`g_buffer_solid.fs`) as it is. Not a shader that cuts pixels out (a `discard` in a block
   takes the whole block) or writes its own depth. GeometryPass makes the rate image before the G-buffer
   (`updateShadingRate`, `shading_rate.cs`, a work group a block: a texel a block
   of 16 x 16, judged from the last frame's picture where each pixel was, by the velocity): a block goes two wide or two
   high where its pixels side by side differ by less than `Render/coarseError`, root of the mean square, so a few strong
-  strokes on a plain face (a dial's print) keep it fine. Such a shader reads its maps by the derivatives of one pixel,
-  its own over `sfeFragmentPixels()` (`sfe_fragment_pixels.glsl`): read by the coarse fragment's, the detail that would
-  bring the block back to fine is never drawn. `Render/coarseShading` off, or
+  strokes on a plain face (a dial's print) keep it fine; and by no more than the block's own grain the other way hides
+  (`Render/coarseHides` times it, from `Render/coarsePlainError` up), so lines on a plain face (ripples, planks) are
+  shaded coarsely along themselves alone. Such a shader takes one pixel for whatever goes by how much a pixel spans, or
+  its coarse blocks stand out of the picture as squares: its derivatives over `sfeFragmentPixels()`, and
+  `sfePixelWidth()` in the place of `fwidth` (`sfe_fragment_pixels.glsl`; `sfeFilteredRoughness` and `sfeDecals` do).
+  Read by the coarse fragment's, the detail that would bring the block back to fine is never drawn, and what fades out
+  with distance is gone a step nearer the eye there. What a coarse block cannot show at all (lines two pixels apart come
+  out one plain tone) is found by shading each block finely one frame in `Render/coarseLooked`, by turns, and judging it by
+  that: it stays fine from then on. `Render/coarseShading` off, or
   a device without VK_KHR_fragment_shading_rate (`SFE_NO_SHADING_RATE=1` leaves it off), shades every pixel alone. A
   pipeline asks for it by `GraphicsPipelineDesc::coarseShading`, in a pass with `RenderPassDesc::shadingRate` and a
   framebuffer with `FramebufferDesc::shadingRate`.
