@@ -153,6 +153,12 @@ namespace SFE {
 			return;
 		}
 		*mConfig = config;
+		// This thread is the main one from here on, the window's and, till the device's own starts, the device's: work asked
+		// of the device before initThread runs right here (DeviceThread::run). Told no sooner than in initThread, it was
+		// queued for a thread nobody was yet and waited for without end: a display put on the window before the start.
+		mMainThreadID = std::this_thread::get_id();
+		// What the workers queue for the main thread (Tasks::runOn), run where it waits and between frames.
+		Tasks::become(Tasks::Thread::Main);
 		Params::setFile(config.numbersFile);
 		Render::setRhiLogSink([](const Render::RhiLogLevel level, const char* message) {
 			if (level == Render::RhiLogLevel::Error || level == Render::RhiLogLevel::Fatal) {
@@ -190,14 +196,11 @@ namespace SFE {
 			return;
 		}
 
-		mMainThreadID = std::this_thread::get_id();
 		Debug::Profiler::nameThread("Main");
 		// On this thread, the one it samples.
 		if (const char* samplesPath = std::getenv("LONG_FRAME_SAMPLES")) {
 			Debug::LongFrameSampler::start(samplesPath);
 		}
-		// What the workers queue for the main thread (Tasks::runOn), run where it waits and between frames.
-		Tasks::become(Tasks::Thread::Main);
 		// The numbers the engine and the application are tuned by, as the application's numbers file has them
 		// (EngineConfig::numbersFile; none named, none read), before any system or pass is made: what reads a number once,
 		// as it is made, gets the file's. The debug view first, so --debug-term's value is taken now.
