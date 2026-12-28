@@ -5,6 +5,7 @@
 
 #include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
+#include "renderModule/MaterialPipelines.h"
 #include "renderModule/renderPasses/FinalDepthTargets.h"
 #include "renderModule/renderPasses/RenderPass.h"
 #include "renderModule/GpuScene.h"
@@ -32,7 +33,7 @@ namespace SFE::Render::RenderPasses {
 		SfeTransparentBlock mParams{};
 		TransparentLayer mLayer;
 		GraphicsPipelineDesc mPipelineDesc; // all but the fragment shader
-		std::unordered_map<std::string, Held<PipelineHandle>> mPipelines;
+		MaterialPipelines mPipelines;
 		Held<DescriptorSetLayoutHandle> mLayout;
 		// The modules of every pipeline made, the lazy ones among them.
 		std::vector<Held<ShaderModuleHandle>> mShaders;
