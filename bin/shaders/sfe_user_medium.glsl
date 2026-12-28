@@ -12,10 +12,17 @@
 // and writes the colour the light scattered in it is multiplied by and its phase's anisotropy, on every path. The pass
 // lights it as it lights the scene's media.
 //
-// The engine's own: no medium.
+// sfeUserMediumLight, given the same, returns what the light every medium along that stretch scatters is multiplied by, the
+// scene's and the application's own alike: under 1 where something the pass knows nothing of keeps the light from the air
+// there (clouds of the application's own over a part of the land), which would else glow as bright as in the open.
+//
+// The engine's own: no medium, and all of the light.
 float sfeUserMedium(vec3 camera, vec3 dir, float rayLength, out vec3 colour, out float anisotropy) {
     colour = vec3(1.0);
     anisotropy = 0.0;
     return 0.0;
+}
+vec3 sfeUserMediumLight(vec3 camera, vec3 dir, float rayLength) {
+    return vec3(1.0);
 }
 #endif

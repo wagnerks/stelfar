@@ -30,7 +30,8 @@ Media are drawn at full resolution before the transparent surfaces, so what refr
 no environment. The `VolumeLight` pass prepares a smaller grid of shadowed directional light for the shafts among what
 casts shadows; with `volumetric` off that grid is skipped and the media stay.
 
-A density no shape gives is an application's own: `sfeUserMedium` in `sfe_user_medium.glsl`.
+A density no shape gives is an application's own: `sfeUserMedium` in `sfe_user_medium.glsl`. So is what keeps the light from
+the air: `sfeUserMediumLight` there, what the light all the media along the ray scatter is multiplied by.
 
 ## Ambient volumes
 

@@ -25,7 +25,7 @@ is described in its header.
   `sfeUserMirrorsSun`, `sfeUserMirrorsSky`, `sfeUserMirrorsLamp`: spots of the lights it mirrors besides, of the application's own
   shape, the light in a drawn eye;
   `sfeUserSunShadow`, `sfeUserAir`, `sfeUserOutlined`: how an outline is drawn); the finished picture's grade
-  (`sfeUserGrade`, in the tonemap); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`);
+  (`sfeUserGrade`, in the tonemap); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`, `sfeUserMediumLight`);
   ground (`sfeUserGroundOffset`); specks round the camera and their outlines (`sfeUserFieldSpeck`, `sfeUserOutline` in
   `sfe_user_speck.glsl`: a field's speck worked out from its number, the time and the field's words; `Particles::field`
   gives the fields, docs/primitives.md "Particles"). A G-buffer shader of the application's own that defines `SFE_GBUFFER_DEPTH`,
