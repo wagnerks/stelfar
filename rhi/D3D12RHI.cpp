@@ -1021,10 +1021,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 		rgba.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
 		for (int y = 0; y < height; ++y) {
 			const auto* row = static_cast<const uint8_t*>(mapped) + static_cast<size_t>(y) * footprint.Footprint.RowPitch;
-			uint8_t* out = rgba.data() + static_cast<size_t>(y) * static_cast<size_t>(width) * 4u;
-			for (int x = 0; x < width; ++x) {
-				texelToRgba8(desc.format, row + static_cast<size_t>(x) * texelBytes, out + static_cast<size_t>(x) * 4u);
-			}
+			texelsToRgba8(desc.format, row, texelBytes, static_cast<size_t>(width), rgba.data() + static_cast<size_t>(y) * static_cast<size_t>(width) * 4u);
 		}
 		const D3D12_RANGE none{ 0, 0 };
 		staging->Unmap(0, &none);

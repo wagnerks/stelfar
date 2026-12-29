@@ -280,4 +280,16 @@ namespace SFE::Render {
 		}
 		return true;
 	}
+
+	// `count` texels `texelBytes` apart, each by texelToRgba8, one after another into `out`; those kept as RGBA8 as they are,
+	// at once: a whole frame of them is read back while the game goes on.
+	inline void texelsToRgba8(const TextureFormat format, const uint8_t* texels, const size_t texelBytes, const size_t count, uint8_t* out) {
+		if (texelBytes == 4 && (format == TextureFormat::RGBA8 || format == TextureFormat::SRGB8_ALPHA8)) {
+			std::memcpy(out, texels, count * 4);
+			return;
+		}
+		for (size_t i = 0; i < count; ++i) {
+			texelToRgba8(format, texels + i * texelBytes, out + i * 4);
+		}
+	}
 }

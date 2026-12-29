@@ -314,9 +314,7 @@ void main() {
 		const auto* src = static_cast<const uint8_t*>(mappedInfo.pMappedData);
 		const size_t texels = static_cast<size_t>(width) * static_cast<size_t>(height);
 		rgba.resize(texels * 4u);
-		for (size_t i = 0; i < texels; ++i) {
-			texelToRgba8(format, src + i * static_cast<size_t>(texelBytes), rgba.data() + i * 4u);
-		}
+		texelsToRgba8(format, src, static_cast<size_t>(texelBytes), texels, rgba.data());
 		destroyStagingBuffer(staging, stagingAlloc);
 		return true;
 	}

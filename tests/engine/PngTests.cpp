@@ -5,6 +5,7 @@
 #include <random>
 
 #include "assetsModule/TextureHandler.h"
+#include "multithreading/Tasks.h"
 #include "renderModule/FrameCapture.h"
 
 namespace {
@@ -79,4 +80,16 @@ TEST(Png, LongRunsAndFarRepeatsComeBackWhole) {
 	size_t bytes = 0;
 	const auto read = roundTrip(rgba, width, height, bytes, "sfe_png_runs.png");
 	EXPECT_EQ(read, std::vector<unsigned char>(rgba.begin(), rgba.end()));
+}
+
+TEST(Png, EncodedOnSeveralThreadsAtOnceItIsTheSame) {
+	const auto rgba = picture(320, 200, false);
+	const auto alone = SFE::Render::encodePng(rgba, 320, 200);
+	ASSERT_FALSE(alone.empty());
+	std::vector<std::vector<uint8_t>> all(8);
+	SFE::Tasks::forEach(all.size(), [&](const size_t i) { all[i] = SFE::Render::encodePng(rgba, 320, 200); }, 1);
+	for (const auto& one : all) {
+		EXPECT_EQ(one, alone);
+	}
+	EXPECT_TRUE(SFE::Render::encodePng(rgba, 320, 201).empty()) << "fewer pixels than it is to be of";
 }
