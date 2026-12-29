@@ -24,19 +24,15 @@ namespace SFE::Render {
 			return roomWithSpare(entities, kLeastCapacity);
 		}
 
-		// One of `capacity` entities with `words` in it, 0s after them.
-		BufferHandle makeBuffer(RenderHardwareInterface& rhi, const std::vector<EntityUser::Words>& words, const size_t capacity) {
+		// One of `capacity` entities, what is in it not said.
+		BufferHandle makeBuffer(RenderHardwareInterface& rhi, const size_t capacity) {
 			BufferDesc desc;
 			desc.size = capacity * sizeof(EntityUser::Words);
 			desc.usage = BufferUsage::Storage;
 			desc.cpuAccess = CpuAccess::None;
 			desc.debugName = "EntityWords";
 			desc.always = "a place for every entity";
-			const auto buffer = rhi.createBuffer(desc);
-			if (!words.empty()) {
-				rhi.updateBuffer(buffer, 0, words.size() * sizeof(EntityUser::Words), words.data());
-			}
-			return buffer;
+			return rhi.createBuffer(desc);
 		}
 	}
 
@@ -58,10 +54,8 @@ namespace SFE::Render {
 			return;
 		}
 		std::lock_guard lock(mMutex);
-		if (entity >= mWords.size()) {
-			mWords.resize(static_cast<size_t>(entity) + 1, Words{});
-		}
-		auto& held = mWords[entity];
+		mEnd = (std::max)(mEnd, static_cast<size_t>(entity) + 1);
+		auto& held = mWords.take(entity);
 		if (held == words) {
 			return;
 		}
@@ -78,21 +72,19 @@ namespace SFE::Render {
 
 	void EntityUser::clear(const ecss::EntityId entity, const uint32_t kind) {
 		std::lock_guard lock(mMutex);
-		if (entity >= mWords.size()) {
+		const auto* held = mWords.find(entity);
+		if (!held || (kind != 0 && (*held)[kKind] != kind)) {
 			return;
 		}
-		auto& held = mWords[entity];
-		if (held[kKind] == 0 || (kind != 0 && held[kKind] != kind)) {
-			return;
-		}
-		held = {};
+		mWords.erase(entity);
 		mDirty.push_back(entity);
 		mKindChanged.push_back(entity);
 	}
 
 	EntityUser::Words EntityUser::get(const ecss::EntityId entity) const {
 		std::lock_guard lock(mMutex);
-		return entity < mWords.size() ? mWords[entity] : Words{};
+		const auto* held = mWords.find(entity);
+		return held ? *held : Words{};
 	}
 
 	std::vector<ecss::EntityId> EntityUser::takeKindChanges() {
@@ -107,12 +99,27 @@ namespace SFE::Render {
 			return;
 		}
 		mRhi = &rhi;
-		// What was written before is in it, nothing left to send. The room to spare is the buffer's alone, never the
-		// store's: a store grown to it would be given more on top each time the buffer is made anew.
-		mCapacity = capacityFor(mWords.size());
-		mBuffer = makeBuffer(rhi, mWords, mCapacity);
+		// What was written before is in it, nothing left to send.
+		mCapacity = capacityFor(mEnd);
+		stageAll();
+		send(std::exchange(mStaged, {}));
+	}
+
+	void EntityUser::stageAll() {
 		mDirty.clear();
 		mStaged = {};
+		mStaged.whole = true;
+		mStaged.end = mEnd;
+		for (size_t index = 0; index < mWords.pages(); ++index) {
+			const auto* words = mWords.page(index);
+			const size_t first = index * mWords.kPageSize;
+			if (!words || first >= mEnd) {
+				continue;
+			}
+			const size_t count = (std::min)(size_t{ mWords.kPageSize }, mEnd - first);
+			mStaged.runs.emplace_back(static_cast<uint32_t>(first), static_cast<uint32_t>(count));
+			mStaged.words.insert(mStaged.words.end(), words, words + count);
+		}
 	}
 
 	void EntityUser::stage() {
@@ -120,18 +127,20 @@ namespace SFE::Render {
 		if (!mRhi || mDirty.empty()) {
 			return;
 		}
-		if (mStaged.whole || mWords.size() > mCapacity) {
-			// An id past the buffer: the whole store into one that holds it.
-			if (mWords.size() > mCapacity) {
-				mCapacity = capacityFor(mWords.size());
+		if (mStaged.whole || mEnd > mCapacity) {
+			// An id past the buffer: every word into one that holds it.
+			if (mEnd > mCapacity) {
+				mCapacity = capacityFor(mEnd);
 			}
-			mStaged = { {}, mWords, true };
-			mDirty.clear();
+			stageAll();
 			return;
 		}
 		for (const auto& [first, count] : runsOf(std::exchange(mDirty, {}))) {
 			mStaged.runs.emplace_back(first, count);
-			mStaged.words.insert(mStaged.words.end(), mWords.begin() + first, mWords.begin() + first + count);
+			for (uint32_t id = first; id < first + count; ++id) {
+				const auto* held = mWords.find(id);
+				mStaged.words.push_back(held ? *held : Words{});
+			}
 		}
 	}
 
@@ -140,17 +149,37 @@ namespace SFE::Render {
 		if (!mRhi) {
 			return;
 		}
-		auto staged = std::exchange(mStaged, {});
+		send(std::exchange(mStaged, {}));
+	}
+
+	void EntityUser::send(const Staged& staged) {
+		const auto put = [&](const size_t first, const size_t count, const Words* words) {
+			mRhi->updateBuffer(mBuffer, first * sizeof(Words), count * sizeof(Words), words);
+		};
 		if (staged.whole) {
 			// The RHI keeps the old one until the frames that may bind it have finished; RenderSystem writes binding 37
 			// again as the id changes.
-			mRhi->destroyBuffer(mBuffer);
-			mBuffer = makeBuffer(*mRhi, staged.words, mCapacity);
-			return;
+			if (mBuffer) {
+				mRhi->destroyBuffer(mBuffer);
+			}
+			mBuffer = makeBuffer(*mRhi, mCapacity);
+			// Nobody's words between the runs.
+			static const std::vector<Words> kNone(mWords.kPageSize, Words{});
+			size_t at = 0;
+			const auto clearTo = [&](const size_t end) {
+				for (; at < end; at += (std::min)(kNone.size(), end - at)) {
+					put(at, (std::min)(kNone.size(), end - at), kNone.data());
+				}
+			};
+			for (const auto& [first, count] : staged.runs) {
+				clearTo(first);
+				at = static_cast<size_t>(first) + count;
+			}
+			clearTo(staged.end);
 		}
 		size_t at = 0;
 		for (const auto& [first, count] : staged.runs) {
-			mRhi->updateBuffer(mBuffer, static_cast<size_t>(first) * sizeof(Words), static_cast<size_t>(count) * sizeof(Words), staged.words.data() + at);
+			put(first, count, staged.words.data() + at);
 			at += count;
 		}
 	}
@@ -159,6 +188,7 @@ namespace SFE::Render {
 		letGoOfDevice();
 		std::lock_guard lock(mMutex);
 		mWords.clear();
+		mEnd = 0;
 		mKindChanged.clear();
 	}
 	void EntityUser::letGoOfDevice() {

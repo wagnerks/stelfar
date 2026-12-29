@@ -51,7 +51,7 @@ namespace SFE::SceneAggregatesTests {
 	using Render::SceneTree;
 	using Render::SceneTreeOptions;
 	using Item = SceneTree::Item;
-	using Source = SceneAggregates::Source;
+	using Voxels = SceneAggregates::Voxels;
 	using VoxelDraw::Triangle;
 
 	constexpr float kPi = 3.14159265f;
@@ -270,15 +270,29 @@ namespace SFE::SceneAggregatesTests {
 		uint32_t mask = 3u;
 	};
 
-	void tell(SceneAggregates& aggregates, const std::vector<uint32_t>& objects, const std::vector<Copy>& copies) {
+	// The cells with where each copy stands, as it was last told of: what their owner keeps for them.
+	struct Places {
+		std::vector<Math::Mat4> places;
+	};
+	struct Cells : Places, SceneAggregates {
+		explicit Cells(SceneTree& tree, const SceneAggregateOptions& options = {})
+			: SceneAggregates(tree, [this](const uint32_t object) { return places[object]; }, options) {}
+		void stands(const uint32_t object, const Math::Mat4& at) {
+			places.resize((std::max)(places.size(), size_t{ object } + 1), Math::Mat4{ 1.f });
+			places[object] = at;
+		}
+	};
+
+	void tell(Cells& aggregates, const std::vector<uint32_t>& objects, const std::vector<Copy>& copies) {
 		std::vector<Item> items;
-		std::vector<Source> sources;
+		std::vector<Voxels> voxels;
 		for (const uint32_t o : objects) {
 			const Copy& c = copies[o];
 			items.push_back(itemOf(*c.shape, c.transform, c.reach, c.mask));
-			sources.push_back({ c.shape->voxels, c.transform });
+			voxels.push_back(c.shape->voxels);
+			aggregates.stands(o, c.transform);
 		}
-		aggregates.set(objects, items, sources);
+		aggregates.set(objects, items, voxels);
 	}
 
 	// Every cell made, as a load does before it shows.
@@ -444,7 +458,7 @@ namespace SFE::SceneAggregatesTests {
 	TEST(SceneAggregates, TheWalkDrawsEveryCopyOnceAndStopsAtTheFirstCellThatStandsIn) {
 		World w = randomWorld(3000, 21);
 		SceneTree tree(SceneTreeOptions{ 8.f, 9 });
-		SceneAggregates aggregates(tree, SceneAggregateOptions{ 16, 4 });
+		Cells aggregates(tree, SceneAggregateOptions{ 16, 4 });
 		std::vector<uint32_t> all(w.copies.size());
 		std::iota(all.begin(), all.end(), 0u);
 		tell(aggregates, all, w.copies);
@@ -476,7 +490,7 @@ namespace SFE::SceneAggregatesTests {
 	TEST(SceneAggregates, ACellStandsInOnlyForCopiesNoLargerThanTheViewAllows) {
 		World w = randomWorld(3000, 21);
 		SceneTree tree(SceneTreeOptions{ 8.f, 9 });
-		SceneAggregates aggregates(tree, SceneAggregateOptions{ 16, 4 });
+		Cells aggregates(tree, SceneAggregateOptions{ 16, 4 });
 		std::vector<uint32_t> all(w.copies.size());
 		std::iota(all.begin(), all.end(), 0u);
 		tell(aggregates, all, w.copies);
@@ -572,11 +586,11 @@ namespace SFE::SceneAggregatesTests {
 		std::vector<uint32_t> all(w.copies.size());
 		std::iota(all.begin(), all.end(), 0u);
 		SceneTree everyTree(SceneTreeOptions{ 8.f, 9 });
-		SceneAggregates every(everyTree, SceneAggregateOptions{ 16, 4, 0 });
+		Cells every(everyTree, SceneAggregateOptions{ 16, 4, 0 });
 		tell(every, all, w.copies);
 		makeAll(every);
 		SceneTree askedTree(SceneTreeOptions{ 8.f, 9 });
-		SceneAggregates asked(askedTree, SceneAggregateOptions{ 16, 4, 0 });
+		Cells asked(askedTree, SceneAggregateOptions{ 16, 4, 0 });
 		tell(asked, all, w.copies);
 		std::mt19937 rng(5);
 		size_t made = 0;
@@ -617,7 +631,7 @@ namespace SFE::SceneAggregatesTests {
 		std::vector<uint32_t> all(w.copies.size());
 		std::iota(all.begin(), all.end(), 0u);
 		SceneTree tree(SceneTreeOptions{ 8.f, 9 });
-		SceneAggregates aggregates(tree, SceneAggregateOptions{ 16, 4, 1 });
+		Cells aggregates(tree, SceneAggregateOptions{ 16, 4, 1 });
 		tell(aggregates, all, w.copies);
 		// Above two clumps far apart (copies 0 and 3 lie about clumps 0 and 3), looking down.
 		const auto above = [&](const uint32_t copy) {
@@ -663,7 +677,7 @@ namespace SFE::SceneAggregatesTests {
 	TEST(SceneAggregates, AChangeMakesTheCellsOverItStaleUntilMadeAgain) {
 		World w = randomWorld(600, 33);
 		SceneTree tree(SceneTreeOptions{ 8.f, 9 });
-		SceneAggregates aggregates(tree, SceneAggregateOptions{ 16, 4 });
+		Cells aggregates(tree, SceneAggregateOptions{ 16, 4 });
 		std::vector<uint32_t> all(w.copies.size());
 		std::iota(all.begin(), all.end(), 0u);
 		tell(aggregates, all, w.copies);
@@ -733,7 +747,7 @@ namespace SFE::SceneAggregatesTests {
 	TEST(SceneAggregates, WhatChangedIsToldOnceAndAHeldAggregateOutlivesItsCell) {
 		World w = randomWorld(400, 41);
 		SceneTree tree(SceneTreeOptions{ 8.f, 9 });
-		SceneAggregates aggregates(tree, SceneAggregateOptions{ 16, 4 });
+		Cells aggregates(tree, SceneAggregateOptions{ 16, 4 });
 		std::vector<uint32_t> all(w.copies.size());
 		std::iota(all.begin(), all.end(), 0u);
 		tell(aggregates, all, w.copies);
@@ -795,7 +809,7 @@ namespace SFE::SceneAggregatesTests {
 		copies[1] = { wall.get(), placed({ 1.f, 0.f, 1.f }, 30.f, 0.f, 1.f), 60.f, 3u };
 		copies[2] = { &none, placed({ 40.f, 0.f, 3.f }, 0.f, 0.f, 1.f), 0.f, 3u };
 		SceneTree tree(SceneTreeOptions{ 8.f, 6 });
-		SceneAggregates aggregates(tree);
+		Cells aggregates(tree);
 		tell(aggregates, { 0u, 1u, 2u }, copies);
 		makeAll(aggregates);
 		const auto missing = [&](const uint32_t object) { return aggregates.aggregateOf(tree.nodeOf(object))->missing; };
@@ -837,7 +851,7 @@ namespace SFE::SceneAggregatesTests {
 				copies.push_back({ crown.get(), placed({ 1.f + 1.5f * i, 0.f, 2.f + 0.5f * i }, 40.f * i, 0.f, 1.f), 0.f, 3u });
 			}
 			SceneTree tree(treeOptions);
-			SceneAggregates aggregates(tree, options);
+			Cells aggregates(tree, options);
 			tell(aggregates, { 0u, 1u, 2u, 3u }, copies);
 			makeAll(aggregates);
 			const uint32_t cell = tree.nodeOf(0);
@@ -880,7 +894,7 @@ namespace SFE::SceneAggregatesTests {
 			sheet->make(modelOptions, finer);
 			ASSERT_LE(sheet->voxels->levels.front().edge, floor);
 			SceneTree tree(treeOptions);
-			SceneAggregates aggregates(tree, options);
+			Cells aggregates(tree, options);
 			std::vector<Copy> copies;
 			std::string why;
 			float most = 0.f; // the largest stretch in the cell
@@ -986,7 +1000,7 @@ namespace SFE::SceneAggregatesTests {
 			w.copies.push_back(c);
 		}
 		SceneTree tree(SceneTreeOptions{ 8.f, 4 });
-		SceneAggregates aggregates(tree, SceneAggregateOptions{ 32, 4 });
+		Cells aggregates(tree, SceneAggregateOptions{ 32, 4 });
 		std::vector<uint32_t> all(w.copies.size());
 		std::iota(all.begin(), all.end(), 0u);
 		tell(aggregates, all, w.copies);
@@ -1026,7 +1040,7 @@ namespace SFE::SceneAggregatesTests {
 				copies.push_back({ shape, placed(Math::Vec3{ 3.f, 0.3f, 20.f } + along * (2.f * i), yaw, 0.f, 1.f), 0.f, 3u });
 			}
 			SceneTree tree(SceneTreeOptions{ 8.f, 4 });
-			SceneAggregates aggregates(tree, SceneAggregateOptions{ 64, 4 });
+			Cells aggregates(tree, SceneAggregateOptions{ 64, 4 });
 			std::vector<uint32_t> all(copies.size());
 			std::iota(all.begin(), all.end(), 0u);
 			tell(aggregates, all, copies);
@@ -1089,7 +1103,7 @@ namespace SFE::SceneAggregatesTests {
 		World w = randomWorld(800, 77);
 		const auto made = [&](const bool roundabout) {
 			auto tree = std::make_unique<SceneTree>(SceneTreeOptions{ 8.f, 9 });
-			auto aggregates = std::make_unique<SceneAggregates>(*tree, SceneAggregateOptions{ 16, 4 });
+			auto aggregates = std::make_unique<Cells>(*tree, SceneAggregateOptions{ 16, 4 });
 			std::vector<uint32_t> order(w.copies.size());
 			std::iota(order.begin(), order.end(), 0u);
 			if (roundabout) {
@@ -1282,6 +1296,10 @@ namespace SFE::SceneAggregatesTests {
 		// representation draws.
 		std::vector<uint32_t> ids;
 		std::vector<Item> items;
+		struct Source {
+			Voxels voxels;
+			Math::Mat4 transform;
+		};
 		std::vector<Source> sources;
 		std::vector<Math::Vec3> feet;
 		size_t near = 0;
@@ -1383,8 +1401,13 @@ namespace SFE::SceneAggregatesTests {
 		// wants nothing more; the cameras one after another, what is held kept within the budget.
 		for (const float threshold : { 1.f, 2.f, 4.f }) {
 			SceneTree tree(treeOptions);
-			SceneAggregates aggregates(tree, cellOptions);
-			aggregates.set(ids, items, sources);
+			Cells aggregates(tree, cellOptions);
+			std::vector<Voxels> told;
+			for (const uint32_t id : ids) {
+				aggregates.stands(id, sources[id].transform);
+				told.push_back(sources[id].voxels);
+			}
+			aggregates.set(ids, items, told);
 			size_t made = 0;
 			size_t rounds = 0;
 			size_t mostHeld = 0;

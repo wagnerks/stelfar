@@ -64,7 +64,6 @@ namespace SFE::Render {
 		struct Placement {
 			uint32_t object = 0;
 			uint32_t shape = 0;
-			Math::Mat4 transform{ 1.f };
 			Math::Vec3 lo{ 0.f }; // its box in the world
 			Math::Vec3 hi{ 0.f };
 			uint32_t kinds = 0;   // the lists its shape's parts are drawn into, each 1 << the list's
@@ -95,7 +94,8 @@ namespace SFE::Render {
 			float nearFade = 0.f;       // the reach of the near fade round the eye; 0 none
 		};
 
-		SceneCopies();
+		// `placeOf` says where a copy put in stands (SceneAggregates::PlaceOf).
+		explicit SceneCopies(SceneAggregates::PlaceOf placeOf);
 		~SceneCopies();
 		SceneCopies(const SceneCopies&) = delete;
 		SceneCopies& operator=(const SceneCopies&) = delete;
@@ -254,6 +254,7 @@ namespace SFE::Render {
 		void readBack(uint32_t frameSlot);
 		void compare(Check& check);
 
+		SceneAggregates::PlaceOf mPlaceOf;
 		SceneTree mTree;
 		SceneAggregates mAggregates;
 		std::unique_ptr<SceneImpostors> mImpostors;

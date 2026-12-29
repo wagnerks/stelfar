@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -13,6 +14,8 @@
 #include "assetsModule/RenderMeshData.h"
 #include "assetsModule/modelModule/BoundingVolume.h"
 #include "componentsModule/MaterialComponent.h"
+#include "core/Paged.h"
+#include "mathModule/Affine.h"
 #include "renderModule/GeometryBudget.h"
 #include "renderModule/GpuShared.h"
 #include "renderModule/WhileUsed.h"
@@ -234,8 +237,8 @@ namespace SFE::Render {
 		// Main thread. The copy drawn as another shape, or out to another reach.
 		void reshapePlaced(ecss::EntityId id, uint32_t shape);
 		void setPlacedReach(ecss::EntityId id, float reach);
-		// RenderSystem: a copy's transform as the last update left it; nullptr for an id that is none.
-		const Math::Mat4* placedTransform(ecss::EntityId id) const;
+		// RenderSystem: a copy's transform as the last update left it; nothing for an id that is none.
+		std::optional<Math::Mat4> placedTransform(ecss::EntityId id) const;
 		// RenderSystem: every copy's id, sorted; and those the last update moved (added() has those it placed).
 		std::vector<ecss::EntityId> placedIds() const;
 		const std::vector<ecss::EntityId>& moved() const { return mMoved; }
@@ -543,20 +546,22 @@ namespace SFE::Render {
 			};
 			std::vector<Resolved> resolved; // empty until resolved
 		};
+		// All that is kept of a copy: there are as many as a map has trees, bushes and litter, so whatever follows from this
+		// -- its box (spotOf), its model -- is worked out where it is wanted, and whoever needs where it stands asks here.
 		struct Placed {
+			Math::Affine place;
 			uint32_t shape = 0;
 			float reach = 0.f;
 			bool inTree = false; // in the scene's tree, not the lists
 			bool moving = false; // moved within Geometry/stillSeconds: the lists'
 			bool posed = false;  // with bones of its own (posePlaced): the lists'
-			Math::Mat4 transform{ 1.f };
 		};
 		struct PlacedChange {
 			enum class Kind : uint8_t { Place, Unplace, Move, Reshape, Reach, Pose } kind = Kind::Place;
 			ecss::EntityId id = 0;
 			uint32_t shape = 0;
 			float reach = 0.f;
-			Math::Mat4 transform{ 1.f };
+			Math::Affine place;
 			std::vector<Math::Mat4> bones; // a pose's
 		};
 		// The groups a mesh of `material` is drawn in, as addEntity and resolveShape both put it: into the cascades (none:
@@ -582,7 +587,6 @@ namespace SFE::Render {
 		void flushTree();
 		// The bins' batches told to the tree where a list laid its batches out anew.
 		void sendBins();
-		void boundPlaced(ecss::EntityId id, const Placed& placed);
 		void setReachOf(ecss::EntityId id, float reach);
 		void uploadReach();
 
@@ -592,8 +596,24 @@ namespace SFE::Render {
 		// The copies, entities and placed alike, whose boxes come within reach of the near fade round `camera`, sorted:
 		// those already near while within twice the reach, so one at its edge is not moved between groups every frame.
 		std::vector<ecss::EntityId> nearFadeEntities(const Math::Vec3& camera, float cameraNear) const;
-		// Where a copy stands (mSpots): its box put in the squares it covers, in place of where it stood; dropped, out of them.
-		void setSpot(ecss::EntityId id, const Math::Vec3& centre, const Math::Vec3& half);
+		// A copy's box in the world, and the squares of the ground it covers (mSquares); a box over more squares than a few
+		// (kWideSquares), or that is not a number, is a wide one's (mWide).
+		struct Spot {
+			Math::Vec3 centre{ 0.f };
+			Math::Vec3 half{ 0.f };
+		};
+		struct Squares {
+			int x0 = 0, z0 = 0, x1 = -1, z1 = -1; // none while x1 < x0
+			bool wide = false;
+			bool operator==(const Squares&) const = default;
+		};
+		static Squares squaresOf(const Spot& spot);
+		// Where a copy placed stands: its shape's box, turned as it is.
+		Spot spotOf(const Placed& placed) const;
+		// The copy, entity or placed, out of the squares it stood in and into those it stands in; null for nowhere.
+		void moveSpot(ecss::EntityId id, const Spot* was, const Spot* now);
+		// An entity's box kept (mSpots); dropped with its instances.
+		void setSpot(ecss::EntityId id, const Spot& spot);
 		void dropSpot(ecss::EntityId id);
 		// An entity's spot from its box in the world (AABBComponent, its meshes' boxes together); dropped where it has none.
 		void spotEntity(ecss::EntityId entity);
@@ -638,6 +658,8 @@ namespace SFE::Render {
 		std::vector<ecss::EntityId> mNearFade;
 		RenderMeshData mGlassShadowProxy;
 
+		// The scene's tree, asking where a copy stands of mPlaced.
+		std::unique_ptr<SceneCopies> makeCopies();
 		// The copies in the scene's tree, and those whose place in it changed this update.
 		std::unique_ptr<SceneCopies> mCopies;
 		std::vector<ecss::EntityId> mTreeTouched;
@@ -658,7 +680,7 @@ namespace SFE::Render {
 
 		// The copies placed without an entity (place).
 		std::vector<Shape> mShapes;
-		std::unordered_map<ecss::EntityId, Placed> mPlaced;
+		Paged<Placed> mPlaced; // by id
 		std::vector<PlacedChange> mPlacedChanges; // main thread, applied by update
 		std::vector<ecss::EntityId> mMoved;
 		// The copies' poses (posePlaced), and those the last update gave or took away.
@@ -670,17 +692,10 @@ namespace SFE::Render {
 		// Ids unplaced by an update, taken again by later copies (place).
 		std::vector<ecss::EntityId> mFreed;
 		std::mutex mFreedMutex;
-		// Where every copy drawn stands, entity or placed, for the near fade: its box in the world, by id, and the ids by the
-		// 16 m squares of the ground each one's box covers, every square it covers; a box over more squares than a few
-		// (kWideSquares) in a list of the wide ones, which every look round goes through.
-		struct Spot {
-			Math::Vec3 centre{ 0.f };
-			Math::Vec3 half{ 0.f };
-			int x0 = 0, z0 = 0, x1 = -1, z1 = -1; // the squares it is in; none while x1 < x0
-			bool wide = false;
-			bool known = false;
-		};
-		std::vector<Spot> mSpots;
+		// Where every copy drawn stands, for the near fade: the entities' boxes in the world, by id (a placed copy's is worked
+		// out, spotOf), and the ids of both by the 16 m squares of the ground each one's box covers, every square it covers; a
+		// wide one in a list of its own, which every look round goes through.
+		std::unordered_map<ecss::EntityId, Spot> mSpots;
 		std::unordered_map<int64_t, std::vector<ecss::EntityId>> mSquares;
 		std::vector<ecss::EntityId> mWide;
 		// How far from the player's camera each id is drawn (place's reach; 0 any distance), by id, bound to the culls at 34.

@@ -571,7 +571,8 @@ namespace SFE::Render {
 		return a;
 	}
 
-	SceneAggregates::SceneAggregates(SceneTree& tree, const SceneAggregateOptions& options) : mTree(tree), mOptions(options) {
+	SceneAggregates::SceneAggregates(SceneTree& tree, PlaceOf placeOf, const SceneAggregateOptions& options)
+		: mTree(tree), mOptions(options), mPlaceOf(std::move(placeOf)) {
 		mOptions.voxels = std::max(1u, mOptions.voxels);
 		mOptions.samples = std::clamp(mOptions.samples, 1u, VoxelGather::kMostSamples);
 	}
@@ -608,19 +609,24 @@ namespace SFE::Render {
 		}
 	}
 
-	void SceneAggregates::countModel(const Source& copy, const bool in) {
-		const auto& voxels = copy.voxels;
+	void SceneAggregates::takeModel(const uint32_t object, const Voxels& voxels) {
 		if (!voxels || !*voxels) {
 			return;
 		}
-		if (in) {
-			ModelState& model = mModels[voxels.get()];
-			model.made = voxels;
-			++model.copies;
-			model.stretch = std::max(model.stretch, stretchOf(copy.transform));
+		mModelOf.take(object) = voxels.get();
+		ModelState& model = mModels[voxels.get()];
+		model.made = voxels;
+		++model.copies;
+		model.stretch = std::max(model.stretch, stretchOf(mPlaceOf(object)));
+	}
+
+	void SceneAggregates::dropModel(const uint32_t object) {
+		const auto* of = mModelOf.find(object);
+		if (!of) {
 			return;
 		}
-		const auto it = mModels.find(voxels.get());
+		const auto it = mModels.find(*of);
+		mModelOf.erase(object);
 		if (it == mModels.end() || --it->second.copies > 0) {
 			return;
 		}
@@ -630,6 +636,16 @@ namespace SFE::Render {
 		else {
 			mModels.erase(it);
 		}
+	}
+
+	const VoxelModel* SceneAggregates::voxelsOf(const uint32_t object) const {
+		const auto* of = mModelOf.find(object);
+		return of ? *of : nullptr;
+	}
+
+	SceneAggregates::Voxels SceneAggregates::cellVoxelsOf(const uint32_t object) const {
+		const auto it = mModels.find(voxelsOf(object));
+		return it == mModels.end() ? nullptr : it->second.finer ? it->second.finer : it->second.made;
 	}
 
 	bool SceneAggregates::wantsFiner(const ModelState& model) const {
@@ -666,26 +682,18 @@ namespace SFE::Render {
 		}
 	}
 
-	void SceneAggregates::set(const std::span<const uint32_t> objects, const std::span<const SceneTree::Item> items, const std::span<const Source> sources) {
-		const size_t count = std::min({ objects.size(), items.size(), sources.size() });
+	void SceneAggregates::set(const std::span<const uint32_t> objects, const std::span<const SceneTree::Item> items, const std::span<const Voxels> voxels) {
+		const size_t count = std::min({ objects.size(), items.size(), voxels.size() });
 		++mBatch;
 		for (size_t i = 0; i < count; ++i) {
 			touch(mTree.nodeOf(objects[i]));
 		}
 		mTree.set(objects.first(count), items.first(count));
-		uint32_t most = 0;
-		for (size_t i = 0; i < count; ++i) {
-			most = std::max(most, objects[i] == SceneTree::kNone ? 0u : objects[i]);
-		}
-		if (count > 0 && mCopies.size() <= most) {
-			mCopies.resize(static_cast<size_t>(most) + 1);
-		}
 		for (size_t i = 0; i < count; ++i) {
 			if (objects[i] != SceneTree::kNone) {
 				// Its model counted out as it was and in as it is.
-				countModel(mCopies[objects[i]], false);
-				mCopies[objects[i]] = sources[i];
-				countModel(mCopies[objects[i]], true);
+				dropModel(objects[i]);
+				takeModel(objects[i], voxels[i]);
 			}
 		}
 		// A batch of its own: a cell freed by the change may be the very slot the tree gives a new cell, whose cells over it
@@ -704,10 +712,7 @@ namespace SFE::Render {
 		}
 		mTree.remove(objects);
 		for (const uint32_t object : objects) {
-			if (object < mCopies.size()) {
-				countModel(mCopies[object], false);
-				mCopies[object] = Source{};
-			}
+			dropModel(object);
 		}
 		grow();
 	}
@@ -723,7 +728,7 @@ namespace SFE::Render {
 		mModelBuilding.clear();
 		mModels.clear();
 		mTree.clear();
-		mCopies.clear();
+		mModelOf.clear();
 		mStates.clear();
 		mStamp.clear();
 		mWanted.clear();
@@ -880,9 +885,8 @@ namespace SFE::Render {
 				const SfeTreeNode& r = nodes[n];
 				for (uint32_t slot = r.firstItem; slot < r.firstItem + r.itemCount; ++slot) {
 					const uint32_t object = mTree.items()[slot].object;
-					const Source& copy = mCopies[object];
 					const auto item = mTree.itemOf(object);
-					job->copies.push_back({ object, cellVoxelsOf(copy.voxels), copy.transform, item.reach, item.mask, n == node });
+					job->copies.push_back({ object, cellVoxelsOf(object), mPlaceOf(object), item.reach, item.mask, n == node });
 				}
 				for (const uint32_t child : r.children) {
 					if (child != SceneTree::kNone) {
@@ -934,12 +938,11 @@ namespace SFE::Render {
 		mModelBuilding = std::move(modelsLeft);
 		if (!finer.empty()) {
 			++mBatch;
-			for (uint32_t object = 0; object < mCopies.size(); ++object) {
-				const VoxelModel* voxels = mCopies[object].voxels.get();
-				if (voxels && std::find(finer.begin(), finer.end(), voxels) != finer.end()) {
+			mModelOf.each([&](const uint32_t object, const VoxelModel* voxels) {
+				if (std::find(finer.begin(), finer.end(), voxels) != finer.end()) {
 					touch(mTree.nodeOf(object));
 				}
-			}
+			});
 		}
 
 		size_t installed = 0;
@@ -1066,11 +1069,11 @@ namespace SFE::Render {
 	}
 
 	uint32_t SceneAggregates::levelOf(const View& view, const uint32_t object) const {
-		if (object >= mCopies.size() || !mCopies[object].voxels) {
+		const auto* voxels = voxelsOf(object);
+		if (!voxels) {
 			return 0;
 		}
-		const Source& copy = mCopies[object];
-		const VoxelModel& model = *copy.voxels;
+		const VoxelModel& model = *voxels;
 		const uint32_t levels = static_cast<uint32_t>(model.levels.size());
 		if (levels == 0) {
 			return 0;
@@ -1080,11 +1083,10 @@ namespace SFE::Render {
 	}
 
 	float SceneAggregates::pixelsOf(const View& view, const uint32_t object, const float length) const {
-		if (object >= mCopies.size()) {
+		if (!mTree.contains(object)) {
 			return 0.f;
 		}
-		const Source& copy = mCopies[object];
-		const float stretch = stretchOf(copy.transform);
+		const float stretch = stretchOf(mPlaceOf(object));
 		using namespace SceneCullRule;
 		const auto item = mTree.itemOf(object);
 		const auto& lo = item.lo;
@@ -1139,12 +1141,11 @@ namespace SFE::Render {
 				stack.pop_back();
 				const SfeTreeNode& record = nodes[n];
 				for (uint32_t slot = record.firstItem; slot < record.firstItem + record.itemCount; ++slot) {
-					const Source& copy = mCopies[items[slot].object];
 					const auto item = mTree.itemOf(items[slot].object);
 					++copies;
 					kinds &= item.mask;
 					reach = reach || item.reach > 0.f;
-					none = none || !copy.voxels || !*copy.voxels;
+					none = none || !voxelsOf(items[slot].object);
 				}
 				for (const uint32_t child : record.children) {
 					if (child != SceneTree::kNone) {
@@ -1179,10 +1180,13 @@ namespace SFE::Render {
 		}
 		// Every model the copies are of counted, with as many copies as are of it; none kept with none but while it is made.
 		std::unordered_map<const VoxelModel*, size_t> counted;
-		for (const Source& copy : mCopies) {
-			if (copy.voxels && *copy.voxels) {
-				++counted[copy.voxels.get()];
-			}
+		bool strange = false;
+		mModelOf.each([&](const uint32_t object, const VoxelModel* voxels) {
+			++counted[voxels];
+			strange = strange || !mTree.contains(object);
+		});
+		if (strange) {
+			return fail("a model kept of a copy that is not in the tree");
 		}
 		for (const auto& [model, state] : mModels) {
 			const auto it = counted.find(model);

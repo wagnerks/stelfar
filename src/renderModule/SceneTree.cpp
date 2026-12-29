@@ -166,7 +166,7 @@ namespace SFE::Render {
 		Item item;
 		if (contains(object)) {
 			const auto& record = mItems[mWhere[object].slot];
-			const auto& reach = mReach[mWhere[object].slot];
+			const auto reach = reachOf(object);
 			for (int axis = 0; axis < 3; ++axis) {
 				item.lo[axis] = record.lo[axis];
 				item.hi[axis] = record.hi[axis];
@@ -280,6 +280,21 @@ namespace SFE::Render {
 		}
 	}
 
+	void SceneTree::keepReach(const uint32_t object, const Reach& reach) {
+		if (reach.reach > 0.f) {
+			mReach[object] = reach;
+		}
+		else if (!mReach.empty()) {
+			mReach.erase(object);
+		}
+	}
+
+	void SceneTree::roomFor(const size_t slots) {
+		if (slots > mItems.capacity()) {
+			mItems.reserve(slots + slots / 8);
+		}
+	}
+
 	uint32_t SceneTree::allocate(const uint32_t capacity) {
 		const auto runClass = static_cast<size_t>(std::countr_zero(capacity / kLeastSlots));
 		if (runClass < mFreeRuns.size() && !mFreeRuns[runClass].empty()) {
@@ -288,8 +303,8 @@ namespace SFE::Render {
 			return first;
 		}
 		const auto first = static_cast<uint32_t>(mItems.size());
+		roomFor(mItems.size() + capacity);
 		mItems.resize(mItems.size() + capacity);
-		mReach.resize(mItems.size());
 		dirtyItems(first, first + capacity);
 		return first;
 	}
@@ -313,7 +328,6 @@ namespace SFE::Render {
 			first = allocate(capacity);
 			for (uint32_t i = 0; i < count; ++i) {
 				mItems[first + i] = mItems[oldFirst + i];
-				mReach[first + i] = mReach[oldFirst + i];
 				mWhere[mItems[first + i].object].slot = first + i;
 			}
 			dirtyItems(first, first + count);
@@ -333,16 +347,15 @@ namespace SFE::Render {
 	void SceneTree::removeAt(const uint32_t object) {
 		const Where where = mWhere[object];
 		SfeTreeNode& record = mNodes[where.node];
-		ownDrop(mInfo[where.node].own, mItems[where.slot], mReach[where.slot]);
+		ownDrop(mInfo[where.node].own, mItems[where.slot], reachOf(object));
+		keepReach(object, {});
 		const uint32_t last = record.firstItem + record.itemCount - 1;
 		if (where.slot != last) {
 			mItems[where.slot] = mItems[last];
-			mReach[where.slot] = mReach[last];
 			mWhere[mItems[where.slot].object].slot = where.slot;
 			dirtyItems(where.slot, where.slot + 1);
 		}
 		mItems[last] = SfeTreeItem{};
-		mReach[last] = Reach{};
 		dirtyItems(last, last + 1);
 		--record.itemCount;
 		dirtyNode(where.node);
@@ -366,7 +379,7 @@ namespace SFE::Render {
 			}
 			records[i].object = objects[i];
 			records[i].mask = s.mask;
-			reaches[i] = Reach{ s.origin.x, s.origin.y, s.reach };
+			reaches[i] = s.reach > 0.f ? Reach{ s.origin.x, s.origin.y, s.reach } : Reach{};
 			keys[i] = keyOf(records[i]);
 		};
 		if (count >= kParallelCopies) {
@@ -416,10 +429,9 @@ namespace SFE::Render {
 		const auto change = [&](const uint32_t i) {
 			const Where where = mWhere[objects[i]];
 			Own& own = mInfo[where.node].own;
-			ownDrop(own, mItems[where.slot], mReach[where.slot]);
+			ownDrop(own, mItems[where.slot], reachOf(objects[i]));
 			ownTake(own, records[i], reaches[i]);
 			mItems[where.slot] = records[i];
-			mReach[where.slot] = reaches[i];
 		};
 		if (staying.size() >= kParallelCopies) {
 			// A cell at a time, side by side: a cell's copies one after another into its own measure.
@@ -452,6 +464,8 @@ namespace SFE::Render {
 		}
 		for (const uint32_t i : staying) {
 			const Where where = mWhere[objects[i]];
+			// After the cells changed side by side: the reaches are one table for all of them.
+			keepReach(objects[i], reaches[i]);
 			dirtyItems(where.slot, where.slot + 1);
 			queue(where.node);
 		}
@@ -469,11 +483,25 @@ namespace SFE::Render {
 			return std::tie(ka.level, ka.x, ka.y, ka.z) < std::tie(kb.level, kb.x, kb.y, kb.z);
 		};
 		std::stable_sort(entering.begin(), entering.end(), before);
-		for (size_t run = 0; run < entering.size();) {
+		const auto endOf = [&](const size_t run) {
 			size_t end = run + 1;
 			while (end < entering.size() && keys[entering[end]] == keys[entering[run]]) {
 				++end;
 			}
+			return end;
+		};
+		// The room all the runs that grow take, made once: the slots are not copied into a larger table run by run.
+		size_t slots = mItems.size();
+		for (size_t run = 0; run < entering.size(); run = endOf(run)) {
+			const auto cell = mByKey.find(keys[entering[run]]);
+			const uint32_t needed = static_cast<uint32_t>(endOf(run) - run) + (cell == mByKey.end() ? 0u : mNodes[cell->second].itemCount);
+			if (cell == mByKey.end() || needed > mInfo[cell->second].capacity) {
+				slots += (std::max)(kLeastSlots, std::bit_ceil(needed));
+			}
+		}
+		roomFor(slots);
+		for (size_t run = 0; run < entering.size();) {
+			const size_t end = endOf(run);
 			const uint32_t node = nodeAt(keys[entering[run]]);
 			const uint32_t needed = mNodes[node].itemCount + static_cast<uint32_t>(end - run);
 			if (needed > mInfo[node].capacity) {
@@ -486,7 +514,7 @@ namespace SFE::Render {
 				const uint32_t slot = first + static_cast<uint32_t>(k - run);
 				ownTake(mInfo[node].own, records[i], reaches[i]);
 				mItems[slot] = records[i];
-				mReach[slot] = reaches[i];
+				keepReach(objects[i], reaches[i]);
 				mWhere[objects[i]] = Where{ node, slot };
 			}
 			record.itemCount = needed;
@@ -583,7 +611,7 @@ namespace SFE::Render {
 		Own own = emptyOwn();
 		const SfeTreeNode& record = mNodes[node];
 		for (uint32_t slot = record.firstItem; slot < record.firstItem + record.itemCount; ++slot) {
-			ownTake(own, mItems[slot], mReach[slot]);
+			ownTake(own, mItems[slot], reachOf(mItems[slot].object));
 		}
 		return own;
 	}
@@ -733,7 +761,7 @@ namespace SFE::Render {
 			++counted.nodesTaken;
 			for (uint32_t slot = record.firstItem; slot < record.firstItem + record.itemCount; ++slot) {
 				++counted.items;
-				if (itemTaken(view, mItems[slot], mReach[slot])) {
+				if (itemTaken(view, mItems[slot], reachOf(mItems[slot].object))) {
 					++counted.itemsTaken;
 					objects.push_back(mItems[slot].object);
 				}
@@ -756,8 +784,13 @@ namespace SFE::Render {
 			}
 			return false;
 		};
-		if (mInfo.size() != mNodes.size() || mReach.size() != mItems.size()) {
+		if (mInfo.size() != mNodes.size()) {
 			return fail("side arrays out of step");
+		}
+		for (const auto& [object, reach] : mReach) {
+			if (!contains(object) || !(reach.reach > 0.f)) {
+				return fail("a reach kept of copy " + std::to_string(object) + ", which is not in or has none");
+			}
 		}
 		// Every live cell: its key, its parent's link to it, its children's to it, its run, its aggregate.
 		std::vector<uint8_t> slotOwned(mItems.size(), 0);
