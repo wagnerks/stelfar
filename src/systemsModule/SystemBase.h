@@ -37,6 +37,9 @@ namespace ecss {
 		virtual void update(float dt) {}
 		virtual void debugUpdate(float dt) {}
 		virtual void updateAsync(const std::vector<SectorId>& entitiesToProcess) {}
+		// The jobs of its own (Tasks) waited for, before any of the systems goes: one may work on another system, which goes
+		// before this one. None is begun after.
+		virtual void finishJobs() {}
 
 		virtual void* getDebugData() { return nullptr; }
 	protected:

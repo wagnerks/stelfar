@@ -1580,6 +1580,7 @@ namespace SFE::Render {
 		if (shape.binned) {
 			return;
 		}
+		SFE_PROFILE_ZONE("Scene shape binned");
 		shape.binned = true;
 		// By its voxels' numbering of the parts: one left out has no bins and the default material.
 		std::vector<SfeTreePart> records(shape.voxelParts.size());
@@ -1652,6 +1653,7 @@ namespace SFE::Render {
 			}
 		}
 		mTreeTouched.clear();
+		SFE_PROFILE_ZONE("Scene tree changed");
 		mCopies->remove(removals);
 		mCopies->place(placements);
 	}

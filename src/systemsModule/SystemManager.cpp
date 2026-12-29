@@ -7,6 +7,7 @@
 #include "debugModule/Benchmark.h"
 #include "debugModule/Profiler.h"
 #include "logsModule/logger.h"
+#include "multithreading/ThreadRank.h"
 #include "propertiesModule/SceneEvents.h"
 
 #include <algorithm>
@@ -91,10 +92,14 @@ namespace ecss {
 			}
 			raw->thread = std::thread([raw, number] {
 				SFE::Debug::Profiler::nameThread("Tick", static_cast<int>(number));
+				SFE::Tasks::rankAs(SFE::Tasks::Rank::Frame);
 				work(*raw);
 			});
 			if (!mThread.joinable()) {
-				mThread = std::thread([this] { schedule(); });
+				mThread = std::thread([this] {
+					SFE::Tasks::rankAs(SFE::Tasks::Rank::Frame);
+					schedule();
+				});
 			}
 		}
 
@@ -184,6 +189,7 @@ namespace ecss {
 		// any told of a scene from here on (SceneEvents.h). In the order they were made, as everything here goes.
 		for (const auto system : mMade) {
 			system->stopAsync();
+			system->finishJobs();
 			SFE::PropertiesModule::forgetSceneListenersOf(system);
 		}
 

@@ -27,7 +27,9 @@
 #include "systemsModule/systems/RenderSystem.h"
 #include "componentsModule/TransformComponent.h"
 #include "componentsModule/Hierarchy.h"
+#include "core/Clocks.h"
 #include "core/ECSHandler.h"
+#include "core/Pending.h"
 #include "core/LoadTrace.h"
 #include "core/LoadProgress.h"
 #include "core/BinaryCache.h"
@@ -48,21 +50,9 @@
 
 namespace SFE::PropertiesModule {
 	namespace {
-		ecss::EntityId spawnModelEntity(AssetsModule::Model* model, const char* path, const Math::Vec3& pos, const Math::Vec3& scale,
-			const Math::Vec3& rotate = {}) {
-			if (!SFE::Engine::instance()->isAlive() || !model) {
-				return {};
-			}
-
-			auto entity = ECSHandler::registry().takeEntity();
-			auto aabbCmp = ECSHandler::addComponent<SFE::ComponentsModule::AABBComponent>(entity);
-			aabbCmp->aabbScale = 1.f;
-			auto modelComp = ECSHandler::addComponent<ModelComponent>(entity, entity);
-			modelComp->mPath = path;
-			modelComp->boneMatrices = model->getDefaultBoneMatrices();
-			modelComp->armature = model->getArmature();
-			modelComp->setModel(model->getLODs());
-
+		// An entity that stands somewhere, with nothing to draw yet.
+		ecss::EntityId standEntity(const Math::Vec3& pos, const Math::Vec3& scale, const Math::Vec3& rotate) {
+			const auto entity = ECSHandler::registry().takeEntity();
 			auto transformComp = ECSHandler::addComponent<TransformComponent>(entity, entity);
 			transformComp->setPos(pos);
 			transformComp->setScale(scale);
@@ -74,10 +64,71 @@ namespace SFE::PropertiesModule {
 			const auto rotation = Math::Quaternion<float>::fromEulerDegrees(rotate);
 			const auto seed = Math::translate(Math::Mat4{ 1.f }, pos) * rotation.toMat4() * Math::scale(Math::Mat4{ 1.f }, scale);
 			ECSHandler::registry().addComponent<ComponentsModule::TransformMatComp>(entity, seed);
-			ECSHandler::addComponent<IsDrawableComponent>(entity);
-
-			ModelBinding::bind(entity);
 			return entity;
+		}
+
+		// The model it is of, by its path alone: what is drawn of it comes with dressEntity.
+		void nameModel(const ecss::EntityId entity, const std::string& path) {
+			ECSHandler::addComponent<ModelComponent>(entity, entity)->mPath = path;
+		}
+
+		// An entity that stands and names a model that is in, given what it is drawn with. Its bounds last: a worker works them
+		// out (AABBSystem) from the model it finds on the entity.
+		void dressEntity(const ecss::EntityId entity, AssetsModule::Model& model) {
+			if (auto component = ECSHandler::registry().pinComponent<ModelComponent>(entity)) {
+				component->boneMatrices = model.getDefaultBoneMatrices();
+				component->armature = model.getArmature();
+				component->setModel(model.getLODs());
+			}
+			ECSHandler::addComponent<SFE::ComponentsModule::AABBComponent>(entity)->aabbScale = 1.f;
+			ECSHandler::addComponent<IsDrawableComponent>(entity);
+			ModelBinding::bind(entity);
+			if (auto transform = ECSHandler::registry().pinComponent<TransformComponent>(entity)) {
+				SystemsModule::TasksManager::instance()->notify({ entity, SystemsModule::TRAHSFORM_RELOADED, transform.get() });
+			}
+		}
+
+		ecss::EntityId spawnModelEntity(AssetsModule::Model* model, const std::string& path, const Math::Vec3& pos, const Math::Vec3& scale,
+			const Math::Vec3& rotate = {}) {
+			if (!SFE::Engine::instance()->isAlive() || !model) {
+				return ecss::INVALID_ID;
+			}
+			const auto entity = standEntity(pos, scale, rotate);
+			nameModel(entity, path);
+			dressEntity(entity, *model);
+			return entity;
+		}
+
+		// The models read by workers for entities that stand already (spawnSoon): each once, with those that wait for it. The
+		// main thread's.
+		std::unordered_map<std::string, std::vector<ecss::EntityId>>& modelsComing() {
+			static std::unordered_map<std::string, std::vector<ecss::EntityId>> coming;
+			static const Pending::Source left{ "models read", [] { return coming.size(); } };
+			return coming;
+		}
+
+		// The model `path` names is in, or does not read: those that waited for it and still stand are drawn.
+		void modelCame(const std::string& path) {
+			const auto waited = modelsComing().extract(path);
+			auto* model = AssetsModule::AssetsManager::instance()->getAsset<AssetsModule::Model>(path);
+			if (waited.empty() || !model) {
+				return;
+			}
+			for (const auto entity : waited.mapped()) {
+				bool drawn = false;
+				if (const auto component = ECSHandler::registry().pinComponent<const ModelComponent>(entity); component && component->mPath == path) {
+					drawn = !component->getModel().meshes.empty();
+				}
+				else {
+					continue; // gone meanwhile, its number another's now
+				}
+				if (drawn) {
+					ModelBinding::setModel(entity, *model); // with the copies of its textures
+				}
+				else {
+					dressEntity(entity, *model);
+				}
+			}
 		}
 
 		// What an entity's transform makes of it, from its values as they are now: not from the rotation the transform
@@ -483,7 +534,7 @@ namespace SFE::PropertiesModule {
 
 	ecss::EntityId PropertiesSystem::loadScene(std::string_view path) {
 		if (!FileSystem::isFileExists(path)) {
-			return {};
+			return ecss::INVALID_ID;
 		}
 		finishDeviceFrame();
 
@@ -792,11 +843,35 @@ namespace SFE::PropertiesModule {
 	}
 
 	ecss::EntityId PropertiesSystem::spawnModel(const std::string& path, const Math::Vec3& pos, const Math::Vec3& scale, const Math::Vec3& rotate) {
-		return spawnModelEntity(AssetsModule::ModelLoader::instance()->load(path), path.c_str(), pos, scale, rotate);
+		return spawnModelEntity(AssetsModule::ModelLoader::instance()->load(path), path, pos, scale, rotate);
+	}
+
+	ecss::EntityId PropertiesSystem::spawnSoon(const std::string& path, const Math::Vec3& pos, const Math::Vec3& scale, const Math::Vec3& rotate) {
+		if (AssetsModule::ModelLoader::ready(path) || LoadProgress::on() || Clocks::stepped()) {
+			return spawnModel(path, pos, scale, rotate);
+		}
+		std::error_code none;
+		if (!Engine::instance()->isAlive() || path.empty() || !std::filesystem::is_regular_file(FileSystem::resolve(path), none)) {
+			return ecss::INVALID_ID;
+		}
+		auto entity = spawnModelEntity(AssetsModule::AssetsManager::instance()->getAsset<AssetsModule::Model>(path), path, pos, scale, rotate);
+		if (entity == ecss::INVALID_ID) {
+			entity = standEntity(pos, scale, rotate);
+			nameModel(entity, path);
+		}
+		const auto [coming, first] = modelsComing().try_emplace(path);
+		coming->second.push_back(entity);
+		if (first) {
+			Tasks::run([path] {
+				AssetsModule::ModelLoader::instance()->load(path);
+				Tasks::runOn(Tasks::Thread::Main, [path] { modelCame(path); }, "Model came");
+			}, Tasks::Priority::Normal, "Model read");
+		}
+		return entity;
 	}
 
 	ecss::EntityId PropertiesSystem::spawnModel(AssetsModule::Model* model, const std::string& path, const Math::Vec3& pos, const Math::Vec3& scale,
 		const Math::Vec3& rotate) {
-		return spawnModelEntity(model, path.c_str(), pos, scale, rotate);
+		return spawnModelEntity(model, path, pos, scale, rotate);
 	}
 }

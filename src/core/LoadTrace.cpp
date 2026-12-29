@@ -14,7 +14,9 @@
 #include "Engine.h"
 #include "FileSystem.h"
 #include "LoadProgress.h"
+#include "debugModule/Profiler.h"
 #include "logsModule/logger.h"
+#include "multithreading/Tasks.h"
 
 namespace SFE {
 	namespace {
@@ -84,6 +86,24 @@ namespace SFE {
 			LoadProgress::stageEnded(mName);
 		}
 		pumpWindow();
+	}
+
+	LoadTrace::InFrame::InFrame(const std::string_view what) {
+		const bool frames = Tasks::is(Tasks::Thread::Main) || Tasks::is(Tasks::Thread::Render);
+		if (frames && !what.empty() && !LoadProgress::on()) {
+			mWhat = what;
+			mBegan = Debug::Profiler::now();
+		}
+	}
+
+	LoadTrace::InFrame::~InFrame() {
+		if (mWhat.empty()) {
+			return;
+		}
+		const auto ended = Debug::Profiler::now();
+		Debug::Profiler::zone(Debug::Profiler::intern("Read in the frame: " + mWhat.substr(mWhat.find_last_of('/') + 1)), mBegan, ended);
+		const std::chrono::duration<double, std::milli> took{ std::chrono::steady_clock::duration(ended - mBegan) };
+		LogsModule::Logger::LOG_INFO("Read in the frame, %.1f ms: %s", took.count(), mWhat.c_str());
 	}
 
 	void LoadTrace::add(std::string_view name, double seconds) {

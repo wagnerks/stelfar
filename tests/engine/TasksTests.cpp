@@ -14,6 +14,7 @@
 #include "EngineTestFixture.h"
 #include "multithreading/JoltJobs.h"
 #include "multithreading/Tasks.h"
+#include "multithreading/ThreadRank.h"
 
 // The engine's workers (Tasks): every task run once whoever makes it, a task after the ones it waits for, a wait inside a
 // task that never runs out of workers, Background work that never takes them all, a loop spread over them, what is
@@ -33,6 +34,24 @@ namespace SFE::EngineTests {
 			}
 			return true;
 		}
+	}
+
+	// Where there is more work than cores, a frame's thread is given one before the workers, by the system's own rank of them.
+	TEST(Tasks, TheFramesThreadsGoBeforeTheWorkers) {
+		bool frame = false, worker = true;
+		std::thread([&] {
+			Tasks::rankAs(Tasks::Rank::Frame);
+			frame = Tasks::beforeWorkers();
+		}).join();
+		// On a worker itself, never on this thread as it waits.
+		std::atomic<bool> done{ false };
+		const auto asked = Tasks::run([&] {
+			worker = Tasks::beforeWorkers();
+			done = true;
+		});
+		ASSERT_TRUE(waitFor(done));
+		EXPECT_TRUE(frame) << "or the tests were started at the last rank there is";
+		EXPECT_FALSE(worker);
 	}
 
 	// Made from many threads at once, from the workers' own tasks too (their own queues, taken from by the others): each

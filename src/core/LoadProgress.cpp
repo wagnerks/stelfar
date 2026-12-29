@@ -125,6 +125,12 @@ namespace SFE::LoadProgress {
 		return state;
 	}
 
+	bool on() {
+		auto& load = going();
+		std::lock_guard lock(load.guard);
+		return load.on;
+	}
+
 	void onProgress(std::function<void(const State&)> told) {
 		auto& load = going();
 		std::lock_guard lock(load.guard);

@@ -38,6 +38,8 @@ namespace SFE::LoadProgress {
 	void begin(std::string_view what);
 	// How far the load has got; a State of no share and no stage when none is going. Any thread.
 	State now();
+	// Whether one is going. Any thread.
+	bool on();
 	// Told now() on the main thread each time the load tells (tell) while set; an empty function, none. What is told
 	// runs where the load stands: it keeps to what is its own.
 	void onProgress(std::function<void(const State&)> told);

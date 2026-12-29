@@ -549,6 +549,11 @@ namespace {
 	}
 }
 
+bool ModelLoader::ready(const std::string& path) {
+	const auto* asset = AssetsManager::instance()->getAsset<Model>(path);
+	return asset && !released(asset);
+}
+
 AssetsModule::Model* ModelLoader::load(const std::string& path) {
 	SFE::LoadTrace::Step step("models");
 	auto asset = AssetsManager::instance()->getAsset<Model>(path);
@@ -556,6 +561,7 @@ AssetsModule::Model* ModelLoader::load(const std::string& path) {
 		return asset;
 	}
 
+	const SFE::LoadTrace::InFrame standing(path);
 	std::unique_lock lock(mtx);
 	if (loading.contains(path)) {
 		// Being loaded on another thread: waited for under the lock, so its publish cannot slip in between and leave

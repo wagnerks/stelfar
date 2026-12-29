@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "mathModule/Forward.h"
@@ -12,6 +13,7 @@
 
 struct ma_engine;
 struct ma_resource_manager;
+struct ma_resource_manager_data_source;
 struct ma_sound;
 
 namespace SFE::SystemsModule {
@@ -136,6 +138,8 @@ namespace SFE::SystemsModule {
 		struct ResourcesDeleter { void operator()(ma_resource_manager* resources) const; };
 		struct SoundDeleter { void operator()(ma_sound* sound) const; };
 		using Sound = std::unique_ptr<ma_sound, SoundDeleter>;
+		struct DataDeleter { void operator()(ma_resource_manager_data_source* data) const; };
+		using Data = std::unique_ptr<ma_resource_manager_data_source, DataDeleter>; // what a sound reads its recording by
 
 		// A node of miniaudio's graph that hears one sound through Steam Audio, and Steam Audio's part of the mix with
 		// a pool of them made up front. In AudioSystem.cpp.
@@ -156,11 +160,15 @@ namespace SFE::SystemsModule {
 			uint64_t seenFrame = 0;
 		};
 
-		Sound loadSound(std::string_view path, bool stream);
-		// The file's resident, made if there is none; null where it does not open.
-		struct Resident;
-		Resident* residentOf(std::string_view path);
-		Sound openSound(std::string_view path, uint32_t flags);
+		// A recording opened on a worker, whoever asked going on meanwhile: reading its file, finding how long it is and
+		// decoding it take longer than a frame has. A file's resident's, or a stream's own; null where there is none at
+		// `path`, or it is known to be no recording.
+		struct Opening;
+		std::shared_ptr<Opening> opened(std::string_view path, bool stream);
+		// The opening itself, on any thread: back once all of it is decoded, or a stream's first seconds are.
+		Data open(const std::string& file, uint32_t flags) const;
+		// Those the workers are done with taken from them.
+		void openings();
 		// The recordings not asked for in a while let go of.
 		void releaseResidents();
 		// Which part of its recording a voice plays, and how: from its start on, or a slice of it.
@@ -170,25 +178,29 @@ namespace SFE::SystemsModule {
 			float length = 0.f; // seconds, 0 for no slice
 			float pitch = 1.f;
 		};
-		// A voice begun: at once, or once all its recording is decoded.
+		// A voice begun, its recording opened.
 		void begin(Voice& voice);
-		static bool decoded(const ma_sound* sound);
 		// It has played to its end: never one still waiting for its recording.
 		static bool ended(const Voice& voice);
 		void updateListener();
 		// Sends a playing voice on through an ear or straight to the device, as the settings and the voice have it,
 		// and turns its ear towards it; through the walls first when it sounds outside the room the listener is in.
 		void route(Voice& voice);
-		// A loaded sound made a voice, started at no volume until it is set: its id.
-		uint32_t addVoice(Sound sound, bool loop, const Part& part);
+		// A voice of the recording at `path`, begun as soon as that is there, at no volume until it is set: its id, 0 for
+		// none (opened).
+		uint32_t addVoice(std::string_view path, bool stream, bool loop, const Part& part);
 		// A voice set as its owner asks (VoiceParams), and heard past what stands between it and the listener.
 		void set(Voice& voice, const VoiceParams& params);
+		// Its sound made as it was asked to be; nothing while it has none.
+		void apply(Voice& voice);
+		// Outside the room the listener is in.
+		bool behind(const Voice& voice) const;
 		// Its volume and filter as asked, less what stands between (obstructed).
 		void heard(Voice& voice);
 		// How many things stand between the listener and `at` (setObstacles).
 		float obstaclesAt(const Math::Vec3& at) const;
 		// A sound played once and let go of: a voice of its own, taken away when it ends.
-		void startOneShot(Sound sound, const Math::Vec3& pos, float volume, const Part& part);
+		void startOneShot(std::string_view path, const Math::Vec3& pos, float volume, const Part& part);
 		// A sound set to play `length` seconds from `start` at `pitch`, faded in and out.
 		void cut(ma_sound* sound, float start, float length, float pitch);
 
@@ -203,16 +215,17 @@ namespace SFE::SystemsModule {
 		bool mReverbWalled = false;
 		// Destroyed after every sound, which may feed its ears, and before the engine its nodes belong to.
 		std::unique_ptr<Spatial, SpatialDeleter> mSpatial;
-		// One idle sound of a file played decoded. miniaudio shares a file's decoded data between its sounds but frees it
-		// with the last of them, so each step of a walk would decode its recording again. It is decoded on miniaudio's own
-		// thread as it is first asked for, whoever asked waiting for it (Voice::waiting): a hit's by the next frame, minutes
-		// of a song in some tens of milliseconds; and let go of once nothing has asked for it for a while (Params
-		// Audio/keepDecoded).
+		// The data of each file played decoded. miniaudio shares a file's decoded data between its sounds but frees it with
+		// the last of them, so each step of a walk would decode its recording again. It is decoded on a worker as it is
+		// first asked for, the voice that asked waiting for it (Voice::opening): a hit's by the next frame, a minute's in
+		// some tens of milliseconds; and let go of once nothing has asked for it for a while (Params Audio/keepDecoded).
 		struct Resident {
-			Sound sound;
+			std::shared_ptr<Opening> opened;
 			double askedAt = 0.0; // mClock
 		};
 		std::unordered_map<std::string, Resident> mResident;
+		std::vector<std::shared_ptr<Opening>> mOpenings; // on the workers now
+		std::unordered_set<std::string> mNoStream;       // files that would not open as streams
 		double mResidentsLookedAt = 0.0;
 		std::unordered_map<ecss::EntityId, Source> mSources;
 		struct VoiceDeleter { void operator()(Voice* voice) const; };

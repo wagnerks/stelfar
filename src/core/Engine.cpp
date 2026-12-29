@@ -54,6 +54,7 @@
 #include "propertiesModule/ModelBinding.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "multithreading/Tasks.h"
+#include "multithreading/ThreadRank.h"
 #include "rhi/GraphicsBackend.h"
 #include "rhi/RhiLog.h"
 #include "rhi/RhiFactory.h"
@@ -201,6 +202,7 @@ namespace SFE {
 		}
 
 		Debug::Profiler::nameThread("Main");
+		Tasks::rankAs(Tasks::Rank::Frame);
 		// On this thread, the one it samples.
 		if (const char* samplesPath = std::getenv("LONG_FRAME_SAMPLES")) {
 			Debug::LongFrameSampler::start(samplesPath);
