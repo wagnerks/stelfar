@@ -15,10 +15,11 @@ namespace SFE::ComponentsModule {
 	 * so it is the one whose array benefits most from ecss relocating sectors with a memmove
 	 * instead of a move constructor per element.
 	 *
-	 * Setters, reloadTransform and copyTransform take a lock striped by entity and kept outside the
-	 * component: TransformSystem's worker reloads while the main thread sets values and reloads the
-	 * camera. The reference getters are not synchronised; code on another thread than the one
-	 * changing the entity reads copyTransform, or the TransformMatComp copy the worker publishes.
+	 * TransformSystem's worker reloads it while the main thread sets values, reloads the camera and
+	 * reads what it set last, so everything goes by a lock striped by entity and kept outside the
+	 * component, and what is read is a copy, whole: the matrix before the reload or after it. What
+	 * reads many of them many times over keeps the copy, or reads the TransformMatComp one the
+	 * worker publishes.
 	 *
 	 * A new one is dirty and tells no one: the registry's add listener tells TransformSystem once
 	 * it is stored (Core::init).
@@ -27,20 +28,20 @@ namespace SFE::ComponentsModule {
 	public:
 		TransformComponent(ecss::SectorId id) : ComponentInterface(id) {}
 
-		const Math::Vec3& getPos(bool global = false) const;
+		Math::Vec3 getPos(bool global = false) const;
 		void setX(float x);
 		void setY(float y);
 		void setZ(float z);
 
 		void setPos(const Math::Vec3& pos);
 
-		const Math::Vec3& getRotate() const;
+		Math::Vec3 getRotate() const;
 		void setPitch(float x);
 		void setYaw(float y);
 		void setRoll(float z);
 		void setRotate(const Math::Vec3& rotate);
 
-		const Math::Vec3& getScale() const;
+		Math::Vec3 getScale() const;
 		Math::Vec3 getGlobalScale() const;
 
 		void setScaleX(float x);
@@ -48,14 +49,11 @@ namespace SFE::ComponentsModule {
 		void setScaleZ(float z);
 		void setScale(const Math::Vec3& scale);
 
-		const Math::Mat4& getTransform() const;
-		// A whole matrix even while another thread reloads it.
-		Math::Mat4 copyTransform() const;
+		Math::Mat4 getTransform() const;
 		void setTransform(const Math::Mat4& transform);
 
 		Math::Mat4 getRotationMatrix() const;
-		const Math::Quaternion<float>& getQuaternion() const;
-		Math::Mat4 calculateLocalTransform() const;
+		Math::Quaternion<float> getQuaternion() const;
 		Math::Mat4 getViewMatrix() const;
 
 		Math::Vec3 getRight() const;
@@ -71,6 +69,8 @@ namespace SFE::ComponentsModule {
 	private:
 		// Writes a value and raises the flag under the lock, then notifies TransformSystem.
 		void change(const std::function<void()>& write);
+		// Of the values as they are, the lock held.
+		Math::Mat4 calculateLocalTransform() const;
 
 		bool mDirty = true;
 

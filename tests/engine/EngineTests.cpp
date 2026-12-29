@@ -944,7 +944,7 @@ namespace SFE::EngineTests {
 		registry.pinComponent<TransformComponent>(grandChild)->setPos({ 0.f, 0.f, 2.f });
 		step(3);
 
-		const auto world = registry.pinComponent<const TransformComponent>(grandChild)->copyTransform();
+		const auto world = registry.pinComponent<const TransformComponent>(grandChild)->getTransform();
 		EXPECT_FLOAT_EQ(world[3][0], 10.f);
 		EXPECT_FLOAT_EQ(world[3][1], 5.f);
 		EXPECT_FLOAT_EQ(world[3][2], 2.f);
@@ -952,7 +952,7 @@ namespace SFE::EngineTests {
 		// Moving the parent alone reaches the whole subtree.
 		registry.pinComponent<TransformComponent>(parent)->setPos({ 20.f, 0.f, 0.f });
 		step(3);
-		EXPECT_FLOAT_EQ(registry.pinComponent<const TransformComponent>(grandChild)->copyTransform()[3][0], 20.f);
+		EXPECT_FLOAT_EQ(registry.pinComponent<const TransformComponent>(grandChild)->getTransform()[3][0], 20.f);
 
 		// A destroyed entity leaves no edges behind for the id that takes its place.
 		ECSHandler::destroyEntity(child);

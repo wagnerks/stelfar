@@ -346,7 +346,7 @@ namespace SFE::EngineTests {
 				Math::Mat4 own{ 0.f };
 				Math::Mat4 copy{ 0.f };
 				if (const auto transform = registry.pinComponent<const TransformComponent>(id)) {
-					own = transform->copyTransform();
+					own = transform->getTransform();
 				}
 				if (const auto matrix = registry.pinComponent<const ComponentsModule::TransformMatComp>(id)) {
 					copy = matrix->mTransform;

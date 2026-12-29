@@ -7,8 +7,6 @@
 
 #include "Hierarchy.h"
 #include "core/ECSHandler.h"
-#include <functional>
-#include <mutex>
 #include "systemsModule/SystemManager.h"
 #include "systemsModule/systems/TransformSystem.h"
 
@@ -22,7 +20,8 @@ namespace SFE::ComponentsModule {
 		}
 	}
 
-	const Math::Vec3& TransformComponent::getPos(bool global) const {
+	Math::Vec3 TransformComponent::getPos(bool global) const {
+		std::lock_guard lock(transformLock(getEntityId()));
 		if (global) {
 			return mTransform[3].xyz;
 		}
@@ -30,67 +29,75 @@ namespace SFE::ComponentsModule {
 	}
 
 	void TransformComponent::setX(float x) {
-		setPos({ x, mPos.y, mPos.z });
+		const auto was = getPos();
+		setPos({ x, was.y, was.z });
 	}
 	void TransformComponent::setY(float y) {
-		setPos({ mPos.x, y, mPos.z });
+		const auto was = getPos();
+		setPos({ was.x, y, was.z });
 	}
 	void TransformComponent::setZ(float z) {
-		setPos({ mPos.x, mPos.y, z });
+		const auto was = getPos();
+		setPos({ was.x, was.y, z });
 	}
 	void TransformComponent::setPos(const Math::Vec3& pos) {
-		if (mPos != pos) {
+		if (getPos() != pos) {
 			change([&] { mPos = pos; });
 		}
 	}
 
 	//x - pitch, y - yaw, z - roll
-	const Math::Vec3& TransformComponent::getRotate() const {
+	Math::Vec3 TransformComponent::getRotate() const {
+		std::lock_guard lock(transformLock(getEntityId()));
 		return mRotate;
 	}
 
 	void TransformComponent::setPitch(float x) {
-		setRotate({ x, mRotate.y, mRotate.z });
+		const auto was = getRotate();
+		setRotate({ x, was.y, was.z });
 	}
 	void TransformComponent::setYaw(float y) {
-		setRotate({ mRotate.x, y, mRotate.z });
+		const auto was = getRotate();
+		setRotate({ was.x, y, was.z });
 	}
 	void TransformComponent::setRoll(float z) {
-		setRotate({ mRotate.x, mRotate.y, z });
+		const auto was = getRotate();
+		setRotate({ was.x, was.y, z });
 	}
 	void TransformComponent::setRotate(const SFE::Math::Vec3& rotate) {
-		if (mRotate != rotate) {
+		if (getRotate() != rotate) {
 			change([&] { mRotate = rotate; });
 		}
 	}
 
-	const Math::Vec3& TransformComponent::getScale() const {
+	Math::Vec3 TransformComponent::getScale() const {
+		std::lock_guard lock(transformLock(getEntityId()));
 		return mScale;
 	}
 
 	Math::Vec3 TransformComponent::getGlobalScale() const {
-		return { Math::length(mTransform[0]), Math::length(mTransform[1]), Math::length(mTransform[2]) };
+		const auto at = getTransform();
+		return { Math::length(at[0]), Math::length(at[1]), Math::length(at[2]) };
 	}
 	void TransformComponent::setScaleX(float x) {
-		setScale({ x, mScale.y, mScale.z });
+		const auto was = getScale();
+		setScale({ x, was.y, was.z });
 	}
 	void TransformComponent::setScaleY(float y) {
-		setScale({ mScale.x, y, mScale.z });
+		const auto was = getScale();
+		setScale({ was.x, y, was.z });
 	}
 	void TransformComponent::setScaleZ(float z) {
-		setScale({ mScale.x, mScale.y, z });
+		const auto was = getScale();
+		setScale({ was.x, was.y, z });
 	}
 	void TransformComponent::setScale(const SFE::Math::Vec3& scale) {
-		if (mScale != scale) {
+		if (getScale() != scale) {
 			change([&] { mScale = scale; });
 		}
 	}
 
-	const Math::Mat4& TransformComponent::getTransform() const {
-		return mTransform;
-	}
-
-	Math::Mat4 TransformComponent::copyTransform() const {
+	Math::Mat4 TransformComponent::getTransform() const {
 		std::lock_guard lock(transformLock(getEntityId()));
 		return mTransform;
 	}
@@ -101,10 +108,11 @@ namespace SFE::ComponentsModule {
 	}
 
 	Math::Mat4 TransformComponent::getRotationMatrix() const {
-		return mRotateQuaternion.toMat4();
+		return getQuaternion().toMat4();
 	}
 
-	const Math::Quaternion<float>& TransformComponent::getQuaternion() const {
+	Math::Quaternion<float> TransformComponent::getQuaternion() const {
+		std::lock_guard lock(transformLock(getEntityId()));
 		return mRotateQuaternion;
 	}
 
@@ -114,7 +122,7 @@ namespace SFE::ComponentsModule {
 	void TransformComponent::reloadTransform() {
 		std::optional<Math::Mat4> parent;
 		if (const auto parentTransform = ECSHandler::registry().pinComponent<const TransformComponent>(Hierarchy::parent(getEntityId()))) {
-			parent = parentTransform->copyTransform();
+			parent = parentTransform->getTransform();
 		}
 
 		{
@@ -140,22 +148,26 @@ namespace SFE::ComponentsModule {
 	}
 
 	SFE::Math::Mat4 TransformComponent::getViewMatrix() const {
-		return Math::inverseAffine(copyTransform());
+		return Math::inverseAffine(getTransform());
 	}
 
 	SFE::Math::Vec3 TransformComponent::getRight() const {
+		std::lock_guard lock(transformLock(getEntityId()));
 		return mTransform[0];
 	}
 
 	SFE::Math::Vec3 TransformComponent::getUp() const {
+		std::lock_guard lock(transformLock(getEntityId()));
 		return mTransform[1];
 	}
 
 	SFE::Math::Vec3 TransformComponent::getBackward() const {
+		std::lock_guard lock(transformLock(getEntityId()));
 		return mTransform[2];
 	}
 
 	SFE::Math::Vec3 TransformComponent::getForward() const {
+		std::lock_guard lock(transformLock(getEntityId()));
 		return -mTransform[2];
 	}
 

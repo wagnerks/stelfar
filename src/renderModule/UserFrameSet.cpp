@@ -56,8 +56,11 @@ namespace SFE::Render {
 	}
 
 	void UserFrameSet::sayOnce(const uint32_t binding, const int what, const char* message) const {
-		if (!mSaid.insert({ binding, what }).second) {
-			return;
+		{
+			std::lock_guard lock(mSaidMutex);
+			if (!mSaid.insert({ binding, what }).second) {
+				return;
+			}
 		}
 		if (binding == kNone) {
 			LogsModule::Logger::LOG_ERROR("UserFrameSet: %s", message);
@@ -73,9 +76,12 @@ namespace SFE::Render {
 			return;
 		}
 		mDeclared.clear();
+		{
+			std::lock_guard lock(mSaidMutex);
+			mSaid.clear();
+		}
+		std::lock_guard lock(mGivenMutex);
 		mPublished = {};
-		mSaid.clear();
-		std::lock_guard lock(mBlockMutex);
 		mBlock.clear();
 		mFrameBlock.clear();
 		mBlockBinding = kNone;
@@ -183,7 +189,7 @@ namespace SFE::Render {
 			}
 		}
 		for (uint32_t slot = 0; slot < mSlots; ++slot) {
-			writeSlot(slot, true);
+			writeSlot(slot, {});
 		}
 	}
 
@@ -228,7 +234,10 @@ namespace SFE::Render {
 		mLayout = {};
 		mEmptyLayout = {};
 		mLayoutDesc = {};
-		mPublished = {};
+		{
+			std::lock_guard lock(mGivenMutex);
+			mPublished = {};
+		}
 		mSets.clear();
 		mBlockBuffers.clear();
 		mWritten.clear();
@@ -293,6 +302,7 @@ namespace SFE::Render {
 			return;
 		}
 		// A dead handle published is nothing published: the binding keeps a valid descriptor, its fallback.
+		std::lock_guard lock(mGivenMutex);
 		auto& published = mPublished[binding - kFirstBinding];
 		published = {};
 		published.texture = static_cast<bool>(texture);
@@ -311,6 +321,7 @@ namespace SFE::Render {
 			sayOnce(binding, 1, "a buffer published on a binding not declared as a storage buffer; ignored");
 			return;
 		}
+		std::lock_guard lock(mGivenMutex);
 		auto& published = mPublished[binding - kFirstBinding];
 		published = {};
 		published.buffer = static_cast<bool>(buffer);
@@ -324,6 +335,7 @@ namespace SFE::Render {
 			sayOnce(binding, 0, "unpublished, but not declared; ignored");
 			return;
 		}
+		std::lock_guard lock(mGivenMutex);
 		mPublished[binding - kFirstBinding] = {};
 	}
 
@@ -336,7 +348,7 @@ namespace SFE::Render {
 			sayOnce(mBlockBinding, 2, "a write past the block's end; ignored");
 			return;
 		}
-		std::lock_guard lock(mBlockMutex);
+		std::lock_guard lock(mGivenMutex);
 		std::memcpy(mBlock.data() + offset, data, bytes);
 		// A pass's prepare: into the frame being recorded as well, which was staged before it.
 		if (DeviceThread::here() && mFrameBlock.size() == mBlock.size()) {
@@ -345,7 +357,7 @@ namespace SFE::Render {
 	}
 
 	void UserFrameSet::stage() {
-		std::lock_guard lock(mBlockMutex);
+		std::lock_guard lock(mGivenMutex);
 		mFrameBlock = mBlock;
 	}
 
@@ -358,23 +370,23 @@ namespace SFE::Render {
 			std::memset(out, 0, bytes);
 			return;
 		}
-		std::lock_guard lock(mBlockMutex);
+		std::lock_guard lock(mGivenMutex);
 		std::memcpy(out, mBlock.data() + offset, bytes);
 	}
 
-	UserFrameSet::Held UserFrameSet::target(const Binding& binding, const uint32_t slot, const bool fallbackOnly) const {
+	UserFrameSet::Held UserFrameSet::target(const Binding& binding, const uint32_t slot, const Bindings& all) const {
 		const size_t index = binding.binding - kFirstBinding;
-		const auto& published = mPublished[index];
+		const auto& published = all[index];
 		if (binding.kind == Kind::UniformBlock) {
 			return { mBlockBuffers[slot].id };
 		}
 		if (binding.kind == Kind::StorageBuffer) {
-			if (!fallbackOnly && published.buffer) {
+			if (published.buffer) {
 				return { published.data.id, kNone, published.offset, published.range };
 			}
 			return { mZeroBuffers[index].id };
 		}
-		if (!fallbackOnly && published.texture) {
+		if (published.texture) {
 			// Read with the set's own sampler when it came without one: Vulkan takes no image without a sampler.
 			return { published.image.id, published.sampler ? published.sampler.id : mSampler.id };
 		}
@@ -382,12 +394,12 @@ namespace SFE::Render {
 		return { mFallbacks[array ? 1 : 0][binding.fill == Fill::White ? 1 : 0].id, mSampler.id };
 	}
 
-	void UserFrameSet::writeSlot(const uint32_t slot, const bool fallbackOnly) {
+	void UserFrameSet::writeSlot(const uint32_t slot, const Bindings& all) {
 		std::vector<WriteDescriptor> writes;
 		auto& written = mWritten[slot];
 		for (const auto& binding : mDeclared) {
 			const size_t index = binding.binding - kFirstBinding;
-			const Held held = target(binding, slot, fallbackOnly);
+			const Held held = target(binding, slot, all);
 			if (written[index] == held) {
 				continue;
 			}
@@ -411,13 +423,15 @@ namespace SFE::Render {
 			return;
 		}
 		const uint32_t current = slot();
-		if (mBlockBinding != kNone && mBlockBuffers[current]) {
-			std::lock_guard lock(mBlockMutex);
-			if (mFrameBlock.size() == mBlock.size()) {
+		Bindings published;
+		{
+			std::lock_guard lock(mGivenMutex);
+			published = mPublished;
+			if (mBlockBinding != kNone && mBlockBuffers[current] && mFrameBlock.size() == mBlock.size()) {
 				mRhi->updateBuffer(mBlockBuffers[current], 0, mFrameBlock.size(), mFrameBlock.data());
 			}
 		}
-		writeSlot(current, false);
+		writeSlot(current, published);
 	}
 
 	uint32_t UserFrameSet::writtenId(const uint32_t slot, const uint32_t binding) const {

@@ -107,15 +107,16 @@ namespace SFE {
 
 		// Seconds, as a double: a float clock an hour in steps a quarter of a millisecond, and the frame times with it.
 		double mLastFrame = 0.0;
-		float mDeltaTime = 0.f;
+		// The main thread's to write (updateDelta), any thread's to read: a tick system asks for the clock as it steps.
+		std::atomic<float> mDeltaTime{ 0.f };
 		// The last few frames' real durations, which the step is the mean of; see updateDelta.
 		std::array<float, 8> mRecentDeltas{};
 		size_t mRecentCount = 0;
 		size_t mRecentNext = 0;
-		double mAnimationClock = 0.0;
+		std::atomic<double> mAnimationClock{ 0.0 };
 		float mFramesTimer = 0.f;
 		int mFramesCounter = 0;
-		int mFPS = 0;
+		std::atomic<int> mFPS{ 0 };
 
 
 		bool mAlive = false;

@@ -280,7 +280,7 @@ namespace SFE::Render {
 		mIntersectionStartPos = mIntersectionCurrentPos;
 
 		if (const auto parentTransform = ECSHandler::registry().pinComponent<const TransformComponent>(Hierarchy::parent(mEntity))) {
-			const auto transform = inverse(parentTransform->copyTransform());
+			const auto transform = inverse(parentTransform->getTransform());
 
 			curPos = transform * Math::Vec4(curPos, 1.f);
 			startPos = transform * Math::Vec4(startPos, 1.f);
@@ -338,7 +338,7 @@ namespace SFE::Render {
 			}
 		}
 		else {
-			const auto camTrans = Math::inverseAffine(cameraTransform->copyTransform());
+			const auto camTrans = Math::inverseAffine(cameraTransform->getTransform());
 			oldPos = camTrans * Math::Vec4(oldPos, 1.f);
 			newPos = camTrans * Math::Vec4(newPos, 1.f);
 			entityPos = camTrans * Math::Vec4(entityPos, 1.f);
@@ -375,6 +375,7 @@ namespace SFE::Render {
 		}
 		else {
 			const Math::Quaternion<float>* rotation = nullptr;
+			Math::Quaternion<float> cameraRotation;
 			Math::Vec3 color {1.f};
 
 			const float radius = isLineAxis(mActiveAxis) ? mGizmoRadius : mGizmoRadius + mCommonGizmoOffset;
@@ -399,9 +400,10 @@ namespace SFE::Render {
 			}
 			else if (mActiveAxis == XYZ) {
 				const auto cameraTransform = ECSHandler::registry().pinComponent<const TransformComponent>(camera);
-				rotation = &cameraTransform->getQuaternion();
+				cameraRotation = cameraTransform->getQuaternion();
+				rotation = &cameraRotation;
 
-				const auto camTrans = Math::inverseAffine(cameraTransform->copyTransform());
+				const auto camTrans = Math::inverseAffine(cameraTransform->getTransform());
 				const Math::Vec3 localOldPos = camTrans * Math::Vec4(oldPos, 1.f);
 				const Math::Vec3 localNewPos = camTrans * Math::Vec4(newPos, 1.f);
 				const Math::Vec3 localEntityPos = camTrans * Math::Vec4(pos, 1.f);

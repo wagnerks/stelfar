@@ -14,22 +14,16 @@ namespace SFE::LogsModule {
 	};
 
 	class Logger {
-		inline static char msgBuf[2048];
-
-		template <typename... Args>
-		static const char* format_internal(const char* msg,const Args&... args) {
-			snprintf(msgBuf, 2048, msg, args...);
-			return msgBuf;
-		}
-
 		template <typename... Args>
 		static void log(eLogLevel level, const char* msg,const Args&... args) {
-			constexpr size_t count = sizeof...(args);
-			if (count > 0) {
-				msg = format_internal(msg, args...);
+			if constexpr (sizeof...(args) > 0) {
+				char text[2048]; // the call's own: any thread logs, and several at once
+				snprintf(text, sizeof(text), msg, args...);
+				logMessage(level, text);
 			}
-			
-			logMessage(level, msg);
+			else {
+				logMessage(level, msg);
+			}
 		}
 
 		static void logMessage(eLogLevel level, const char* msg);

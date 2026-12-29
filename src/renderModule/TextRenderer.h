@@ -291,22 +291,14 @@ namespace SFE::Render {
 	public:
         template <typename... Args>
         void renderText(CommandListHandle cmd, const Math::Vec2& pos, const Math::Vec2& pivot, float scale, Math::Vec3 color, Font* font, const char* msg, const Args&... args) {
-            constexpr size_t count = sizeof...(args);
-            if (count > 0) {
-                msg = formatInternal(msg, args...);
-            }
-            auto size = calcTextSize(font, scale, msg);
+            const std::string text = formatInternal(msg, args...);
+            auto size = calcTextSize(text, font, scale);
 
-            renderText(cmd, std::string(msg), pos.x + -pivot.x * size.x, pos.y + (1.f-pivot.y) * size.y, scale, color, font);
+            renderText(cmd, text, pos.x + -pivot.x * size.x, pos.y + (1.f-pivot.y) * size.y, scale, color, font);
         }
         template <typename... Args>
         Math::Vec2 calcTextSize(Font* font, float scale, const char* msg, const Args&... args) {
-            constexpr size_t count = sizeof...(args);
-            if (count > 0) {
-                msg = formatInternal(msg, args...);
-            }
-
-            return calcTextSize(std::string(msg), font, scale);
+            return calcTextSize(formatInternal(msg, args...), font, scale);
         }
 
         Math::Vec2 calcTextSize(std::string text, Font* font, float scale) const {
@@ -422,11 +414,16 @@ namespace SFE::Render {
 			makeOnDevice();
 			mDeviceLife = { "text", DeviceLife::Layer::Assets, [this] { letGoOfDevice(); }, [this] { makeOnDevice(); } };
         }
-        inline static char msgBuf[2048];
         template <typename... Args>
-        static const char* formatInternal(const char* msg, const Args&... args) {
-            snprintf(msgBuf, 2048, msg, args...);
-            return msgBuf;
+        static std::string formatInternal(const char* msg, const Args&... args) {
+            if constexpr (sizeof...(args) > 0) {
+                char text[2048];
+                snprintf(text, sizeof(text), msg, args...);
+                return text;
+            }
+            else {
+                return msg;
+            }
         }
 	protected:
         ~TextRenderer() override {

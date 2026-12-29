@@ -2,6 +2,23 @@
 
 #include <thread>
 
+#if defined(__SANITIZE_THREAD__)
+// What the thread checker is not to tell of Jolt, which is so by its making (every program with its physics in it asks this):
+// - its tree of the bodies' boxes is walked by queries while a step widens the boxes and puts bodies in, each number an atomic
+//   written alone; a query reads four of them at once, plain, and an old one of them is a box as it was (QuadTree.h);
+// - a body is looked up by its number while another is put in after it: the list of them never moves, room made for all of
+//   them at the start, and how many there are is read plain, as it was or one more (BodyManager::AddBody);
+// - a query holds the tree and then a body, a step holds the bodies and asks the tree: both hold the tree shared, and the one
+//   that takes it whole takes it with nothing else in hand (BroadPhaseQuadTree::FrameSync).
+// Asked as the checker starts, before it can watch anything: not watched itself.
+extern "C" __attribute__((used, visibility("default"), no_sanitize("thread"))) const char* __tsan_default_suppressions() {
+	return "race:JPH::QuadTree::Node::EncapsulateChildBounds\n"
+		"race:JPH::QuadTree::AtomicNodeID::CompareExchange\n"
+		"race:JPH::BodyManager::AddBody\n"
+		"deadlock:JPH::BroadPhaseQuadTree::\n";
+}
+#endif
+
 namespace SFE::Tasks {
 	JoltJobs::JoltJobs(const JPH::uint maxJobs, const JPH::uint maxBarriers, const int concurrency, const Priority priority)
 		: JobSystemWithBarrier(maxBarriers)

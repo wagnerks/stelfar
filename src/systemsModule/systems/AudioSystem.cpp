@@ -6,6 +6,8 @@
 #include <cmath>
 #include <limits>
 #include <cstdint>
+#include <memory>
+#include <thread>
 
 #include <miniaudio.h>
 #include <extras/nodes/ma_reverb_node/ma_reverb_node.h>
@@ -96,9 +98,40 @@ namespace SFE::SystemsModule {
 		delete resources;
 	}
 
+	namespace {
+		bool streams(const ma_resource_manager_data_source& data) {
+			return (data.flags & MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_STREAM) != 0;
+		}
+
+		// Whether every job asked for a recording's data is counted over (letGo).
+		bool jobsOver(ma_resource_manager_data_source& data) {
+			const auto over = [](auto& counts) {
+				return std::atomic_ref(counts.executionPointer).load(std::memory_order_acquire)
+					== std::atomic_ref(counts.executionCounter).load(std::memory_order_acquire);
+			};
+			return streams(data) ? over(data.backend.stream) : over(data.backend.buffer);
+		}
+
+		// A recording's data let go of. The thread that loads it counts each of its jobs over in the data itself, as the last
+		// it does -- after it has said the data is there, or gone: let go of as soon as that is said, as miniaudio does with
+		// what it opens itself, the count went into memory that was another's by then. So a sound's data is the system's own
+		// (openSound), and goes once every job of it is counted over; the job a stream goes by is not counted, and says so last.
+		void letGo(ma_resource_manager_data_source* data) {
+			ma_resource_manager_data_source_uninit(data);
+			while (!streams(*data) && !jobsOver(*data)) {
+				std::this_thread::yield();
+			}
+			delete data;
+		}
+	}
+
 	void AudioSystem::SoundDeleter::operator()(ma_sound* sound) const {
+		auto* data = sound->pResourceManagerDataSource;
 		ma_sound_uninit(sound);
 		delete sound;
+		if (data) {
+			letGo(data);
+		}
 	}
 
 	// One sound heard through Steam Audio: a node between the sound and the device. It takes the sound to one channel,
@@ -731,18 +764,35 @@ namespace SFE::SystemsModule {
 
 	AudioSystem::Sound AudioSystem::openSound(const std::string_view path, const uint32_t flags) {
 		const auto file = FileSystem::resolve(path);
-		Sound sound(new ma_sound);
+		// Its data opened here, not by the sound: let go of here too (letGo). Waited for till its channels are known, which
+		// the sound is made by, as the sound's own opening does.
+		auto config = ma_resource_manager_data_source_config_init();
 #ifdef _WIN32
-		const auto result = ma_sound_init_from_file_w(mEngine.get(), file.c_str(), flags, nullptr, nullptr, sound.get());
+		config.pFilePathW = file.c_str();
 #else
-		const auto result = ma_sound_init_from_file(mEngine.get(), file.c_str(), flags, nullptr, nullptr, sound.get());
+		config.pFilePath = file.c_str();
 #endif
-		if (result != MA_SUCCESS) {
-			// Never initialised, so the deleter must not uninit it.
-			delete sound.release();
-			LogsModule::Logger::LOG_ERROR("AudioSystem: cannot open %s (%s)", file.string().c_str(), ma_result_description(result));
+		config.flags = flags | MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_WAIT_INIT;
+		auto data = std::make_unique<ma_resource_manager_data_source>();
+		auto sound = std::make_unique<ma_sound>();
+		auto result = ma_resource_manager_data_source_init_ex(ma_engine_get_resource_manager(mEngine.get()), &config, data.get());
+		if (result == MA_SUCCESS) {
+			result = ma_sound_init_from_data_source(mEngine.get(), data.get(), config.flags, nullptr, sound.get());
+			if (result != MA_SUCCESS) {
+				letGo(data.release());
+			}
 		}
-		return sound;
+		else if (!jobsOver(*data)) {
+			// Not opened with a job of it still about, or never to come (no room for it): not to be waited for, and it may
+			// count itself yet, so this little is left to it.
+			(void)data.release();
+		}
+		if (result != MA_SUCCESS) {
+			LogsModule::Logger::LOG_ERROR("AudioSystem: cannot open %s (%s)", file.string().c_str(), ma_result_description(result));
+			return {};
+		}
+		sound->pResourceManagerDataSource = data.release();
+		return Sound(sound.release());
 	}
 
 	AudioSystem::Resident* AudioSystem::residentOf(const std::string_view path) {
@@ -923,7 +973,7 @@ namespace SFE::SystemsModule {
 			ma_sound_set_looping(voice.sound.get(), source->mLoop);
 			VoiceParams params;
 			const ma_vec3f was = ma_sound_get_position(voice.sound.get());
-			params.pos = transform ? Math::Vec3(transform->copyTransform()[3]) : Math::Vec3{ was.x, was.y, was.z };
+			params.pos = transform ? Math::Vec3(transform->getTransform()[3]) : Math::Vec3{ was.x, was.y, was.z };
 			params.volume = source->mVolume;
 			params.pitch = source->mPitch;
 			params.spatial = source->mSpatial;
@@ -995,7 +1045,7 @@ namespace SFE::SystemsModule {
 		if (!transform) {
 			return;
 		}
-		const auto m = transform->copyTransform();
+		const auto m = transform->getTransform();
 		const Math::Vec3 forward = Math::normalize(-Math::Vec3(m[2]));
 		const Math::Vec3 up = Math::normalize(Math::Vec3(m[1]));
 		ma_engine_listener_set_position(mEngine.get(), 0, m[3][0], m[3][1], m[3][2]);

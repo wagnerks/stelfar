@@ -24,18 +24,25 @@
 
 namespace SFE::LogsModule {
 	namespace {
-		// The last lines logged, each in a slot of its own taken by a counter, so no logger waits on another. The report
-		// reads them without a lock: a line being written meanwhile comes out torn at worst.
+		// The last lines logged, each in a slot of its own taken by a counter, so no logger waits on another. Written and read
+		// a character at a time, without a lock: a line being written meanwhile, by a logger all the others have gone round
+		// among them, comes out torn at worst, its last character nought always.
 		constexpr size_t kLinesKept = 200;
-		char gLines[kLinesKept][512];
+		constexpr size_t kLineLong = 512;
+		std::atomic<char> gLines[kLinesKept][kLineLong];
 		std::atomic<size_t> gLinesNext{ 0 };
 	}
 
 	void CrashReport::remember(const char* line) {
 		auto& slot = gLines[gLinesNext.fetch_add(1) % kLinesKept];
-		if (std::snprintf(slot, sizeof(slot), "%s", line) >= static_cast<int>(sizeof(slot))) {
-			slot[sizeof(slot) - 2] = '\n';   // cut short, it still ends its line
+		size_t at = 0;
+		for (; line[at] != '\0' && at + 1 < kLineLong; ++at) {
+			slot[at].store(line[at], std::memory_order_relaxed);
 		}
+		if (line[at] != '\0') {
+			slot[at - 1].store('\n', std::memory_order_relaxed);   // cut short, it still ends its line
+		}
+		slot[at].store('\0', std::memory_order_relaxed);
 	}
 
 #ifdef _WIN32
@@ -171,7 +178,11 @@ namespace SFE::LogsModule {
 		void putLines() {
 			const size_t next = gLinesNext.load();
 			for (size_t i = next - (std::min)(next, kLinesKept); i < next; ++i) {
-				put("%s", gLines[i % kLinesKept]);
+				char line[kLineLong];
+				for (size_t at = 0; at < kLineLong; ++at) {
+					line[at] = gLines[i % kLinesKept][at].load(std::memory_order_relaxed);
+				}
+				put("%s", line);
 			}
 		}
 

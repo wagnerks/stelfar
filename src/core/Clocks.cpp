@@ -29,8 +29,8 @@ namespace SFE::Clocks {
 		std::atomic<bool> gHeld{ false };
 		std::atomic<double> gHeldAt{ 0.0 };
 		std::atomic<bool> gRestartDue{ false };
-		bool gRestarting = false;
-		float gStep = 0.f;
+		std::atomic<bool> gRestarting{ false };
+		std::atomic<float> gStep{ 0.f };
 
 		// The stop of the world (WorldStop.h): asked, and what stands this frame; on the frames' own clock when it came on,
 		// and all the time it has stood so far, which the simulation's clock leaves out.
@@ -125,7 +125,7 @@ namespace SFE::Clocks {
 	}
 
 	float step() {
-		return fromFrame() ? gFrame.step : gStep;
+		return fromFrame() ? gFrame.step : gStep.load(std::memory_order_relaxed);
 	}
 
 	bool stillPicture() {
@@ -133,7 +133,7 @@ namespace SFE::Clocks {
 	}
 
 	bool restarting() {
-		return fromFrame() ? gFrame.restarting : gRestarting;
+		return fromFrame() ? gFrame.restarting : gRestarting.load(std::memory_order_relaxed);
 	}
 
 	void publishFrame() {

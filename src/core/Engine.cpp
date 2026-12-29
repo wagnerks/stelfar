@@ -1168,11 +1168,11 @@ namespace SFE {
 	}
 
 	float Engine::getDeltaTime() const {
-		return clocksFromFrame() ? gFrameClocks.delta : mDeltaTime;
+		return clocksFromFrame() ? gFrameClocks.delta : mDeltaTime.load(std::memory_order_relaxed);
 	}
 
 	double Engine::animationClock() const {
-		return clocksFromFrame() ? gFrameClocks.animation : mAnimationClock;
+		return clocksFromFrame() ? gFrameClocks.animation : mAnimationClock.load(std::memory_order_relaxed);
 	}
 
 	void Engine::publishFrame() {
@@ -1192,11 +1192,12 @@ namespace SFE {
 		const float fixedDeltaTime = mConfig->fixedDeltaTime;
 		const bool capturing = mConfig->capture.enabled;
 		const bool stepped = !realTime(*mConfig);
+		float delta = 0.f;
 		if (stepped) {
 			// Assigned, not derived from an accumulated clock: a float clock loses bits as it grows, and the
 			// difference of two of its values would stop being exactly the step.
-			mDeltaTime = fixedDeltaTime > 0.f ? fixedDeltaTime : 1.f / 60.f;
-			mLastFrame += mDeltaTime;
+			delta = fixedDeltaTime > 0.f ? fixedDeltaTime : 1.f / 60.f;
+			mLastFrame += delta;
 		}
 		else {
 			const double currentFrame = clockSeconds();
@@ -1212,26 +1213,27 @@ namespace SFE {
 			}
 			mean = mRecentCount ? mean / static_cast<float>(mRecentCount) : raw;
 			if (mRecentCount == mRecentDeltas.size() && raw > mean * 3.f) {
-				mDeltaTime = raw;
+				delta = raw;
 			}
 			else {
 				mRecentDeltas[mRecentNext] = raw;
 				mRecentNext = (mRecentNext + 1) % mRecentDeltas.size();
 				mRecentCount = (std::min)(mRecentCount + 1, mRecentDeltas.size());
-				mDeltaTime = 0.f;
 				for (size_t i = 0; i < mRecentCount; ++i) {
-					mDeltaTime += mRecentDeltas[i];
+					delta += mRecentDeltas[i];
 				}
-				mDeltaTime /= static_cast<float>(mRecentCount);
+				delta /= static_cast<float>(mRecentCount);
 			}
 		}
 
+		mDeltaTime = delta;
+
 		// A capture holds the pose still, unless it runs at a fixed step: then a clip plays the same way on every run. A
 		// hold (Clocks::hold) stands it still at its own time whatever the step.
-		mAnimationClock = Clocks::beginFrame(stepped ? mLastFrame : -1.0, !capturing || fixedDeltaTime > 0.f ? mDeltaTime : 0.f);
+		mAnimationClock = Clocks::beginFrame(stepped ? mLastFrame : -1.0, !capturing || fixedDeltaTime > 0.f ? delta : 0.f);
 
 		mFramesCounter++;
-		mFramesTimer += mDeltaTime;
+		mFramesTimer += delta;
 		if (mFramesTimer >= 1.f) {
 			mFPS = mFramesCounter;
 			mFramesCounter = 0;

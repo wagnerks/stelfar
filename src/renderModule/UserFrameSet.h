@@ -74,10 +74,11 @@ namespace SFE::Render {
 		// slot's set at kSet, a call of its own (firstSet 3, count 1, no dynamic offsets). Nothing before create().
 		void bind(CommandListHandle cmd, PipelineHandle pipeline) const;
 
-		// Producers, in a pass's prepare(), main thread: what `binding` holds from now on, until published again or
-		// unpublished. A binding not declared, or of another kind, is logged once and ignored. Both only record what is
-		// published (write() acts on it), so they work before create() and after destroy() too: a producer that frees
-		// what it published unpublishes it first, in its destructor as well.
+		// Producers, any thread -- a system on the main thread, a pass's prepare on the device's: what `binding` holds from
+		// now on, until published again or unpublished, the frame being recorded among it. A binding not declared, or of
+		// another kind, is logged once and ignored. Both only record what is published (write() acts on it), so they work
+		// before create() and after destroy() too: a producer that frees what it published unpublishes it first, in its
+		// destructor as well.
 		void publish(uint32_t binding, TextureHandle texture, SamplerHandle sampler);
 		void publish(uint32_t binding, BufferHandle buffer, size_t offset = 0, size_t range = 0);
 		void unpublish(uint32_t binding); // back to its fallback
@@ -132,16 +133,17 @@ namespace SFE::Render {
 		};
 
 		const Binding* find(uint32_t binding) const;
-		// What `binding` is to hold in slot `slot`'s set: what is published, else its fallback.
-		Held target(const Binding& binding, uint32_t slot, bool fallbackOnly) const;
-		void writeSlot(uint32_t slot, bool fallbackOnly);
+		using Bindings = std::array<Published, kBindings>;
+		// What `binding` is to hold in slot `slot`'s set: what is published of `all`, else its fallback.
+		Held target(const Binding& binding, uint32_t slot, const Bindings& all) const;
+		void writeSlot(uint32_t slot, const Bindings& all);
 		uint32_t slot() const;
 		// LOG_ERROR once per (binding, what).
 		void sayOnce(uint32_t binding, int what, const char* message) const;
 
 		std::vector<Binding> mDeclared;
-		std::array<Published, kBindings> mPublished{};
-		mutable std::mutex mBlockMutex;   // the two copies below, written from either thread
+		mutable std::mutex mGivenMutex;   // the three below, given from either thread
+		Bindings mPublished{};
 		std::vector<uint8_t> mBlock;      // the uniform block's CPU copy, as its producers write it
 		std::vector<uint8_t> mFrameBlock; // as stage() took it for the frame, with the device's thread's writes since
 		uint32_t mBlockBinding = kNone;
@@ -157,6 +159,7 @@ namespace SFE::Render {
 		std::vector<DescriptorSetHandle> mSets;                    // a frame slot's
 		std::vector<BufferHandle> mBlockBuffers;                   // a frame slot's
 		std::vector<std::array<Held, kBindings>> mWritten;         // a frame slot's set, as last written
+		mutable std::mutex mSaidMutex;
 		mutable std::set<std::pair<uint32_t, int>> mSaid;
 	};
 }
