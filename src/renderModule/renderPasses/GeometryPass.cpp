@@ -997,30 +997,37 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 	// the same variant, so they cut alike.
 	const bool readsWords = group.worded || !wordless;
 	resolved.making = false;
-	const auto get = [&](const std::string& shader) {
+	// All the group is drawn with by one variant, each pipeline taken by `take`.
+	const auto drawnBy = [&](const bool words, const bool near, const auto& take) {
+		if (laid) {
+			return std::vector<PipelineHandle>{ take(GpuScene::fragmentVariant(kMaskedDepthFS, words, near)), take(GpuScene::fragmentVariant(kMaskedEarlyFS, words, near)) };
+		}
+		return roundPipelines(GpuScene::fragmentVariant(group.fragmentShader, words, near), Rounds::declaredBy(group.fragmentShader).rounds, take);
+	};
+	resolved.pipelines = drawnBy(readsWords, group.nearFade, [&](const std::string& shader) {
 		const auto got = getGBufferPipeline(vertex, shader, fillMode, cullBack, group.tessellated, kind);
 		resolved.making = resolved.making || got.making;
 		return got.pipeline;
-	};
-	if (laid) {
-		resolved.rounds = 1;
-		resolved.pipelines.push_back(get(GpuScene::fragmentVariant(kMaskedDepthFS, readsWords, group.nearFade)));
-		resolved.pipelines.push_back(get(GpuScene::fragmentVariant(kMaskedEarlyFS, readsWords, group.nearFade)));
-	}
-	else {
-		resolved.pipelines = roundPipelines(GpuScene::fragmentVariant(group.fragmentShader, readsWords, group.nearFade),
-			Rounds::declaredBy(group.fragmentShader).rounds, get);
-		resolved.rounds = static_cast<uint32_t>(resolved.pipelines.size());
-	}
+	});
 	if (resolved.making) {
-		// All of them or none: the plain surface till then where that is made -- a cut-out would be drawn whole by it.
+		// All of them or none. Till then by another variant of its own, if one is made: a thing told new words, or gone from the eye, was
+		// drawn by that a frame ago, and is not to go out for as long as this one takes.
+		const auto already = [&](const std::string& shader) { return mGBufferPipelines.made(gBufferKey(vertex, shader, fillMode, cullBack, group.tessellated)); };
 		resolved.pipelines.clear();
-		resolved.rounds = 1;
-		if (const auto plain = group.cutout ? PipelineHandle{} : mGBufferPipelines.made(gBufferKey(vertex,
-			GpuScene::fragmentVariant(ComponentsModule::DefaultGBufferSolidFS, readsWords, group.nearFade), fillMode, cullBack, group.tessellated))) {
-			resolved.pipelines.push_back(plain);
+		for (const auto& [words, near] : { std::pair{ true, true }, { true, group.nearFade }, { readsWords, true }, { true, false }, { false, true }, { false, false } }) {
+			if (auto other = drawnBy(words, near, already); std::all_of(other.begin(), other.end(), [](const PipelineHandle pipeline) { return static_cast<bool>(pipeline); })) {
+				resolved.pipelines = std::move(other);
+				break;
+			}
+		}
+		// Or the plain surface where that is made -- a cut-out would be drawn whole by it.
+		if (resolved.pipelines.empty() && !group.cutout) {
+			if (const auto plain = already(GpuScene::fragmentVariant(ComponentsModule::DefaultGBufferSolidFS, readsWords, group.nearFade))) {
+				resolved.pipelines.push_back(plain);
+			}
 		}
 	}
+	resolved.rounds = laid || resolved.pipelines.empty() ? 1u : static_cast<uint32_t>(resolved.pipelines.size());
 	return resolved;
 }
 
