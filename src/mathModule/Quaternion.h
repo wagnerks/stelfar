@@ -63,18 +63,18 @@ namespace SFE::Math {
 			return sinAngle < static_cast<T>(0.001) ? xyz : xyz / sinAngle;
 		}
 
-		// radians, see fromEuler
+		// Radians, see fromEuler; a unit quaternion. By the half sum and the half difference of the turns about x and z, each
+		// from terms of its own: with the turn about y at a quarter only one of the two is told (gimbal lock), and what
+		// rounding makes of the other goes into x and z alike and out of the turn they make. Found each by itself, x and z were
+		// both rounding there: a thing yawed a quarter round came back upside down.
 		[[nodiscard]] inline Vector<T,3> toEuler() const {
+			const T sumCos = w - y, sumSin = x + z, offCos = w + y, offSin = x - z;
+			const T sum = Portable::atan2(sumSin, sumCos), off = Portable::atan2(offSin, offCos);
+			const auto within = [](const T angle) { return angle > pi<T>() ? angle - 2 * pi<T>() : angle <= -pi<T>() ? angle + 2 * pi<T>() : angle; };
 			Vector<T, 3> euler;
-
-			// Roll (x-axis rotation)
-			euler.x = Portable::atan2(2 * (w*x + y*z), w*w - x*x - y*y + z*z);
-
-			// Pitch (y-axis rotation); clamped, rounding pushes it past 1 at gimbal lock
-			euler.y = Portable::asin(std::clamp(2 * (w * y - z * x), T{-1}, T{1}));
-
-			// Yaw (z-axis rotation)
-			euler.z = Portable::atan2(2 * (w * z + x * y), w * w + x * x - y * y - z * z);
+			euler.x = within(sum + off);
+			euler.y = 2 * Portable::atan2(std::sqrt(offCos * offCos + offSin * offSin), std::sqrt(sumCos * sumCos + sumSin * sumSin)) - pi<T>() / 2;
+			euler.z = within(sum - off);
 			return euler;
 		}
 
