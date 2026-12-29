@@ -40,7 +40,8 @@ jobs:
             libx11-dev libx11-xcb-dev libxcb1-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
             libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
 
-      - uses: actions/cache@v6
+      # What is compiled is kept as soon as it is built, whatever the tests say.
+      - uses: actions/cache/restore@v6
         with:
           path: .ccache
           key: ccache-linux-${{ github.sha }}
@@ -57,6 +58,11 @@ jobs:
 
       - name: Build
         run: cmake --build build --target engine_tests rhi_tests
+
+      - uses: actions/cache/save@v6
+        with:
+          path: .ccache
+          key: ccache-linux-${{ github.sha }}
 
       - name: Engine tests
         working-directory: out/engine_tests/RelWithDebInfo
@@ -78,11 +84,54 @@ jobs:
           lfs: true
           persist-credentials: false
 
+      # The compiler's cache: ccache under the compiler's name, called by MSBuild in its place (CLToolPath), itself calling
+      # the one on the path. Its settings and what it keeps lie in ProgramData, where MSBuild does not take them for sources.
+      - name: Compiler's cache
+        run: |
+          $url = "https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-windows-x86_64.zip"
+          $zip = "$env:RUNNER_TEMP/ccache.zip"
+          Invoke-WebRequest $url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e") { throw "ccache: another file than expected" }
+          Expand-Archive $zip "$env:RUNNER_TEMP/ccache"
+          New-Item -ItemType Directory -Force C:/ccache, C:/ProgramData/ccache/cache | Out-Null
+          $program = (Get-ChildItem "$env:RUNNER_TEMP/ccache" -Recurse -Filter ccache.exe)[0].FullName
+          Copy-Item $program C:/ccache/ccache.exe
+          Copy-Item $program C:/ccache/cl.exe
+          @"
+          cache_dir = C:/ProgramData/ccache/cache
+          max_size = 2G
+          base_dir = $($env:GITHUB_WORKSPACE.Replace('\', '/'))
+          hash_dir = false
+          depend_mode = true
+          compiler_check = mtime
+          sloppiness = time_macros,include_file_mtime,include_file_ctime
+          "@ | Set-Content C:/ProgramData/ccache/ccache.conf
+
+      - uses: actions/cache/restore@v6
+        with:
+          path: C:/ProgramData/ccache/cache
+          key: ccache-windows-${{ github.sha }}
+          restore-keys: ccache-windows-
+
+      # For the cache: the debugging information in each object, no precompiled headers.
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -DSFE_BUILD_ENGINE_TESTS=ON
+        run: >
+          cmake -S . -B build -G "Visual Studio 17 2022" -DSFE_BUILD_ENGINE_TESTS=ON
+          "-DCMAKE_VS_GLOBALS=CLToolPath=C:\ccache;UseMultiToolTask=true;EnforceProcessCountAcrossBuilds=true"
+          -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
 
       - name: Build
-        run: cmake --build build --config RelWithDebInfo --target engine_tests --parallel
+        run: |
+          cmake --build build --config RelWithDebInfo --target engine_tests --parallel
+          $built = $LASTEXITCODE
+          C:/ccache/ccache.exe -s
+          exit $built
+
+      - uses: actions/cache/save@v6
+        with:
+          path: C:/ProgramData/ccache/cache
+          key: ccache-windows-${{ github.sha }}
 
       - name: Engine tests
         working-directory: out/engine_tests/RelWithDebInfo

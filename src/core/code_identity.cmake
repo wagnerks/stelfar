@@ -88,7 +88,9 @@ while(_queue)
 		set(_bases "${_dir}" ${INCLUDES})
 		foreach(_base IN LISTS _bases)
 			if(EXISTS "${_base}/${_path}")
-				get_filename_component(_found "${_base}/${_path}" ABSOLUTE)
+				# By its letters alone: looked up on the disk, a folder told by its short name (RUNNER~1) would come out by its
+				# long one, and the file as none of FOLLOW's.
+				cmake_path(SET _found NORMALIZE "${_base}/${_path}")
 				list(APPEND _next "${_found}")
 				break()
 			endif()

@@ -1,3 +1,4 @@
+#include <chrono>
 #include <utility>
 
 #include "EngineTestFixture.h"
@@ -204,6 +205,10 @@ namespace SFE::EngineTests {
 		auto& rhi = nullRhi();
 		Params::Seen idle{};
 		ASSERT_TRUE(Params::see("Memory", "idleSeconds", idle));
+		// What the engine itself keeps so, used in the frames before, goes by this first look, ahead of its clock: counted
+		// after it, or how long ago the last frames were would decide what is counted.
+		double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() + 1000.0;
+		Render::IdleKept::sweep(now);
 		const auto before = rhi.live(NullRHI::Kind::Texture);
 		const auto seen = [](const std::string& name) {
 			for (const auto& one : Render::IdleKept::all()) {
@@ -224,8 +229,6 @@ namespace SFE::EngineTests {
 					return Render::screenTarget(resources, "test.kept", {});
 				}).texture.get().id;
 			};
-			double now = 1000.0;
-			Render::IdleKept::sweep(now);
 			EXPECT_FALSE(kept.get());
 			const auto first = use();
 			EXPECT_EQ(rhi.live(NullRHI::Kind::Texture), before + 1);
