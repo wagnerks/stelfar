@@ -510,15 +510,19 @@ float sfeReliefShade(vec3 P, vec3 L) {
 // How far round what takes the sheen its soft light goes past the sun's edge (as SfeDeferredBlock::sssWrap has it for skin).
 const float kSfeSheenWrap = 0.85;
 
+// Its variants (LightingPass): SFE_NO_LAMPS and SFE_NO_FAR_LIGHTS for a frame with none of either, SFE_DEBUG_VIEWS for what
+// is drawn instead of the picture. Every pixel is given room for all its shader may come to, whether it does or not, and a
+// card shades as many at once as that leaves room for.
 void main() {
     const vec3 FragPos = sfeScenePosition(sceneDepth, TexCoords, matrices.invProjection, matrices.invView);
     const vec3 nSample = texture(gNormal, TexCoords).rgb;
-    // Nothing drawn here (the sky, drawn by the background pass): black, as the end of the shader would have written it
-    // after lighting it and filtering the shadow for nothing. The debug views still go through.
-    if (dot(nSample, nSample) < 0.01 && pc.debugTerm < 0.5) {
+#ifndef SFE_DEBUG_VIEWS
+    // Nothing drawn here (the sky, drawn by the background pass): black, nothing lit. The debug views still go through.
+    if (dot(nSample, nSample) < 0.01) {
         FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
+#endif
     const float nLen = length(nSample);
     const vec3 Normal = nLen > 1e-5 ? nSample / nLen : vec3(0.0, 1.0, 0.0);
     const float sssAmt = clamp((1.0 - nLen) * 2.0, 0.0, 1.0);
@@ -539,6 +543,38 @@ void main() {
     // What lets the sun through (see sfeThrough).
     const bool letsThrough = (shading == kSfeShadeThin || shading == kSfeShadeLit) && clearcoat < 0.01;
     const float translucency = letsThrough && sssAmt <= 0.05 ? smoothstep(0.1, 1.0, pbr.w) : 0.0;
+    // What is read off the screen round the pixel, walk after walk, before the light is summed: all the lighting keeps by
+    // is then not yet there to be kept over the walks (a card holds as many pixels at once as their numbers leave room for).
+    // How far this pixel's surface is from the eye along the view, and whether it is a thin sheet: what the AO and the sun's
+    // shadow are brought back to it by, and how much air is before it. By the depth buffer, each pixel's own: told by the
+    // fragment that shaded it (gl_FragCoord.w), one shaded for a block of pixels has its middle off a thin triangle, and
+    // the distance run on past the edge there came out below nought.
+    bool viewSky;
+    const float viewZ = -sfeSceneViewPosition(sceneDepth, TexCoords, matrices.invProjection, viewSky).z;
+    const bool thinHere = sfeIsThin(pbr);
+    const float AmbientOcclusion = upsampled(ssao, int(sfeHalfSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, thinHere, false);
+    // The sun's shadow over what is drawn; the application's say past where the cascades reach comes after (sfeUserSunShadow).
+    const float sunMask = upsampled(sunShadowMask, int(sfeFullSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, thinHere, true);
+    // A surface's own relief shades it too, as a cast shadow does: what its height map says where it worked that out (a
+    // ground's stones: gVelocity's a over 1, sfeGBufferVelocity's `selfShade`), else what its normals round it say
+    // (sfeReliefShade). Not both: off steep stones' normals the walk lands a step past their rims and drew a second shade,
+    // apart from them, beside the height's. Not a leaf's: light goes through it. Nor where the cast shadow is whole
+    // already, which it cannot deepen: under trees at 4K the walk there was a third of the lighting's time.
+    const float givenShade = texture(gVelocity, TexCoords).a;
+    const float reliefShade = translucency > 0.0 || sunMask >= 1.0 ? 0.0 : givenShade >= 1.0 ? givenShade - 1.0 : sfeReliefShade(FragPos, normalize(-cascadedShadow.direction_intensity.xyz));
+    // The share of the sky that reaches here, one for all that keeps it out (the surface's own, above, apart): the
+    // enclosures round it -- tested a little off the surface, out along its normal: a tent's canvas from outside is
+    // under the open sky, the same canvas from inside under the roof -- and what stands over it: a wood's crowns from
+    // its floor and its trunks, a crown's outer leaves from its inner ones (SkyCoverPass, sfe_sky_cover.glsl; its rays
+    // walked by SkyCoverRaysPass, weighed here), all the sky again towards the map's edge. The eye's exposure takes the
+    // same two where it stands (SkyCoverPass::kEye).
+    const float enclosed = enclosuresOpen(FragPos + Normal * 0.25);
+    float skyLeft = 1.0;
+    const vec2 onMap = (pc.skyCoverMatrix * vec4(FragPos, 1.0)).xy;
+    const float edge = smoothstep(0.7, 0.95, max(abs(onMap.x), abs(onMap.y)));
+    if (pc.skyCover.x > 0.0 && edge < 1.0) {
+        skyLeft = mix(1.0, skyCoverLeft(Normal), pc.skyCover.x * (1.0 - edge));
+    }
     // The application's say in what it is lit with, before anything below reads it (sfeUserLitSurface).
     SfeLitSurface surface;
     surface.albedo = albedo;
@@ -571,14 +607,6 @@ void main() {
     // What the coat mirrors of a light, the sun or a lamp: a dielectric's 4%, as smooth as the coat is.
     const vec3 coatMirrors = vec3(0.04);
     const float coatRough = max(ccRough, 0.08);
-    // How far this pixel's surface is from the eye along the view, and whether it is a thin sheet: what the AO and the sun's
-    // shadow are brought back to it by, and how much air is before it. By the depth buffer, each pixel's own: told by the
-    // fragment that shaded it (gl_FragCoord.w), one shaded for a block of pixels has its middle off a thin triangle, and
-    // the distance run on past the edge there came out below nought.
-    bool viewSky;
-    const float viewZ = -sfeSceneViewPosition(sceneDepth, TexCoords, matrices.invProjection, viewSky).z;
-    const bool thinHere = sfeIsThin(pbr);
-    const float AmbientOcclusion = upsampled(ssao, int(sfeHalfSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, thinHere, false);
     // The material's own occlusion map: it darkens the sky's light and the reflections, never the sun or the lamps.
     const float materialAO = 1.0 - texture(gVelocity, TexCoords).b;
 
@@ -610,12 +638,12 @@ void main() {
     // skin, the sheen) is shadowed there as on the side facing it. Read only where the surface faced the sun, the
     // shadow ended at that edge and the wrapped light came on there at once: a hard, ragged line down a face.
     // The application's say past where the cascades reach (sfeUserSunShadow).
-    const float shadow = sfeUserSunShadow(FragPos, Normal,
-        upsampled(sunShadowMask, int(sfeFullSizePixels(float(textureSize(sceneDepth, 0).y))), viewZ, thinHere, true));
+    const float shadow = sfeUserSunShadow(FragPos, Normal, sunMask);
 
     // A point light (a fire, a lantern) is its own: its shadow darkens only its light, never the sun's or the sky's,
     // and the sun's shadow leaves it alone. It dies away before its radius rather than ending there in a ring.
     vec3 Lpoint = vec3(0.0);
+#ifndef SFE_NO_FAR_LIGHTS
     // The directional lights past the key one (a moon at dusk beside the setting sun): along Direction from afar, in no
     // shadow of their own -- the cascades are the key light's. A loop of their own: in the lamps' one, which reads their
     // shadows, Direct3D 11's compiler could no longer unroll it. There they are passed over by their radius of next to
@@ -636,6 +664,8 @@ void main() {
             }
         }
     }
+#endif
+#ifndef SFE_NO_LAMPS
     for (int idx = 0; idx < pc.pointLightsSize; idx++) {
         const SfePointLight light = plb.pointLight[idx];
         // Its reach and a spot's cone as everything lit by it has them (sfePointLightReach).
@@ -666,16 +696,10 @@ void main() {
             Lpoint += lit * hairSheen * light.Color * reach * sfeHairSheen(hairWay, V, Lp, albedo, roughness) * dot(Normal, Lp);
         }
     }
+#endif
 
     Lo += flash;
 
-    // A surface's own relief shades it too, as a cast shadow does: what its height map says where it worked that out (a
-    // ground's stones: gVelocity's a over 1, sfeGBufferVelocity's `selfShade`), else what its normals round it say
-    // (sfeReliefShade). Not both: off steep stones' normals the walk lands a step past their rims and drew a second shade,
-    // apart from them, beside the height's. Not a leaf's: light goes through it. Nor where the cast shadow is whole
-    // already, which it cannot deepen: under trees at 4K the walk there was a third of the lighting's time.
-    const float givenShade = texture(gVelocity, TexCoords).a;
-    const float reliefShade = translucency > 0.0 || shadow >= 1.0 ? 0.0 : givenShade >= 1.0 ? givenShade - 1.0 : sfeReliefShade(FragPos, Lsun);
     const float shadowFactor = 1.0 - pc.shadowIntensity * max(shadow, reliefShade);
     Lo *= shadowFactor;
     // A crease or the ground under a tent darker in the sun too, by a share of the AO (GraphicsSettings::ssaoSun), as
@@ -716,19 +740,6 @@ void main() {
     ao = mix(ao, 1.0, clearcoat) * materialAO;
     vec3 ambient = kD * diffuse * ao + specular;
     ambient *= mix(pc.shadowAmbient, 1.0, sunVisible);
-    // The share of the sky that reaches here, one for all that keeps it out (the surface's own, above, apart): the
-    // enclosures round it -- tested a little off the surface, out along its normal: a tent's canvas from outside is
-    // under the open sky, the same canvas from inside under the roof -- and what stands over it: a wood's crowns from
-    // its floor and its trunks, a crown's outer leaves from its inner ones (SkyCoverPass, sfe_sky_cover.glsl; its rays
-    // walked by SkyCoverRaysPass, weighed here), all the sky again towards the map's edge. The eye's exposure takes the
-    // same two where it stands (SkyCoverPass::kEye).
-    const float enclosed = enclosuresOpen(FragPos + Normal * 0.25);
-    float skyLeft = 1.0;
-    const vec2 onMap = (pc.skyCoverMatrix * vec4(FragPos, 1.0)).xy;
-    const float edge = smoothstep(0.7, 0.95, max(abs(onMap.x), abs(onMap.y)));
-    if (pc.skyCover.x > 0.0 && edge < 1.0) {
-        skyLeft = mix(1.0, skyCoverLeft(Normal), pc.skyCover.x * (1.0 - edge));
-    }
     const float skyVisible = enclosed * skyLeft;
     ambient *= skyVisible;
     // A metal does not gather light, it shows what is round it: in the shade or under a wood's crowns the world it
@@ -738,10 +749,11 @@ void main() {
     // The environment's mirrored part of it, as it comes out: its share of the picture goes into the alpha (below).
     const vec3 mirroredSky = specular * surface.skyLight * mix(mix(pc.shadowAmbient, 1.0, sunVisible) * skyVisible, enclosed, metallic);
 
+#ifdef SFE_DEBUG_VIEWS
     // Backend-parity debugging: isolate one term so it can be captured and diffed on its own.
     // 1 shadow factor, 2 ambient/IBL, 3 direct light, 4 albedo, 5 normal, 6 AO (SSAO x material), 7 irradiance,
     // 8 prefiltered reflection, 9 brdf LUT, 15 the material's occlusion map alone, 16 the share of the sky that reaches it.
-    if (pc.debugTerm > 0.5) {
+    {
         int term = int(pc.debugTerm + 0.5);
         vec3 dbg = vec3(0.0);
         if      (term == 1) dbg = vec3(shadowFactor);
@@ -805,6 +817,7 @@ void main() {
         return;
     }
 
+#else
     vec3 lighting = ambient + Lo;
 
     // Sheen: a soft wrapped light and a rim on what the application says takes it (SfeLitSurface::sheen), by the sun's
@@ -827,18 +840,17 @@ void main() {
     // dusk or night does it glow: given whatever the sky, a crown's shade stayed pale green at midnight, the brightest
     // thing in a dark wood.
     const vec4 ownLight = texture(gEmissive, TexCoords);
-    const float inShade = clamp((1.0 - sunVisible) / max(pc.shadowIntensity, 1e-3), 0.0, 1.0);
-    const float skyNow = dot(texture(irradianceMap, vec3(0.0, 1.0, 0.0)).rgb * pc.iblStrength, vec3(0.2126, 0.7152, 0.0722));
-    const float skyShare = pc.fillSky > 0.0 ? skyNow / pc.fillSky : 1.0;
-    lighting += ownLight.rgb * mix(vec3(1.0), surface.skyLight * (skyVisible * inShade * ao * skyShare), ownLight.a);
+    if (max(ownLight.r, max(ownLight.g, ownLight.b)) > 0.0) {
+        const float inShade = clamp((1.0 - sunVisible) / max(pc.shadowIntensity, 1e-3), 0.0, 1.0);
+        const float skyNow = dot(textureLod(irradianceMap, vec3(0.0, 1.0, 0.0), 0.0).rgb * pc.iblStrength, vec3(0.2126, 0.7152, 0.0722));
+        const float skyShare = pc.fillSky > 0.0 ? skyNow / pc.fillSky : 1.0;
+        lighting += ownLight.rgb * mix(vec3(1.0), surface.skyLight * (skyVisible * inShade * ao * skyShare), ownLight.a);
+    }
 
     // The application's air between the eye and here (sfeUserAir).
     vec3 color = sfeUserAir(lighting, FragPos, V, viewZ);
-    if (dot(nSample, nSample) < 0.01) {
-        FragColor = vec4(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
     color = sfeUserOutlined(color, texture(gOutlines, TexCoords).b);
     // The alpha: how much of it is the environment mirrored, which a reflection found on the screen stands in for (ssr.fs).
     FragColor = vec4(color, clamp(sfeLuma(mirroredSky) / max(sfeLuma(color), 1e-6), 0.0, 1.0));
+#endif
 }

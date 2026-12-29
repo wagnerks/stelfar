@@ -236,6 +236,18 @@ vec3 sfeHairWay(vec3 normal, float packed) {
 #define SFE_JITTER (-0.5 * matrices.projection[2].xy * matrices.screen.xy)
 #define SFE_SCENE_CLIP(position) (position).z = -0.5 * matrices.projection[3][2] - 0.5 * (-matrices.projection[2][2] - 1.0) * (position).w
 
+// A point of clip space (`ndc`, each -1 to 1) in view space, not yet divided by its w, by the inverse of a projection:
+// `invProjection` times it, of which only what a projection's inverse has is read, one with its eye in the middle or off it
+// (the frame's jitter), or with none (orthographic). The other half of its numbers are noughts, and a walk over the screen
+// multiplied each of its steps by them.
+vec4 sfeUnprojected(mat4 invProjection, vec3 ndc) {
+    return vec4(
+        invProjection[0][0] * ndc.x + invProjection[3][0],
+        invProjection[1][1] * ndc.y + invProjection[3][1],
+        invProjection[2][2] * ndc.z + invProjection[3][2],
+        invProjection[2][3] * ndc.z + invProjection[3][3]);
+}
+
 // The world position of what the scene shows at `uv`, from SceneDepthPass's copy of the depth buffer and the
 // camera's inverse matrices (the jittered ones the G-buffer was drawn with); zero where nothing was drawn. The
 // G-buffer used to keep positions in an RGBA32F target of their own, written for every fragment of every
@@ -245,7 +257,7 @@ vec3 sfeScenePosition(sampler2D sceneDepth, vec2 uv, mat4 invProjection, mat4 in
     if (depth >= 1.0) {
         return vec3(0.0);
     }
-    vec4 viewPos = invProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec4 viewPos = sfeUnprojected(invProjection, vec3(uv, depth) * 2.0 - 1.0);
     return (invView * vec4(viewPos.xyz / viewPos.w, 1.0)).xyz;
 }
 
@@ -255,7 +267,7 @@ vec3 sfeDepthBufferPosition(sampler2D depthBuffer, vec2 uv, mat4 invProjection, 
     if (depth >= 1.0) {
         return vec3(0.0);
     }
-    vec4 viewPos = invProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec4 viewPos = sfeUnprojected(invProjection, vec3(uv, depth) * 2.0 - 1.0);
     return (invView * vec4(viewPos.xyz / viewPos.w, 1.0)).xyz;
 }
 
@@ -267,7 +279,7 @@ vec3 sfeSceneViewPosition(sampler2D sceneDepth, vec2 uv, mat4 invProjection, out
     if (sky) {
         return vec3(0.0);
     }
-    vec4 viewPos = invProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec4 viewPos = sfeUnprojected(invProjection, vec3(uv, depth) * 2.0 - 1.0);
     return viewPos.xyz / viewPos.w;
 }
 
@@ -278,7 +290,7 @@ vec3 sfeDepthBufferViewPosition(sampler2D depthBuffer, vec2 uv, mat4 invProjecti
     if (sky) {
         return vec3(0.0);
     }
-    vec4 viewPos = invProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec4 viewPos = sfeUnprojected(invProjection, vec3(uv, depth) * 2.0 - 1.0);
     return viewPos.xyz / viewPos.w;
 }
 
