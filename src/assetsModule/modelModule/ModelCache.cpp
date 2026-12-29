@@ -193,22 +193,24 @@ namespace AssetsModule::ModelCache {
 			io(a, m.translucency);
 		}
 
-		// The vertices through meshoptimizer's codec: lossless, a few times smaller, and decoded at gigabytes a second.
+		// The vertices packed as they are kept in memory too (VertexList).
 		template<class A>
-		void ioVertices(A& a, std::vector<SFE::Vertex3D>& vertices) {
-			uint64_t n = vertices.size();
-			std::vector<unsigned char> encoded;
-			if constexpr (!kReading<A>) {
-				encoded.resize(meshopt_encodeVertexBufferBound(vertices.size(), sizeof(SFE::Vertex3D)));
-				encoded.resize(meshopt_encodeVertexBuffer(encoded.data(), encoded.size(), vertices.data(), vertices.size(), sizeof(SFE::Vertex3D)));
-			}
-			n = count(a, n);
-			io(a, encoded);
+		void ioVertices(A& a, SFE::VertexList<SFE::Vertex3D>& vertices) {
+			const uint64_t n = count(a, vertices.size());
 			if constexpr (kReading<A>) {
-				vertices.resize(static_cast<size_t>(n));
-				if (a && meshopt_decodeVertexBuffer(vertices.data(), vertices.size(), sizeof(SFE::Vertex3D), encoded.data(), encoded.size()) != 0) {
-					a.fail();
+				std::vector<unsigned char> encoded;
+				io(a, encoded);
+				if (a && n > 0) {
+					// Kept as the file has them; unpacked once here, so what a broken file holds is found now.
+					vertices = SFE::VertexPacking::packed(static_cast<size_t>(n), sizeof(SFE::Vertex3D), std::move(encoded));
+					if (vertices.read().empty()) {
+						a.fail();
+					}
 				}
+			}
+			else {
+				auto encoded = vertices.packed()->bytes;
+				io(a, encoded);
 			}
 		}
 

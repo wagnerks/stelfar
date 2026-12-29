@@ -478,6 +478,9 @@ namespace SFE::SystemsModule {
 		bool looked = false;
 		// Played once and let go of (a one-shot): taken away as it ends.
 		bool loose = false;
+		// Not begun yet: its recording is still being decoded.
+		bool waiting = false;
+		Part part;
 
 		// The last node of its own chain: what goes on to the device or to an ear.
 		ma_node* out() {
@@ -510,19 +513,16 @@ namespace SFE::SystemsModule {
 			return 0;
 		}
 		// Wrapped into the recording: 1 is its start again, as a loop comes round to it.
-		if (const float into = at - std::floor(at); into > 0.f) {
-			ma_uint64 length = 0;
-			if (ma_sound_get_length_in_pcm_frames(sound.get(), &length) == MA_SUCCESS && length > 0) {
-				ma_sound_seek_to_pcm_frame(sound.get(), (std::min)(static_cast<ma_uint64>(static_cast<double>(into) * static_cast<double>(length)), length - 1));
-			}
-		}
-		return addVoice(std::move(sound), loop);
+		return addVoice(std::move(sound), loop, { .at = at - std::floor(at) });
 	}
 
 	float AudioSystem::voiceAt(const uint32_t id) const {
 		const auto it = mVoices.find(id);
 		if (it == mVoices.end()) {
 			return 0.f;
+		}
+		if (it->second->waiting) {
+			return it->second->part.at;
 		}
 		ma_uint64 cursor = 0;
 		ma_uint64 length = 0;
@@ -538,11 +538,10 @@ namespace SFE::SystemsModule {
 		if (!sound) {
 			return 0;
 		}
-		cut(sound.get(), start, length, pitch);
-		return addVoice(std::move(sound), false);
+		return addVoice(std::move(sound), false, { .start = start, .length = length, .pitch = pitch });
 	}
 
-	uint32_t AudioSystem::addVoice(Sound sound, const bool loop) {
+	uint32_t AudioSystem::addVoice(Sound sound, const bool loop, const Part& part) {
 		std::unique_ptr<Voice, VoiceDeleter> voice(new Voice);
 		voice->channels = ma_engine_get_channels(mEngine.get());
 		voice->sampleRate = ma_engine_get_sample_rate(mEngine.get());
@@ -555,11 +554,38 @@ namespace SFE::SystemsModule {
 		}
 		ma_sound_set_looping(sound.get(), loop);
 		ma_sound_set_volume(sound.get(), 0.f);
-		ma_sound_start(sound.get());
+		ma_sound_set_pitch(sound.get(), part.pitch);
 		voice->sound = std::move(sound);
+		voice->part = part;
+		voice->waiting = !decoded(voice->sound.get());
+		if (!voice->waiting) {
+			begin(*voice);
+		}
 		const uint32_t id = mNextVoice++;
 		mVoices.emplace(id, std::move(voice));
 		return id;
+	}
+
+	bool AudioSystem::decoded(const ma_sound* sound) {
+		return !sound->pResourceManagerDataSource || ma_resource_manager_data_source_result(sound->pResourceManagerDataSource) != MA_BUSY;
+	}
+
+	bool AudioSystem::ended(const Voice& voice) {
+		// A slice is stopped at its end, never reaching the recording's.
+		return !voice.waiting && (ma_sound_at_end(voice.sound.get()) || !ma_sound_is_playing(voice.sound.get()));
+	}
+
+	void AudioSystem::begin(Voice& voice) {
+		auto* sound = voice.sound.get();
+		const auto& part = voice.part;
+		voice.waiting = false;
+		if (part.length > 0.f) {
+			cut(sound, part.start, part.length, ma_sound_get_pitch(sound));
+		}
+		else if (ma_uint64 length = 0; part.at > 0.f && ma_sound_get_length_in_pcm_frames(sound, &length) == MA_SUCCESS && length > 0) {
+			ma_sound_seek_to_pcm_frame(sound, (std::min)(static_cast<ma_uint64>(static_cast<double>(part.at) * static_cast<double>(length)), length - 1));
+		}
+		ma_sound_start(sound);
 	}
 
 	void AudioSystem::setVoice(const uint32_t id, const VoiceParams& params) {
@@ -688,55 +714,65 @@ namespace SFE::SystemsModule {
 
 	bool AudioSystem::voiceEnded(const uint32_t id) const {
 		const auto it = mVoices.find(id);
-		// A slice is stopped at its end, never reaching the recording's.
-		return it == mVoices.end() || ma_sound_at_end(it->second->sound.get()) || !ma_sound_is_playing(it->second->sound.get());
+		return it == mVoices.end() || ended(*it->second);
 	}
 
 	void AudioSystem::stopVoice(const uint32_t id) {
 		mVoices.erase(id);
 	}
 
-	AudioSystem::Sound AudioSystem::loadSound(std::string_view path, bool stream, bool residentOnly) {
+	namespace {
+		double keepDecoded() {
+			static float& seconds = Params::value("Audio", "keepDecoded", 60.f, { .help = "Seconds a recording nothing has "
+				"asked for is still kept decoded in memory; asked for later it is decoded again, off the main thread.", .min = 0.f, .max = 3600.f });
+			return static_cast<double>(seconds);
+		}
+	}
+
+	AudioSystem::Sound AudioSystem::openSound(const std::string_view path, const uint32_t flags) {
+		const auto file = FileSystem::resolve(path);
+		Sound sound(new ma_sound);
+#ifdef _WIN32
+		const auto result = ma_sound_init_from_file_w(mEngine.get(), file.c_str(), flags, nullptr, nullptr, sound.get());
+#else
+		const auto result = ma_sound_init_from_file(mEngine.get(), file.c_str(), flags, nullptr, nullptr, sound.get());
+#endif
+		if (result != MA_SUCCESS) {
+			// Never initialised, so the deleter must not uninit it.
+			delete sound.release();
+			LogsModule::Logger::LOG_ERROR("AudioSystem: cannot open %s (%s)", file.string().c_str(), ma_result_description(result));
+		}
+		return sound;
+	}
+
+	AudioSystem::Resident* AudioSystem::residentOf(const std::string_view path) {
+		const auto file = FileSystem::resolve(path).string();
+		if (const auto found = mResident.find(file); found != mResident.end()) {
+			found->second.askedAt = mClock;
+			return &found->second;
+		}
+		Resident made{ openSound(path, MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_ASYNC), mClock };
+		return made.sound ? &mResident.emplace(file, std::move(made)).first->second : nullptr;
+	}
+
+	AudioSystem::Sound AudioSystem::loadSound(const std::string_view path, const bool stream) {
 		if (!mEngine) {
 			return {};
 		}
-		// Synchronous, so a missing file is known here. A short effect decodes in a few milliseconds and a stream
-		// only opens its file; miniaudio shares decoded data between sounds of the same file.
-		const ma_uint32 flags = stream ? MA_SOUND_FLAG_STREAM : MA_SOUND_FLAG_DECODE;
-		const auto file = FileSystem::resolve(path);
-		const auto open = [&](const ma_uint32 how) -> Sound {
-			Sound sound(new ma_sound);
-#ifdef _WIN32
-			const auto result = ma_sound_init_from_file_w(mEngine.get(), file.c_str(), how, nullptr, nullptr, sound.get());
-#else
-			const auto result = ma_sound_init_from_file(mEngine.get(), file.c_str(), how, nullptr, nullptr, sound.get());
-#endif
-			if (result != MA_SUCCESS) {
-				// Never initialised, so the deleter must not uninit it.
-				delete sound.release();
-				LogsModule::Logger::LOG_ERROR("AudioSystem: cannot open %s (%s)", file.string().c_str(), ma_result_description(result));
-			}
-			return sound;
-		};
-		// Decoded once: the resident holds the data, every sound after it only shares it. One made ahead (preload) is
-		// decoded on miniaudio's thread; a sound of it started sooner plays what is decoded so far.
-		if (!stream) {
-			auto& resident = mResident[file.string()];
-			if (!resident) {
-				resident = open(residentOnly ? flags | MA_SOUND_FLAG_ASYNC : flags);
-			}
-			if (!resident) {
-				mResident.erase(file.string());
-				return {};
-			}
+		if (stream) {
+			return openSound(path, MA_SOUND_FLAG_STREAM);
 		}
-		return residentOnly ? Sound{} : open(flags);
+		// Decoded once: the resident holds the data, every sound after it only shares it, and waits for it where it is
+		// not all there yet (Voice::waiting).
+		return residentOf(path) ? openSound(path, MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_ASYNC) : Sound{};
 	}
 
-	void AudioSystem::preload(const std::string_view path) {
-		if (mEngine) {
-			loadSound(path, false, true);
+	void AudioSystem::releaseResidents() {
+		if (mClock < mResidentsLookedAt + 1.0) {
+			return;
 		}
+		mResidentsLookedAt = mClock;
+		std::erase_if(mResident, [&](const auto& one) { return mClock - one.second.askedAt > keepDecoded(); });
 	}
 
 	void AudioSystem::route(Voice& voice) {
@@ -849,6 +885,7 @@ namespace SFE::SystemsModule {
 		}
 		++mFrame;
 		mClock += dt;
+		releaseResidents();
 		updateListener();
 		if (mSpatial && mSpatial->reverbReady) {
 			// All the reverb gives is wet: its volume is the wet level.
@@ -872,7 +909,7 @@ namespace SFE::SystemsModule {
 					continue;
 				}
 				// Started at no volume, set below before it is heard: not from the world's origin at full volume.
-				const uint32_t voice = addVoice(std::move(sound), source->mLoop);
+				const uint32_t voice = addVoice(std::move(sound), source->mLoop, {});
 				it = mSources.emplace(entity, Source{ voice, source->mPath, source->mStream }).first;
 			}
 			else if (voiceEnded(it->second.voice)) {
@@ -916,7 +953,10 @@ namespace SFE::SystemsModule {
 		const float ease = (std::min)(dt / (std::max)(kObstacleLook, 1e-3f), 1.f);
 		for (auto it = mVoices.begin(); it != mVoices.end();) {
 			auto& voice = *it->second;
-			if (voice.loose && (ma_sound_at_end(voice.sound.get()) || !ma_sound_is_playing(voice.sound.get()))) {
+			if (voice.waiting && decoded(voice.sound.get())) {
+				begin(voice);
+			}
+			if (voice.loose && ended(voice)) {
 				it = mVoices.erase(it);
 				continue;
 			}
@@ -963,15 +1003,14 @@ namespace SFE::SystemsModule {
 		ma_engine_listener_set_world_up(mEngine.get(), 0, up.x, up.y, up.z);
 	}
 
-	void AudioSystem::startOneShot(Sound sound, const Math::Vec3& pos, const float volume) {
-		const float pitch = ma_sound_get_pitch(sound.get());
-		const uint32_t id = addVoice(std::move(sound), false);
+	void AudioSystem::startOneShot(Sound sound, const Math::Vec3& pos, const float volume, const Part& part) {
+		const uint32_t id = addVoice(std::move(sound), false, part);
 		auto& voice = *mVoices.at(id);
 		voice.loose = true;
 		VoiceParams params;
 		params.pos = pos;
 		params.volume = volume;
-		params.pitch = pitch;
+		params.pitch = part.pitch;
 		// As far as miniaudio hears a sound by itself (its own defaults): quieter the further off, to any distance.
 		params.minDistance = 1.f;
 		params.maxDistance = std::numeric_limits<float>::max();
@@ -980,7 +1019,7 @@ namespace SFE::SystemsModule {
 
 	void AudioSystem::playOneShot(std::string_view path, const Math::Vec3& pos, float volume) {
 		if (auto sound = loadSound(path, false)) {
-			startOneShot(std::move(sound), pos, volume);
+			startOneShot(std::move(sound), pos, volume, {});
 		}
 	}
 
@@ -989,8 +1028,7 @@ namespace SFE::SystemsModule {
 		if (!sound) {
 			return;
 		}
-		cut(sound.get(), start, length, pitch);
-		startOneShot(std::move(sound), pos, volume);
+		startOneShot(std::move(sound), pos, volume, { .start = start, .length = length, .pitch = pitch });
 	}
 
 	void AudioSystem::cut(ma_sound* sound, const float start, const float length, const float pitch) {
@@ -1190,7 +1228,7 @@ namespace SFE::SystemsModule {
 			return false;
 		}
 		const auto voice = mVoices.find(it->second.voice);
-		return voice != mVoices.end() && ma_sound_is_playing(voice->second->sound.get());
+		return voice != mVoices.end() && !ended(*voice->second);
 	}
 
 	void AudioSystem::setMasterVolume(float volume) {

@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -121,7 +122,7 @@ namespace AssetsModule {
 		// Which of them a mesh is, among its node's own data (MeshObject::extras).
 		constexpr const char* kPieceExtra = "chunk";
 
-		SFE::FrustumModule::AABB boxOf(const std::vector<SFE::Vertex3D>& vertices) {
+		SFE::FrustumModule::AABB boxOf(const std::span<const SFE::Vertex3D> vertices) {
 			SFE::Math::Vec3 lo = vertices.front().position;
 			SFE::Math::Vec3 hi = lo;
 			for (const auto& v : vertices) {
@@ -256,11 +257,15 @@ namespace AssetsModule {
 				auto& chunk = object.mesh;
 				const auto [i0, j0, i1, j1] = pieceAt(cx, cz, n);
 				const int side = i1 - i0 + 1;
+				std::vector<SFE::Vertex3D> vertices;
+				vertices.reserve(static_cast<size_t>(side) * static_cast<size_t>(j1 - j0 + 1));
 				for (int j = j0; j <= j1; ++j) {
 					for (int i = i0; i <= i1; ++i) {
-						chunk.vertices.push_back(drawn.vertex(i, j));
+						vertices.push_back(drawn.vertex(i, j));
 					}
 				}
+				chunk.vertices = std::move(vertices);
+				chunk.indices.reserve(static_cast<size_t>(i1 - i0) * static_cast<size_t>(j1 - j0) * 6);
 				for (int j = 0; j < j1 - j0; ++j) {
 					for (int i = 0; i < i1 - i0; ++i) {
 						// Given finer: a model of the application's draws it.
@@ -325,7 +330,7 @@ namespace AssetsModule {
 		std::iota(order.begin(), order.end(), size_t{ 0 });
 		const auto fromMiddle = [&](const size_t c) {
 			// Twice the chunk's middle, from its first and last vertices, its opposite corners.
-			const auto& vertices = chunkMeshes[c].mesh.vertices;
+			const auto vertices = chunkMeshes[c].mesh.vertices.read();
 			const float x = vertices.front().position.x + vertices.back().position.x;
 			const float z = vertices.front().position.z + vertices.back().position.z;
 			return x * x + z * z;
@@ -336,7 +341,7 @@ namespace AssetsModule {
 			auto& chunk = chunkMeshes[*c];
 			chunk.material = material;
 			chunk.mesh.detail = 1.f; // one unbroken surface
-			chunk.aabb = boxOf(chunk.mesh.vertices);
+			chunk.aabb = boxOf(chunk.mesh.vertices.read());
 			tree.addChild(std::move(chunk));
 		}
 		return assets->createAsset<Model>(assetPath, std::move(tree), Armature{}, std::vector<Animation>{});

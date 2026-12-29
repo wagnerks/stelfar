@@ -1,8 +1,10 @@
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <json/value.h>
@@ -19,10 +21,10 @@ namespace SFE::EngineTests {
 
 	namespace {
 		// A second of silence: 16-bit mono PCM.
-		std::filesystem::path writeWav() {
+		std::filesystem::path writeWav(const uint32_t seconds = 1) {
 			constexpr uint32_t kRate = 48000;
-			constexpr uint32_t kDataSize = kRate * 2;
-			const auto path = std::filesystem::temp_directory_path() / "sfe_audio_test.wav";
+			const uint32_t kDataSize = kRate * 2 * seconds;
+			const auto path = std::filesystem::temp_directory_path() / (seconds == 1 ? "sfe_audio_test.wav" : "sfe_audio_long_test.wav");
 			std::ofstream out(path, std::ios::binary);
 			const auto u32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
 			const auto u16 = [&](uint16_t v) { out.write(reinterpret_cast<const char*>(&v), 2); };
@@ -229,6 +231,41 @@ namespace SFE::EngineTests {
 			audio()->stopVoice(voice);
 		}
 		EXPECT_EQ(audio()->voiceAt(quarter), 0.f) << "a voice stopped is nowhere";
+	}
+
+	// A recording is decoded off this thread: its voice waits for it, not ended meanwhile, then plays from where it was asked
+	// to. Nothing asking for it, it is let go of.
+	TEST(AudioTest, ARecordingIsHeldOnlyWhileItIsPlayed) {
+		ASSERT_TRUE(audio());
+		for (int i = 0; i < 40; ++i) {
+			audio()->update(2.f);
+		}
+		const size_t held = audio()->recordingsHeld();
+		EXPECT_EQ(held, 0u) << "what the other tests played";
+		const auto longOne = writeWav(60).string();
+		const uint32_t voice = audio()->startVoice(longOne, true, false, 0.5f);
+		const uint32_t slice = audio()->startSlice(longOne, 40.f, 5.f, 1.f);
+		ASSERT_NE(voice, 0u);
+		ASSERT_NE(slice, 0u);
+		EXPECT_EQ(audio()->recordingsHeld(), held + 1);
+		for (int i = 0; i < 1000 && audio()->voiceAt(slice) < 0.6f; ++i) {
+			EXPECT_FALSE(audio()->voiceEnded(slice));
+			EXPECT_FALSE(audio()->voiceEnded(voice));
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			audio()->update(0.f);
+		}
+		EXPECT_NEAR(audio()->voiceAt(voice), 0.5f, 0.05f);
+		EXPECT_NEAR(audio()->voiceAt(slice), 40.f / 60.f, 0.05f);
+		EXPECT_FALSE(audio()->voiceEnded(slice));
+		audio()->stopVoice(voice);
+		audio()->stopVoice(slice);
+		for (int i = 0; i < 40; ++i) {
+			audio()->update(2.f);
+		}
+		EXPECT_EQ(audio()->recordingsHeld(), held);
+		const uint32_t again = audio()->startVoice(longOne, false, false);
+		EXPECT_NE(again, 0u) << "asked for again, it is there again";
+		audio()->stopVoice(again);
 	}
 
 	// A room the listener is in, turned a quarter about the vertical, 4 m long across the world's x: what sounds outside

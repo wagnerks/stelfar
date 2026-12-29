@@ -167,7 +167,8 @@ namespace SFE::Render::D3D12Detail {
 	};
 
 	struct ShaderModule {
-		ShaderModuleDesc desc{};
+		ShaderModuleDesc desc{};   // its source let go of once compiled
+		uint64_t text = 0;         // shaderTextKey of it
 		std::vector<uint32_t> spirv;
 		D3DShader::Reflection reflection;
 		uint32_t generation = 0;

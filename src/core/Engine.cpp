@@ -1,4 +1,5 @@
 ﻿#include "Engine.h"
+#include "core/AllocationTrace.h"
 #include "core/BinaryCache.h"
 #include "core/LoadTrace.h"
 #include "renderModule/WhileUsed.h"
@@ -477,6 +478,7 @@ namespace SFE {
 				const auto path = args.isObject() ? args.get("path", "screenshot.png").asString() : std::string("screenshot.png");
 				return Render::captureFrameToPng(path) ? "written to " + path : "not written: " + path;
 			});
+		bridge->addCommand("allocations", AllocationTrace::commandHelp(), [](const Json::Value& args) { return AllocationTrace::command(args); });
 		// What the renderer holds, for a check that turning its passes on and off gives back what it took: the numbers of
 		// the overlay's memory line and of the passes' own targets, read by a script.
 		bridge->addCommand("passes",

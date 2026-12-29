@@ -100,8 +100,8 @@ namespace SFE::SystemsModule {
 		// A voice of a piece of a recording, as playSlice plays one, but moved like any voice -- with what makes it, a
 		// thing flying by: `length` seconds from `start` at `pitch` (give setVoice the same), then it ends.
 		uint32_t startSlice(std::string_view path, float start, float length, float pitch);
-		// Decodes a sound ahead of the first time it plays, on miniaudio's own thread: nothing on the calling one.
-		void preload(std::string_view path);
+		// How many recordings are held decoded.
+		size_t recordingsHeld() const { return mResident.size(); }
 		void setVoice(uint32_t voice, const VoiceParams& params);
 		// A voice that does not loop has played to its end (a slice, its piece), or is gone.
 		bool voiceEnded(uint32_t voice) const;
@@ -156,14 +156,31 @@ namespace SFE::SystemsModule {
 			uint64_t seenFrame = 0;
 		};
 
-		// `residentOnly`: only the file's resident made (decoded on miniaudio's own thread), no sound to play.
-		Sound loadSound(std::string_view path, bool stream, bool residentOnly = false);
+		Sound loadSound(std::string_view path, bool stream);
+		// The file's resident, made if there is none; null where it does not open.
+		struct Resident;
+		Resident* residentOf(std::string_view path);
+		Sound openSound(std::string_view path, uint32_t flags);
+		// The recordings not asked for in a while let go of.
+		void releaseResidents();
+		// Which part of its recording a voice plays, and how: from its start on, or a slice of it.
+		struct Part {
+			float at = 0.f;     // a share of the recording, to start from
+			float start = 0.f;  // of a slice: seconds
+			float length = 0.f; // seconds, 0 for no slice
+			float pitch = 1.f;
+		};
+		// A voice begun: at once, or once all its recording is decoded.
+		void begin(Voice& voice);
+		static bool decoded(const ma_sound* sound);
+		// It has played to its end: never one still waiting for its recording.
+		static bool ended(const Voice& voice);
 		void updateListener();
 		// Sends a playing voice on through an ear or straight to the device, as the settings and the voice have it,
 		// and turns its ear towards it; through the walls first when it sounds outside the room the listener is in.
 		void route(Voice& voice);
 		// A loaded sound made a voice, started at no volume until it is set: its id.
-		uint32_t addVoice(Sound sound, bool loop);
+		uint32_t addVoice(Sound sound, bool loop, const Part& part);
 		// A voice set as its owner asks (VoiceParams), and heard past what stands between it and the listener.
 		void set(Voice& voice, const VoiceParams& params);
 		// Its volume and filter as asked, less what stands between (obstructed).
@@ -171,7 +188,7 @@ namespace SFE::SystemsModule {
 		// How many things stand between the listener and `at` (setObstacles).
 		float obstaclesAt(const Math::Vec3& at) const;
 		// A sound played once and let go of: a voice of its own, taken away when it ends.
-		void startOneShot(Sound sound, const Math::Vec3& pos, float volume);
+		void startOneShot(Sound sound, const Math::Vec3& pos, float volume, const Part& part);
 		// A sound set to play `length` seconds from `start` at `pitch`, faded in and out.
 		void cut(ma_sound* sound, float start, float length, float pitch);
 
@@ -186,10 +203,17 @@ namespace SFE::SystemsModule {
 		bool mReverbWalled = false;
 		// Destroyed after every sound, which may feed its ears, and before the engine its nodes belong to.
 		std::unique_ptr<Spatial, SpatialDeleter> mSpatial;
-		// One idle sound of every file played decoded. miniaudio shares a file's decoded data between its sounds but
-		// frees it with the last of them, so a bird that sang, stopped and sang again decoded its song again each time:
-		// a few milliseconds on the main thread, a stall every few seconds among many sounds.
-		std::unordered_map<std::string, Sound> mResident;
+		// One idle sound of a file played decoded. miniaudio shares a file's decoded data between its sounds but frees it
+		// with the last of them, so each step of a walk would decode its recording again. It is decoded on miniaudio's own
+		// thread as it is first asked for, whoever asked waiting for it (Voice::waiting): a hit's by the next frame, minutes
+		// of a song in some tens of milliseconds; and let go of once nothing has asked for it for a while (Params
+		// Audio/keepDecoded).
+		struct Resident {
+			Sound sound;
+			double askedAt = 0.0; // mClock
+		};
+		std::unordered_map<std::string, Resident> mResident;
+		double mResidentsLookedAt = 0.0;
 		std::unordered_map<ecss::EntityId, Source> mSources;
 		struct VoiceDeleter { void operator()(Voice* voice) const; };
 		std::unordered_map<uint32_t, std::unique_ptr<Voice, VoiceDeleter>> mVoices;

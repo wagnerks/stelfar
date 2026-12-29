@@ -162,6 +162,22 @@ namespace SFE::Render {
 		return itemTaken(view, record, Reach{ s.origin.x, s.origin.y, s.reach });
 	}
 
+	SceneTree::Item SceneTree::itemOf(const uint32_t object) const {
+		Item item;
+		if (contains(object)) {
+			const auto& record = mItems[mWhere[object].slot];
+			const auto& reach = mReach[mWhere[object].slot];
+			for (int axis = 0; axis < 3; ++axis) {
+				item.lo[axis] = record.lo[axis];
+				item.hi[axis] = record.hi[axis];
+			}
+			item.origin = { reach.x, reach.z };
+			item.reach = reach.reach;
+			item.mask = record.mask;
+		}
+		return item;
+	}
+
 	uint32_t SceneTree::levelOf(const float edge) const {
 		uint32_t level = 0;
 		float size = mOptions.cell;

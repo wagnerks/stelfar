@@ -130,6 +130,8 @@ namespace SFE::Render {
 		// Whether `view` walks into a cell: the rule the walk applies to each cell it reaches.
 		static bool cellTaken(const View& view, const SfeTreeNode& record);
 
+		// `object` as it was told of (a box past every number as it is taken), none of its own for one not in.
+		Item itemOf(uint32_t object) const;
 		// The cell `object` lies in; kNone for one not in.
 		uint32_t nodeOf(uint32_t object) const { return contains(object) ? mWhere[object].node : kNone; }
 		// The cell a level over `node`; kNone for a root or a cell not there.

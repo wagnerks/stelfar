@@ -155,7 +155,8 @@ namespace SFE::Render
 
 	struct VkShaderModuleResource {
 		VkShaderModule module = VK_NULL_HANDLE;
-		ShaderModuleDesc desc{};
+		ShaderModuleDesc desc{}; // its source let go of once compiled
+		uint64_t text = 0;       // shaderTextKey of it
 		// Modules are shared per SPIR-V name; every create is one reference, every destroy drops one.
 		uint32_t refs = 0;
 		// What its SPIR-V binds and whether its entry point uses each (reflectSpirv): the layout and draw checks'.

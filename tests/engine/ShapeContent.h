@@ -107,7 +107,7 @@ namespace SFE::ShapeContent {
 				for (size_t i = 0; i + 2 < p->mesh.indices.size(); i += 3) {
 					Triangle t;
 					for (int c = 0; c < 3; ++c) {
-						const auto& v = p->mesh.vertices[p->mesh.indices[i + c]];
+						const auto& v = p->mesh.vertices.read()[p->mesh.indices[i + c]];
 						t.p[c][0] = v.position.x;
 						t.p[c][1] = v.position.y;
 						t.p[c][2] = v.position.z;
@@ -142,7 +142,7 @@ namespace SFE::ShapeContent {
 		}
 		const auto first = static_cast<unsigned>(mesh.vertices.size());
 		for (int k = 0; k < 4; ++k) {
-			mesh.vertices.push_back(vertexAt(c[k], uv[k], n));
+			mesh.vertices.edit().push_back(vertexAt(c[k], uv[k], n));
 		}
 		for (const unsigned i : { 0u, 1u, 2u, 0u, 2u, 3u }) {
 			mesh.indices.push_back(first + i);
@@ -202,14 +202,14 @@ namespace SFE::ShapeContent {
 				const double n[3] = { std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi) };
 				const double p[3] = { centre[0] + radius * n[0], centre[1] + radius * n[1], centre[2] + radius * n[2] };
 				const double uv[2] = { static_cast<double>(i) / segments, static_cast<double>(j) / rings };
-				mesh.vertices.push_back(vertexAt(p, uv, n));
+				mesh.vertices.edit().push_back(vertexAt(p, uv, n));
 			}
 		}
 		const auto at = [&](const int j, const int i) { return first + static_cast<unsigned>(j * (segments + 1) + i); };
 		const auto add = [&](unsigned a, unsigned b, unsigned c) {
-			const auto& pa = mesh.vertices[a].position;
-			const auto& pb = mesh.vertices[b].position;
-			const auto& pc = mesh.vertices[c].position;
+			const auto& pa = mesh.vertices.read()[a].position;
+			const auto& pb = mesh.vertices.read()[b].position;
+			const auto& pc = mesh.vertices.read()[c].position;
 			const double e1[3] = { pb.x - pa.x, pb.y - pa.y, pb.z - pa.z };
 			const double e2[3] = { pc.x - pa.x, pc.y - pa.y, pc.z - pa.z };
 			const double n[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };

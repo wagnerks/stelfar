@@ -49,7 +49,7 @@ namespace SFE::PoseBoxesTests {
 		for (int i = 0; i < kParts; ++i) {
 			MeshObject3D part;
 			const Math::Vec3 at{ static_cast<float>(i), 1.f, 0.f };
-			part.mesh.vertices = { vertex(at, { { i % 2, 1.f } }), vertex(at + Math::Vec3(0.1f, 0.2f, 0.3f), { { i % 2, 1.f } }) };
+			part.mesh.vertices.edit() = { vertex(at, { { i % 2, 1.f } }), vertex(at + Math::Vec3(0.1f, 0.2f, 0.3f), { { i % 2, 1.f } }) };
 			root.addChild(std::move(part));
 		}
 		const auto boxes = measurePoseBoxes(root, armature);
@@ -66,10 +66,10 @@ namespace SFE::PoseBoxesTests {
 			}
 			ASSERT_NE(node.value.mesh.poseBounds, 0u);
 			const auto& box = posed[node.value.mesh.poseBounds - 1];
-			const auto by = node.value.mesh.vertices[0].boneIDs[0] == 1 ? moved : Math::Vec3(0.f);
+			const auto by = node.value.mesh.vertices.read()[0].boneIDs[0] == 1 ? moved : Math::Vec3(0.f);
 			for (int k = 0; k < 3; ++k) {
-				EXPECT_NEAR(box.lo[k], node.value.mesh.vertices[0].position[k] + by[k], 1e-4f);
-				EXPECT_NEAR(box.hi[k], node.value.mesh.vertices[1].position[k] + by[k], 1e-4f);
+				EXPECT_NEAR(box.lo[k], node.value.mesh.vertices.read()[0].position[k] + by[k], 1e-4f);
+				EXPECT_NEAR(box.hi[k], node.value.mesh.vertices.read()[1].position[k] + by[k], 1e-4f);
 			}
 			++seen;
 		}
@@ -81,11 +81,11 @@ namespace SFE::PoseBoxesTests {
 		Armature armature;
 		armature.bones = { bone(0, { 0.f, 0.f, 0.f }, kRoot) };
 		Tree<MeshObject3D> bare;
-		bare.value.mesh.vertices = { vertex({ 1.f, 1.f, 1.f }, {}) };
+		bare.value.mesh.vertices.edit() = { vertex({ 1.f, 1.f, 1.f }, {}) };
 		EXPECT_FALSE(measurePoseBoxes(bare, armature));
 
 		Tree<MeshObject3D> root;
-		root.value.mesh.vertices = { vertex({ 0.f, 0.f, 0.f }, { { 0, 1.f } }), vertex({ 1.f, 1.f, 1.f }, {}) };
+		root.value.mesh.vertices.edit() = { vertex({ 0.f, 0.f, 0.f }, { { 0, 1.f } }), vertex({ 1.f, 1.f, 1.f }, {}) };
 		root.value.material.fur.length = 0.1f;
 		root.value.material.fur.droop = 0.f;
 		const auto boxes = measurePoseBoxes(root, armature);
@@ -186,7 +186,7 @@ namespace SFE::PoseBoxesTests {
 			for (int k = 0; k < held; ++k) {
 				v.weights[k] /= sum;
 			}
-			root.value.mesh.vertices.push_back(v);
+			root.value.mesh.vertices.edit().push_back(v);
 		}
 		const auto boxes = measurePoseBoxes(root, armature);
 		ASSERT_TRUE(boxes);
@@ -209,7 +209,7 @@ namespace SFE::PoseBoxesTests {
 				matrices.push_back(bones.back().matrix());
 			}
 			const auto box = boxes->posed(matrices)[0];
-			for (const auto& v : root.value.mesh.vertices) {
+			for (const auto& v : root.value.mesh.vertices.read()) {
 				const auto at = skinned(v, bones);
 				for (int k = 0; k < 3; ++k) {
 					worst = (std::max)({ worst, box.lo[k] - at[k], at[k] - box.hi[k] });

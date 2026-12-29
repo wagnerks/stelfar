@@ -1230,16 +1230,17 @@ namespace SFE::Render {
 		return ids;
 	}
 
-	void GpuScene::boundPlaced(Placed& placed) const {
+	void GpuScene::boundPlaced(const ecss::EntityId id, const Placed& placed) {
 		const auto& shape = mShapes[placed.shape];
 		const Math::Vec3 centre = (shape.boundsMin + shape.boundsMax) * 0.5f;
 		const Math::Vec3 extents = (shape.boundsMax - shape.boundsMin) * 0.5f;
 		const auto& m = placed.transform;
 		const auto at = m * Math::Vec4(centre, 1.f);
-		placed.centre = { at.x, at.y, at.z };
+		Math::Vec3 half;
 		for (int i = 0; i < 3; ++i) {
-			placed.half[i] = std::abs(m[0][i]) * extents.x + std::abs(m[1][i]) * extents.y + std::abs(m[2][i]) * extents.z;
+			half[i] = std::abs(m[0][i]) * extents.x + std::abs(m[1][i]) * extents.y + std::abs(m[2][i]) * extents.z;
 		}
+		setSpot(id, { at.x, at.y, at.z }, half);
 	}
 
 	void GpuScene::resolveShape(Shape& shape, GpuMaterialTable& materials) {
@@ -1387,10 +1388,9 @@ namespace SFE::Render {
 				placed.shape = change.shape;
 				placed.reach = change.reach;
 				placed.transform = change.transform;
-				boundPlaced(placed);
 				placed.inTree = treeWanted(placed, materials);
 				auto& stored = mPlaced[change.id] = placed;
-				setSpot(change.id, stored.centre, stored.half);
+				boundPlaced(change.id, stored);
 				removeEntity(change.id);
 				addPlaced(change.id, stored, materials);
 				setReachOf(change.id, change.reach);
@@ -1424,8 +1424,7 @@ namespace SFE::Render {
 			case PlacedChange::Kind::Move:
 				if (found != mPlaced.end()) {
 					found->second.transform = change.transform;
-					boundPlaced(found->second);
-					setSpot(change.id, found->second.centre, found->second.half);
+					boundPlaced(change.id, found->second);
 					mMoved.push_back(change.id);
 					// The lists' while it moves: out of the tree at its first move, back once it has lain still (below).
 					mMoving[change.id] = now;
@@ -1442,8 +1441,7 @@ namespace SFE::Render {
 				if (found != mPlaced.end() && found->second.shape != change.shape) {
 					const bool wasInTree = found->second.inTree;
 					found->second.shape = change.shape;
-					boundPlaced(found->second);
-					setSpot(change.id, found->second.centre, found->second.half);
+					boundPlaced(change.id, found->second);
 					found->second.inTree = treeWanted(found->second, materials);
 					if (wasInTree || found->second.inTree) {
 						mTreeTouched.push_back(change.id);
@@ -1619,8 +1617,9 @@ namespace SFE::Render {
 				placement.object = static_cast<uint32_t>(id);
 				placement.shape = placed.shape;
 				placement.transform = placed.transform;
-				placement.lo = placed.centre - placed.half;
-				placement.hi = placed.centre + placed.half;
+				const auto& spot = mSpots[id];
+				placement.lo = spot.centre - spot.half;
+				placement.hi = spot.centre + spot.half;
 				placement.kinds = mShapes[placed.shape].kinds;
 				placements.push_back(placement);
 			}

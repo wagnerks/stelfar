@@ -147,6 +147,14 @@ namespace SFE::Render {
 			const std::string_view optionsKey, const std::string_view suffix);
 	}
 
+	uint64_t shaderTextKey(const std::string_view source) {
+		uint64_t key = 14695981039346656037ull;
+		for (const char c : source) {
+			key = (key ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+		}
+		return key;
+	}
+
 	std::vector<uint32_t> compileSpirv(const ShaderStage stage, const std::string_view name, const std::string& source,
 		const std::filesystem::path& cacheDir, const std::function<void()>& beforeCompile)
 	{

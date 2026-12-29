@@ -22,7 +22,7 @@ namespace SFE {
 		float uvMetres(const Mesh<Vertex3D>& mesh) {
 			double world = 0.0;
 			double uv = 0.0;
-			const auto& v = mesh.vertices;
+			const auto v = mesh.vertices.read();
 			for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
 				const unsigned a = mesh.indices[i];
 				const unsigned b = mesh.indices[i + 1];
@@ -348,10 +348,11 @@ namespace SFE {
 			if (mesh.vertices.empty()) {
 				return;
 			}
+			const auto vertices = mesh.vertices.read();
 			for (int i = 0; i < 3; ++i) {
-				entry.boundsMin[i] = entry.boundsMax[i] = mesh.vertices.front().position[i];
+				entry.boundsMin[i] = entry.boundsMax[i] = vertices.front().position[i];
 			}
-			for (const auto& v : mesh.vertices) {
+			for (const auto& v : vertices) {
 				for (int i = 0; i < 3; ++i) {
 					entry.boundsMin[i] = (std::min)(entry.boundsMin[i], v.position[i]);
 					entry.boundsMax[i] = (std::max)(entry.boundsMax[i], v.position[i]);
@@ -362,6 +363,7 @@ namespace SFE {
 
 	void MeshVaoRegistry::place(Mesh<Vertex3D>* mesh, RenderMeshData& data, const MeshPool::Place at, std::vector<Vertex3D>& vertices,
 		std::vector<uint32_t>& indices) {
+		const auto own = mesh->vertices.read();
 		data.meshId = mNextMeshId++;
 		data.firstVertex = at.vertex;
 		data.firstIndex = at.index;
@@ -369,7 +371,7 @@ namespace SFE {
 		data.indexCount = static_cast<uint32_t>(mesh->indices.size());
 		data.lodCount = 1u + static_cast<uint32_t>(mesh->lodIndices.size());
 		data.oneSided = mesh->oneSided;
-		data.skinned = std::any_of(mesh->vertices.begin(), mesh->vertices.end(), VertexStreams::onBones);
+		data.skinned = std::any_of(own.begin(), own.end(), VertexStreams::onBones);
 		if (data.skinned) {
 			addSkins(*mesh);
 		}
@@ -394,7 +396,7 @@ namespace SFE {
 		}
 
 		if (!streamed(*mesh)) {
-			vertices.insert(vertices.end(), mesh->vertices.begin(), mesh->vertices.end());
+			vertices.insert(vertices.end(), own.begin(), own.end());
 			indices.insert(indices.end(), mesh->indices.begin(), mesh->indices.end());
 			for (const auto& level : mesh->lodIndices) {
 				indices.insert(indices.end(), level.begin(), level.end());
@@ -433,7 +435,7 @@ namespace SFE {
 		chain.heldSince = mPool.frame();
 		chain.piece = mPool.addPiece(at, chain.units(coarsest));
 		for (uint32_t place = 0; place < chain.prefix[coarsest]; ++place) {
-			vertices.push_back(mesh->vertices[order.vertices[place]]);
+			vertices.push_back(own[order.vertices[place]]);
 		}
 		MeshStreaming::remap(order, MeshLevelWork::levelIndices(*mesh, coarsest), indices);
 		for (uint32_t level = 0; level < chain.levels; ++level) {
@@ -508,13 +510,15 @@ namespace SFE {
 	}
 
 	void MeshVaoRegistry::reshape(Mesh<Vertex3D>* mesh, std::vector<Vertex3D> vertices, std::vector<float> lodErrors) {
+		VertexList<Vertex3D> relaid(std::move(vertices));
+		relaid.pack();
 		std::lock_guard lock(mMutex);
-		if (!mesh || vertices.size() != mesh->vertices.size() || mesh->clusters || mesh->poseBounds != 0) {
+		if (!mesh || relaid.size() != mesh->vertices.size() || mesh->clusters || mesh->poseBounds != 0) {
 			LogsModule::Logger::LOG_ERROR("MeshVaoRegistry: a mesh is not to be reshaped: %s", !mesh ? "none" : mesh->clusters || mesh->poseBounds != 0
 				? "drawn by its clusters or its bones" : "its vertices are not as many");
 			return;
 		}
-		mReshaped[mesh] = { std::move(vertices), std::move(lodErrors) };
+		mReshaped[mesh] = { std::move(relaid), std::move(lodErrors) };
 	}
 
 	void MeshVaoRegistry::makeReshaped() {
@@ -534,19 +538,20 @@ namespace SFE {
 			}
 			mesh.vertices = std::move(given.second.vertices);
 			mesh.lodErrors = std::move(given.second.lodErrors);
+			const auto own = mesh.vertices.read();
 			// Not put up yet, it is as it is then.
 			if (id == 0) {
 				return true;
 			}
 			if (!chain) {
-				mPool.write({ put->second.firstVertex, put->second.firstIndex }, mesh.vertices.data(), mesh.vertices.size(), nullptr, 0);
+				mPool.write({ put->second.firstVertex, put->second.firstIndex }, own.data(), own.size(), nullptr, 0);
 			}
 			else if (chain->held < chain->levels) {
 				const auto order = MeshLevelWork::levelOrder(mesh);
 				std::vector<Vertex3D> held;
 				held.reserve(chain->prefix[chain->held]);
 				for (uint32_t place = 0; place < chain->prefix[chain->held]; ++place) {
-					held.push_back(mesh.vertices[order.vertices[place]]);
+					held.push_back(own[order.vertices[place]]);
 				}
 				mPool.write(mPool.piece(chain->piece).at, held.data(), held.size(), nullptr, 0);
 			}
@@ -819,7 +824,7 @@ namespace SFE {
 			for (const auto& level : mesh->lodIndices) {
 				indices.insert(indices.end(), level.begin(), level.end());
 			}
-			mPool.write({ data.firstVertex, data.firstIndex }, mesh->vertices.data(), mesh->vertices.size(), indices.data(), indices.size());
+			mPool.write({ data.firstVertex, data.firstIndex }, mesh->vertices.read().data(), mesh->vertices.size(), indices.data(), indices.size());
 		}
 		// Each streamed chain's piece as it holds it: the vertices its finest held level reaches in level order, and its levels'
 		// indices from the coarsest down to it.
@@ -831,8 +836,9 @@ namespace SFE {
 			const auto order = MeshLevelWork::levelOrder(mesh);
 			std::vector<Vertex3D> vertices;
 			vertices.reserve(chain.prefix[chain.held]);
+			const auto own = mesh.vertices.read();
 			for (uint32_t place = 0; place < chain.prefix[chain.held]; ++place) {
-				vertices.push_back(mesh.vertices[order.vertices[place]]);
+				vertices.push_back(own[order.vertices[place]]);
 			}
 			std::vector<uint32_t> indices;
 			for (uint32_t level = chain.levels; level-- > chain.held;) {
@@ -1079,7 +1085,7 @@ namespace SFE {
 
 	void MeshVaoRegistry::addSkins(const Mesh<Vertex3D>& mesh) {
 		const size_t first = mVertexSkins.all().size();
-		mVertexSkins.add(mesh.vertices.data(), mesh.vertices.size());
+		mVertexSkins.add(mesh.vertices.read().data(), mesh.vertices.size());
 		if (mVertexSkins.all().size() > first) {
 			sendList(kVertexSkins, mVertexSkins.all(), first);
 		}

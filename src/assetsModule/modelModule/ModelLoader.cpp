@@ -254,7 +254,7 @@ namespace {
 	}
 
 	bool meshHasSkin(const SFE::MeshObject3D& mesh) {
-		for (const auto& v : mesh.mesh.vertices) {
+		for (const auto& v : mesh.mesh.vertices.read()) {
 			if (v.boneIDs[0] >= 0) {
 				return true;
 			}
@@ -282,7 +282,7 @@ namespace {
 		if (t == SFE::Math::Mat4(1.f)) {
 			return;
 		}
-		for (auto& vertex : mesh.mesh.vertices) {
+		for (auto& vertex : mesh.mesh.vertices.edit()) {
 			vertex.position = t * vertex.position;
 			const auto n = t * SFE::Math::Vec4(vertex.normal, 0.f);
 			const auto tan = t * SFE::Math::Vec4(vertex.tangent, 0.f);
@@ -328,7 +328,7 @@ namespace {
 			}
 			const Bone* chosen = needBake ? (deforming ? deforming : nearest) : nearest;
 			if (chosen) {
-				for (auto& v : mesh.mesh.vertices) {
+				for (auto& v : mesh.mesh.vertices.edit()) {
 					v.boneIDs[0] = static_cast<int>(chosen->id);
 					v.weights[0] = 1.f;
 				}
@@ -802,7 +802,7 @@ void ModelLoader::finishMeshes(Loaded& loaded) {
 
 		auto minAABB = SFE::Math::Vec3(std::numeric_limits<float>::max());
 		auto maxAABB = SFE::Math::Vec3(std::numeric_limits<float>::lowest());
-		for (const auto& vertex : mesh.mesh.vertices) {
+		for (const auto& vertex : mesh.mesh.vertices.read()) {
 			minAABB.x = std::min(minAABB.x, vertex.position.x);
 			minAABB.y = std::min(minAABB.y, vertex.position.y);
 			minAABB.z = std::min(minAABB.z, vertex.position.z);
@@ -842,12 +842,15 @@ AssetsModule::Model* ModelLoader::reload(const std::string& path) {
 AssetsModule::Model* ModelLoader::publish(const std::string& path, Loaded&& loaded) {
 	// A plant's limbs, if its model names them (beside it), before its vertices go to the device: each vertex pointed at
 	// its limb's place in the store they are all kept in. After the cache, which keeps each model's own numbering.
+	std::vector<SFE::VertexList<SFE::Vertex3D>::Read> unpacked; // all its vertices, till it is made: each step of it reads them
 	if (loaded.ok) {
-		std::vector<std::vector<SFE::Vertex3D>*> vertices;
+		std::vector<SFE::VertexList<SFE::Vertex3D>*> vertices;
 		for (auto* part : partsOf(loaded.meshes)) {
 			vertices.push_back(&part->mesh.vertices);
 		}
 		SFE::Render::Limbs::instance().attach(path, vertices);
+		unpacked.resize(vertices.size());
+		SFE::Tasks::forEach(vertices.size(), [&](const size_t i) { unpacked[i] = vertices[i]->read(); });
 		clusterParts(loaded.meshes);
 	}
 	auto voxels = loaded.ok ? voxelsOf(loaded.meshes, loaded.armature, path) : nullptr;
@@ -1455,9 +1458,9 @@ void ModelLoader::readVerticesData(std::vector<SFE::Vertex3D>& vertices, unsigne
 }
 
 void ModelLoader::processMesh(aiMesh* assimpMesh, const aiScene* scene, const std::string& directory, const std::string& atlasStem, SFE::MeshObject3D& meshObject, Armature& armature) {
-	readVerticesData(meshObject.mesh.vertices, assimpMesh->mNumVertices, assimpMesh);
+	readVerticesData(meshObject.mesh.vertices.edit(), assimpMesh->mNumVertices, assimpMesh);
 	readIndicesData(meshObject.mesh.indices, assimpMesh->mNumFaces, assimpMesh->mFaces);
-	readBonesData(meshObject.mesh.vertices, assimpMesh, armature);
+	readBonesData(meshObject.mesh.vertices.edit(), assimpMesh, armature);
 	readMaterialData(meshObject.material, scene->mMaterials[assimpMesh->mMaterialIndex], directory, atlasStem);
 	// Tangents come later, in finishMeshes: they need nothing but the mesh and take most of a load's time.
 }

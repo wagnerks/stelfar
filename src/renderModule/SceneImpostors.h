@@ -10,6 +10,8 @@
 #include "assetsModule/RenderMeshData.h"
 #include "componentsModule/MaterialComponent.h"
 #include "mathModule/Forward.h"
+#include "multithreading/Tasks.h"
+#include "renderModule/BufferRoom.h"
 #include "renderModule/Held.h"
 #include "renderModule/PictureMeasure.h"
 #include "renderModule/SceneTree.h"
@@ -106,7 +108,7 @@ namespace SFE::Render {
 		// each size, then whose coarsest place as sharp as the picture is. `frame` the one (SFE::Pending's) whose world the
 		// walks that wrote them looked at.
 		void told(std::span<const uint32_t> words, std::span<const uint32_t> counts, uint64_t frame);
-		// The records as they changed, and the atlas as many layers as Geometry/impostorLayers.
+		// The records as they changed, and the atlas as many layers as places are taken in, with some to spare.
 		void upload();
 		// The impostors set to be made, made: outside any render pass, before the frame's views draw.
 		void bake(CommandListHandle cmd);
@@ -118,9 +120,9 @@ namespace SFE::Render {
 		BufferHandle records() const { return mRecordBuffer; }
 		// The atlas's three pictures (impostor.fs's sfeImpostorColour, sfeImpostorShape, sfeImpostorSurface) and the sampler
 		// they are read with.
-		TextureHandle colour() const { return mColour; }
-		TextureHandle shape() const { return mShape; }
-		TextureHandle surface() const { return mSurface; }
+		TextureHandle colour() const { return mAtlas.colour; }
+		TextureHandle shape() const { return mAtlas.shape; }
+		TextureHandle surface() const { return mAtlas.surface; }
 		SamplerHandle sampler() const { return mSampler; }
 		// The records as last uploaded: what the walks of this frame read (the CPU's check of them).
 		const std::vector<SfeTreeImpostor>& sent() const { return mSent; }
@@ -167,8 +169,17 @@ namespace SFE::Render {
 		void mark(const Slot& slot, uint32_t shape);
 		Job jobOf(uint32_t shape) const;
 		bool bakePipeline();
-		void makeAtlas(uint32_t layers);
-		void dropAtlas();
+		// The atlas's three pictures, each `layers` layers.
+		struct Atlas {
+			Held<TextureHandle> colour;
+			Held<TextureHandle> shape;
+			Held<TextureHandle> surface;
+			uint32_t layers = 0;
+		};
+		static Atlas makeAtlas(uint32_t layers);
+		// The atlas made as large as the places taken ask (upload); what the one before it held copied into it (bake).
+		void fitAtlas();
+		void carryAtlas(CommandListHandle cmd);
 
 		// Main thread.
 		std::vector<std::unique_ptr<ShapeState>> mShapes;
@@ -176,7 +187,7 @@ namespace SFE::Render {
 		std::vector<std::pair<uint32_t, uint32_t>> mDirty;
 		bool mAllDirty = true;
 		std::vector<uint32_t> mCells; // by layer, its cells' shapes, row by row; kNone free
-		uint32_t mLayerCount = 0;
+		uint32_t mLayerCount = 0;     // how many layers the places are shared out over, whatever of them the device holds
 		uint64_t mFrame = 0;
 		uint64_t mJobIds = 0;
 		int mTriangles = -1;
@@ -200,11 +211,16 @@ namespace SFE::Render {
 		// Device's thread.
 		BufferHandle mRecordBuffer;
 		size_t mRecordCapacity = 0;
-		TextureHandle mColour;
-		TextureHandle mShape;
-		TextureHandle mSurface;
 		SamplerHandle mSampler;
-		uint32_t mAtlasLayers = 0;
+		// The atlas holds the layers up to the last a place is taken in and some to spare (mRoom), one layer where there is
+		// nothing far to draw. Another size is made on a worker (mNext, mMaking), its memory taken off the frame's thread, and
+		// traded with what the atlas's handles hold, so the sets that bind them stay; what the first held is then in
+		// mBefore, till the bake copies it over ahead of the frame's draws. A job whose layer is not there yet waits for it.
+		Atlas mAtlas;
+		Atlas mBefore;
+		BufferRoom mRoom;
+		std::shared_ptr<Atlas> mNext;
+		SFE::Tasks::Handle mMaking;
 		// What a bake is drawn into and packed in: a layer a frame, each frame's picture whole, and then a layer a way it is
 		// measured from; a place's texels packed, on their way into the atlas (impostor_pack.cs); the set the packing reads
 		// the one and writes the other by.

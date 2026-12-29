@@ -802,6 +802,7 @@ namespace SFE {
 		// Whether a part's triangles bound a body, closed edge to edge (by where their corners are), and whether they face
 		// into it (its volume by their order negative).
 		void bodyOf(const Mesh<Vertex3D>& mesh, bool& closed, bool& inward) {
+			const auto meshVertices = mesh.vertices.read();
 			closed = false;
 			inward = false;
 			const auto keyOf = [](const Math::Vec3& p) {
@@ -815,7 +816,7 @@ namespace SFE {
 			std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t> ids;
 			std::vector<uint32_t> idOf(mesh.vertices.size());
 			for (size_t v = 0; v < mesh.vertices.size(); ++v) {
-				idOf[v] = ids.try_emplace(keyOf(mesh.vertices[v].position), static_cast<uint32_t>(ids.size())).first->second;
+				idOf[v] = ids.try_emplace(keyOf(meshVertices[v].position), static_cast<uint32_t>(ids.size())).first->second;
 			}
 			std::unordered_map<uint64_t, uint32_t> edges;
 			double volume = 0.0;
@@ -831,9 +832,9 @@ namespace SFE {
 				for (const auto& [from, to] : { std::pair{ a, b }, std::pair{ b, c }, std::pair{ c, a } }) {
 					++edges[(static_cast<uint64_t>(from) << 32) | to];
 				}
-				const auto& p0 = mesh.vertices[mesh.indices[t]].position;
-				const auto& p1 = mesh.vertices[mesh.indices[t + 1]].position;
-				const auto& p2 = mesh.vertices[mesh.indices[t + 2]].position;
+				const auto& p0 = meshVertices[mesh.indices[t]].position;
+				const auto& p1 = meshVertices[mesh.indices[t + 1]].position;
+				const auto& p2 = meshVertices[mesh.indices[t + 2]].position;
 				volume += (static_cast<double>(p0.x) * (static_cast<double>(p1.y) * p2.z - static_cast<double>(p1.z) * p2.y)
 					- static_cast<double>(p0.y) * (static_cast<double>(p1.x) * p2.z - static_cast<double>(p1.z) * p2.x)
 					+ static_cast<double>(p0.z) * (static_cast<double>(p1.x) * p2.y - static_cast<double>(p1.y) * p2.x)) / 6.0;
@@ -1591,6 +1592,7 @@ namespace SFE {
 					continue;
 				}
 				const Mesh<Vertex3D>& mesh = *part.mesh;
+				const auto meshVertices = mesh.vertices.read();
 				const Material& m = *part.material;
 				const VoxelPicture* colourPicture = nullptr;
 				if (looks[p].albedo) {
@@ -1606,7 +1608,7 @@ namespace SFE {
 							bad = true;
 							break;
 						}
-						const Vertex3D& v = mesh.vertices[index];
+						const Vertex3D& v = meshVertices[index];
 						Corner& c = tri.c[k];
 						for (int a = 0; a < 3; ++a) {
 							c.p[a] = v.position[a];
@@ -1801,7 +1803,7 @@ namespace SFE {
 			h.vector(mesh.indices);
 			h.value(static_cast<uint64_t>(mesh.vertices.size()));
 			// A vertex's fields one by one, each of whole floats: no byte of padding keys it by chance.
-			for (const auto& v : mesh.vertices) {
+			for (const auto& v : mesh.vertices.read()) {
 				h.value(v.position);
 				h.value(v.texCoords);
 				h.value(v.texCoords1);

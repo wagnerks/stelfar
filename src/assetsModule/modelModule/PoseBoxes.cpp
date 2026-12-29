@@ -131,7 +131,7 @@ namespace AssetsModule {
 			const float stands = fur.length > 0.f ? fur.length * (1.f + std::abs(fur.droop)) : 0.f;
 			std::fill(boxes.begin(), boxes.end(), kNothing);
 			bool skinned = false;
-			for (const auto& v : mesh.vertices) {
+			for (const auto& v : mesh.vertices.read()) {
 				Joints::Shared ids;
 				ids.fill(-1);
 				int held = 0;

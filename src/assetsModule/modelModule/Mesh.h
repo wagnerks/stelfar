@@ -7,6 +7,7 @@
 
 #include "Material.h"
 #include "Vertex.h"
+#include "VertexList.h"
 #include "BoundingVolume.h"
 
 namespace SFE {
@@ -18,7 +19,7 @@ namespace SFE {
 		Mesh(std::vector<VertexType>&& vertices, std::vector<unsigned int>&& indices = {}) : indices(std::move(indices)), vertices(std::move(vertices)){}
 
 		std::vector<unsigned int> indices;
-		std::vector<VertexType> vertices;
+		VertexList<VertexType> vertices;
 		// Coarser index sets over the same vertices, each about half the triangles of the one before it.
 		// A distant model drawn from these has triangles bigger than a pixel, which is the only thing that
 		// stops its silhouette from boiling; no amount of temporal filtering fixes geometry that small.

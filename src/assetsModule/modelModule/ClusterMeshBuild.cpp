@@ -97,13 +97,14 @@ namespace SFE {
 		};
 
 		Positions positionsOf(const Mesh<Vertex3D>& mesh) {
+			const auto meshVertices = mesh.vertices.read();
 			Positions out;
 			out.xyz.resize(mesh.vertices.size() * 3);
 			for (size_t v = 0; v < mesh.vertices.size(); ++v) {
 				for (int a = 0; a < 3; ++a) {
 					// By its bits, so no fast arithmetic folds it away.
 					uint32_t bits = 0;
-					std::memcpy(&bits, &mesh.vertices[v].position[a], sizeof(bits));
+					std::memcpy(&bits, &meshVertices[v].position[a], sizeof(bits));
 					bits = (bits & 0x7fffffffu) == 0 ? 0u : bits;
 					std::memcpy(&out.xyz[v * 3 + a], &bits, sizeof(bits));
 				}
@@ -743,6 +744,7 @@ namespace SFE {
 		// groups' -- the groups made in order, so a member's own is done before the one it goes into --, a node its clusters'
 		// and their parents' groups', or its children's. Each run kept once.
 		void giveBones(ClusterMesh& c, const Mesh<Vertex3D>& mesh) {
+			const auto meshVertices = mesh.vertices.read();
 			std::map<std::vector<uint32_t>, ClusterBones> runs;
 			const auto runOf = [&](std::vector<uint32_t>& set) {
 				std::sort(set.begin(), set.end());
@@ -761,7 +763,7 @@ namespace SFE {
 			for (auto& cluster : c.clusters) {
 				set.clear();
 				for (uint32_t k = 0; k < cluster.vertexCount; ++k) {
-					const Vertex3D& v = mesh.vertices[c.vertices[cluster.firstVertex + k]];
+					const Vertex3D& v = meshVertices[c.vertices[cluster.firstVertex + k]];
 					bool moved = false;
 					for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
 						if (v.boneIDs[i] >= 0 && v.weights[i] > 0.f) {
@@ -878,6 +880,7 @@ namespace SFE {
 	}
 
 	ClusterMesh buildClusterMesh(const Mesh<Vertex3D>& mesh, const ClusterMeshOptions& options) {
+		const auto meshVertices = mesh.vertices.read();
 		const auto start = std::chrono::steady_clock::now();
 		ClusterMesh result;
 		result.oneSided = mesh.oneSided;
@@ -901,7 +904,7 @@ namespace SFE {
 			}
 		}
 		for (size_t v = 0; v < mesh.vertices.size(); ++v) {
-			const auto& p = mesh.vertices[v].position;
+			const auto& p = meshVertices[v].position;
 			if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) {
 				return finish(ClusterMeshKind::Invalid, "vertex " + std::to_string(v) + " is at no place");
 			}
@@ -909,7 +912,7 @@ namespace SFE {
 		if (!options.kept.empty() && options.kept.size() != mesh.vertices.size()) {
 			return finish(ClusterMeshKind::Invalid, "the kept vertices are not one a vertex of the mesh");
 		}
-		for (const auto& v : mesh.vertices) {
+		for (const auto& v : meshVertices) {
 			for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
 				result.skinned = result.skinned || (v.boneIDs[i] >= 0 && v.weights[i] > 0.f);
 			}
@@ -1231,7 +1234,7 @@ namespace SFE {
 			float lo[3] = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
 			float hi[3] = { std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest() };
 			for (uint32_t k = 0; k < cluster.vertexCount; ++k) {
-				const auto& p = mesh.vertices[result.vertices[cluster.firstVertex + k]].position;
+				const auto& p = meshVertices[result.vertices[cluster.firstVertex + k]].position;
 				for (int a = 0; a < 3; ++a) {
 					lo[a] = (std::min)(lo[a], p[a]);
 					hi[a] = (std::max)(hi[a], p[a]);

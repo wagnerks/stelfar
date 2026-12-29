@@ -96,7 +96,7 @@ namespace SFE::Debug::MaterialPreview {
 					vertex.texCoords = { u, v };
 					vertex.texCoords1 = { u, v };
 					vertex.color = { 0.f, 0.f, 0.f, 0.f };
-					mesh.vertices.push_back(vertex);
+					mesh.vertices.edit().push_back(vertex);
 				}
 			}
 			const auto at = [](int ring, int segment) { return static_cast<unsigned>(ring * (kSegments + 1) + segment); };

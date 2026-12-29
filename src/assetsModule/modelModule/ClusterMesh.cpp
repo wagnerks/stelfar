@@ -267,6 +267,7 @@ namespace SFE {
 	}
 
 	uint64_t clusterMeshKey(const Mesh<Vertex3D>& mesh, const ClusterMeshOptions& options) {
+		const auto meshVertices = mesh.vertices.read();
 		Hasher h;
 		h.value(ClusterMesh::kVersion);
 		h.value(options.maxTriangles);
@@ -278,7 +279,7 @@ namespace SFE {
 		h.vector(mesh.indices);
 		h.value(mesh.vertices.size());
 		// A vertex's fields one by one, each of whole floats and ints: no byte of padding keys it by chance.
-		for (const auto& v : mesh.vertices) {
+		for (const auto& v : meshVertices) {
 			h.value(v.position);
 			h.value(v.texCoords);
 			h.value(v.normal);

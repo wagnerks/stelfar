@@ -85,8 +85,9 @@ namespace SFE {
 		// Closed and facing out: with the corners at one place one vertex (the copies a seam keeps apart differ only in
 		// what they carry), every edge walked twice, once each way, and the volume the surface wraps positive.
 		bool closedFacingOut(const Mesh<Vertex3D>& mesh, const size_t corners) {
+			const auto meshVertices = mesh.vertices.read();
 			std::vector<unsigned int> shadow(corners);
-			meshopt_generateShadowIndexBuffer(shadow.data(), mesh.indices.data(), corners, &mesh.vertices[0].position[0],
+			meshopt_generateShadowIndexBuffer(shadow.data(), mesh.indices.data(), corners, &meshVertices[0].position[0],
 				mesh.vertices.size(), sizeof(float) * 3, sizeof(Vertex3D));
 			struct Edge {
 				uint64_t key; // the lower vertex high, the higher low
@@ -105,9 +106,9 @@ namespace SFE {
 					const unsigned int b = tri[(k + 1) % 3];
 					edges.push_back({ (uint64_t{ (std::min)(a, b) } << 32) | (std::max)(a, b), a < b ? 1 : -1 });
 				}
-				const auto& p0 = mesh.vertices[tri[0]].position;
-				const auto& p1 = mesh.vertices[tri[1]].position;
-				const auto& p2 = mesh.vertices[tri[2]].position;
+				const auto& p0 = meshVertices[tri[0]].position;
+				const auto& p1 = meshVertices[tri[1]].position;
+				const auto& p2 = meshVertices[tri[2]].position;
 				volume += static_cast<double>(p0[0]) * (static_cast<double>(p1[1]) * p2[2] - static_cast<double>(p1[2]) * p2[1])
 					- static_cast<double>(p0[1]) * (static_cast<double>(p1[0]) * p2[2] - static_cast<double>(p1[2]) * p2[0])
 					+ static_cast<double>(p0[2]) * (static_cast<double>(p1[0]) * p2[1] - static_cast<double>(p1[1]) * p2[0]);
@@ -132,9 +133,10 @@ namespace SFE {
 
 		// Drawn at full detail from all round it, the nearest surface a pixel: the share of what is seen that is a back face.
 		float seenBackShare(const Mesh<Vertex3D>& mesh, const size_t corners) {
+			const auto meshVertices = mesh.vertices.read();
 			float lo[3] = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
 			float hi[3] = { std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest() };
-			for (const auto& v : mesh.vertices) {
+			for (const auto& v : meshVertices) {
 				for (int i = 0; i < 3; ++i) {
 					lo[i] = (std::min)(lo[i], v.position[i]);
 					hi[i] = (std::max)(hi[i], v.position[i]);
@@ -142,7 +144,7 @@ namespace SFE {
 			}
 			const float centre[3] = { (lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f };
 			float radius = 0.f;
-			for (const auto& v : mesh.vertices) {
+			for (const auto& v : meshVertices) {
 				const float d[3] = { v.position[0] - centre[0], v.position[1] - centre[1], v.position[2] - centre[2] };
 				radius = (std::max)(radius, std::sqrt(dot3(d, d)));
 			}
@@ -173,8 +175,8 @@ namespace SFE {
 				std::fill(depth.begin(), depth.end(), std::numeric_limits<float>::max());
 				std::fill(facing.begin(), facing.end(), int8_t{ 0 });
 				for (size_t t = 0; t < corners; t += 3) {
-					const float* p[3] = { &mesh.vertices[mesh.indices[t]].position[0], &mesh.vertices[mesh.indices[t + 1]].position[0],
-						&mesh.vertices[mesh.indices[t + 2]].position[0] };
+					const float* p[3] = { &meshVertices[mesh.indices[t]].position[0], &meshVertices[mesh.indices[t + 1]].position[0],
+						&meshVertices[mesh.indices[t + 2]].position[0] };
 					const float e1[3] = { p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2] };
 					const float e2[3] = { p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2] };
 					float normal[3];
@@ -226,6 +228,7 @@ namespace SFE {
 	}
 
 	void weldMesh(Mesh<Vertex3D>& mesh) {
+		const auto meshVertices = mesh.vertices.read();
 		if (mesh.indices.empty() || mesh.vertices.empty()) {
 			return;
 		}
@@ -234,7 +237,7 @@ namespace SFE {
 		// triangle at a time (a car body, as some exporters write it) otherwise keeps three vertices a triangle, shaded
 		// three times over, and no edge shared for the simplifier to collapse.
 		const auto round = [](float& value, const float step) { value = std::round(value / step) * step + 0.f; };
-		std::vector<Vertex3D> keys = mesh.vertices;
+		std::vector<Vertex3D> keys(meshVertices.begin(), meshVertices.end());
 		for (auto& v : keys) {
 			for (int i = 0; i < 3; ++i) {
 				round(v.position[i], kWeldPosition);
@@ -260,7 +263,7 @@ namespace SFE {
 		std::vector<unsigned int> indices(mesh.indices.size());
 		meshopt_remapIndexBuffer(indices.data(), mesh.indices.data(), mesh.indices.size(), remap.data());
 		std::vector<Vertex3D> vertices(unique);
-		meshopt_remapVertexBuffer(vertices.data(), mesh.vertices.data(), mesh.vertices.size(), sizeof(Vertex3D), remap.data());
+		meshopt_remapVertexBuffer(vertices.data(), meshVertices.data(), mesh.vertices.size(), sizeof(Vertex3D), remap.data());
 		mesh.indices = std::move(indices);
 		mesh.vertices = std::move(vertices);
 	}
@@ -481,8 +484,9 @@ namespace SFE {
 			std::vector<size_t> indices; // each piece's indices
 		};
 		Pieces findPieces(const Mesh<Vertex3D>& mesh, const std::vector<unsigned int>& source) {
+			const auto meshVertices = mesh.vertices.read();
 			std::vector<unsigned int> at(source.size());
-			meshopt_generateShadowIndexBuffer(at.data(), source.data(), source.size(), &mesh.vertices[0].position[0],
+			meshopt_generateShadowIndexBuffer(at.data(), source.data(), source.size(), &meshVertices[0].position[0],
 				mesh.vertices.size(), sizeof(float) * 3, sizeof(Vertex3D));
 			std::vector<unsigned int> root(mesh.vertices.size());
 			for (unsigned int i = 0; i < root.size(); ++i) {
@@ -515,7 +519,7 @@ namespace SFE {
 				pieces.of[t / 3] = pieceOf[r];
 				pieces.indices[piece] += 3;
 				for (size_t k = 0; k < 3; ++k) {
-					const auto& p = mesh.vertices[source[t + k]].position;
+					const auto& p = meshVertices[source[t + k]].position;
 					corners[piece].push_back({ p[0], p[1], p[2] });
 				}
 			}
@@ -558,13 +562,14 @@ namespace SFE {
 		// against more than the whole they make, by this power of how many times kLoosePiecesLeast they are.
 		constexpr float kAmongMany = 0.25f;
 		float detailOf(const Mesh<Vertex3D>& mesh, const Pieces& pieces, const float extent) {
+			const auto meshVertices = mesh.vertices.read();
 			const size_t count = pieces.indices.size();
 			if (count >= kMinPieces) {
 				return std::pow(static_cast<float>(count) / static_cast<float>(kMinPieces), kAmongMany);
 			}
 			std::vector<std::vector<std::array<float, 3>>> corners(count);
 			for (size_t i = 0; i < mesh.indices.size() / 3 * 3; ++i) {
-				const auto& p = mesh.vertices[mesh.indices[i]].position;
+				const auto& p = meshVertices[mesh.indices[i]].position;
 				corners[static_cast<size_t>(pieces.of[i / 3])].push_back({ p[0], p[1], p[2] });
 			}
 			float least = extent;
@@ -582,6 +587,7 @@ namespace SFE {
 		// whole, or collapsed by the simplifier to nothing. A level is made from the one above, so a piece once gone stays
 		// gone and the widths only grow down the chain.
 		void markLost(Mesh<Vertex3D>& mesh, const float extent) {
+			const auto meshVertices = mesh.vertices.read();
 			mesh.lodLost.clear();
 			if (mesh.lodIndices.empty()) {
 				return;
@@ -603,7 +609,7 @@ namespace SFE {
 					for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
 						if (static_cast<size_t>(pieces.of[t / 3]) == piece) {
 							for (size_t k = 0; k < 3; ++k) {
-								const auto& p = mesh.vertices[mesh.indices[t + k]].position;
+								const auto& p = meshVertices[mesh.indices[t + k]].position;
 								corners.push_back({ p[0], p[1], p[2] });
 							}
 						}
@@ -702,8 +708,9 @@ namespace SFE {
 		// attribute's change of 1 along an edge as a move of that edge's length, so a merge across two bones costs about as
 		// much as their parts are wide; along a blend from one bone to the next only the blend's bend costs, as a texture's.
 		std::vector<float> skinnedAttributes(const Mesh<Vertex3D>& mesh) {
+			const auto meshVertices = mesh.vertices.read();
 			int most = -1;
-			for (const auto& v : mesh.vertices) {
+			for (const auto& v : meshVertices) {
 				for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
 					if (v.boneIDs[i] >= 0 && v.weights[i] > 0.f) {
 						most = (std::max)(most, v.boneIDs[i]);
@@ -723,8 +730,8 @@ namespace SFE {
 			std::vector<std::vector<int>> meets(bones);
 			for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
 				for (size_t k = 0; k < 3; ++k) {
-					const auto& a = mesh.vertices[mesh.indices[t + k]];
-					const auto& b = mesh.vertices[mesh.indices[t + (k + 1) % 3]];
+					const auto& a = meshVertices[mesh.indices[t + k]];
+					const auto& b = meshVertices[mesh.indices[t + (k + 1) % 3]];
 					double square = 0.0;
 					for (int c = 0; c < 3; ++c) {
 						const double off = a.position[c] - b.position[c];
@@ -755,7 +762,7 @@ namespace SFE {
 				double patch = 0.0;
 			};
 			std::vector<Part> parts(bones);
-			for (const auto& v : mesh.vertices) {
+			for (const auto& v : meshVertices) {
 				for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
 					if (moves(v, i)) {
 						auto& part = parts[static_cast<size_t>(v.boneIDs[i])];
@@ -772,7 +779,7 @@ namespace SFE {
 				}
 			}
 			for (size_t k = 0; k < mesh.vertices.size(); ++k) {
-				const auto& v = mesh.vertices[k];
+				const auto& v = meshVertices[k];
 				const double patch = ends[k] > 0 ? edges[k] / ends[k] : 0.0;
 				for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
 					if (moves(v, i)) {
@@ -814,7 +821,7 @@ namespace SFE {
 
 			std::vector<float> attributes(mesh.vertices.size() * kSkinnedCount, 0.f);
 			for (size_t k = 0; k < mesh.vertices.size(); ++k) {
-				const auto& v = mesh.vertices[k];
+				const auto& v = meshVertices[k];
 				float* out = &attributes[k * kSkinnedCount];
 				out[0] = v.texCoords[0];
 				out[1] = v.texCoords[1];
@@ -839,13 +846,14 @@ namespace SFE {
 	}
 
 	SimplifyAttributes simplifyAttributes(const Mesh<Vertex3D>& mesh) {
+		const auto meshVertices = mesh.vertices.read();
 		SimplifyAttributes out;
 		if (mesh.vertices.empty()) {
 			return out;
 		}
 		out.skin = skinnedAttributes(mesh);
 		const bool skinned = !out.skin.empty();
-		out.data = skinned ? out.skin.data() : &mesh.vertices[0].texCoords[0];
+		out.data = skinned ? out.skin.data() : &meshVertices[0].texCoords[0];
 		out.stride = skinned ? kSkinnedCount * sizeof(float) : sizeof(Vertex3D);
 		out.weights = skinned ? kSkinnedWeights : kAttributeWeights;
 		out.count = skinned ? kSkinnedCount : kAttributeCount;
@@ -853,6 +861,7 @@ namespace SFE {
 	}
 
 	void buildMeshLods(Mesh<Vertex3D>& mesh, const MeshLodOptions& options) {
+		const auto meshVertices = mesh.vertices.read();
 		mesh.lodIndices.clear();
 		mesh.lodErrors.clear();
 		mesh.lodLost.clear();
@@ -867,7 +876,7 @@ namespace SFE {
 		const size_t attributeCount = attributesOf.count;
 
 		// The simplifier's errors are shares of this: the longest side of the box round the vertices.
-		const float extent = (std::max)(meshopt_simplifyScale(&mesh.vertices[0].position[0], mesh.vertices.size(), sizeof(Vertex3D)), 1e-6f);
+		const float extent = (std::max)(meshopt_simplifyScale(&meshVertices[0].position[0], mesh.vertices.size(), sizeof(Vertex3D)), 1e-6f);
 		// `from` collapsed toward `target` indices, straying by no more than `limit`; `error` how far it did.
 		const auto collapse = [&](const std::vector<unsigned int>& from, const size_t target, const float limit, float& error) {
 			error = 0.f;
@@ -876,7 +885,7 @@ namespace SFE {
 			}
 			std::vector<unsigned int> out(from.size());
 			const size_t count = meshopt_simplifyWithAttributes(out.data(), from.data(), from.size(),
-				&mesh.vertices[0].position[0], mesh.vertices.size(), sizeof(Vertex3D),
+				&meshVertices[0].position[0], mesh.vertices.size(), sizeof(Vertex3D),
 				attributes, attributeStride, attributeWeights, attributeCount, nullptr,
 				target, limit, options.lockBorder ? meshopt_SimplifyLockBorder : 0, &error);
 			out.resize(count);
@@ -967,6 +976,7 @@ namespace SFE {
 	}
 
 	void markOneSided(Mesh<Vertex3D>& mesh) {
+		const auto meshVertices = mesh.vertices.read();
 		mesh.oneSided = false;
 		const size_t corners = mesh.indices.size() / 3 * 3;
 		if (corners == 0 || mesh.vertices.empty()) {
@@ -977,7 +987,7 @@ namespace SFE {
 			return;
 		}
 		// A skinned mesh takes other shapes than this one, and what is seen of this one says nothing of those.
-		for (const auto& v : mesh.vertices) {
+		for (const auto& v : meshVertices) {
 			if (v.boneIDs[0] >= 0) {
 				return;
 			}

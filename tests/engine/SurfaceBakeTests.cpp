@@ -16,7 +16,7 @@ namespace SFE::SurfaceBakeTests {
 			Vertex3D vertex;
 			vertex.position = { x, y, z };
 			vertex.normal = { 0.f, 0.f, 1.f };
-			object.mesh.vertices.push_back(vertex);
+			object.mesh.vertices.edit().push_back(vertex);
 		}
 		object.mesh.indices = { 0, 1, 2, 0, 2, 3 };
 		object.material.baseColor = colour;
@@ -75,7 +75,7 @@ namespace SFE::SurfaceBakeTests {
 			const float b = static_cast<float>(i) * 0.61f;
 			Vertex3D vertex;
 			vertex.position = Vec3{ 1.f, 2.f, 3.f } + Vec3{ std::sin(a) * std::cos(b), std::cos(a), std::sin(a) * std::sin(b) } * 0.5f;
-			ball.mesh.vertices.push_back(vertex);
+			ball.mesh.vertices.edit().push_back(vertex);
 		}
 		const auto sphere = AssetsModule::fitSphere({ &ball });
 		EXPECT_NEAR(sphere.x, 1.f, 1e-3f);

@@ -112,7 +112,7 @@ namespace SFE::SystemsModule {
 					continue;
 				}
 				const auto base = static_cast<JPH::uint32>(vertices.size());
-				for (const auto& v : meshObject->mesh.vertices) {
+				for (const auto& v : meshObject->mesh.vertices.read()) {
 					const auto p = world * Math::Vec4{ v.position.x, v.position.y, v.position.z, 1.f };
 					vertices.push_back(JPH::Float3(p.x, p.y, p.z));
 				}

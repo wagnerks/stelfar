@@ -20,7 +20,7 @@ namespace SFE::MeshLodTests {
 		unsigned add(const float x, const float y, const float z) {
 			Vertex3D v;
 			v.position = { x, y, z };
-			mesh.vertices.push_back(v);
+			mesh.vertices.edit().push_back(v);
 			return static_cast<unsigned>(mesh.vertices.size() - 1);
 		}
 		void triangle(const unsigned a, const unsigned b, const unsigned c) { mesh.indices.insert(mesh.indices.end(), { a, b, c }); }
@@ -120,7 +120,7 @@ namespace SFE::MeshLodTests {
 		markOneSided(b.mesh);
 		EXPECT_TRUE(b.mesh.oneSided);
 
-		for (auto& v : b.mesh.vertices) {
+		for (auto& v : b.mesh.vertices.edit()) {
 			v.boneIDs[0] = 0;
 			v.weights[0] = 1.f;
 		}
@@ -254,7 +254,7 @@ namespace SFE::MeshLodTests {
 					const auto out = y * std::cos(a) + z * std::sin(a);
 					const auto p = x * (length * static_cast<float>(r) / (kRings - 1)) + out * radius;
 					at.push_back(b.add(p.x, p.y, p.z));
-					b.mesh.vertices.back().normal = out;
+					b.mesh.vertices.edit().back().normal = out;
 				}
 			}
 			for (int r = 0; r + 1 < kRings; ++r) {
@@ -293,7 +293,7 @@ namespace SFE::MeshLodTests {
 			const float s = side(i);
 			unsigned c[6] = { b.add(x, 0.f, 0.f), b.add(x + s, 0.f, 0.f), b.add(x + s, s, 0.f), b.add(x, 0.f, 0.f), b.add(x + s, s, 0.f), b.add(x, s, 0.f) };
 			for (int k = 0; k < 6; ++k) {
-				b.mesh.vertices[c[k]].normal = k < 3 ? Math::Vec3{ 0.f, 0.f, 1.f } : Math::Vec3{ 0.f, 0.6f, 0.8f };
+				b.mesh.vertices.edit()[c[k]].normal = k < 3 ? Math::Vec3{ 0.f, 0.f, 1.f } : Math::Vec3{ 0.f, 0.6f, 0.8f };
 			}
 			b.triangle(c[0], c[1], c[2]);
 			b.triangle(c[3], c[4], c[5]);
@@ -310,7 +310,7 @@ namespace SFE::MeshLodTests {
 			above = level.size();
 			std::vector<int> triangles(kCards, 0);
 			for (size_t t = 0; t + 2 < level.size(); t += 3) {
-				++triangles[static_cast<int>(b.mesh.vertices[level[t]].position[0] + 1e-3f)];
+				++triangles[static_cast<int>(b.mesh.vertices.read()[level[t]].position[0] + 1e-3f)];
 			}
 			int smallestKept = kCards;
 			int biggestDropped = -1;
@@ -361,7 +361,7 @@ namespace SFE::MeshLodTests {
 			int blocks = 0;
 			const auto& level = b.mesh.lodIndices[k];
 			for (size_t t = 0; t + 2 < level.size(); t += 3) {
-				(b.mesh.vertices[level[t]].position[1] > 2.f ? blocks : twigs) += 1;
+				(b.mesh.vertices.read()[level[t]].position[1] > 2.f ? blocks : twigs) += 1;
 			}
 			// Each twig has 16 triangles, each block 12.
 			EXPECT_TRUE(blocks == kEach * 12 || twigs == 0) << "a block dropped while twigs were left, level " << k;
@@ -429,7 +429,7 @@ namespace SFE::MeshLodTests {
 			int plates = 0;
 			const auto& level = b.mesh.lodIndices[k];
 			for (size_t t = 0; t + 2 < level.size(); t += 3) {
-				(b.mesh.vertices[level[t]].position[1] > 2.f ? plates : tubes) += 1;
+				(b.mesh.vertices.read()[level[t]].position[1] > 2.f ? plates : tubes) += 1;
 			}
 			EXPECT_TRUE(plates == kEach * 12 || tubes == 0) << "a plate dropped while tubes were left, level " << k;
 			if (plates == kEach * 12 && tubes < kEach * kSegments * kSides * 2) {
@@ -454,7 +454,7 @@ namespace SFE::MeshLodTests {
 			for (int i = 0; i < kSide; ++i) {
 				for (int j = 0; j < kSide; ++j) {
 					at[i][j] = b.add(static_cast<float>(i) * kStep, 0.f, static_cast<float>(j) * kStep);
-					auto& v = b.mesh.vertices[at[i][j]];
+					auto& v = b.mesh.vertices.edit()[at[i][j]];
 					const bool rim = i == 0 || j == 0 || i == kSide - 1 || j == kSide - 1;
 					v.normal = Math::Vec3{ 0.f, 1.f, 0.f };
 					v.boneIDs[0] = ownBones && !rim ? 1 + i * kSide + j : 0;
@@ -486,7 +486,7 @@ namespace SFE::MeshLodTests {
 				used[index] = 1;
 			}
 			for (size_t v = 0; v < cloth.vertices.size(); ++v) {
-				if (cloth.vertices[v].boneIDs[0] > 0) {
+				if (cloth.vertices.read()[v].boneIDs[0] > 0) {
 					EXPECT_TRUE(used[v]) << "a middle vertex merged away at level " << k << " with error " << cloth.lodErrors[k];
 				}
 			}

@@ -49,6 +49,9 @@ namespace SFE::Render {
 		// under another past the first, the three pictures (colour, shape, surface) each below the last.
 		constexpr uint32_t kBlock = 4;
 		constexpr uint32_t kAtlasBlocks = kAtlasSide / kBlock;
+		// The layers held past those with a place taken in them, beside BufferRoom's quarter: so it is made larger a few
+		// times as the land comes into view.
+		constexpr size_t kSpareLayers = 16;
 		static_assert((kTexels >> (kLevels - 1)) >= kBlock, "a frame's side is less than a block at the last level: two frames would "
 			"share one");
 		// Where a level's blocks begin in a picture's packed ones.
@@ -170,9 +173,9 @@ namespace SFE::Render {
 		int& kTriangles = Params::value("Geometry", "impostorTriangles", 0, { .help = "A shape whose coarsest level has no "
 			"more triangles than this has no impostor, its triangles drawn as far as they show (0: every shape has one -- a few "
 			"hundred triangles of a crown's cut-out cards far off cost more than its impostor).", .min = 0, .max = 5000 });
-		int& kLayers = Params::value("Geometry", "impostorLayers", 128, { .help = "The impostors' atlas's layers, 1 MB each, "
-			"16 cells a layer, shared out by the drawing each cell saves: a shape's place a whole layer, a quarter or a "
-			"sixteenth. Changed: every impostor made again.", .min = 4, .max = 256 });
+		int& kLayers = Params::value("Geometry", "impostorLayers", 128, { .help = "The impostors' atlas's layers at most, 2 MB each, "
+			"those with a place taken in them on the device; 16 cells a layer, shared out by the drawing each cell saves: a "
+			"shape's place a whole layer, a quarter or a sixteenth. Changed: every impostor made again.", .min = 4, .max = 256 });
 		int& kBakes = Params::value("Geometry", "impostorBakes", 2, { .help = "Impostors made a frame at most, those whose "
 			"place saves most drawing first, each as soon as its shape's textures are on the device whole.", .min = 1,
 			.max = static_cast<int>(kMostJobs) });
@@ -271,11 +274,11 @@ namespace SFE::Render {
 	SceneImpostors::SceneImpostors() = default;
 
 	SceneImpostors::~SceneImpostors() {
+		mMaking.wait();
 		auto* rhi = Singleton<Engine>::isAlive() ? Engine::instance()->rhi() : nullptr;
 		if (!rhi) {
 			return;
 		}
-		dropAtlas();
 		for (const auto& [frame, set] : mSpentSets) {
 			rhi->freeDescriptorSet(set);
 		}
@@ -389,7 +392,7 @@ namespace SFE::Render {
 			mMeasurePipeline = rhi->createComputePipeline(measureDesc);
 		}
 		// The atlas from the start, a layer at least: the draws' sets bind it whether any is made or not.
-		makeAtlas(1);
+		mAtlas = makeAtlas(1);
 		mReady = mPackPipeline && mMeasurePipeline && mBakePass;
 		if (!mReady) {
 			LogsModule::Logger::LOG_WARNING("SceneImpostors: the pack's or the measure's pipeline or the bake's pass were not "
@@ -476,37 +479,77 @@ namespace SFE::Render {
 		return static_cast<bool>(mBakePipeline);
 	}
 
-	void SceneImpostors::dropAtlas() {
-		auto* rhi = device();
-		for (auto* texture : { &mColour, &mShape, &mSurface }) {
-			if (*texture) {
-				rhi->destroyTexture(*texture);
-				*texture = {};
-			}
-		}
-		mAtlasLayers = 0;
-	}
-
-	void SceneImpostors::makeAtlas(const uint32_t layers) {
-		dropAtlas();
+	SceneImpostors::Atlas SceneImpostors::makeAtlas(const uint32_t layers) {
 		auto* rhi = device();
 		const auto atlas = [&](const TextureFormat format) {
 			TextureDesc desc;
 			desc.width = kAtlasSide;
 			desc.height = kAtlasSide;
-			desc.depth = (std::max)(layers, 1u);
+			desc.depth = layers;
 			desc.mipLevels = kLevels;
 			desc.dimension = TextureDimension::Array;
 			desc.format = format;
 			desc.usage = TextureUsage::Sampled;
 			desc.debugName = "Impostors";
 			desc.always = "far things are drawn by them every frame";
-			return rhi->createTexture(desc);
+			return own(rhi->createTexture(desc));
 		};
-		mColour = atlas(TextureFormat::BC7_SRGB);
-		mShape = atlas(TextureFormat::BC7_UNORM);
-		mSurface = atlas(TextureFormat::BC7_UNORM);
-		mAtlasLayers = (std::max)(layers, 1u);
+		return { atlas(TextureFormat::BC7_SRGB), atlas(TextureFormat::BC7_UNORM), atlas(TextureFormat::BC7_UNORM), layers };
+	}
+
+	void SceneImpostors::fitAtlas() {
+		// What the last trade left is still to be copied.
+		if (mBefore.layers > 0) {
+			return;
+		}
+		if (mNext) {
+			if (!mMaking.ready()) {
+				return;
+			}
+			const auto next = std::exchange(mNext, nullptr);
+			mMaking.reset();
+			if (!next->colour || !next->shape || !next->surface) {
+				return;
+			}
+			auto* rhi = device();
+			rhi->exchangeTextures(mAtlas.colour, next->colour);
+			rhi->exchangeTextures(mAtlas.shape, next->shape);
+			rhi->exchangeTextures(mAtlas.surface, next->surface);
+			mBefore = *next;
+			std::swap(mBefore.layers, mAtlas.layers);
+			return;
+		}
+		// The layers up to the last one a place is taken in: takeSlot fills the first ones first.
+		uint32_t taken = 0;
+		for (size_t cell = mCells.size(); cell > 0 && taken == 0; --cell) {
+			if (mCells[cell - 1] != kNone) {
+				taken = static_cast<uint32_t>((cell - 1) / (kCells * kCells)) + 1;
+			}
+		}
+		const uint32_t layers = std::clamp(static_cast<uint32_t>(mRoom.fit(taken, taken > 0 ? kSpareLayers : 0)), 1u, (std::max)(mLayerCount, 1u));
+		if (layers != mAtlas.layers) {
+			mNext = std::make_shared<Atlas>();
+			mMaking = SFE::Tasks::run([next = mNext, layers] { *next = makeAtlas(layers); }, SFE::Tasks::Priority::High, "Impostors' atlas");
+		}
+	}
+
+	void SceneImpostors::carryAtlas(const CommandListHandle cmd) {
+		if (mBefore.layers == 0) {
+			return;
+		}
+		std::vector<TextureCopy> copies;
+		for (uint32_t layer = 0; layer < (std::min)(mBefore.layers, mAtlas.layers); ++layer) {
+			for (uint32_t level = 0; level < kLevels; ++level) {
+				copies.push_back({ .srcLevel = level, .srcLayer = layer, .dstLevel = level, .dstLayer = layer, .width = kAtlasSide >> level,
+					.height = kAtlasSide >> level });
+			}
+		}
+		auto* rhi = device();
+		rhi->cmdCopyTexture(cmd, mBefore.colour, mAtlas.colour, copies.data(), copies.size());
+		rhi->cmdCopyTexture(cmd, mBefore.shape, mAtlas.shape, copies.data(), copies.size());
+		rhi->cmdCopyTexture(cmd, mBefore.surface, mAtlas.surface, copies.data(), copies.size());
+		// Let go of once the frames that read it are done.
+		mBefore = {};
 	}
 
 	void SceneImpostors::setShape(const uint32_t shape, Source source) {
@@ -1139,10 +1182,8 @@ namespace SFE::Render {
 
 	void SceneImpostors::upload() {
 		auto* rhi = device();
-		// The atlas as many layers as are given out.
-		const auto layers = (std::max)(mLayerCount, 1u);
-		if (mReady && layers != mAtlasLayers) {
-			makeAtlas(layers);
+		if (mReady) {
+			fitAtlas();
 		}
 		const size_t count = mRecords.size();
 		bool all = mAllDirty;
@@ -1180,6 +1221,7 @@ namespace SFE::Render {
 
 	void SceneImpostors::bake(const CommandListHandle cmd) {
 		auto* rhi = device();
+		carryAtlas(cmd);
 		// The sets of the parts made a few frames ago, done with.
 		const uint32_t slots = frameSlots();
 		++mDeviceFrame;
@@ -1209,7 +1251,16 @@ namespace SFE::Render {
 			}
 			measures.jobs.clear();
 		}
-		if (mJobs.empty() || !mReady || !bakePipeline()) {
+		// Those whose layer the atlas holds first, the others left for when it does.
+		std::vector<Job> now, later;
+		now.reserve(mJobs.size());
+		for (auto& job : mJobs) {
+			(job.slot.layer < mAtlas.layers ? now : later).push_back(std::move(job));
+		}
+		const size_t held = now.size();
+		mJobs = std::move(now);
+		std::move(later.begin(), later.end(), std::back_inserter(mJobs));
+		if (held == 0 || !mReady || !bakePipeline()) {
 			return;
 		}
 		auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
@@ -1240,12 +1291,9 @@ namespace SFE::Render {
 		rhi->cmdBeginRegion(cmd, "Impostors made");
 		auto* meshes = MeshVaoRegistry::instance();
 		// As many as a slot's measures have room for; the rest the next frame.
-		const size_t count = (std::min)(mJobs.size(), size_t{ kMostJobs });
+		const size_t count = (std::min)(held, size_t{ kMostJobs });
 		for (size_t j = 0; j < count; ++j) {
 			const Job& job = mJobs[j];
-			if (job.slot.layer >= mAtlasLayers) {
-				continue;
-			}
 			// What the last one read of the bake, before it is written again.
 			rhi->cmdPipelineBarrier(cmd, { PipelineStage::Compute, PipelineStage::ColorAttachmentOutput,
 				AccessMask::ShaderRead, AccessMask::ColorAttachmentWrite });
@@ -1316,9 +1364,9 @@ namespace SFE::Render {
 						.width = blocks, .height = blocks };
 				}
 			}
-			rhi->cmdCopyTexture(cmd, shop.blocks, mColour, copies[0].data(), levels);
-			rhi->cmdCopyTexture(cmd, shop.blocks, mShape, copies[1].data(), levels);
-			rhi->cmdCopyTexture(cmd, shop.blocks, mSurface, copies[2].data(), levels);
+			rhi->cmdCopyTexture(cmd, shop.blocks, mAtlas.colour, copies[0].data(), levels);
+			rhi->cmdCopyTexture(cmd, shop.blocks, mAtlas.shape, copies[1].data(), levels);
+			rhi->cmdCopyTexture(cmd, shop.blocks, mAtlas.surface, copies[2].data(), levels);
 			rhi->cmdGpuMark(cmd, "impostors measured and packed", false);
 		}
 		// The measures for the CPU when this slot comes round.

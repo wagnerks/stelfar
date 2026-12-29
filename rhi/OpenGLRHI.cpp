@@ -2524,6 +2524,7 @@ namespace SFE::Render
 		auto reflection = reflectSpirv(code);
 		module.resources = std::move(reflection.resources);
 		module.pushBlock = std::move(reflection.pushBlock);
+		module.text = shaderTextKey(module.desc.source);
 		module.driverText = glslForOpenGl(module.desc.stage, module.desc.name, module.desc.source, cacheDir);
 	}
 
@@ -2582,7 +2583,7 @@ namespace SFE::Render
 				return;
 			}
 			auto source = h->loadShaderSource(shader.desc.name);
-			if (source.empty() || source == shader.desc.source) {
+			if (source.empty() || shaderTextKey(source) == shader.text) {
 				return;
 			}
 			const auto driverText = glslForOpenGl(shader.desc.stage, shader.desc.name, source, h->shaderCacheDir());
@@ -2609,6 +2610,8 @@ namespace SFE::Render
 			shader.id = fresh;
 			shader.desc.source = std::move(source);
 			reflectModule(shader);
+			shader.desc.source = {};
+			shader.driverText = {};
 			remade.push_back(id); // its handle's id, generation and all, as the pipelines hold it
 		});
 		if (remade.empty()) {
@@ -3388,6 +3391,8 @@ namespace SFE::Render
 			return false;
 		}
 		module.id = shader;
+		module.desc.source = {};
+		module.driverText = {};
 		return true;
 	}
 

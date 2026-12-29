@@ -122,7 +122,7 @@ void Utils::renderQuad(CommandListHandle cmd) {
 		desc.size = sizeof(Vertex2D) * mesh.vertices.size();
 		desc.cpuAccess = CpuAccess::None;
 		desc.debugName = "Screen quad";
-		quadVBO = Engine::instance()->rhi()->createBuffer(desc, mesh.vertices.data());
+		quadVBO = Engine::instance()->rhi()->createBuffer(desc, mesh.vertices.read().data());
 	}
 
 	Engine::instance()->rhi()->cmdBindVertexBuffer(cmd, 0, quadVBO);
@@ -185,7 +185,7 @@ void Utils::renderQuad(CommandListHandle cmd, float x1 = -1.f, float y1 = -1.f, 
 	if (!vbo) {
 		return;
 	}
-	std::memcpy(vbo.data, mesh.vertices.data(), sizeof(Vertex3D) * mesh.vertices.size());
+	std::memcpy(vbo.data, mesh.vertices.read().data(), sizeof(Vertex3D) * mesh.vertices.size());
 	Engine::instance()->rhi()->cmdBindPipeline(cmd, pipeline);
 	Engine::instance()->rhi()->cmdBindVertexBuffer(cmd, 0, vbo.buffer, vbo.offset);
 	Engine::instance()->rhi()->cmdDraw(cmd, mesh.vertices.size());

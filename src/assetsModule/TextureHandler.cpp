@@ -608,27 +608,33 @@ namespace {
 		return images;
 	}
 
-	// A texture array's layers, read alike, made `texture`'s on the device: its whole chain each, told to TextureStreaming.
-	void putArrayOnDevice(Texture& made, std::vector<DecodedImage>& images) {
-		auto* texture = &made;
-		auto desc = fileTextureDesc(images.front(), false, kFileArrays);
+	// A texture array's layers, read alike, on the device: its whole chain each. `desc` what it was made by.
+	SFE::Render::TextureHandle makeArrayOnDevice(const std::vector<DecodedImage>& images, SFE::Render::TextureDesc& desc) {
+		desc = fileTextureDesc(images.front(), false, kFileArrays);
 		desc.dimension = SFE::Render::TextureDimension::Array;
 		desc.depth = static_cast<uint32_t>(images.size());
 		desc.arrayLayers = desc.depth;
-		texture->format = desc.format;
 		auto* rhi = SFE::Engine::instance()->rhi();
-		texture->texture = rhi->createTexture(desc, nullptr);
+		const auto texture = rhi->createTexture(desc, nullptr);
 		for (uint32_t layer = 0; layer < desc.depth; ++layer) {
 			std::vector<std::vector<unsigned char>> chain;
 			const auto levels = levelsOf(images[layer], chain);
 			for (uint32_t level = 0; level < desc.mipLevels && level < levels.size(); ++level) {
-				rhi->updateTexture(texture->texture, 0, 0, (std::max)(1u, desc.width >> level), (std::max)(1u, desc.height >> level), desc.format,
+				rhi->updateTexture(texture, 0, 0, (std::max)(1u, desc.width >> level), (std::max)(1u, desc.height >> level), desc.format,
 					levels[level], level, layer);
 			}
 		}
-		texture->sampler = rhi->createSampler(fileSamplerDesc());
-		if (texture->texture) {
-			TextureStreaming::made(*texture, desc, TextureStreaming::Kind::Array);
+		return texture;
+	}
+
+	// Those layers made `texture`'s, told to TextureStreaming.
+	void putArrayOnDevice(Texture& texture, const std::vector<DecodedImage>& images) {
+		SFE::Render::TextureDesc desc;
+		texture.texture = makeArrayOnDevice(images, desc);
+		texture.format = desc.format;
+		texture.sampler = SFE::Engine::instance()->rhi()->createSampler(fileSamplerDesc());
+		if (texture.texture) {
+			TextureStreaming::made(texture, desc, TextureStreaming::Kind::Array);
 		}
 	}
 }
@@ -651,6 +657,39 @@ Texture* TextureHandler::loadTextureArray(const std::string& name, const std::ve
 	putArrayOnDevice(*texture, images);
 	remember(*texture, { Source::From::Array, paths });
 	return texture;
+}
+
+TextureHandler::ArrayMade& TextureHandler::ArrayMade::operator=(ArrayMade&& other) noexcept {
+	std::swap(mPaths, other.mPaths);
+	std::swap(mDesc, other.mDesc);
+	std::swap(mTexture, other.mTexture);
+	return *this;
+}
+
+TextureHandler::ArrayMade::~ArrayMade() {
+	if (mTexture) {
+		SFE::Engine::instance()->rhi()->destroyTexture(mTexture);
+	}
+}
+
+TextureHandler::ArrayMade TextureHandler::makeTextureArray(const std::string& name, const std::vector<std::string>& paths) {
+	ArrayMade made;
+	if (const auto images = decodeArray(name, paths); !images.empty()) {
+		made.mPaths = paths;
+		made.mTexture = makeArrayOnDevice(images, made.mDesc);
+	}
+	return made;
+}
+
+void TextureHandler::changeTextureArray(Texture& array, ArrayMade made) {
+	if (!array.texture || !made.mTexture) {
+		return;
+	}
+	// Traded: what the array held goes with `made`.
+	SFE::Engine::instance()->rhi()->exchangeTextures(array.texture, made.mTexture);
+	array.format = made.mDesc.format;
+	TextureStreaming::made(array, made.mDesc, TextureStreaming::Kind::Array);
+	remember(array, { Source::From::Array, made.mPaths });
 }
 
 std::vector<unsigned char> TextureHandler::readPixels(const std::string& path, int& width, int& height) {

@@ -550,8 +550,6 @@ namespace SFE::Render {
 			bool moving = false; // moved within Geometry/stillSeconds: the lists'
 			bool posed = false;  // with bones of its own (posePlaced): the lists'
 			Math::Mat4 transform{ 1.f };
-			Math::Vec3 centre;  // the world box round it, for the near fade
-			Math::Vec3 half;
 		};
 		struct PlacedChange {
 			enum class Kind : uint8_t { Place, Unplace, Move, Reshape, Reach, Pose } kind = Kind::Place;
@@ -584,7 +582,7 @@ namespace SFE::Render {
 		void flushTree();
 		// The bins' batches told to the tree where a list laid its batches out anew.
 		void sendBins();
-		void boundPlaced(Placed& placed) const;
+		void boundPlaced(ecss::EntityId id, const Placed& placed);
 		void setReachOf(ecss::EntityId id, float reach);
 		void uploadReach();
 

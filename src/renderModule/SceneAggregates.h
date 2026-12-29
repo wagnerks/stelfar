@@ -194,10 +194,6 @@ namespace SFE::Render {
 		bool validate(std::string* why = nullptr) const;
 
 	private:
-		struct Copy {
-			SceneTree::Item item;
-			Source source;
-		};
 		struct NodeState {
 			uint64_t version = 1;  // raised by every change under it
 			uint64_t built = 0;    // the version its aggregate was made at
@@ -223,7 +219,7 @@ namespace SFE::Render {
 		struct ModelBuilding;
 
 		void grow();
-		void countModel(const Copy& copy, bool in);
+		void countModel(const Source& copy, bool in);
 		bool wantsFiner(const ModelState& model) const;
 		void touch(uint32_t node);
 		void letGo(NodeState& state);
@@ -233,7 +229,7 @@ namespace SFE::Render {
 
 		SceneTree& mTree;
 		SceneAggregateOptions mOptions;
-		std::vector<Copy> mCopies;         // by object
+		std::vector<Source> mCopies;       // by object; its box, its reach and its kinds are the tree's to say
 		std::vector<NodeState> mStates;    // by node
 		std::vector<uint64_t> mStamp;      // by node: the batch that last touched it
 		uint64_t mBatch = 0;

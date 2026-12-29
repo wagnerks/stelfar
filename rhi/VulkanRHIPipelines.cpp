@@ -904,7 +904,8 @@ void main() {
 		}
 		VkShaderModuleResource resource{};
 		resource.module = createVkShaderModule(m_device, code);
-		resource.desc = desc;
+		resource.desc = { desc.stage, desc.name, {} };
+		resource.text = shaderTextKey(desc.source);
 		resource.refs = 1;
 		resource.live = true;
 		auto reflection = reflectSpirv(code);
@@ -1590,7 +1591,7 @@ void main() {
 				return;
 			}
 			auto source = h->loadShaderSource(shader.desc.name);
-			if (source.empty() || source == shader.desc.source) {
+			if (source.empty() || shaderTextKey(source) == shader.text) {
 				return;
 			}
 			const auto code = compileShader(shader.desc.stage, shader.desc.name, source);
@@ -1601,7 +1602,7 @@ void main() {
 			fresh.emplace_back(&shader, createVkShaderModule(m_device, code));
 			// Its handle's id, generation and all, as the pipelines hold it.
 			remade.push_back(id);
-			shader.desc.source = std::move(source);
+			shader.text = shaderTextKey(source);
 			// Before the pipelines below are made again: their checks read the new module's bindings.
 			auto reflection = reflectSpirv(code);
 			if (!reflection.ok) {

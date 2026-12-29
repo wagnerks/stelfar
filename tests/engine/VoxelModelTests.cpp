@@ -402,9 +402,9 @@ namespace SFE::VoxelModelTests {
 		leaves->parts[0]->material.alphaCutoff = 0.4f;
 		EXPECT_NE(key, voxelModelKey(leaves->voxelParts(), leaves->textures(), unlimited()));
 		leaves->parts[0]->material.alphaCutoff = 0.5f;
-		leaves->parts[0]->mesh.vertices[3].position.y += 0.01f;
+		leaves->parts[0]->mesh.vertices.edit()[3].position.y += 0.01f;
 		EXPECT_NE(key, voxelModelKey(leaves->voxelParts(), leaves->textures(), unlimited()));
-		leaves->parts[0]->mesh.vertices[3].position.y -= 0.01f;
+		leaves->parts[0]->mesh.vertices.edit()[3].position.y -= 0.01f;
 		EXPECT_EQ(key, voxelModelKey(leaves->voxelParts(), leaves->textures(), unlimited()));
 		leaves->pictures["leaf"].rgba[4 * 2000 + 3] ^= 0xFF;
 		EXPECT_NE(key, voxelModelKey(leaves->voxelParts(), leaves->textures(), unlimited()));

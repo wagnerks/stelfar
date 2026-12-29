@@ -611,7 +611,7 @@ void ScatterPass::State::loadModels() {
 					const auto& m = object->transform;
 					std::vector<std::array<float, 3>> positions;
 					positions.reserve(mesh.vertices.size());
-					for (const auto& v : mesh.vertices) {
+					for (const auto& v : mesh.vertices.read()) {
 						Vertex out;
 						const Math::Vec3 p = Math::Vec3(m[3]) + Math::Vec3(m[0]) * v.position.x + Math::Vec3(m[1]) * v.position.y + Math::Vec3(m[2]) * v.position.z;
 						Math::Vec3 n = Math::Vec3(m[0]) * v.normal.x + Math::Vec3(m[1]) * v.normal.y + Math::Vec3(m[2]) * v.normal.z;

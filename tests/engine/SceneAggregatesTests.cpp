@@ -117,7 +117,7 @@ namespace SFE::SceneAggregatesTests {
 				for (size_t i = 0; i + 2 < p->mesh.indices.size(); i += 3) {
 					Triangle t;
 					for (int c = 0; c < 3; ++c) {
-						const auto& v = p->mesh.vertices[p->mesh.indices[i + c]];
+						const auto& v = p->mesh.vertices.read()[p->mesh.indices[i + c]];
 						const Math::Vec4 w = transform * Math::Vec4(v.position, 1.f);
 						t.p[c][0] = w.x;
 						t.p[c][1] = w.y;
@@ -147,7 +147,7 @@ namespace SFE::SceneAggregatesTests {
 		const auto first = static_cast<unsigned>(mesh.vertices.size());
 		const float uv[4][2] = { { 0, 1 }, { 1, 1 }, { 1, 0 }, { 0, 0 } };
 		for (int k = 0; k < 4; ++k) {
-			mesh.vertices.push_back(vertexAt(c[k].x, c[k].y, c[k].z, uv[k][0], uv[k][1], n));
+			mesh.vertices.edit().push_back(vertexAt(c[k].x, c[k].y, c[k].z, uv[k][0], uv[k][1], n));
 		}
 		for (const unsigned i : { 0u, 1u, 2u, 0u, 2u, 3u }) {
 			mesh.indices.push_back(first + i);

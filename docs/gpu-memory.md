@@ -51,7 +51,30 @@ texture's), the reason or `released when idle`.
   `BufferRoom`); in an application its own of the kind.
 - `IdleKept`, its base: for a thing that makes its parts itself, a piece at a time: a view's lists (`GpuScene::View`), those
   of a lamp gone out let go of. What is made there is marked by a `ReleasedWhenIdle` in the function that makes it.
+- What is never idle as a whole but holds more than is used -- an atlas, an array of pictures -- is made of the size of what
+  is in it, and made anew as that changes: the new one filled on the device or on a worker, its contents traded for the
+  old one's under the same handle (`exchangeTextures`), so whoever holds the handle need not know. The far copies'
+  impostors do so (`SceneImpostors::fitAtlas`: as many layers as places are given in, sixteen to spare); an
+  application's array of pictures by `TextureHandler::makeTextureArray` (a worker) and `changeTextureArray`, its
+  shaders told by a table of the frame which layer holds what (which goes with the trade when both are written in one step
+  of the main thread).
 - `passes` lists them by name (`whileUsed`: how many there are, how many are made, how long the last used has stood idle).
+
+**The computer's own memory** goes by the same rule. Windows counts what is held on the card in a process's private bytes
+too, so each MiB let go of there is let go of twice. Besides: chunks of the upload ring nobody has taken from for some
+hundreds of frames go back (`UploadArena`), a shader's text is not kept once it is compiled (a hash of it is:
+`shaderTextKey`), texels made by code are made again when the device is, not kept for it. A model's whole mesh stays on the
+CPU: its levels of detail, its colliders and its poses are made from it as they are asked for. But its vertices lie packed
+there (`VertexList`, `src/assetsModule/modelModule/VertexList.h`: meshoptimizer's codec, lossless), as its cache file has
+them, from the moment a `Model` is made: `read()` gives them unpacked for as long as what it gives is held, the last 32 MiB
+read staying a while; `edit()` gives them to write, loose until `pack()`. A recording is decoded as it is asked for
+and let go of a minute after nothing asks (`Audio/keepDecoded`, `AudioSystem::residentOf`). A long list copied from one
+place into another and only read there is one list (`SharedArray`).
+
+**What holds the computer's memory.** The bridge's `allocations {"path": a file}` writes how much each heap of the process
+has in use and given back but kept; in a game started with `SFE_ALLOCATION_TRACE=1` in its environment also the places in
+the code that hold it, largest first, by a sample of the allocations (`src/core/AllocationTrace.h`; Windows only, a start
+under it is slower).
 
 Models' textures and meshes come and go by their own plans, by what the screen asks of them (`TextureStreaming`,
 `MeshStreaming`). A pass off, and the screen targets it holds, go at once.

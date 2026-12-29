@@ -42,10 +42,12 @@ namespace SFE::Render
 	// and Direct3D compile it): how a program made of it finds each in the pipeline's units (bindUnits).
 	struct GLShaderModule {
 		GLuint id = 0;
-		ShaderModuleDesc desc{};
+		ShaderModuleDesc desc{}; // its source let go of once compiled
+		uint64_t text = 0;       // shaderTextKey of it
 		std::vector<SpirvResource> resources;
 		std::string pushBlock;
-		// What the driver is given: desc.source as glslForOpenGl writes it back, only what the stage uses declared.
+		// What the driver is given: the source as glslForOpenGl writes it back, only what the stage uses declared. Empty once
+		// it was given.
 		std::string driverText;
 		uint32_t generation = 0;
 		bool live = false;

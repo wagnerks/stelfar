@@ -61,7 +61,7 @@ namespace SFE::MeshStreamingTests {
 					v.position = { radius * across * std::cos(phi), radius * up, -radius * across * std::sin(phi) };
 					v.normal = { across * std::cos(phi), up, -across * std::sin(phi) };
 					v.texCoords = { static_cast<float>(column) / static_cast<float>(columns), static_cast<float>(ring) / static_cast<float>(rings) };
-					mesh.vertices.push_back(v);
+					mesh.vertices.edit().push_back(v);
 				}
 			}
 			const auto at = [&](const int ring, const int column) { return static_cast<uint32_t>(ring * (columns + 1) + column); };
@@ -922,7 +922,7 @@ namespace SFE::MeshStreamingTests {
 				for (size_t i = 0; i < indices.size(); ++i) {
 					ASSERT_LT(indices[i], entry.vertexCount) << when << ", level " << level;
 					const auto& place = places[indices[i]];
-					const auto& own = mesh.vertices[(*levels[level])[i]];
+					const auto& own = mesh.vertices.read()[(*levels[level])[i]];
 					ASSERT_EQ(place.position[0], own.position.x) << when << ", level " << level << ", index " << i;
 					ASSERT_EQ(place.position[1], own.position.y) << when << ", level " << level << ", index " << i;
 					ASSERT_EQ(place.position[2], own.position.z) << when << ", level " << level << ", index " << i;
@@ -950,7 +950,7 @@ namespace SFE::MeshStreamingTests {
 			ASSERT_EQ(indices.size(), mesh.indices.size()) << when;
 			for (size_t i = 0; i < indices.size(); ++i) {
 				ASSERT_EQ(indices[i], mesh.indices[i]) << when << ", index " << i;
-				const auto& own = mesh.vertices[indices[i]];
+				const auto& own = mesh.vertices.read()[indices[i]];
 				ASSERT_EQ(places[indices[i]].position[0], own.position.x) << when << ", index " << i;
 				ASSERT_EQ(places[indices[i]].position[1], own.position.y) << when << ", index " << i;
 				ASSERT_EQ(places[indices[i]].position[2], own.position.z) << when << ", index " << i;
@@ -1587,7 +1587,7 @@ namespace SFE::MeshStreamingTests {
 			ASSERT_EQ(indices.size(), held.lodIndices[0].size());
 			for (size_t i = 0; i < indices.size(); ++i) {
 				ASSERT_LT(indices[i], places.size());
-				ASSERT_EQ(places[indices[i]].position[1], held.vertices[held.lodIndices[0][i]].position.y) << "index " << i;
+				ASSERT_EQ(places[indices[i]].position[1], held.vertices.read()[held.lodIndices[0][i]].position.y) << "index " << i;
 			}
 		}
 		// Its list, then the next frame's: the move recorded, the new entries read as the meshes.
@@ -2072,7 +2072,8 @@ namespace SFE::MeshStreamingTests {
 		ASSERT_GT(levels, 1u);
 		// Each twice as tall as it is, and moved by `up`: a ball's top, at 3, at 9 and then at 18.
 		const auto give = [&](Mesh<Vertex3D>& mesh, const float up) {
-			auto vertices = mesh.vertices;
+			auto copy = mesh.vertices;
+			auto& vertices = copy.edit();
 			for (auto& v : vertices) {
 				v.position.y = v.position.y * 2.f + up;
 			}

@@ -207,7 +207,7 @@ namespace {
 			auto* made = new SFE::Mesh3D;
 			constexpr int stacks = 6;
 			constexpr int slices = 8;
-			auto& verts = made->vertices;
+			auto& verts = made->vertices.edit();
 			auto& inds = made->indices;
 			verts.push_back({});
 			verts.back().position = { 0.f, 1.f, 0.f };
