@@ -1073,7 +1073,7 @@ void ScatterPass::State::takeScene(const std::vector<ecss::EntityId>* only) {
 		return;
 	}
 	if (!made) {
-		make();
+		Engine::instance()->rhi()->makeTogether([this] { make(); });
 	}
 	if (shapes.empty()) {
 		return;

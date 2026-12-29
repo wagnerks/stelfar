@@ -38,7 +38,7 @@ namespace AssetsModule {
 	// any thread, as TextureHandler::loadTexture. Streamed within its levels as a model's texture is (TextureStreaming,
 	// Kind::Distant): made with its tail, the finer of its levels read from its cache as its copies come near.
 	Texture* distantTexture(const std::string& path, int most);
-	// The copies of all of `paths` made at once: their files read and made ready for the device side by side, then each
-	// put there as distantTexture puts it. One by one, the litter's far-off kinds' took seconds of a load.
+	// The copies of all of `paths` made at once, side by side. One by one, the litter's far-off kinds' took seconds of a
+	// load.
 	void distantTextures(const std::vector<std::string>& paths, int most);
 }

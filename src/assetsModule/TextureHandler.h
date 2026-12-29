@@ -58,21 +58,10 @@ namespace AssetsModule {
 		// Any thread; the texture is on the device when it returns. One that does not read is mDefaultTex, which is
 		// not isValid().
 		static Texture* loadTexture(const std::string& path, bool flip = false, TextureStorage storage = TextureStorage::Raw);
-		// Image files read ahead, in parallel, for loadTexture (unflipped, Streamed) to upload without reading them
-		// again. Whatever it did not take is let go with this.
-		class Predecoded {
-		public:
-			Predecoded() = default;
-			Predecoded(Predecoded&&) = default;
-			Predecoded& operator=(Predecoded&&) = default; // over an empty one only
-			Predecoded(const Predecoded&) = delete;
-			Predecoded& operator=(const Predecoded&) = delete;
-			~Predecoded();
-		private:
-			friend TextureHandler;
-			std::vector<std::string> mPaths; // the ones read ahead here
-		};
-		[[nodiscard]] static Predecoded predecode(const std::vector<std::string>& paths);
+		// Many at once, each file once whoever names it: read, decoded and put on the device side by side, unflipped and
+		// Streamed, as models' textures are; one loaded already stays as it was asked for, read back where it was let go of.
+		// Any thread.
+		static void loadTextures(const std::vector<std::string>& paths);
 		// A texture array, one layer per image in order, every image the same size and, compressed, the same format (a
 		// grey layer among colour ones is not); unflipped, with mips. Kept under `name`.
 		static Texture* loadTextureArray(const std::string& name, const std::vector<std::string>& paths);

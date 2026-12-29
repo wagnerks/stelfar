@@ -888,39 +888,127 @@ void main() {
 	ShaderModuleHandle VulkanRHI::createShaderModule(const ShaderModuleDesc& desc) {
 		std::shared_lock made(m_pipelinesMutex);
 		const std::string spvName = spvNameOf(desc.name);
+		const bool together = onDeviceThread() && m_together;
 		{
 			std::lock_guard lock(m_shadersMutex);
-			if (const auto it = m_shaderByName.find(spvName); it != m_shaderByName.end()) {
-				if (auto* shared = getLive(m_shaders, it->second.id)) {
-					++shared->refs;
-					return it->second;
+			const auto shared = [&](const auto& byName) -> ShaderModuleHandle {
+				const auto it = byName.find(spvName);
+				auto* shader = it != byName.end() ? getLive(m_shaders, it->second.id) : nullptr;
+				if (!shader) {
+					return {};
+				}
+				++shader->refs;
+				return it->second;
+			};
+			if (const auto one = shared(m_shaderByName)) {
+				return one;
+			}
+			if (together) {
+				if (const auto one = shared(m_asked.byName)) {
+					return one;
 				}
 			}
 		}
-		const auto code = compileShader(desc.stage, desc.name, desc.source);
-		if (code.empty()) {
-			RhiLog::fatal("VulkanRHI: shader %s did not compile", desc.name.c_str());
+		VkShaderModuleResource resource{};
+		resource.refs = 1;
+		ShaderModuleHandle handle{};
+		if (together) {
+			resource.desc = { desc.stage, desc.name, {} };
+			handle.id = storeResource(m_shaders, std::move(resource));
+			m_asked.modules.push_back(handle);
+			m_asked.texts.push_back(desc.source);
+			m_asked.byName[spvName] = handle;
+			return handle;
+		}
+		if (!buildShaderModule(desc.stage, desc.name, desc.source, resource)) {
 			return {};
 		}
-		VkShaderModuleResource resource{};
-		resource.module = createVkShaderModule(m_device, code);
-		resource.desc = { desc.stage, desc.name, {} };
-		resource.text = shaderTextKey(desc.source);
-		resource.refs = 1;
-		resource.live = true;
-		auto reflection = reflectSpirv(code);
-		if (!reflection.ok) {
-			RhiLog::error("VulkanRHI: cannot read the bindings of %s", desc.name.c_str());
-		}
-		resource.resources = std::move(reflection.resources);
-		resource.inputLocations = std::move(reflection.inputLocations);
-		resource.inputsKnown = reflection.ok;
-
-		ShaderModuleHandle handle{};
 		handle.id = storeResource(m_shaders, std::move(resource));
 		std::lock_guard lock(m_shadersMutex);
 		m_shaderByName[spvName] = handle;
 		return handle;
+	}
+
+	bool VulkanRHI::buildShaderModule(const ShaderStage stage, const std::string& name, const std::string& text, VkShaderModuleResource& out) {
+		const auto code = compileShader(stage, name, text);
+		if (code.empty()) {
+			RhiLog::fatal("VulkanRHI: shader %s did not compile", name.c_str());
+			return false;
+		}
+		out.module = createVkShaderModule(m_device, code);
+		out.desc = { stage, name, {} };
+		out.text = shaderTextKey(text);
+		auto reflection = reflectSpirv(code);
+		if (!reflection.ok) {
+			RhiLog::error("VulkanRHI: cannot read the bindings of %s", name.c_str());
+		}
+		out.resources = std::move(reflection.resources);
+		out.inputLocations = std::move(reflection.inputLocations);
+		out.inputsKnown = reflection.ok;
+		return true;
+	}
+
+	void VulkanRHI::makeTogether(const std::function<void()>& make) {
+		// What the driver takes as each pipeline is made is told apart only made one by one (VulkanMemoryReport).
+		if (!onDeviceThread() || m_together || m_memoryReport) {
+			make();
+			return;
+		}
+		m_together = true;
+		make();
+		m_together = false;
+		makeAsked();
+	}
+
+	void VulkanRHI::makeAsked() {
+		if (m_asked.modules.empty() && m_asked.pipelines.empty()) {
+			return;
+		}
+		const auto asked = std::exchange(m_asked, {});
+		const RhiHost* h = host();
+		const auto sideBySide = [h](const size_t count, const std::function<void(size_t)>& f) {
+			h ? h->sideBySide(count, f) : RhiHost::oneByOne(count, f);
+		};
+		// Each filled in where it lies, which nobody but this reads yet.
+		sideBySide(asked.modules.size(), [&](const size_t i) {
+			std::shared_lock made(m_pipelinesMutex);
+			auto* shader = getLive(m_shaders, asked.modules[i].id);
+			const auto name = shader->desc.name;
+			buildShaderModule(shader->desc.stage, name, asked.texts[i], *shader);
+		});
+		{
+			std::lock_guard lock(m_shadersMutex);
+			for (const auto& [name, handle] : asked.byName) {
+				// One that did not compile is nobody's to share: asked for again, it is tried again.
+				if (getLive(m_shaders, handle.id)->module != VK_NULL_HANDLE) {
+					m_shaderByName[name] = handle;
+				}
+			}
+		}
+		sideBySide(asked.pipelines.size(), [&](const size_t i) {
+			std::shared_lock made(m_pipelinesMutex);
+			auto* pipeline = getLive(m_pipelines, asked.pipelines[i].id);
+			VkGraphicsPipelineResource built{};
+			if (!(pipeline->isCompute ? buildComputePipeline(pipeline->computeDesc, built) : buildGraphicsPipeline(pipeline->desc, built))) {
+				pipeline->asked = false;
+				return;
+			}
+			built.generation = pipeline->generation;
+			*pipeline = std::move(built);
+		});
+	}
+
+	VkGraphicsPipelineResource* VulkanRHI::pipelineToUse(const PipelineHandle pipeline) {
+		auto* gp = getLive(m_pipelines, pipeline.id);
+		if (gp && gp->asked) {
+			makeAsked();
+		}
+		return gp;
+	}
+
+	RenderHardwareInterface::PipelineMade VulkanRHI::pipelineMade(const PipelineHandle pipeline) const {
+		const auto* gp = getLive(m_pipelines, pipeline.id);
+		return gp && gp->asked ? PipelineMade::Pending : gp && gp->pipeline != VK_NULL_HANDLE ? PipelineMade::Made : PipelineMade::Failed;
 	}
 
 	void VulkanRHI::destroyShaderModule(const ShaderModuleHandle handle) {
@@ -929,6 +1017,7 @@ void main() {
 			return;
 		}
 		drainPosted();
+		makeAsked();
 		std::lock_guard lock(m_shadersMutex);
 		auto* shader = getLive(m_shaders, handle.id);
 		if (!shader || --shader->refs > 0) {
@@ -1134,6 +1223,7 @@ void main() {
 			return;
 		}
 		drainPosted();
+		makeAsked();
 		if (auto* pass = getLive(m_renderPasses, renderPass.id)) {
 			if (pass->renderPass != VK_NULL_HANDLE) {
 				retire([device = m_device, vkPass = pass->renderPass, keeps = pass->keepsRest] {
@@ -1188,11 +1278,19 @@ void main() {
 	PipelineHandle VulkanRHI::createGraphicsPipeline(const GraphicsPipelineDesc& desc) {
 		std::shared_lock made(m_pipelinesMutex);
 		VkGraphicsPipelineResource resource{};
-		if (!buildGraphicsPipeline(desc, resource)) {
+		const bool together = onDeviceThread() && m_together;
+		if (together) {
+			resource.desc = desc;
+			resource.asked = true;
+		}
+		else if (!buildGraphicsPipeline(desc, resource)) {
 			return {};
 		}
 		PipelineHandle handle{};
 		handle.id = storeResource(m_pipelines, std::move(resource));
+		if (together) {
+			m_asked.pipelines.push_back(handle);
+		}
 		return handle;
 	}
 
@@ -1202,7 +1300,9 @@ void main() {
 		const auto* geom = desc.shaders.geometry.id != UINT32_MAX ? getLive(m_shaders, desc.shaders.geometry.id) : nullptr;
 		const auto* tessCtrl = desc.shaders.tessControl.id != UINT32_MAX ? getLive(m_shaders, desc.shaders.tessControl.id) : nullptr;
 		const auto* tessEval = desc.shaders.tessEval.id != UINT32_MAX ? getLive(m_shaders, desc.shaders.tessEval.id) : nullptr;
-		if (!vert || !frag) {
+		// One asked for with others (makeTogether) may have not compiled.
+		const auto unmade = [](const VkShaderModuleResource* shader) { return shader && shader->module == VK_NULL_HANDLE; };
+		if (!vert || !frag || unmade(vert) || unmade(frag) || unmade(geom) || unmade(tessCtrl) || unmade(tessEval)) {
 			RhiLog::fatal("VulkanRHI: createGraphicsPipeline requires vertex/fragment shaders");
 			return false;
 		}
@@ -1501,17 +1601,26 @@ void main() {
 	PipelineHandle VulkanRHI::createComputePipeline(const ComputePipelineDesc& desc) {
 		std::shared_lock made(m_pipelinesMutex);
 		VkGraphicsPipelineResource resource{};
-		if (!buildComputePipeline(desc, resource)) {
+		const bool together = onDeviceThread() && m_together;
+		if (together) {
+			resource.computeDesc = desc;
+			resource.isCompute = true;
+			resource.asked = true;
+		}
+		else if (!buildComputePipeline(desc, resource)) {
 			return {};
 		}
 		PipelineHandle handle{};
 		handle.id = storeResource(m_pipelines, std::move(resource));
+		if (together) {
+			m_asked.pipelines.push_back(handle);
+		}
 		return handle;
 	}
 
 	bool VulkanRHI::buildComputePipeline(const ComputePipelineDesc& desc, VkGraphicsPipelineResource& out) {
 		const auto* compute = getLive(m_shaders, desc.compute.id);
-		if (!compute) {
+		if (!compute || compute->module == VK_NULL_HANDLE) {
 			RhiLog::fatal("VulkanRHI: createComputePipeline requires compute shader");
 			return false;
 		}
@@ -1669,6 +1778,7 @@ void main() {
 			return;
 		}
 		drainPosted();
+		makeAsked();
 		if (auto* gp = getLive(m_pipelines, pipeline.id)) {
 			retire([device = m_device, vkPipeline = gp->pipeline, vkLayout = gp->layout] {
 				if (vkPipeline != VK_NULL_HANDLE) {
@@ -2021,8 +2131,8 @@ void main() {
 		if (!list) {
 			return;
 		}
-		const auto* gp = getLive(m_pipelines, pipeline.id);
-		if (!gp) {
+		const auto* gp = pipelineToUse(pipeline);
+		if (!gp || gp->pipeline == VK_NULL_HANDLE) {
 			// Never the pipeline bound before it, at either point.
 			RhiLog::error("VulkanRHI: cmdBindPipeline: the pipeline is not live; what is drawn or dispatched after it is dropped");
 			list->pointPipeline = { BoundSets::kNone, BoundSets::kNone };
@@ -2073,7 +2183,7 @@ void main() {
 		VkPipelineBindPoint bindPoint = list->boundBindPoint;
 		// The pipeline whose layout the sets are bound with: the one given, else the one bound last. Written below, so
 		// not const.
-		auto* gp = getLive(m_pipelines, pipeline.id);
+		auto* gp = pipelineToUse(pipeline);
 		if (gp) {
 			layout = gp->layout;
 			bindPoint = gp->isCompute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -2130,7 +2240,7 @@ void main() {
 
 	void VulkanRHI::cmdPushConstants(const CommandListHandle cmd, const PipelineHandle pipeline, const ShaderStage stages, const void* data, const uint32_t size) {
 		auto* list = getLive(m_commandLists, cmd.id);
-		const auto* gp = getLive(m_pipelines, pipeline.id);
+		const auto* gp = pipelineToUse(pipeline);
 		if (!list || !gp || !data || size == 0 || !list->recording || gp->layout == VK_NULL_HANDLE) {
 			return;
 		}

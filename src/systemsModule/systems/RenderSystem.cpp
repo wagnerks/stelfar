@@ -397,14 +397,17 @@ namespace SFE::SystemsModule {
 
 		createSceneBuffers(mGpuCapacity);
 		makeBoneBuffers(mBoneCapacity);
-		mScene.init();
-		mRenderData.scene = &mScene;
-		for (uint32_t slot = 0; slot < mGpuFrames; ++slot) {
-			createGpuFrameResources(slot);
-		}
-		bindGpuFrame();
+		// The scene's and all the passes' shaders and pipelines side by side.
+		rhi->makeTogether([this] {
+			mScene.init();
+			mRenderData.scene = &mScene;
+			for (uint32_t slot = 0; slot < mGpuFrames; ++slot) {
+				createGpuFrameResources(slot);
+			}
+			bindGpuFrame();
 
-		settlePasses(false);
+			settlePasses(false);
+		});
 		// Everything the world holds goes up again with the next frame, into what was just made.
 		mEverythingUp = true;
 	}
@@ -1342,7 +1345,9 @@ namespace SFE::SystemsModule {
 		for (size_t i = 0; i < mPassEntries.size(); ++i) {
 			const bool want = wanted(i, given);
 			if (want && !mRenderPasses[i]) {
-				if (makePass(i)) {
+				bool made = false;
+				Engine::instance()->rhi()->makeTogether([&] { made = makePass(i); });
+				if (made) {
 					changed = true;
 					if (tell) {
 						LogsModule::Logger::LOG_INFO("pass on: %s, frame %d", mPassNames[i].c_str(), frame);

@@ -257,6 +257,7 @@ namespace SFE::Render {
 		Inside in(m_gate);
 		return m_backend->pipelineMade(pipeline);
 	}
+	void RhiSwitch::makeTogether(const std::function<void()>& make) { m_backend->makeTogether(make); }
 	TextureHandle RhiSwitch::createTexture(const TextureDesc& desc, const void* data) {
 		Inside in(m_gate);
 		const auto made = m_backend->createTexture(desc, data);

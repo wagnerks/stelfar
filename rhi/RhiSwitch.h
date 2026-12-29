@@ -79,6 +79,7 @@ namespace SFE::Render {
 		PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) override;
 		void destroyGraphicsPipeline(PipelineHandle pipeline) override;
 		PipelineMade pipelineMade(PipelineHandle pipeline) const override;
+		void makeTogether(const std::function<void()>& make) override;
 		TextureHandle createTexture(const TextureDesc& desc, const void* data) override;
 		TextureHandle createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) override;
 		void destroyTexture(TextureHandle texture) override;

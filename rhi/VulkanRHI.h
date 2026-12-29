@@ -190,6 +190,8 @@ namespace SFE::Render
 		bool warnedDraw = false;
 		// Its shaders declare the pixel cost view's set (kPixelCostSet): its layout has it, empty sets before it.
 		bool pixelCost = false;
+		// Asked for and not made yet (VulkanRHI::makeTogether): of what it will be only its desc and which kind it is.
+		bool asked = false;
 		uint32_t generation = 0;
 		bool live = false;
 	};
@@ -241,6 +243,8 @@ namespace SFE::Render
 		PipelineHandle createGraphicsPipeline(const GraphicsPipelineDesc& desc) override;
 		PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) override;
 		size_t reloadShaders() override;
+		void makeTogether(const std::function<void()>& make) override;
+		PipelineMade pipelineMade(PipelineHandle pipeline) const override;
 		void destroyGraphicsPipeline(PipelineHandle pipeline) override;
 		TextureHandle createTexture(const TextureDesc& desc, const void* data = nullptr) override;
 		TextureHandle createTextureLevels(const TextureDesc& desc, const std::vector<const void*>& levels) override;
@@ -369,6 +373,20 @@ namespace SFE::Render
 		std::shared_mutex m_pipelinesMutex;
 		// m_shaderByName and the shaders' refs.
 		std::mutex m_shadersMutex;
+		// What was asked for inside makeTogether and is not made yet, in the order asked. The device's thread only: another
+		// thread's are made as it asks, and it is not given these by their names.
+		struct Asked {
+			std::vector<ShaderModuleHandle> modules;
+			std::vector<std::string> texts; // the modules'
+			std::map<std::string, ShaderModuleHandle, std::less<>> byName;
+			std::vector<PipelineHandle> pipelines;
+		};
+		Asked m_asked;
+		bool m_together = false;
+		// All of it made now, the modules first.
+		void makeAsked();
+		// The pipeline a command names, or null; one only asked for till now is made first.
+		VkGraphicsPipelineResource* pipelineToUse(PipelineHandle pipeline);
 		std::mutex m_layoutCompatMutex;
 		std::mutex m_pixelCostLayoutMutex;
 		// The descriptor pools: a set allocated or freed, a pool added.
@@ -724,6 +742,8 @@ namespace SFE::Render
 		void handPendingScene();
 		bool swapchainOutOfDate() const;
 		std::vector<uint32_t> compileShader(ShaderStage stage, const std::string& name, const std::string& source);
+		// A module of `text`, stored nowhere: `out` filled but for its refs. False where it does not compile.
+		bool buildShaderModule(ShaderStage stage, const std::string& name, const std::string& text, VkShaderModuleResource& out);
 		// A pipeline's device objects from its desc, stored nowhere: what create and reloadShaders both make.
 		bool buildGraphicsPipeline(const GraphicsPipelineDesc& desc, VkGraphicsPipelineResource& out);
 		bool buildComputePipeline(const ComputePipelineDesc& desc, VkGraphicsPipelineResource& out);

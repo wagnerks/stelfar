@@ -75,12 +75,13 @@ namespace SFE {
 	public:
 		const RenderMeshData& get(Mesh<Vertex3D>* mesh);
 		const RenderMeshData& initMesh(Mesh<Vertex3D>* mesh);
-		// All of a model's meshes in one trip to the main thread: from a loader thread, initMesh waits for the main
-		// thread once per mesh, and a terrain of a thousand chunks waited a thousand times.
+		// Many meshes at once, a model's or a whole scene's models' (ModelLoader::loadAll), in one trip to the device's thread:
+		// waited for once a mesh, a terrain of a thousand chunks waited a thousand times. All that is of a mesh alone -- its
+		// bounds, its levels' order, what of it goes up -- is made here first, side by side with the others'; the device's
+		// thread gives them their places and writes them. Any thread.
 		void initMeshes(const std::vector<Mesh<Vertex3D>*>& meshes);
 		// Room for `vertices` and `indices` more than are in use, made at once (any thread; done where the device is): many
-		// models about to be put up one after another (ModelLoader::loadAll) make the buffers larger once, not each time they
-		// are full.
+		// meshes about to be put up make the buffers larger once, not each time they are full (initMeshes does for its own).
 		void reserve(size_t vertices, size_t indices);
 		// A mesh's vertices given anew, as many of them and in the same order, its triangles and levels what they were
 		// (`lodErrors`: how far each level strays from it now, Mesh::lodErrors): the mesh the CPU keeps, its box, and what it holds
@@ -237,9 +238,16 @@ namespace SFE {
 		};
 
 		static bool streamed(const Mesh<Vertex3D>& mesh);
-		// `mesh` put up at `at` (roomAtLoad's room): its data, its table entries, a streamed chain's record and piece, and
-		// what goes into the buffers appended to `vertices` and `indices`.
-		void place(Mesh<Vertex3D>* mesh, RenderMeshData& data, MeshPool::Place at, std::vector<Vertex3D>& vertices, std::vector<uint32_t>& indices);
+		// A mesh about to be put up, as far as it can be made knowing nothing of the others, and many of them, put up as one.
+		struct Ready;
+		struct Batch;
+		static void makeReady(Ready& ready);
+		// What the batch's meshes put into the buffers laid one after another, each told where its own starts.
+		static void layOut(Batch& batch);
+		// The batch in the shared buffers and the table. The device's thread.
+		void putUp(Batch& batch);
+		// `ready` put up at `at` (roomAtLoad's room): its data, its table entries, a streamed chain's record and piece.
+		void place(const Ready& ready, MeshPool::Place at);
 		// A chain's entries, its levels', as it holds them with its piece at `at`.
 		static void entriesOf(const Streamed& chain, MeshPool::Place at, GpuMesh* entries);
 		// Its table entries as it holds its levels now, sent up with the next table.

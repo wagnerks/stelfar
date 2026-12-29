@@ -428,10 +428,6 @@ namespace {
 		return storage == TextureStorage::Raw ? decodePixels(file, flip) : readCompressed(file, flip, tail && storage == TextureStorage::Streamed);
 	}
 
-	// Compressed images predecode read ahead, unflipped, waiting for loadTexture to take them.
-	std::mutex gPredecodedMutex;
-	std::unordered_map<std::string, DecodedImage> gPredecoded;
-
 	// A texture is cached by its path alone, so a later request gets what the first one asked for. Asked for with another
 	// flip or storage, the request is not what it gets: said loudly, once a path. A hold re-takes and asks nothing: it
 	// passes the cached texture's own (ModelLoader's hold).
@@ -548,34 +544,26 @@ Texture::~Texture() {
 	gSources.erase(this);
 }
 
-TextureHandler::Predecoded::~Predecoded() {
-	std::lock_guard lock(gPredecodedMutex);
-	for (const auto& path : mPaths) {
-		gPredecoded.erase(path);
+namespace {
+	// Each of `paths` once, in the order they first come.
+	std::vector<std::string> eachOnce(const std::vector<std::string>& paths) {
+		std::vector<std::string> once;
+		std::unordered_set<std::string_view> seen;
+		for (const auto& path : paths) {
+			if (seen.insert(path).second) {
+				once.push_back(path);
+			}
+		}
+		return once;
 	}
 }
 
-TextureHandler::Predecoded TextureHandler::predecode(const std::vector<std::string>& paths) {
-	Predecoded ahead;
-	{
-		std::lock_guard lock(gPredecodedMutex);
-		for (const auto& path : paths) {
-			if (!AssetsManager::instance()->getAsset<Texture>(path) && !gPredecoded.contains(path)
-				&& std::find(ahead.mPaths.begin(), ahead.mPaths.end(), path) == ahead.mPaths.end()) {
-				ahead.mPaths.push_back(path);
-			}
-		}
-	}
-	forEachOnWorkers(ahead.mPaths.size(), [&](const size_t i) {
-		auto image = decodeImage(ahead.mPaths[i], false, TextureStorage::Streamed, true);
-		if (!image.read()) {
-			return;
-		}
-		prepare(image, fileTextureDesc(image));
-		std::lock_guard lock(gPredecodedMutex);
-		gPredecoded.emplace(ahead.mPaths[i], std::move(image));
+void TextureHandler::loadTextures(const std::vector<std::string>& paths) {
+	const auto once = eachOnce(paths);
+	forEachOnWorkers(once.size(), [&](const size_t i) {
+		const auto* there = AssetsManager::instance()->getAsset<Texture>(once[i]);
+		loadTexture(once[i], there ? there->flip : false, there ? there->storage : TextureStorage::Streamed);
 	});
-	return ahead;
 }
 
 namespace {
@@ -653,10 +641,12 @@ Texture* TextureHandler::loadTextureArray(const std::string& name, const std::ve
 		return &TextureHandler::instance()->mDefaultTex;
 	}
 
-	auto* texture = AssetsManager::instance()->createAsset<Texture>(name);
+	// Whole before anyone sees it, as every texture made here (AssetsManager::keep).
+	auto* texture = new Texture;
+	texture->assetPath = name;
 	putArrayOnDevice(*texture, images);
 	remember(*texture, { Source::From::Array, paths });
-	return texture;
+	return AssetsManager::instance()->keep(name, texture);
 }
 
 TextureHandler::ArrayMade& TextureHandler::ArrayMade::operator=(ArrayMade&& other) noexcept {
@@ -873,17 +863,7 @@ Texture* TextureHandler::loadTexture(const std::string& path, bool flip, Texture
 		return texture;
 	}
 
-	DecodedImage image;
-	if (!flip && storage == TextureStorage::Streamed) {
-		std::lock_guard lock(gPredecodedMutex);
-		if (const auto it = gPredecoded.find(path); it != gPredecoded.end()) {
-			image = std::move(it->second);
-			gPredecoded.erase(it);
-		}
-	}
-	if (!image.read()) {
-		image = decodeImage(path, flip, storage, true);
-	}
+	auto image = decodeImage(path, flip, storage, true);
 	if (!image.read()) {
 		SFE::LogsModule::Logger::LOG_ERROR("TextureHandler::can't load texture %s", path.c_str());
 		return &TextureHandler::instance()->mDefaultTex;
@@ -891,7 +871,8 @@ Texture* TextureHandler::loadTexture(const std::string& path, bool flip, Texture
 	const auto desc = fileTextureDesc(image);
 	prepare(image, desc);
 
-	auto* texture = AssetsManager::instance()->createAsset<Texture>(path);
+	auto* texture = new Texture;
+	texture->assetPath = path;
 	texture->hasAlpha = image.hasAlpha;
 	texture->hasCutoutAlpha = image.hasCutoutAlpha;
 	texture->fgMean = image.fgMean;
@@ -902,7 +883,7 @@ Texture* TextureHandler::loadTexture(const std::string& path, bool flip, Texture
 	texture->format = image.format;
 	putOnDevice(*texture, desc, std::move(image), kindOf(storage, desc.format));
 	remember(*texture, {});
-	return texture;
+	return AssetsManager::instance()->keep(path, texture);
 }
 
 void AssetsModule::releaseTexture(Texture& texture) {
@@ -993,38 +974,11 @@ namespace {
 		prepare(image, fileTextureDesc(image, false, kFarCopies));
 		return image;
 	}
-
-	// Distant copies read ahead (distantTextures), by their names, for distantTexture to take.
-	std::mutex gDistantAheadMutex;
-	std::unordered_map<std::string, DecodedImage> gDistantAhead;
 }
 
 void AssetsModule::distantTextures(const std::vector<std::string>& paths, const int most) {
-	std::vector<std::string> wanted;
-	{
-		std::lock_guard lock(gDistantAheadMutex);
-		for (const auto& path : paths) {
-			const auto name = distantName(path, most);
-			if (!AssetsManager::instance()->getAsset<Texture>(name) && !gDistantAhead.contains(name)
-				&& std::find(wanted.begin(), wanted.end(), path) == wanted.end()) {
-				wanted.push_back(path);
-			}
-		}
-	}
-	std::vector<DecodedImage> images(wanted.size());
-	forEachOnWorkers(wanted.size(), [&](const size_t i) { images[i] = distantImage(wanted[i], most); });
-	{
-		std::lock_guard lock(gDistantAheadMutex);
-		for (size_t i = 0; i < wanted.size(); ++i) {
-			if (images[i].read()) {
-				gDistantAhead.emplace(distantName(wanted[i], most), std::move(images[i]));
-			}
-		}
-	}
-	// Each made where the device is, from what was read: what puts it there no longer reads or prepares it.
-	for (const auto& path : wanted) {
-		distantTexture(path, most);
-	}
+	const auto once = eachOnce(paths);
+	forEachOnWorkers(once.size(), [&](const size_t i) { distantTexture(once[i], most); });
 }
 
 Texture* AssetsModule::distantTexture(const std::string& path, const int most) {
@@ -1032,23 +986,14 @@ Texture* AssetsModule::distantTexture(const std::string& path, const int most) {
 	if (auto* texture = AssetsManager::instance()->getAsset<Texture>(name)) {
 		return texture;
 	}
-	DecodedImage image;
-	{
-		std::lock_guard lock(gDistantAheadMutex);
-		if (const auto ahead = gDistantAhead.find(name); ahead != gDistantAhead.end()) {
-			image = std::move(ahead->second);
-			gDistantAhead.erase(ahead);
-		}
-	}
-	if (!image.read()) {
-		image = distantImage(path, most);
-	}
+	auto image = distantImage(path, most);
 	if (!image.read()) {
 		SFE::LogsModule::Logger::LOG_ERROR("distantTexture: can't load texture %s", path.c_str());
 		return &TextureHandler::instance()->mDefaultTex;
 	}
 	const auto desc = fileTextureDesc(image, false, kFarCopies);
-	auto* texture = AssetsManager::instance()->createAsset<Texture>(name);
+	auto* texture = new Texture;
+	texture->assetPath = name;
 	texture->hasAlpha = image.hasAlpha;
 	texture->hasCutoutAlpha = image.hasCutoutAlpha;
 	texture->fgMean = image.fgMean;
@@ -1056,7 +1001,7 @@ Texture* AssetsModule::distantTexture(const std::string& path, const int most) {
 	// No width: not one read from a file as it is, so neither releaseTexture nor reloadChanged takes it.
 	putOnDevice(*texture, desc, std::move(image), TextureStreaming::Kind::Distant);
 	remember(*texture, { Source::From::Distant, { path }, most });
-	return texture;
+	return AssetsManager::instance()->keep(name, texture);
 }
 
 namespace {
@@ -1076,13 +1021,6 @@ namespace {
 				texture->sampler = {};
 			}
 		}
-		// What was read ahead and made on the device already goes with it: read again when it is asked for.
-		{
-			std::lock_guard lock(gPredecodedMutex);
-			std::erase_if(gPredecoded, [](const auto& ahead) { return static_cast<bool>(ahead.second.made); });
-		}
-		std::lock_guard lock(gDistantAheadMutex);
-		std::erase_if(gDistantAhead, [](const auto& ahead) { return static_cast<bool>(ahead.second.made); });
 	}
 
 	void makeTextures() {

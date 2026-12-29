@@ -1,5 +1,7 @@
 ﻿#pragma once
+#include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "Animation.h"
@@ -20,9 +22,15 @@ namespace AssetsModule {
 		Model& operator=(const Model& other) = delete;
 		Model& operator=(Model&& other) noexcept = delete;
 
-		Model(SFE::Tree<SFE::MeshObject3D> model, Armature armature, std::vector<Animation> animations, std::shared_ptr<const SFE::VoxelModel> voxels = nullptr);
+		// Its meshes put on the device as it is made; Later: by putUp, together with other models' -- made so, a model may be
+		// made on any thread beside others and waits for none.
+		enum class Upload : uint8_t { Now, Later };
+		Model(SFE::Tree<SFE::MeshObject3D> model, Armature armature, std::vector<Animation> animations, std::shared_ptr<const SFE::VoxelModel> voxels = nullptr,
+			Upload upload = Upload::Now);
+		// The meshes of `models` made to be put up later, put on the device: once, all of them together, before anyone draws
+		// one. Any thread, as MeshVaoRegistry::initMeshes.
+		static void putUp(std::span<Model* const> models);
 
-		void bindMeshes();
 		void recalculateNormals(bool smooth = true);
 
 	public:
@@ -48,6 +56,9 @@ namespace AssetsModule {
 		// armature, whose shape is its pose, or the engine told to make none).
 		const std::shared_ptr<const SFE::VoxelModel>& voxels() const { return mVoxels; }
 	private:
+		// Its meshes as the registry takes them: welded, with their levels, their vertices packed.
+		void readyMeshes();
+
 		Armature mArmature;
 
 		std::vector<SFE::Math::Mat4> mDefaultBoneMatrices;

@@ -1,12 +1,16 @@
 #pragma once
 
+#include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -137,6 +141,18 @@ namespace SFE::Render::Tests {
 		}
 		// In the build's folder, never among the shaders it compiles.
 		std::filesystem::path shaderCacheDir() const override { return SFE_RHI_TESTS_SHADER_CACHE; }
+		// On threads of its own, as many as there are pieces up to eight, so that what is made side by side is tried so.
+		void sideBySide(const size_t count, const std::function<void(size_t)>& f) const override {
+			std::atomic<size_t> next{ 0 };
+			std::vector<std::jthread> threads;
+			for (size_t t = 0; t < (std::min)(count, size_t{ 8 }); ++t) {
+				threads.emplace_back([&] {
+					for (size_t i = next++; i < count; i = next++) {
+						f(i);
+					}
+				});
+			}
+		}
 
 	private:
 		static std::filesystem::path located(const std::filesystem::path& path) {

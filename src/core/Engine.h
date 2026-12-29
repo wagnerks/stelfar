@@ -142,6 +142,7 @@ namespace SFE {
 			std::string loadShaderSource(std::string_view path) const override;
 			std::filesystem::path shaderCacheDir() const override;
 			void onShaderCompile(std::string_view name, bool finished) const override;
+			void sideBySide(size_t count, const std::function<void(size_t)>& f) const override;
 		private:
 			Engine* mEngine = nullptr;
 		};
