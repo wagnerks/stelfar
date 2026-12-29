@@ -9,6 +9,7 @@ bin/imgui.ini
 imgui.ini
 Microsoft.DTfW.DHL.manifest
 .*/
+!.github/
 # rhi_tests' SPIR-V cache, shaders/vulkan under where it runs (RhiTestFixture.h): the engine itself keeps its compiled
 # SPIR-V with the application's other caches, in cache/spirv under its root. A tracked copy goes stale and the cache,
 # trusting its .hash sidecar, serves it.

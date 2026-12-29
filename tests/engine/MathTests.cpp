@@ -354,6 +354,26 @@ namespace SFE::MathTests {
 		EXPECT_NEAR(euler.y, pi<float>() / 2, 1e-3f);
 	}
 
+	// Turned a quarter about y, or next to it, a turn comes back from its angles as it was: near there x and z are told only
+	// together, and each by itself is rounding.
+	TEST(MathQuaternion, EulerKeepsTheTurnAtGimbalLock) {
+		for (const float side : {1.f, -1.f}) {
+			for (const float off : {0.f, 1e-7f, 1e-6f, 1e-5f, 1e-4f, 1e-3f, 1e-2f}) {
+				for (const float about : {0.f, 0.4f, -2.8f, 3.1f}) {
+					for (const float shake : {0.f, 3e-8f, -3e-8f, 1e-6f}) {
+						Quat q = axisAngle(Vec3{0.f, 0.f, 1.f}, 0.7f * about) * axisAngle(Vec3{0.f, 1.f, 0.f}, side * (pi<float>() / 2 - off)) * axisAngle(Vec3{1.f, 0.f, 0.f}, about);
+						q.x += shake;
+						q.z -= 0.5f * shake;
+						q.normalize();
+						const Quat back = Quat::fromEuler(q.toEuler());
+						const float same = std::abs(q.w * back.w + q.x * back.x + q.y * back.y + q.z * back.z);
+						EXPECT_NEAR(same, 1.f, 1e-5f) << side << " " << off << " " << about << " " << shake;
+					}
+				}
+			}
+		}
+	}
+
 	TEST(MathQuaternion, FromToRotation) {
 		const Vec3 from = normalize(Vec3{1.f, 2.f, -1.f});
 		const Vec3 to = normalize(Vec3{-3.f, 0.5f, 2.f});

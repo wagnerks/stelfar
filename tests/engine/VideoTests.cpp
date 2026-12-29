@@ -58,7 +58,11 @@ TEST(VideoFrames, ShrunkEachPixelIsTheMeanOfThoseUnderItInTheEncodersOrder) {
 TEST(VideoFile, WritesAnMp4OfTheFramesGiven) {
 	const auto path = (std::filesystem::temp_directory_path() / "sfe_video_test.mp4").string();
 	VideoFile file;
-	ASSERT_TRUE(file.open(path, 320, 180, 30.0, 1500)) << file.error();
+	const bool opened = file.open(path, 320, 180, 30.0, 1500);
+	if (!opened && file.error() == "this Windows has no Media Foundation") {
+		GTEST_SKIP() << file.error();
+	}
+	ASSERT_TRUE(opened) << file.error();
 	std::vector<uint8_t> frame(320u * 180u * 4u);
 	for (int i = 0; i < 30; ++i) {
 		// A bar sweeping across, the top half red and the bottom blue.

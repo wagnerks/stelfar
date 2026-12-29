@@ -71,9 +71,14 @@ target_compile_definitions(bc7enc PUBLIC RGBCX_USE_SMALLER_TABLES=1)
 target_include_directories(bc7enc PUBLIC "${ENGINE_PATH}/lib/bc7enc")
 target_link_libraries(${ENGINE_NAME} PRIVATE bc7enc)
 
-# Videos of what is drawn (Render::VideoRecorder): Windows' Media Foundation, its sink writer and H.264 encoder.
+# Videos of what is drawn (Render::VideoRecorder): Windows' Media Foundation, its sink writer and H.264 encoder. Loaded by
+# the first video: some editions of Windows have none.
 if(WIN32)
 	target_link_libraries(${ENGINE_NAME} PRIVATE mfplat mfreadwrite mfuuid)
+endif()
+if(MSVC)
+	target_link_options(${ENGINE_NAME} INTERFACE "/DELAYLOAD:MFPlat.DLL" "/DELAYLOAD:MFReadWrite.dll")
+	target_link_libraries(${ENGINE_NAME} INTERFACE delayimp)
 endif()
 
 # Online play over UDP (networkModule/EnetTransport). ENet is a handful of C files; its own CMakeLists builds them the

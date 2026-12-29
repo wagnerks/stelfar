@@ -59,6 +59,11 @@ namespace SFE::Render {
 			mError = "its size is not even";
 			return false;
 		}
+		// Linked to be loaded by the first call of them (src/CMakeLists.txt), which would crash without them.
+		if (!LoadLibraryW(L"MFPlat.DLL") || !LoadLibraryW(L"MFReadWrite.dll")) {
+			mError = "this Windows has no Media Foundation";
+			return false;
+		}
 		auto& n = *mNative;
 		n.com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
 		HRESULT hr = MFStartup(MF_VERSION);
