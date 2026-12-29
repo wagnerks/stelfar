@@ -27,6 +27,8 @@
 //                                 where it stands, how big, its colour, two vec4s of the application's own.
 //   sfe_user_scatter_vertex.glsl  void sfeUserScatterVertex(SfeScatterPose pose, bool solid, vec2 foot, inout vec3
 //                                 local, inout vec3 normal, inout vec2 away, inout vec3 colour): a vertex as the pose moves it, before the wind.
+//   sfe_user_scatter_surface.glsl void sfeUserScatterSurface(vec3 world, bool solid, bool thin, inout vec3 colour): the
+//                                 colour of its surface there.
 // Each is handed the application's frame data (UserFrameSet, set 3). The engine's own of each grows nothing.
 namespace SFE::Render::Scatter {
 	// One kind of thing a layer grows: the models it is drawn by (the grow hook picks one, sfeScatterModel).
