@@ -35,7 +35,7 @@ namespace AssetsModule {
 
 	// The mesh of `field`, kept as the asset `assetPath` (that asset if it is there already): chunks of
 	// kTerrainChunkCells cells, each a mesh with `material` and its own bounds and levels of detail (kept on disk by
-	// the field's key: cache/terrain_chunk_lods2_<key ^ kTerrainChunkCells>), listed from the middle out, the one round
+	// the field's key: cache/terrain_chunk_lods4_<key ^ kTerrainChunkCells>), listed from the middle out, the one round
 	// the middle first, so the ground nearer the camera is drawn first. Its texCoords
 	// carry the local x/z in metres, texCoords1.x the height: what kTerrainFS shades from. A field with shifts has its
 	// vertices drawn moved by them, their texCoords and heights where they are drawn, their normals square to where their

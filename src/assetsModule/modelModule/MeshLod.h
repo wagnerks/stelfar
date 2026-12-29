@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstddef>
+#include <span>
+#include <string>
 #include <vector>
 
 #include "Mesh.h"
@@ -57,6 +59,9 @@ namespace SFE {
 	// merged away goes where the bones of those left round it take it, so a skinned mesh's error counts what
 	// moves its vertices too: merging across bones costs about as much as their parts are wide. Weld first.
 	void buildMeshLods(Mesh<Vertex3D>& mesh, const MeshLodOptions& options = {});
+	// The same of many meshes, side by side, and kept in the cache's file `file` (BinaryCache::path), named by all that the
+	// meshes are made of: read back from there instead, once they are.
+	void buildMeshLods(std::span<Mesh<Vertex3D>* const> meshes, const MeshLodOptions& options, const std::string& file);
 
 	// A mesh of loose pieces -- a tree's needle sprays, a bush's leaves: cards of a few triangles each, every card's edge a
 	// border of the surface -- is one the simplifier cannot collapse: each card is already as simple as it goes. Its levels

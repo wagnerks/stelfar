@@ -22,6 +22,7 @@
 #include "assetsModule/TextureHandler.h"
 #include "core/BinaryCache.h"
 #include "core/ContentHash.h"
+#include "core/FileContents.h"
 #include "core/FileSystem.h"
 #include "multithreading/Tasks.h"
 #include "renderModule/VoxelRule.h"
@@ -1459,49 +1460,6 @@ namespace SFE {
 		return 0;
 	}
 
-	namespace {
-		// A file's bytes hashed, once while it stays as it was written: a pack's hundreds of models name the same few
-		// pictures, and each model's key read and hashed them all again. Any thread; two asking for one file at once, the
-		// second waits for the first. 0 for a file not there.
-		uint64_t contentsOf(const std::string& path) {
-			struct Known {
-				std::mutex mutex;
-				bool read = false;
-				uintmax_t size = 0;
-				std::filesystem::file_time_type written;
-				uint64_t contents = 0;
-			};
-			static std::mutex mutex;
-			static std::unordered_map<std::string, std::shared_ptr<Known>> files;
-			std::shared_ptr<Known> known;
-			{
-				std::lock_guard lock(mutex);
-				auto& file = files[path];
-				if (!file) {
-					file = std::make_shared<Known>();
-				}
-				known = file;
-			}
-			const auto file = FileSystem::resolve(path);
-			std::error_code noSize;
-			std::error_code noTime;
-			const auto size = std::filesystem::file_size(file, noSize);
-			const auto written = std::filesystem::last_write_time(file, noTime);
-			std::lock_guard lock(known->mutex);
-			if (known->read && !noSize && !noTime && known->size == size && known->written == written) {
-				return known->contents;
-			}
-			const auto bytes = FileSystem::readBytes(path);
-			ContentHash h;
-			h.bytes(bytes.data(), bytes.size());
-			known->contents = bytes.empty() ? 0 : h.result();
-			known->read = !bytes.empty();
-			known->size = size;
-			known->written = written;
-			return known->contents;
-		}
-	}
-
 	VoxelTextures VoxelTextures::files() {
 		VoxelTextures textures;
 		textures.read = [](const std::string& path, VoxelPicture& picture) {
@@ -1517,7 +1475,7 @@ namespace SFE {
 			return true;
 		};
 		textures.key = [](const std::string& path) {
-			if (const uint64_t contents = contentsOf(path)) {
+			if (const uint64_t contents = FileContents::of(path)) {
 				return contents;
 			}
 			ContentHash h;

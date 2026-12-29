@@ -6,12 +6,15 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <meshoptimizer.h>
 
+#include "core/BinaryCache.h"
 #include "mathModule/Angles.h"
+#include "multithreading/Tasks.h"
 
 namespace SFE {
 	namespace {
@@ -973,6 +976,65 @@ namespace SFE {
 				meshopt_optimizeVertexCache(level.data(), level.data(), level.size(), mesh.vertices.size());
 			}
 		}
+	}
+
+	namespace {
+		// All that buildMeshLods makes of a mesh, written and read alike.
+		template <class File, class MeshOf>
+		void carryLods(File& file, MeshOf& mesh) {
+			auto levels = static_cast<uint32_t>(mesh.lodIndices.size());
+			file.value(levels);
+			if constexpr (!std::is_const_v<MeshOf>) {
+				if (levels > kMaxLevels) {
+					file.fail();
+					return;
+				}
+				mesh.lodIndices.resize(levels);
+			}
+			file.vector(mesh.indices); // put in the order the vertex cache takes best
+			for (auto& level : mesh.lodIndices) {
+				file.vector(level);
+			}
+			file.vector(mesh.lodErrors);
+			file.vector(mesh.lodLost);
+			file.value(mesh.detail);
+		}
+	}
+
+	void buildMeshLods(const std::span<Mesh<Vertex3D>* const> meshes, const MeshLodOptions& options, const std::string& file) {
+		if (BinaryCache::Reader reader(file); reader) {
+			// Not into the meshes till it all is known to be there.
+			std::vector<Mesh<Vertex3D>> kept(meshes.size());
+			uint64_t count = 0;
+			reader.value(count);
+			if (count != meshes.size()) {
+				reader.fail();
+			}
+			for (size_t k = 0; reader && k < kept.size(); ++k) {
+				carryLods(reader, kept[k]);
+				if (kept[k].indices.size() != meshes[k]->indices.size()) {
+					reader.fail();
+				}
+			}
+			if (reader) {
+				for (size_t k = 0; k < kept.size(); ++k) {
+					auto& mesh = *meshes[k];
+					mesh.indices = std::move(kept[k].indices);
+					mesh.lodIndices = std::move(kept[k].lodIndices);
+					mesh.lodErrors = std::move(kept[k].lodErrors);
+					mesh.lodLost = std::move(kept[k].lodLost);
+					mesh.detail = kept[k].detail;
+				}
+				return;
+			}
+		}
+		Tasks::forEach(meshes.size(), [&](const size_t k) { buildMeshLods(*meshes[k], options); }, 1, "Levels of detail");
+		BinaryCache::Writer writer(file);
+		writer.value(static_cast<uint64_t>(meshes.size()));
+		for (const auto* mesh : meshes) {
+			carryLods(writer, *mesh);
+		}
+		writer.commit();
 	}
 
 	void markOneSided(Mesh<Vertex3D>& mesh) {
