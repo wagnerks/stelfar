@@ -28,20 +28,30 @@ namespace AssetsModule {
 
 		// The asset `path` names, made from `args` if there is none yet. Made with the lock let go: a model made on a
 		// worker thread waits on the main thread to bind its meshes, and the main thread may be asking for an asset
-		// meanwhile (a pass's texture) -- each waited on the other for good. Made twice at once, the first made is the one
-		// kept; the other is kept aside till the end, as a replaced one is.
+		// meanwhile (a pass's texture) -- each waited on the other for good. What is not whole as it is made -- a texture
+		// before it is on the device -- is made first and given after (keep): from here on every thread sees it.
 		template <class T, class... ARGS>
 		T* createAsset(const std::string& path, ARGS&&... args) {
-			auto id = key(path);
 			{
+				const auto id = key(path);
 				std::lock_guard lock(mMutex);
 				if (mAssets.contains(id)) {
 					return find<T>(id);
 				}
 			}
-			auto* asset = new T(std::forward<ARGS>(args)...);
-			asset->assetPath = path;
+			return keep(path, new T(std::forward<ARGS>(args)...));
+		}
+
+		// `asset`, made and whole, is what `path` names from now on, if nothing is yet: the asset it names. Made by two
+		// threads at once, the first given is the one kept; the other is kept aside till the end, as a replaced one is.
+		template <class T>
+		T* keep(const std::string& path, T* asset) {
+			// One that names itself already may be read by its name on another thread (a texture being streamed).
+			if (asset->assetPath != path) {
+				asset->assetPath = path;
+			}
 			stamp(*asset);
+			auto id = key(path);
 			std::lock_guard lock(mMutex);
 			if (mAssets.contains(id)) {
 				mReplaced.push_back(asset);

@@ -25,9 +25,11 @@ namespace AssetsModule {
 		static SFE::Math::Mat4 assimpMatToMat4(const aiMatrix4x4& from);
 
 		AssetsModule::Model* load(const std::string& path);
-		// Loads every model not loaded yet, reading the files and decoding their textures in parallel. From the
-		// thread the device is used from, like load.
-		void loadAll(const std::vector<std::string>& paths);
+		// Loads every model not loaded yet, all of it side by side: their files, their textures, what is made of them; their
+		// meshes go to the device together. `distantTexels`: without textures of their own, drawn with copies of them that
+		// many texels across at most, as releaseModel leaves a model (AssetsModule::loadAllReleased). From the thread the
+		// device is used from, like load.
+		void loadAll(const std::vector<std::string>& paths, int distantTexels = 0);
 		// A model read from its file again, made the asset its path names (AssetsManager::replaceAsset); nullptr when
 		// the file does not read. Nothing made from the old one is touched here: PropertiesModule::ModelBinding::reload does that.
 		// From the device thread, between frames.
@@ -42,12 +44,18 @@ namespace AssetsModule {
 			std::vector<Animation> animations;
 			bool ok = false;
 		};
-		// Loading in three steps: read touches the device (textures), finishMeshes is CPU only and may run on any
-		// thread, publish uploads the meshes and ends the load.
+		// A model made, its textures held, its meshes to be put on the device (Model::putUp) before anyone is told of it.
+		struct Made {
+			AssetsModule::Model* model = nullptr; // none where it did not read
+			std::vector<Texture*> textures;
+		};
+		// Loading in steps, each on any thread, many models side by side: read makes it of its file, textures and all,
+		// finishMeshes gives its meshes their levels, make the model of it; then, its meshes put up, publish ends the load.
 		static Loaded read(const std::string& path, const aiScene* scene);
 		static void finishMeshes(Loaded& loaded);
-		AssetsModule::Model* publish(const std::string& path, Loaded&& loaded);
-		// Every texture file a scene's materials name that is there on disk, to decode ahead, side by side.
+		static Made make(const std::string& path, Loaded&& loaded, int distantTexels);
+		AssetsModule::Model* publish(const std::string& path, Made&& made, int distantTexels);
+		// Every texture file a scene's materials name that is there on disk, to load ahead, side by side.
 		static std::vector<std::string> textureFiles(const aiScene* scene, const std::string& path);
 		// The files a texture a material names may be, in the order they are tried.
 		static std::vector<std::string> textureFileCandidates(const std::string& raw, const std::string& directory);

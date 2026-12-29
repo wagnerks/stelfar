@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <cstdint>
+#include <source_location>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -34,8 +35,10 @@ namespace SFE::PropertiesModule {
 	// next scene on. `owner` is what the listener belongs to, by address: forgetSceneListeners(owner) drops all of its,
 	// and must come before the owner goes -- a SystemManager drops a system's before deleting it, a RenderSystem a
 	// pass's. Subscribing may be done from any thread; forgetting on the thread the owner's listeners are told on, so
-	// that none of them is still running when it returns.
-	void onSceneLoaded(const void* owner, std::function<void(const SceneLoaded&)> listener, ToldOn on = ToldOn::World);
+	// that none of them is still running when it returns. What it takes is timed in the load's table (LoadTrace) under the
+	// name of the file it is subscribed in, which is its system's or its pass's.
+	void onSceneLoaded(const void* owner, std::function<void(const SceneLoaded&)> listener, ToldOn on = ToldOn::World,
+		std::source_location from = std::source_location::current());
 	void forgetSceneListeners(const void* owner);
 	// The rule whole, for a system: `take` called now, for what is there, and again for each scene loaded after, that one
 	// timed under `name` in the load's table (LoadTrace), as making the system is under the same.

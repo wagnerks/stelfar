@@ -32,6 +32,7 @@
 #include "mathModule/VectorOperations.h"
 
 #include <algorithm>
+#include <array>
 #include <unordered_map>
 #include <functional>
 #include <set>
@@ -47,11 +48,12 @@
 #include <map>
 #include <tuple>
 #include <unordered_set>
+#include <utility>
 
 using namespace AssetsModule;
 
 // What releaseModel let go of, under a lock of its own: one never held while waiting for the device thread, which
-// ModelLoader::mtx is (publish binds meshes under it), so the device thread may take it.
+// ModelLoader::mtx may be, so the device thread may take it.
 namespace {
 	std::mutex gResidencyMutex;
 	// How many loaded models use each texture, the textures each model is a user of (counted), and the models whose
@@ -59,9 +61,6 @@ namespace {
 	std::unordered_map<Texture*, int> gUsers;
 	std::unordered_map<const Model*, std::vector<Texture*>> gHeld;
 	std::unordered_set<const Model*> gReleased;
-	// Set on the thread loading models without their textures (loadAllReleased): how many texels across at most the
-	// copies they are drawn with meanwhile are (distantTexture).
-	thread_local int tDistantTexels = 0;
 
 	// The parts of a model, or of one being loaded, as Model::getLODs has them: those with vertices.
 	std::vector<SFE::MeshObject3D*> partsOf(Model& model) {
@@ -411,6 +410,18 @@ namespace {
 	// Where the files read() looks at on this thread go while it reads a model for its cache (fileThere).
 	thread_local std::vector<ModelCache::Source>* tSources = nullptr;
 
+	// They go to `sources` while this is there.
+	class Noting {
+	public:
+		explicit Noting(std::vector<ModelCache::Source>& sources) : mBefore(std::exchange(tSources, &sources)) {}
+		~Noting() { tSources = mBefore; }
+		Noting(const Noting&) = delete;
+		Noting& operator=(const Noting&) = delete;
+
+	private:
+		std::vector<ModelCache::Source>* mBefore;
+	};
+
 	// Whether a file is there; written down for the model's cache while one is being read (tSources).
 	bool fileThere(const std::string& path) {
 		if (tSources) {
@@ -524,7 +535,7 @@ namespace {
 		}
 	}
 
-	// Every texture file the parts' materials name, to decode ahead, side by side: publish's hold reads them.
+	// Every texture file the parts' materials name, to load ahead, side by side: make's hold finds them there.
 	std::vector<std::string> materialFiles(SFE::Tree<SFE::MeshObject3D>& meshes) {
 		std::vector<std::string> files;
 		for (const auto* part : partsOf(meshes)) {
@@ -582,9 +593,8 @@ AssetsModule::Model* ModelLoader::load(const std::string& path) {
 		return asset;
 	}
 
-	// Its textures decoded side by side first, as loadAll does: a character's are several large ones, and one after
-	// another they were most of its load. Kept till it is published, whose hold reads those a cached one names.
-	TextureHandler::Predecoded ahead;
+	// Its textures side by side first, as loadAll does: a character's are several large ones, and one after another they
+	// were most of its load.
 	Loaded loaded;
 	{
 		SFE::LoadTrace::Step cached("model cache");
@@ -592,7 +602,7 @@ AssetsModule::Model* ModelLoader::load(const std::string& path) {
 	}
 	if (loaded.ok) {
 		SFE::LoadTrace::Step decoding("textures");
-		ahead = TextureHandler::predecode(materialFiles(loaded.meshes));
+		TextureHandler::loadTextures(materialFiles(loaded.meshes));
 	}
 	else {
 		loaded = Loaded{};
@@ -606,13 +616,12 @@ AssetsModule::Model* ModelLoader::load(const std::string& path) {
 		}
 		if (scene) {
 			SFE::LoadTrace::Step decoding("textures");
-			ahead = TextureHandler::predecode(textureFiles(scene, path));
+			TextureHandler::loadTextures(textureFiles(scene, path));
 		}
 		{
 			SFE::LoadTrace::Step parts("model parts");
-			tSources = &sources;
+			const Noting noting(sources);
 			loaded = read(path, scene);
-			tSources = nullptr;
 		}
 		{
 			SFE::LoadTrace::Step levels("model levels");
@@ -623,18 +632,26 @@ AssetsModule::Model* ModelLoader::load(const std::string& path) {
 			ModelCache::write(path, loaded.meshes, loaded.armature, loaded.animations, sources);
 		}
 	}
+	Made made;
+	{
+		SFE::LoadTrace::Step making("model making");
+		made = make(path, std::move(loaded), 0);
+	}
 	SFE::LoadTrace::Step upload("model upload");
-	return publish(path, std::move(loaded));
+	if (made.model) {
+		Model::putUp(std::array<Model*, 1>{ made.model });
+	}
+	return publish(path, std::move(made), 0);
 }
 
-void ModelLoader::loadAll(const std::vector<std::string>& paths) {
+void ModelLoader::loadAll(const std::vector<std::string>& paths, const int distantTexels) {
 	SFE::LoadTrace::Step step("models");
 	std::vector<std::string> pending;
 	{
 		std::lock_guard lock(mtx);
 		for (const auto& path : paths) {
-			if (!AssetsManager::instance()->getAsset<Model>(path) && !loading.contains(path)
-				&& std::find(pending.begin(), pending.end(), path) == pending.end()) {
+			// One named twice is being loaded by its first name.
+			if (!AssetsManager::instance()->getAsset<Model>(path) && !loading.contains(path)) {
 				loading[path];
 				pending.push_back(path);
 			}
@@ -644,8 +661,8 @@ void ModelLoader::loadAll(const std::vector<std::string>& paths) {
 		return;
 	}
 
-	// Everything CPU only is done side by side: reading the caches and the files, decoding their textures, the tangents
-	// and levels of detail. What reaches the device stays on this thread.
+	// Everything is done side by side, a model or a texture a piece; this thread puts what only it may on the device
+	// while it waits for the rest (Tasks::parallelFor).
 	std::vector<size_t> order(pending.size());
 	std::iota(order.begin(), order.end(), size_t{ 0 });
 	std::vector<Loaded> loaded(pending.size());
@@ -676,33 +693,34 @@ void ModelLoader::loadAll(const std::vector<std::string>& paths) {
 		});
 	}
 
+	// Each texture once, before the models that share it: those drawn with the copies need their own only to be read from
+	// their files (how much of a picture is cut out, how metallic it is).
 	std::vector<std::string> textures;
+	std::vector<std::string> own;
 	for (size_t i = 0; i < pending.size(); ++i) {
 		const auto files = scenes[i] ? textureFiles(scenes[i], pending[i]) : materialFiles(loaded[i].meshes);
 		textures.insert(textures.end(), files.begin(), files.end());
+		if (fresh[i]) {
+			own.insert(own.end(), files.begin(), files.end());
+		}
 	}
-	// Kept till the models are published, whose hold reads those the cached ones name.
-	TextureHandler::Predecoded ahead;
 	{
 		SFE::LoadTrace::Step decoding("textures");
 		SFE::LoadTrace::count("texture files", static_cast<long long>(textures.size()));
-		if (!tDistantTexels) {
-			ahead = TextureHandler::predecode(textures);
-		}
-		else {
-			distantTextures(textures, tDistantTexels);
+		TextureHandler::loadTextures(distantTexels ? own : textures);
+		if (distantTexels) {
+			distantTextures(textures, distantTexels);
 		}
 	}
 	{
 		SFE::LoadTrace::Step parts("model parts");
-		for (size_t i = 0; i < pending.size(); ++i) {
+		SFE::Tasks::forEach(order.begin(), order.end(), [&](const size_t i) {
 			if (fresh[i]) {
-				tSources = &sources[i];
+				const Noting noting(sources[i]);
 				loaded[i] = read(pending[i], scenes[i]);
-				tSources = nullptr;
 				importers[i].reset();
 			}
-		}
+		});
 	}
 	{
 		SFE::LoadTrace::Step levels("model levels");
@@ -720,24 +738,21 @@ void ModelLoader::loadAll(const std::vector<std::string>& paths) {
 			}
 		});
 	}
+	std::vector<Made> made(pending.size());
+	{
+		SFE::LoadTrace::Step making("model making");
+		SFE::Tasks::forEach(pending.size(), [&](const size_t i) { made[i] = make(pending[i], std::move(loaded[i]), distantTexels); }, 1, "Model making");
+	}
 	SFE::LoadTrace::Step upload("model upload");
-	// Room for all their meshes made first, as they are put up (a streamed one its coarsest level): the shared buffers grow
-	// once.
-	size_t vertices = 0;
-	size_t indices = 0;
-	for (auto& one : loaded) {
-		if (!one.ok) {
-			continue;
-		}
-		for (const auto* part : partsOf(one.meshes)) {
-			const auto [partVertices, partIndices] = SFE::MeshVaoRegistry::roomAtLoad(part->mesh);
-			vertices += partVertices;
-			indices += partIndices;
+	std::vector<Model*> models;
+	for (const auto& one : made) {
+		if (one.model) {
+			models.push_back(one.model);
 		}
 	}
-	SFE::MeshVaoRegistry::instance()->reserve(vertices, indices);
+	Model::putUp(models);
 	for (size_t i = 0; i < pending.size(); ++i) {
-		publish(pending[i], std::move(loaded[i]));
+		publish(pending[i], std::move(made[i]), distantTexels);
 	}
 }
 
@@ -758,14 +773,18 @@ ModelLoader::Loaded ModelLoader::read(const std::string& path, const aiScene* sc
 }
 
 std::vector<std::string> ModelLoader::textureFiles(const aiScene* scene, const std::string& path) {
+	// The maps readMaterialData reads: another one a file names would be loaded for no one.
+	constexpr aiTextureType kRead[] = { aiTextureType_BASE_COLOR, aiTextureType_DIFFUSE, aiTextureType_SPECULAR, aiTextureType_DIFFUSE_ROUGHNESS,
+		aiTextureType_METALNESS, aiTextureType_UNKNOWN, aiTextureType_LIGHTMAP, aiTextureType_AMBIENT_OCCLUSION, aiTextureType_NORMALS,
+		aiTextureType_NORMAL_CAMERA, aiTextureType_OPACITY, aiTextureType_TRANSMISSION, aiTextureType_EMISSIVE };
 	std::vector<std::string> textures;
 	const auto directory = SFE::FileSystem::resolve(path).parent_path().string();
 	for (unsigned m = 0; m < scene->mNumMaterials; ++m) {
 		const auto* material = scene->mMaterials[m];
-		for (int type = aiTextureType_NONE; type <= AI_TEXTURE_TYPE_MAX; ++type) {
-			for (unsigned t = 0; t < material->GetTextureCount(static_cast<aiTextureType>(type)); ++t) {
+		for (const auto type : kRead) {
+			for (unsigned t = 0; t < material->GetTextureCount(type); ++t) {
 				aiString raw;
-				material->GetTexture(static_cast<aiTextureType>(type), t, &raw);
+				material->GetTexture(type, t, &raw);
 				if (raw.length == 0 || raw.C_Str()[0] == '*') {
 					continue;
 				}
@@ -839,37 +858,41 @@ AssetsModule::Model* ModelLoader::reload(const std::string& path) {
 	return model;
 }
 
-AssetsModule::Model* ModelLoader::publish(const std::string& path, Loaded&& loaded) {
+ModelLoader::Made ModelLoader::make(const std::string& path, Loaded&& loaded, const int distantTexels) {
+	Made made;
+	if (!loaded.ok) {
+		return made;
+	}
 	// A plant's limbs, if its model names them (beside it), before its vertices go to the device: each vertex pointed at
 	// its limb's place in the store they are all kept in. After the cache, which keeps each model's own numbering.
-	std::vector<SFE::VertexList<SFE::Vertex3D>::Read> unpacked; // all its vertices, till it is made: each step of it reads them
-	if (loaded.ok) {
-		std::vector<SFE::VertexList<SFE::Vertex3D>*> vertices;
-		for (auto* part : partsOf(loaded.meshes)) {
-			vertices.push_back(&part->mesh.vertices);
-		}
-		SFE::Render::Limbs::instance().attach(path, vertices);
-		unpacked.resize(vertices.size());
-		SFE::Tasks::forEach(vertices.size(), [&](const size_t i) { unpacked[i] = vertices[i]->read(); });
-		clusterParts(loaded.meshes);
+	std::vector<SFE::VertexList<SFE::Vertex3D>*> vertices;
+	for (auto* part : partsOf(loaded.meshes)) {
+		vertices.push_back(&part->mesh.vertices);
 	}
-	auto voxels = loaded.ok ? voxelsOf(loaded.meshes, loaded.armature, path) : nullptr;
-	// Its textures held before anyone can see it, and outside the lock (hold may wait for the device thread): one let
-	// go of since it was read (releaseModel) is read back first.
-	auto textures = loaded.ok && !tDistantTexels ? hold(partsOf(loaded.meshes)) : std::vector<Texture*>{};
-	if (loaded.ok && tDistantTexels) {
-		pointAtDistant(partsOf(loaded.meshes), tDistantTexels);
+	SFE::Render::Limbs::instance().attach(path, vertices);
+	// All its vertices, till it is made: each step of it reads them.
+	std::vector<SFE::VertexList<SFE::Vertex3D>::Read> unpacked(vertices.size());
+	SFE::Tasks::forEach(vertices.size(), [&](const size_t i) { unpacked[i] = vertices[i]->read(); });
+	clusterParts(loaded.meshes);
+	auto voxels = voxelsOf(loaded.meshes, loaded.armature, path);
+	// Its textures held before anyone can see it: one let go of since it was read (releaseModel) is read back first.
+	if (distantTexels) {
+		pointAtDistant(partsOf(loaded.meshes), distantTexels);
 	}
-	// Made outside the lock too: made on a worker, the model waits on the main thread to bind its meshes, and the main
-	// thread may be in here meanwhile with a model of its own (a web's veil) -- each waited on the other for good.
-	AssetsModule::Model* asset = loaded.ok
-		? AssetsManager::instance()->createAsset<Model>(path, std::move(loaded.meshes), std::move(loaded.armature), std::move(loaded.animations), std::move(voxels))
-		: nullptr;
-	if (asset && tDistantTexels) {
+	else {
+		made.textures = hold(partsOf(loaded.meshes));
+	}
+	made.model = new Model(std::move(loaded.meshes), std::move(loaded.armature), std::move(loaded.animations), std::move(voxels), Model::Upload::Later);
+	return made;
+}
+
+AssetsModule::Model* ModelLoader::publish(const std::string& path, Made&& made, const int distantTexels) {
+	auto* asset = made.model ? AssetsManager::instance()->keep(path, made.model) : nullptr;
+	if (asset && distantTexels) {
 		uncounted(*asset);
 	}
 	else if (asset) {
-		counted(*asset, std::move(textures));
+		counted(*asset, std::move(made.textures));
 	}
 	std::lock_guard lock(mtx);
 	loading[path].notify_all();
@@ -883,9 +906,7 @@ Model* AssetsModule::modelAsItIs(const std::string& path) {
 }
 
 void AssetsModule::loadAllReleased(const std::vector<std::string>& paths, const int most) {
-	tDistantTexels = most;
-	ModelLoader::instance()->loadAll(paths);
-	tDistantTexels = 0;
+	ModelLoader::instance()->loadAll(paths, most);
 }
 
 void AssetsModule::releaseModel(const std::string& path, const int most) {

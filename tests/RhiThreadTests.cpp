@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstring>
 #include <deque>
+#include <string>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -66,6 +67,131 @@ namespace SFE::Render::Tests {
 			}
 			return words;
 		}
+
+		// A pipeline that covers its target in one colour, by a fragment shader of its own.
+		struct Painter {
+			ShaderModuleHandle fragment;
+			PipelineHandle pipeline;
+			Rgba colour;
+		};
+		Painter makePainter(RenderHardwareInterface& rhi, RenderPassHandle pass, const uint8_t which) {
+			Painter painter;
+			painter.colour = { which, static_cast<uint8_t>(255 - which), static_cast<uint8_t>(which * 7 % 256), 255 };
+			ShaderModuleDesc desc;
+			desc.stage = ShaderStage::Fragment;
+			desc.name = "rhi_test_painter_" + std::to_string(which) + ".fs";
+			desc.source = rhi.host()->loadShaderSource("shaders/rhi_test_depth_only.fs");
+			desc.source.resize(desc.source.rfind("void main()"));
+			desc.source += "layout(location = 0) out vec4 colour;\nvoid main() {\n    colour = vec4(" + std::to_string(painter.colour.r) + ".0, "
+				+ std::to_string(painter.colour.g) + ".0, " + std::to_string(painter.colour.b) + ".0, 255.0) / 255.0;\n}\n";
+			painter.fragment = rhi.createShaderModule(desc);
+			GraphicsPipelineDesc pipeline;
+			pipeline.renderPass = pass;
+			pipeline.cullMode = CullMode::None;
+			pipeline.depthStencilState = { false, false, CompareOp::Always };
+			pipeline.blend = { false };
+			pipeline.shaders.vertex = rhi.loadShader(ShaderStage::Vertex, "shaders/rhi_test_fullscreen.vs");
+			pipeline.shaders.fragment = painter.fragment;
+			painter.pipeline = rhi.createGraphicsPipeline(pipeline);
+			return painter;
+		}
+
+		// What `pipeline` leaves in a target cleared to nothing.
+		Rgba painted(RenderHardwareInterface& rhi, RenderPassHandle pass, PipelineHandle pipeline) {
+			const auto target = makeColorArray(rhi, 1);
+			const auto framebuffer = makeLayerFramebuffer(rhi, pass, target, UINT32_MAX);
+			rhi.beginFrame();
+			const auto cmd = rhi.beginCommandList(CommandListType::Graphics);
+			RenderPassBeginInfo begin;
+			begin.renderPass = pass;
+			begin.framebuffer = framebuffer;
+			begin.width = 4;
+			begin.height = 4;
+			rhi.cmdBeginRenderPass(cmd, begin);
+			rhi.cmdBindPipeline(cmd, pipeline);
+			rhi.cmdDraw(cmd, 3, 1, 0, 0);
+			rhi.cmdEndRenderPass(cmd);
+			rhi.endCommandList(cmd);
+			rhi.submit(cmd);
+			rhi.present();
+			rhi.waitIdle();
+			Rgba out{ 1, 2, 3, 4 };
+			EXPECT_TRUE(readPixel(rhi, target, 0, out)) << "readback failed";
+			rhi.destroyFramebuffer(framebuffer);
+			rhi.destroyTexture(target);
+			return out;
+		}
+	}
+
+	// Sixteen pipelines asked for together, their vertex shader one and their fragment shaders each its own: all there as
+	// makeTogether returns, each drawing its own colour.
+	TEST_P(RhiBackendTest, PipelinesMadeTogetherEachDrawTheirOwn) {
+		const auto pass = makeClearPass(rhi(), { 0.f, 0.f, 0.f, 0.f });
+		std::vector<Painter> painters;
+		rhi().makeTogether([&] {
+			// One of a call within a call: all of them together all the same.
+			rhi().makeTogether([&] { painters.push_back(makePainter(rhi(), pass, 10)); });
+			for (uint8_t i = 1; i < 16; ++i) {
+				painters.push_back(makePainter(rhi(), pass, static_cast<uint8_t>(10 + i * 9)));
+			}
+		});
+		std::unordered_set<uint32_t> handles;
+		for (const auto& painter : painters) {
+			ASSERT_TRUE(painter.pipeline);
+			handles.insert(painter.pipeline.id);
+			ASSERT_EQ(rhi().pipelineMade(painter.pipeline), RenderHardwareInterface::PipelineMade::Made);
+			EXPECT_EQ(painted(rhi(), pass, painter.pipeline), painter.colour);
+		}
+		EXPECT_EQ(handles.size(), painters.size());
+	}
+
+	// One is drawn by, another let go of and a third's shader and pass let go of before the rest are asked for: each is what
+	// it would be made alone, and the rest too.
+	TEST_P(RhiBackendTest, APipelineOfThoseMadeTogetherServesAtOnce) {
+		const auto pass = makeClearPass(rhi(), { 0.f, 0.f, 0.f, 0.f });
+		const auto passing = makeClearPass(rhi(), { 0.f, 0.f, 0.f, 0.f });
+		Painter drawn;
+		Painter orphan;
+		Painter last;
+		Rgba within;
+		rhi().makeTogether([&] {
+			drawn = makePainter(rhi(), pass, 20);
+			within = painted(rhi(), pass, drawn.pipeline);
+			rhi().destroyGraphicsPipeline(makePainter(rhi(), pass, 30).pipeline);
+			orphan = makePainter(rhi(), passing, 40);
+			rhi().destroyShaderModule(orphan.fragment);
+			rhi().destroyRenderPass(passing);
+			last = makePainter(rhi(), pass, 50);
+		});
+		EXPECT_EQ(within, drawn.colour);
+		for (const auto& painter : { drawn, orphan, last }) {
+			EXPECT_EQ(painted(rhi(), pass, painter.pipeline), painter.colour);
+		}
+	}
+
+	// One whose shader does not compile is said to have failed and draws nothing; those asked for beside it are made.
+	TEST_P(RhiBackendTest, OneThatDoesNotCompileLeavesThoseMadeWithItWhole) {
+		const auto pass = makeClearPass(rhi(), { 0.f, 0.f, 0.f, 0.f });
+		Painter before;
+		PipelineHandle broken;
+		Painter after;
+		rhi().makeTogether([&] {
+			before = makePainter(rhi(), pass, 60);
+			ShaderModuleDesc desc;
+			desc.stage = ShaderStage::Fragment;
+			desc.name = "rhi_test_broken.fs";
+			desc.source = "#version 450 core\nthis is no shader\n";
+			GraphicsPipelineDesc pipeline;
+			pipeline.renderPass = pass;
+			pipeline.shaders.vertex = rhi().loadShader(ShaderStage::Vertex, "shaders/rhi_test_fullscreen.vs");
+			pipeline.shaders.fragment = rhi().createShaderModule(desc);
+			broken = rhi().createGraphicsPipeline(pipeline);
+			after = makePainter(rhi(), pass, 70);
+		});
+		EXPECT_EQ(rhi().pipelineMade(broken), RenderHardwareInterface::PipelineMade::Failed);
+		EXPECT_EQ(painted(rhi(), pass, broken), (Rgba{ 0, 0, 0, 0 }));
+		EXPECT_EQ(painted(rhi(), pass, before.pipeline), before.colour);
+		EXPECT_EQ(painted(rhi(), pass, after.pipeline), after.colour);
 	}
 
 	// Eight threads make textures with their texels at once and let every other one go again, as loaders do; what is

@@ -6,8 +6,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -20,6 +22,7 @@
 #include "assetsModule/TextureHandler.h"
 #include "core/BinaryCache.h"
 #include "core/ContentHash.h"
+#include "core/FileContents.h"
 #include "core/FileSystem.h"
 #include "multithreading/Tasks.h"
 #include "renderModule/VoxelRule.h"
@@ -1472,14 +1475,12 @@ namespace SFE {
 			return true;
 		};
 		textures.key = [](const std::string& path) {
+			if (const uint64_t contents = FileContents::of(path)) {
+				return contents;
+			}
 			ContentHash h;
-			if (const auto bytes = FileSystem::readBytes(path); !bytes.empty()) {
-				h.bytes(bytes.data(), bytes.size());
-			}
-			else {
-				h.value(uint32_t{ 0x4E4F4E45u }); // a file not there, keyed by its name: one that comes later misses
-				h.bytes(path.data(), path.size());
-			}
+			h.value(uint32_t{ 0x4E4F4E45u }); // a file not there, keyed by its name: one that comes later misses
+			h.bytes(path.data(), path.size());
 			return h.result();
 		};
 		return textures;

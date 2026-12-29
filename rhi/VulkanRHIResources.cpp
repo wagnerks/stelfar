@@ -2039,6 +2039,7 @@ namespace SFE::Render {
 			return;
 		}
 		drainPosted();
+		makeAsked();
 		if (auto* layoutObj = getLive(m_descriptorSetLayouts, layout.id)) {
 			if (layoutObj->layout != VK_NULL_HANDLE) {
 				retire([device = m_device, vkLayout = layoutObj->layout] { vkDestroyDescriptorSetLayout(device, vkLayout, nullptr); });

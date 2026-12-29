@@ -1,6 +1,8 @@
 #include <cmath>
+#include <filesystem>
 #include <regex>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -549,5 +551,73 @@ namespace SFE::MeshLodTests {
 		std::smatch errors;
 		ASSERT_TRUE(std::regex_search(rule, errors, std::regex(R"(float errors\[(\d+)\])")));
 		EXPECT_EQ(std::stoul(errors[1].str()), kSfeMeshLodErrors) << "sfe_lod.glsl's errors are not GpuMesh::lodErrors";
+	}
+
+	// Many at once, the next run given them from the file: each the levels it has made alone, its whole mesh's triangles in the
+	// order they were put in too. A file of other meshes, or one cut short, is none.
+	TEST(MeshLod, ManyKeptAreAsEachMadeAlone) {
+		constexpr int kMeshes = 6;
+		constexpr MeshLodOptions kOptions{ .errorPerLevel = 0.02f, .lockBorder = true };
+		const auto wavy = [](const int which) {
+			constexpr int n = 33;
+			Builder b;
+			for (int j = 0; j < n; ++j) {
+				for (int i = 0; i < n; ++i) {
+					const float x = static_cast<float>(i) / (n - 1), z = static_cast<float>(j) / (n - 1);
+					b.add(x, 0.05f * std::sin(static_cast<float>(3 + which) * x) * std::cos(5.f * z), z);
+				}
+			}
+			for (unsigned j = 0; j + 1 < n; ++j) {
+				for (unsigned i = 0; i + 1 < n; ++i) {
+					const unsigned a = j * n + i;
+					b.quad(a, a + n, a + n + 1, a + 1);
+				}
+			}
+			return b.mesh;
+		};
+		std::vector<Mesh<Vertex3D>> alone, made, read;
+		for (int k = 0; k < kMeshes; ++k) {
+			alone.push_back(wavy(k));
+			made.push_back(wavy(k));
+			read.push_back(wavy(k));
+			buildMeshLods(alone.back(), kOptions);
+			ASSERT_FALSE(alone.back().lodIndices.empty());
+		}
+		const auto pointers = [](std::vector<Mesh<Vertex3D>>& meshes) {
+			std::vector<Mesh<Vertex3D>*> to;
+			for (auto& mesh : meshes) {
+				to.push_back(&mesh);
+			}
+			return to;
+		};
+		const auto same = [&](const std::vector<Mesh<Vertex3D>>& meshes) {
+			for (size_t k = 0; k < meshes.size(); ++k) {
+				SCOPED_TRACE(k);
+				EXPECT_EQ(meshes[k].indices, alone[k].indices);
+				EXPECT_EQ(meshes[k].lodIndices, alone[k].lodIndices);
+				EXPECT_EQ(meshes[k].lodErrors, alone[k].lodErrors);
+				EXPECT_EQ(meshes[k].lodLost, alone[k].lodLost);
+				EXPECT_EQ(meshes[k].detail, alone[k].detail);
+			}
+		};
+		const auto file = std::filesystem::temp_directory_path() / "sfe_mesh_lods_test.bin";
+		std::error_code ec;
+		std::filesystem::remove(file, ec);
+		buildMeshLods(pointers(made), kOptions, file.string());
+		same(made);
+		ASSERT_TRUE(std::filesystem::exists(file));
+		const auto written = std::filesystem::last_write_time(file);
+		buildMeshLods(pointers(read), kOptions, file.string());
+		same(read);
+		EXPECT_EQ(std::filesystem::last_write_time(file), written) << "made again";
+
+		std::filesystem::resize_file(file, std::filesystem::file_size(file) / 2);
+		std::vector<Mesh<Vertex3D>> again;
+		for (int k = 0; k < kMeshes; ++k) {
+			again.push_back(wavy(k));
+		}
+		buildMeshLods(pointers(again), kOptions, file.string());
+		same(again);
+		std::filesystem::remove(file, ec);
 	}
 }

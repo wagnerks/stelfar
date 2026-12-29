@@ -860,6 +860,13 @@ namespace SFE::Render
 		virtual std::filesystem::path shaderCacheDir() const { return {}; }
 		// Around a shader compile that could not use the cache, which can take a moment on a cold start.
 		virtual void onShaderCompile(std::string_view name, bool finished) const { (void)name; (void)finished; }
+		// f(0) .. f(count - 1), all done as it returns: side by side where the host has threads to do them on.
+		virtual void sideBySide(const size_t count, const std::function<void(size_t)>& f) const { oneByOne(count, f); }
+		static void oneByOne(const size_t count, const std::function<void(size_t)>& f) {
+			for (size_t i = 0; i < count; ++i) {
+				f(i);
+			}
+		}
 	};
 
 	// What one call of the device's own temporal upscaler takes (rhi/Upscale.h).
@@ -987,6 +994,13 @@ namespace SFE::Render
 		// work without its pipelines asks before it leans on them.
 		enum class PipelineMade : uint8_t { Pending, Made, Failed };
 		virtual PipelineMade pipelineMade(PipelineHandle pipeline) const { return pipeline ? PipelineMade::Made : PipelineMade::Failed; }
+		// Device thread. The shader modules and pipelines `make` asks for on this thread made side by side (RhiHost::sideBySide),
+		// all of them there as this returns: a renderer's hundred and fifty, a compile and the driver's work each, one after
+		// another were nearly all of its making. Their handles are given at once, live; one used inside `make` already --
+		// bound, or let go of what it is made of -- has all asked for till then made first. One that cannot be made is said as
+		// ever, its handle's pipeline Failed (pipelineMade) and what is recorded by it dropped. A backend that has no such way
+		// makes each as it is asked for.
+		virtual void makeTogether(const std::function<void()>& make) { make(); }
 		// The worst of a part's pipelines -- Failed over Pending over Made --, and the name given with the first of the
 		// worst where one is not made.
 		PipelineMade pipelinesMade(std::initializer_list<std::pair<const char*, PipelineHandle>> pipelines, const char** notMade = nullptr) const {

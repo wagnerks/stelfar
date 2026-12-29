@@ -1,5 +1,6 @@
 #include "propertiesModule/SceneEvents.h"
 
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <utility>
@@ -13,6 +14,7 @@ namespace SFE::PropertiesModule {
 			const void* owner = nullptr;
 			std::function<void(const SceneLoaded&)> call;
 			ToldOn on = ToldOn::World;
+			std::string name; // what it takes is timed under
 			bool forgotten = false; // under the table's mutex
 		};
 
@@ -29,21 +31,24 @@ namespace SFE::PropertiesModule {
 		}
 	}
 
-	void onSceneLoaded(const void* owner, std::function<void(const SceneLoaded&)> listener, const ToldOn on) {
-		if (!listener) {
-			return;
+	namespace {
+		void listen(const void* owner, std::function<void(const SceneLoaded&)> listener, const ToldOn on, std::string name) {
+			if (!listener) {
+				return;
+			}
+			auto& all = table();
+			std::lock_guard lock(all.mutex);
+			all.listeners.push_back(std::make_shared<Listener>(Listener{ owner, std::move(listener), on, std::move(name) }));
 		}
-		auto& all = table();
-		std::lock_guard lock(all.mutex);
-		all.listeners.push_back(std::make_shared<Listener>(Listener{ owner, std::move(listener), on }));
+	}
+
+	void onSceneLoaded(const void* owner, std::function<void(const SceneLoaded&)> listener, const ToldOn on, const std::source_location from) {
+		listen(owner, std::move(listener), on, std::filesystem::path(from.file_name()).stem().string());
 	}
 
 	void takeWorld(const void* owner, const char* name, std::function<void()> take) {
 		take();
-		onSceneLoaded(owner, [name = std::string(name), take = std::move(take)](const SceneLoaded&) {
-			LoadTrace::Step trace(name);
-			take();
-		});
+		listen(owner, [take = std::move(take)](const SceneLoaded&) { take(); }, ToldOn::World, name);
 	}
 
 	void forgetSceneListeners(const void* owner) {
@@ -75,6 +80,7 @@ namespace SFE::PropertiesModule {
 					forgotten = listener->forgotten;
 				}
 				if (!forgotten) {
+					LoadTrace::Step trace(listener->name);
 					listener->call(scene);
 				}
 			};

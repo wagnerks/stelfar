@@ -127,6 +127,18 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(taken(expanded("shaders/own.fs")), "engine hook\nown\n");
 	}
 
+	// An include is a line that begins with it, whatever blanks are before it and whatever is after the name; one spoken of in
+	// a comment, one with nothing between its quotes and one of another kind stay the lines they are.
+	TEST(ShaderInclude, IsALineThatBeginsWithIt) {
+		const TempRoots roots;
+		put(roots.content() / "shaders/a.glsl", "a\n");
+		put(roots.content() / "shaders/b.glsl", "b");
+		put(roots.content() / "shaders/own.fs", "\t #include \t\"a.glsl\" // what it is for\r\n// #include \"a.glsl\"\n#include \"\"\n#include <a.glsl>\n"
+			"#includes \"a.glsl\"\nint x; #include \"a.glsl\"\n#include \"b.glsl\"");
+		EXPECT_EQ(taken(expanded("shaders/own.fs")), "a\n// #include \"a.glsl\"\n#include \"\"\n#include <a.glsl>\n#includes \"a.glsl\"\n"
+			"int x; #include \"a.glsl\"\nb\n");
+	}
+
 	// Every includer of a name gets the one file, wherever the includer lives, and gets it once: a content shader and
 	// the engine library it includes both name the hook, and only the game's copy comes in.
 	TEST(ShaderInclude, OneNameIsOneFileForEveryIncluder) {

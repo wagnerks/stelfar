@@ -287,39 +287,15 @@ namespace AssetsModule {
 			}
 		}
 		// The vertices are all distinct, so there is nothing to weld. Every chunk's levels together take a while, so
-		// they come from the cache when they can.
-		// "2": the levels' errors kept with them. "3": vertices moved onto creases, cells split along them.
-		const auto lodFile = SFE::BinaryCache::path("terrain_chunk_lods3", field.key ^ static_cast<uint64_t>(chunkCells));
-		bool cached = false;
-		if (SFE::BinaryCache::Reader reader(lodFile); reader) {
-			for (auto& chunk : chunkMeshes) {
-				uint64_t levels = 0;
-				reader.value(levels);
-				chunk.mesh.lodIndices.resize(static_cast<size_t>((std::min)(levels, uint64_t{ 8 })));
-				for (auto& level : chunk.mesh.lodIndices) {
-					reader.vector(level);
-				}
-				reader.vector(chunk.mesh.lodErrors);
-			}
-			cached = static_cast<bool>(reader);
+		// they come from the cache when they can. Edges locked, so neighbouring chunks at different levels still meet; and
+		// a small error, since a chunk is large on screen long after an object of its size would have dropped a level.
+		std::vector<SFE::Mesh<SFE::Vertex3D>*> meshes;
+		meshes.reserve(chunkMeshes.size());
+		for (auto& chunk : chunkMeshes) {
+			meshes.push_back(&chunk.mesh);
 		}
-		if (!cached) {
-			// Edges locked, so neighbouring chunks at different levels still meet; and a small error, since a chunk
-			// is large on screen long after an object of its size would have dropped a level.
-			const SFE::MeshLodOptions options{ .errorPerLevel = 0.005f, .lockBorder = true };
-			SFE::Tasks::forEach(chunkMeshes.begin(), chunkMeshes.end(), [&](SFE::MeshObject3D& chunk) {
-				SFE::buildMeshLods(chunk.mesh, options);
-			});
-			SFE::BinaryCache::Writer writer(lodFile);
-			for (const auto& chunk : chunkMeshes) {
-				writer.value(static_cast<uint64_t>(chunk.mesh.lodIndices.size()));
-				for (const auto& level : chunk.mesh.lodIndices) {
-					writer.vector(level);
-				}
-				writer.vector(chunk.mesh.lodErrors);
-			}
-			writer.commit();
-		}
+		SFE::buildMeshLods(meshes, { .errorPerLevel = 0.005f, .lockBorder = true },
+			SFE::BinaryCache::path("terrain_chunk_lods4", field.key ^ static_cast<uint64_t>(chunkCells)));
 
 		// The root holds nothing; every chunk is a child with the material and its own bounds. The model lists them from
 		// the middle out, the one round the middle first: the camera is mostly near a heightfield's middle, so the ground

@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
-#include <regex>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -54,6 +53,24 @@ namespace {
 		std::vector<std::string> open;                      // the files being inlined, the outermost first
 	};
 
+	// The name a line includes, `#include "name"` with blanks before it and after the word; empty for any other line.
+	std::string_view includeOf(std::string_view line) {
+		constexpr std::string_view kBlanks = " \t\r\n\f\v";
+		constexpr std::string_view kInclude = "#include";
+		line.remove_prefix((std::min)(line.find_first_not_of(kBlanks), line.size()));
+		if (!line.starts_with(kInclude)) {
+			return {};
+		}
+		line.remove_prefix(kInclude.size());
+		const auto open = line.find_first_not_of(kBlanks);
+		if (open == 0 || open == std::string_view::npos || line[open] != '"') {
+			return {};
+		}
+		const auto name = line.substr(open + 1);
+		const auto close = name.find('"');
+		return close == std::string_view::npos ? std::string_view{} : name.substr(0, close);
+	}
+
 	std::string loadResolved(const std::filesystem::path& path, Inlined& inlined) {
 		const auto key = path.lexically_normal().generic_string();
 		if (std::find(inlined.open.begin(), inlined.open.end(), key) != inlined.open.end()) {
@@ -69,19 +86,17 @@ namespace {
 		}
 		inlined.open.push_back(key);
 
-		static const std::regex includeRe(R"-(^\s*#include\s+"([^"]+)")-");
 		std::string out;
 		out.reserve(code.size() + 256);
 		const auto dir = path.parent_path();
 		std::string_view rest = code;
 		while (!rest.empty()) {
 			const auto nl = rest.find('\n');
-			const auto line = std::string(rest.substr(0, nl == std::string_view::npos ? rest.size() : nl + 1));
+			const auto line = rest.substr(0, nl == std::string_view::npos ? rest.size() : nl + 1);
 			rest = nl == std::string_view::npos ? std::string_view{} : rest.substr(nl + 1);
 
-			std::smatch m;
-			if (std::regex_search(line, m, includeRe)) {
-				const auto file = includedFile(m[1].str(), dir);
+			if (const auto name = includeOf(line); !name.empty()) {
+				const auto file = includedFile(name, dir);
 				const auto guard = "SFE_INCLUDED_" + std::to_string(inlined.guards.try_emplace(file.lexically_normal().generic_string(),
 					inlined.guards.size()).first->second);
 				auto text = loadResolved(file, inlined);

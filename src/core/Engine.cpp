@@ -1446,4 +1446,9 @@ namespace SFE {
 			LogsModule::Logger::LOG_INFO("compiling shader %s", std::string(name).c_str());
 		}
 	}
+
+	void Engine::RhiHostAdapter::sideBySide(const size_t count, const std::function<void(size_t)>& f) const {
+		LoadTrace::Step step("shaders and pipelines");
+		Tasks::forEach(count, f, 1, "Shaders and pipelines");
+	}
 }
