@@ -171,7 +171,7 @@ namespace SFE::EngineTests {
 			EXPECT_FALSE(chunk->mesh.lodIndices.empty()) << "a chunk without levels of detail";
 			EXPECT_EQ(chunk->material.roughness, 0.37f);
 			EXPECT_EQ(chunk->material.fragmentShader, AssetsModule::kTerrainFS);
-			for (const auto& v : chunk->mesh.vertices) {
+			for (const auto& v : chunk->mesh.vertices.read()) {
 				const int i = static_cast<int>(std::lround((v.position.x + half) / step));
 				const int j = static_cast<int>(std::lround((v.position.z + half) / step));
 				ASSERT_TRUE(i >= 0 && i < kSamples && j >= 0 && j < kSamples) << v.position.x << ", " << v.position.z;
@@ -184,15 +184,15 @@ namespace SFE::EngineTests {
 			}
 			vertices += chunk->mesh.vertices.size();
 			// Twice the chunk's middle, from its opposite corners, as the mesh orders its chunks by.
-			const float x = chunk->mesh.vertices.front().position.x + chunk->mesh.vertices.back().position.x;
-			const float z = chunk->mesh.vertices.front().position.z + chunk->mesh.vertices.back().position.z;
+			const float x = chunk->mesh.vertices.read().front().position.x + chunk->mesh.vertices.read().back().position.x;
+			const float z = chunk->mesh.vertices.read().front().position.z + chunk->mesh.vertices.read().back().position.z;
 			EXPECT_GE(x * x + z * z, fromMiddleBefore) << "the chunks are not listed from the middle out";
 			fromMiddleBefore = x * x + z * z;
 		}
 		// 33 + 9 samples a side, the row between two chunks in both.
 		EXPECT_EQ(vertices, static_cast<size_t>(42 * 42));
-		EXPECT_EQ(meshes.front()->mesh.vertices.front().position.x, -half) << "the chunk round the middle is not the first";
-		EXPECT_EQ(meshes.front()->mesh.vertices.front().position.z, -half);
+		EXPECT_EQ(meshes.front()->mesh.vertices.read().front().position.x, -half) << "the chunk round the middle is not the first";
+		EXPECT_EQ(meshes.front()->mesh.vertices.read().front().position.z, -half);
 		std::error_code ec;
 		EXPECT_TRUE(std::filesystem::exists(root.dir() / "cache" / "terrain_chunk_lods3_0000000000000120.bin", ec))
 			<< "its levels of detail not kept by the key 0x100 ^ 32";
@@ -213,7 +213,7 @@ namespace SFE::EngineTests {
 			z += (*field.shifts)[3 * (static_cast<size_t>(j) * n + i) + 2];
 		}
 		for (const auto* chunk : (*model->getLODs())[0].meshes) {
-			for (const auto& v : chunk->mesh.vertices) {
+			for (const auto& v : chunk->mesh.vertices.read()) {
 				if (std::fabs(v.position.x - x) < 1e-4f && std::fabs(v.position.z - z) < 1e-4f) {
 					return v.normal;
 				}
@@ -263,8 +263,8 @@ namespace SFE::EngineTests {
 			ASSERT_EQ(mesh.vertices.size(), like.vertices.size());
 			for (size_t v = 0; v < mesh.vertices.size(); ++v) {
 				for (int axis = 0; axis < 3; ++axis) {
-					ASSERT_EQ(mesh.vertices[v].position[axis], like.vertices[v].position[axis]) << "piece " << p << ", vertex " << v;
-					ASSERT_EQ(mesh.vertices[v].normal[axis], like.vertices[v].normal[axis]) << "piece " << p << ", vertex " << v;
+					ASSERT_EQ(mesh.vertices.read()[v].position[axis], like.vertices.read()[v].position[axis]) << "piece " << p << ", vertex " << v;
+					ASSERT_EQ(mesh.vertices.read()[v].normal[axis], like.vertices.read()[v].normal[axis]) << "piece " << p << ", vertex " << v;
 				}
 			}
 			EXPECT_NEAR(pieces[p]->aabb.center.y, made[p]->aabb.center.y, 1e-5f);
@@ -371,7 +371,7 @@ namespace SFE::EngineTests {
 			bool found = false;
 			float drawn = 0.f;
 			for (const auto* chunk : meshes) {
-				const auto& vertices = chunk->mesh.vertices;
+				const auto vertices = chunk->mesh.vertices.read();
 				const auto& indices = chunk->mesh.indices;
 				for (size_t t = 0; t + 2 < indices.size() && !found; t += 3) {
 					const auto on = onTriangle(vertices[indices[t]].position, vertices[indices[t + 1]].position, vertices[indices[t + 2]].position, x, z);
@@ -420,7 +420,7 @@ namespace SFE::EngineTests {
 		for (const auto* chunk : (*holed->getLODs())[0].meshes) {
 			const auto& mesh = chunk->mesh;
 			for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
-				const auto middle = (mesh.vertices[mesh.indices[t]].position + mesh.vertices[mesh.indices[t + 1]].position + mesh.vertices[mesh.indices[t + 2]].position) / 3.f;
+				const auto middle = (mesh.vertices.read()[mesh.indices[t]].position + mesh.vertices.read()[mesh.indices[t + 1]].position + mesh.vertices.read()[mesh.indices[t + 2]].position) / 3.f;
 				EXPECT_FALSE(middle.x > -20.f + 31.f && middle.x < -20.f + 33.f && middle.z > -20.f + 5.f && middle.z < -20.f + 6.f) << middle.x << ", " << middle.z;
 			}
 		}
@@ -457,7 +457,7 @@ namespace SFE::EngineTests {
 		const float top = -half + 20.f * kStep + 0.6f;
 		bool sawTop = false;
 		for (const auto* chunk : (*model->getLODs())[0].meshes) {
-			for (const auto& v : chunk->mesh.vertices) {
+			for (const auto& v : chunk->mesh.vertices.read()) {
 				EXPECT_NEAR(v.texCoords.x, v.position.x, 1e-6f) << "a vertex's texCoords not where it is drawn";
 				EXPECT_NEAR(v.texCoords.y, v.position.z, 1e-6f);
 				EXPECT_NEAR(v.texCoords1.x, v.position.y, 1e-6f) << "its height not where it is drawn";
@@ -483,7 +483,7 @@ namespace SFE::EngineTests {
 	// The drawn height of `model` at x/z: the triangle of its full detail under it; NaN if none is.
 	float drawnHeight(AssetsModule::Model* model, const float x, const float z) {
 		for (const auto* chunk : (*model->getLODs())[0].meshes) {
-			const auto& vertices = chunk->mesh.vertices;
+			const auto vertices = chunk->mesh.vertices.read();
 			const auto& indices = chunk->mesh.indices;
 			for (size_t t = 0; t + 2 < indices.size(); t += 3) {
 				const auto on = onTriangle(vertices[indices[t]].position, vertices[indices[t + 1]].position, vertices[indices[t + 2]].position, x, z);
@@ -518,7 +518,7 @@ namespace SFE::EngineTests {
 		}
 		drawn.mean /= static_cast<float>((std::max)(points, 1));
 		for (const auto* chunk : (*model->getLODs())[0].meshes) {
-			const auto& vertices = chunk->mesh.vertices;
+			const auto vertices = chunk->mesh.vertices.read();
 			const auto& indices = chunk->mesh.indices;
 			for (size_t t = 0; t + 2 < indices.size(); t += 3) {
 				const auto& p0 = vertices[indices[t]].position;

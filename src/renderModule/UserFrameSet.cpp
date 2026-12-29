@@ -1,4 +1,5 @@
 #include "renderModule/UserFrameSet.h"
+#include "core/WorldState.h"
 
 #include <algorithm>
 #include <cctype>
@@ -44,6 +45,7 @@ namespace SFE::Render {
 
 	UserFrameSet& UserFrameSet::instance() {
 		static UserFrameSet set;
+		static const auto ofTheWorld = WorldState::by([] { set.forget(); });
 		return set;
 	}
 
@@ -63,6 +65,20 @@ namespace SFE::Render {
 		else {
 			LogsModule::Logger::LOG_ERROR("UserFrameSet: binding %u: %s", binding, message);
 		}
+	}
+
+	void UserFrameSet::forget() {
+		if (created()) {
+			LogsModule::Logger::LOG_ERROR("UserFrameSet: what was declared not forgotten: the set is still there");
+			return;
+		}
+		mDeclared.clear();
+		mPublished = {};
+		mSaid.clear();
+		std::lock_guard lock(mBlockMutex);
+		mBlock.clear();
+		mFrameBlock.clear();
+		mBlockBinding = kNone;
 	}
 
 	bool UserFrameSet::declare(const Binding& binding) {

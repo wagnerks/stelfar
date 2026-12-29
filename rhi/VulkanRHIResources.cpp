@@ -766,7 +766,20 @@ namespace SFE::Render {
 				}
 			}
 		}
+		if (m_memoryBudget) {
+			VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT };
+			VkPhysicalDeviceMemoryProperties2 all{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 };
+			all.pNext = &budget;
+			vkGetPhysicalDeviceMemoryProperties2(m_physicalDevice, &all);
+			for (uint32_t heap = 0; heap < all.memoryProperties.memoryHeapCount; ++heap) {
+				(all.memoryProperties.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ? memory.taken : memory.takenHost) += budget.heapUsage[heap];
+			}
+		}
 		return memory;
+	}
+
+	std::vector<RenderHardwareInterface::DriverGroup> VulkanRHI::driverGroups() const {
+		return m_memoryReport ? m_memoryReport->groups(m_physicalDevice) : std::vector<DriverGroup>{};
 	}
 
 	BufferHandle VulkanRHI::createTransientBuffer(const VkDeviceSize size) {

@@ -69,7 +69,7 @@ its own among them and brings its own content.
 - An ECS of its own, [ecss](https://github.com/wagnerks/ecss), with systems run in the frame or at a rate of their own.
 - Physics on Jolt, audio on miniaudio with Steam Audio, network on ENet.
 - Models through assimp (glTF, FBX and others) with a cache; textures and meshes streamed within a memory budget.
-- Scenes in JSON, with components of your own.
+- Scenes in JSON, with components of your own, one changed for another while the program runs.
 
 **For the developer**
 - C++ patched into the running program, its world kept (Windows, MSVC).
@@ -157,7 +157,7 @@ int main(int argc, char** argv) {
 
 	SFE::Modules::addSceneCore();
 	SFE::Modules::addCamera();
-	SFE::Modules::addFreeCamera(); // WASD, the middle mouse button to look round
+	SFE::Modules::addFreeCamera(); // WASD, the right mouse button to look round, the wheel for its speed
 	SFE::Modules::addRenderer(SFE::Render::defaultPasses());
 	SFE::Modules::addPhysics();
 	SFE::Modules::schedule();
@@ -205,7 +205,7 @@ cmake --build build --config Release --parallel --target Hello
 out\Hello\Release\Hello.exe
 ```
 
-W, A, S, D, Space and Shift fly the camera, the middle mouse button held turns it. `--backend d3d12` (or `d3d11`, `opengl`,
+W, A, S, D, Space and Ctrl fly the camera, the right or the middle mouse button held turns it, the wheel makes it faster or slower, Shift much faster. `--backend d3d12` (or `d3d11`, `opengl`,
 `vulkan`) picks another backend; Vulkan is the default. The bar at the top opens the debug windows, F2 the profiler.
 Lengths are metres: this cube's file is in centimetres, hence its scale of 0.01.
 

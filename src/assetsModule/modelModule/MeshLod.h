@@ -48,6 +48,7 @@ namespace SFE {
 		const float* weights = nullptr;
 		size_t count = 0;
 		std::vector<float> skin;
+		VertexList<Vertex3D>::Read held; // the vertices `data` points into
 	};
 	SimplifyAttributes simplifyAttributes(const Mesh<Vertex3D>& mesh);
 

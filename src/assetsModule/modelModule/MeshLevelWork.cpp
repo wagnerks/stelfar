@@ -82,6 +82,7 @@ namespace SFE {
 	void MeshLevelWork::makeReady(Change& change) {
 		SFE_PROFILE_ZONE("Mesh level made ready");
 		const auto& mesh = *change.mesh;
+		const auto meshVertices = mesh.vertices.read();
 		const auto order = levelOrder(mesh);
 		auto& growth = *change.growth;
 		// After what the piece holds: the vertices its finer level adds in level order, and the finer levels' indices after
@@ -89,7 +90,7 @@ namespace SFE {
 		std::vector<Vertex3D> vertices;
 		vertices.reserve(growth.to.vertices - growth.from.vertices);
 		for (uint32_t place = growth.from.vertices; place < growth.to.vertices; ++place) {
-			vertices.push_back(mesh.vertices[order.vertices[place]]);
+			vertices.push_back(meshVertices[order.vertices[place]]);
 		}
 		std::vector<uint32_t> indices;
 		indices.reserve(growth.to.indices - growth.from.indices);

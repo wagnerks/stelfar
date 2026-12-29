@@ -18,6 +18,7 @@
 #include "componentsModule/MeshComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
+#include "core/WorldState.h"
 #include "mathModule/Angles.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "runtimeBridge/RuntimeBridge.h"
@@ -68,6 +69,7 @@ namespace SFE::Debug::MaterialPreview {
 		};
 		State& state() {
 			static State s;
+			static const WorldState ofTheWorld(s.entity, s.shown);
 			return s;
 		}
 
@@ -94,7 +96,7 @@ namespace SFE::Debug::MaterialPreview {
 					vertex.texCoords = { u, v };
 					vertex.texCoords1 = { u, v };
 					vertex.color = { 0.f, 0.f, 0.f, 0.f };
-					mesh.vertices.push_back(vertex);
+					mesh.vertices.edit().push_back(vertex);
 				}
 			}
 			const auto at = [](int ring, int segment) { return static_cast<unsigned>(ring * (kSegments + 1) + segment); };

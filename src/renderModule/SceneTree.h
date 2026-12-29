@@ -130,6 +130,9 @@ namespace SFE::Render {
 		// Whether `view` walks into a cell: the rule the walk applies to each cell it reaches.
 		static bool cellTaken(const View& view, const SfeTreeNode& record);
 
+		// `object` as it was told of (a box past every number as it is taken; one drawn at any distance has no origin), none
+		// of its own for one not in.
+		Item itemOf(uint32_t object) const;
 		// The cell `object` lies in; kNone for one not in.
 		uint32_t nodeOf(uint32_t object) const { return contains(object) ? mWhere[object].node : kNone; }
 		// The cell a level over `node`; kNone for a root or a cell not there.
@@ -214,6 +217,15 @@ namespace SFE::Render {
 		// The same with its own copies measured again, for validate.
 		Aggregate measuredOf(uint32_t node) const;
 		void refit();
+		// The object's reach as told of, none for one drawn at any distance; and told anew, or forgotten.
+		Reach reachOf(uint32_t object) const {
+			const auto it = mReach.empty() ? mReach.end() : mReach.find(object);
+			return it == mReach.end() ? Reach{} : it->second;
+		}
+		void keepReach(uint32_t object, const Reach& reach);
+		// Room for `slots` slots of copies in all: made an eighth larger than asked when there is none, not half as large
+		// again as a vector takes by itself.
+		void roomFor(size_t slots);
 		void dirtyNode(uint32_t node) { mDirtyNodes.emplace_back(node, node + 1); }
 		void dirtyItems(uint32_t first, uint32_t last) { mDirtyItems.emplace_back(first, last); }
 
@@ -224,7 +236,7 @@ namespace SFE::Render {
 		std::unordered_map<Key, uint32_t, KeyHash> mByKey;
 		std::vector<uint32_t> mRoots;
 		std::vector<SfeTreeItem> mItems;
-		std::vector<Reach> mReach;        // by slot, beside mItems
+		std::unordered_map<uint32_t, Reach> mReach; // by object, of those drawn within a reach
 		std::vector<std::vector<uint32_t>> mFreeRuns; // runs left behind, by length: kLeastSlots << i
 		std::vector<Where> mWhere;        // by object
 		std::vector<uint32_t> mStamp;     // by object: the last batch that told of it (set)

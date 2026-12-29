@@ -228,6 +228,7 @@ namespace SFE::Render {
 	RenderHardwareInterface::GpuMemory RhiSwitch::gpuMemory() const { Inside in(m_gate); return m_backend->gpuMemory(); }
 	std::vector<RenderHardwareInterface::TextureGroup> RhiSwitch::textureGroups() const { Inside in(m_gate); return m_backend->textureGroups(); }
 	std::vector<RenderHardwareInterface::BufferGroup> RhiSwitch::bufferGroups() const { Inside in(m_gate); return m_backend->bufferGroups(); }
+	std::vector<RenderHardwareInterface::DriverGroup> RhiSwitch::driverGroups() const { Inside in(m_gate); return m_backend->driverGroups(); }
 	void RhiSwitch::bindDeviceThread() {
 		RenderHardwareInterface::bindDeviceThread();
 		Inside in(m_gate);
@@ -431,6 +432,8 @@ namespace SFE::Render {
 	const char* RhiSwitch::deviceName() const { Inside in(m_gate); return m_backend->deviceName(); }
 	uint32_t RhiSwitch::shadingRateTexel() const { Inside in(m_gate); return m_backend->shadingRateTexel(); }
 	const char* RhiSwitch::upscaler() const { Inside in(m_gate); return m_backend->upscaler(); }
+	void RhiSwitch::useUpscaler(const bool on) { Inside in(m_gate); m_backend->useUpscaler(on); }
+	bool RhiSwitch::upscalerReady() const { Inside in(m_gate); return m_backend->upscalerReady(); }
 	bool RhiSwitch::cmdUpscale(const CommandListHandle cmd, const UpscaleDesc& desc) { return m_backend->cmdUpscale(cmd, desc); }
 	TextureHandle RhiSwitch::presentSourceTexture() const { return m_backend->presentSourceTexture(); }
 	void RhiSwitch::updateTexture(const TextureHandle tex, const uint32_t x, const uint32_t y, const uint32_t w, const uint32_t h, const TextureFormat fmt,

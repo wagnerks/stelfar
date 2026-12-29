@@ -12,10 +12,13 @@ namespace SFE::Render {
 	// chunks the device's thread then records a copy from, so the device's thread copies no bytes of it. Any thread takes a
 	// slice; the device's thread gives each back once the copy reading it is recorded, with the mark the GPU will be past
 	// when that copy is done (D3D12: the next fence value; Vulkan: the waits on frame slots). A chunk is taken from again
-	// only once no slice of it is out and the GPU is past every mark given back with them. A write bigger than half a
+	// only once no slice of it is out and the GPU is past every mark given back with them, and let go of once it has stood
+	// free for kPatience collects: a load writes hundreds of megabytes through it, a frame a few. A write bigger than half a
 	// chunk gets a chunk of its own, let go of once it is done with.
 	class UploadArena {
 	public:
+		// How many collects (one a frame) a chunk may stand free before it is let go of.
+		static constexpr uint32_t kPatience = 300;
 		struct Chunk {
 			void* native = nullptr;    // the backend's upload buffer
 			void* allocation = nullptr; // and its memory, where the backend keeps it apart (VMA)
@@ -76,6 +79,7 @@ namespace SFE::Render {
 			}
 			auto& entry = mChunks[reuse];
 			entry.free = false;
+			entry.idle = 0;
 			entry.closed = false;
 			entry.used = size;
 			entry.mark = 0;
@@ -97,20 +101,26 @@ namespace SFE::Render {
 		}
 
 		// The device's thread. The GPU is past `done`: chunks every slice of which is back and done with are taken from again,
-		// one of a write's own let go of.
+		// one of a write's own let go of, as is one free for kPatience collects.
 		void collect(const uint64_t done) {
 			std::vector<Chunk> gone;
 			{
 				std::lock_guard lock(mMutex);
+				const auto letGo = [&](Entry& entry) {
+					gone.push_back(entry.chunk);
+					entry = Entry{};
+					entry.dead = true;
+				};
 				for (auto& entry : mChunks) {
+					if (entry.free && ++entry.idle >= kPatience) {
+						letGo(entry);
+						continue;
+					}
 					if (entry.free || !entry.closed || entry.out > 0 || entry.mark > done || !entry.chunk.data) {
 						continue;
 					}
 					if (entry.own) {
-						gone.push_back(entry.chunk);
-						entry = Entry{};
-						entry.free = false;
-						entry.dead = true;
+						letGo(entry);
 					}
 					else {
 						entry.free = true;
@@ -155,8 +165,9 @@ namespace SFE::Render {
 			uint64_t mark = 0;  // the GPU done with every slice given back once past it
 			bool closed = false; // no more slices taken from it until it is free again
 			bool free = false;
+			uint32_t idle = 0;  // collects it has stood free
 			bool own = false;   // a write's own: let go of, not taken from again
-			bool dead = false;  // its place kept, empty, for an own chunk let go of
+			bool dead = false;  // its place kept, empty, after its chunk was let go of
 		};
 
 		static size_t roundUp(const size_t value, const size_t align) {

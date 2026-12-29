@@ -4,6 +4,7 @@
 #include <mutex>
 
 #include "core/Params.h"
+#include "core/WorldState.h"
 #include "logsModule/logger.h"
 #include "renderModule/ScatterRules.h"
 
@@ -78,6 +79,11 @@ namespace SFE::Render::Scatter {
 		};
 		State& state() {
 			static State s;
+			// The layers a world's ground was given: the next one's are added before its renderer takes them.
+			static const auto ofTheWorld = WorldState::by([] {
+				taken(false);
+				clear();
+			});
 			return s;
 		}
 		std::atomic<uint64_t> gChanges{ 0 };

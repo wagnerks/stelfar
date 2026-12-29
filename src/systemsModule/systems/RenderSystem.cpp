@@ -1142,7 +1142,7 @@ namespace SFE::SystemsModule {
 			}
 			const auto comp = registry.pinComponent<const ComponentsModule::TransformMatComp>(id);
 			// A copy placed without an entity (GpuScene::place) has its transform with the scene.
-			const auto* placed = comp ? nullptr : mScene.placedTransform(id);
+			const auto placed = comp ? std::nullopt : mScene.placedTransform(id);
 			if (!comp && !placed) {
 				flush();
 				continue;

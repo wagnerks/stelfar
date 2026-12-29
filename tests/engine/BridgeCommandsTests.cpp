@@ -17,6 +17,7 @@
 #include "core/Params.h"
 #include "renderModule/DebugView.h"
 #include "runtimeBridge/RuntimeBridge.h"
+#include "systemsModule/systems/FreeCameraController.h"
 #include "systemsModule/systems/RenderSystem.h"
 
 // The engine's own commands as a script sends them, through the bridge's runCommand: every answer carries the command's
@@ -226,6 +227,11 @@ namespace SFE::EngineTests {
 	// A key, a mouse button or the wheel sent by the command reaches every listener of what they give, as the window's
 	// do: held and let go, turned either way. A name of no key or button says which there are, and nothing is heard.
 	TEST(BridgeCommands, PressReachesEveryListener) {
+		// The free camera the fixture makes has its keys to itself while it is on.
+		auto* fly = ECSHandler::getSystem<SystemsModule::FreeCameraController>();
+		ASSERT_NE(fly, nullptr);
+		fly->setEnabled(false);
+		const Finally putBack([fly] { fly->setEnabled(true); });
 		Listener first;
 		Listener second;
 		Json::Value args;
@@ -240,7 +246,6 @@ namespace SFE::EngineTests {
 			args["down"] = false;
 			EXPECT_EQ(run("press", args), "press: " + button + " let go");
 		}
-		// Turned back as far, so the free camera the fixture makes, which zooms by the wheel, is left as it was.
 		Json::Value wheel;
 		wheel["wheel"] = 2;
 		EXPECT_EQ(run("press", wheel), "press: wheel turned 2");

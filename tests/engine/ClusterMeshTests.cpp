@@ -58,7 +58,7 @@ namespace SFE::ClusterMeshTests {
 				const float x = x0 + static_cast<float>(i) * step;
 				const float z = static_cast<float>(j) * step;
 				const float h = y + 0.4f * std::sin(x * 0.7f) * std::cos(z * 0.5f);
-				mesh.vertices.push_back(vertexAt(x, h, z, x / size, z / size));
+				mesh.vertices.edit().push_back(vertexAt(x, h, z, x / size, z / size));
 			}
 		}
 		const auto at = [&](const int i, const int j) { return static_cast<unsigned>(j * (nx + 1) + i); };
@@ -87,7 +87,7 @@ namespace SFE::ClusterMeshTests {
 		};
 		for (int ring = 0; ring <= rings; ++ring) {
 			for (int column = 0; column <= columns; ++column) {
-				mesh.vertices.push_back(point(ring, column));
+				mesh.vertices.edit().push_back(point(ring, column));
 			}
 		}
 		const auto at = [&](const int ring, const int column) { return static_cast<unsigned>(ring * (columns + 1) + column); };
@@ -121,7 +121,7 @@ namespace SFE::ClusterMeshTests {
 					Vertex3D v = vertexAt(p[0], p[1], p[2], static_cast<float>(i) / static_cast<float>(n), static_cast<float>(j) / static_cast<float>(n));
 					v.normal = { 0.f, 0.f, 0.f };
 					v.normal[f[0]] = static_cast<float>(f[1]);
-					mesh.vertices.push_back(v);
+					mesh.vertices.edit().push_back(v);
 				}
 			}
 			const auto at = [&](const int i, const int j) { return first + static_cast<unsigned>(j * (n + 1) + i); };
@@ -141,10 +141,10 @@ namespace SFE::ClusterMeshTests {
 			const float x = static_cast<float>(c % 25);
 			const float z = static_cast<float>(c / 25);
 			const auto first = static_cast<unsigned>(mesh.vertices.size());
-			mesh.vertices.push_back(vertexAt(x, 0.f, z));
-			mesh.vertices.push_back(vertexAt(x + 0.5f, 0.f, z));
-			mesh.vertices.push_back(vertexAt(x + 0.5f, 0.5f, z + 0.1f));
-			mesh.vertices.push_back(vertexAt(x, 0.5f, z + 0.1f));
+			mesh.vertices.edit().push_back(vertexAt(x, 0.f, z));
+			mesh.vertices.edit().push_back(vertexAt(x + 0.5f, 0.f, z));
+			mesh.vertices.edit().push_back(vertexAt(x + 0.5f, 0.5f, z + 0.1f));
+			mesh.vertices.edit().push_back(vertexAt(x, 0.5f, z + 0.1f));
 			mesh.indices.insert(mesh.indices.end(), { first, first + 1, first + 2, first, first + 2, first + 3 });
 		}
 		return mesh;
@@ -173,10 +173,10 @@ namespace SFE::ClusterMeshTests {
 			const auto first = static_cast<unsigned>(mesh.vertices.size());
 			out.first.push_back(first);
 			out.width.push_back(side);
-			mesh.vertices.push_back(vertexAt(x, 0.f, z));
-			mesh.vertices.push_back(vertexAt(x + side, 0.f, z));
-			mesh.vertices.push_back(vertexAt(x + side, side, z));
-			mesh.vertices.push_back(vertexAt(x, side, z));
+			mesh.vertices.edit().push_back(vertexAt(x, 0.f, z));
+			mesh.vertices.edit().push_back(vertexAt(x + side, 0.f, z));
+			mesh.vertices.edit().push_back(vertexAt(x + side, side, z));
+			mesh.vertices.edit().push_back(vertexAt(x, side, z));
 			mesh.indices.insert(mesh.indices.end(), { first, first + 1, first + 2, first, first + 2, first + 3 });
 		}
 		out.cards = static_cast<uint32_t>(cardCount);
@@ -189,7 +189,7 @@ namespace SFE::ClusterMeshTests {
 			out.first.push_back(first);
 			out.width.push_back(thick);
 			for (int corner = 0; corner < 8; ++corner) {
-				mesh.vertices.push_back(vertexAt(x + ((corner & 1) ? 0.8f : 0.f), (corner & 2) ? thick : 0.f, z + ((corner & 4) ? thick : 0.f)));
+				mesh.vertices.edit().push_back(vertexAt(x + ((corner & 1) ? 0.8f : 0.f), (corner & 2) ? thick : 0.f, z + ((corner & 4) ? thick : 0.f)));
 			}
 			// The box's six faces, two triangles each, facing out.
 			const unsigned faces[6][4] = { { 0, 2, 3, 1 }, { 4, 5, 7, 6 }, { 0, 1, 5, 4 }, { 2, 6, 7, 3 }, { 0, 4, 6, 2 }, { 1, 3, 7, 5 } };
@@ -206,7 +206,7 @@ namespace SFE::ClusterMeshTests {
 		std::map<std::tuple<float, float, float>, unsigned> first;
 		std::vector<unsigned> out(mesh.vertices.size());
 		for (unsigned v = 0; v < mesh.vertices.size(); ++v) {
-			const auto& p = mesh.vertices[v].position;
+			const auto& p = mesh.vertices.read()[v].position;
 			out[v] = first.emplace(std::make_tuple(p[0], p[1], p[2]), v).first->second;
 		}
 		return out;
@@ -313,8 +313,8 @@ namespace SFE::ClusterMeshTests {
 			}
 			++apart;
 			if (shown++ < 8) {
-				const auto& p = mesh.vertices[e.first].position;
-				const auto& q = mesh.vertices[e.second].position;
+				const auto& p = mesh.vertices.read()[e.first].position;
+				const auto& q = mesh.vertices.read()[e.second].position;
 				char line[256];
 				std::snprintf(line, sizeof(line), "\n  %u (%g %g %g) - %u (%g %g %g): the mesh's %d, drawn %d", e.first, p[0], p[1], p[2],
 					e.second, q[0], q[1], q[2], a, b);
@@ -327,9 +327,9 @@ namespace SFE::ClusterMeshTests {
 	double areaOf(const Mesh<Vertex3D>& mesh, const Triangles& triangles) {
 		double area = 0.0;
 		for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
-			const auto& a = mesh.vertices[triangles[t]].position;
-			const auto& b = mesh.vertices[triangles[t + 1]].position;
-			const auto& c = mesh.vertices[triangles[t + 2]].position;
+			const auto& a = mesh.vertices.read()[triangles[t]].position;
+			const auto& b = mesh.vertices.read()[triangles[t + 1]].position;
+			const auto& c = mesh.vertices.read()[triangles[t + 2]].position;
 			const double u[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
 			const double v[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
 			const double x = u[1] * v[2] - u[2] * v[1];
@@ -513,7 +513,7 @@ namespace SFE::ClusterMeshTests {
 	std::pair<Math::Vec3, float> extentOf(const Mesh<Vertex3D>& mesh) {
 		Math::Vec3 lo{ 1e30f, 1e30f, 1e30f };
 		Math::Vec3 hi{ -1e30f, -1e30f, -1e30f };
-		for (const auto& v : mesh.vertices) {
+		for (const auto& v : mesh.vertices.read()) {
 			for (int a = 0; a < 3; ++a) {
 				lo[a] = (std::min)(lo[a], v.position[a]);
 				hi[a] = (std::max)(hi[a], v.position[a]);
@@ -649,8 +649,8 @@ namespace SFE::ClusterMeshTests {
 	std::set<std::pair<float, float>> lineOf(const ClusterMesh& c, const Mesh<Vertex3D>& mesh, const ClusterView& view) {
 		std::set<std::pair<float, float>> line;
 		for (const auto& [e, n] : edgeOf(trianglesOf(c, Render::selectClusters(c, view)), placesOf(mesh))) {
-			const auto& p = mesh.vertices[e.first].position;
-			const auto& q = mesh.vertices[e.second].position;
+			const auto& p = mesh.vertices.read()[e.first].position;
+			const auto& q = mesh.vertices.read()[e.second].position;
 			if (p[0] == 5.f && q[0] == 5.f) {
 				line.insert({ (std::min)(p[2], q[2]), (std::max)(p[2], q[2]) });
 			}
@@ -689,8 +689,8 @@ namespace SFE::ClusterMeshTests {
 		const auto shared = sharedVertices({ &left, &right });
 		ASSERT_EQ(shared.size(), 2u);
 		for (size_t v = 0; v < left.vertices.size(); ++v) {
-			EXPECT_EQ(shared[0][v] != 0, left.vertices[v].position[0] == 5.f) << v;
-			EXPECT_EQ(shared[1][v] != 0, right.vertices[v].position[0] == 5.f) << v;
+			EXPECT_EQ(shared[0][v] != 0, left.vertices.read()[v].position[0] == 5.f) << v;
+			EXPECT_EQ(shared[1][v] != 0, right.vertices.read()[v].position[0] == 5.f) << v;
 		}
 		ClusterMeshOptions leftOptions;
 		leftOptions.kept = shared[0];
@@ -721,10 +721,10 @@ namespace SFE::ClusterMeshTests {
 	// A place is where a vertex is, whatever the sign of a zero: -0 in one part and +0 in another meet.
 	TEST(ClusterMesh, MinusZeroIsThePlaceOfZero) {
 		Mesh<Vertex3D> one;
-		one.vertices = { vertexAt(-0.f, 0.f, -0.f), vertexAt(1.f, 0.f, 0.f), vertexAt(0.f, 0.f, 1.f) };
+		one.vertices.edit() = { vertexAt(-0.f, 0.f, -0.f), vertexAt(1.f, 0.f, 0.f), vertexAt(0.f, 0.f, 1.f) };
 		one.indices = { 0, 1, 2 };
 		Mesh<Vertex3D> other;
-		other.vertices = { vertexAt(0.f, -0.f, 0.f), vertexAt(-1.f, 0.f, 0.f), vertexAt(0.f, 0.f, -1.f) };
+		other.vertices.edit() = { vertexAt(0.f, -0.f, 0.f), vertexAt(-1.f, 0.f, 0.f), vertexAt(0.f, 0.f, -1.f) };
 		other.indices = { 0, 2, 1 };
 		const auto shared = sharedVertices({ &one, &other });
 		EXPECT_EQ(shared[0], (std::vector<uint8_t>{ 1, 0, 0 }));
@@ -788,7 +788,7 @@ namespace SFE::ClusterMeshTests {
 	// A skinned sheet whose two halves hang from two bones: clustered whole, its bounds those of its rest pose.
 	TEST(ClusterMesh, ASkinnedMeshIsClusteredWhole) {
 		auto mesh = sheet(48);
-		for (auto& v : mesh.vertices) {
+		for (auto& v : mesh.vertices.edit()) {
 			const float side = std::clamp((v.position[0] - 4.f) / 2.f, 0.f, 1.f);
 			v.boneIDs[0] = 0;
 			v.weights[0] = 1.f - side;
@@ -807,7 +807,7 @@ namespace SFE::ClusterMeshTests {
 	constexpr float kJoints[] = { 2.5f, 5.f, 7.5f };
 	Mesh<Vertex3D> chainSheet() {
 		auto mesh = sheet(64);
-		for (auto& v : mesh.vertices) {
+		for (auto& v : mesh.vertices.edit()) {
 			const float x = v.position[0];
 			if (v.position[2] > 9.f) {
 				continue;
@@ -977,7 +977,7 @@ namespace SFE::ClusterMeshTests {
 			view.model[3] = Math::Vec4(3.f, -2.f, 7.f, 1.f);
 			std::vector<Math::Vec3> skinned(mesh.vertices.size());
 			for (size_t v = 0; v < mesh.vertices.size(); ++v) {
-				const Math::Vec3 at = skinnedAt(mesh.vertices[v], pose);
+				const Math::Vec3 at = skinnedAt(mesh.vertices.read()[v], pose);
 				skinned[v] = Math::Vec3(view.model * Math::Vec4(at[0], at[1], at[2], 1.f));
 			}
 			const auto holds = [&](const Math::Vec4& sphere, const uint32_t cluster) {
@@ -1320,7 +1320,7 @@ namespace SFE::ClusterMeshTests {
 						++goneSeen;
 						float nearest = 1e30f;
 						for (uint32_t v = made.first[p]; v < made.first[p + 1]; ++v) {
-							const auto& at = mesh.vertices[v].position;
+							const auto& at = mesh.vertices.read()[v].position;
 							nearest = (std::min)(nearest, Math::length(Math::Vec3(at[0], at[1], at[2]) - view.eye));
 						}
 						const float shown = Render::ClusterLodRule::sfeClusterViewPixels(made.width[p], nearest, view.pixelsPerUnit,
@@ -1379,7 +1379,7 @@ namespace SFE::ClusterMeshTests {
 		EXPECT_EQ(refused.kind, ClusterMeshKind::Invalid);
 		EXPECT_FALSE(refused.why.empty());
 		auto nowhere = sheet(32);
-		nowhere.vertices[3].position[1] = std::nanf("");
+		nowhere.vertices.edit()[3].position[1] = std::nanf("");
 		EXPECT_EQ(buildClusterMesh(nowhere).kind, ClusterMeshKind::Invalid);
 		auto torn = sheet(32);
 		torn.indices.pop_back();
@@ -1426,7 +1426,7 @@ namespace SFE::ClusterMeshTests {
 		ClusterMeshOptions options;
 		const uint64_t key = clusterMeshKey(mesh, options);
 		auto moved = mesh;
-		moved.vertices[10].position[1] += 1e-3f;
+		moved.vertices.edit()[10].position[1] += 1e-3f;
 		ClusterMeshOptions smaller;
 		smaller.maxTriangles = 64;
 		smaller.maxVertices = 64;
@@ -1441,7 +1441,7 @@ namespace SFE::ClusterMeshTests {
 		// What the making reads of a vertex keys it; what else it carries does not.
 		for (const int field : { 0, 1, 2, 3 }) {
 			auto changed = mesh;
-			auto& v = changed.vertices[7];
+			auto& v = changed.vertices.edit()[7];
 			if (field == 0) { v.texCoords[0] += 0.01f; }
 			if (field == 1) { v.normal[2] += 0.01f; }
 			if (field == 2) { v.boneIDs[0] = 3; }
@@ -1449,7 +1449,7 @@ namespace SFE::ClusterMeshTests {
 			EXPECT_NE(key, clusterMeshKey(changed, options)) << field;
 		}
 		auto carried = mesh;
-		for (auto& v : carried.vertices) {
+		for (auto& v : carried.vertices.edit()) {
 			v.tangent = { 1.f, 2.f, 3.f };
 			v.biTangent = { 3.f, 2.f, 1.f };
 			v.color = { 0.5f, 0.5f, 0.5f, 1.f };
@@ -1641,7 +1641,7 @@ void main() {
 					// The mesh's levels' extent, as the cull takes it: its box's diagonal.
 					float lo[3] = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
 					float hi[3] = { std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest() };
-					for (const auto& v : mesh.vertices) {
+					for (const auto& v : mesh.vertices.read()) {
 						for (int a = 0; a < 3; ++a) {
 							lo[a] = (std::min)(lo[a], v.position[a]);
 							hi[a] = (std::max)(hi[a], v.position[a]);

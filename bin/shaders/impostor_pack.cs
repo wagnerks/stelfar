@@ -2,7 +2,6 @@
 #include "sfe.glsl"
 #include "sfe_impostor_steps.glsl"
 #include "sfe_impostor.glsl"
-#include "sfe_bc7.glsl"
 // A shape's place in the atlas from its bake (SceneImpostors), packed as the atlas keeps it, every level of it at once, into
 // the texels of `blocks` SceneImpostors copies into the place, a texel a block of 4 x 4: each texel the bake's texels under
 // it, a frame's from the bake's layer of that frame -- how much of them is covered, and the sums of what is there over all
@@ -43,20 +42,27 @@ float toSrgb(float v) {
     return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055;
 }
 
-// A block of a level: its texels' values from the finest level's, `across` texels of that a group's side.
-void packBlock(uvec2 block, uint level, uint across) {
+// The block each thread packs, a picture of it at a time, in the group's memory: in an array of the thread's own, which is
+// read by a number told only as it runs, the driver keeps room for every thread the device can have at once -- a hundred
+// MiB of the card from the moment the shader is made, whether it runs or not.
+shared uvec2 sTexels[kThreads * kThreads * 16u];
+#define SFE_BC7_TEXEL(i) unpacked4(sTexels[gl_LocalInvocationIndex * 16u + (i)])
+#include "sfe_bc7.glsl"
+
+const uint kColour = 0u;
+const uint kShape = 1u;
+const uint kSurface = 2u;
+
+// The texels of a block of a level into sTexels, a picture's, from the finest level's, `across` texels of that a group's
+// side. Whether there is anything of the shape in them.
+bool gather(uvec2 block, uint level, uint across, uint picture) {
     uint under = 1u << level;
     float share = 1.0 / float(under * under);
     float middle = float(under) * 0.5;
-    vec4 colours[16];
-    vec4 shapes[16];
-    vec4 surfaces[16];
-    float covered = 0.0;
+    bool covered = false;
     for (uint t = 0u; t < 16u; ++t) {
         uvec2 first = (block * 4u + uvec2(t & 3u, t >> 2u)) * under;
-        vec4 colour = vec4(0.0);
-        vec4 shape = vec4(0.0);
-        vec3 surface = vec3(0.0);
+        vec4 value = vec4(0.0);
         float part = -1.0;
         float nearest = 1e30;
         for (uint y = 0u; y < under; ++y) {
@@ -66,52 +72,59 @@ void packBlock(uvec2 block, uint level, uint across) {
                 if (c.a <= 0.0) {
                     continue;
                 }
-                colour += c;
-                shape += unpacked4(sShape[at]);
-                vec4 s = unpacked4(sSurface[at]);
-                surface += s.rgb;
-                vec2 off = vec2(float(x), float(y)) + 0.5 - middle;
-                float d = dot(off, off);
-                if (d < nearest) {
-                    nearest = d;
-                    part = s.a;
+                covered = true;
+                if (picture == kColour) {
+                    value += c;
+                }
+                else if (picture == kShape) {
+                    value += unpacked4(sShape[at]);
+                }
+                else {
+                    vec4 s = unpacked4(sSurface[at]);
+                    value.rgb += s.rgb;
+                    vec2 off = vec2(float(x), float(y)) + 0.5 - middle;
+                    float d = dot(off, off);
+                    if (d < nearest) {
+                        nearest = d;
+                        part = s.a;
+                    }
                 }
             }
         }
-        colour *= share;
-        covered += colour.a;
-        colours[t] = vec4(toSrgb(colour.r), toSrgb(colour.g), toSrgb(colour.b), colour.a) * 255.0;
-        shapes[t] = shape * share * 255.0;
-        surfaces[t] = vec4(surface * share * 255.0, part);
+        value *= share;
+        if (picture == kColour) {
+            value.rgb = vec3(toSrgb(value.r), toSrgb(value.g), toSrgb(value.b));
+        }
+        value *= 255.0;
+        if (picture == kSurface) {
+            value.a = part;
+        }
+        sTexels[gl_LocalInvocationIndex * 16u + t] = packed4(value);
     }
+    return covered;
+}
+
+// A block of a level, packed and written, all three pictures of it.
+void packBlock(uvec2 block, uint level, uint across) {
     // Where SceneImpostors takes the level's from (levelBlocks): the finest first, the coarser beside it one under another.
     uvec2 corner = uvec2(level == 0u ? 0u : pack.apart, 0u);
     for (uint l = 1u; l < level; ++l) {
         corner.y += pack.apart >> l;
     }
     ivec2 to = ivec2(corner + gl_WorkGroupID.xy * (across >> level) / 4u + block);
-    if (covered <= 0.0) {
-        // Nothing of the shape in the block, as in most round a tree's: zeros, laid along one line (sfeBc7Put6).
-        for (int picture = 0; picture < 3; ++picture) {
-            imageStore(blocks, to + ivec2(0, picture * int(pack.apart)), uvec4(64u, 0u, 0u, 0u));
+    for (uint picture = 0u; picture < 3u; ++picture) {
+        if (!gather(block, level, across, picture)) {
+            // Nothing of the shape in the block, as in most round a tree's: zeros, laid along one line (sfeBc7Put6).
+            sfeBc7Words = uvec4(64u, 0u, 0u, 0u);
         }
-        return;
+        else if (picture == kSurface) {
+            sfeBc7PackMarked();
+        }
+        else {
+            sfeBc7Pack();
+        }
+        imageStore(blocks, to + ivec2(0, int(picture * pack.apart)), sfeBc7Words);
     }
-    for (uint t = 0u; t < 16u; ++t) {
-        sfeBc7Texels[t] = colours[t];
-    }
-    sfeBc7Pack();
-    imageStore(blocks, to, uvec4(sfeBc7Words[0], sfeBc7Words[1], sfeBc7Words[2], sfeBc7Words[3]));
-    for (uint t = 0u; t < 16u; ++t) {
-        sfeBc7Texels[t] = shapes[t];
-    }
-    sfeBc7Pack();
-    imageStore(blocks, to + ivec2(0, int(pack.apart)), uvec4(sfeBc7Words[0], sfeBc7Words[1], sfeBc7Words[2], sfeBc7Words[3]));
-    for (uint t = 0u; t < 16u; ++t) {
-        sfeBc7Texels[t] = surfaces[t];
-    }
-    sfeBc7PackMarked();
-    imageStore(blocks, to + ivec2(0, int(2u * pack.apart)), uvec4(sfeBc7Words[0], sfeBc7Words[1], sfeBc7Words[2], sfeBc7Words[3]));
 }
 
 void main() {

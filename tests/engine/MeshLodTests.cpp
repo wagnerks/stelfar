@@ -20,7 +20,7 @@ namespace SFE::MeshLodTests {
 		unsigned add(const float x, const float y, const float z) {
 			Vertex3D v;
 			v.position = { x, y, z };
-			mesh.vertices.push_back(v);
+			mesh.vertices.edit().push_back(v);
 			return static_cast<unsigned>(mesh.vertices.size() - 1);
 		}
 		void triangle(const unsigned a, const unsigned b, const unsigned c) { mesh.indices.insert(mesh.indices.end(), { a, b, c }); }
@@ -120,7 +120,7 @@ namespace SFE::MeshLodTests {
 		markOneSided(b.mesh);
 		EXPECT_TRUE(b.mesh.oneSided);
 
-		for (auto& v : b.mesh.vertices) {
+		for (auto& v : b.mesh.vertices.edit()) {
 			v.boneIDs[0] = 0;
 			v.weights[0] = 1.f;
 		}
@@ -238,6 +238,47 @@ namespace SFE::MeshLodTests {
 		EXPECT_GT(more.detail, many.detail) << "one leaf of more leaves is noticed less";
 	}
 
+	// A long thin thing is as large as it is thick: a pole a hundred times as long as it is thick that loses its roundness is
+	// another shape, whatever share of its length that is; and a block keeps being weighed by its size.
+	TEST(NoticedError, APoleIsWeighedByItsThickness) {
+		const auto pole = [](const float length, const float radius, const Math::Vec3 way) {
+			Builder b;
+			constexpr int kSides = 16, kRings = 25;
+			const auto x = Math::normalize(way);
+			const auto y = Math::normalize(Math::cross(x, Math::Vec3{ 0.3f, 1.f, 0.2f }));
+			const auto z = Math::cross(x, y);
+			std::vector<unsigned> at;
+			for (int r = 0; r < kRings; ++r) {
+				for (int k = 0; k < kSides; ++k) {
+					const float a = 6.2831853f * static_cast<float>(k) / kSides;
+					const auto out = y * std::cos(a) + z * std::sin(a);
+					const auto p = x * (length * static_cast<float>(r) / (kRings - 1)) + out * radius;
+					at.push_back(b.add(p.x, p.y, p.z));
+					b.mesh.vertices.edit().back().normal = out;
+				}
+			}
+			for (int r = 0; r + 1 < kRings; ++r) {
+				for (int k = 0; k < kSides; ++k) {
+					const int n = (k + 1) % kSides;
+					b.triangle(at[r * kSides + k], at[r * kSides + n], at[(r + 1) * kSides + n]);
+					b.triangle(at[r * kSides + k], at[(r + 1) * kSides + n], at[(r + 1) * kSides + k]);
+				}
+			}
+			weldMesh(b.mesh);
+			buildMeshLods(b.mesh);
+			return b.mesh;
+		};
+		const auto along = pole(7.5f, 0.05f, { 1.f, 0.f, 0.f });
+		ASSERT_FALSE(along.lodIndices.empty());
+		EXPECT_NEAR(along.detail, 0.1f / 7.5f, 2e-3f);
+		// Lying aslant, its box as wide as it is long, it is the same pole: the extent is the box's longest side.
+		const auto aslant = pole(7.5f, 0.05f, { 1.f, 1.f, 0.f });
+		EXPECT_NEAR(aslant.detail, 0.1f / 5.3f, 3e-3f);
+		const auto block = pole(0.1f, 0.05f, { 1.f, 0.f, 0.f });
+		ASSERT_FALSE(block.lodIndices.empty());
+		EXPECT_GT(block.detail, 0.9f);
+	}
+
 	// A mesh of loose cards (a tree's needle sprays) the simplifier cannot collapse within its error gets levels that drop
 	// whole cards, the smallest first: each level fewer triangles than the one above, the cards it keeps the biggest, and
 	// its error at least the biggest card it has dropped against the mesh's longest side. A card is its corners at one
@@ -252,7 +293,7 @@ namespace SFE::MeshLodTests {
 			const float s = side(i);
 			unsigned c[6] = { b.add(x, 0.f, 0.f), b.add(x + s, 0.f, 0.f), b.add(x + s, s, 0.f), b.add(x, 0.f, 0.f), b.add(x + s, s, 0.f), b.add(x, s, 0.f) };
 			for (int k = 0; k < 6; ++k) {
-				b.mesh.vertices[c[k]].normal = k < 3 ? Math::Vec3{ 0.f, 0.f, 1.f } : Math::Vec3{ 0.f, 0.6f, 0.8f };
+				b.mesh.vertices.edit()[c[k]].normal = k < 3 ? Math::Vec3{ 0.f, 0.f, 1.f } : Math::Vec3{ 0.f, 0.6f, 0.8f };
 			}
 			b.triangle(c[0], c[1], c[2]);
 			b.triangle(c[3], c[4], c[5]);
@@ -269,7 +310,7 @@ namespace SFE::MeshLodTests {
 			above = level.size();
 			std::vector<int> triangles(kCards, 0);
 			for (size_t t = 0; t + 2 < level.size(); t += 3) {
-				++triangles[static_cast<int>(b.mesh.vertices[level[t]].position[0] + 1e-3f)];
+				++triangles[static_cast<int>(b.mesh.vertices.read()[level[t]].position[0] + 1e-3f)];
 			}
 			int smallestKept = kCards;
 			int biggestDropped = -1;
@@ -320,7 +361,7 @@ namespace SFE::MeshLodTests {
 			int blocks = 0;
 			const auto& level = b.mesh.lodIndices[k];
 			for (size_t t = 0; t + 2 < level.size(); t += 3) {
-				(b.mesh.vertices[level[t]].position[1] > 2.f ? blocks : twigs) += 1;
+				(b.mesh.vertices.read()[level[t]].position[1] > 2.f ? blocks : twigs) += 1;
 			}
 			// Each twig has 16 triangles, each block 12.
 			EXPECT_TRUE(blocks == kEach * 12 || twigs == 0) << "a block dropped while twigs were left, level " << k;
@@ -388,7 +429,7 @@ namespace SFE::MeshLodTests {
 			int plates = 0;
 			const auto& level = b.mesh.lodIndices[k];
 			for (size_t t = 0; t + 2 < level.size(); t += 3) {
-				(b.mesh.vertices[level[t]].position[1] > 2.f ? plates : tubes) += 1;
+				(b.mesh.vertices.read()[level[t]].position[1] > 2.f ? plates : tubes) += 1;
 			}
 			EXPECT_TRUE(plates == kEach * 12 || tubes == 0) << "a plate dropped while tubes were left, level " << k;
 			if (plates == kEach * 12 && tubes < kEach * kSegments * kSides * 2) {
@@ -413,7 +454,7 @@ namespace SFE::MeshLodTests {
 			for (int i = 0; i < kSide; ++i) {
 				for (int j = 0; j < kSide; ++j) {
 					at[i][j] = b.add(static_cast<float>(i) * kStep, 0.f, static_cast<float>(j) * kStep);
-					auto& v = b.mesh.vertices[at[i][j]];
+					auto& v = b.mesh.vertices.edit()[at[i][j]];
 					const bool rim = i == 0 || j == 0 || i == kSide - 1 || j == kSide - 1;
 					v.normal = Math::Vec3{ 0.f, 1.f, 0.f };
 					v.boneIDs[0] = ownBones && !rim ? 1 + i * kSide + j : 0;
@@ -445,7 +486,7 @@ namespace SFE::MeshLodTests {
 				used[index] = 1;
 			}
 			for (size_t v = 0; v < cloth.vertices.size(); ++v) {
-				if (cloth.vertices[v].boneIDs[0] > 0) {
+				if (cloth.vertices.read()[v].boneIDs[0] > 0) {
 					EXPECT_TRUE(used[v]) << "a middle vertex merged away at level " << k << " with error " << cloth.lodErrors[k];
 				}
 			}
@@ -491,6 +532,17 @@ namespace SFE::MeshLodTests {
 		EXPECT_NE(cull.find("sfeLodAllowed("), std::string::npos);
 		EXPECT_NE(cull.find("sfeLodLevel("), std::string::npos);
 		EXPECT_EQ(cull.find("lodErrors["), std::string::npos) << "gpu_cull.cs picks a level by a rule of its own";
+
+		// Both culls judge a copy by its nearest point, and what the streaming asks for is judged alike: by the middle, one
+		// who stands at the end of a long thing is far from it.
+		for (const auto& [path, distance] : { std::pair{ "shaders/gpu_cull.cs", "sfeCopyDistance(mesh, m, instance.boneOffset, view.lodOrigin.xyz)" },
+				 std::pair{ "shaders/scene_copies.cs", "sfeMeshDistance(mesh, m, view.lodOrigin.xyz)" },
+				 std::pair{ "shaders/gpu_need.cs", "sfeCopyDistance(mesh, m, instance.boneOffset, step.eye.xyz)" },
+				 std::pair{ "shaders/scene_need.cs", "sfeMeshDistance(mesh, m, step.eye.xyz)" } }) {
+			std::string text;
+			ASSERT_TRUE(FileSystem::readFile(path, text));
+			EXPECT_NE(text.find(distance), std::string::npos) << path;
+		}
 
 		std::string rule;
 		ASSERT_TRUE(FileSystem::readFile("shaders/sfe_lod.glsl", rule));

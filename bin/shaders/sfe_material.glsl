@@ -1,4 +1,5 @@
 #include "sfe_material_table.glsl"
+#include "sfe_fragment_pixels.glsl"
 
 // How rough this surface has to be written down as for the highlight to survive being squeezed into one
 // pixel. Two things spread the normal inside a pixel footprint and both read as a wider highlight: the
@@ -6,10 +7,12 @@
 // average), and the geometry curving across the footprint. Both are variances, and filtering a GGX lobe
 // with a gaussian of variance s adds 2s to alpha squared. Without this a distant character sparkles:
 // the highlight lands in a different texel every frame and no amount of temporal filtering can average
-// a signal that never stays put.
+// a signal that never stays put. Over one pixel, though a fragment shades a block of them (sfeFragmentPixels): over the
+// block a surface came out rougher, its sheen duller, than in the block beside it shaded pixel by pixel.
 float sfeFilteredRoughness(vec3 worldNormal, float roughness, float normalMapLength) {
-    vec3 dndx = dFdx(worldNormal);
-    vec3 dndy = dFdy(worldNormal);
+    vec2 pixels = sfeFragmentPixels();
+    vec3 dndx = dFdx(worldNormal) / pixels.x;
+    vec3 dndy = dFdy(worldNormal) / pixels.y;
     float geometric = 0.25 * 0.5 * (dot(dndx, dndx) + dot(dndy, dndy));
     float len = clamp(normalMapLength, 1e-3, 1.0);
     float fromMap = (1.0 - len) / (2.0 * len);

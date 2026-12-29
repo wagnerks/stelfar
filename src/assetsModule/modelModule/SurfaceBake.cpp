@@ -121,7 +121,7 @@ namespace AssetsModule {
 				uvSet = it->second.uvSet;
 			}
 			const float cutoff = material.alphaCutoff > 0.f ? material.alphaCutoff : 0.5f;
-			const auto& vertices = mesh->mesh.vertices;
+			const auto vertices = mesh->mesh.vertices.read();
 			const auto& indices = mesh->mesh.indices;
 			for (size_t i = 0; i + 2 < indices.size(); i += 3) {
 				const std::array<const SFE::Vertex3D*, 3> corner{ &vertices[indices[i]], &vertices[indices[i + 1]], &vertices[indices[i + 2]] };
@@ -263,7 +263,7 @@ namespace AssetsModule {
 			if (!mesh) {
 				continue;
 			}
-			for (const auto& vertex : mesh->mesh.vertices) {
+			for (const auto& vertex : mesh->mesh.vertices.read()) {
 				const double row[4]{ 2.0 * vertex.position.x, 2.0 * vertex.position.y, 2.0 * vertex.position.z, 1.0 };
 				const double rhs = static_cast<double>(SFE::Math::dot(vertex.position, vertex.position));
 				for (int i = 0; i < 4; ++i) {

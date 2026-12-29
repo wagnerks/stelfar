@@ -14,6 +14,10 @@ namespace SFE::FreeFly {
 	// the pitch held within +-90 when `constrainPitch`.
 	Math::Vec3 look(const Math::Vec3& rotate, float dx, float dy, float sensitivity, bool constrainPitch = true);
 
+	// How many times its set speed it flies after the wheel turned `wheel` notches from `times`: each notch up a quarter
+	// faster, each down as much slower, so that a notch is as much of a change near and far.
+	float faster(float times, float wheel);
+
 	// The field of view after the wheel turned by `wheel`, within [1, 90] degrees.
 	float zoom(float fov, float wheel);
 }

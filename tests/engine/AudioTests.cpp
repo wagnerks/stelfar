@@ -1,14 +1,19 @@
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include <json/value.h>
 
 #include "EngineTestFixture.h"
 #include "componentsModule/AudioSourceComponent.h"
 #include "componentsModule/TransformComponent.h"
 #include "ecss/Registry.h"
+#include "systemsModule/HeardRecorder.h"
 #include "systemsModule/systems/AudioSystem.h"
 
 namespace SFE::EngineTests {
@@ -16,10 +21,10 @@ namespace SFE::EngineTests {
 
 	namespace {
 		// A second of silence: 16-bit mono PCM.
-		std::filesystem::path writeWav() {
+		std::filesystem::path writeWav(const uint32_t seconds = 1) {
 			constexpr uint32_t kRate = 48000;
-			constexpr uint32_t kDataSize = kRate * 2;
-			const auto path = std::filesystem::temp_directory_path() / "sfe_audio_test.wav";
+			const uint32_t kDataSize = kRate * 2 * seconds;
+			const auto path = std::filesystem::temp_directory_path() / (seconds == 1 ? "sfe_audio_test.wav" : "sfe_audio_long_test.wav");
 			std::ofstream out(path, std::ios::binary);
 			const auto u32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
 			const auto u16 = [&](uint16_t v) { out.write(reinterpret_cast<const char*>(&v), 2); };
@@ -174,6 +179,26 @@ namespace SFE::EngineTests {
 		EXPECT_NEAR(calls[0].first, 0.2f - kMargin, kNear);
 	}
 
+	// A recording that sounds nearly all its length: its usual level is the sound's own, and what is quieter in it, before
+	// the loud part and after, is still played.
+	TEST(AudioCuts, ARecordingFullOfSoundIsPlayedWhole) {
+		ASSERT_TRUE(audio());
+		const auto calls = audio()->findCalls(Recording().tone(0.2f, 0.15f).tone(0.7f, 0.6f).tone(0.3f, 0.15f).tone(0.25f, 0.f).write("full"), kGap, kLongest);
+		ASSERT_EQ(calls.size(), 1u);
+		EXPECT_NEAR(calls[0].first, 0.f, kNear);
+		EXPECT_GT(calls[0].first + calls[0].second, 1.2f);
+	}
+
+	// Calls over a steady noise stay calls: the noise between them is not taken for more of them.
+	TEST(AudioCuts, CallsOverNoiseStayApart) {
+		ASSERT_TRUE(audio());
+		const auto calls = audio()->findCalls(Recording().tone(0.6f, 0.05f).tone(0.3f, 0.7f).tone(0.6f, 0.05f).tone(0.3f, 0.7f).tone(0.6f, 0.05f).write("noise_bed"), kGap, kLongest);
+		ASSERT_EQ(calls.size(), 2u);
+		EXPECT_NEAR(calls[0].first, 0.6f - kMargin, kNear);
+		EXPECT_LT(calls[0].second, 0.3f + 0.2f);
+		EXPECT_NEAR(calls[1].first, 1.5f - kMargin, kNear);
+	}
+
 	// A start is judged by what will be played: something loud further on than `maxLength` does not make the long quiet
 	// sound before it silence.
 	TEST(AudioCuts, WhatIsTooFarToBePlayedDoesNotMoveTheStart) {
@@ -206,6 +231,41 @@ namespace SFE::EngineTests {
 			audio()->stopVoice(voice);
 		}
 		EXPECT_EQ(audio()->voiceAt(quarter), 0.f) << "a voice stopped is nowhere";
+	}
+
+	// A recording is decoded off this thread: its voice waits for it, not ended meanwhile, then plays from where it was asked
+	// to. Nothing asking for it, it is let go of.
+	TEST(AudioTest, ARecordingIsHeldOnlyWhileItIsPlayed) {
+		ASSERT_TRUE(audio());
+		for (int i = 0; i < 40; ++i) {
+			audio()->update(2.f);
+		}
+		const size_t held = audio()->recordingsHeld();
+		EXPECT_EQ(held, 0u) << "what the other tests played";
+		const auto longOne = writeWav(60).string();
+		const uint32_t voice = audio()->startVoice(longOne, true, false, 0.5f);
+		const uint32_t slice = audio()->startSlice(longOne, 40.f, 5.f, 1.f);
+		ASSERT_NE(voice, 0u);
+		ASSERT_NE(slice, 0u);
+		EXPECT_EQ(audio()->recordingsHeld(), held + 1);
+		for (int i = 0; i < 1000 && audio()->voiceAt(slice) < 0.6f; ++i) {
+			EXPECT_FALSE(audio()->voiceEnded(slice));
+			EXPECT_FALSE(audio()->voiceEnded(voice));
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			audio()->update(0.f);
+		}
+		EXPECT_NEAR(audio()->voiceAt(voice), 0.5f, 0.05f);
+		EXPECT_NEAR(audio()->voiceAt(slice), 40.f / 60.f, 0.05f);
+		EXPECT_FALSE(audio()->voiceEnded(slice));
+		audio()->stopVoice(voice);
+		audio()->stopVoice(slice);
+		for (int i = 0; i < 40; ++i) {
+			audio()->update(2.f);
+		}
+		EXPECT_EQ(audio()->recordingsHeld(), held);
+		const uint32_t again = audio()->startVoice(longOne, false, false);
+		EXPECT_NE(again, 0u) << "asked for again, it is there again";
+		audio()->stopVoice(again);
 	}
 
 	// A room the listener is in, turned a quarter about the vertical, 4 m long across the world's x: what sounds outside
@@ -316,5 +376,29 @@ namespace SFE::EngineTests {
 		EXPECT_NEAR(notes.y, 107.19f, 0.05f);
 		EXPECT_NEAR(notes.z, 131.92f, 0.05f);
 		EXPECT_EQ(SystemsModule::AudioSystem::modesOf({ 0.f, 1.f, 1.f }).x, 0.f);
+	}
+
+	// The mix is kept for the seconds asked, two ears of however many channels, and written once whole, with how loud it was.
+	TEST(HeardRecorder, KeepsTheMixForTheSecondsAsked) {
+		namespace Heard = SystemsModule::HeardRecorder;
+		const auto path = std::filesystem::temp_directory_path() / "sfe_heard_test.wav";
+		std::filesystem::remove(path);
+		const std::vector<float> block(480 * 4, 0.5f);
+		Heard::take(block.data(), 480, 4, 48000); // nobody asked
+		Json::Value args;
+		args["path"] = path.string();
+		args["seconds"] = 0.1f;
+		EXPECT_EQ(Heard::command(args), "recording");
+		for (int i = 0; i < 9; ++i) {
+			Heard::take(block.data(), 480, 4, 48000);
+		}
+		EXPECT_TRUE(Heard::running());
+		EXPECT_EQ(Heard::command({}), "recording");
+		Heard::take(block.data(), 480, 4, 48000);
+		EXPECT_FALSE(Heard::running());
+		const auto said = Heard::command({});
+		EXPECT_NE(said.find("rms -6 dB, peak -6 dB"), std::string::npos) << said;
+		EXPECT_EQ(std::filesystem::file_size(path), 44u + 4800u * 2 * 2);
+		std::filesystem::remove(path);
 	}
 }

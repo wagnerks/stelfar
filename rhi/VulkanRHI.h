@@ -24,6 +24,7 @@
 #include "rhi/RenderHardwareInterface.h"
 #include "rhi/SpirvReflect.h"
 #include "rhi/UploadArena.h"
+#include "rhi/VulkanMemoryReport.h"
 #include "rhi/VulkanUpscaler.h"
 
 namespace SFE::Render
@@ -155,7 +156,8 @@ namespace SFE::Render
 
 	struct VkShaderModuleResource {
 		VkShaderModule module = VK_NULL_HANDLE;
-		ShaderModuleDesc desc{};
+		ShaderModuleDesc desc{}; // its source let go of once compiled
+		uint64_t text = 0;       // shaderTextKey of it
 		// Modules are shared per SPIR-V name; every create is one reference, every destroy drops one.
 		uint32_t refs = 0;
 		// What its SPIR-V binds and whether its entry point uses each (reflectSpirv): the layout and draw checks'.
@@ -234,6 +236,7 @@ namespace SFE::Render
 		void cleanup() override;
 		void waitIdle() override;
 		GpuMemory gpuMemory() const override;
+		std::vector<DriverGroup> driverGroups() const override;
 
 		PipelineHandle createGraphicsPipeline(const GraphicsPipelineDesc& desc) override;
 		PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) override;
@@ -298,7 +301,9 @@ namespace SFE::Render
 		void cmdEndRegion(CommandListHandle cmd) override;
 		const char* deviceName() const override { return m_deviceName.c_str(); }
 		uint32_t shadingRateTexel() const override { return m_shadingRateTexel; }
-		const char* upscaler() const override { return m_upscaler.available() ? "DLSS" : nullptr; }
+		const char* upscaler() const override { return m_upscalerDevice && !m_upscaler.refused() ? "DLSS" : nullptr; }
+		void useUpscaler(bool on) override;
+		bool upscalerReady() const override { return m_upscaler.ready(); }
 		// The inputs as every pass leaves what it drew (SHADER_READ_ONLY_OPTIMAL), the output taken to GENERAL for it and
 		// given back; what NGX binds is forgotten after, so the list binds again before its next draw (VulkanUpscaler.cpp).
 		bool cmdUpscale(CommandListHandle cmd, const UpscaleDesc& desc) override;
@@ -463,9 +468,6 @@ namespace SFE::Render
 		bool createSceneCommandPool();
 		bool createBlitPipeline();
 		void destroyBlitPipeline();
-		bool createPipelineCache();
-		void savePipelineCache();
-		void destroyPipelineCache();
 		void recordPresentBlit(VkCommandBuffer cmd, uint32_t imageIndex);
 		void recycleSceneList(CommandListHandle handle);
 		bool prepareInlinePresent();
@@ -503,6 +505,10 @@ namespace SFE::Render
 		uint32_t m_shadingRateTexel = 0;
 		// VK_KHR_shader_clock's subgroup clock: the pixel cost view's.
 		bool m_shaderClock = false;
+		// The device tells what the process has taken of its memory (VK_EXT_memory_budget), and of the driver's own
+		// allocations where it was asked to (SFE_ALLOCATION_TRACE).
+		bool m_memoryBudget = false;
+		std::unique_ptr<VulkanMemoryReport> m_memoryReport;
 		// DLSS (VulkanUpscaler): the instance and then the device made with the extensions it asks for, and NGX on it.
 		VulkanUpscaler m_upscaler;
 		bool m_upscalerInstance = false;
@@ -552,7 +558,6 @@ namespace SFE::Render
 		VkDescriptorSetLayout m_emptySetLayout = VK_NULL_HANDLE;
 		// Compat ids of every pipeline layout built, for the draw check.
 		LayoutCompat m_layoutCompat;
-		VkPipelineCache m_pipelineCache = VK_NULL_HANDLE;
 		std::vector<VkCommandBuffer> m_commandBuffers;
 		// submitImmediate's: each its own pool, buffer and fence, the fence unsignalled while it is free.
 		struct Immediate {

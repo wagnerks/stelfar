@@ -1,6 +1,7 @@
 #include "FreeFly.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace SFE::FreeFly {
 	Math::Vec3 offset(Move move, const Math::Vec3& forward, const Math::Vec3& right, float velocity) {
@@ -41,6 +42,10 @@ namespace SFE::FreeFly {
 			pitch = (std::min)((std::max)(pitch, -90.f), 90.f);
 		}
 		return { pitch, yaw, 0.f };
+	}
+
+	float faster(const float times, const float wheel) {
+		return times * std::pow(1.25f, wheel);
 	}
 
 	float zoom(float fov, float wheel) {

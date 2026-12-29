@@ -28,6 +28,9 @@ namespace SFE {
 		// The font a model's text is set in where the model names none (ModelText), as content paths go. Empty: the
 		// engine's own (Fonts::kBuiltIn).
 		std::string modelTextFont;
+		// A font for the debug windows' letters that ImGui's own has none of (Cyrillic), as content paths go. Empty: none, those
+		// letters are question marks there.
+		std::string debugLettersFont;
 		// The command, run by cmd.exe, that rebuilds the object files this program is made of -- its libraries', not the
 		// program, in use while it runs -- for the running code to be patched from them (hotPatchModule/HotPatch.h, the
 		// bridge command hotPatch). Empty: patched only from object files something else rebuilt.

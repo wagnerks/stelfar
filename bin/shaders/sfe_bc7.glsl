@@ -9,7 +9,11 @@
 // (mode 6: what goes together -- a texel's cover and all that is times it), and three along a line and the fourth along one
 // of its own, 4 steps each, whichever of the four it is (mode 5: a channel that goes its own way). The first is fitted;
 // where it is not near enough, the second with the fourth its texels' spread tells best, and the nearer is taken.
+// An includer that keeps them elsewhere (the group's shared memory) defines SFE_BC7_TEXEL(i), the i-th, before.
+#ifndef SFE_BC7_TEXEL
 vec4 sfeBc7Texels[16];
+#define SFE_BC7_TEXEL(i) sfeBc7Texels[i]
+#endif
 
 // A line of values and each texel's place on it: the ends as the block keeps them, 0..255, the places 4 bits a texel, the
 // first in the lowest, and the squares of what each texel is off by, summed.
@@ -62,7 +66,7 @@ SfeBc7Line sfeBc7Place(vec4 from, vec4 to, uint kind, vec4 of) {
     float whole = dot(along, along);
     along = whole > 0.0f ? along * (float(steps - 1u) / whole) : vec4(0.0f);
     for (uint i = 0u; i < 16u; ++i) {
-        vec4 v = sfeBc7Texels[i] * of;
+        vec4 v = SFE_BC7_TEXEL(i) * of;
         uint place = uint(clamp(floor(dot(v - line.from, along) + 0.5f), 0.0f, float(steps - 1u)));
         float w = sfeBc7Weight(place, steps);
         vec4 off = floor((line.from * (64.0f - w) + line.to * w + 32.0f) / 64.0f) - v;
@@ -90,12 +94,12 @@ SfeBc7Spread sfeBc7SpreadOf() {
     SfeBc7Spread spread;
     spread.mean = vec4(0.0f);
     for (uint i = 0u; i < 16u; ++i) {
-        spread.mean += sfeBc7Texels[i];
+        spread.mean += SFE_BC7_TEXEL(i);
     }
     spread.mean = spread.mean / 16.0f;
     spread.squares = mat4(0.0f);
     for (uint i = 0u; i < 16u; ++i) {
-        vec4 d = sfeBc7Texels[i] - spread.mean;
+        vec4 d = SFE_BC7_TEXEL(i) - spread.mean;
         spread.squares[0] += d * d.x;
         spread.squares[1] += d * d.y;
         spread.squares[2] += d * d.z;
@@ -136,7 +140,7 @@ SfeBc7Line sfeBc7Fit(uint kind, SfeBc7Spread spread, vec4 of) {
     float lo = 1e30f;
     float hi = -1e30f;
     for (uint i = 0u; i < 16u; ++i) {
-        float along = dot(sfeBc7Texels[i] - spread.mean, way);
+        float along = dot(SFE_BC7_TEXEL(i) - spread.mean, way);
         lo = min(lo, along);
         hi = max(hi, along);
     }
@@ -155,8 +159,8 @@ SfeBc7Line sfeBc7Fit(uint kind, SfeBc7Spread spread, vec4 of) {
             aa += a * a;
             ab += a * b;
             bb += b * b;
-            at += sfeBc7Texels[i] * a;
-            bt += sfeBc7Texels[i] * b;
+            at += SFE_BC7_TEXEL(i) * a;
+            bt += SFE_BC7_TEXEL(i) * b;
         }
         float det = aa * bb - ab * ab;
         if (det < 1e-4f) {
@@ -171,22 +175,20 @@ SfeBc7Line sfeBc7Fit(uint kind, SfeBc7Spread spread, vec4 of) {
 }
 
 // The block as it is written, its bits from the lowest on.
-uint sfeBc7Words[4];
+uvec4 sfeBc7Words;
 uint sfeBc7At;
 void sfeBc7Put(uint value, uint bits) {
     uint word = sfeBc7At >> 5u;
     uint shift = sfeBc7At & 31u;
-    sfeBc7Words[word] |= value << shift;
+    // By which word it is, not by a number into them: so nothing of a thread's own is read by a number (impostor_pack.cs).
+    sfeBc7Words |= uvec4(equal(uvec4(word), uvec4(0u, 1u, 2u, 3u))) * (value << shift);
     if (shift + bits > 32u) {
-        sfeBc7Words[word + 1u] |= value >> (32u - shift);
+        sfeBc7Words |= uvec4(equal(uvec4(word + 1u), uvec4(0u, 1u, 2u, 3u))) * (value >> (32u - shift));
     }
     sfeBc7At += bits;
 }
 void sfeBc7Begin() {
-    sfeBc7Words[0] = 0u;
-    sfeBc7Words[1] = 0u;
-    sfeBc7Words[2] = 0u;
-    sfeBc7Words[3] = 0u;
+    sfeBc7Words = uvec4(0u);
     sfeBc7At = 0u;
 }
 
@@ -311,13 +313,13 @@ void sfeBc7PackMarked() {
     uint firstCount = 0u;
     uint secondCount = 0u;
     for (uint i = 0u; i < 16u; ++i) {
-        float mark = sfeBc7Texels[i].w;
+        float mark = SFE_BC7_TEXEL(i).w;
         if (mark < 0.0f || mark == first || mark == second) {
             continue;
         }
         uint count = 0u;
         for (uint j = i; j < 16u; ++j) {
-            count += sfeBc7Texels[j].w == mark ? 1u : 0u;
+            count += SFE_BC7_TEXEL(j).w == mark ? 1u : 0u;
         }
         if (count > firstCount) {
             second = first;
@@ -339,7 +341,7 @@ void sfeBc7PackMarked() {
     marks.places1 = 0u;
     marks.error = 0.0f;
     for (uint i = 0u; i < 16u; ++i) {
-        float mark = sfeBc7Texels[i].w;
+        float mark = SFE_BC7_TEXEL(i).w;
         if (mark >= 0.0f && mark != first && mark == second) {
             if (i < 8u) {
                 marks.places0 |= 3u << (4u * i);

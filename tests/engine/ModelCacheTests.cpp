@@ -36,7 +36,7 @@ namespace SFE::ModelCacheTests {
 			v.normal = { 0.f, 1.f, 0.f };
 			v.boneIDs[0] = i % 3;
 			v.weights[0] = 1.f;
-			p.mesh.vertices.push_back(v);
+			p.mesh.vertices.edit().push_back(v);
 		}
 		for (int i = 0; i + 2 < vertices; ++i) {
 			p.mesh.indices.insert(p.mesh.indices.end(), { static_cast<unsigned>(i), static_cast<unsigned>(i + 1), static_cast<unsigned>(i + 2) });
@@ -146,7 +146,7 @@ namespace SFE::ModelCacheTests {
 			const auto& a = (*was).value;
 			const auto& b = node.value;
 			ASSERT_EQ(a.mesh.vertices.size(), b.mesh.vertices.size()) << a.nodeName;
-			EXPECT_EQ(0, std::memcmp(a.mesh.vertices.data(), b.mesh.vertices.data(), a.mesh.vertices.size() * sizeof(Vertex3D))) << a.nodeName;
+			EXPECT_EQ(0, std::memcmp(a.mesh.vertices.read().data(), b.mesh.vertices.read().data(), a.mesh.vertices.size() * sizeof(Vertex3D))) << a.nodeName;
 			EXPECT_EQ(a.mesh.indices, b.mesh.indices) << a.nodeName;
 			EXPECT_EQ(a.mesh.lodIndices, b.mesh.lodIndices) << a.nodeName;
 			EXPECT_EQ(a.mesh.lodErrors, b.mesh.lodErrors) << a.nodeName;
@@ -397,7 +397,7 @@ namespace SFE::ModelCacheTests {
 		const auto& parts = (*model->getLODs())[0].meshes;
 		ASSERT_EQ(parts.size(), 1u);
 		ASSERT_EQ(parts.front()->mesh.vertices.size(), 3u);
-		for (const auto& v : parts.front()->mesh.vertices) {
+		for (const auto& v : parts.front()->mesh.vertices.read()) {
 			EXPECT_EQ(v.boneIDs[0], static_cast<int>(boneOf(kJoints - 1)->id));
 			EXPECT_FLOAT_EQ(v.weights[0], 1.f);
 			for (int i = 1; i < 4; ++i) {
@@ -421,6 +421,26 @@ namespace SFE::ModelCacheTests {
 		EXPECT_EQ(grey->format, Render::TextureFormat::BC4_UNORM);
 	}
 
+	// An array given other files keeps its handle, so whatever draws with it goes on; one of them missing leaves it as it was.
+	TEST(TextureArray, HoldsOtherLayersInPlace) {
+		const ScratchRoot root;
+		writePicture(root.dir() / "textures/array_first.tga");
+		writePicture(root.dir() / "textures/array_second.tga");
+		auto* array = TextureHandler::loadTextureArray("test: changed", { "textures/array_first.tga" });
+		ASSERT_TRUE(array->isValid());
+		const auto handle = array->texture;
+		auto none = TextureHandler::makeTextureArray("test: changed", { "textures/array_first.tga", "textures/array_missing.tga" });
+		EXPECT_FALSE(none);
+		TextureHandler::changeTextureArray(*array, std::move(none));
+		EXPECT_EQ(array->texture.id, handle.id);
+		auto two = TextureHandler::makeTextureArray("test: changed", { "textures/array_first.tga", "textures/array_second.tga" });
+		ASSERT_TRUE(two);
+		TextureHandler::changeTextureArray(*array, std::move(two));
+		EXPECT_EQ(array->texture.id, handle.id);
+		EXPECT_TRUE(array->isValid());
+		EXPECT_EQ(TextureHandler::loadTextureArray("test: changed", { "textures/array_first.tga" }), array) << "it is the one of its name still";
+	}
+
 	// A model's hold re-takes what its slots name and asks nothing: a texture read already, by whoever read it first and
 	// however -- as a text model reads its font's picture raw -- is held as it was read, the one texture of its path, with
 	// nothing said of a request that disagrees. The model comes from its cache, whose textures only the hold reads.
@@ -440,7 +460,7 @@ namespace SFE::ModelCacheTests {
 			Vertex3D v;
 			v.position = { static_cast<float>(i % 2), static_cast<float>(i / 2), 0.f };
 			v.normal = { 0.f, 0.f, 1.f };
-			held.mesh.vertices.push_back(v);
+			held.mesh.vertices.edit().push_back(v);
 		}
 		held.mesh.indices = { 0, 1, 2 };
 		held.material[DIFFUSE].path = kPicture;

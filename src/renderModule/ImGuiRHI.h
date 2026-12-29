@@ -14,6 +14,8 @@ namespace SFE::Render {
 		void shutdown();
 		void createFontsTexture();
 		void render(CommandListHandle cmd, ImDrawData* drawData, FramebufferHandle target, int width, int height);
+		// The texture as an ImGui picture (ImGui::Image, ImDrawList::AddImage): alive while the frame it is drawn in is. Any thread.
+		static void* pictureOf(TextureHandle texture);
 		bool ready() const { return static_cast<bool>(mPipeline); }
 
 	private:

@@ -267,7 +267,7 @@ namespace SFE {
 		std::unordered_map<Mesh<Vertex3D>*, RenderMeshData> mMeshVAO;
 		// What reshape was given and is not made yet.
 		struct Shape {
-			std::vector<Vertex3D> vertices;
+			VertexList<Vertex3D> vertices;
 			std::vector<float> lodErrors;
 		};
 		std::unordered_map<Mesh<Vertex3D>*, Shape> mReshaped;

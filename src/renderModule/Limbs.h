@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <vector>
 #include "assetsModule/modelModule/Vertex.h"
+#include "assetsModule/modelModule/VertexList.h"
 #include "rhi/RenderHardwareInterface.h"
 
 #include "renderModule/GpuShared.h"
@@ -30,7 +31,7 @@ namespace SFE::Render {
 		// The model `path`'s limbs (its .limbs beside it) put in the store, and each vertex of `meshes` naming one pointed
 		// at its place (point). Any thread, before the meshes go to the device. False when it has none or its file does
 		// not read (logged); its vertices are left as they are.
-		bool attach(const std::string& path, const std::vector<std::vector<Vertex3D>*>& meshes);
+		bool attach(const std::string& path, const std::vector<VertexList<Vertex3D>*>& meshes);
 
 		// The records of a .limbs file's bytes, false when they are not one.
 		static bool read(const std::vector<unsigned char>& bytes, std::vector<SfeLimb>& out);

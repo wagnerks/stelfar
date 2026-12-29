@@ -1,4 +1,5 @@
 ﻿#include "Engine.h"
+#include "core/AllocationTrace.h"
 #include "core/BinaryCache.h"
 #include "core/LoadTrace.h"
 #include "renderModule/WhileUsed.h"
@@ -26,6 +27,8 @@
 #include "Pacing.h"
 #include "Params.h"
 #include "Pending.h"
+#include "Scenes.h"
+#include "WorldState.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "assetsModule/shaderModule/ShaderReloads.h"
 #include "logsModule/logger.h"
@@ -36,6 +39,7 @@
 #include "componentsModule/CameraComponent.h"
 #include "componentsModule/DebugDataComponent.h"
 #include "componentsModule/TransformComponent.h"
+#include "systemsModule/HeardRecorder.h"
 #include "systemsModule/systems/CameraSystem.h"
 #include "systemsModule/systems/RenderSystem.h"
 #include "windowsModule/Window.h"
@@ -234,16 +238,88 @@ namespace SFE {
 		SFE::LogsModule::Logger::LOG_INFO("engine thread initialized");
 	}
 
-	void Engine::start() {
+	void Engine::worldBuilt() {
 		// The load's bar off the window, its picture let go of, before the device goes to its own thread.
 		Render::LoadBar::stop();
 		// Settled at the first update, for every tick system whenever it was added: stepped from the frame for a fixed step
 		// or a capture, each on a thread of its own in real time.
-		const bool wallClock = realTime(*mConfig);
-		ECSHandler::systemManager().setStepTickSystems(!wallClock);
+		ECSHandler::systemManager().setStepTickSystems(!realTime(*mConfig));
 		// After every system: the window's input goes to the observers they are.
 		CoreModule::InputHandler::init(mWindow);
 		addRuntimeCommands();
+	}
+
+	void Engine::takeDevice() {
+		if (Render::DeviceThread::running()) {
+			const bool context = mWindow && mWindow->getWindow() && activeGraphicsBackend() == GraphicsBackend::OpenGL;
+			Render::DeviceThread::stop([context] {
+				if (context) {
+					glfwMakeContextCurrent(nullptr);
+				}
+			});
+		}
+		if (mWindow && mWindow->getWindow() && activeGraphicsBackend() == GraphicsBackend::OpenGL) {
+			glfwMakeContextCurrent(mWindow->getWindow());
+		}
+	}
+
+	void Engine::finishDevice() {
+		if (Render::DeviceThread::running()) {
+			Render::DeviceThread::run([this] {
+				if (mRHI) {
+					mRHI->waitIdle();
+				}
+			}, "Device idle");
+		}
+		takeDevice();
+		if (mRHI) {
+			mRHI->waitIdle();
+		}
+	}
+
+	void Engine::giveDevice() {
+		GLFWwindow* context = activeGraphicsBackend() == GraphicsBackend::OpenGL && mWindow ? mWindow->getWindow() : nullptr;
+		if (context) {
+			glfwMakeContextCurrent(nullptr);
+		}
+		Render::DeviceThread::start([context] {
+			if (context) {
+				glfwMakeContextCurrent(context);
+			}
+		});
+	}
+
+	void Engine::remakeWorld(const std::function<void()>& build) {
+		// What the world has under way done with while all of it is there: the frame the device records, the workers' tasks and
+		// what those queue for this thread.
+		Tasks::waitIdle();
+		finishDevice();
+		mCore.endWorld();
+		Tasks::waitIdle();
+		WorldState::reset();
+		if (mRHI) {
+			// The window's picture was the renderer's that went. What that world had on the device goes as the bar's frames
+			// begin, before the next one's is made.
+			mRHI->setPresentBlitSource({}, {});
+		}
+		// The names of the world that went are taken by the next one's.
+		RuntimeBridge::RuntimeBridge::instance()->renewCommands();
+		mCore.beginWorld();
+		Render::LoadBar::start();
+		build();
+		worldBuilt();
+		giveDevice();
+		// The next frame's step from here, its mean of its own frames.
+		if (realTime(*mConfig)) {
+			mLastFrame = clockSeconds();
+		}
+		mRecentCount = 0;
+		mRecentNext = 0;
+	}
+
+	void Engine::start() {
+		worldBuilt();
+		const bool wallClock = realTime(*mConfig);
 		// The backend the device is on, changed to another from here or made anew on it (askBackend), and what the last
 		// change said.
 		DebugPanels::add("Engine", "Backend", [this] {
@@ -261,21 +337,14 @@ namespace SFE {
 				ImGui::TextWrapped("Last change: %s", last.c_str());
 			}
 		}, { 320.f, 190.f });
+		DebugPanels::add("Scene", "Scenes", [] { Scenes::drawPanel(); }, { 380.f, 520.f });
 		if (activeGraphicsBackend() == GraphicsBackend::OpenGL) {
 			glfwSwapInterval(0);
 		}
 		// The device goes to a thread of its own from here (renderModule/DeviceThread.h): the load before used it from this
 		// one. OpenGL's context goes with it, current on one thread at a time.
 		takeSurface();
-		GLFWwindow* context = activeGraphicsBackend() == GraphicsBackend::OpenGL && mWindow ? mWindow->getWindow() : nullptr;
-		if (context) {
-			glfwMakeContextCurrent(nullptr);
-		}
-		Render::DeviceThread::start([context] {
-			if (context) {
-				glfwMakeContextCurrent(context);
-			}
-		});
+		giveDevice();
 		SFE::LogsModule::Logger::LOG_INFO("engine started (%s backend)",
 			graphicsBackendName(activeGraphicsBackend()));
 		// The frame limit from here: maxFps while the step is the wall clock's, none under a fixed step or a capture
@@ -400,6 +469,7 @@ namespace SFE {
 				options.kbps = args.get("kbps", options.kbps).asUInt();
 				return recorder.start(options);
 			});
+		bridge->addCommand("heard", SystemsModule::HeardRecorder::commandHelp(), [](const Json::Value& args) { return SystemsModule::HeardRecorder::command(args); });
 		bridge->addCommand("decal", Render::Decals::commandHelp(), [](const Json::Value& args) { return Render::Decals::instance().command(args); });
 		bridge->addCommand("materialPreview", Debug::MaterialPreview::commandHelp(), [](const Json::Value& args) { return Debug::MaterialPreview::command(args); });
 		bridge->addCommand("hotPatch", HotPatch::commandHelp(), [](const Json::Value& args) { return HotPatch::command(args); });
@@ -408,6 +478,7 @@ namespace SFE {
 				const auto path = args.isObject() ? args.get("path", "screenshot.png").asString() : std::string("screenshot.png");
 				return Render::captureFrameToPng(path) ? "written to " + path : "not written: " + path;
 			});
+		bridge->addCommand("allocations", AllocationTrace::commandHelp(), [](const Json::Value& args) { return AllocationTrace::command(args); });
 		// What the renderer holds, for a check that turning its passes on and off gives back what it took: the numbers of
 		// the overlay's memory line and of the passes' own targets, read by a script.
 		bridge->addCommand("passes",
@@ -437,10 +508,12 @@ namespace SFE {
 					Render::RenderHardwareInterface::GpuMemory memory;
 					std::vector<Render::RenderHardwareInterface::BufferGroup> buffers;
 					std::vector<Render::RenderHardwareInterface::TextureGroup> textures;
+					std::vector<Render::RenderHardwareInterface::DriverGroup> driver;
 					Render::DeviceThread::run([&] {
 						memory = mRHI->gpuMemory();
 						buffers = mRHI->bufferGroups();
 						textures = mRHI->textureGroups();
+						driver = mRHI->driverGroups();
 					}, "Device memory");
 					auto& kinds = out["memory"];
 					kinds["targets"] = static_cast<double>(memory.targets) / kMiB;
@@ -451,6 +524,16 @@ namespace SFE {
 					kinds["host"] = static_cast<double>(memory.host) / kMiB;
 					kinds["reserved"] = static_cast<double>(memory.reserved) / kMiB;
 					kinds["device"] = static_cast<double>(memory.device) / kMiB;
+					kinds["taken"] = static_cast<double>(memory.taken) / kMiB;
+					kinds["takenHost"] = static_cast<double>(memory.takenHost) / kMiB;
+					for (const auto& group : driver) {
+						Json::Value one;
+						one["name"] = group.what;
+						one["where"] = group.host ? "host" : "device";
+						one["count"] = group.count;
+						one["mib"] = static_cast<double>(group.bytes) / kMiB;
+						out["driver"].append(one);
+					}
 					auto& named = out["buffers"];
 					named = Json::arrayValue;
 					for (const auto& group : buffers) {
@@ -743,6 +826,11 @@ namespace SFE {
 				Render::DeviceThread::run([&said] { said = Render::readDrawCensus(); }, "Draw census read");
 				return said;
 			});
+		bridge->addCommand("scene",
+			"The scene that runs, and another in its place (SFE::Scenes): {\"load\": path under the content root} takes the "
+			"world down and puts it together round that scene at the start of the next frame, the window and what is loaded "
+			"kept; the one that runs begins anew. {} says which runs, how the last change went and every scene there is, as JSON.",
+			[](const Json::Value& args) { return Scenes::command(args.isObject() ? args.get("load", "").asString() : std::string{}); });
 		bridge->addCommand("reloadScene",
 			"The scene file read again, and what changed in it taken up: an entity moved, turned or scaled, a model "
 			"swapped, an entity new to the file made and one gone from it taken out, colliders with them. What a system "
@@ -989,6 +1077,8 @@ namespace SFE {
 				changeBackend(*asked);
 			}
 		}
+		// And another scene's world in this one's place, where that was.
+		Scenes::frame();
 
 		// The display the player set (Window::setDisplay), put on the screen between frames. A picture of another size has
 		// every pass make its targets again, and the camera takes its new shape.
@@ -1186,25 +1276,7 @@ namespace SFE {
 		Debug::LongFrameSampler::stop();
 		HotPatch::shutdown();
 		// The device back on this thread for the rest, as in the load: what was queued for it done first, the GPU idle.
-		if (Render::DeviceThread::running()) {
-			Render::DeviceThread::run([this] {
-				if (mRHI) {
-					mRHI->waitIdle();
-				}
-			}, "Device idle");
-			const bool context = mWindow && mWindow->getWindow() && activeGraphicsBackend() == GraphicsBackend::OpenGL;
-			Render::DeviceThread::stop([context] {
-				if (context) {
-					glfwMakeContextCurrent(nullptr);
-				}
-			});
-		}
-		if (mRHI) {
-			if (mWindow && mWindow->getWindow() && activeGraphicsBackend() == GraphicsBackend::OpenGL) {
-				glfwMakeContextCurrent(mWindow->getWindow());
-			}
-			mRHI->waitIdle();
-		}
+		finishDevice();
 		mCore.shutdown();
 		Tasks::shutdown();
 		if (mRHI) {
@@ -1259,17 +1331,7 @@ namespace SFE {
 #endif
 		// The device back on this thread while it changes; OpenGL's context with it.
 		const bool running = Render::DeviceThread::running();
-		if (running) {
-			const bool context = was == GraphicsBackend::OpenGL;
-			Render::DeviceThread::stop([context] {
-				if (context) {
-					glfwMakeContextCurrent(nullptr);
-				}
-			});
-		}
-		if (was == GraphicsBackend::OpenGL) {
-			glfwMakeContextCurrent(mWindow->getWindow());
-		}
+		takeDevice();
 
 		using Clock = std::chrono::steady_clock;
 		const auto began = Clock::now();
@@ -1310,15 +1372,7 @@ namespace SFE {
 
 		// The device's thread again, as start() made it.
 		if (running) {
-			GLFWwindow* context = activeGraphicsBackend() == GraphicsBackend::OpenGL ? mWindow->getWindow() : nullptr;
-			if (context) {
-				glfwMakeContextCurrent(nullptr);
-			}
-			Render::DeviceThread::start([context] {
-				if (context) {
-					glfwMakeContextCurrent(context);
-				}
-			});
+			giveDevice();
 		}
 		takeSurface();
 		const auto seconds = [](const Clock::time_point from, const Clock::time_point to) { return std::chrono::duration<double>(to - from).count(); };

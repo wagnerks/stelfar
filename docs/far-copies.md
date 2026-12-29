@@ -72,7 +72,8 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   depth, roughness, metal, occlusion and part. They are made on the GPU when a view wants them (`ImpostorBakePass`,
   before any view: the shape's parts drawn into 256 layers at once by its default surface -- maps, cut-outs, the
   material's decals, the application's dissolve hook --, and into 225 more from the ways it is measured from, then packed
-  into its place in the atlas), `Geometry/impostorBakes` (2) a frame. The atlas is `impostorLayers` (128, a MB each: BC7, packed on the
+  into its place in the atlas), `Geometry/impostorBakes` (2) a frame. The atlas is at the most `impostorLayers` (128, a MB each, as many
+  there as places are given in and sixteen to spare, `fitAtlas`: BC7, packed on the
   GPU as they are made, `impostor_pack.cs`, `sfe_bc7.glsl`: a frame read once by a work group, every level packed from
   what it read; `impostors drawn` and `impostors measured and packed` of the profile, at the most 1.2 and 1.4 ms) layers of 512x512, 16 cells each; a shape's place is a whole
   layer (32 texels a frame, 4 levels), a quarter (16) or a sixteenth (8). Frames and texels share the layer as the

@@ -6,6 +6,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "Asset.h"
@@ -75,6 +76,29 @@ namespace AssetsModule {
 		// A texture array, one layer per image in order, every image the same size and, compressed, the same format (a
 		// grey layer among colour ones is not); unflipped, with mips. Kept under `name`.
 		static Texture* loadTextureArray(const std::string& name, const std::vector<std::string>& paths);
+		// Layers made ready for an array to hold in place of its own (changeTextureArray); let go of with this if none took them.
+		class ArrayMade {
+		public:
+			ArrayMade() = default;
+			ArrayMade(ArrayMade&& other) noexcept { *this = std::move(other); }
+			ArrayMade& operator=(ArrayMade&& other) noexcept;
+			ArrayMade(const ArrayMade&) = delete;
+			ArrayMade& operator=(const ArrayMade&) = delete;
+			~ArrayMade();
+			explicit operator bool() const { return static_cast<bool>(mTexture); } // whether every image read
+		private:
+			friend TextureHandler;
+			std::vector<std::string> mPaths;
+			SFE::Render::TextureDesc mDesc;
+			SFE::Render::TextureHandle mTexture;
+		};
+		// The images of `paths` on the device, as loadTextureArray makes them; none if one does not read. Any thread; `name`
+		// is what is said of one that does not.
+		[[nodiscard]] static ArrayMade makeTextureArray(const std::string& name, const std::vector<std::string>& paths);
+		// `array`, made by loadTextureArray, holds `made` from the next list recorded on, its handle the same: whatever draws
+		// with it finds the new layers there. What it held is let go of once no frame in flight reads it. Any thread, one at a
+		// time an array.
+		static void changeTextureArray(Texture& array, ArrayMade made);
 		// A texture made otherwise than by this (texels made in memory, its own handles set by its maker) made with each
 		// device the same way: `make` sets its texture and sampler on the device there is, now and as a device is made
 		// again (Render::DeviceLife); what it had is let go of with the device. `make` keeps what it reads, the texture

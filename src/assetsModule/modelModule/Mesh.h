@@ -7,6 +7,7 @@
 
 #include "Material.h"
 #include "Vertex.h"
+#include "VertexList.h"
 #include "BoundingVolume.h"
 
 namespace SFE {
@@ -18,7 +19,7 @@ namespace SFE {
 		Mesh(std::vector<VertexType>&& vertices, std::vector<unsigned int>&& indices = {}) : indices(std::move(indices)), vertices(std::move(vertices)){}
 
 		std::vector<unsigned int> indices;
-		std::vector<VertexType> vertices;
+		VertexList<VertexType> vertices;
 		// Coarser index sets over the same vertices, each about half the triangles of the one before it.
 		// A distant model drawn from these has triangles bigger than a pixel, which is the only thing that
 		// stops its silhouette from boiling; no amount of temporal filtering fixes geometry that small.
@@ -26,7 +27,7 @@ namespace SFE {
 		// How far each of them strays from the full mesh, a share of its extent: a level is drawn once that is under a pixel.
 		std::vector<float> lodErrors;
 		// How large the things its shape is made of are, a share of its extent: what a change is weighed against
-		// (noticedError). Its smallest loose piece; 1 for a mesh of one piece; 1 and more for one of many
+		// (noticedError). The breadth of its narrowest loose piece, a pole's its thickness; 1 and more for a mesh of many
 		// (kLoosePiecesLeast), whose pieces are read together as leaves are. 0 where it was not told: every change then counts whole.
 		float detail = 0.f;
 		// And the widest piece of the full mesh each has none of left, a share of its extent: a piece gone is not an edge

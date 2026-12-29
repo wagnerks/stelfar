@@ -122,8 +122,9 @@ namespace AssetsModule::ModelText {
 			const Vec2 middle = (inkLow + inkHigh) * 0.5f;
 
 			auto& mesh = out.mesh;
+			auto& vertices = mesh.vertices.edit();
 			for (const auto& quad : quads) {
-				const auto base = static_cast<unsigned>(mesh.vertices.size());
+				const auto base = static_cast<unsigned>(vertices.size());
 				const Vec2 corners[4] = { quad.low, { quad.high.x, quad.low.y }, quad.high, { quad.low.x, quad.high.y } };
 				const Vec2 uvs[4] = { quad.uvLow, { quad.uvHigh.x, quad.uvLow.y }, quad.uvHigh, { quad.uvLow.x, quad.uvHigh.y } };
 				for (int k = 0; k < 4; ++k) {
@@ -137,7 +138,7 @@ namespace AssetsModule::ModelText {
 					vertex.tangent = { 1.f, 0.f, 0.f };
 					vertex.biTangent = { 0.f, 1.f, 0.f };
 					vertex.color = { 1.f, 1.f, 1.f, 1.f };
-					mesh.vertices.push_back(vertex);
+					vertices.push_back(vertex);
 				}
 				for (const unsigned k : { 0u, 1u, 2u, 0u, 2u, 3u }) {
 					mesh.indices.push_back(base + k);

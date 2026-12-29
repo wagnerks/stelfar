@@ -182,7 +182,7 @@ namespace SFE::Render {
 		}
 	}
 
-	bool Limbs::attach(const std::string& path, const std::vector<std::vector<Vertex3D>*>& meshes) {
+	bool Limbs::attach(const std::string& path, const std::vector<VertexList<Vertex3D>*>& lists) {
 		auto file = FileSystem::resolve(path);
 		file.replace_extension(".limbs");
 		std::error_code error;
@@ -195,6 +195,10 @@ namespace SFE::Render {
 		if (!read(bytes, records)) {
 			LogsModule::Logger::LOG_ERROR("Limbs: %s is not a limbs file; the model stands still in the wind", file.string().c_str());
 			return false;
+		}
+		std::vector<std::vector<Vertex3D>*> meshes;
+		for (auto* list : lists) {
+			meshes.push_back(&list->edit());
 		}
 		speedSums(records, meshes);
 		uint32_t first = 0;

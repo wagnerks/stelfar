@@ -95,7 +95,8 @@ namespace SFE::Render {
 			return {};
 		}
 		d12::ShaderModule module;
-		module.desc = desc;
+		module.desc = { desc.stage, desc.name, {} };
+		module.text = shaderTextKey(desc.source);
 		module.reflection = D3DShader::reflect(code);
 		if (!module.reflection.ok) {
 			RhiLog::error("D3D12RHI: cannot read the bindings of %s: %s", desc.name.c_str(), module.reflection.error.c_str());
@@ -550,7 +551,7 @@ namespace SFE::Render {
 				return;
 			}
 			auto source = h->loadShaderSource(module.desc.name);
-			if (source.empty() || source == module.desc.source) {
+			if (source.empty() || shaderTextKey(source) == module.text) {
 				return;
 			}
 			auto code = compileSpirv(module.desc.stage, module.desc.name, source, m->cacheDir);
@@ -563,7 +564,7 @@ namespace SFE::Render {
 				RhiLog::error("D3D12RHI: cannot read the bindings of %s; the old one stays", module.desc.name.c_str());
 				return;
 			}
-			module.desc.source = std::move(source);
+			module.text = shaderTextKey(source);
 			module.spirv = std::move(code);
 			module.reflection = std::move(reflection);
 			remade.push_back(id);

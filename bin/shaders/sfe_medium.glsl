@@ -70,5 +70,21 @@ float sfeMediumLength(SfeMedium m, vec3 eye, vec3 dir, float reach) {
     float average = x < 0.001 ? 1.0 - 0.5*x : (1.0 - exp(-x)) / x;
     return (hi - lo) * exp(-bottom / scale) * average;
 }
+
+// The same to the background, where nothing is drawn. Seen below the horizon, past the edge of what is, the plane a layer
+// lies on is no surface the ray ends at: what is behind is as far off as at the horizon, through as much of the layer as the
+// level ray goes, where that is more than the way down to the plane. Cut off there, the bare sky lay round a small world as
+// a bright strip under the haze of its horizon.
+float sfeMediumToBackground(SfeMedium m, vec3 eye, vec3 dir, float reach) {
+    float through = sfeMediumLength(m, eye, dir, reach);
+    if (int(m.axisShape.w + 0.5) == 0) {
+        float down = dot(dir, m.axisShape.xyz);
+        vec3 level = dir - m.axisShape.xyz * down;
+        if (down < 0.0 && dot(level, level) > 1e-8) {
+            through = max(through, sfeMediumLength(m, eye, normalize(level), reach));
+        }
+    }
+    return through;
+}
 #endif
 #endif

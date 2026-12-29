@@ -306,7 +306,28 @@ namespace SFE::Render {
 		return Json::writeString(writer, out);
 	}
 
-	GpuScene::GpuScene() : mCopies(std::make_unique<SceneCopies>()), mClusters(std::make_unique<SceneClusters>()) {}
+	namespace {
+		// The squares of the ground the copies' spots are kept by (GpuScene::mSquares), metres a side.
+		constexpr float kSquare = 16.f;
+		// A box over more squares than this is a wide one's (GpuScene::mWide): a building, a road's mesh, a lake.
+		constexpr double kWideSquares = 64.0;
+		int64_t squareKey(const int x, const int z) {
+			return (static_cast<int64_t>(x) << 32) ^ static_cast<uint32_t>(z);
+		}
+		int squareOf(const float at) {
+			return static_cast<int>(std::floor(at / kSquare));
+		}
+	}
+
+	std::unique_ptr<SceneCopies> GpuScene::makeCopies() {
+		// Asked for the copies in the tree alone, all of them placed (flushTree tells of one taken away as it goes).
+		return std::make_unique<SceneCopies>([this](const uint32_t object) {
+			const auto* placed = mPlaced.find(object);
+			return placed ? placed->place.matrix() : Math::Mat4{ 1.f };
+		});
+	}
+
+	GpuScene::GpuScene() : mCopies(makeCopies()), mClusters(std::make_unique<SceneClusters>()) {}
 
 	GpuScene::~GpuScene() {
 		// None once the engine has gone: its RHI took them with it.
@@ -328,9 +349,7 @@ namespace SFE::Render {
 		// again (rebuildAll, markDirty), its words and its bins with it.
 		mCopies.reset();
 		mClusters.reset();
-		for (auto& [id, placed] : mPlaced) {
-			placed.inTree = false;
-		}
+		mPlaced.each([](ecss::EntityId, Placed& placed) { placed.inTree = false; });
 		mTreeTouched.clear();
 		for (auto& data : mLists) {
 			retire(data.instances);
@@ -445,7 +464,7 @@ namespace SFE::Render {
 	void GpuScene::init() {
 		auto* rhi = Engine::instance()->rhi();
 		if (!mCopies) {
-			mCopies = std::make_unique<SceneCopies>();
+			mCopies = makeCopies();
 		}
 		if (!mClusters) {
 			mClusters = std::make_unique<SceneClusters>();
@@ -702,9 +721,7 @@ namespace SFE::Render {
 				mAdded.push_back(entity);
 			}
 			// And every copy placed, those in the tree too, which hold no instances: each one's transform goes up again.
-			for (const auto& [id, placed] : mPlaced) {
-				mAdded.push_back(id);
-			}
+			mPlaced.each([&](const ecss::EntityId id, const Placed&) { mAdded.push_back(id); });
 		}
 		// The placed copies came first: sorted, as RenderSystem stages them by runs of ids.
 		std::sort(mAdded.begin(), mAdded.end());
@@ -799,10 +816,8 @@ namespace SFE::Render {
 		}
 		mEntityRefs.clear();
 		// The entities' spots with their instances: each found again as it is added.
-		for (size_t id = 0; id < mSpots.size(); ++id) {
-			if (mSpots[id].known && !mPlaced.contains(static_cast<ecss::EntityId>(id))) {
-				dropSpot(static_cast<ecss::EntityId>(id));
-			}
+		for (const auto& [id, spot] : std::exchange(mSpots, {})) {
+			moveSpot(id, &spot, nullptr);
 		}
 		for (auto [entity, transform, meshComp] : ECSHandler::registry().view<const ComponentsModule::TransformMatComp, const MeshComponent>()) {
 			if (transform && meshComp) {
@@ -810,13 +825,13 @@ namespace SFE::Render {
 			}
 		}
 		// Each copy where it goes now: in the tree or in the lists.
-		for (auto& [id, placed] : mPlaced) {
+		mPlaced.each([&](const ecss::EntityId id, Placed& placed) {
 			if (const bool want = treeWanted(placed, materials); want != placed.inTree) {
 				placed.inTree = want;
 				mTreeTouched.push_back(id);
 			}
 			addPlaced(id, placed, materials);
-		}
+		});
 		flushTree();
 		// Adding one at a time grew every batch by doubling; lay them out again at the size they ended up.
 		for (auto& data : mLists) {
@@ -905,7 +920,35 @@ namespace SFE::Render {
 				return false;
 			}
 		}
-		return true;
+		// Every copy with a box in each square it covers and in no other, or among the wide ones.
+		size_t listed = 0;
+		size_t wide = 0;
+		bool lost = false;
+		const auto stands = [&](const ecss::EntityId id, const Spot& spot) {
+			const auto squares = squaresOf(spot);
+			if (squares.wide) {
+				++wide;
+				lost = lost || std::count(mWide.begin(), mWide.end(), id) != 1;
+			}
+			for (int z = squares.z0; z <= squares.z1; ++z) {
+				for (int x = squares.x0; x <= squares.x1; ++x) {
+					++listed;
+					const auto square = mSquares.find(squareKey(x, z));
+					lost = lost || square == mSquares.end() || std::count(square->second.begin(), square->second.end(), id) != 1;
+				}
+			}
+		};
+		mPlaced.each([&](const ecss::EntityId id, const Placed& placed) {
+			lost = lost || mSpots.contains(id);
+			stands(id, spotOf(placed));
+		});
+		for (const auto& [id, spot] : mSpots) {
+			stands(id, spot);
+		}
+		for (const auto& [key, ids] : mSquares) {
+			listed -= ids.size();
+		}
+		return !lost && listed == 0 && wide == mWide.size();
 	}
 
 	void GpuScene::compact(ListData& data) {
@@ -1039,8 +1082,8 @@ namespace SFE::Render {
 
 	void GpuScene::addEntity(const ecss::EntityId entity, GpuMaterialTable& materials) {
 		// A copy placed without an entity (place): its shape's instances.
-		if (const auto placed = mPlaced.find(entity); placed != mPlaced.end()) {
-			addPlaced(entity, placed->second, materials);
+		if (const auto* placed = mPlaced.find(entity)) {
+			addPlaced(entity, *placed, materials);
 			return;
 		}
 		static const ComponentsModule::MaterialComponent kNoMaterial;
@@ -1058,7 +1101,7 @@ namespace SFE::Render {
 		// Where it stands, for the near fade; near the camera, or with no box yet to tell whether it is: its G-buffer groups
 		// keep the near fade.
 		spotEntity(entity);
-		const bool boxed = static_cast<size_t>(entity) < mSpots.size() && mSpots[entity].known;
+		const bool boxed = mSpots.contains(entity);
 		const bool nearFade = !boxed || std::binary_search(mNearFade.begin(), mNearFade.end(), entity);
 		auto& refs = mEntityRefs[entity];
 
@@ -1117,19 +1160,6 @@ namespace SFE::Render {
 		mMaxEntity = (std::max)(mMaxEntity, entity);
 	}
 
-	namespace {
-		// The squares of the ground the copies' spots are kept by (GpuScene::mSquares), metres a side.
-		constexpr float kSquare = 16.f;
-		// A box over more squares than this is a wide one's (GpuScene::mWide): a building, a road's mesh, a lake.
-		constexpr double kWideSquares = 64.0;
-		int64_t squareKey(const int x, const int z) {
-			return (static_cast<int64_t>(x) << 32) ^ static_cast<uint32_t>(z);
-		}
-		int squareOf(const float at) {
-			return static_cast<int>(std::floor(at / kSquare));
-		}
-	}
-
 	uint32_t GpuScene::addShape(std::vector<ShapePart> parts, const Math::Vec3& boundsMin, const Math::Vec3& boundsMax,
 		std::shared_ptr<const VoxelModel> voxels) {
 		Shape shape;
@@ -1172,7 +1202,7 @@ namespace SFE::Render {
 		if (id == ecss::INVALID_ID) {
 			id = ECSHandler::registry().takeEntity();
 		}
-		mPlacedChanges.push_back({ PlacedChange::Kind::Place, id, shape, reach, transform });
+		mPlacedChanges.push_back({ PlacedChange::Kind::Place, id, shape, reach, Math::Affine::of(transform) });
 		return id;
 	}
 
@@ -1181,7 +1211,7 @@ namespace SFE::Render {
 	}
 
 	void GpuScene::movePlaced(const ecss::EntityId id, const Math::Mat4& transform) {
-		mPlacedChanges.push_back({ PlacedChange::Kind::Move, id, 0, 0.f, transform });
+		mPlacedChanges.push_back({ PlacedChange::Kind::Move, id, 0, 0.f, Math::Affine::of(transform) });
 	}
 
 	void GpuScene::posePlaced(const ecss::EntityId id, std::vector<Math::Mat4> bones) {
@@ -1196,8 +1226,8 @@ namespace SFE::Render {
 	}
 
 	uint32_t GpuScene::placedPoseBounds(const ecss::EntityId id) const {
-		const auto it = mPlaced.find(id);
-		return it == mPlaced.end() || it->second.shape >= mShapes.size() ? 0u : mShapes[it->second.shape].poseBounds;
+		const auto* placed = mPlaced.find(id);
+		return !placed || placed->shape >= mShapes.size() ? 0u : mShapes[placed->shape].poseBounds;
 	}
 
 	void GpuScene::reshapePlaced(const ecss::EntityId id, const uint32_t shape) {
@@ -1208,31 +1238,29 @@ namespace SFE::Render {
 		mPlacedChanges.push_back({ PlacedChange::Kind::Reach, id, 0, reach });
 	}
 
-	const Math::Mat4* GpuScene::placedTransform(const ecss::EntityId id) const {
-		const auto it = mPlaced.find(id);
-		return it == mPlaced.end() ? nullptr : &it->second.transform;
+	std::optional<Math::Mat4> GpuScene::placedTransform(const ecss::EntityId id) const {
+		const auto* placed = mPlaced.find(id);
+		return placed ? std::optional{ placed->place.matrix() } : std::nullopt;
 	}
 
 	std::vector<ecss::EntityId> GpuScene::placedIds() const {
 		std::vector<ecss::EntityId> ids;
 		ids.reserve(mPlaced.size());
-		for (const auto& [id, placed] : mPlaced) {
-			ids.push_back(id);
-		}
-		std::sort(ids.begin(), ids.end());
+		mPlaced.each([&](const ecss::EntityId id, const Placed&) { ids.push_back(id); });
 		return ids;
 	}
 
-	void GpuScene::boundPlaced(Placed& placed) const {
+	GpuScene::Spot GpuScene::spotOf(const Placed& placed) const {
 		const auto& shape = mShapes[placed.shape];
 		const Math::Vec3 centre = (shape.boundsMin + shape.boundsMax) * 0.5f;
 		const Math::Vec3 extents = (shape.boundsMax - shape.boundsMin) * 0.5f;
-		const auto& m = placed.transform;
+		const auto m = placed.place.matrix();
 		const auto at = m * Math::Vec4(centre, 1.f);
-		placed.centre = { at.x, at.y, at.z };
+		Math::Vec3 half;
 		for (int i = 0; i < 3; ++i) {
-			placed.half[i] = std::abs(m[0][i]) * extents.x + std::abs(m[1][i]) * extents.y + std::abs(m[2][i]) * extents.z;
+			half[i] = std::abs(m[0][i]) * extents.x + std::abs(m[1][i]) * extents.y + std::abs(m[2][i]) * extents.z;
 		}
+		return { { at.x, at.y, at.z }, half };
 	}
 
 	void GpuScene::resolveShape(Shape& shape, GpuMaterialTable& materials) {
@@ -1372,18 +1400,20 @@ namespace SFE::Render {
 		mUnposed.clear();
 		auto changes = std::exchange(mPlacedChanges, {});
 		for (auto& change : changes) {
-			const auto found = mPlaced.find(change.id);
+			auto* const found = mPlaced.find(change.id);
 			switch (change.kind) {
 			case PlacedChange::Kind::Place: {
-				Placed placed;
-				placed.shape = change.shape;
-				placed.reach = change.reach;
-				placed.transform = change.transform;
-				boundPlaced(placed);
-				placed.inTree = treeWanted(placed, materials);
-				auto& stored = mPlaced[change.id] = placed;
-				setSpot(change.id, stored.centre, stored.half);
+				// Of an entity that had the id before, or of the copy itself placed again: what was drawn of it goes.
+				const auto was = found ? std::optional{ spotOf(*found) } : std::nullopt;
 				removeEntity(change.id);
+				auto& stored = mPlaced.take(change.id);
+				stored = {};
+				stored.place = change.place;
+				stored.shape = change.shape;
+				stored.reach = change.reach;
+				stored.inTree = treeWanted(stored, materials);
+				const auto stands = spotOf(stored);
+				moveSpot(change.id, was ? &*was : nullptr, &stands);
 				addPlaced(change.id, stored, materials);
 				setReachOf(change.id, change.reach);
 				mAdded.push_back(change.id);
@@ -1393,11 +1423,13 @@ namespace SFE::Render {
 				break;
 			}
 			case PlacedChange::Kind::Unplace:
-				if (found != mPlaced.end()) {
-					if (found->second.inTree) {
+				if (found) {
+					if (found->inTree) {
 						mTreeTouched.push_back(change.id);
 					}
-					mPlaced.erase(found);
+					const auto was = spotOf(*found);
+					moveSpot(change.id, &was, nullptr);
+					mPlaced.erase(change.id);
 					removeEntity(change.id);
 					setReachOf(change.id, 0.f);
 					mMoving.erase(change.id);
@@ -1414,51 +1446,53 @@ namespace SFE::Render {
 				}
 				break;
 			case PlacedChange::Kind::Move:
-				if (found != mPlaced.end()) {
-					found->second.transform = change.transform;
-					boundPlaced(found->second);
-					setSpot(change.id, found->second.centre, found->second.half);
+				if (found) {
+					const auto was = spotOf(*found);
+					found->place = change.place;
+					const auto stands = spotOf(*found);
+					moveSpot(change.id, &was, &stands);
 					mMoved.push_back(change.id);
 					// The lists' while it moves: out of the tree at its first move, back once it has lain still (below).
 					mMoving[change.id] = now;
-					if (!found->second.moving) {
-						found->second.moving = true;
-						rehome(change.id, found->second, false);
+					if (!found->moving) {
+						found->moving = true;
+						rehome(change.id, *found, false);
 					}
-					if (found->second.inTree) {
+					if (found->inTree) {
 						mTreeTouched.push_back(change.id);
 					}
 				}
 				break;
 			case PlacedChange::Kind::Reshape:
-				if (found != mPlaced.end() && found->second.shape != change.shape) {
-					const bool wasInTree = found->second.inTree;
-					found->second.shape = change.shape;
-					boundPlaced(found->second);
-					setSpot(change.id, found->second.centre, found->second.half);
-					found->second.inTree = treeWanted(found->second, materials);
-					if (wasInTree || found->second.inTree) {
+				if (found && found->shape != change.shape) {
+					const bool wasInTree = found->inTree;
+					const auto was = spotOf(*found);
+					found->shape = change.shape;
+					const auto stands = spotOf(*found);
+					moveSpot(change.id, &was, &stands);
+					found->inTree = treeWanted(*found, materials);
+					if (wasInTree || found->inTree) {
 						mTreeTouched.push_back(change.id);
 					}
 					// Posed, its bones' room taken anew with the room its new shape's pose boxes want.
-					if (found->second.posed && renderSystem) {
+					if (found->posed && renderSystem) {
 						renderSystem->forgetBones(change.id);
 						mPosed.push_back(change.id);
 					}
 					removeEntity(change.id);
-					addPlaced(change.id, found->second, materials);
+					addPlaced(change.id, *found, materials);
 				}
 				break;
 			case PlacedChange::Kind::Reach:
-				if (found != mPlaced.end()) {
-					found->second.reach = change.reach;
+				if (found) {
+					found->reach = change.reach;
 					setReachOf(change.id, change.reach);
 					// Into the tree or out of it: its instances taken away or given.
-					rehome(change.id, found->second, false);
+					rehome(change.id, *found, false);
 				}
 				break;
 			case PlacedChange::Kind::Pose:
-				if (found != mPlaced.end()) {
+				if (found) {
 					const auto had = mPoses.find(change.id);
 					const bool wasPosed = had != mPoses.end();
 					const bool posed = !change.bones.empty();
@@ -1477,8 +1511,8 @@ namespace SFE::Render {
 						std::erase(mPosed, change.id);
 						mUnposed.push_back(change.id);
 					}
-					found->second.posed = posed;
-					rehome(change.id, found->second, wasPosed != posed || resized);
+					found->posed = posed;
+					rehome(change.id, *found, wasPosed != posed || resized);
 				}
 				break;
 			}
@@ -1489,9 +1523,9 @@ namespace SFE::Render {
 				++it;
 				continue;
 			}
-			if (const auto placed = mPlaced.find(it->first); placed != mPlaced.end()) {
-				placed->second.moving = false;
-				rehome(it->first, placed->second, false);
+			if (auto* placed = mPlaced.find(it->first)) {
+				placed->moving = false;
+				rehome(it->first, *placed, false);
 			}
 			it = mMoving.erase(it);
 		}
@@ -1603,16 +1637,14 @@ namespace SFE::Render {
 		std::vector<SceneCopies::Placement> placements;
 		std::vector<uint32_t> removals;
 		for (const auto id : mTreeTouched) {
-			const auto it = mPlaced.find(id);
-			if (it != mPlaced.end() && it->second.inTree) {
-				const auto& placed = it->second;
+			if (const auto* placed = mPlaced.find(id); placed && placed->inTree) {
 				SceneCopies::Placement placement;
 				placement.object = static_cast<uint32_t>(id);
-				placement.shape = placed.shape;
-				placement.transform = placed.transform;
-				placement.lo = placed.centre - placed.half;
-				placement.hi = placed.centre + placed.half;
-				placement.kinds = mShapes[placed.shape].kinds;
+				placement.shape = placed->shape;
+				const auto spot = spotOf(*placed);
+				placement.lo = spot.centre - spot.half;
+				placement.hi = spot.centre + spot.half;
+				placement.kinds = mShapes[placed->shape].kinds;
 				placements.push_back(placement);
 			}
 			else if (mCopies->contains(static_cast<uint32_t>(id))) {
@@ -1661,9 +1693,7 @@ namespace SFE::Render {
 
 	void GpuScene::removeEntity(const ecss::EntityId entity) {
 		// An entity's spot goes with its instances; a placed copy's is its place's (applyPlacedChanges).
-		if (!mPlaced.contains(entity)) {
-			dropSpot(entity);
-		}
+		dropSpot(entity);
 		const auto it = mEntityRefs.find(entity);
 		if (it == mEntityRefs.end()) {
 			return;
@@ -1762,7 +1792,12 @@ namespace SFE::Render {
 		const float keep = 2.f * reach;
 		std::vector<ecss::EntityId> near;
 		const auto look = [&](const ecss::EntityId id) {
-			const auto& spot = mSpots[id];
+			const auto* placed = mPlaced.find(id);
+			const auto entity = placed ? mSpots.end() : mSpots.find(id);
+			if (!placed && entity == mSpots.end()) {
+				return;
+			}
+			const auto spot = placed ? spotOf(*placed) : entity->second;
 			// How far the camera is outside the box, 0 inside.
 			const Math::Vec3 out{ (std::max)(std::abs(camera.x - spot.centre.x) - spot.half.x, 0.f),
 				(std::max)(std::abs(camera.y - spot.centre.y) - spot.half.y, 0.f), (std::max)(std::abs(camera.z - spot.centre.z) - spot.half.z, 0.f) };
@@ -1789,52 +1824,33 @@ namespace SFE::Render {
 		return near;
 	}
 
-	void GpuScene::setSpot(const ecss::EntityId id, const Math::Vec3& centre, const Math::Vec3& half) {
-		if (static_cast<size_t>(id) >= mSpots.size()) {
-			mSpots.resize(static_cast<size_t>(id) + 1 + static_cast<size_t>(id) / 4);
-		}
+	GpuScene::Squares GpuScene::squaresOf(const Spot& spot) {
 		// Wide where it covers too many squares, or where its box is not a number or past any square.
-		const double across = (std::floor((static_cast<double>(centre.x) + half.x) / kSquare) - std::floor((static_cast<double>(centre.x) - half.x) / kSquare) + 1.0)
-			* (std::floor((static_cast<double>(centre.z) + half.z) / kSquare) - std::floor((static_cast<double>(centre.z) - half.z) / kSquare) + 1.0);
-		const bool wide = !(across <= kWideSquares);
-		Spot spot{ centre, half };
-		spot.known = true;
-		spot.wide = wide;
-		if (!wide) {
-			spot.x0 = squareOf(centre.x - half.x);
-			spot.x1 = squareOf(centre.x + half.x);
-			spot.z0 = squareOf(centre.z - half.z);
-			spot.z1 = squareOf(centre.z + half.z);
+		const auto along = [](const float centre, const float half) {
+			return std::floor((static_cast<double>(centre) + half) / kSquare) - std::floor((static_cast<double>(centre) - half) / kSquare) + 1.0;
+		};
+		Squares squares;
+		squares.wide = !(along(spot.centre.x, spot.half.x) * along(spot.centre.z, spot.half.z) <= kWideSquares);
+		if (!squares.wide) {
+			squares.x0 = squareOf(spot.centre.x - spot.half.x);
+			squares.x1 = squareOf(spot.centre.x + spot.half.x);
+			squares.z0 = squareOf(spot.centre.z - spot.half.z);
+			squares.z1 = squareOf(spot.centre.z + spot.half.z);
 		}
-		auto& was = mSpots[id];
-		// In the same squares: only its box changes.
-		if (was.known && was.wide == spot.wide && was.x0 == spot.x0 && was.x1 == spot.x1 && was.z0 == spot.z0 && was.z1 == spot.z1) {
-			was = spot;
-			return;
-		}
-		dropSpot(id);
-		mSpots[id] = spot;
-		if (wide) {
-			mWide.push_back(id);
-			return;
-		}
-		for (int z = spot.z0; z <= spot.z1; ++z) {
-			for (int x = spot.x0; x <= spot.x1; ++x) {
-				mSquares[squareKey(x, z)].push_back(id);
-			}
-		}
+		return squares;
 	}
 
-	void GpuScene::dropSpot(const ecss::EntityId id) {
-		if (static_cast<size_t>(id) >= mSpots.size() || !mSpots[id].known) {
+	void GpuScene::moveSpot(const ecss::EntityId id, const Spot* was, const Spot* now) {
+		const auto from = was ? squaresOf(*was) : Squares{};
+		const auto to = now ? squaresOf(*now) : Squares{};
+		if (from == to) {
 			return;
 		}
-		auto& spot = mSpots[id];
-		if (spot.wide) {
+		if (from.wide) {
 			std::erase(mWide, id);
 		}
-		for (int z = spot.z0; z <= spot.z1; ++z) {
-			for (int x = spot.x0; x <= spot.x1; ++x) {
+		for (int z = from.z0; z <= from.z1; ++z) {
+			for (int x = from.x0; x <= from.x1; ++x) {
 				if (const auto square = mSquares.find(squareKey(x, z)); square != mSquares.end()) {
 					std::erase(square->second, id);
 					if (square->second.empty()) {
@@ -1843,7 +1859,27 @@ namespace SFE::Render {
 				}
 			}
 		}
-		spot = {};
+		if (to.wide) {
+			mWide.push_back(id);
+		}
+		for (int z = to.z0; z <= to.z1; ++z) {
+			for (int x = to.x0; x <= to.x1; ++x) {
+				mSquares[squareKey(x, z)].push_back(id);
+			}
+		}
+	}
+
+	void GpuScene::setSpot(const ecss::EntityId id, const Spot& spot) {
+		const auto [it, added] = mSpots.try_emplace(id, spot);
+		moveSpot(id, added ? nullptr : &it->second, &spot);
+		it->second = spot;
+	}
+
+	void GpuScene::dropSpot(const ecss::EntityId id) {
+		if (const auto it = mSpots.find(id); it != mSpots.end()) {
+			moveSpot(id, &it->second, nullptr);
+			mSpots.erase(it);
+		}
 	}
 
 	void GpuScene::spotEntity(const ecss::EntityId entity) {
@@ -1861,7 +1897,7 @@ namespace SFE::Render {
 			}
 		}
 		if (any) {
-			setSpot(entity, (lo + hi) * 0.5f, (hi - lo) * 0.5f);
+			setSpot(entity, { (lo + hi) * 0.5f, (hi - lo) * 0.5f });
 		}
 		else {
 			dropSpot(entity);

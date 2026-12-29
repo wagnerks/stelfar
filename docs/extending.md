@@ -25,7 +25,7 @@ is described in its header.
   `sfeUserMirrorsSun`, `sfeUserMirrorsSky`, `sfeUserMirrorsLamp`: spots of the lights it mirrors besides, of the application's own
   shape, the light in a drawn eye;
   `sfeUserSunShadow`, `sfeUserAir`, `sfeUserOutlined`: how an outline is drawn); the finished picture's grade
-  (`sfeUserGrade`, in the tonemap); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`);
+  (`sfeUserGrade`, in the tonemap); water (`sfeUserWater`, `sfeUserWaterFilm`); media (`sfeUserMedium`, `sfeUserMediumLight`);
   ground (`sfeUserGroundOffset`); specks round the camera and their outlines (`sfeUserFieldSpeck`, `sfeUserOutline` in
   `sfe_user_speck.glsl`: a field's speck worked out from its number, the time and the field's words; `Particles::field`
   gives the fields, docs/primitives.md "Particles"). A G-buffer shader of the application's own that defines `SFE_GBUFFER_DEPTH`,
@@ -40,6 +40,12 @@ is described in its header.
   so and were all drawn as the first (`SfeScatterPlaced::bits`). A float's own bits put in a word (`floatBitsToUint`, as
   for an atomic max) and read back are a float and stay. `Shaders.NoWholeNumberRidesInAFloat` holds the engine's shaders
   to it.
+- **A material's shaders are made in the background** (`Render::MaterialPipelines`, the G-buffer's and the transparent pass's):
+  while the world first shown is loading, a pipeline a material calls for is made at once; from then on it is made on a
+  worker, and the frame does not wait (a shader never drawn before took over a second of a frame to compile). Till it is
+  there the thing is drawn by the plain G-buffer shader where that is made, a cut-out or a see-through one not at all; those
+  on their way are `shaders` in the bridge's `pending`. A pass of the application's own that makes pipelines by what its
+  materials name keeps them in one of these.
 - **Shader variants and rounds**: a shader's path may name a variant of its file, `shaders/x.fs?NAME=VALUE&FLAG`, each
   item a `#define` put in after the file's `#version` (a name alone is 1); each variant is a program of its own, compiled,
   cached and reloaded by that name. A material's G-buffer shader that has a line `#define SFE_ROUNDS n` is drawn in
@@ -71,16 +77,22 @@ is described in its header.
   for 25, for the rigid meshes, nearly all of a scene (the G-buffer 0.2-0.3 ms the cheaper on a meadow and on a bog, up
   to that in a forest). To weigh a vertex shader's skin, don't cut it out of the skinned meshes too: posed no more, the body seen from
   its own eyes stands over the camera and hides most of the view, which looks like milliseconds saved.
-- **Coarse shading**: a G-buffer shader that has a line `#define SFE_COARSE_SHADING` shades a block of pixels at once
+- **Coarse shading**: a G-buffer shader that has a line `#define SFE_COARSE_SHADING` (before its first include) shades a block of pixels at once
   where the frame before was plain enough there, the depth and the tests still each pixel's: one drawn in rounds in its
   rounds, one of one round (`g_buffer_solid.fs`) as it is. Not a shader that cuts pixels out (a `discard` in a block
   takes the whole block) or writes its own depth. GeometryPass makes the rate image before the G-buffer
   (`updateShadingRate`, `shading_rate.cs`, a work group a block: a texel a block
   of 16 x 16, judged from the last frame's picture where each pixel was, by the velocity): a block goes two wide or two
   high where its pixels side by side differ by less than `Render/coarseError`, root of the mean square, so a few strong
-  strokes on a plain face (a dial's print) keep it fine. Such a shader reads its maps by the derivatives of one pixel,
-  its own over `sfeFragmentPixels()` (`sfe_fragment_pixels.glsl`): read by the coarse fragment's, the detail that would
-  bring the block back to fine is never drawn. `Render/coarseShading` off, or
+  strokes on a plain face (a dial's print) keep it fine; and by no more than the block's own grain the other way hides
+  (`Render/coarseHides` times it, from `Render/coarsePlainError` up), so lines on a plain face (ripples, planks) are
+  shaded coarsely along themselves alone. Such a shader takes one pixel for whatever goes by how much a pixel spans, or
+  its coarse blocks stand out of the picture as squares: its derivatives over `sfeFragmentPixels()`, and
+  `sfePixelWidth()` in the place of `fwidth` (`sfe_fragment_pixels.glsl`; `sfeFilteredRoughness` and `sfeDecals` do).
+  Read by the coarse fragment's, the detail that would bring the block back to fine is never drawn, and what fades out
+  with distance is gone a step nearer the eye there. What a coarse block cannot show at all (lines two pixels apart come
+  out one plain tone) is found by shading each block finely one frame in `Render/coarseLooked`, by turns, and judging it by
+  that: it stays fine from then on. `Render/coarseShading` off, or
   a device without VK_KHR_fragment_shading_rate (`SFE_NO_SHADING_RATE=1` leaves it off), shades every pixel alone. A
   pipeline asks for it by `GraphicsPipelineDesc::coarseShading`, in a pass with `RenderPassDesc::shadingRate` and a
   framebuffer with `FramebufferDesc::shadingRate`.
@@ -337,7 +349,20 @@ is described in its header.
   own order, and the frame's order: `Modules::schedule()` roots the engine's, and the application puts its own before
   them (`addRootSystemsBefore<PhysicsDrawSystem, ...>`) or ticks them at a rate (`addTickSystems<...>(rate)`).
   `FreeCameraController` (`systemsModule/systems/FreeCameraController.h`), made by `addFreeCamera()`, flies the camera
-  until whatever takes the camera over turns it off.
+  until whatever takes the camera over turns it off. The wheel sets its speed; an application that holds the cursor itself has
+  it turn with the mouse, no button held (`lookFreely`).
+- **Another scene in a running one's place** (`core/Scenes.h`, `SFE::Scenes`): the application says once how its world is put
+  together (`World::build`: the systems, the scene) and begins with `Scenes::begin`; `Scenes::ask(path)` from anywhere then
+  takes the whole world down at the start of the next frame -- systems, entities, what listens to them -- and builds it anew
+  round the other scene, the window, the device and the models, textures and shaders kept. `stays` may refuse (others are in
+  the world), `leave` is the last of the old world, `entered` the first of the new. `World::scenes` names the scenes for a
+  list; the files of `scenes/` come after them. By hand: the debug window Scene > Scenes, the bridge's
+  `scene {"load": path}`.
+- **What a file keeps of the world** (`core/WorldState.h`): a variable of a file or a function that holds something of the
+  world that runs -- not a system's member, not a component -- is named to `SFE::WorldState` beside it, and is put back to
+  what it was as the program started when the world is taken down for another. One left out goes on into the next world.
+  What is worked out of a file or a model holds in every world and is not named. A system that starts a thread, sets a hook
+  or adds itself to a list takes it back in its destructor.
 - **Numbers** (`core/Params.h`, `SFE::Params`): one registry for the engine's numbers and the application's, by group
   and name, with a range and a help text; one numbers file the application names (`EngineConfig::numbersFile`), read
   before any system is made; a session layer (the bridge's `tweak`, the command line) that is never saved. A reset goes
@@ -369,8 +394,8 @@ is described in its header.
   The bridge's `pending` says it (`takesIn`, `left`, and which part is `behind`); a check moved somewhere waits for that
   rather than a pause, and holds what it does not look at (the hour, the weather), or the sky is baked again as they go by.
 - **Bridge commands** (`runtimeBridge/RuntimeBridge.h`): the engine's own are `backend`, `bakeSurface`, `debugTerm`, `decal`,
-  `display`, `drawn`, `hotPatch`, `materialPreview`, `meshLods`, `passes`, `pending`, `pixelCost`, `press`, `profile`, `record`,
-  `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `screenshot`, `setTransform`, `textures` and `tweak`,
+  `display`, `drawn`, `heard`, `hotPatch`, `materialPreview`, `meshLods`, `passes`, `pending`, `pixelCost`, `press`, `profile`, `record`,
+  `reloadModels`, `reloadScene`, `reloadShaders`, `reloadTextures`, `scene`, `screenshot`, `setTransform`, `textures` and `tweak`,
   registered in `start()` after the application's (`addCommand`). A name registered twice
   is logged as a warning, and the later one stands.
 - **Debug UI** (`debugModule/DebugPanels.h`): a bar of menus along the top of the screen and the windows opened from
@@ -380,9 +405,15 @@ is described in its header.
   the screen or over another window or over something drawn under the windows (`keepClear`: the frame's timings); then
   into the first free place down the left edge, then column by column (`place`). The bar's menu "Windows" lays the open
   ones out that way again (`arrange`) or closes them; Shift-drag docks one into another's tabs. Whether the debug UI is up at all:
-  `setShown`.
+  `setShown`. What is to be seen with the UI down too (a mode's state, a value just changed) is an overlay (`addOverlay`). A
+  texture of the application's in a window is `ImGuiRHI::pictureOf`; letters ImGui's own font has none of (Cyrillic) come from
+  `EngineConfig::debugLettersFont`.
 - **Scene components** (`propertiesModule/ComponentSerializer.h`, `ComponentRegistry::add<T>()`): a component a scene
   file may carry, read and saved.
+- **A scene over another** (`propertiesModule/SceneOver.h`): a scene file that says only what it has other than another:
+  `"Over"` names it, `"Keep"` which of its children are taken, by id, and `"Children"` are laid over those of the same id
+  member by member (`null` takes one out, a list stands in the place of a list). A small place of a big land for a look at
+  one thing, with nothing of the big one written twice.
 - **LOD** (`renderModule/LodRule.h`): the rule of which level of a mesh's chain is drawn, the text of
   `shaders/sfe_lod.glsl` compiled as C++, for a pass that picks the levels of its own instances on the CPU.
 - **Command line** (`runtime/RunOptions.h`): the engine's flags read, the application's own left in order.

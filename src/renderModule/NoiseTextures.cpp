@@ -96,9 +96,11 @@ namespace SFE::Render::NoiseTextures {
 		if (auto* texture = assets->getAsset<::AssetsModule::Texture>(name)) {
 			return *texture;
 		}
-		auto texels = std::make_shared<const std::vector<uint8_t>>(make());
 		auto* texture = assets->createAsset<::AssetsModule::Texture>(name);
-		::AssetsModule::TextureHandler::madeBy(*texture, [side, texels](::AssetsModule::Texture& made) {
+		::AssetsModule::TextureHandler::madeBy(*texture, [side, make](::AssetsModule::Texture& made) {
+			// Worked out again for each device: kept, they took more of the computer's memory than any model, for a device
+			// that is hardly ever lost.
+			const auto texels = make();
 			auto* rhi = Engine::instance()->rhi();
 			TextureDesc desc;
 			desc.width = side;
@@ -108,8 +110,8 @@ namespace SFE::Render::NoiseTextures {
 			desc.mipLevels = mipLevelsFor(side, side);
 			desc.debugName = "Noise textures";
 			desc.always = "the ground and the sky are drawn by them every frame";
-			const auto chain = ::AssetsModule::TextureHandler::buildMipChain(texels->data(), static_cast<int>(side), static_cast<int>(side));
-			std::vector<const void*> levels{ texels->data() };
+			const auto chain = ::AssetsModule::TextureHandler::buildMipChain(texels.data(), static_cast<int>(side), static_cast<int>(side));
+			std::vector<const void*> levels{ texels.data() };
 			for (const auto& level : chain) {
 				levels.push_back(level.data());
 			}

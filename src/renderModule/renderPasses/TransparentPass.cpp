@@ -119,16 +119,7 @@ SFE::Render::TextureHandle TransparentPass::prepareBends(SystemsModule::RenderDa
 
 SFE::Render::PipelineHandle TransparentPass::pipelineFor(const std::string& vertexShader, const std::string& fragmentShader, const Draws draws) {
 	const auto key = vertexShader + '|' + fragmentShader + (draws == Draws::Depth ? "|depth" : draws == Draws::Bend ? "|bend" : "");
-	if (const auto it = mPipelines.find(key); it != mPipelines.end()) {
-		return it->second.get();
-	}
-	auto* rhi = Engine::instance()->rhi();
 	auto desc = mPipelineDesc;
-	// Its own vertex shader where the material names one (a held thing drawn from the eyes, fp_held.vs), else g_buffer.vs.
-	if (vertexShader != ComponentsModule::DefaultGBufferVS) {
-		desc.shaders.vertex = keep(mShaders, rhi->loadShader(ShaderStage::Vertex, vertexShader));
-	}
-	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, fragmentShader));
 	// Only where it is, through the shader's own discards: the colour under it is kept as it is.
 	if (draws == Draws::Depth) {
 		desc.depthStencilState.depthWrite = true;
@@ -139,19 +130,30 @@ SFE::Render::PipelineHandle TransparentPass::pipelineFor(const std::string& vert
 		desc.blend.dstColor = BlendFactor::One;
 		desc.renderPass = mBendPass;
 	}
-	// A missing shader is remembered too, as nothing drawn: otherwise it is compiled again every frame.
-	const auto pipeline = desc.shaders.vertex && desc.shaders.fragment ? rhi->createGraphicsPipeline(desc) : PipelineHandle{};
-	if (!pipeline) {
-		LogsModule::Logger::LOG_WARNING("Transparent shader missing: %s or %s", vertexShader.c_str(), fragmentShader.c_str());
-	}
-	mPipelines.emplace(key, own(pipeline));
-	return pipeline;
+	// One being made is not drawn till it is; nor is one whose shader is missing.
+	return mPipelines.get(key, [desc, vertexShader, fragmentShader]() mutable {
+		auto* rhi = Engine::instance()->rhi();
+		MaterialPipelines::Made out;
+		// Its own vertex shader where the material names one (a held thing drawn from the eyes, fp_held.vs), else g_buffer.vs.
+		if (vertexShader != ComponentsModule::DefaultGBufferVS) {
+			desc.shaders.vertex = keep(out.shaders, rhi->loadShader(ShaderStage::Vertex, vertexShader));
+		}
+		desc.shaders.fragment = keep(out.shaders, rhi->loadShader(ShaderStage::Fragment, fragmentShader));
+		if (desc.shaders.vertex && desc.shaders.fragment) {
+			out.pipeline = own(rhi->createGraphicsPipeline(desc));
+		}
+		if (!out.pipeline) {
+			LogsModule::Logger::LOG_WARNING("Transparent shader missing: %s or %s", vertexShader.c_str(), fragmentShader.c_str());
+		}
+		return out;
+	}).pipeline;
 }
 
 void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
 	FUNCTION_BENCHMARK;
 
 	auto* rhi = Engine::instance()->rhi();
+	mPipelines.frame();
 	if (!mLayer.prepare(renderDataHandle)) {
 		return;
 	}
@@ -177,12 +179,12 @@ void TransparentPass::render(SystemsModule::RenderData& renderDataHandle, Render
 	std::vector<Drawn> drawn;
 	for (uint32_t group = 0; group < groups.size(); ++group) {
 		const auto pipeline = pipelineFor(groups[group].vertexShader, groups[group].fragmentShader);
-		if (pipeline && scene.sortTransparent(cmd, mGroups[group].view, group, renderDataHandle.mCamFrustum, renderDataHandle.mCameraPos,
+		const auto depthFirst = groups[group].solid ? pipelineFor(groups[group].vertexShader, groups[group].fragmentShader, Draws::Depth) : PipelineHandle{};
+		// A solid one only with its depth's there too (either may still be being made): else it is seen through.
+		if (pipeline && (depthFirst || !groups[group].solid) && scene.sortTransparent(cmd, mGroups[group].view, group, renderDataHandle.mCamFrustum, renderDataHandle.mCameraPos,
 			renderDataHandle.mViewDir)) {
 			auto& one = drawn.emplace_back(Drawn{ .group = group, .pipeline = pipeline });
-			if (groups[group].solid) {
-				one.depthFirst = pipelineFor(groups[group].vertexShader, groups[group].fragmentShader, Draws::Depth);
-			}
+			one.depthFirst = depthFirst;
 			if (groups[group].bends) {
 				if (const auto target = prepareBends(renderDataHandle)) {
 					one.bend = pipelineFor(groups[group].vertexShader, "shaders/glass_bend.fs", Draws::Bend);

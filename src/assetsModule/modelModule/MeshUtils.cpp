@@ -12,9 +12,8 @@ namespace SFE {
 		constexpr float kLenEps = 1e-12f;
 
 		void forEachTriangle(Mesh<Vertex3D>* mesh, const auto& fn) {
-			auto& vertices = mesh->vertices;
 			const auto& indices = mesh->indices;
-			const auto vertCount = vertices.size();
+			const auto vertCount = mesh->vertices.size();
 			if (indices.empty()) {
 				for (size_t i = 2; i < vertCount; i += 3) {
 					fn(static_cast<unsigned>(i - 2), static_cast<unsigned>(i - 1), static_cast<unsigned>(i));
@@ -110,10 +109,11 @@ namespace SFE {
 		if (!mesh || mesh->vertices.empty()) {
 			return;
 		}
+		auto& vertices = mesh->vertices.edit();
 		forEachTriangle(mesh, [&](unsigned ia, unsigned ib, unsigned ic) {
-			accumulateTriangle(mesh->vertices[ia], mesh->vertices[ib], mesh->vertices[ic], true);
+			accumulateTriangle(vertices[ia], vertices[ib], vertices[ic], true);
 		});
-		for (auto& v : mesh->vertices) {
+		for (auto& v : vertices) {
 			orthonormalizeTB(v);
 		}
 	}
@@ -128,15 +128,16 @@ namespace SFE {
 			return;
 		}
 
-		for (auto& v : mesh->vertices) {
+		auto& vertices = mesh->vertices.edit();
+		for (auto& v : vertices) {
 			v.normal = {};
 			v.tangent = {};
 			v.biTangent = {};
 		}
 		forEachTriangle(mesh, [&](unsigned ia, unsigned ib, unsigned ic) {
-			accumulateTriangle(mesh->vertices[ia], mesh->vertices[ib], mesh->vertices[ic], false);
+			accumulateTriangle(vertices[ia], vertices[ib], vertices[ic], false);
 		});
-		for (auto& v : mesh->vertices) {
+		for (auto& v : vertices) {
 			orthonormalizeTB(v);
 		}
 	}
@@ -148,6 +149,7 @@ namespace SFE {
 	namespace {
 		struct MikkMesh {
 			Mesh<Vertex3D>* mesh = nullptr;
+			Vertex3D* vertices = nullptr;
 			bool indexed = false;
 			int faces = 0;
 			int uvSet = 0;
@@ -170,7 +172,7 @@ namespace SFE {
 
 		void mikkGetPosition(const SMikkTSpaceContext* p, float out[], const int face, const int vert) {
 			const auto* m = static_cast<const MikkMesh*>(p->m_pUserData);
-			const auto& v = m->mesh->vertices[mikkVert(m, face, vert)];
+			const auto& v = m->vertices[mikkVert(m, face, vert)];
 			out[0] = v.position.x;
 			out[1] = v.position.y;
 			out[2] = v.position.z;
@@ -178,7 +180,7 @@ namespace SFE {
 
 		void mikkGetNormal(const SMikkTSpaceContext* p, float out[], const int face, const int vert) {
 			const auto* m = static_cast<const MikkMesh*>(p->m_pUserData);
-			const auto& v = m->mesh->vertices[mikkVert(m, face, vert)];
+			const auto& v = m->vertices[mikkVert(m, face, vert)];
 			out[0] = v.normal.x;
 			out[1] = v.normal.y;
 			out[2] = v.normal.z;
@@ -186,7 +188,7 @@ namespace SFE {
 
 		void mikkGetTexCoord(const SMikkTSpaceContext* p, float out[], const int face, const int vert) {
 			const auto* m = static_cast<const MikkMesh*>(p->m_pUserData);
-			const auto& v = m->mesh->vertices[mikkVert(m, face, vert)];
+			const auto& v = m->vertices[mikkVert(m, face, vert)];
 			const auto& uv = m->uvSet > 0 ? v.texCoords1 : v.texCoords;
 			out[0] = uv.x;
 			out[1] = uv.y;
@@ -194,7 +196,7 @@ namespace SFE {
 
 		void mikkSetTSpaceBasic(const SMikkTSpaceContext* p, const float tangent[], const float sign, const int face, const int vert) {
 			auto* m = static_cast<MikkMesh*>(p->m_pUserData);
-			auto& v = m->mesh->vertices[mikkVert(m, face, vert)];
+			auto& v = m->vertices[mikkVert(m, face, vert)];
 			v.tangent = { tangent[0], tangent[1], tangent[2] };
 			v.biTangent = Math::cross(v.normal, v.tangent) * sign;
 		}
@@ -207,6 +209,7 @@ namespace SFE {
 
 		MikkMesh ctx;
 		ctx.mesh = mesh;
+		ctx.vertices = mesh->vertices.edit().data();
 		ctx.uvSet = uvSet;
 		ctx.indexed = !mesh->indices.empty();
 		if (ctx.indexed) {

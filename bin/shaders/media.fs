@@ -68,7 +68,7 @@ void main() {
     for (int i = 0; i < int(fog.view.w); ++i) {
         SfeMedium m = fog.media[i];
         if (m.optical.z + m.optical.w <= 0.0) continue;
-        float path = sfeMediumLength(m, camera, dir, reach);
+        float path = background ? sfeMediumToBackground(m, camera, dir, reach) : sfeMediumLength(m, camera, dir, reach);
         if (path <= 0.0) continue;
         path *= sfeMediumNoise(m, camera, dir, reach);
         tau += path * (m.optical.z + m.optical.w);
@@ -86,7 +86,9 @@ void main() {
     // Past three quarters of the far plane the scene fades into the environment behind it, all of it at the plane.
     float fade = environmentShown && !background ? smoothstep(fog.view.x * 0.75, fog.view.x * 0.98, reach) : 0.0;
     float transmission = exp(-tau);
-    vec3 radiance = tau > 0.0 ? source / tau * (1.0 - transmission) : vec3(0.0);
+    // What reaches the air there of the light, as the application has it.
+    vec3 reaches = tau > 0.0 || grid ? sfeUserMediumLight(camera, dir, reach) : vec3(1.0);
+    vec3 radiance = tau > 0.0 ? source * reaches / tau * (1.0 - transmission) : vec3(0.0);
     if (fade > 0.0) {
         vec3 behind = sfeEnvironment(environment, dir) * fog.view.y;
         radiance = mix(radiance, behind, fade);
@@ -95,7 +97,7 @@ void main() {
     if (grid) {
         vec2 lit = sfeVolumeLight(uv, background ? fog.light.w : min(reach, fog.light.w));
         // The key light's shafts, over the media's own light: they dim what is behind the air, not the air.
-        radiance += lit.x * fog.light.rgb;
+        radiance += lit.x * fog.light.rgb * reaches;
         transmission *= lit.y;
     }
     FragColor = vec4(radiance, transmission);

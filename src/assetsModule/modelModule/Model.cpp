@@ -4,6 +4,7 @@
 #include "MeshUtils.h"
 #include "MeshVaoRegistry.h"
 #include "PoseBoxes.h"
+#include "multithreading/Tasks.h"
 
 namespace AssetsModule {
 	Model::Model(SFE::Tree<SFE::MeshObject3D> model, Armature armature, std::vector<Animation> animations, std::shared_ptr<const SFE::VoxelModel> voxels)
@@ -48,6 +49,7 @@ namespace AssetsModule {
 	void Model::recalculateNormals(bool smooth) {
 		for (auto& node : mMeshTree) {
 			SFE::MeshUtils::recalculateNormals(&node.value.mesh, smooth);
+			node.value.mesh.vertices.pack();
 		}
 	}
 
@@ -63,6 +65,17 @@ namespace AssetsModule {
 			}
 			meshes.push_back(&node.value.mesh);
 		}
+		// Kept packed from here on (VertexList), before anyone but this can see them; held unpacked till they are up.
+		std::vector<SFE::VertexList<SFE::Vertex3D>::Read> held(meshes.size());
+		SFE::Tasks::forEach(meshes.size(), [&](const size_t i) {
+			auto& mesh = *meshes[i];
+			mesh.vertices.pack();
+			mesh.indices.shrink_to_fit();
+			for (auto& level : mesh.lodIndices) {
+				level.shrink_to_fit();
+			}
+			held[i] = meshes[i]->vertices.read();
+		});
 		SFE::MeshVaoRegistry::instance()->initMeshes(meshes);
 
 		mLODs.clear();

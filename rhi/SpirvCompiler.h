@@ -18,6 +18,10 @@ namespace SFE::Render {
 	std::vector<uint32_t> compileSpirv(ShaderStage stage, std::string_view name, const std::string& source,
 		const std::filesystem::path& cacheDir, const std::function<void()>& beforeCompile = {});
 
+	// What a backend keeps of a module's text once it is compiled, to tell whether the text read again is another one
+	// (reloadShaders): a hash. The texts themselves, their includes in, take half a megabyte a module.
+	uint64_t shaderTextKey(std::string_view source);
+
 	// `source` (include-expanded GLSL) as OpenGL is given it: compiled to SPIR-V by OpenGL's rules (VULKAN not defined,
 	// sfe.glsl's OpenGL branch), then written back as GLSL 4.60 by SPIRV-Cross with only what the stage's entry point
 	// reaches -- its functions, and the blocks, textures and images it uses. A driver that gives every block a shader

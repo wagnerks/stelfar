@@ -305,7 +305,8 @@ namespace SFE::Render {
 		}
 	}
 
-	SceneCopies::SceneCopies() : mAggregates(mTree), mImpostors(std::make_unique<SceneImpostors>()) {
+	SceneCopies::SceneCopies(SceneAggregates::PlaceOf placeOf)
+		: mPlaceOf(std::move(placeOf)), mAggregates(mTree, mPlaceOf), mImpostors(std::make_unique<SceneImpostors>()) {
 		mCellBricks.stride = sizeof(VoxelBrick);
 		mCellVoxels.stride = sizeof(Voxel);
 		mCellSources.stride = sizeof(uint32_t);
@@ -484,21 +485,20 @@ namespace SFE::Render {
 		}
 		std::vector<uint32_t> objects;
 		std::vector<SceneTree::Item> items;
-		std::vector<SceneAggregates::Source> sources;
+		std::vector<SceneAggregates::Voxels> voxels;
 		objects.reserve(copies.size());
 		items.reserve(copies.size());
-		sources.reserve(copies.size());
+		voxels.reserve(copies.size());
 		for (const auto& copy : copies) {
 			objects.push_back(copy.object);
 			SceneTree::Item item;
 			item.lo = copy.lo;
 			item.hi = copy.hi;
-			item.origin = { copy.transform[3].x, copy.transform[3].z };
-			item.reach = 0.f;
+			item.reach = 0.f; // at any distance: the copies drawn within a reach are the lists'
 			item.mask = copy.kinds;
 			items.push_back(item);
-			sources.push_back({ copy.shape < mShapeVoxels.size() ? mShapeVoxels[copy.shape] : nullptr, copy.transform });
-			mImpostors->placed(copy.shape, copy.transform);
+			voxels.push_back(copy.shape < mShapeVoxels.size() ? mShapeVoxels[copy.shape] : nullptr);
+			mImpostors->placed(copy.shape, mPlaceOf(copy.object));
 			if (copy.object >= mShapeOf.size()) {
 				mShapeOfDirty.emplace_back(static_cast<uint32_t>(mShapeOf.size()), copy.object + 1);
 				mShapeOf.resize(size_t{ copy.object } + 1, kNone);
@@ -510,7 +510,7 @@ namespace SFE::Render {
 				mShapeOfDirty.emplace_back(copy.object, copy.object + 1);
 			}
 		}
-		mAggregates.set(objects, items, sources);
+		mAggregates.set(objects, items, voxels);
 	}
 
 	bool SceneCopies::cellWorded(const CellAggregate& aggregate) const {

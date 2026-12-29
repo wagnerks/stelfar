@@ -7,6 +7,7 @@
 #include "componentsModule/TransformComponent.h"
 #include "core/ECSHandler.h"
 #include "core/WorldGuard.h"
+#include "core/WorldState.h"
 #include "mathModule/VectorOperations.h"
 
 namespace SFE::Fields {
@@ -20,6 +21,7 @@ namespace SFE::Fields {
 		std::mutex gFrameLock;
 		std::vector<Placed> gFrame;
 		bool gTaken = false;
+		const WorldState kOfTheWorld(gFrame, gTaken);
 
 		std::vector<Placed> live() {
 			std::vector<Placed> placed;

@@ -388,7 +388,7 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(scene.placedCount(), ids.size());
 		EXPECT_EQ(scene.copies().size(), ids.size() / 2) << "the copies drawn at any distance are the tree's";
 		EXPECT_GE(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), ids.size() / 2 / Render::GpuScene::kMaxBatchInstances);
-		ASSERT_NE(scene.placedTransform(ids[51]), nullptr);
+		ASSERT_TRUE(scene.placedTransform(ids[51]).has_value());
 		EXPECT_FLOAT_EQ((*scene.placedTransform(ids[51]))[3][0], 3.f);
 
 		// A moved copy is the lists' till it has lain still (GpuSceneMovingCopiesLeaveTheTreeTillTheyLieStill): long here.

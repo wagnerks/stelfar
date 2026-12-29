@@ -88,6 +88,35 @@ namespace SFE::EngineTests {
 		c.arena.giveBack(small, 2);
 	}
 
+	// What a load took and the frames after it do not need goes back: a chunk free for kPatience collects is let go of, one
+	// taken from meanwhile is not, and its place serves a chunk made later.
+	TEST(UploadArena, AChunkThatStandsFreeIsLetGoOf) {
+		Counted c;
+		std::vector<UploadArena::Slice> load;
+		for (int i = 0; i < 8; ++i) {
+			load.push_back(c.arena.take(500, 16)); // two to a chunk: four chunks, the last left open
+		}
+		const auto open = c.arena.take(500, 16); // the fifth
+		for (const auto& slice : load) {
+			c.arena.giveBack(slice, 1);
+		}
+		EXPECT_EQ(c.arena.chunksMade(), 5u);
+		for (uint32_t frame = 0; frame < UploadArena::kPatience; ++frame) {
+			c.arena.collect(1);
+		}
+		EXPECT_EQ(c.freed, 0) << "let go of before it stood free that long";
+		c.arena.collect(1);
+		EXPECT_EQ(c.freed, 4);
+		EXPECT_EQ(c.arena.chunksMade(), 1u);
+		c.arena.giveBack(open, 2);
+		const auto beside = c.arena.take(500, 16);
+		const auto next = c.arena.take(500, 16);
+		EXPECT_NE(next.chunk, beside.chunk);
+		EXPECT_LT(next.chunk, 5u) << "the place of one let go of was not taken again";
+		c.arena.giveBack(beside, 3);
+		c.arena.giveBack(next, 3);
+	}
+
 	// Many threads take slices at once: none overlaps another, and each keeps what its thread wrote.
 	TEST(UploadArena, SlicesTakenOnManyThreadsNeverOverlap) {
 		Counted c;

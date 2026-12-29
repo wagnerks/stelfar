@@ -6,6 +6,7 @@
 #include "assetsModule/TextureHandler.h"
 #include "core/BinaryCache.h"
 #include "core/FileSystem.h"
+#include "core/WorldState.h"
 #include "logsModule/logger.h"
 #include "propertiesModule/PropertiesSystem.h"
 #include "propertiesModule/SceneEvents.h"
@@ -100,6 +101,8 @@ namespace SFE::Render {
 
 	Decals& Decals::instance() {
 		static Decals decals;
+		// The world's own; what lies on the models stays with them.
+		static const auto ofTheWorld = WorldState::by([] { decals.clearWorld(); });
 		return decals;
 	}
 

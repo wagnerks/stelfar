@@ -21,7 +21,7 @@ namespace AssetsModule::ModelCache {
 		// Bump when what a model file is read into changes: ModelLoader's reading of it, weldMesh, generateTangents,
 		// buildMeshLods, markOneSided, or what is written here. A field added to a type written here changes its size, which the
 		// file's name takes in too, so that one is caught without.
-		constexpr int kVersion = 27; // 27: a mesh of many pieces' detail by how many; 26: Mesh::detail; 25: the pose boxes measured, not kept; 24: a skin's joints that move nothing are bones; 23: Material::thickness in metres; 22: Material::transmission; 21: nothing told by a name or a shape; 20: Material::translucency; 5: Material::thick; 6: a thick cut-out's thickness texture; 7: Material::edgeFade; 8: Material::fillLight; 9: Material::relief and uvScale; 10: Material::fur; 11: Material::skin; 12: a slot's channels, and the relief's channel gone; 13: levels drop narrow loose pieces (MeshLod's strokeWidth); 14: their error as they strayed (13 took it before it was made); 15: every level in the vertex cache's order; 16: a closed piece's width by its cross-sections; 17: Mesh::lodLost; 18: lost strokes alone; 19: closed ones
+		constexpr int kVersion = 28; // 28: Mesh::detail a piece's breadth, not its length; 27: a mesh of many pieces' detail by how many; 26: Mesh::detail; 25: the pose boxes measured, not kept; 24: a skin's joints that move nothing are bones; 23: Material::thickness in metres; 22: Material::transmission; 21: nothing told by a name or a shape; 20: Material::translucency; 5: Material::thick; 6: a thick cut-out's thickness texture; 7: Material::edgeFade; 8: Material::fillLight; 9: Material::relief and uvScale; 10: Material::fur; 11: Material::skin; 12: a slot's channels, and the relief's channel gone; 13: levels drop narrow loose pieces (MeshLod's strokeWidth); 14: their error as they strayed (13 took it before it was made); 15: every level in the vertex cache's order; 16: a closed piece's width by its cross-sections; 17: Mesh::lodLost; 18: lost strokes alone; 19: closed ones
 
 		// By the file the path finds as well as by its name: two content roots with one cache folder (checkouts of one
 		// application), or a file put in front of another of its name, keep a file each. By the name alone they had one
@@ -193,22 +193,24 @@ namespace AssetsModule::ModelCache {
 			io(a, m.translucency);
 		}
 
-		// The vertices through meshoptimizer's codec: lossless, a few times smaller, and decoded at gigabytes a second.
+		// The vertices packed as they are kept in memory too (VertexList).
 		template<class A>
-		void ioVertices(A& a, std::vector<SFE::Vertex3D>& vertices) {
-			uint64_t n = vertices.size();
-			std::vector<unsigned char> encoded;
-			if constexpr (!kReading<A>) {
-				encoded.resize(meshopt_encodeVertexBufferBound(vertices.size(), sizeof(SFE::Vertex3D)));
-				encoded.resize(meshopt_encodeVertexBuffer(encoded.data(), encoded.size(), vertices.data(), vertices.size(), sizeof(SFE::Vertex3D)));
-			}
-			n = count(a, n);
-			io(a, encoded);
+		void ioVertices(A& a, SFE::VertexList<SFE::Vertex3D>& vertices) {
+			const uint64_t n = count(a, vertices.size());
 			if constexpr (kReading<A>) {
-				vertices.resize(static_cast<size_t>(n));
-				if (a && meshopt_decodeVertexBuffer(vertices.data(), vertices.size(), sizeof(SFE::Vertex3D), encoded.data(), encoded.size()) != 0) {
-					a.fail();
+				std::vector<unsigned char> encoded;
+				io(a, encoded);
+				if (a && n > 0) {
+					// Kept as the file has them; unpacked once here, so what a broken file holds is found now.
+					vertices = SFE::VertexPacking::packed(static_cast<size_t>(n), sizeof(SFE::Vertex3D), std::move(encoded));
+					if (vertices.read().empty()) {
+						a.fail();
+					}
 				}
+			}
+			else {
+				auto encoded = vertices.packed()->bytes;
+				io(a, encoded);
 			}
 		}
 

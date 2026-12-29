@@ -38,6 +38,10 @@ namespace SFE::Render {
 		mUsed = book().now;
 	}
 
+	double IdleKept::idleSeconds() {
+		return kIdleSeconds;
+	}
+
 	size_t IdleKept::sweep(const double now) {
 		auto& all = book();
 		std::lock_guard lock(all.mutex);

@@ -28,6 +28,10 @@ namespace SFE::Render {
 		}
 	}
 
+	void* ImGuiRHI::pictureOf(const TextureHandle texture) {
+		return packTex(texture);
+	}
+
 	void ImGuiRHI::init(RenderHardwareInterface* rhi) {
 		mRhi = rhi;
 		if (!mRhi) {

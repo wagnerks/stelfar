@@ -44,6 +44,8 @@ namespace SFE::Render {
 		};
 		// All there are, by name.
 		static std::vector<Seen> all();
+		// Params Memory/idleSeconds, for what keeps the rule by itself: a part of a thing let go of, not the whole.
+		static double idleSeconds();
 
 	protected:
 		explicit IdleKept(std::string name);

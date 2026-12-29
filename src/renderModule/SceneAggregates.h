@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -9,6 +10,7 @@
 
 #include "SceneTree.h"
 #include "assetsModule/modelModule/VoxelModel.h"
+#include "core/Paged.h"
 #include "mathModule/Forward.h"
 
 namespace SFE::Render {
@@ -83,11 +85,11 @@ namespace SFE::Render {
 	// shape. Main thread, as the tree.
 	class SceneAggregates {
 	public:
-		// A copy's shape: its model's voxels (null for none: the cells over it do not stand in) and where they are.
-		struct Source {
-			std::shared_ptr<const VoxelModel> voxels;
-			Math::Mat4 transform{ 1.f };
-		};
+		// A copy's shape: its model's voxels, null for none (the cells over it do not stand in).
+		using Voxels = std::shared_ptr<const VoxelModel>;
+		// Where a copy in the tree stands. That is its owner's to keep, once for everyone who needs it, and is asked for as
+		// the copy is told of (set) and as a cell over it is made; the owner tells of the copy again as it changes.
+		using PlaceOf = std::function<Math::Mat4(uint32_t object)>;
 		// A view as the walk takes it: what the tree's walk takes, and how its errors show -- the eye, the unit axis it looks
 		// along, the pixels a unit shows as a unit deep (a shadow map's texels a unit, with perspective false), the near
 		// plane -- and the pixels an error may show as; and the most the largest copy under a cell may show as for the cell
@@ -117,13 +119,13 @@ namespace SFE::Render {
 			float depth = 0.f;
 		};
 
-		explicit SceneAggregates(SceneTree& tree, const SceneAggregateOptions& options = {});
+		SceneAggregates(SceneTree& tree, PlaceOf placeOf, const SceneAggregateOptions& options = {});
 		~SceneAggregates();
 		SceneAggregates(const SceneAggregates&) = delete;
 		SceneAggregates& operator=(const SceneAggregates&) = delete;
 
 		// As SceneTree::set, each object with its shape beside its item.
-		void set(std::span<const uint32_t> objects, std::span<const SceneTree::Item> items, std::span<const Source> sources);
+		void set(std::span<const uint32_t> objects, std::span<const SceneTree::Item> items, std::span<const Voxels> voxels);
 		void remove(std::span<const uint32_t> objects);
 		void clear();
 
@@ -194,10 +196,6 @@ namespace SFE::Render {
 		bool validate(std::string* why = nullptr) const;
 
 	private:
-		struct Copy {
-			SceneTree::Item item;
-			Source source;
-		};
 		struct NodeState {
 			uint64_t version = 1;  // raised by every change under it
 			uint64_t built = 0;    // the version its aggregate was made at
@@ -223,7 +221,12 @@ namespace SFE::Render {
 		struct ModelBuilding;
 
 		void grow();
-		void countModel(const Copy& copy, bool in);
+		// The copy's model as told of, or null, and counted out as it goes; the copy's told of as `voxels`, and counted in.
+		void dropModel(uint32_t object);
+		void takeModel(uint32_t object, const Voxels& voxels);
+		// A copy's voxels as it was told of them and as the cells take them (cellVoxelsOf); null for none.
+		const VoxelModel* voxelsOf(uint32_t object) const;
+		Voxels cellVoxelsOf(uint32_t object) const;
 		bool wantsFiner(const ModelState& model) const;
 		void touch(uint32_t node);
 		void letGo(NodeState& state);
@@ -233,7 +236,10 @@ namespace SFE::Render {
 
 		SceneTree& mTree;
 		SceneAggregateOptions mOptions;
-		std::vector<Copy> mCopies;         // by object
+		PlaceOf mPlaceOf;
+		// By object, the model it is of, which mModels holds while a copy is of it: none for one with no voxels. Its box, its
+		// reach and its kinds are the tree's to say.
+		Paged<const VoxelModel*> mModelOf;
 		std::vector<NodeState> mStates;    // by node
 		std::vector<uint64_t> mStamp;      // by node: the batch that last touched it
 		uint64_t mBatch = 0;

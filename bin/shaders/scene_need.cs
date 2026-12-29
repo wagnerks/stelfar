@@ -98,8 +98,8 @@ void main() {
             }
         }
         if (levels) {
-            // From its box's centre, as the walk picks its level (sfeLodAllowed), less the lead.
-            float distance = max(length(center - step.eye.xyz) - step.lead, 1e-3);
+            // From its box's nearest point, as the walk picks its level (sfeLodAllowed), less the lead.
+            float distance = max(sfeMeshDistance(mesh, m, step.eye.xyz) - step.lead, 1e-3);
             float pixels = 2.0 * length(extents) * step.pixelsPerUnit / distance;
             // Whichever of the camera's and the shadows' asks the finer level; seen only as the camera draws it, as the
             // shadow list's copies never are.

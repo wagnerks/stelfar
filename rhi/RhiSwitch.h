@@ -71,6 +71,7 @@ namespace SFE::Render {
 		GpuMemory gpuMemory() const override;
 		std::vector<TextureGroup> textureGroups() const override;
 		std::vector<BufferGroup> bufferGroups() const override;
+		std::vector<DriverGroup> driverGroups() const override;
 		void bindDeviceThread() override;
 		bool onDeviceThread() const override;
 
@@ -145,6 +146,8 @@ namespace SFE::Render {
 		const char* deviceName() const override;
 		uint32_t shadingRateTexel() const override;
 		const char* upscaler() const override;
+		void useUpscaler(bool on) override;
+		bool upscalerReady() const override;
 		bool cmdUpscale(CommandListHandle cmd, const UpscaleDesc& desc) override;
 		TextureHandle presentSourceTexture() const override;
 		void updateTexture(TextureHandle tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, TextureFormat fmt, const void* data, uint32_t mip,

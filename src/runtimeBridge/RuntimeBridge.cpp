@@ -350,11 +350,12 @@ namespace SFE::RuntimeBridge {
 	bool RuntimeBridge::addCommand(const std::string& name, std::string help, Command run)
 	{
 		// Two parts of the program answering to one name: only the later is reached, which neither may have meant.
-		const bool replaced = mCommands.contains(name);
+		const auto known = mCommands.find(name);
+		const bool replaced = known != mCommands.end() && known->second.of == mCommandsOf;
 		if (replaced) {
 			LogsModule::Logger::LOG_WARNING("bridge command %s registered again: the later one stands", name.c_str());
 		}
-		mCommands[name] = { std::move(help), std::move(run) };
+		mCommands[name] = { std::move(help), std::move(run), mCommandsOf };
 		return replaced;
 	}
 
