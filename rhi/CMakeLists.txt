@@ -35,6 +35,12 @@ target_link_libraries(sfe_rhi
 		glad
 		OpenGL::GL
 )
+# The loader comes with a graphics card's driver: a computer without one still starts, on another backend or none
+# (VulkanRHI::createInstance looks whether it is there).
+if(MSVC)
+	target_link_options(sfe_rhi INTERFACE "/DELAYLOAD:vulkan-1.dll")
+	target_link_libraries(sfe_rhi INTERFACE delayimp)
+endif()
 
 # SPIRV-Cross, at the Vulkan SDK release the rest is pinned to: OpenGL is given each shader as its GLSL writer puts the
 # SPIR-V back (glslForOpenGl: only what a stage uses declared), and DirectX 11 and 12 as its HLSL writer does.

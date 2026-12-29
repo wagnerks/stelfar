@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <atomic>
@@ -6,6 +7,10 @@
 
 #include "EngineTestFixture.h"
 #include "core/Clocks.h"
+
+namespace SFE::Clocks {
+	double drawnNext(double was, double at, double advance); // Clocks.cpp
+}
 
 namespace SFE::EngineTests {
 	// Under a fixed step the simulation's clock is the sum of the frames' steps, not the wall clock.
@@ -83,21 +88,18 @@ namespace SFE::EngineTests {
 
 	// In real time the moment a frame shows goes on by the frames' even steps, however unevenly the frames come on the
 	// wall clock, and stays within a few milliseconds of the simulation's clock: read off that clock as each frame came,
-	// what is drawn between physics' steps was drawn early or late by the frames' bursts, and juddered.
+	// what is drawn between physics' steps was drawn early or late by the frames' bursts, and juddered. On frames given,
+	// not slept for: a busy machine's sleeps are as uneven as it is busy.
 	TEST(Clocks, DrawnGoesByTheFramesEvenSteps) {
-		const Finally stepAgain([] { step(); });
-		Clocks::beginFrame(-1.0, 0.0);
-		ASSERT_FALSE(Clocks::stepped());
 		std::vector<double> gaps;
 		std::vector<double> drawnSteps;
 		std::vector<double> wallSteps;
-		double wall = Engine::clockSeconds();
-		double was = Clocks::drawn();
-		for (int i = 0; i < 24; ++i) {
-			std::this_thread::sleep_for(std::chrono::milliseconds(i % 2 ? 26 : 4));
-			const double now = Engine::clockSeconds();
-			gaps.push_back(now - wall);
-			wall = now;
+		double at = 100.0;
+		double was = Clocks::drawnNext(-1.0, at, 0.0);
+		EXPECT_DOUBLE_EQ(was, at) << "the first frame shows the clock itself";
+		for (int i = 0; i < 240; ++i) {
+			gaps.push_back(i % 2 ? 0.026 : 0.004);
+			at += gaps.back();
 			// The engine's step: the mean of the last eight.
 			double advance = 0.0;
 			const size_t from = gaps.size() > 8 ? gaps.size() - 8 : 0;
@@ -105,15 +107,14 @@ namespace SFE::EngineTests {
 				advance += gaps[k];
 			}
 			advance /= static_cast<double>(gaps.size() - from);
-			Clocks::beginFrame(-1.0, advance);
-			const double at = Clocks::drawn();
-			EXPECT_GE(at, was) << "it went back";
-			EXPECT_LE(std::abs(at - Clocks::simulation()), 0.012 + 1e-6) << "frame " << i << " strayed from the simulation's clock";
+			const double drawn = Clocks::drawnNext(was, at, advance);
+			EXPECT_GE(drawn, was) << "it went back";
+			EXPECT_LE(std::abs(drawn - at), 0.012 + 1e-9) << "frame " << i << " strayed from the simulation's clock";
 			if (i >= 8) {
-				drawnSteps.push_back(at - was);
+				drawnSteps.push_back(drawn - was);
 				wallSteps.push_back(gaps.back());
 			}
-			was = at;
+			was = drawn;
 		}
 		const auto spread = [](const std::vector<double>& v) {
 			double mean = 0.0;
@@ -128,6 +129,33 @@ namespace SFE::EngineTests {
 			return std::sqrt(sum / static_cast<double>(v.size()));
 		};
 		EXPECT_LT(spread(drawnSteps), 0.4 * spread(wallSteps)) << "the moments drawn went as unevenly as the frames came";
+	}
+
+	// A frame of a quarter of a second: the moment shown is by the clock again at once, and on the next, short, not back.
+	TEST(Clocks, DrawnComesUpAfterALongFrame) {
+		const double after = Clocks::drawnNext(100.0, 100.25, 0.016);
+		EXPECT_NEAR(after, 100.25, 0.012 + 1e-9);
+		EXPECT_GE(Clocks::drawnNext(after, 100.254, 0.05), after);
+	}
+
+	// What frames begun in real time show is by the simulation's clock, which runs on by itself: the frame read it between
+	// the two readings here.
+	TEST(Clocks, DrawnKeepsByTheClockInRealTime) {
+		const Finally stepAgain([] { step(); });
+		beginRealTimeFrame();
+		ASSERT_FALSE(Clocks::stepped());
+		double was = Clocks::drawn();
+		for (int i = 0; i < 8; ++i) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(i % 2 ? 26 : 4));
+			const double before = Clocks::simulation();
+			Clocks::beginFrame(-1.0, 0.015);
+			const double after = Clocks::simulation();
+			const double at = Clocks::drawn();
+			EXPECT_GE(at, was) << "it went back";
+			EXPECT_GE(at, before - 0.012 - 1e-6) << "frame " << i << " fell behind the simulation's clock";
+			EXPECT_LE(at, (std::max)(was, after + 0.012 + 1e-6)) << "frame " << i << " ran ahead of the simulation's clock";
+			was = at;
+		}
 	}
 
 	// Frames stepping the world, the moment shown is the simulation's clock itself.

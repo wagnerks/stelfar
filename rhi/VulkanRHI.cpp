@@ -16,6 +16,15 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 
@@ -471,6 +480,13 @@ namespace SFE::Render {
 	}
 
 	bool VulkanRHI::createInstance() {
+#ifdef _WIN32
+		// Linked to be loaded by the first call of it (rhi/CMakeLists.txt), which would crash without it.
+		if (!LoadLibraryW(L"vulkan-1.dll")) {
+			RhiLog::fatal("VulkanRHI: no Vulkan on this computer (vulkan-1.dll, which comes with the graphics card's driver)");
+			return false;
+		}
+#endif
 #ifdef __linux__
 		// Mesa's Intel driver has the GPU write the draws of an indirect list: a short one's into the command buffer itself, a
 		// long one's into a ring. By the first way a UHD 630 (Mesa 25.2.8) is lost in a scene's first frames, every time; the

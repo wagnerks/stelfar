@@ -149,6 +149,14 @@ namespace SFE::Clocks {
 		gFrame = frame;
 	}
 
+	// The moment a frame shows in real time, `was` the last one's (negative: none yet), the simulation's clock at `at`,
+	// `advance` the frame's even step. Of numbers alone, for the tests to go through frames of any unevenness.
+	double drawnNext(double was, double at, double advance) {
+		double next = was < 0.0 ? at : was + advance;
+		next += (at - next) * kTrack;
+		return (std::max)(was, std::clamp(next, at - kStray, at + kStray));
+	}
+
 	double beginFrame(double steppedTime, double advance) {
 		const bool stop = gStopAsked.load();
 		if (stop != gStopped.load()) {
@@ -166,9 +174,7 @@ namespace SFE::Clocks {
 			// Standing still with the world while it is stopped (the simulation's clock does).
 			const double at = simulation();
 			const double was = gDrawn.load(std::memory_order_relaxed);
-			double next = was < 0.0 || stop ? at : was + advance;
-			next += (at - next) * kTrack;
-			gDrawn.store((std::max)(was, std::clamp(next, at - kStray, at + kStray)), std::memory_order_relaxed);
+			gDrawn.store(drawnNext(was, at, stop ? at - was : advance), std::memory_order_relaxed);
 		}
 		gRestarting = gRestartDue.exchange(false);
 		if (!stop) {
