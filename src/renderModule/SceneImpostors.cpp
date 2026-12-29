@@ -78,7 +78,7 @@ namespace SFE::Render {
 		constexpr uint32_t kTests = ImpostorRule::kSfeImpostorTests;
 		constexpr uint32_t kBakeLayers = kFrames + kTests;
 		constexpr uint32_t kScales = PictureMeasure::kScales;
-		static_assert(kBakeTexels % 16 == 0 && (kBakeTexels & (kBakeTexels - 1)) == 0 && kBakeTexels <= (1u << (kScales - 1)),
+		static_assert(kBakeTexels / 16 == 4 && (kBakeTexels & (kBakeTexels - 1)) == 0 && kBakeTexels <= (1u << (kScales - 1)),
 			"impostor_measure.cs takes a bake's picture as 16 x 16 blocks, looked at a texel, 2, 4 ... the whole picture a side, "
 			"no more scales than PictureMeasure's");
 		// The most impostors made a frame (Geometry/impostorBakes' most): what a slot's measures have room for.

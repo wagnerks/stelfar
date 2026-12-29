@@ -15,12 +15,12 @@ void main() {
         sfeBc7Texels[t] = vec4(float(at.x * 16), float(at.y * 16), float((at.x + at.y) * 8), float(255 - at.x * 16));
     }
     sfeBc7Pack();
-    imageStore(blocks, block, uvec4(sfeBc7Words[0], sfeBc7Words[1], sfeBc7Words[2], sfeBc7Words[3]));
+    imageStore(blocks, block, sfeBc7Words);
     for (int t = 0; t < 16; ++t) {
         ivec2 at = block * 4 + ivec2(t & 3, t >> 2);
         float mark = float((at.x * 7 + at.y * 3) % 5 < 2 ? 3 + 40 * block.x : 200 + block.y);
         sfeBc7Texels[t] = vec4(float(at.x * 16), 128.0, 0.0, mark);
     }
     sfeBc7PackMarked();
-    imageStore(blocks, block + ivec2(0, 4), uvec4(sfeBc7Words[0], sfeBc7Words[1], sfeBc7Words[2], sfeBc7Words[3]));
+    imageStore(blocks, block + ivec2(0, 4), sfeBc7Words);
 }

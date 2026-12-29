@@ -508,10 +508,12 @@ namespace SFE {
 					Render::RenderHardwareInterface::GpuMemory memory;
 					std::vector<Render::RenderHardwareInterface::BufferGroup> buffers;
 					std::vector<Render::RenderHardwareInterface::TextureGroup> textures;
+					std::vector<Render::RenderHardwareInterface::DriverGroup> driver;
 					Render::DeviceThread::run([&] {
 						memory = mRHI->gpuMemory();
 						buffers = mRHI->bufferGroups();
 						textures = mRHI->textureGroups();
+						driver = mRHI->driverGroups();
 					}, "Device memory");
 					auto& kinds = out["memory"];
 					kinds["targets"] = static_cast<double>(memory.targets) / kMiB;
@@ -522,6 +524,16 @@ namespace SFE {
 					kinds["host"] = static_cast<double>(memory.host) / kMiB;
 					kinds["reserved"] = static_cast<double>(memory.reserved) / kMiB;
 					kinds["device"] = static_cast<double>(memory.device) / kMiB;
+					kinds["taken"] = static_cast<double>(memory.taken) / kMiB;
+					kinds["takenHost"] = static_cast<double>(memory.takenHost) / kMiB;
+					for (const auto& group : driver) {
+						Json::Value one;
+						one["name"] = group.what;
+						one["where"] = group.host ? "host" : "device";
+						one["count"] = group.count;
+						one["mib"] = static_cast<double>(group.bytes) / kMiB;
+						out["driver"].append(one);
+					}
 					auto& named = out["buffers"];
 					named = Json::arrayValue;
 					for (const auto& group : buffers) {

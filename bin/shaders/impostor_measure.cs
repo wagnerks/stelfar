@@ -35,7 +35,7 @@ vec4 sfeImpostorReadShape(uint frame, vec2 uv) {
 
 const uint kScales = 8u;   // PictureMeasure::kScales
 const uint kSide = 2u * kSfeImpostorTexels; // the bake's texels along a side (SceneImpostors' kBakeTexels)
-const uint kBlock = kSide / 16u;            // a thread's block's along a side
+const uint kBlock = kSide / 16u;            // a thread's block's along a side: 4, squares of 2 and the whole of it
 const uint kThreads = 256u;
 shared uint sMost[kScales]; // each scale's most, a float's bits (none below 0: ordered as the floats are)
 shared vec4 sSum[kThreads];
@@ -85,38 +85,30 @@ void main() {
     wayWeights = vec4(w0, w1, w2, 0.0);
     barrier();
 
-    // The block's texels, then its squares of 2, 4 ... kBlock texels a side, each the sum of four of the last.
+    // The block's texels, its squares of 2 texels a side as each has its four, and the block. No list of the texels: one read
+    // by a number is room the driver keeps for every thread the device can have at once (impostor_pack.cs).
     uvec2 base = gl_LocalInvocationID.xy * kBlock;
-    vec4 sums[kBlock * kBlock];
-    float most = 0.0;
-    for (uint y = 0u; y < kBlock; ++y) {
-        for (uint x = 0u; x < kBlock; ++x) {
-            vec4 d = differs(base + uvec2(x, y));
-            most = max(most, largestOf(d));
-            sums[y * kBlock + x] = d;
+    vec4 whole = vec4(0.0);
+    vec3 most = vec3(0.0); // of the texels, of the squares of 2, of the block
+    for (uint q = 0u; q < 4u; ++q) {
+        vec4 square = vec4(0.0);
+        for (uint t = 0u; t < 4u; ++t) {
+            vec4 d = differs(base + uvec2(q & 1u, q >> 1u) * 2u + uvec2(t & 1u, t >> 1u));
+            most.x = max(most.x, largestOf(d));
+            square += d;
         }
+        most.y = max(most.y, largestOf(square) / 4.0);
+        whole += square;
     }
-    atomicMax(sMost[0], floatBitsToUint(most));
-    uint scale = 1u;
-    float area = 1.0;
-    for (uint side = kBlock; side > 1u; side /= 2u, ++scale) {
-        uint next = side / 2u;
-        area *= 4.0;
-        most = 0.0;
-        // In place: each sum goes no later in the list than the first it is made of.
-        for (uint y = 0u; y < next; ++y) {
-            for (uint x = 0u; x < next; ++x) {
-                vec4 s = sums[(2u * y) * side + 2u * x] + sums[(2u * y) * side + 2u * x + 1u] + sums[(2u * y + 1u) * side + 2u * x]
-                    + sums[(2u * y + 1u) * side + 2u * x + 1u];
-                sums[y * next + x] = s;
-                most = max(most, largestOf(s) / area);
-            }
-        }
-        atomicMax(sMost[scale], floatBitsToUint(most));
-    }
+    float area = float(kBlock * kBlock);
+    most.z = largestOf(whole) / area;
+    atomicMax(sMost[0], floatBitsToUint(most.x));
+    atomicMax(sMost[1], floatBitsToUint(most.y));
+    atomicMax(sMost[2], floatBitsToUint(most.z));
+    uint scale = 3u;
 
     // The larger squares from the blocks' sums, four to one, up to the whole picture.
-    sSum[index] = sums[0];
+    sSum[index] = whole;
     barrier();
     for (uint side = kSide / kBlock; side > 1u; side /= 2u, ++scale) {
         uint next = side / 2u;

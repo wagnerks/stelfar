@@ -32,12 +32,17 @@ bool TAAPass::drawsUp() {
 	return screen.postW != screen.renderW || screen.postH != screen.renderH;
 }
 
-bool TAAPass::byDriver() const {
+bool TAAPass::byDriver() {
 	if (kUpscaler <= 0 || mDriverRefused || (kUpscaler < 2 && !drawsUp())) {
 		return false;
 	}
-	// Last: a device's upscaler still starting is waited for.
-	return Engine::instance()->rhi()->upscaler() != nullptr;
+	auto* rhi = Engine::instance()->rhi();
+	if (!rhi->upscaler()) {
+		return false;
+	}
+	mDriver.use([rhi] { return std::shared_ptr<void>(rhi, [](void* its) { static_cast<SFE::Render::RenderHardwareInterface*>(its)->useUpscaler(false); }); });
+	rhi->useUpscaler(true);
+	return rhi->upscalerReady();
 }
 
 void TAAPass::init(SystemsModule::RenderData& renderDataHandle) {
@@ -87,8 +92,9 @@ void TAAPass::init(SystemsModule::RenderData& renderDataHandle) {
 	pipelineDesc.shaders.fragment = keep(mShaders, rhi->loadShader(SFE::Render::ShaderStage::Fragment, "shaders/taa.fs?SFE_TAA_UP"));
 	mUpPipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
 
-	// Without asking the device for its upscaler, which may still be starting (RenderHardwareInterface::upscaler): the first
-	// frame drawn makes what it takes (makeTargets).
+	// The device's upscaler, where it is wanted, started beside the rest of the load; the first frame drawn with it makes
+	// what it takes (makeTargets).
+	byDriver();
 	mMotionPipeline.reset();
 	mDepthPipeline.reset();
 	mMotionPass.reset();
@@ -267,8 +273,8 @@ void TAAPass::render(SystemsModule::RenderData& renderDataHandle, SFE::Render::C
 
 	auto* rhi = Engine::instance()->rhi();
 	// The resolver changed (the setting, or the device's upscaler refused these sizes): the targets made for the other.
-	if (byDriver() != mForDriver) {
-		makeTargets(renderDataHandle, byDriver());
+	if (const bool driver = byDriver(); driver != mForDriver) {
+		makeTargets(renderDataHandle, driver);
 	}
 	const DescriptorSetHandle mSet = mSets.now();
 	auto& frame = renderDataHandle.frame;

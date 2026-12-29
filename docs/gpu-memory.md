@@ -71,10 +71,34 @@ read staying a while; `edit()` gives them to write, loose until `pack()`. A reco
 and let go of a minute after nothing asks (`Audio/keepDecoded`, `AudioSystem::residentOf`). A long list copied from one
 place into another and only read there is one list (`SharedArray`).
 
+**A thing there are hundreds of thousands of** (a map's trees and litter, `GpuScene::place`) is written down once. Its place
+is `GpuScene`'s to keep (`Placed`, 60 bytes: a matrix without the row that is always the same, `Affine`), and whoever else
+wants it -- the cells far copies are drawn by, the scene's tree, the matrices going up -- asks there (`placedTransform`,
+`SceneAggregates::PlaceOf`); what follows from it, the box in the world, is worked out where it is wanted. What few of them
+have (a reach, words of their own, a pose) lies in a table of those that have it, by number: `Paged` (`src/core/Paged.h`),
+whose room is made a page of a thousand numbers at a time and given back with the last one on a page, so it is neither as
+long as the largest number nor copied into a larger one as it grows.
+
+**What the driver holds for us** is in no list of ours: `memory.taken` and `memory.takenHost` of `passes` are what the
+system says the whole process has on the card and in the memory the card reads. Under Vulkan, in a game started with
+`SFE_ALLOCATION_TRACE=1`, `driver` lists what the driver took by what it was for (`rhi/VulkanMemoryReport.h`), and which
+pipelines it took a MiB or more to make. Two things were most of it:
+- **A shader's own array read by a number worked out as it runs** (`vec4 texels[16]; ... texels[i]`) does not fit in
+  registers: each thread gets memory for it, and the driver sets that aside for every thread the card can run at once --
+  about 4 MiB for each 32 bytes on a card of 129 thousand --, as much as the hungriest pipeline made wants, from when it is
+  made until the device goes, run or not. In a compute shader such an array is `shared`, or is not there: values gone
+  through as they are read, a mask in place of a table. Packing BC7 took 98 MiB so, measuring the impostors 35.
+- **DLSS** is a library with a device of its own beside ours: 150-260 MiB of the process. It is started when the picture is
+  first drawn up by it and shut down once it has stood idle, by the rule above (`RenderHardwareInterface::useUpscaler`,
+  `TAAPass`); the engine's own resolve draws while it starts.
+
+No `VkPipelineCache` is kept: the driver has its own on the disk, and one of ours held every pipeline a second time.
+
 **What holds the computer's memory.** The bridge's `allocations {"path": a file}` writes how much each heap of the process
 has in use and given back but kept; in a game started with `SFE_ALLOCATION_TRACE=1` in its environment also the places in
-the code that hold it, largest first, by a sample of the allocations (`src/core/AllocationTrace.h`; Windows only, a start
-under it is slower).
+the code that hold it, largest first, by a sample of the allocations, and how much each library of the process holds, the
+driver's and the system's too, pages taken past the heaps with them (`src/core/AllocationTrace.h`; Windows only, a start
+under it is slower). The first start after shaders changed holds more: the driver compiles them. Measure the second.
 
 Models' textures and meshes come and go by their own plans, by what the screen asks of them (`TextureStreaming`,
 `MeshStreaming`). A pass off, and the screen targets it holds, go at once.

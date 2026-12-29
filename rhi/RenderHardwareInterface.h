@@ -892,6 +892,9 @@ namespace SFE::Render
 			uint64_t host = 0;     // buffers in the computer's own memory, the device's reach into it: not in total
 			uint64_t reserved = 0; // what the backend has taken from the driver for all of these, its blocks' free room with it: 0 not known
 			uint64_t device = 0;   // what the card has of its own, all in all: 0 not known
+			// What the system counts this process has, the driver's own with it: on the card and in the computer's memory; 0 not known.
+			uint64_t taken = 0;
+			uint64_t takenHost = 0;
 			uint64_t total() const { return targets + depth + textures + meshes + buffers; }
 		};
 		virtual GpuMemory gpuMemory() const {
@@ -921,6 +924,16 @@ namespace SFE::Render
 			std::string kept; // as TextureGroup::kept
 		};
 		virtual std::vector<BufferGroup> bufferGroups() const;
+		// What the driver has taken by itself, past what was asked of it, by the kind of thing it took it for (a pipeline, a
+		// command pool): the largest first. Only where the device tells and the application was started with
+		// SFE_ALLOCATION_TRACE=1 in its environment; empty otherwise.
+		struct DriverGroup {
+			std::string what;
+			bool host = false; // in the computer's memory
+			uint32_t count = 0;
+			uint64_t bytes = 0;
+		};
+		virtual std::vector<DriverGroup> driverGroups() const { return {}; }
 
 		// Threads. One thread is the device's (bindDeviceThread; init binds the thread it is called on): it records the
 		// frame's lists and submits them, presents, reads back and reloads shaders, and every call not named below is its.
@@ -1213,8 +1226,13 @@ namespace SFE::Render
 		// The device's own temporal upscaler where the build has one and the device takes it -- DLSS through NGX on an NVIDIA
 		// card under Vulkan (SFE_DLSS_SDK) -- by its name; nullptr where there is none. cmdUpscale records it outside a render
 		// pass, the picture at the render's size drawn up into `desc.output` (rhi/Upscale.h); false, nothing recorded.
-		// It starts beside the application's load and takes seconds; asked before it has, this waits for it.
 		virtual const char* upscaler() const { return nullptr; }
+		// It holds a good deal of memory, so it is there only while it is used: useUpscaler(true) starts it beside the frames,
+		// which takes seconds (nothing where it is started already: asked every frame it is wanted), upscalerReady once it
+		// has -- never, and upscaler() names none from then on, where the device turns out not to take it. useUpscaler(false)
+		// lets go of it once the frames recorded with it have finished. The device's thread.
+		virtual void useUpscaler(bool on) { (void)on; }
+		virtual bool upscalerReady() const { return false; }
 		virtual bool cmdUpscale(CommandListHandle cmd, const UpscaleDesc& desc) { (void)cmd; (void)desc; return false; }
 		// Exact readback of one texture's level 0 -- full resolution, no rescale, converted to RGBA8 by one rule on every
 		// backend, so two backends' dumps compare pixel for pixel (texelToRgba8, RhiReadback.h): a normalised format as

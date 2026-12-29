@@ -261,16 +261,12 @@ namespace SFE::Render {
 			return true;
 		};
 		const bool made = createInstance() && createSurface() && pickPhysicalDevice() && createDevice() && createAllocator()
-			&& createDescriptorPool() && createPipelineCache() && emptyLayout() && createSwapchain() && createImageViews()
+			&& createDescriptorPool() && emptyLayout() && createSwapchain() && createImageViews()
 			&& createSwapchainRenderPass() && createFramebuffers() && createCommandPool() && createSceneCommandPool()
 			&& createSyncObjects() && createSwapchainSyncObjects() && createCommandBuffers() && createBlitPipeline()
 			&& createUploadRings() && createTimestampQueries();
 		if (!made) {
 			return false;
-		}
-		// DLSS where the device was made with what it asks for, started beside the rest of the load; a feature it lets go of waits for the frames that drew with it.
-		if (m_upscalerDevice) {
-			m_upscaler.start(m_instance, m_physicalDevice, m_device, [this](std::function<void()> release) { retire(std::move(release)); });
 		}
 
 		m_inited = true;
@@ -309,8 +305,6 @@ namespace SFE::Render {
 		if (m_device != VK_NULL_HANDLE) {
 			waitDeviceIdle();
 		}
-
-		savePipelineCache();
 
 		m_buffers.forEachLive([this](const uint32_t id, VkBufferResource& buffer) { destroyBufferInternal(buffer, id); });
 		m_buffers.clear();
@@ -398,7 +392,6 @@ namespace SFE::Render {
 		m_framebuffers.clear();
 
 		destroyBlitPipeline();
-		destroyPipelineCache();
 		destroyUploadRings();
 		destroyPassCounts();
 		destroyTimestampQueries();
@@ -451,6 +444,7 @@ namespace SFE::Render {
 		if (m_device != VK_NULL_HANDLE) {
 			vkDestroyDevice(m_device, nullptr);
 			m_device = VK_NULL_HANDLE;
+			m_memoryReport.reset();
 		}
 
 		destroyInstance();
@@ -851,6 +845,21 @@ namespace SFE::Render {
 				RhiLog::info("VulkanRHI: no present fences (swapchain maintenance): a swapchain is let go of once the present queue is idle");
 			}
 		}
+		m_memoryBudget = hasDeviceExtension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+		if (m_memoryBudget) {
+			deviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+		}
+		// The driver's own allocations told of, in an application started to be looked at (core/AllocationTrace.h).
+		VkPhysicalDeviceDeviceMemoryReportFeaturesEXT reportEnabled{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_MEMORY_REPORT_FEATURES_EXT };
+		if (const char* trace = std::getenv("SFE_ALLOCATION_TRACE"); trace && trace[0] == '1' && hasDeviceExtension(VK_EXT_DEVICE_MEMORY_REPORT_EXTENSION_NAME)) {
+			VkPhysicalDeviceFeatures2 query{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+			query.pNext = &reportEnabled;
+			vkGetPhysicalDeviceFeatures2(m_physicalDevice, &query);
+			if (reportEnabled.deviceMemoryReport) {
+				deviceExtensions.push_back(VK_EXT_DEVICE_MEMORY_REPORT_EXTENSION_NAME);
+				m_memoryReport = std::make_unique<VulkanMemoryReport>();
+			}
+		}
 		// What DLSS asks of the device, where it has it all.
 		m_upscalerDevice = m_upscalerInstance && VulkanUpscaler::addDeviceExtensions(m_physicalDevice, deviceExtensions);
 		VkDeviceCreateInfo createInfo{};
@@ -893,6 +902,14 @@ namespace SFE::Render {
 		if (maintenanceEnabled.swapchainMaintenance1) {
 			maintenanceEnabled.pNext = const_cast<void*>(createInfo.pNext);
 			createInfo.pNext = &maintenanceEnabled;
+		}
+
+		VkDeviceDeviceMemoryReportCreateInfoEXT reportTo{};
+		if (m_memoryReport) {
+			reportEnabled.pNext = const_cast<void*>(createInfo.pNext);
+			reportTo = m_memoryReport->createInfo();
+			reportTo.pNext = &reportEnabled;
+			createInfo.pNext = &reportTo;
 		}
 
 		if (vkCreateDevice(m_physicalDevice, &createInfo, nullptr, &m_device) != VK_SUCCESS) {
@@ -962,26 +979,6 @@ namespace SFE::Render {
 		if (m_allocator != VK_NULL_HANDLE) {
 			vmaDestroyAllocator(m_allocator);
 			m_allocator = VK_NULL_HANDLE;
-		}
-	}
-
-	bool VulkanRHI::createPipelineCache() {
-		VkPipelineCacheCreateInfo info{};
-		info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
-		if (vkCreatePipelineCache(m_device, &info, nullptr, &m_pipelineCache) != VK_SUCCESS) {
-			m_pipelineCache = VK_NULL_HANDLE;
-			RhiLog::error("VulkanRHI: vkCreatePipelineCache failed");
-		}
-		return true;
-	}
-
-	void VulkanRHI::savePipelineCache() {
-	}
-
-	void VulkanRHI::destroyPipelineCache() {
-		if (m_pipelineCache != VK_NULL_HANDLE) {
-			vkDestroyPipelineCache(m_device, m_pipelineCache, nullptr);
-			m_pipelineCache = VK_NULL_HANDLE;
 		}
 	}
 

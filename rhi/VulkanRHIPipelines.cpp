@@ -529,7 +529,7 @@ void main() {
 		pipelineInfo.renderPass = m_swapchainRenderPass;
 		pipelineInfo.subpass = 0;
 
-		if (vkCreateGraphicsPipelines(m_device, m_pipelineCache, 1, &pipelineInfo, nullptr, &m_blitPipeline) != VK_SUCCESS) {
+		if (vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_blitPipeline) != VK_SUCCESS) {
 			RhiLog::fatal("VulkanRHI: blit pipeline creation failed");
 			return false;
 		}
@@ -1479,7 +1479,12 @@ void main() {
 		out.live = true;
 		pipelineInfo.flags |= VulkanVkUtil::pipelineStatisticsFlags();
 		VulkanVkUtil::setPipelineBeingMade(out.label);
-		const VkResult made = vkCreateGraphicsPipelines(m_device, m_pipelineCache, 1, &pipelineInfo, nullptr, &out.pipeline);
+		// No cache of ours: the driver keeps its own on the disk, and one of ours held every pipeline a second time in RAM.
+		const uint64_t before = m_memoryReport ? gpuMemory().taken : 0;
+		const VkResult made = vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &out.pipeline);
+		if (m_memoryReport) {
+			m_memoryReport->pipelineMade(out.label, before, gpuMemory().taken);
+		}
 		VulkanVkUtil::setPipelineBeingMade(nullptr);
 		if (made != VK_SUCCESS) {
 			vkDestroyPipelineLayout(m_device, pipelineLayout, nullptr);
@@ -1565,7 +1570,11 @@ void main() {
 		out.live = true;
 		pipelineInfo.flags |= VulkanVkUtil::pipelineStatisticsFlags();
 		VulkanVkUtil::setPipelineBeingMade(out.label);
-		const VkResult made = vkCreateComputePipelines(m_device, m_pipelineCache, 1, &pipelineInfo, nullptr, &out.pipeline);
+		const uint64_t before = m_memoryReport ? gpuMemory().taken : 0;
+		const VkResult made = vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &out.pipeline);
+		if (m_memoryReport) {
+			m_memoryReport->pipelineMade(out.label, before, gpuMemory().taken);
+		}
 		VulkanVkUtil::setPipelineBeingMade(nullptr);
 		if (made != VK_SUCCESS) {
 			vkDestroyPipelineLayout(m_device, pipelineLayout, nullptr);
@@ -2299,9 +2308,21 @@ void main() {
 		}
 	}
 
+	void VulkanRHI::useUpscaler(const bool on) {
+		if (!m_upscalerDevice) {
+			return;
+		}
+		if (on) {
+			m_upscaler.start(m_instance, m_physicalDevice, m_device, [this](std::function<void()> release) { retire(std::move(release)); });
+		}
+		else {
+			m_upscaler.stop();
+		}
+	}
+
 	bool VulkanRHI::cmdUpscale(const CommandListHandle cmd, const UpscaleDesc& desc) {
 		auto* list = getLive(m_commandLists, cmd.id);
-		if (!m_upscaler.available() || !list || !list->recording || list->activeFramebuffer) {
+		if (!m_upscaler.ready() || !list || !list->recording || list->activeFramebuffer) {
 			return false;
 		}
 		auto* color = getLive(m_textures, desc.color.id);

@@ -1,9 +1,11 @@
 #pragma once
+#include <memory>
 #include <vector>
 #include "mathModule/Forward.h"
 #include "renderModule/GpuShared.h"
 #include "renderModule/Held.h"
 #include "renderModule/PerFrame.h"
+#include "renderModule/WhileUsed.h"
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
@@ -19,8 +21,9 @@ namespace SFE::Render::RenderPasses {
 		// Whether the resolve draws the render up to a larger picture now (ViewportData::postW, postH against renderW, renderH).
 		static bool drawsUp();
 		// Whether the device's own upscaler (RenderHardwareInterface::upscaler: DLSS) resolves in this pass's place now, by
-		// Graphics/upscaler: 0 never, 1 drawing up, 2 always.
-		bool byDriver() const;
+		// Graphics/upscaler: 0 never, 1 drawing up, 2 always. Asked for so, it is started, and until it has this pass's own
+		// resolve draws.
+		bool byDriver();
 		// The passes and pipelines the driver's upscaler is given its inputs by, at the first frame it resolves.
 		void makeDriverPasses();
 		// The history targets and what is built over them: storage too where the driver's upscaler writes them.
@@ -52,6 +55,7 @@ namespace SFE::Render::RenderPasses {
 		// The driver's upscaler: its motion (every pixel's, the sky's by the camera's turn) at the render's size, and the depth
 		// at the picture's size drawn alone. mForDriver: the targets made for it; mDriverRefused: it would not draw at these
 		// sizes, the own resolve until they change.
+		WhileUsed<std::shared_ptr<void>> mDriver{ "Device's upscaler" }; // it started (useUpscaler)
 		bool mForDriver = false;
 		bool mDriverRefused = false;
 		Held<TextureHandle> mMotion;

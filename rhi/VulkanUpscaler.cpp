@@ -147,17 +147,45 @@ namespace SFE::Render {
 
 	void VulkanUpscaler::start(VkInstance instance, VkPhysicalDevice physical, VkDevice device,
 		std::function<void(std::function<void()>)> retire) {
+		if (mState != State::Off) {
+			return;
+		}
 		mRetire = std::move(retire);
 		mDevice = device;
-		mStarted = false;
+		mState = State::Starting;
 		mStarting = std::jthread([this, instance, physical, device] {
-			mAvailable = startNow(instance, physical, device);
-			if (!mAvailable) {
+			const bool started = startNow(instance, physical, device);
+			if (!started) {
 				sayMissingExtensions(instance, physical);
 			}
-			mStarted = true;
-			mStarted.notify_all();
+			mState = started ? State::On : State::Never;
 		});
+	}
+
+	void VulkanUpscaler::stop() {
+		if (mState == State::Starting) {
+			mStarting.join(); // seconds at the most, of a start nobody has asked for since
+		}
+		if (mState != State::On) {
+			return;
+		}
+		mState = State::Stopping;
+		mRetire([this] { stopNow(); });
+	}
+
+	void VulkanUpscaler::stopNow() {
+		if (mFeature) {
+			NVSDK_NGX_VULKAN_ReleaseFeature(static_cast<NVSDK_NGX_Handle*>(mFeature));
+			mFeature = nullptr;
+		}
+		if (mParams) {
+			NVSDK_NGX_VULKAN_DestroyParameters(static_cast<NVSDK_NGX_Parameter*>(mParams));
+			mParams = nullptr;
+		}
+		NVSDK_NGX_VULKAN_Shutdown1(mDevice);
+		mRefused = 0;
+		mState = State::Off;
+		RhiLog::info("VulkanRHI: DLSS let go of");
 	}
 
 	bool VulkanUpscaler::startNow(VkInstance instance, VkPhysicalDevice physical, VkDevice device) {
@@ -193,23 +221,15 @@ namespace SFE::Render {
 		if (mStarting.joinable()) {
 			mStarting.join();
 		}
-		if (mFeature) {
-			NVSDK_NGX_VULKAN_ReleaseFeature(static_cast<NVSDK_NGX_Handle*>(mFeature));
-			mFeature = nullptr;
+		if (mState == State::On || mState == State::Stopping) {
+			stopNow();
 		}
-		if (mParams) {
-			NVSDK_NGX_VULKAN_DestroyParameters(static_cast<NVSDK_NGX_Parameter*>(mParams));
-			mParams = nullptr;
-		}
-		if (mAvailable) {
-			NVSDK_NGX_VULKAN_Shutdown1(mDevice);
-		}
-		mAvailable = false;
+		mState = State::Off;
 	}
 
 	bool VulkanUpscaler::evaluate(VkCommandBuffer cmd, VkDevice device, const UpscaleDesc& desc, const Image& color,
 		const Image& depth, const Image& motion, const Image& output) {
-		if (!available() || !mParams) {
+		if (!ready() || !mParams) {
 			return false;
 		}
 		auto* params = static_cast<NVSDK_NGX_Parameter*>(mParams);
@@ -242,12 +262,7 @@ namespace SFE::Render {
 				// Let go of once the frames that drew with it have finished.
 				auto* old = static_cast<NVSDK_NGX_Handle*>(mFeature);
 				mFeature = nullptr;
-				if (mRetire) {
-					mRetire([old] { NVSDK_NGX_VULKAN_ReleaseFeature(old); });
-				}
-				else {
-					NVSDK_NGX_VULKAN_ReleaseFeature(old);
-				}
+				mRetire([old] { NVSDK_NGX_VULKAN_ReleaseFeature(old); });
 			}
 			// The model asked for, whichever way it draws up; 0 leaves each way's own.
 			for (const char* way : { NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
@@ -322,6 +337,7 @@ namespace SFE::Render {
 	bool VulkanUpscaler::addInstanceExtensions(std::vector<const char*>&, const std::function<bool(const char*)>&) { return false; }
 	bool VulkanUpscaler::addDeviceExtensions(VkPhysicalDevice, std::vector<const char*>&) { return false; }
 	void VulkanUpscaler::start(VkInstance, VkPhysicalDevice, VkDevice, std::function<void(std::function<void()>)>) {}
+	void VulkanUpscaler::stop() {}
 	void VulkanUpscaler::shutdown() {}
 	bool VulkanUpscaler::evaluate(VkCommandBuffer, VkDevice, const UpscaleDesc&, const Image&, const Image&, const Image&, const Image&) {
 		return false;

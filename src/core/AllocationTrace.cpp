@@ -12,6 +12,7 @@
 #include <map>
 #include <mutex>
 #include <new>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #define WIN32_LEAN_AND_MEAN
@@ -105,6 +106,9 @@ namespace {
 		std::unordered_map<uint64_t, Place, std::hash<uint64_t>, std::equal_to<>, Raw<std::pair<const uint64_t, Place>>> places;
 		// How many written down fall on each of these: a `delete` of one never written down, nearly all of them, looks here alone.
 		std::atomic<uint16_t> marks[1 << 20] = {};
+		// Whole pages asked of the system past the heap, by address: given back they are by the stretch, not each by its own.
+		std::mutex pagesMutex;
+		std::map<uintptr_t, Held, std::less<>, Raw<std::pair<const uintptr_t, Held>>> pages;
 	};
 
 	// Never taken down: things are let go of after everything else is.
@@ -122,7 +126,32 @@ namespace {
 	thread_local int64_t tLeft = 0;
 	thread_local bool tInside = false;
 
-	void took(void* p, const size_t size) {
+	// Written down to the place it is asked from; which place that is.
+	__declspec(noinline) uint64_t wroteDown(const int64_t bytes) {
+		Place place;
+		ULONG hash = 0;
+		place.count = CaptureStackBackTrace(3, kFrames, place.frames, &hash);
+		uint64_t key = 1469598103934665603ull;
+		for (int i = 0; i < place.count; ++i) {
+			key = (key ^ reinterpret_cast<uintptr_t>(place.frames[i])) * 1099511628211ull;
+		}
+		auto& all = tables();
+		std::lock_guard lock(all.mutex);
+		auto& its = all.places.try_emplace(key, place).first->second;
+		its.bytes += bytes;
+		++its.pieces;
+		return key;
+	}
+
+	void struckOut(const Held& was) {
+		auto& all = tables();
+		std::lock_guard lock(all.mutex);
+		auto& place = all.places[was.place];
+		place.bytes -= was.bytes;
+		--place.pieces;
+	}
+
+	__declspec(noinline) void took(void* p, const size_t size) {
 		if (!p || tInside) {
 			return;
 		}
@@ -139,20 +168,8 @@ namespace {
 			tLeft = kEvery;
 		}
 		tInside = true;
-		Place place;
-		ULONG hash = 0;
-		place.count = CaptureStackBackTrace(3, kFrames, place.frames, &hash);
-		uint64_t key = 1469598103934665603ull;
-		for (int i = 0; i < place.count; ++i) {
-			key = (key ^ reinterpret_cast<uintptr_t>(place.frames[i])) * 1099511628211ull;
-		}
+		const uint64_t key = wroteDown(bytes);
 		auto& all = tables();
-		{
-			std::lock_guard lock(all.mutex);
-			auto& its = all.places.try_emplace(key, place).first->second;
-			its.bytes += bytes;
-			++its.pieces;
-		}
 		const uint64_t h = mixed(p);
 		auto& shard = all.shards[h % kShards];
 		{
@@ -185,10 +202,7 @@ namespace {
 		}
 		if (was.bytes > 0) {
 			mark.fetch_sub(1, std::memory_order_release);
-			std::lock_guard lock(all.mutex);
-			auto& place = all.places[was.place];
-			place.bytes -= was.bytes;
-			--place.pieces;
+			struckOut(was);
 		}
 		tInside = false;
 	}
@@ -221,8 +235,61 @@ namespace {
 		return gFree(heap, flags, p) != 0;
 	}
 
-	// The same three by every name they are called by: a library asks one system module or another for them.
-	void* gWays[3][3] = {};
+	// Whole pages: a driver and an allocator of its own take them so, past the heap. Only what is given to use is counted,
+	// not the addresses put aside.
+	using PagesFn = LPVOID(WINAPI*)(LPVOID, SIZE_T, DWORD, DWORD);
+	using FreePagesFn = BOOL(WINAPI*)(LPVOID, SIZE_T, DWORD);
+	PagesFn gPages = nullptr;
+	FreePagesFn gFreePages = nullptr;
+
+	void letGoPages(const uintptr_t from, const uintptr_t to) {
+		auto& all = tables();
+		std::lock_guard lock(all.pagesMutex);
+		for (auto it = all.pages.lower_bound(from); it != all.pages.end() && it->first < to; it = all.pages.erase(it)) {
+			struckOut(it->second);
+		}
+	}
+
+	__declspec(noinline) void tookPages(void* p, const size_t size) {
+		const auto from = reinterpret_cast<uintptr_t>(p);
+		letGoPages(from, from + size); // asked for twice, given once
+		const auto bytes = static_cast<int64_t>(size);
+		const uint64_t key = wroteDown(bytes);
+		auto& all = tables();
+		std::lock_guard lock(all.pagesMutex);
+		all.pages.insert_or_assign(from, Held{ bytes, key });
+	}
+
+	LPVOID WINAPI pages(const LPVOID at, const SIZE_T size, const DWORD how, const DWORD access) {
+		void* p = gPages(at, size, how, access);
+		if (p && (how & MEM_COMMIT) && !tInside) {
+			tInside = true;
+			tookPages(p, size);
+			tInside = false;
+		}
+		return p;
+	}
+
+	BOOL WINAPI freePages(const LPVOID p, const SIZE_T size, const DWORD how) {
+		if (!tInside && p) {
+			tInside = true;
+			const auto from = reinterpret_cast<uintptr_t>(p);
+			uintptr_t to = from + size;
+			MEMORY_BASIC_INFORMATION its{};
+			if (size == 0) { // the whole of what was put aside at once, however it lies
+				for (to = from; VirtualQuery(reinterpret_cast<void*>(to), &its, sizeof(its)) && its.AllocationBase == p && its.State != MEM_FREE;) {
+					to += its.RegionSize;
+				}
+			}
+			letGoPages(from, to);
+			tInside = false;
+		}
+		return gFreePages(p, size, how);
+	}
+
+	// The same five by every name they are called by: a library asks one system module or another for them.
+	constexpr int kWays = 5;
+	void* gWays[kWays][3] = {};
 	using AddressOfFn = FARPROC(WINAPI*)(HMODULE, LPCSTR);
 	AddressOfFn gAddressOf[2] = {};
 
@@ -233,8 +300,9 @@ namespace {
 		if (way == reinterpret_cast<void*>(gAddressOf[0]) || way == reinterpret_cast<void*>(gAddressOf[1])) {
 			return reinterpret_cast<void*>(&addressOf);
 		}
-		void* const ours[3] = { reinterpret_cast<void*>(&allocate), reinterpret_cast<void*>(&allocateAgain), reinterpret_cast<void*>(&release) };
-		for (int which = 0; which < 3; ++which) {
+		void* const ours[kWays] = { reinterpret_cast<void*>(&allocate), reinterpret_cast<void*>(&allocateAgain), reinterpret_cast<void*>(&release),
+			reinterpret_cast<void*>(&pages), reinterpret_cast<void*>(&freePages) };
+		for (int which = 0; which < kWays; ++which) {
 			for (const void* its : gWays[which]) {
 				if (its == way) {
 					return ours[which];
@@ -286,6 +354,70 @@ namespace {
 		}
 	}
 
+	// Which file a place in the code is of.
+	std::string moduleOf(const void* address) {
+		HMODULE module = nullptr;
+		char path[MAX_PATH] = {};
+		if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(address), &module)
+			|| !GetModuleFileNameA(module, path, sizeof(path))) {
+			return "?";
+		}
+		const char* name = std::strrchr(path, '\\');
+		return name ? name + 1 : path;
+	}
+
+	// The same held by whose it is: the library that asked (the first that is not the system's own, which all ask through),
+	// and, of what others hold, the call of the program's own it was asked under. "nobody of ours": from a thread of theirs.
+	void writeModules(std::FILE* file, const HANDLE process, const std::vector<Place, Raw<Place>>& places) {
+		static constexpr const char* kThrough[] = { "ntdll.dll", "kernelbase.dll", "kernel32.dll", "ucrtbase.dll", "msvcrt.dll", "msvcp_win.dll", "msvcp140.dll", "vcruntime140.dll" };
+		const std::string own = moduleOf(reinterpret_cast<const void*>(&moduleOf));
+		std::map<std::string, std::pair<int64_t, std::map<std::string, int64_t>>> held;
+		for (const auto& place : places) {
+			std::string whose;
+			std::string under = "nobody of ours";
+			for (int k = 0; k < place.count; ++k) {
+				const auto module = moduleOf(static_cast<const uint8_t*>(place.frames[k]) - 1);
+				if (whose.empty() && std::none_of(std::begin(kThrough), std::end(kThrough), [&](const char* name) { return _stricmp(name, module.c_str()) == 0; })) {
+					whose = module;
+				}
+				if (module == own) {
+					alignas(SYMBOL_INFO) char room[sizeof(SYMBOL_INFO) + 512] = {};
+					auto* symbol = reinterpret_cast<SYMBOL_INFO*>(room);
+					symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+					symbol->MaxNameLen = 500;
+					DWORD64 past = 0;
+					under = SymFromAddr(process, reinterpret_cast<DWORD64>(place.frames[k]) - 1, &past, symbol) ? symbol->Name : "?";
+					break;
+				}
+			}
+			auto& its = held[whose.empty() ? "?" : whose];
+			its.first += place.bytes;
+			if (whose != own) {
+				its.second[under] += place.bytes;
+			}
+		}
+		std::vector<std::pair<int64_t, std::string>> most;
+		for (const auto& [name, its] : held) {
+			most.emplace_back(its.first, name);
+		}
+		std::sort(most.rbegin(), most.rend());
+		std::fprintf(file, "\nby library\n");
+		for (const auto& [bytes, name] : most) {
+			if (bytes < (int64_t{ 1 } << 18)) {
+				break;
+			}
+			std::fprintf(file, "%.2f MiB %s\n", static_cast<double>(bytes) / 1048576.0, name.c_str());
+			std::vector<std::pair<int64_t, std::string>> calls;
+			for (const auto& [call, its] : held[name].second) {
+				calls.emplace_back(its, call);
+			}
+			std::sort(calls.rbegin(), calls.rend());
+			for (size_t i = 0; i < calls.size() && i < 8; ++i) {
+				std::fprintf(file, "  %.2f under %.120s\n", static_cast<double>(calls[i].first) / 1048576.0, calls[i].second.c_str());
+			}
+		}
+	}
+
 	// Before anything of the program's own is made.
 	const bool gStarted = [] {
 		char set[8] = {};
@@ -293,20 +425,25 @@ namespace {
 			return false;
 		}
 		static constexpr const char* kFrom[3] = { "kernel32.dll", "kernelbase.dll", "ntdll.dll" };
-		static constexpr const char* kNames[3][2] = { { "HeapAlloc", "RtlAllocateHeap" }, { "HeapReAlloc", "RtlReAllocateHeap" }, { "HeapFree", "RtlFreeHeap" } };
-		for (int which = 0; which < 3; ++which) {
+		static constexpr const char* kNames[kWays][2] = { { "HeapAlloc", "RtlAllocateHeap" }, { "HeapReAlloc", "RtlReAllocateHeap" },
+			{ "HeapFree", "RtlFreeHeap" }, { "VirtualAlloc", nullptr }, { "VirtualFree", nullptr } };
+		for (int which = 0; which < kWays; ++which) {
 			for (int from = 0; from < 3; ++from) {
-				gWays[which][from] = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA(kFrom[from]), kNames[which][from == 2 ? 1 : 0]));
+				if (const char* name = kNames[which][from == 2 ? 1 : 0]) {
+					gWays[which][from] = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA(kFrom[from]), name));
+				}
 			}
 		}
 		// Called by the last of them, which stands under the others: those go through tables changed here too, and back to us.
 		gAllocate = reinterpret_cast<AllocateFn>(gWays[0][2]);
 		gAllocateAgain = reinterpret_cast<AllocateAgainFn>(gWays[1][2]);
 		gFree = reinterpret_cast<FreeFn>(gWays[2][2]);
+		gPages = reinterpret_cast<PagesFn>(gWays[3][1]);
+		gFreePages = reinterpret_cast<FreePagesFn>(gWays[4][1]);
 		for (int from = 0; from < 2; ++from) {
 			gAddressOf[from] = reinterpret_cast<AddressOfFn>(GetProcAddress(GetModuleHandleA(kFrom[from]), "GetProcAddress"));
 		}
-		if (!gAllocate || !gAllocateAgain || !gFree) {
+		if (!gAllocate || !gAllocateAgain || !gFree || !gPages || !gFreePages) {
 			return false;
 		}
 		// Made here, before anything is counted: made by the first to be counted, its own memory would come back for it.
@@ -371,6 +508,7 @@ namespace SFE::AllocationTrace {
 		SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
 		SymInitialize(process, nullptr, TRUE); // already done by whoever asked first: then this does nothing
 		std::fprintf(file, "%.1f MiB held in %zu places\n", static_cast<double>(sum) / 1048576.0, places.size());
+		writeModules(file, process, places);
 		for (size_t i = 0; i < places.size() && i < most; ++i) {
 			const auto& place = places[i];
 			std::fprintf(file, "\n%.2f MiB, %lld written down\n", static_cast<double>(place.bytes) / 1048576.0, static_cast<long long>(place.pieces));
@@ -390,7 +528,9 @@ namespace SFE::AllocationTrace {
 				if (const char* source = std::strstr(where, "\\src\\")) {
 					where = source + 5;
 				}
-				std::fprintf(file, "  %.180s  %s:%lu\n", named ? symbol->Name : "?", where, lined ? line.LineNumber : 0ul);
+				// Without a line the name is only the nearest its library tells of: the library itself is the surer.
+				const auto module = lined ? std::string() : moduleOf(static_cast<const uint8_t*>(place.frames[k]) - 1);
+				std::fprintf(file, "  %.180s  %s:%lu\n", named ? symbol->Name : "?", lined ? where : module.c_str(), lined ? line.LineNumber : 0ul);
 			}
 		}
 		std::fprintf(file, "\n");
