@@ -253,6 +253,7 @@ materials, bridge commands, debug windows.
 | `rhi/` | the render hardware interface and its backends, a library of its own that includes nothing of the engine's |
 | `bin/shaders/` | the engine's shaders, and `sfe_user_*.glsl`, the empty hooks an application puts its own in place of |
 | `tests/` | the tests and their content |
+| `tools/` | `shader_cost`: what each shader costs by a card's driver, with no card in the machine (Linux, `--target shader_cost`) |
 | `docs/` | the documentation |
 | `lib/`, `src/submodules/` | third-party libraries |
 

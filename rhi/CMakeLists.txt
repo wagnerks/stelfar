@@ -146,3 +146,12 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 endif()
 
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SFE_RHI_SOURCES})
+
+# What a shader costs on a graphics card by its driver's own count, with no card in the machine (engine/tools/shader_cost.cpp):
+# Mesa's driver's, so Linux's alone. Built when it is asked for: --target shader_cost.
+if(UNIX AND NOT APPLE)
+	add_executable(shader_cost EXCLUDE_FROM_ALL "${ENGINE_PATH}/tools/shader_cost.cpp")
+	target_link_libraries(shader_cost PRIVATE ${ENGINE_NAME} Vulkan::Vulkan spirv-cross-core)
+	target_include_directories(shader_cost PRIVATE "${ENGINE_PATH}/src")
+	set_target_properties(shader_cost PROPERTIES FOLDER Tools CXX_STANDARD 23 RUNTIME_OUTPUT_DIRECTORY "${SFE_STAGE_ROOT}/shader_cost")
+endif()

@@ -744,7 +744,7 @@ namespace SFE::SystemsModule {
 		}
 		{
 			SFE_PROFILE_ZONE("Render scene");
-			// An entity whose words came or went is drawn by the other variant of its shaders now
+			// An entity whose words came, went or are of another kind is drawn by another variant of its shaders now
 			// (GpuScene::fragmentVariant).
 			for (const auto entity : Render::EntityUser::instance().takeKindChanges()) {
 				mScene.markEntity(entity);

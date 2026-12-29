@@ -1043,7 +1043,7 @@ namespace SFE::Render {
 		return index;
 	}
 
-	uint32_t GpuScene::gbufferGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material, const bool worded,
+	uint32_t GpuScene::gbufferGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material, const uint32_t words,
 		const bool nearFade) {
 		DrawGroup group;
 		group.vertexShader = material.vertexShader.empty() ? std::string(ComponentsModule::DefaultGBufferVS) : material.vertexShader;
@@ -1066,7 +1066,7 @@ namespace SFE::Render {
 		group.skinned = mesh.skinned;
 		// A vertex shader of the material's own may hand on words of its own making (an application's instanced
 		// pieces); the engine's hands on the entity's.
-		group.worded = worded || group.vertexShader != ComponentsModule::DefaultGBufferVS;
+		group.words = group.vertexShader != ComponentsModule::DefaultGBufferVS ? EntityUser::kAnyKind : words;
 		group.nearFade = nearFade;
 		group.tessellated = material.tessellated();
 		// Furred: its shells drawn after it, as many for the whole group (GeometryPass).
@@ -1075,7 +1075,7 @@ namespace SFE::Render {
 		const auto key = group.vertexShader + '|' + group.fragmentShader + '|' + std::to_string(group.textureKey)
 			+ (group.oneSided ? "|one" : "|two") + (group.drawClass == ComponentsModule::DrawClass::Ground ? "|ground" : "")
 			+ (group.tessellated ? "|tess" : "") + (group.furShells ? "|fur" + std::to_string(group.furShells) : "")
-			+ (group.skinned ? "|skin" : "") + (group.worded ? "|words" : "") + (group.nearFade ? "|near" : "")
+			+ (group.skinned ? "|skin" : "") + (group.words ? "|words" + std::to_string(group.words) : "") + (group.nearFade ? "|near" : "")
 			+ (group.clustered ? "|clus" : "");
 		return groupFor(List::GBuffer, key, std::move(group));
 	}
@@ -1097,7 +1097,7 @@ namespace SFE::Render {
 		const uint32_t boneOffset = renderSystem ? renderSystem->boneRange(entity).offset : 0;
 		// Its words (EntityUser), for the G-buffer's shaders: the scene reads it again when they come or go
 		// (RenderSystem, EntityUser::takeKindChanges).
-		const bool hasWords = EntityUser::instance().get(entity)[EntityUser::kKind] != 0;
+		const uint32_t words = EntityUser::instance().get(entity)[EntityUser::kKind];
 		// Where it stands, for the near fade; near the camera, or with no box yet to tell whether it is: its G-buffer groups
 		// keep the near fade.
 		spotEntity(entity);
@@ -1125,7 +1125,7 @@ namespace SFE::Render {
 				addInstance(refs, entity, List::Transparent, transparentGroupOf(material), 0, { entity, mesh.meshId, materialIndex(), boneOffset });
 				return;
 			}
-			const auto index = gbufferGroupOf(mesh, material, hasWords, nearFade);
+			const auto index = gbufferGroupOf(mesh, material, words, nearFade);
 			// Once under every level of the chain. The levels are consecutive mesh ids, they share the draw
 			// group, and the culling keeps the one whose level matches the size on screen, so this costs a
 			// slot per level and a draw whose instance count is zero for the levels not in use. A clustered group's under
@@ -1286,11 +1286,11 @@ namespace SFE::Render {
 				shape.glass = true;
 				continue;
 			}
-			resolved.gbuffer[0] = gbufferGroupOf(part.mesh, part.material, false, false);
-			resolved.gbuffer[1] = gbufferGroupOf(part.mesh, part.material, false, true);
-			if (shape.worded) {
-				resolved.gbuffer[2] = gbufferGroupOf(part.mesh, part.material, true, false);
-				resolved.gbuffer[3] = gbufferGroupOf(part.mesh, part.material, true, true);
+			resolved.gbuffer[0] = gbufferGroupOf(part.mesh, part.material, 0, false);
+			resolved.gbuffer[1] = gbufferGroupOf(part.mesh, part.material, 0, true);
+			if (shape.words != 0) {
+				resolved.gbuffer[2] = gbufferGroupOf(part.mesh, part.material, shape.words, false);
+				resolved.gbuffer[3] = gbufferGroupOf(part.mesh, part.material, shape.words, true);
 			}
 			shape.kinds |= 1u << static_cast<uint32_t>(List::GBuffer);
 		}
@@ -1302,15 +1302,17 @@ namespace SFE::Render {
 			resolveShape(shape, materials);
 		}
 		// Its words (EntityUser), read again when they come or go (RenderSystem, EntityUser::takeKindChanges): drawn by
-		// the groups that read them, its shape's made the first time a copy of it has any (its bins made again with them).
-		const bool worded = EntityUser::instance().get(id)[EntityUser::kKind] != 0;
-		if (worded && !shape.worded) {
-			shape.worded = true;
+		// the groups that read them, its shape's made the first time a copy of it has any, and again, for any kind, the first
+		// time one has another's (its bins made again with them; those in the lists stay in the groups of their own kind).
+		const uint32_t words = EntityUser::instance().get(id)[EntityUser::kKind];
+		const bool worded = words != 0;
+		if (worded && shape.words != words && shape.words != EntityUser::kAnyKind) {
+			shape.words = shape.words == 0 ? words : EntityUser::kAnyKind;
 			for (size_t i = 0; i < shape.parts.size(); ++i) {
 				auto& resolved = shape.resolved[i];
 				if (resolved.gbuffer[0] != UINT32_MAX) {
-					resolved.gbuffer[2] = gbufferGroupOf(shape.parts[i].mesh, shape.parts[i].material, true, false);
-					resolved.gbuffer[3] = gbufferGroupOf(shape.parts[i].mesh, shape.parts[i].material, true, true);
+					resolved.gbuffer[2] = gbufferGroupOf(shape.parts[i].mesh, shape.parts[i].material, shape.words, false);
+					resolved.gbuffer[3] = gbufferGroupOf(shape.parts[i].mesh, shape.parts[i].material, shape.words, true);
 				}
 			}
 			shape.binned = false;
@@ -1781,12 +1783,13 @@ namespace SFE::Render {
 		mClusters->setTables(list == List::GBuffer ? SceneClusters::kGBuffer : SceneClusters::kShadow, batches, draws);
 	}
 
-	std::string GpuScene::fragmentVariant(const std::string& shader, const bool worded, const bool nearFade) {
+	std::string GpuScene::fragmentVariant(const std::string& shader, const uint32_t words, const bool nearFade) {
 		if (shader.empty()) {
 			return shader;
 		}
-		const auto words = worded ? shader : withDefine(shader, "SFE_NO_WORDS");
-		return nearFade ? words : withDefine(words, "SFE_NO_NEAR_FADE");
+		const auto read = words == EntityUser::kAnyKind ? shader
+			: withDefine(shader, words == 0 ? std::string("SFE_NO_WORDS") : "SFE_WORDS_KIND=" + std::to_string(words));
+		return nearFade ? read : withDefine(read, "SFE_NO_NEAR_FADE");
 	}
 
 	std::vector<ecss::EntityId> GpuScene::nearFadeEntities(const Math::Vec3& camera, const float cameraNear) const {

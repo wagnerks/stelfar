@@ -322,6 +322,20 @@ float sfeValueNoise(vec2 p) {
     return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
 }
 
+// How fast sfeValueNoise rises at `p` each way (x and y, a unit of p).
+vec2 sfeValueNoiseSlope(vec2 p) {
+    vec2 cell = floor(p);
+    vec2 t = p - cell;
+    vec2 f = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    vec2 df = 30.0 * t * t * (t * (t - 2.0) + 1.0);
+    ivec2 c = ivec2(cell);
+    float a = float(sfeCellHash(c) >> 8u) / 16777216.0;
+    float b = float(sfeCellHash(c + ivec2(1, 0)) >> 8u) / 16777216.0;
+    float d = float(sfeCellHash(c + ivec2(0, 1)) >> 8u) / 16777216.0;
+    float e = float(sfeCellHash(c + ivec2(1, 1)) >> 8u) / 16777216.0;
+    return df * vec2(mix(b - a, e - d, f.y), mix(d - a, e - b, f.x));
+}
+
 // Octaves of sfeValueNoise, each rotated against the last so the lattice does not show; in [0, 1].
 float sfeFbm(vec2 p, int octaves) {
     float sum = 0.0;
@@ -331,6 +345,23 @@ float sfeFbm(vec2 p, int octaves) {
         sum += sfeValueNoise(p) * amp;
         norm += amp;
         p = mat2(1.6, 1.2, -1.2, 1.6) * p + vec2(3.1, 7.7);
+        amp *= 0.5;
+    }
+    return sum / norm;
+}
+
+// How fast sfeFbm rises at `p` each way: worked out with the noise itself, a third of what three of it a little apart cost.
+vec2 sfeFbmSlope(vec2 p, int octaves) {
+    vec2 sum = vec2(0.0);
+    float amp = 0.5;
+    float norm = 0.0;
+    // How the octave's own place goes with `p`, by columns.
+    mat2 turned = mat2(1.0);
+    for (int i = 0; i < octaves; ++i) {
+        sum += (sfeValueNoiseSlope(p) * turned) * amp;
+        norm += amp;
+        p = mat2(1.6, 1.2, -1.2, 1.6) * p + vec2(3.1, 7.7);
+        turned = mat2(1.6, 1.2, -1.2, 1.6) * turned;
         amp *= 0.5;
     }
     return sum / norm;

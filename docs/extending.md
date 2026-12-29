@@ -163,8 +163,12 @@ is described in its header.
   shader's `SFE_NO_WORDS` variant (`GpuScene::fragmentVariant`), in which they are constant 0s, so the compiler leaves
   out whatever reads them: an application's code for the kinds it writes otherwise holds its registers for every
   surface, the game's solid surface 96 of them for 80 and 305 KB of code for 28 (the G-buffer 0.3 ms the cheaper in a
-  forest). The scene reads an entity again when its words come or go (`EntityUser::takeKindChanges`); Params
-  `Geometry` / `wordless` off draws every one by the variant that reads them, to compare.
+  forest). One with words is drawn by the variant for their kind (`SFE_WORDS_KIND=<kind>`: `sfeWordsKind()` is that kind
+  or 0 there, so an application's code for the other kinds is left out as well -- ask the kind by it, and before anything
+  the kind's code reads); by the shader as it is where they may be of any (a material's own vertex shader, a placed shape
+  whose copies hold words of several kinds; the voxels and impostors of what has words, one list of them all). The scene
+  reads an entity again when its words come, go or are of another kind (`EntityUser::takeKindChanges`); Params
+  `Geometry` / `wordless` off draws every one by the variant that reads any kind's, to compare.
 - **Near fade** (`sfe.glsl`, `sfeNearFaded`): a surface a few centimetres from the eye is dithered away so the camera
   never sees into it. Its discard turns off early-Z for every pixel the shader draws, so only what comes near the camera
   is drawn with it: GpuScene keeps where every copy it draws stands, entities and placed copies alike -- each one's box

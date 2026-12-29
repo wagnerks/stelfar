@@ -20,8 +20,14 @@ layout(location = 13) flat in uvec4 vWords;     // words 0-3
 layout(location = 16) flat in uvec4 vWordsMore; // words 4-7
 #endif
 
-// The kind of whoever wrote this entity's words, 0 for none.
+// The kind of whoever wrote this entity's words, 0 for none. In the variant drawn for the entities of one kind
+// (SFE_WORDS_KIND, GpuScene::fragmentVariant) that kind or none, so the compiler leaves out the application's code for all
+// the others.
 uint sfeWordsKind() {
+#ifdef SFE_WORDS_KIND
+    return vWordsMore.w == uint(SFE_WORDS_KIND) ? uint(SFE_WORDS_KIND) : 0u;
+#else
     return vWordsMore.w;
+#endif
 }
 #endif

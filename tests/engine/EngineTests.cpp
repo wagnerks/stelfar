@@ -738,7 +738,7 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 2u) << "the copy with words drawn with the one without";
 		bool wordedGroup = false;
 		for (const auto& group : scene.groups(Render::GpuScene::List::GBuffer)) {
-			if (group.batchCount != 0 && group.worded && group.fragmentShader == ComponentsModule::DefaultGBufferSolidFS) {
+			if (group.batchCount != 0 && group.words == 11 && group.fragmentShader == ComponentsModule::DefaultGBufferSolidFS) {
 				wordedGroup = true;
 			}
 		}
@@ -751,6 +751,19 @@ namespace SFE::EngineTests {
 		EXPECT_TRUE(scene.copies().worded(static_cast<uint32_t>(treeWorded)));
 		EXPECT_FALSE(scene.copies().worded(static_cast<uint32_t>(treePlain)));
 		EXPECT_EQ(scene.copies().shapeOf(static_cast<uint32_t>(treeWorded)), shape) << "the mark spoilt the shape it is read by";
+
+		// Another kind's on a copy: the shape's groups for any kind from then on.
+		its[Render::EntityUser::kKind] = 12;
+		words.set(treePlain, its);
+		step(3);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_TRUE(scene.copies().worded(static_cast<uint32_t>(treePlain)));
+		const auto mixed = scene.copies().partsOf(shape);
+		ASSERT_EQ(mixed.size(), 1u);
+		EXPECT_NE(mixed[0].binPlainWorded, parts[0].binPlainWorded) << "copies of two kinds of words drawn for the one kind";
+		its[Render::EntityUser::kKind] = 11;
+		words.clear(treePlain);
+		step(2);
 
 		// Their words gone: drawn plain again.
 		words.clear(listWorded);
