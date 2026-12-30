@@ -1,5 +1,6 @@
 #include <atomic>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -15,7 +16,9 @@
 #include "componentsModule/OutlineComponent.h"
 #include "componentsModule/Hierarchy.h"
 #include "componentsModule/TransformComponent.h"
+#include "core/Clocks.h"
 #include "core/EngineConfig.h"
+#include "core/FileSystem.h"
 #include "core/Params.h"
 #include "mathModule/Utils.h"
 #include "ecss/Registry.h"
@@ -26,7 +29,9 @@
 #include "systemsModule/systems/RenderSystem.h"
 
 namespace SFE::EngineTests {
+	using ComponentsModule::AABBComponent;
 	using ComponentsModule::AnimationComponent;
+	using ComponentsModule::MeshComponent;
 	using ComponentsModule::TransformComponent;
 	using ComponentsModule::TransformMatComp;
 
@@ -163,6 +168,58 @@ namespace SFE::EngineTests {
 			}
 			EXPECT_NEAR(animation->time(engine->animationClock()), expected, 1e-3f);
 		}
+	}
+
+	// A model asked for as the world goes on (spawnSoon) is read by a worker: its entity stands at once with nothing to
+	// draw, and is drawn once the file is read; one let go of meanwhile is not, and a file that is not there gives none.
+	TEST(EngineTest, AModelSpawnedSoonStandsAtOnceAndIsDrawnOnceItIsRead) {
+		auto& registry = ECSHandler::registry();
+		const auto file = std::filesystem::temp_directory_path() / "sfe_spawned_soon.fbx";
+		std::filesystem::copy_file(FileSystem::resolve("models/test_anim.fbx"), file, std::filesystem::copy_options::overwrite_existing);
+		const auto path = file.generic_string();
+		const auto spawn = [&](const float x) {
+			return PropertiesModule::PropertiesSystem::spawnSoon(path, { x, 0.f, 0.f }, Math::Vec3{ 1.f }, {});
+		};
+		step();
+		ASSERT_TRUE(Clocks::stepped());
+		Clocks::beginFrame(-1.0, 0.0); // in real time, no frame waits for a file
+		ASSERT_FALSE(Clocks::stepped());
+
+		const auto one = spawn(1.f), gone = spawn(2.f), other = spawn(3.f);
+		ASSERT_NE(one, ecss::INVALID_ID);
+		EXPECT_FALSE(registry.hasComponent<MeshComponent>(one));
+		EXPECT_FLOAT_EQ(registry.pinComponent<const TransformComponent>(one)->getPos().x, 1.f);
+		ECSHandler::destroyEntity(gone);
+		EXPECT_EQ(PropertiesModule::PropertiesSystem::spawnSoon("models/there_is_no_such.gltf", {}, Math::Vec3{ 1.f }, {}), ecss::INVALID_ID);
+		{
+			auto transform = registry.pinComponent<TransformComponent>(other); // moved while it waits
+			transform->setPos({ 5.f, 0.f, 0.f });
+		}
+
+		step(3);
+		for (const auto entity : { one, other }) {
+			const auto mesh = registry.pinComponent<const MeshComponent>(entity);
+			ASSERT_TRUE(mesh);
+			EXPECT_NE(mesh->meshModel, nullptr);
+			EXPECT_TRUE(registry.hasComponent<AnimationComponent>(entity));
+			const auto box = registry.pinComponent<const AABBComponent>(entity);
+			ASSERT_TRUE(box);
+			EXPECT_FALSE(box->aabbs.empty()) << "it was never given bounds to be culled by";
+		}
+		EXPECT_NEAR(registry.pinComponent<const AABBComponent>(other)->aabbs.front().center.x - registry.pinComponent<const AABBComponent>(one)->aabbs.front().center.x,
+			4.f, 1e-3f);
+		EXPECT_FALSE(registry.hasComponent<MeshComponent>(gone));
+
+		// In by now: whoever asks again has it whole at once.
+		Clocks::beginFrame(-1.0, 0.0);
+		const auto again = spawn(4.f);
+		EXPECT_TRUE(registry.hasComponent<MeshComponent>(again));
+		for (const auto entity : { one, other, again }) {
+			ECSHandler::destroyEntity(entity);
+		}
+		step();
+		std::error_code none;
+		std::filesystem::remove(file, none);
 	}
 
 	// GpuScene under the load its incremental layout is worst at: thousands of meshes with one instance each, then
@@ -681,7 +738,7 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(scene.batchesOfMesh(Render::GpuScene::List::GBuffer, kMesh), 2u) << "the copy with words drawn with the one without";
 		bool wordedGroup = false;
 		for (const auto& group : scene.groups(Render::GpuScene::List::GBuffer)) {
-			if (group.batchCount != 0 && group.worded && group.fragmentShader == ComponentsModule::DefaultGBufferSolidFS) {
+			if (group.batchCount != 0 && group.words == 11 && group.fragmentShader == ComponentsModule::DefaultGBufferSolidFS) {
 				wordedGroup = true;
 			}
 		}
@@ -694,6 +751,19 @@ namespace SFE::EngineTests {
 		EXPECT_TRUE(scene.copies().worded(static_cast<uint32_t>(treeWorded)));
 		EXPECT_FALSE(scene.copies().worded(static_cast<uint32_t>(treePlain)));
 		EXPECT_EQ(scene.copies().shapeOf(static_cast<uint32_t>(treeWorded)), shape) << "the mark spoilt the shape it is read by";
+
+		// Another kind's on a copy: the shape's groups for any kind from then on.
+		its[Render::EntityUser::kKind] = 12;
+		words.set(treePlain, its);
+		step(3);
+		ASSERT_TRUE(scene.validate());
+		EXPECT_TRUE(scene.copies().worded(static_cast<uint32_t>(treePlain)));
+		const auto mixed = scene.copies().partsOf(shape);
+		ASSERT_EQ(mixed.size(), 1u);
+		EXPECT_NE(mixed[0].binPlainWorded, parts[0].binPlainWorded) << "copies of two kinds of words drawn for the one kind";
+		its[Render::EntityUser::kKind] = 11;
+		words.clear(treePlain);
+		step(2);
 
 		// Their words gone: drawn plain again.
 		words.clear(listWorded);

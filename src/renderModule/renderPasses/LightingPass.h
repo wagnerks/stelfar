@@ -49,7 +49,7 @@ namespace SFE::Render::RenderPasses {
 			TransientAllocation lightMatrices;   // 11
 			TransientAllocation drawData;        // 15
 		};
-		void updateTextures(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, const UboBlocks& blocks);
+		void updateTextures(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, PipelineHandle pipeline, const UboBlocks& blocks);
 
 		SfeSunShadow cascadedShadowData{};
 		SfeDeferredBlock drawData{};
@@ -58,7 +58,14 @@ namespace SFE::Render::RenderPasses {
 		Held<DescriptorSetLayoutHandle> mUboSetLayout;
 		bool                              mTexSetInitialized = false;
 
-		Held<PipelineHandle> pipeline;
+		// The picture's, by the lights a frame has (kLamps, kFarLights); and what is drawn instead of it (debugView), made as it
+		// is first asked for. pipelineFor: the one this frame is drawn with.
+		static constexpr size_t kLamps = 1;
+		static constexpr size_t kFarLights = 2;
+		std::array<Held<PipelineHandle>, 4> mPipelines;
+		Held<PipelineHandle> mDebugPipeline;
+		Held<PipelineHandle> makePipeline(const char* fragment);
+		PipelineHandle pipelineFor(int lights);
 		Held<RenderPassHandle> renderPass;
 
 		SfePointLight pointLight[kSfePointLights]{};

@@ -23,6 +23,15 @@
 #define SFE_MESH_VERTEX_ID (gl_VertexID - gl_BaseVertexARB)
 #endif
 
+// sfeShadowAt(map, at): an array shadow map (`at`: uv, layer, depth) read at its top level by no derivatives, so in a loop
+// and in a branch too: by the level itself, which costs a card a fraction of what gradients, though none, do.
+#if defined(VULKAN) || defined(GL_EXT_texture_shadow_lod)
+#extension GL_EXT_texture_shadow_lod : enable
+#define sfeShadowAt(map, at) textureLod(map, at, 0.0)
+#else
+#define sfeShadowAt(map, at) textureGrad(map, at, vec2(0.0), vec2(0.0))
+#endif
+
 // A hash that gives the same bits on every compiler path: integer arithmetic only. The usual
 // fract(sin(x) * 43758.5453) does not -- sin() of a large argument differs in its low bits between the
 // OpenGL driver's GLSL compiler and the SPIR-V path, and the multiply turns that into another value.
@@ -236,6 +245,18 @@ vec3 sfeHairWay(vec3 normal, float packed) {
 #define SFE_JITTER (-0.5 * matrices.projection[2].xy * matrices.screen.xy)
 #define SFE_SCENE_CLIP(position) (position).z = -0.5 * matrices.projection[3][2] - 0.5 * (-matrices.projection[2][2] - 1.0) * (position).w
 
+// A point of clip space (`ndc`, each -1 to 1) in view space, not yet divided by its w, by the inverse of a projection:
+// `invProjection` times it, of which only what a projection's inverse has is read, one with its eye in the middle or off it
+// (the frame's jitter), or with none (orthographic). The other half of its numbers are noughts, and a walk over the screen
+// multiplied each of its steps by them.
+vec4 sfeUnprojected(mat4 invProjection, vec3 ndc) {
+    return vec4(
+        invProjection[0][0] * ndc.x + invProjection[3][0],
+        invProjection[1][1] * ndc.y + invProjection[3][1],
+        invProjection[2][2] * ndc.z + invProjection[3][2],
+        invProjection[2][3] * ndc.z + invProjection[3][3]);
+}
+
 // The world position of what the scene shows at `uv`, from SceneDepthPass's copy of the depth buffer and the
 // camera's inverse matrices (the jittered ones the G-buffer was drawn with); zero where nothing was drawn. The
 // G-buffer used to keep positions in an RGBA32F target of their own, written for every fragment of every
@@ -245,7 +266,7 @@ vec3 sfeScenePosition(sampler2D sceneDepth, vec2 uv, mat4 invProjection, mat4 in
     if (depth >= 1.0) {
         return vec3(0.0);
     }
-    vec4 viewPos = invProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec4 viewPos = sfeUnprojected(invProjection, vec3(uv, depth) * 2.0 - 1.0);
     return (invView * vec4(viewPos.xyz / viewPos.w, 1.0)).xyz;
 }
 
@@ -255,7 +276,7 @@ vec3 sfeDepthBufferPosition(sampler2D depthBuffer, vec2 uv, mat4 invProjection, 
     if (depth >= 1.0) {
         return vec3(0.0);
     }
-    vec4 viewPos = invProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec4 viewPos = sfeUnprojected(invProjection, vec3(uv, depth) * 2.0 - 1.0);
     return (invView * vec4(viewPos.xyz / viewPos.w, 1.0)).xyz;
 }
 
@@ -267,7 +288,7 @@ vec3 sfeSceneViewPosition(sampler2D sceneDepth, vec2 uv, mat4 invProjection, out
     if (sky) {
         return vec3(0.0);
     }
-    vec4 viewPos = invProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec4 viewPos = sfeUnprojected(invProjection, vec3(uv, depth) * 2.0 - 1.0);
     return viewPos.xyz / viewPos.w;
 }
 
@@ -278,7 +299,7 @@ vec3 sfeDepthBufferViewPosition(sampler2D depthBuffer, vec2 uv, mat4 invProjecti
     if (sky) {
         return vec3(0.0);
     }
-    vec4 viewPos = invProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec4 viewPos = sfeUnprojected(invProjection, vec3(uv, depth) * 2.0 - 1.0);
     return viewPos.xyz / viewPos.w;
 }
 
@@ -310,6 +331,20 @@ float sfeValueNoise(vec2 p) {
     return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
 }
 
+// How fast sfeValueNoise rises at `p` each way (x and y, a unit of p).
+vec2 sfeValueNoiseSlope(vec2 p) {
+    vec2 cell = floor(p);
+    vec2 t = p - cell;
+    vec2 f = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    vec2 df = 30.0 * t * t * (t * (t - 2.0) + 1.0);
+    ivec2 c = ivec2(cell);
+    float a = float(sfeCellHash(c) >> 8u) / 16777216.0;
+    float b = float(sfeCellHash(c + ivec2(1, 0)) >> 8u) / 16777216.0;
+    float d = float(sfeCellHash(c + ivec2(0, 1)) >> 8u) / 16777216.0;
+    float e = float(sfeCellHash(c + ivec2(1, 1)) >> 8u) / 16777216.0;
+    return df * vec2(mix(b - a, e - d, f.y), mix(d - a, e - b, f.x));
+}
+
 // Octaves of sfeValueNoise, each rotated against the last so the lattice does not show; in [0, 1].
 float sfeFbm(vec2 p, int octaves) {
     float sum = 0.0;
@@ -319,6 +354,23 @@ float sfeFbm(vec2 p, int octaves) {
         sum += sfeValueNoise(p) * amp;
         norm += amp;
         p = mat2(1.6, 1.2, -1.2, 1.6) * p + vec2(3.1, 7.7);
+        amp *= 0.5;
+    }
+    return sum / norm;
+}
+
+// How fast sfeFbm rises at `p` each way: worked out with the noise itself, a third of what three of it a little apart cost.
+vec2 sfeFbmSlope(vec2 p, int octaves) {
+    vec2 sum = vec2(0.0);
+    float amp = 0.5;
+    float norm = 0.0;
+    // How the octave's own place goes with `p`, by columns.
+    mat2 turned = mat2(1.0);
+    for (int i = 0; i < octaves; ++i) {
+        sum += (sfeValueNoiseSlope(p) * turned) * amp;
+        norm += amp;
+        p = mat2(1.6, 1.2, -1.2, 1.6) * p + vec2(3.1, 7.7);
+        turned = mat2(1.6, 1.2, -1.2, 1.6) * turned;
         amp *= 0.5;
     }
     return sum / norm;

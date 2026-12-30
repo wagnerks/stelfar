@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <regex>
 #include <set>
 #include <string>
 #include <thread>
@@ -18,6 +19,8 @@
 #include "rhi/SpirvReflect.h"
 #include "assetsModule/shaderModule/ShaderBase.h"
 #include "core/FileSystem.h"
+#include "mathModule/MatrixOperations.h"
+#include "mathModule/Utils.h"
 #ifdef _WIN32
 #include "rhi/D3DShaderCompiler.h"
 #endif
@@ -500,6 +503,35 @@ void main() {
 		agree(bound, layouts.p, false); // the lower sets another layout's
 	}
 
+	namespace {
+		// The engine's shaders by the names they are loaded by: each file, and each variant of one that the engine's code
+		// names whole ("shaders/x.fs?SFE_A&SFE_B", ShaderBase): what is off in the plain file is compiled nowhere else.
+		std::vector<std::string> engineShaders() {
+			std::set<std::string> names;
+			for (const auto& entry : std::filesystem::directory_iterator(FileSystem::engineRoot() / "shaders")) {
+				names.insert("shaders/" + entry.path().filename().string());
+			}
+			const std::regex variant("\"(shaders/[A-Za-z0-9_.]+\\?[A-Za-z0-9_=&]+)\"");
+			for (const auto& entry : std::filesystem::recursive_directory_iterator(FileSystem::engineRoot().parent_path() / "src/renderModule")) {
+				if (entry.path().extension() != ".cpp") {
+					continue;
+				}
+				std::ifstream in(entry.path(), std::ios::binary);
+				const std::string text((std::istreambuf_iterator<char>(in)), {});
+				for (std::sregex_iterator at(text.begin(), text.end(), variant), end; at != end; ++at) {
+					names.insert((*at)[1].str());
+				}
+			}
+			return { names.begin(), names.end() };
+		}
+
+		ShaderStage stageOf(const std::string& name) {
+			const auto ext = std::filesystem::path(name.substr(0, name.find('?'))).extension().string();
+			return ext == ".vs" ? ShaderStage::Vertex : ext == ".fs" ? ShaderStage::Fragment : ext == ".cs" ? ShaderStage::Compute
+				: ext == ".tesc" ? ShaderStage::TessControl : ext == ".tese" ? ShaderStage::TessEval : ShaderStage{};
+		}
+	}
+
 	// Every shader the engine has for Vulkan (#version 450; what is older is left from the OpenGL renderer), its
 	// tessellation's too, compiles as the Vulkan backend compiles it, its includes in: one that does not, its pipeline is never made, and its pass draws
 	// nothing (the liquid drops' g-buffer, a name left behind when its depth went to gl_FragDepth).
@@ -538,14 +570,11 @@ void main() {
 		const auto dir = FileSystem::engineRoot() / "shaders";
 		ASSERT_TRUE(std::filesystem::is_directory(dir)) << dir;
 		int compiledCount = 0;
-		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-			const auto ext = entry.path().extension().string();
-			const ShaderStage stage = ext == ".vs" ? ShaderStage::Vertex : ext == ".fs" ? ShaderStage::Fragment : ext == ".cs" ? ShaderStage::Compute
-				: ext == ".tesc" ? ShaderStage::TessControl : ext == ".tese" ? ShaderStage::TessEval : ShaderStage{};
+		for (const auto& name : engineShaders()) {
+			const auto stage = stageOf(name);
 			if (stage == ShaderStage{}) {
 				continue;
 			}
-			const auto name = "shaders/" + entry.path().filename().string();
 			const auto source = ShaderModule::ShaderBase::loadShaderCode(name);
 			if (source.find("#version 450") == std::string::npos) {
 				continue;
@@ -554,6 +583,29 @@ void main() {
 			++compiledCount;
 		}
 		EXPECT_GT(compiledCount, 100);
+	}
+
+	// sfeUnprojected (sfe.glsl) reads of a projection's inverse what may be other than nought, and nothing else is: its eye in the
+	// middle or off it, by the frame's jitter; both depths' projections; one without an eye.
+	TEST(Shaders, WhatUnprojectingLeavesOutIsNought) {
+		auto jittered = Math::perspectiveRH_NO(1.1f, 16.f / 9.f, 0.15f, 5000.f);
+		jittered[2][0] -= 0.37f / 1920.f;
+		jittered[2][1] += 0.21f / 1080.f;
+		const auto source = ShaderModule::ShaderBase::loadShaderCode("shaders/sfe.glsl");
+		const auto from = source.find("vec4 sfeUnprojected(");
+		ASSERT_NE(from, std::string::npos);
+		const auto body = source.substr(from, source.find("\n}", from) - from);
+		for (const auto& projection : { jittered, Math::perspectiveRH_ZO(0.7f, 1.f, 0.1f, 300.f), Math::orthoRH_NO(-3.f, 5.f, -2.f, 9.f, 0.1f, 50.f) }) {
+			const auto inverse = Math::inverse(projection);
+			for (int column = 0; column < 4; ++column) {
+				for (int row = 0; row < 4; ++row) {
+					const auto number = "invProjection[" + std::to_string(column) + "][" + std::to_string(row) + "]";
+					if (body.find(number) == std::string::npos) {
+						EXPECT_EQ(inverse[column][row], 0.f) << number;
+					}
+				}
+			}
+		}
 	}
 
 #ifdef _WIN32
@@ -615,14 +667,11 @@ void main() {
 		// SFE_DUMP_ONLY=<part of a name>: only those.
 		const char* dump = std::getenv("SFE_DUMP_HLSL");
 		const char* only = std::getenv("SFE_DUMP_ONLY");
-		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-			const auto ext = entry.path().extension().string();
-			const ShaderStage stage = ext == ".vs" ? ShaderStage::Vertex : ext == ".fs" ? ShaderStage::Fragment : ext == ".cs" ? ShaderStage::Compute
-				: ShaderStage{};
-			if (stage == ShaderStage{}) {
+		for (const auto& name : engineShaders()) {
+			const auto stage = stageOf(name);
+			if (stage == ShaderStage{} || stage == ShaderStage::TessControl || stage == ShaderStage::TessEval) {
 				continue;
 			}
-			const auto name = "shaders/" + entry.path().filename().string();
 			if (only && name.find(only) == std::string::npos) {
 				continue;
 			}
@@ -685,7 +734,7 @@ void main() {
 				}
 				const auto text = model < 60 && stage != ShaderStage::Vertex ? samplersShared(hlsl.text) : hlsl.text;
 				if (dump) {
-					std::ofstream(std::filesystem::path(dump) / (entry.path().filename().string() + "." + std::to_string(model) + ".hlsl"), std::ios::binary) << text;
+					std::ofstream(std::filesystem::path(dump) / (std::regex_replace(name.substr(std::string_view("shaders/").size()), std::regex("[?&=]"), ".") + "." + std::to_string(model) + ".hlsl"), std::ios::binary) << text;
 				}
 				std::string error;
 				if (D3DShader::compile(text, stage, model, name, std::filesystem::path{}, error).empty()) {

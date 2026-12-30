@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -32,6 +33,22 @@ namespace SFE {
 		private:
 			std::string mName;
 			std::chrono::steady_clock::time_point mStart;
+		};
+
+		// Something read from its file while no load goes on, by a thread a frame is made on: the main thread or the
+		// device's. The frame stands for as long as this lives. Told to the profiler (a zone, "Read in the frame: <file>") and,
+		// with how long, to the log, so that whoever asked for it can be made to have it read ahead (Tasks::run); on any other
+		// thread, or in a load, nothing.
+		class InFrame {
+		public:
+			explicit InFrame(std::string_view what);
+			~InFrame();
+			InFrame(const InFrame&) = delete;
+			InFrame& operator=(const InFrame&) = delete;
+
+		private:
+			std::string mWhat; // empty: not in a frame
+			int64_t mBegan = 0;
 		};
 
 		// Time measured elsewhere, added under a name. For work that is spread over threads or callbacks, where a

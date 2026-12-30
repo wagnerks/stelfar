@@ -568,7 +568,8 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 	bool patched = false;
 	static bool& wordless = SFE::Params::value("Geometry", "wordless", true, { .help = "Whether the entities no words reach "
 		"(EntityUser: none of their own, and the engine's vertex shader) are drawn by their G-buffer shaders' variant without "
-		"them (SFE_NO_WORDS, GpuScene::fragmentVariant): off, every one by the variant that reads words, as to compare." });
+		"them (SFE_NO_WORDS, GpuScene::fragmentVariant), and those with words by the one for their kind (SFE_WORDS_KIND): off, "
+		"every one by the variant that reads words of any kind, as to compare." });
 	const auto& groups = scene.groups(GpuScene::List::GBuffer);
 	// The groups with anything to draw, by turn (kLaid marks one the pre-pass lays): the list walked once, not once a
 	// turn. It holds every group the scene has made, most of them with nothing in a view (the litter's many materials).
@@ -687,7 +688,7 @@ void GeometryPass::drawGBuffer(const CommandListHandle cmd, const GpuScene::View
 		const uint32_t rounds = entry.resolved->rounds;
 		if (drawPatch && patch.square.z > 0.f) {
 			// In as many rounds as the group.
-			patchPipelines = roundPipelines(GpuScene::fragmentVariant(group.fragmentShader, !wordless, false),
+			patchPipelines = roundPipelines(GpuScene::fragmentVariant(group.fragmentShader, wordless ? 0u : EntityUser::kAnyKind, false),
 				rounds > 1 ? Rounds::declaredBy(group.fragmentShader).rounds : 1u,
 				[&](const std::string& shader) { return groundPatchPipeline(fillMode, shader); });
 		}
@@ -978,33 +979,34 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 	}
 	auto& resolved = mResolved[index];
 	const bool cullBack = group.oneSided || group.drawClass == ComponentsModule::DrawClass::Ground;
-	const uint32_t switches = (fillMode == PolygonFillMode::Line ? 1u : 0u) | (wordless ? 2u : 0u) | (laid ? 4u : 0u)
-		| (group.skinned ? 8u : 0u) | (group.worded ? 16u : 0u) | (cullBack ? 32u : 0u) | (group.tessellated ? 64u : 0u)
-		| (group.nearFade ? 128u : 0u) | (group.clustered ? 256u : 0u);
+	const uint32_t switches = (fillMode == PolygonFillMode::Line ? 1u : 0u) | (laid ? 2u : 0u) | (group.skinned ? 4u : 0u)
+		| (cullBack ? 8u : 0u) | (group.tessellated ? 16u : 0u) | (group.nearFade ? 32u : 0u) | (group.clustered ? 64u : 0u);
+	// The kind of the words it reads.
+	const uint32_t reads = wordless ? group.words : EntityUser::kAnyKind;
 	const uint32_t reloads = SFE::ShaderModule::shaderReloads();
-	if (!resolved.making && resolved.switches == switches && resolved.reloads == reloads && resolved.vertexShader == group.vertexShader
+	if (!resolved.making && resolved.switches == switches && resolved.words == reads && resolved.reloads == reloads && resolved.vertexShader == group.vertexShader
 		&& resolved.fragmentShader == group.fragmentShader) {
 		return resolved;
 	}
 	resolved.vertexShader = group.vertexShader;
 	resolved.fragmentShader = group.fragmentShader;
 	resolved.switches = switches;
+	resolved.words = reads;
 	resolved.reloads = reloads;
 	resolved.pipelines.clear();
 	const auto kind = GpuScene::vertexKind(group);
 	const auto vertex = GpuScene::vertexVariant(group.vertexShader, kind);
-	// Whether it reads words and fades near the eye, as the group's own shader would: the pre-pass and the surface over it
-	// the same variant, so they cut alike.
-	const bool readsWords = group.worded || !wordless;
+	// The words it reads and whether it fades near the eye, as the group's own shader would: the pre-pass and the surface
+	// over it the same variant, so they cut alike.
 	resolved.making = false;
 	// All the group is drawn with by one variant, each pipeline taken by `take`.
-	const auto drawnBy = [&](const bool words, const bool near, const auto& take) {
+	const auto drawnBy = [&](const uint32_t words, const bool near, const auto& take) {
 		if (laid) {
 			return std::vector<PipelineHandle>{ take(GpuScene::fragmentVariant(kMaskedDepthFS, words, near)), take(GpuScene::fragmentVariant(kMaskedEarlyFS, words, near)) };
 		}
 		return roundPipelines(GpuScene::fragmentVariant(group.fragmentShader, words, near), Rounds::declaredBy(group.fragmentShader).rounds, take);
 	};
-	resolved.pipelines = drawnBy(readsWords, group.nearFade, [&](const std::string& shader) {
+	resolved.pipelines = drawnBy(reads, group.nearFade, [&](const std::string& shader) {
 		const auto got = getGBufferPipeline(vertex, shader, fillMode, cullBack, group.tessellated, kind);
 		resolved.making = resolved.making || got.making;
 		return got.pipeline;
@@ -1014,7 +1016,8 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 		// drawn by that a frame ago, and is not to go out for as long as this one takes.
 		const auto already = [&](const std::string& shader) { return mGBufferPipelines.made(gBufferKey(vertex, shader, fillMode, cullBack, group.tessellated)); };
 		resolved.pipelines.clear();
-		for (const auto& [words, near] : { std::pair{ true, true }, { true, group.nearFade }, { readsWords, true }, { true, false }, { false, true }, { false, false } }) {
+		constexpr uint32_t kAny = EntityUser::kAnyKind;
+		for (const auto& [words, near] : { std::pair{ reads, true }, { reads, false }, { kAny, true }, { kAny, false }, { 0u, true }, { 0u, false } }) {
 			if (auto other = drawnBy(words, near, already); std::all_of(other.begin(), other.end(), [](const PipelineHandle pipeline) { return static_cast<bool>(pipeline); })) {
 				resolved.pipelines = std::move(other);
 				break;
@@ -1022,7 +1025,7 @@ const GeometryPass::Resolved& GeometryPass::resolve(const size_t index, const Gp
 		}
 		// Or the plain surface where that is made -- a cut-out would be drawn whole by it.
 		if (resolved.pipelines.empty() && !group.cutout) {
-			if (const auto plain = already(GpuScene::fragmentVariant(ComponentsModule::DefaultGBufferSolidFS, readsWords, group.nearFade))) {
+			if (const auto plain = already(GpuScene::fragmentVariant(ComponentsModule::DefaultGBufferSolidFS, reads, group.nearFade))) {
 				resolved.pipelines.push_back(plain);
 			}
 		}

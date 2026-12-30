@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -20,11 +21,15 @@ namespace SFE::EngineTests {
 	using ComponentsModule::TransformComponent;
 
 	namespace {
-		// A second of silence: 16-bit mono PCM.
+		// A second of silence: 16-bit mono PCM. Written once: a worker may be reading it still for the test before.
 		std::filesystem::path writeWav(const uint32_t seconds = 1) {
 			constexpr uint32_t kRate = 48000;
 			const uint32_t kDataSize = kRate * 2 * seconds;
 			const auto path = std::filesystem::temp_directory_path() / (seconds == 1 ? "sfe_audio_test.wav" : "sfe_audio_long_test.wav");
+			static std::set<uint32_t> written;
+			if (!written.insert(seconds).second) {
+				return path;
+			}
 			std::ofstream out(path, std::ios::binary);
 			const auto u32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
 			const auto u16 = [&](uint16_t v) { out.write(reinterpret_cast<const char*>(&v), 2); };
@@ -266,6 +271,55 @@ namespace SFE::EngineTests {
 		const uint32_t again = audio()->startVoice(longOne, false, false);
 		EXPECT_NE(again, 0u) << "asked for again, it is there again";
 		audio()->stopVoice(again);
+	}
+
+	// Whoever asks for a recording goes on at once, and a file that is none, found out on the way, ends its voice, played by
+	// no other after.
+	TEST(AudioTest, AFileThatIsNoRecordingEndsItsVoice) {
+		ASSERT_TRUE(audio());
+		const auto path = (std::filesystem::temp_directory_path() / "sfe_no_recording.wav").string();
+		std::ofstream(path, std::ios::binary) << "this is no recording";
+		for (const bool stream : { false, true }) {
+			const uint32_t voice = audio()->startVoice(path, true, stream);
+			ASSERT_NE(voice, 0u);
+			EXPECT_FALSE(audio()->voiceEnded(voice)) << "still being opened";
+			for (int i = 0; i < 1000 && !audio()->voiceEnded(voice); ++i) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+				audio()->update(0.f);
+			}
+			EXPECT_TRUE(audio()->voiceEnded(voice)) << (stream ? "a stream" : "decoded");
+			EXPECT_EQ(audio()->startVoice(path, true, stream), 0u) << (stream ? "a stream" : "decoded");
+			audio()->stopVoice(voice);
+		}
+	}
+
+	// One set while its recording is still being opened is heard as it was set once that is there; one stopped meanwhile is
+	// gone, and its recording with it.
+	TEST(AudioTest, AVoiceIsSetAndStoppedWhileItsRecordingIsOpened) {
+		ASSERT_TRUE(audio());
+		const auto longOne = writeWav(60).string();
+		for (const bool stream : { false, true }) {
+			audio()->stopVoice(audio()->startVoice(longOne, true, stream));
+			const uint32_t voice = audio()->startVoice(longOne, true, stream, 0.5f);
+			ASSERT_NE(voice, 0u);
+			SystemsModule::AudioSystem::Enclosure room;
+			room.size = { 4.f, 4.f, 4.f };
+			room.walls = 7.f;
+			audio()->setEnclosure(room);
+			SystemsModule::AudioSystem::VoiceParams params;
+			params.pos = { 100.f, 0.f, 0.f };
+			audio()->setVoice(voice, params);
+			const bool outside = audio()->behindWalls(voice);
+			for (int i = 0; i < 200; ++i) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+				audio()->update(0.f);
+			}
+			EXPECT_EQ(audio()->behindWalls(voice), outside) << "told alike before its recording was there and after";
+			EXPECT_NEAR(audio()->voiceAt(voice), 0.5f, 0.05f);
+			EXPECT_FALSE(audio()->voiceEnded(voice));
+			audio()->setEnclosure({});
+			audio()->stopVoice(voice);
+		}
 	}
 
 	// A room the listener is in, turned a quarter about the vertical, 4 m long across the world's x: what sounds outside

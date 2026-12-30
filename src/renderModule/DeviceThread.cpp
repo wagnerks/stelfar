@@ -6,6 +6,7 @@
 #include "core/Engine.h"
 #include "debugModule/Profiler.h"
 #include "logsModule/logger.h"
+#include "multithreading/ThreadRank.h"
 
 namespace SFE::Render::DeviceThread {
 	namespace {
@@ -22,6 +23,7 @@ namespace SFE::Render::DeviceThread {
 		std::atomic<bool> begun{ false };
 		gThread = std::thread([&begun, bind = std::move(bind)]() mutable {
 			Debug::Profiler::nameThread("Render");
+			Tasks::rankAs(Tasks::Rank::Frame);
 			Tasks::become(Tasks::Thread::Render);
 			if (bind) {
 				bind();

@@ -53,8 +53,9 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(store.get(entity.id), EntityUser::Words{});
 	}
 
-	// Words coming to an entity and going from it are told once each, for the scene to draw it by the other variant of its
-	// shaders (GpuScene::fragmentVariant); words that change but stay, and a clear of another kind, are not.
+	// Words coming to an entity, those of another kind in their place and going from it are told once each, for the scene to
+	// draw it by another variant of its shaders (GpuScene::fragmentVariant); words that change but stay of their kind, and a
+	// clear of another kind, are not.
 	TEST(EntityUserWords, ComingAndGoingAreTold) {
 		auto& store = EntityUser::instance();
 		Bare entity;
@@ -66,8 +67,11 @@ namespace SFE::EngineTests {
 		store.set(entity.id, wordsOf(5, 11));
 		EXPECT_EQ(told(), 1);
 		store.set(entity.id, wordsOf(5, 12));
-		store.set(entity.id, wordsOf(6, 12));
 		store.clear(entity.id, 7);
+		EXPECT_EQ(told(), 0);
+		store.set(entity.id, wordsOf(6, 12));
+		EXPECT_EQ(told(), 1);
+		store.set(entity.id, wordsOf(6, 13));
 		EXPECT_EQ(told(), 0);
 		store.clear(entity.id);
 		EXPECT_EQ(told(), 1);

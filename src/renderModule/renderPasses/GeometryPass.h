@@ -104,6 +104,7 @@ namespace SFE::Render::RenderPasses {
 			std::string vertexShader; // the group's own, as it was resolved
 			std::string fragmentShader;
 			uint32_t switches = UINT32_MAX;
+			uint32_t words = 0; // the kind it reads
 			uint32_t reloads = UINT32_MAX;
 			uint32_t rounds = 1;
 			bool making = false; // some of its pipelines still being made: resolved again next frame

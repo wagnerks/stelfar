@@ -63,7 +63,7 @@ namespace SFE::Render {
 			LogsModule::Logger::LOG_ERROR("EntityUser: entity %u's words of kind %u replaced by kind %u's: the later writer wins", entity,
 				held[kKind], words[kKind]);
 		}
-		if (held[kKind] == 0) {
+		if (held[kKind] != words[kKind]) {
 			mKindChanged.push_back(entity);
 		}
 		held = words;

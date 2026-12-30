@@ -1246,7 +1246,8 @@ namespace SFE::EngineTests {
 		for (const auto& group : scene.groups(GpuScene::List::GBuffer)) {
 			if (group.batchCount != 0 && group.vertexShader == ComponentsModule::DefaultGBufferVS
 				&& group.fragmentShader == ComponentsModule::DefaultGBufferSolidFS) {
-				(group.worded ? wordedGroup : plainGroup) = true;
+				EXPECT_TRUE(group.words == 0 || group.words == 9) << "drawn for words of a kind nobody has: " << group.words;
+				(group.words != 0 ? wordedGroup : plainGroup) = true;
 			}
 		}
 		EXPECT_TRUE(wordedGroup) << "no group that reads words";
@@ -1263,18 +1264,21 @@ namespace SFE::EngineTests {
 		ASSERT_EQ(stepUntil(kMesh, 2), 2u) << "the one with a vertex shader of its own never reached the scene";
 		for (const auto& group : scene.groups(GpuScene::List::GBuffer)) {
 			if (group.batchCount != 0 && group.vertexShader == "shaders/own.vs") {
-				EXPECT_TRUE(group.worded) << "a material's own vertex shader drawn as if it handed on no words";
+				EXPECT_EQ(group.words, Render::EntityUser::kAnyKind) << "a material's own vertex shader drawn as if it handed on no words";
 			}
 		}
 
-		// The variant's name: the shader as it is with words, SFE_NO_WORDS put after whatever variant it names without;
-		// SFE_NO_NEAR_FADE after that for what is nowhere near the camera.
-		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", true, true), "shaders/x.fs");
-		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", false, true), "shaders/x.fs?SFE_NO_WORDS");
-		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs?SFE_ROUND=1", false, true), "shaders/x.fs?SFE_ROUND=1&SFE_NO_WORDS");
-		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", true, false), "shaders/x.fs?SFE_NO_NEAR_FADE");
-		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", false, false), "shaders/x.fs?SFE_NO_WORDS&SFE_NO_NEAR_FADE");
-		EXPECT_EQ(GpuScene::fragmentVariant("", false, false), "");
+		// The variant's name: the shader as it is with words of any kind, their kind put after whatever variant it names with
+		// one kind's, SFE_NO_WORDS without; SFE_NO_NEAR_FADE after that for what is nowhere near the camera.
+		constexpr uint32_t kAny = Render::EntityUser::kAnyKind;
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", kAny, true), "shaders/x.fs");
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", 0, true), "shaders/x.fs?SFE_NO_WORDS");
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", 9, true), "shaders/x.fs?SFE_WORDS_KIND=9");
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs?SFE_ROUND=1", 0, true), "shaders/x.fs?SFE_ROUND=1&SFE_NO_WORDS");
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", kAny, false), "shaders/x.fs?SFE_NO_NEAR_FADE");
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", 9, false), "shaders/x.fs?SFE_WORDS_KIND=9&SFE_NO_NEAR_FADE");
+		EXPECT_EQ(GpuScene::fragmentVariant("shaders/x.fs", 0, false), "shaders/x.fs?SFE_NO_WORDS&SFE_NO_NEAR_FADE");
+		EXPECT_EQ(GpuScene::fragmentVariant("", 0, false), "");
 		EXPECT_TRUE(scene.validate());
 	}
 

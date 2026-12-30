@@ -1,6 +1,7 @@
 #include "FrameCapture.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -21,18 +22,17 @@ namespace SFE::Render {
 		// repeats are found by a hash of their first three bytes and a short chain back through the 32 KB window -- about
 		// what zlib's fastest levels make of a picture, in a page of code. An opaque picture is written without its alpha.
 		uint32_t crc32Of(const uint8_t* data, const size_t len, uint32_t crc = 0xFFFFFFFFu) {
-			static uint32_t table[256];
-			static bool ready = false;
-			if (!ready) {
+			static const auto table = [] {
+				std::array<uint32_t, 256> made{};
 				for (uint32_t n = 0; n < 256; ++n) {
 					uint32_t c = n;
 					for (int k = 0; k < 8; ++k) {
 						c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
 					}
-					table[n] = c;
+					made[n] = c;
 				}
-				ready = true;
-			}
+				return made;
+			}();
 			for (size_t i = 0; i < len; ++i) {
 				crc = table[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
 			}
@@ -243,14 +243,14 @@ namespace SFE::Render {
 		}
 	}
 
-	bool writePng(const std::string& path, const std::vector<uint8_t>& rgba, const int width, const int height) {
+	std::vector<uint8_t> encodePng(const std::vector<uint8_t>& rgba, const int width, const int height) {
 		if (width <= 0 || height <= 0) {
-			return false;
+			return {};
 		}
 		const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
 		if (rgba.size() < pixels * 4u) {
 			LogsModule::Logger::LOG_ERROR("FrameCapture: pixel buffer too small for %dx%d", width, height);
-			return false;
+			return {};
 		}
 
 		// Opaque: its colours alone.
@@ -287,7 +287,14 @@ namespace SFE::Render {
 		}
 		putChunk(png, "IDAT", zlib);
 		putChunk(png, "IEND", {});
+		return png;
+	}
 
+	bool writePng(const std::string& path, const std::vector<uint8_t>& rgba, const int width, const int height) {
+		const auto png = encodePng(rgba, width, height);
+		if (png.empty()) {
+			return false;
+		}
 		std::error_code ec;
 		const std::filesystem::path out(path);
 		if (out.has_parent_path()) {
@@ -310,22 +317,29 @@ namespace SFE::Render {
 		return crc32Of(rgba.data(), rgba.size()) ^ 0xFFFFFFFFu;
 	}
 
-	bool captureFrameToPng(const std::string& path) {
-		auto* rhi = Engine::instance() ? Engine::instance()->rhi() : nullptr;
-		if (!rhi) {
-			LogsModule::Logger::LOG_ERROR("FrameCapture: no RHI");
-			return false;
+	namespace {
+		// The device's thread.
+		void readPresented(FramePixels& into) {
+			auto* rhi = Engine::instance() ? Engine::instance()->rhi() : nullptr;
+			if (!rhi) {
+				LogsModule::Logger::LOG_ERROR("FrameCapture: no RHI");
+			}
+			else if (!rhi->readbackTexture(rhi->presentSourceTexture(), into.rgba, into.width, into.height)) {
+				into = {};
+				LogsModule::Logger::LOG_ERROR("FrameCapture: reading the present source failed (%s)", graphicsBackendName(rhi->backend()));
+			}
 		}
+	}
 
-		std::vector<uint8_t> rgba;
-		int width = 0;
-		int height = 0;
+	Tasks::Handle readFrame(std::shared_ptr<FramePixels> into) {
+		return DeviceThread::post([into = std::move(into)] { readPresented(*into); }, "Frame read");
+	}
+
+	bool captureFrameToPng(const std::string& path) {
+		FramePixels frame;
 		// Read where the device is (DeviceThread), from whichever thread asks.
-		bool read = false;
-		DeviceThread::run([&] { read = rhi->readbackTexture(rhi->presentSourceTexture(), rgba, width, height); }, "Frame capture");
-		if (!read) {
-			LogsModule::Logger::LOG_ERROR("FrameCapture: reading the present source failed (%s)",
-				graphicsBackendName(rhi->backend()));
+		DeviceThread::run([&] { readPresented(frame); }, "Frame capture");
+		if (frame.rgba.empty()) {
 			return false;
 		}
 
@@ -336,11 +350,11 @@ namespace SFE::Render {
 			? requested.string()
 			: (FileSystem::root() / requested).lexically_normal().string();
 
-		if (!writePng(resolved, rgba, width, height)) {
+		if (!writePng(resolved, frame.rgba, frame.width, frame.height)) {
 			return false;
 		}
 		LogsModule::Logger::LOG_INFO("FrameCapture: wrote %s (%dx%d, %s)",
-			resolved.c_str(), width, height, graphicsBackendName(rhi->backend()));
+			resolved.c_str(), frame.width, frame.height, graphicsBackendName(Engine::instance()->rhi()->backend()));
 		return true;
 	}
 }

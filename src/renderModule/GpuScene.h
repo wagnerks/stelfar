@@ -16,6 +16,7 @@
 #include "componentsModule/MaterialComponent.h"
 #include "core/Paged.h"
 #include "mathModule/Affine.h"
+#include "renderModule/EntityUser.h"
 #include "renderModule/GeometryBudget.h"
 #include "renderModule/GpuShared.h"
 #include "renderModule/WhileUsed.h"
@@ -71,10 +72,11 @@ namespace SFE::Render {
 			// Geometry/clusterDraw is on.
 			bool clustered = false;
 			uint32_t clusterBatch = UINT32_MAX;
-			// Words reach its fragment shader (sfe_words.glsl): its entities hold some (EntityUser), or its vertex shader
-			// is the material's own, which may make its own; the rest drawn by the variant that reads none
+			// The kind of the words that reach its fragment shader (sfe_words.glsl): its entities' (EntityUser), all of one
+			// kind, or EntityUser::kAnyKind where they may be of any -- its vertex shader the material's own, which may make
+			// its own, or a shape whose copies hold words of several; 0 where none do. Drawn by the variant for that
 			// (fragmentVariant). Any group but the G-buffer's as it is.
-			bool worded = true;
+			uint32_t words = EntityUser::kAnyKind;
 			// Its entities' boxes come near enough the camera for the near fade (sfeNearFaded) to reach them, or they have
 			// no box yet to tell: drawn by the fragment shader as it is, its fade's discard in it; the
 			// rest by the variant without (fragmentVariant), which keeps the early depth test. G-buffer only.
@@ -362,11 +364,11 @@ namespace SFE::Render {
 		static std::string vertexVariant(const std::string& shader, VertexKind kind);
 		// The vertex input of a pipeline of the kind: the registry's streams (VertexStreams::layout), none for the clusters'.
 		static VertexLayoutDesc vertexLayout(VertexKind kind);
-		// The variant of a fragment shader that draws a group's entities: as it is where words reach it
-		// (DrawGroup::worded), SFE_NO_WORDS for the rest (sfe_words.glsl), which leaves out what reads them; and
-		// SFE_NO_NEAR_FADE where none of them comes near the camera (DrawGroup::nearFade), which leaves out the near
-		// fade's discard (sfe.glsl).
-		static std::string fragmentVariant(const std::string& shader, bool worded, bool nearFade);
+		// The variant of a fragment shader that draws a group's entities, by the words that reach it (DrawGroup::words,
+		// sfe_words.glsl): as it is where they may be of any kind, SFE_WORDS_KIND=<kind> where they are of one, which leaves
+		// out what reads the others', SFE_NO_WORDS where there are none; and SFE_NO_NEAR_FADE where none of them comes near
+		// the camera (DrawGroup::nearFade), which leaves out the near fade's discard (sfe.glsl).
+		static std::string fragmentVariant(const std::string& shader, uint32_t words, bool nearFade);
 
 		const std::vector<DrawGroup>& groups(List list) const { return mLists[static_cast<size_t>(list)].groups; }
 		// The instances the list holds now. Its groups outlast their last instance until the list is built again.
@@ -528,18 +530,19 @@ namespace SFE::Render {
 			// skinned - 1); 0 for none.
 			uint32_t poseBounds = 0;
 			// As resolved: whether a part is glass, and the lists its parts are drawn into (1 << List each); whether its
-			// parts' bins are made and the tree told of them (SceneCopies::setShape). Whether a copy of it has had words of
-			// its own (EntityUser): its parts' groups that read them made too, kept from then on.
+			// parts' bins are made and the tree told of them (SceneCopies::setShape). The kind of the words its copies have had
+			// of their own (EntityUser), 0 none, EntityUser::kAnyKind of several: its parts' groups that read them made too,
+			// kept from then on.
 			bool glass = false;
 			uint32_t kinds = 0;
 			bool binned = false;
-			bool worded = false;
+			uint32_t words = 0;
 			struct Resolved {
 				uint32_t material = 0;
 				uint32_t shadow = UINT32_MAX; // its group in the shadow list, UINT32_MAX for none
 				uint32_t glass = UINT32_MAX;  // its group in the glass list, for a transparent one
-				// In the G-buffer's, at 2 x worded + near fade: without the near fade and with it, then the two that read
-				// the copy's words (UINT32_MAX until the shape is worded).
+				// In the G-buffer's, at 2 x with words + near fade: without the near fade and with it, then the two that read
+				// the copy's words (UINT32_MAX until a copy has any).
 				uint32_t gbuffer[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
 			};
 			std::vector<Resolved> resolved; // empty until resolved
@@ -566,7 +569,7 @@ namespace SFE::Render {
 		// UINT32_MAX), as glass, into the G-buffer. Each by the mesh itself: glass casts its own shape too, let through by its opacity.
 		uint32_t shadowGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material);
 		uint32_t transparentGroupOf(const ComponentsModule::MaterialComponent& material);
-		uint32_t gbufferGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material, bool worded, bool nearFade);
+		uint32_t gbufferGroupOf(const RenderMeshData& mesh, const ComponentsModule::MaterialComponent& material, uint32_t words, bool nearFade);
 		void resolveShape(Shape& shape, GpuMaterialTable& materials);
 		void addPlaced(ecss::EntityId id, const Placed& placed, GpuMaterialTable& materials);
 		void applyPlacedChanges(GpuMaterialTable& materials);

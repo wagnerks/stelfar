@@ -25,6 +25,8 @@ namespace AssetsModule {
 		static SFE::Math::Mat4 assimpMatToMat4(const aiMatrix4x4& from);
 
 		AssetsModule::Model* load(const std::string& path);
+		// Whether load has nothing to read: the model is in, with its own textures. Any thread.
+		static bool ready(const std::string& path);
 		// Loads every model not loaded yet, all of it side by side: their files, their textures, what is made of them; their
 		// meshes go to the device together. `distantTexels`: without textures of their own, drawn with copies of them that
 		// many texels across at most, as releaseModel leaves a model (AssetsModule::loadAllReleased). From the thread the

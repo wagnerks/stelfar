@@ -47,7 +47,13 @@ namespace SFE::PropertiesModule {
 
 		// A model at a place, ready to draw: loaded (once per path), bound and with its render transform seeded.
 		static ecss::EntityId spawnModel(const std::string& path, const Math::Vec3& pos, const Math::Vec3& scale, const Math::Vec3& rotate);
-		// The same with `model`, which `path` names, as it is: one whose textures were let go of drawn with the copies of
+		// The same for what comes up while the world goes on: the entity is there at once, where it stands, and is drawn as soon
+		// as a worker has read its model -- no frame waits for a file. Till then it has nothing of the model's: no meshes, no
+		// materials, no bones, no bounds; who sets those does so once they are there. One whose textures were let go of is
+		// drawn meanwhile with the copies of their small levels. At once, as spawnModel, where the model is in, while a load
+		// goes on and when frames step the world (Clocks::stepped). INVALID_ID where there is no such file. Main thread.
+		static ecss::EntityId spawnSoon(const std::string& path, const Math::Vec3& pos, const Math::Vec3& scale, const Math::Vec3& rotate);
+		// The same as spawnModel with `model`, which `path` names, as it is: one whose textures were let go of drawn with the copies of
 		// their small levels (AssetsModule::releaseModel), where the one above reads them back first.
 		static ecss::EntityId spawnModel(AssetsModule::Model* model, const std::string& path, const Math::Vec3& pos, const Math::Vec3& scale,
 			const Math::Vec3& rotate);

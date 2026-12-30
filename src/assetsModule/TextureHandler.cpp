@@ -28,6 +28,7 @@
 #include "assetsModule/modelModule/ModelRelease.h"
 #include "core/BinaryCache.h"
 #include "core/FileSystem.h"
+#include "core/LoadTrace.h"
 #include "rhi/GraphicsBackend.h"
 #include "core/Engine.h"
 #include "multithreading/Tasks.h"
@@ -636,6 +637,7 @@ Texture* TextureHandler::loadTextureArray(const std::string& name, const std::ve
 	if (auto* texture = AssetsManager::instance()->getAsset<Texture>(name)) {
 		return texture;
 	}
+	const SFE::LoadTrace::InFrame standing(name);
 	auto images = decodeArray(name, paths);
 	if (images.empty()) {
 		return &TextureHandler::instance()->mDefaultTex;
@@ -863,6 +865,7 @@ Texture* TextureHandler::loadTexture(const std::string& path, bool flip, Texture
 		return texture;
 	}
 
+	const SFE::LoadTrace::InFrame standing(path);
 	auto image = decodeImage(path, flip, storage, true);
 	if (!image.read()) {
 		SFE::LogsModule::Logger::LOG_ERROR("TextureHandler::can't load texture %s", path.c_str());

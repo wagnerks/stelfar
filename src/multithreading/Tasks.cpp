@@ -16,6 +16,7 @@
 #include "core/WorldGuard.h"
 #include "debugModule/Profiler.h"
 #include "logsModule/logger.h"
+#include "multithreading/ThreadRank.h"
 
 namespace SFE::Tasks {
 	namespace {
@@ -822,6 +823,7 @@ namespace SFE::Tasks {
 				tWorker = &self;
 				tWorkerOf = this;
 				Debug::Profiler::nameThread("Worker", static_cast<int>(self.index) + 1);
+				rankAs(Rank::Worker);
 				// Out of work it looks for more a while (kSpinFor), if few others are looking (kMostLooking), then sleeps.
 				bool looking = false;
 				bool look = true;

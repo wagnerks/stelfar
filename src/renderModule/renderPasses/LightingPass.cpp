@@ -118,10 +118,12 @@ void LightingPass::init(SystemsModule::RenderData& renderDataHandle)
 	}
 	resize(renderDataHandle);
 
-	auto pipelineDesc = Utils::screenPipeline(mShaders, renderPass, { mTexSetLayout, mUboSetLayout }, "shaders/deferred_shading.fs");
-	// What the application's lighting hook (sfe_user_lighting.glsl) reads of its own is in the user frame set, set 3.
-	UserFrameSet::instance().extend(pipelineDesc);
-	pipeline = own(rhi->createGraphicsPipeline(pipelineDesc));
+	// All of them now: a lamp come into view must not wait for its shader.
+	mPipelines[0] = makePipeline("shaders/deferred_shading.fs?SFE_NO_LAMPS&SFE_NO_FAR_LIGHTS");
+	mPipelines[kLamps] = makePipeline("shaders/deferred_shading.fs?SFE_NO_FAR_LIGHTS");
+	mPipelines[kFarLights] = makePipeline("shaders/deferred_shading.fs?SFE_NO_LAMPS");
+	mPipelines[kLamps | kFarLights] = makePipeline("shaders/deferred_shading.fs");
+	mDebugPipeline = {};
 
 	{
 		TextureDesc dummyShadow;
@@ -297,6 +299,27 @@ void LightingPass::fillCascadedShadows(const SystemsModule::RenderData& renderDa
 	block.firstWhole = { static_cast<float>(csm.firstWhole), eye.x, eye.y, eye.z };
 }
 
+SFE::Render::Held<SFE::Render::PipelineHandle> LightingPass::makePipeline(const char* fragment) {
+	auto desc = Utils::screenPipeline(mShaders, renderPass, { mTexSetLayout, mUboSetLayout }, fragment);
+	// What the application's lighting hook (sfe_user_lighting.glsl) reads of its own is in the user frame set, set 3.
+	UserFrameSet::instance().extend(desc);
+	return own(Engine::instance()->rhi()->createGraphicsPipeline(desc));
+}
+
+SFE::Render::PipelineHandle LightingPass::pipelineFor(const int lights) {
+	if (drawData.debugTerm > 0.5f) {
+		if (!mDebugPipeline) {
+			mDebugPipeline = makePipeline("shaders/deferred_shading.fs?SFE_DEBUG_VIEWS");
+		}
+		return mDebugPipeline;
+	}
+	size_t has = 0;
+	for (int i = 0; i < lights; ++i) {
+		has |= pointLight[i].Type == 2 ? kFarLights : kLamps;
+	}
+	return mPipelines[has];
+}
+
 void LightingPass::gather(SystemsModule::RenderData& data) {
 	drawData.volumeCount = static_cast<float>(data.ambient.count);
 	std::copy_n(data.ambient.volumes.begin(), data.ambient.count, drawData.volumes);
@@ -376,15 +399,16 @@ void LightingPass::render(SystemsModule::RenderData& renderDataHandle, Render::C
 	beginInfo.height = Engine::instance()->getWindow()->getScreenData().renderH;
 
 	rhi->cmdBeginRenderPass(cmd, beginInfo);
+	const auto pipeline = pipelineFor(drawData.pointLightsSize);
 	rhi->cmdBindPipeline(cmd, pipeline);
-	updateTextures(renderDataHandle, cmd, blocks);
+	updateTextures(renderDataHandle, cmd, pipeline, blocks);
 	Utils::renderQuad(cmd);
 	rhi->cmdEndRenderPass(cmd);
 
 	renderDataHandle.frame.set(FrameId::Final, { .texture = picture.texture, .sampler = mPresentSampler, .framebuffer = picture.framebuffer });
 }
 
-void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, const UboBlocks& blocks)
+void LightingPass::updateTextures(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd, const PipelineHandle pipeline, const UboBlocks& blocks)
 {
 	auto rhi = Engine::instance()->rhi();
 	auto& slotSets = mSlots.now();

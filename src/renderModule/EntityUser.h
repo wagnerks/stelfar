@@ -18,6 +18,8 @@ namespace SFE::Render {
 	public:
 		static constexpr size_t kWords = 8;
 		static constexpr size_t kKind = 7;
+		// In place of a kind, whichever there are (GpuScene::DrawGroup::words): no writer's.
+		static constexpr uint32_t kAnyKind = UINT32_MAX;
 		using Words = std::array<uint32_t, kWords>;
 
 		static EntityUser& instance();
@@ -28,9 +30,9 @@ namespace SFE::Render {
 		// The entity's words to 0 if it holds `kind`; whatever it holds with 0.
 		void clear(ecss::EntityId entity, uint32_t kind = 0);
 		Words get(ecss::EntityId entity) const; // all 0 for none
-		// The entities whose words came or went (their kind from 0 or to it) since the last call: drawn by the other
-		// variant of their G-buffer shaders from then on (GpuScene::fragmentVariant), RenderSystem reads them into the
-		// scene again before its update.
+		// The entities whose words came, went or are of another kind since the last call: drawn by another variant of their
+		// G-buffer shaders from then on (GpuScene::fragmentVariant), RenderSystem reads them into the scene again before
+		// its update.
 		std::vector<ecss::EntityId> takeKindChanges();
 
 		// RenderSystem: create in its constructor (a device-local buffer, CpuAccess::None, of max(4096, a power of two past

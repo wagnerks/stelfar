@@ -1536,9 +1536,7 @@ namespace SFE::Render
 		std::vector<uint8_t> raw(texels * texelBytes);
 		glGetTextureSubImage(tex->id, 0, 0, 0, z, width, height, 1, ToGLFormat(format), ToGLType(format),
 			static_cast<GLsizei>(raw.size()), raw.data());
-		for (size_t i = 0; i < texels; ++i) {
-			texelToRgba8(format, raw.data() + i * texelBytes, rgba.data() + i * 4u);
-		}
+		texelsToRgba8(format, raw.data(), texelBytes, texels, rgba.data());
 		return true;
 	}
 
