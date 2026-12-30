@@ -23,6 +23,15 @@
 #define SFE_MESH_VERTEX_ID (gl_VertexID - gl_BaseVertexARB)
 #endif
 
+// sfeShadowAt(map, at): an array shadow map (`at`: uv, layer, depth) read at its top level by no derivatives, so in a loop
+// and in a branch too: by the level itself, which costs a card a fraction of what gradients, though none, do.
+#if defined(VULKAN) || defined(GL_EXT_texture_shadow_lod)
+#extension GL_EXT_texture_shadow_lod : enable
+#define sfeShadowAt(map, at) textureLod(map, at, 0.0)
+#else
+#define sfeShadowAt(map, at) textureGrad(map, at, vec2(0.0), vec2(0.0))
+#endif
+
 // A hash that gives the same bits on every compiler path: integer arithmetic only. The usual
 // fract(sin(x) * 43758.5453) does not -- sin() of a large argument differs in its low bits between the
 // OpenGL driver's GLSL compiler and the SPIR-V path, and the multiply turns that into another value.
