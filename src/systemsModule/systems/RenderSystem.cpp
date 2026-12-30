@@ -257,9 +257,8 @@ namespace SFE::SystemsModule {
 
 			Params::bind("Render", "lod pixels", gfx.lodPixels, { .help = "The fewest pixels the eye sees change, on a "
 				"screen 1080 lines high whatever the frame's resolution and render scale (sfeLodPixelsPerUnit): a coarser level "
-				"of a model is drawn once what it changes shows as less. A change counts whole where it is a fiftieth of the thing "
-				"it is made to or more, less for less (noticedError), so one number does for a lamp and a hill: smaller keeps "
-				"the detail further. The camera's; the shadows' is Shadows/lod pixels.", .min = 0.25f, .max = 8.f });
+				"of a model is drawn once what it changes shows as less, a leaf's change among many alike as less by how many "
+				"they are (noticedError): smaller keeps the detail further. The camera's; the shadows' is Shadows/lod pixels.", .min = 0.25f, .max = 8.f });
 			Params::bind("Render", "lod lost pixels", gfx.lodLostPixels, { .help = "The widest a piece of a model (a twig, a "
 				"leaf card) may look, in the pixels of Render/lod pixels, for a coarser level that has none of it left to be "
 				"drawn: smaller keeps thin branches further. The camera's; the shadows' is Shadows/lod lost pixels.",

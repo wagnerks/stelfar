@@ -194,7 +194,7 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(meshes.front()->mesh.vertices.read().front().position.x, -half) << "the chunk round the middle is not the first";
 		EXPECT_EQ(meshes.front()->mesh.vertices.read().front().position.z, -half);
 		std::error_code ec;
-		EXPECT_TRUE(std::filesystem::exists(root.dir() / "cache" / "terrain_chunk_lods4_0000000000000120.bin", ec))
+		EXPECT_TRUE(std::filesystem::exists(root.dir() / "cache" / "terrain_chunk_lods5_0000000000000120.bin", ec))
 			<< "its levels of detail not kept by the key 0x100 ^ 32";
 		EXPECT_EQ(AssetsModule::heightfieldModel(field, groundMaterial(), kAsset), model);
 		EXPECT_EQ(AssetsModule::heightfieldModel({ 1, kSize, field.heights, kKey }, groundMaterial(), "builtin:heightfield tests:none"), nullptr);

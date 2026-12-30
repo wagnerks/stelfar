@@ -139,8 +139,8 @@ namespace SFE::SystemsModule {
 		// (CascadedShadowPass).
 		float shadowRefreshRate = 0.f;
 
-		// The fewest pixels on screen the eye sees change: a coarser level of a model is drawn once what it changes, as much of
-		// it as is noticed on a thing that large (noticedError), shows as fewer. Smaller keeps the detail further.
+		// The fewest pixels on screen the eye sees change: a coarser level of a model is drawn once what it changes, one of many
+		// alike as less (noticedError), shows as fewer. Smaller keeps the detail further.
 		float lodPixels = 1.f;
 		// And the widest a piece of it may look, in the same pixels, for a coarser level that has none of it left: a twig
 		// gone leaves a stroke out of the picture where an edge moved as far keeps its shape.

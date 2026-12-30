@@ -71,7 +71,7 @@ namespace SFE {
 
 	ClusterPoolPart clusterPoolPart(const ClusterMesh& clusters, const uint32_t meshId, const uint32_t firstCluster, const uint32_t firstNode,
 		const uint32_t firstVertex, const uint32_t firstTriangle, const uint32_t firstSkin, const uint32_t vertexBase,
-		const float detail) {
+		const float among) {
 		ClusterPoolPart part;
 		const bool skinned = clusters.skinned;
 		// A skinned mesh's records of bones first, then each run of its bones once, where it lands among the pool's words.
@@ -105,7 +105,7 @@ namespace SFE {
 			// The mesh as it is errs by nothing; a root is replaced by nothing (ClusterSelect's clusterGroupPixels).
 			if (cluster.self != ClusterMesh::kNoGroup) {
 				sphereOf(clusters.groups[cluster.self].lodBounds, record.lodSelf);
-				record.selfError = noticedError(clusters.groups[cluster.self].error, detail);
+				record.selfError = noticedError(clusters.groups[cluster.self].error, among);
 				record.selfLost = clusters.groups[cluster.self].lost;
 			}
 			else {
@@ -113,7 +113,7 @@ namespace SFE {
 			}
 			if (cluster.parent != ClusterMesh::kNoGroup) {
 				sphereOf(clusters.groups[cluster.parent].lodBounds, record.lodParent);
-				record.parentError = noticedError(clusters.groups[cluster.parent].error, detail);
+				record.parentError = noticedError(clusters.groups[cluster.parent].error, among);
 				record.parentLost = clusters.groups[cluster.parent].lost;
 			}
 			else {
@@ -150,7 +150,7 @@ namespace SFE {
 			SfeClusterNode record{};
 			sphereOf(node.bounds, record.bounds);
 			sphereOf(node.lodBounds, record.lodBounds);
-			record.parentError = node.parentError < ClusterMesh::kNever ? noticedError(node.parentError, detail) : node.parentError;
+			record.parentError = node.parentError < ClusterMesh::kNever ? noticedError(node.parentError, among) : node.parentError;
 			record.parentLost = node.parentLost;
 			record.first = (node.leaf ? firstCluster : firstNode) + node.first;
 			record.count = node.count;
@@ -417,7 +417,7 @@ namespace SFE {
 		entry.uvMetres = uvMetres(mesh);
 		entry.oneSided = mesh.oneSided ? 1u : 0u;
 		for (size_t level = 0; level < mesh.lodErrors.size() && level < kSfeMeshLodErrors; ++level) {
-			entry.lodErrors[level] = noticedError(mesh.lodErrors[level], mesh.detail);
+			entry.lodErrors[level] = noticedError(mesh.lodErrors[level], mesh.among);
 		}
 		for (size_t level = 0; level < mesh.lodLost.size() && level < kSfeMeshLodErrors; ++level) {
 			entry.lodLost[level] = mesh.lodLost[level];
@@ -659,7 +659,7 @@ namespace SFE {
 					entry.boundsMax[i] = box.boundsMax[i];
 				}
 				for (size_t e = 0; e < mesh.lodErrors.size() && e < kSfeMeshLodErrors; ++e) {
-					entry.lodErrors[e] = noticedError(mesh.lodErrors[e], mesh.detail);
+					entry.lodErrors[e] = noticedError(mesh.lodErrors[e], mesh.among);
 				}
 			}
 			return true;
@@ -1192,8 +1192,7 @@ namespace SFE {
 		}
 		auto part = clusterPoolPart(*mesh.clusters, data.meshId, static_cast<uint32_t>(mClusters.size()), static_cast<uint32_t>(mClusterNodes.size()),
 			static_cast<uint32_t>(mClusterVertices.size()), static_cast<uint32_t>(mClusterTriangles.size()), static_cast<uint32_t>(mClusterSkins.size()),
-			data.firstVertex, mesh.detail * (std::max)({ entry.boundsMax[0] - entry.boundsMin[0], entry.boundsMax[1] - entry.boundsMin[1],
-				entry.boundsMax[2] - entry.boundsMin[2] }));
+			data.firstVertex, mesh.among);
 		if (part.widestTier > kClusterTier) {
 			LogsModule::Logger::LOG_WARNING("MeshVaoRegistry: a mesh's clusters' walk holds %u nodes in a tier, past the cluster pass's %u: drawn whole",
 				part.widestTier, kClusterTier);

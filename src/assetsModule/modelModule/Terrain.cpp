@@ -295,7 +295,7 @@ namespace AssetsModule {
 			meshes.push_back(&chunk.mesh);
 		}
 		SFE::buildMeshLods(meshes, { .errorPerLevel = 0.005f, .lockBorder = true },
-			SFE::BinaryCache::path("terrain_chunk_lods4", field.key ^ static_cast<uint64_t>(chunkCells)));
+			SFE::BinaryCache::path("terrain_chunk_lods5", field.key ^ static_cast<uint64_t>(chunkCells)));
 
 		// The root holds nothing; every chunk is a child with the material and its own bounds. The model lists them from
 		// the middle out, the one round the middle first: the camera is mostly near a heightfield's middle, so the ground
@@ -316,7 +316,6 @@ namespace AssetsModule {
 		for (auto c = order.rbegin(); c != order.rend(); ++c) {
 			auto& chunk = chunkMeshes[*c];
 			chunk.material = material;
-			chunk.mesh.detail = 1.f; // one unbroken surface
 			chunk.aabb = boxOf(chunk.mesh.vertices.read());
 			tree.addChild(std::move(chunk));
 		}

@@ -50,10 +50,10 @@ namespace SFE {
 	};
 	constexpr uint32_t kClusterTier = 512;
 	// `firstSkin` where its skin words start among the pool's, `vertexBase` the mesh's first vertex in the streams: both read
-	// for a skinned mesh alone. `detail` Mesh::detail in the mesh's own units: its errors are given as much as they are noticed
+	// for a skinned mesh alone. `among` Mesh::among: its errors are given as much as they are noticed
 	// (noticedError).
 	ClusterPoolPart clusterPoolPart(const ClusterMesh& clusters, uint32_t meshId, uint32_t firstCluster, uint32_t firstNode,
-		uint32_t firstVertex, uint32_t firstTriangle, uint32_t firstSkin = 0, uint32_t vertexBase = 0, float detail = 0.f);
+		uint32_t firstVertex, uint32_t firstTriangle, uint32_t firstSkin = 0, uint32_t vertexBase = 0, float among = 1.f);
 
 	// Every mesh put up: its id, its entries in the table the culls read (GpuMesh, one a level, consecutive), and where it
 	// lies in the buffers all meshes share (MeshPool) -- what is held whole for good, and each streamed chain's piece.
