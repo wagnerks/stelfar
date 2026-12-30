@@ -26,10 +26,9 @@ namespace SFE {
 		std::vector<std::vector<unsigned int>> lodIndices;
 		// How far each of them strays from the full mesh, a share of its extent: a level is drawn once that is under a pixel.
 		std::vector<float> lodErrors;
-		// How large the things its shape is made of are, a share of its extent: what a change is weighed against
-		// (noticedError). The breadth of its narrowest loose piece, a pole's its thickness; 1 and more for a mesh of many
-		// (kLoosePiecesLeast), whose pieces are read together as leaves are. 0 where it was not told: every change then counts whole.
-		float detail = 0.f;
+		// How many times less a change to one of its loose pieces is noticed for being one of many alike, a leaf of a tree
+		// (noticedError): 1 for a mesh whose surface is a few pieces', however many small ones it has besides.
+		float among = 1.f;
 		// And the widest piece of the full mesh each has none of left, a share of its extent: a piece gone is not an edge
 		// moved, a twig a few pixels wide gone is a stroke less in the picture, so a level is drawn once that is under a
 		// pixel's share of its own (sfe_lod.glsl). Empty for a chain that loses none, or was made before this was kept.

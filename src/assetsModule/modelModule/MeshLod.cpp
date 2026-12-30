@@ -559,33 +559,35 @@ namespace SFE {
 			return kept;
 		}
 
-		// Mesh::detail, of its `pieces`: the breadth of the narrowest of them, a piece's second side along its own axes (sidesOf)
-		// -- a lamp's or a wall's as good as its size, a pole's its thickness: a pole that loses its roundness is another shape
-		// however long it is. A change to one of many alike is lost among the rest, the more of them the more: it is weighed
-		// against more than the whole they make, by this power of how many times kLoosePiecesLeast they are.
+		// Mesh::among, of its `pieces`: this power of how many times kLoosePiecesLeast they are, counted by the surface they
+		// share, (sum of areas)^2 / sum of areas^2 -- as many as they are where they are alike, a tree's leaves; the few that
+		// are most of it where they are not, a boat's planks among its hundreds of nails, a trunk among its twigs.
 		constexpr float kAmongMany = 0.25f;
-		float detailOf(const Mesh<Vertex3D>& mesh, const Pieces& pieces, const float extent) {
+		float amongOf(const Mesh<Vertex3D>& mesh, const Pieces& pieces) {
+			if (pieces.indices.size() < kMinPieces) {
+				return 1.f;
+			}
 			const auto meshVertices = mesh.vertices.read();
-			const size_t count = pieces.indices.size();
-			if (count >= kMinPieces) {
-				return std::pow(static_cast<float>(count) / static_cast<float>(kMinPieces), kAmongMany);
+			std::vector<double> area(pieces.indices.size(), 0.0);
+			for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+				const auto at = [&](const size_t k) {
+					const auto& p = meshVertices[mesh.indices[t + k]].position;
+					return Math::Vec3{ p[0], p[1], p[2] };
+				};
+				const auto a = at(0);
+				area[static_cast<size_t>(pieces.of[t / 3])] += Math::length(Math::cross(at(1) - a, at(2) - a));
 			}
-			std::vector<std::vector<std::array<float, 3>>> corners(count);
-			for (size_t i = 0; i < mesh.indices.size() / 3 * 3; ++i) {
-				const auto& p = meshVertices[mesh.indices[i]].position;
-				corners[static_cast<size_t>(pieces.of[i / 3])].push_back({ p[0], p[1], p[2] });
+			double sum = 0.0;
+			double squares = 0.0;
+			for (const double one : area) {
+				sum += one;
+				squares += one * one;
 			}
-			float least = extent;
-			for (const auto& piece : corners) {
-				// A triangle of no size is no thing.
-				if (const float breadth = secondSide(piece); breadth > 0.f) {
-					least = (std::min)(least, breadth);
-				}
-			}
-			return least / extent;
+			const double alike = squares > 0.0 ? sum * sum / squares : 0.0;
+			return (std::max)(1.f, std::pow(static_cast<float>(alike) / static_cast<float>(kMinPieces), kAmongMany));
 		}
 
-		// Mesh::detail, and each level's widest stroke of the full mesh it has none of left, a share of `extent`
+		// Mesh::among, and each level's widest stroke of the full mesh it has none of left, a share of `extent`
 		// (Mesh::lodLost): dropped
 		// whole, or collapsed by the simplifier to nothing. A level is made from the one above, so a piece once gone stays
 		// gone and the widths only grow down the chain.
@@ -596,7 +598,7 @@ namespace SFE {
 				return;
 			}
 			const Pieces pieces = findPieces(mesh, mesh.indices);
-			mesh.detail = detailOf(mesh, pieces, extent);
+			mesh.among = amongOf(mesh, pieces);
 			const size_t count = pieces.indices.size();
 			std::vector<int> pieceOf(mesh.vertices.size(), -1);
 			for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
@@ -688,8 +690,8 @@ namespace SFE {
 		}
 	}
 
-	float noticedError(const float strays, const float detail) {
-		return detail > 0.f ? strays * (std::min)(1.f, strays / (kNoticedShare * detail)) : strays;
+	float noticedError(const float strays, const float among) {
+		return strays / (std::max)(among, 1.f);
 	}
 
 	PieceWidth pieceWidth(const std::vector<std::array<float, 3>>& corners) {
@@ -997,7 +999,7 @@ namespace SFE {
 			}
 			file.vector(mesh.lodErrors);
 			file.vector(mesh.lodLost);
-			file.value(mesh.detail);
+			file.value(mesh.among);
 		}
 	}
 
@@ -1023,7 +1025,7 @@ namespace SFE {
 					mesh.lodIndices = std::move(kept[k].lodIndices);
 					mesh.lodErrors = std::move(kept[k].lodErrors);
 					mesh.lodLost = std::move(kept[k].lodLost);
-					mesh.detail = kept[k].detail;
+					mesh.among = kept[k].among;
 				}
 				return;
 			}

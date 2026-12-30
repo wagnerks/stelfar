@@ -184,37 +184,23 @@ namespace SFE::MeshLodTests {
 		EXPECT_LT(atTheEye, atTen);
 	}
 
-	// One number says what may change on a thing of any size: on a small one that many pixels, on a large one more, as the root
-	// of how large it shows; and a larger error is never noticed less, or a level would hide a better one behind it.
-	TEST(NoticedError, IsWeighedByTheThingItChanges) {
-		EXPECT_FLOAT_EQ(noticedError(0.01f, 0.1f), 0.01f) << "a tenth of a lamp is another lamp";
-		EXPECT_FLOAT_EQ(noticedError(0.01f, 1.f), 0.005f) << "a hundredth of a wall half as much";
-		EXPECT_FLOAT_EQ(noticedError(0.01f, 0.f), 0.01f) << "of what was not told it counts whole";
-		// The most that may change against one pixel, by how many pixels large the thing is.
-		const auto allowed = [](const float pixels) {
-			float most = 0.f;
-			for (float strays = 0.01f; noticedError(strays, pixels) <= 1.f; strays += 0.01f) {
-				most = strays;
-			}
-			return most;
-		};
-		EXPECT_NEAR(allowed(40.f), 1.f, 0.02f);
-		EXPECT_NEAR(allowed(200.f), 2.f, 0.02f);
-		EXPECT_NEAR(allowed(800.f), 4.f, 0.02f);
-		float last = 0.f;
-		for (float strays = 0.f; strays < 0.2f; strays += 0.001f) {
-			EXPECT_GE(noticedError(strays, 1.f), last);
-			last = noticedError(strays, 1.f);
-		}
+	// An edge moved shows by the pixels it moved by, whatever it is the edge of; a change to one of many alike as less.
+	TEST(NoticedError, AnEdgeCountsWholeAndOneOfManyAlikeLess) {
+		EXPECT_FLOAT_EQ(noticedError(0.01f, 1.f), 0.01f);
+		EXPECT_FLOAT_EQ(noticedError(0.0001f, 1.f), 0.0001f) << "however small a share of a thing it is";
+		EXPECT_FLOAT_EQ(noticedError(0.01f, 2.f), 0.005f);
+		EXPECT_FLOAT_EQ(noticedError(0.01f, 0.f), 0.01f);
 	}
 
-	// A mesh is as fine as its smallest piece -- two lamps, one of them small -- while its pieces are few; many are read
-	// together, as a tree's leaves are.
-	TEST(NoticedError, AMeshIsAsFineAsItsSmallestPieceWhileTheyAreFew) {
-		const auto discs = [](const int count, const float least) {
+	namespace {
+		// Discs side by side, each of the radius `radiusOf` gives, its levels made.
+		template <class RadiusOf>
+		Mesh<Vertex3D> discs(const int count, const RadiusOf& radiusOf) {
 			Builder b;
+			float x = 0.f;
 			for (int d = 0; d < count; ++d) {
-				const float x = static_cast<float>(d) / static_cast<float>(count - 1), radius = d ? 0.02f : 0.5f * least;
+				const float radius = radiusOf(d);
+				x += radius * 1.2f;
 				constexpr int kSides = 64;
 				const unsigned middle = b.add(x, 0.f, 0.f);
 				std::vector<unsigned> rim;
@@ -225,60 +211,46 @@ namespace SFE::MeshLodTests {
 				for (int k = 0; k < kSides; ++k) {
 					b.triangle(middle, rim[k], rim[(k + 1) % kSides]);
 				}
+				x += radius * 1.2f;
 			}
 			weldMesh(b.mesh);
 			buildMeshLods(b.mesh);
 			return b.mesh;
-		};
-		const auto two = discs(2, 0.01f);
-		ASSERT_FALSE(two.lodIndices.empty());
-		EXPECT_NEAR(two.detail, 0.01f, 1e-3f);
-		const auto many = discs(static_cast<int>(kLoosePiecesLeast) + 4, 0.01f);
-		ASSERT_FALSE(many.lodIndices.empty());
-		EXPECT_GT(many.detail, 1.f);
-		const auto more = discs(static_cast<int>(kLoosePiecesLeast) * 4, 0.01f);
-		EXPECT_GT(more.detail, many.detail) << "one leaf of more leaves is noticed less";
+		}
 	}
 
-	// A long thin thing is as large as it is thick: a pole a hundred times as long as it is thick that loses its roundness is
-	// another shape, whatever share of its length that is; and a block keeps being weighed by its size.
-	TEST(NoticedError, APoleIsWeighedByItsThickness) {
-		const auto pole = [](const float length, const float radius, const Math::Vec3 way) {
-			Builder b;
-			constexpr int kSides = 16, kRings = 25;
-			const auto x = Math::normalize(way);
-			const auto y = Math::normalize(Math::cross(x, Math::Vec3{ 0.3f, 1.f, 0.2f }));
-			const auto z = Math::cross(x, y);
-			std::vector<unsigned> at;
-			for (int r = 0; r < kRings; ++r) {
-				for (int k = 0; k < kSides; ++k) {
-					const float a = 6.2831853f * static_cast<float>(k) / kSides;
-					const auto out = y * std::cos(a) + z * std::sin(a);
-					const auto p = x * (length * static_cast<float>(r) / (kRings - 1)) + out * radius;
-					at.push_back(b.add(p.x, p.y, p.z));
-					b.mesh.vertices.edit().back().normal = out;
-				}
+	// Many pieces of one size are read together, as a tree's leaves are, the more of them the more; a few are not.
+	TEST(NoticedError, ManyPiecesAlikeAreReadTogether) {
+		const auto alike = [](int) { return 0.02f; };
+		const auto few = discs(static_cast<int>(kLoosePiecesLeast) - 4, alike);
+		ASSERT_FALSE(few.lodIndices.empty());
+		EXPECT_EQ(few.among, 1.f);
+		const auto many = discs(static_cast<int>(kLoosePiecesLeast) * 4, alike);
+		EXPECT_NEAR(many.among, std::sqrt(2.f), 1e-2f);
+		EXPECT_GT(discs(static_cast<int>(kLoosePiecesLeast) * 8, alike).among, many.among);
+	}
+
+	// A few pieces that are most of the surface with hundreds of small ones, a boat's planks and its nails: no crowd, so
+	// close by no edge of it moves by more than the pixels the eye is let see.
+	TEST(NoticedError, AFewLargePiecesAmongManySmallAreNoCrowd) {
+		const auto boat = discs(300, [](const int d) { return d % 50 == 0 ? 1.f : 0.01f; });
+		ASSERT_FALSE(boat.lodIndices.empty());
+		EXPECT_EQ(boat.among, 1.f);
+		float errors[6]{};
+		float lost[6]{};
+		for (size_t l = 0; l < boat.lodErrors.size(); ++l) {
+			errors[l] = noticedError(boat.lodErrors[l], boat.among);
+		}
+		using namespace Render::LodRule;
+		constexpr float kPixels = 2.f;
+		const float perUnit = sfeLodPixelsPerUnit(1.f);
+		for (const float distance : { 0.5f, 2.f, 10.f, 50.f, 200.f }) {
+			const auto count = static_cast<uint32_t>(boat.lodErrors.size()) + 1u;
+			const uint32_t level = sfeLodLevel(errors, lost, count, sfeLodAllowed(kPixels, 0u, 0.5f, perUnit, distance, 0.f), 1.f);
+			if (level > 0) {
+				EXPECT_LE(boat.lodErrors[level - 1] * perUnit / distance, kPixels * 1.001f) << distance << " m away";
 			}
-			for (int r = 0; r + 1 < kRings; ++r) {
-				for (int k = 0; k < kSides; ++k) {
-					const int n = (k + 1) % kSides;
-					b.triangle(at[r * kSides + k], at[r * kSides + n], at[(r + 1) * kSides + n]);
-					b.triangle(at[r * kSides + k], at[(r + 1) * kSides + n], at[(r + 1) * kSides + k]);
-				}
-			}
-			weldMesh(b.mesh);
-			buildMeshLods(b.mesh);
-			return b.mesh;
-		};
-		const auto along = pole(7.5f, 0.05f, { 1.f, 0.f, 0.f });
-		ASSERT_FALSE(along.lodIndices.empty());
-		EXPECT_NEAR(along.detail, 0.1f / 7.5f, 2e-3f);
-		// Lying aslant, its box as wide as it is long, it is the same pole: the extent is the box's longest side.
-		const auto aslant = pole(7.5f, 0.05f, { 1.f, 1.f, 0.f });
-		EXPECT_NEAR(aslant.detail, 0.1f / 5.3f, 3e-3f);
-		const auto block = pole(0.1f, 0.05f, { 1.f, 0.f, 0.f });
-		ASSERT_FALSE(block.lodIndices.empty());
-		EXPECT_GT(block.detail, 0.9f);
+		}
 	}
 
 	// A mesh of loose cards (a tree's needle sprays) the simplifier cannot collapse within its error gets levels that drop
@@ -597,7 +569,7 @@ namespace SFE::MeshLodTests {
 				EXPECT_EQ(meshes[k].lodIndices, alone[k].lodIndices);
 				EXPECT_EQ(meshes[k].lodErrors, alone[k].lodErrors);
 				EXPECT_EQ(meshes[k].lodLost, alone[k].lodLost);
-				EXPECT_EQ(meshes[k].detail, alone[k].detail);
+				EXPECT_EQ(meshes[k].among, alone[k].among);
 			}
 		};
 		const auto file = std::filesystem::temp_directory_path() / "sfe_mesh_lods_test.bin";
