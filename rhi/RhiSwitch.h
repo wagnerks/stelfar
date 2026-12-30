@@ -111,6 +111,9 @@ namespace SFE::Render {
 		void cmdEndRenderPass(CommandListHandle cmd) override;
 		bool beginParts(CommandListHandle cmd, uint32_t count, CommandListHandle* parts) override;
 		void endPart(CommandListHandle part) override;
+		CommandListHandle cmdFork(CommandListHandle cmd) override;
+		void cmdJoin(CommandListHandle cmd, CommandListHandle forked) override;
+		bool worksBeside() const override;
 		void cmdBindPipeline(CommandListHandle cmd, PipelineHandle pipeline) override;
 		void cmdBindVertexBuffer(CommandListHandle cmd, uint32_t slot, BufferHandle handle, uint32_t offset) override;
 		void cmdBindIndexBuffer(CommandListHandle cmd, BufferHandle handle, IndexType type, uint32_t offset) override;

@@ -199,9 +199,9 @@ namespace SFE::SkyCoverTests {
 			}
 		};
 		has("shaders/sky_cover_eye.fs", { "#include \"sfe_sky_cover_map.glsl\"", "sfeSkyCoverOpen(" });
-		has("shaders/sky_cover_walk.fs", { "#include \"sfe_sky_cover_map.glsl\"", "sfeSkyCoverOpen(" });
-		has("shaders/sky_cover_rays.fs", { "#include \"sfe_sky_cover_map.glsl\"", "sfeSkyCoverRay(" });
-		has("shaders/sky_cover_mark.fs", { "#include \"sfe_sky_cover_rays.glsl\"", "sfeSkyCoverAround(" });
+		has("shaders/sky_cover_rays.cs", { "#include \"sfe_sky_cover_map.glsl\"", "sfeSkyCoverRay(" });
+		has("shaders/sky_cover_own.cs", { "#include \"sfe_sky_cover_map.glsl\"", "#include \"sfe_sky_cover_rays.glsl\"", "sfeSkyCoverAround(",
+			"sfeSkyCoverOpen(" });
 		has("shaders/deferred_shading.fs", { "#include \"sfe_sky_cover.glsl\"", "#include \"sfe_sky_cover_rays.glsl\"",
 			"sfeSkyCoverAround(", "sfeSkyCoverRayWeight(", "sfeSkyCoverFromQuantum(" });
 	}

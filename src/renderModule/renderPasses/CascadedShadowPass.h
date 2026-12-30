@@ -34,7 +34,11 @@ namespace SFE::Render::RenderPasses {
 		// The sun placed for the time of day (or the moon), its light, the cascades' matrices fitted to this frame's view:
 		// the shadow source's components, on the main thread.
 		void gather(SystemsModule::RenderData& renderDataHandle) override;
+		// Which of the cascades this frame draws, and their casters culled: before the scene's own passes, as what draws
+		// casters of its own (ShadowCasterPass) sorts them for the eye and for the cascades in one go.
 		void render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) override;
+		// The maps render chose, drawn: ShadowMapsPass's, later in the frame.
+		void drawMaps(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd);
 
 		// The first this many metres are near: every cascade that holds any of them is drawn every frame (nearCascades).
 		// Those past them are the far ones: drawn less often (GraphicsSettings::shadowRefreshRate), and their casters not
@@ -138,6 +142,19 @@ namespace SFE::Render::RenderPasses {
 		DescriptorSetHandle reliefSet(TextureHandle mask, TextureHandle heights);
 		std::vector<Cascade> mCascades;
 		SingleTextureSets mMaskSets;
+		// What render left for drawMaps, this frame's.
+		struct Chosen {
+			bool any = false;    // whether there are maps to draw or to keep
+			bool culled = false; // the scene's casters
+			size_t firstFar = 0;
+			std::vector<bool> skip; // a cascade's, by layer: its map kept as it was
+			std::vector<FrustumModule::Frustum> volumes;
+			std::vector<float> texels; // a metre covers
+			std::vector<ShadowCasterPass*> casters;
+			TransientAllocation matrices;
+			BufferHandle materials;
+		};
+		Chosen mChosen;
 
 		ecss::EntityId mShadowSource;
 		bool mInited = false;

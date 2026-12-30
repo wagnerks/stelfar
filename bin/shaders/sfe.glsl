@@ -153,7 +153,7 @@ vec2 sfeCosSin(float a) {
 //   lets through (sfeThrough): a body of needles.
 const uint kSfeShadeLit = 0u;
 // - kSfeShadeThin: a thin sheet that light comes through (MaterialComponent::thin): a leaf, a blade of grass, paper. w how
-//   much of the sun it lets through (sfeThrough); thin to the ambient occlusion (ssao.fs, thinFloor), to the contact
+//   much of the sun it lets through (sfeThrough); thin to the ambient occlusion (ssao.cs, thinFloor), to the contact
 //   shadow (sun_shadow.fs) and to the particles, which pass it.
 const uint kSfeShadeThin = 1u;
 // - kSfeShadeGlint: shaded as it is, and where it mirrors the sun into the eye it flashes, blinding (a bald crown). The
@@ -163,7 +163,7 @@ const uint kSfeShadeGlint = 2u;
 //   hooks (SfeLitSurface::ground).
 const uint kSfeShadeGround = 3u;
 // - kSfeShadeFur: fur (SFE::Fur), its strands and the skin among them, shaded as they are. Thin as a sheet: its strands
-//   one in front of another neither shut the sky's light out of each other in the ambient occlusion (ssao.fs: no darker
+//   one in front of another neither shut the sky's light out of each other in the ambient occlusion (ssao.cs: no darker
 //   than a thin sheet, thinFloor) nor cast the contact shadow (sun_shadow.fs). Its own shade down among its strands is its
 //   own (sfe_gbuffer_surface.glsl, SFE_GBUFFER_FUR): a fur's shells, each a pixel deeper than the last, stood to the
 //   ambient occlusion as a deep, close-packed grille, and a wolf's coat went dark brown.

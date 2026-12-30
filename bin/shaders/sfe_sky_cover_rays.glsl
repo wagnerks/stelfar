@@ -1,9 +1,9 @@
 #ifndef SFE_SKY_COVER_RAYS_GLSL
 #define SFE_SKY_COVER_RAYS_GLSL
-// Which of the rays SkyCoverRaysPass walked (sky_cover_rays.fs: every second pixel each way up to 2160 lines, every fourth
+// Which of the rays SkyCoverRaysPass walked (sky_cover_rays.cs: every second pixel each way up to 2160 lines, every fourth
 // from there, sfeHalfSizePixels; texel t out of the pixel `stride` t)
-// a full-size pixel weighs, and how much, for the lighting (deferred_shading.fs) and for the pass's own marking of the
-// pixels that walk their own (sky_cover_mark.fs): one rule for both, so a pixel is weighed exactly where it was not
+// a full-size pixel weighs, and how much, for the lighting (deferred_shading.fs) and for the pass's own finding of the
+// pixels that walk their own (sky_cover_own.cs): one rule for both, so a pixel is weighed exactly where it was not
 // walked. The includer declares `sceneDepth` (the scene's depth, sampler2D) and `matrices` (SharedMatrices) first.
 #include "sfe_lod.glsl"
 

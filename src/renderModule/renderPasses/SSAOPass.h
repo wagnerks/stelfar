@@ -10,29 +10,18 @@
 #include "renderModule/renderPasses/RenderPass.h"
 
 namespace SFE::Render::RenderPasses {
-	// What ssao.fs is given: SfeSsaoBlock.
+	// What ssao.cs is given: SfeSsaoBlock.
 #include "../../../bin/shaders/sfe_ssao_block.glsl"
+	// The ambient occlusion of what the scene's depth holds: searched for (ssao.cs), gathered over the frames
+	// (ssao_history.cs) and blurred (BlockBlur). Dispatches alone, so it may work beside the drawing (PassEntry::beside).
 	class SSAOPass : public RenderPass {
 	public:
 		struct Data {
-			std::vector<Math::Vec3> mSsaoKernel;
-
-			TextureHandle mNoiseTexture;
-			Held<FramebufferHandle> mSsaoFbo;
 			Held<TextureHandle> mSsaoColorBuffer;
 			Held<TextureHandle> mSsaoColorBufferBlur;
 			Held<TextureHandle> mHistory[2]; // the occlusion gathered over the frames, this one's and the last's by turns
 
 			Held<SamplerHandle> sampler;
-
-			int mKernelSize = 16;
-			float mRadius = 0.5f;
-			float mBias = 0.7f;
-			int samples = 16;
-			float intencity = 1.5f;
-			float scale = 0.5f;
-			float sample_rad = 1.2f;
-			float max_distance = 0.01f;
 		};
 
 		void init(SystemsModule::RenderData& renderDataHandle) override;
@@ -45,25 +34,21 @@ namespace SFE::Render::RenderPasses {
 		// frame still binds costs a copy of it. Each keeps what it was last written with.
 		struct Slot {
 			Held<Render::DescriptorSetHandle> mainSet;
+			Render::TextureHandle out;
 			uint32_t mainParamsBufferId = UINT32_MAX;
 			Render::TextureHandle position;
-			Render::TextureHandle normal;
 			Render::TextureHandle material;
 			Render::BufferHandle camera;
 		};
 		PerFrame<Slot> mSlots;
 
-		bool ssaoDebugWindow = false;
 		Data mData{};
 
+		Held<ShaderModuleHandle> mMainShader;
 		Held<PipelineHandle> mainPipeline;
-
-		Held<RenderPassHandle> main;
-
 		Held<Render::DescriptorSetLayoutHandle> mainTexSetLayout;
 		// The AO's 4x4 pattern averaged back together (block_blur.cs).
 		BlockBlur mBlur;
-		std::vector<Held<ShaderModuleHandle>> mShaders;
 
 		// The frames gathered before the blur (ssao_history.cs): this frame's occlusion and the last history in, the new
 		// history out.

@@ -80,7 +80,7 @@ namespace SFE::Render {
 			"caster is drawn into a cascade as voxels from where their edge covers no more texels.", .min = 0.25f, .max = 16.f });
 		// The error budget (GeometryBudget): off by default, the errors then the ones set above, as every comparison wants.
 		float& kBudgetMs = Params::value("Geometry", "budgetMs", 0.f, { .help = "The GPU's milliseconds the passes drawing "
-			"the scene's views (Geometry, CascadedShadow, SkyCover, PointLight) may take: over it every error they pick their "
+			"the scene's views (Geometry, CascadedShadow, ShadowMaps, SkyCover, PointLight) may take: over it every error they pick their "
 			"levels and voxels by grows, under it shrinks back to its own. 0: off, the errors as set.", .min = 0.f, .max = 50.f });
 		float& kBudgetMost = Params::value("Geometry", "budgetMost", 4.f, { .help = "The most the error budget grows the "
 			"errors to, times their own: the floor of the look.", .min = 1.f, .max = 16.f });

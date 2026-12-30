@@ -113,6 +113,16 @@ namespace SFE::Render
 		bool live = false;
 	};
 
+	// A stretch of a list, a command buffer of its own (VulkanRHI::cmdFork): it starts once the timeline of the stretches
+	// (m_stretchTimeline) is at `after` and, done, puts it at `ends`; 0 waits for nothing and tells nothing. `beside`: on
+	// the compute queue.
+	struct VkListStretch {
+		VkCommandBuffer cmd = VK_NULL_HANDLE;
+		uint64_t after = 0;
+		uint64_t ends = 0;
+		bool beside = false;
+	};
+
 	struct VkRecordedCommandList {
 		VkCommandBuffer cmd = VK_NULL_HANDLE;
 		VkPipelineLayout boundLayout = VK_NULL_HANDLE;
@@ -152,6 +162,27 @@ namespace SFE::Render
 		// command buffer (a pass begun with parts goes on in another); none after a render pass begins or sets are bound.
 		VkPipelineLayout pixelCostLayout = VK_NULL_HANDLE;
 		VkCommandBuffer pixelCostCmd = VK_NULL_HANDLE;
+		// A list work was forked off (cmdFork): its stretches ended so far in the order they are submitted, `cmd` being the
+		// one recorded now; what that one starts after; the list open beside it, the command buffer the list goes on in past
+		// their join; and every list forked off it, kept until its frame has ended (boundInUnfinishedList).
+		std::vector<VkListStretch> stretches;
+		uint64_t after = 0;
+		CommandListHandle forked{};
+		VkCommandBuffer joined = VK_NULL_HANDLE;
+		std::vector<CommandListHandle> besides;
+		bool beside = false; // a forked list itself
+
+		// Nothing bound any more: what another command buffer starts from.
+		void forgetBound() {
+			boundLayout = VK_NULL_HANDLE;
+			boundPipeline = BoundSets::kNone;
+			pointPipeline = { BoundSets::kNone, BoundSets::kNone };
+			bound = {};
+			drawChecked = {};
+			indexOffset = 0;
+			pixelCostLayout = VK_NULL_HANDLE;
+			pixelCostCmd = VK_NULL_HANDLE;
+		}
 	};
 
 	struct VkShaderModuleResource {
@@ -188,6 +219,7 @@ namespace SFE::Render
 		// Said once each, until the pipeline is made again: a bind past its sets, and a draw that cannot read what it uses.
 		bool warnedSets = false;
 		bool warnedDraw = false;
+		bool warnedBeside = false; // an attachment it reaches on a forked list, not made to be (checkBeside)
 		// Its shaders declare the pixel cost view's set (kPixelCostSet): its layout has it, empty sets before it.
 		bool pixelCost = false;
 		// Asked for and not made yet (VulkanRHI::makeTogether): of what it will be only its desc and which kind it is.
@@ -275,6 +307,9 @@ namespace SFE::Render
 		void cmdEndRenderPass(CommandListHandle cmd) override;
 		bool beginParts(CommandListHandle cmd, uint32_t count, CommandListHandle* parts) override;
 		void endPart(CommandListHandle part) override;
+		CommandListHandle cmdFork(CommandListHandle cmd) override;
+		void cmdJoin(CommandListHandle cmd, CommandListHandle forked) override;
+		bool worksBeside() const override { return m_computeQueue != VK_NULL_HANDLE; }
 		void cmdBindPipeline(CommandListHandle cmd, PipelineHandle pipeline) override;
 		void cmdBindVertexBuffer(CommandListHandle cmd, uint32_t slot, BufferHandle handle, uint32_t offset = 0) override;
 		void cmdBindIndexBuffer(CommandListHandle cmd, BufferHandle handle, IndexType type, uint32_t offset = 0) override;
@@ -428,6 +463,14 @@ namespace SFE::Render
 		// At the first draw or dispatch after a pipeline or a set was bound: what the bound pipeline uses that the list
 		// has not bound compatibly, or bound unwritten (BoundSets::missing), said once a pipeline.
 		void checkDraw(VkRecordedCommandList& list, bool compute);
+		// A command a forked list does not take (cmdFork): said, true to drop it.
+		static bool refusedBeside(const VkRecordedCommandList& list, const char* command);
+		// The attachments the forked list's pipeline reads or writes that were not made to be (TextureUsage::Beside): said.
+		void checkBeside(const VkRecordedCommandList& list, VkGraphicsPipelineResource& pipeline) const;
+		// Whether both queues have the texture as it is (share).
+		static bool sharedTexture(const TextureDesc& desc) {
+			return !(desc.usage & (TextureUsage::ColorAttachment | TextureUsage::DepthStencilAttachment)) || (desc.usage & TextureUsage::Beside);
+		}
 		// A dispatch, of the counts given or (`indirect` not null) of those the GPU reads from it at `offset`: the storage
 		// images the bound sets write taken to be written and given back after, as every dispatch is.
 		void dispatchWith(CommandListHandle cmd, const char* name, VkBuffer indirect, VkDeviceSize offset, uint32_t groupCountX,
@@ -448,8 +491,10 @@ namespace SFE::Render
 		bool createTimestampQueries();
 		void destroyTimestampQueries();
 		void collectGpuTimestamp();
+		void collectBesideMarks();
 		// SFE_PASS_COUNTS=<file>: a pipeline statistics query a pass (VulkanRHIResources.cpp), read as its slot comes round.
 		void collectPassCounts();
+		static bool countingPasses();
 		void destroyPassCounts();
 		void queueBufferUpload(uint32_t bufferId, size_t offset, size_t size, const void* data);
 		void queueTextureUpload(uint32_t textureId, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t mip, uint32_t layer,
@@ -489,16 +534,22 @@ namespace SFE::Render
 		void recordPresentBlit(VkCommandBuffer cmd, uint32_t imageIndex);
 		void recycleSceneList(CommandListHandle handle);
 		bool prepareInlinePresent();
-		void submitInlinePresent(const VkCommandBuffer* cmds, uint32_t count);
+		void submitInlinePresent(const std::vector<VkListStretch>& stretches, VkCommandBuffer late);
 		// The next swapchain image into `imageIndex`, and whatever drew into it last finished.
 		VkResult acquireSwapchainImage(uint32_t& imageIndex);
 		// What the window shows where nothing is drawn: the swapchain image cleared to it.
 		static constexpr VkClearColorValue kClearColor{ { 0.05f, 0.08f, 0.22f, 1.f } };
 		// The swapchain image cleared to kClearColor, by the swapchain's render pass.
 		void recordSwapchainClear(VkCommandBuffer cmd, uint32_t imageIndex);
-		// `cmds` submitted after the acquire's semaphore, ending the slot's fence, and `imageIndex` presented after them;
-		// the next frame's slot taken. What drawFrame and submitInlinePresent share.
-		void submitAndPresent(const VkCommandBuffer* cmds, uint32_t count, uint32_t imageIndex);
+		// `stretches` submitted, `late` (if any) just before them, the last after the acquire's semaphore and ending the
+		// slot's fence, and `imageIndex` presented after them; the next frame's slot taken. What drawFrame and
+		// submitInlinePresent share.
+		void submitAndPresent(const std::vector<VkListStretch>& stretches, VkCommandBuffer late, uint32_t imageIndex);
+		// The stretches of a list handed to their queues, each queue's in one submit, `late` (if any) ahead of the first;
+		// the last waits for `acquired` too, tells `finished` and ends `fence` (none: VK_NULL_HANDLE). With the queue held
+		// (m_queueMutex).
+		VkResult submitStretches(const std::vector<VkListStretch>& stretches, VkCommandBuffer late, VkSemaphore acquired,
+			VkSemaphore finished, VkFence fence);
 		// Every present asked for done with what it waits on (its semaphore, its image): before they or the swapchain are
 		// let go of. By the present fences where the device has them, else by the present queue gone idle.
 		void waitPresents();
@@ -558,6 +609,25 @@ namespace SFE::Render
 		void waitDeviceIdle();
 		uint32_t m_graphicsQueueFamily = 0;
 		uint32_t m_presentQueueFamily = 0;
+		// The queue of a family that computes and does not draw, what cmdFork's lists run on; none where the device has no
+		// such family, or SFE_NO_COMPUTE_QUEUE is set. The stretches of the lists order themselves by one timeline
+		// semaphore, m_stretchTime the last value given out: one fork open at a time, so its values are told in order.
+		VkQueue m_computeQueue = VK_NULL_HANDLE;
+		uint32_t m_computeQueueFamily = 0;
+		std::array<uint32_t, 2> m_sharedFamilies{}; // graphics, compute
+		VkSemaphore m_stretchTimeline = VK_NULL_HANDLE;
+		uint64_t m_stretchTime = 0;
+		// A buffer's or an image's sharing: by both queues where there are two, so what work beside the drawing touches
+		// needs no handing over; `shared` false keeps it the drawing's alone.
+		template <typename Info>
+		void share(Info& info, const bool shared = true) const {
+			info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+			if (shared && m_computeQueue != VK_NULL_HANDLE) {
+				info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+				info.queueFamilyIndexCount = static_cast<uint32_t>(m_sharedFamilies.size());
+				info.pQueueFamilyIndices = m_sharedFamilies.data();
+			}
+		}
 
 		VkSwapchainKHR m_swapchain = VK_NULL_HANDLE;
 		VkFormat m_swapchainFormat = VK_FORMAT_B8G8R8A8_SRGB;
@@ -618,6 +688,13 @@ namespace SFE::Render
 			bool taken = false;
 		};
 		std::vector<PartPool> m_partPools[kMaxFramesInFlight];
+		// The stretches of the slot's lists past their first (cmdFork), the drawing's and the compute queue's, the same way.
+		std::array<PartPool, 2> m_stretchPools[kMaxFramesInFlight];
+		// The next command buffer of `pool`, of `level`, not begun; the pool (of `family`) and the buffer made where there
+		// is none left. VK_NULL_HANDLE, said, where the device gives none.
+		VkCommandBuffer nextBuffer(PartPool& pool, uint32_t family, VkCommandBufferLevel level);
+		// A command buffer for a stretch, begun.
+		VkCommandBuffer beginStretch(bool beside);
 		// A secondary of the slot's pool `pool` (made when there is none), begun in the render pass `list` records in parts.
 		VkCommandBuffer beginPartBuffer(size_t pool, const VkRecordedCommandList& list);
 		// A free pool of the slot's past the first, taken; made when all are.
@@ -631,8 +708,14 @@ namespace SFE::Render
 		VkQueryPool m_markPool = VK_NULL_HANDLE;
 		uint32_t m_markCount[kMaxFramesInFlight]{};
 		GpuMarkLabel m_markLabels[kMaxFramesInFlight][kMaxGpuMarks]{};
+		// The forked lists' own (cmdFork), written and reset on their queue, whose clock need not be the drawing's: spans
+		// alone are read of them. None where that queue has no timestamps.
+		VkQueryPool m_besideMarkPool = VK_NULL_HANDLE;
+		uint32_t m_besideMarkCount[kMaxFramesInFlight]{};
+		GpuMarkLabel m_besideMarkLabels[kMaxFramesInFlight][kMaxBesideMarks]{};
 		float m_timestampPeriod = 0.f;
 		uint32_t m_timestampValidBits = 0;
+		uint32_t m_besideValidBits = 0;
 		bool m_timestampPending[kMaxFramesInFlight]{};
 		// Sets replaced while still bound, freed once the frame that bound them has finished.
 		std::vector<std::pair<VkDescriptorPool, VkDescriptorSet>> m_retiredSets[kMaxFramesInFlight];

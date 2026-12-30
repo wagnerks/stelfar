@@ -73,6 +73,9 @@ namespace SFE::Render {
 
 		CommandListHandle beginCommandList(CommandListType type) override;
 		void endCommandList(CommandListHandle cmd) override;
+		CommandListHandle cmdFork(CommandListHandle cmd) override;
+		void cmdJoin(CommandListHandle cmd, CommandListHandle forked) override;
+		bool worksBeside() const override;
 		void cmdBeginRenderPass(CommandListHandle cmd, const RenderPassBeginInfo& beginInfo) override;
 		void cmdEndRenderPass(CommandListHandle cmd) override;
 		void cmdBindPipeline(CommandListHandle cmd, PipelineHandle pipeline) override;

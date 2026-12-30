@@ -150,7 +150,7 @@ by view -- the camera's, each cascade of the sun's shadow, the sky's cover and e
   `sfeViewSeenAcross` for every cull on the GPU, `SceneTree`'s on the CPU): it would cost its whole mesh's vertices, or a cell's
   walk and voxels, for a speck. So an application gives small things no distance of their own to save their cost. Its shadow is the cascades' (their `minTexels`).
 - **The error budget.** `Geometry/budgetMs` (0, off: the errors as set, the mode every comparison is made in) is the
-  GPU's milliseconds the passes drawing the scene's views (Geometry, CascadedShadow, SkyCover, PointLight) may take.
+  GPU's milliseconds the passes drawing the scene's views (Geometry, CascadedShadow, ShadowMaps, SkyCover, PointLight) may take.
   Over it every error the views pick their levels and voxels by grows, under it shrinks back to its own
   (`GeometryBudget`): smoothed, at most `budgetRate` octaves a second and slower near the budget, holding within
   `budgetDeadZone` of it, never past `budgetMost` times its own. Each octave grown is judged once the time has settled

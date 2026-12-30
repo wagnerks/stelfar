@@ -1,7 +1,7 @@
 #ifndef SFE_SSAO_BLOCK_GLSL
 #define SFE_SSAO_BLOCK_GLSL
 #include "sfe_shared.glsl"
-// What the ambient occlusion (ssao.fs, SSAOPass) is given.
+// What the ambient occlusion (ssao.cs, SSAOPass) is given.
 // Shared with C++: renderModule/renderPasses/SSAOPass.h is its home (renderModule/GpuShared.h).
 
 struct SfeSsaoBlock {

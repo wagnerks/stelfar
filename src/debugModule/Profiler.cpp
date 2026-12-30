@@ -133,6 +133,7 @@ namespace SFE::Debug::Profiler {
 			std::string name;
 			std::string group;
 			bool gpu = false;
+			bool beside = false; // the GPU's work beside the drawing (RenderDebugInfo::GpuTime::beside), as it was last
 			float total[kKept]{};
 			float own[kKept]{};
 			uint16_t calls[kKept]{};
@@ -636,7 +637,8 @@ namespace SFE::Debug::Profiler {
 				const auto parts = partsOf(gpu, pass);
 				ImGui::TableNextRow();
 				ImGui::TableNextColumn();
-				const bool open = ImGui::TreeNodeEx(pass.stat->name.c_str(), ImGuiTreeNodeFlags_SpanFullWidth
+				const std::string name = pass.stat->name + (pass.stat->beside ? " (beside the drawing)" : "");
+				const bool open = ImGui::TreeNodeEx(name.c_str(), ImGuiTreeNodeFlags_SpanFullWidth
 					| (parts.empty() ? ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen : ImGuiTreeNodeFlags_None));
 				times(pass);
 				if (!open || parts.empty()) {
@@ -747,6 +749,7 @@ namespace SFE::Debug::Profiler {
 				stat.frameTotal += time.ms;
 				stat.frameOwn += time.ms;
 				++stat.frameCalls;
+				stat.beside = time.beside;
 			}
 			const int slot = static_cast<int>(s.counted % kKept);
 			s.frames[slot] = { frameBegin, began, info->gpuMs, static_cast<float>(toMs(mainZoned)), zones, info->gpuTimed };
@@ -913,6 +916,10 @@ namespace SFE::Debug::Profiler {
 			entry["pass"] = row.stat->name;
 			entry["meanMs"] = row.mean;
 			entry["worstMs"] = row.worst;
+			// Beside the drawing, which went on meanwhile: none of the frame's sum.
+			if (row.stat->beside) {
+				entry["beside"] = true;
+			}
 			for (const auto* part : partsOf(gpu, row)) {
 				Json::Value shader;
 				shader["shader"] = part->stat->name;

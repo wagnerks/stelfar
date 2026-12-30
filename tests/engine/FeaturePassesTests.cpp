@@ -157,7 +157,7 @@ namespace SFE::EngineTests {
 		}
 		EXPECT_FALSE(graphics.contactGi);
 		EXPECT_FALSE(graphics.dof);
-		for (const char* name : { "Particles", "ParticleLiquid", "ParticleSprites", "ParticleClearLiquid", "AnimationCompute", "CascadedShadow", "PointLight", "Geometry", "Scatter", "GroundShade", "SceneDepth", "SunShadow",
+		for (const char* name : { "Particles", "ParticleLiquid", "ParticleSprites", "ParticleClearLiquid", "AnimationCompute", "CascadedShadow", "Geometry", "Scatter", "GroundShade", "SceneDepth", "ShadowMaps", "PointLight", "SunShadow",
 			"Lighting", "Final", "GUI", "Debug", "ImGui" }) {
 			EXPECT_TRUE(renderSystem.passOn(name)) << name << " does not exist";
 		}

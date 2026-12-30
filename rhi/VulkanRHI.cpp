@@ -37,6 +37,7 @@ namespace SFE::Render {
 		struct QueueFamilyIndices {
 			uint32_t graphics = UINT32_MAX;
 			uint32_t present = UINT32_MAX;
+			uint32_t compute = UINT32_MAX; // computes and does not draw; none on many devices
 
 			bool complete() const {
 				return graphics != UINT32_MAX && present != UINT32_MAX;
@@ -124,6 +125,11 @@ namespace SFE::Render {
 			std::vector<VkQueueFamilyProperties> families(count);
 			vkGetPhysicalDeviceQueueFamilyProperties(device, &count, families.data());
 
+			for (uint32_t i = 0; i < count && indices.compute == UINT32_MAX; ++i) {
+				if ((families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+					indices.compute = i;
+				}
+			}
 			for (uint32_t i = 0; i < count; ++i) {
 				if (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
 					indices.graphics = i;
@@ -442,6 +448,11 @@ namespace SFE::Render {
 		}
 		m_inFlightFences.clear();
 		m_imageAvailableSemaphores.clear();
+		if (m_stretchTimeline != VK_NULL_HANDLE) {
+			vkDestroySemaphore(m_device, m_stretchTimeline, nullptr);
+			m_stretchTimeline = VK_NULL_HANDLE;
+		}
+		m_computeQueue = VK_NULL_HANDLE;
 
 		if (m_commandPool != VK_NULL_HANDLE) {
 			vkDestroyCommandPool(m_device, m_commandPool, nullptr);
@@ -659,7 +670,16 @@ namespace SFE::Render {
 		m_graphicsQueueFamily = indices.graphics;
 		m_presentQueueFamily = indices.present;
 
+		VkPhysicalDeviceVulkan12Features timeline{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+		VkPhysicalDeviceFeatures2 timelineQuery{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+		timelineQuery.pNext = &timeline;
+		vkGetPhysicalDeviceFeatures2(m_physicalDevice, &timelineQuery);
+		const bool computeQueue = indices.compute != UINT32_MAX && timeline.timelineSemaphore && !computeQueueRefused();
+
 		std::set<uint32_t> uniqueFamilies{ indices.graphics, indices.present };
+		if (computeQueue) {
+			uniqueFamilies.insert(indices.compute);
+		}
 		std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
 		const float queuePriority = 1.f;
 		for (const uint32_t family : uniqueFamilies) {
@@ -897,6 +917,7 @@ namespace SFE::Render {
 		enabled12.samplerMirrorClampToEdge = supported12.samplerMirrorClampToEdge;
 		enabled12.drawIndirectCount = VK_TRUE;
 		enabled12.shaderOutputLayer = VK_TRUE;
+		enabled12.timelineSemaphore = computeQueue ? VK_TRUE : VK_FALSE;
 		// NGX reads its own buffers by their addresses.
 		enabled12.bufferDeviceAddress = m_upscalerDevice ? supported12.bufferDeviceAddress : VK_FALSE;
 		VkPhysicalDeviceVulkan11Features enabled11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
@@ -936,6 +957,12 @@ namespace SFE::Render {
 
 		vkGetDeviceQueue(m_device, indices.graphics, 0, &m_graphicsQueue);
 		vkGetDeviceQueue(m_device, indices.present, 0, &m_presentQueue);
+		if (computeQueue) {
+			vkGetDeviceQueue(m_device, indices.compute, 0, &m_computeQueue);
+			m_computeQueueFamily = indices.compute;
+			m_sharedFamilies = { indices.graphics, indices.compute };
+		}
+		RhiLog::info("VulkanRHI: %s", computeQueue ? "a compute queue beside the drawing's" : "no compute queue of its own: all work on the drawing's");
 		return true;
 	}
 
@@ -1190,6 +1217,13 @@ namespace SFE::Render {
 		if (vkCreateQueryPool(m_device, &info, nullptr, &m_markPool) != VK_SUCCESS) {
 			m_markPool = VK_NULL_HANDLE;
 		}
+		if (m_computeQueue != VK_NULL_HANDLE && families[m_computeQueueFamily].timestampValidBits > 0) {
+			m_besideValidBits = families[m_computeQueueFamily].timestampValidBits;
+			info.queryCount = kMaxFramesInFlight * kMaxBesideMarks;
+			if (vkCreateQueryPool(m_device, &info, nullptr, &m_besideMarkPool) != VK_SUCCESS) {
+				m_besideMarkPool = VK_NULL_HANDLE;
+			}
+		}
 		return true;
 	}
 
@@ -1201,6 +1235,10 @@ namespace SFE::Render {
 		if (m_markPool != VK_NULL_HANDLE) {
 			vkDestroyQueryPool(m_device, m_markPool, nullptr);
 			m_markPool = VK_NULL_HANDLE;
+		}
+		if (m_besideMarkPool != VK_NULL_HANDLE) {
+			vkDestroyQueryPool(m_device, m_besideMarkPool, nullptr);
+			m_besideMarkPool = VK_NULL_HANDLE;
 		}
 		m_timestampPending[0] = false;
 		m_timestampPending[1] = false;
@@ -1217,6 +1255,7 @@ namespace SFE::Render {
 					atMs[i] = static_cast<double>((stamps[i] - stamps[0]) & validMask) * static_cast<double>(m_timestampPeriod) / 1'000'000.0;
 				}
 				publishGpuSpans(m_markLabels[m_currentFrame], atMs, marks);
+				collectBesideMarks();
 			}
 		}
 		if (m_timestampPool == VK_NULL_HANDLE || !m_timestampPending[m_currentFrame]) {
@@ -1238,6 +1277,24 @@ namespace SFE::Render {
 		m_timestampPending[m_currentFrame] = false;
 	}
 
+	void VulkanRHI::collectBesideMarks() {
+		const uint32_t marks = m_besideMarkCount[m_currentFrame];
+		if (m_besideMarkPool == VK_NULL_HANDLE || marks < 2) {
+			return;
+		}
+		uint64_t stamps[kMaxBesideMarks]{};
+		if (vkGetQueryPoolResults(m_device, m_besideMarkPool, m_currentFrame * kMaxBesideMarks, marks, sizeof(uint64_t) * marks, stamps,
+			sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
+			return;
+		}
+		const uint64_t mask = m_besideValidBits >= 64 ? ~uint64_t{ 0 } : ((uint64_t{ 1 } << m_besideValidBits) - 1);
+		double atMs[kMaxBesideMarks]{};
+		for (uint32_t i = 0; i < marks; ++i) {
+			atMs[i] = static_cast<double>((stamps[i] - stamps[0]) & mask) * static_cast<double>(m_timestampPeriod) / 1'000'000.0;
+		}
+		publishBesideSpans(m_besideMarkLabels[m_currentFrame], atMs, marks);
+	}
+
 	bool VulkanRHI::createSyncObjects() {
 		m_imageAvailableSemaphores.resize(kMaxFramesInFlight);
 		m_inFlightFences.resize(kMaxFramesInFlight);
@@ -1253,6 +1310,17 @@ namespace SFE::Render {
 			if (vkCreateSemaphore(m_device, &semaphoreInfo, nullptr, &m_imageAvailableSemaphores[i]) != VK_SUCCESS ||
 				vkCreateFence(m_device, &fenceInfo, nullptr, &m_inFlightFences[i]) != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: failed to create sync objects");
+				return false;
+			}
+		}
+		if (m_computeQueue != VK_NULL_HANDLE) {
+			VkSemaphoreTypeCreateInfo type{ VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
+			type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+			VkSemaphoreCreateInfo timelineInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+			timelineInfo.pNext = &type;
+			m_stretchTime = 0;
+			if (vkCreateSemaphore(m_device, &timelineInfo, nullptr, &m_stretchTimeline) != VK_SUCCESS) {
+				RhiLog::fatal("VulkanRHI: failed to create the compute queue's semaphore");
 				return false;
 			}
 		}
@@ -1428,7 +1496,76 @@ namespace SFE::Render {
 		return result;
 	}
 
-	void VulkanRHI::submitAndPresent(const VkCommandBuffer* cmds, const uint32_t count, const uint32_t imageIndex) {
+	VkResult VulkanRHI::submitStretches(const std::vector<VkListStretch>& stretches, const VkCommandBuffer late, const VkSemaphore acquired,
+		const VkSemaphore finished, const VkFence fence)
+	{
+		// What each batch waits for and tells: the timeline, and the last one's the swapchain's binary semaphores (whose
+		// values are not looked at).
+		struct Batch {
+			std::array<VkCommandBuffer, 2> cmds{};
+			std::array<VkSemaphore, 2> waits{};
+			std::array<uint64_t, 2> waitValues{};
+			std::array<VkPipelineStageFlags, 2> waitStages{};
+			std::array<VkSemaphore, 2> tells{};
+			std::array<uint64_t, 2> tellValues{};
+			VkTimelineSemaphoreSubmitInfo values{ VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
+			VkSubmitInfo info{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+		};
+		std::vector<Batch> batches(stretches.size());
+		for (size_t i = 0; i < stretches.size(); ++i) {
+			const auto& stretch = stretches[i];
+			auto& batch = batches[i];
+			uint32_t cmds = 0, waits = 0, tells = 0;
+			if (i == 0 && late != VK_NULL_HANDLE) {
+				batch.cmds[cmds++] = late;
+			}
+			batch.cmds[cmds++] = stretch.cmd;
+			if (stretch.after > 0) {
+				batch.waits[waits] = m_stretchTimeline;
+				batch.waitValues[waits] = stretch.after;
+				batch.waitStages[waits++] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+			}
+			if (stretch.ends > 0) {
+				batch.tells[tells] = m_stretchTimeline;
+				batch.tellValues[tells++] = stretch.ends;
+			}
+			if (i + 1 == stretches.size()) {
+				if (acquired != VK_NULL_HANDLE) {
+					batch.waits[waits] = acquired;
+					batch.waitStages[waits++] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+				}
+				if (finished != VK_NULL_HANDLE) {
+					batch.tells[tells++] = finished;
+				}
+			}
+			if (stretch.after > 0 || stretch.ends > 0) {
+				batch.values.waitSemaphoreValueCount = waits;
+				batch.values.pWaitSemaphoreValues = batch.waitValues.data();
+				batch.values.signalSemaphoreValueCount = tells;
+				batch.values.pSignalSemaphoreValues = batch.tellValues.data();
+				batch.info.pNext = &batch.values;
+			}
+			batch.info.commandBufferCount = cmds;
+			batch.info.pCommandBuffers = batch.cmds.data();
+			batch.info.waitSemaphoreCount = waits;
+			batch.info.pWaitSemaphores = batch.waits.data();
+			batch.info.pWaitDstStageMask = batch.waitStages.data();
+			batch.info.signalSemaphoreCount = tells;
+			batch.info.pSignalSemaphores = batch.tells.data();
+		}
+		// A submit a queue: the compute queue's waits on the timeline until the drawing's first stretch has told it.
+		std::vector<VkSubmitInfo> beside, drawing;
+		for (size_t i = 0; i < stretches.size(); ++i) {
+			(stretches[i].beside ? beside : drawing).push_back(batches[i].info);
+		}
+		const VkResult drawn = noticedQueueSubmit(m_graphicsQueue, static_cast<uint32_t>(drawing.size()), drawing.data(), fence);
+		if (drawn != VK_SUCCESS || beside.empty()) {
+			return drawn;
+		}
+		return noticedQueueSubmit(m_computeQueue, static_cast<uint32_t>(beside.size()), beside.data(), VK_NULL_HANDLE);
+	}
+
+	void VulkanRHI::submitAndPresent(const std::vector<VkListStretch>& stretches, const VkCommandBuffer late, const uint32_t imageIndex) {
 		if (imageIndex >= m_renderFinishedSemaphores.size()) {
 			RhiLog::fatal("VulkanRHI: swapchain image index out of range");
 			return;
@@ -1438,23 +1575,10 @@ namespace SFE::Render {
 			m_imagesInFlight[imageIndex] = m_inFlightFences[m_currentFrame];
 		}
 
-		VkSemaphore waitSemaphores[] = { m_imageAvailableSemaphores[m_currentFrame] };
-		VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
-		VkSemaphore signalSemaphores[] = { m_renderFinishedSemaphores[imageIndex] };
-		VkSubmitInfo submitInfo{};
-		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-		submitInfo.waitSemaphoreCount = 1;
-		submitInfo.pWaitSemaphores = waitSemaphores;
-		submitInfo.pWaitDstStageMask = waitStages;
-		submitInfo.commandBufferCount = count;
-		submitInfo.pCommandBuffers = cmds;
-		submitInfo.signalSemaphoreCount = 1;
-		submitInfo.pSignalSemaphores = signalSemaphores;
-
 		VkPresentInfoKHR presentInfo{};
 		presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
 		presentInfo.waitSemaphoreCount = 1;
-		presentInfo.pWaitSemaphores = signalSemaphores;
+		presentInfo.pWaitSemaphores = &m_renderFinishedSemaphores[imageIndex];
 		presentInfo.swapchainCount = 1;
 		presentInfo.pSwapchains = &m_swapchain;
 		presentInfo.pImageIndices = &imageIndex;
@@ -1474,7 +1598,8 @@ namespace SFE::Render {
 		VkResult presentResult = VK_SUCCESS;
 		{
 			std::lock_guard lock(m_queueMutex);
-			const VkResult submitResult = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, m_inFlightFences[m_currentFrame]);
+			const VkResult submitResult = submitStretches(stretches, late, m_imageAvailableSemaphores[m_currentFrame],
+				m_renderFinishedSemaphores[imageIndex], m_inFlightFences[m_currentFrame]);
 			if (submitResult != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: vkQueueSubmit failed (%d)", static_cast<int>(submitResult));
 			}
@@ -1500,10 +1625,15 @@ namespace SFE::Render {
 			return;
 		}
 		if (auto* list = getLive(m_commandLists, handle.id)) {
-			if (list->cmd != VK_NULL_HANDLE && list->cmd != m_sceneCmds[0] && list->cmd != m_sceneCmds[1]) {
-				vkFreeCommandBuffers(m_device, m_sceneCommandPool, 1, &list->cmd);
+			// Its first command buffer: those of the stretches after it are their pools'.
+			const VkCommandBuffer first = list->stretches.empty() ? list->cmd : list->stretches.front().cmd;
+			if (first != VK_NULL_HANDLE && first != m_sceneCmds[0] && first != m_sceneCmds[1]) {
+				vkFreeCommandBuffers(m_device, m_sceneCommandPool, 1, &first);
 			}
 			list->cmd = VK_NULL_HANDLE;
+			for (const CommandListHandle beside : list->besides) {
+				recycleResource(m_commandLists, beside.id);
+			}
 			recycleResource(m_commandLists, handle.id);
 		}
 	}
@@ -1546,8 +1676,8 @@ namespace SFE::Render {
 		return true;
 	}
 
-	void VulkanRHI::submitInlinePresent(const VkCommandBuffer* cmds, const uint32_t count) {
-		submitAndPresent(cmds, count, m_acquiredImageIndex);
+	void VulkanRHI::submitInlinePresent(const std::vector<VkListStretch>& stretches, const VkCommandBuffer late) {
+		submitAndPresent(stretches, late, m_acquiredImageIndex);
 		m_presentedThisFrame = true;
 		m_swapchainAcquired = false;
 	}
@@ -1636,7 +1766,7 @@ namespace SFE::Render {
 		}
 		// The frame's list, handed on before the slot moves: the slot's fence now ends after it too.
 		handPendingScene();
-		submitAndPresent(&cmd, 1, imageIndex);
+		submitAndPresent({ { cmd } }, VK_NULL_HANDLE, imageIndex);
 	}
 
 	void VulkanRHI::present() {

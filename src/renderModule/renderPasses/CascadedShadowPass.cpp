@@ -565,6 +565,7 @@ void CascadedShadowPass::gather(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
+	mChosen = {};
 	if (!mInited) {
 		return;
 	}
@@ -583,7 +584,6 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 
 	FUNCTION_BENCHMARK;
 
-	auto rhi = Engine::instance()->rhi();
 	// The near ones (holding any of the first kNearReach metres, nearCascades) are drawn every frame: a controlled
 	// character's own shadow and the leaves swaying over the ground about it, kept a frame or two, trailed the running
 	// feet and stepped while the leaves moved smoothly. However many there are: one fitted round the hands alone, for
@@ -601,7 +601,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	// (mapStands). Told by how far the camera had gone alone, one kept through a turn of the view had none of the shadows
 	// the view had turned to -- its slice lies all ahead of the eye --, and as the moon came after the sun the far
 	// shadows lay the old light's way.
-	const size_t firstFar = nearCascades(mData.shadowCascadeLevels);
+	const size_t firstFar = mChosen.firstFar = nearCascades(mData.shadowCascadeLevels);
 	// Those that hold only what stands near them (firstWhole), by the sun's shadow's least filter (SunShadowPass), the
 	// widest penumbra and the sun's width.
 	mData.firstWhole = static_cast<uint32_t>(firstWhole(mData.shadowCascades, firstFar, SunShadowPass::settings.leastTexels,
@@ -622,7 +622,8 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 	const auto drawn = chooseDrawn(timing, firstFar, renderDataHandle.graphics.shadowRefreshRate,
 		Engine::instance()->getDeltaTime(), mDrawBudget);
 	// Past `count` there is no matrix to keep from before: those are not skipped.
-	std::vector<bool> skip(mCascades.size(), false);
+	auto& skip = mChosen.skip;
+	skip.assign(mCascades.size(), false);
 	for (size_t layer = 0; layer < count; ++layer) {
 		skip[layer] = !drawn[layer];
 	}
@@ -639,14 +640,14 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			cascade.age = 0.f;
 		}
 	}
-	const auto matrices = Utils::allocMatrices(mData.lightSpaceMatrices, CsmFrame::kMaxCascades);
+	mChosen.matrices = Utils::allocMatrices(mData.lightSpaceMatrices, CsmFrame::kMaxCascades);
 
 	auto* renderSystem = ECSHandler::getSystem<SystemsModule::RenderSystem>();
 	auto& scene = renderSystem->scene();
-	const auto materials = renderSystem->materials().upload();
+	mChosen.materials = renderSystem->materials().upload();
 	// Whatever else draws casters of its own -- grass, impostors, a game's own -- says so by implementing
 	// ShadowCasterPass; this pass does not know what they are.
-	std::vector<ShadowCasterPass*> casters;
+	auto& casters = mChosen.casters;
 	for (const auto& pass : renderSystem->renderPasses()) {
 		if (auto* caster = dynamic_cast<ShadowCasterPass*>(pass.get())) {
 			caster->prepareShadows(renderDataHandle, cmd);
@@ -654,15 +655,12 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 		}
 	}
 
-	// A caster only needs the fragment shader when something can make it transparent: an alpha cutout, a
-	// mask or a dithered opacity. Everything else writes depth on a pipeline with no fragment shader work,
-	// which keeps early-Z for the bulk of the scene.
-	const auto& groups = scene.groups(GpuScene::List::Shadow);
-
 	// Each layer's volume and resolution first, and the casters of every one drawn this frame culled together
 	// (GpuScene::cullShadowCasters of several): culled a layer at a time, each waited twice on the GPU emptying.
-	std::vector<FrustumModule::Frustum> volumes(lightFbos.size());
-	std::vector<float> texels(lightFbos.size(), 0.f);
+	auto& volumes = mChosen.volumes;
+	auto& texels = mChosen.texels;
+	volumes.resize(lightFbos.size());
+	texels.assign(lightFbos.size(), 0.f);
 	std::vector<GpuScene::ShadowCasters> culls;
 	for (size_t layer = 0; layer < lightFbos.size(); ++layer) {
 		if (!lightFbos[layer]) {
@@ -699,7 +697,7 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			culls.push_back({ &mCascades[layer].view, frustum, layer < firstFar ? &renderDataHandle.mCamFrustum : nullptr, texelsPerMetre, true });
 		}
 	}
-	const bool culled = scene.cullShadowCasters(cmd, culls, mData.lightDirection);
+	mChosen.culled = scene.cullShadowCasters(cmd, culls, mData.lightDirection);
 	// The cascades drawn this frame, as each caster's pass is given them one by one below, for its own cull of all of
 	// them at once before the first render pass.
 	{
@@ -714,6 +712,30 @@ void CascadedShadowPass::render(SystemsModule::RenderData& renderDataHandle, Ren
 			caster->cullShadowCasters(drawnCascades, cmd);
 		}
 	}
+	mChosen.any = true;
+}
+
+void CascadedShadowPass::drawMaps(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
+	if (!mChosen.any) {
+		return;
+	}
+
+	FUNCTION_BENCHMARK;
+
+	auto* rhi = Engine::instance()->rhi();
+	const bool culled = mChosen.culled;
+	const size_t firstFar = mChosen.firstFar;
+	const auto& skip = mChosen.skip;
+	const auto& volumes = mChosen.volumes;
+	const auto& texels = mChosen.texels;
+	const auto& casters = mChosen.casters;
+	const auto& matrices = mChosen.matrices;
+	const auto materials = mChosen.materials;
+	auto& scene = ECSHandler::getSystem<SystemsModule::RenderSystem>()->scene();
+	// A caster only needs the fragment shader when something can make it transparent: an alpha cutout, a
+	// mask or a dithered opacity. Everything else writes depth on a pipeline with no fragment shader work,
+	// which keeps early-Z for the bulk of the scene.
+	const auto& groups = scene.groups(GpuScene::List::Shadow);
 
 	// Every layer, not just the ones with casters. A cascade that renders no pass keeps last frame's depth
 	// and, on Vulkan, never reaches SHADER_READ_ONLY, so sampling it is undefined.

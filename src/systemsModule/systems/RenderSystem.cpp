@@ -231,7 +231,7 @@ namespace SFE::SystemsModule {
 				.max = 2.f });
 			Params::bind("Light", "shadow fill", gfx.shadowAmbient, { .help = "How much of the sky's light is left in the "
 				"sun's shade and on a side turned from the sun.", .min = 0.f, .max = 1.f });
-			Params::bind("AO", "radius", gfx.ssaoRadius, { .help = "Metres round a point the ambient occlusion (ssao.fs, "
+			Params::bind("AO", "radius", gfx.ssaoRadius, { .help = "Metres round a point the ambient occlusion (ssao.cs, "
 				"horizon based) looks for what covers it." });
 			Params::bind("AO", "thickness", gfx.ssaoThickness, { .help = "Metres thick the ambient occlusion takes what "
 				"stands in front to be." });
@@ -1500,6 +1500,34 @@ namespace SFE::SystemsModule {
 		return !runs || runs(mRenderData);
 	}
 
+	namespace {
+		// The drawing's wait for what works beside it, among the passes' times on the graphics card.
+		constexpr const char* kWaitsBeside = "Waits for the work beside";
+
+		bool worksBesideAsked() {
+			// Off: what the engine's own passes gain by it is what the drawing loses beside them (docs/extending.md).
+			static bool& asked = Params::value("Render", "compute queue", false, { .help = "Whether passes of dispatches alone "
+				"(PassEntry::beside: the ambient occlusion, the rays of the sky's cover) work on the graphics card's compute queue "
+				"while it draws the shadow maps, where it has one; off, each in its place among the drawing." });
+			return asked;
+		}
+	}
+
+	std::vector<Render::PassRun> RenderSystem::passRuns(const bool beside) const {
+		std::vector<Render::PassRun> runs(mRenderPasses.size());
+		for (size_t i = 0; i < runs.size(); ++i) {
+			runs[i].runs = shouldRunPass(i);
+			const auto& until = mPassEntries[i].besideUntil;
+			if (!beside || until.empty()) {
+				continue;
+			}
+			if (const auto found = std::find(mPassNames.begin(), mPassNames.end(), until); found != mPassNames.end()) {
+				runs[i].until = static_cast<size_t>(found - mPassNames.begin());
+			}
+		}
+		return runs;
+	}
+
 	void RenderSystem::renderFrame()
 	{
 		using Clock = std::chrono::steady_clock;
@@ -1526,7 +1554,7 @@ namespace SFE::SystemsModule {
 			float ms = -1.f;
 			if (info->gpuTimed && !info->gpuTimes.empty()) {
 				ms = 0.f;
-				for (const char* pass : { "Geometry", "CascadedShadow", "SkyCover", "PointLight" }) {
+				for (const char* pass : { "Geometry", "CascadedShadow", "ShadowMaps", "SkyCover", "PointLight" }) {
 					ms += info->gpuMsOf(pass);
 				}
 			}
@@ -1614,17 +1642,31 @@ namespace SFE::SystemsModule {
 		// The meshes' buffers laid again since the last frame filled from the old ones, before any pass draws from them.
 		MeshVaoRegistry::instance()->recordMoves(cmd);
 		mMoved.record(*rhi, cmd, transforms);
+		// Dumped a pass at a time, each is submitted alone: none goes beside another.
+		const auto runs = passRuns(!dumpPasses && rhi->worksBeside() && worksBesideAsked());
+		const auto steps = Render::besideSteps(runs);
+		Render::CommandListHandle beside{};
 		for (size_t i = 0; i < mRenderPasses.size(); ++i) {
-			if (!shouldRunPass(i)) {
+			if (steps[i].joins) {
+				rhi->cmdJoin(cmd, beside);
+				beside = {};
+				// What the drawing waited for them, a span of its own and not the next pass's.
+				rhi->cmdGpuMark(cmd, kWaitsBeside, true);
+			}
+			if (!runs[i].runs) {
 				continue;
 			}
 			const auto tPass = Clock::now();
-			rhi->cmdBeginRegion(cmd, mPassZones[i]);
-			mRenderPasses[i]->render(mRenderData, cmd);
-			rhi->cmdEndRegion(cmd);
+			if (steps[i].beside && !beside) {
+				beside = rhi->cmdFork(cmd);
+			}
+			const auto list = steps[i].beside ? beside : cmd;
+			rhi->cmdBeginRegion(list, mPassZones[i]);
+			mRenderPasses[i]->render(mRenderData, list);
+			rhi->cmdEndRegion(list);
 			const auto tPassEnd = Clock::now();
 			profile(mPassZones[i], tPass, tPassEnd);
-			rhi->cmdGpuMark(cmd, mPassZones[i], true);
+			rhi->cmdGpuMark(list, mPassZones[i], true);
 			if (info->passCount < static_cast<int>(std::size(info->passTimes))) {
 				info->passTimes[info->passCount] = { mPassZones[i], ms(tPass, tPassEnd), info->gpuMsOf(mPassZones[i]) };
 				++info->passCount;
@@ -1693,7 +1735,7 @@ namespace SFE::SystemsModule {
 			auto it = std::find_if(gpuTimes.begin() + static_cast<std::ptrdiff_t>(first), gpuTimes.end(),
 				[&](const GpuTime& time) { return time.shader == part; });
 			if (it == gpuTimes.end()) {
-				it = gpuTimes.insert(gpuTimes.end(), { nullptr, part, 0.f });
+				it = gpuTimes.insert(gpuTimes.end(), { nullptr, part, 0.f, span.beside });
 			}
 			it->ms += ms;
 			if (!span.endsPass) {
@@ -1708,7 +1750,7 @@ namespace SFE::SystemsModule {
 			else {
 				gpuTimes.resize(first);
 			}
-			gpuTimes.push_back({ span.label, nullptr, whole });
+			gpuTimes.push_back({ span.label, nullptr, whole, span.beside });
 			first = gpuTimes.size();
 			whole = 0.f;
 			byShader = false;

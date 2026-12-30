@@ -216,6 +216,24 @@ namespace SFE::Render {
 		}
 	}
 
+	void RenderHardwareInterface::publishBesideSpans(const GpuMarkLabel* labels, const double* atMs, const uint32_t count) {
+		for (uint32_t i = 1; i < count; ++i) {
+			if (labels[i].label) {
+				mGpuSpans.push_back({ labels[i].label, labels[i].endsPass, atMs[i] - atMs[i - 1], true });
+			}
+		}
+	}
+
+	bool RenderHardwareInterface::computeQueueRefused() {
+		static const bool refused = std::getenv("SFE_NO_COMPUTE_QUEUE") != nullptr;
+		return refused;
+	}
+
+	bool RenderHardwareInterface::gpuSerial() {
+		static const bool serial = std::getenv("SFE_GPU_SERIAL") != nullptr;
+		return serial;
+	}
+
 	uint32_t madeMipLevels(const TextureDesc& desc) {
 		const uint32_t asked = (std::max)(1u, desc.mipLevels);
 		if (desc.sampleCount > 1) {

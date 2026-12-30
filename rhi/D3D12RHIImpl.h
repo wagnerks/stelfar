@@ -121,6 +121,8 @@ namespace SFE::Render::D3D12Detail {
 		explicit operator bool() const { return data != nullptr; }
 	};
 
+	enum class BesideUse : uint8_t { None, Read, Written };
+
 	struct Texture {
 		ComPtr<ID3D12Resource> resource;
 		D3D12_CPU_DESCRIPTOR_HANDLE srv{};
@@ -133,6 +135,9 @@ namespace SFE::Render::D3D12Detail {
 		uint32_t planes = 1; // two for a depth with stencil
 		// A state a subresource: level + layer * levels + plane * levels * layers.
 		std::vector<D3D12_RESOURCE_STATES> states;
+		// What the list beside the drawing (cmdFork) does with each, until the join: empty where it touches none.
+		std::vector<BesideUse> beside;
+		bool warnedBeside = false;
 		bool renderable = false; // made with render targets allowed
 		uint32_t generation = 0;
 		bool live = false;
@@ -145,6 +150,10 @@ namespace SFE::Render::D3D12Detail {
 		size_t bytes = 0;             // as made: desc.size rounded up
 		BufferDesc desc{};
 		D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+		// On the list beside the drawing (cmdFork), a state of its own there: from the common one, as each list's.
+		D3D12_RESOURCE_STATES besideState = D3D12_RESOURCE_STATE_COMMON;
+		BesideUse beside = BesideUse::None;
+		bool warnedBeside = false;
 		std::vector<uint8_t> shadow;  // what a map hands out
 		MapMode mapMode = MapMode::Write;
 		bool mapped = false;
@@ -291,6 +300,22 @@ namespace SFE::Render {
 			uint64_t fence = 0;
 		};
 		std::deque<Allocator> allocators;
+		// The work beside the drawing (cmdFork), on a queue of its own: a list of the frame's in three -- before the fork,
+		// up to the join, after it -- the forked one waiting for the first and waited for by the last. None where the
+		// device gives no such queue, or SFE_NO_COMPUTE_QUEUE is set.
+		d12::ComPtr<ID3D12CommandQueue> besideQueue;
+		d12::ComPtr<ID3D12Fence> besideFence;
+		uint64_t besideValue = 0; // the last its queue was asked to signal
+		std::deque<Allocator> besideAllocators;
+		d12::ComPtr<ID3D12GraphicsCommandList> besideList;
+		// From the fork to the join: what the lists up to there use is kept until the one past the join is done.
+		bool besideOpen = false;
+		// While the forked list is replayed, `list` being it: the barriers the drawing's list ends with for it, the states
+		// it takes the textures in.
+		bool onBeside = false;
+		std::vector<D3D12_RESOURCE_BARRIER> aheadBarriers;
+		std::vector<d12::Texture*> besideTextures; // what it uses (Texture::beside), forgotten at the join
+		std::vector<d12::Buffer*> besideBuffers;
 		d12::ComPtr<ID3D12CommandAllocator> listAllocator;
 		d12::ComPtr<ID3D12GraphicsCommandList> list;
 		// A pipeline's depth bias set on the list rather than made into its state object (options 16, where the device
@@ -331,7 +356,8 @@ namespace SFE::Render {
 
 		d12::UploadBuffer upload;
 		d12::Ring uploadRing;
-		std::vector<d12::ComPtr<ID3D12Resource>> retireWithNext; // buffers of their own read by the next list executed
+		// What the next list executed still reads; with work beside the drawing, the list past their join.
+		std::vector<d12::ComPtr<IUnknown>> retireWithNext;
 		// Writes asked off the device's thread, copied once into it by the thread asking (stageOffThread): 4 MB chunks of
 		// upload memory, a slice given back with the next fence value once its copy is recorded.
 		std::unique_ptr<UploadArena> offThreadUploads;
@@ -369,19 +395,28 @@ namespace SFE::Render {
 		size_t indirectScratchBytes = 0;
 		size_t indirectScratchAt = 0;
 		D3D12_RESOURCE_STATES indirectScratchState = D3D12_RESOURCE_STATE_COMMON;
-		// What a copy within one buffer goes through (execCopyBuffer), kept and made larger as a copy asks: a frame moving
-		// many ranges of one buffer made one each.
-		d12::ComPtr<ID3D12Resource> copyBetween;
-		uint64_t copyBetweenSize = 0;
-		D3D12_RESOURCE_STATES copyBetweenState = D3D12_RESOURCE_STATE_COMMON;
-		// Arguments a command reads from a buffer it also writes, copied here first (argumentsApart).
-		d12::ComPtr<ID3D12Resource> argumentsCopy;
-		uint64_t argumentsCopyBytes = 0;
-		D3D12_RESOURCE_STATES argumentsCopyState = D3D12_RESOURCE_STATE_COMMON;
-		// Uniform windows that do not start on 256 bytes, copied to ones that do.
-		d12::ComPtr<ID3D12Resource> constantScratch;
-		size_t constantScratchAt = 0;
-		D3D12_RESOURCE_STATES constantScratchState = D3D12_RESOURCE_STATE_COMMON;
+		// GPU memory the commands of a list go through, a queue its own: one's writes would meet the other's reads.
+		struct Scratch {
+			// What a copy within one buffer goes through (execCopyBuffer), kept and made larger as a copy asks: a frame
+			// moving many ranges of one buffer made one each.
+			d12::ComPtr<ID3D12Resource> between;
+			uint64_t betweenBytes = 0;
+			D3D12_RESOURCE_STATES betweenState = D3D12_RESOURCE_STATE_COMMON;
+			// Arguments a command reads from a buffer it also writes, copied here first (argumentsApart).
+			d12::ComPtr<ID3D12Resource> arguments;
+			uint64_t argumentsBytes = 0;
+			D3D12_RESOURCE_STATES argumentsState = D3D12_RESOURCE_STATE_COMMON;
+			// Uniform windows that do not start on 256 bytes, copied to ones that do.
+			d12::ComPtr<ID3D12Resource> constants;
+			size_t constantsAt = 0;
+			D3D12_RESOURCE_STATES constantsState = D3D12_RESOURCE_STATE_COMMON;
+			// Its list executed: buffers go back to the common state.
+			void executed() {
+				betweenState = argumentsState = constantsState = D3D12_RESOURCE_STATE_COMMON;
+			}
+		};
+		Scratch scratch;
+		Scratch besideScratch; // the other queue's: the two change places while its list is replayed
 
 		// GPU timing: a frame's start, end and marks, resolved into its readback at the present.
 		d12::ComPtr<ID3D12QueryHeap> timestamps;
@@ -392,11 +427,17 @@ namespace SFE::Render {
 			uint64_t fence = 0;
 			uint32_t markCount = 0;
 			std::vector<GpuMarkLabel> labels;
+			uint32_t besideCount = 0; // the marks of the lists beside the drawing, after the room for the drawing's own
+			std::vector<GpuMarkLabel> besideLabels;
 			bool issued = false;
 		};
+		// A frame's queries: its start and end, its marks, those of the lists beside the drawing.
+		static constexpr UINT kTimingBeside = 2 + kMaxGpuMarks;
+		static constexpr UINT kTimingQueries = kTimingBeside + kMaxBesideMarks;
 		std::array<Timing, d12::kTimingFrames> timing;
 		uint32_t timingSlot = 0;
 		bool frameOpen = false;
+		double besideTicksPerMs = 0.0;
 
 		std::array<uint64_t, d12::kFrames> frameFence{};
 		uint32_t frame = 0;
@@ -477,6 +518,9 @@ namespace SFE::Render {
 		void checkHr(HRESULT hr, const char* what);
 		void beginList();
 		uint64_t executeList();
+		// A list begun, `into` made the first time, on an allocator of `from` whose lists `done` is past or a new one.
+		bool openList(D3D12_COMMAND_LIST_TYPE type, std::deque<Allocator>& from, ID3D12Fence* done, d12::ComPtr<ID3D12GraphicsCommandList>& into,
+			d12::ComPtr<ID3D12CommandAllocator>& allocator);
 		void waitFence(uint64_t value);
 		void waitIdle();
 		void collect();
@@ -541,6 +585,19 @@ namespace SFE::Render {
 		bool buildPipeline(d12::Pipeline& pipeline);
 		ID3D12PipelineState* psoFor(d12::Pipeline& pipeline);
 		void replay(D3DCommon::CommandList& list);
+		// The commands of a list, from nothing bound.
+		void replayCommands(D3DCommon::CommandList& list);
+		// A forked list on the other queue, after all recorded so far and beside what follows; in place where it has no
+		// list to be recorded into. And the drawing past it.
+		void replayBeside(D3DCommon::CommandList& list);
+		void joinBeside();
+		// A subresource as the forked list wants it: moved there by the drawing's list before it, or by itself once written.
+		void besideState(d12::Texture& texture, D3D12_RESOURCE_STATES state, UINT sub);
+		void flushAhead();
+		// The drawing's use of what the forked list has, said once: `alone` where it needs the resource to itself.
+		static void noticeBeside(d12::BesideUse use, bool alone, bool& warned, const char* name);
+		// Nothing bound, no pass begun: what a list starts from.
+		void startReplay();
 		void bufferState(d12::Buffer& buffer, D3D12_RESOURCE_STATES state);
 		void textureState(d12::Texture& texture, D3D12_RESOURCE_STATES state, uint32_t firstLevel = 0, uint32_t levelCount = UINT32_MAX,
 			uint32_t firstLayer = 0, uint32_t layerCount = UINT32_MAX);

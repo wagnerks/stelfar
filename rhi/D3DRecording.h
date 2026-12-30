@@ -89,9 +89,12 @@ namespace SFE::Render::D3DCommon {
 	struct CmdCopyTexture { TextureHandle src; TextureHandle dst; std::vector<TextureCopy> copies; };
 	struct CmdRegion { std::wstring name; bool begin = true; };
 	struct CmdMark { const char* label = nullptr; bool endsPass = false; };
+	struct CmdFork { CommandListHandle list; }; // `list` runs beside what follows it (cmdFork), up to the CmdJoin
+	struct CmdJoin {};
 
 	using Command = std::variant<CmdBeginPass, CmdEndPass, CmdBindPipeline, CmdBindVertex, CmdBindIndex, CmdBindSets, CmdPush, CmdDraw,
-		CmdDrawIndexed, CmdDrawIndirect, CmdDispatch, CmdBlit, CmdScissor, CmdDepthBias, CmdCopyBuffer, CmdCopyTexture, CmdRegion, CmdMark>;
+		CmdDrawIndexed, CmdDrawIndirect, CmdDispatch, CmdBlit, CmdScissor, CmdDepthBias, CmdCopyBuffer, CmdCopyTexture, CmdRegion, CmdMark, CmdFork,
+		CmdJoin>;
 
 	struct CommandList {
 		CommandListType type = CommandListType::Graphics;
@@ -99,6 +102,10 @@ namespace SFE::Render::D3DCommon {
 		PipelineHandle lastPipeline{}; // bound last, at either point: whose layout a bind of sets with none takes
 		std::vector<Command> commands;
 		std::vector<uint8_t> pushData;
+		bool inPass = false;
+		bool beside = false;                    // forked off another
+		CommandListHandle forked{};             // the one open beside it
+		std::vector<CommandListHandle> besides; // every one forked off it, let go of with it
 		uint32_t generation = 0;
 		bool live = false;
 	};
@@ -129,6 +136,10 @@ namespace SFE::Render::D3DCommon {
 		// lists were open can go now.
 		bool finish(CommandListHandle cmd);
 		bool listsOpen() const { return m_openLists > 0; }
+		// A list whose commands run beside those recorded into `cmd` until the join; `cmd` where it cannot be. One left
+		// open is joined by end().
+		CommandListHandle fork(CommandListHandle cmd);
+		void join(CommandListHandle cmd, CommandListHandle forked);
 
 		void beginPass(CommandListHandle cmd, const RenderPassBeginInfo& info);
 		void endPass(CommandListHandle cmd);
@@ -159,6 +170,9 @@ namespace SFE::Render::D3DCommon {
 		PipelineHandle lastPipeline(CommandListHandle cmd);
 
 	private:
+		// The list recorded, for a command one beside the drawing does not take: said there, and none.
+		CommandList* recordingDrawing(CommandListHandle cmd, const char* command);
+
 		HandlePool<RenderPass> m_passes;
 		HandlePool<SetLayout> m_layouts;
 		HandlePool<DescriptorSet> m_sets;

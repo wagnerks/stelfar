@@ -25,14 +25,6 @@ using SFE::Render::SfeSkyCoverMap;
 void SkyCoverRaysPass::init(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
 
-	// Every texel written, so nothing to clear; an integer target is never blended.
-	RenderPassDesc passDesc;
-	passDesc.colorAttachmentCount = 1;
-	passDesc.colorAttachments[0].loadOp = AttachmentLoadOp::DontCare;
-	passDesc.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
-	passDesc.colorAttachments[0].format = TextureFormat::RGBA32UI;
-	mPass = own(rhi->createRenderPass(passDesc));
-
 	SamplerDesc nearest;
 	nearest.minFilter = FilterMode::Nearest;
 	nearest.magFilter = FilterMode::Nearest;
@@ -41,86 +33,42 @@ void SkyCoverRaysPass::init(SystemsModule::RenderData& renderDataHandle) {
 	mNearest = own(rhi->createSampler(nearest));
 
 	DescriptorSetLayoutDesc layoutDesc;
-	layoutDesc.bindings.emplace_back(0, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
-	layoutDesc.bindings.emplace_back(1, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
-	layoutDesc.bindings.emplace_back(2, DescriptorType::CombinedImageSampler, ShaderStage::Fragment);
-	layoutDesc.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Fragment);
-	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
-	for (auto& slot : mSlots.make()) {
-		slot.set = own(rhi->allocateDescriptorSet(mLayout));
+	for (const uint32_t image : { 0u, 1u, 2u }) {
+		layoutDesc.bindings.emplace_back(image, DescriptorType::CombinedImageSampler, ShaderStage::Compute);
 	}
+	layoutDesc.bindings.emplace_back(3, DescriptorType::StorageImage, ShaderStage::Compute);
+	layoutDesc.bindings.emplace_back(5, DescriptorType::UniformBuffer, ShaderStage::Compute);
+	mLayout = own(rhi->createDescriptorSetLayout(layoutDesc));
 
-	auto desc = Utils::screenPipeline(mShaders, mPass, { mLayout }, "shaders/sky_cover_rays.fs");
-	desc.pushConstantSize = sizeof(SfeSkyCoverMap);
-	desc.pushConstantStages = ShaderStage::Fragment;
-	mPipeline = own(rhi->createGraphicsPipeline(desc));
-
-	// The own walk: -1 where nothing is walked; the depth cleared to the farthest, the marked pixels put nearest.
-	RenderPassDesc ownDesc;
-	ownDesc.colorAttachmentCount = 1;
-	ownDesc.colorAttachments[0].loadOp = AttachmentLoadOp::Clear;
-	ownDesc.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
-	ownDesc.colorAttachments[0].clearColor = { -1.f, -1.f, -1.f, -1.f };
-	ownDesc.colorAttachments[0].format = TextureFormat::R16F;
-	ownDesc.hasDepthStencil = true;
-	ownDesc.depthAttachment.loadOp = AttachmentLoadOp::Clear;
-	ownDesc.depthAttachment.storeOp = AttachmentStoreOp::DontCare;
-	ownDesc.depthAttachment.clearDepth = 1.f;
-	ownDesc.depthAttachment.format = TextureFormat::DEPTH_COMPONENT16; // marked or not, no more
-	mOwnPass = own(rhi->createRenderPass(ownDesc));
-	desc.renderPass = mOwnPass;
-	// Marks by its depth whatever the depth holds, then walks only where it marked: tested before the shader, the full
-	// screen's quad passes there alone, as near as the mark or nearer whichever way the backend's depth runs.
-	desc.depthStencilState.depthTest = true;
-	desc.depthStencilState.depthWrite = true;
-	desc.depthStencilState.depthCompareOp = CompareOp::Always;
-	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/sky_cover_mark.fs"));
-	mMark = own(rhi->createGraphicsPipeline(desc));
-	desc.depthStencilState.depthWrite = false;
-	desc.depthStencilState.depthCompareOp = CompareOp::GreaterEqual;
-	desc.shaders.fragment = keep(mShaders, rhi->loadShader(ShaderStage::Fragment, "shaders/sky_cover_walk.fs"));
-	mWalk = own(rhi->createGraphicsPipeline(desc));
+	const auto make = [&](Walk& walk, const char* shader) {
+		for (auto& slot : walk.slots.make()) {
+			slot.set = own(rhi->allocateDescriptorSet(mLayout));
+		}
+		ComputePipelineDesc desc;
+		desc.compute = keep(mShaders, rhi->loadShader(ShaderStage::Compute, shader));
+		desc.descriptorSetLayouts = { mLayout };
+		desc.pushConstantSize = sizeof(SfeSkyCoverMap);
+		if (desc.compute) {
+			walk.pipeline = own(rhi->createComputePipeline(desc));
+		}
+	};
+	make(mRays, "shaders/sky_cover_rays.cs");
+	make(mOwn, "shaders/sky_cover_own.cs");
 
 	resize(renderDataHandle);
 }
 
 void SkyCoverRaysPass::resize(SystemsModule::RenderData& renderDataHandle) {
-	auto* rhi = Engine::instance()->rhi();
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
 	// A texel for every second pixel each way up to 2160 lines, every fourth from there (sfeHalfSizePixels): as many rays
 	// as a screen 1080 lines high walks. Let go of first, as the divisor it was asked over may have changed with the size.
-	mFbo.reset();
-	mRays.reset();
-	screenTarget(*renderDataHandle.resources, name() + ".rays", mRays, mFbo, mPass, TextureFormat::RGBA32UI,
-		static_cast<int>(LodRule::sfeHalfSizePixels(static_cast<float>(screen.renderH))));
-	const auto w = static_cast<uint32_t>((std::max)(1, screen.renderW));
-	const auto h = static_cast<uint32_t>((std::max)(1, screen.renderH));
-	mOwnFbo = {};
-	TextureDesc ownDesc;
-	ownDesc.width = w;
-	ownDesc.height = h;
-	ownDesc.format = TextureFormat::R16F;
-	ownDesc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
-	ownDesc.debugName = "Sky rays own";
-	ownDesc.always = "drawn into every frame";
-	mOwn = own(rhi->createTexture(ownDesc));
-	TextureDesc depthDesc;
-	depthDesc.width = w;
-	depthDesc.height = h;
-	depthDesc.format = TextureFormat::DEPTH_COMPONENT16;
-	depthDesc.usage = TextureUsage::DepthStencilAttachment;
-	depthDesc.debugName = "Sky rays own depth";
-	depthDesc.always = "drawn into every frame";
-	mOwnDepth = own(rhi->createTexture(depthDesc));
-	FramebufferDesc fb;
-	fb.width = w;
-	fb.height = h;
-	fb.renderPass = mOwnPass;
-	fb.colorAttachments = { { mOwn.get() } };
-	FramebufferAttachmentDesc depthAttachment;
-	depthAttachment.texture = mOwnDepth;
-	fb.depthStencilAttachment = depthAttachment;
-	mOwnFbo = own(rhi->createFramebuffer(fb));
+	mRays.target.reset();
+	TargetDesc rays{ TextureFormat::RGBA32UI, static_cast<int>(LodRule::sfeHalfSizePixels(static_cast<float>(screen.renderH))) };
+	rays.usage = TextureUsage::Sampled | TextureUsage::Storage;
+	mRays.target = renderDataHandle.resources->target(name() + ".rays", rays);
+	TargetDesc ownWalk{ TextureFormat::R16F };
+	ownWalk.usage = TextureUsage::Sampled | TextureUsage::Storage;
+	mOwn.target = renderDataHandle.resources->target(name() + ".own", ownWalk);
 }
 
 void SkyCoverRaysPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
@@ -136,55 +84,42 @@ void SkyCoverRaysPass::render(SystemsModule::RenderData& renderDataHandle, Rende
 	const auto depth = frame.texture(FrameId::SceneDepth);
 	const auto normal = frame.texture(FrameId::GBufferNormal);
 	const auto map = frame.texture(SkyCoverPass::kMap);
-	if (!cover || !depth || !normal || !map || !renderDataHandle.cameraMatricesUBO) {
+	if (!cover || !depth || !normal || !map || !renderDataHandle.cameraMatricesUBO || !mRays.pipeline || !mOwn.pipeline) {
 		return;
-	}
-
-	auto& slot = mSlots.now();
-	if (slot.depth.id != depth.id || slot.normal.id != normal.id || slot.map.id != map.id
-		|| slot.camera.id != renderDataHandle.cameraMatricesUBO.id) {
-		slot.depth = depth;
-		slot.normal = normal;
-		slot.map = map;
-		slot.camera = renderDataHandle.cameraMatricesUBO;
-		rhi->updateDescriptorSets({
-			{ .set = slot.set, .binding = 0, .images{ { depth, frame.sampler(FrameId::SceneDepth) } } },
-			{ .set = slot.set, .binding = 1, .images{ { normal, frame.sampler(FrameId::GBufferNormal) } } },
-			{ .set = slot.set, .binding = 2, .images{ { map, frame.sampler(SkyCoverPass::kMap) } } },
-			{ .set = slot.set, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
-		});
 	}
 
 	SfeSkyCoverMap push{};
 	push.matrix = cover->matrix();
 	push.cover[0] = cover->lift();
+	const auto dispatch = [&](Walk& walk, const int width, const int height, const int acrossGroup, const int downGroup) {
+		auto& slot = walk.slots.now();
+		const TextureHandle out = walk.target;
+		if (slot.depth.id != depth.id || slot.normal.id != normal.id || slot.map.id != map.id || slot.out.id != out.id
+			|| slot.camera.id != renderDataHandle.cameraMatricesUBO.id) {
+			slot.depth = depth;
+			slot.normal = normal;
+			slot.map = map;
+			slot.out = out;
+			slot.camera = renderDataHandle.cameraMatricesUBO;
+			rhi->updateDescriptorSets({
+				{ .set = slot.set, .binding = 0, .images{ { depth, frame.sampler(FrameId::SceneDepth) } } },
+				{ .set = slot.set, .binding = 1, .images{ { normal, frame.sampler(FrameId::GBufferNormal) } } },
+				{ .set = slot.set, .binding = 2, .images{ { map, frame.sampler(SkyCoverPass::kMap) } } },
+				{ .set = slot.set, .binding = 3, .images{ { .texture = out } } },
+				{ .set = slot.set, .binding = 5, .buffers{ { renderDataHandle.cameraMatricesUBO } } },
+			});
+		}
+		rhi->cmdBindPipeline(cmd, walk.pipeline);
+		const DescriptorSetHandle set = slot.set;
+		rhi->cmdBindDescriptorSets(cmd, walk.pipeline, 0, &set, 1);
+		rhi->cmdPushConstants(cmd, walk.pipeline, ShaderStage::Compute, &push, sizeof(push));
+		rhi->cmdDispatch(cmd, static_cast<uint32_t>((width + acrossGroup - 1) / acrossGroup), static_cast<uint32_t>((height + downGroup - 1) / downGroup), 1);
+	};
 	const auto& screen = Engine::instance()->getWindow()->getScreenData();
-	RenderPassBeginInfo begin;
-	begin.renderPass = mPass;
-	begin.framebuffer = mFbo;
 	const int stride = static_cast<int>(LodRule::sfeHalfSizePixels(static_cast<float>(screen.renderH)));
-	begin.width = (std::max)(1, screen.renderW / stride);
-	begin.height = (std::max)(1, screen.renderH / stride);
-	rhi->cmdBeginRenderPass(cmd, begin);
-	rhi->cmdBindPipeline(cmd, mPipeline);
-	const DescriptorSetHandle set = slot.set;
-	rhi->cmdBindDescriptorSets(cmd, mPipeline, 0, &set, 1);
-	rhi->cmdPushConstants(cmd, mPipeline, ShaderStage::Fragment, &push, sizeof(push));
-	Utils::renderQuad(cmd);
-	rhi->cmdEndRenderPass(cmd);
-
-	begin.renderPass = mOwnPass;
-	begin.framebuffer = mOwnFbo;
-	begin.width = (std::max)(1, screen.renderW);
-	begin.height = (std::max)(1, screen.renderH);
-	rhi->cmdBeginRenderPass(cmd, begin);
-	for (const PipelineHandle pipeline : { mMark.get(), mWalk.get() }) {
-		rhi->cmdBindPipeline(cmd, pipeline);
-		rhi->cmdBindDescriptorSets(cmd, pipeline, 0, &set, 1);
-		rhi->cmdPushConstants(cmd, pipeline, ShaderStage::Fragment, &push, sizeof(push));
-		Utils::renderQuad(cmd);
-	}
-	rhi->cmdEndRenderPass(cmd);
-	frame.set(kRays, { .texture = mRays, .sampler = mNearest });
-	frame.set(kOwn, { .texture = mOwn, .sampler = mNearest });
+	// The shaders' work groups.
+	dispatch(mRays, (std::max)(1, screen.renderW / stride), (std::max)(1, screen.renderH / stride), 8, 8);
+	dispatch(mOwn, (std::max)(1, screen.renderW), (std::max)(1, screen.renderH), 32, 16);
+	frame.set(kRays, { .texture = mRays.target, .sampler = mNearest });
+	frame.set(kOwn, { .texture = mOwn.target, .sampler = mNearest });
 }

@@ -25,6 +25,7 @@
 #include "renderModule/renderPasses/PointLightPass.h"
 #include "renderModule/renderPasses/ScatterPass.h"
 #include "renderModule/renderPasses/SceneDepthPass.h"
+#include "renderModule/renderPasses/ShadowMapsPass.h"
 #include "renderModule/renderPasses/SkyCoverPass.h"
 #include "renderModule/renderPasses/SkyCoverRaysPass.h"
 #include "renderModule/renderPasses/EnvironmentPass.h"
@@ -99,9 +100,9 @@ namespace SFE::Render {
 		list.append(PassEntry::of<AnimationComputePass>("AnimationCompute"));
 		// The scene's impostors wanted made, before any view draws them.
 		list.append(PassEntry::of<ImpostorBakePass>("ImpostorBake"));
+		// The sun's cascades chosen and their casters culled, before the scene's own passes; drawn after its depth.
 		list.append(PassEntry::of<CascadedShadowPass>("CascadedShadow"));
 		list.append(PassEntry::feature<SkyCoverPass>("SkyCover", skyKeptOut, { SkyCoverPass::kMap, SkyCoverPass::kEye }));
-		list.append(PassEntry::of<PointLightPass>("PointLight"));
 		list.append(PassEntry::of<GeometryPass>("Geometry"));
 		// The scatter's things (Render::Scatter: grass, flowers, reeds), into the G-buffer over the scene's opaque meshes
 		// and into the sun's cascades; nothing drawn where no application declared a layer.
@@ -112,10 +113,15 @@ namespace SFE::Render {
 		list.append(madeAhead<ParticlePass>("Particles", particlesToShow, { FrameId::ParticleBuffer }));
 		list.append(madeAhead<ParticleLiquidPass>("ParticleLiquid", dropsLetGo, liquid, { FrameId::ParticleBuffer }));
 		list.append(PassEntry::of<SceneDepthPass>("SceneDepth"));
-		list.append(PassEntry::feature<SSAOPass>("SSAO", whileOn(&GraphicsSettings::ssao), { FrameId::SsaoColor, FrameId::SsaoBlur }));
-		list.append(PassEntry::of<SunShadowPass>("SunShadow"));
+		// What dispatches alone make of the scene's depth for the lighting: beside the shadow maps, which keep the card's
+		// vertices and depth busy, where the compute queue is asked for (Render/compute queue).
+		list.append(PassEntry::feature<SSAOPass>("SSAO", whileOn(&GraphicsSettings::ssao), { FrameId::SsaoColor, FrameId::SsaoBlur })
+			.beside("Lighting"));
 		list.append(PassEntry::feature<SkyCoverRaysPass>(
-			"SkyCoverRays", skyCovered, { SkyCoverRaysPass::kRays, SkyCoverRaysPass::kOwn }));
+			"SkyCoverRays", skyCovered, { SkyCoverRaysPass::kRays, SkyCoverRaysPass::kOwn }).beside("Lighting"));
+		list.append(PassEntry::of<ShadowMapsPass>("ShadowMaps"));
+		list.append(PassEntry::of<PointLightPass>("PointLight"));
+		list.append(PassEntry::of<SunShadowPass>("SunShadow"));
 		list.append(PassEntry::of<LightingPass>("Lighting"));
 		list.append(PassEntry::feature<EnvironmentPass>("Environment", withEnvironment));
 		list.append(PassEntry::feature<SSSPass>("SSS", whileOn(&GraphicsSettings::sss)));

@@ -96,7 +96,7 @@ void SkyCoverPass::init(SystemsModule::RenderData& renderDataHandle) {
 	depth.width = kResolution;
 	depth.height = kResolution;
 	depth.format = TextureFormat::DEPTH_COMPONENT32;
-	depth.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
+	depth.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled | TextureUsage::Beside; // SkyCoverRaysPass's
 	depth.debugName = "Sky cover depth";
 	depth.always = "read every frame, drawn anew only as the camera goes";
 	mDepth = own(rhi->createTexture(depth));

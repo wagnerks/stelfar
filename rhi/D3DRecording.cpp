@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -159,8 +160,56 @@ namespace SFE::Render::D3DCommon {
 
 	void Recorder::end(const CommandListHandle cmd) {
 		if (auto* list = live(m_lists, cmd.id)) {
+			join(cmd, list->forked);
 			list->recording = false;
 		}
+	}
+
+	CommandListHandle Recorder::fork(const CommandListHandle cmd) {
+		auto* list = recording(cmd);
+		if (!list || list->beside) {
+			return cmd;
+		}
+		if (list->inPass || list->forked) {
+			RhiLog::error("cmdFork %s: recorded in its place", list->forked ? "with work beside the list already" : "inside a render pass");
+			return cmd;
+		}
+		const CommandListHandle forked = begin(CommandListType::Compute);
+		auto* beside = recording(forked);
+		if (!beside) {
+			return cmd;
+		}
+		beside->beside = true;
+		list->forked = forked;
+		list->besides.push_back(forked);
+		list->lastPipeline = {};
+		list->commands.emplace_back(CmdFork{ forked });
+		return forked;
+	}
+
+	void Recorder::join(const CommandListHandle cmd, const CommandListHandle forked) {
+		auto* list = recording(cmd);
+		auto* beside = live(m_lists, forked.id);
+		if (cmd.id == forked.id || !list || !beside || list->forked.id != forked.id) {
+			return;
+		}
+		if (list->inPass) {
+			RhiLog::error("cmdJoin inside a render pass: joined as the list ends");
+			return;
+		}
+		beside->recording = false;
+		list->forked = {};
+		list->lastPipeline = {};
+		list->commands.emplace_back(CmdJoin{});
+	}
+
+	CommandList* Recorder::recordingDrawing(const CommandListHandle cmd, const char* command) {
+		auto* list = recording(cmd);
+		if (list && list->beside) {
+			RhiLog::error("%s on a list beside the drawing (cmdFork), dropped", command);
+			return nullptr;
+		}
+		return list;
 	}
 
 	CommandList* Recorder::recording(const CommandListHandle cmd) {
@@ -177,6 +226,9 @@ namespace SFE::Render::D3DCommon {
 		if (!list) {
 			return m_openLists == 0;
 		}
+		for (const auto beside : std::exchange(list->besides, {})) {
+			finish(beside);
+		}
 		list->commands.clear();
 		list->pushData.clear();
 		m_spareCommands.swap(list->commands);
@@ -188,10 +240,11 @@ namespace SFE::Render::D3DCommon {
 	}
 
 	void Recorder::beginPass(const CommandListHandle cmd, const RenderPassBeginInfo& info) {
-		auto* list = recording(cmd);
+		auto* list = recordingDrawing(cmd, "cmdBeginRenderPass");
 		if (!list) {
 			return;
 		}
+		list->inPass = true;
 		CmdBeginPass rec;
 		rec.info = info;
 		rec.info.overrideClearColors = {};
@@ -215,6 +268,7 @@ namespace SFE::Render::D3DCommon {
 
 	void Recorder::endPass(const CommandListHandle cmd) {
 		if (auto* list = recording(cmd)) {
+			list->inPass = false;
 			list->commands.emplace_back(CmdEndPass{});
 		}
 	}
@@ -343,7 +397,7 @@ namespace SFE::Render::D3DCommon {
 	void Recorder::blit(const CommandListHandle cmd, const FramebufferHandle src, const FramebufferHandle dst, const BlitMask mask,
 		const BlitFilter filter)
 	{
-		if (auto* list = recording(cmd)) {
+		if (auto* list = recordingDrawing(cmd, "cmdBlit")) {
 			list->commands.emplace_back(CmdBlit{ src, dst, mask, filter });
 		}
 	}
@@ -369,7 +423,7 @@ namespace SFE::Render::D3DCommon {
 	void Recorder::copyTexture(const CommandListHandle cmd, const TextureHandle src, const TextureDesc& srcDesc, const TextureHandle dst,
 		const TextureDesc& dstDesc, const TextureCopy* copies, const size_t count)
 	{
-		auto* list = recording(cmd);
+		auto* list = recordingDrawing(cmd, "cmdCopyTexture");
 		if (!list) {
 			return;
 		}

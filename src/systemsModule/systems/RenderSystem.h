@@ -33,6 +33,7 @@ namespace SFE {
 		class PassList;
 		class Resources;
 		struct PassEntry;
+		struct PassRun;
 	}
 }
 
@@ -115,7 +116,7 @@ namespace SFE::SystemsModule {
 		float sunIntensity = 3.2f;
 		float iblStrength = 1.f;
 		float shadowAmbient = 1.f;
-		// The ambient occlusion (ssao.fs, horizon based): how far round a point it looks for what covers it and how thick
+		// The ambient occlusion (ssao.cs, horizon based): how far round a point it looks for what covers it and how thick
 		// it takes what stands in front to be, in metres; the power its visibility is raised to, and the share of it the
 		// sun's light takes as well (painted: a crease is dark in the sun too); the least of it a thin sheet keeps (a
 		// leaf, a blade of grass).
@@ -250,6 +251,8 @@ namespace SFE::SystemsModule {
 			const char* pass = "";
 			const char* shader = nullptr;
 			float ms = 0.f;
+			// Work beside the drawing (PassEntry::beside): the drawing went on meanwhile, so it is none of the frame's sum.
+			bool beside = false;
 		};
 		std::vector<GpuTime> gpuTimes;
 		// gpuTimes made from the spans the RHI read back.
@@ -450,6 +453,9 @@ namespace SFE::SystemsModule {
 		void renderOnDevice(bool resized, const SfeRenderMatrices& gpuMatrices);
 		void renderFrame();
 		bool shouldRunPass(size_t passIndex) const;
+		// Which passes run this frame and, `beside`, which of them may work beside the drawing and until which
+		// (PassEntry::besideUntil), for Render::besideSteps.
+		std::vector<Render::PassRun> passRuns(bool beside) const;
 		// `entry` put at `index` in the list, its pass not made yet.
 		void placeEntry(Render::PassEntry entry, size_t index);
 		// The rule of PassEntry::on and needs, entry by entry in list order: a pass that is to exist and does not is made

@@ -330,8 +330,21 @@ is described in its header.
   point's facing. The rule is one, `bin/shaders/sfe_sky_cover.glsl`, C++ and GLSL alike (`SkyCoverRule.h`), and which
   walked rays a pixel weighs is one more, `sfe_sky_cover_rays.glsl`. The rays are walked for every second pixel each
   way, every fourth from 2160 lines (`sfeHalfSizePixels`: as many as on a screen 1080 lines high) (`skyCover.rays`, RGBA32UI, 6 bits a ray) and the lighting weighs the up to four round each pixel that start
-  within a metre of it; a pixel with none walks its own (`skyCover.own`), marked first in a depth of the pass's own
-  and then walked where the mark passes, so the few such pixels are shaded together and hold up none round them.
+  within a metre of it; a pixel with none walks its own (`skyCover.own`): a tile's such pixels are found first and then
+  walked together, so the few there are hold up none round them.
+- **Work beside the drawing** (`PassEntry::beside`): a pass of dispatches alone may run on the graphics card's compute
+  queue while the passes after it are drawn, where there is such a queue (Vulkan, Direct3D 12); elsewhere it runs in its
+  place, and is written the same. Give the entry what it `gives` and the name of the first pass that reads it:
+  `PassEntry::feature<MistPass>("Mist", on, { "mist.grid" }).beside("Media")`, put where all it reads is drawn (after
+  `"SkyCoverRays"`: the scene's depth is there and the shadow maps are still to come). It takes no render pass and no
+  blit, and an attachment it reads is made with `TextureUsage::Beside`. `Render`/compute queue turns it on; it is off,
+  every such pass in its place, until an application has measured that it pays. It may beside passes that keep the
+  vertices and the depth busy (shadow maps), not beside ones that shade much, and only where the work beside is done
+  before the drawing gets to its reader: `Waits for the work beside` in the profile near 0. A card that other programs
+  draw or compute on as well gives them its turn, some 2 ms, each time the drawing stops to wait. The engine's own (the
+  ambient occlusion and the rays of the sky's cover, 0.5-0.8 ms in their place at 4K on an RTX 5080) take two to three
+  times as long beside the shadow maps and slow those by half: the frame came out 0-0.2 ms shorter with the card to
+  itself and 0.4-0.9 ms longer with another program on it.
 - **Passes** (`renderModule/PassList.h`): the renderer draws the list it is given, `Render::defaultPasses()` with the
   application's own put in by name (`insertBefore`, `insertAfter`, `replace`, `disable`, `remove`; a name not in the
   list is an error). An entry has two facts: `on`, whether its pass exists, and `runs`, whether it draws this frame.

@@ -169,7 +169,63 @@ namespace SFE::Render {
 				given.emplace_back(key, &entry);
 			}
 		}
+		// What works beside the drawing ends before a pass after it, drawn itself, and is read by none before that one.
+		for (size_t i = 0; i < mEntries.size(); ++i) {
+			const auto& entry = mEntries[i];
+			if (!entry.enabled || entry.besideUntil.empty()) {
+				continue;
+			}
+			const size_t until = indexOf(mEntries, entry.besideUntil);
+			if (until == mEntries.size() || until <= i || !mEntries[until].enabled || !mEntries[until].besideUntil.empty()) {
+				errors.push_back(refused("beside", entry.name, "\"" + entry.besideUntil + "\" is no pass drawn after it"));
+				continue;
+			}
+			for (size_t between = i + 1; between < until; ++between) {
+				const auto& reader = mEntries[between];
+				for (const auto& key : entry.gives) {
+					if (reader.enabled && std::find(reader.needs.begin(), reader.needs.end(), key) != reader.needs.end()) {
+						errors.push_back(refused("beside", entry.name, "\"" + key + "\" is read by \"" + reader.name + "\", before \""
+							+ entry.besideUntil + "\""));
+					}
+				}
+			}
+		}
 		return errors;
+	}
+
+	std::vector<PassStep> besideSteps(const std::vector<PassRun>& passes) {
+		std::vector<PassStep> steps(passes.size());
+		const auto mayGoBeside = [&](const size_t i) {
+			return passes[i].until != PassRun::kInPlace && passes[i].until > i && passes[i].until < passes.size();
+		};
+		for (size_t i = 0; i < passes.size();) {
+			if (!passes[i].runs || !mayGoBeside(i)) {
+				++i;
+				continue;
+			}
+			// Those that start with it: up to the first drawn, `next`, which is there only if it is before all of them end.
+			size_t until = passes[i].until;
+			size_t next = i + 1;
+			for (; next < until; ++next) {
+				if (!passes[next].runs) {
+					continue;
+				}
+				if (!mayGoBeside(next)) {
+					break;
+				}
+				until = (std::min)(until, passes[next].until);
+			}
+			if (next == until) {
+				i = next;
+				continue;
+			}
+			for (size_t beside = i; beside < next; ++beside) {
+				steps[beside].beside = passes[beside].runs;
+			}
+			steps[until].joins = true;
+			i = until;
+		}
+		return steps;
 	}
 
 	std::vector<std::string> PassList::names() const {

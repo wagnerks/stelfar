@@ -24,10 +24,10 @@ layout(SFE_SET(0, 14)) uniform sampler2D brdfLUT;
 // disk turned a sixteenth each over a 4x4 block and averaged back over the block, so it leaves no grain; a texel for
 // every pixel up to 2160 lines, every second each way from there (sfeFullSizePixels), brought back by `upsampled`.
 layout(SFE_SET(0, 10)) uniform sampler2D sunShadowMask;
-// The rays of what stands over the scene out of every second pixel each way (SkyCoverRaysPass, sky_cover_rays.fs): each
+// The rays of what stands over the scene out of every second pixel each way (SkyCoverRaysPass, sky_cover_rays.cs): each
 // ray's openness in 6 bits, five rays to a word, for skyCoverLeft to weigh.
 layout(SFE_SET(0, 22)) uniform usampler2D skyCoverRays;
-// And the share the pixels that walked their own rays found (SkyCoverRaysPass's own walk, sky_cover_walk.fs), -1 at the
+// And the share the pixels that walked their own rays found (SkyCoverRaysPass's own walk, sky_cover_own.cs), -1 at the
 // rest.
 layout(SFE_SET(0, 24)) uniform sampler2D skyCoverOwn;
 
@@ -144,7 +144,7 @@ float PointLightCalculation(SfePointLight light, vec3 fragPosWorldSpace, vec3 No
 #include "sfe_pbr.glsl"
 #include "sfe_environment_room.glsl"
 
-// What `source` worked out a texel for every `stride`-th pixel each way says at this pixel (the AO, ssao.fs: every second
+// What `source` worked out a texel for every `stride`-th pixel each way says at this pixel (the AO, ssao.cs: every second
 // up to 2160 lines, every fourth from there; the sun's shadow, sun_shadow.fs: every pixel, every second from there), this
 // pixel's surface `z` metres from the eye along the view, a thin sheet or not: from the (up to) four texels round it, each by
 // how near it is (bilinear) and as far as it lies on this pixel's own surface, by the distance and the thinness block_blur.cs

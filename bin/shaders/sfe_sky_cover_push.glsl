@@ -2,7 +2,7 @@
 #define SFE_SKY_COVER_PUSH_GLSL
 #include "sfe_shared.glsl"
 // What the sky cover's screen passes are pushed (SkyCoverPass, SkyCoverRaysPass): the eye's (sky_cover_eye.fs), and the
-// map's rays, marks and own walk (sky_cover_rays.fs, sky_cover_mark.fs, sky_cover_walk.fs).
+// map's rays and own walk (sky_cover_rays.cs, sky_cover_own.cs).
 // Shared with C++: renderModule/renderPasses/SkyCoverPass.cpp and SkyCoverRaysPass.cpp are its homes (renderModule/GpuShared.h).
 
 // The eye's: how much of the sky is left over it.

@@ -147,6 +147,9 @@ namespace SFE::Render
 		// Written by compute shaders, a level at a time (DescriptorType::StorageImage). Between dispatches it is as any
 		// other: sampled, an attachment, a rate image.
 		Storage = 1 << 6,
+		// An attachment that work beside the drawing reads or writes (cmdFork): shared by the device's queues, which some
+		// devices keep less tightly packed, so asked for by name. A texture that is no attachment is shared without it.
+		Beside = 1 << 7,
 	};
 
 	inline TextureUsage operator|(TextureUsage a, TextureUsage b) { return static_cast<TextureUsage>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b)); }
@@ -1108,6 +1111,18 @@ namespace SFE::Render
 		}
 		virtual void endPart(CommandListHandle part) { (void)part; }
 
+		// Work beside the drawing: a list for dispatches that start once all `cmd` recorded so far is done and run on the
+		// device's compute queue while it goes on with what `cmd` records next, until cmdJoin, past which `cmd` has what
+		// they wrote. Between render passes, on the device's thread, one at a time, joined before `cmd` ends (endCommandList
+		// joins one left open). Either call leaves nothing bound on `cmd`. The forked list takes pipelines, sets, push
+		// constants, dispatches, barriers and copies of buffers, nothing else; until the join `cmd` neither reads what it
+		// writes nor writes what it reads, and an attachment it touches was made with TextureUsage::Beside. `cmd` itself
+		// where there is no such queue, its work then recorded in its place in the frame, in order: the same picture.
+		virtual CommandListHandle cmdFork(CommandListHandle cmd) { return cmd; }
+		virtual void cmdJoin(CommandListHandle cmd, CommandListHandle forked) { (void)cmd; (void)forked; }
+		// Whether the device has such a queue.
+		virtual bool worksBeside() const { return false; }
+
 		// What a list has bound, by one rule on every backend. A pipeline handle that is not live is refused with an error,
 		// and the draws and dispatches after it are dropped, each with an error, until a live one is bound: none runs with
 		// the pipeline bound before it. So is a draw or a dispatch with none bound yet.
@@ -1214,11 +1229,13 @@ namespace SFE::Render
 		// mark ends nothing. While gpuShaderMarks is on, a backend also marks each change of pipeline, the span before it
 		// named by the pipeline drawn with (pipelineLabel: "animal.vs | g_buffer_animal.fs"). Labels must outlive the
 		// program. gpuSpans() has the spans of the latest frame the GPU finished, in order, none where the backend has no
-		// timestamps. Main thread, as the frame is recorded.
+		// timestamps. A forked list's marks (cmdFork) begin with the list and come after the frame's own, `beside` them:
+		// time the drawing went on in, none of the frame's. Main thread, as the frame is recorded.
 		struct GpuSpan {
 			const char* label = nullptr;
 			bool endsPass = false;
 			double ms = 0.0;
+			bool beside = false;
 		};
 		static constexpr uint32_t kMaxGpuMarks = 512;
 		virtual void cmdGpuMark(CommandListHandle cmd, const char* label, bool endsPass);
@@ -1307,8 +1324,16 @@ namespace SFE::Render
 		};
 		// Past this many a frame no more marks by pipeline, so the passes' own marks still fit.
 		static constexpr uint32_t kGpuShaderMarks = kMaxGpuMarks - 64;
-		// The spans of a frame the GPU finished, from its marks' labels and their times in ms.
+		// The marks a frame's forked lists have between them, the one each begins with among them.
+		static constexpr uint32_t kMaxBesideMarks = 64;
+		// The spans of a frame the GPU finished, from its marks' labels and their times in ms; then those of its forked
+		// lists, added to them, a mark with no label the start of a list.
 		void publishGpuSpans(const GpuMarkLabel* labels, const double* atMs, uint32_t count);
+		void publishBesideSpans(const GpuMarkLabel* labels, const double* atMs, uint32_t count);
+		// SFE_GPU_SERIAL set: each pass waits for the one before it to end, so its span is its own work alone.
+		static bool gpuSerial();
+		// SFE_NO_COMPUTE_QUEUE: every backend works on the drawing's queue alone (worksBeside false).
+		static bool computeQueueRefused();
 		// Backends call these where a texture or buffer is created and where it is finally released. A texture's with the
 		// description it keeps: created, its debugName is pointed at the RHI's own copy of the text, which lasts for good.
 		void trackTextureMemory(TextureDesc& desc, bool created);

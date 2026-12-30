@@ -26,6 +26,10 @@ namespace SFE::Render {
 	// A pass exists while its `on` holds and every key it `needs` has a giver earlier in the list that exists. The keys
 	// it `gives` are emptied when it goes, so a reader that can do without (the AO's white stand-in) gets an empty key,
 	// never a stale one, and a reader that cannot names the key in its `needs` and goes with it.
+	//
+	// `besideUntil`: a pass of dispatches alone may work beside the drawing (RenderHardwareInterface::cmdFork). It stands in
+	// the list where all it reads is drawn, and names the first pass that is drawn with what it makes; between the two the
+	// device draws on (besideSteps). What it makes no pass between them reads, and what it reads none of them draws into.
 	struct PassEntry {
 		using Make = std::function<std::unique_ptr<RenderPass>()>;
 		using Runs = std::function<bool(const SystemsModule::RenderData&)>;
@@ -37,6 +41,7 @@ namespace SFE::Render {
 		On on;
 		std::vector<std::string> gives;  // the frame's keys it publishes for others (FrameBlackboard)
 		std::vector<std::string> needs;  // the frame's keys of others it cannot draw without
+		std::string besideUntil;         // the pass its work may go on beside the drawing until; empty: drawn in its place
 
 		// A pass of type T, value-initialised (as the old table's `new T()`), that always exists.
 		template <typename T>
@@ -53,7 +58,32 @@ namespace SFE::Render {
 			entry.needs = std::move(needs);
 			return entry;
 		}
+
+		// This entry, its work beside the drawing until `first`.
+		PassEntry beside(std::string first) && {
+			besideUntil = std::move(first);
+			return std::move(*this);
+		}
 	};
+
+	// One pass of a frame as besideSteps is told of it: whether it runs, and the index of the pass its work may go on beside
+	// the drawing until (kInPlace: it is drawn).
+	struct PassRun {
+		static constexpr size_t kInPlace = static_cast<size_t>(-1);
+		bool runs = true;
+		size_t until = kInPlace;
+	};
+	// And as it is recorded: beside the drawing or not; and whether, before it, the drawing waits for what goes on beside
+	// (said of the pass's place, whether or not it runs).
+	struct PassStep {
+		bool beside = false;
+		bool joins = false;
+	};
+	// How a frame of `passes`, in the list's order, is recorded. Those that may work beside the drawing and stand one after
+	// another, nothing drawn between them, start together, and the drawing waits for all of them at the first of the places
+	// they name. One is recorded in its place, among the drawing, where nothing would be drawn meanwhile, or while others
+	// are beside it already: it may read what has been drawn since they started.
+	std::vector<PassStep> besideSteps(const std::vector<PassRun>& passes);
 
 	// The renderer's passes in draw order, built by the application before the renderer is made: the engine's
 	// (defaultPasses) with its own put among them by name. What cannot be done -- an anchor or a name no entry has, a name

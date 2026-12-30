@@ -1797,7 +1797,7 @@ void main() {
 		auto* list = getLive(m_commandLists, cmd.id);
 		auto* pass = getLive(m_renderPasses, beginInfo.renderPass.id);
 		auto* fb = getLive(m_framebuffers, beginInfo.framebuffer.id);
-		if (!list) {
+		if (!list || refusedBeside(*list, "cmdBeginRenderPass")) {
 			return;
 		}
 		if (!pass || !fb) {
@@ -1904,19 +1904,14 @@ void main() {
 		vkCmdSetScissor(list->cmd, 0, 1, &scissor);
 	}
 
-	VkCommandBuffer VulkanRHI::beginPartBuffer(const size_t poolIndex, const VkRecordedCommandList& list) {
-		auto& pools = m_partPools[m_currentFrame];
-		if (pools.size() <= poolIndex) {
-			pools.resize(poolIndex + 1);
-		}
-		auto& pool = pools[poolIndex];
+	VkCommandBuffer VulkanRHI::nextBuffer(PartPool& pool, const uint32_t family, const VkCommandBufferLevel level) {
 		if (pool.pool == VK_NULL_HANDLE) {
 			VkCommandPoolCreateInfo poolInfo{};
 			poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
 			poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-			poolInfo.queueFamilyIndex = m_graphicsQueueFamily;
+			poolInfo.queueFamilyIndex = family;
 			if (vkCreateCommandPool(m_device, &poolInfo, nullptr, &pool.pool) != VK_SUCCESS) {
-				RhiLog::fatal("VulkanRHI: failed to create a pool for the parts of a render pass");
+				RhiLog::fatal("VulkanRHI: failed to create a pool for a frame's command buffers");
 				return VK_NULL_HANDLE;
 			}
 		}
@@ -1924,16 +1919,140 @@ void main() {
 			VkCommandBufferAllocateInfo allocInfo{};
 			allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
 			allocInfo.commandPool = pool.pool;
-			allocInfo.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+			allocInfo.level = level;
 			allocInfo.commandBufferCount = 1;
 			VkCommandBuffer made = VK_NULL_HANDLE;
 			if (vkAllocateCommandBuffers(m_device, &allocInfo, &made) != VK_SUCCESS) {
-				RhiLog::fatal("VulkanRHI: failed to allocate a part of a render pass");
+				RhiLog::fatal("VulkanRHI: failed to allocate one of a frame's command buffers");
 				return VK_NULL_HANDLE;
 			}
 			pool.buffers.push_back(made);
 		}
-		const VkCommandBuffer buffer = pool.buffers[pool.used++];
+		return pool.buffers[pool.used++];
+	}
+
+	VkCommandBuffer VulkanRHI::beginStretch(const bool beside) {
+		const VkCommandBuffer buffer = nextBuffer(m_stretchPools[m_currentFrame][beside ? 1 : 0], beside ? m_computeQueueFamily : m_graphicsQueueFamily,
+			VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+		if (buffer != VK_NULL_HANDLE) {
+			VkCommandBufferBeginInfo beginInfo{};
+			beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+			beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+			vkBeginCommandBuffer(buffer, &beginInfo);
+		}
+		return buffer;
+	}
+
+	CommandListHandle VulkanRHI::cmdFork(const CommandListHandle cmd) {
+		auto* list = getLive(m_commandLists, cmd.id);
+		// In its place where it cannot run beside, and where each pass is to be told apart (SFE_GPU_SERIAL) or counted by a
+		// query open over the list's command buffer (SFE_PASS_COUNTS).
+		if (!list || !list->recording || m_computeQueue == VK_NULL_HANDLE || list->beside || gpuSerial() || countingPasses()) {
+			return cmd;
+		}
+		if (list->activeFramebuffer || list->forked) {
+			RhiLog::error("VulkanRHI: cmdFork %s: recorded in its place", list->forked ? "with work beside the list already" : "inside a render pass");
+			return cmd;
+		}
+		// Every command buffer the fork and the join need, taken before anything is cut.
+		const VkCommandBuffer beside = beginStretch(true);
+		const VkCommandBuffer next = beginStretch(false);
+		const VkCommandBuffer joined = beginStretch(false);
+		if (beside == VK_NULL_HANDLE || next == VK_NULL_HANDLE || joined == VK_NULL_HANDLE) {
+			return cmd;
+		}
+		VkRecordedCommandList made{};
+		made.cmd = beside;
+		made.type = CommandListType::Compute;
+		made.recording = true;
+		made.live = true;
+		made.beside = true;
+		made.after = ++m_stretchTime;
+		CommandListHandle forked{};
+		forked.id = storeResource(m_commandLists, std::move(made));
+
+		vkEndCommandBuffer(list->cmd);
+		list->stretches.push_back({ list->cmd, list->after, m_stretchTime, false });
+		list->after = 0;
+		list->cmd = next;
+		list->joined = joined;
+		list->forked = forked;
+		list->besides.push_back(forked);
+		list->forgetBound();
+		if (m_besideMarkPool != VK_NULL_HANDLE && m_besideMarkCount[m_currentFrame] == 0) {
+			vkCmdResetQueryPool(beside, m_besideMarkPool, m_currentFrame * kMaxBesideMarks, kMaxBesideMarks);
+		}
+		writeGpuMark(forked, nullptr, false);
+		return forked;
+	}
+
+	void VulkanRHI::cmdJoin(const CommandListHandle cmd, const CommandListHandle forked) {
+		auto* list = getLive(m_commandLists, cmd.id);
+		auto* beside = getLive(m_commandLists, forked.id);
+		if (cmd.id == forked.id || !list || !beside || !list->recording || list->forked.id != forked.id) {
+			return;
+		}
+		if (list->activeFramebuffer) {
+			RhiLog::error("VulkanRHI: cmdJoin inside a render pass: joined as the list ends");
+			return;
+		}
+		vkEndCommandBuffer(beside->cmd);
+		beside->recording = false;
+		const uint64_t done = ++m_stretchTime;
+		list->stretches.push_back({ beside->cmd, beside->after, done, true });
+		vkEndCommandBuffer(list->cmd);
+		list->stretches.push_back({ list->cmd, list->after, 0, false });
+		list->after = done;
+		list->cmd = list->joined;
+		list->joined = VK_NULL_HANDLE;
+		list->forked = {};
+		list->forgetBound();
+	}
+
+	bool VulkanRHI::refusedBeside(const VkRecordedCommandList& list, const char* command) {
+		if (list.beside) {
+			RhiLog::error("VulkanRHI: %s on a list beside the drawing (cmdFork), dropped", command);
+		}
+		return list.beside;
+	}
+
+	void VulkanRHI::checkBeside(const VkRecordedCommandList& list, VkGraphicsPipelineResource& pipeline) const {
+		if (pipeline.warnedBeside) {
+			return;
+		}
+		for (const auto& used : pipeline.used) {
+			const auto* set = used.set < BoundSets::kMaxSets ? getLive(m_descriptorSets, list.bound[1].setAt(used.set)) : nullptr;
+			const auto* layout = set ? getLive(m_descriptorSetLayouts, set->layoutHandle.id) : nullptr;
+			if (!layout) {
+				continue;
+			}
+			const auto image = std::any_of(layout->desc.bindings.begin(), layout->desc.bindings.end(), [&](const auto& binding) {
+				return binding.binding == used.binding && (binding.type == DescriptorType::CombinedImageSampler || binding.type == DescriptorType::StorageImage);
+			});
+			const auto written = std::find_if(set->written.begin(), set->written.end(), [&](const auto& entry) { return entry.first == used.binding; });
+			if (!image || written == set->written.end()) {
+				continue;
+			}
+			for (size_t i = 0; i + 1 < written->second.size(); i += 2) {
+				const auto* texture = getLive(m_textures, static_cast<uint32_t>(written->second[i]));
+				if (texture && !sharedTexture(texture->desc)) {
+					pipeline.warnedBeside = true;
+					RhiLog::error("VulkanRHI: %s beside the drawing (cmdFork) reaches '%s', an attachment made without TextureUsage::Beside",
+						pipeline.label ? pipeline.label : "a pipeline", texture->desc.debugName ? texture->desc.debugName : "a texture");
+				}
+			}
+		}
+	}
+
+	VkCommandBuffer VulkanRHI::beginPartBuffer(const size_t poolIndex, const VkRecordedCommandList& list) {
+		auto& pools = m_partPools[m_currentFrame];
+		if (pools.size() <= poolIndex) {
+			pools.resize(poolIndex + 1);
+		}
+		const VkCommandBuffer buffer = nextBuffer(pools[poolIndex], m_graphicsQueueFamily, VK_COMMAND_BUFFER_LEVEL_SECONDARY);
+		if (buffer == VK_NULL_HANDLE) {
+			return VK_NULL_HANDLE;
+		}
 		VkCommandBufferInheritanceInfo inheritance{};
 		inheritance.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO;
 		inheritance.renderPass = list.partPass;
@@ -2011,13 +2130,15 @@ void main() {
 	}
 
 	void VulkanRHI::resetPartPools() {
-		for (auto& pool : m_partPools[m_currentFrame]) {
-			if (pool.pool != VK_NULL_HANDLE) {
+		const auto reset = [this](PartPool& pool) {
+			if (pool.pool != VK_NULL_HANDLE && pool.used > 0) {
 				vkResetCommandPool(m_device, pool.pool, 0);
 			}
 			pool.used = 0;
 			pool.taken = false;
-		}
+		};
+		std::for_each(m_partPools[m_currentFrame].begin(), m_partPools[m_currentFrame].end(), reset);
+		std::for_each(m_stretchPools[m_currentFrame].begin(), m_stretchPools[m_currentFrame].end(), reset);
 	}
 
 	void VulkanRHI::destroyPartPools() {
@@ -2028,6 +2149,14 @@ void main() {
 				}
 			}
 			pools.clear();
+		}
+		for (auto& pools : m_stretchPools) {
+			for (auto& pool : pools) {
+				if (pool.pool != VK_NULL_HANDLE) {
+					vkDestroyCommandPool(m_device, pool.pool, nullptr);
+				}
+				pool = {};
+			}
 		}
 	}
 
@@ -2342,6 +2471,9 @@ void main() {
 			RhiLog::error("VulkanRHI: %s with no live compute pipeline bound, dropped", name);
 			return;
 		}
+		if (list->beside && !list->drawChecked[1]) {
+			checkBeside(*list, *getLive(m_pipelines, list->pointPipeline[1]));
+		}
 		checkDraw(*list, true);
 		// The levels of textures the bound sets let it write (StorageImage): each rests ready to be read, as every pass
 		// leaves what it drew (SHADER_READ_ONLY_OPTIMAL). Taken to be written once what read it before is done, and
@@ -2391,7 +2523,12 @@ void main() {
 			| VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 		VkAccessFlags reads = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
 			| VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-		if (m_shadingRateTexel > 0) {
+		if (list->beside) {
+			// What its queue has of them; whatever reads it past the join waits for the whole list.
+			readers = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+			reads = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+		}
+		else if (m_shadingRateTexel > 0) {
 			readers |= VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
 			reads |= VK_ACCESS_FRAGMENT_SHADING_RATE_ATTACHMENT_READ_BIT_KHR;
 		}
@@ -2430,7 +2567,7 @@ void main() {
 
 	bool VulkanRHI::cmdUpscale(const CommandListHandle cmd, const UpscaleDesc& desc) {
 		auto* list = getLive(m_commandLists, cmd.id);
-		if (!m_upscaler.ready() || !list || !list->recording || list->activeFramebuffer) {
+		if (!m_upscaler.ready() || !list || !list->recording || list->activeFramebuffer || refusedBeside(*list, "cmdUpscale")) {
 			return false;
 		}
 		auto* color = getLive(m_textures, desc.color.id);
@@ -2490,13 +2627,7 @@ void main() {
 			| VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &toRead);
 		output->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		// NGX bound pipelines, sets and constants of its own: nothing the list thinks bound is.
-		list->boundLayout = VK_NULL_HANDLE;
-		list->boundPipeline = BoundSets::kNone;
-		list->pointPipeline = { BoundSets::kNone, BoundSets::kNone };
-		list->bound = {};
-		list->drawChecked = {};
-		list->pixelCostLayout = VK_NULL_HANDLE;
-		list->pixelCostCmd = VK_NULL_HANDLE;
+		list->forgetBound();
 		return drawn;
 	}
 
@@ -2504,7 +2635,7 @@ void main() {
 		const BlitMask mask, const BlitFilter filter)
 	{
 		auto* list = getLive(m_commandLists, cmd.id);
-		if (!list || !list->recording) {
+		if (!list || !list->recording || refusedBeside(*list, "cmdBlit")) {
 			return;
 		}
 		// By the rule every backend keeps: a framebuffer that is not live refused aloud; no destination, the source

@@ -2,16 +2,16 @@
 #include "sfe.glsl"
 #include "sfe_ssao_block.glsl"
 #include "sfe_lod.glsl"
-layout(location = 0) out float FragColor;
-layout(location = 0) in vec2 TexCoords;
+layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(SFE_SET(0, 0)) uniform sampler2D sceneDepth;
-layout(SFE_SET(0, 1)) uniform sampler2D gNormal;
 layout(SFE_SET(0, 2)) uniform sampler2D gMaterial;
 
 layout(SFE_SET(0, 3), std140) uniform SSAOParams {
     SfeSsaoBlock params;
 };
+
+layout(SFE_SET(0, 4), r8) uniform writeonly image2D occlusion;
 
 layout(SFE_SET(0, 5), std140) uniform SharedMatrices {
     SfeRenderMatrices matrices;
@@ -65,20 +65,20 @@ float horizonCos(vec3 delta, vec3 V, float low, vec3 lift) {
     return mix(low, front / max(d, 1e-5), w);
 }
 
-void main() {
+// What is left open round the texel `t`.
+float openAt(ivec2 t) {
     // Every texel of this target stands for the full-size pixel at `stride` times its place (two each way on a frame up
     // to 1080 lines high, four at 4K: sfeHalfSizePixels): its depth, nothing blended, as the blur and the lighting's
     // upsampling take it again.
     vec2 fullSize = vec2(textureSize(sceneDepth, 0));
     vec2 texel = 1.0 / fullSize;
     int stride = int(sfeHalfSizePixels(fullSize.y));
-    ivec2 full = ivec2(TexCoords * floor(fullSize / float(stride))) * stride;
+    ivec2 full = t * stride;
     vec2 uv = (vec2(full) + 0.5) * texel;
     bool sky;
     precise vec3 p = viewAt(uv, sky);
     if (sky) {
-        FragColor = 1.0;
-        return;
+        return 1.0;
     }
     // The surface's own plane from the depth around it, the nearer neighbour on each axis so an edge does not bend it.
     bool skyN;
@@ -105,15 +105,14 @@ void main() {
     vec3 V = normalize(-p);
     float radiusPx = params.radius * 0.5 * abs(matrices.projection[1][1]) * fullSize.y / max(-p.z, 1e-3);
     if (radiusPx < 1.0) {
-        FragColor = 1.0;
-        return;
+        return 1.0;
     }
     // The first step at least a pixel and a half out, or it finds the point itself.
     float minS = 1.5 / radiusPx;
     vec2 signs = vec2(matrices.projection[0][0] < 0.0 ? -1.0 : 1.0, matrices.projection[1][1] < 0.0 ? -1.0 : 1.0);
     // The texel's place in its 4x4 block (sfeBlockNoise): its slices' turn, and its steps' offset from the golden ratio
     // of the same, so no two texels of a block search alike.
-    vec2 noise = sfeBlockNoise(gl_FragCoord.xy + vec2(mod(params.frameIndex, 4.0), floor(params.frameIndex / 4.0)));
+    vec2 noise = sfeBlockNoise(vec2(t) + 0.5 + vec2(mod(params.frameIndex, 4.0), floor(params.frameIndex / 4.0)));
     float noiseSlice = noise.x;
     float noiseStep = noise.y;
 
@@ -174,5 +173,12 @@ void main() {
     visibility = clamp(visibility / float(SLICES), 0.0, 1.0);
     // Leaves and blades are never more than a little grey: they are thin, light comes through them. Nor is fur: its
     // strands shut the light out of each other as its own shade has it (kSfeShadeFur).
-    FragColor = max(pow(visibility, params.power), params.thinFloor * max(thinAt(uv), furAt(uv) ? 1.0 : 0.0));
+    return max(pow(visibility, params.power), params.thinFloor * max(thinAt(uv), furAt(uv) ? 1.0 : 0.0));
+}
+
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (all(lessThan(t, imageSize(occlusion)))) {
+        imageStore(occlusion, t, vec4(openAt(t)));
+    }
 }

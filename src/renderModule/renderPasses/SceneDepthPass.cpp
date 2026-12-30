@@ -36,7 +36,8 @@ void SceneDepthPass::init(SystemsModule::RenderData& renderDataHandle) {
 }
 
 void SceneDepthPass::resize(SystemsModule::RenderData&) {
-	Utils::screenTarget("Scene depth", mDepth, mFbo, mRenderPass, TextureFormat::R32F);
+	// Read beside the drawing too, by the ambient occlusion and the sky cover's rays.
+	Utils::screenTarget("Scene depth", mDepth, mFbo, mRenderPass, TextureFormat::R32F, 1, false, TextureUsage::Beside);
 }
 
 void SceneDepthPass::render(SystemsModule::RenderData& renderDataHandle, CommandListHandle cmd) {

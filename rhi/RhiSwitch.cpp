@@ -356,6 +356,9 @@ namespace SFE::Render {
 	void RhiSwitch::cmdEndRenderPass(const CommandListHandle cmd) { m_backend->cmdEndRenderPass(cmd); }
 	bool RhiSwitch::beginParts(const CommandListHandle cmd, const uint32_t count, CommandListHandle* parts) { return m_backend->beginParts(cmd, count, parts); }
 	void RhiSwitch::endPart(const CommandListHandle part) { m_backend->endPart(part); }
+	CommandListHandle RhiSwitch::cmdFork(const CommandListHandle cmd) { return m_backend->cmdFork(cmd); }
+	void RhiSwitch::cmdJoin(const CommandListHandle cmd, const CommandListHandle forked) { m_backend->cmdJoin(cmd, forked); }
+	bool RhiSwitch::worksBeside() const { Inside in(m_gate); return m_backend->worksBeside(); }
 	void RhiSwitch::cmdBindPipeline(const CommandListHandle cmd, const PipelineHandle pipeline) { m_backend->cmdBindPipeline(cmd, pipeline); }
 	void RhiSwitch::cmdBindVertexBuffer(const CommandListHandle cmd, const uint32_t slot, const BufferHandle handle, const uint32_t offset) {
 		m_backend->cmdBindVertexBuffer(cmd, slot, handle, offset);

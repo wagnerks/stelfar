@@ -343,6 +343,7 @@ namespace SFE::Render {
 		m_timestampStartWritten[m_currentFrame] = false;
 		m_timestampEndWritten[m_currentFrame] = false;
 		m_markCount[m_currentFrame] = 0;
+		m_besideMarkCount[m_currentFrame] = 0;
 		m_queriesToReset[m_currentFrame] = true;
 		m_uploadRingUsed = 0;
 		m_uploadOps.clear();
@@ -797,7 +798,7 @@ namespace SFE::Render {
 		bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 		bufferInfo.size = size;
 		bufferInfo.usage = toVkBufferUsage(resource.desc.usage);
-		bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		share(bufferInfo);
 		VmaAllocationCreateInfo allocInfo{};
 		allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
 		allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
@@ -887,7 +888,7 @@ namespace SFE::Render {
 		// Always: a CpuAccess::None buffer is still written through updateBuffer's queued upload, and
 		// cmdCopyBuffer can name any buffer as either end.
 		bufferInfo.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-		bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		share(bufferInfo);
 
 		VmaAllocationCreateInfo allocInfo{};
 		// Read counts as host access too. Leaving it out put a buffer the caller declared it would read
@@ -1497,7 +1498,7 @@ namespace SFE::Render {
 			}
 		}
 		imageInfo.samples = toVkSampleCount(desc.sampleCount);
-		imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		share(imageInfo, sharedTexture(desc));
 
 		VmaAllocationCreateInfo allocInfo{};
 		allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -2092,11 +2093,13 @@ namespace SFE::Render {
 			if (std::find(list->boundSets.begin(), list->boundSets.end(), set) != list->boundSets.end()) {
 				return true;
 			}
-			// And the parts of a render pass it has open (beginParts).
-			return std::any_of(list->parts.begin(), list->parts.end(), [&](const CommandListHandle part) {
-				const auto* each = getLive(m_commandLists, part.id);
+			// And the parts of a render pass it has open (beginParts), and the lists forked off it (cmdFork).
+			const auto bindsToo = [&](const CommandListHandle other) {
+				const auto* each = getLive(m_commandLists, other.id);
 				return each && std::find(each->boundSets.begin(), each->boundSets.end(), set) != each->boundSets.end();
-			});
+			};
+			return std::any_of(list->parts.begin(), list->parts.end(), bindsToo)
+				|| std::any_of(list->besides.begin(), list->besides.end(), bindsToo);
 		};
 		if ((m_openCommandList && binds(m_openCommandList)) || (m_hasPendingScene && binds(m_pendingSceneCmd))) {
 			return true;
@@ -2408,6 +2411,7 @@ namespace SFE::Render {
 
 	void VulkanRHI::endCommandList(const CommandListHandle cmd) {
 		if (auto* list = getLive(m_commandLists, cmd.id)) {
+			cmdJoin(cmd, list->forked);
 			if (list->recording && list->cmd != VK_NULL_HANDLE) {
 				for (const auto& barrier : list->barriers) {
 					VkMemoryBarrier memoryBarrier{};
@@ -2494,13 +2498,23 @@ namespace SFE::Render {
 		memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
 		memoryBarrier.srcAccessMask = toVkAccess(barrier.srcAccess);
 		memoryBarrier.dstAccessMask = toVkAccess(barrier.dstAccess);
-		vkCmdPipelineBarrier(list->cmd,
-			toVkPipelineStage(barrier.srcStage),
-			toVkPipelineStage(barrier.dstStage),
-			0,
-			1, &memoryBarrier,
-			0, nullptr,
-			0, nullptr);
+		VkPipelineStageFlags from = toVkPipelineStage(barrier.srcStage);
+		VkPipelineStageFlags to = toVkPipelineStage(barrier.dstStage);
+		if (list->beside) {
+			// Of the stages named those its queue has; the drawing's past the join wait for the whole list.
+			constexpr VkPipelineStageFlags kStages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT
+				| VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+			constexpr VkAccessFlags kAccesses = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT
+				| VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+			from &= kStages;
+			to &= kStages;
+			if (from == 0 || to == 0) {
+				return;
+			}
+			memoryBarrier.srcAccessMask &= kAccesses;
+			memoryBarrier.dstAccessMask &= kAccesses;
+		}
+		vkCmdPipelineBarrier(list->cmd, from, to, 0, 1, &memoryBarrier, 0, nullptr, 0, nullptr);
 	}
 
 	void VulkanRHI::submit(const CommandListHandle handle) {
@@ -2514,23 +2528,19 @@ namespace SFE::Render {
 
 		// What was written into device-local buffers after the list began is copied just before it, in the same submit.
 		const VkCommandBuffer late = recordLateUploads();
-		const VkCommandBuffer cmds[2] = { late, list->cmd };
-		const uint32_t first = late ? 0u : 1u;
+		auto stretches = list->stretches;
+		stretches.push_back({ list->cmd, list->after });
 		if (m_inlinePresent) {
 			m_inflightSceneCmd[m_currentFrame] = handle;
-			submitInlinePresent(cmds + first, 2u - first);
+			submitInlinePresent(stretches, late);
 			list->submitted = true;
 			return;
 		}
 
 		// No fence of its own: present() submits after it with the slot's (m_hasPendingScene).
-		VkSubmitInfo submitInfo{};
-		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-		submitInfo.commandBufferCount = 2u - first;
-		submitInfo.pCommandBuffers = cmds + first;
 		{
 			std::lock_guard lock(m_queueMutex);
-			const VkResult submitResult = noticedQueueSubmit(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+			const VkResult submitResult = submitStretches(stretches, late, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
 			if (submitResult != VK_SUCCESS) {
 				RhiLog::fatal("VulkanRHI: scene submit failed (%d)", static_cast<int>(submitResult));
 			}
@@ -2621,6 +2631,9 @@ namespace SFE::Render {
 			RhiLog::error("VulkanRHI: cmdCopyTexture inside a render pass; refused");
 			return;
 		}
+		if (refusedBeside(*list, "cmdCopyTexture")) {
+			return;
+		}
 		std::vector<VkImageCopy> regions;
 		regions.reserve(count);
 		for (size_t i = 0; i < count; ++i) {
@@ -2701,8 +2714,20 @@ namespace SFE::Render {
 		}
 	}
 
+	bool VulkanRHI::countingPasses() {
+		return gPassCounts.path != nullptr;
+	}
+
 	void VulkanRHI::writeGpuMark(const CommandListHandle cmd, const char* label, const bool endsPass) {
 		auto* list = getLive(m_commandLists, cmd.id);
+		if (list && list->beside) {
+			auto& written = m_besideMarkCount[m_currentFrame];
+			if (list->recording && m_besideMarkPool != VK_NULL_HANDLE && written < kMaxBesideMarks) {
+				vkCmdWriteTimestamp(list->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_besideMarkPool, m_currentFrame * kMaxBesideMarks + written);
+				m_besideMarkLabels[m_currentFrame][written++] = { label, endsPass };
+			}
+			return;
+		}
 		auto& count = m_markCount[m_currentFrame];
 		if (list && list->cmd != VK_NULL_HANDLE && list->recording) {
 			gPassCounts.mark(list->cmd, m_currentFrame, label, endsPass, count == 0, static_cast<bool>(list->activeFramebuffer));
@@ -2713,8 +2738,7 @@ namespace SFE::Render {
 		}
 		// SFE_GPU_SERIAL set: what comes after a pass waits for all of it to end, so a pass's span is its own work alone,
 		// not shared with the passes it overlaps or a wait it falls on. The frame is slower so; only its parts are true.
-		static const bool serial = std::getenv("SFE_GPU_SERIAL") != nullptr;
-		if (serial && endsPass && !list->activeFramebuffer) {
+		if (gpuSerial() && endsPass && !list->activeFramebuffer) {
 			VkMemoryBarrier all{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
 			all.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
 			all.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;

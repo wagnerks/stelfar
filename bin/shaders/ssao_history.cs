@@ -1,6 +1,6 @@
 #version 450 core
 #include "sfe.glsl"
-// The ambient occlusion of a texel gathered over the frames, between ssao.fs and its blur (SSAOPass). A texel stands for
+// The ambient occlusion of a texel gathered over the frames, between ssao.cs and its blur (SSAOPass). A texel stands for
 // one full-size pixel in many (sixteen at 4K), and TAA's jitter puts that pixel on another thread, rivet or edge each
 // frame: what it found shook from frame to frame, in blots four pixels wide that TAA's own clamp, a pixel's neighbours,
 // took for a change of the scene. Here each texel takes up what the same surface had a frame ago -- where its motion says

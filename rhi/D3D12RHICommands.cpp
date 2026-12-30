@@ -22,6 +22,10 @@ namespace SFE::Render {
 		constexpr D3D12_RESOURCE_STATES kWrites = D3D12_RESOURCE_STATE_RENDER_TARGET | D3D12_RESOURCE_STATE_UNORDERED_ACCESS
 			| D3D12_RESOURCE_STATE_DEPTH_WRITE | D3D12_RESOURCE_STATE_COPY_DEST | D3D12_RESOURCE_STATE_RESOLVE_DEST | D3D12_RESOURCE_STATE_STREAM_OUT;
 
+		// A buffer read any way the compute queue has.
+		constexpr D3D12_RESOURCE_STATES kBesideBufferRead = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+			| D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_COPY_SOURCE;
+
 		bool readOnly(const D3D12_RESOURCE_STATES state) {
 			return (state & kWrites) == 0;
 		}
@@ -134,11 +138,12 @@ namespace SFE::Render {
 			}
 			stages[0] = live(modules, shaders.vertex.id);
 			stages[1] = live(modules, shaders.fragment.id);
-			if (!stages[0]) {
-				RhiLog::error("D3D12RHI: a graphics pipeline without its vertex shader");
+			// Both, as on the other backends: one that did not compile has no module, and nothing is drawn without it.
+			if (!stages[0] || !stages[1]) {
+				RhiLog::error("D3D12RHI: a graphics pipeline without its vertex or fragment shader");
 				return false;
 			}
-			stageCount = stages[1] ? 2u : 1u;
+			stageCount = 2;
 		}
 		const char* name = stages[0]->desc.name.c_str();
 
@@ -608,6 +613,18 @@ namespace SFE::Render {
 		m->rec.end(cmd);
 	}
 
+	CommandListHandle D3D12RHI::cmdFork(const CommandListHandle cmd) {
+		return worksBeside() && !gpuSerial() ? m->rec.fork(cmd) : cmd;
+	}
+
+	void D3D12RHI::cmdJoin(const CommandListHandle cmd, const CommandListHandle forked) {
+		m->rec.join(cmd, forked);
+	}
+
+	bool D3D12RHI::worksBeside() const {
+		return m && m->besideQueue;
+	}
+
 	void D3D12RHI::cmdBeginRenderPass(const CommandListHandle cmd, const RenderPassBeginInfo& beginInfo) {
 		m->rec.beginPass(cmd, beginInfo);
 	}
@@ -795,8 +812,20 @@ namespace SFE::Render {
 		if (buffer.upload || !buffer.resource) {
 			return; // upload memory: read where it is, in the one state it has
 		}
+		const bool writes = !readOnly(state);
+		if (onBeside) {
+			if (buffer.beside == d12::BesideUse::None) {
+				besideBuffers.push_back(&buffer);
+			}
+			buffer.beside = (std::max)(buffer.beside, writes ? d12::BesideUse::Written : d12::BesideUse::Read);
+			rawState(buffer.resource.Get(), buffer.besideState, writes ? state : kBesideBufferRead);
+			return;
+		}
+		if (besideOpen) {
+			noticeBeside(buffer.beside, writes, buffer.warnedBeside, buffer.desc.debugName);
+		}
 		// Every read at once, so a buffer read as vertices, constants and arguments is not moved between them.
-		if (state != D3D12_RESOURCE_STATE_COMMON && readOnly(state)) {
+		if (state != D3D12_RESOURCE_STATE_COMMON && !writes) {
 			state = D3D12_RESOURCE_STATE_GENERIC_READ;
 		}
 		rawState(buffer.resource.Get(), buffer.state, state);
@@ -810,6 +839,24 @@ namespace SFE::Render {
 		}
 		levelCount = (std::min)(levelCount, texture.levels - firstLevel);
 		layerCount = (std::min)(layerCount, texture.layers - firstLayer);
+		const auto eachSub = [&](auto&& call) {
+			for (uint32_t plane = 0; plane < texture.planes; ++plane) {
+				for (uint32_t layer = firstLayer; layer < firstLayer + layerCount; ++layer) {
+					for (uint32_t level = firstLevel; level < firstLevel + levelCount; ++level) {
+						call(subresource(texture, level, layer, plane));
+					}
+				}
+			}
+		};
+		if (onBeside) {
+			eachSub([&](const UINT sub) { besideState(texture, state, sub); });
+			return;
+		}
+		if (besideOpen && !texture.beside.empty()) {
+			eachSub([&](const UINT sub) {
+				noticeBeside(texture.beside[sub], !holds(texture.states[sub], state), texture.warnedBeside, texture.desc.debugName);
+			});
+		}
 		const auto transition = [&](const UINT sub, const D3D12_RESOURCE_STATES before) {
 			D3D12_RESOURCE_BARRIER barrier{};
 			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -830,19 +877,77 @@ namespace SFE::Render {
 				return;
 			}
 		}
-		for (uint32_t plane = 0; plane < texture.planes; ++plane) {
-			for (uint32_t layer = firstLayer; layer < firstLayer + layerCount; ++layer) {
-				for (uint32_t level = firstLevel; level < firstLevel + levelCount; ++level) {
-					const UINT sub = subresource(texture, level, layer, plane);
-					auto& current = texture.states[sub];
-					if (holds(current, state)) {
-						continue;
-					}
-					transition(sub, current);
-					current = state;
-				}
+		eachSub([&](const UINT sub) {
+			auto& current = texture.states[sub];
+			if (!holds(current, state)) {
+				transition(sub, current);
+				current = state;
 			}
+		});
+	}
+
+	void D3D12RHI::Impl::besideState(d12::Texture& texture, const D3D12_RESOURCE_STATES state, const UINT sub) {
+		if (texture.beside.empty()) {
+			texture.beside.assign(texture.states.size(), d12::BesideUse::None);
+			besideTextures.push_back(&texture);
 		}
+		auto& use = texture.beside[sub];
+		auto& current = texture.states[sub];
+		const auto transition = [&](std::vector<D3D12_RESOURCE_BARRIER>& where, const D3D12_RESOURCE_STATES to) {
+			D3D12_RESOURCE_BARRIER barrier{};
+			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			barrier.Transition.pResource = texture.resource.Get();
+			barrier.Transition.Subresource = sub;
+			barrier.Transition.StateBefore = current;
+			barrier.Transition.StateAfter = to;
+			where.push_back(barrier);
+			current = to;
+		};
+		constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; // all its queue knows of being sampled
+		if (use == d12::BesideUse::Written) {
+			// Its own by now, moved on its own list.
+			const auto wanted = readOnly(state) ? kRead : state;
+			if (!holds(current, wanted)) {
+				transition(barriers, wanted);
+			}
+			return;
+		}
+		if (readOnly(state)) {
+			// For the drawing's shaders too: both read it at once.
+			if (!holds(current, kTextureRead)) {
+				transition(aheadBarriers, kTextureRead);
+			}
+			use = d12::BesideUse::Read;
+			return;
+		}
+		if (use == d12::BesideUse::Read) {
+			// Read there before: handed over as its queue reads it, then moved to be written on its own list.
+			if (current != kRead) {
+				flushAhead();
+				transition(aheadBarriers, kRead);
+			}
+			transition(barriers, state);
+		}
+		else if (current != state) {
+			transition(aheadBarriers, state);
+		}
+		use = d12::BesideUse::Written;
+	}
+
+	void D3D12RHI::Impl::flushAhead() {
+		if (!aheadBarriers.empty()) {
+			besideList->ResourceBarrier(static_cast<UINT>(aheadBarriers.size()), aheadBarriers.data());
+			aheadBarriers.clear();
+		}
+	}
+
+	void D3D12RHI::Impl::noticeBeside(const d12::BesideUse use, const bool alone, bool& warned, const char* name) {
+		if (use == d12::BesideUse::None || (use == d12::BesideUse::Read && !alone) || warned) {
+			return;
+		}
+		warned = true;
+		RhiLog::error("D3D12RHI: the drawing %s '%s' while the work beside it (cmdFork) %s it: join them first", alone ? "takes" : "reads",
+			name ? name : "a resource", use == d12::BesideUse::Written ? "writes" : "reads");
 	}
 
 	// A command's arguments read from a buffer the same command writes (the counts of a walk's next step, kept in the
@@ -866,14 +971,14 @@ namespace SFE::Render {
 				need = d12::roundUp(need + read.bytes, 16u);
 			}
 		}
-		if (need > argumentsCopyBytes) {
+		if (need > scratch.argumentsBytes) {
 			uint64_t capacity = 4096;
 			while (capacity < need) {
 				capacity *= 2;
 			}
-			retire(argumentsCopy);
-			argumentsCopy.Reset();
-			argumentsCopyBytes = 0;
+			retire(scratch.arguments);
+			scratch.arguments.Reset();
+			scratch.argumentsBytes = 0;
 			const D3D12_HEAP_PROPERTIES props{ D3D12_HEAP_TYPE_DEFAULT };
 			D3D12_RESOURCE_DESC desc{};
 			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -884,11 +989,11 @@ namespace SFE::Render {
 			desc.SampleDesc.Count = 1;
 			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 			checkHr(device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
-				IID_PPV_ARGS(&argumentsCopy)), "the arguments copied apart");
-			argumentsCopyState = D3D12_RESOURCE_STATE_COMMON;
-			argumentsCopyBytes = argumentsCopy ? capacity : 0;
+				IID_PPV_ARGS(&scratch.arguments)), "the arguments copied apart");
+			scratch.argumentsState = D3D12_RESOURCE_STATE_COMMON;
+			scratch.argumentsBytes = scratch.arguments ? capacity : 0;
 		}
-		if (need > 0 && argumentsCopy) {
+		if (need > 0 && scratch.arguments) {
 			// The command's own states first; then each buffer copied from read as it stands, and put back as the command
 			// writes it.
 			flushBarriers();
@@ -897,19 +1002,19 @@ namespace SFE::Render {
 					bufferState(*reads[i].buffer, D3D12_RESOURCE_STATE_COPY_SOURCE);
 				}
 			}
-			rawState(argumentsCopy.Get(), argumentsCopyState, D3D12_RESOURCE_STATE_COPY_DEST);
+			rawState(scratch.arguments.Get(), scratch.argumentsState, D3D12_RESOURCE_STATE_COPY_DEST);
 			flushBarriers();
 			for (size_t i = 0; i < count && i < 2; ++i) {
 				if (apart[i]) {
-					list->CopyBufferRegion(argumentsCopy.Get(), reads[i].at, reads[i].from, reads[i].offset, reads[i].bytes);
-					reads[i].from = argumentsCopy.Get();
+					list->CopyBufferRegion(scratch.arguments.Get(), reads[i].at, reads[i].from, reads[i].offset, reads[i].bytes);
+					reads[i].from = scratch.arguments.Get();
 					bufferState(*reads[i].buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 				}
 			}
-			rawState(argumentsCopy.Get(), argumentsCopyState, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+			rawState(scratch.arguments.Get(), scratch.argumentsState, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 		}
 		for (size_t i = 0; i < count && i < 2; ++i) {
-			if (!apart[i] || !argumentsCopy) {
+			if (!apart[i] || !scratch.arguments) {
 				reads[i].from = reads[i].buffer->resource.Get();
 				reads[i].at = reads[i].offset;
 				bufferState(*reads[i].buffer, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
@@ -1091,17 +1196,17 @@ namespace SFE::Render {
 					}
 					else {
 						// A window a view cannot start at: copied where one can.
-						if (constantScratchAt + bytes > d12::kConstantScratch) {
-							constantScratchAt = 0;
+						if (scratch.constantsAt + bytes > d12::kConstantScratch) {
+							scratch.constantsAt = 0;
 						}
 						bufferState(*buffer, D3D12_RESOURCE_STATE_COPY_SOURCE);
-						rawState(constantScratch.Get(), constantScratchState, D3D12_RESOURCE_STATE_COPY_DEST);
+						rawState(scratch.constants.Get(), scratch.constantsState, D3D12_RESOURCE_STATE_COPY_DEST);
 						flushBarriers();
-						list->CopyBufferRegion(constantScratch.Get(), constantScratchAt, buffer->resource.Get(), offset,
+						list->CopyBufferRegion(scratch.constants.Get(), scratch.constantsAt, buffer->resource.Get(), offset,
 							(std::min)(range, buffer->bytes - offset));
-						rawState(constantScratch.Get(), constantScratchState, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
-						address = constantScratch->GetGPUVirtualAddress() + constantScratchAt;
-						constantScratchAt += bytes;
+						rawState(scratch.constants.Get(), scratch.constantsState, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+						address = scratch.constants->GetGPUVirtualAddress() + scratch.constantsAt;
+						scratch.constantsAt += bytes;
 					}
 					const D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{ address, static_cast<UINT>(bytes) };
 					device->CreateConstantBufferView(&cbv, gpuViewCpu(table + at));
@@ -1757,11 +1862,11 @@ namespace SFE::Render {
 		if (source == destination) {
 			// One buffer to itself: through a buffer of the backend's own, kept and made larger as a copy asks (the one
 			// before let go of with the list that read it); the states between the copies keep each from the one before.
-			if (!copyBetween || copyBetweenSize < cmd.size) {
-				if (copyBetween) {
-					retireWithNext.push_back(std::move(copyBetween));
+			if (!scratch.between || scratch.betweenBytes < cmd.size) {
+				if (scratch.between) {
+					retireWithNext.push_back(std::move(scratch.between));
 				}
-				const uint64_t size = d12::roundUp((std::max)(uint64_t{ cmd.size }, copyBetweenSize * 2), d12::kConstantAlign);
+				const uint64_t size = d12::roundUp((std::max)(uint64_t{ cmd.size }, scratch.betweenBytes * 2), d12::kConstantAlign);
 				const D3D12_HEAP_PROPERTIES props{ D3D12_HEAP_TYPE_DEFAULT };
 				D3D12_RESOURCE_DESC desc{};
 				desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -1772,23 +1877,23 @@ namespace SFE::Render {
 				desc.SampleDesc.Count = 1;
 				desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 				if (FAILED(device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
-					IID_PPV_ARGS(&copyBetween)))) {
-					copyBetween.Reset();
-					copyBetweenSize = 0;
+					IID_PPV_ARGS(&scratch.between)))) {
+					scratch.between.Reset();
+					scratch.betweenBytes = 0;
 					return;
 				}
-				copyBetween->SetName(L"D3D12RHI copy within a buffer");
-				copyBetweenSize = size;
-				copyBetweenState = D3D12_RESOURCE_STATE_COMMON;
+				scratch.between->SetName(L"D3D12RHI copy within a buffer");
+				scratch.betweenBytes = size;
+				scratch.betweenState = D3D12_RESOURCE_STATE_COMMON;
 			}
 			bufferState(*source, D3D12_RESOURCE_STATE_COPY_SOURCE);
-			rawState(copyBetween.Get(), copyBetweenState, D3D12_RESOURCE_STATE_COPY_DEST);
+			rawState(scratch.between.Get(), scratch.betweenState, D3D12_RESOURCE_STATE_COPY_DEST);
 			flushBarriers();
-			list->CopyBufferRegion(copyBetween.Get(), 0, source->resource.Get(), cmd.srcOffset, cmd.size);
-			rawState(copyBetween.Get(), copyBetweenState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			list->CopyBufferRegion(scratch.between.Get(), 0, source->resource.Get(), cmd.srcOffset, cmd.size);
+			rawState(scratch.between.Get(), scratch.betweenState, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			bufferState(*destination, D3D12_RESOURCE_STATE_COPY_DEST);
 			flushBarriers();
-			list->CopyBufferRegion(destination->resource.Get(), cmd.dstOffset, copyBetween.Get(), 0, cmd.size);
+			list->CopyBufferRegion(destination->resource.Get(), cmd.dstOffset, scratch.between.Get(), 0, cmd.size);
 		}
 		else {
 			bufferState(*source, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -1825,6 +1930,73 @@ namespace SFE::Render {
 	}
 
 	void D3D12RHI::Impl::replay(D3DCommon::CommandList& commands) {
+		replayCommands(commands);
+		joinBeside();
+	}
+
+	void D3D12RHI::Impl::replayBeside(D3DCommon::CommandList& commands) {
+		ComPtr<ID3D12CommandAllocator> allocator;
+		flushBarriers();
+		if (besideOpen || !besideQueue || !openList(D3D12_COMMAND_LIST_TYPE_COMPUTE, besideAllocators, besideFence.Get(), besideList, allocator)) {
+			replayCommands(commands);
+			return;
+		}
+		// Recorded while the drawing's list is still open, which ends with the states the textures are wanted in.
+		const auto changePlaces = [this] {
+			list.Swap(besideList);
+			std::swap(scratch, besideScratch);
+			onBeside = !onBeside;
+		};
+		besideOpen = true;
+		changePlaces();
+		const bool pending = std::exchange(uavPending, false);
+		const uint32_t regions = std::exchange(regionDepth, 0u);
+		markGpu(nullptr, false);
+		replayCommands(commands);
+		flushBarriers();
+		for (; regionDepth > 0; --regionDepth) {
+			list->EndEvent();
+		}
+		flushAhead();
+		regionDepth = regions;
+		uavPending = pending;
+		changePlaces();
+		besideScratch.executed();
+		for (auto* buffer : besideBuffers) {
+			buffer->besideState = D3D12_RESOURCE_STATE_COMMON;
+		}
+		executeList();
+		const HRESULT closed = besideList->Close();
+		checkHr(closed, "closing a list beside the drawing");
+		checkHr(besideQueue->Wait(fence.Get(), fenceValue), "the compute queue's wait");
+		if (SUCCEEDED(closed)) {
+			ID3D12CommandList* lists[] = { besideList.Get() };
+			besideQueue->ExecuteCommandLists(1, lists);
+		}
+		checkHr(besideQueue->Signal(besideFence.Get(), ++besideValue), "the compute queue's signal");
+		besideAllocators.push_back({ allocator, besideValue });
+		beginList();
+	}
+
+	void D3D12RHI::Impl::joinBeside() {
+		if (!besideOpen) {
+			return;
+		}
+		executeList();
+		besideOpen = false;
+		checkHr(queue->Wait(besideFence.Get(), besideValue), "the wait for the compute queue");
+		for (auto* texture : besideTextures) {
+			texture->beside.clear();
+		}
+		for (auto* buffer : besideBuffers) {
+			buffer->beside = d12::BesideUse::None;
+		}
+		besideTextures.clear();
+		besideBuffers.clear();
+		beginList();
+	}
+
+	void D3D12RHI::Impl::startReplay() {
 		// Nothing is bound when a list begins, as on Vulkan.
 		for (auto& point : r.point) {
 			point = {};
@@ -1836,7 +2008,10 @@ namespace SFE::Render {
 		r.bias = {};
 		endPass();
 		resetReplayState();
+	}
 
+	void D3D12RHI::Impl::replayCommands(D3DCommon::CommandList& commands) {
+		startReplay();
 		for (const auto& command : commands.commands) {
 			if (const auto* c = std::get_if<D3DCommon::CmdDraw>(&command)) {
 				if (!drawReady("cmdDraw") || !prepareDraw()) {
@@ -1942,6 +2117,16 @@ namespace SFE::Render {
 			}
 			else if (const auto* c = std::get_if<D3DCommon::CmdMark>(&command)) {
 				markGpu(c->label, c->endsPass);
+			}
+			else if (const auto* c = std::get_if<D3DCommon::CmdFork>(&command)) {
+				if (auto* forked = rec.list(c->list)) {
+					replayBeside(*forked);
+				}
+				startReplay();
+			}
+			else if (std::get_if<D3DCommon::CmdJoin>(&command)) {
+				joinBeside();
+				startReplay();
 			}
 		}
 		endPass();

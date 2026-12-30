@@ -17,33 +17,30 @@ using namespace SFE::Render::RenderPasses;
 void SSAOPass::init(SystemsModule::RenderData& renderDataHandle) {
 	auto* rhi = Engine::instance()->rhi();
 
-	RenderPassDesc mainRPD;
-	mainRPD.colorAttachmentCount = 1;
-	mainRPD.colorAttachments[0].loadOp = AttachmentLoadOp::Clear;
-	mainRPD.colorAttachments[0].storeOp = AttachmentStoreOp::Store;
-	mainRPD.colorAttachments[0].clearColor = {1.f, 1.f, 1.f, 1.f};
-	mainRPD.colorAttachments[0].format = TextureFormat::R8;
-	main = own(rhi->createRenderPass(mainRPD));
-
 	SamplerDesc samplerDesc;
 	samplerDesc.minFilter = FilterMode::Linear;
 	samplerDesc.magFilter = FilterMode::Linear;
 	mData.sampler = own(rhi->createSampler(samplerDesc));
 
 	Render::DescriptorSetLayoutDesc texLayoutDesc;
-	texLayoutDesc.bindings.emplace_back(0, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
-	texLayoutDesc.bindings.emplace_back(1, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
-	texLayoutDesc.bindings.emplace_back(2, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Fragment);
-	texLayoutDesc.bindings.emplace_back(3, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Fragment);
-	texLayoutDesc.bindings.emplace_back(5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Fragment);
+	texLayoutDesc.bindings.emplace_back(0, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Compute);
+	texLayoutDesc.bindings.emplace_back(2, Render::DescriptorType::CombinedImageSampler, Render::ShaderStage::Compute);
+	texLayoutDesc.bindings.emplace_back(3, Render::DescriptorType::UniformBufferDynamic, Render::ShaderStage::Compute);
+	texLayoutDesc.bindings.emplace_back(4, Render::DescriptorType::StorageImage, Render::ShaderStage::Compute);
+	texLayoutDesc.bindings.emplace_back(5, Render::DescriptorType::UniformBuffer, Render::ShaderStage::Compute);
 	mainTexSetLayout = own(rhi->createDescriptorSetLayout(texLayoutDesc));
 	for (auto& slot : mSlots.make()) {
 		slot.mainSet = own(rhi->allocateDescriptorSet(mainTexSetLayout));
 	}
 	mBlur.init(static_cast<uint32_t>(mSlots.size()));
 
-	auto mainPipelineDesc = Utils::screenPipeline(mShaders, main, { mainTexSetLayout }, "shaders/ssao.fs");
-	mainPipeline = own(rhi->createGraphicsPipeline(mainPipelineDesc));
+	mMainShader = own(rhi->loadShader(ShaderStage::Compute, "shaders/ssao.cs"));
+	if (mMainShader) {
+		ComputePipelineDesc desc;
+		desc.compute = mMainShader;
+		desc.descriptorSetLayouts = { mainTexSetLayout };
+		mainPipeline = own(rhi->createComputePipeline(desc));
+	}
 
 	DescriptorSetLayoutDesc gather;
 	for (const int image : { 0, 1, 2, 5 }) {
@@ -76,15 +73,15 @@ void SSAOPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	const int pixels = static_cast<int>(LodRule::sfeHalfSizePixels(static_cast<float>(screen.renderH)));
 	if (pixels != mSsaoPixels) {
 		// Its targets asked for over another divisor: what it held let go of first, or they are refused.
-		mData.mSsaoFbo.reset();
 		mData.mSsaoColorBuffer.reset();
 		mData.mSsaoColorBufferBlur.reset();
 		mData.mHistory[0].reset();
 		mData.mHistory[1].reset();
 		mSsaoPixels = pixels;
 	}
-	screenTarget(resources, name() + ".color", mData.mSsaoColorBuffer, mData.mSsaoFbo, main, TextureFormat::R8, pixels);
-	// Written by the blur's compute shader.
+	TargetDesc found{ TextureFormat::R8, pixels };
+	found.usage = TextureUsage::Sampled | TextureUsage::Storage;
+	mData.mSsaoColorBuffer = resources.target(name() + ".color", found);
 	TargetDesc blurred{ TextureFormat::RG16F, pixels };
 	blurred.usage = TextureUsage::Sampled | TextureUsage::Storage;
 	mData.mSsaoColorBufferBlur = resources.target(name() + ".blur", blurred);
@@ -103,7 +100,6 @@ void SSAOPass::resize(SystemsModule::RenderData& renderDataHandle) {
 	// The main set reads the G-buffer: written again along with it, new as well.
 	for (auto& slot : mSlots) {
 		slot.position = {};
-		slot.normal = {};
 	}
 	renderDataHandle.frame.set(FrameId::SsaoColor, { .texture = mData.mSsaoColorBuffer, .sampler = mData.sampler });
 	renderDataHandle.frame.set(FrameId::SsaoBlur, { .texture = mData.mSsaoColorBufferBlur, .sampler = mData.sampler });
@@ -112,6 +108,9 @@ void SSAOPass::resize(SystemsModule::RenderData& renderDataHandle) {
 void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::CommandListHandle cmd) {
 	FUNCTION_BENCHMARK
 
+	if (!mainPipeline) {
+		return;
+	}
 	auto* rhi = Engine::instance()->rhi();
 	auto& slot = mSlots.now();
 	const auto gPos = renderDataHandle.frame.texture(FrameId::SceneDepth);
@@ -121,14 +120,15 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	// The material: which pixels are leaves and blades (sfeGBufferMaterial), what the ground round a tuft is not shaded by.
 	const auto gMat = renderDataHandle.frame.texture(FrameId::GBufferMaterial);
 	const auto gMatSamp = renderDataHandle.frame.sampler(FrameId::GBufferMaterial);
-	if (slot.position.id != gPos.id || slot.normal.id != gNrm.id || slot.material.id != gMat.id) {
+	const TextureHandle color = mData.mSsaoColorBuffer;
+	if (slot.position.id != gPos.id || slot.material.id != gMat.id || slot.out.id != color.id) {
 		slot.position = gPos;
-		slot.normal = gNrm;
 		slot.material = gMat;
+		slot.out = color;
 		rhi->updateDescriptorSets({
 			{ .set = slot.mainSet, .binding = 0, .images{ { gPos, gPosSamp } } },
-			{ .set = slot.mainSet, .binding = 1, .images{ { gNrm, gNrmSamp } } },
 			{ .set = slot.mainSet, .binding = 2, .images{ { gMat, gMatSamp } } },
+			{ .set = slot.mainSet, .binding = 4, .images{ { .texture = color } } },
 		});
 	}
 	static int& frames = Params::value("AO", "frames", 32, { .help = "How many frames the ambient occlusion is gathered over "
@@ -156,17 +156,10 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 	const int w = mSsaoW > 0 ? mSsaoW : (std::max)(1, Engine::instance()->getWindow()->getScreenData().renderW / mSsaoPixels);
 	const int h = mSsaoH > 0 ? mSsaoH : (std::max)(1, Engine::instance()->getWindow()->getScreenData().renderH / mSsaoPixels);
 
-	RenderPassBeginInfo beginInfo;
-	beginInfo.width = w;
-	beginInfo.height = h;
-	beginInfo.framebuffer = mData.mSsaoFbo;
-	beginInfo.renderPass = main;
-	rhi->cmdBeginRenderPass(cmd, beginInfo);
 	rhi->cmdBindPipeline(cmd, mainPipeline);
 	const DescriptorSetHandle mainSet = slot.mainSet;
 	rhi->cmdBindDescriptorSets(cmd, mainPipeline, 0, &mainSet, 1, &ssaoParams.offset, 1);
-	Utils::renderQuad(cmd);
-	rhi->cmdEndRenderPass(cmd);
+	rhi->cmdDispatch(cmd, static_cast<uint32_t>((w + 7) / 8), static_cast<uint32_t>((h + 7) / 8), 1);
 
 	// The frames gathered. The last history is this frame's to take up only if it is the last frame's.
 	TextureHandle found = mData.mSsaoColorBuffer;
@@ -204,7 +197,7 @@ void SSAOPass::render(SystemsModule::RenderData& renderDataHandle, Render::Comma
 		found = out;
 	}
 
-	// A texel of the AO stands for the full-size pixel at mSsaoPixels times its place (ssao.fs); open sky is unoccluded.
+	// A texel of the AO stands for the full-size pixel at mSsaoPixels times its place (ssao.cs); open sky is unoccluded.
 	const BlockBlur::Inputs inputs{ .source = { found, mData.sampler }, .depth = { gPos, gPosSamp },
 		.material = { gMat, gMatSamp }, .normal = { gNrm, gNrmSamp }, .camera = renderDataHandle.cameraMatricesUBO, .target = mData.mSsaoColorBufferBlur };
 	mBlur.blur(cmd, rhi->frameInFlight(), inputs, { .tolPerMetre = 0.01f, .tolBase = 0.02f, .skyValue = 1.f, .scale = mSsaoPixels },

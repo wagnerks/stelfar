@@ -1,4 +1,5 @@
 ﻿#include <algorithm>
+#include <cctype>
 #include <initializer_list>
 #include <iterator>
 #include <memory>
@@ -41,8 +42,8 @@ namespace SFE::EngineTests {
 		}
 
 		// The engine's passes in draw order, as the renderer drew them before the list was its own (the old table).
-		const Names kTodays = { "AnimationCompute", "ImpostorBake", "CascadedShadow", "SkyCover", "PointLight", "Geometry", "Scatter",
-			"GroundShade", "Particles", "ParticleLiquid", "SceneDepth", "SSAO", "SunShadow", "SkyCoverRays", "Lighting", "Environment", "SSS", "ContactGI",
+		const Names kTodays = { "AnimationCompute", "ImpostorBake", "CascadedShadow", "SkyCover", "Geometry", "Scatter",
+			"GroundShade", "Particles", "ParticleLiquid", "SceneDepth", "SSAO", "SkyCoverRays", "ShadowMaps", "PointLight", "SunShadow", "Lighting", "Environment", "SSS", "ContactGI",
 			"SSR", "VolumeLight", "Media", "Transparent", "TAA", "ParticleClearLiquid", "ParticleSprites", "DoF", "Final",
 			"PixelCost", "GUI", "Debug", "ImGui" };
 	}
@@ -250,7 +251,7 @@ namespace SFE::EngineTests {
 		// The particles' four are made with the renderer, run from the first particle and drop let go: made the frame play
 		// first wants them, they held it for all they make.
 		const Names madeAhead = { "Particles", "ParticleLiquid", "ParticleClearLiquid", "ParticleSprites" };
-		const Names core = { "AnimationCompute", "ImpostorBake", "CascadedShadow", "PointLight", "Geometry", "Scatter", "GroundShade", "SceneDepth", "SunShadow",
+		const Names core = { "AnimationCompute", "ImpostorBake", "CascadedShadow", "Geometry", "Scatter", "GroundShade", "SceneDepth", "ShadowMaps", "PointLight", "SunShadow",
 			"Lighting", "Final", "GUI", "Debug", "TextOverlay", "ImGui", "Particles", "ParticleLiquid", "ParticleClearLiquid",
 			"ParticleSprites" };
 		for (const auto& entry : passes.entries()) {
@@ -471,5 +472,92 @@ namespace SFE::EngineTests {
 		EXPECT_EQ(switched.renders, 2);
 		EXPECT_EQ(reader.inits, 2);
 		EXPECT_EQ(afterOff.deaths, 0) << "a pass with no `on` was let go of";
+	}
+
+	namespace {
+		// A frame's steps as a line, a letter a pass: capital, recorded beside the drawing; small, among it; '-', not run;
+		// '|' before the pass the drawing waits at. `passes`: a letter each and the index it may go on beside until.
+		struct Run {
+			char letter;
+			size_t until = Render::PassRun::kInPlace;
+			bool runs = true;
+		};
+		std::string recorded(const std::vector<Run>& passes) {
+			std::vector<Render::PassRun> runs;
+			for (const auto& pass : passes) {
+				runs.push_back({ pass.runs, pass.until });
+			}
+			const auto steps = Render::besideSteps(runs);
+			std::string line;
+			for (size_t i = 0; i < steps.size(); ++i) {
+				line += steps[i].joins ? "|" : "";
+				line += !passes[i].runs ? '-' : steps[i].beside ? static_cast<char>(std::toupper(passes[i].letter)) : passes[i].letter;
+			}
+			return line;
+		}
+	}
+
+	// Those that may work beside the drawing and stand together start together, and the drawing waits for them at the first
+	// of the places they name, whether or not a pass runs there; what does not run is passed over.
+	TEST(BesideSteps, ThoseStandingTogetherStartTogetherAndAreWaitedForOnce) {
+		EXPECT_EQ(recorded({ { 'a' }, { 'b', 4 }, { 'c', 4 }, { 'd' }, { 'e' }, { 'f' } }), "aBCd|ef");
+		EXPECT_EQ(recorded({ { 'a' }, { 'b', 5 }, { 'c', 4 }, { 'd' }, { 'e' }, { 'f' } }), "aBCd|ef") << "not the first place named";
+		EXPECT_EQ(recorded({ { 'a' }, { 'b', 5 }, { 'n', Render::PassRun::kInPlace, false }, { 'c', 5 }, { 'd' }, { 'e' } }), "aB-Cd|e");
+		EXPECT_EQ(recorded({ { 'b', 2 }, { 'd' }, { 'e', Render::PassRun::kInPlace, false }, { 'f' } }), "Bd|-f") << "the place does not run";
+		EXPECT_EQ(recorded({ { 'a' }, { 'b', 3, false }, { 'd' }, { 'e' } }), "a-de") << "waited for what did not run";
+	}
+
+	// With nothing drawn between it and its reader a pass is recorded in its place: there is nothing to be beside.
+	TEST(BesideSteps, WithNothingDrawnMeanwhileAPassIsInItsPlace) {
+		EXPECT_EQ(recorded({ { 'a' }, { 'b', 2 }, { 'e' } }), "abe");
+		EXPECT_EQ(recorded({ { 'a' }, { 'b', 3 }, { 'd', Render::PassRun::kInPlace, false }, { 'e' } }), "ab-e");
+		EXPECT_EQ(recorded({ { 'b', 2 }, { 'c', 4 }, { 'd' }, { 'e' }, { 'f' } }), "bcdef") << "one of those together is read at once";
+	}
+
+	// One at a time: a pass reached while others are beside the drawing is among it, having what was drawn since; past
+	// their end the next go beside it again.
+	TEST(BesideSteps, OnePastWhatWasDrawnSinceIsInItsPlace) {
+		EXPECT_EQ(recorded({ { 'b', 4 }, { 'd' }, { 'c', 4 }, { 'e' }, { 'f' } }), "Bdce|f");
+		EXPECT_EQ(recorded({ { 'b', 2 }, { 'd' }, { 'e' }, { 'c', 5 }, { 'g' }, { 'f' } }), "Bd|eCg|f");
+		EXPECT_EQ(recorded({ { 'b', 2 }, { 'd' }, { 'c', 4 }, { 'e' }, { 'f' } }), "Bd|Ce|f");
+	}
+
+	// A place that is not after the pass, or none, leaves it among the drawing; an empty frame has no steps.
+	TEST(BesideSteps, APlaceNotAfterItIsNone) {
+		EXPECT_EQ(recorded({ { 'a' }, { 'b', 0 }, { 'c', 2 }, { 'd', 9 }, { 'e' } }), "abcde");
+		EXPECT_TRUE(Render::besideSteps({}).empty());
+	}
+
+	// What a pass's work beside the drawing goes on until is a pass drawn after it, and none before that one needs what it
+	// makes: else said in errors().
+	TEST(PassList, WhatWorksBesideEndsBeforeItsFirstReader) {
+		PassList list;
+		ASSERT_TRUE(list.append(PassEntry::feature<NothingPass>("Work", {}, { "test.key" }).beside("Reader")));
+		ASSERT_EQ(list.errors().size(), 1u);
+		EXPECT_EQ(list.errors().front(), "beside \"Work\": \"Reader\" is no pass drawn after it");
+		ASSERT_TRUE(list.append(entry("Drawn")));
+		ASSERT_TRUE(list.append(PassEntry::feature<NothingPass>("Reader", {}, {}, { "test.key" })));
+		EXPECT_TRUE(list.errors().empty());
+		ASSERT_TRUE(list.insertBefore("Drawn", PassEntry::feature<NothingPass>("Early", {}, {}, { "test.key" })));
+		ASSERT_EQ(list.errors().size(), 1u);
+		EXPECT_EQ(list.errors().front(), "beside \"Work\": \"test.key\" is read by \"Early\", before \"Reader\"");
+		ASSERT_TRUE(list.remove("Early"));
+		ASSERT_TRUE(list.disable("Reader"));
+		EXPECT_EQ(list.errors().size(), 1u) << "a place that is never made";
+	}
+
+	// The engine's own: what is worked out of the scene's depth by dispatches alone goes on beside the shadow maps.
+	TEST(DefaultPasses, WhatDispatchesAloneMakeGoesBesideTheShadowMaps) {
+		const auto passes = Render::defaultPasses();
+		for (const char* name : { "SSAO", "SkyCoverRays" }) {
+			ASSERT_NE(passes.find(name), nullptr);
+			EXPECT_EQ(passes.find(name)->besideUntil, "Lighting") << name;
+		}
+		const auto names = passes.names();
+		const auto at = [&](const char* name) { return std::find(names.begin(), names.end(), name) - names.begin(); };
+		EXPECT_LT(at("SceneDepth"), at("SSAO"));
+		EXPECT_LT(at("SkyCoverRays"), at("ShadowMaps"));
+		EXPECT_LT(at("ShadowMaps"), at("SunShadow"));
+		EXPECT_LT(at("SunShadow"), at("Lighting"));
 	}
 }

@@ -299,12 +299,14 @@ void GeometryPass::resize(SystemsModule::RenderData& renderDataHandle) {
 		mRateFresh = true;
 	}
 	mTargets.gFramebuffer.reset();
-	target("G-buffer material", mTargets.materialBuffer, TextureFormat::RGBA8, color);
-	target("G-buffer normal", mTargets.normalBuffer, TextureFormat::RGBA16F, color);
+	// Those the ambient occlusion and the sky cover's rays read, which work beside the drawing (PassEntry::beside).
+	const auto besideToo = color | TextureUsage::Beside;
+	target("G-buffer material", mTargets.materialBuffer, TextureFormat::RGBA8, besideToo);
+	target("G-buffer normal", mTargets.normalBuffer, TextureFormat::RGBA16F, besideToo);
 	target("G-buffer albedo", mTargets.albedoBuffer, kGBufferAlbedoFormat, color);
 	// Where each pixel was last frame, in UV. TAA reprojects its history by this instead of by the camera alone,
 	// which is what let a skinned character smear a trail of itself.
-	target("G-buffer velocity", mTargets.velocityBuffer, TextureFormat::RGBA16F, color);
+	target("G-buffer velocity", mTargets.velocityBuffer, TextureFormat::RGBA16F, besideToo);
 	// The light the surfaces give off themselves (MaterialComponent::emissive), added once they are lit.
 	target("G-buffer emissive", mTargets.emissiveBuffer, TextureFormat::RGBA16F, color);
 	target("G-buffer depth", mTargets.depthsBuffer, kGBufferDepthFormat, TextureUsage::DepthStencilAttachment | TextureUsage::Sampled);

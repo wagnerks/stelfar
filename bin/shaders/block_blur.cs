@@ -2,7 +2,7 @@
 #include "sfe.glsl"
 #include "sfe_block_blur.glsl"
 #include "sfe_surface_plane.glsl"
-// The blur after a pass whose pattern each texel of a 4x4 block takes its own sixteenth of (sfeBlockNoise): after ssao.fs
+// The blur after a pass whose pattern each texel of a 4x4 block takes its own sixteenth of (sfeBlockNoise): after ssao.cs
 // (SSAOPass) and sun_shadow.fs (SunShadowPass), by Render::BlockBlur. It averages exactly one block back together, so
 // nothing is left of the pattern on a surface and nothing changes from frame to frame. A texel of the input stands for the
 // full-size pixel at `scale` times its place, its position from that pixel's depth exactly, so a texel by an edge is

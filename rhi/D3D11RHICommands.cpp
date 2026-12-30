@@ -199,11 +199,12 @@ namespace SFE::Render {
 			}
 			stages[0] = live(modules, shaders.vertex.id);
 			stages[1] = live(modules, shaders.fragment.id);
-			if (!stages[0]) {
-				RhiLog::error("D3D11RHI: a graphics pipeline without its vertex shader");
+			// Both, as on the other backends: one that did not compile has no module, and nothing is drawn without it.
+			if (!stages[0] || !stages[1]) {
+				RhiLog::error("D3D11RHI: a graphics pipeline without its vertex or fragment shader");
 				return false;
 			}
-			stageCount = stages[1] ? 2u : 1u;
+			stageCount = 2;
 		}
 		const char* name = stages[0]->desc.name.c_str();
 

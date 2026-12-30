@@ -63,6 +63,7 @@ its own among them and brings its own content.
 - Fog, haze and light shafts in volumes of media; refracting glass and water; particles, liquid drops, decals, fur.
 - Grass and plants scattered over a heightfield.
 - TAA, with a render smaller than the window drawn up to it by the engine's own resolve or by DLSS.
+- Passes of dispatches alone can run on the graphics card's compute queue beside the drawing (Vulkan, Direct3D 12).
 - The backend can be changed while the program runs. Shaders are written once, in GLSL, and compiled at run time.
 
 **Everything else**

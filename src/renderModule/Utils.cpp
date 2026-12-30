@@ -130,7 +130,7 @@ void Utils::renderQuad(CommandListHandle cmd) {
 }
 
 void Utils::screenTarget(const char* name, Held<TextureHandle>& texture, Held<FramebufferHandle>& framebuffer, const RenderPassHandle renderPass,
-	const TextureFormat format, const int divisor, const bool post) {
+	const TextureFormat format, const int divisor, const bool post, const TextureUsage usage) {
 	auto* rhi = Engine::instance()->rhi();
 	framebuffer.reset();
 	texture.reset();
@@ -141,7 +141,7 @@ void Utils::screenTarget(const char* name, Held<TextureHandle>& texture, Held<Fr
 	desc.width = w;
 	desc.height = h;
 	desc.format = format;
-	desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
+	desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | usage;
 	desc.debugName = name;
 	desc.always = "drawn into every frame";
 	texture = own(rhi->createTexture(desc));

@@ -215,8 +215,14 @@ void main(uint3 id : SV_DispatchThreadID) {
 			RhiLog::fatal("D3D12RHI: no command queue");
 			return false;
 		}
+		queueDesc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+		if (computeQueueRefused() || FAILED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&besideQueue)))
+			|| FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&besideFence)))) {
+			besideQueue.Reset();
+		}
 		fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-		RhiLog::info("D3D12RHI: %s%s", rhi.m_deviceName.c_str(), infoQueue ? " (debug layer)" : "");
+		RhiLog::info("D3D12RHI: %s%s, %s", rhi.m_deviceName.c_str(), infoQueue ? " (debug layer)" : "",
+			besideQueue ? "a compute queue beside the drawing's" : "no compute queue of its own: all work on the drawing's");
 		return true;
 	}
 
@@ -334,9 +340,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 			const D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{ zeroConstants->GetGPUVirtualAddress(), static_cast<UINT>(d12::kConstantAlign) };
 			device->CreateConstantBufferView(&cbv, nullConstants);
 			desc.Width = d12::kConstantScratch;
-			if (!made(device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
-					IID_PPV_ARGS(&constantScratch)), "the constants' scratch")) {
-				return false;
+			for (auto* each : { &scratch, &besideScratch }) {
+				if ((each == &scratch || besideQueue) && !made(device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc,
+						D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&each->constants)), "the constants' scratch")) {
+					return false;
+				}
 			}
 		}
 
@@ -426,7 +434,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 		UINT64 frequency = 0;
 		if (SUCCEEDED(queue->GetTimestampFrequency(&frequency)) && frequency > 0) {
 			ticksPerMs = static_cast<double>(frequency) / 1000.0;
-			const UINT perFrame = 2 + kMaxGpuMarks;
+			if (besideQueue && SUCCEEDED(besideQueue->GetTimestampFrequency(&frequency))) {
+				besideTicksPerMs = static_cast<double>(frequency) / 1000.0;
+			}
+			const UINT perFrame = kTimingQueries;
 			D3D12_QUERY_HEAP_DESC queries{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, perFrame * d12::kTimingFrames, 0 };
 			if (SUCCEEDED(device->CreateQueryHeap(&queries, IID_PPV_ARGS(&timestamps)))) {
 				const D3D12_HEAP_PROPERTIES props{ D3D12_HEAP_TYPE_READBACK };
@@ -503,35 +514,38 @@ void main(uint3 id : SV_DispatchThreadID) {
 		return slot;
 	}
 
-	void D3D12RHI::Impl::beginList() {
-		if (listOpen || !device) {
-			return;
-		}
-		ComPtr<ID3D12CommandAllocator> allocator;
-		if (!allocators.empty() && allocators.front().fence <= fence->GetCompletedValue()) {
-			allocator = allocators.front().allocator;
-			allocators.pop_front();
+	bool D3D12RHI::Impl::openList(const D3D12_COMMAND_LIST_TYPE type, std::deque<Allocator>& from, ID3D12Fence* done,
+		ComPtr<ID3D12GraphicsCommandList>& into, ComPtr<ID3D12CommandAllocator>& allocator)
+	{
+		allocator.Reset();
+		if (!from.empty() && from.front().fence <= done->GetCompletedValue()) {
+			allocator = from.front().allocator;
+			from.pop_front();
 			allocator->Reset();
 		}
-		else if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))) {
+		else if (FAILED(device->CreateCommandAllocator(type, IID_PPV_ARGS(&allocator)))) {
 			RhiLog::fatal("D3D12RHI: no command allocator");
+			return false;
+		}
+		if (into) {
+			into->Reset(allocator.Get(), nullptr);
+		}
+		else if (FAILED(device->CreateCommandList(0, type, allocator.Get(), nullptr, IID_PPV_ARGS(&into)))) {
+			RhiLog::fatal("D3D12RHI: no command list");
+			return false;
+		}
+		ID3D12DescriptorHeap* heaps[] = { gpuViews.Get(), gpuSamplers.Get() };
+		into->SetDescriptorHeaps(2, heaps);
+		return true;
+	}
+
+	void D3D12RHI::Impl::beginList() {
+		if (listOpen || !device || !openList(D3D12_COMMAND_LIST_TYPE_DIRECT, allocators, fence.Get(), list, listAllocator)) {
 			return;
 		}
-		if (!list) {
-			if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)))) {
-				RhiLog::fatal("D3D12RHI: no command list");
-				return;
-			}
-			if (dynamicDepthBias && FAILED(list.As(&list9))) {
-				dynamicDepthBias = false;
-			}
+		if (dynamicDepthBias && !list9 && FAILED(list.As(&list9))) {
+			dynamicDepthBias = false;
 		}
-		else {
-			list->Reset(allocator.Get(), nullptr);
-		}
-		listAllocator = allocator;
-		ID3D12DescriptorHeap* heaps[] = { gpuViews.Get(), gpuSamplers.Get() };
-		list->SetDescriptorHeaps(2, heaps);
 		listOpen = true;
 		regionDepth = 0;
 		resetReplayState();
@@ -563,9 +577,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 				buffer.state = D3D12_RESOURCE_STATE_COMMON;
 			}
 		});
-		constantScratchState = D3D12_RESOURCE_STATE_COMMON;
+		scratch.executed();
 		indirectScratchState = D3D12_RESOURCE_STATE_COMMON;
-		copyBetweenState = D3D12_RESOURCE_STATE_COMMON;
+		if (besideOpen) {
+			return fenceValue; // the work beside may read past this fence: all of it with the list past the join
+		}
 		uploadRing.close(fenceValue);
 		viewRing.close(fenceValue);
 		for (auto& resource : retireWithNext) {
@@ -605,6 +621,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 
 	void D3D12RHI::Impl::retire(ComPtr<IUnknown> object) {
 		if (!object) {
+			return;
+		}
+		if (besideOpen) {
+			retireWithNext.push_back(std::move(object));
 			return;
 		}
 		// The next list executed is signalled past everything recorded so far.
@@ -868,9 +888,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 		}
 		beginList();
 		auto& t = timing[timingSlot];
-		const UINT base = timingSlot * (2 + kMaxGpuMarks);
+		const UINT base = timingSlot * kTimingQueries;
 		list->EndQuery(timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, base);
 		t.markCount = 0;
+		t.besideCount = 0;
 		t.issued = false;
 		frameOpen = true;
 	}
@@ -881,10 +902,18 @@ void main(uint3 id : SV_DispatchThreadID) {
 			return;
 		}
 		auto& t = timing[timingSlot];
+		if (onBeside) {
+			if (besideTicksPerMs > 0.0 && t.besideCount < kMaxBesideMarks) {
+				list->EndQuery(timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, timingSlot * kTimingQueries + kTimingBeside + t.besideCount);
+				t.besideLabels.resize((std::max)(t.besideLabels.size(), size_t{ t.besideCount } + 1));
+				t.besideLabels[t.besideCount++] = { label, endsPass };
+			}
+			return;
+		}
 		if (t.markCount >= kMaxGpuMarks) {
 			return;
 		}
-		const UINT base = timingSlot * (2 + kMaxGpuMarks);
+		const UINT base = timingSlot * kTimingQueries;
 		list->EndQuery(timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, base + 2 + t.markCount);
 		if (t.labels.size() <= t.markCount) {
 			t.labels.resize(t.markCount + 1);
@@ -899,10 +928,14 @@ void main(uint3 id : SV_DispatchThreadID) {
 		}
 		beginList();
 		auto& t = timing[timingSlot];
-		const UINT base = timingSlot * (2 + kMaxGpuMarks);
+		const UINT base = timingSlot * kTimingQueries;
 		list->EndQuery(timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, base + 1);
 		list->ResolveQueryData(timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, base, 2 + t.markCount, timestampReadback.Get(),
 			sizeof(uint64_t) * base);
+		if (t.besideCount > 0) {
+			list->ResolveQueryData(timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, base + kTimingBeside, t.besideCount, timestampReadback.Get(),
+				sizeof(uint64_t) * (base + kTimingBeside));
+		}
 		// Resolved by the list now open, which the next signal follows.
 		t.fence = fenceValue + 1;
 		t.issued = true;
@@ -920,7 +953,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 			return;
 		}
 		old.issued = false;
-		const UINT base = timingSlot * (2 + kMaxGpuMarks);
+		const UINT base = timingSlot * kTimingQueries;
 		const uint64_t start = timestampData[base];
 		const uint64_t end = timestampData[base + 1];
 		if (end <= start || ticksPerMs <= 0.0) {
@@ -937,6 +970,15 @@ void main(uint3 id : SV_DispatchThreadID) {
 			atMs[mark] = at >= first ? static_cast<double>(at - first) / ticksPerMs : 0.0;
 		}
 		rhi.publishGpuSpans(old.labels.data(), atMs.data(), old.markCount);
+		if (old.besideCount > 1) {
+			// By its own queue's clock: what lies between its marks, never against the drawing's.
+			atMs.assign(old.besideCount, 0.0);
+			const uint64_t* beside = timestampData + base + kTimingBeside;
+			for (uint32_t mark = 0; mark < old.besideCount; ++mark) {
+				atMs[mark] = beside[mark] >= beside[0] ? static_cast<double>(beside[mark] - beside[0]) / besideTicksPerMs : 0.0;
+			}
+			rhi.publishBesideSpans(old.besideLabels.data(), atMs.data(), old.besideCount);
+		}
 	}
 
 	void D3D12RHI::writeGpuMark(const CommandListHandle cmd, const char* label, const bool endsPass) {
